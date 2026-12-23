@@ -110,6 +110,18 @@ def test_one_offer_a_day_and_the_concern_id_is_stable():
     assert len(concern.text) <= 300
 
 
+def test_a_stored_offer_is_recognized_by_the_day_in_its_concern_id():
+    cid = turn.concern_id_for(4991, TODAY, set())
+    assert turn.offer_is_stored(cid, 4991, TODAY)
+    assert turn.offer_is_stored(cid, 4991, "2026-12-19")  # first stored by a retry the day after
+    assert not turn.offer_is_stored(cid, 4991, "2026-12-17")  # Hub holds only an older offer
+    assert not turn.offer_is_stored(cid, 4, TODAY)
+    assert not turn.offer_is_stored(cid, 4991, None)
+    assert not turn.offer_is_stored(cid, 4991, "not-a-date")
+    again = turn.concern_id_for(4991, TODAY, {cid})
+    assert turn.offer_is_stored(again, 4991, TODAY)
+
+
 def test_taking_the_same_concern_on_is_not_a_refusal():
     concern = turn.concern_for(4991, "Fix the gate", TODAY, set(), NOW)
     state = SimpleNamespace(concerns=[concern])

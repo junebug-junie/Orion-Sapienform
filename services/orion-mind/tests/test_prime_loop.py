@@ -747,6 +747,78 @@ def test_a_chore_offered_with_every_slot_full_waits_and_the_log_says_it_is_not_s
     assert set(posted[-1]) == {"verb", "issue", "day"}
 
 
+def _run_chore_hours(hours: int, *, stores=lambda hour: True, on_hour=lambda rt, h: None):
+    """Prime's real offer step and contest, hourly from 06:00 Denver, against a stand-in for Hub's store.
+    Denver midnight is hour 18. Every slot is held by a concern whose evidence stays fresh.
+    Returns the runtime, the offers Hub stored (hour, day, concern_id), and each hour's chore concern id."""
+    from orion.chores import turn as chore_turn
+    from orion.prime.state import MAX_CONCERNS, PrimeConcernV1
+
+    start = datetime(2026, 12, 21, 13, 0, tzinfo=timezone.utc)
+    board = {"cards": [{"number": 5539, "title": "Fix flaky gate", "column": "open"}], "prime_order": [5539],
+             "offered_day": None, "offered_issue": None}
+    clock = {"hour": 0}
+    stored: list[tuple[int, str, str]] = []
+
+    def post_json(url: str, body: dict):
+        assert url == "http://hub:8080/api/chores/lived"
+        assert body["day"] == chore_turn.denver_day(start + timedelta(hours=clock["hour"]))  # Hub answers 422 otherwise
+        if not stores(clock["hour"]):
+            return {"stored": False}
+        board["offered_day"], board["offered_issue"] = body["day"], body["issue"]
+        stored.append((clock["hour"], body["day"], body.get("concern_id")))
+        return {"stored": True}
+
+    rt = runtime(answer=MOVE, extra_pages={"http://hub:8080/api/chores": board}, post_json=post_json)
+    rt.state = rt.state.model_copy(update={"concerns": [
+        PrimeConcernV1(concern_id=f"{i:016x}", text=f"concern {i}", opened_at=start, last_evidence_at=start)
+        for i in range(MAX_CONCERNS)]})
+    seen: list = []
+    for hour in range(hours):
+        clock["hour"], now = hour, start + timedelta(hours=hour)
+        rt.state = rt.state.model_copy(update={"concerns": [
+            c if c.event_ref else c.model_copy(update={"last_evidence_at": now}) for c in rt.state.concerns]})
+        on_hour(rt, hour)
+        asyncio.run(rt._chore_offer(now))
+        rt._run_contest(now)
+        chores = [c.concern_id for c in [*rt.state.concerns, *rt.state.waiting] if c.event_ref == "chore:5539"]
+        seen.append(chores[0] if chores else None)
+    return rt, stored, seen
+
+
+def test_a_chore_that_waits_past_denver_midnight_uses_one_day_of_offers():
+    """Issue #5624: the second day's offer was spent on a chore that was only waiting, so two days passed with one."""
+    _rt, stored, seen = _run_chore_hours(30)
+    first = seen[0]
+    left = seen.index(next(s for s in seen if s != first))
+    assert left > 18  # it really did wait across midnight
+    assert [(day, cid) for _h, day, cid in stored if cid == first] == [("2026-12-21", first)]
+    # The day it leaves still has its offer.
+    assert [day for _h, day, _c in stored] == ["2026-12-21", "2026-12-22"]
+    assert stored[1][0] <= left + 1 and stored[1][2] != first
+
+
+def test_a_chore_seated_after_midnight_is_still_yesterdays_offer():
+    """Issue #5624: a seat restarts opened_at, so the offer's day must not be read from it."""
+    def on_hour(rt, hour):
+        if hour == 20:  # a slot frees
+            rt.state = rt.state.model_copy(update={"concerns": rt.state.concerns[1:]})
+        if hour == 22:  # a new promise pushes the chore out, as happened live on 2026-12-22
+            rt.state = rt.state.model_copy(update={
+                "concerns": [c for c in rt.state.concerns if c.event_ref != "chore:5539"]})
+
+    rt, stored, seen = _run_chore_hours(23, on_hour=on_hour)
+    assert seen[21] == seen[0]
+    assert [(h, day) for h, day, _c in stored] == [(0, "2026-12-21"), (22, "2026-12-22")]
+
+
+def test_a_chore_offer_hub_never_stored_is_still_retried_after_midnight_and_only_once():
+    """Hub stores nothing until 02:00 Denver. The retry lands once, under the new day, and is not sent again."""
+    _rt, stored, seen = _run_chore_hours(24, stores=lambda hour: hour >= 20)
+    assert seen[23] == seen[0]
+    assert stored == [(20, "2026-12-22", seen[0])]
+
+
 # --- reliability (2026-11-03): seat wait, no-model tries, the starved route ----------------------
 
 NO_SEAT = (None, "empty_llm_response", {"gateway_error": {"error": "gpu_pool_unavailable", "reason": "deadline",

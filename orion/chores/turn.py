@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
 
@@ -117,15 +117,51 @@ def decide(board: Any, *, today: str, chore_open: bool) -> Optional[int]:
     return None
 
 
+# How many days before Hub's stored day a still-open chore can have been offered. A chore waits up to 24 hours,
+# can hold a slot for 24 more, and a yes keeps it to its own horizon.
+OFFER_LOOKBACK_DAYS = 7
+_ID_TRIES = 4
+
+
+def offer_is_stored(concern_id: str, issue: int, offered_day: Any) -> bool:
+    """Hub's stored offer day is this concern's own day, or a later retry of it.
+
+    The day is read from the id, a hash of the issue and the day it was offered.
+    The concern's opened_at cannot say: a seat from the waiting list restarts it.
+    """
+    if _day(offered_day) is None:
+        return False
+    try:
+        last = date.fromisoformat(offered_day)
+    except ValueError:
+        return False
+    for back in range(OFFER_LOOKBACK_DAYS + 1):
+        day = (last - timedelta(days=back)).isoformat()
+        known: set[str] = set()
+        for _ in range(_ID_TRIES):  # an id that was already used is hashed again
+            candidate = concern_id_for(issue, day, known)
+            if candidate == concern_id:
+                return True
+            known.add(candidate)
+    return False
+
+
 def lived_retry_issue(board: Any, state: Any, today: str) -> Optional[int]:
-    """A chore concern is already open and Hub has not stored today's offer."""
+    """A chore concern is open and Hub never stored its offer.
+
+    An offer stored on an earlier day is stored. Sending it again after Denver
+    midnight would use up the new day too (issue #5624).
+    """
     if not isinstance(board, dict) or board.get("offered_day") == today or board.get("refused_day") == today:
         return None
     held = list(getattr(state, "concerns", None) or []) + list(getattr(state, "waiting", None) or [])
     for concern in held:
         number = issue_number(getattr(concern, "event_ref", None))
-        if number is not None:
-            return number
+        if number is None:
+            continue
+        if offer_is_stored(str(getattr(concern, "concern_id", "")), number, board.get("offered_day")):
+            return None
+        return number
     return None
 
 

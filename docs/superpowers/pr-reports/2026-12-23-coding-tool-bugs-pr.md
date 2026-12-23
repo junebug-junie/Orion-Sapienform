@@ -106,6 +106,14 @@ Coding-agent scripts and hooks, the post-pull deploy scripts, the PR field-note 
 Each ticket and each review finding with code has a test that was seen to fail with the old code put back, and passes now. The gap warning's added wording was not tried that way. A few guard tests pass on both: plain `--help` still needs no token, and a stray file with nothing to deploy stops nothing.
 
 ```text
+After Orion's first review, with origin/main of 2026-12-23 05:34Z merged:
+root: deploy_permission_gate, orion_session_thread_hooks, check_rebuild_log, sql_migration_drift_gate,
+      rebuild_services_from_git_diff      518 passed, 1 failed (it pinned a text this change rewords; fixed, passes below)
+root: check_rebuild_log, deploy_permission_gate, rebuild_deployed_head_catchup, gh_shim,
+      check_service_env_compose_parity, agents_wiki, no_personal_terms                  373 passed
+services/orion-durable-runs: test_pr_field_note_poll, test_pr_field_note_graph            44 passed
+services/orion-hub: session_threads_core, session_pr_backfill, session_roundup*           281 passed, 89 skipped
+
 After merging origin/main (eddac351c):
 root: check_rebuild_log, rebuild_services_from_git_diff, rebuild_deployed_head_catchup, orion_session_thread_hooks,
       gh_shim, check_service_env_compose_parity, agents_wiki, no_personal_terms        417 passed
@@ -161,6 +169,15 @@ The code-review skill ran in a subagent.
 - Finding: some quoted `!override` text crashed the parity check.
   - Fix: the text is read as text.
   - Evidence: `test_compose_merge_tags_are_read_not_a_crash`
+- Finding (Orion's review, question 8): `git merge -m -h <branch>` passed the deploy permission check. So did `--base -h` on the rebuild script and `docker compose --profile --dry-run up`.
+  - Fix: the same "right after a flag" rule in `deploy_permission_gate.py`.
+  - Evidence: six new cases in `test_deploy_permission_gate.py`; all six fail on the old code.
+- Finding (question 6): files GitHub's list left out were counted as code, design specs included.
+  - Fix: they are named beside the count, not in it.
+  - Evidence: `test_a_file_list_that_stays_short_says_how_many_are_missing`
+- Finding (questions 3 and 5): the session report was tested on hand-written lines only.
+  - Fix: it now also reads lines the real scripts write, and the real `--json` output of the migration check.
+  - Evidence: `test_the_session_report_reads_the_lines_the_real_scripts_write`, `test_the_session_start_report_reads_the_real_json_output`
 - Not changed: Hub's own backfill reads at most 300 files. No recent pull request is near that.
 
 ## Restart required
@@ -182,6 +199,12 @@ cd /mnt/scripts/Orion-Sapienform && git pull --ff-only
 - Severity: low
 - Concern: one migration step that could not reach the database (`exit_2`) still needs two in a row before session start reports it, unless a stopped pull came before it.
 - Mitigation: the deploy gate still refuses the services that need the migration.
+- Severity: low
+- Concern: the session-start reports reach someone only when a coding session starts. Nothing pushes them.
+- Mitigation: whoever runs the pull sees the stop in their terminal.
+- Severity: low
+- Concern: `git pull --no-rebase --dry-run` now needs Juniper's yes, because the dry run follows a flag.
+- Mitigation: put `--dry-run` first.
 - `.agents/wiki/deployments.md` does not describe the new stop or reports yet. Another branch is changing the wiki, so it was left alone.
 
 ## PR link

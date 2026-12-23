@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -74,6 +75,7 @@ def test_gather_self_now_merges_corrections_tracks_shown_ids_and_detects_split(t
     assert mat.last_refusal_note == "Prior draft needed a cite."
     assert mat.origin_text == "Origin text."
     assert mat.charter_titles == ("Article 1 — Voice", "Article 11 — Refusal")
+    assert mat.charter_sha256 == hashlib.sha256(charter.read_bytes()).hexdigest()
     # Day correction (Dec 18) sorted ahead of memory correction (Dec 17).
     assert len(mat.corrections) == 2
     assert mat.corrections[0].cite == "orion_day_correction:22222222-2222-2222-2222-222222222222"
@@ -115,6 +117,7 @@ def test_gather_self_now_clears_split_disclaimer_once_change_note_exists(tmp_pat
     assert mat.previous_reaffirmed_day == "2026-12-18"
     assert mat.previous_reaffirmed_count == 2
     assert "charter" in mat.unreadable
+    assert mat.charter_sha256 == ""
     assert "orion_day_correction" in mat.unreadable.get("corrections", "")
 
 

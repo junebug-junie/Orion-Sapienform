@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+from datetime import datetime
 from importlib import util
 from pathlib import Path
 
@@ -69,7 +70,7 @@ def test_handoff_eval_reports_rework_per_kind(tmp_path):
     assert "design prompts=4 context_tokens=None share=0.2 of None successor=s3 before_first_edit=none" in text
     assert "successor=s5-gone before_first_edit=no transcript" in text
     summary = json.loads(text[text.index("{"):])
-    assert summary["build"] == {"handoffs": 2, "with_transcript": 2, "mean_prompts": 6.5, "with_context_tokens": 0, "mean_context_share": 0.465,
+    assert summary["build"] == {"handoffs": 2, "with_transcript": 2, "mean_prompts": 6.5, "with_context_tokens": 0, "mean_context_tokens": None, "mean_context_share": 0.465,
                                 "mean_before_first_edit": 1.0, "median_before_first_edit": 1.0, "never_edited": 0}
     assert summary["design"]["handoffs"] == 2 and summary["design"]["never_edited"] == 1
     assert summary["design"]["mean_before_first_edit"] is None
@@ -101,5 +102,78 @@ def test_untold_compactions_counts_only_automatic_ones_with_no_note_first(tmp_pa
     for name, recs in sessions.items():
         (folder / f"{name}.jsonl").write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in recs))
     out = io.StringIO()
-    assert _eval().main(["--projects", str(tmp_path), "--compactions-since", "2026-12-16T00:00:00Z"], out=out) == 0
-    assert json.loads(out.getvalue()) == {"compactions": 3, "sessions": 2, "untold": 1, "untold_sessions": 1}
+    assert _eval().main(["--state", str(tmp_path / "state"), "--projects", str(tmp_path),
+                         "--compactions-since", "2026-12-16T00:00:00Z"], out=out) == 0
+    got = json.loads(out.getvalue())
+    assert {k: got[k] for k in ("compactions", "sessions", "untold", "untold_sessions")} == {
+        "compactions": 3, "sessions": 2, "untold": 1, "untold_sessions": 1}
+
+
+def _compactions(tmp_path, sessions, handoffs=(), limit="160_000"):
+    """Write transcripts (each session started in a checkout with this limit), run the eval, return (lines, summary)."""
+    home = tmp_path / "Orion-Sapienform-foo"
+    (home / "orion/dev_universe/control").mkdir(parents=True)
+    if limit:
+        (home / "orion/dev_universe/control/budget.py").write_text(f"X = 1\nCONTEXT_LIMIT_TOKENS = {limit}\n")
+    folder = tmp_path / "projects" / "-mnt-scripts-Orion-Sapienform-foo"
+    folder.mkdir(parents=True)
+    for name, recs in sessions.items():
+        recs = [{"type": "mode", "cwd": str(home)}, *recs]
+        (folder / f"{name}.jsonl").write_text("".join(json.dumps(r, separators=(",", ":")) + "\n" for r in recs))
+    log = EventLog(tmp_path / "state")
+    for sid, at in handoffs:
+        log.append("handoff", actor=f"session:{sid}", authority_class="coordinate", from_session=sid,
+                   at=datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp())
+    out = io.StringIO()
+    assert _eval().main(["--state", str(tmp_path / "state"), "--projects", str(tmp_path / "projects"),
+                         "--compactions-since", "2026-12-16T00:00:00Z", "--list"], out=out) == 0
+    *lines, last = out.getvalue().splitlines()
+    return lines, json.loads(last)
+
+
+def _compact(at, tokens=None):
+    meta = {"trigger": "auto", **({"preTokens": tokens} if tokens else {})}
+    return {"type": "system", "subtype": "compact_boundary", "timestamp": at, "entrypoint": "cli", "compactMetadata": meta}
+
+
+def _note(reason):
+    return {"type": "attachment", "attachment": {"type": "hook_additional_context", "content": [f"[Claude universe handoff] ({reason})"]}}
+
+
+T1, T54 = "2026-12-16T01:00:00Z", "2026-12-16T01:54:00Z"
+DONE = {"type": "assistant", "timestamp": T1, "message": {"stop_reason": "end_turn", "content": [{"type": "text", "text": "x"}]}}
+CALL = {"type": "assistant", "timestamp": T1, "message": {"stop_reason": "tool_use", "content": [{"type": "tool_use", "name": "Bash"}]}}
+
+
+def test_missed_idle_counts_only_a_lost_handoff_that_no_note_could_reach(tmp_path):
+    """Orion review of PR #5720."""
+    lines, got = _compactions(tmp_path, {
+        "missed": [DONE, _compact(T54, 210_000)],
+        "gone": [DONE, _compact(T54, 210_000)],  # it had handed off: nothing lost
+        "over": [DONE, _compact(T54, 300_000)],  # past the limit: the hook should have spoken
+        "build": [CALL, _compact(T54, 210_000)],  # a long silent tool run is work
+        "typed": [_note("prompt 7 of a build budget of 7"), DONE, _compact(T54, 210_000)],
+    }, handoffs=[("gone", "2026-12-16T01:30:00Z")], limit="250_000")
+    assert (got["untold"], got["missed_idle"], got["missed_idle_unknown"]) == (4, 1, 0)
+    assert (got["told_by_prompts_only"], got["told_by_context"]) == (1, 0)
+    assert all("limit=250000" in x for x in lines)
+    assert any("busy minutes=54.0 line_before=assistant:tool_use" in x for x in lines)
+
+
+def test_a_compaction_is_judged_by_its_own_checkouts_limit(tmp_path):
+    _, got = _compactions(tmp_path, {"old": [DONE, _compact(T54, 210_000)]}, limit="160_000")
+    assert (got["untold"], got["missed_idle"]) == (1, 0)
+
+
+def test_what_cannot_be_judged_is_counted_not_dropped(tmp_path):
+    _, got = _compactions(tmp_path, {"a": [DONE, _compact(T54, 210_000)], "b": [DONE, _compact(T54)],
+                                     "c": [_compact(T54, 210_000)]}, limit=None)
+    assert (got["missed_idle"], got["missed_idle_unknown"], got["no_tokens"], got["state_unknown"]) == (0, 2, 1, 1)
+
+
+def test_a_told_session_that_compacts_while_working_ran_out_of_room(tmp_path):
+    note = _note("context at 251,000 tokens, limit 250,000")
+    _, got = _compactions(tmp_path, {"ran_out": [note, CALL, _compact("2026-12-16T01:00:02Z", 367_000)],
+                                     "handed": [note, CALL, _compact("2026-12-16T01:00:02Z", 367_000)]},
+                          handoffs=[("handed", T1)], limit="250_000")
+    assert (got["told_by_context"], got["told_but_ran_out"], got["untold"]) == (2, 1, 0)

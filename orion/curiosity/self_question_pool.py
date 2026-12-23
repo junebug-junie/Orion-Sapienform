@@ -50,6 +50,18 @@ UPSERT_ASK_SQL = (
     "words_by = COALESCE(curiosity_self_questions.words_by, EXCLUDED.words_by)"
 )
 
+# A picked question that could not start (issue #5682). The ask is not recorded: the sitting did not happen,
+# so ask_count and last_asked_at stay as they are.
+UPSERT_SKIP_SQL = (
+    "INSERT INTO curiosity_self_questions "
+    "(question_id, text, family, pinned, minted_by, status, words_by, last_skip_at, last_skip_reason, skip_count) "
+    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 1) "
+    "ON CONFLICT (question_id) DO UPDATE SET "
+    "last_skip_at = EXCLUDED.last_skip_at, "
+    "last_skip_reason = EXCLUDED.last_skip_reason, "
+    "skip_count = COALESCE(curiosity_self_questions.skip_count, 0) + 1"
+)
+
 # A sitting's mint. A new row is held at the door. A re-mint of an existing Orion row is held again
 # when its text changed (new words are unjudged words) or when it predates the door; a demoted row
 # stays demoted (its own sitting already answered it as plumbing).

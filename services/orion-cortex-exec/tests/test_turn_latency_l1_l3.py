@@ -56,7 +56,7 @@ SOURCE = ServiceRef(name="test", node="test", version="1.0")
 
 @pytest.mark.parametrize(
     "verb",
-    FINALIZE_VERBS + ("introspect_spark", "memory_graph_suggest", "graph_compression_summarize"),
+    FINALIZE_VERBS + ("introspect_spark", "memory_graph_suggest", "graph_compression_summarize", "explore_next_step"),
 )
 def test_skip_helper_covers_finalize_and_repair_verbs(verb: str) -> None:
     assert verb in BRAIN_REPLY_CONTEXT_SKIP_VERBS

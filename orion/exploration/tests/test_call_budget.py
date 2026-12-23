@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 from contextlib import contextmanager
@@ -45,6 +46,7 @@ from orion.exploration.call_budget import (
     REASON_EXPLORATION_SHARE_EXHAUSTED,
     REASON_EXPLORATION_SHARE_ZERO,
     REASON_ORPHANED,
+    REASON_HELD_TOO_LONG,
     REASON_SWEPT_SENT,
     REFUND_CALL_SQL,
     REFUSAL_REASONS,
@@ -68,6 +70,12 @@ from orion.exploration.call_budget import (
 
 REPO = Path(__file__).resolve().parents[3]
 DENVER = ZoneInfo("America/Denver")
+_WORK = itertools.count(1)
+
+
+def new_work() -> str:
+    """A ``caller_ref`` nobody used before: each ask is its own piece of work."""
+    return f"test:{next(_WORK)}"
 
 
 def _denver(year: int, month: int, day: int, hour: int, minute: int = 0, second: int = 0) -> datetime:
@@ -115,7 +123,7 @@ def test_counted_vs_non_counted_uses() -> None:
     now = _denver(2026, 12, 20, 22, 0)
     for excluded in NON_COUNTED_USES:
         with pytest.raises(ValueError, match="use_kind"):
-            budget.reserve_call(excluded, band=2, now=now)
+            budget.reserve_call(excluded, band=2, now=now, caller_ref=new_work())
 
 
 @pytest.mark.parametrize(
@@ -139,16 +147,16 @@ def test_default_zero_exploration_share_blocks_explorers_and_investigations_but_
     budget = InMemoryCallBudget(CallBudgetConfig.from_env({}))
     night = _denver(2026, 12, 20, 22, 0)
 
-    exp = budget.reserve_call("explorer", band=2, now=night)
+    exp = budget.reserve_call("explorer", band=2, now=night, caller_ref=new_work())
     assert exp.allowed is False
     assert exp.reason == REASON_EXPLORATION_SHARE_ZERO
     assert exp.call_ids == ()
 
-    inv = budget.reserve_call("investigation", band=3, now=night)
+    inv = budget.reserve_call("investigation", band=3, now=night, caller_ref=new_work())
     assert inv.allowed is False
     assert inv.reason == REASON_EXPLORATION_SHARE_ZERO
 
-    rep = budget.reserve_call("replicant", band=2, now=night)
+    rep = budget.reserve_call("replicant", band=2, now=night, caller_ref=new_work())
     assert rep.allowed is True
     assert rep.snapshot.total_used_24h == 1
     assert rep.snapshot.replicant_used_24h == 1
@@ -160,26 +168,26 @@ def test_exploration_stops_at_share_120_even_while_replicants_have_calls_left() 
     night = _denver(2026, 12, 20, 21, 0)
 
     for _ in range(80):
-        res = budget.reserve_call("explorer", band=2, now=night)
+        res = budget.reserve_call("explorer", band=2, now=night, caller_ref=new_work())
         assert res.allowed is True
     for _ in range(40):
-        res = budget.reserve_call("investigation", band=3, now=night)
+        res = budget.reserve_call("investigation", band=3, now=night, caller_ref=new_work())
         assert res.allowed is True
 
     # 121st exploration call refused even though 480 total calls remain and bands 2 & 3 have room.
-    blocked_exp = budget.reserve_call("explorer", band=2, now=night)
+    blocked_exp = budget.reserve_call("explorer", band=2, now=night, caller_ref=new_work())
     assert blocked_exp.allowed is False
     assert blocked_exp.reason == REASON_EXPLORATION_SHARE_EXHAUSTED
     assert blocked_exp.snapshot.exploration_used_24h == 120
     assert blocked_exp.snapshot.exploration_remaining_24h == 0
     assert blocked_exp.snapshot.total_remaining_24h == 480
 
-    blocked_inv = budget.reserve_call("investigation", band=3, now=night)
+    blocked_inv = budget.reserve_call("investigation", band=3, now=night, caller_ref=new_work())
     assert blocked_inv.allowed is False
     assert blocked_inv.reason == REASON_EXPLORATION_SHARE_EXHAUSTED
 
     # Replicants still use the remaining capacity freely.
-    rep = budget.reserve_call("replicant", band=2, now=night)
+    rep = budget.reserve_call("replicant", band=2, now=night, caller_ref=new_work())
     assert rep.allowed is True
     assert rep.snapshot.total_used_24h == 121
 
@@ -191,7 +199,7 @@ def test_unused_exploration_share_stays_available_to_replicants_up_to_600() -> N
     # Replicants use all 600 calls across the four band groups while exploration uses 0.
     for band, limit in ((0, 100), (2, 250), (3, 150), (5, 100)):
         for _ in range(limit):
-            assert budget.reserve_call("replicant", band=band, now=night).allowed is True
+            assert budget.reserve_call("replicant", band=band, now=night, caller_ref=new_work()).allowed is True
 
     snap = budget.snapshot(night)
     assert snap.total_used_24h == 600
@@ -209,33 +217,33 @@ def test_band_limits_enforced_across_shared_groups_0_1_and_4_5() -> None:
 
     # Bands 0 and 1 share a 100-call 24h limit.
     for _ in range(60):
-        assert budget.reserve_call("replicant", band=0, now=night).allowed is True
+        assert budget.reserve_call("replicant", band=0, now=night, caller_ref=new_work()).allowed is True
     for _ in range(40):
-        assert budget.reserve_call("replicant", band=1, now=night).allowed is True
-    blocked_b0 = budget.reserve_call("replicant", band=0, now=night)
-    blocked_b1 = budget.reserve_call("replicant", band=1, now=night)
+        assert budget.reserve_call("replicant", band=1, now=night, caller_ref=new_work()).allowed is True
+    blocked_b0 = budget.reserve_call("replicant", band=0, now=night, caller_ref=new_work())
+    blocked_b1 = budget.reserve_call("replicant", band=1, now=night, caller_ref=new_work())
     assert blocked_b0.allowed is False and blocked_b0.reason == REASON_BAND_LIMIT_EXHAUSTED
     assert blocked_b1.allowed is False and blocked_b1.reason == REASON_BAND_LIMIT_EXHAUSTED
 
     # Band 2 limit = 250.
     for _ in range(250):
-        assert budget.reserve_call("replicant", band=2, now=night).allowed is True
-    blocked_b2 = budget.reserve_call("replicant", band=2, now=night)
+        assert budget.reserve_call("replicant", band=2, now=night, caller_ref=new_work()).allowed is True
+    blocked_b2 = budget.reserve_call("replicant", band=2, now=night, caller_ref=new_work())
     assert blocked_b2.allowed is False and blocked_b2.reason == REASON_BAND_LIMIT_EXHAUSTED
 
     # Band 3 limit = 150.
     for _ in range(150):
-        assert budget.reserve_call("replicant", band=3, now=night).allowed is True
-    blocked_b3 = budget.reserve_call("replicant", band=3, now=night)
+        assert budget.reserve_call("replicant", band=3, now=night, caller_ref=new_work()).allowed is True
+    blocked_b3 = budget.reserve_call("replicant", band=3, now=night, caller_ref=new_work())
     assert blocked_b3.allowed is False and blocked_b3.reason == REASON_BAND_LIMIT_EXHAUSTED
 
     # Bands 4 and 5 share a 100-call 24h limit.
     for _ in range(50):
-        assert budget.reserve_call("replicant", band=4, now=night).allowed is True
+        assert budget.reserve_call("replicant", band=4, now=night, caller_ref=new_work()).allowed is True
     for _ in range(50):
-        assert budget.reserve_call("replicant", band=5, now=night).allowed is True
-    blocked_b4 = budget.reserve_call("replicant", band=4, now=night)
-    blocked_b5 = budget.reserve_call("replicant", band=5, now=night)
+        assert budget.reserve_call("replicant", band=5, now=night, caller_ref=new_work()).allowed is True
+    blocked_b4 = budget.reserve_call("replicant", band=4, now=night, caller_ref=new_work())
+    blocked_b5 = budget.reserve_call("replicant", band=5, now=night, caller_ref=new_work())
     assert blocked_b4.allowed is False and blocked_b4.reason == REASON_BAND_LIMIT_EXHAUSTED
     assert blocked_b5.allowed is False and blocked_b5.reason == REASON_BAND_LIMIT_EXHAUSTED
 
@@ -251,18 +259,19 @@ def test_rolling_24h_total_ceiling_600_and_exact_rolling_window_expiry() -> None
     t0 = _denver(2026, 12, 20, 21, 0)
 
     for _ in range(600):
-        assert budget.reserve_call("replicant", band=2, now=t0).allowed is True
+        made = budget.reserve_call("replicant", band=2, now=t0, caller_ref=new_work())
+        assert made.allowed is True and budget.mark_consumed(made.call_id, t0) is True
 
     # At t0 + 23h 59m 59s, still full (no midnight reset). Check band 3 (0 used in band 3) so
     # the 600 daily total ceiling itself is what refuses, not band 2's limit.
     almost_24h = t0 + timedelta(hours=23, minutes=59, seconds=59)
-    blocked = budget.reserve_call("replicant", band=3, now=almost_24h)
+    blocked = budget.reserve_call("replicant", band=3, now=almost_24h, caller_ref=new_work())
     assert blocked.allowed is False
     assert blocked.reason == REASON_DAILY_TOTAL_EXHAUSTED
 
     # Exactly 24h later, the t0 calls roll out of the rolling 24h window.
     at_24h = t0 + timedelta(hours=24)
-    allowed = budget.reserve_call("replicant", band=3, now=at_24h)
+    allowed = budget.reserve_call("replicant", band=3, now=at_24h, caller_ref=new_work())
     assert allowed.allowed is True
     assert allowed.snapshot.total_used_24h == 1
 
@@ -300,11 +309,11 @@ def test_daytime_hourly_cap_is_15_and_night_is_uncapped() -> None:
 
     for idx in range(DAYTIME_HOURLY_LIMIT):
         use = "explorer" if idx < 5 else "replicant"
-        res = budget.reserve_call(use, band=2, now=daytime)
+        res = budget.reserve_call(use, band=2, now=daytime, caller_ref=new_work())
         assert res.allowed is True
 
     # 16th call in the same Denver daytime hour is refused across all uses.
-    blocked = budget.reserve_call("replicant", band=2, now=daytime + timedelta(minutes=59))
+    blocked = budget.reserve_call("replicant", band=2, now=daytime + timedelta(minutes=59), caller_ref=new_work())
     assert blocked.allowed is False
     assert blocked.reason == REASON_DAYTIME_HOURLY_EXHAUSTED
     assert blocked.snapshot.hourly_used_1h == 15
@@ -312,7 +321,7 @@ def test_daytime_hourly_cap_is_15_and_night_is_uncapped() -> None:
 
     # Once 1 hour rolls past, the daytime hour opens again.
     next_hour = daytime + timedelta(hours=1)
-    reopened = budget.reserve_call("replicant", band=2, now=next_hour)
+    reopened = budget.reserve_call("replicant", band=2, now=next_hour, caller_ref=new_work())
     assert reopened.allowed is True
     assert reopened.snapshot.hourly_used_1h == 1
     assert reopened.snapshot.hourly_remaining_1h == 14
@@ -320,7 +329,7 @@ def test_daytime_hourly_cap_is_15_and_night_is_uncapped() -> None:
     # At 19:00 Denver (night), more than 15 calls in one hour are allowed.
     night = _denver(2026, 12, 20, 19, 0)
     for _ in range(30):
-        res = budget.reserve_call("replicant", band=2, now=night)
+        res = budget.reserve_call("replicant", band=2, now=night, caller_ref=new_work())
         assert res.allowed is True
     assert budget.snapshot(night).is_daytime_denver is False
     assert budget.snapshot(night).hourly_remaining_1h is None
@@ -335,12 +344,12 @@ def test_refund_releases_24h_share_band_and_hourly_quota_while_consumed_stays_co
 
     # Fill the daytime hourly cap with 14 replicant calls + 1 explorer call.
     for _ in range(14):
-        assert budget.reserve_call("replicant", band=2, now=daytime).allowed is True
-    exp = budget.reserve_call("explorer", band=2, now=daytime)
+        assert budget.reserve_call("replicant", band=2, now=daytime, caller_ref=new_work()).allowed is True
+    exp = budget.reserve_call("explorer", band=2, now=daytime, caller_ref=new_work())
     assert exp.allowed is True and exp.call_id is not None
 
     # Hour is now full.
-    assert budget.reserve_call("replicant", band=2, now=daytime).reason == REASON_DAYTIME_HOURLY_EXHAUSTED
+    assert budget.reserve_call("replicant", band=2, now=daytime, caller_ref=new_work()).reason == REASON_DAYTIME_HOURLY_EXHAUSTED
 
     # The explorer call never reached a model -> refund it.
     assert budget.refund_call(exp.call_id, daytime + timedelta(seconds=5), reason="gpu_pool_denied") is True
@@ -358,7 +367,7 @@ def test_refund_releases_24h_share_band_and_hourly_quota_while_consumed_stays_co
     assert snap.hourly_remaining_1h == 1
 
     # Now a new call fits in the refunded slot, reaches a model (consumed), and cannot be refunded even if it errored.
-    new_call = budget.reserve_call("explorer", band=2, now=daytime + timedelta(seconds=15))
+    new_call = budget.reserve_call("explorer", band=2, now=daytime + timedelta(seconds=15), caller_ref=new_work())
     assert new_call.allowed is True and new_call.call_id is not None
     assert budget.mark_consumed(new_call.call_id, daytime + timedelta(seconds=16)) is True
     assert budget.refund_call(new_call.call_id, daytime + timedelta(seconds=17), reason="model_error") is False
@@ -371,11 +380,11 @@ def test_planned_investigation_reserves_24h_up_front_and_claims_hourly_one_call_
 
     # 13 calls already used in the current daytime hour.
     for _ in range(13):
-        assert budget.reserve_call("replicant", band=2, now=daytime).allowed is True
+        assert budget.reserve_call("replicant", band=2, now=daytime, caller_ref=new_work()).allowed is True
 
     # Investigation reserves 10 planned calls in band 3 up front against 24h/band/share (does not take hourly slots yet).
     plan = budget.reserve_planned_calls(
-        "investigation", band=3, count=10, now=daytime, caller_ref="work-inv-1"
+        "investigation", band=3, count=10, now=daytime, caller_ref="run:work-inv-1"
     )
     assert plan.allowed is True
     assert len(plan.call_ids) == 10
@@ -418,7 +427,7 @@ def test_ten_calls_inside_one_gpu_hold_count_as_ten() -> None:
             "investigation",
             band=3,
             now=night + timedelta(seconds=idx),
-            caller_ref="inv-hold-batch",
+            caller_ref="run:inv-hold-batch",
             gpu_lease_id=shared_lease_id,
         )
         assert res.allowed is True and res.call_id is not None
@@ -481,7 +490,11 @@ class _FakePostgresConn:
             hour_cutoff = p["hour_cutoff"]
             active_day = [
                 r for r in self.rows.values()
-                if r["status"] != "refunded" and day_cutoff < r["reserved_at"] <= now
+                if r["reserved_at"] <= now
+                and (
+                    r["status"] == "reserved"
+                    or (r["status"] == "consumed" and (r["reserved_at"] > day_cutoff or r["consumed_at"] > day_cutoff))
+                )
             ]
             active_hour = [
                 r for r in self.rows.values()
@@ -716,7 +729,7 @@ def test_postgres_call_budget_takes_advisory_lock_and_enforces_reserve_claim_con
         band=3,
         count=10,
         now=daytime,
-        caller_ref="inv-pg-1",
+        caller_ref="run:inv-pg-1",
         gpu_lease_id="lease-pg-1",
     )
     assert batch.allowed is True
@@ -751,7 +764,7 @@ def test_postgres_call_budget_takes_advisory_lock_and_enforces_reserve_claim_con
     }
 
     # Immediate reserve_call records gpu_lease_id, exploration_share_at_reserve, and takes advisory lock.
-    single = store.reserve_call("replicant", band=2, now=daytime + timedelta(seconds=35), gpu_lease_id="lease-pg-2")
+    single = store.reserve_call("replicant", band=2, now=daytime + timedelta(seconds=35), gpu_lease_id="lease-pg-2", caller_ref=new_work())
     assert single.allowed is True and single.call_id is not None
     assert conn.rows[single.call_id]["gpu_lease_id"] == "lease-pg-2"
     assert conn.rows[single.call_id]["exploration_share_at_reserve"] == 120
@@ -768,14 +781,14 @@ def test_reserved_model_call_guard_consumes_on_model_outcome_and_refunds_on_pre_
     t0 = _denver(2026, 12, 20, 14, 0)
 
     # 1. Normal completion -> consumed on exit.
-    with reserved_model_call(store, "explorer", band=2, now=t0, caller_ref="exp-ok") as guard:
+    with reserved_model_call(store, "explorer", band=2, now=t0, caller_ref="run:exp-ok") as guard:
         assert guard.allowed is True and guard.call_id is not None
         assert guard.record_gateway_outcome({"choices": [{"text": "ok"}]}, served_by="circe:agent") is True
     assert guard.settled is True and guard.outcome == "consumed"
     assert store.snapshot(t0 + timedelta(seconds=1)).total_used_24h == 1
 
     # 2. Pre-model gateway error -> refunded with clear reason, quota released.
-    with reserved_model_call(store, "explorer", band=2, now=t0 + timedelta(seconds=2), caller_ref="exp-pre") as guard2:
+    with reserved_model_call(store, "explorer", band=2, now=t0 + timedelta(seconds=2), caller_ref="run:exp-pre") as guard2:
         assert guard2.allowed is True and guard2.call_id is not None
         reached = guard2.record_gateway_outcome(
             {"error": "gpu_pool_unavailable", "details": {"reason": "deadline"}},
@@ -789,7 +802,7 @@ def test_reserved_model_call_guard_consumes_on_model_outcome_and_refunds_on_pre_
     # 3. Caller exception BEFORE reaching a model -> refunded, exception propagates, no leaked reserved row.
     with pytest.raises(RuntimeError, match="dispatch boom"):
         with reserved_model_call(
-            store, "explorer", band=2, now=t0 + timedelta(seconds=4), caller_ref="exp-crash"
+            store, "explorer", band=2, now=t0 + timedelta(seconds=4), caller_ref="run:exp-crash"
         ) as guard3:
             assert guard3.allowed is True and guard3.call_id is not None
             raise RuntimeError("dispatch boom")
@@ -807,7 +820,7 @@ def test_reserved_model_call_guard_consumes_on_model_outcome_and_refunds_on_pre_
     # 4. Caller exception AFTER reaching a model -> still consumed (stays counted), exception propagates.
     with pytest.raises(ValueError, match="bad json"):
         with reserved_model_call(
-            store, "explorer", band=2, now=t0 + timedelta(seconds=6), caller_ref="exp-post-crash"
+            store, "explorer", band=2, now=t0 + timedelta(seconds=6), caller_ref="run:exp-post-crash"
         ) as guard4:
             assert guard4.allowed is True and guard4.call_id is not None
             guard4.confirm_reached_model()
@@ -816,7 +829,7 @@ def test_reserved_model_call_guard_consumes_on_model_outcome_and_refunds_on_pre_
     assert store.snapshot(t0 + timedelta(seconds=7)).total_used_24h == 2
 
     # 5. Early exit without calling a model -> refunded with not_reached_model.
-    with reserved_model_call(store, "explorer", band=2, now=t0 + timedelta(seconds=8)) as guard5:
+    with reserved_model_call(store, "explorer", band=2, now=t0 + timedelta(seconds=8), caller_ref=new_work()) as guard5:
         assert guard5.allowed is True
     assert guard5.settled is True and guard5.outcome == "refunded"
     assert guard5.refund_reason == "not_reached_model"
@@ -829,7 +842,7 @@ def test_reserved_model_call_guard_handles_refused_reservation_and_planned_guard
     t0 = _denver(2026, 12, 20, 14, 0)
 
     # Refused reservation: guard.allowed is False, __exit__ is a clean no-op.
-    with reserved_model_call(store, "explorer", band=2, now=t0) as guard:
+    with reserved_model_call(store, "explorer", band=2, now=t0, caller_ref=new_work()) as guard:
         assert guard.allowed is False
         assert guard.call_id is None
         assert guard.reservation is not None
@@ -837,7 +850,7 @@ def test_reserved_model_call_guard_handles_refused_reservation_and_planned_guard
     assert guard.settled is False and guard.outcome is None
 
     # Planned call wrapped via guard_reserved_call settles cleanly on post-grant timeout.
-    plan = store.reserve_planned_calls("replicant", band=2, count=1, now=t0, caller_ref="rep-plan")
+    plan = store.reserve_planned_calls("replicant", band=2, count=1, now=t0, caller_ref="run:rep-plan")
     assert plan.allowed is True
     cid = plan.call_ids[0]
     assert store.claim_hourly_slot(cid, t0 + timedelta(seconds=1)).allowed is True
@@ -861,11 +874,11 @@ def test_swept_call_that_later_reaches_a_model_is_counted_again(backend: str) ->
     store, conn = _make_store(backend, CallBudgetConfig(exploration_share=1))
     t0 = _denver(2026, 12, 20, 14, 0)
     swept_at = t0 + timedelta(seconds=DEFAULT_HOURLY_STALE_AFTER_SEC)
-    with reserved_model_call(store, "explorer", band=2, now=t0) as guard:
+    with reserved_model_call(store, "explorer", band=2, now=t0, caller_ref=new_work()) as guard:
         assert guard.call_id is not None
         assert store.sweep_orphaned_reservations(swept_at).refunded_call_ids == (guard.call_id,)
         # The freed slot is taken by a second call while the first caller is still waiting.
-        second = store.reserve_call("explorer", band=2, now=swept_at)
+        second = store.reserve_call("explorer", band=2, now=swept_at, caller_ref=new_work())
         assert second.allowed is True and second.call_id is not None
         guard.confirm_reached_model()
     assert guard.outcome == "consumed"
@@ -874,7 +887,7 @@ def test_swept_call_that_later_reaches_a_model_is_counted_again(backend: str) ->
     assert (row["status"], row["refund_reason"], row["refunded_at"]) == ("consumed", REASON_ORPHANED, swept_at)
     snap = store.snapshot(swept_at + timedelta(seconds=1))
     assert snap.exploration_used_24h == 2 and snap.exploration_remaining_24h == 0
-    assert store.reserve_call("explorer", band=2, now=swept_at + timedelta(seconds=2)).reason == (
+    assert store.reserve_call("explorer", band=2, now=swept_at + timedelta(seconds=2), caller_ref=new_work()).reason == (
         REASON_EXPLORATION_SHARE_EXHAUSTED
     )
     # Only the sweeper's guess is reversible: a caller's own refund stays final.
@@ -890,7 +903,7 @@ def test_model_call_that_skipped_its_hourly_claim_is_still_counted(backend: str)
     plan = store.reserve_planned_calls("replicant", band=2, count=1, now=t0, plan_batch_id="dead")
     cid = plan.call_ids[0]
     for i in range(15):
-        assert store.reserve_call("replicant", band=3, now=t0 + timedelta(seconds=i)).allowed is True
+        assert store.reserve_call("replicant", band=3, now=t0 + timedelta(seconds=i), caller_ref=new_work()).allowed is True
     at = t0 + timedelta(minutes=5)
     assert store.sweep_orphaned_reservations(at, live_plan_ids=[]).refunded_call_ids == (cid,)
     claim = store.claim_hourly_slot(cid, at)
@@ -901,7 +914,7 @@ def test_model_call_that_skipped_its_hourly_claim_is_still_counted(backend: str)
     assert store.mark_consumed(cid, at) is True
     snap = store.snapshot(at)
     assert snap.hourly_used_1h == 16 and snap.hourly_remaining_1h == 0
-    denied = store.reserve_call("replicant", band=3, now=at)
+    denied = store.reserve_call("replicant", band=3, now=at, caller_ref=new_work())
     assert denied.reason == REASON_DAYTIME_HOURLY_EXHAUSTED
     assert denied.snapshot.refused_24h == 2
 
@@ -922,7 +935,7 @@ def test_guard_reports_already_settled_and_warns_if_sweeper_refunded_while_calle
     store = InMemoryCallBudget(CallBudgetConfig(exploration_share=60))
     t0 = _denver(2026, 12, 20, 14, 0)
     with caplog.at_level("WARNING", logger="orion.exploration.call_budget"):
-        with reserved_model_call(store, "explorer", band=2, now=t0) as guard:
+        with reserved_model_call(store, "explorer", band=2, now=t0, caller_ref=new_work()) as guard:
             assert guard.allowed is True and guard.call_id is not None
             # Sweeper runs after 31 minutes while the caller is hung.
             swept = store.sweep_orphaned_reservations(t0 + timedelta(seconds=DEFAULT_HOURLY_STALE_AFTER_SEC))
@@ -951,7 +964,7 @@ def test_orphan_sweeper_full_lifecycle_crash_restores_all_quotas(
 
     # Fill 14 replicant slots (consumed) + 1 explorer slot that simulates a caller crash (stays reserved).
     for idx in range(14):
-        r = store.reserve_call("replicant", band=2, now=t0 + timedelta(seconds=idx))
+        r = store.reserve_call("replicant", band=2, now=t0 + timedelta(seconds=idx), caller_ref=new_work())
         assert r.allowed is True and r.call_id is not None
         assert store.mark_consumed(r.call_id, t0 + timedelta(seconds=idx + 1)) is True
 
@@ -987,7 +1000,7 @@ def test_orphan_sweeper_full_lifecycle_crash_restores_all_quotas(
         "model_call_budget_swept_orphans" in rec.message
         and "total_refunded=1" in rec.message
         and "hourly_refunded=1" in rec.message
-        and "reason=orphaned" in rec.message
+        and "held_too_long_refunded=0" in rec.message
         and crashed_id in rec.message
         for rec in caplog.records
     )
@@ -1007,7 +1020,7 @@ def test_orphan_sweeper_full_lifecycle_crash_restores_all_quotas(
     assert restored.hourly_used_1h == 14 and restored.hourly_remaining_1h == 1
 
     # A fresh explorer call immediately succeeds in the restored slot.
-    fresh = store.reserve_call("explorer", band=2, now=at_stale + timedelta(seconds=2))
+    fresh = store.reserve_call("explorer", band=2, now=at_stale + timedelta(seconds=2), caller_ref=new_work())
     assert fresh.allowed is True
 
 
@@ -1076,7 +1089,7 @@ def test_orphan_sweeper_liveness_does_not_sweep_inflight_oneshot_or_null_plan_ro
     t0 = _denver(2026, 12, 20, 10, 0)
 
     # One-shot reserved_model_call stamps hourly_claimed_at=t0 and plan_batch_id=None.
-    with reserved_model_call(store, "explorer", band=2, now=t0, caller_ref="exp-oneshot") as guard:
+    with reserved_model_call(store, "explorer", band=2, now=t0, caller_ref="run:exp-oneshot") as guard:
         assert guard.allowed is True and guard.call_id is not None
         # Even with empty live_plan_ids and an always-False predicate at t0 + 5 min, the one-shot call survives.
         tick = store.sweep_orphaned_reservations(
@@ -1190,7 +1203,7 @@ def test_effective_share_and_counted_not_carded_refusals_across_backends(backend
 
     # Explorer refused under share=0 -> stamps exploration_share_effective=0, records counted-not-carded refusal,
     # and does NOT consume any active quota.
-    r1 = store.reserve_call("explorer", band=2, now=t0 + timedelta(seconds=1), caller_ref="exp-1")
+    r1 = store.reserve_call("explorer", band=2, now=t0 + timedelta(seconds=1), caller_ref="run:exp-1")
     assert r1.allowed is False and r1.reason == REASON_EXPLORATION_SHARE_ZERO
     assert r1.snapshot.exploration_share_effective == 0
     assert r1.snapshot.exploration_share_min_24h == 0
@@ -1202,7 +1215,7 @@ def test_effective_share_and_counted_not_carded_refusals_across_backends(backend
 
     # Planned investigation of 5 calls refused under share=0 -> adds 5 refused calls (+1 refusal event) without
     # consuming active quota.
-    r2 = store.reserve_planned_calls("investigation", band=3, count=5, now=t0 + timedelta(seconds=2), caller_ref="inv-1")
+    r2 = store.reserve_planned_calls("investigation", band=3, count=5, now=t0 + timedelta(seconds=2), caller_ref="run:inv-1")
     assert r2.allowed is False and r2.reason == REASON_EXPLORATION_SHARE_ZERO
     assert r2.snapshot.refused_24h == 6
     assert r2.snapshot.refused_events_24h == 2
@@ -1212,7 +1225,7 @@ def test_effective_share_and_counted_not_carded_refusals_across_backends(backend
     # Flip config to exploration_share=1: subsequent reservation stamps 1, 24h spread shows 0..1 disagreement/change,
     # and 2nd explorer hits share exhausted.
     store.config = CallBudgetConfig(exploration_share=1)
-    ok = store.reserve_call("explorer", band=2, now=t0 + timedelta(seconds=10), caller_ref="exp-2")
+    ok = store.reserve_call("explorer", band=2, now=t0 + timedelta(seconds=10), caller_ref="run:exp-2")
     assert ok.allowed is True
     assert ok.snapshot.exploration_share_effective == 1
     assert ok.snapshot.exploration_share_min_24h == 0
@@ -1221,7 +1234,7 @@ def test_effective_share_and_counted_not_carded_refusals_across_backends(backend
     assert ok.snapshot.refused_24h == 6
     assert ok.snapshot.refused_events_24h == 2
 
-    r3 = store.reserve_call("explorer", band=2, now=t0 + timedelta(seconds=11), caller_ref="exp-3")
+    r3 = store.reserve_call("explorer", band=2, now=t0 + timedelta(seconds=11), caller_ref="run:exp-3")
     assert r3.allowed is False and r3.reason == REASON_EXPLORATION_SHARE_EXHAUSTED
     assert r3.snapshot.exploration_share_effective == 1
     assert r3.snapshot.exploration_share_min_24h == 0
@@ -1307,7 +1320,7 @@ def test_sql_migration_v1_and_v2_are_additive_idempotent_and_pass_drift_gate() -
     assert check is not None
     assert set(re.findall(r"'(\w+)'", check.group(1))) == REFUSAL_REASONS
     in_code = {v for k, v in vars(call_budget).items() if k.startswith("REASON_")}
-    assert in_code - {REASON_ORPHANED, REASON_SWEPT_SENT} == REFUSAL_REASONS
+    assert in_code - {REASON_ORPHANED, REASON_HELD_TOO_LONG, REASON_SWEPT_SENT} == REFUSAL_REASONS
     assert "GRANT " not in sql_v2
     assert "CREATE OR REPLACE VIEW" not in sql_v2
 
@@ -1322,6 +1335,71 @@ def test_sql_migration_v3_adds_the_work_columns_and_is_safe_to_auto_apply() -> N
     assert "GRANT " not in sql_v3
 
 
+def test_sql_migration_v4_indexes_consumed_at_and_is_safe_to_auto_apply() -> None:
+    sql_v4 = (REPO / "services/orion-sql-db/manual_migration_model_call_budget_v4.sql").read_text(encoding="utf-8")
+    assert drift.auto_apply_refusals(sql_v4, {"model_call_budget_event", "model_call_budget_refusal"}) == []
+    rb4 = drift.parse_required_by(sql_v4)
+    assert rb4 is not None and rb4.errors == [] and rb4.services == ("orion-durable-runs",)
+
+
+# --- Issue #5676: a call held longer than 24 hours ----------------------------------------------------------------------
+
+
+def _check_a_call_held_past_24_hours(store: Any, now: datetime) -> None:
+    """Planned 25 h ago: counts while held, counts for 24 h from the send, and goes back at the maximum hold."""
+    before = store.snapshot(now)
+    sent, waiting, late = store.reserve_planned_calls(
+        "investigation", band=3, count=3, now=now - timedelta(hours=25), plan_batch_id="held-run"
+    ).call_ids
+
+    def used(at: datetime) -> tuple[int, int, int]:
+        s = store.snapshot(at)
+        return (
+            s.total_used_24h - before.total_used_24h,
+            s.exploration_used_24h - before.exploration_used_24h,
+            s.band_used_24h["band_3"] - before.band_used_24h["band_3"],
+        )
+
+    assert used(now) == (3, 3, 3)
+    assert store.claim_hourly_slot(sent, now).allowed and store.mark_dispatched(sent, now)
+    assert store.mark_consumed(sent, now) is True
+    assert used(now) == (3, 3, 3)
+
+    # The run is live, so under 24 h of hold nothing goes back; past it only the unsent calls do.
+    fresh = store.reserve_planned_calls(
+        "investigation", band=3, count=1, now=now - timedelta(hours=23, minutes=59), plan_batch_id="held-run"
+    ).call_ids
+    swept = store.sweep_orphaned_reservations(now, live_plan_ids={"held-run"})
+    assert sorted(swept.refunded_call_ids) == sorted((waiting, late))
+    assert (swept.held_too_long_refunded, swept.unclaimed_refunded, swept.hourly_refunded) == (2, 0, 0)
+    assert used(now) == (2, 2, 2)
+    assert store.claim_hourly_slot(waiting, now).reason == REASON_CALL_SWEPT
+    # A caller that skipped the claim and did reach a model is still counted.
+    assert store.mark_consumed(late, now) is True
+    assert used(now) == (3, 3, 3)
+
+    assert store.refund_calls(fresh, now) == 1
+    assert used(now + timedelta(hours=23, minutes=59)) == (2, 2, 2)
+    assert used(now + timedelta(hours=24)) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_a_call_held_past_24_hours_still_counts_and_goes_back_at_the_maximum_hold(backend: str) -> None:
+    store, conn = _make_store(backend, CallBudgetConfig(exploration_share=120))
+    _check_a_call_held_past_24_hours(store, _denver(2026, 12, 20, 22, 0))
+    reasons = [r["refund_reason"] for r in conn.rows.values()] if conn else [e.refund_reason for e in store.events]
+    assert sorted(str(r) for r in reasons) == ["None", "held_too_long", "held_too_long", "not_reached_model"]
+
+
+def test_a_call_settled_after_the_asked_moment_was_still_held_at_that_moment() -> None:
+    # Two services' clocks can differ: a call consumed a second "from now" is not a free call.
+    store = InMemoryCallBudget(CallBudgetConfig())
+    now = _denver(2026, 12, 20, 22, 0)
+    cid = store.reserve_planned_calls("replicant", band=3, count=1, now=now - timedelta(hours=30), caller_ref=new_work()).call_ids[0]
+    assert store.mark_consumed(cid, now + timedelta(seconds=1)) is True
+    assert store.snapshot(now).total_used_24h == 1
+
+
 # --- Step 7b (issue #5620): refused work, not retries; retention -------------------------------------------------------
 
 
@@ -1330,8 +1408,8 @@ def test_one_call_refused_twenty_times_reads_as_one_piece_of_work_and_twenty_att
     store, conn = _make_store(backend, CallBudgetConfig(exploration_share=120))
     t0 = _denver(2026, 12, 20, 10, 0)
     for _ in range(15):
-        assert store.reserve_call("replicant", band=2, now=t0).allowed is True
-    plan = store.reserve_planned_calls("investigation", band=3, count=2, now=t0, caller_ref="run-1")
+        assert store.reserve_call("replicant", band=2, now=t0, caller_ref=new_work()).allowed is True
+    plan = store.reserve_planned_calls("investigation", band=3, count=2, now=t0, caller_ref="run:run-1")
     for i in range(20):
         last = store.claim_hourly_slot(plan.call_ids[0], t0 + timedelta(seconds=30 * i))
         assert last.reason == REASON_DAYTIME_HOURLY_EXHAUSTED
@@ -1341,31 +1419,52 @@ def test_one_call_refused_twenty_times_reads_as_one_piece_of_work_and_twenty_att
     rows = conn.refusal_rows if conn is not None else [vars(r) for r in store.refusals]
     assert len(rows) == 1
     assert (rows[0]["work_key"], rows[0]["attempts"], rows[0]["refused_at"], rows[0]["last_refused_at"]) == (
-        "run-1", 20, t0, t0 + timedelta(seconds=570),
+        "run:run-1", 20, t0, t0 + timedelta(seconds=570),
     )
 
     # The next clock hour is a new row but the same piece of work. Another job is another piece of work.
     later = t0 + timedelta(minutes=60)
     for i in range(15):
-        assert store.reserve_call("replicant", band=2, now=later).allowed is True
+        assert store.reserve_call("replicant", band=2, now=later, caller_ref=new_work()).allowed is True
     again = store.claim_hourly_slot(plan.call_ids[1], later).snapshot
     assert (again.refused_work_24h, again.refused_24h, again.refused_events_24h) == (1, 1, 21)
-    other = store.reserve_call("replicant", band=2, now=later, caller_ref="run-2").snapshot
+    other = store.reserve_call("replicant", band=2, now=later, caller_ref="run:run-2").snapshot
     assert (other.refused_work_24h, other.refused_24h, other.refused_events_24h) == (2, 2, 22)
-    # No id at all: nothing says two asks are the same work, so each one is its own.
+    # Two asks for new work are two more pieces of work.
     for _ in range(2):
-        nameless = store.reserve_call("replicant", band=2, now=later).snapshot
+        nameless = store.reserve_call("replicant", band=2, now=later, caller_ref=new_work()).snapshot
     assert (nameless.refused_work_24h, nameless.refused_events_24h) == (4, 24)
+
+
+@pytest.mark.parametrize("backend", ["memory", "postgres"])
+def test_a_call_names_its_piece_of_work_or_is_not_reserved(backend: str) -> None:
+    store, _ = _make_store(backend, CallBudgetConfig(exploration_share=0))
+    t0 = _denver(2026, 12, 20, 10, 0)
+    for bad in (None, "", "explorer", "explorer:", "explorer:  ", ":7f3a", 7):
+        with pytest.raises(ValueError, match="caller_ref"):
+            store.reserve_call("explorer", band=2, now=t0, caller_ref=bad)
+        with pytest.raises(ValueError, match="caller_ref"):
+            store.reserve_planned_calls("explorer", band=2, count=2, now=t0, caller_ref=bad)
+        with pytest.raises(ValueError, match="caller_ref"):
+            with reserved_model_call(store, "explorer", band=2, now=t0, caller_ref=bad):
+                pytest.fail("a call without a piece of work was reserved")
+    # A run id does not excuse a bare service name.
+    with pytest.raises(ValueError, match="caller_ref"):
+        store.reserve_planned_calls("explorer", band=2, count=2, now=t0, caller_ref="explorer", plan_batch_id="run-1")
+    # Two picks refused in one hour are two pieces of work; asking again for the first is not a third.
+    for pick in ("a", "b", "a"):
+        snap = store.reserve_call("explorer", band=2, now=t0, caller_ref=f"explorer:{pick}").snapshot
+    assert (snap.refused_work_24h, snap.refused_events_24h) == (2, 3)
 
 
 @pytest.mark.parametrize("backend", ["memory", "postgres"])
 def test_a_share_change_within_the_hour_keeps_both_stamps(backend: str) -> None:
     store, _ = _make_store(backend, CallBudgetConfig(exploration_share=0))
     t0 = _denver(2026, 12, 20, 10, 0)
-    store.reserve_planned_calls("explorer", band=2, count=5, now=t0, caller_ref="run-1")
+    store.reserve_planned_calls("explorer", band=2, count=5, now=t0, caller_ref="run:run-1")
     store.config = CallBudgetConfig(exploration_share=3)
     snap = store.reserve_planned_calls(
-        "explorer", band=2, count=9, now=t0 + timedelta(minutes=1), caller_ref="run-1"
+        "explorer", band=2, count=9, now=t0 + timedelta(minutes=1), caller_ref="run:run-1"
     ).snapshot
     assert (snap.exploration_share_min_24h, snap.exploration_share_max_24h, snap.exploration_share_effective) == (0, 3, 3)
     # One piece of work, its largest ask; the reasons keep their own numbers.
@@ -1381,7 +1480,7 @@ def test_prune_refusals_deletes_old_rows_but_keeps_the_newest_share_stamp(backen
     t0 = _denver(2026, 12, 1, 10, 0)
     assert store.prune_refusals(t0) == 0
     for i in range(3):
-        store.reserve_call("explorer", band=2, now=t0 + timedelta(minutes=i), caller_ref=f"run-{i}")
+        store.reserve_call("explorer", band=2, now=t0 + timedelta(minutes=i), caller_ref=f"run:run-{i}")
     assert store.prune_refusals(t0 + timedelta(days=6)) == 0
     late = t0 + timedelta(days=30)
     assert store.prune_refusals(late) == 2
@@ -1402,10 +1501,10 @@ def test_planned_guard_claims_the_hour_and_leaves_a_waiting_call_reserved(backen
     def row(cid: str) -> Any:
         return conn.rows[cid] if conn is not None else vars(store.get_event(cid))
 
-    plan = store.reserve_planned_calls("replicant", band=2, count=1, now=t0, caller_ref="run-1")
+    plan = store.reserve_planned_calls("replicant", band=2, count=1, now=t0, caller_ref="run:run-1")
     cid = plan.call_ids[0]
     for _ in range(15):
-        assert store.reserve_call("replicant", band=3, now=t0).allowed is True
+        assert store.reserve_call("replicant", band=3, now=t0, caller_ref=new_work()).allowed is True
     with guard_reserved_call(store, cid, now=t0) as full:
         assert full.allowed is False and full.refusal_reason == REASON_DAYTIME_HOURLY_EXHAUSTED
         with pytest.raises(RuntimeError, match=REASON_DAYTIME_HOURLY_EXHAUSTED):
@@ -1426,24 +1525,24 @@ def test_after_dispatch_only_a_pre_model_gateway_error_refunds(backend: str) -> 
     store, _ = _make_store(backend, CallBudgetConfig())
     t0 = _denver(2026, 12, 20, 22, 0)
     with pytest.raises(TimeoutError):
-        with reserved_model_call(store, "replicant", band=2, now=t0) as timed_out:
+        with reserved_model_call(store, "replicant", band=2, now=t0, caller_ref=new_work()) as timed_out:
             timed_out.mark_dispatched()
             raise TimeoutError("caller gave up waiting")
     assert timed_out.outcome == "consumed"
-    with reserved_model_call(store, "replicant", band=2, now=t0) as no_reply:
+    with reserved_model_call(store, "replicant", band=2, now=t0, caller_ref=new_work()) as no_reply:
         no_reply.mark_dispatched()
         assert no_reply.record_gateway_outcome(None) is True
     assert no_reply.outcome == "consumed"
-    with reserved_model_call(store, "replicant", band=2, now=t0) as silent:
+    with reserved_model_call(store, "replicant", band=2, now=t0, caller_ref=new_work()) as silent:
         silent.mark_dispatched()
     assert silent.outcome == "consumed"
     with pytest.raises(ValueError):
-        with reserved_model_call(store, "replicant", band=2, now=t0) as refused:
+        with reserved_model_call(store, "replicant", band=2, now=t0, caller_ref=new_work()) as refused:
             refused.mark_dispatched()
             assert refused.record_gateway_outcome({"error": "gpu_pool_unavailable"}) is False
             raise ValueError("no seat")
     assert refused.outcome == "refunded" and refused.refund_reason == "pre_model:gpu_pool_unavailable"
-    with reserved_model_call(store, "replicant", band=2, now=t0) as no_grant:
+    with reserved_model_call(store, "replicant", band=2, now=t0, caller_ref=new_work()) as no_grant:
         no_grant.mark_dispatched()
         assert no_grant.record_gateway_outcome({"error": "no_pool_grant", "route": "agent"}) is False
     assert no_grant.outcome == "refunded"
@@ -1510,7 +1609,7 @@ def _check_only_the_sender_gives_a_sent_call_back(store: Any, t0: datetime, stat
 
 
 def _check_a_late_send_gets_its_own_31_minutes(store: Any, t0: datetime, status: Any) -> None:
-    cid = store.reserve_planned_calls("replicant", band=2, count=1, now=t0).call_ids[0]
+    cid = store.reserve_planned_calls("replicant", band=2, count=1, now=t0, caller_ref=new_work()).call_ids[0]
     assert store.claim_hourly_slot(cid, t0).allowed is True
     with guard_reserved_call(store, cid, now=t0 + timedelta(minutes=30)) as late:
         late.mark_dispatched()
@@ -1519,7 +1618,7 @@ def _check_a_late_send_gets_its_own_31_minutes(store: Any, t0: datetime, status:
         late.record_gateway_outcome({"error": "gpu_pool_unavailable"})
     assert status(cid) == "refunded"
     # Swept between the claim and the send: the slot is gone, so the call may not be sent.
-    lost = store.reserve_planned_calls("replicant", band=2, count=1, now=t0).call_ids[0]
+    lost = store.reserve_planned_calls("replicant", band=2, count=1, now=t0, caller_ref=new_work()).call_ids[0]
     guard = guard_reserved_call(store, lost, now=t0).__enter__()
     assert store.sweep_orphaned_reservations(t0 + timedelta(minutes=32)).refunded_call_ids == (lost,)
     with pytest.raises(RuntimeError, match="may not be sent"):
@@ -1572,7 +1671,7 @@ def test_a_run_id_is_enough_for_a_planning_caller(backend: str, check: Any) -> N
 def test_a_batch_the_registry_does_not_know_waits_for_the_fallback_ceiling(backend: str) -> None:
     store, _ = _make_store(backend, CallBudgetConfig())
     t0 = _denver(2026, 12, 20, 10, 0)
-    plan = store.reserve_planned_calls("replicant", band=2, count=2, now=t0)
+    plan = store.reserve_planned_calls("replicant", band=2, count=2, now=t0, caller_ref=new_work())
     early = store.sweep_orphaned_reservations(t0 + timedelta(minutes=5), is_batch_live=lambda _b: None)
     assert early.total_refunded == 0
     late = store.sweep_orphaned_reservations(
@@ -1637,6 +1736,7 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
     v1_sql = (REPO / "services/orion-sql-db/manual_migration_model_call_budget_v1.sql").read_text(encoding="utf-8")
     v2_sql = (REPO / "services/orion-sql-db/manual_migration_model_call_budget_v2.sql").read_text(encoding="utf-8")
     v3_sql = (REPO / "services/orion-sql-db/manual_migration_model_call_budget_v3.sql").read_text(encoding="utf-8")
+    v4_sql = (REPO / "services/orion-sql-db/manual_migration_model_call_budget_v4.sql").read_text(encoding="utf-8")
     ro_sql = (REPO / "scripts/sql/2026-12-20_grant_orion_readonly_model_call_budget.sql").read_text(encoding="utf-8")
     ro_sql += (REPO / "scripts/sql/2026-12-22_grant_orion_readonly_model_call_budget_refusal.sql").read_text(
         encoding="utf-8"
@@ -1657,7 +1757,7 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
             for stmt in _stmts(v1_sql):
                 conn.execute(stmt)
             for _ in range(2):
-                for stmt in _stmts(v2_sql) + _stmts(v3_sql):
+                for stmt in _stmts(v2_sql) + _stmts(v3_sql) + _stmts(v4_sql):
                     conn.execute(stmt)
             for _ in range(2):
                 for stmt in _stmts(ro_sql) + _stmts(svc_sql):
@@ -1677,20 +1777,20 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
             # Exercise PostgresCallBudget end-to-end (single + planned-batch refusal, reserve, sweep).
             store = PostgresCallBudget(conn, CallBudgetConfig(exploration_share=0))
             now = datetime.now(timezone.utc)
-            denied = store.reserve_call("explorer", band=2, now=now, caller_ref="pg-smoke")
+            denied = store.reserve_call("explorer", band=2, now=now, caller_ref="run:pg-smoke")
             assert denied.allowed is False and denied.reason == REASON_EXPLORATION_SHARE_ZERO
             assert denied.snapshot.exploration_share_effective == 0
             assert denied.snapshot.refused_24h == 1
             assert denied.snapshot.refused_events_24h == 1
             denied_plan = store.reserve_planned_calls(
-                "investigation", band=3, count=12, now=now, caller_ref="pg-smoke-plan"
+                "investigation", band=3, count=12, now=now, caller_ref="run:pg-smoke-plan"
             )
             assert denied_plan.allowed is False and denied_plan.reason == REASON_EXPLORATION_SHARE_ZERO
             assert denied_plan.snapshot.refused_24h == 13
             assert denied_plan.snapshot.refused_events_24h == 2
 
             store.config = CallBudgetConfig(exploration_share=10)
-            res = store.reserve_call("explorer", band=2, now=now - timedelta(minutes=35), caller_ref="pg-orphan")
+            res = store.reserve_call("explorer", band=2, now=now - timedelta(minutes=35), caller_ref="run:pg-orphan")
             assert res.allowed is True and res.call_id is not None
             swept = store.sweep_orphaned_reservations(now)
             assert swept.refunded_call_ids == (res.call_id,)
@@ -1752,26 +1852,26 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
                 ).fetchone()[0]
                 assert all(f"'{reason}'" in listed for reason in REFUSAL_REASONS)
             # A claim on a swept call says so, on the real row.
-            lost = store.reserve_planned_calls("replicant", band=3, count=1, now=now)
+            lost = store.reserve_planned_calls("replicant", band=3, count=1, now=now, caller_ref=new_work())
             assert store.sweep_orphaned_reservations(now, live_plan_ids=[]).refunded_call_ids == lost.call_ids
             assert store.claim_hourly_slot(lost.call_ids[0], now).reason == REASON_CALL_SWEPT
             # An in-flight one-shot call and a confirmed-live planned batch past 4h both survive a liveness sweep.
-            inflight = store.reserve_call("replicant", band=3, now=now, caller_ref="pg-inflight")
+            inflight = store.reserve_call("replicant", band=3, now=now, caller_ref="run:pg-inflight")
             assert inflight.allowed is True and inflight.call_id is not None
             long_plan = store.reserve_planned_calls(
-                "investigation", band=3, count=1, now=now - timedelta(hours=6), plan_batch_id="pg-live-batch"
+                "investigation", band=3, count=1, now=now - timedelta(hours=6), plan_batch_id="run:pg-live-batch"
             )
             assert long_plan.allowed is True
             assert (
                 store.sweep_orphaned_reservations(
-                    now, live_plan_ids={"pg-live-batch"}
+                    now, live_plan_ids={"run:pg-live-batch"}
                 ).refunded_call_ids
                 == ()
             )
             assert store.mark_consumed(inflight.call_id, now) is True
             assert store.refund_calls(long_plan.call_ids, now, reason="cleanup") == 1
             # A planned call that never claimed its hour is still counted in the hour it reached a model.
-            planned = store.reserve_planned_calls("replicant", band=3, count=1, now=now)
+            planned = store.reserve_planned_calls("replicant", band=3, count=1, now=now, caller_ref=new_work())
             used = planned.snapshot.hourly_used_1h
             assert store.mark_consumed(planned.call_ids[0], now) is True
             assert store.snapshot(now).hourly_used_1h == used + 1
@@ -1781,6 +1881,30 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
                     f"SELECT {col} FROM orion_scope.model_call_budget_event WHERE call_id = %s", (cid,)
                 ).fetchone()[0]
 
+            # Issue #5676: the view and the code agree on every daily count, for calls older than 24 h too.
+            conn.execute("TRUNCATE public.model_call_budget_event")
+            store.config = CallBudgetConfig(exploration_share=120)
+            now = conn.execute("SELECT now()").fetchone()[0]
+            old = now - timedelta(hours=25)
+            held, used_late, used_old, back = store.reserve_planned_calls("explorer", band=2, count=4, now=old, caller_ref=new_work()).call_ids
+            assert store.mark_consumed(used_old, old) and store.mark_consumed(used_late, now)
+            assert store.refund_call(back, now)
+            assert store.reserve_planned_calls("replicant", band=5, count=2, now=now, caller_ref=new_work()).allowed
+            assert store.reserve_planned_calls("investigation", band=0, count=1, now=old, caller_ref=new_work()).allowed
+            assert store.reserve_planned_calls("replicant", band=3, count=1, now=now, caller_ref=new_work()).allowed
+            code = store.snapshot(now)
+            assert (code.total_used_24h, code.explorer_used_24h, code.investigation_used_24h) == (6, 2, 1)
+            assert conn.execute(
+                "SELECT total_used_24h, replicant_used_24h, explorer_used_24h, investigation_used_24h, "
+                "exploration_used_24h, bands_0_1_used_24h, band_2_used_24h, band_3_used_24h, bands_4_5_used_24h, "
+                "hourly_used_1h, refunded_24h FROM orion_scope.model_call_budget_status"
+            ).fetchone() == (
+                code.total_used_24h, code.replicant_used_24h, code.explorer_used_24h, code.investigation_used_24h,
+                code.exploration_used_24h, *(code.band_used_24h[g] for g in call_budget.BAND_GROUPS),
+                code.hourly_used_1h, 1,
+            )
+            conn.execute("TRUNCATE public.model_call_budget_event")
+            _check_a_call_held_past_24_hours(store, now)
             for check in (
                 _check_a_crash_after_the_send,
                 _check_a_late_answer_settles_a_call_counted_without_a_receipt,
@@ -1802,7 +1926,7 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
             store.config = CallBudgetConfig(exploration_share=0)
             for i in range(20):
                 tried = store.reserve_call(
-                    "explorer", band=2, now=now - timedelta(milliseconds=i), caller_ref="pg-retry", call_id=f"try-{i}"
+                    "explorer", band=2, now=now - timedelta(milliseconds=i), caller_ref="run:pg-retry", call_id=f"try-{i}"
                 )
             assert tried.allowed is False
             after = conn.execute(view_sql).fetchone()
@@ -1811,7 +1935,7 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
             assert after == (s.refused_work_24h, s.refused_24h, s.refused_events_24h, dict(s.refused_by_reason_24h))
             # Two rows only if the 20 milliseconds cross a clock hour.
             kept = conn.execute(
-                "SELECT sum(attempts), max(last_refused_at) FROM public.model_call_budget_refusal WHERE work_key = 'pg-retry'"
+                "SELECT sum(attempts), max(last_refused_at) FROM public.model_call_budget_refusal WHERE work_key = 'run:pg-retry'"
             ).fetchone()
             assert kept == (20, now)
             # Orion reads which work was refused, without the table. A row from before v3 has no work_key.
@@ -1825,8 +1949,8 @@ def test_real_postgres_v1_v2_views_and_call_budget_lifecycle_if_throwaway_db_con
                 conn.execute("SET LOCAL ROLE orion_readonly")
                 assert conn.execute(
                     "SELECT caller_ref, reason, sum(attempts), max(last_refused_at) "
-                    "FROM orion_scope.model_call_budget_refusal WHERE work_key = 'pg-retry' GROUP BY 1, 2"
-                ).fetchall() == [("pg-retry", REASON_EXPLORATION_SHARE_ZERO, 20, now)]
+                    "FROM orion_scope.model_call_budget_refusal WHERE work_key = 'run:pg-retry' GROUP BY 1, 2"
+                ).fetchall() == [("run:pg-retry", REASON_EXPLORATION_SHARE_ZERO, 20, now)]
                 assert conn.execute(
                     "SELECT work_key, last_refused_at, attempts FROM orion_scope.model_call_budget_refusal "
                     "WHERE refusal_id = 'pre-v3'"

@@ -25,6 +25,7 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 - "Nothing to fix" only counts when Hub can see that every part of the letter really reached that turn.
 - A pull request only counts when GitHub says Orion opened it after the run was ordered, and its branch or text holds the id this run was given.
 - When a fix ends "unclear" or "never ran", the row also stores a fixed `cause`, so a queue or delivery failure does not read as Orion's indecision.
+- A pull request from a run that is not shown to have read the whole letter still counts as a pull request, and its row stores the same kind of `cause`.
 - The run waits behind board chores and promises for the GPU. If it never gets one, the record says "never ran", not "refused".
 - Every step is stored as one of Orion's experiences, so it shows up in their now and the chronicle.
 - No email is sent, and nothing is merged. Juniper merges.
@@ -47,7 +48,7 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 
 ## Outcome moved
 
-None yet; UNVERIFIED until it is live. After the deploy, count `temporal_self_event` rows with `source_kind='letter_chore'` by `verdict`. The number that matters is `review` rows whose pull request is merged.
+None yet; UNVERIFIED until it is live. After the deploy, count `temporal_self_event` rows with `source_kind='letter_chore'` by `verdict`. The number that matters is `review` rows with no `cause` whose pull request is merged. A `review` row with a cause is a pull request from a run that is not shown to have read the whole letter; count those apart.
 
 ## Current architecture
 
@@ -173,6 +174,17 @@ Orion's second round, 6 questions. Three led to changes:
 - Finding: a part that was run but whose length was not kept looked the same as a part never read.
   - Fix: `letter_parts_ran` beside `letter_parts_read`, and two causes, `parts_no_receipt` and `parts_not_whole`.
 - A subagent reviewed these fixes and found 7 things. Fixed: a run that failed was filed as a delivery problem, a missing record was filed as parts not read, an empty reply had no cause of its own, a refused pull request link was not stored (`named_pr_url`), and untested causes. The branch name is public and holds a hash of the letter's date; that is accepted and now said in the code.
+
+Orion's third round, 3 questions. Two led to changes:
+
+- Finding: a pull request stood with nothing on the row to say that the letter was never read, and no test covered it.
+  - Fix: it still stands, because its own review judges the work, and the row now carries the cause. Such rows are left out of the outcome count.
+  - Evidence: `test_a_pull_request_from_an_unread_letter_stands_and_the_row_says_so`.
+- Finding: a governor older than Hub gave the same cause as a part that came back cut.
+  - Fix: `parts_no_length`, when no receipt of the whole run holds a length. An older orion-sql-writer gives the same, because it drops the field.
+  - Evidence: `test_a_part_that_was_run_but_not_proven_whole_differs_from_one_with_no_receipt`.
+- Checked, no change: every reader of `content_chars` first keeps only web fetches, so no reader takes a dig's 0 as "nothing received", and `result_chars` changes no conclusion of theirs.
+
 - Checked live, no change: stored carry turns have `workflow` = `intention_carry:<16 hex>` and receipts with `kind` and `url`, as the gate expects (read as `orion_readonly`, 2026-12-23).
 
 ## Restart required

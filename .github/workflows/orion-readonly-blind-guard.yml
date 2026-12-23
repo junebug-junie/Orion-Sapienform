@@ -37,6 +37,8 @@ on:
       - 'tests/test_apply_orion_readonly_grant.py'
       - 'tests/test_orion_readonly_blind_between_deploys.py'
       - 'tests/test_session_start_readonly_grants.py'
+      - 'scripts/hooks/session_start_letter_inputs.py'
+      - 'tests/test_session_start_letter_inputs.py'
       - 'scripts/check_orion_readonly_view_live.py'
       - 'tests/test_orion_readonly_view_deploy_pg.py'
       - 'tests/test_cortex_routing_census_view_pg.py'
@@ -116,7 +118,7 @@ jobs:
       - name: Attention-win carry view and letter-input grants against real Postgres
         env:
           CARRY_GRANTS_TEST_DSN: postgresql://postgres:test-only@localhost:5432/blind_arm_guard_test
-        run: python -m pytest -q -rs -p no:cacheprovider tests/test_attention_win_carry_grants_sql.py
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_attention_win_carry_grants_sql.py tests/test_session_start_letter_inputs.py
       # Schema fingerprints and per-node prediction-error history: SELECT-only grants (issues #5524, #4354).
       - name: Fingerprints and PE history grants against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_fingerprints_and_pe_history_grant_sql.py

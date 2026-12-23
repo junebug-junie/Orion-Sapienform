@@ -80,6 +80,9 @@ if "--pool-held-services" in args:
         if owner == svc:
             print(kind + "\\t" + name)
     raise SystemExit(0)
+if "--start-order" in args:
+    print("\\n".join(sorted(args[args.index("--start-order") + 1:], reverse=True)) + os.environ.get("FAKE_ORDER_EXTRA", ""))
+    raise SystemExit(0)
 if "--migrations" in args:
     for line in os.environ.get("FAKE_MIGRATIONS", "").split(";"):
         if line:
@@ -88,6 +91,17 @@ if "--migrations" in args:
 for line in os.environ.get("FAKE_PLAN", "").split(";"):
     if line:
         print(line.replace(",", "\\t"))
+"""
+
+# Every fake applier answers --unapplied-for from $FAKE_UNAPPLIED ("service,path;..."), like the real one, read-only.
+_UNAPPLIED_FOR = """\
+import os, sys
+if "--unapplied-for" in sys.argv:
+    asked = sys.argv[sys.argv.index("--unapplied-for") + 1:]
+    for line in os.environ.get("FAKE_UNAPPLIED", "").split(";"):
+        if line and line.split(",")[0] in asked and not os.path.exists(os.environ["REBUILD_TEST_CAPTURE"] + ".applied"):
+            print(line.split(",")[1])
+    raise SystemExit(0)
 """
 
 
@@ -107,6 +121,8 @@ def _run(
     migrations: str = "",
     checker: str | None = None,
     applier: str | None = None,
+    grants_helper: str | None = None,
+    role_checker: str | None = None,
     safe_build_body: str | None = None,
     init_git: bool | str = False,
     log_checker: bool = False,
@@ -132,7 +148,11 @@ def _run(
     if checker is not None:
         (fake_scripts / "check_sql_migrations_applied.py").write_text(checker)
     if applier is not None:
-        (fake_scripts / "apply_post_pull_migrations.py").write_text(applier)
+        (fake_scripts / "apply_post_pull_migrations.py").write_text(_UNAPPLIED_FOR + applier)
+    if grants_helper is not None:
+        (fake_scripts / "apply_service_grants.py").write_text(grants_helper)
+    if role_checker is not None:
+        (fake_scripts / "check_service_role_ready.py").write_text(role_checker)
     if sandbox_helper is not None:
         helper = fake_scripts / "sync_fcc_sandbox_after_deploy.sh"
         helper.write_text(sandbox_helper)
@@ -1417,3 +1437,125 @@ def test_deploy_run_installs_the_permission_hook_where_claude_is_used(tmp_path: 
                         "PERMISSION_HOOK ok", "PERMISSION_HOOK installed"]
     assert seen[4].startswith("PERMISSION_HOOK failed reason=install_failed")
     assert (home / "settings.json").read_text() == "{not json"
+
+
+# --- SERVICE_GRANTS: a merge is the yes for a service login's missing rights (Juniper, 2026-12-23) ---------------
+
+_GRANTS_HELPER = """\
+import os, sys
+cap, args = os.environ["REBUILD_TEST_CAPTURE"], sys.argv[1:]
+if "--readonly-report" in args:
+    print("Orion's own read access: merged, not live yet.")
+    print("    python3 scripts/apply_orion_readonly_grant.py scripts/sql/x.sql")
+    raise SystemExit(0)
+with open(cap, "a") as fh:
+    fh.write("GRANTS " + " ".join(args) + "\\n")
+print("service grants: orion-hub: granted SELECT on public.t", file=sys.stderr)
+nth = sum(line.startswith("GRANTS") for line in open(cap))
+lines = os.environ.get("FAKE_GRANTS", "ok services=1 checked=1").split(";")
+print(lines[min(nth, len(lines)) - 1])
+"""
+_OK_APPLIER = """\
+import os, sys
+with open(os.environ["REBUILD_TEST_CAPTURE"], "a") as fh:
+    fh.write("APPLY " + " ".join(sys.argv[1:]) + "\\n")
+"""
+
+
+def _grant_lines(tmp_path: Path) -> list[str]:
+    return [ln.split(" ", 3)[3] for ln in _log_lines(tmp_path) if " SERVICE_GRANTS " in ln]
+
+
+def test_grants_run_after_the_migrations_and_before_the_first_build(tmp_path: Path) -> None:
+    """cortex-orch is added to the plan because cortex-exec is in it. Its login needs its rights too."""
+    completed, calls = _run(
+        tmp_path, plan="orion-cortex-exec,build", migrations=_MIG, checker=_CHECKER_REPORT, applier=_OK_APPLIER,
+        grants_helper=_GRANTS_HELPER, init_git=True,
+        env_extra={"FAKE_GRANTS": "applied services=2 checked=9 granted=1 to=orion-cortex-orch"})
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert calls[:2] == [f"APPLY --defer-if-backup {_MIG}", "GRANTS --services orion-cortex-exec orion-cortex-orch "]
+    assert calls[2].startswith("orion-cortex-exec ")
+    assert _grant_lines(tmp_path) == ["SERVICE_GRANTS applied services=2 checked=9 granted=1 to=orion-cortex-orch"]
+    assert "service grants: orion-hub: granted SELECT on public.t" in completed.stderr   # what was granted is shown
+    assert "Orion's own read access: merged, not live yet." in completed.stdout
+
+
+def test_grants_never_run_on_a_stale_main_and_a_dry_run_only_says_them(tmp_path: Path) -> None:
+    (tmp_path / "stale").mkdir()
+    _, calls = _run(tmp_path / "stale", plan="orion-hub,build", grants_helper=_GRANTS_HELPER, init_git="stale")
+    assert not [c for c in calls if c.startswith("GRANTS")] and _grant_lines(tmp_path / "stale") == []
+    (tmp_path / "dry").mkdir()
+    completed, calls = _run(tmp_path / "dry", plan="orion-hub,build", grants_helper=_GRANTS_HELPER, init_git=True,
+                            extra_args=["--dry-run"])
+    assert calls == ["GRANTS --dry-run --services orion-hub "], completed.stderr
+    assert _log_lines(tmp_path / "dry") == [] and "Orion's own read access" not in completed.stdout
+
+
+def test_a_missing_or_silent_grants_helper_is_logged_and_never_fails_the_run(tmp_path: Path) -> None:
+    for name, helper, reason in (("missing", None, "helper_missing"), ("silent", "raise SystemExit(3)\n", "helper_printed_nothing")):
+        (tmp_path / name).mkdir()
+        completed, calls = _run(tmp_path / name, plan="orion-hub,build", grants_helper=helper, init_git=True)
+        assert completed.returncode == 0 and calls == ["orion-hub up -d --build"], completed.stderr
+        assert _grant_lines(tmp_path / name) == [f"SERVICE_GRANTS failed reason={reason}"]
+
+
+def test_merged_read_access_for_orion_is_named_even_when_nothing_is_rebuilt(tmp_path: Path) -> None:
+    completed, calls = _run(tmp_path, plan="", grants_helper=_GRANTS_HELPER, init_git=True)
+    assert completed.returncode == 0 and calls == []
+    assert "Orion's own read access: merged, not live yet." in completed.stdout
+    assert [ln.split(" ", 3)[3] for ln in _log_lines(tmp_path) if " READONLY_GRANTS " in ln] == ["READONLY_GRANTS waiting=1"]
+
+
+def test_a_service_granted_in_the_second_pass_is_retried(tmp_path: Path, monkeypatch) -> None:
+    """Its table came with a migration that waited for the backup, and the migration names another service."""
+    monkeypatch.setenv("FAKE_REQUIRED_BY", "orion-sql-writer")
+    completed, calls = _run(
+        tmp_path, plan="orion-mind,build;orion-thought,build", migrations=_MIG, checker=_CHECKER_REPORT,
+        applier=_DEFERRING_APPLIER, grants_helper=_GRANTS_HELPER, init_git=True,
+        safe_build_body='[ -f "$REBUILD_TEST_CAPTURE.applied" ] || exit 1\n',
+        env_extra={"FAKE_GRANTS": "failed reason=needs_a_person for_a_person=orion-mind;"
+                                  "applied services=2 checked=9 granted=2 to=orion-mind"})
+    assert calls[-3:] == [f"APPLY {_MIG}", "GRANTS --services orion-mind orion-thought ", "orion-mind up -d --build"]
+    assert completed.returncode == 1 and "failures: orion-thought" in completed.stderr  # nothing changed for this one
+
+
+def test_services_run_applies_the_migration_that_kept_a_service_refused(tmp_path: Path) -> None:
+    """2026-12-23: the finishing command skipped migrations, so the same refusal came back."""
+    completed, calls = _run(
+        tmp_path, plan="", checker=_CHECKER_REPORT, applier=_OK_APPLIER, services=("orion-hub",),
+        extra_args=["--services", "orion-hub"], migrations="services/orion-sql-db/not_asked_for.sql",
+        env_extra={"FAKE_UNAPPLIED": f"orion-hub,{_MIG};orion-mind,services/orion-sql-db/other.sql"})
+    assert completed.returncode == 0, completed.stderr
+    assert calls == [f"APPLY --defer-if-backup {_MIG}", "orion-hub up -d --build"]
+
+
+def test_a_pull_retries_an_older_migration_its_services_still_need(tmp_path: Path) -> None:
+    other = "services/orion-sql-db/older.sql"
+    _, calls = _run(tmp_path, plan="orion-hub,build", checker=_CHECKER_REPORT, applier=_OK_APPLIER, migrations=_MIG,
+                    env_extra={"FAKE_UNAPPLIED": f"orion-hub,{other};orion-hub,{_MIG}"})
+    assert calls[0] == f"APPLY --defer-if-backup {_MIG} {other}"
+
+
+def test_a_failed_run_ends_with_each_reason_and_one_command(tmp_path: Path) -> None:
+    role_checker = 'import sys\nraise SystemExit(1 if "orion-recall" in sys.argv else 0)\n'
+    kw = dict(
+        plan="orion-a,recreate;orion-hub,build;orion-mind,build;orion-recall,build;orion-ok,build", applier=_OK_APPLIER,
+        checker=_CHECKER_REPORT, role_checker=role_checker)
+    env = {"FAKE_FAIL_SERVICES": "orion-a orion-hub orion-recall", "FAKE_BLOCK": "orion-hub:orion-mind",
+           "FAKE_UNAPPLIED": f"orion-hub,{_MIG}"}
+    (tmp_path / "one").mkdir()
+    completed, _ = _run(tmp_path / "one", **kw, env_extra=env)
+    assert completed.returncode == 1
+    end = completed.stderr[completed.stderr.index("NOT DEPLOYED."):].splitlines()
+    assert end[1:] == [   # the planner's start order, which the fake answers as reverse name order
+        "  orion-recall: its database login is not ready: python3 scripts/check_service_role_ready.py --service orion-recall",
+        "  orion-mind: start_before predecessor orion-hub failed",
+        f"  orion-hub: its database migration is not applied: {_MIG}",
+        "  orion-a: its build or start failed; the error is above",
+        "When the cause is fixed, finish with this one command:",
+        "  scripts/rebuild_services_from_git_diff.sh --services 'orion-recall orion-mind orion-hub orion-a' --recreate 'orion-a'",
+    ]
+    # An order that names other services is not an order for these.
+    (tmp_path / "two").mkdir()
+    completed, _ = _run(tmp_path / "two", **kw, env_extra={**env, "FAKE_ORDER_EXTRA": "\norion-x"})
+    assert "--services 'orion-a orion-hub orion-recall orion-mind' --recreate" in completed.stderr.splitlines()[-1]

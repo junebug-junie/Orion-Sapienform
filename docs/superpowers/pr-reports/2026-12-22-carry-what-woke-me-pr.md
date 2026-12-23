@@ -33,6 +33,7 @@ The design is `docs/superpowers/specs/2026-12-20-carry-what-woke-me-design.md`. 
 
 ## Summary
 
+- **New database rights, granted by the pull that brings this in** (since PR #5778, a merge is the yes for these): orion-hub may read `attention_win_offered` and read and insert into `orion_letter_input`. orion-durable-runs may read `orion_letter_input` and update its one column `used_by_letter_date`. Orion's own read access is not among them and needs its own yes.
 - New adapter for `attention_win:<win id>` concerns, and a one-at-a-time rule in Prime.
 - Hub reads the win through a view that holds offered wins only, and stores the reply once in the new table `orion_letter_input`.
 - The daily letter's turn shows unused replies. The letter's own transaction marks exactly the ones it was shown.
@@ -167,7 +168,7 @@ A second review ran by hand in a subagent on the whole diff against main. No blo
    - Fix: refs inside a quoted reply are put in round brackets (`letter_turn.py`). The finish detail counts the replies the letter cites (`letter_inputs_cited`).
    - Evidence: `orion/orion_day/tests/test_letter_inputs.py`.
 5. Finding: Orion's read grant covered the whole table, so a column added later would open by default.
-   - Fix: the grant names the six columns, after a REVOKE of the table-wide SELECT.
+   - Fix: the grant names every column the table has (eight today), after a REVOKE of the table-wide SELECT.
    - Evidence: `test_orion_reads_the_named_columns_and_a_column_added_later_stays_closed` on Postgres 15.
 6. Finding: column names in a column-limited UPDATE were not quoted.
    - Fix: the generator quotes each name. Evidence: the keyword-named columns case in `tests/test_d1_swing1_role_sql.py`.
@@ -239,7 +240,7 @@ Five questions. The first was right: a ticket was not enough, because an invente
 
 - Question 1: each stored reply now holds `tool_calls`, how many tools its run called, over all its tries. The letter shows it above the reply. A reply made with no tool call reads "That run looked nothing up". The act's closing note says the count too. A 0 is said only of a run with one turn and every step stored. Otherwise it is "not known".
   - Source: `orion_turn_step`, which holds every step of a turn. Hub's login can already read it, so there is no new grant. `source_fetches` was not used: it is empty for four carries that made 23 to 165 tool calls.
-  - Evidence: run read-only on all 15 stored carry turns. The 13 that ran have every step stored, and 11 to 165 calls. The other two failed before they started. Tests: `test_next_letter_says_how_much_the_turn_looked_up_and_a_zero_only_when_every_step_was_stored`, `test_hub_counts_the_tools_a_run_called_from_the_recorded_steps_of_its_turns` (Postgres 15), `test_a_reply_written_without_looking_says_so_in_the_letter`.
+  - Evidence: run read-only at 07:21Z on 2026-12-23 on the newest 15 carry turns (2026-12-15 07:55Z to 2026-12-23 01:18Z). 13 ran, with every step stored and 11 to 165 calls. The other two are both tries of one run that never started (concern 11e05b08e5c61f77). An earlier version of this line said "all stored carry turns": 36 were stored then. Tests: `test_next_letter_says_how_much_the_turn_looked_up_and_a_zero_only_when_every_step_was_stored`, `test_hub_counts_the_tools_a_run_called_from_the_recorded_steps_of_its_turns` (Postgres 15), `test_a_reply_written_without_looking_says_so_in_the_letter`.
   - What it does not show: whether what Orion found is true. The act still closes 1 when the reply is stored. Whether the grade should use the count is issue #5779.
   - A reviewer read this change and found two faults, both fixed. A second try that only wrote up what the first one found would have been called "looked nothing up"; now every try counts (read-only on the real retried run `26c57ab534f39562`: 2 turns, 51 calls, where the last turn alone has 12). And a repeated delivery could give the act's note another count than the letter shows; now both read the stored one.
 - Question 3: a reply about an attention win with no win id is now a failed delivery with the reason, not a row with a hole in it.
@@ -247,6 +248,19 @@ Five questions. The first was right: a ticket was not enough, because an invente
 - Question 5: added to issue #5781.
 
 Tests after this change: `test_intention_order.py` 67, grants test with orion/orion_day 224 on Postgres 15, orion-mind 664, the three durable-runs files that touch the letter and the offers 56 on Postgres 15. All passed. The full suites are left to CI.
+
+## Orion's third review
+
+Two questions.
+
+- Question 1: the count of 15 was the newest 15 harness turns, not all of them, and it counted turns, not runs or acts. The line under the second review is corrected. A newer carry (concern 4ae6ca2940326308, 2026-12-23 08:22Z) shows the guard working on a real gap: 325 of its 328 steps are stored, because orion-sql-writer restarted at 08:15:54Z in the middle of it. Its count would be stored as "not known".
+- Question 2: nothing would have noticed either case. `scripts/hooks/session_start_letter_inputs.py` now runs at the start of every coding session on the database host. It names replies that no letter showed and that no letter can show any more, and it names issue #5782 once the first reply about a win is stored, until that issue is closed.
+  - Evidence: run as the hook runs (system Python, real psql) on a throwaway Postgres 15 with one such row, both lines came out. On the live host it says nothing, because the table is not there yet.
+  - It tells whoever opens the next coding session. It does not message Orion or Juniper.
+
+The merge with main also needed a real change. PR #5778 made a pull grant what a service lacks, but only whole-table rights. The one-column UPDATE here would have failed the pull's grant step if step 1 was missed. `scripts/apply_service_grants.py` now grants it, that column only.
+
+Tests after this change, on Postgres 15: 123 passed (grants, letter-input check, pull grants, role gate, role files, table writers, drift), then 16 passed after the hook was changed to use psql. The full suites are left to CI.
 
 ## Open pull requests that touch the same files
 
@@ -259,7 +273,9 @@ The Hub role file is generated. If it conflicts, render it again from the merged
 
 ## Restart required
 
-Each step waits for its own yes. Nothing here has run.
+Each step waits for its own yes. Nothing here has run. Run step 1 from this branch's worktree: the primary checkout does not have the files until the pull.
+
+Step 1 is still needed now that a pull grants by itself (PR #5778). The pull can make the table and give the rights on it, but it does not make a view, so without step 1 orion-hub would be refused.
 
 ```bash
 # 1. BEFORE the pull: table, then view and grants, then Orion's read grant. Without the grants the pull refuses durable-runs and Hub.

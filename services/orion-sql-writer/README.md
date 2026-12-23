@@ -582,6 +582,11 @@ request works again. What goes:
   visits, cards, picture answers, office sessions and stories, and the averages copied into
   `vision_individual_split` and `vision_individual_reanchor`.
 
+Every delete that gets as far as asking for files leaves one row in `vision_saved_delete_receipt`: who asked (`hub` or
+`expiry`), for what, how many, from when to when, and `done` or `not_done` with the reason. It is written before any file
+goes and closed with the rows; one left at `started` for hours is a delete that died part way, and pressing Delete again
+finishes it (the expiry retries by itself). It lists no picture. Without the table or its rights nothing is deleted.
+
 An unnamed individual with nothing left is removed with its visits, unless an old crop may be theirs. A named one keeps its name and visit dates.
 Crops from before 2026-10-16 name no individual. One goes with an individual only when a visit points at it, or
 nobody else of that kind was on that camera at that moment. The rest stay, are counted (`unmatched` in Hub,
@@ -591,7 +596,7 @@ that says whose it is. Not covered: hourly frames (14 days), orion-bus-mirror's 
 enrolled face (`identity_gallery`), and thumbnails of non-person crops whose row was already pruned.
 
 **Expiry for people nobody named.** `VISION_UNNAMED_PERSON_EXPIRY_DAYS=carbon=30` deletes, by the same path,
-person crops older than 30 days on that camera. Named = a label on the individual, or a live
+person crops older than 30 days on that camera. Named = a label on the individual, a live `person_link`, or a live
 `vision_person_exemplar` for the crop that says who it is (not "not X"). An old crop with no individual, taken
 while someone named was there, also stays. A camera not listed keeps its pictures: person learning trains on them
 (Juniper 2026-10-20). `VISION_CROP_RETENTION_KEEP_LABELS` still protects person crops from the 7-day prune; this

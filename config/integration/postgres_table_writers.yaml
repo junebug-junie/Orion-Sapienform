@@ -2246,6 +2246,9 @@ services:
     - name: public.vision_rollup
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/vision_rollup.py
+    - name: public.vision_saved_delete_receipt
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/vision_saved_delete.py
     - name: public.vision_scene_inventory
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/vision_scene_inventory.py

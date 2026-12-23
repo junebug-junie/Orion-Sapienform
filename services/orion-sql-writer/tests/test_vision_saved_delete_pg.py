@@ -148,7 +148,12 @@ class World:
 
     def delete(self, scope, target):
         return vsd.delete_saved(self.engine, lambda c: vsd.resolve_targets(c, scope, target), delete_files=self.owner,
-                                strip_dir=str(self.strips), now=NOW, lock_wait_sec=1.0)
+                                strip_dir=str(self.strips), now=NOW, lock_wait_sec=1.0,
+                                asked_by="hub", scope=scope, target=target)
+
+    def receipts(self):
+        return self.x("SELECT asked_by, scope, target_id, streams, first_at, last_at, crops, pictures, face_vectors, status, "
+                      "error, finished_at IS NOT NULL AS closed FROM vision_saved_delete_receipt ORDER BY started_at")
 
     def dump(self) -> str:
         """Every row of every table that can hold a picture or an average, as text."""
@@ -168,7 +173,7 @@ def world(tmp_path):
             "TRUNCATE orion_ask, vision_individual_pair_verdict, vision_individual_sighting, vision_individual, "
             "vision_ask_picture_verdict, vision_crop_observation, vision_individual_split, vision_individual_reanchor, "
             "vision_office_session, vision_motion_story, vision_person_exemplar, vision_person_attribution, "
-            "person_link, person_fact, person CASCADE"))
+            "person_link, person_fact, person, vision_saved_delete_receipt CASCADE"))
     yield World(engine, tmp_path)
     engine.dispose()
 
@@ -311,9 +316,16 @@ def test_a_missing_grant_stops_it_before_any_file_goes(world) -> None:
         conn.execute(text(f"REVOKE UPDATE ON vision_ask_picture_verdict FROM {role}"))
     limited = create_engine(make_url(PG).set(username=role, password="x"))
     try:
-        out = vsd.delete_saved(limited, lambda c: vsd.resolve_targets(c, "crop", "a1"), delete_files=world.owner)
+        def attempt():
+            return vsd.delete_saved(limited, lambda c: vsd.resolve_targets(c, "crop", "a1"), delete_files=world.owner,
+                                    asked_by="hub", scope="crop", target="a1")
+
+        out = attempt()
         assert not out.ok and out.error == "missing_grant:vision_ask_picture_verdict"
-        assert world.asked == [] and world.on_disk(p.a1)
+        world.x(f"GRANT UPDATE ON vision_ask_picture_verdict TO {role}")
+        world.x(f"REVOKE INSERT ON vision_saved_delete_receipt FROM {role}")
+        assert attempt().error == "missing_grant:vision_saved_delete_receipt"
+        assert world.asked == [] and world.on_disk(p.a1) and world.receipts() == []
     finally:
         limited.dispose()
         with world.engine.begin() as conn:
@@ -648,7 +660,7 @@ def test_no_story_folder_is_not_success(world) -> None:
     world.x("INSERT INTO vision_motion_story (story_id, stream_id, crop_ids, evidence, evidence_strip) VALUES (:s, 'cam0', "
             "'{a1}', '[]', CAST(:st AS jsonb))", s="f" * 32, st=json.dumps(strip))
     out = vsd.delete_saved(world.engine, lambda c: vsd.resolve_targets(c, "crop", "a1"), delete_files=world.owner,
-                           strip_dir="", now=NOW)
+                           strip_dir="", now=NOW, asked_by="hub", scope="crop", target="a1")
     assert not out.ok and out.error == "story_pictures_folder_unavailable"
 
 
@@ -662,6 +674,84 @@ def test_a_big_group_subtracts_instead_of_reading_every_vector(world, monkeypatc
     assert world.delete("crop", "a2").ok
     assert set(read) == {"a2"}
     assert world.one("SELECT centroid_n, face_n FROM vision_individual WHERE individual_id='ind-a'") == (1, 1)
+
+
+# --- the receipt -------------------------------------------------------------------------------------------
+
+
+@needs_pg
+def test_a_delete_leaves_a_receipt_with_no_picture_on_it(world) -> None:
+    p = two_people(world)
+    assert world.delete("person", "per-a").ok
+    (r,) = world.receipts()
+    assert (r.asked_by, r.scope, r.target_id, r.streams) == ("hub", "person", "per-a", ["cam0"])
+    assert (r.first_at, r.last_at) == (p.t, p.t + timedelta(minutes=1))
+    assert (r.crops, r.pictures, r.face_vectors, r.status, r.error, r.closed) == (2, 4, 2, "done", None, True)
+    raw = str(world.one("SELECT to_jsonb(t)::text FROM vision_saved_delete_receipt t")[0])
+    assert "thumb:" not in raw and "Marlow" not in raw and "a1" not in raw.replace(world.one(
+        "SELECT receipt_id FROM vision_saved_delete_receipt")[0], "")
+
+
+@needs_pg
+def test_the_receipt_is_there_before_any_file_goes_and_says_when_it_was_not_done(world, monkeypatch) -> None:
+    two_people(world)
+    seen = []
+    real = world.owner
+    monkeypatch.setattr(world, "owner", lambda *a: seen.append([r.status for r in world.receipts()]) or real(*a))
+    world.fail = "refused"
+    assert not world.delete("crop", "a1").ok
+    assert seen == [["started"]]
+    (r,) = world.receipts()
+    assert (r.status, r.error, r.crops, r.closed) == ("not_done", "picture_files_not_deleted:refused", 0, True)
+
+    # The rows fail after the files: the receipt's own 'done' goes back with them.
+    world.fail = None
+    with monkeypatch.context() as m:
+        m.setattr(vsd, "_scrub_asks", lambda *a: 1 / 0)
+        assert not world.delete("crop", "a1").ok
+    assert [r.status for r in world.receipts()] == ["not_done", "not_done"]
+    assert world.receipts()[1].error == "rows_not_deleted:ZeroDivisionError"
+
+    # Something nobody expected still closes it, and still reaches the caller.
+    monkeypatch.setattr(world, "owner", lambda *a: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        world.delete("crop", "a1")
+    assert world.receipts()[2].error == "failed:ZeroDivisionError"
+    monkeypatch.setattr(world, "owner", real)
+    assert world.delete("crop", "a1").ok
+    assert world.receipts()[3].status == "done"
+
+
+@needs_pg
+def test_a_writer_that_dies_part_way_leaves_the_receipt_open_and_the_rows_there(world, monkeypatch) -> None:
+    two_people(world)
+
+    class Killed(BaseException):
+        """Not an Exception: nothing in the code gets to tidy up, as when the process is killed."""
+
+    def owner(*a):
+        raise Killed
+
+    monkeypatch.setattr(world, "owner", owner)
+    with pytest.raises(Killed):
+        world.delete("crop", "a1")
+    assert [(r.status, r.closed) for r in world.receipts()] == [("started", False)]
+    assert world.one("SELECT count(*) FROM vision_crop_observation WHERE crop_id='a1'") == (1,)
+
+
+@needs_pg
+def test_no_receipt_no_delete(world, monkeypatch) -> None:
+    p = two_people(world)
+    world.x("ALTER TABLE vision_saved_delete_receipt RENAME TO vision_saved_delete_receipt_gone")
+    try:
+        assert world.delete("crop", "a1").error == "missing_table:vision_saved_delete_receipt"
+    finally:
+        world.x("ALTER TABLE vision_saved_delete_receipt_gone RENAME TO vision_saved_delete_receipt")
+    # The table is there but the row is refused (here: a caller the table does not know).
+    out = vsd.delete_saved(world.engine, lambda c: vsd.resolve_targets(c, "crop", "a1"), delete_files=world.owner,
+                           strip_dir=str(world.strips), now=NOW, asked_by="nobody", scope="crop", target="a1")
+    assert not out.ok and out.error.startswith("receipt_not_written:")
+    assert world.asked == [] and world.on_disk(p.a1) and world.receipts() == []
 
 
 # --- expiry ------------------------------------------------------------------------------------------------
@@ -697,6 +787,13 @@ def test_only_unnamed_people_on_a_listed_camera_expire(world) -> None:
     world.individual("walker", stream="walkway", bodies=[BODY_A])
     add("walker-old", "walker", old, "walkway")
     add("dog-old", None, old, "carbon", label="dog")
+    # No label, but linked to a person: known. Once the link is taken back, not known.
+    world.individual("linked", stream="carbon", bodies=[BODY_A])
+    add("linked-old", "linked", old, "carbon")
+    world.individual("unlinked", stream="carbon", bodies=[BODY_A])
+    add("unlinked-old", "unlinked", old, "carbon")
+    world.person("per-x", "Tamsin", "linked", "unlinked")
+    world.x("UPDATE person_link SET revoked_at = :t WHERE source_ref = 'unlinked'", t=NOW)
 
     d = vsl.SavedPicturesDeleter(engine=world.engine, bus=None, rpc_bus=None, service=None,
                                  strip_dir=str(world.strips), files_timeout_sec=1)
@@ -705,10 +802,12 @@ def test_only_unnamed_people_on_a_listed_camera_expire(world) -> None:
     (out,) = asyncio.run(d.expire({"carbon": 30.0}, now=NOW))
     assert out.ok
     left = {r[0] for r in world.x("SELECT crop_id FROM vision_crop_observation")}
-    assert left == {"regular-young", "named-old", "example-old", "walker-old", "dog-old", "maybe-named"}
+    assert left == {"regular-young", "named-old", "example-old", "walker-old", "dog-old", "maybe-named", "linked-old"}
     assert {c for c in pics if world.on_disk(pics[c])} == left
     assert {r[0] for r in world.x("SELECT individual_id FROM vision_individual")} == {
-        "regular", "named", "example", "walker"}
+        "regular", "named", "example", "walker", "linked"}
+    (r,) = world.receipts()
+    assert (r.asked_by, r.scope, r.target_id, r.status, r.crops) == ("expiry", "camera", "carbon", "done", out.crops_deleted)
     assert world.one("SELECT centroid_n FROM vision_individual WHERE individual_id='regular'") == (1,)
     assert asyncio.run(d.expire({"carbon": 30.0}, now=NOW)) == []
 
@@ -764,3 +863,5 @@ def test_request_to_reply_with_the_real_contracts(world) -> None:
     out = ask("person", "per-a")
     assert out.ok and out.crops_deleted == 2 and out.face_frames_deleted == 2 and not world.on_disk(p.a1)
     assert ask("everything", "per-a").error.startswith("failed:")
+    assert [(r.asked_by, r.scope, r.target_id, r.status) for r in world.receipts()] == [
+        ("hub", "person", "per-a", "not_done"), ("hub", "person", "per-a", "done")]

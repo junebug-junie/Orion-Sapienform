@@ -13,6 +13,10 @@ Order, and why:
 4. In ONE transaction: delete the crop rows and take their pictures and vectors out of every other
    place that holds a copy.
 
+A receipt (``vision_saved_delete_receipt``) is written before step 3 and closed with step 4: who asked, for
+what, how many, from when to when. No receipt possible, no delete. One left at 'started' is a delete that
+died part way. It lists no picture: a list would rebuild when the person was there.
+
 Files first, rows second: the rows are the only record of which files belong to whom. Deleting them
 first would leave pictures on disk that nothing can ever find again.
 
@@ -26,6 +30,7 @@ import json
 import logging
 import re
 import time
+import uuid
 from bisect import bisect_right
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -186,7 +191,8 @@ def _parse_t(v: Any) -> Optional[datetime]:
 _OPTIONAL_TABLES = (
     "vision_person_exemplar", "vision_person_attribution", "vision_ask_picture_verdict",
     "vision_individual_split", "vision_individual_reanchor", "vision_office_session", "vision_motion_story")
-_NEEDS_UPDATE = _OPTIONAL_TABLES + ("vision_individual", "vision_individual_sighting", "orion_ask")
+RECEIPT_TABLE = "vision_saved_delete_receipt"
+_NEEDS_UPDATE = _OPTIONAL_TABLES + ("vision_individual", "vision_individual_sighting", "orion_ask", RECEIPT_TABLE)
 
 
 def tables_ready(conn) -> Set[str]:
@@ -197,12 +203,16 @@ def tables_ready(conn) -> Set[str]:
     have = {r[0] for r in conn.execute(text(
         "SELECT t FROM unnest(CAST(:t AS text[])) t WHERE to_regclass(t) IS NOT NULL"),
         {"t": list(_NEEDS_UPDATE)}).fetchall()}
+    if RECEIPT_TABLE not in have:
+        raise Refused(f"missing_table:{RECEIPT_TABLE}")
     denied = [r[0] for r in conn.execute(text(
         "SELECT t FROM unnest(CAST(:t AS text[])) t WHERE NOT has_table_privilege(t, 'UPDATE')"),
         {"t": sorted(have)}).fetchall()]
     denied += [r[0] for r in conn.execute(text(
         "SELECT t FROM unnest(CAST(:t AS text[])) t WHERE NOT has_table_privilege(t, 'DELETE')"),
         {"t": ["vision_crop_observation", "vision_individual"]}).fetchall()]
+    if not conn.execute(text("SELECT has_table_privilege(:t, 'INSERT')"), {"t": RECEIPT_TABLE}).scalar():
+        denied.append(RECEIPT_TABLE)
     if denied:
         raise Refused("missing_grant:" + ",".join(sorted(set(denied))))
     return have
@@ -219,13 +229,15 @@ def resolve_targets(conn, scope: str, target_id: str) -> Targets:
     return Targets(sorted(crops), sorted(inds), int(unmatched or 0))
 
 
-# Named = a label on the individual, or a live example for the crop. Only people: other labels are pruned
+# Named = a label on the individual, a live link to a person, or a live example for the crop. Only people: other labels are pruned
 # by VISION_CROP_RETENTION_DAYS already.
 UNNAMED_EXPIRED_SQL = """
 SELECT c.crop_id FROM vision_crop_observation c
 LEFT JOIN vision_individual i ON i.individual_id = c.individual_id
 WHERE c.stream_id = :s AND c.label = 'person' AND c.observed_at < :cut
   AND coalesce(btrim(i.label), '') = ''
+  AND NOT EXISTS (SELECT 1 FROM person_link l WHERE l.source_kind = 'vision_individual'
+                  AND l.source_ref = c.individual_id AND l.revoked_at IS NULL)
   -- "Not Marlow" (polarity -1) names nobody.
   AND NOT EXISTS (SELECT 1 FROM vision_person_exemplar e WHERE e.crop_id = c.crop_id AND e.polarity = 1
                   AND e.revoked_at IS NULL)
@@ -644,6 +656,46 @@ def _scrub_history(conn, plan: Plan) -> None:
 # ---------------------------------------------------------------------------
 
 
+def _open_receipt(engine, plan: Plan, *, asked_by: str, scope: str, target: str) -> str:
+    """Committed before any file is asked for. Raises Refused: a delete nobody could account for is not done."""
+    from sqlalchemy import text
+
+    receipt_id, at = uuid.uuid4().hex, [r.observed_at for r in plan.crops]
+    try:
+        with engine.begin() as conn:
+            conn.execute(text(
+                f"INSERT INTO {RECEIPT_TABLE} (receipt_id, asked_by, scope, target_id, streams, first_at, last_at) "
+                "VALUES (:r, :b, :s, :t, CAST(:st AS text[]), :a, :z)"),
+                {"r": receipt_id, "b": asked_by, "s": scope, "t": target, "a": min(at, default=None),
+                 "z": max(at, default=None), "st": sorted({r.stream_id for r in plan.crops})})
+    except Exception as exc:
+        logger.exception("saved_pictures_receipt_not_written")
+        raise Refused(f"receipt_not_written:{type(exc).__name__}") from exc
+    return receipt_id
+
+
+def _close_receipt(conn, receipt_id: str, *, error: Optional[str] = None, crops: int = 0, pictures: int = 0,
+                   face_vectors: int = 0) -> None:
+    from sqlalchemy import text
+
+    conn.execute(text(
+        f"UPDATE {RECEIPT_TABLE} SET status = :s, error = :e, crops = :c, pictures = :p, face_vectors = :f, "
+        "finished_at = clock_timestamp() WHERE receipt_id = :r AND status = 'started'"),
+        {"s": "not_done" if error else "done", "e": error, "c": crops, "p": pictures, "f": face_vectors,
+         "r": receipt_id})
+
+
+def _receipt_not_done(engine, receipt_id: Optional[str], error: str) -> None:
+    """Never raises: the reason still reaches Juniper, and the receipt stays 'started', which also means not done."""
+    if receipt_id is None:
+        return
+    try:
+        with engine.begin() as conn:
+            _close_receipt(conn, receipt_id, error=error[:300])
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("saved_pictures_receipt_left_open receipt=%s error=%s", receipt_id, exc)
+
+
 def _take_locks(lock_conn, wait_sec: float) -> List[int]:
     """Same order everywhere: individuals, then motion. Raises Refused("busy")."""
     from sqlalchemy import text
@@ -688,18 +740,20 @@ def _still_locked(lock_conn, held: Sequence[int]) -> bool:
 
 
 def delete_saved(engine, resolve: Callable[[Any], Targets], *, delete_files: DeleteFiles,
-                 strip_dir: Optional[str] = None, now: Optional[datetime] = None,
+                 asked_by: str, scope: str, target: str, strip_dir: Optional[str] = None, now: Optional[datetime] = None,
                  lock_wait_sec: float = 60.0) -> VisionSavedPicturesDeleteResultV1:
     """Delete what ``resolve(conn)`` names. Never raises for an expected failure: ``ok`` false, a reason,
-    and every row still there."""
+    and every row still there. ``asked_by`` / ``scope`` / ``target`` go on the receipt."""
     now = now or datetime.now(timezone.utc)
     lock_conn = engine.connect().execution_options(isolation_level="AUTOCOMMIT")
     held: List[int] = []
+    receipt: Optional[str] = None
     try:
         held = _take_locks(lock_conn, lock_wait_sec)
         with engine.connect() as conn:
             targets = resolve(conn)
             plan = make_plan(conn, targets, strip_dir=strip_dir)
+        receipt = _open_receipt(engine, plan, asked_by=asked_by, scope=scope, target=target)
         reply = FilesReply(ok=True)
         if plan.unlink or plan.spans:
             reply = delete_files(sorted(plan.unlink), plan.spans)
@@ -712,6 +766,8 @@ def delete_saved(engine, resolve: Callable[[Any], Targets], *, delete_files: Del
         try:
             with engine.begin() as conn:
                 done = apply_rows(conn, plan, now)
+                _close_receipt(conn, receipt, crops=done["crops"], pictures=len(plan.unlink),
+                               face_vectors=sum(1 for r in plan.crops if r.has_face))
         except Exception as exc:
             logger.exception("saved_pictures_rows_not_deleted")
             raise Refused(f"rows_not_deleted:{type(exc).__name__}") from exc
@@ -723,7 +779,11 @@ def delete_saved(engine, resolve: Callable[[Any], Targets], *, delete_files: Del
             individuals_emptied=done["emptied"],
             warnings=[f"older_pictures_not_matched:{targets.unmatched}"] if targets.unmatched else [])
     except Refused as exc:
+        _receipt_not_done(engine, receipt, str(exc))
         return VisionSavedPicturesDeleteResultV1(ok=False, error=str(exc)[:300])
+    except Exception as exc:
+        _receipt_not_done(engine, receipt, f"failed:{type(exc).__name__}")
+        raise
     finally:
         _drop_locks(lock_conn, held)
         try:

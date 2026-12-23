@@ -110,7 +110,8 @@ class SavedPicturesDeleter:
         self.loop = asyncio.get_running_loop()
         return await asyncio.to_thread(
             delete_saved, self.engine, lambda conn: resolve_targets(conn, req.scope, req.target_id),
-            delete_files=self.delete_files, strip_dir=self.strip_dir)
+            delete_files=self.delete_files, strip_dir=self.strip_dir, asked_by="hub", scope=req.scope,
+            target=req.target_id)
 
     async def on_request(self, msg: Dict[str, Any]) -> None:
         decoded = self.bus.codec.decode(msg.get("data"))
@@ -150,7 +151,8 @@ class SavedPicturesDeleter:
             if not await asyncio.to_thread(look):
                 continue        # the usual tick: no lock taken
             res = await asyncio.to_thread(delete_saved, self.engine, due, delete_files=self.delete_files,
-                                          strip_dir=self.strip_dir, now=now, lock_wait_sec=EXPIRY_LOCK_WAIT_SEC)
+                                          strip_dir=self.strip_dir, now=now, lock_wait_sec=EXPIRY_LOCK_WAIT_SEC,
+                                          asked_by="expiry", scope="camera", target=stream)
             (logger.info if res.ok else logger.warning)(
                 "[SAVED_PICTURES] unnamed_expiry camera=%s days=%s ok=%s crops=%d pictures=%d error=%s",
                 stream, days, res.ok, res.crops_deleted, res.pictures_deleted, res.error)

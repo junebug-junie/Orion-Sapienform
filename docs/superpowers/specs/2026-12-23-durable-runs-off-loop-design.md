@@ -64,11 +64,11 @@ No schema, bus channel, table or env key changes. `GET /body-map-preview/{pr}` k
 **1. The body map is rebuilt in a child process.**
 - A cache miss starts one spawned child, with garbage collection off. The child builds the map, returns it, and exits, so its 2 GB goes back to the host.
 - One rebuild at a time. A second caller waits for the one that is running and gets the same answer, including a failure.
-- The cache stays in the parent, for 30 minutes from when the map is ready. It was 10 minutes from when the rebuild began, which left about 8, and rounds came 11 to 12 minutes apart. So a map can be up to half an hour old, plus its build. A failure is still not cached.
+- The cache stays in the parent, for 30 minutes from when the map is ready. It was 10 minutes from when the rebuild began, which left about 8, and rounds came 11 to 12 minutes apart. So a map can be up to half an hour old, plus its build. A failure is still not cached, with one exception: after a kill, no new rebuild starts for 10 minutes and callers hear "unavailable" at once. Otherwise a host too slow for the limit would spend nearly every round's wait on a rebuild that gets killed.
 - Callers wait on four threads of their own, not the 32 the whole service shares. 33 briefs were written in one minute on 2026-12-09; that many waiting at once would have stopped every other job in the service that needs a thread.
 - A rebuild that passes 200 s is killed. That is below Hub's wait, so Hub hears "unavailable" and does not walk away from a map that was about to arrive. A killed or crashed child reads as "map unavailable", which callers already handle and tell Orion. It does not fall back to a thread: that would bring the freeze back.
 - The service does **not** kill a running child when it stops. The first version of this page said it would. That would give the brief writer a "map unavailable" answer in the middle of a shutdown, and it would save that brief for good. Left alone, the container's end takes the child with it, and the brief's run resumes after boot with a real map. That is what happens to a rebuild today.
-- The organ-id ledger is still written, now by the child, under the file lock it already uses. The write is not atomic, so a kill can leave half a line. The reader skips it, the next write starts on a new line, and `organ_id_ledger_lines_unreadable` is logged with the count.
+- The organ-id ledger is still written, now by the child, under the file lock it already uses. The write is not atomic, so a kill can leave half a line. The reader skips it, the next write starts on a new line, and `organ_id_ledger_lines_unreadable` is logged with the count. A new id that could not be written is logged as `organ_id_ledger_not_written`; before, that was silent. A write is logged as `organ_id_ledger_written`.
 
 **2. `build_state` runs in a thread.** One line. It is a pure function of rows already read.
 
@@ -123,7 +123,7 @@ About 10 files. PR #5762 also edits the service README, so expect a small merge 
 3. No two `body_map_atlas_cache miss` lines that each start a rebuild within one rebuild's length.
 4. `body_map_rebuild_done sec=` stays well under 200 on the live host, and no `body_map_rebuild_killed`. If real rebuilds come near 200, the limit and Hub's wait both have to rise.
 5. A round whose map came from an earlier round's rebuild: a `hit` more than 10 minutes after the last `body_map_rebuild_done`.
-6. `organ_ids.jsonl` gets a line from the child after a rebuild that saw an organ change, and no unreadable lines.
+6. `organ_id_ledger_written` in the durable-runs log (only the rebuild child logs it there), and the same ids at the end of the real `organ_ids.jsonl`. No `organ_id_ledger_not_written` or `organ_id_ledger_lines_unreadable`. It needs a rebuild that saw an organ change; until one does, this check stays open.
 
 If check 1 fails, `event_loop_stalled` gives the times to look at, and the issue stays open.
 

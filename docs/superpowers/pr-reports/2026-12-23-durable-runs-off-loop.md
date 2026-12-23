@@ -71,7 +71,7 @@ None.
 ## Tests run
 
 ```text
-Body map, organ-id ledger and body-atlas tests: 385 passed in 13.89s
+Body map, organ-id ledger and body-atlas tests: 387 passed
 orion/self_monitor: 207 passed
 orion-durable-runs, whole tests folder, final code: 1605 passed, 297 skipped
 orion-hub, round-up, review-ask, client and thread tests: 289 passed, 91 skipped (Postgres half, run in CI)
@@ -113,6 +113,12 @@ From Orion's review:
 - Finding: every failure looked the same to Orion.
   - Fix: the prompt gives the reason and says the next round asks again.
   - Evidence: `test_her_chat_ask_does_not_wait_for_a_cold_body_map`
+- Finding: on a host too slow for the limit, every round would start a rebuild that gets killed.
+  - Fix: after a kill, no new rebuild for 10 minutes; callers hear "unavailable" at once.
+  - Evidence: `test_after_a_kill_no_new_rebuild_starts_for_a_while`
+- Finding: a new organ id that could not be written to the ledger was dropped in silence.
+  - Fix: it is logged with the ids. A successful write is logged too.
+  - Evidence: `test_an_id_that_could_not_be_recorded_is_said`
 - Finding: enough waiting briefs could take all 32 shared threads.
   - Fix: four threads of their own.
   - Evidence: `test_a_backlog_waiting_for_a_body_map_leaves_the_shared_threads_free`
@@ -126,7 +132,7 @@ orion-durable-runs and orion-hub, with Juniper's yes.
 ## Risks / concerns
 
 - Severity: medium
-- Concern: 200 s is not proven on the live host. One rebuild took 75 s here at a load average near 190. If a real one passes 200 s, every map fails.
+- Concern: 200 s is not proven on the live host. One rebuild took 75 s here at a load average near 190. If real ones pass 200 s, every map fails, with one try each 10 minutes.
 - Mitigation: `body_map_rebuild_done sec=` shows the real time after deploy, and it is a live check in the design.
 
 - Severity: low

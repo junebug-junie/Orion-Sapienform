@@ -58,6 +58,7 @@ def _no_child_left() -> bool:
 def _cold(monkeypatch):
     monkeypatch.setattr(bm, "_atlas_cache", None)
     monkeypatch.setattr(bm, "_rebuild", None)
+    monkeypatch.setattr(bm, "_no_rebuild_before", 0.0)
 
 
 def test_the_rebuild_runs_in_another_process_with_the_callers_environment(monkeypatch):
@@ -146,6 +147,26 @@ def test_a_child_past_the_limit_is_killed(caplog):
     assert time.monotonic() - started < 30
     assert "body_map_rebuild_killed" in caplog.text
     assert _no_child_left()
+
+
+def test_after_a_kill_no_new_rebuild_starts_for_a_while(monkeypatch, caplog):
+    """A host too slow for the limit must not spend every round on a rebuild that will be killed."""
+    calls = []
+    real = bm._atlas_in_child
+
+    def killed():
+        calls.append(1)
+        return real(_hangs, limit_sec=0.5)
+
+    monkeypatch.setattr(bm, "_atlas_in_child", killed)
+    with caplog.at_level(logging.WARNING, logger="orion.dig.body_map"):
+        assert bm._cached_live_atlas() is None
+        assert bm._cached_live_atlas() is None
+    assert len(calls) == 1 and "body_map_rebuild_refused" in caplog.text
+    good = object()
+    monkeypatch.setattr(bm, "_atlas_in_child", lambda: good)
+    monkeypatch.setattr(bm, "_no_rebuild_before", time.monotonic() - 1)
+    assert bm._cached_live_atlas() is good
 
 
 def _together(n: int) -> list:

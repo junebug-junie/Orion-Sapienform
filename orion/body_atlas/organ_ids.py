@@ -156,8 +156,11 @@ def carry(atlas: BodyAtlasV1, path: Path) -> BodyAtlasV1:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         lock = (path.parent / f".{path.stem}.lock").open("a")
-    except OSError:
-        return assign(atlas, load(path)[0])[0]
+    except OSError as exc:
+        out, new = assign(atlas, load(path)[0])
+        if new:
+            log.warning("organ_id_ledger_not_written ids=%s err=%s", ",".join(r.organ_id for r in new), exc)
+        return out
     with lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         records, skipped = load(path)
@@ -166,6 +169,10 @@ def carry(atlas: BodyAtlasV1, path: Path) -> BodyAtlasV1:
         out, new = assign(atlas, records)
         try:
             append(path, new)
-        except OSError:
-            pass
+        except OSError as exc:
+            # The map returned still cites these ids; the ledger does not hold them (Orion, PR #5837 r3 Q3).
+            log.warning("organ_id_ledger_not_written ids=%s err=%s", ",".join(r.organ_id for r in new), exc)
+        else:
+            if new:
+                log.info("organ_id_ledger_written lines=%s ids=%s", len(new), ",".join(r.organ_id for r in new))
     return out

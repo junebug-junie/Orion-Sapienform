@@ -31,6 +31,10 @@ _atlas_cache: tuple[float, Any] | None = None
 # A rebuild that takes longer than this is killed, and reads as "atlas unavailable". Below Hub's
 # 240s wait for the whole answer, so Hub hears "unavailable" and does not give up on a good map.
 _REBUILD_LIMIT_SEC = 200.0
+# After a kill, no new rebuild for this long. The next one would most likely be killed too, and each
+# costs a round nearly its whole wait (Orion, PR #5837 r3 Q1). Callers hear "unavailable" at once.
+_AFTER_KILL_SEC = 600.0
+_no_rebuild_before = 0.0
 _rebuild_lock = threading.Lock()
 _rebuild: "_Rebuild | None" = None
 _importer_cache: dict[tuple, tuple[float, dict]] = {}
@@ -103,6 +107,7 @@ def _child_main(conn: Any, build: Callable[[], Any]) -> None:
 
     gc.disable()
     logging.basicConfig(level=logging.WARNING)
+    logging.getLogger("orion.body_atlas.organ_ids").setLevel(logging.INFO)   # says when the id ledger gets a line
     try:
         result = (build(), None)
     except BaseException:  # noqa: BLE001 -- the parent logs it; a silent child reads as a crash
@@ -119,6 +124,7 @@ def _atlas_in_child(build: Callable[[], Any] = _try_atlas, *, limit_sec: float |
     a thread, for the same reason. ``spawn``, not ``fork``: forking a process that runs threads
     can copy a held lock into the child. ``build`` is a module-level function (sent by name).
     """
+    global _no_rebuild_before
     limit = _REBUILD_LIMIT_SEC if limit_sec is None else limit_sec
     ctx = multiprocessing.get_context("spawn")
     recv, send = ctx.Pipe(duplex=False)
@@ -128,7 +134,9 @@ def _atlas_in_child(build: Callable[[], Any] = _try_atlas, *, limit_sec: float |
         proc.start()
         send.close()   # the child holds the only write end now, so its death reads as end-of-file
         if not recv.poll(limit):
-            log.warning("body_map_rebuild_killed after_sec=%.0f limit_sec=%.0f", time.monotonic() - started, limit)
+            _no_rebuild_before = time.monotonic() + _AFTER_KILL_SEC
+            log.warning("body_map_rebuild_killed after_sec=%.0f limit_sec=%.0f next_try_in_sec=%.0f",
+                        time.monotonic() - started, limit, _AFTER_KILL_SEC)
             return None
         atlas, error = recv.recv()
         if error:
@@ -156,7 +164,8 @@ def _cached_live_atlas() -> Any:
     """The live atlas, reused for ``_ATLAS_TTL_SEC`` after a successful read.
 
     One rebuild at a time. A caller that arrives while one runs waits for it and gets the same
-    answer, a failure included. The next caller after a failure starts a new one.
+    answer, a failure included. The next caller after a failure starts a new one, except after a
+    kill: then every caller gets None at once for ``_AFTER_KILL_SEC``.
     """
     global _atlas_cache, _rebuild
     with _rebuild_lock:
@@ -165,6 +174,9 @@ def _cached_live_atlas() -> Any:
             log.info("body_map_atlas_cache hit")
             return _atlas_cache[1]
         running = _rebuild
+        if running is None and now < _no_rebuild_before:
+            log.warning("body_map_rebuild_refused after_a_kill next_try_in_sec=%.0f", _no_rebuild_before - now)
+            return None
         if running is None:
             mine = _rebuild = _Rebuild()
     if running is not None:

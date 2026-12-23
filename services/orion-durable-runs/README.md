@@ -553,7 +553,7 @@ thread, freezes all of them.
   atlas in a spawned child process, about 75-120 s and up to 2 GB, then the child exits. One rebuild at a time; later
   callers wait for it and get the same answer, on four threads of their own (`app/body_map_pool.py`), so a backlog of
   briefs cannot fill the shared thread pool. Kept 30 minutes from when it is ready. A child that dies, or passes 200 s and is killed, reads
-  as `atlas_unavailable`. There is no fallback to a thread. Hub waits up to 240 s per round-up for its maps, and 30 s
+  as `atlas_unavailable`. After a kill no new rebuild starts for 10 minutes (`body_map_rebuild_refused`). There is no fallback to a thread. Hub waits up to 240 s per round-up for its maps, and 30 s
   when Juniper asked for the review in chat, because her reply waits on it.
 - **Self-monitor**: `build_state` runs in a thread. **Relief learner**: rows are decoded 200 at a time.
 - **Stall log** (`app/loop_stall.py`): one `event_loop_stalled held_sec= gc_sec= loop_cpu_sec= process_cpu_sec=` line each

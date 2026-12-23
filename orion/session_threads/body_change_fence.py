@@ -225,7 +225,7 @@ def body_change_fence_note(
         lines.append(
             "The body map could not be built (atlas unavailable). "
             "Organ ids: (none) means the map failed. It does not mean this pull request touches nothing of mine. "
-            "The failure is not kept: the next request builds a new map. "
+            "A later round tries again. "
             "Write `organs: NONE`. Do not invent organ ids."
         )
     elif not organ_ids:

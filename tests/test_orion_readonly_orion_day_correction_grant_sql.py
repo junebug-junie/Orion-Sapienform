@@ -112,6 +112,8 @@ def test_the_live_gate_checks_the_day_correction_file_forward() -> None:
                 return ["ok"]
             if "vision_naming_answer" in query and "pg_get_viewdef" in query:
                 return ["ok"]
+            if query == gate.READING_VIEW_SQL:
+                return ["ok"]
             if "experience_blind_window" in query:
                 return ["closed|0|0"] if "'closed'" in query else ["open|0|0"]
             return readable

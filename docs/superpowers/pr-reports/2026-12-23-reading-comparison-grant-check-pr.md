@@ -43,7 +43,8 @@ A dropped or revoked view is now reported as `grant_missing`, and a changed one 
 - `scripts/sql/2026-12-23_grant_orion_readonly_reading_comparison.sql` (comment only)
 - `tests/test_orion_readonly_blind_and_sky_sources_sql.py`
 - `tests/test_orion_readonly_reading_comparison_grant_sql.py`
-- `tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py` (its fake reader answers the new query)
+- `tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py` and
+  `tests/test_orion_readonly_orion_day_correction_grant_sql.py` (their fake readers answer the new query)
 - `docs/superpowers/pr-reports/2026-12-23-reading-comparison-grant-check-pr.md`
 
 ## Schema / bus / API changes

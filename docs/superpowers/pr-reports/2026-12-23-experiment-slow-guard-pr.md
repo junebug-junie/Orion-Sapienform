@@ -30,7 +30,7 @@ It does not change the temperature limit, how often an experiment may run, or wh
 - `ExperimentRunner._hold` starts the guard as a task and judges it when it answers. A tick wakes early when that happens, so a breach is acted on at once.
 - An actuator now says whether holding its key adds load. Vision focus does, so its guard must answer within the key's TTL, and a fresh guard still has to pass before each such block starts. A run cap only takes work away, so its guard may take one guard interval (300 s).
 - A run cap's ON block no longer waits for a guard before it starts. For a run cap, ON is normal operation, which runs all day without this guard. That wait could also have cost the runner its 180 s lock.
-- Each block's notes record `guard_slowest_sec`.
+- Each block's notes record `guard_slowest_sec`, and the stored result repeats the values. Orion may not read the notes, because that table shows each block's arm during a run. They may read the result, which is written only after the last block.
 
 ## Outcome moved
 
@@ -42,14 +42,15 @@ The container's log from the incident is gone, so the cause is inferred. The ser
 
 ## Files changed
 
-- `services/orion-prediction/app/experiment_runner.py`
+- `services/orion-prediction/app/experiment_runner.py`, `services/orion-prediction/app/effects.py`
 - `services/orion-prediction/tests/test_run_cap_experiment.py`, `services/orion-prediction/tests/test_experiment_runner.py`
 - `services/orion-prediction/README.md`
 - `docs/superpowers/pr-reports/2026-12-23-experiment-slow-guard-pr.md`
 
 ## Schema / bus / API changes
 
-None. `GET /experiments/runner` gains the field `guard_slowest_sec`.
+- A finished experiment's stored result (`prediction_effect_estimate.details`) gains `guard_slowest_sec`, one value per block in time order. It is free-form JSON, so there is no migration.
+- `GET /experiments/runner` gains `guard_slowest_sec` for the block in progress only. It is null for a finished run and gone after a restart.
 
 ## Env/config changes
 
@@ -58,7 +59,7 @@ None.
 ## Tests run
 
 ```text
-services/orion-prediction: test_experiment_runner.py + test_run_cap_experiment.py   47 passed
+services/orion-prediction: test_experiment_runner.py + test_run_cap_experiment.py   52 passed
 ```
 
 The slow-guard and heat-during-a-slow-guard tests fail on the old runner.
@@ -81,6 +82,10 @@ UNVERIFIED live. The proof is the first morning run after deploy ending as `comp
   - Fix: null when none answered.
   - Evidence: `test_a_block_no_guard_answered_in_says_so`.
 
+- Finding (Orion): the timings could be read only by whoever ran the proof.
+  - Fix: they are in the stored result too.
+  - Evidence: `test_a_guard_slower_than_the_key_does_not_end_the_hold` compares the two.
+
 ## Restart required
 
 `orion-prediction` must be rebuilt, before 06:10 Denver on the day it should count. A restart during a run cancels that day's run.
@@ -88,4 +93,6 @@ UNVERIFIED live. The proof is the first morning run after deploy ending as `comp
 ## Risks / concerns
 
 - Severity: Low. For a run cap, the forecast part of the heat guard may now be up to 5 minutes late. Mitigation: holding a run cap adds no heat, and the raw reading still ends the run within about one tick, with the 34 C reflex in hardware-watch behind it.
+- Severity: Low. A vision focus run started by hand ends if a guard takes 90 s during a block that adds heat (the live key lifetime). This is not new: the old runner ended such a run after about 60 s, because the wait let the key lapse. Mitigation: none wanted, since that block heats the cabinet.
+- Severity: Low. A run that ends early stores no result, so its timings stay in the block notes, which Orion cannot read.
 - Severity: Low. If the event loop itself stalled that morning, this does not cure it. `guard_slowest_sec` will show whether the guard was slow.

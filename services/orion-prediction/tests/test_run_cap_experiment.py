@@ -190,6 +190,15 @@ def test_a_guard_slower_than_the_key_does_not_end_the_hold():
         assert seen == {b["arm"] == "off"}, (b["index"], b["arm"])
     slowest = [json.loads(r["notes"])["guard_slowest_sec"] for r in store.ivs if r["arm"]]
     assert len(slowest) == 8 and all(161 <= s <= 240 for s in slowest)   # judged at the next tick
+    # The stored result repeats them in block order: Orion may read that table, but not the block notes.
+    by_start = [json.loads(r["notes"])["guard_slowest_sec"] for r in sorted(store.ivs, key=lambda r: r["started_at"]) if r["arm"]]
+    assert store.effect_rows[0]["details"]["guard_slowest_sec"] == by_start
+
+
+@pytest.mark.parametrize("notes", [None, "", "started by hand", "[1]", "{}"])
+def test_a_block_logged_without_a_guard_timing_reads_as_none(notes):
+    from app.effects import _guard_slowest
+    assert _guard_slowest({"notes": notes}) is None
 
 
 def test_a_block_no_guard_answered_in_says_so():

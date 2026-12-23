@@ -51,6 +51,7 @@ from orion.telemetry.cabinet_snapshot_merge import (
     device_label_from_sources,
     load_merged_cabinet_sensors,
 )
+from orion.vision.room_visit import FRESH as VISIT_FRESH
 from orion.vision.room_visit import LOOK, RoomVisit
 from orion.weather import openmeteo
 from orion.schemas.situation import (
@@ -85,6 +86,7 @@ from orion.schemas.situation import (
 _LOCK = threading.Lock()
 logger = logging.getLogger(__name__)
 
+_WHO_IS_HERE_CACHE_SEC = 60.0
 _SITUATION_CACHE: dict[str, tuple[datetime, SituationBriefV1, SituationPromptFragmentV1]] = {}
 _WEATHER_CACHE: dict[str, tuple[datetime, EnvironmentContextV1]] = {}
 _RUNTIME_CACHE: dict[str, tuple[datetime, RuntimeContextV1]] = {}
@@ -802,6 +804,10 @@ def _cached_percept_outlived_gate(brief: Any, cached_age: float, cfg: SituationS
                 and cam.last_frame_age_seconds + cached_age > cam.live_window_seconds
             ):
                 return True
+        # "In view now: Juniper" is rewritten every minute: a cached one may not outlive that minute.
+        status = getattr(getattr(brief, "diagnostics", None), "provider_status", None) or {}
+        if "perception_who_row" in status and cached_age > _WHO_IS_HERE_CACHE_SEC:
+            return True
         cabinet = brief.cabinet
         if (
             cabinet.sound_available
@@ -1772,12 +1778,23 @@ async def _resolve_presence_and_identity_ask(
     if fresh and presence and presence.get("state") in ("present", "recent"):
         visits = await asyncio.to_thread(fetch_room_visits)
         visit = (visits or {}).get(str(stream_id))
-        # "unread" (no grant, no table) and "no_fresh_row" (the writer stopped) both leave the line at "Someone".
-        diagnostics.provider_status["perception_who"] = (
-            "unread" if visits is None else "no_fresh_row" if visit is None else visit.basis or "unknown_person")
+        # "unread" (no grant, no table), "no_fresh_row" (the visit's first minutes) and "writer_silent" (somebody
+        # has been there longer than a row may be old, so the writer stopped) all leave the line at "Someone".
+        if visit is not None:
+            who = visit.basis or "unknown_person"
+            # Hub keeps each turn's brief (cockpit_turn_sighting): which row, of which minute, the words came from.
+            diagnostics.provider_status["perception_who_row"] = visit.ref
+        elif visits is None:
+            who = "unread"
+        elif float(presence.get("since_sec") or 0.0) > VISIT_FRESH.total_seconds():
+            who = "writer_silent"
+            logger.warning("situation_room_visit_writer_silent stream=%s present_sec=%s", stream_id, presence.get("since_sec"))
+        else:
+            who = "no_fresh_row"
+        diagnostics.provider_status["perception_who"] = who
 
     if confirmed or (someone_present and visit is not None and visit.seen and not visit.several
-                     and (visit.basis == "face" or not identity_uncertain)):
+                     and ((visit.basis == "face" and not visit.held) or not identity_uncertain)):
         reason = None
     elif identity_uncertain:
         reason = "unmatched_face"

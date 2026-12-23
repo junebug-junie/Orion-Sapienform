@@ -17,7 +17,7 @@ PR #5766 (camera person-learning). This is a small part of it: one question, abo
 
 - Visits at the room cameras are recorded as rows (`vision_office_session`), with who was probably there.
 - PR #5747 put the laptop camera in. The camera's habit ("this is Juniper's laptop") gives "Juniper (probably)".
-- PR #5835 (open) tries a better face model silently. This change does not depend on it. They merge cleanly.
+- PR #5835 (merged) tries a better face model silently, in its own column. This change does not read it.
 
 ## Related tickets
 
@@ -49,7 +49,13 @@ The first one holds a tension for Juniper to decide on.
    the brief and Orion's own outreach prompt use the same words, so one brief does not give two answers.
 6. **Old is not now.** Chat drops a visit row not refreshed for 5 minutes. A name, match or face counts only while seen in the last ten.
 7. **Orion stops asking "is that you?"** when the face fits and one person is there. With "(probably)" they may still ask.
-   A name given earlier in the visit does not silence a live "this face is unmatched"; only the visit's own faces do.
+   A name given earlier in the visit does not silence a live "this face is unmatched"; only the visit's own faces do, and only
+   when they fit on the full bar. A verdict that is only held over a dip is still said, but Orion may ask.
+8. **After somebody leaves**, chat says "Someone stepped out of view 1 minute ago. In the minutes before: ...". It does not say who left.
+9. **The kept row is careful.** If the newest faces were clearly not hers at any minute of a visit, the whole visit says "(probably)", not
+   "(from the face)", even when the average fits (`who.face_misfit_seen`).
+10. **A wrong name can be traced.** Each chat turn's stored brief keeps which visit row, and which minute of it, the words came from
+   (`perception_who_row`). A brief that says who is there is rebuilt after 60 s, not 300 s.
 
 ## What this does not do
 
@@ -138,6 +144,8 @@ Run on athena, with a throwaway Postgres 16:
 - durable-runs day frame: 5 passed. `test_temporal_self_chronicle.py`: 4 fail here with `NameError: FeedbackConfigSchema`, a package fault
   in this machine's Python. CI runs them.
 - Gates: all `scripts/check_*.py` calls found in the workflows pass, and `check_personal_terms.py` finds nothing.
+- After Orion's second review, run again on the merged branch: `orion/situational`, `orion/vision`, `orion/temporal_self` 962 passed, 19 skipped;
+  sql-writer visit faces and office sessions 56 passed, 19 skipped (the Postgres ones, which CI runs); Hub 288; cortex-exec 56; durable-runs 5.
 - Not run: the full Hub, durable-runs and sql-writer suites (athena is overloaded; CI runs them).
 
 ## Review
@@ -157,6 +165,9 @@ Code review skill (low) plus a read of the whole diff. Found and fixed:
   - a caption could be cut mid-word or carry a quote mark that broke its own quotes.
 - A second review of those fixes found three ways her name could still stand too long, all fixed and tested: a name Juniper gave covered the
   next person in the chair for up to 10 minutes; "fits" survived when nobody's face was seen lately; the hold had no end.
+- Orion's second review (7 questions) found four more, all fixed and tested: "Juniper and someone I don't know stepped out of view" when nobody
+  checked who left; a held verdict silenced a live "this face is unmatched"; the kept row could say "(from the face)" for a visit somebody else was
+  part of; and a cached brief could repeat "In view now" for 5 more minutes.
 - cortex-exec's login could not read the visit rows. Written down in the registry, the role file and a grant file.
 
 ## Restart
@@ -177,7 +188,11 @@ shared files. Nothing in them changes behavior.
 
 - Orion cannot read the labelled pictures, the face crops, the person bars or the live presence rows with their own role. They take the
   album size and scores from `who.face`. A read grant would need its own column list.
-- Nothing alerts when the visit row stops being rewritten; the brief's diagnostics show `perception_who: no_fresh_row`.
+- Nobody is paged when the visit row stops being rewritten. The brief's stored diagnostics say `perception_who: writer_silent`, with a log
+  warning, once somebody has been in view for 5 minutes without a fresh row. Until the sql-writer is deployed (last), that warning is expected.
+- The bars belong to today's face model. If the visit check is ever switched to the AdaFace vectors of PR #5835, run the eval again and set new bars first.
+- Switching the face check off needs a code change or `VISION_OFFICE_SESSIONS_ENABLED=false`, which stops the visits too.
+- The day cue's text is not stamped with its visit row; only the Room line is.
 - The words still change now and then (14 times in about 190 minutes on the one long laptop visit).
 - A wrong "(from the face)" for someone who looks like her, at her own camera. Said with its ground, not taken back later (issue #5788).
 - Cost, measured on athena: 0.4 to 0.9 s of database work per open visit per minute, bounded at 40 faces and 200 album faces per person. Passes were at most 65 s apart in the 4 hours before; the row expires at 5 minutes.

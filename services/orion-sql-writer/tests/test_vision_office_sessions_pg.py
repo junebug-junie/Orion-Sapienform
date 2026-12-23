@@ -492,14 +492,16 @@ def test_a_held_verdict_ends_when_the_full_bar_is_not_reached_again(pg, monkeypa
         two_albums(conn)
         for i in range(90):
             crop(conn, f"v{i}", 10 + i * 10, face(0))
-    said = {}
+    said, held = {}, {}
     for sec in range(120, 841, 60):
         if sec == 240:
             monkeypatch.setattr(vf, "scores", lambda *_a, **_k: (0.58, -0.05))
         run(pg, at(sec))
-        said[sec] = sessions(pg)[0]["who"]["now"]["face"]["verdict"]
+        now = sessions(pg)[0]["who"]["now"]["face"]
+        said[sec], held[sec] = now["verdict"], now["held"]
     assert said[180] == "fits" and said[240] == said[480] == "fits"      # full bar last reached at 180
     assert said[540] == said[600] == said[840] == "unsure"
+    assert not held[180] and held[240] and held[480] and not held[540]   # the row says which "fits" was only held
 
 
 @needs_pg
@@ -534,4 +536,7 @@ def test_each_change_of_the_face_verdict_is_kept_and_the_closed_row_has_no_now(p
     run(pg, at(5000))
     (row,) = sessions(pg)
     assert row["status"] == "closed" and "now" not in row["who"]
+    # Ten of fifteen faces are hers, so the average fits. Somebody else sat there too: the kept row may not say "from the face".
+    assert row["who"]["face"]["verdict"] == "fits" and row["who"]["face_misfit_seen"] is True
+    assert row["who_text"] == "Juniper (probably)"
     assert [c["verdict"] for c in row["who"]["face_changes"]] == ["fits", "unsure"]

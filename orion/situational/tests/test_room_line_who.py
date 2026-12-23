@@ -18,8 +18,8 @@ COUNCIL = "A person wearing clothing is observed in the scene."
 CAPTION = "The person in the image is wearing glasses and a jacket."
 
 
-def visit(words="Juniper (from the face)", basis="face", several=False):
-    return {"carbon": RoomVisit("carbon", None, words, basis, several)}
+def visit(words="Juniper (from the face)", basis="face", several=False, held=False):
+    return {"carbon": RoomVisit("carbon", None, words, basis, several, held, "carbon-1@2026-12-23T19:00:00+00:00")}
 
 
 @pytest.fixture
@@ -75,6 +75,32 @@ def test_probably_stays_a_guess_and_may_still_ask(room):
 def test_a_name_from_earlier_does_not_silence_an_unmatched_face_now(room):
     assert room(visits=visit("Juniper", "named"))[2] == ["unmatched_face"]
     assert room(visits=visit("Juniper", "named"), uncertain=False)[2] == []
+
+
+def test_a_held_face_is_said_but_does_not_silence_an_unmatched_face_now(room):
+    line, _, asked = room(visits=visit(held=True))
+    assert "In view now: Juniper (from the face)." in line and asked == ["unmatched_face"]
+    assert room(visits=visit(held=True), uncertain=False)[2] == []
+
+
+def test_after_they_left_nobody_is_said_to_be_the_one_who_left(room):
+    line = room(visits=visit("Juniper (from the face) and someone I don't know", "face", True), state="recent")[0]
+    assert "Someone stepped out of view 37 minutes ago. In the minutes before: Juniper (from the face) and someone I don't know." in line
+    assert "know stepped out" not in line and "In view now" not in line
+
+
+def test_a_cached_brief_does_not_keep_saying_who_is_there():
+    gate = situation_mod._cached_percept_outlived_gate
+    cfg = SimpleNamespace(perception_max_age_seconds=900, ambient_audio_stale_after_sec=900, office_sound_stale_after_sec=900)
+
+    def brief(status):
+        return SimpleNamespace(perception=SimpleNamespace(available=False, observation_age_seconds=None, cameras=[]),
+                               cabinet=SimpleNamespace(sound_available=False), office_sound=None,
+                               diagnostics=SimpleNamespace(provider_status=status))
+
+    said = brief({"perception_who_row": "carbon-1@2026-12-23T19:00:00+00:00"})
+    assert gate(said, 30, cfg) is False and gate(said, 61, cfg) is True
+    assert gate(brief({}), 290, cfg) is False
 
 
 def test_someone_unknown_and_no_visit_row(room):
@@ -159,16 +185,20 @@ def test_the_camera_list_says_the_same_as_the_room_line():
     assert "my guess" not in text and "unfamiliar person" not in text and "dog" in text
 
 
-def test_diagnostics_tell_an_unread_row_from_no_visit(monkeypatch):
+def test_diagnostics_tell_an_unread_row_from_no_visit(monkeypatch, caplog):
     from orion.situational.context import _resolve_presence_and_identity_ask
 
-    monkeypatch.setattr(situation_mod, "fetch_presence_resolved", lambda ids, *, max_age_seconds: PresenceResolution(
-        "carbon", {"state": "present", "since_sec": 60.0, "row_updated_at": datetime.now(timezone.utc)}, True))
+    here = {"state": "present", "since_sec": 60.0, "row_updated_at": datetime.now(timezone.utc)}
+    monkeypatch.setattr(situation_mod, "fetch_presence_resolved",
+                        lambda ids, *, max_age_seconds: PresenceResolution("carbon", here, True))
     cfg = SimpleNamespace(perception_stream_ids=["carbon"], perception_stream_id="carbon",
                           identity_ask_max_presence_age_seconds=300)
-    for visits, want in ((None, "unread"), ({}, "no_fresh_row"), (visit(), "face"),
-                         (visit("someone I don't know", None), "unknown_person")):
+    for visits, want, since in ((None, "unread", 60.0), ({}, "no_fresh_row", 60.0), ({}, "writer_silent", 3600.0),
+                                (visit(), "face", 60.0), (visit("someone I don't know", None), "unknown_person", 60.0)):
+        here["since_sec"] = since
         monkeypatch.setattr(situation_mod, "fetch_room_visits", lambda v=visits: v)
         diag = SimpleNamespace(provider_status={}, provider_errors={})
         asyncio.run(_resolve_presence_and_identity_ask(cfg, diag, allow_identity_ask=False))
         assert diag.provider_status["perception_who"] == want
+        assert diag.provider_status.get("perception_who_row") == (visits["carbon"].ref if visits else None)
+    assert sum("writer_silent" in r.message for r in caplog.records) == 1

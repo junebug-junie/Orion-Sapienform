@@ -44,6 +44,14 @@ def test_a_row_the_writer_stopped_refreshing_says_nothing():
     assert not current_visits([row(w=who(("Juniper", "prior")))], NOW)["carbon"].seen
 
 
+def test_a_visit_says_which_row_it_came_from_and_whether_the_face_was_only_held():
+    w = who(("Juniper", "face"))
+    w["now"]["face"] = {"verdict": "fits", "held": True}
+    got = current_visits([{**row(w=w), "session_id": "carbon-1"}], NOW)["carbon"]
+    assert got.held and got.ref == "carbon-1@2026-12-23T19:29:30+00:00"
+    assert not current_visits([row()], NOW)["carbon"].held
+
+
 def test_a_row_without_now_says_nothing():
     whole = {k: v for k, v in who(("Juniper", "face")).items() if k != "now"}
     assert who_words(whole) == ("", None, False) and current_visits([row(w=whole)], NOW) == {}

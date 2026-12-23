@@ -35,7 +35,7 @@ NOW_PREFIX = "now: "
 
 # No parameters, so SQLAlchemy and psycopg run the same text. The age test is in ``current_visits``.
 OPEN_VISITS_SQL = (
-    "SELECT stream_id, started_at, updated_at, who FROM vision_office_session "
+    "SELECT session_id, stream_id, started_at, updated_at, who FROM vision_office_session "
     "WHERE status = 'open' AND ended_at IS NULL ORDER BY updated_at DESC LIMIT 20"
 )
 
@@ -47,6 +47,8 @@ class RoomVisit:
     words: str               # "Juniper (from the face)", "someone I don't know", ... ("" = nothing to say)
     basis: Optional[str]     # the ground for the prior's person, None when they are not said to be there
     several: bool = False    # more than one person: "have been", not "has been"
+    held: bool = False       # "face" carried over a small dip: said, but no ground to skip a question
+    ref: str = ""            # the row and the minute the words came from: "<session_id>@<updated_at>"
 
     @property
     def seen(self) -> bool:
@@ -64,18 +66,21 @@ def _aware(value: Any) -> Optional[datetime]:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-def who_words(who: Any) -> tuple[str, Optional[str], bool]:
-    """(words, basis of the prior's person, more than one person) from a visit's stored ``who``, read from
-    its ``now`` (the last ten minutes). The rest of ``who`` is about the whole visit and is never said as now;
-    a row without ``now`` says nothing."""
+def _now_part(who: Any) -> Mapping[str, Any]:
     if isinstance(who, str):
         try:
             who = json.loads(who)
         except ValueError:
             who = None
     who = who.get("now") if isinstance(who, Mapping) else None
-    if not isinstance(who, Mapping):
-        return "", None, False
+    return who if isinstance(who, Mapping) else {}
+
+
+def who_words(who: Any) -> tuple[str, Optional[str], bool]:
+    """(words, basis of the prior's person, more than one person) from a visit's stored ``who``, read from
+    its ``now`` (the last ten minutes). The rest of ``who`` is about the whole visit and is never said as now;
+    a row without ``now`` says nothing."""
+    who = _now_part(who)
     usual = str(who.get("prior_dominant") or "").strip().casefold()
     parts: list[str] = []
     basis: Optional[str] = None
@@ -110,7 +115,10 @@ def current_visits(rows: Iterable[Mapping[str, Any]], now: datetime) -> dict[str
             continue
         words, basis, several = who_words(r.get("who"))
         if words:
-            out[stream] = RoomVisit(stream, _aware(r.get("started_at")), words, basis, several)
+            face = _now_part(r.get("who")).get("face")
+            held = isinstance(face, Mapping) and bool(face.get("held"))
+            out[stream] = RoomVisit(stream, _aware(r.get("started_at")), words, basis, several, held,
+                                    f"{r.get('session_id') or ''}@{updated.isoformat(timespec='seconds')}")
     return out
 
 

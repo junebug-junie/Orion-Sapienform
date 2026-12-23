@@ -55,7 +55,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
-from app.visit_faces import FITS, HOLD_FOR, MISFIT, NEWEST, UNSURE, FaceRead
+from app.visit_faces import FITS, HOLD_FOR, MISFIT, MISFIT_BELOW, NEWEST, UNSURE, FaceRead
 from orion.vision.room_visit import BASIS_WORDS, LOOK
 
 logger = logging.getLogger("sql-writer.vision_office_sessions")
@@ -720,7 +720,8 @@ def who_now(conn, span: Span, now: datetime, prior: Mapping[str, float], tz: Zon
     out = {k: who[k] for k in ("text", "unknown", "unknown_reason", "peak_people", "prior_dominant")}
     out["people"] = [{"name": p["name"], "basis": p["basis"]} for p in who["people"]]
     if read is not None:
-        out["face"] = {**_reading(read), "full_at": now if read.full else full_at}
+        out["face"] = {**_reading(read), "full_at": now if read.full else full_at,
+                       "held": read.verdict == FITS and not read.full}
     return out
 
 
@@ -738,16 +739,29 @@ def compute_session(conn, span: Span, now: datetime, cfg: OfficeSessionsConfig,
 
     tz, known, cache = ZoneInfo(cfg.local_tz), album_names(conn), {} if cache is None else cache
     read = face_of_visit(conn, span.stream_id, lo, hi, prior, tz, cache)
+    changes = list(_stored_who(prev).get("face_changes") or [])
+    not_them = bool(_stored_who(prev).get("face_misfit_seen"))
+    here = None
+    if span.ended_at is None:
+        here = who_now(conn, span, now, prior, tz, known, cache, prev)
+        verdict = (here.get("face") or {}).get("verdict")
+        newest = (here.get("face") or {}).get("newest")
+        not_them = not_them or verdict == MISFIT or (newest is not None and newest < MISFIT_BELOW)
+        if verdict is not None and (not changes or changes[-1].get("verdict") != verdict):
+            changes.append({"at": now, **{k: here["face"][k] for k in ("verdict", "score", "lead", "newest")}})
+    face = read.verdict if read else UNSURE
+    if face == FITS and not_them:
+        # The closed row is what the day keeps. Minutes that were clearly somebody else's are in this average
+        # too, so it may not make the whole visit hers.
+        face = UNSURE
     who = who_of_session(records, peak_people=peak, props=props, prior=prior, dominance=PRIOR_DOMINANCE,
-                         known_names=known, face=read.verdict if read else UNSURE)
+                         known_names=known, face=face)
     if read is not None:
         who["face"] = _reading(read)
-    changes = list(_stored_who(prev).get("face_changes") or [])
-    if span.ended_at is None:
-        who["now"] = who_now(conn, span, now, prior, tz, known, cache, prev)
-        verdict = (who["now"].get("face") or {}).get("verdict")
-        if verdict is not None and (not changes or changes[-1].get("verdict") != verdict):
-            changes.append({"at": now, **{k: who["now"]["face"][k] for k in ("verdict", "score", "lead", "newest")}})
+    if here is not None:
+        who["now"] = here
+    if not_them:
+        who["face_misfit_seen"] = True
     if changes:
         who["face_changes"] = changes[-FACE_CHANGES_CAP:]
     place = PLACE_WORDS.get(span.stream_id, f"view of {span.stream_id}")

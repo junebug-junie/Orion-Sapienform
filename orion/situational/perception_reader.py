@@ -579,7 +579,8 @@ def presence_fragment(
         if visit is not None and visit.words:
             if state == "present":
                 return f"In view now: {visit.words}. Someone has been in view for {duration}."
-            who = visit.words[:1].upper() + visit.words[1:]
+            # They left: the words are about the minutes before, and nobody checked who it was that left.
+            return f"Someone stepped out of view {duration} ago. In the minutes before: {visit.words}."
     else:
         who, tag = name[:1].upper() + name[1:], " (matched by face)"
     if state == "present":

@@ -887,6 +887,8 @@ because the laptop travels, and it opens no card about anyone. Each row holds:
   (`orion/vision/room_visit.py`). There "fits" also needs the newest 2 minutes to look like her, so a chair she left does
   not keep her name, and a verdict is held over a small dip for at most 5 minutes. A name Juniper gave counts there only
   until somebody else is seen in that chair. `who.face_changes` keeps each change of that verdict.
+  `who.now.face.held` marks a "fits" that is only held. `who.face_misfit_seen`: at some minute the newest faces were
+  clearly not hers, so the whole visit (and the closed row) says "(probably)", whatever its average.
   Bars and how sure they are: `evals/run_visit_face_eval.py` (read-only, counts only; `--rooms` replays the last 30 days at the room cameras).
   Known limit: a lone stranger whose face is not seen well still reads "Juniper (probably)".
 - **timeline**: the stream's `camera_caption` rows (frame time from `frame_ts:`), opener "The person in the image

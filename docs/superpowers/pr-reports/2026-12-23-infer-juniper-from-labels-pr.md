@@ -54,6 +54,13 @@ The first one holds a tension for Juniper to decide on.
 - It does not name anyone but the camera's usual person. Everyone else is "someone else" or "someone I don't know".
 - It does not rewrite closed visits.
 
+## Summary
+
+- `orion-sql-writer` compares the faces of a visit, several together, with Juniper's live labelled pictures and writes the ground into the visit row.
+- `orion/vision/room_visit.py` is the one place that turns that row into words. The Room line and the day cue both use it.
+- Old readings expire: 5 minutes for the row, 30 minutes for a look at the person.
+- Recognition is weak with today's face model. The counts are below, the harder ones included.
+
 ## Outcome moved
 
 Read-only run of this code on the live database, 2026-12-23 20:02 UTC: the current laptop visit reads "Juniper (from the face)", 39

@@ -143,7 +143,8 @@ def _previous_clause(now: datetime, arc: ArcSummaryV1) -> str:
 def _company_clause(frame: TemporalSelfFrameV1, tz_name: str) -> tuple[str, list[ArcSummaryV1]] | None:
     """Someone at the room camera right now (an open company arc). Says who only when the arc has a
     label: a name from a confirmed identity row, or the visit's own words with their ground, "Juniper
-    (from the face)", which durable-runs adds while serving the frame. Otherwise "Someone". A stretch carried over midnight began before the day did: said so, not "00:00"."""
+    (from the face)", which durable-runs adds while serving the frame. Otherwise "Someone". A
+    stretch carried over midnight began before the day did: said so, not "00:00"."""
     arc = frame.active_by_kind.get("company")
     if arc is None or arc.status != "open":
         opened = [a for a in frame.arcs_today if a.kind == "company" and a.status == "open"]

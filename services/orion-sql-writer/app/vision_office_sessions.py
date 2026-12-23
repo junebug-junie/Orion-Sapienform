@@ -665,6 +665,11 @@ def compute_session(conn, span: Span, now: datetime, cfg: OfficeSessionsConfig,
     read = face_of_visit(conn, span.stream_id, lo, hi, prior, ZoneInfo(cfg.local_tz), cache)
     who = who_of_session(records, peak_people=peak, props=props, prior=prior, dominance=PRIOR_DOMINANCE,
                          known_names=album_names(conn), face=read.verdict if read else UNSURE)
+    for p in who["people"]:
+        if p["basis"] in ("named", "matched"):   # when the record that carries the name was last seen, for "now"
+            name = p["name"].strip().casefold()
+            p["last_at"] = max((s[2] for r in records if name == str(r.label or r.guess or "").strip().casefold()
+                                for s in sightings.get(r.individual_id, [])), default=None)
     if read is not None:
         # The reading behind the words, so a wrong one can be traced. Never the vectors.
         who["face"] = {"verdict": read.verdict, "faces": read.faces, "last_at": read.last_at,

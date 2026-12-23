@@ -444,3 +444,17 @@ def test_a_failed_face_read_keeps_the_guess_and_the_visit(pg, monkeypatch) -> No
     run(pg, at(200))
     (row,) = sessions(pg)
     assert row["who_text"] == "Juniper (probably)" and "face" not in row["who"]
+
+
+@needs_pg
+def test_a_named_person_carries_when_that_record_was_last_seen(pg) -> None:
+    from sqlalchemy import text
+
+    with pg.begin() as conn:
+        juniper_visit(conn)
+        conn.execute(text("UPDATE vision_individual SET label = 'Juniper' WHERE individual_id = 'r1'"))
+        want = conn.execute(text("SELECT max(ended_at) FROM vision_individual_sighting WHERE individual_id = 'r1'")).scalar()
+        every = conn.execute(text("SELECT max(ended_at) FROM vision_individual_sighting")).scalar()
+    run(pg, at(200))
+    (p,) = sessions(pg)[0]["who"]["people"]
+    assert p["basis"] == "named" and datetime.fromisoformat(p["last_at"]) == want and want < every

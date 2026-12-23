@@ -72,6 +72,11 @@ def test_probably_stays_a_guess_and_may_still_ask(room):
     assert "Juniper (probably) has been in view" in line and asked == ["unmatched_face"]
 
 
+def test_a_name_from_earlier_does_not_silence_an_unmatched_face_now(room):
+    assert room(visits=visit("Juniper", "named"))[2] == ["unmatched_face"]
+    assert room(visits=visit("Juniper", "named"), uncertain=False)[2] == []
+
+
 def test_someone_unknown_and_no_visit_row(room):
     assert "Someone I don't know has been in view" in room(visits=visit("someone I don't know", None))[0]
     assert "Someone has been in view" in room(visits={})[0]

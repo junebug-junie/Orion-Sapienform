@@ -1706,7 +1706,8 @@ async def _resolve_presence_and_identity_ask(
     * the read itself failed          -> no ask at all
     * fresh row, identity confirmed   -> stay silent, this is Juniper
     * the visit's faces fit Juniper's labelled pictures (or an album match, or a name Juniper gave)
-      -> stay silent: the brief already says "Juniper (from the face)". "(probably)" does not count
+      -> stay silent: the brief already says "Juniper (from the face)". "(probably)" does not count,
+      and only the visit's own faces outweigh a live "this face is unmatched"
     * fresh row, identity_uncertain   -> `"unmatched_face"`
     * fresh row, someone present      -> `"identity_unread"`
     * anything else                   -> `"no_visual_confirmation"`
@@ -1771,7 +1772,8 @@ async def _resolve_presence_and_identity_ask(
     if fresh and presence and presence.get("state") in ("present", "recent"):
         visit = (await asyncio.to_thread(fetch_room_visits)).get(str(stream_id))
 
-    if confirmed or (someone_present and visit is not None and visit.seen and not visit.several):
+    if confirmed or (someone_present and visit is not None and visit.seen and not visit.several
+                     and (visit.basis == "face" or not identity_uncertain)):
         reason = None
     elif identity_uncertain:
         reason = "unmatched_face"

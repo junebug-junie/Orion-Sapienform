@@ -27,9 +27,9 @@ BASIS_WORDS = {"named": "", "matched": " (matched)", "face": " (from the face)",
 SEEN_BASES = frozenset({"named", "matched", "face"})
 # The writer rewrites an open visit every minute. Older than this it has stopped, and its "who" is history.
 FRESH = timedelta(minutes=5)
-# "(from the face)" is about now only while a face was seen lately: people can change places without the
-# camera ever seeing an empty chair. Older than this it is "(probably)" again.
-FACE_FRESH = timedelta(minutes=30)
+# A look at the person is about now only while it is recent: people can change places without the camera
+# ever seeing an empty chair. An older look is no ground any more, whichever kind it was.
+LOOK_FRESH = timedelta(minutes=30)
 
 # No parameters, so SQLAlchemy and psycopg run the same text. The age test is in ``current_visits``.
 OPEN_VISITS_SQL = (
@@ -64,7 +64,12 @@ def _aware(value: Any) -> Optional[datetime]:
 
 def who_words(who: Any, now: Optional[datetime] = None) -> tuple[str, Optional[str], bool]:
     """(words, basis of the prior's person, more than one person) from a visit's stored ``who``. With
-    ``now``, a face last seen over ``FACE_FRESH`` ago is no ground any more."""
+    ``now``, a name, match or face last seen over ``LOOK_FRESH`` ago is no ground any more: what the visit's
+    newest faces say comes next, then the camera's habit."""
+    def recent(at: Any) -> bool:
+        seen_at = _aware(at)
+        return now is None or (seen_at is not None and now - seen_at <= LOOK_FRESH)
+
     if isinstance(who, str):
         try:
             who = json.loads(who)
@@ -75,26 +80,30 @@ def who_words(who: Any, now: Optional[datetime] = None) -> tuple[str, Optional[s
     usual = str(who.get("prior_dominant") or "").strip().casefold()
     parts: list[str] = []
     basis: Optional[str] = None
-    others = 0
+    others = not_them = 0
+    face = who.get("face") if isinstance(who.get("face"), Mapping) else {}
     for p in who.get("people") or []:
         name = str(p.get("name") or "").strip() if isinstance(p, Mapping) else ""
         if not name:
             continue
         if usual and name.casefold() == usual and str(p.get("basis")) in BASIS_WORDS:
             basis = str(p["basis"])
-            if basis == "face" and now is not None:
-                seen_at = _aware((who.get("face") or {}).get("last_at"))
-                if seen_at is None or now - seen_at > FACE_FRESH:
-                    basis = "prior"
+            if basis in ("named", "matched") and not recent(p.get("last_at")):
+                if face.get("verdict") == "misfit":
+                    basis, not_them = None, 1
+                    continue
+                basis = "face" if face.get("verdict") == "fits" else "prior"
+            if basis == "face" and not recent(face.get("last_at")):
+                basis = "prior"
             parts.append(name + BASIS_WORDS[basis])
         else:
             others += 1
     if others:
         parts.append("someone else" if others == 1 else f"{others} other people")
     try:
-        unknown = int(who.get("unknown") or 0)
+        unknown = int(who.get("unknown") or 0) + not_them
     except (TypeError, ValueError):
-        unknown = 0
+        unknown = not_them
     if unknown > 0:
         parts.append("someone I don't know" if unknown == 1 else f"{unknown} people I don't know")
     text = parts[0] if len(parts) == 1 else (", ".join(parts[:-1]) + " and " + parts[-1] if parts else "")

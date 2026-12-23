@@ -50,6 +50,19 @@ def test_a_face_seen_long_ago_is_a_guess_again():
         assert v.words == "Juniper (probably)" and not v.seen
 
 
+@pytest.mark.parametrize("ground", ["named", "matched"])
+def test_an_old_name_or_match_does_not_cover_whoever_sits_there_now(ground):
+    def words(minutes, verdict=None):
+        w = {"people": [{"name": "Juniper", "basis": ground, "last_at": str(NOW - timedelta(minutes=minutes))}],
+             "unknown": 0, "prior_dominant": "juniper", "face": {"verdict": verdict, "last_at": str(NOW)}}
+        return current_visits([row(w=w)], NOW)["carbon"]
+
+    assert words(29).basis == ground and words(29, "misfit").basis == ground
+    assert words(31).words == "Juniper (probably)" and not words(31).seen
+    assert words(31, "fits").words == "Juniper (from the face)"
+    assert words(31, "misfit").words == "someone I don't know"
+
+
 def arc(status="open", label="", kind="company", ref="carbon"):
     return {"arc_id": "a1", "kind": kind, "subject_ref": ref, "subject_label": label, "began_at": "2026-12-23T18:37:00Z",
             "last_seen_at": "2026-12-23T19:20:00Z", "status": status, **({"ended_at": "2026-12-23T19:20:00Z"} if status == "closed" else {})}

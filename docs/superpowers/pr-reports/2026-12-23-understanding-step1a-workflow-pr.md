@@ -218,6 +218,6 @@ Rollback: `UNDERSTANDING_SHADOW_ENABLED=false` and restart orion-durable-runs. T
 
 ## PR link
 
-PRLINK
+https://github.com/junebug-junie/Orion-Sapienform/pull/5848
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

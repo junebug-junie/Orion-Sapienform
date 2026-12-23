@@ -77,8 +77,8 @@ No key added, removed or changed. Two comments in `services/orion-mind/.env_exam
 ## Tests run
 
 ```text
-orion/prime orion/chores orion/attention orion/orion_day orion/integration orion/dig   2115 passed, 3 skipped
-services/orion-mind/tests                                                              734 passed, 1 skipped
+orion/prime orion/chores orion/attention orion/orion_day orion/integration orion/dig   2118 passed, 3 skipped
+services/orion-mind/tests                                                              745 passed, 1 skipped
 services/orion-hub/tests (the whole folder)                                            6679 passed, 348 skipped, 37 failed, 18 errors
 services/orion-durable-runs/tests                                                      1591 passed, 297 skipped
 orion/harness                                                                          1357 passed
@@ -119,6 +119,8 @@ Code was then broken on purpose, one place at a time, in a copy. All of these we
 The second review round added 28 more breaks, at least one for each code fix below. All 28 were caught. The new tests were also run against the code before that round (`10f63eeec0`): 10 fail in `orion/prime` and `orion/orion_day`, 9 in orion-mind, 8 in Hub, 1 in durable-runs. Tests that pass there pin behavior that must not change.
 
 The last round (cancel gap, Orion's round 1) added 39 breaks: 38 were caught at once. One was not (an owed cancel of a promise holding back other promises). It has a test now, and is caught. Run against the code before it (`a6926be437`), the changed test files fail in 27 places in the shared code, 15 in orion-mind and 3 in Hub. Some of those fail only because a new field or name is missing there.
+
+For the review of that batch: 14 more breaks, all caught. On `d8a9615c46` the new tests fail in 7 places. The two tests that were only missing (point 4 of that review) pass there, as expected, and each has a break that makes it fail. Hub's code did not change after the full Hub run above. Its three files for these orders were run again: 190 passed.
 
 In the first round, two breaks were not caught at first (Hub quoting the turn's text in an error, and the letter's words for the new kind). Both now have a test, and both are caught.
 

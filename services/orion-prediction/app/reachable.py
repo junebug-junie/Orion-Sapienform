@@ -748,9 +748,11 @@ def served_p(row: dict, served: str) -> float:
 
 
 ISSUE_SLACK = timedelta(minutes=10)    # a forecast is issued only in the first 10 min of its hour
-# Her row carries its send time but is saved only when Orion's reply ends, and an hour is settled once. Longest
-# send-to-save gap in 60 days to 2026-12-23: 122 min over 446 turns (issue #5797). A turn slower than this is lost.
-SETTLE_GRACE = timedelta(minutes=150)
+# Her row carries its send time but is saved only when Orion's reply ends, and an hour is settled once, so a row that
+# lands after this is lost (issue #5797). Hub lets one reply run 149 min (HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC), and
+# her message can first wait behind another turn on its lane: 300 covers about two such replies. Longest seen in 60
+# days to 2026-12-23: 122 min over 446 turns, counted from the turn's first step, so without the lane wait.
+SETTLE_GRACE = timedelta(minutes=300)
 VERDICT_DAYS = 60
 
 

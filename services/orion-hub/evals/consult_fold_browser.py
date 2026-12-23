@@ -98,6 +98,7 @@ def slow_picture_url() -> str:
 TRAP = """(() => {
   const thread = () => document.getElementById('conversation');
   function look() {
+    // Only the innermost page file counts, on purpose: a new file that does the scrolling must be named here.
     const stack = new Error().stack.split('\\n');
     const from = stack.find(l => l.includes('hub.smoke'));
     const ours = /\\/chat-scroll\\.js[?:]|\\bkeepLineInView\\b.*\\/consult\\.js[?:]|\\breplyToOrionMessage\\b.*\\/app\\.js[?:]/;
@@ -119,6 +120,7 @@ TRAP = """(() => {
   // A focus() that leaves the thread where it was is not a jump (the reason box under a brief's buttons).
   for (const proto of [HTMLElement.prototype, SVGElement.prototype]) {
     const focus = proto.focus;
+    if (!focus) continue;
     proto.focus = function (...a) {
       const t = thread();
       const was = t && t.contains(this) ? t.scrollTop : null;
@@ -156,6 +158,8 @@ JUMPS = """window.smokeJumps = (() => {
     'called by the browser': () => { setTimeout(t.scrollTo.bind(t, 0, 50), 0); },
   };
   if (!row.scrollIntoViewIfNeeded) delete all.scrollIntoViewIfNeeded;   // Firefox
+  if (!box.children[2].focus) delete all['focus on an SVG'];
+  window.smokeJumpsOver = () => { box.remove(); history.replaceState(null, '', location.pathname); };
   return all;
 })();"""
 
@@ -250,7 +254,7 @@ def run() -> int:
             # Without this, a trap that failed to install reports no jumps and every check on it passes.
             before = len(jumps)
             pg.add_script_tag(url="http://hub.smoke/static/js/smoke-jumps.js")
-            missed = []
+            missed, reported = [], 0
             for kind in pg.evaluate("() => Object.keys(window.smokeJumps)"):
                 pg.evaluate("() => { document.activeElement.blur(); document.getElementById('conversation').scrollTop = 0; }")
                 pg.wait_for_timeout(50)
@@ -261,11 +265,13 @@ def run() -> int:
                         break
                     pg.wait_for_timeout(50)
                 pg.wait_for_timeout(100)   # a second report would be wrong too
+                reported += len(jumps) - was
                 if len(jumps) != was + 1:
                     missed.append(f"{kind}: {len(jumps) - was}")
-            own = len([j for j in jumps[before:] if "smoke-" not in j and "called by the browser" not in j])
+            other = len(jumps) - before - reported   # reported while nothing was planted
             del jumps[before:]   # planted here, not the page's
-            check(not missed and not own, f"{name}: the scroll trap reports each kind of stray jump once (wrong: {missed}, not planted: {own})")
+            pg.evaluate("() => window.smokeJumpsOver()")
+            check(not missed and not other, f"{name}: the scroll trap reports each kind of stray jump once (wrong: {missed}, not planted: {other})")
 
         trap(page)
         page.on("pageerror", lambda exc: errors.append(str(exc)))

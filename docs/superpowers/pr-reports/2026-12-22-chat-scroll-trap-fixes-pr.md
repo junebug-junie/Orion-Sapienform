@@ -14,7 +14,8 @@ No broader arc found. I searched `docs/superpowers/specs/` and the issue list fo
 
 - The test fixes sat on a branch because PR #5693 merged before they were pushed: issue #5726. This closes it.
 - Hub chat jumped to the bottom on every new message: issue #4953. PR #5693 closed it; this only repairs its tests.
-- Nobody has yet seen the fix on the running Hub, and the live proof promised to Orion is owed: issue #5727. This does not close that.
+- PR #5693 was proven on the running Hub on 2026-12-23: issue #5727, closed. The numbers are on issue #4953.
+- Firefox and WebKit are not in CI, and the trap cannot see `focus()` in WebKit: issue #5773. This does not close that.
 
 Fixes #5726
 
@@ -24,7 +25,7 @@ Nothing Juniper or Orion can see in Hub. It only affects coding tools: the brows
 
 ## What this does not do
 
-It changes no page code and needs no deploy. It does not put PR #5693 on the running Hub. The trap still cannot see a scroll setter borrowed from another frame, `reportValidity()`, a second click on a link to the same row, or a page that loads with a row's hash. Safari itself is still not tested.
+It changes no page code and needs no deploy. The trap still cannot see a scroll setter borrowed from another frame, `reportValidity()`, a second click on a link to the same row, or a page that loads with a row's hash. Safari itself is still not tested.
 
 ## Summary
 
@@ -92,7 +93,8 @@ WebKit 27.2 (Playwright 1.66 image, Linux build, not Safari itself): 107 passed,
 One failure is the same in both. It needs a scrollbar that takes width; theirs does not.
 The other three in WebKit are the trap's self-test: WebKit scrolls after focus() returns, so the trap cannot
 see a focus() jump there. CI runs Chromium only.
-After these two runs only the self-test's wait was made longer; Chromium was run again.
+All three were run on the final code.
+Main, for comparison (c68a81c63): Chromium 103 of 103, Firefox 102, WebKit 102, the scrollbar miss in both.
 One earlier Firefox run stopped at a page-load timeout while three browsers ran at once. Alone it finished.
 
 Faults planted in scratch copies, one per run (Chromium):
@@ -149,7 +151,10 @@ None. No service code changed.
 - Finding (Orion's second round): nothing proved the trap was installed; it never saw a scroll with no page file on the stack; the page-load check could not fail on its own rule; `focus()` had no text rule.
   - Fix: all four, as listed in the summary.
   - Evidence: the planted faults above.
-- Finding (review of those fixes): the self-test had 20 ms of slack on one page and could fail on a slow machine.
+- Finding (Orion's third round): the reports gave main two counts; the self-test told its own jumps by name and left its box in the chat; the trap would throw where an engine has no SVG `focus()`.
+  - Fix: main was run again in all three browsers; the self-test counts by kind and cleans up; the missing method is skipped.
+  - Evidence: the runs above.
+- Finding (review of the second-round fixes): the self-test had 20 ms of slack on one page and could fail on a slow machine.
   - Fix: it waits up to 2 s for each report.
   - Evidence: 111 of 111 after the change.
 
@@ -164,7 +169,7 @@ No restart required.
 - Severity: low
 - Concern: the trap sees only code the check runs, and four ways to scroll are outside it (listed above). In WebKit it also cannot see `focus()`.
 - Mitigation: the text test from PR #5693 still bans direct scroll writes in the page files that name the thread, and now `reportValidity()` and address writes in every page file.
-- Issues opened: issue #5726 (closed by this), issue #5727 (live proof for PR #5693, still open).
+- Issues opened: issue #5726 (closed by this), issue #5727 (live proof for PR #5693, closed 2026-12-23), issue #5773 (Firefox and WebKit in CI).
 
 ## PR link
 

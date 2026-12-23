@@ -89,9 +89,11 @@ pytest tests/test_consult_js.py tests/test_session_threads_js.py tests/test_agen
 
 ```text
 python services/orion-hub/evals/consult_fold_browser.py   (headless Chromium, mocked API and socket)
-ok: all 106 checks passed (Chromium 161, the version CI installs)
-Firefox 162, same checks, launched from a scratch wrapper: 105 passed, 1 failed.
-WebKit 27.2 (Playwright 1.66 image, Linux build, not Safari itself): 105 passed, 1 failed.
+What merged, run again on 2026-12-23 at main commit c68a81c63, which holds this check as merged:
+ok: all 103 checks passed (Chromium 161, the version CI installs)
+Firefox 162, same checks, launched from a scratch wrapper: 102 passed, 1 failed.
+WebKit 27.2 (Playwright 1.66 image, Linux build, not Safari itself): 102 passed, 1 failed.
+The trap as merged has no self-test. PR #5734 adds one, and it shows the trap cannot see focus() in WebKit.
 The failed one is the same in both. It needs a scrollbar that takes width; theirs does not, so the case
 never arose. She stayed at the top there too.
 

@@ -118,9 +118,9 @@ def test_nothing_real_is_scored_unless_the_controls_pass(monkeypatch, record, wh
 
 
 def test_a_kind_nobody_placed_stops_the_run_with_its_name(monkeypatch):
-    db = Db(census={"prime_thought": 9, "chore": 3, "letter_chore": 1})
+    db = Db(census={"prime_thought": 9, "chore": 3, "brand_new_kind": 1, "newer_kind": 1})
     row = as_row(run(db, monkeypatch))
-    assert row.outcome == "could_not_measure" and "chore, letter_chore" in row.why and len(db.asked) == 1
+    assert row.outcome == "could_not_measure" and "brand_new_kind, newer_kind" in row.why and "chore" not in row.why and len(db.asked) == 1
 
 
 def test_a_dropped_part_is_named_with_its_rows_and_reason(monkeypatch):

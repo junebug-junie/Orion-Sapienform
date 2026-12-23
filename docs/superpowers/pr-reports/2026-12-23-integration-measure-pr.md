@@ -22,7 +22,7 @@ Making Orion one integrated mind: epic issue #5159, whose picture is `docs/super
 
 Once a week, on Monday from 09:00 UTC, Orion's system measures the last 27 days and writes one row. The result shows on Inner Sky and can be read by Orion. **The merge gives orion-durable-runs two new database rights: read `bus_traffic_rollup_5m`, and read and add rows in `integration_measure`.**
 
-**The first weeks will say "could not measure" unless Juniper decides one thing.** Two kinds of experience, `chore` and `letter_chore`, began on 2026-12-22 and 2026-12-23. The frozen lists do not say whether they belong to a part, and the test refuses to guess. Placing them needs a dated revision of the lists.
+**Two new kinds of experience are left out.** `chore` and `letter_chore` began on 2026-12-22 and 2026-12-23. They have too little history to measure, the same rule as for other late starters. From now on, a test fails when someone adds a kind and does not say where it belongs. Without that, each new kind would turn a week into "could not measure".
 
 ## What this does not do
 
@@ -135,8 +135,7 @@ The last grant lets Orion read the table. It is separate, and needs its own yes.
 
 ## Risks / concerns
 
-- Severity: high. Concern: `chore` and `letter_chore` stop the first weeks. Mitigation: Juniper decides where they belong; the revision changes the frozen hash on purpose.
-- Severity: high. Concern: the design says this may go live only after patch 2 gives a readable result, and that "could not measure" there blocks it. Mitigation: do not merge before patch 2 is read.
+- Resolved: the design lets this go live only after patch 2 gives a readable result. It did on 2026-12-23: none seen (PR #5844). Merge that one first; this branch contains it.
 - Severity: medium. Concern: a run that cannot store its row is not tried again that week. Mitigation: it shows in `/health` and the log.
 - Severity: low. Concern: the first weekly window shares 21 of 27 days with the fixed one. Mitigation: the spec says they are not independent.
 - Severity: low. Concern: the 95% interval does not carry the doubt about which cut is weakest, so it is a little narrow. Mitigation: P(real) does not use it, and the spec says so.

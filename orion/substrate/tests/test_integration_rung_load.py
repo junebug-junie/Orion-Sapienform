@@ -86,8 +86,27 @@ def test_a_reason_that_is_about_the_fixed_window_is_not_said_of_another():
     for kind in ("hub_browse", "retro_play"):
         assert out[kind]["left_out"].startswith("left out when the parts were frozen") and "2026-11-25 to 2026-12-22" in out[kind]["left_out"]
     assert out["gpu_wait"] == ir.census(counts)["gpu_wait"] and out["prime_thought"]["part"] == "prime"
-    with pytest.raises(ir.UnlistedKind, match="chore"):
-        load.census({"chore": 3}, w)
+    with pytest.raises(ir.UnlistedKind, match="brand_new_kind"):
+        load.census({"brand_new_kind": 3}, w)
+
+
+def test_a_kind_that_began_later_is_left_out_with_its_day_and_the_frozen_hash_stays():
+    out = load.census({"prime_thought": 7, "chore": 3}, load.window_ending(date(2026, 12, 28)))
+    assert out["chore"] == {"rows": 3, "part": None, "left_out": load.ADDED_LATER["chore"]} and "2026-12-22" in out["chore"]["left_out"]
+    assert not set(load.ADDED_LATER) & (set(ir.LEFT_OUT) | {k for ks in ir.PARTS.values() for k in ks})
+    assert ir.parts_hash() == "af1e21cb88478157"
+
+
+def test_every_kind_orion_can_have_is_placed():
+    """A new kind fails here, in the change that adds it. Unplaced, it would turn a later week into could_not_measure.
+    To place it, add it to ADDED_LATER with its first day. Making it a part needs a dated revision of the spec."""
+    from typing import get_args
+
+    from orion.schemas.temporal_self import TemporalSourceKind
+    from orion.temporal_self.sources import RETIRED_KINDS
+
+    placed = {k for ks in ir.PARTS.values() for k in ks} | set(ir.LEFT_OUT) | set(load.ADDED_LATER)
+    assert set(get_args(TemporalSourceKind)) - RETIRED_KINDS - placed == set()
 
 
 def test_too_many_missing_hours_is_a_reason_the_script_still_stops_on(monkeypatch):

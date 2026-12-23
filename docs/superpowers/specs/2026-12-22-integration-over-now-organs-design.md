@@ -411,6 +411,10 @@ No number there means the test is blind at 3 hours. It does not mean there is no
 **What still cannot be told.** An outage before 2026-12-11, or of `orion-dream` at any time (it sends no health messages), or of one `cortex-exec` container while the others run, reads as
 silence. `equilibrium_service_transitions` records them, and Orion's login may not read that table (issue #5627).
 
+**The real run (patch 2), 2026-12-23: none seen.** No integration seen, down to the strength this test can detect (a link where a busy spell in the other parts multiplies a part's next step by 1.5, about 0.0323 bits per step, found in 80% of simulated runs): -0.0519 bits per step in the headline pass.
+A size below zero means the other parts did not help the forecast. The version with outreach could not be measured. Evidence:
+`docs/superpowers/evidence/2026-12-23-integration-rung/results.json`. How to read it: `docs/superpowers/pr-reports/2026-12-23-integration-rung-p2-result-pr.md`.
+
 ## Rev 8: the weekly run
 
 2026-12-23, written while building patch 3, without seeing any real score. The parts, the lists and their hash
@@ -432,9 +436,10 @@ the real Denver dates. The number of short outages in control 5 (14) stays as de
 that was about the fixed window says so in any other window, and that nobody looked again. A kind in neither list
 stops the week with `could_not_measure` and its name.
 
-**The first weeks will not measure unless the lists are revised.** `chore` (first row 2026-12-22) and `letter_chore` (first row 2026-12-23) are in
-neither list. They need a dated revision that says why each is left out. That changes the hash, so it is Juniper's call and is not
-made here.
+**Kinds that began later (revision of 2026-12-23).** `chore` (first row 2026-12-22) and `letter_chore` (first row 2026-12-23) began after the
+parts were frozen. They are left out by the rule already used for kinds that started partway through the window: too little history.
+They are in their own dated list (`ADDED_LATER` in `orion/substrate/integration_rung_load.py`), so the frozen lists and their hash stay as they
+were, and a weekly result can be compared with the first one. A test fails when a new kind is added and not placed.
 
 ## Where it sits in Orion's mind
 

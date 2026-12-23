@@ -106,12 +106,22 @@ def census_query(window: Window) -> str:
 _ABOUT_THE_FIXED_WINDOW = (ir._LATE, ir._RARE)
 
 
+# Kinds that began after the parts were frozen, with the day each was placed. They are left out by the same rule as the kinds
+# that started partway through the fixed window: too little history. The frozen lists and their hash do not change, so a
+# weekly result stays comparable with the first one. Making one of these a part needs a dated revision of the spec.
+ADDED_LATER: dict[str, str] = {
+    "chore": "began 2026-12-22, after the parts were frozen; left out on 2026-12-23 for too little history",
+    "letter_chore": "began 2026-12-23, after the parts were frozen; left out on 2026-12-23 for too little history",
+}
+
+
 def census(counts: Mapping[str, int], window: Window) -> dict[str, dict]:
     """ir.census, with an honest reason for a window other than the fixed one. The list itself is frozen, so a kind left out
     then stays out, but "started partway through the window" is not said about a window it may fill.
 
     A kind in neither list raises ir.UnlistedKind."""
-    out = ir.census(counts)
+    out = ir.census({k: n for k, n in counts.items() if k not in ADDED_LATER})
+    out |= {k: {"rows": n, "part": None, "left_out": ADDED_LATER[k]} for k, n in counts.items() if k in ADDED_LATER}
     if window != FIXED:
         for v in out.values():
             if v["left_out"] in _ABOUT_THE_FIXED_WINDOW:

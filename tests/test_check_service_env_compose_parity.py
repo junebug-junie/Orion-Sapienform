@@ -263,3 +263,30 @@ def test_real_orion_recall_service_has_no_missing_keys():
     /RECALL_GRAPHITI_ADAPTER_URL, were missing from environment: before this patch)."""
     exit_code = parity.main(["orion-recall", "--report-only"])
     assert exit_code == 0
+
+
+def test_compose_merge_tags_are_read_not_a_crash(tmp_path):
+    """Issue #4405: `ports: !override []` raised a YAML ConstructorError, so the service had no verdict."""
+    path = tmp_path / "docker-compose.yml"
+    path.write_text(
+        "services:\n"
+        "  fake:\n"
+        "    ports: !override []\n"
+        "    environment: !override\n"
+        "      - FOO=${FOO}\n"
+        "      - BAZ=${OTHER_NAME:-x}\n"
+        "    env_file: !reset null\n",
+        encoding="utf-8",
+    )
+    keys, has_env_file = parity._read_compose_env_keys(path, "orion-fake")
+    assert keys == {"FOO", "BAZ", "OTHER_NAME"}
+    assert has_env_file is False   # reset: compose gives the container no env file
+
+
+def test_every_real_compose_file_with_a_merge_tag_reaches_a_verdict(capsys):
+    services = [p.parent.name for p in sorted((_REPO_ROOT / "services").glob("*/docker-compose.yml"))
+                if "!override" in p.read_text(encoding="utf-8") or "!reset" in p.read_text(encoding="utf-8")]
+    assert "orion-cortex-exec" in services
+    for service in services:
+        assert parity.main([service, "--json"]) in (0, 1), service
+        assert f'"service": "{service}"' in capsys.readouterr().out

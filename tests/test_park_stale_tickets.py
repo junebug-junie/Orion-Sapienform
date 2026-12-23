@@ -207,7 +207,8 @@ def test_one_run_is_capped(monkeypatch, capsys):
 
 
 CRON_INSTALLERS = (
-    "install_park_stale_tickets_cron.sh", "install_orion_review_keepup_cron.sh", "install_orion_readonly_blind_gate_cron.sh")
+    "install_park_stale_tickets_cron.sh", "install_orion_review_keepup_cron.sh", "install_orion_readonly_blind_gate_cron.sh",
+    "install_self_now_gate_cron.sh")
 
 
 def _install(tmp_path, script, read, *argv):
@@ -218,7 +219,8 @@ def _install(tmp_path, script, read, *argv):
     fake.chmod(0o755)
     repo = tmp_path / "repo"
     (repo / "scripts").mkdir(parents=True, exist_ok=True)
-    for name in ("park_stale_tickets.py", "orion_review_keepup.py", "run_orion_readonly_blind_between_deploys.py"):
+    for name in ("park_stale_tickets.py", "orion_review_keepup.py", "run_orion_readonly_blind_between_deploys.py",
+                 "post_self_now_gate_changes.py"):
         (repo / "scripts" / name).write_text("")
     env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "ORION_PRIMARY_CHECKOUT": str(repo)}
     done = subprocess.run(["bash", str(ROOT / "scripts" / script), *argv], env=env, capture_output=True, text=True)

@@ -347,13 +347,16 @@ def _conversations(inputs: InputStore, ids: Iterable[str]) -> list[str]:
 
 
 def held_out_outcomes(ledger: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Each held-out run in order, with its latest verdict (None while unfinished)."""
+    """Each held-out run in order, with its latest verdict: None while unfinished, VOID while the test's own two counts of
+    it disagree. A void run is not one of the two failures."""
     runs: dict[str, dict[str, Any]] = {}
     for e in ledger:
         if e["what"] == "started" and e["part"] == "held_out":
             runs[e["run_id"]] = {**e, "verdict": None}
         elif e["what"] in ("finished", "judged") and e["run_id"] in runs:
             runs[e["run_id"]]["verdict"] = e["verdict"]
+        elif e["what"] == "counts_disagree" and e["run_id"] in runs:
+            runs[e["run_id"]]["verdict"] = "VOID"
     return list(runs.values())
 
 
@@ -378,7 +381,7 @@ def lock_problems(inputs: InputStore, gold: GoldStore) -> list[str]:
     runs = held_out_outcomes(ledger)
     if ended := _failed_twice(runs):
         return [ended]
-    if locks and not any(r["set_id"] == locks[-1]["set_id"] and r["verdict"] in ("FAIL", "PASS") for r in runs):
+    if locks and not any(r["set_id"] == locks[-1]["set_id"] and r["verdict"] in ("FAIL", "PASS", "VOID") for r in runs):
         return ["Six stories are already locked."]
     used = {i for e in locks for i in e["held_out"]}
     plans = [p for p in gold.plans() if p.story_id not in used]
@@ -484,10 +487,13 @@ def permission(inputs: InputStore, gold: GoldStore, part: Part, builder_sha: str
         if open_runs[-1]["builder_sha"] != builder_sha:
             raise Refused("A held-out run is half done with an earlier version of the builder. Put that version back and finish it first.")
         return {**current, "resume": open_runs[-1]["run_id"]}
+    if runs and runs[-1]["verdict"] == "VOID" and runs[-1]["set_id"] == current["set_id"] and runs[-1]["builder_sha"] == builder_sha:
+        return {**current, "resume": runs[-1]["run_id"]}   # if the scorer was wrong and is mended, no model is asked again
     if any(r["verdict"] == "NEEDS_JUDGEMENT" for r in runs):
         raise Refused("The last held-out run waits for your answers on the judging page.")
     if runs and current["set_id"] == runs[-1]["set_id"]:
         raise Refused("The builder failed on these six stories. It needs six new ones, locked, before another run." if runs[-1]["verdict"] == "FAIL"
+                      else "The run on these six stories is void, and the builder has changed since. It needs six new ones, locked." if runs[-1]["verdict"] == "VOID"
                       else "An earlier builder passed on these six stories. A changed one needs six new ones, locked.")
     if any(r["verdict"] == "FAIL" and r["builder_sha"] == builder_sha for r in runs):
         raise Refused("Nothing about the builder has changed since it failed. Another run would only be another try at luck.")

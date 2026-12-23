@@ -1009,6 +1009,13 @@ def test_joins_are_counted_twice_and_a_difference_gives_no_result(tmp_path, buil
     with pytest.raises(Refused, match="Two counts"):
         runner.run(inputs, gold, "held_out", nobody)
     assert gold.ledger()[-1] == kept                                    # said once
+    assert ("held_out", kept["run_id"]) in runner.unreported(gold, tmp_path / "none")
+    builder("v2")                                                      # the builder was the wrong one, and was mended
+    runner.run(inputs, gold, "tuning", Recorded())
+    with pytest.raises(Refused, match="is void"):
+        runner.run(inputs, gold, "held_out", Recorded())
+    assert "Six stories are already locked." not in lock_problems(inputs, gold) and store_mod.held_out_outcomes(gold.ledger())[-1]["verdict"] == "VOID"
+    builder("v1")
     monkeypatch.setattr(runner, "recount_outside", lambda *a: (0, 0, 0))   # as if the scorer had been the wrong one, and was mended
     runner.run(inputs, gold, "held_out", nobody)
     assert runner.public_report(gold, "held_out")["runs_where_the_two_counts_disagreed"] == 1

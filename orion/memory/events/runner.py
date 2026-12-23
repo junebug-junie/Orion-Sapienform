@@ -244,9 +244,9 @@ def public_report(gold: GoldStore, part: Part) -> dict[str, Any]:
     last = _newest(ledger, part)
     mine = {x["run_id"]: x for x in ledger if x["what"] == "started" and x["part"] == part}
     disagreed = {x["run_id"]: len(x["chats"]) for x in ledger if x["what"] == "counts_disagree" and x["run_id"] in mine}
-    if last is None and disagreed:
-        run_id, chats = list(disagreed.items())[-1]
-        return {"run_id": run_id, "part": part, "verdict": "NO_RESULT", "builder_sha": mine[run_id]["builder_sha"], "chats_where_the_two_counts_disagree": chats}
+    if last and last["what"] == "counts_disagree":
+        return {"run_id": last["run_id"], "part": part, "verdict": "NO_RESULT", "result_at": last["at"], "builder_sha": mine[last["run_id"]]["builder_sha"],
+                "chats_where_the_two_counts_disagree": len(last["chats"])}
     if last is None:
         raise Refused(f"No {part.replace('_', '-')} run has finished yet, so there is nothing to report.")
     start = _started(gold, last["run_id"])
@@ -263,7 +263,7 @@ def unreported(gold: GoldStore, folder: Path) -> list[tuple[str, str]]:
     ledger, out = gold.ledger(), []
     for part in ("tuning", "held_out"):
         last = _newest(ledger, part)
-        if last is None or last["verdict"] == "NEEDS_JUDGEMENT":
+        if last is None or last.get("verdict") == "NEEDS_JUDGEMENT":
             continue
         path = folder / f"{last['run_id']}.json"
         if not path.exists() or json.loads(path.read_text(encoding="utf-8")).get("result_at") != last["at"]:
@@ -273,7 +273,7 @@ def unreported(gold: GoldStore, folder: Path) -> list[tuple[str, str]]:
 
 def _newest(ledger: list[dict[str, Any]], part: Part) -> Optional[dict[str, Any]]:
     mine = {x["run_id"] for x in ledger if x["what"] == "started" and x["part"] == part}
-    return next((x for x in reversed(ledger) if x["what"] in ("finished", "judged") and x["run_id"] in mine), None)
+    return next((x for x in reversed(ledger) if x["what"] in ("finished", "judged", "counts_disagree") and x["run_id"] in mine), None)
 
 
 def _started(gold: GoldStore, run_id: str) -> dict[str, Any]:
@@ -339,7 +339,7 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
         if not any(x["what"] == "counts_disagree" and x["run_id"] == run_id and x["chats"] == disagree for x in gold.ledger()):
             gold.record("counts_disagree", run_id=run_id, chats=disagree)
         raise Refused(f"Two counts of what was taken from other stories disagree in {len(disagree)} place(s). That is a fault in the test, so there is "
-                      "no result. Both counts are in the record. Nothing has to be asked again if the scorer was wrong.")
+                      "no result. Both counts are in the record. This is not one of the two failures. If the scorer was wrong, mend it and run again: no model is asked. If the builder was, it needs six new stories.")
     return {"run_id": run_id, "part": start["part"], "prompt_version": start["prompt_version"], "prompt_sha": start["prompt_sha"],
             "models": sorted(models) or ["no answer said which model gave it"], **verdict(stories, stories_needed=N_HELD_OUT if start["part"] == "held_out" else N_TUNING),
             "judgements": {"questions": len(asked), "answered": sum(k in judgements for k in asked),

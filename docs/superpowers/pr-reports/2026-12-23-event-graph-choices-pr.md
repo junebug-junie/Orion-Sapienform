@@ -74,7 +74,7 @@ None.
 ## Tests run
 
 ```text
-pytest orion/memory/events      288 passed, 1 skipped (needs a test database)
+pytest orion/memory/events      289 passed, 1 skipped (needs a test database)
 pytest the rest of orion/memory 3485 passed, 55 skipped
 2,000 rounds of random answers  11,167 chats with outside events, 6,699 joins: the two counts never disagreed
 ```
@@ -129,6 +129,29 @@ A second subagent reviewed all fixes up to that point:
   - Fix: both are reported.
   - Evidence: `test_a_run_carried_on_under_other_seat_settings_reports_both`
 
+Orion's second review, seven questions:
+
+- Finding: a zero for mixed stories could stand on very few offers.
+  - Fix: the held-out run needs at least 3 events to offer, and the row shows how many were offered.
+- Finding: after a wrong join in tuning, an event that code had re-made could be offered later.
+  - Fix: only a run that joined nothing is used, or the story is left out.
+  - Evidence: `test_an_event_that_a_wrong_join_left_behind_is_never_offered`
+- Finding: settings were read after the GPU time was spent, and only from the repo.
+  - Fix: they are read first, with the commit. The live server's own settings, engine and model file name are recorded too.
+  - Evidence: `test_the_builders_seat_is_checked_and_recorded`
+- Finding: when the two join counts disagreed, neither was kept.
+  - Fix: both are in the record, and the report says so.
+- Finding: causes had no denominators.
+  - Fix: each first look says that it was taken, how many causes it had, how many lines there were, and how many matched only by a shared detail.
+
+A subagent then reviewed that commit:
+
+- Finding: if the counts disagreed because of the builder, the held-out run could never end.
+  - Fix: such a run is void. It is not one of the two failures. A mended scorer finishes it without asking a model, and a mended builder needs six new stories.
+  - Evidence: `test_joins_are_counted_twice_and_a_difference_gives_no_result`
+- Finding: a newer disagreement was hidden behind an older result.
+  - Fix: the report shows the newest.
+
 Nobody else reviewed those last two fixes.
 
 ## Restart required
@@ -149,11 +172,14 @@ No restart required.
   - Concern: CI does not fail when the seat's settings change after a pass.
   - Mitigation: their hash is in the report, and the spec has Patch 2 compare it before the shadow period. It shows what the repo says, not what a running server loaded.
 - Severity: medium
-  - Concern: nothing ties a pass to the model's weights. A new file under the same name leaves no trace.
-  - Mitigation: none yet.
+  - Concern: the model server reports its settings, its engine and the name of its model file, but no size or hash. A new file under the same name does not show.
+  - Mitigation: by hand. The README asks for a `sha256sum` of the model's files before the tuning run and after the held-out run.
+- Severity: medium
+  - Concern: one false cause drawn to another story's event is a wrong link, and need not fail the test. Orion thinks it should.
+  - Mitigation: it is on each story's line in the report. Whether it fails is Juniper's choice, before the six are locked.
 - Severity: low
-  - Concern: if the two counts of joins ever disagree, that held-out run is stuck and needs a person to sort out.
-  - Mitigation: random answers did not produce it.
+  - Concern: a settings change after a pass does not end the pass, and the same builder may not run again.
+  - Mitigation: whether it counts as a changed builder is Juniper's choice, before anyone changes them. Nothing has passed yet.
 - UNVERIFIED: the model seat's check under a real GPU lease. No real model has been run.
 
 ## PR link

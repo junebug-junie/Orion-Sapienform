@@ -134,6 +134,9 @@ start_before:
     - orion-hub
   orion-harness-governor:
     - orion-mind
+    # An old governor refuses a turn with more recent messages, or newer marks on them, than it knows
+    # (HARNESS_RECENT_TURNS_MAX, orion/schemas/harness_finalize.py). If its deploy fails, Hub waits.
+    - orion-hub
   # These read its thoughts, its agenda or its messages, and must know the Stage D shapes first (issue #5158).
   orion-explorer:
     - orion-mind

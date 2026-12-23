@@ -12,8 +12,8 @@ def test_template_has_stop_button():
 def test_app_js_wires_stop_button():
     js = (_HUB_ROOT / "static" / "js" / "app.js").read_text()
     assert "getElementById('stopButton')" in js
-    assert "stopCurrentTurn" in js
-    assert "stopButton.addEventListener('click', stopCurrentTurn)" in js
+    assert "stopButton.addEventListener('click', () => stopTurns())" in js
+    assert "turn.stopButton.addEventListener('click', () => stopTurns(turn))" in js
     assert "/api/chat/turn/cancel" in js
 
 
@@ -24,18 +24,23 @@ def test_app_js_stop_request_uses_connection_id_not_session_id():
     stop click in one tab cancel a different tab's turn.
     """
     js = (_HUB_ROOT / "static" / "js" / "app.js").read_text()
-    stop_fn = js.split("async function stopCurrentTurn()", 1)[1].split("\n  }\n", 1)[0]
+    stop_fn = js.split("async function stopTurns(turn = null)", 1)[1].split("\n  }\n", 1)[0]
     assert "connection_id" in stop_fn
     assert "activeConnectionId" in stop_fn
     assert "orionSessionId" not in stop_fn
 
 
 def test_app_js_shows_stop_button_on_every_turn_kind_send():
-    """The Stop button must be shown for every WS send path that starts a
-    server-cancellable turn (orion text and voice), not just text chat.
+    """Every WS send path (typed and voice) must register its turn before it sends, and send the turn's
+    own id: that is what shows Stop and lets it stop one message. The rendered behavior is in
+    evals/turn_lanes_browser.py.
     """
     js = (_HUB_ROOT / "static" / "js" / "app.js").read_text()
-    assert js.count("stopButton.classList.remove('hidden')") >= 2
+    for payload in ("payload", "audioPayload"):
+        send = js.index("socket.send(JSON.stringify({ ..." + payload + ", client_turn_id: turn.id }));")
+        assert "const turn = startTurn('ws'" in js[send - 120:send]
+    assert "socket.send(JSON.stringify(payload))" not in js
+    assert "socket.send(JSON.stringify(audioPayload))" not in js
 
 
 def test_app_js_captures_connection_id_from_connection_ready_frame():

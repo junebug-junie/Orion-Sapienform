@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 
 import pytest
 
@@ -558,6 +559,34 @@ def test_compile_harness_prefix_renders_all_turns_up_to_the_schema_cap() -> None
     for i in range(HARNESS_RECENT_TURNS_MAX):
         assert f"turn {i}" in prompt
     assert f"{HARNESS_RECENT_TURNS_MAX} prior message(s)" in prompt
+
+
+def test_recent_conversation_says_what_is_open_and_what_a_late_reply_answers() -> None:
+    """Hub runs a chat turn and a deep turn at once. Without these two marks
+    Orion answers the open message a second time, or reads a late reply as the
+    answer to whatever Juniper said last."""
+    at = datetime(2026, 12, 22, 19, 0, tzinfo=timezone.utc)
+    recent_turns = [
+        TurnWindowMessageV1(role="user", content="Trace the bus drop.", still_answering=True),
+        TurnWindowMessageV1(role="user", content="And the kettle?", at=at, still_answering=True),
+        TurnWindowMessageV1(role="user", content="Morning!"),
+        TurnWindowMessageV1(role="assistant", content="It was the lease.", answers="Why did it stall"),
+        TurnWindowMessageV1(role="assistant", content="A log line.", answers='What is "corr" here'),
+    ]
+    prompt = compile_harness_prefix(
+        make_thought(imperative="Continue.", tone="direct"),
+        repair_overlay=HarnessRepairOverlayV1(),
+        user_message="latest",
+        recent_turns=recent_turns,
+    )
+    mark = "another turn of yours is still answering this"
+    assert f"- User ({mark}): Trace the bus drop." in prompt
+    timed = next(line for line in prompt.splitlines() if line.endswith("And the kettle?"))
+    assert timed.startswith("- User (") and timed.endswith(f", {mark}): And the kettle?")
+    assert "- User: Morning!" in prompt
+    assert '- Orion (you, prior turn, answering "Why did it stall"): It was the lease.' in prompt
+    assert '- Orion (you, prior turn, answering "What is \'corr\' here"): A log line.' in prompt
+    assert prompt.count(mark) == 2
 
 
 def test_harness_motor_instruction_relational_discourages_tools() -> None:

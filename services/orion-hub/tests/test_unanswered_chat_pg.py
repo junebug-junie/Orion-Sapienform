@@ -1,0 +1,221 @@
+"""A chat message never ends in silence, against a REAL Postgres (issue #5699).
+
+Runs the real migrations, the real sweep and the real notice loop. ``ORION_TEST_PG_URI`` must be a throwaway
+database: these tests DROP the chat tables and the durable run registry.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import pytest_asyncio
+
+from orion.hub import chat_turn_path as path
+from orion.hub.durable_chat_submit import build_durable_chat_run_request
+from orion.schemas.chat_turn_run import CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnBriefV1, chat_turn_run_id
+from scripts.unanswered_chat import UnansweredChatLoop
+
+PG = os.getenv("ORION_TEST_PG_URI", "")
+pytestmark = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
+SQL = Path(__file__).resolve().parents[3] / "services/orion-sql-db"
+M1, M2 = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+OLD = timedelta(seconds=path.UNANSWERED_GRACE_SEC + 60)
+
+
+@pytest_asyncio.fixture
+async def pool():
+    asyncpg = pytest.importorskip("asyncpg")
+    pool = await asyncpg.create_pool(PG, min_size=1, max_size=8)
+    async with pool.acquire() as conn:
+        await conn.execute("DROP TABLE IF EXISTS chat_turn_path, chat_reply_refusal, chat_history_log, "
+                           "aitown_chat_history_log, harness_turn_trace, durable_admission_runs, "
+                           "durable_resource_events CASCADE")
+        for table in ("chat_history_log", "aitown_chat_history_log"):
+            await conn.execute(f"CREATE TABLE {table} (id varchar primary key, prompt text, response text)")
+        await conn.execute("CREATE TABLE harness_turn_trace (correlation_id varchar primary key)")
+        await conn.execute("CREATE TABLE durable_admission_runs (run_id text primary key, request jsonb not null, "
+                           "terminal text, updated_at timestamptz not null default now())")
+        await conn.execute("CREATE TABLE durable_resource_events (entry_id text primary key, run_id text, event text, "
+                           "generated_at timestamptz, payload jsonb not null)")
+        for _ in range(2):
+            for name in ("chat_turn_path_v1", "chat_turn_path_v2"):
+                await conn.execute((SQL / f"manual_migration_{name}.sql").read_text())
+    yield pool
+    await pool.close()
+
+
+class _Notify:
+    def __init__(self, *answers):
+        self.answers, self.sent = list(answers), []
+
+    def attention_request(self, message, **kw):
+        self.sent.append(message)
+        return SimpleNamespace(ok=self.answers.pop(0) if self.answers else True, detail="down")
+
+
+async def _claimed(pool, corr=M1, *, ago=OLD):
+    assert await path.claim_durable(pool, chat_correlation_id=corr, session_id="s1", message="where are  you?") is None
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE chat_turn_path SET claimed_at = now() - $1::interval WHERE chat_correlation_id = $2",
+                           ago, corr)
+
+
+async def _run(pool, terminal, corr=M1, *, ago=OLD, error=None, event=True, deadline=timedelta(hours=1)):
+    """The registry row and terminal event durable-runs writes, with the request Hub really submits."""
+    brief = ChatOrionTurnBriefV1(chat=CHAT_ORION_TURN_WORKFLOW, chat_correlation_id=corr, session_id="s1",
+                                 message="how was  your day?", timeout_sec=600)
+    request = build_durable_chat_run_request(brief, deadline_at=datetime.now(timezone.utc) + deadline)
+    run_id = chat_turn_run_id(corr)
+    async with pool.acquire() as conn:
+        await conn.execute("INSERT INTO durable_admission_runs VALUES ($1, $2, $3, now() - $4::interval)",
+                           run_id, request.model_dump_json(), terminal, ago)
+        if terminal and event:
+            await conn.execute("INSERT INTO durable_resource_events (entry_id, payload) VALUES ($1, $2)",
+                               f"{run_id}:terminal:{terminal}", json.dumps({"detail": {"error": error}}))
+
+
+async def _reply(pool, table="chat_history_log", corr=M1):
+    async with pool.acquire() as conn:
+        await conn.execute(f"INSERT INTO {table} (id, response) VALUES ($1, 'a reply')", corr)
+
+
+async def _row(pool, corr=M1):
+    async with pool.acquire() as conn:
+        return await conn.fetchrow("SELECT * FROM chat_turn_path WHERE chat_correlation_id = $1", corr)
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_began_and_died_ends_in_a_notice_with_her_words_and_the_reason(pool):
+    await _claimed(pool)
+    assert await path.begin_durable_turn(pool, chat_correlation_id=M1, session_id="s1") is None
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE chat_turn_path SET first_turn_at = now() - $1::interval", OLD)
+    await _run(pool, "failed", error="deadline_exceeded")
+    notify = _Notify()
+    loop = UnansweredChatLoop(pool, notify)
+    assert await loop.run_once() == 1
+    assert '"how was your day?"' in notify.sent[0] and "run_failed: deadline_exceeded" in notify.sent[0]
+    row = await _row(pool)
+    assert row["path"] == "live" and row["told_at"] is not None
+    # A late turn of the dead run is refused, and she is told once.
+    assert await path.begin_durable_turn(pool, chat_correlation_id=M1, session_id="s1") == path.REFUSED_LIVE
+    assert await loop.run_once() == 0 and len(notify.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_message_claimed_but_never_registered_is_found(pool):
+    """Hub died between the claim and the submit, or the database failed before live chat could take over."""
+    await _claimed(pool)
+    notify = _Notify()
+    assert await UnansweredChatLoop(pool, notify).run_once() == 1
+    # Her words come from the claim: no run row holds them.
+    assert "never_started" in notify.sent[0] and '"where are you?"' in notify.sent[0]
+
+
+@pytest.mark.asyncio
+async def test_a_turn_that_begins_while_the_sweep_waits_is_left_alone(pool):
+    """The sweep has already read "no run", then waits for the row the beginning turn holds."""
+    await _claimed(pool)
+    async with pool.acquire() as conn:
+        begun = conn.transaction()
+        await begun.start()
+        await conn.execute("UPDATE chat_turn_path SET first_turn_at = now() WHERE chat_correlation_id = $1", M1)
+        sweep = asyncio.create_task(path.mark_unanswered(pool))
+        await asyncio.sleep(0.3)
+        assert not sweep.done()
+        await begun.commit()
+    assert await sweep == []
+    assert (await _row(pool))["path"] == "durable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal,reason", (("completed", "run_completed: it finished, but no reply was saved"),
+                                             ("cancelled", "run_cancelled")))
+async def test_a_run_that_ended_without_a_saved_reply_is_found(pool, terminal, reason):
+    await _claimed(pool)
+    await _run(pool, terminal)
+    assert [r["unanswered_reason"] for r in await path.mark_unanswered(pool)] == [reason]
+
+
+@pytest.mark.asyncio
+async def test_a_run_inside_its_deadline_is_left_alone_however_old(pool):
+    await _claimed(pool, ago=timedelta(days=5))
+    await _run(pool, None, ago=timedelta(days=5))
+    assert await path.mark_unanswered(pool) == []
+    assert (await _row(pool))["path"] == "durable"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("terminal", (None, "completed"))
+async def test_nothing_is_said_inside_the_grace_period(pool, terminal):
+    """A submit is still retrying, or the reply is on its way to the table."""
+    fresh = timedelta(seconds=path.UNANSWERED_GRACE_SEC - 60)
+    await _claimed(pool, ago=OLD if terminal else fresh)
+    if terminal:
+        await _run(pool, terminal, ago=fresh)
+    assert await path.mark_unanswered(pool) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("table", ("chat_history_log", "aitown_chat_history_log"))
+async def test_an_answered_message_is_never_reported(pool, table):
+    await _claimed(pool)
+    await _run(pool, "completed")
+    await _reply(pool, table)
+    assert await path.mark_unanswered(pool) == []
+
+
+@pytest.mark.asyncio
+async def test_a_failed_notice_is_sent_again_and_a_reply_saved_meanwhile_stops_it(pool):
+    await _claimed(pool)
+    await _claimed(pool, M2)
+    notify = _Notify(False, False)
+    loop = UnansweredChatLoop(pool, notify)
+    assert await loop.run_once() == 0 and (await _row(pool))["told_at"] is None
+    await _reply(pool, corr=M2)
+    assert await loop.run_once() == 1 and len(notify.sent) == 3
+    assert (await _row(pool))["told_at"] is not None and (await _row(pool, M2))["told_at"] is None
+
+
+@pytest.mark.asyncio
+async def test_the_loop_survives_a_database_that_is_down():
+    class _Down:
+        calls = 0
+
+        def acquire(self):
+            self.calls += 1
+            raise ConnectionError("down")
+
+    down = _Down()
+    loop = UnansweredChatLoop(down, _Notify(), poll_sec=0.01)
+    await loop.start()
+    await asyncio.sleep(0.1)
+    await loop.stop()
+    assert down.calls > 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("past,marked", ((timedelta(minutes=50), []), (timedelta(minutes=70), ["run_overdue"])))
+async def test_a_run_stuck_past_its_own_deadline_is_reported(pool, past, marked):
+    """Nothing ends it: orion-durable-runs is down, or the run is stuck."""
+    await _claimed(pool)
+    await _run(pool, None, deadline=-past)
+    assert [r["unanswered_reason"] for r in await path.mark_unanswered(pool)] == marked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error,event,reason", (
+    ("deadline_exceeded", True, "run_failed: deadline_exceeded"),
+    (None, True, "run_failed: no error recorded"),
+    (None, False, "run_failed: its last event is missing"),
+))
+async def test_the_reason_says_when_the_error_was_lost(pool, error, event, reason):
+    await _claimed(pool)
+    await _run(pool, "failed", error=error, event=event)
+    assert [r["unanswered_reason"] for r in await path.mark_unanswered(pool)] == [reason]

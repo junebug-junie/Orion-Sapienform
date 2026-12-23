@@ -57,6 +57,12 @@
     "switch: a ripe thread wakes Prime",
     "switch: presence",
     "switch: the day letter",
-    "switch: the dream's day plan"
+    "switch: the dream's day plan",
+    "take on: attention_win",
+    "take on: chore",
+    "take on: letter_fix",
+    "take on: project",
+    "take on: project_choice",
+    "take on: turn"
   ]
 }

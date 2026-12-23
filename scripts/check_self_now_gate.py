@@ -10,8 +10,10 @@ answers are listed by missing source and do not count (Juniper, 2026-12-22). Unm
 refused sittings do not count either. This says nothing about how good an answer is.
 
 PROBLEM lines say when the trial cannot move by itself: Hub may not write the table, the newest sitting left no
-row, or there has been no whole answer for 3 days. NOTE lines explain without calling for a fix. There is no FAILED:
-past day 14 the trial keeps running until its counts are met (Juniper, 2026-12-22).
+row, or there has been no whole answer for 3 days (before the first sitting: since Hub could record one). Two more are
+about answers Hub stored as changed: the words are the same as the earlier version's, or the earlier version Hub
+recorded cannot be read any more. Such answers do not count. NOTE lines explain without calling for a fix.
+There is no FAILED: past day 14 the trial keeps running until its counts are met (Juniper, 2026-12-22).
 
 It reads as orion_readonly. Orion's turn container may not `docker exec`, so there it uses the read-only DSN that
 container carries (ORION_CURIOSITY_PG_DSN).
@@ -39,16 +41,36 @@ STILL_RUNNING = timedelta(days=2)
 NO_WHOLE_ANSWER = timedelta(days=3)
 #: Hub writes the ask first and the sitting's row a moment later.
 ROW_FOLLOWS_ASK = timedelta(minutes=10)
+#: Hub's first start with the code that writes the table (PR #5695). An ask before it could leave no row.
+HUB_RECORDS_SINCE = datetime(2026, 12, 23, 3, 19, 20, tzinfo=timezone.utc)
 #: Same keys and order as scripts/measure_continuity_self_echo.py.
 DSN_ENVS = ("ORION_READONLY_PG_DSN", "ORION_CURIOSITY_PG_DSN")
 
 # landed: Hub publishes a new version over the bus, so "stored" alone does not prove the row exists.
+# same_text: read from the stored words, not from what Hub decided. The version this sitting wrote says the same as the
+#   earlier version Hub recorded for it (prior_entry_id), spacing aside. Hub records one on every self.now version
+#   after the first. Without one (no_prior): the newest version before it, by time and not by number, because Hub
+#   restarts at version 1 when it cannot read the newest number. Hub repeats the old version when the words are the
+#   same, so on a "stored" sitting this must be false.
+#   A recorded id is followed into any concept, because it is Hub's own record (self:body version 1 points at a
+#   self:definition).
+# prior_missing: Hub recorded an earlier version, and it has no row or no text now. Hub checks the row before it records
+#   the id, so it was lost later. Without this, same_text would be false and the answer would count unchecked.
 SITTINGS_SQL = """
 SELECT coalesce(json_agg(json_build_object(
          'run_id', s.run_id, 'started_at', s.started_at, 'unreadable', s.unreadable, 'outcome', s.outcome,
          'outcome_reason', s.outcome_reason, 'charter_sha256', s.charter_sha256,
-         'landed', h.entry_id IS NOT NULL) ORDER BY s.started_at)::text, '[]')
+         'landed', h.entry_id IS NOT NULL, 'version', h.version, 'retest_outcome', h.retest_outcome,
+         'same_text', coalesce(btrim(regexp_replace(h.content, '[[:space:]]+', ' ', 'g'))
+                             = btrim(regexp_replace(p.content, '[[:space:]]+', ' ', 'g')), false),
+         'prior_missing', h.prior_entry_id IS NOT NULL AND coalesce(p.content, '') !~ '[^[:space:]]'
+       ) ORDER BY s.started_at)::text, '[]')
 FROM self_now_sitting s LEFT JOIN self_concept_history h ON h.entry_id = s.entry_id
+LEFT JOIN LATERAL (SELECT b.content FROM self_concept_history b
+  WHERE b.entry_id <> h.entry_id
+    AND (b.entry_id = h.prior_entry_id
+         OR (h.prior_entry_id IS NULL AND b.concept_id = h.concept_id AND b.created_at < h.created_at))
+  ORDER BY b.created_at DESC, b.entry_id DESC LIMIT 1) p ON true
 """
 
 # What the rows cannot say about themselves.
@@ -86,13 +108,21 @@ def evaluate(
     refused: Counter[str] = Counter()
     started = newest = last_whole = None
     endings: list[str] = []
+    same_text: list[str] = []
+    prior_missing: list[str] = []
     for row in rows:
         at = datetime.fromisoformat(str(row["started_at"]))
         started = started or at
         newest = at
         outcome = row["outcome"]
         ending = str(outcome)
-        if outcome is None:
+        if outcome == "stored" and row.get("same_text"):  # partly blind ones too: the comparison is the same
+            same_text.append(f"v{row['version']} ({row['retest_outcome']})")
+            ending = "stored as changed with the same words"
+        elif outcome == "stored" and row.get("prior_missing"):
+            prior_missing.append(f"v{row['version']} ({row['retest_outcome']})")
+            ending = "stored as changed, earlier version missing"
+        elif outcome is None:
             if now - at < STILL_RUNNING:
                 running += 1
                 ending = "still running"
@@ -133,24 +163,31 @@ def evaluate(
     if meta.get("hub_can_write") is False:
         problems.append("Hub may not write self_now_sitting: apply "
                         "scripts/sql/2026-12-22_grant_orion_hub_self_now_sitting.sql")
+    if same_text:
+        problems.append(f"stored as changed, but the words are the same as the earlier version's: "
+                        f"{', '.join(same_text)}, not counted. Hub's check for an unchanged answer may be broken "
+                        "(moved), or it could not read the earlier version (unreadable, no_prior)")
+    if prior_missing:
+        problems.append(f"stored as changed, but the earlier version Hub recorded has no row or no text now: "
+                        f"{', '.join(prior_missing)}, not counted, because the change cannot be checked")
     asked = meta.get("last_asked_at")
-    if asked and newest is None:
-        # The ask may be older than the table, so this alone does not prove a lost row.
-        notes.append(f"self.now was last asked {asked} and no sitting has a row yet: expected if that was before "
-                     "Hub's deploy with this table, a lost row if it was after")
-    elif asked and datetime.fromisoformat(str(asked)) > newest and (
-            now - datetime.fromisoformat(str(asked)) > ROW_FOLLOWS_ASK):
-        problems.append(f"the newest sitting, asked {asked}, has no row")
+    if asked and datetime.fromisoformat(str(asked)) > (newest or HUB_RECORDS_SINCE):
+        if now - datetime.fromisoformat(str(asked)) > ROW_FOLLOWS_ASK:
+            problems.append(f"the newest sitting, asked {asked}, has no row")
+    elif asked and newest is None:
+        notes.append(f"self.now was last asked {asked}, before Hub could record sittings; "
+                     "the next one starts the clock")
     skip = meta.get("last_skip")
     skipped = ""
     if skip and (newest is None or datetime.fromisoformat(str(skip["at"])) > newest):
         skipped = (f"self.now was picked at {skip['at']} and could not start: {skip['reason']} "
                    f"({skip['count']} skips ever)")
-    quiet_since = last_whole or started
+    quiet_since = last_whole or started or HUB_RECORDS_SINCE
     answer_missing = changed + unchanged < MIN_WHOLE or not changed or not unchanged
-    if answer_missing and quiet_since and now - quiet_since > NO_WHOLE_ANSWER:
+    if answer_missing and now - quiet_since > NO_WHOLE_ANSWER:
         problems.append(f"no whole answer for {(now - quiet_since).days} days; "
-                        f"the last sittings: {', '.join(endings[-3:])}" + (f"; {skipped}" if skipped else ""))
+                        + (f"the last sittings: {', '.join(endings[-3:])}" if endings else "no sitting has a row yet")
+                        + (f"; {skipped}" if skipped else ""))
     elif skipped:
         notes.append(skipped)
     if answer_missing and started and now - started >= TRIAL:
@@ -161,7 +198,8 @@ def evaluate(
         "started_at": started.isoformat() if started else None,
         "days": round((now - started).total_seconds() / 86400, 1) if started else 0.0,
         "whole": changed + unchanged, "changed": changed, "unchanged": unchanged,
-        "changed_but_marked_still_stands": marked_same,
+        "changed_but_marked_still_stands": marked_same, "stored_with_same_text": same_text,
+        "stored_with_prior_missing": prior_missing,
         "partly_blind": partly_blind, "blind_sources": dict(blind_sources.most_common()),
         "refused": dict(refused.most_common()), "running": running, "never_finished": never_finished,
         "not_landed": not_landed, "unmarked": int(meta.get("unmarked") or 0),

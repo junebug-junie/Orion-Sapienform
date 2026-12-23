@@ -22,6 +22,7 @@ on:
       - "orion/harness/tests/test_fcc_motor_repeat_failure_breaker.py"
       - "orion/notify/transport.py"
       - "orion/introspect/semantic_index.py"
+      - "services/orion-recall/app/**"
       - "services/orion-recall/app/lived_memory.py"
       - "services/orion-recall/app/lived_rewrite.py"
       - "services/orion-recall/app/lived_time.py"
@@ -59,6 +60,8 @@ on:
       - "services/orion-notify/tests/test_email_mesh_edge.py"
       - "services/orion-recall/docker-compose.yml"
       - "services/orion-recall/tests/test_compose_code_mount_read_only.py"
+      - "services/orion-recall/tests/test_recall_policy_harness.py"
+      - "services/orion-recall/tests/test_recall_vector_amputation.py"
       - "services/orion-docker-door/app/door.py"
       - ".github/workflows/lived-memory-recall-tests.yml"
   push:
@@ -82,6 +85,8 @@ on:
       - "orion/memory/evals/**"
       - "services/orion-recall/docker-compose.yml"
       - "services/orion-recall/tests/test_compose_code_mount_read_only.py"
+      - "services/orion-recall/tests/test_recall_policy_harness.py"
+      - "services/orion-recall/tests/test_recall_vector_amputation.py"
       - "services/orion-docker-door/app/door.py"
       - ".github/workflows/lived-memory-recall-tests.yml"
 
@@ -128,6 +133,11 @@ jobs:
             tests/test_belief_self_echo_bound.py tests/test_pcr_purposeful_entity_injection.py \
             tests/test_pcr_belief.py tests/test_continuity_self_echo_bound.py \
             evals/test_belief_self_echo_replay_eval.py
+      - name: Vector search stays removed; recall modules import without it (issues #3713, #3569)
+        working-directory: services/orion-recall
+        run: |
+          PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -p no:cacheprovider \
+            tests/test_recall_policy_harness.py tests/test_recall_vector_amputation.py
       - name: Recall passes Orion's Docker door (read-only code bind, issue #4149)
         working-directory: services/orion-recall
         run: |

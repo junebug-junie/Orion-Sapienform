@@ -46,9 +46,13 @@ def attach_letter_io(rt, gpu):
     rt.runner._publish_journal = publish_journal
 
 
+INPUT_MIGRATION = MIGRATION.with_name("manual_migration_orion_letter_input_v1.sql")
+
+
 async def migrate(pool):
     async with pool.connection() as conn:
         await conn.execute(MIGRATION.read_text(), prepare=False)
+        await conn.execute(INPUT_MIGRATION.read_text(), prepare=False)
 
 
 def request_for(attempt: int):
@@ -163,6 +167,105 @@ def test_restart_mid_turn_replays_the_letter_turn_and_persists_once():
         assert row["note_md"] == NOTE.strip()
         await rt.close()
         await rt2.close()
+    asyncio.run(with_database(scenario))
+
+
+def stored_row(run_id):
+    b = make_brief()
+    return {"letter_date": b.letter_date, "run_id": run_id, "window_start": b.window_start, "window_end": b.window_end,
+            "note_md": NOTE, "carry_forward_md": CARRY, "material": {}, "sources": {}, "journal_entry_id": "j",
+            "created_at": b.window_end, "carry_forward_expires_at": None}
+
+
+def test_only_the_letter_that_wins_its_day_marks_the_inputs_it_was_shown():
+    """Real SQL: the day's window, a losing run that marks nothing, and the winner marking exactly its own ids."""
+    async def scenario(pool, saver, store):
+        await migrate(pool)
+        from app.orion_day_store import LETTER_INPUTS_MAX, persist_letter, read_letter_inputs
+
+        end = make_brief().window_end
+        async with pool.connection() as conn:
+            for cid, at in (("old", end - timedelta(days=3, seconds=1)), ("first", end - timedelta(days=2)),
+                            ("last", end - timedelta(seconds=1)), ("tomorrow", end)):
+                await conn.execute("INSERT INTO orion_letter_input (correlation_id, source, ref, reply_text, stored_at) "
+                                   "VALUES (%s, 'attention_win', 'intention:x', 'r', %s)", (cid, at))
+        assert [r["correlation_id"] for r in await read_letter_inputs(pool, end)] == ["first", "last"]
+        assert LETTER_INPUTS_MAX >= 2
+
+        won = await persist_letter(pool, stored_row("winner"), ["first"])
+        assert won["run_id"] == "winner" and won["inputs_mark_error"] is None
+        assert (await persist_letter(pool, stored_row("loser"), ["last"]))["run_id"] == "winner"
+        assert [r["correlation_id"] for r in await read_letter_inputs(pool, end)] == ["last"]
+        async with pool.connection() as conn:
+            used = await (await conn.execute("SELECT correlation_id FROM orion_letter_input "
+                                             "WHERE used_by_letter_date = %s", (date(2026, 9, 29),))).fetchall()
+        assert [r["correlation_id"] for r in used] == ["first"]
+    asyncio.run(with_database(scenario))
+
+
+def test_a_mark_the_database_refuses_never_takes_the_letter_back(monkeypatch):
+    """Real SQL: the mark fails inside the letter's own transaction. The letter stays, the inputs stay unused for the
+    next letter, and the caller gets the reason."""
+    async def scenario(pool, saver, store):
+        await migrate(pool)
+        from app import orion_day_store
+
+        end = make_brief().window_end
+        async with pool.connection() as conn:
+            await conn.execute("INSERT INTO orion_letter_input (correlation_id, source, ref, reply_text, stored_at) "
+                               "VALUES ('c-1', 'attention_win', 'intention:x', 'r', %s)", (end - timedelta(hours=1),))
+        broken = orion_day_store.MARK_INPUTS_SQL.replace("SET used_by_letter_date", "SET no_such_column")
+        assert broken != orion_day_store.MARK_INPUTS_SQL
+        monkeypatch.setattr(orion_day_store, "MARK_INPUTS_SQL", broken)
+        stored = await orion_day_store.persist_letter(pool, stored_row("r-1"), ["c-1"])
+        assert stored["run_id"] == "r-1" and stored["inputs_mark_error"].startswith("UndefinedColumn")
+        async with pool.connection() as conn:
+            letters = await (await conn.execute("SELECT run_id FROM orion_day_letter")).fetchall()
+        assert [r["run_id"] for r in letters] == ["r-1"]
+        assert [r["correlation_id"] for r in await orion_day_store.read_letter_inputs(pool, end)] == ["c-1"]
+        # The same run comes back (a crash after the commit, a journal retry): the mark is tried again and said again.
+        again = await orion_day_store.persist_letter(pool, stored_row("r-1"), ["c-1"])
+        assert again["run_id"] == "r-1" and again["inputs_mark_error"].startswith("UndefinedColumn")
+        # Another run for the same day is told nothing about the mark, and marks nothing.
+        other = await orion_day_store.persist_letter(pool, stored_row("r-2"), ["c-1"])
+        assert other["run_id"] == "r-1" and "inputs_mark_error" not in other
+        # Once the database allows the mark, the same run's next pass repairs it.
+        monkeypatch.undo()
+        healed = await orion_day_store.persist_letter(pool, stored_row("r-1"), ["c-1"])
+        assert healed["run_id"] == "r-1" and healed["inputs_mark_error"] is None
+        assert await orion_day_store.read_letter_inputs(pool, end) == []
+    asyncio.run(with_database(scenario))
+
+
+def test_a_mark_that_fails_for_any_other_reason_takes_the_letter_back_so_both_are_retried(monkeypatch):
+    """Real SQL. A dropped connection: psycopg leaves the transaction block with no COMMIT and no error of its own, so
+    a swallowed error there would report a letter that was never stored. A cancelled statement: the connection lives,
+    and the letter must not commit without its mark when a retry would make both."""
+    import psycopg
+
+    where = " WHERE %s::date IS NOT NULL AND %s::text[] IS NOT NULL"
+    failures = (("SELECT pg_terminate_backend(pg_backend_pid())" + where, psycopg.OperationalError),
+                ("SELECT pg_cancel_backend(pg_backend_pid()), pg_sleep(5)" + where, psycopg.errors.QueryCanceled))
+
+    async def scenario(pool, saver, store):
+        await migrate(pool)
+        from app import orion_day_store
+
+        end = make_brief().window_end
+        async with pool.connection() as conn:
+            await conn.execute("INSERT INTO orion_letter_input (correlation_id, source, ref, reply_text, stored_at) "
+                               "VALUES ('c-1', 'attention_win', 'intention:x', 'r', %s)", (end - timedelta(hours=1),))
+        real = orion_day_store.MARK_INPUTS_SQL
+        for sql, error in failures:
+            monkeypatch.setattr(orion_day_store, "MARK_INPUTS_SQL", sql)
+            with pytest.raises(error):
+                await orion_day_store.persist_letter(pool, stored_row("r-1"), ["c-1"])
+            async with pool.connection() as conn:
+                assert await (await conn.execute("SELECT run_id FROM orion_day_letter")).fetchall() == []
+        monkeypatch.setattr(orion_day_store, "MARK_INPUTS_SQL", real)
+        retried = await orion_day_store.persist_letter(pool, stored_row("r-1"), ["c-1"])
+        assert retried["run_id"] == "r-1" and retried["inputs_mark_error"] is None
+        assert await orion_day_store.read_letter_inputs(pool, end) == []
     asyncio.run(with_database(scenario))
 
 

@@ -540,6 +540,17 @@ def test_health_names_a_change_written_down_by_hand_and_the_image_holds_the_file
     assert "COPY config/attention_win_test.json /app/config/" in (Path(__file__).resolve().parents[1] / "Dockerfile").read_text()
 
 
+def test_a_new_test_marks_the_one_it_replaced_and_leaves_an_ended_one_alone():
+    async def go(b):
+        for test_id, state in (("before", "running"), ("ended", "over")):
+            await b.sql("INSERT INTO attention_test_progress VALUES (%s, %s, 10, 166, 'recording', %s, %s)", test_id, state, T.date(), T)
+        await b.prove(reads=["A"])
+        await b.reader.tick()
+        got = {r["test_id"]: (r["state"], r["counted_at_least"]) for r in await b.sql("SELECT * FROM attention_test_progress")}
+        assert got == {"before": ("replaced", 10), "ended": ("over", 10), "t": ("running", 0)}
+    run(go)
+
+
 def test_orion_sees_a_rounded_total_once_a_day_and_whether_the_guard_records():
     async def go(b):
         async def row():

@@ -258,9 +258,11 @@ organs:
     temporal_sources: [intention_close]
     families: [durable.intention]
     workflows: [intention.carry]
-    intention_sources: [turn_promise]
+    # attention_win (carry what woke me): something that won Orion's attention, taken on. Hub reads the offered win, and
+    # the reply waits in orion_letter_input for the next daily letter.
+    intention_sources: [turn_promise, attention_win]
     reads_now: null
-    exempt_read: "a carry turn reads its own promise's thread only (intention design; design call, #3457)"
+    exempt_read: "a carry turn reads its own source only: the promise's thread, or the one attention win it was taken on for (intention design; design call, #3457)"
   day_letter:
     # Stance arc cites (patch 7d): the day letter turn. When their stance cites a day arc, the experiences behind it
     # count as day_letter's use (shown rows reader_organ=day_letter, run ref thought_decision:<corr>).
@@ -375,15 +377,14 @@ organs:
     # cadence (~120 s + on Juniper chat turns), caching orion:feeling:latest and writing budgeted feeling_transition
     # rows to temporal_self_event (source_table='feeling', readable by orion_readonly). No magnitude: salience NULL.
     # Shadow-only in Patch 1: feeling_transition is excluded from GET /temporal-self/now and Prime catch-up until
-    # Patch 2 (after attention winner test 2026-12-b closes and issue #5625 settles provisional constants).
+    # Patch 2 (after attention winner test 2026-12-c closes and issue #5625 settles provisional constants).
     temporal_sources: [feeling_transition]
     reads_now: null
-    exempt_read: "Patch 1 shadow runtime: deterministic interoceptive/appraisal reducer over physiology_state, grammar_acts, chat_history_log, and temporal_self_event; does not read GET /temporal-self/now or alter live cognition until Patch 2 (after attention winner test 2026-12-b and issue #5625)"
+    exempt_read: "Patch 1 shadow runtime: deterministic interoceptive/appraisal reducer over physiology_state, grammar_acts, chat_history_log, and temporal_self_event; does not read GET /temporal-self/now or alter live cognition until Patch 2 (after attention winner test 2026-12-c and issue #5625)"
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:
   attention.win: "a nomination, not a new experience: the thing that won is already an experience of the organ it came from (a forecast miss, a camera scene, a page opened), and what Prime does with the offer is Prime's own recorded thought and act. The reader has no model and makes no choice from other organs' now. Design 2026-12-15 (attention winner steers), patch 3."
-  graph.compression: "region summaries are cache rows (Postgres compression_artifacts, Fuseki orion:compressions), not a temporal experience. orion-recall can load that text later as a fragment; that read is not an organ cite. The worker does not choose from other organs' now. Whether a summary write should emit one is issue #4642. Issue #4139."
   execution_dispatch.maintain: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.inspect: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"
   execution_dispatch.substrate: "dispatch ladder retired 2026-11-07 (ladder retirement PR 6); no grammar_acts row for this actor ever (live, 2026-11-15)"

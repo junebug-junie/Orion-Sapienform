@@ -229,7 +229,7 @@ TemporalSourceKind = Literal[
     # one budgeted feeling transition (onset, escalation, valence_up, valence_shift, stagnation, recovered)
     # written by orion-durable-runs' feeling shadow node (source_table 'feeling'). Experience only (no arc folds it).
     # Kept out of GET /temporal-self/now and Prime catch-up during Patch 1 shadow until Patch 2 (after attention
-    # winner test 2026-12-b and issue #5625). No quadrant region words on any contract.
+    # winner test 2026-12-c and issue #5625). No quadrant region words on any contract.
     "feeling_transition",
 ]
 
@@ -655,7 +655,7 @@ NOW_LABEL_MAX = 200
 # only seat. tests/test_now_seats_per_organ.py fails when an organ is added past this.
 # NOW_MAX_ITEMS is the ceiling a reader built from this code accepts; NOW_DEFAULT_MAX_ITEMS is what is served
 # (durable-runs TEMPORAL_SELF_NOW_MAX_ITEMS, and build_now's default, so offline replays match live). Held at 24
-# while attention winner test 2026-12-b is open. A now longer than a reader's NOW_MAX_ITEMS does not blank: readers
+# while attention winner test 2026-12-c is open. A now longer than a reader's NOW_MAX_ITEMS does not blank: readers
 # that parse through coerce_temporal_now (thought, curiosity, reminiscence, dream day, Hub) keep their first
 # NOW_MAX_ITEMS items and count the cut in dropped_by_total_cap; Prime (raw dict, orion/prime/thought.py now_items) keeps
 # its first NOW_MAX_ITEMS too. A Prime image built before PR #5640 does not count that cut in its "N more" line.

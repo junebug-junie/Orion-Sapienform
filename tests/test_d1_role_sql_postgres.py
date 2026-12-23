@@ -25,7 +25,7 @@ sys.path.insert(0, str(REPO))
 
 from orion.postgres.checkpoint_setup import PINNED_CHECKPOINT_LATEST  # noqa: E402
 from orion.postgres.role_ready import dedicated_dsn_key, role_sql_files  # noqa: E402
-from orion.postgres.role_sql import SERIAL_BY_TABLE, grants_for, sequences_for  # noqa: E402
+from orion.postgres.role_sql import SERIAL_BY_TABLE, grants_for, sequences_for, update_columns_for  # noqa: E402
 from scripts.check_service_role_ready import run  # noqa: E402
 
 URI = os.environ.get("POST_PULL_MIGRATIONS_TEST_POSTGRES_URI", "").strip()
@@ -35,6 +35,8 @@ ROLES = {
     name: entry["current_role"] for name, entry in sorted(REG["services"].items())
     if role_sql_files(REPO, (entry or {}).get("current_role") or "")
 }
+# table -> the columns some role's UPDATE is limited to. The fixture tables need those columns to exist.
+LIMITED = {table: cols for service in ROLES for table, cols in update_columns_for(REG, service).items()}
 PASSWORD = "0123456789abcdef" * 3
 
 
@@ -93,6 +95,7 @@ def server():
                 column = f"{sequence.removeprefix(name + '_').removesuffix('_seq')} bigserial"
             elif name == "checkpoint_migrations":
                 column = "v int"
+            column += "".join(f", {extra} text" for extra in LIMITED.get(table, ()))
             srv.q(f"CREATE VIEW {table} AS SELECT 1 AS id" if name == "durable_run_workflow" or schema == "orion_scope"
                   else f"CREATE TABLE {table} ({column})")
             if name == "checkpoint_migrations":
@@ -188,6 +191,54 @@ def test_a_table_the_database_does_not_have_is_refused(server, checkout, capsys)
         assert "public.exploration_work (the table is not in the database)" in capsys.readouterr().err
     finally:
         server.q("ALTER TABLE public.exploration_work_gone RENAME TO exploration_work")
+
+
+def test_an_update_limited_to_columns_reaches_those_columns_and_no_other(server, checkout, capsys) -> None:
+    """Runs after the roles exist (file order). The letter-input mark is the one column-limited grant today."""
+    from scripts.check_postgres_live_drift import LIVE_GRANTS_SQL
+
+    service, role, table, col = "orion-durable-runs", "orion_durable_runs", "public.orion_letter_input", "used_by_letter_date"
+    assert LIMITED[table] == (col,)
+    conn = server.connect(user=role, password=PASSWORD)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"UPDATE {table} SET {col} = 'x'")
+            with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+                cur.execute(f"UPDATE {table} SET id = 1")
+    finally:
+        conn.close()
+    rows = server.q(LIVE_GRANTS_SQL, ([role],))
+    assert (role, table, f"UPDATE ({col})") in rows and (role, table, "UPDATE") not in rows
+    assert (role, table, "SELECT") in rows
+    # The deploy gate names a lost column grant, and the file puts it back.
+    assert run(service, checkout, connect=server.connect) == 0
+    capsys.readouterr()
+    server.q(f"REVOKE UPDATE ({col}) ON {table} FROM {role}")
+    assert run(service, checkout, connect=server.connect) == 1
+    assert f"UPDATE ({col}) on {table}" in capsys.readouterr().err
+    assert server.apply(service).returncode == 0
+    assert run(service, checkout, connect=server.connect) == 0
+
+
+def test_a_table_wide_update_from_an_older_file_does_not_outlive_the_column_grant(server) -> None:
+    """Runs after the roles exist (file order). A column grant adds to a table grant, it does not replace it."""
+    from scripts.check_postgres_live_drift import LIVE_GRANTS_SQL
+
+    service, role, table, col = "orion-durable-runs", "orion_durable_runs", "public.orion_letter_input", "used_by_letter_date"
+    server.q(f"GRANT UPDATE ON {table} TO {role}")
+    assert (role, table, "UPDATE") in server.q(LIVE_GRANTS_SQL, ([role],))
+    applied = server.apply(service)
+    assert applied.returncode == 0, applied.stderr
+    rows = server.q(LIVE_GRANTS_SQL, ([role],))
+    assert (role, table, "UPDATE") not in rows and (role, table, f"UPDATE ({col})") in rows
+    conn = server.connect(user=role, password=PASSWORD)
+    try:
+        with conn.cursor() as cur:
+            cur.execute(f"UPDATE {table} SET {col} = 'y'")
+            with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+                cur.execute(f"UPDATE {table} SET id = 2")
+    finally:
+        conn.close()
 
 
 def test_the_drift_check_sees_a_grant_on_a_view(server) -> None:

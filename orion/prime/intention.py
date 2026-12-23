@@ -23,9 +23,14 @@ Adding a source: one adapter module in orion/prime/intention_sources/ (``PREFIX`
 act opens, for a concern the adapter already knows Hub will refuse) and one entry in ``ADAPTERS``. ``letter_chore`` has no
 ``fetch``: Hub reads its row, because Prime imports these modules and has no right to read letters. Prime, the order route, the workflow and the
 family do not change (acceptance S-1.9). A source whose ROUTE is new also needs that route's delivery in Hub
-(``chat_thread``, ``notes_only`` for a project step or a choosing turn, ``chore_pr`` for a chore, ``letter_chore_pr`` for a fix from a daily letter). A chore does not
+(``chat_thread``, ``notes_only`` for a project step or a choosing turn, ``chore_pr`` for a chore, ``letter_chore_pr`` for a
+fix from a daily letter, ``next_letter`` for an attention win). A chore does not
 define ``order_horizon``: Hub refuses an order within two hours of ``horizon_at``, so the two-hour budget is
 ``TIMEOUT_SEC`` on the order and the horizon stays about a day ahead. ``turn_timeout_sec`` sends that budget.
+
+One ``attention_win:`` take-on is open at a time, whatever its source (``open_attention_win``). Prime cannot see a win's
+source, and a carry that acts on the body could cause the next win. The second one stays held and is offered again when
+the first closes.
 
 State lives in its own Redis key (``INTENTIONS_KEY``), apart from ``orion:prime:state``, so an older image still
 loads Prime's state after a rollback. It never holds a promise's quote: the quote reaches only the carry turn's
@@ -36,14 +41,14 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from types import ModuleType
-from typing import Any, Literal, Optional
+from typing import Any, Iterable, Literal, Optional
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from orion.grammar.acts import build_act
 from orion.grammar.output_used_families import act_signal_for
 from orion.prime.acts import ACTOR
-from orion.prime.intention_sources import chore, letter_chore, project_choice, project_step, turn_promise
+from orion.prime.intention_sources import attention_win, chore, letter_chore, project_choice, project_step, turn_promise
 from orion.prime.state import PrimeConcernV1, PrimeStateV1, close_concern, note_change
 from orion.schemas.grammar import ActV1
 from orion.schemas.intention import IntentionRoute, IntentionSource
@@ -55,6 +60,7 @@ ADAPTERS: dict[str, ModuleType] = {
     project_step.PREFIX: project_step,  # Swing B slice 2: notes_only step in the project folder
     chore.PREFIX: chore,  # one GitHub issue, route chore_pr; the two hours are TIMEOUT_SEC, not the horizon
     letter_chore.PREFIX: letter_chore,  # one fix from a written daily letter, route letter_chore_pr
+    attention_win.PREFIX: attention_win,  # what won Orion's attention, route next_letter; one open at a time
 }
 
 INTENTIONS_KEY = "orion:prime:intentions"
@@ -75,9 +81,9 @@ TERMINAL = frozenset({"completed", "failed", "cancelled", "abandoned"})
 MAKE_BASIS = (
     "artifact_produced = the one intention.carry durable run this take-on ordered ended completed AND Hub stored "
     "its reply on the source's route (chat_thread: a chat_history_log row in the originating session; read from "
-    "Hub POST /api/intention/deliver). 0 when the run failed or was cancelled, Hub refused the order, the reply "
+    "Hub POST /api/intention/deliver; next_letter: an orion_letter_input row, whether or not a letter used it yet). 0 when the run failed or was cancelled, Hub refused the order, the reply "
     "could not be stored, Prime let the concern go, or the concern's horizon passed (turn promises: promise time + "
-    "72 h; project steps: 7 days after the order; a chore: 24 h from the offer). A project step is 1 only when its "
+    "72 h; project steps: 7 days after the order; a chore: 24 h from the offer; an attention win: 24 h after the order). A project step is 1 only when its "
     "step row closed produced 1. A chore is 1 only when the reply names a pull request; a blocked email is 0. "
     "A fix from a daily letter is 1 when the reply names a pull request in this repo (note 'pull request ...') or says "
     "nothing needs fixing after a turn that received every part of the letter (note 'nothing to fix: ...'); blocked "
@@ -192,7 +198,7 @@ CARRY_SUBAGENT_HINT = (
 
 def order_horizon_for(concern: PrimeConcernV1, ordered_at: datetime) -> Optional[datetime]:
     """The deadline of a run ordered at ``ordered_at``. A source with ``order_horizon`` counts from the order
-    (project_step, issue #5258); every other source keeps the concern's own deadline. A chore has no
+    (project_step, issue #5258; attention_win); every other source keeps the concern's own deadline. A chore has no
     ``order_horizon``: its two hours are the order's timeout, and this deadline stays the concern's 24 h."""
     from_order = getattr(adapter_for(concern.event_ref), "order_horizon", None)
     return from_order(ordered_at) if from_order is not None else horizon_for(concern)
@@ -232,8 +238,8 @@ def take_on_refusal(concern_id: str, state: PrimeStateV1, st: PrimeIntentionsSta
     if concern.graded == "settled":
         return "that concern is already settled"
     if not has_adapter(concern):
-        return ("nothing can carry that concern out: only promises I made in a chat with Juniper can be taken on "
-                "today")
+        return ("nothing can carry that concern out: I can take on a promise I made in a chat with Juniper, something "
+                "that won my attention, a step or a choice in my projects, or a chore, and this is none of them")
     refused = source_refusal(concern)
     if refused is not None:
         return refused
@@ -241,6 +247,11 @@ def take_on_refusal(concern_id: str, state: PrimeStateV1, st: PrimeIntentionsSta
         return "I already took that concern on; its run is not finished"
     if any(d.concern_id == concern_id for d in st.done):
         return "I already took that concern on once (one run per concern)"
+    busy = open_attention_win(st)
+    if busy is not None and is_attention_win(concern):
+        return (f"I am already carrying something that won my attention (concern {busy.concern_id}), and I carry one at a "
+                "time. This one stays held until that one closes. Letting that concern go frees the slot, unless its "
+                "run is already done")
     horizon = horizon_for(concern)
     if horizon is not None and now >= horizon - timedelta(seconds=MIN_RUN_ROOM_SEC):
         return f"its horizon ({horizon.strftime('%Y-%m-%d %H:%MZ')}) leaves no room for a run"
@@ -299,9 +310,22 @@ def open_ids(st: PrimeIntentionsStateV1) -> set[str]:
     return {o.concern_id for o in st.open}
 
 
-def no_take_on_ids(st: PrimeIntentionsStateV1) -> set[str]:
-    """Concerns the frame must not mark "you can take this on": already taken on, open or ended."""
-    return open_ids(st) | {d.concern_id for d in st.done}
+def is_attention_win(concern: PrimeConcernV1) -> bool:
+    return adapter_for(concern.event_ref) is attention_win
+
+
+def open_attention_win(st: PrimeIntentionsStateV1) -> Optional[PrimeIntentionOpenV1]:
+    """The one attention-win take-on that is open, or None."""
+    return next((o for o in st.open if o.source == attention_win.SOURCE), None)
+
+
+def no_take_on_ids(st: PrimeIntentionsStateV1, concerns: Iterable[PrimeConcernV1]) -> set[str]:
+    """Concerns the frame must not mark "you can take this on": already taken on, open or ended, and every held
+    attention win while one is open (``take_on_refusal`` would refuse it)."""
+    out = open_ids(st) | {d.concern_id for d in st.done}
+    if open_attention_win(st) is not None:
+        out |= {c.concern_id for c in concerns if is_attention_win(c)}
+    return out
 
 
 def finish(st: PrimeIntentionsStateV1, op: PrimeIntentionOpenV1, *, outcome: IntentionOutcome, note: str,
@@ -403,7 +427,7 @@ def frame_lines(st: PrimeIntentionsStateV1, now: datetime) -> list[str]:
 __all__ = [
     "ACT_GRACE_SEC", "ADAPTERS", "CHECK_INTERVAL_SEC", "INTENTIONS_KEY", "INTENTION_COMPONENT", "MAKE_BASIS",
     "MAX_UNREAD_READS", "MIN_RUN_ROOM_SEC", "OBJECT_PREFIX", "PrimeIntentionDoneV1", "PrimeIntentionOpenV1", "PrimeIntentionsStateV1",
-    "CARRY_SUBAGENT_HINT", "CARRY_SUBAGENT_TYPES", "act_horizon_sec", "adapter_for", "age_out", "can_take_on", "carry_prompt", "find_open", "finish", "frame_lines", "has_adapter",
+    "CARRY_SUBAGENT_HINT", "CARRY_SUBAGENT_TYPES", "act_horizon_sec", "adapter_for", "age_out", "can_take_on", "carry_prompt", "find_open", "finish", "frame_lines", "has_adapter", "is_attention_win", "open_attention_win",
     "horizon_for", "order_horizon_for", "turn_timeout_sec", "keep_taken_on", "make_act", "no_take_on_ids", "open_ids", "order_due", "parse_not_before", "past_horizon", "run_terminal",
     "source_refusal",
     "take_on", "take_on_refusal", "update_open",

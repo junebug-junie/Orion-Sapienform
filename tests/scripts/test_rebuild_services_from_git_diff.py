@@ -22,6 +22,7 @@ if "--predecessor-block" in args:
         raise SystemExit(int(rc))
     svc = args[args.index("--predecessor-block") + 1]
     failed = args[args.index("--failed") + 1:] if "--failed" in args else []
+    planned = args[args.index("--planned") + 1:args.index("--predecessor-block")] if "--planned" in args else None
     mapping = {}
     for part in os.environ.get("FAKE_BLOCK", "").split(";"):
         if ":" not in part:
@@ -35,6 +36,8 @@ if "--predecessor-block" in args:
         changed = False
         for first, laters in mapping.items():
             if first not in down and first not in blocked:
+                continue
+            if first not in down and planned is not None and first not in planned:
                 continue
             why = first if first in down else blocked[first]
             for later in laters:
@@ -222,6 +225,28 @@ def _run(
     )
     calls = capture.read_text().splitlines() if capture.exists() else []
     return completed, calls
+
+
+def test_a_failed_door_does_not_hold_hub_when_the_governor_is_not_deployed(tmp_path: Path) -> None:
+    """Door before governor, governor before Hub. The script tells the checker what this run deploys,
+    so the block stops at a governor that is not part of it."""
+    block = "orion-docker-door:orion-harness-governor;orion-harness-governor:orion-hub"
+    completed, calls = _run(
+        tmp_path,
+        plan="orion-docker-door,build;orion-hub,build",
+        env_extra={"FAKE_FAIL_SERVICES": "orion-docker-door", "FAKE_BLOCK": block},
+    )
+    assert completed.returncode != 0, completed.stdout + completed.stderr
+    assert any(call.startswith("orion-hub ") for call in calls), completed.stdout + completed.stderr
+    assert "SKIP orion-hub" not in completed.stderr
+
+    completed, calls = _run(
+        tmp_path / "with-governor",
+        plan="orion-docker-door,build;orion-harness-governor,build;orion-hub,build",
+        env_extra={"FAKE_FAIL_SERVICES": "orion-docker-door", "FAKE_BLOCK": block},
+    )
+    assert not any(call.startswith("orion-hub ") for call in calls), completed.stdout + completed.stderr
+    assert "SKIP orion-hub" in completed.stderr
 
 
 def test_a_failed_writer_does_not_start_its_dependents(tmp_path: Path) -> None:

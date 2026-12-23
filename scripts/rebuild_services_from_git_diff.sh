@@ -1144,12 +1144,13 @@ EOF_EXTRA
 predecessor_block_reason() {
     local svc="$1" mode="${2:-}" rc reason
     set +e
+    # --planned: a block passes on only through a service this run deploys.
     if [ "$mode" = "failed-only" ]; then
         # shellcheck disable=SC2086
-        reason=$(python3 "$PY" --predecessor-block "$svc" --failed $FAILED 2>/dev/null)
+        reason=$(python3 "$PY" --planned $SERVICES --predecessor-block "$svc" --failed $FAILED 2>/dev/null)
     else
         # shellcheck disable=SC2086
-        reason=$(python3 "$PY" --predecessor-block "$svc" --failed $FAILED $BLOCKED 2>/dev/null)
+        reason=$(python3 "$PY" --planned $SERVICES --predecessor-block "$svc" --failed $FAILED $BLOCKED 2>/dev/null)
     fi
     rc=$?
     set -e

@@ -27,6 +27,12 @@ class TurnWindowMessageV1(BaseModel):
     # this model forbids unknown fields. None means "not marked" -- never
     # invented.
     other_chat: bool | None = None
+    # Hub runs one chat turn per compute lane at once (Hub scripts/turn_lanes.py). True on
+    # Juniper's message while another of Orion's turns is still answering it, so this turn
+    # knows an answer is on its way. Rendered by format_recent_turns.
+    still_answering: bool | None = None
+    # On a reply that landed after other messages: how the message it answers starts.
+    answers: str | None = None
 
     @model_serializer(mode="wrap")
     def _omit_unknown_at(self, handler):  # type: ignore[no-untyped-def]
@@ -42,6 +48,9 @@ class TurnWindowMessageV1(BaseModel):
                 data.pop("at", None)
             if not data.get("other_chat"):
                 data.pop("other_chat", None)
+            for key in ("still_answering", "answers"):
+                if not data.get(key):
+                    data.pop(key, None)
         return data
 
 

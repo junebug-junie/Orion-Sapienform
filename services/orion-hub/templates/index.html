@@ -595,6 +595,10 @@
         </div>
 
         <div class="bg-gray-800 p-2 rounded-lg text-xs space-y-2">
+          <div class="flex items-center gap-2" role="group" aria-label="Switch mode and compute together">
+            <button type="button" class="hub-pair-button" data-hub-pair data-mode="orion" data-route="chat" aria-pressed="false" title="Mode Orion on the chat lane">Orion + Chat</button>
+            <button type="button" class="hub-pair-button" data-hub-pair data-mode="agent" data-route="deep.thinker.v1" aria-pressed="false" title="Mode Agent on the deep thinker. Runs beside a chat turn.">Agent + Deep</button>
+          </div>
           <div class="flex items-center gap-2">
             <label for="hubModeSelect" class="uppercase text-gray-500 font-bold text-[10px] shrink-0">Mode</label>
             <select
@@ -5229,6 +5233,7 @@
   <script src="/static/js/chat-attachments.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-ekg-drawer.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/turn-timer.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/turn-tracker.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/draft-revision.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cockpit-hud.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-tab-launcher.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
@@ -5237,6 +5242,7 @@
   <script src="/static/js/physical-body-chip.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-live-audio.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/orion-message-tray.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/orion-picture.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/orion-abilities.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/inner-sky-core.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/mind-atlas.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

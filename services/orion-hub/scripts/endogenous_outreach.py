@@ -985,6 +985,16 @@ def _daydream_parts(daydream: Any) -> Tuple[float, str, str]:
     return age, caption, sha
 
 
+def _daydream_painting(ctx: OutreachContext, topic: Any = None) -> Tuple[float, str, str]:
+    """(age_sec, caption, sha) of the one painting this message is about, for Orion's look and Juniper's
+    view alike. The topic's hash wins. Then the caption is only kept when it describes that same hash."""
+    age, caption, sha = _daydream_parts(ctx.daydream)
+    named = str(getattr(topic, "artifact_sha256", "") or "")
+    if named and named != sha:
+        return age, "", named
+    return age, caption, sha
+
+
 def _missing_frame(frame: Any) -> Any:
     from scripts.daydream_frame import FrameResolve
 
@@ -2884,6 +2894,7 @@ class EndogenousOutreach:
         correlation_id = picture["correlation_id"]
         prompt = picture["prompt"]
         message_attach = picture["message_attach"]
+        show_juniper = picture["show_juniper"]
 
         # Mint decision_id + capsule only once delivery is certain (after
         # abandoned agent-lane retries inside `_generate`, after PASS /
@@ -2907,6 +2918,7 @@ class EndogenousOutreach:
             model=gen_debug.get("fcc_model_label"),
             provenance=provenance,
             meta_extra={"attach": message_attach} if message_attach else None,
+            pictures=[show_juniper] if show_juniper else None,
         )
         if chosen_topic is not None and chosen_topic.on_sent is not None:
             try:
@@ -3633,9 +3645,7 @@ class EndogenousOutreach:
         if sole is None and not only_material:
             return frame, prompt, gen_extra, shown, looked
         looked = True
-        age_sec, _caption, sha = _daydream_parts(ctx.daydream)
-        if sole is not None and sole.artifact_sha256:
-            sha = sole.artifact_sha256
+        age_sec, _caption, sha = _daydream_painting(ctx, sole)
         frame = await self._look_daydream(sha, age_sec, allow_repost=True, correlation_id=correlation_id)
         if frame is not None and frame.ref:
             from scripts.daydream_frame import SEEING_NOTE
@@ -3668,9 +3678,7 @@ class EndogenousOutreach:
             and not looked_before
             and (frame is None or getattr(frame, "state", "") == "faded")
         ):
-            age_sec, _caption, sha = _daydream_parts(ctx.daydream)
-            if chosen_topic is not None and getattr(chosen_topic, "artifact_sha256", ""):
-                sha = chosen_topic.artifact_sha256
+            age_sec, _caption, sha = _daydream_painting(ctx, chosen_topic)
             if sha:
                 looked = await self._look_daydream(
                     sha, age_sec, allow_repost=True, correlation_id=correlation_id,
@@ -3702,6 +3710,14 @@ class EndogenousOutreach:
         if frame is not None and _sending_daydream(chosen_topic, topics, ctx):
             if shown or frame.state in UNSHOWN_RECORD_STATES:
                 message_attach = frame.message()
+        # What Juniper sees. Not the same fact as message_attach (what Orion was shown): the
+        # picture is in the permanent store even when this turn could not look at it.
+        show_juniper = None
+        if self.daydream_image and _sending_daydream(chosen_topic, topics, ctx):
+            from scripts.chat_pictures import daydream_picture
+
+            _age, caption, sha = _daydream_painting(ctx, chosen_topic)
+            show_juniper = daydream_picture(sha, caption)
         picture_generate = None
         sending = frame is not None and _sending_daydream(chosen_topic, topics, ctx)
         if sending and shown:
@@ -3715,7 +3731,7 @@ class EndogenousOutreach:
             "drop": False, "text": text, "why": why_juniper, "debug": gen_debug,
             "correlation_id": correlation_id, "prompt": prompt,
             "message_attach": message_attach, "frame": frame,
-            "picture_generate": picture_generate,
+            "picture_generate": picture_generate, "show_juniper": show_juniper,
         }
 
     async def _look_daydream(
@@ -4151,14 +4167,19 @@ class EndogenousOutreach:
         notification_type: Optional[str] = None,
         provenance: Optional[Dict[str, Any]] = None,
         meta_extra: Optional[Dict[str, Any]] = None,
+        pictures: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
+        """``pictures``: display records (``chat_pictures``) for the live bubble and the stored row."""
         message_id = str(uuid4())
+        if pictures:
+            meta_extra = {**dict(meta_extra or {}), "attachments": list(pictures)}
         self._push_to_sockets(
             text=text,
             session_id=session_id,
             correlation_id=correlation_id,
             message_id=message_id,
             provenance=provenance,
+            extra={"attachments": list(pictures)} if pictures else None,
         )
         await self._publish_history(
             text=text,
@@ -4363,6 +4384,9 @@ class EndogenousOutreach:
                 client_meta["outreach_provenance"] = dict(provenance)
             if meta_extra:
                 client_meta = {**dict(meta_extra), **client_meta}
+            if client_meta.get("attachments"):
+                # The tray finds this row again by message id (scripts/chat_pictures.py).
+                client_meta["message_id"] = message_id
             env = build_chat_history_envelope(
                 content=text,
                 role="assistant",

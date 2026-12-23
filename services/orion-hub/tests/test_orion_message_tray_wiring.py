@@ -24,12 +24,12 @@ def test_tray_module_loads_before_app_js() -> None:
     assert (HUB / "static" / "js" / "orion-message-tray.js").is_file()
 
 
-def test_badge_lives_in_the_existing_panel_header() -> None:
+def test_badge_sits_on_the_bell_that_opens_the_tray() -> None:
     html = INDEX.read_text(encoding="utf-8")
-    panel = html.index('id="hubNotificationsPanel"')
-    badge = html.index('id="orionMessagesBadge"')
-    tray_list = html.index('id="notificationList"')
-    assert panel < badge < tray_list
+    # 2026-12-22 (tidier home): the tray is a pop-up, so the badge is on its button in the top bar.
+    bell = html.split('data-hub-pop-open="hubPopNotifications"', 1)[1].split("</button>", 1)[0]
+    assert 'id="orionMessagesBadge"' in bell
+    assert html.index('id="hubPopNotifications"') < html.index('id="hubNotificationsPanel"') < html.index('id="notificationList"')
 
 
 def test_boot_loads_open_orion_messages_from_the_durable_store() -> None:

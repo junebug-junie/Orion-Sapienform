@@ -56,6 +56,8 @@ class FrameDispatchDecision(BaseModel):
     # itself records whether prediction, detection or an experiment raised
     # the tier.
     triggered_by: str | None = None
+    # Tasks that may be running before this stream must wait (_slots_for); decide_identity keeps to it too.
+    slots: int | None = None
 
 
 def load_policy_file(path: str | Path) -> dict[str, Any]:
@@ -296,8 +298,7 @@ class FrameDispatchPolicy:
                 reason="camera_inflight_limit",
             )
 
-        max_total = int(self.global_cfg.get("max_inflight_total", self.settings.MAX_INFLIGHT_TOTAL))
-        if state.inflight_total() >= max_total:
+        if state.inflight_total() >= self._slots_for(merged_policy):
             reason = "global_inflight_limit" if self.drop_when_busy() else "global_inflight_backpressure"
             cam_state.last_skip_reason = reason
             return FrameDispatchDecision(
@@ -327,6 +328,7 @@ class FrameDispatchPolicy:
             reason="dispatch",
             identity_dispatch_cfg=dict(tier_cfg.get("identity_dispatch") or {}),
             triggered_by=triggered_by,
+            slots=self._slots_for(merged_policy),
         )
 
     def decide_identity(
@@ -381,10 +383,18 @@ class FrameDispatchPolicy:
             return False
         if cam.last_identity_dispatch_ts is not None and (now - cam.last_identity_dispatch_ts) < min_s:
             return False
-        max_total = int(self.global_cfg.get("max_inflight_total", self.settings.MAX_INFLIGHT_TOTAL))
+        max_total = decision.slots or int(self.global_cfg.get("max_inflight_total", self.settings.MAX_INFLIGHT_TOTAL))
         if state.inflight_total() >= max_total:
             return False
         return True
+
+    def _slots_for(self, merged_policy: dict[str, Any]) -> int:
+        """How many tasks may be running before this stream must wait: the global cap, less the
+        stream's ``leave_free_slots``. A stream that sets it gives way to every other camera; the
+        rest still share first come, first served. Never below 1, or it would never look."""
+        total = int(self.global_cfg.get("max_inflight_total", self.settings.MAX_INFLIGHT_TOTAL))
+        leave = max(0, int(merged_policy.get("leave_free_slots") or 0))
+        return max(1, total - leave) if leave else total
 
     def build_task_request(
         self,
@@ -497,6 +507,33 @@ class FrameDispatchPolicy:
             return False
         task.request["detect_tiles"] = True
         cam.last_tiled_detect_ts = now
+        return True
+
+    def apply_crop_spacing(
+        self,
+        task: VisionTaskRequestPayload,
+        frame: VisionFramePointerPayload,
+        state: RouterState,
+        *,
+        now: float,
+    ) -> bool:
+        """Drop the crop and face work from this task when the camera had some
+        less than the stream's ``crops_min_seconds_between`` ago. The detector
+        still looks. Without the key every task keeps its crops. Person crops are
+        never pruned, so a camera on one seated person must not store one per look.
+        Keep the value well under orion-sql-writer's 10 s continuation gap, or
+        one person at rest splits into many. True = this task carries crops."""
+        request = task.request or {}
+        if not request.get("want_crop_embeddings"):
+            return False
+        merged, _ = self.resolve_stream_policy(frame.camera_id or "", frame.stream_id)
+        gap = float(merged.get("crops_min_seconds_between") or 0)
+        cam = state.camera(frame.camera_id or "unknown")
+        if gap > 0 and cam.last_crops_ts is not None and now - cam.last_crops_ts < gap:
+            request["want_crop_embeddings"] = False
+            request["want_crop_faces"] = False
+            return False
+        cam.last_crops_ts = now
         return True
 
     # ------------------------------------------------------------------

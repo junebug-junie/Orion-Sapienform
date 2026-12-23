@@ -218,6 +218,7 @@ def test_pronouns_are_stated_ones(text, story, wrong):
     ({}, "2025-03-04T16:00:00-07:00"),
     ({"happened_at": "2025-03-04T16:20:00"}, "2025-03-04T16:00:00-07:00"),   # no offset means her timezone, cut to the hour
     ({"precision": "day"}, "2025-03-04T00:00:00-07:00"),
+    ({"happened_at": "2025-03-04T16:20:31", "precision": "minute"}, "2025-03-04T16:20:00-07:00"),
     ({"time_quote": "at 9pm today"}, None),
     ({"time_quote": None}, None),
     ({"happened_at": "in the afternoon"}, None),
@@ -232,6 +233,54 @@ def test_a_time_needs_her_words_for_it(change, kept):
     (belongs,) = [k for k in built.graph.links if k.from_ref == d("rewired")]
     assert (belongs.happened_at.isoformat() if belongs.happened_at else None) == kept
     assert built.dropped["time_without_her_words"] == (kept is None)
+
+
+def kiln2(change):
+    a = copy.deepcopy(RIGHT["kiln-2"])
+    change(a)
+    return build_story(KILN, Recorded({"kiln-2": a}))
+
+
+@pytest.mark.parametrize("change, reason", [
+    (lambda a: a["events"][0]["details"].append("d1"), None),                     # said twice in one event is said once
+    (lambda a: a["events"].append(said("e1", "The kiln once more", [])), "duplicate_event"),
+    (lambda a: a["not_in_event"].append("d9"), "unknown_detail_id"),
+    (lambda a: a["events"][0].update(inside="n9"), "unknown_event_id"),
+    (lambda a: a["events"].append(said("n2", "A shelf", ["d2"])) or a["events"][0].update(inside="n2") or a.update(not_in_event=[]), "moves_an_old_event"),
+    (lambda a: a["events"][0]["details"].append("o1"), None),                     # an earlier detail in its own event is no news
+    (lambda a: a["events"].append(said("n2", "A shelf", ["d2", "o1"])) or a.update(not_in_event=[]), "moves_an_old_detail"),
+    (lambda a: a["links"].append({**a["links"][0], "key": "k2"}), "duplicate_link"),
+    (lambda a: a["events"].append(said("n5", "Empty", [])) or a["links"].append(drew("k5", "p3", "involved", "n5", role="did")), "link_to_dropped_event"),
+    (lambda a: a["events"][0].update(account=[{"text": "No source.", "cites": []}]), "account_kept_old"),
+])
+def test_a_continued_event_keeps_what_it_had(change, reason):
+    built = kiln2(change)
+    assert reason is None and not built.dropped or built.dropped[reason] == 1
+    whole = next(e for e in built.graph.events if "kiln" in e.title.lower())
+    assert built.graph.members(whole.event_id) == {d("kiln-died"), d("batch-ruined"), d("batch-meant"), d("rewired")}
+    assert whole.account and len([k for k in built.graph.links if k.relation == "involved"]) == 1
+    assert whole.event_id not in built.graph.parent_of()
+
+
+def test_a_small_event_joins_an_earlier_one_only_when_all_agree():
+    small = copy.deepcopy(RIGHT["kiln-2"])
+    small["events"] = [said("n1", "Wendell rewired the socket", ["d1"], inside="e1")]
+    small["links"] = []
+    apart = copy.deepcopy(small)
+    apart["events"][0]["inside"] = None
+    together = build_story(KILN, Recorded({"kiln-2": small}))
+    assert len(together.graph.parent_of()) == 1 and not together.dropped
+    split = build_story(KILN, Recorded({"kiln-2": [small, small, apart]}))
+    assert split.graph.parent_of() == {} and split.dropped["join_not_agreed"] == 1 and len(split.graph.events) == 2
+
+
+def test_the_builder_is_shown_only_links_it_can_use():
+    built = build_story(KILN, Recorded())
+    (shown,) = candidates_for(KILN.conversations[1], built.graph, KILN)
+    assert {k.relation for k in shown.links} == {"meant", "involved"}
+    hidden = KILN.model_copy(update={"things": [t for t in KILN.things if t.ref != WENDELL]})
+    (shown,) = candidates_for(KILN.conversations[1], built.graph, hidden)
+    assert {k.relation for k in shown.links} == {"meant"}
 
 
 # --- three answers must agree ------------------------------------------------------------------------------
@@ -396,6 +445,9 @@ def test_only_events_that_could_be_continued_are_offered():
     {**link(d("a"), "led_to", d("b")), "basis": "juniper_words"},
     {**link(d("a"), "led_to", d("b")), "sure": True},
     {**link(d("a"), "part_of", ev("b")), "happened_precision": "day"},
+    {**link(d("a"), "part_of", ev("b")), "happened_precision": "day", "happened_at": "2025-03-04T00:00:00", "time_quote": "on Tuesday"},
+    {**link(d("a"), "led_to", d("b")), "happened_precision": "unknown"},
+    {**link(d("a"), "led_to", d("b")), "quote": "she said it here"},
 ])
 def test_a_link_that_makes_no_sense_cannot_exist(fields):
     with pytest.raises(ValidationError):
@@ -405,6 +457,12 @@ def test_a_link_that_makes_no_sense_cannot_exist(fields):
 @pytest.mark.parametrize("change", [
     lambda g: g["links"].append(link(d("verse"), "part_of", ev("leak"))),
     lambda g: g["not_in_event"].append(d("verse")),
+    lambda g: g["not_in_event"].append(ODILE),
+    lambda g: g["events"].append(g["events"][0]),
+    lambda g: g["links"].append(g["links"][0]),
+    lambda g: g["events"].append({"event_id": "choir", "title": "x"}),
+    lambda g: g["events"].append({"event_id": ev("c"), "title": "x"}) or g["links"].extend(
+        [link(ev("c"), "part_of", ev("leak")), link(ev("leak"), "part_of", ev("choir"))]),
     lambda g: g["links"].append(link(d("x"), "part_of", ev("nowhere"))),
     lambda g: g["events"][0].update(account=[{"text": "x", "cites": []}]),
     lambda g: g["events"][0].update(account=[{"text": "x", "cites": [d("verse")], "links": ["no-such-link"]}]),
@@ -415,6 +473,22 @@ def test_a_graph_that_contradicts_itself_cannot_exist(change):
     change(graph)
     with pytest.raises(ValidationError):
         EventGraphV1.model_validate(graph)
+
+
+@pytest.mark.parametrize("change", [
+    lambda s: s["things"].pop(0),                                                   # nobody is Juniper
+    lambda s: s["things"][2].update(role="juniper"),
+    lambda s: s["things"][1].update(ref=JUNIPER),
+    lambda s: s["things"][1].update(ref="orion"),
+    lambda s: s["conversations"][0]["details"][0].update(ref="missed"),
+    lambda s: s["conversations"][0]["turns"][0].update(created_at="2025-03-03T18:00:00"),
+    lambda s: s.update(right_answer={}),
+])
+def test_a_story_that_makes_no_sense_cannot_exist(change):
+    raw = FERRY.model_dump()
+    change(raw)
+    with pytest.raises(ValidationError):
+        StoryInputV1.model_validate(raw)
 
 
 def test_a_right_graph_can_not_load_as_a_story_and_labels_are_the_only_ids():

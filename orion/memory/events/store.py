@@ -191,6 +191,8 @@ class GoldStore:
     def remove(self, story_id: str) -> None:
         """Take a story out of the test. Its files are set aside, not deleted."""
         self._refuse_if_locked(story_id)
+        if any(story_id in e["tuning"] for e in self.ledger() if e["what"] == "locked"):
+            raise Refused("This story is in use for tuning. You can still correct it, but not take it out.")
         aside = self.root / "removed" / f"{_checked_id(story_id)}-{now():%Y%m%dT%H%M%S%f}"
         for folder in ("inputs", "plans", "blank", "drafts", "gold"):
             path = self._path(folder, story_id)

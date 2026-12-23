@@ -480,6 +480,9 @@ def finish(checked: Checked, inp: BuildInput) -> EventGraphV1:
 
     events: dict[str, MemoryEventV1] = {}
     for event in checked.details_of:
+        if event in old and event not in checked.titles:   # only a small event was added to it: it stays as it was
+            events[event] = old[event].event
+            continue
         turns = [*inp.conversation.turns, *(old[event].turns if event in old else ())]
         problem = partial(text_problem, things=things, turns=turns, grounding=grounding_text(turns, inp.tz_name))
         title = checked.titles.get(event, "")

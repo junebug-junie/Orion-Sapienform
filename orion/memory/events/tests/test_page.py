@@ -227,6 +227,9 @@ def test_she_can_add_a_link_with_her_words_and_the_page_finds_the_message(tmp_pa
     ({"lk0_relation": ["at"]}, "do not fit together"),
     ({"ev0_title": [""]}, "needs a name"),
     ({"place1": ["memory_event:gone"]}, "event that is gone"),
+    ({"ev0_inside": ["memory_event:gone"]}, "can only be inside"),
+    ({"lk1_from": [d("bridge")], "lk1_to": [d("missed")], "lk1_quote": ["because the swing bridge"]}, "is there twice"),
+    ({"part": ["nonsense"]}, None),
     ({"place2": ["none"]}, "tick which details"),
 ])
 def test_a_mistake_is_said_in_plain_words_and_nothing_typed_is_lost(tmp_path, web, change, says):
@@ -234,6 +237,9 @@ def test_a_mistake_is_said_in_plain_words_and_nothing_typed_is_lost(tmp_path, we
     b = web(inputs, gold)
     form = {**b.form("/story/ferry").values, "ev0_s2_text": ["A sentence I just typed."], "ev0_s2_cites": [d("missed")], **change}
     status, text = b.ask("POST", "/story/ferry", form)
+    if says is None:      # not something the page can send
+        assert status == 409 and gold.gold("ferry") is None
+        return
     assert status == 400 and says in text and "A sentence I just typed." in text and 'data-unsaved="1"' in text
     assert gold.gold("ferry") is None
 

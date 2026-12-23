@@ -251,6 +251,8 @@ class EventGraphV1(_Strict):
         placed = {ref for ref in members if is_detail(ref)}
         if placed & set(self.not_in_event) or len(self.not_in_event) != len(set(self.not_in_event)):
             raise ValueError("a detail is both in an event and in none")
+        if not all(is_detail(ref) for ref in self.not_in_event):
+            raise ValueError("only a detail can be in no event")
         for event in self.events:
             for sentence in event.account:
                 if set(sentence.links) - set(link_ids):

@@ -189,6 +189,15 @@ def test_many_right_part_of_links_do_not_hide_wrong_causes():
     assert shares["links_all"]["good"] / shares["links_all"]["of"] > 0.9 and "links_correct" in bad_rows(r)
 
 
+def test_a_link_to_an_event_she_does_not_have_is_wrong_and_times_are_only_reported():
+    extra = graph({"a": ("The choir", ["verse"]), "b": ("The leak", ["leak", "buckets"]), "c": ("Nobody", ["nobody"])},
+                  [link(WENDELL, "involved", ev("c"), role="did")])
+    r = score_run(SATURDAY, extra, GOLD["saturday"])
+    assert (r.rates["links_without_part_of"].good, r.rates["links_without_part_of"].of) == (0, 1)
+    timed = score_run(KILN, BUILT["kiln"], BUILT["kiln"])
+    assert timed.info["times_that_differ"] == 0 and score_run(KILN, BUILT["kiln"], GOLD["kiln"]).info["times_that_differ"] == 1
+
+
 def test_events_are_matched_one_to_one_for_the_most_details():
     built = graph({"x": ("x", ["verse", "nobody", "leak"]), "y": ("y", ["buckets"])})
     assert match_events(built, GOLD["saturday"]) == {ev("x"): ev("choir"), ev("y"): ev("leak")}

@@ -172,6 +172,8 @@ def test_locking_needs_every_story_right_every_kind_and_two_first_groupings(tmp_
     assert "The held-out stories must be one of each of the six kinds." in lock_problems(inputs, gold)
     gold.save_plan(StoryPlan(story_id="punctures", part="held_out", kind="two_similar"))
     assert any("grouped by hand first" in p for p in lock_problems(inputs, gold))
+    (tmp_path / "blank" / "saturday.json").unlink()
+    assert "saturday: your first grouping is missing." in lock_problems(inputs, gold)
     gold.save_plan(StoryPlan(story_id="ferry", part="tuning"))
     assert {"6 stories must be held out. There are 5.", "4 stories must be for tuning. There are 5."} <= set(lock_problems(inputs, gold))
     with pytest.raises(Refused):
@@ -290,6 +292,43 @@ def test_a_run_the_pool_stopped_carries_on_without_asking_again(tmp_path, builde
         for _ in range(3):
             runner.build_story(s, whole)
     assert len(again.prompts) < len(whole.prompts)
+
+
+def test_a_waiting_run_is_not_a_failed_one(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    runner.run(inputs, gold, "held_out", Recorded())
+    add_held_out(inputs, gold, "-new")
+    assert lock_problems(inputs, gold) == ["Six stories are already locked."]
+
+
+def test_tuning_with_a_changed_builder_starts_over(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+
+    def recalled(prompt, temperature):
+        raise LaneRecalled("owner waits")
+    for version, started in (("v1", 1), ("v1", 1), ("v2", 2)):
+        builder(version)
+        with pytest.raises(LaneRecalled):
+            runner.run(inputs, gold, "tuning", recalled)
+        assert sum(e["what"] == "started" for e in gold.ledger()) == started
+
+
+def test_a_tuning_story_can_be_corrected_but_not_taken_out(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    with pytest.raises(Refused, match="tuning"):
+        gold.remove("ferry-tuning")
+    gold.save_gold("ferry-tuning", GOLD["ferry"], right=False)
+    with pytest.raises(Refused, match="not marked right"):
+        runner.run(inputs, gold, "tuning", Recorded())
+
+
+def test_judging_a_changed_story_is_refused(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    r = runner.run(inputs, gold, "held_out", Recorded())
+    path = tmp_path / "gold" / "code.json"
+    path.write_text(path.read_text() + " ")
+    with pytest.raises(Refused, match="changed after it was locked"):
+        runner.settle(inputs, gold, r["run_id"])
 
 
 def test_every_raw_answer_is_saved_before_scoring(tmp_path, builder, monkeypatch):

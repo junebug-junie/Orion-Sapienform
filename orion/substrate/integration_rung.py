@@ -1,6 +1,6 @@
 """Does Orion act as one system? Organs as the parts (issue #3296, step B2).
 
-Spec: docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md (rev 6). Pure numpy, no
+Spec: docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md (rev 7). Pure numpy, no
 I/O. The loader and the command line are in scripts/integration_rung_replay.py; the simulated
 controls are in orion/substrate/integration_rung_controls.py.
 
@@ -32,7 +32,15 @@ import numpy as np
 
 from orion.substrate import demon
 
-SPEC_REVISION = "2026-12-22-integration-over-now-organs-design rev 6"
+SPEC_REVISION = "2026-12-22-integration-over-now-organs-design rev 7"
+# What rev 7 changed from rev 6. All found on simulated data while building patch 1, before any real score.
+DEPARTURES = (
+    "the GPU queue is taken out over the last twelve hours too, like Juniper's turns",
+    "every shared cause is taken out with its square as well, so one shape of response is not assumed",
+    "3b takes out the other jobs' waits and all waits as separate causes",
+    "a pass that also takes out weekends and slow drift is printed, and named in the sentence when the link goes with it",
+    "controls 4 and 6 have a fourth version, parts answering one after another; control 7 is new (weekend, level change)",
+)
 WINDOW_START = "2026-11-25T00:00:00+00:00"
 WINDOW_END = "2026-12-22T00:00:00+00:00"
 WINDOW_HOURS = 648
@@ -90,6 +98,7 @@ def parts_hash() -> str:
         "parts": {k: list(v) for k, v in PARTS.items()}, "left_out": sorted(LEFT_OUT),
         "outreach_copies": list(OUTREACH_COPY_SOURCES), "presence": list(PRESENCE_KINDS),
         "window": [WINDOW_START, WINDOW_END], "min_active": MIN_ACTIVE, "clock_cv": CLOCK_CV,
+        "score": [list(GRAINS), SPAN_DAYS, BLOCK_DAYS, N_NULL, ABOVE], "passes": list(PASSES), "departures": list(DEPARTURES),
     }
     return hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()[:16]
 
@@ -276,6 +285,19 @@ def queue_causes(waits: np.ndarray, waited_ms: np.ndarray, grid: Grid) -> np.nda
     return np.stack(_curved(_this_and_three_before(waits, grid) + _this_and_three_before(waits, grid, waited_ms) + slow), axis=1)
 
 
+def slow_causes(grid: Grid) -> np.ndarray:
+    """Weekend in Denver (UTC-7 all window), and a smooth drift over the window. No part's rows are used.
+
+    The null moves each part by one to six days, so a weekly rhythm or a lasting change that all parts share
+    never survives it, and would read as a link.
+    """
+    local = (grid.starts - 7) / 24
+    day = np.floor(local).astype(int)  # day 0 is Wednesday 2026-11-25
+    weekend = np.isin((day + 2) % 7, (5, 6)).astype(float)
+    t = np.linspace(-1, 1, grid.n)
+    return np.stack([weekend, t, t ** 2, t ** 3], axis=1)
+
+
 def sitting_causes(began: np.ndarray, ended: np.ndarray, grid: Grid) -> np.ndarray:
     """1 where a game sitting is open in the step (the version with outreach, pass 3)."""
     s = grid.starts
@@ -430,6 +452,7 @@ class Score:
     size: float  # its cost, bits per step
     corrected: float  # its cost after the size correction
     null_corrected: np.ndarray  # (draws,) each draw's own weakest cut
+    null_pairs: float  # mean scored pairs per draw; below ``pairs`` when missing steps do not line up
     p_real: float  # share of draws the real score beats
     distinct_draws: int
     pairs: int
@@ -450,7 +473,7 @@ class Score:
             "p_real": round(self.p_real, 4), "above": self.above,
             "null_size_corrected": {"mean": round(float(null_size.mean()), 6), "sd": round(float(null_size.std(ddof=1)), 6),
                                     "p97_5": round(float(np.quantile(null_size, ABOVE)), 6)},
-            "null_draws": len(null_size), "distinct_null_draws": self.distinct_draws, "scored_pairs": self.pairs,
+            "null_draws": len(null_size), "distinct_null_draws": self.distinct_draws, "scored_pairs": self.pairs, "null_scored_pairs_mean": round(self.null_pairs, 1),
             "frame_steps": self.frame,
             "every_cut": {self.label(i): round(float(c), 5) for i, c in enumerate(self.costs) if len(self.partitions[i]) > 1},
         }
@@ -467,15 +490,16 @@ def score(prep: Prepared, names: Sequence[str], *, n_null: int = N_NULL, rng: np
     return Score(
         names=tuple(names), partitions=tuple(tuple(tuple(p) for p in part) for part in partitions),
         costs=costs[0], null_costs=costs[1:], cut=int(idx[0]), size=float(costs[0, idx[0]]), corrected=float(corrected[0]),
-        null_corrected=corrected[1:], p_real=float(np.mean(corrected[1:] < corrected[0])),
+        null_corrected=corrected[1:], null_pairs=float(pairs[1:].mean()), p_real=float(np.mean(corrected[1:] < corrected[0])),
         distinct_draws=len({tuple(s) for s in shifts[1:]}), pairs=int(pairs[0]), frame=prep.resid.shape[3],
     )
 
 
 # --- Passes -------------------------------------------------------------------------------------
 
-PASSES = ("1_raw", "2_copies", "3a_others_waits", "3b_all_waits", "juniper_only", "queue_only")
-HEADLINE, STRICT = "3a_others_waits", "3b_all_waits"
+PASSES = ("1_raw", "2_copies", "3a_others_waits", "3b_all_waits", "juniper_only", "queue_only", "3a_and_slow_changes")
+HEADLINE, STRICT, SLOW = "3a_others_waits", "3b_all_waits", "3a_and_slow_changes"
+_WITHOUT_HER = (HEADLINE, STRICT, SLOW, "juniper_only")
 
 
 @dataclass(frozen=True)
@@ -486,6 +510,7 @@ class Causes:
     queue_others: np.ndarray
     queue_all: np.ndarray
     sitting: np.ndarray | None = None  # the version with outreach only
+    slow: np.ndarray | None = None  # weekends and drift, for the pass that names them
 
 
 def causes_for(name: str, c: Causes) -> np.ndarray | None:
@@ -494,8 +519,9 @@ def causes_for(name: str, c: Causes) -> np.ndarray | None:
     cols = {
         "1_raw": [], "2_copies": [], "3a_others_waits": [c.juniper, c.queue_others],
         "3b_all_waits": [c.juniper, c.queue_others, c.queue_all], "juniper_only": [c.juniper], "queue_only": [c.queue_others],
+        SLOW: [c.juniper, c.queue_others] + ([c.slow] if c.slow is not None else []),
     }[name]
-    if name in (HEADLINE, STRICT) and c.sitting is not None:
+    if name in (HEADLINE, STRICT, SLOW) and c.sitting is not None:
         cols = cols + [c.sitting]
     return np.concatenate(cols, axis=1) if cols else None
 
@@ -504,7 +530,7 @@ def counts_for(name: str, rows: Sequence[Row], names: Sequence[str], grid: Grid)
     """The rows a pass is allowed to count. ``rows`` already carry their part."""
     if name != "1_raw":
         rows, _ = drop_copies(rows)
-    if name in (HEADLINE, STRICT, "juniper_only"):
+    if name in _WITHOUT_HER:
         rows = drop_presence(rows)
     return count_rows(rows, names, grid)
 
@@ -570,7 +596,8 @@ def check_parts(counts: np.ndarray, names: Sequence[str], grid: Grid) -> dict[st
 
 NOT_MEASURED = (
     "Talk, memory, body and noticing were not measured in it. The version with outreach is printed beside it. "
-    "Noticing: 5,236 rows, 2,157 summed over whole routes, 32 sharing an id with a part or a chat turn."
+    "Noticing: 5,236 rows, 2,157 summed over whole routes, 32 sharing an id with a part or a chat turn. "
+    "Hours when Juniper was home but neither seen nor writing are still in it."
 )
 
 
@@ -590,9 +617,12 @@ def cause_of_loss(scores: Mapping[str, Score]) -> str:
 
 def sentence(
     scores: Mapping[str, Score] | None, *, copies: Mapping | None = None, detectable: str = "",
-    refused: str | None = None,
+    refused: str | None = None, strict_finds: float | None = None,
 ) -> dict:
-    """The one sentence the spec's table allows, chosen by code, with everything that must travel with it."""
+    """The one sentence the spec's table allows, chosen by code, with everything that must travel with it.
+
+    ``strict_finds``: how often 3b still finds a planted link of the detectable strength when the parts' own
+    jobs fill the queue (control 2)."""
     if refused or not scores:
         return {"verdict": "could_not_measure", "sentence": "Could not measure.", "why": refused or "nothing was scored"}
     a, b, raw = scores[HEADLINE], scores[STRICT], scores["1_raw"]
@@ -613,6 +643,12 @@ def sentence(
     else:
         verdict = "none_seen"
         text = f"No integration seen, down to the strength this test can detect ({detectable or 'not known'}): {num(a)}."
+    if a.above and strict_finds is not None:
+        text += (f" When the parts' own jobs fill the queue, taking all waits out finds a real link of that size in only "
+                 f"{strict_finds:.0%} of simulated runs.")
+    if a.above and SLOW in scores and not scores[SLOW].above:
+        text += (" The link is not seen once weekends and slow drift are taken out too, so a weekly rhythm or a lasting "
+                 "change that all of them share is not ruled out.")
     c = copies or {"shared_job_ids": 0, "rows_removed": 0}
     text += (f" Pass 2 found {c['shared_job_ids']} job ids shared between parts and took out {c['rows_removed']} rows. "
              + NOT_MEASURED)
@@ -622,13 +658,14 @@ def sentence(
 # --- Checks beside the score (they never change it) ---------------------------------------------
 
 
-def step_costs(prep: Prepared, partition: demon.Partition) -> np.ndarray:
+def step_costs(prep: Prepared, partition: demon.Partition, shifts: Sequence[int] | None = None) -> np.ndarray:
     """(frame - 1,) held-out bits lost at each scored step under one cut; NaN where nothing was scored."""
+    shifts = [0] * prep.n if shifts is None else shifts
     n = prep.n
     out = np.full(prep.resid.shape[3] - 1, np.nan)
     group = {i: sorted(p) for p in partition for i in p}
     for f in range(prep.resid.shape[2]):
-        x = prep.resid[:, 0, f].T
+        x = np.stack([prep.resid[i, o, f] for i, o in enumerate(shifts)], axis=1)
         ok = np.all(np.isfinite(x), axis=1)
         train, test = pair_masks(ok, prep.fold, f)
         total = np.zeros(int(test.sum()))
@@ -676,15 +713,23 @@ def compare_steps(cost: np.ndarray, inside: np.ndarray, slot: np.ndarray, *, n_b
             "steps_inside": int((ok & inside).sum()), "hours_of_day_compared": len(slots)}
 
 
-def rest_check(cost: np.ndarray, quiet_night: np.ndarray, s: Score) -> dict:
-    """On nights without her turns, is the cost within 1 null SD of the null at the same cut?"""
-    use = np.isfinite(cost) & quiet_night
-    null = s.null_costs[:, s.cut]
-    if not use.any():
+def rest_check(prep: Prepared, quiet_night: np.ndarray, s: Score, *, n_null: int = 60, rng: np.random.Generator) -> dict:
+    """On nights without her turns, is the cost within 1 null SD of the null at the same cut and the same steps?"""
+    cut = s.partitions[s.cut]
+
+    def mean(shifts: Sequence[int]) -> float:
+        c = step_costs(prep, cut, shifts)
+        c = c[quiet_night & np.isfinite(c)]
+        return float(c.mean()) if len(c) else np.nan
+
+    value = mean([0] * prep.n)
+    if not np.isfinite(value):
         return {"steps": 0, "why": "no night without her turns was scored"}
-    value = float(cost[use].mean())
-    return {"steps": int(use.sum()), "bits_per_step": round(value, 5), "null_mean": round(float(null.mean()), 5),
-            "null_sd": round(float(null.std(ddof=1)), 5), "falls_to_null": bool(value <= null.mean() + null.std(ddof=1))}
+    null = np.array([mean(o) for o in draw_shifts(prep.n, n_null, rng)])
+    null = null[np.isfinite(null)]
+    return {"steps": int((np.isfinite(step_costs(prep, cut)) & quiet_night).sum()), "bits_per_step": round(value, 5),
+            "null_mean": round(float(null.mean()), 5), "null_sd": round(float(null.std(ddof=1)), 5),
+            "falls_to_null": bool(value <= null.mean() + null.std(ddof=1))}
 
 
 def total_correlation(x: np.ndarray) -> float:
@@ -701,21 +746,20 @@ def rank_correlation(a: Sequence[float], b: Sequence[float]) -> float:
     return float(np.corrcoef(ra, rb)[0, 1]) if ra.std() > 0 and rb.std() > 0 else float("nan")
 
 
-def restatement_check(prep: Prepared, cost: np.ndarray) -> dict:
-    """Per day: does the cut cost only follow plain total correlation? Above 0.9 it adds nothing."""
-    x = prep.resid[:, 0]  # (parts, folds, frame): each step's residual from the fold that held it out
-    held = np.stack([x[:, f, t] for t, f in enumerate(prep.fold)])
-    day = np.arange(len(cost)) // prep.per_day
-    a, b = [], []
-    for d in np.unique(day):
-        rows, c = held[:-1][day == d], cost[day == d]
-        if np.isfinite(c).sum() >= prep.per_day // 2 and np.all(np.nanstd(rows, axis=0) > 0):
-            tc = total_correlation(rows)
-            if np.isfinite(tc):
-                a.append(float(np.nanmean(c)))
-                b.append(tc)
-    r = rank_correlation(a, b) if len(a) > 2 else float("nan")
-    return {"days": len(a), "rank_correlation": None if not np.isfinite(r) else round(r, 3),
+def restatement_check(prep: Prepared, s: Score, *, draws: int = N_NULL, rng: np.random.Generator) -> dict:
+    """Does the cut cost only follow plain total correlation? Above 0.9 it adds nothing.
+
+    Ranked over the real data and its shifted copies. Single days are too noisy to rank: even when one
+    shared factor drove both numbers, they never passed 0.5.
+    """
+    norm = np.array([demon.partition_normalization(p) for p in s.partitions])
+    shifts = np.concatenate([np.zeros((1, prep.n), dtype=int), draw_shifts(prep.n, draws, rng)])
+    costs, _ = cut_costs(prep, shifts, s.partitions)
+    raw = costs[:, norm > 0].min(axis=1)
+    held = np.arange(len(prep.fold))
+    tc = [total_correlation(np.stack([prep.resid[i, o, prep.fold, held] for i, o in enumerate(row)], axis=1)) for row in shifts]
+    r = rank_correlation(raw, tc)
+    return {"compared": len(tc), "rank_correlation": None if not np.isfinite(r) else round(r, 3),
             "adds_nothing": bool(np.isfinite(r) and r > 0.9)}
 
 
@@ -750,4 +794,6 @@ def cites_check(table: CiteTable, groups: Sequence[Sequence[str]], *, n_shuffle:
     draws = np.array([gap(dict(zip(names, rng.permutation(order)))) for _ in range(n_shuffle)])
     draws = draws[np.isfinite(draws)]
     return {"pairs": len(pairs), "within_minus_across": round(real, 5), "p_rarer_across": round(float((draws < real).mean()), 4),
+            # With few organs even perfect separation cannot score high here. Read the size, not this.
+            "highest_p_possible": round(float((draws < draws.max()).mean()), 4),
             "rates": {f"{a}<-{b}": round(rates[a, b], 5) for a, b in pairs}}

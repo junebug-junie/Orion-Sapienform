@@ -223,8 +223,7 @@ def build_series(
         "buckets": int(n),
         "outage_buckets": int(outage.sum()),
         "source_buckets": {k: int((source == k).sum()) for k in SOURCES},
-        # Missing buckets between the first and last usable one: each one cuts the scored run
-        # (the replay scores the longest finite run).
+        # Missing buckets between the first and last usable one. Each is a hole that no lag crosses.
         "holes_inside_span": int((~finite[inside[0]:inside[-1] + 1]).sum()) if len(inside) else 0,
         "source_spans": source_spans(source, idx),
     })

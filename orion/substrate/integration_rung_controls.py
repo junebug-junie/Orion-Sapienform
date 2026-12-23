@@ -1,6 +1,6 @@
 """The six controls for the integration test. They run before any real score, and one failure stops it.
 
-Spec: docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md (rev 6), "Controls, run first".
+Spec: docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md (rev 7), "Controls, run first".
 
 Simulated parts keep each real part's own habits (time-of-day profile, how bursty its count is, how
 long it stays busy) and nothing about how real parts line up with each other. Juniper's turn times and
@@ -10,6 +10,9 @@ A run is "above" by the same rule as the real data. A control is judged on the s
 
 - must not see: at most MAX_FALSE of runs above. A perfect test sits near 2.5%.
 - must see: at least MIN_SEEN of runs above.
+
+A shared-cause control only counts where the cause was visible before it was taken out (MIN_TESTED). A
+cause that never shows proves nothing, so a driver with no visible version fails as "not tested".
 """
 from __future__ import annotations
 
@@ -24,12 +27,17 @@ from orion.substrate import integration_rung as ir
 RUNS = 100
 MAX_FALSE = 0.10
 MIN_SEEN = 0.80
+MIN_TESTED = 0.50
 # A link of strength g: when the other parts are one standard deviation busier than usual, this part writes
 # e^g times as many rows in the next step.
 STRENGTHS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.25, 1.5)
 DRIVES = (0.25, 0.5, 0.75, 1.0, 1.5)  # same scale, for a common driver
 OUTAGE_SHARE = 0.10
 CORE = ("1_raw", "2_copies", ir.HEADLINE, ir.STRICT)
+SHARED = ("2_copies", ir.HEADLINE, ir.STRICT)
+LINKED = CORE + ("juniper_only", "queue_only", ir.SLOW)
+CHANGES = ("weekend", "level_change")
+CHANGE_SIZES = (0.5, 0.8)
 
 
 @dataclass(frozen=True)
@@ -75,7 +83,7 @@ def simulate(models: Sequence[PartModel], grid: ir.Grid, rng: np.random.Generato
 
     A part's own spread is the real one, even when it is 0 (its real count is no burstier than chance).
     """
-    n, slot = len(models), np.arange(grid.n) % grid.per_day
+    slot = np.arange(grid.n) % grid.per_day
     log_rate = np.stack([np.log(m.profile[slot]) for m in models], axis=1)
     spread = np.array([m.spread for m in models])
     z = latents(models, grid.n, rng)
@@ -187,6 +195,9 @@ def one_run(world: World, spec: tuple, seed: int, n_null: int = ir.N_NULL) -> di
         at, ms = world.queue(mine=kind == "queue_all")
         drive = (response(at, g, how, len(names)) + response(at, g, how, len(names), ms)) / 2
         counts = simulate(world.models, g, rng, drive=size * drive)
+    elif kind in CHANGES:
+        shape = ir.slow_causes(g)[:, 0] if kind == "weekend" else (np.arange(g.n) >= rng.integers(g.n // 4, 3 * g.n // 4)) * 1.0
+        counts = simulate(world.models, g, rng, drive=-arg * np.repeat(shape[:, None], len(names), axis=1))
     elif kind in ("outage", "outage_unmarked"):
         counts = simulate(world.models, g, rng)
         down = _outages(g, rng)
@@ -237,44 +248,65 @@ def _rates(results: Sequence[dict]) -> dict[str, dict]:
                 "median_bits": round(float(np.median([r[p][1] for r in results])), 5)} for p in results[0]}
 
 
-def run_controls(world: World, run: Runner, *, runs: int = RUNS, passes: Sequence[str] = CORE) -> dict:
-    """All six. ``passed`` is False if any one fails; ``failures`` says which and why."""
-    passes = tuple(passes)
-    specs: list[tuple] = [("independent", None, passes)]
-    specs += [(k, s, passes) for k in ("one_system", "one_system_own_queue") for s in STRENGTHS]
+def _put_down_to_a_cause(results: Sequence[dict]) -> float:
+    """Share of runs where a planted link, with no shared cause at all, would be worded as explained by one."""
+    return round(float(np.mean([r["1_raw"][0] and not r[ir.HEADLINE][0] for r in results])), 3)
+
+
+def run_controls(world: World, run: Runner, *, runs: int = RUNS) -> dict:
+    """All of them. ``passed`` is False if any one fails; ``failures`` says which and why."""
+    specs: list[tuple] = [("independent", None, LINKED)]
+    specs += [(k, s, LINKED) for k in ("one_system", "one_system_own_queue") for s in STRENGTHS]
     specs += [("copies", None, ("1_raw", "2_copies")), ("copies_no_ids", None, ("1_raw", "2_copies"))]
-    has_queue = len(world.waits) > 0
-    specs += [("juniper", (h, d), ("2_copies", ir.HEADLINE, ir.STRICT)) for h in HOWS for d in DRIVES]
-    if has_queue:
-        specs += [(k, (h, d), ("2_copies", ir.HEADLINE, ir.STRICT)) for k in ("queue_others", "queue_all") for h in HOWS for d in DRIVES]
-    specs += [("outage", None, passes), ("outage_unmarked", None, passes)]
-    jobs = [(spec, seed) for spec in specs for seed in range(runs)]
-    flat = run(jobs)
-    res = {(spec[0], spec[1]): _rates(flat[i * runs:(i + 1) * runs]) for i, spec in enumerate(specs)}
-    return judge(res, passes, runs)
+    specs += [(k, (h, d), SHARED) for k in ("juniper", "queue_others", "queue_all") for h in HOWS for d in DRIVES]
+    specs += [("outage", None, CORE), ("outage_unmarked", None, CORE)]
+    specs += [(k, s, CORE + (ir.SLOW,)) for k in CHANGES for s in CHANGE_SIZES]
+    flat = run([(spec, seed) for spec in specs for seed in range(runs)])
+    chunks = {(spec[0], spec[1]): flat[i * runs:(i + 1) * runs] for i, spec in enumerate(specs)}
+    out = judge({k: _rates(v) for k, v in chunks.items()}, runs, drive_limit(world.models))
+    out["2_one_system"]["link_worded_as_a_shared_cause"] = {str(s): _put_down_to_a_cause(chunks["one_system", s]) for s in STRENGTHS}
+    return out
 
 
-def judge(res: Mapping[tuple, dict], passes: Sequence[str], runs: int) -> dict:
+def drive_limit(models: Sequence[PartModel]) -> float:
+    """The strongest common driver the real parts leave room for, on the DRIVES ladder.
+
+    A driver that links parts must show in at least two of them, and it cannot move a part more than that
+    part's own unexplained spread, which already contains every real driver. So: the second largest spread,
+    rounded up to the next step of the ladder.
+    """
+    second = sorted((m.spread for m in models), reverse=True)[1]
+    return next((d for d in DRIVES if d >= second), DRIVES[-1])
+
+
+def judge(res: Mapping[tuple, dict], runs: int, limit: float) -> dict:
     fails: list[str] = []
 
+    def loud(rates: Mapping[str, dict], which: Sequence[str]) -> list[str]:
+        return [f"{p} is above in {rates[p]['above']:.0%} of runs, at most {MAX_FALSE:.0%} allowed"
+                for p in which if rates[p]["above"] > MAX_FALSE]
+
     def quiet(name: str, rates: Mapping[str, dict], which: Sequence[str]) -> None:
-        fails.extend(f"{name}: {p} is above in {rates[p]['above']:.0%} of runs, at most {MAX_FALSE:.0%} allowed"
-                     for p in which if rates[p]["above"] > MAX_FALSE)
+        fails.extend(f"{name}: {w}" for w in loud(rates, which))
 
-    out: dict = {"runs_each": runs, "max_false": MAX_FALSE, "min_seen": MIN_SEEN}
+    out: dict = {"runs_each": runs, "max_false": MAX_FALSE, "min_seen": MIN_SEEN, "min_tested": MIN_TESTED,
+                 "strongest_driver_the_parts_leave_room_for": limit}
     out["1_independent"] = res["independent", None]
-    quiet("1 independent", res["independent", None], passes)
+    quiet("1 independent", res["independent", None], LINKED)
 
-    one = {}
+    one: dict = {}
     for kind in ("one_system", "one_system_own_queue"):
         ladder = {s: res[kind, s] for (k, s) in res if k == kind}
         seen = {}
-        for p in passes:
+        for p in LINKED:
             hit = [s for s in sorted(ladder) if ladder[s][p]["above"] >= MIN_SEEN]
             seen[p] = {"strength": hit[0], "bits_per_step": ladder[hit[0]][p]["median_bits"]} if hit else None
-            if not hit and kind == "one_system":
+            if not hit and kind == "one_system" and p in CORE:
                 fails.append(f"2 one system: {p} never reaches {MIN_SEEN:.0%} of runs, up to strength {max(ladder)}")
         one[kind] = {"what_this_test_can_see": seen, "by_strength": {str(s): v for s, v in ladder.items()}}
+    at = one["one_system"]["what_this_test_can_see"][ir.HEADLINE]
+    one["strict_pass_finds_it_when_own_jobs_fill_the_queue"] = (
+        res["one_system_own_queue", at["strength"]][ir.STRICT]["above"] if at else None)
     out["2_one_system"] = one
 
     c = res["copies", None]
@@ -283,26 +315,31 @@ def judge(res: Mapping[tuple, dict], passes: Sequence[str], runs: int) -> dict:
         fails.append(f"3 copies: pass 1 sees them in only {c['1_raw']['above']:.0%} of runs, so pass 2 is not tested")
     quiet("3 copies", c, ("2_copies",))
 
-    for label, kinds in (("4_juniper", ("juniper",)), ("6_queue", ("queue_others", "queue_all"))):
-        out[label] = {}
-        for kind in kinds:
-            if not any(k == kind for k, _ in res):
-                continue
-            must = (ir.STRICT,) if kind == "queue_all" else (ir.HEADLINE, ir.STRICT)
-            for how in HOWS:
-                ladder = {d: res[kind, (how, d)] for (k, a) in res if k == kind for h, d in [a] if h == how}
-                hit = [d for d in sorted(ladder) if ladder[d]["2_copies"]["above"] >= MIN_SEEN]
-                name = f"{label[0]} {kind} {how}"
-                out[label][f"{kind}:{how}"] = {"seen_before_it_is_taken_out_at": hit[0] if hit else None,
-                                               "by_drive": {str(d): v for d, v in ladder.items()}}
-                if not hit:
-                    out[label][f"{kind}:{how}"]["note"] = "never strong enough to be seen, so taking it out proves little here"
-                # Judged at every strength up to the first one the test plainly sees.
-                for d in sorted(ladder):
-                    if not hit or d <= hit[0]:
-                        quiet(f"{name} at {d}", ladder[d], must)
+    out["4_juniper"], out["6_queue"], out["not_tested"], out["leaks_beyond_the_limit"] = {}, {}, [], []
+    for label, kind in (("4_juniper", "juniper"), ("6_queue", "queue_others"), ("6_queue", "queue_all")):
+        must = (ir.STRICT,) if kind == "queue_all" else (ir.HEADLINE, ir.STRICT)
+        tested = False
+        for how in HOWS:
+            ladder = {a[1]: v for (k, a), v in res.items() if k == kind and a[0] == how}
+            shown = [d for d in sorted(ladder) if ladder[d]["2_copies"]["above"] >= MIN_TESTED]
+            # Every strength the parts leave room for, and at least up to the first where the cause shows.
+            top = max(limit, shown[0]) if shown else limit
+            for d, rates in sorted(ladder.items()):
+                if d <= top:
+                    quiet(f"{label[0]} {kind} {how} at {d}", rates, must)
+                else:
+                    out["leaks_beyond_the_limit"] += [f"{label[0]} {kind} {how} at {d}: {w}" for w in loud(rates, must)]
+            tested = tested or bool(shown)
+            if not shown:
+                out["not_tested"].append(f"{label[0]} {kind} {how}: the cause never shows, so taking it out proves nothing here")
+            out[label][f"{kind}:{how}"] = {"shows_from": shown[0] if shown else None, "judged_up_to": top,
+                                           "by_drive": {str(d): v for d, v in ladder.items()}}
+        if not tested:
+            fails.append(f"{label[0]} {kind}: not tested, the cause never shows in any version")
     out["5_outage"] = {"marked": res["outage", None], "unmarked": res["outage_unmarked", None]}
-    quiet("5 outage", res["outage", None], passes)
+    quiet("5 outage", res["outage", None], CORE)
+    # Not a gate: pass 3 does not claim to stop these. The rates travel with the result.
+    out["7_slow_changes"] = {f"{k}:{s}": res[k, s] for k in CHANGES for s in CHANGE_SIZES if (k, s) in res}
     out["failures"], out["passed"] = fails, not fails
     return out
 

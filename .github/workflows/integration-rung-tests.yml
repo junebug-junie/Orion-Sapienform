@@ -14,6 +14,7 @@ on:
       - "orion/schemas/temporal_self.py"
       - "scripts/integration_rung_*.py"
       - "scripts/demon_network_replay.py"
+      - "scripts/orion_sql_read.py"
       - ".github/workflows/integration-rung-tests.yml"
   workflow_dispatch:
 

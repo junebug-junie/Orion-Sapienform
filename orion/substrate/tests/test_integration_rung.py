@@ -1,6 +1,6 @@
 """The integration test over Orion's organs: rules, held-out scoring, null, passes, wording and controls.
 
-Spec: docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md (rev 6), "Acceptance checks".
+Spec: docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md (rev 7), "Acceptance checks".
 Simulated data only. Nothing here reads the database.
 """
 from __future__ import annotations
@@ -46,7 +46,7 @@ def world() -> ic.World:
     models = tuple(ic.PartModel(profile=flat * m, spread=s, stay=st)
                    for m, s, st in ((0.9, 0.7, 0.5), (2.8, 0.4, 0.8), (0.9, 0.3, 0.3), (11.0, 0.5, 0.8)))
     causes = ir.Causes(juniper=ir.juniper_causes(turns, np.array([]), grid), queue_others=ir.queue_causes(waits[others], ms[others], grid),
-                       queue_all=ir.queue_causes(waits, ms, grid))
+                       queue_all=ir.queue_causes(waits, ms, grid), slow=ir.slow_causes(grid))
     return ic.World(NAMES, grid, models, causes, turns, waits, ms, owner)
 
 
@@ -65,7 +65,7 @@ def rate(world, spec, which, runs=12, n_null=60) -> float:
 
 def test_parts_are_frozen():
     """Changing a part, a left-out kind or the window needs a dated revision of the spec, named here with the new hash."""
-    assert (ir.SPEC_REVISION, ir.parts_hash()) == ("2026-12-22-integration-over-now-organs-design rev 6", "16dd9b7f307c8e74")
+    assert (ir.SPEC_REVISION, ir.parts_hash()) == ("2026-12-22-integration-over-now-organs-design rev 7", "ab43893ac121f7dc")
 
 
 def test_parts_and_left_out_do_not_overlap_and_cover_the_window():
@@ -145,7 +145,7 @@ def test_presence_rows_leave_seeing_in_pass_3_only():
     rows = [ir.Row("vision_percept", 1.5, part="seeing"), ir.Row("vision_percept", 1.6, person=True, part="seeing"),
             ir.Row("office_session", 1.7, part="seeing"), ir.Row("presence_transition", 1.8, part="seeing")]
     seen = {p: ir.counts_for(p, rows, NAMES, g)[1, 3] for p in ir.PASSES}
-    assert seen == {"1_raw": 4, "2_copies": 4, "3a_others_waits": 1, "3b_all_waits": 1, "juniper_only": 1, "queue_only": 4}
+    assert seen == {"1_raw": 4, "2_copies": 4, "3a_others_waits": 1, "3b_all_waits": 1, "juniper_only": 1, "queue_only": 4, "3a_and_slow_changes": 1}
 
 
 # --- Shared causes ------------------------------------------------------------------------------
@@ -324,20 +324,93 @@ def test_control_6_the_queue_needs_pass_3(world):
     assert max(rate(world, spec, ir.HEADLINE), rate(world, spec, ir.STRICT)) <= 0.1
 
 
-def test_judge_fails_on_a_leak_and_on_a_blind_test():
-    quiet, seen = {"above": 0.0, "median_bits": 0.0}, {"above": 1.0, "median_bits": 0.1}
-    passes = ("1_raw", ir.HEADLINE)
+def judged(*, leak=None, blind=False, hidden=(), outage=0.0, limit=0.5) -> dict:
+    """judge() on made-up rates. ``leak`` is (kind, drive, pass) that stays above."""
+    rate_ = lambda x: {"above": x, "median_bits": 0.0}  # noqa: E731
+    res = {(k, None): {p: rate_(0.0) for p in ic.LINKED} for k in ("independent", "outage", "outage_unmarked")}
+    res["outage", None]["1_raw"] = rate_(outage)
+    res |= {(k, s): {p: rate_(0.0 if blind else 1.0) for p in ic.LINKED} for k in ("one_system", "one_system_own_queue") for s in (0.4, 0.8)}
+    res["one_system_own_queue", 0.4][ir.STRICT] = rate_(0.2)
+    res |= {(k, None): {"1_raw": rate_(1.0), "2_copies": rate_(0.0)} for k in ("copies", "copies_no_ids")}
+    for k in ("juniper", "queue_others", "queue_all"):
+        for h in ic.HOWS:
+            for d in (0.25, 0.5, 1.5):
+                res[k, (h, d)] = {"2_copies": rate_(0.0 if k in hidden else 1.0)} | {
+                    p: rate_(1.0 if leak == (k, d, p) else 0.0) for p in (ir.HEADLINE, ir.STRICT)}
+    return ic.judge(res, 100, limit)
 
-    def results(leak=False, blind=False):
-        res = {(k, None): {p: quiet for p in ("1_raw", "2_copies", *passes)} for k in ("independent", "outage", "outage_unmarked")}
-        res |= {(k, s): {p: quiet if blind else seen for p in passes} for k in ("one_system", "one_system_own_queue") for s in (0.5,)}
-        res |= {(k, None): {"1_raw": seen, "2_copies": quiet} for k in ("copies", "copies_no_ids")}
-        res |= {("juniper", (h, 0.5)): {"2_copies": seen, ir.HEADLINE: seen if leak else quiet, ir.STRICT: quiet} for h in ic.HOWS}
-        return res
 
-    assert ic.judge(results(), passes, 1)["passed"]
-    assert any("4 juniper" in f for f in ic.judge(results(leak=True), passes, 1)["failures"])
-    assert any("2 one system" in f for f in ic.judge(results(blind=True), passes, 1)["failures"])
+def test_judge_passes_a_clean_run_and_carries_what_the_strict_pass_finds():
+    j = judged()
+    assert j["passed"] and not j["leaks_beyond_the_limit"] and not j["not_tested"]
+    assert j["2_one_system"]["strict_pass_finds_it_when_own_jobs_fill_the_queue"] == 0.2
+
+
+@pytest.mark.parametrize("kind,which", [("juniper", ir.HEADLINE), ("juniper", ir.STRICT), ("queue_others", ir.HEADLINE),
+                                        ("queue_others", ir.STRICT), ("queue_all", ir.STRICT)])
+def test_judge_fails_on_a_leak_above_the_first_strength_that_shows(kind, which):
+    """The cause shows at 0.25 already. A leak at 0.5 still counts, because the parts leave room for 0.5."""
+    assert any(kind in f and "0.5" in f for f in judged(leak=(kind, 0.5, which))["failures"])
+    beyond = judged(leak=(kind, 1.5, which))
+    assert beyond["passed"] and len(beyond["leaks_beyond_the_limit"]) == len(ic.HOWS)  # listed, not hidden
+
+
+def test_judge_fails_on_a_blind_test_an_outage_and_a_cause_that_never_shows():
+    assert any("2 one system" in f for f in judged(blind=True)["failures"])
+    assert any("5 outage" in f for f in judged(outage=0.5)["failures"])
+    j = judged(hidden=("queue_others",))
+    assert any("6 queue_others: not tested" in f for f in j["failures"]) and len(j["not_tested"]) == len(ic.HOWS)
+
+
+def test_the_drive_limit_is_the_second_largest_spread_rounded_up(world):
+    assert ic.drive_limit(world.models) == 0.5  # spreads 0.7, 0.5, 0.4, 0.3
+    assert ic.drive_limit(world.models[1:]) == 0.5  # 0.5, 0.4, 0.3
+
+
+def test_control_7_a_weekend_reads_as_a_link_until_slow_changes_are_taken_out(world):
+    spec = ("weekend", 1.2, (ir.HEADLINE, ir.SLOW))
+    assert rate(world, spec, ir.HEADLINE) >= 0.3
+    assert rate(world, spec, ir.SLOW) <= 0.13
+
+
+# --- What each pass takes out, by known answer ---------------------------------------------------
+
+
+def test_each_pass_takes_out_exactly_its_own_causes():
+    c = ir.Causes(*(np.full((5, 1), v) for v in (1.0, 2.0, 3.0)), sitting=np.full((5, 1), 4.0), slow=np.full((5, 1), 5.0))
+    got = {p: None if (m := ir.causes_for(p, c)) is None else m[0].tolist() for p in ir.PASSES}
+    assert got == {"1_raw": None, "2_copies": None, "3a_others_waits": [1, 2, 4], "3b_all_waits": [1, 2, 3, 4],
+                   "juniper_only": [1], "queue_only": [2], "3a_and_slow_changes": [1, 2, 5, 4]}
+
+
+def test_causes_carry_their_squares_and_the_last_twelve_hours():
+    g = ir.window_grid(1.0)
+    at, ms = np.array([50.5, 50.6, 200.1]), np.array([10.0, 20.0, 5.0])
+    q = ir.queue_causes(at, ms, g)
+    assert q.shape == (g.n, 20) and ir.juniper_causes(at, at, g).shape == (g.n, 11)
+    assert np.allclose(q[:, 10:], (q[:, :10] - q[:, :10].mean(0)) ** 2)
+    assert q[62, 8:10] == pytest.approx([np.log(3), np.log(31)]) and q[63, 8] == 0
+
+
+def test_a_game_sitting_covers_every_step_it_touches():
+    g = ir.window_grid(1.0)
+    assert np.flatnonzero(ir.sitting_causes(np.array([3.5]), np.array([5.2]), g)[:, 0]).tolist() == [3, 4, 5]
+
+
+def test_weekend_is_denvers():
+    w = ir.slow_causes(ir.window_grid(1.0))[:, 0]
+    on = np.flatnonzero(w)
+    assert on[0] == 3 * 24 + 7  # Saturday 2026-11-28 00:00 in Denver is 07:00 UTC
+    assert w[on[0]:on[0] + 48].all() and w[on[0] + 48] == 0
+
+
+def test_only_waits_of_no_part_count_as_others(world):
+    rp = script("integration_rung_replay")
+    owner = np.array(["inquiry", rp.ELSE, "imagining"])
+    at, ms = np.array([10.5, 20.5, 30.5]), np.ones(3)
+    c = rp.causes_on(world.grid, np.array([]), np.array([]), at, ms, owner, NAMES)
+    assert np.flatnonzero(c.queue_others[:, 0]).tolist() == [20]
+    assert np.flatnonzero(c.queue_all[:, 0]).tolist() == [10, 20, 30]
 
 
 # --- Wording (acceptance 5) ---------------------------------------------------------------------
@@ -345,7 +418,7 @@ def test_judge_fails_on_a_leak_and_on_a_blind_test():
 
 def fake(p: float) -> ir.Score:
     parts = (((0, 1, 2, 3),), ((0, 1), (2, 3)))
-    return ir.Score(NAMES, parts, np.array([0, 0.02]), np.zeros((4, 2)), 1, 0.02, 0.01, np.zeros(4), p, 186, 497, 504)
+    return ir.Score(NAMES, parts, np.array([0, 0.02]), np.zeros((4, 2)), 1, 0.02, 0.01, np.zeros(4), 497.0, p, 186, 497, 504)
 
 
 def scores(**above) -> dict:
@@ -371,6 +444,16 @@ def test_a_link_that_vanishes_is_put_down_to_the_right_cause(ju, qu, want):
     assert want in ir.sentence(scores(**{"1": True, "2": True, "ju": ju, "qu": qu}))["sentence"]
 
 
+def test_the_sentence_says_what_is_not_ruled_out():
+    up = {"1": True, "2": True, "3a": True, "3b": True}
+    both = scores(**up)
+    assert "weekly rhythm" in ir.sentence(both | {ir.SLOW: fake(0.5)})["sentence"]
+    assert "weekly rhythm" not in ir.sentence(both | {ir.SLOW: fake(1.0)})["sentence"]
+    assert "in only 21% of simulated runs" in ir.sentence(both, strict_finds=0.21)["sentence"]
+    assert "in only" not in ir.sentence(scores(), strict_finds=0.21)["sentence"]
+    assert "home but neither seen nor writing" in ir.sentence(both)["sentence"]
+
+
 # --- Checks beside the score --------------------------------------------------------------------
 
 
@@ -392,6 +475,59 @@ def test_side_checks_see_what_they_are_for():
             t.cited[a, b] = 100 if a == b else (20 if {a, b} in ({"w", "x"}, {"y", "z"}) else 2)
     c = ir.cites_check(t, [["w", "x"], ["y", "z"]], rng=rng)
     assert c["pairs"] == 12 and c["within_minus_across"] == pytest.approx(0.18)  # same-organ cites are not counted
+
+
+def linked(seed=0, link=0.9):
+    """Part 0 follows part 1, and part 2 follows part 3. Cutting between the pairs is free."""
+    g = ir.window_grid(1.0)
+    x = np.random.default_rng(seed).normal(size=(g.n, 4))
+    x[1:, 0] += link * x[:-1, 1]
+    x[1:, 2] += link * x[:-1, 3]
+    return g, x
+
+
+def test_rest_compares_quiet_nights_with_the_null_on_the_same_steps():
+    g, x = linked()
+    prep = ir.prepare(x, g, values=True)
+    s = replace(fake(1.0), partitions=(((0, 1, 2, 3),), ((0,), (1, 2, 3))), cut=1)
+    night = np.arange(prep.resid.shape[3] - 1) % 24 < 8
+    r = ir.rest_check(prep, night, s, n_null=20, rng=np.random.default_rng(0))
+    assert r["falls_to_null"] is False and r["bits_per_step"] > 0.2 and r["steps"] == night[np.arange(503) % 72 != 71].sum()
+    free = replace(s, partitions=(((0, 1, 2, 3),), ((0, 1), (2, 3))))
+    assert ir.rest_check(prep, night, free, n_null=20, rng=np.random.default_rng(0))["bits_per_step"] < 0.02
+    assert ir.rest_check(prep, np.zeros(503, bool), s, rng=np.random.default_rng(0))["steps"] == 0
+
+
+def test_restatement_ranks_across_the_shifted_copies():
+    g = ir.window_grid(1.0)
+    common = np.random.default_rng(1).normal(size=(g.n, 1))
+    for t in range(1, g.n):
+        common[t] += 0.9 * common[t - 1]
+    x = common + np.random.default_rng(2).normal(size=(g.n, 4))
+    prep = ir.prepare(x, g, values=True)
+    s = ir.score(prep, NAMES, n_null=20, rng=np.random.default_rng(0))
+    r = ir.restatement_check(prep, s, draws=40, rng=np.random.default_rng(0))
+    assert r["compared"] == 41 and r["rank_correlation"] > 0.3
+
+
+def test_stability_looks_at_each_half_on_its_own():
+    real = script("integration_rung_real")
+    g, x = linked(3)
+    _, y = linked(4)
+    y = y[:, [0, 2, 1, 3]]  # in the second half part 0 goes with part 2, and part 1 with part 3
+    half = np.concatenate([x[:g.n // 2], y[g.n // 2:]])
+    counts, none = np.expm1(half - half.min() + 0.1), np.zeros((g.n, 1))
+    r = real.stability(counts, none, g, ("a", "b", "c", "d"))
+    assert r == {"first_half": "a+b | c+d", "second_half": "a+c | b+d", "same": False}
+
+
+def test_arcs_and_quiet_nights_mark_the_right_steps():
+    real = script("integration_rung_real")
+    g = ir.window_grid(1.0)
+    assert np.flatnonzero(real.arc_mask([(2.5, 4.0)], g, 10)).tolist() == [2, 3]
+    q = np.flatnonzero(real.quiet_nights(np.array([24 + 7.5]), g, 72))
+    assert q.tolist() == [*range(6, 14), *range(54, 62)]  # the second night has a turn in it
+    assert real.joint_silence(np.array([[1, 0, 0, 9], [0, 0, 0, 9], [0, 0, 0, 9], [0, 1, 0, 9]]), NAMES, g)["longest_h"] == 2
 
 
 # --- The old replay scores every run (acceptance 6, issue #3897) --------------------------------
@@ -440,8 +576,10 @@ def test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass(worl
 
     def record(passed):
         seen = {ir.HEADLINE: {"strength": 0.4, "bits_per_step": 0.03}}
-        c = {"passed": passed, "failures": [] if passed else ["4 juniper: leaks"], "2_one_system": {"one_system": {"what_this_test_can_see": seen}}}
-        return {"real_window_scored": False, "versions": {"main": {"controls": {"1.0h": c}, "pass_2": {"shared_job_ids": 0, "rows_removed": 0}}}}
+        c = {"passed": passed, "failures": [] if passed else ["4 juniper: leaks"],
+             "2_one_system": {"one_system": {"what_this_test_can_see": seen}, "strict_pass_finds_it_when_own_jobs_fill_the_queue": 0.2}}
+        record_failed = {"passed": False}
+        return {"real_window_scored": False, "versions": {"main": {"controls": {"1.0h": c, "3.0h": record_failed}, "pass_2": {"shared_job_ids": 0, "rows_removed": 0}}}}
 
     def read(sql):
         if "heartbeat_seat_rollup_5m" in sql:
@@ -450,22 +588,118 @@ def test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass(worl
             return [["conversation", str(h), str(h + 2)] for h in range(5, 600, 31)]
         return [["prime", "curiosity_run", "50"], ["reverie", "prime_thought", "40"], ["chat", "prime_thought", "9"]]
 
-    args = ({("main", 1.0): (world, rows)}, np.zeros(648, bool), rp.to_grid, read)
+    down = np.zeros(648, bool)
+    down[100:110] = True
+    args = ({("main", 1.0): (world, rows)}, down, rp.to_grid, read)
     out = record(False)
     real.score_real(out, *args, seed=1)
     assert out["sentence"]["verdict"] == "could_not_measure" and "leaks" in out["sentence"]["why"]
     assert out["real_window_scored"] is False and "scores" not in out["versions"]["main"]
     out = record(True)
-    real.score_real(out, *args, seed=1, network_nulls=2)
+    saved = []
+    real.score_real(out, *args, seed=1, network_nulls=2, save=lambda: saved.append("checks_beside_the_score" in out["versions"]["main"]))
     main = out["versions"]["main"]
+    assert saved == [False, True]  # the score is on disk before any side check runs
+    assert main["scores"]["1.0h"]["1_raw"]["scored_pairs"] == 497 - 11  # ten missing hours touch eleven pairs
+    assert main["scored_dates"].startswith("2026-11-25 to 2026-12-16 (21 days")
+    assert not [k for k, v in main["checks_beside_the_score"].items() if "error" in v]
     assert out["real_window_scored"] and set(main["scores"]["1.0h"]) == set(ir.PASSES)
-    assert "not_printed" in main["scores"]["3.0h"]
+    assert main["scores"]["3.0h"] == {"not_printed": "its own controls failed"}
+    assert main["scores"]["0.5h"] == {"not_printed": "its controls did not run"}
     assert set(main["checks_beside_the_score"]) == {"known_hand_offs", "cites", "arcs", "rest", "stability", "not_a_restatement", "joint_silence"}
     assert out["comparison_arm"]["complete_hours"] == 648 and main["network"]["decides"] is False
     assert "e^" not in out["sentence"]["sentence"] and "multiplies" in out["sentence"]["sentence"]
 
 
-def test_a_controls_run_cannot_reach_the_real_score():
-    src = (REPO / "scripts" / "integration_rung_replay.py").read_text()
-    head, tail = src.split("if args.score_real:")
-    assert "integration_rung_real" not in head and "run_passes" not in src and "ir.score(" not in src
+def test_a_broken_side_check_does_not_take_the_score_with_it():
+    real = script("integration_rung_real")
+
+    def boom():
+        raise SystemExit("read failed")
+
+    assert real.guarded(boom) == {"error": "SystemExit: read failed"}
+
+
+def test_known_hand_offs_are_really_taken_out(world):
+    real = script("integration_rung_real")
+    rng = np.random.default_rng(3)
+    rows = [replace(r, ref=f"r{i}") for i, r in enumerate(ic.to_rows(ic.simulate(world.models, world.grid, rng), NAMES, world.grid, rng))]
+    first = {p: next(r for r in rows if r.part == p) for p in NAMES}
+    woken = [i for i, r in enumerate(rows) if r.part == "prime"][5:300]
+    for i in woken:
+        rows[i] = replace(rows[i], names=(f"curiosity_run_outcomes:{first['inquiry'].ref}",), woke=True)
+    out = real.known_hand_offs(rows, world, np.zeros((world.grid.n, 4), bool), seed=1)
+    before = ir.run_passes(rows, NAMES, world.grid, world.causes, seed=1, passes=(ir.HEADLINE,))[ir.HEADLINE].to_dict()
+    assert out["rows_taken_out"] == len(woken) and out["by_part"] == {"prime": len(woken)}
+    assert out["score_without_them"]["every_cut"] != before["every_cut"]
+    assert out["prime_thoughts"] - out["prime_thoughts_with_no_stored_wake"] == len(woken)
+
+
+@pytest.mark.parametrize("flags", [["--runs", "5"], ["--main-only"]])
+def test_the_real_score_needs_the_full_controls(flags, tmp_path, monkeypatch):
+    rp = script("integration_rung_replay")
+    monkeypatch.setattr(rp, "read", lambda sql: pytest.fail("read the database before refusing"))
+    monkeypatch.setattr(sys, "argv", ["x", "--out", str(tmp_path), "--score-real", *flags])
+    with pytest.raises(SystemExit) as e:
+        rp.main()
+    assert e.value.code == 2
+
+
+def test_a_controls_run_never_looks_at_how_the_real_parts_line_up(tmp_path, monkeypatch):
+    """Runs the whole command on stand-in rows, and fails if the real counts of two or more parts meet anywhere
+    a score, a residual or a correlation is made."""
+    import json
+
+    rp = script("integration_rung_replay")
+    rng = np.random.default_rng(0)
+    kinds = {p: ks[0] for p, ks in ir.PARTS.items()}
+    real_rows = [[kinds[p], str(t + rng.random()), f"{p}{t}{i}", "", "", "", "", "f", "f"]
+                 for p, m in zip(NAMES, (1, 3, 1, 11)) for t in range(ir.WINDOW_HOURS) for i in range(rng.poisson(m * rng.gamma(2) / 2))]
+
+    def read(sql):
+        if "floor(" in sql:
+            return [[str(h), "5"] for h in range(ir.WINDOW_HOURS)]
+        if "FROM retro_sitting" in sql:
+            return []
+        if "waited_ms" in sql:
+            return [[str(t + 0.5), "900", "cortex-exec", ""] for t in range(0, 648, 3)]
+        if "WITH ids" in sql:
+            return [["gpu_wait", "9", "3", "2"]]
+        if "source_ref" in sql and "chr(31)" in sql:
+            return real_rows
+        if "GROUP BY 1" in sql and "source_kind, count(*)" in sql:
+            return [["prime_thought", "3"], ["gpu_wait", "9"]]
+        return [["x", "1", "1"]]
+
+    grid = {h: ir.window_grid(h) for h in ir.GRAINS}
+    mine, _ = ir.assign([ir.Row(r[0], float(r[1])) for r in real_rows])
+    real = {len(c): c for c in (ir.count_rows(mine, NAMES, g) for g in grid.values())}
+
+    def guard(fn, name):
+        def inner(x, *a, **k):
+            m = np.asarray(x, dtype=float)
+            for c in (m, m.T) if m.ndim == 2 else ():
+                if len(c) in real and c.shape[1] >= 2:
+                    hits = sum(any(np.array_equal(c[:, i], real[len(c)][:, j]) for j in range(4)) for i in range(c.shape[1]))
+                    assert hits < 2, f"{name} saw the real counts of {hits} parts side by side"
+            return fn(x, *a, **k)
+        return inner
+
+    for name in ("prepare", "total_correlation"):
+        monkeypatch.setattr(ir, name, guard(getattr(ir, name), name))
+    monkeypatch.setattr(np, "corrcoef", guard(np.corrcoef, "corrcoef"))
+    monkeypatch.setattr(np, "cov", guard(np.cov, "cov"))
+    with pytest.raises(AssertionError, match="side by side"):  # the guard itself works
+        ir.prepare(real[648], grid[1.0])
+    monkeypatch.setattr(rp, "read", read)
+    monkeypatch.setattr(ic, "STRENGTHS", (0.4,))
+    monkeypatch.setattr(ic, "DRIVES", (0.5,))
+    monkeypatch.setattr(rp, "pool_runner", lambda world, workers: ic.serial(world, 10))
+    monkeypatch.setattr(sys, "argv", ["x", "--out", str(tmp_path), "--runs", "1", "--main-only"])
+    assert rp.main() == 0
+    assert "refused" not in json.loads((tmp_path / "results.json").read_text())["versions"]["main"]  # it got as far as the controls
+    out = json.loads((tmp_path / "results.json").read_text())
+    assert out["real_window_scored"] is False and "sentence" not in out
+    assert "result" not in out["versions"]["main"] and "scores" not in out["versions"]["main"]
+    assert out["reach"] == {"gpu_wait": {"rows": 9, "same_id_rows": 3, "same_id_distinct": 2}}
+    assert out["census"]["gpu_wait"]["part"] is None and out["changed_from_rev_6"] == list(ir.DEPARTURES)

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Does Orion act as one system? Organs as the parts. Read-only, offline (issue #3296, step B2).
 
-Spec: docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md (rev 6).
+Spec: docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md (rev 7).
 
     .venv/bin/python scripts/integration_rung_replay.py --out <dir>               # controls only
     .venv/bin/python scripts/integration_rung_replay.py --out <dir> --score-real  # the one real run (patch 2)
@@ -160,7 +160,7 @@ def causes_on(grid: ir.Grid, turns, seen, waits, ms, owner, names, sittings=None
     others = ~np.isin(owner, names)
     return ir.Causes(
         juniper=ir.juniper_causes(turns, seen, grid), queue_others=ir.queue_causes(waits[others], ms[others], grid),
-        queue_all=ir.queue_causes(waits, ms, grid), sitting=ir.sitting_causes(*sittings, grid) if sittings else None,
+        queue_all=ir.queue_causes(waits, ms, grid), slow=ir.slow_causes(grid), sitting=ir.sitting_causes(*sittings, grid) if sittings else None,
     )
 
 
@@ -183,6 +183,22 @@ def pool_runner(world: ic.World, workers: int):
     return run
 
 
+def reach_table() -> dict:
+    """How far each left-out kind reaches: rows, and rows whose correlation_id is also on a part's row or a chat turn."""
+    known = [k for ks in ir.PARTS.values() for k in ks] + ["chat_turn"]
+    got = read(f"""WITH ids AS (SELECT DISTINCT correlation_id FROM temporal_self_event WHERE {IN_WINDOW}
+        AND correlation_id IS NOT NULL AND source_kind IN ({','.join(repr(k) for k in known)}))
+      SELECT e.source_kind, count(*), count(i.correlation_id), count(DISTINCT i.correlation_id) FROM temporal_self_event e
+      LEFT JOIN ids i ON i.correlation_id = e.correlation_id
+      WHERE {IN_WINDOW} AND e.source_kind NOT IN ({','.join(repr(k) for k in known)}) GROUP BY 1 ORDER BY 2 DESC""")
+    return {k: {"rows": int(n), "same_id_rows": int(s), "same_id_distinct": int(d)} for k, n, s, d in got}
+
+
+def save(where: Path, out: dict) -> None:
+    where.mkdir(parents=True, exist_ok=True)
+    (where / "results.json").write_text(json.dumps(out, indent=1, default=str) + "\n")
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, required=True)
@@ -191,14 +207,18 @@ def main() -> int:
     ap.add_argument("--main-only", action="store_true", help="a quick look: main version and main grain only")
     ap.add_argument("--score-real", action="store_true", help="patch 2 only: score the real window if every control passes")
     args = ap.parse_args()
+    if args.score_real and (args.runs < ic.RUNS or args.main_only):
+        ap.error(f"--score-real needs the full controls: at least {ic.RUNS} runs each, and not --main-only")
     t0 = time.time()
     out: dict = {
-        "spec": ir.SPEC_REVISION, "generated_at": datetime.now(timezone.utc).isoformat(), "parts_hash": ir.parts_hash(),
+        "spec": ir.SPEC_REVISION, "changed_from_rev_6": list(ir.DEPARTURES), "generated_at": datetime.now(timezone.utc).isoformat(), "parts_hash": ir.parts_hash(),
         "window": {"from": ir.WINDOW_START, "to": ir.WINDOW_END, "hours": ir.WINDOW_HOURS}, "real_window_scored": False,
         "count_queries": {k: {"sql": q, "rows": read(q)} for k, q in COUNT_QUERIES.items()},
     }
     out["census"] = ir.census({k: int(n) for k, n in read(
         f"SELECT source_kind, count(*) FROM temporal_self_event WHERE {IN_WINDOW} GROUP BY 1")})
+    print("census: " + ", ".join(f"{k} {v['rows']} ({v['part'] or 'left out'})" for k, v in out["census"].items()))
+    out["reach"] = reach_table()
     rows = load_rows()
     waits, ms, owner, out["gpu_waits"] = load_waits()
     down, out["missing"] = missing_hours()
@@ -208,6 +228,7 @@ def main() -> int:
     out["juniper"] = {"turns_in_window": int((turns >= 0).sum()),
                       "hours_seen_in_the_house": len({int(h) for h in seen if h >= 0})}
     hourly = ir.window_grid(1.0)
+    print(f"GPU waits: {out['gpu_waits']['rows_by_part']}; holders not placed: {out['gpu_waits']['holders_not_placed'] or 'none'}")
     out["versions"] = {}
     worlds = {}
     for version, outreach in (("main", False), ("with_outreach", True))[:1 if args.main_only else 2]:
@@ -240,14 +261,17 @@ def main() -> int:
             c["simulated_parts"] = {n: {"spread": round(m.spread, 3), "stay": round(m.stay, 3)} for n, m in zip(names, world.models)}
             rec["controls"][f"{h}h"] = c
             print(f"[{version}] {h} h controls: {'passed' if c['passed'] else 'FAILED'}; can see: {ic.detectable_text(c)}")
-            for f in c["failures"]:
-                print(f"    {f}")
+            for title in ("failures", "not_tested", "leaks_beyond_the_limit"):
+                for f in c[title]:
+                    print(f"    {title.replace('_', ' ')}: {f}")
+            print("    not ruled out (pass 3a above with no link): "
+                  + ", ".join(f"{k} {v[ir.HEADLINE]['above']:.0%}" for k, v in c["7_slow_changes"].items()))
     if args.score_real:
         from scripts.integration_rung_real import score_real  # kept apart so a controls run cannot reach it
-        score_real(out, worlds, down, to_grid, read, seed=3296)
+        # Saved as soon as the scores exist, and again after the side checks: a real result is never lost.
+        score_real(out, worlds, down, to_grid, read, seed=3296, save=lambda: save(args.out, out))
     out["runtime_s"] = round(time.time() - t0, 1)
-    args.out.mkdir(parents=True, exist_ok=True)
-    (args.out / "results.json").write_text(json.dumps(out, indent=1, default=str) + "\n")
+    save(args.out, out)
     print(f"real window scored: {out['real_window_scored']}; runtime {out['runtime_s']} s; {args.out / 'results.json'}")
     return 0
 

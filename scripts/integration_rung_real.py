@@ -4,11 +4,12 @@ Nothing here runs unless scripts/integration_rung_replay.py is given --score-rea
 version and grain whose controls passed in that same process. Written and tested before any real score
 exists, so nothing below was chosen after seeing one.
 
-Spec: docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md (rev 6).
+Spec: docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md (rev 7).
 """
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime, timedelta
 from typing import Callable, Mapping, Sequence
 
 import numpy as np
@@ -70,15 +71,18 @@ def quiet_nights(turns: np.ndarray, grid: ir.Grid, frame: int) -> np.ndarray:
     return out
 
 
-def stability(prep: ir.Prepared, s: ir.Score) -> dict:
-    """The weakest cut in each half of the scored days."""
-    norm = np.array([demon.partition_normalization(p) for p in s.partitions])
-    per = np.stack([ir.step_costs(prep, p) for p in s.partitions])
-    half = per.shape[1] // 2
+def stability(counts: np.ndarray, causes: np.ndarray, grid: ir.Grid, names: Sequence[str]) -> dict:
+    """The weakest cut in the first and the last thirteen days, each fitted on its own days only."""
+    size = 13 * grid.per_day
+    half = ir.Grid(grid.hours, size)
+    parts = demon.set_partitions(len(names))
+    norm = np.array([demon.partition_normalization(p) for p in parts])
     cuts = []
-    for part in (per[:, :half], per[:, half:]):
-        idx, _ = ir.weakest(np.nanmean(part, axis=1)[None], norm)
-        cuts.append(s.label(int(idx[0])))
+    for a in (0, grid.n - size):
+        prep = ir.prepare(counts[a:a + size], half, causes=causes[a:a + size], span_days=0)
+        costs, _ = ir.cut_costs(prep, np.zeros((1, len(names)), dtype=int), parts)
+        best = parts[int(ir.weakest(costs, norm)[0][0])]
+        cuts.append(" | ".join("+".join(names[i] for i in p) for p in best))
     return {"first_half": cuts[0], "second_half": cuts[1], "same": cuts[0] == cuts[1]}
 
 
@@ -134,31 +138,41 @@ def load_seats(read: Reader) -> tuple[tuple[str, ...], np.ndarray]:
     return tuple(f"seat {i}" for i in range(n)), x
 
 
+def guarded(check: Callable[[], dict]) -> dict:
+    """A side check that breaks says so. It never takes the score down with it."""
+    try:
+        return check()
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 -- read() raises SystemExit
+        return {"error": f"{type(exc).__name__}: {exc}"[:400]}
+
+
+def known_hand_offs(rows: Sequence[ir.Row], world: ic.World, missing: np.ndarray, seed: int) -> dict:
+    kept, _ = ir.drop_copies(rows)
+    handed = ir.handed_on(kept)
+    left = [r for i, r in enumerate(kept) if i not in handed]
+    again = ir.run_passes(left, world.names, world.grid, world.causes, missing=missing, seed=seed, passes=(ir.HEADLINE,))[ir.HEADLINE]
+    thoughts = [r for r in rows if r.part == "prime"]
+    return {"rows_taken_out": len(handed), "by_part": dict(Counter(kept[i].part for i in handed)), "score_without_them": again.to_dict(),
+            "prime_thoughts_with_no_stored_wake": sum(not r.woke for r in thoughts), "prime_thoughts": len(thoughts)}
+
+
 def side_checks(rows: Sequence[ir.Row], world: ic.World, s: ir.Score, prep: ir.Prepared, counts: np.ndarray,
                 missing: np.ndarray, read: Reader, seed: int) -> dict:
     grid, names = world.grid, world.names
     rng = np.random.default_rng(seed)
     cost = ir.step_costs(prep, s.partitions[s.cut])
     frame = len(cost)
-    out: dict = {}
-    copies_out, _ = ir.drop_copies(rows)
-    handed = ir.handed_on(copies_out)
-    left = [r for i, r in enumerate(copies_out) if i not in handed]
-    again = ir.run_passes(left, names, grid, world.causes, missing=missing, seed=seed, passes=(ir.HEADLINE,))[ir.HEADLINE]
-    thoughts = [r for r in rows if r.part == "prime"]
-    out["known_hand_offs"] = {
-        "rows_taken_out": len(handed), "by_part": dict(Counter(copies_out[i].part for i in handed)), "score_without_them": again.to_dict(),
-        "prime_thoughts_with_no_stored_wake": sum(not r.woke for r in thoughts), "prime_thoughts": len(thoughts),
-    }
-    groups = [[names[i] for i in p] for p in s.partitions[s.cut]]
-    out["cites"] = ir.cites_check(load_cites(read), groups, rng=rng)
     slot = np.arange(frame) % grid.per_day
-    out["arcs"] = {k: ir.compare_steps(cost, arc_mask(a, grid, frame), slot, rng=rng) for k, a in load_arcs(read).items()}
-    out["rest"] = ir.rest_check(cost, quiet_nights(world.turns, grid, frame), s)
-    out["stability"] = stability(prep, s)
-    out["not_a_restatement"] = ir.restatement_check(prep, cost)
-    out["joint_silence"] = joint_silence(counts, names, grid)
-    return out
+    groups = [[names[i] for i in p] for p in s.partitions[s.cut]]
+    return {k: guarded(f) for k, f in {
+        "known_hand_offs": lambda: known_hand_offs(rows, world, missing, seed),
+        "cites": lambda: ir.cites_check(load_cites(read), groups, rng=rng),
+        "arcs": lambda: {k: ir.compare_steps(cost, arc_mask(a, grid, frame), slot, rng=rng) for k, a in load_arcs(read).items()},
+        "rest": lambda: ir.rest_check(prep, quiet_nights(world.turns, grid, frame), s, rng=rng),
+        "stability": lambda: stability(counts, ir.causes_for(ir.HEADLINE, world.causes), grid, names),
+        "not_a_restatement": lambda: ir.restatement_check(prep, s, rng=rng),
+        "joint_silence": lambda: joint_silence(counts, names, grid),
+    }.items()}
 
 
 def comparison_arm(world: ic.World, read: Reader, seed: int) -> dict:
@@ -169,10 +183,20 @@ def comparison_arm(world: ic.World, read: Reader, seed: int) -> dict:
     return out | {k: v.to_dict() for k, v in scores.items()}
 
 
+def scored_dates(grid: ir.Grid) -> str:
+    """The real data is scored on the first days of the window only, as many as a shifted copy keeps."""
+    start = datetime.fromisoformat(ir.WINDOW_START)
+    days = ir.frame_length(grid.n, grid.per_day) / grid.per_day
+    return f"{start:%Y-%m-%d} to {start + timedelta(days=days):%Y-%m-%d} ({days:.0f} days; the last {ir.SPAN_DAYS} only feed the null)"
+
+
 def score_real(out: dict, worlds: Mapping, down: np.ndarray, to_grid: Callable, read: Reader, *, seed: int,
-               network_nulls: int = NETWORK_NULLS) -> None:
-    """Fills ``out``. A version whose main-grain controls failed is refused; another grain that failed is left out."""
+               network_nulls: int = NETWORK_NULLS, save: Callable[[], None] = lambda: None) -> None:
+    """Fills ``out``. A version whose main-grain controls failed is refused; another grain that failed is left out.
+
+    Every score and the sentence are saved before any side check runs."""
     main_hours = ir.GRAINS[0]
+    todo = []
     for version, rec in out["versions"].items():
         why = rec.get("refused")
         if not why and not rec["controls"][f"{main_hours}h"]["passed"]:
@@ -184,23 +208,30 @@ def score_real(out: dict, worlds: Mapping, down: np.ndarray, to_grid: Callable, 
         for h in ir.GRAINS:
             controls = rec["controls"].get(f"{h}h")
             if controls is None or not controls["passed"]:
-                rec["scores"][f"{h}h"] = {"not_printed": "its own controls failed"}
+                rec["scores"][f"{h}h"] = {"not_printed": "its controls did not run" if controls is None else "its own controls failed"}
                 continue
             world, rows = worlds[version, h]
             missing = np.repeat(to_grid(down, world.grid)[:, None], len(world.names), axis=1)
             scores = ir.run_passes(rows, world.names, world.grid, world.causes, missing=missing, seed=seed)
             out["real_window_scored"] = True
             rec["scores"][f"{h}h"] = {k: s.to_dict() for k, s in scores.items()}
-            if h != main_hours:
-                continue
-            rec["result"] = ir.sentence(scores, copies=rec["pass_2"], detectable=ic.detectable_text(controls))
-            causes = ir.causes_for(ir.HEADLINE, world.causes)
-            counts = np.where(missing, np.nan, ir.counts_for(ir.HEADLINE, rows, world.names, world.grid))
-            prep = ir.prepare(counts, world.grid, causes=causes)
-            rec["network"] = network_arm(prep, counts, causes, world.grid, n_null=network_nulls, rng=np.random.default_rng(seed))
-            rec["checks_beside_the_score"] = side_checks(rows, world, scores[ir.HEADLINE], prep, counts, missing, read, seed)
-            if version == "main":
-                out["comparison_arm"] = comparison_arm(world, read, seed)
+            if h == main_hours:
+                rec["scored_dates"] = scored_dates(world.grid)
+                rec["result"] = ir.sentence(
+                    scores, copies=rec["pass_2"], detectable=ic.detectable_text(controls),
+                    strict_finds=controls["2_one_system"]["strict_pass_finds_it_when_own_jobs_fill_the_queue"])
+                todo.append((version, rec, world, rows, missing, scores[ir.HEADLINE]))
     # Only the main version ever gives the sentence.
     out["sentence"] = out["versions"]["main"]["result"]
+    save()
     print(out["sentence"]["sentence"])
+    for version, rec, world, rows, missing, headline in todo:
+        causes = ir.causes_for(ir.HEADLINE, world.causes)
+        counts = np.where(missing, np.nan, ir.counts_for(ir.HEADLINE, rows, world.names, world.grid))
+        prep = ir.prepare(counts, world.grid, causes=causes)
+        rec["network"] = guarded(lambda: network_arm(prep, counts, causes, world.grid, n_null=network_nulls,
+                                                     rng=np.random.default_rng(seed)))
+        rec["checks_beside_the_score"] = side_checks(rows, world, headline, prep, counts, missing, read, seed)
+        if version == "main":
+            out["comparison_arm"] = guarded(lambda: comparison_arm(world, read, seed))
+        save()

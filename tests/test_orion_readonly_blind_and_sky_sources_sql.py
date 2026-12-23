@@ -405,12 +405,13 @@ def test_the_attention_test_progress_grant_is_checked_forward_and_opens_nothing_
     assert path in g.GRANT_FILES and g.granted_relations(path.read_text()) == ["public.attention_test_progress"]
 
 
-def test_dec_18_and_dec_20_grant_files_are_checked_forward(capsys):
-    """Issues #5488, #5553, #5566, #5575: already-applied grant files fail grant_missing if dropped."""
+def test_applied_grant_files_are_checked_forward(capsys):
+    """Issues #5488, #5553, #5566, #5575, #5752: already-applied grant files fail grant_missing if dropped."""
     g = _gate()
     expected = {
         "2026-12-18_grant_orion_readonly_vision_naming.sql": ["orion_scope.vision_naming_answer"],
         "2026-12-20_grant_orion_readonly_act_links.sql": ["orion_scope.act_links"],
+        "2026-12-23_grant_orion_readonly_reading_comparison.sql": ["orion_scope.reading_comparison"],
         "2026-12-20_grant_orion_readonly_fingerprints_and_pe_history.sql": [
             "public.orion_schema_fingerprints",
             "public.substrate_node_prediction_error_history",

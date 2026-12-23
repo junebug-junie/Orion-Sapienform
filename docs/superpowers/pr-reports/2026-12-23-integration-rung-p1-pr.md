@@ -66,7 +66,7 @@ Offline scripts and one pure library module. No service, bus channel, table or s
 - `scripts/integration_rung_real.py`: the locked real run and the checks beside it, written before any score exists
 - `orion/substrate/demon.py`, `scripts/demon_network_replay.py`: holes, whole-day shifts, every run
 - `orion/substrate/tests/test_integration_rung.py`: 67 tests
-- `.github/workflows/integration-rung-tests.yml`: runs them, and the demon files this changes
+- `.github/workflows/integration-rung-tests.yml`: runs them
 - `docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md`: rev 7
 - `docs/superpowers/evidence/2026-12-23-integration-rung-controls/results.json`: the control run
 
@@ -154,6 +154,6 @@ No restart required.
 
 ## PR link
 
-@@LINK@@
+https://github.com/junebug-junie/Orion-Sapienform/pull/5804
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

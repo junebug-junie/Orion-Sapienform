@@ -1,11 +1,12 @@
 """One log line each time the main loop is held for over a second (issue #5219).
 
 A short sleep that wakes late means something kept the loop from running. The line says how late, and how much of
-that was Python's garbage collection and how much was this process's own CPU:
+that was Python's garbage collection, how much CPU the loop's own thread used, and how much the whole process used:
 
 * ``gc_sec`` near ``held_sec``: a full collection stopped every thread. Look for what keeps many objects alive.
-* ``cpu_sec`` near ``held_sec`` and little gc: a function computed on the loop. Move it off.
-* both small: the loop waited on a blocking call, or the host gave this process no CPU.
+* ``loop_cpu_sec`` near ``held_sec`` and little gc: a function computed on the loop. Move it off.
+* both small, ``process_cpu_sec`` large: another thread was busy. The loop waited for it, or on a blocking call.
+* all small: the loop waited on a blocking call, or the host gave this process no CPU.
 
 It cannot name the function. It gives the time to look at.
 """
@@ -49,13 +50,15 @@ class LoopStallWatch:
         gc.callbacks.append(self._on_gc)
         try:
             while True:
-                cpu = time.process_time()
+                loop_cpu, process_cpu = time.thread_time(), time.process_time()
                 due = time.monotonic() + self._tick
                 await asyncio.sleep(self._tick)
                 now = time.monotonic()
                 if now - due > self._held:
-                    logger.warning("event_loop_stalled held_sec=%.2f gc_sec=%.2f cpu_sec=%.2f", now - due,
-                                   self._gc_inside(due, now), time.process_time() - cpu)
+                    logger.warning(
+                        "event_loop_stalled held_sec=%.2f gc_sec=%.2f loop_cpu_sec=%.2f process_cpu_sec=%.2f",
+                        now - due, self._gc_inside(due, now), time.thread_time() - loop_cpu,
+                        time.process_time() - process_cpu)
         finally:
             gc.callbacks.remove(self._on_gc)
 

@@ -24,11 +24,13 @@ _UNSET = object()
 # the next pull request in that round-up does not pay it again. A failure is not cached.
 _ATLAS_TTL_SEC = 600.0
 _atlas_cache: tuple[float, Any] | None = None
-# A rebuild that takes longer than this is killed, and reads as "atlas unavailable".
-_REBUILD_LIMIT_SEC = 300.0
+# A rebuild that takes longer than this is killed, and reads as "atlas unavailable". Below Hub's
+# 240s wait for the whole answer, so Hub hears "unavailable" and does not give up on a good map.
+_REBUILD_LIMIT_SEC = 200.0
 _rebuild_lock = threading.Lock()
 _rebuild: "_Rebuild | None" = None
 _importer_cache: dict[tuple, tuple[float, dict]] = {}
+_importer_lock = threading.Lock()
 
 
 class MappedBody(list):
@@ -178,20 +180,25 @@ def _cached_live_atlas() -> Any:
 
 
 def _cached_importers(root: Path, shared: set[str]) -> dict:
-    """The importer scan for this root and these packages, reused for ten minutes."""
+    """The importer scan for this root and these packages, reused for ten minutes.
+
+    One scan at a time: callers that waited for the same atlas all arrive here together, and
+    the second one finds the first one's answer.
+    """
     from orion.body_atlas import field_notes as fn
 
     key = (str(root), tuple(sorted(shared)))
-    now = time.monotonic()
-    expired = [k for k, (ts, _found) in _importer_cache.items() if now - ts >= _ATLAS_TTL_SEC]
-    for k in expired:
-        _importer_cache.pop(k, None)
-    hit = _importer_cache.get(key)
-    if hit is not None and now - hit[0] < _ATLAS_TTL_SEC:
-        return hit[1]
-    found = fn.orion_importers(root, shared)
-    _importer_cache[key] = (now, found)
-    return found
+    with _importer_lock:
+        now = time.monotonic()
+        expired = [k for k, (ts, _found) in _importer_cache.items() if now - ts >= _ATLAS_TTL_SEC]
+        for k in expired:
+            _importer_cache.pop(k, None)
+        hit = _importer_cache.get(key)
+        if hit is not None:
+            return hit[1]
+        found = fn.orion_importers(root, shared)
+        _importer_cache[key] = (now, found)
+        return found
 
 
 def map_changed_paths(

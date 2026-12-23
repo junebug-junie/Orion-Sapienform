@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import gc
 import logging
+import threading
 import time
 
 import pytest
@@ -112,12 +113,36 @@ def _field(line: str, name: str) -> float:
 
 
 @pytest.mark.asyncio
-async def test_a_blocking_call_is_logged_once_with_no_gc_or_cpu(caplog):
-    lines = await _watched(lambda _w: time.sleep(0.5), caplog)
+async def test_a_blocking_call_beside_a_busy_thread_does_not_blame_the_loop(caplog):
+    stop = threading.Event()
+
+    def spin():
+        while not stop.is_set():
+            pass
+
+    busy = threading.Thread(target=spin)
+    busy.start()
+    try:
+        lines = await _watched(lambda _w: time.sleep(0.5), caplog)
+    finally:
+        stop.set()
+        busy.join()
     assert len(lines) == 1
-    assert 0.4 <= _field(lines[0], "held_sec")
-    assert _field(lines[0], "gc_sec") == 0.0
-    assert _field(lines[0], "cpu_sec") < 0.3
+    assert _field(lines[0], "held_sec") >= 0.4
+    assert _field(lines[0], "gc_sec") < 0.2
+    assert _field(lines[0], "loop_cpu_sec") < 0.2
+
+
+@pytest.mark.asyncio
+async def test_a_calculation_on_the_loop_shows_as_loop_cpu(caplog):
+    def compute(_watch):
+        until = time.thread_time() + 0.5
+        while time.thread_time() < until:
+            pass
+
+    lines = await _watched(compute, caplog)
+    assert len(lines) == 1
+    assert _field(lines[0], "loop_cpu_sec") >= 0.4
 
 
 @pytest.mark.asyncio

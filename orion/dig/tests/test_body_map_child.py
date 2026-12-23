@@ -32,6 +32,15 @@ def _hangs():
     time.sleep(120)
 
 
+def _real_builder_on_a_small_body():
+    """The builder the live path uses (``_try_atlas``), with only the graph and code scan replaced."""
+    import orion.dig.__main__ as dig
+    from orion.body_atlas.tests.test_portrait import portrait_body
+
+    dig._live_atlas = lambda: portrait_body()
+    return bm._try_atlas()
+
+
 def _no_child_left() -> bool:
     return not [p for p in multiprocessing.active_children() if p.name == "body-map-rebuild"]
 
@@ -65,6 +74,32 @@ def test_a_cache_miss_uses_the_child(monkeypatch):
     monkeypatch.setattr(bm, "_atlas_in_child", lambda: seen.append(1) or real(_who_built))
     assert bm._cached_live_atlas()["pid"] != os.getpid()
     assert seen == [1]
+
+
+def test_a_real_atlas_comes_back_whole():
+    from orion.body_atlas.model import BodyAtlasV1
+
+    atlas = bm._atlas_in_child(_real_builder_on_a_small_body)
+    assert isinstance(atlas, BodyAtlasV1)
+    assert atlas.parts and atlas.organs
+
+
+def test_callers_that_waited_together_share_one_importer_scan(monkeypatch, tmp_path):
+    calls = []
+
+    def scan(_root, _shared):
+        calls.append(1)
+        time.sleep(0.3)
+        return {}
+
+    monkeypatch.setattr(bm, "_importer_cache", {})
+    monkeypatch.setattr("orion.body_atlas.field_notes.orion_importers", scan)
+    threads = [threading.Thread(target=bm._cached_importers, args=(tmp_path, {"dig"})) for _ in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("build, said", [(_raises, "graph down"), (_dies, "exit_code=7")])

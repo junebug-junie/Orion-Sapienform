@@ -1,6 +1,6 @@
 ## Why this exists
 
-The service that runs Orion's background work still freezes for up to 5 seconds at a time, and everything that waits on it waits too. The last fix removed two causes and its live check failed. This is the design for the rest. It holds a design page only; the code follows on this branch.
+The service that runs Orion's background work still froze for up to 5 seconds at a time, and everything that waits on it waited too. The last fix removed two causes and its live check failed. This removes the three causes that were left, and stops Hub from giving up on a map that was about to arrive.
 
 ## The broader arc
 
@@ -12,38 +12,53 @@ No broader arc found. I searched `docs/superpowers/specs/` and the issue list fo
 
 ## Related tickets
 
-- The service stops answering for seconds at a time, and callers with short limits fail: issue #5219. This page is its remaining fix. The issue closes only after a clean 30-minute live check.
+- The service stops answering for seconds at a time, and callers with short limits fail: issue #5219. This is its remaining fix. The issue closes only after a clean 30-minute live check.
 - An older freeze of 11 seconds lost three camera bids, and was fixed with a child process: issue #3382. This reuses that pattern.
-- Hub gave up on every body map because it waited only 15 seconds: issue #4832. The wait went to 90 seconds, and a rebuild now takes about 115, so it is too short again.
+- Hub gave up on every body map because it waited only 15 seconds: issue #4832. The wait went to 90 seconds, and a rebuild now takes 75 to 120, so it was too short again.
 - The personality guard's text lookups time out about 90 times a minute: issue #5829. Same service, a separate fault, not touched here.
 
 ## What this changes
 
-Nothing runs differently yet. Once built, the service should keep answering while the slow jobs run, and Orion should get the map of what a pull request touches in rounds where they now get none. On 2026-12-23, 5 of 8 requests for that map failed.
+The service should keep answering while the slow jobs run. Orion should get the map of what a pull request touches in rounds where they now get none: on 2026-12-23, 5 of 8 requests for it failed. When Juniper asks for a review in chat, her reply waits at most 30 seconds for that map, down from 90.
 
 ## What this does not do
 
-- It ships no code yet, and it does not close issue #5219.
-- It does not explain one freeze of about 1 second that an earlier sample blamed on loading personality data. The same amount of work takes 0.15 s, so that was not the cause. The design adds a log line to catch it.
-- The "after" numbers come from copies run beside an idle loop. They are not verified on the running system.
+- It is not live. The numbers below come from the built code run beside an idle loop on live data, read only. The running service is unproven until the check after deploy.
+- If Juniper asks for a review and no map is ready, that review goes without it. The next round has it.
+- A round that meets a cold map holds Hub's round-up lock for 1.5 to 2 minutes, 4 at most. An ask from Juniper in that window waits for it.
+- It does not explain one freeze of about 1 second that an earlier sample blamed on loading personality data. A new log line is there to catch it.
 
 ## Summary
 
-- Rebuild the body map in a child process, one at a time.
-- Run the self-monitor calculation in a thread.
-- Unpack the relief learner's rows 200 at a time.
-- Let Hub wait 240 s for a map, up from 90.
-- Log each freeze over 1 s, with how much of it was garbage collection.
+- The body map is rebuilt in a child process, one at a time, and killed at 200 s.
+- The self-monitor calculation runs in a thread.
+- The relief learner's rows are decoded 200 at a time.
+- Hub waits up to 240 s per round for its maps, all pull requests together. It was 90 s for each.
+- Each freeze over 1 s is logged with its garbage-collection and CPU share.
 
 Design page: `docs/superpowers/specs/2026-12-23-durable-runs-off-loop-design.md`
 
 ## Outcome moved
 
-None yet. Target: no `/health` answer over 1 s in 30 minutes, with a rebuild inside them.
+Measured on the built code, live data, read only:
+
+| Job | Longest pause before | After |
+|---|---|---|
+| Body map rebuild | 4.2 s | 0.015 s (three callers, one rebuild, 75 s) |
+| Self-monitor calculation | 1.4 s | 0.03 s (measured on a copy, before the build) |
+| Relief read, 19,786 rows | 1.9 s | 0.13 s, same rows in the same order |
+
+Live target: no `/health` answer over 1 s in 30 minutes, with a rebuild inside them. UNVERIFIED until deploy.
+
+## Architecture touched
+
+- `orion/dig/body_map.py`: the child process, one rebuild at a time, one importer scan at a time
+- `services/orion-durable-runs`: `app/main.py`, `app/relief_store.py`, new `app/loop_stall.py`
+- `services/orion-hub`: `scripts/orion_day_order.py`, `scripts/session_roundup_loop.py`
 
 ## Schema / bus / API changes
 
-None.
+None. `GET /body-map-preview/<pr>` keeps its shape.
 
 ## Env/config changes
 
@@ -52,17 +67,46 @@ None.
 ## Tests run
 
 ```text
-None: this is a design page. The measurements behind it are in the page.
+orion/dig/tests/test_body_map_child.py + test_body_map_paths.py: 16 passed
+orion/self_monitor: 207 passed
+orion-durable-runs, whole tests folder (run by the reviewer on the first build): 1602 passed, 297 skipped
+orion-durable-runs, loop and preview tests on the final code: 19 passed
+orion-hub, round-up + review-ask + client tests: 152 passed, 91 skipped (Postgres half, run in CI)
+Old main.py and relief_store.py with the new tests: both loop tests fail, as they should
 ```
+
+`orion/dig/tests` as a whole did not finish here in 10 minutes on a loaded host, so I stopped it. It passed in CI on the first build.
+
+## Evals run
+
+None. Nothing Orion says or chooses changes, only when the work runs.
+
+## Review findings fixed
+
+- Finding: the longer wait would hold Juniper's chat reply for up to 240 s when she asks for a review.
+  - Fix: that path waits 30 s at most. Other rounds share one 240 s wait.
+  - Evidence: `test_her_chat_ask_does_not_wait_for_a_cold_body_map`, `test_one_rounds_threads_share_one_wait_for_body_maps`
+- Finding: a rebuild could run to 300 s, past Hub's 240.
+  - Fix: killed at 200 s.
+  - Evidence: `_REBUILD_LIMIT_SEC`
+- Finding: callers that waited together each ran the 7 to 9 s importer scan.
+  - Fix: one scan at a time.
+  - Evidence: `test_callers_that_waited_together_share_one_importer_scan`
+- Finding: the stall log blamed the loop when another thread was busy.
+  - Fix: it logs the loop thread's own CPU too.
+  - Evidence: `test_a_blocking_call_beside_a_busy_thread_does_not_blame_the_loop`
+- Finding: no test sent a real atlas through the child.
+  - Fix: added.
+  - Evidence: `test_a_real_atlas_comes_back_whole`
 
 ## Restart required
 
 ```text
-No restart required for the design page. The code will need orion-durable-runs and orion-hub restarted, with Juniper's yes.
+orion-durable-runs and orion-hub, with Juniper's yes.
 ```
 
 ## Risks / concerns
 
 - Severity: low
-- Concern: the child process uses about 2 GB for about 80 seconds.
-- Mitigation: one at a time, killed at 300 s, and the memory is returned when it exits. The host had 286 GB available.
+- Concern: the child uses up to about 2 GB for 75 to 120 seconds.
+- Mitigation: one at a time, killed at 200 s, and the memory goes back when it exits. The host had 286 GB available.

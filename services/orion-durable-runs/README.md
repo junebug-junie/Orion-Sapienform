@@ -551,12 +551,14 @@ thread, freezes all of them.
 
 - **Body map** (`GET /body-map-preview/<pr>` and the review-brief writer): `orion/dig/body_map.py` rebuilds the live
   atlas in a spawned child process, about 75-120 s and up to 2 GB, then the child exits. One rebuild at a time; later
-  callers wait for it and get the same answer. Kept 10 minutes. A child that dies, or passes 300 s and is killed, reads
-  as `atlas_unavailable`. There is no fallback to a thread. Hub waits 240 s for this route.
+  callers wait for it and get the same answer. Kept 10 minutes. A child that dies, or passes 200 s and is killed, reads
+  as `atlas_unavailable`. There is no fallback to a thread. Hub waits up to 240 s per round-up for its maps, and 30 s
+  when Juniper asked for the review in chat, because her reply waits on it.
 - **Self-monitor**: `build_state` runs in a thread. **Relief learner**: rows are decoded 200 at a time.
-- **Stall log** (`app/loop_stall.py`): one `event_loop_stalled held_sec= gc_sec= cpu_sec=` line each time the loop is
-  held for over 1 s. `gc_sec` near `held_sec`: garbage collection. `cpu_sec` near it with little gc: something computed
-  on the loop. Both small: a blocking call, or the host gave the process no CPU.
+- **Stall log** (`app/loop_stall.py`): one `event_loop_stalled held_sec= gc_sec= loop_cpu_sec= process_cpu_sec=` line each
+  time the loop is held for over 1 s. `gc_sec` near `held_sec`: garbage collection. `loop_cpu_sec` near it with little
+  gc: something computed on the loop. Only `process_cpu_sec` large: another thread was busy. All small: a blocking
+  call, or the host gave the process no CPU.
 
 ### The day dream: night tick + `dream.day` (2026-11-18, Patch 2a)
 

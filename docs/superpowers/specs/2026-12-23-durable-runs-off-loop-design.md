@@ -1,6 +1,6 @@
 # Keep slow work off the durable-runs main loop
 
-Status: BUILT on this branch for issue #5219, not live. All five parts are in pull request #5837. One bullet changed while building: the service does not kill a running child when it stops (see part 1).
+Status: BUILT on this branch for issue #5219, not live. All five parts are in pull request #5837. Changed while building: the service does not kill a running child when it stops (part 1), a rebuild is killed at 200 s and not 300 (part 1), and Hub's wait is per round, with a short one for Juniper's own ask (part 4).
 
 ## Arsonist summary
 
@@ -65,7 +65,7 @@ No schema, bus channel, table or env key changes. `GET /body-map-preview/{pr}` k
 - A cache miss starts one spawned child, with garbage collection off. The child builds the map, returns it, and exits, so its 2 GB goes back to the host.
 - One rebuild at a time. A second caller waits for the one that is running and gets the same answer, including a failure.
 - The 10-minute cache stays in the parent. A failure is still not cached.
-- A rebuild that passes 300 s is killed. A killed or crashed child reads as "map unavailable", which callers already handle and tell Orion. It does not fall back to a thread: that would bring the freeze back.
+- A rebuild that passes 200 s is killed. That is below Hub's wait, so Hub hears "unavailable" and does not walk away from a map that was about to arrive. A killed or crashed child reads as "map unavailable", which callers already handle and tell Orion. It does not fall back to a thread: that would bring the freeze back.
 - The service does **not** kill a running child when it stops. The first version of this page said it would. That would give the brief writer a "map unavailable" answer in the middle of a shutdown, and it would save that brief for good. Left alone, the container's end takes the child with it, and the brief's run resumes after boot with a real map. That is what happens to a rebuild today.
 - The organ-id ledger is still written, now by the child, under the file lock it already uses.
 
@@ -73,9 +73,13 @@ No schema, bus channel, table or env key changes. `GET /body-map-preview/{pr}` k
 
 **3. The relief read unpacks 200 rows at a time** and lets the loop run between batches. Same rows, same order, same transaction.
 
-**4. Hub waits 240 s for a body map, not 90.** `BODY_MAP_PREVIEW_TIMEOUT_SEC` in `orion_day_order.py`. Without this, a rebuild that runs a little slow still leaves Orion without a map. The cost: a round-up that meets a cold map can start up to 2.5 minutes later than it does now.
+**4. Hub waits 240 s for a body map, not 90.** `BODY_MAP_PREVIEW_TIMEOUT_SEC` in `orion_day_order.py`. Without this, a rebuild that runs a little slow still leaves Orion without a map. The 240 s is for one round, all its pull requests together. Before, each pull request had its own 90 s, and with every request failing a round of five could wait 7.5 minutes for nothing.
 
-**5. The service logs its own freezes.** When the loop is held for over 1 s, it writes one line, `event_loop_stalled`, with how long, how much of that was garbage collection, and how much was this process's own CPU. The last investigation needed a sampler attached at the right minute and missed the main cause. The line cannot name the function. It gives the time, and says whether to look for a memory cause, a calculation on the loop, or a blocking call.
+The cost: the round holds Hub's round-up lock while it waits. A round that meets a cold map starts 1.5 to 2 minutes later than a warm one, 4 at most, and no finished round is applied meanwhile. If Juniper asks for a review in chat at that moment, her reply waits for the lock too.
+
+When Juniper herself asks for a review in chat, her reply waits on the same step, so that round waits 30 s at most (it was 90). If the map is cold, that review goes without it. The rebuild carries on, so the next round has it.
+
+**5. The service logs its own freezes.** When the loop is held for over 1 s, it writes one line, `event_loop_stalled`, with how long, how much of that was garbage collection, and how much CPU the loop's own thread and the whole process used. The last investigation needed a sampler attached at the right minute and missed the main cause. The line cannot name the function. It gives the time, and says whether to look for a memory cause, a calculation on the loop, or a blocking call.
 
 ### Rejected
 
@@ -90,7 +94,7 @@ No schema, bus channel, table or env key changes. `GET /body-map-preview/{pr}` k
 - `services/orion-durable-runs/app/main.py`: `build_state` in a thread, start the stall log
 - `services/orion-durable-runs/app/relief_store.py`: batches
 - `services/orion-durable-runs/app/loop_stall.py`: new, the stall log
-- `services/orion-hub/scripts/orion_day_order.py`: the wait
+- `services/orion-hub/scripts/orion_day_order.py` and `session_roundup_loop.py`: the wait
 - tests for each, and the service README
 
 About 10 files. PR #5762 also edits the service README, so expect a small merge there.

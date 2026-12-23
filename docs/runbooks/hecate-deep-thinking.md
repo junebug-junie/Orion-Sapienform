@@ -349,8 +349,18 @@ Verify the original deep profile is confirmed before releasing the hold.
 test runs and decision rules are in
 `docs/superpowers/specs/2026-12-23-lapilli-tinfield-hecate-2x-3x-v100-design.md`.
 
-Before the window, make sure vLLM can come back as it is now: the image on hecate must hold the DFlash2 drafter.
-This prints `dflash` when it does:
+Before the window, make sure vLLM can come back as it is now. The live container reads its DFlash2 drafter from a file
+mounted by hand, and the image `deep-1cat-1.5.3` does not hold it, so recreating the container from that image returns
+the slow version. `orion-vllm-host:deep-1cat-1.5.3-dflash` was built on hecate on 2026-12-23 from main `4957ff0dee`:
+same Python packages as the live container, and it builds the same vLLM command line, drafter included. It has not
+served a request yet. Before stopping vLLM, give it the name the compose file uses, and keep the old image:
+
+```bash
+docker tag orion-vllm-host:deep-1cat-1.5.3 orion-vllm-host:deep-1cat-1.5.3-nodraft
+docker tag orion-vllm-host:deep-1cat-1.5.3-dflash orion-vllm-host:deep-1cat-1.5.3
+```
+
+The running container keeps its own image until it is recreated. This prints `dflash` once the swap is done:
 
 ```bash
 docker run --rm --entrypoint python3 orion-vllm-host:deep-1cat-1.5.3 -c "import yaml; print(yaml.safe_load(open('/app/config/llm_profiles.yaml'))['profiles']['deep.thinker.v1']['vllm'].get('speculative_config', {}).get('method'))"

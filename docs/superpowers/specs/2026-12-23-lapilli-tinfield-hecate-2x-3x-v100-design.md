@@ -188,7 +188,7 @@ For each run record: writing speed, time to first word at 8K, 32K, 132K and 245K
 
 1. The pack has the exact size above and verifies.
 2. `--gpu-plan` accepts the config. This checks card selection only; it does not catch a bad `peer-exclusive`.
-3. **vLLM can come back as it is now. Today it would not.** The live container gets its DFlash2 drafter from a file mounted by hand (`.orion/hecate-dflash-profiles.yaml` on hecate). The image `deep-1cat-1.5.3` has no drafter in its built-in profile (checked 2026-12-23), and the compose file that mounted it is no longer on main. Recreating the container the documented way would return the slow version (38-48 tokens/s). Fix first: rebuild the image from current main, keep the old one under another tag, and check that the new image's profile has `method: dflash` under `deep.thinker.v1`.
+3. **vLLM can come back as it is now. Today it would not.** The live container gets its DFlash2 drafter from a file mounted by hand (`.orion/hecate-dflash-profiles.yaml` on hecate). The image `deep-1cat-1.5.3` has no drafter in its built-in profile (checked 2026-12-23), and the compose file that mounted it is no longer on main. Recreating the container the documented way would return the slow version (38-48 tokens/s). Fix first: rebuild the image from current main, keep the old one under another tag, and check that the new image's profile has `method: dflash` under `deep.thinker.v1`. **Built 2026-12-23** as `deep-1cat-1.5.3-dflash`: same packages and same vLLM command line as the live container. The name swap (runbook) is still to do.
 4. Juniper has said yes to that window. It takes the deep thinker lane down until rollback.
 
 **Two cards work**

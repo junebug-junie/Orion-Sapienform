@@ -1,0 +1,136 @@
+## Why this exists
+
+Hecate's two graphics cards can only run the 27B deep thinker today, and nobody can test whether a stronger model would do the work better. Tinfield-1 is tuned for terminal work and long software tasks. It needs an engine, Lapilli, that Orion's pool and gateway do not know. This adds the engine as a challenger that can be tried in a test window.
+
+## The broader arc
+
+Hecate's deep reasoning lane (`docs/runbooks/hecate-deep-thinking.md`): the best slow, long-context model that two (soon three) V100s can hold. The design for this part is `docs/superpowers/specs/2026-12-23-lapilli-tinfield-hecate-2x-3x-v100-design.md`. This is its Patch 1, two cards.
+
+## What came before
+
+- PR #3359 added the last challenger, Strata, with its own compose file, start script and private pool config. This copies that pattern.
+- PR #3361 made the 27B with its DFlash2 drafter the live deep thinker. That is the model Tinfield has to beat.
+- PR #5176 made a deep thinker turn run entirely on hecate, so that lane now carries whole turns.
+
+## Related tickets
+
+No ticket asks for this. Juniper asked for it directly on 2026-12-23.
+
+## What this changes
+
+Juniper, or a coding session she approves, can start Tinfield-1 on hecate in place of the 27B for a test and go back afterwards. Until someone does, nothing about Orion's answers changes.
+
+## What this does not do
+
+- It does not make Tinfield the default. The gateway still refuses `deep.thinker.v1` for any engine but the 27B, on purpose. Promotion is a later patch.
+- It does not stop vLLM or start Lapilli. Lapilli has not served one request on hecate: speed and quality there are **UNVERIFIED**.
+- It does not cover the third card.
+
+## Summary
+
+- New engine kind `lapilli` in the GPU pool, the gateway and the announcer.
+- New `services/orion-lapilli-host`: compose file, two engine configs, a start script that refuses to run beside vLLM or Strata, an image build script, and a model pack builder that checks every hash.
+- vLLM's and Strata's start scripts refuse to run beside Lapilli.
+- One challenger profile, marked UNVERIFIED.
+- Bus calls send Lapilli the JSON schema in the only form it reads. It holds its output to the schema, so its answers are not repaired as Strata's are.
+- Runbook steps for the test window, and for getting the current vLLM back.
+
+## Outcome moved
+
+A Tinfield test on hecate goes from impossible to one approved window. It also closes a rollback trap: recreating the live vLLM container the documented way would have returned the version without its drafter (38-48 tokens/s instead of 104-190).
+
+## Current architecture
+
+Gateway -> lane door on 8021 -> engine on `127.0.0.1:18021`. The pool learns what runs from an announcement and the engine's own `/props`. It knew `llamacpp`, `vllm` and `strata`.
+
+## Architecture touched
+
+GPU pool config and discovery, gateway request shaping, the announce-only mode of `orion-llamacpp-host`, hecate's start scripts, and a new compose service that starts only by hand.
+
+## Files changed
+
+- `services/orion-lapilli-host/`: the new service
+- `orion/gpu_pool/config.py`, `orion/gpu_pool/discovery.py`: the engine kind
+- `services/orion-llm-gateway/app/`: `llm_backend.py`, `profiles.py`, `structured_output.py`, `passthrough_proxy.py`
+- `services/orion-llamacpp-host/`: announcer settings, and Strata's start script
+- `services/orion-vllm-host/`: `hecate-deep.sh`, `stage_pool.py`, `sample_engine.py`
+- `config/llm_profiles.yaml`: the challenger profile
+- `docs/runbooks/hecate-deep-thinking.md`, the design spec, one CI step
+
+## Schema / bus / API changes
+
+- Added: `lapilli` as a backend value in the pool config, model profiles and announcer
+- Removed: none
+- Renamed: none
+- Behavior changed: none for the existing engines
+- Compatibility notes: no bus channel or message schema changed
+
+## Env/config changes
+
+- Added keys: `PROJECT` in `services/orion-lapilli-host/.env_example` (new service, nothing secret)
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: yes
+- local `.env` synced: created on the primary checkout from the template; `--check` exits 0
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+First commit, full suites: 866 pool + lapilli + compose, 772 gateway, 16 announcer, 57 vllm, 259 gpu-pool service (15 skipped): passed
+After the review fixes, touched suites only: 21 lapilli, 11 gateway image tests, 58 vllm, 48 lane door: passed
+```
+
+The three start-script fixes were broken on purpose, and the tests failed each time.
+
+## Evals run
+
+None yet. The evals are runs A and B of the spec. They need vLLM stopped, which needs Juniper's yes.
+
+## Docker/build/smoke checks
+
+- vLLM rollback image `orion-vllm-host:deep-1cat-1.5.3-dflash`, built on hecate from main `4957ff0dee`: its profile has `method: dflash`, `pip freeze` equals the live container's, and with the live container's settings it builds the same vLLM command byte for byte. It has not served a request.
+- @@JOBS@@
+
+## Review findings fixed
+
+- Finding: a missing `.env` broke every command of the new start script.
+  - Fix: the script copies the template.
+  - Evidence: test, red when undone.
+- Finding: stopping vLLM's stack while Lapilli runs would close the lane door they share.
+  - Fix: the door stays open while Lapilli is the live engine.
+  - Evidence: test, red when undone.
+- Finding: a full-size download with wrong bytes could never recover.
+  - Fix: it is deleted and downloaded once more.
+  - Evidence: test.
+- Finding: the README convert step needed a folder it did not make.
+  - Fix: `mkdir` added.
+- Finding: the image build could tag source that is not the pinned commit.
+  - Fix: it refuses unless the source is a clean checkout of that commit.
+- Finding: docs and the engine sampler did not cover Lapilli.
+  - Fix: both do now.
+  - Evidence: sampler test.
+
+## Restart required
+
+The new service starts only by hand. The usual pull rebuilds what shares the changed files (from `scripts/rebuild_affected_services.py --plan`):
+
+```text
+athena: orion-cortex-exec, orion-gpu-pool, orion-harness-governor, orion-llm-gateway, orion-mesh-guardian, orion-sql-writer, orion-durable-runs, orion-hub
+circe:  orion-ai-town, orion-gpu-lane-controller (llamacpp hosts are not on its rebuild list)
+hecate: pulled by hand only; do not run its generic rebuild
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: the first test window takes the deep thinker lane down, and the rollback image has not served a request.
+- Mitigation: the old image stays on hecate under its own tag. The window needs its own yes from Juniper.
+
+- Severity: low
+- Concern: Lapilli is young software from one author, and its published speeds are not ours.
+- Mitigation: pinned commit, hash-checked model, challenger only.
+
+## PR link
+
+Not opened yet.

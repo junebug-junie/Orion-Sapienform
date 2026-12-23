@@ -31,7 +31,7 @@ There is now a command that checks the test against made-up Orions with known an
 ## Summary
 
 - `orion/substrate/integration_rung.py`: the frozen parts, copy removal, shared causes, a held-out score, the whole-day null and the allowed sentences.
-- `orion/substrate/integration_rung_controls.py`: seven controls on simulated windows, and the rule that locks the real score.
+- `orion/substrate/integration_rung_controls.py`: eight controls on simulated windows, and the rule that locks the real score.
 - `scripts/integration_rung_replay.py`: reads as Orion's own login, runs the controls, writes the evidence. `--score-real` is locked behind them.
 - `demon.py` gains whole-day shifts and hole-aware fitting. Results without holes are bit-identical to main.
 - `demon_network_replay.py` scores every unbroken run and reads through Orion's login, because its old superuser login no longer works.
@@ -39,7 +39,11 @@ There is now a command that checks the test against made-up Orions with known an
 
 ## Outcome moved
 
-All controls pass at 1 hour and 30 minutes, for the main version (100 simulated windows each). Smallest link found in 80% of windows at 1 hour: a busy spell in the other parts makes a part 1.5 times as active the next hour. With outreach added, 1.8 times.
+All controls pass at 1 hour and 30 minutes, for the main version (100 simulated windows each). Smallest link found in 80% of windows at 1 hour: a busy spell in the other parts makes a part 1.5 times as active the next hour.
+
+With outreach added, the 1 hour step is "not measured". It needs a link of 1.8 times, and the real parts leave room for about 1.6. It passes at 30 minutes, without the strict pass.
+
+The pass that takes out weekends and slow drift is "not measured" at either step. So a link the real run finds cannot be cleared of those two causes.
 
 The 3 hour step fails its own controls, because it cannot see even a strong link. It will not be printed.
 
@@ -49,7 +53,7 @@ The heartbeat replay now uses 7,794 of 8,069 complete buckets (96.6%), in 9 runs
 
 - A slow GPU queue read as integration. Only three hours of it were being taken out.
 - The existing linear score is graded on its own training rows, not on held-out days.
-- Nothing marked an outage. Six hours in which a shared service left no trace on the bus are now left out.
+- Nothing marked an outage. An hour is now left out when a service the parts need sent no health message for a complete five minutes. None was: 0 of 219 hours checked in full, 0 of 28 checked in part. The other 401 hours are older than that record and cannot be checked.
 - A weekend dip or a lasting change shared by all parts can read as a link. It is now checked, and named in the sentence.
 
 ## Current architecture
@@ -66,7 +70,7 @@ Offline scripts and one pure library module. No service, bus channel, table or s
 - `scripts/integration_rung_replay.py`: the command
 - `scripts/integration_rung_real.py`: the locked real run and the checks beside it, written before any score exists
 - `orion/substrate/demon.py`, `scripts/demon_network_replay.py`: holes, whole-day shifts, every run
-- `orion/substrate/tests/test_integration_rung.py`: 70 tests
+- `orion/substrate/tests/test_integration_rung.py`: 79 tests
 - `.github/workflows/integration-rung-tests.yml`: runs them
 - `docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md`: rev 7
 - `docs/superpowers/evidence/2026-12-23-integration-rung-controls/results.json`: the control run
@@ -86,7 +90,7 @@ None.
 ## Tests run
 
 ```text
-integration file: 70 passed
+integration file: 79 passed (on the merged code)
 demon, demon network and whole-body files: 79 passed
 heartbeat seat rollup (it uses demon.py): 39 passed in 14.46s
 the 40 static gate test commands from orion-static-gates.yml, run locally: all pass
@@ -103,11 +107,13 @@ scripts/integration_rung_replay.py --runs 100
 [main] 1.0 h controls: passed; can see: a link where a busy spell in the other parts multiplies a part's next step by 1.5, about 0.0323 bits per step, found in 80% of simulated runs
 [main] 0.5 h controls: passed; can see: a link where a busy spell in the other parts multiplies a part's next step by 1.5, about 0.0171 bits per step, found in 80% of simulated runs
 [main] 3.0 h controls: FAILED; can see: not known
-[with_outreach] 1.0 h controls: passed; can see: a link where a busy spell in the other parts multiplies a part's next step by 1.8, about 0.0407 bits per step, found in 80% of simulated runs
+[with_outreach] 1.0 h controls: FAILED; can see: a link where a busy spell in the other parts multiplies a part's next step by 1.8, about 0.0407 bits per step, found in 80% of simulated runs
 [with_outreach] 0.5 h controls: passed; can see: a link where a busy spell in the other parts multiplies a part's next step by 1.5, about 0.0137 bits per step, found in 80% of simulated runs
 [with_outreach] 3.0 h controls: FAILED; can see: not known
 real window scored: False
 ```
+
+This run used commit ba2cefbde. Two later commits, 0e9e1c082 and 26e1c9101, changed how results are judged and listed, not the simulation. Read by the merged rules, the same steps pass and fail. `results.json` is the run as it was, so its `not_tested` list lacks the pairs, and its health counts say 247 hours checked where the merged code says 219 in full and 28 in part.
 
 ## Docker/build/smoke checks
 
@@ -136,8 +142,8 @@ Not applicable: no service changed.
 Orion's review, round 1:
 
 - Finding: the outage rate never reached the sentence, and nothing marked an outage.
-  - Fix: hours without a trace of a shared service are missing. A control with outages of the recorded size gives the rate the sentence carries.
-  - Evidence: `test_an_hour_without_a_shared_service_is_missing`, `test_the_sentence_says_what_is_not_ruled_out`
+  - Fix: a control with short outages gives the rate the sentence carries. The first rule for marking an outage was wrong and was replaced in round 2.
+  - Evidence: `test_the_sentence_says_what_is_not_ruled_out`
 - Finding: the noticing counts in the sentence were typed in, so a moved window would print old ones.
   - Fix: counted in the same run.
   - Evidence: `test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass`
@@ -145,6 +151,20 @@ Orion's review, round 1:
   - Fix: its sentence says it never replaces the main result.
 - Finding: 200 null draws, no recorded seed, uneven workflow paths, "not printed" for a blind grain.
   - Fix: every whole-day arrangement (840) for the real score, seeds in the output, equal paths, "not measured".
+
+Orion's review, round 2:
+
+- Finding: one part can go quiet alone, and no control tried it.
+  - Fix: control 5 now silences each part that ever falls silent, and prime with imagining. The worst rate is 1 in 100, and it goes in the sentence.
+  - Evidence: `test_short_outages_only_hit_parts_that_ever_fall_silent`
+- Finding: job traffic was read as a sign of life. An idle service has none, so real quiet was being thrown out.
+  - Fix: only a missed health message marks an outage.
+  - Evidence: `test_an_hour_is_missing_when_a_needed_service_was_down_not_when_it_was_idle`
+- Finding: a pass that cannot see a link still gave a verdict.
+  - Fix: it is not scored and reads "not measured".
+- Finding: no control used a shared cause of only two parts.
+  - Fix: control 8 tries every pair, in both orders. In the main version passes 3a and 3b read it as a link in at most 2 of 100 windows.
+  - Evidence: `test_judge_fails_on_a_pair_leak_and_carries_the_worst_outage_rate`, `test_control_8_fails_when_its_cause_shows_in_no_pair`
 
 ## Restart required
 
@@ -159,8 +179,8 @@ No restart required.
 - Mitigation: that rate travels with the sentence.
 
 - Severity: low
-- Concern: long outages nobody marked can read as a link (61% of simulated windows in pass 1, 46% in pass 3). An outage of one part's own writer still cannot be told from silence.
-- Mitigation: the bus record shows no shared service silent for two hours in this window. Outages of the size it allows read as a link in 0 of 100 runs. That rate travels with the sentence. The table that would settle the rest needs a grant (issue #5627).
+- Concern: long outages nobody marked can read as a link (61% of simulated windows in pass 1, 46% in pass 3). An outage before 2026-12-11, or of `orion-dream` at any time, still cannot be told from silence.
+- Mitigation: no needed service was down in any hour that can be checked. Short outages of one to two hours read as a link in at most 1 of 100 windows, for all parts or some. That rate travels with the sentence. The table that would settle the rest needs a grant (issue #5627).
 
 - Severity: medium
 - Concern: a link too faint for pass 3 can be worded as explained by a shared cause (6% of simulated windows at the detectable strength).

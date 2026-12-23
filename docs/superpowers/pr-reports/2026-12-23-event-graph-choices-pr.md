@@ -1,6 +1,6 @@
 ## Why this exists
 
-A builder that joins Orion's memories into events could mix two stories into one, and the test that should catch that never tried it. Five questions about what counts as passing were open, and Juniper answered all five on 2026-12-23. This puts her answers into the test.
+A builder that joins Orion's memories into events could mix two stories into one, and the test that should catch that never tried it. Five questions about what counts as passing were open, and Juniper answered all five on 2026-12-23. Two more came up in review, and she answered those the same day. This puts her answers into the test.
 
 ## The broader arc
 
@@ -31,11 +31,13 @@ Juniper can start on the ten stories after this merges, because no step waits fo
 - **An event made in the story that has none fails the test.** In the other stories, a detail Juniper left out that lands in an event is only reported.
 - **Wrong times are only reported.**
 - **Causes before drafts.** On the two "group first" stories Juniper writes down causes and meanings, or ticks that she sees none, before a draft is made. The result says how many causes only appeared after the draft, and how many of those the draft had. This decides nothing.
-- **Events from other stories.** Each chat is offered up to 3 events that the same builder made from the tuning stories. Joining one counts as a blend, and so does a sentence that rests on a link of one. The limit is 0. Any other new link to one is a wrong link.
+- **Events from other stories.** Each chat is offered up to 3 events that the same builder made from the tuning stories. Joining one counts as a blend, and so does a sentence that rests on a link of one. The limit is 0.
+- **One false cause or meaning drawn to another story's event fails the test.** It counts in the same row, with the same limit of 0. Any other new link to one is a wrong link.
 - **Joins are counted twice.** The builder's code counts what it took from other stories, and the scorer counts again from the graph as it was before. If they disagree there is no result.
 - **The report also says** how many events each story was offered, how many other links were drawn to another story, and a hash of the model seat's settings.
 - **Before she locks,** the page lists tuning stories that share a person or a place with another story, because they could be the same event.
 - **A builder changed after a pass** needs six new stories and has two tries. If both fail, the builder that passed stays.
+- **Other settings of the model server are another builder.** The builder's hash now covers its profile in `config/llm_profiles.yaml` and the defaults file named there. So a pass does not cover changed settings, and a run is never half one and half the other. CI runs the check when either file changes.
 - **One addition Juniper did not choose:** the tuning stories are offered other stories' events too, each from the tuning stories before it. A wrong join then shows before it costs one of the two held-out tries.
 
 ## Outcome moved
@@ -60,6 +62,7 @@ Only `orion/memory/events/` and its one script. No service imports it.
 - `orion/memory/events/checks.py`: a small event that is dropped leaves nothing in the account of the event around it
 - `orion/memory/events/evals/story_page_browser.py` and `orion/memory/events/tests/`: the checks
 - `scripts/event_graph_story_test.py`: says plainly which stories wait for Juniper
+- `.github/workflows/orion-memory-episode-tests.yml`: also runs when the builder's model settings change
 - `orion/memory/README.md` and the spec: the same rules in words
 
 ## Schema / bus / API changes
@@ -74,8 +77,8 @@ None.
 ## Tests run
 
 ```text
-pytest orion/memory/events      289 passed, 1 skipped (needs a test database)
-pytest the rest of orion/memory 3485 passed, 55 skipped
+pytest orion/memory/events      293 passed, 1 skipped (needs a test database)
+pytest the rest of orion/memory 3485 passed, 55 skipped (before the last two choices, which touch only events/)
 2,000 rounds of random answers  11,167 chats with outside events, 6,699 joins: the two counts never disagreed
 ```
 
@@ -126,8 +129,8 @@ A second subagent reviewed all fixes up to that point:
   - Fix: titles are settled first, so no sentence can cite a dropped event's details.
   - Evidence: `test_a_small_event_that_is_dropped_leaves_nothing_in_the_account_of_the_event_around_it`
 - Finding: a run carried on under other seat settings reported only the first.
-  - Fix: both are reported.
-  - Evidence: `test_a_run_carried_on_under_other_seat_settings_reports_both`
+  - Fix: settings are part of the builder now, so a run cannot be carried on under others.
+  - Evidence: `test_other_settings_of_the_model_server_are_another_builder`
 
 Orion's second review, seven questions:
 
@@ -169,17 +172,14 @@ No restart required.
   - Concern: the other stories' events are chosen to be tempting. Those that share a person or place with the chat come first, but with four tuning stories there may be none.
   - Mitigation: the result says how many were offered, not how tempting they were.
 - Severity: low
-  - Concern: CI does not fail when the seat's settings change after a pass.
-  - Mitigation: their hash is in the report, and the spec has Patch 2 compare it before the shadow period. It shows what the repo says, not what a running server loaded.
+  - Concern: the settings that count are the ones in the repo. A new engine version, or a server that was not restarted, does not make another builder by itself.
+  - Mitigation: what the running server said is in the report, and the spec has Patch 2 compare it before the shadow period.
+- Severity: low
+  - Concern: once the event tables exist, a change to the agent lane's settings for any reason fails CI until the builder has passed again on six new stories.
+  - Mitigation: none, this is what the choice means. The profile's name for display and its notes do not count.
 - Severity: medium
   - Concern: the model server reports its settings, its engine and the name of its model file, but no size or hash. A new file under the same name does not show.
   - Mitigation: by hand. The README asks for a `sha256sum` of the model's files before the tuning run and after the held-out run.
-- Severity: medium
-  - Concern: one false cause drawn to another story's event is a wrong link, and need not fail the test. Orion thinks it should.
-  - Mitigation: it is on each story's line in the report. Whether it fails is Juniper's choice, before the six are locked.
-- Severity: low
-  - Concern: a settings change after a pass does not end the pass, and the same builder may not run again.
-  - Mitigation: whether it counts as a changed builder is Juniper's choice, before anyone changes them. Nothing has passed yet.
 - UNVERIFIED: the model seat's check under a real GPU lease. No real model has been run.
 
 ## PR link

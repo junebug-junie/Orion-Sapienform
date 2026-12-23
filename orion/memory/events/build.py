@@ -7,6 +7,7 @@ model. Nothing here writes to a database.
 from __future__ import annotations
 
 import hashlib
+import json
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import timedelta
@@ -32,6 +33,7 @@ from orion.schemas.memory_event import (
 # three near-copies agreeing would prove nothing.
 TEMPERATURES = (0.2, 0.7, 0.7)
 MAX_TOKENS = 8192
+REPO = Path(__file__).resolve().parents[3]
 # Here, so that builder_sha covers them: another model, seat or options are another builder.
 BUILDER_MODEL = "qwen3.8-flash-next-iq3_s"   # name and quant, as the lane answers: ``model_id`` in config/llm_profiles.yaml
 BUILDER_LANE = "agent"                       # gpu1, the only seat the distiller's own route (memory_distill) may use
@@ -91,9 +93,20 @@ class StoryBuild:
         return sum((c.dropped for c in self.conversations), Counter())
 
 
+def seat_config_sha() -> str:
+    """What this repo says the builder's seat runs with: its profile, and the server defaults that profile names. It says
+    nothing about the model's weights, the engine's version, or a server that was not restarted since."""
+    import yaml
+
+    profile = yaml.safe_load((REPO / "config" / "llm_profiles.yaml").read_text(encoding="utf-8"))["profiles"][BUILDER_PROFILE]
+    said = {k: v for k, v in profile.items() if k not in ("display_name", "notes")}
+    return hashlib.sha256(json.dumps(said, sort_keys=True).encode("utf-8") + (REPO / profile["strata"]["defaults"]).read_bytes()).hexdigest()
+
+
 def builder_sha() -> str:
-    """The prompt, the model and the code that decides what is kept. The stop rule allows changing these once."""
-    digest = hashlib.sha256()
+    """The prompt, the model, its server's settings and the code that decides what is kept. The stop rule allows changing
+    these once. Other settings are another builder, so a pass does not cover them (Juniper, 2026-12-23)."""
+    digest = hashlib.sha256(seat_config_sha().encode("ascii"))
     for path in (prompt.PROMPT_PATH, *(Path(m.__file__) for m in (prompt, checks, contracts)), Path(__file__)):
         digest.update(path.read_bytes())
     return digest.hexdigest()
@@ -273,4 +286,4 @@ def build_story(story: StoryInputV1, ask: Ask, *, votes: int = VOTES, others: Ou
 
 
 __all__ = ["Ask", "BUILDER_LANE", "BUILDER_PROFILE", "ConversationBuild", "MAX_TOKENS", "Reply", "StoryBuild", "build_conversation", "build_story",
-           "builder_sha", "candidates_for", "merge", "prompt_sha"]
+           "builder_sha", "candidates_for", "merge", "prompt_sha", "seat_config_sha"]

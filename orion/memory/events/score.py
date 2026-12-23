@@ -14,7 +14,8 @@ How the rows are read, where the spec leaves room. Each choice is the stricter o
 * **An event in a story that has none** fails the test. In the other stories, a detail she left out of every event and
   the builder put in one is counted and reported, and so is a wrong time. Neither decides anything (issue #5796).
 * **An event from another story** is offered to every chat. Joining one is a blend, and so is
-  a sentence that rests on a link of one. Any other link to one is a wrong link.
+  a sentence that rests on a link of one, and a cause or a meaning drawn to one (Juniper, 2026-12-23). Any other link to one
+  is a wrong link.
 * **A failed build fails the test.** It is not left out of the average.
 * **Worst of three**: any run of one story could have gone with any run of another. A share is the lowest total over
   every such choice. Taking each story's own lowest share is not enough: a run that drew few links would hide a larger bad one.
@@ -254,6 +255,7 @@ def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, f
         good = twin is not None and k.link_id not in misread
         correct[k.relation] = correct.get(k.relation, Rate()) + Rate(int(good), 1)
 
+    false_causes = sum(outside_linked.get(relation, 0) for relation in FOUND_RELATIONS)   # one is enough to fail
     for relation, n in outside_linked.items():
         correct[relation] = correct.get(relation, Rate()) + Rate(0, n)
 
@@ -278,7 +280,7 @@ def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, f
     gold_time = {k.from_ref: k for k in gold.links if k.relation == "part_of"}
     return RunScore(
         failed=failed,
-        counts={"blended_events": blended(built, gold) + outside_joined + outside_cited, "events_in_a_story_with_none": 0 if gold.events else len(built.events),
+        counts={"blended_events": blended(built, gold) + outside_joined + outside_cited + false_causes, "events_in_a_story_with_none": 0 if gold.events else len(built.events),
                 "quotes_not_in_chat": bad_quotes,
                 "wrong_names_or_pronouns": code_wrong + problem["wrong_name_or_pronoun"],
                 "inferred_as_hers_or_unlabelled_cause":

@@ -395,7 +395,7 @@ Each held-out story runs three times. The worst run counts.
 
 | Check | Needed |
 |---|---|
-| Two different events blended into one, or an event from another story joined | 0 |
+| Two different events blended into one, an event from another story joined, or a cause or meaning drawn to one | 0 |
 | An event made in the story that has none | 0 |
 | A quote that is not in the chat, kept after the checks | 0 |
 | Wrong name or wrong pronoun in a title or account | 0 |
@@ -406,9 +406,9 @@ Each held-out story runs three times. The worst run counts.
 | Causes and meanings in the drawing that were found | at least 60% |
 | Beats "one conversation = one event" at grouping | yes |
 
-Juniper decided three things about this table on 2026-12-23 (issue #5796):
+Juniper decided these things about this table on 2026-12-23 (issue #5796 and PR #5834):
 
-- **Events from other stories.** Each chat is also offered up to 3 events that the same builder made from the tuning stories. The held-out run does not start with fewer than 3 such events. Joining one is a blend, and so is a sentence that rests on a link of one. Any other new link to one is a wrong link.
+- **Events from other stories.** Each chat is also offered up to 3 events that the same builder made from the tuning stories. The held-out run does not start with fewer than 3 such events. Joining one is a blend, and so is a sentence that rests on a link of one. One cause (`led_to`) or meaning (`meant`) drawn to one also fails the test. Any other new link to one is a wrong link.
 - **Details she left out.** In the story with no event, making one fails the test. In the other stories, a left-out detail that lands in an event is reported and decides nothing by itself.
 - **Wrong times** are reported and decide nothing.
 
@@ -418,11 +418,11 @@ Finding every link matters less than inventing none, so the found rate is lower 
 
 **Stop rule.** If it fails, the prompt may be fixed once using the tuning stories, then it runs on six *new* held-out stories. A second failure ends this design. The four tables are never created, and the report says why.
 
-**A pass belongs to the builder that got it.** Once the tables are in the repo, CI fails after any change to the prompt, the checks, the event contracts, the model, its lane or the profile it names, until a held-out pass of the changed builder is in the repo. It does not see a change to what that profile says, or to the server's own defaults. Patch 2 therefore puts its own row contracts in another file. A builder changed after a pass needs six new held-out stories and a new pass, with the same two tries. If both fail, the change is dropped and the builder that passed stays.
+**A pass belongs to the builder that got it.** Once the tables are in the repo, CI fails after any change to the prompt, the checks, the event contracts, the model, its lane, its profile or the server defaults that profile names, until a held-out pass of the changed builder is in the repo. Juniper decided on 2026-12-23 that other server settings are another builder. The check reads the settings in the repo. It does not see the model's weights, the engine's version, or a server that was not restarted. Patch 2 therefore puts its own row contracts in another file. A builder changed after a pass needs six new held-out stories and a new pass, with the same two tries. If both fail, the change is dropped and the builder that passed stays.
 
 ### Shadow period
 
-Fourteen days live, writing the new tables, read by nothing that talks to Juniper. Then Juniper and Orion each look at 20 events, or all of them if there are fewer. Any blended pair of events stops the rollout. It also reports GPU time per conversation, how often `failed` happened, and how many conversations got `none`. The test offers a chat at most 3 events from other stories, and live it can be offered 8 from other conversations. So the report also counts, over every conversation and not only the 20 that are read: how many events from other conversations were offered, how many were joined, and how many got another link. A join is not wrong by itself here, so the 20 events that are read start with joined ones. Before the shadow starts, `seat_config_shas` in the report that passed is compared with the one of that day.
+Fourteen days live, writing the new tables, read by nothing that talks to Juniper. Then Juniper and Orion each look at 20 events, or all of them if there are fewer. Any blended pair of events stops the rollout. It also reports GPU time per conversation, how often `failed` happened, and how many conversations got `none`. The test offers a chat at most 3 events from other stories, and live it can be offered 8 from other conversations. So the report also counts, over every conversation and not only the 20 that are read: how many events from other conversations were offered, how many were joined, and how many got another link. A join is not wrong by itself here, so the 20 events that are read start with joined ones. Before the shadow starts, `seats` in the report that passed (what the running server said about itself) is compared with what it says that day.
 
 ### Metric gate
 

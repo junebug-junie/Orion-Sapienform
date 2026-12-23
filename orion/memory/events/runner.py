@@ -17,7 +17,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-from orion.memory.events.build import BUILDER_LANE, BUILDER_MODEL, BUILDER_PROFILE, CALL_OPTIONS, MAX_TOKENS, OUTSIDE_OFFERED, Ask, Reply, build_story, builder_sha, prompt_sha
+from orion.memory.events.build import BUILDER_LANE, BUILDER_MODEL, BUILDER_PROFILE, CALL_OPTIONS, MAX_TOKENS, OUTSIDE_OFFERED, Ask, Reply, build_story, builder_sha, prompt_sha, seat_config_sha
 from orion.memory.events.prompt import prompt_version
 from orion.memory.events.score import (
     RUNS_PER_STORY, StoryRuns, cause_difference, draft_difference, grouping_difference, judgement_items, recount_outside, score_run, scorer_sha, verdict)
@@ -61,17 +61,6 @@ def seat_of(lane: Any) -> dict[str, Optional[str]]:
     running = {k: says.get(k) for k in ("default_generation_settings", "chat_template", "model_alias", "build_info")}
     return {"lane": lane.lane, "role": grant.role, "profile": grant.profile_name, "file": _model_name(says.get("model_path")) or "no file named", "engine": str(says.get("build_info") or "no engine named"),
             "running_sha": hashlib.sha256(json.dumps(running, sort_keys=True).encode("utf-8")).hexdigest()}
-
-
-def seat_config_sha() -> str:
-    """What this repo says the builder's seat runs with: its profile, and the server defaults that profile names. It is
-    recorded and not part of the builder's hash, so an unrelated change does not block CI. It says nothing about the
-    model's weights, or about a server that was not restarted since."""
-    import yaml
-
-    profile = yaml.safe_load((REPO / "config" / "llm_profiles.yaml").read_text(encoding="utf-8"))["profiles"][BUILDER_PROFILE]
-    said = {k: v for k, v in profile.items() if k not in ("display_name", "notes")}
-    return hashlib.sha256(json.dumps(said, sort_keys=True).encode("utf-8") + (REPO / profile["strata"]["defaults"]).read_bytes()).hexdigest()
 
 
 def tree_rev() -> str:

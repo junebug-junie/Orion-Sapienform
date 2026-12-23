@@ -116,8 +116,8 @@ def cmd_draft(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> 
 
 def cmd_run(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> int:
     part = args.part.replace("-", "_")
-    permission(inputs, gold, part, builder_sha())   # before waiting for a GPU seat
-    runner.seat_config_sha(), runner.tree_rev()     # and so is a settings file that cannot be read
+    permission(inputs, gold, part, builder_sha())   # before waiting for a GPU seat, and so is a settings file that cannot be read
+    runner.tree_rev()
     with operator_lane_sync(runner.BUILDER_LANE, holder=runner.HOLDER) as lane:
         result = runner.run(inputs, gold, part, runner.leased_ask(lane), seat=runner.seat_of(lane), say=lambda s: print(s, file=sys.stderr, flush=True))
     print(json.dumps(result, indent=1))

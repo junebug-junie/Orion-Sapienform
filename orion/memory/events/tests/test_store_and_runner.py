@@ -858,14 +858,14 @@ def test_joining_an_event_from_another_story_fails_the_test(tmp_path, builder):
 
 
 @pytest.mark.tuning_first
-def test_a_cause_drawn_to_an_event_from_another_story_is_a_wrong_link(tmp_path, builder):
+def test_one_cause_drawn_to_an_event_from_another_story_fails_the_test(tmp_path, builder):
     inputs, gold = ready(tmp_path)
     runner.run(inputs, gold, "tuning", Recorded())
     right = json.loads(json.dumps(Recorded().answers["ferry"]))
     right["links"].append({"key": "k9", "from": "d3", "relation": "led_to", "to": "e1", "basis": "orion_reading"})
     r = runner.run(inputs, gold, "held_out", Recorded({"ferry": json.dumps(right)}))
     rows = {x["check"]: x for x in r["rows"]}
-    assert rows["blended_events"]["got"] == 0 and r["shares"]["led_to"] == {"good": 1, "of": 2} and not rows["led_to_correct"]["ok"]
+    assert rows["blended_events"]["got"] == 1 and not rows["blended_events"]["ok"] and r["shares"]["led_to"] == {"good": 1, "of": 2} and not rows["led_to_correct"]["ok"]
 
 
 @pytest.mark.tuning_first
@@ -1050,10 +1050,19 @@ def test_the_settings_of_the_seat_are_recorded(tmp_path, builder, monkeypatch):
     defaults.parent.mkdir(parents=True)
     for name in ("config/llm_profiles.yaml", "services/orion-llamacpp-host/strata/agent-defaults.json"):
         (tmp_path / "repo" / name).write_bytes((REPO / name).read_bytes())
-    monkeypatch.setattr(runner, "REPO", tmp_path / "repo")
+    monkeypatch.setattr(build_mod, "REPO", tmp_path / "repo")
+    before = build_mod.builder_sha()
     assert runner.seat_config_sha() == sha
     defaults.write_text(defaults.read_text().replace('"top_k": 20', '"top_k": 40'))
-    assert runner.seat_config_sha() != sha
+    assert runner.seat_config_sha() != sha and build_mod.builder_sha() != before   # other settings are another builder
+    changed, profiles = build_mod.builder_sha(), tmp_path / "repo" / "config/llm_profiles.yaml"
+    said = yaml.safe_load(profiles.read_text())
+    said["profiles"][runner.BUILDER_PROFILE]["notes"] = "other words"
+    profiles.write_text(yaml.safe_dump(said))
+    assert build_mod.builder_sha() == changed                                      # a note is not a setting
+    said["profiles"][runner.BUILDER_PROFILE]["strata"]["ctx_size"] = 65536
+    profiles.write_text(yaml.safe_dump(said))
+    assert build_mod.builder_sha() != changed
 
 
 def test_a_file_from_an_older_version_names_the_field_and_no_story_text(tmp_path):
@@ -1081,7 +1090,7 @@ def test_a_small_event_that_is_dropped_leaves_nothing_in_the_account_of_the_even
 
 
 @pytest.mark.tuning_first
-def test_a_run_carried_on_under_other_seat_settings_reports_both(tmp_path, builder, monkeypatch):
+def test_other_settings_of_the_model_server_are_another_builder(tmp_path, monkeypatch):
     inputs, gold = ready(tmp_path)
     calls, model = [], Recorded()
 
@@ -1090,8 +1099,23 @@ def test_a_run_carried_on_under_other_seat_settings_reports_both(tmp_path, build
         if len(calls) > 3:
             raise LaneRecalled("owner waits")
         return model(prompt, temperature)
-    monkeypatch.setattr(runner, "seat_config_sha", lambda: "old")
+
+    def settings(name):
+        monkeypatch.setattr(build_mod, "seat_config_sha", lambda: name)
+        monkeypatch.setattr(runner, "seat_config_sha", lambda: name)
+    settings("old")
     with pytest.raises(LaneRecalled):
         runner.run(inputs, gold, "tuning", recalled)
-    monkeypatch.setattr(runner, "seat_config_sha", lambda: "new")
-    assert runner.run(inputs, gold, "tuning", Recorded())["seat_config_shas"] == ["new", "old"]
+    settings("new")
+    assert runner.run(inputs, gold, "tuning", Recorded())["seat_config_shas"] == ["new"]   # its own run, never half of each
+    calls.clear()
+    with pytest.raises(LaneRecalled):
+        runner.run(inputs, gold, "held_out", recalled)
+    settings("old")
+    with pytest.raises(Refused, match="half done with an earlier version"):
+        runner.run(inputs, gold, "held_out", Recorded())
+    settings("new")
+    assert judge_all(inputs, gold, runner.run(inputs, gold, "held_out", Recorded())["run_id"])["verdict"] == "PASS"
+    settings("newer")
+    with pytest.raises(Refused, match="A changed one needs six new ones"):
+        runner.run(inputs, gold, "held_out", Recorded())

@@ -64,7 +64,7 @@ QUESTION_WORDS = {
 NOTHING_WRONG = "I read this, and nothing in it is wrong"
 ROW_WORDS = {
     "builds_that_failed": "Builds that failed",
-    "blended_events": "Two different events mixed into one",
+    "blended_events": "Two different events mixed into one, or a cause or meaning drawn to another story",
     "events_in_a_story_with_none": "Events made in a story where nothing happened",
     "quotes_not_in_chat": "Quotes that are not in the chat",
     "wrong_names_or_pronouns": "Wrong names or pronouns",

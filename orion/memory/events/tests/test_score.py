@@ -262,6 +262,13 @@ def with_rates(row, *per_story):
     return verdict(out)
 
 
+@pytest.mark.parametrize("relation, fails", [("led_to", 1), ("meant", 1), ("involved", 0), ("at", 0)])
+def test_only_a_cause_or_a_meaning_drawn_to_another_story_is_a_blend(relation, fails):
+    r = score_run(SATURDAY, BUILT["saturday"], GOLD["saturday"], outside_linked={relation: 1})
+    assert r.counts["blended_events"] == fails and r.info["links_to_another_story"] == 1
+    assert r.rates["links_all"].of - r.rates["links_all"].good >= 1   # and it is a wrong link either way
+
+
 @pytest.mark.parametrize("row", ["links_all", "links_without_part_of", "led_to"])
 def test_a_run_that_drew_little_does_not_hide_a_larger_bad_one(row):
     # Story one: a bad large run (15 of 18), and a small one with a lower share (1 of 2). Story two is right.

@@ -1056,9 +1056,14 @@ async def test_run_artifact_stamps_self_report_scope() -> None:
         answer_contract=AnswerContract(),
         utterance_origin="juniper",
         workflow="chat",
+        prime_block_dropped_lines=3,
+        prime_block_dropped_concerns=2,
+        prime_block_cut_concerns=0,
     )
     bus = AsyncMock()
     run = await bus_listener.handle_harness_run_request(bus, req, reply_to="orion:harness:run:result:c-scope")
+    # What Prime's block left out reaches the stored turn record; 0 stays 0, never "unknown".
+    assert (run.prime_block_dropped_lines, run.prime_block_dropped_concerns, run.prime_block_cut_concerns) == (3, 2, 0)
     assert run.self_report_tool_scope is True
     assert run.self_report_allowed_tool_count == len(self_report_allowed_tools())
     artifacts = [call.args[1] for call in bus.publish.await_args_list

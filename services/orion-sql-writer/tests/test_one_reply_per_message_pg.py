@@ -29,7 +29,7 @@ TOWN = {"external_room": {"platform": "aitown"}}
 
 
 def _run(attempt, run_id="chat-c1"):
-    return {"reply_run_id": run_id, "reply_attempt": attempt}
+    return {"reply_run_id": run_id, "reply_attempt": attempt, "reply_turn_id": f"{run_id}-t{attempt}"}
 
 
 @lru_cache(maxsize=1)
@@ -76,7 +76,8 @@ def chat(request, monkeypatch):
 
     worker = _worker()
     engine = create_engine(PG)
-    models = (worker.ChatHistoryLogSQL, worker.AitownChatHistoryLogSQL, worker.ChatMessageSQL)
+    models = (worker.ChatHistoryLogSQL, worker.AitownChatHistoryLogSQL, worker.ChatMessageSQL,
+              worker.ChatReplyRefusalSQL)
     with engine.begin() as conn:
         for model in models:
             conn.execute(text(f'DROP TABLE IF EXISTS "{model.__tablename__}"'))
@@ -94,19 +95,19 @@ def chat(request, monkeypatch):
 
 def test_a_durable_reply_never_replaces_a_live_one(chat):
     assert chat.everything("live reply", LIVE) == [True, True, True]
-    assert chat.everything("late durable reply", _run(1)) == [False, False, False]
+    assert chat.everything("late durable reply", _run(1)) == [None, None, None]
     assert chat.saved() == ("live reply", None, None, ["live reply"])
 
 
 def test_a_live_reply_never_replaces_a_durable_one(chat):
     assert chat.everything("durable reply", _run(1)) == [True, True, True]
-    assert chat.everything("live reply", LIVE) == [False, False, False]
+    assert chat.everything("live reply", LIVE) == [None, None, None]
     assert chat.saved() == ("durable reply", "chat-c1", 1, ["durable reply"])
 
 
 def test_another_run_is_refused(chat):
     chat.everything("durable reply", _run(1))
-    assert chat.everything("other run", _run(9, "chat-other")) == [False, False, False]
+    assert chat.everything("other run", _run(9, "chat-other")) == [None, None, None]
     assert chat.saved() == ("durable reply", "chat-c1", 1, ["durable reply"])
 
 
@@ -115,7 +116,7 @@ def test_a_later_attempt_replaces_its_own_text_and_the_earlier_one_can_not_come_
     assert chat.message("assistant", "second try", _run(2)) is True
     assert chat.saved() == ("second try", "chat-c1", 2, ["second try"])    # row and message agree at once
     assert chat.turn("second try", _run(2)) is True
-    assert chat.everything("first try", _run(1)) == [False, False, False]
+    assert chat.everything("first try", _run(1)) == [None, None, None]
     assert chat.saved() == ("second try", "chat-c1", 2, ["second try"])
 
 
@@ -123,7 +124,7 @@ def test_a_refused_runs_user_line_does_not_make_it_the_writer_of_a_live_row(chat
     """The live row has no reply yet when the durable run's user line lands."""
     assert chat.message("user", "hi", _run(1)) is True
     assert chat.turn("live reply", LIVE) is True
-    assert chat.message("assistant", "durable reply", _run(1)) is False
+    assert chat.message("assistant", "durable reply", _run(1)) is None
     assert chat.saved() == ("live reply", None, None, [])
 
 
@@ -150,7 +151,7 @@ def test_a_reply_for_a_live_row_is_refused_even_when_the_first_check_fails(chat,
         raise RuntimeError("db blip")
 
     monkeypatch.setattr(chat.worker, "_ensure_chat_history_from_message", _db_blip)
-    assert chat.message("assistant", "durable reply", _run(1)) is False
+    assert chat.message("assistant", "durable reply", _run(1)) is None
     assert chat.saved() == ("live reply", None, None, ["live reply"])
 
 
@@ -174,7 +175,7 @@ def test_a_later_attempt_that_lands_between_the_two_writes_of_an_earlier_one_win
         return accepted
 
     monkeypatch.setattr(chat.worker, "_ensure_chat_history_from_message", _then_attempt_2)
-    assert chat.message("assistant", "first try", _run(1)) is False
+    assert chat.message("assistant", "first try", _run(1)) is None
     assert chat.saved() == ("second try", "chat-c1", 2, ["second try"])
 
 
@@ -239,3 +240,68 @@ def test_a_refused_turn_leaves_no_reasoning_trace(chat, monkeypatch, response, s
                  "session_id": "s1", "client_meta": chat.client_meta,
                  "reasoning_trace": {"content": "because", "trace_role": "reasoning"}, **_run(1)}), bus=None))
     assert len(written) == traces
+
+
+def _refusals(chat):
+    from sqlalchemy import text
+
+    with chat.engine.connect() as conn:
+        return [tuple(r) for r in conn.execute(text(
+            "SELECT turn_id, chat_correlation_id, run_id, attempt, saved_run_id, saved_attempt, reason "
+            "FROM chat_reply_refusal ORDER BY refused_at"))]
+
+
+def test_every_refused_reply_is_stored_once_with_its_reason(chat):
+    chat.everything("live reply", LIVE)
+    assert _refusals(chat) == []
+    chat.everything("late durable reply", _run(1))
+    assert _refusals(chat) == [("chat-c1-t1", "c1", "chat-c1", 1, None, None, "another_writer_saved")]
+
+
+def test_an_earlier_attempt_and_a_live_reply_that_come_too_late_are_stored(chat):
+    chat.everything("second try", _run(2))
+    chat.everything("first try", _run(1))
+    chat.everything("live reply", LIVE)
+    assert _refusals(chat) == [("chat-c1-t1", "c1", "chat-c1", 1, "chat-c1", 2, "later_attempt_saved"),
+                               ("c1", "c1", None, None, "chat-c1", 2, "another_writer_saved")]
+
+
+def test_the_row_names_the_attempt_whose_text_it_holds(chat):
+    from sqlalchemy import text
+
+    def turn_id():
+        with chat.engine.connect() as conn:
+            return conn.execute(text(f'SELECT reply_turn_id FROM "{chat.table}"')).scalar()
+
+    chat.everything("first try", _run(1))
+    assert turn_id() == "chat-c1-t1"
+    chat.message("assistant", "second try", _run(2))
+    assert turn_id() == "chat-c1-t2"    # the message alone moves it
+    chat.everything("first try", _run(1))
+    assert turn_id() == "chat-c1-t2"
+
+
+def test_a_refusal_that_can_not_be_stored_is_still_a_refusal(chat):
+    from sqlalchemy import text
+
+    chat.everything("live reply", LIVE)
+    with chat.engine.begin() as conn:
+        conn.execute(text("DROP TABLE chat_reply_refusal"))
+    assert chat.everything("late durable reply", _run(1)) == [None, None, None]
+    assert chat.saved() == ("live reply", None, None, ["live reply"])
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_is_counted_as_a_choice_not_to_write_and_not_as_a_duplicate(chat, monkeypatch):
+    worker, health = chat.worker, chat.worker.write_health
+    chat.everything("live reply", LIVE)
+    monkeypatch.setattr(health, "_enabled", True)
+    outcome, token = health.begin_envelope("chat_history_log")
+    try:
+        assert await worker._write(worker.ChatHistoryLogSQL, None, {
+            "id": "c1", "correlation_id": "c1", "source": "hub_orion", "prompt": "hi", "response": "late",
+            "client_meta": chat.client_meta, **_run(1)}, {}) is False
+        assert outcome.close() == "skipped"
+    finally:
+        health._CURRENT.reset(token)
+

@@ -54,11 +54,11 @@ SELECT floor(extract(epoch FROM ($2 - h.created_at)) / $3)::int AS w,
        count(DISTINCT h.correlation_id) FILTER (WHERE b.interaction_regime IS NULL) AS unlabeled,
        (SELECT min(b2.created_at)
         FROM chat_stance_belief_log b2
-        JOIN chat_history_log h2 ON h2.correlation_id = b2.correlation_id AND h2.source = 'hub_orion'
+        JOIN chat_history_log h2 ON coalesce(h2.reply_turn_id, h2.correlation_id) = b2.correlation_id AND h2.source = 'hub_orion'
         WHERE b2.interaction_regime IS NOT NULL) AS first_at
 FROM chat_history_log h
 LEFT JOIN chat_stance_belief_log b
-  ON b.correlation_id = h.correlation_id AND b.interaction_regime IS NOT NULL
+  ON b.correlation_id = coalesce(h.reply_turn_id, h.correlation_id) AND b.interaction_regime IS NOT NULL
 WHERE h.source = 'hub_orion' AND h.created_at >= $1 AND h.created_at < $2
 GROUP BY 1
 """

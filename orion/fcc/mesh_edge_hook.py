@@ -10,6 +10,16 @@ quotes a core-page or lived-memory sentence verbatim, or repeats a run of 8+ of 
 is blocked (exit 2; stderr goes back to the
 model). Reads (``gh pr view``, ``gh api`` GET) pass untouched.
 
+The same writes are blocked when they hold a private name: a word on the repo's hashed list or the name of a
+person Orion knows (``orion/privacy/public_text.py``). Text this hook cannot read before the command runs is a refusal
+too (``body_files``). Not seen: a GitHub write inside a script file, or
+in a Python program started from Bash; and one in a program given to the context-mode tool that names neither GitHub nor
+its token (the address comes from a file or an argument), or that writes in a form ``_HTTP_WRITE`` does not know. A
+program is not held for using HTTP alone: that would stop calls to Orion's own services too.
+``git push`` is not read here: git's own pre-push hook (``orion/privacy/pre_push.py``) sees exactly what is sent, and it is
+the only check a push gets before it is public. So a push typed to skip that hook is blocked here (``push_skips_check``);
+one that skips it from inside a script is not seen. CI reads the pushed files against the hashed list, once they are public.
+
 With ``--gh-read-only`` (session round-up turns, issue #4141) every GitHub write is blocked outright:
 durable-runs may re-send a round-up turn, so a write there could land twice, and Hub posts the
 round-up answer itself.
@@ -299,13 +309,12 @@ def _gh_scan_text(cmd: str) -> str:
 _GH_API_WRITE = re.compile(
     r"(?:-X[\s=]*|--method[\s=]+)['\"]?(?:POST|PATCH|PUT|DELETE)|\s(?:-f|-F|--field|--raw-field|--input)[\s=]"
     # gh also takes the value joined to the short flag (-ftitle=x, -Fbody=@b.md): code review of PR #4268 r3.
-    r"|\s-f\S", re.IGNORECASE)
-_CURL_GITHUB = re.compile(r"\bcurl\b[^\n]*(?:api\.github\.com|uploads\.github\.com)", re.IGNORECASE)
+    r"|\s-f\S|\s-i+f", re.IGNORECASE)
+_GITHUB_API_HOST = re.compile(r"\b(?:api|uploads)\.github\.com", re.IGNORECASE)
+_CURL = re.compile(r"\bcurl\b", re.IGNORECASE)
 _CURL_WRITE = re.compile(
-    r"\s(?:-d|--data(?:-raw|-binary|-urlencode|-ascii)?|--json|-F|--form|-T|--upload-file)(?:[\s=@\"']|$)"
-    r"|(?:-X|--request)[\s=]*['\"]?(?:POST|PATCH|PUT|DELETE)|\s-d@", re.IGNORECASE)
-_FILE_FLAGS = {"--body-file", "-F", "--input", "--json", "--notes-file", "-T", "--upload-file"}
-_REDIRECT = re.compile(r"<\s*([^\s<>|;&]+)")
+    r"\s(?:--data(?:-raw|-binary|-urlencode|-ascii)?|--json|--form(?:-string)?|--upload-file)(?:[\s=@\"']|$)"
+    r"|(?:-X|--request)[\s=]*['\"]?(?:POST|PATCH|PUT|DELETE)|\s(?-i:-[A-Za-z#0-9]*[dFT])", re.IGNORECASE)
 # A body Orion's shell builds at run time: the hook cannot read it, so it cannot clear it.
 _HIDDEN_BODY = re.compile(r"\$\(|`|\$\{?[A-Za-z_]")
 
@@ -323,6 +332,40 @@ def _gh_api_writes(cmd: str, m: "re.Match[str]") -> bool:
     return bool(_GH_API_WRITE.search(" " + cmd[m.end(1):_call_end(cmd, m.end(1))]))
 
 
+# A word that is only a variable: curl's flags may be in it.
+_BARE_VARIABLE = re.compile(r"(?:^|\s)(?:\$\{?[\w@*\[\]]+\}?|\"\$\{?[\w@*\[\]]+\}?\")(?=\s|$)")
+
+
+# HUB=http://localhost:8080 -- a command that only sets a variable to a written-out address.
+_ADDRESS_VARIABLE = re.compile(r"\s*(\w+)=([\"']?)(https?://[\w.-]+(?::\d+)?(?:/[\w./-]*)?)\2\s*")
+
+
+def _addresses(text: str) -> Dict[str, str]:
+    """The variables text sets once, each in a command of its own, to a written-out address."""
+    found = [m.groups() for s in _segments(text) if not s["depth"] and s["sep"] in ("\n", ";", "&&", "")
+             and (m := _ADDRESS_VARIABLE.fullmatch(text, s["start"], s["end"]))]
+    named = re.findall(r"(?<![\w{$])\w+", text) if found else []   # set again, read into or looped over: not known
+    return {name: url for name, _q, url in found if named.count(name) == 1}
+
+
+def _with_addresses(call: str, known: Dict[str, str]) -> str:
+    return re.sub(r"\$(?:(\w+)|\{(\w+)\})", lambda m: known.get(m.group(1) or m.group(2), m.group(0)), call) if known else call
+
+
+def _curl_to_github(text: str) -> tuple:
+    """([(start, end)] of the curl calls to GitHub's API in text, one of them sends something). text has no heredoc
+    data and no comments (_gh_scan_text). A call ends where the shell ends it, so a body of several lines before the
+    URL is one call. A URL in a variable counts when the host is anywhere in text, and so do flags in a variable, unless
+    the command itself sets the variable to an address elsewhere (_addresses)."""
+    if not _GITHUB_API_HOST.search(text):
+        return [], False
+    calls = [(m.start(), _call_end(text, m.start())) for m in _CURL.finditer(text)]
+    known = _addresses(text) if calls else {}
+    calls = [(s, e) for s, e in calls if _GITHUB_API_HOST.search(c := _with_addresses(text[s:e], known)) or "$" in c]
+    return calls, any(_CURL_WRITE.search(text[s:e]) or (_BARE_VARIABLE.search(text[s:e]) and _CURL_WRITE.search(re.sub("[\"']", " ", text)))
+                      for s, e in calls)
+
+
 def is_github_write(command: str) -> bool:
     cmd = _unfold(command)
     for m in _GH_CALL.finditer(cmd):
@@ -333,10 +376,13 @@ def is_github_write(command: str) -> bool:
             if _gh_api_writes(cmd, m):
                 return True
             continue
-        if group in _GH_READ_GROUPS or verb in _GH_READ_VERBS:
-            continue
+        if (group in _GH_READ_GROUPS and (group, verb) != ("workflow", "run")) or verb in _GH_READ_VERBS:
+            continue   # gh workflow run -f note=... publishes its inputs
         return True
-    return bool(_CURL_GITHUB.search(cmd) and _CURL_WRITE.search(cmd))
+    if not _CURL.search(cmd):
+        return False
+    written = [body for body, kind in _strip_heredocs(command)[1] if kind == "data"]   # a script being written
+    return any(_curl_to_github(text)[1] for text in [_gh_scan_text(command)] + written)
 
 
 # Read-only mode (session round-up turns): the only gh calls allowed. Anything else that starts gh is refused,
@@ -346,7 +392,7 @@ _RO_VERBS = frozenset({"view", "list", "diff", "checks", "status", "ls"})
 _RO_ALWAYS = frozenset({"search", "status", "help", "version"})
 # Reads in groups that also write: gh auth status (without --show-token) and gh alias list (Orion, PR #4364 r2 Q3).
 _RO_PAIRS = frozenset({("auth", "status"), ("alias", "list")})
-_GIT_PUSH = re.compile(r"(?:^|[\s;&|()`$/\\])git['\"]?\s+(?:-\S+\s+(?:\S+\s+)?)*['\"]?push\b", re.IGNORECASE)
+_GIT_PUSH = re.compile(r"(?:^|[\s;&|()`$/\\'\"])git['\"]?\s+(?:-\S+\s+(?:[^-\s]\S*\s+)?)*['\"]?push\b", re.IGNORECASE)
 # Any other client than gh/curl talking to GitHub's API (wget, python, node, httpie): the hook cannot classify it.
 _OTHER_GITHUB_API = re.compile(r"\b(?:wget|python3?|node|deno|ruby|perl|https?|xh)\b[^\n]*(?:api|uploads)\.github\.com",
                                re.IGNORECASE)
@@ -405,6 +451,71 @@ _READER_LONG_FLAGS = {
     "ls": {"--all", "--almost-all", "--human-readable", "--recursive", "--color"},
 }
 _READER_LONG_FLAGS["egrep"] = _READER_LONG_FLAGS["fgrep"] = _READER_LONG_FLAGS["grep"]
+
+
+# Words that may stand before the command they run.
+_BEFORE_COMMAND = frozenset({"env", "command", "exec", "nohup", "time", "timeout", "sudo", "{", "if", "then", "else", "do", "!"})
+_GIT_CONFIG_ENV = re.compile(r"GIT_CONFIG_\w+")   # the image sets the hook through these
+
+
+def _pushes_unchecked(text: str, unset: bool = False) -> bool:
+    """push_skips_check for one shell's text. unset: an earlier command already took the hook's setting away."""
+    for seg in _segments(text):
+        part = text[seg["start"]:seg["end"]]
+        if any(_pushes_unchecked(inner, unset) for inner in re.findall(r"\$\(([^()]*)\)", part)):   # inside double quotes
+            return True
+        parsed = _shell_words(part)
+        words = list(parsed[0]) if parsed else []
+        off, own = unset, False   # own: after env or timeout, whose flags and values come before the command
+        while words and (words[0] in _BEFORE_COMMAND or re.match(r"\w+=", words[0])
+                         or own and re.match(r"-|\d|GIT_CONFIG_", words[0])):
+            word = words.pop(0)
+            off = off or bool(_GIT_CONFIG_ENV.match(word)) or own and word in ("-i", "-", "--ignore-environment")
+            own = own or word in ("env", "timeout")
+        if not words:
+            unset = off and not own   # GIT_CONFIG_COUNT=0 on its own changes the shell
+            continue
+        name = os.path.basename(words[0])
+        if name in ("export", "unset", "declare", "typeset"):
+            unset = unset or any(map(_GIT_CONFIG_ENV.match, words[1:]))
+        elif name == "eval":
+            if _pushes_unchecked(" ".join(words[1:]), off):
+                return True
+        elif name in ("bash", "sh"):
+            if any(re.fullmatch(r"-\w*c", w) for w in words[1:]) and any(_pushes_unchecked(w, off) for w in words[1:]):
+                return True
+        elif name == "git":
+            at = 1
+            while at < len(words) and words[at].startswith("-"):
+                takes = words[at] in ("-c", "-C", "--git-dir", "--work-tree", "--config-env")
+                off = off or "core.hookspath" in " ".join(words[at:at + 1 + takes]).lower()
+                at += 1 + takes
+            if words[at:at + 1] == ["push"] and (off or any(w.startswith("--no-verif") for w in words[at:])):
+                return True
+    return False
+
+
+def push_skips_check(command: str) -> bool:
+    """A push typed so that git's own names check (orion/privacy/pre_push.py) does not run: --no-verify, -c core.hooksPath,
+    or the image's GIT_CONFIG_* taken away. Text that only mentions one is not a push. Not seen: a script file, a flag in
+    a variable, a repo's own config."""
+    if "push" not in command:
+        return False
+    stripped, bodies, _ = _strip_heredocs(command)
+    return any(map(_pushes_unchecked, [_unfold(stripped)] + [body for body, kind in bodies if kind == "shell"]))
+
+
+_STARTS_PROGRAM = re.compile(r"\b(?:subprocess|system|popen|exec\w*|spawn\w*)\b", re.IGNORECASE)
+
+
+def _program_push_unchecked(words: str) -> bool:
+    """The same in a program: subprocess.run(["git", "push", "--no-verify"]), quotes and brackets taken out."""
+    for line in words.split("\n"):
+        m = _GIT_PUSH.search(line)
+        if m and _STARTS_PROGRAM.search(line) and ("--no-verif" in line[m.end():] or "GIT_CONFIG_" in line
+                                                   or "core.hookspath" in line[:m.end()].lower()):
+            return True
+    return False
 
 
 def _reader_flag_allowed(reader: str, tok: str) -> bool:
@@ -566,6 +677,9 @@ _HEREDOC_OP = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_.-]*)\2")
 _DATA_SINKS = frozenset({"cat", "tee"})   # a heredoc into these is file content
 
 
+_PIPED_TO_SHELL = re.compile(r"\|&?\s*(?:\S*/)?(?:sh|bash|dash|zsh|ksh)(?=[\s;&|)]|$)")   # cat <<EOF | bash
+
+
 def _heredoc_kind(line: str) -> str:
     """"shell" when the heredoc on this line feeds a shell (its body is shell text), "data" when it feeds cat/tee
     (file content), else "code" (python, psql, ...: read by a program that may run anything)."""
@@ -637,10 +751,12 @@ def _strip_heredocs(cmd: str):
                 continue
         elif c == "\n":
             out.append(c)
+            to_shell = _PIPED_TO_SHELL.search("".join(line))
             line = []
             i += 1
             word_start = True
             for delim, dash, kind in pending:
+                kind = "shell" if to_shell else kind
                 body: List[str] = []
                 while i < n:
                     j = cmd.find("\n", i)
@@ -1039,8 +1155,11 @@ def read_only_reason(command: str, cwd: Optional[str] = None) -> Optional[str]:
         return RULE_UNKNOWN_SUBCOMMAND.format(group=group)
     if _GIT_PUSH.search(scan):
         return RULE_GIT_PUSH
-    if _CURL_GITHUB.search(scan):
-        return RULE_CURL_WRITE if _CURL_WRITE.search(scan) else None
+    calls, sends = _curl_to_github(scan)
+    if sends:
+        return RULE_CURL_WRITE
+    for s, e in reversed(calls):   # a read; its https:// must not look like another client below
+        scan = scan[:s] + " " * (e - s) + scan[e:]
     return RULE_OTHER_CLIENT if _OTHER_GITHUB_API.search(scan) else None
 
 
@@ -1049,75 +1168,371 @@ def read_only_violation(command: str) -> bool:
     return read_only_reason(command) is not None
 
 
-def referenced_files(command: str) -> List[str]:
-    """Paths a GitHub write reads its body from: ``--body-file X``, ``-F X``, ``--input X``,
-    ``field=@X``, ``-d @X`` / ``-d@X``, ``--json @X`` and ``< X`` redirects."""
-    cmd = _unfold(command)
-    paths: List[str] = [m.group(1) for m in _REDIRECT.finditer(cmd) if not m.group(1).startswith("<")]
-    try:
-        tokens = shlex.split(cmd, posix=True)
-    except ValueError:
-        tokens = cmd.split()
-    for i, tok in enumerate(tokens):
-        if tok in _FILE_FLAGS and i + 1 < len(tokens):
-            nxt = tokens[i + 1]
-            # gh api -F key=value is a field, not a file; key=@path still reads a file.
-            if "=" in nxt and not nxt.split("=", 1)[1].startswith("@"):
-                continue
-            paths.append(nxt.split("=", 1)[1][1:] if "=@" in nxt else nxt.lstrip("@"))
-        elif tok.startswith(("--body-file=", "--input=", "--notes-file=")):
-            paths.append(tok.split("=", 1)[1])
-        elif "=@" in tok:
-            paths.append(tok.split("=@", 1)[1])
-        elif tok.startswith("-d@") or tok.startswith("--data@"):
-            paths.append(tok.split("@", 1)[1])
-        elif tok.startswith("@") and i > 0 and tokens[i - 1] in {"-d", "--data", "--data-binary", "--data-raw", "--json"}:
-            paths.append(tok[1:])
-    return list(dict.fromkeys(p for p in paths if p and p != "-"))
-
-
 def hidden_body(command: str) -> bool:
-    """True when the write's body comes from somewhere the hook cannot read: stdin without a
-    redirect or heredoc, ``$(...)``, backticks or a shell variable."""
-    cmd = _unfold(command)
-    if _HIDDEN_BODY.search(cmd):
-        return True
-    reads_stdin = bool(re.search(r"(?:--body-file|-F|--input|--notes-file)[\s=]+-(?:\s|$)", cmd))
-    if reads_stdin and "<<" not in cmd and not _REDIRECT.search(cmd):
-        return True  # piped in from another command
-    return False
+    """True when the shell builds text of this command at run time: $(...), backticks or a variable. The shell leaves
+    the body of a quoted heredoc (<<'EOF') as it is, so a backtick there is only text, unless a shell reads that body
+    or it holds a GitHub write itself (a script being written)."""
+    stripped, bodies, _ = _strip_heredocs(command)
+    ops = list(_HEREDOC_OP.finditer(stripped))
+    if len(ops) == len(bodies):
+        command = "\n".join([stripped] + [body for op, (body, kind) in zip(ops, bodies)
+                                          if not op.group(2) or kind == "shell" or is_github_write(body)])
+    return bool(_HIDDEN_BODY.search(_unfold(command)))
 
 
-def _read(path: str, cwd: Optional[str]) -> str:
-    p = Path(path)
-    if not p.is_absolute() and cwd:
-        p = Path(cwd) / p
+def _shell_words(text: str) -> Optional[tuple]:
+    """(words, files read with <, True when a heredoc or <<< feeds it, [(file written with >, appended)]) of one
+    simple command, or None when its quotes do not close."""
+    lex = shlex.shlex(text, posix=True, punctuation_chars="<>&|;()")
+    lex.whitespace_split = True
+    lex.commenters = ""
     try:
-        with p.open("rb") as fh:
-            return fh.read(MAX_FILE_BYTES).decode("utf-8", errors="replace")
-    except OSError:
-        return ""
+        toks = list(lex)
+    except ValueError:
+        return None
+    words: List[str] = []
+    reads: List[str] = []
+    writes: List[tuple] = []
+    inline, i = False, 0
+    while i < len(toks):
+        tok, nxt = toks[i], toks[i + 1] if i + 1 < len(toks) else ""
+        if not (tok and set(tok) <= set("<>&|") and ("<" in tok or ">" in tok)):
+            words.append(tok)
+            i += 1
+            continue
+        if ">" in tok:
+            if words and words[-1].isdigit():
+                words.pop()   # the 2 of 2>file
+            if not (tok.endswith("&") and (nxt.isdigit() or nxt == "-")):
+                writes.append((nxt, ">>" in tok))
+        elif "<<" in tok:
+            inline = True
+        else:
+            reads.append(tok + nxt if tok != "<" else nxt)   # <&3 names no file: it cannot be read
+        i += 2
+    return words, reads, inline, writes
+
+
+_STDIN = re.compile(r"-|/dev/(?:stdin|fd/\d+)|/proc/self/fd/\d+")
+# gh's one-letter flags that take a value whatever the subcommand; the rest of the word, or the next word, is that value.
+# -a, -c, -d, -m, -n, -p, -r and -s take one in some subcommands only, so letters after them are read on: -mF b.md is
+# --merge --body-file b.md, and a -mFoo that meant a milestone is held rather than missed.
+_GH_VALUE_LETTERS = frozenset("tbBHRTlqX")
+_GH_VALUE_LONG = frozenset({"--title", "--body", "--notes", "--desc", "--filename", "--repo", "--hostname", "--base", "--head",
+                            "--subject", "--comment", "--target", "--notes-start-tag", "--discussion-category", "--remove",
+                            "--raw-field", "--method", "--header", "--jq", "--template", "--ref", "--label", "--milestone"})
+_GH_LONE_VALUE = frozenset({"-d", "-f", "-n", "-r", "-a"})   # as whole words, in gist and release: not a file to publish
+_GH_BODY_FLAGS = frozenset({"-F", "--body-file", "--notes-file", "--input", "--recover"})
+# Files a gh call publishes as they are: the plain words after these, past the first N (a gist id, a release tag).
+_GH_FILE_ARGS = {("gist", "create"): 0, ("gist", "edit"): 1, ("release", "create"): 1, ("release", "upload"): 1}
+
+
+def _field_file(value: str) -> List[str]:
+    """The file of a key=@file field."""
+    held = value.partition("=")[2]
+    return [held[1:]] if held.startswith("@") else []
+
+
+def _gh_sources(words: List[str]) -> List[str]:
+    """What a gh write reads its text from ("-" for standard input), given the words after gh."""
+    out: List[str] = []
+    plain: List[str] = []
+    i = 0
+
+    def take(flag: str, value: str) -> None:
+        if plain[:1] in (["api"], ["workflow"]) and flag in ("-F", "--field"):
+            out.extend(_field_file(value))
+        elif flag in _GH_BODY_FLAGS or (plain[:2] == ["gist", "edit"] and flag in ("-a", "--add")):
+            out.append(value)
+
+    while i < len(words):
+        w, nxt = words[i], words[i + 1] if i + 1 < len(words) else ""
+        i += 1
+        if w == "--":
+            plain += words[i:]
+            break
+        if w.startswith("--"):
+            flag, eq, value = w.partition("=")
+            if eq:
+                take(flag, value)
+            elif flag in _GH_VALUE_LONG or flag in _GH_BODY_FLAGS or flag in ("--field", "--add"):
+                take(flag, nxt)
+                i += 1
+        elif re.match(r"-[A-Za-z]", w):
+            if w in _GH_LONE_VALUE and plain[:1] in (["gist"], ["release"], ["api"], ["workflow"]):
+                take(w, nxt)
+                i += not (w == "-d" and plain[:1] == ["release"])   # release -d is --draft
+                continue
+            for k, ch in enumerate(w[1:], 1):
+                if ch == "F" or ch in _GH_VALUE_LETTERS:
+                    take("-" + ch, w[k + 1:].removeprefix("=") or nxt)
+                    i += not w[k + 1:]
+                    break
+                if not ch.isalpha():
+                    break
+        else:
+            plain.append(w)
+    skip = _GH_FILE_ARGS.get(tuple(plain[:2]))
+    if skip is not None:
+        out += [w if w == "-" else w.split("#", 1)[0] for w in plain[2 + skip:]]
+        if plain[:2] == ["gist", "create"] and not out:
+            out.append("-")
+    if plain[:2] == ["workflow", "run"] and "--json" in words:
+        out.append("-")   # the inputs come from standard input
+    return out
+
+
+_CURL_VALUE_LETTERS = frozenset("AbcCdDeEFhHKmoPQrtTuUwxXyYz")
+
+
+def _curl_sources(words: List[str]) -> List[str]:
+    """What a curl call sends from files ("-" for standard input), given the words after curl."""
+    out: List[str] = []
+
+    def take(flag: str, value: str) -> None:
+        if flag in ("-T", "--upload-file"):
+            out.append("-" if value == "." else value)
+        elif flag in ("-K", "--config"):
+            out.append(value)
+        elif flag in ("-F", "--form"):
+            held = value.partition("=")[2]
+            if held[:1] in ("@", "<"):
+                out.append(held[1:].split(";", 1)[0])
+        elif flag in ("--data-urlencode", "--url-query"):
+            if "@" in value.split("=", 1)[0]:
+                out.append(value.split("@", 1)[1])
+        elif flag in ("-d", "--data", "--data-ascii", "--data-binary", "--json") and value.startswith("@"):
+            out.append(value[1:])
+
+    for i, w in enumerate(words):
+        nxt = words[i + 1] if i + 1 < len(words) else ""
+        if w.startswith("--"):
+            take(w, nxt)
+        elif w.startswith("-"):
+            k = next((k for k, ch in enumerate(w) if k and ch in _CURL_VALUE_LETTERS), None)
+            if k is not None:
+                take("-" + w[k], w[k + 1:] or nxt)
+    return out
+
+
+# Programs that leave the files around them as they are. After any other program in the same command, a file is not
+# yet what it will be when gh reads it, so it cannot be judged here.
+_LEAVES_FILES = _TEXT_READERS | _LITERAL_ARG_WORDS | frozenset({
+    "", "true", "false", ":", "for", "case", "esac", "fi", "done", "mkdir", "rmdir", "rm", "chmod", "sleep", "test", "[",
+    "[[", "export", "set", "unset", "pwd", "date", "jq", "exit", "wait", "cd", "pushd", "popd", "tr", "tac", "seq", "comm",
+    "paste", "column", "basename", "dirname", "sha256sum", "md5sum", "du", "df", "ps"})
+
+
+def _git_leaves_files(words: List[str]) -> bool:
+    """Judged by git's own subcommand, not by a word of a message or a branch name. A new branch from where the repo
+    stands changes no file."""
+    i = 1
+    while i < len(words) and words[i].startswith("-"):
+        i += 2 if words[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+    sub, args = words[i] if i < len(words) else "", words[i + 1:]
+    if sub in ("checkout", "switch"):
+        return len(args) == 2 and args[0] in ("-b", "-c")
+    if sub == "stash":
+        return args[:1] in (["list"], ["show"])
+    return sub in ("worktree", "clone", "init") or sub not in _GIT_TREE_WRITERS
+
+
+def _leaves_files(name: str, words: List[str], inline: bool) -> bool:
+    if name in ("gh", "gh.real"):
+        return not {"download", "clone", "checkout", "sync"} & set(words)
+    if name == "git":
+        return _git_leaves_files(words)
+    if name == "curl":
+        return not any(re.match(r"-[A-Za-z]*[oOJ]|--output|--remote", w) for w in words)
+    if name == "sed":
+        return not any(re.match(r"-[A-Za-z]*i|--in-place", w) for w in words)
+    if name == "sort":
+        return not any(re.match(r"-[A-Za-z]*o|--output", w) for w in words)
+    if name == "find":
+        return not any(re.match(r"-(?:exec|ok|delete|fprint|fls)", w) for w in words)
+    if name in ("awk", "gawk", "mawk"):
+        return not any(re.search(r">|\||system|^-i|^-f|^--(?:include|file)", w) for w in words if not w.startswith("-F"))
+    return name in _LEAVES_FILES or (name == "tee" and inline)
+
+
+def body_files(command: str, cwd: Optional[str] = None, *, changed: bool = False, _depth: int = 0) -> tuple:
+    """([(name as written, full path)], [what cannot be read]): where the GitHub writes in this command take their
+    text from, apart from the command itself. A relative path is read from the folder its own call runs in: cd is
+    followed, a subshell's ends with it. sh -c and eval are read the same way.
+
+    What cannot be read: standard input without its own heredoc or < file (a pipe is fine when it only carries text
+    written in the command), names from xargs, a folder set at run time, and a file an earlier part of the command
+    may have changed (this check runs before any of it). A file written from a heredoc or by echo is fine: its text
+    is in the command. changed: something before this command ran already."""
+    stripped, bodies, _ = _strip_heredocs(command)
+    cmd = _unfold(stripped)
+    files: Dict[str, str] = {}
+    unread: List[str] = []
+    here: Optional[str] = cwd
+    outer: List[Optional[str]] = []
+    typed: Dict[str, bool] = {}   # files whose text is in the command -> True when added to what was there
+    stale: set = set()            # files an earlier part of the command wrote from somewhere else
+    fed, spoken = False, False    # the last part's output goes into this one; that output is text in the command
+
+    def place(name: str) -> str:
+        path = _expand_home(name)
+        return os.path.normpath(path if os.path.isabs(path) or not here else os.path.join(here, path))
+
+    def nested(text: str, where: Optional[str]) -> None:
+        if _depth >= 3:
+            if is_github_write(text):
+                unread.append("a shell inside a shell")
+            return
+        got, missed = body_files(text, where, changed=changed or bool(stale), _depth=_depth + 1)
+        files.update(got)
+        unread.extend(missed)
+
+    for seg in _segments(cmd):
+        while len(outer) > seg["depth"]:
+            here = outer.pop()
+        while len(outer) < seg["depth"]:
+            outer.append(here)
+        text = cmd[seg["start"]:seg["end"]].strip()
+        piped, text_in = fed, spoken
+        fed, spoken = seg["sep"] in ("|", "|&"), False
+        if not text:
+            continue
+        parsed = _shell_words(text)
+        if parsed is None:
+            if is_github_write(text):
+                unread.append("a command with quotes this check cannot follow")
+            changed = True
+            continue
+        words, reads, inline, writes = parsed
+        wrapped = xargs = False
+        while words and (words[0] in _PREFIX_WORDS or _ASSIGNMENT.match(words[0])
+                         or (wrapped and len(words) > 1 and re.match(r"-|\d+[smhd]?$", words[0]))):
+            wrapped, xargs = True, xargs or words[0] == "xargs"
+            words = words[1:]
+        name = os.path.basename(words[0]) if words else ""
+        if name in ("cd", "pushd", "popd"):
+            args = [w for w in words[1:] if w == "-" or not w.startswith("-")]
+            target = _expand_home(args[0]) if args else (_home() if name == "cd" else "-")
+            fixed = target != "-" and not _DYNAMIC_CHARS.search(target) and (os.path.isabs(target) or here)
+            here = os.path.normpath(os.path.join(here or "/", target)) if fixed else None
+            if here is None:
+                typed = {p: more for p, more in typed.items() if os.path.isabs(p)}
+            continue
+        if name in _SHELLS or name == "eval":
+            flag = next((k for k, w in enumerate(words) if k and re.match(r"-[A-Za-z]*c", w)), None)
+            script = " ".join(words[1:]) if name == "eval" else (words[flag + 1] if flag and flag + 1 < len(words) else "")
+            if xargs and is_github_write(script):
+                unread.append("xargs")
+            nested(script, here)
+            if name == "eval" and re.search(r"\b(?:cd|pushd|popd)\b", script):
+                here = None
+        elif is_github_write(text) and name not in ("git", "echo", "printf") and not _literal_args(text):
+            at = next((k for k, w in enumerate(words) if os.path.basename(w) in ("gh", "gh.real", "curl")), None)
+            if xargs:
+                unread.append("xargs")
+            elif at is None:
+                if re.search(r"\s-\w*F|--(?:body-file|notes-file|input)\b|@", text):
+                    unread.append(f"a file named inside {name}")
+            else:
+                read = _curl_sources if os.path.basename(words[at]) == "curl" else _gh_sources
+                for source in read(words[at + 1:]) + reads:
+                    if _STDIN.fullmatch(source):
+                        if not (inline or reads or (piped and text_in)):
+                            unread.append("its standard input")
+                        continue
+                    path = place(source)
+                    if typed.get(path) is False or (typed.get(path) and not os.path.exists(path)):
+                        continue   # all of it is in the command
+                    if not source or path in stale or not os.path.isabs(path) or (changed and path not in typed):
+                        unread.append(source or "a flag with no value")
+                    else:
+                        files[source] = path
+        said = name in ("echo", "printf") or (name == "cat" and len(words) == 1 and inline)
+        spoken = said and not writes
+        if name == "tee" and inline:
+            said = True
+            writes = writes + [(w, bool({"-a", "--append"} & set(words))) for w in words[1:] if not w.startswith("-")]
+        if not _leaves_files(name, words, inline):
+            changed = True
+            typed.clear()
+        for target, more in writes:
+            path = place(target)
+            if not said:
+                typed.pop(path, None)
+                stale.add(path)
+            elif not more:
+                typed[path] = False
+                stale.discard(path)
+            elif path not in typed:
+                if changed:
+                    stale.add(path)
+                else:
+                    typed[path] = True
+    for body, kind in bodies:
+        if kind == "shell":
+            nested(body, None if re.search(r"\b(?:cd|pushd|popd)\b", cmd + body) else cwd)
+    return list(files.items()), list(dict.fromkeys(unread))
+
+
+def _read_whole(path: str) -> Optional[str]:
+    """The file's text, or None when it cannot all be read as text."""
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None   # a named pipe would block the hook on open()
+        with open(path, "rb") as fh:
+            data = fh.read(MAX_FILE_BYTES + 1)
+    except (OSError, ValueError):
+        return None
+    if len(data) > MAX_FILE_BYTES or b"\0" in data:
+        return None
+    return data.decode("utf-8", errors="replace")
 
 
 def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]] = None,
            gh_read_only: bool = False) -> Optional[str]:
     """Block message for this PreToolUse payload, or None to allow."""
-    command = _command(payload)
-    if command is None:
+    commands = _commands(payload)
+    if commands is None:
         return None
+    cwd = _folder(payload)
+    if PROGRAM_WRITE in commands and gh_read_only:
+        return f"{READ_ONLY_MESSAGE} Rule: {_PROGRAM_HELD.format(instead='Hub posts your answer.')}."
+    if PROGRAM_WRITE in commands:
+        instead = "To write to GitHub, put the text in a file and pass it to gh with --body-file <path>."
+        return f"{BLOCK_MARKER} Blocked: {_PROGRAM_HELD.format(instead=instead)}."
     if gh_read_only:
-        reason = read_only_reason(command, payload.get("cwd") or None)
-        if reason is not None:
-            return f"{READ_ONLY_MESSAGE} Rule: {reason}."
-    if not is_github_write(command):
+        for command in commands:
+            reason = read_only_reason(command, cwd)
+            if reason is not None:
+                return f"{READ_ONLY_MESSAGE} Rule: {reason}."
+    if any(map(push_skips_check, commands)):
+        return (f"{BLOCK_MARKER} Blocked: this push turns off the check for private names (--no-verify, core.hooksPath or "
+                "GIT_CONFIG_...). GitHub is public. Push without that; if the check refuses, it says where the name is.")
+    if not any(map(is_github_write, commands)):
         return None
     from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
+    from orion.privacy.public_text import lines_with_names, load_hashes, unescaped
 
-    if hidden_body(command):
+    if any(hidden_body(c) for c in commands if is_github_write(c)):
         return (f"{BLOCK_MARKER} Blocked: this GitHub write builds its text at run time ($(...), "
                 "backticks, a shell variable or a pipe), so it cannot be checked for private memory "
-                "text. GitHub is public. Write the body to a file and pass --body-file <path> instead.")
-    text = "\n".join([command] + [_read(f, payload.get("cwd")) for f in referenced_files(command)])
+                "text. GitHub is public. Write the body to a file and pass --body-file <path> instead. A curl call that goes "
+                "somewhere else belongs in a command that does not name GitHub's API.")
+    parts = {"the command": "\n".join(commands)}
+    unread: List[str] = []
+    for k, command in enumerate(commands):
+        files, missed = body_files(command, cwd, changed=k > 0)   # an earlier command of a batch may change any file
+        unread += missed
+        for name, path in files:
+            body = _read_whole(path)
+            if body is None:
+                unread.append(name)
+            parts[name] = parts.get(name, "") + "\n" * (name in parts) + (body or "")
+    if unread:
+        return (f"{BLOCK_MARKER} Blocked: this GitHub write takes its text from {', '.join(unread[:5])}, which this check "
+                "could not read (missing, over 1 MB, not text, piped in, or changed by the same command). GitHub is public. "
+                "Write the file in one command, then make the GitHub write in the next, with --body-file <full path>.")
+    text = "\n".join(parts.values())
     try:
         guard = (guard_loader or load_guard)()
     except MeshEdgeUnavailable as exc:
@@ -1126,7 +1541,14 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
                 "held and why.")
     hits = guard.find(text)
     if not hits:
-        return None
+        hashes = load_hashes()   # a list that cannot load raises: main() holds the write
+        named = [f"{where} (line {', '.join(map(str, lines[:5]))})" for where, body in parts.items()
+                 if (lines := lines_with_names(unescaped(body), hashes, guard.names))]
+        if not named:
+            return None
+        return (f"{BLOCK_MARKER} Blocked: this GitHub write holds a private name or contact detail in "
+                f"{'; '.join(named)}. GitHub is public. Say who it is without the name (\"a child\", \"a visitor\"), "
+                "then write again. Juniper's name is fine.")
     kinds = sorted({h.source.split(":", 1)[0] for h in hits})
     verbatim = sum(1 for h in hits if h.kind == "verbatim")
     near = len(hits) - verbatim
@@ -1139,19 +1561,85 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
             "Rewrite the text in your own words without quoting them, then write again.")
 
 
-def _command(payload: Dict[str, Any]) -> Optional[str]:
-    if payload.get("tool_name") != "Bash":
+# The tools that run a shell command: Claude Code's own, and the context-mode plugin's (ctx_execute, ctx_execute_file,
+# ctx_batch_execute), which Orion uses about a fifth as often.
+_SHELL_TOOLS = r"^(?:Bash|mcp__.*__ctx_(?:batch_)?execute(?:_file)?)$"
+
+
+def _commands(payload: Dict[str, Any]) -> Optional[List[str]]:
+    """The shell commands this call runs, each in a shell of its own, or None when it runs none. A Python or
+    JavaScript program counts when it seems to write to GitHub: its text is built at run time, so it stands here as a
+    write nobody can read (PROGRAM_WRITE), or as the push it makes."""
+    tool = str(payload.get("tool_name") or "")
+    if not re.match(_SHELL_TOOLS, tool):
         return None
-    tool_input = payload.get("tool_input") or {}
-    return str(tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
+    given = payload.get("tool_input")
+    given = given if isinstance(given, dict) else {}
+    if tool == "Bash":
+        return [str(given.get("command") or "")]
+    if "commands" in given:
+        listed = given["commands"] if isinstance(given["commands"], list) else [given["commands"]]
+        return [str(c.get("command") or "") if isinstance(c, dict) else str(c) for c in listed]
+    code = _WRITE_ELSEWHERE.sub(" ", str(given.get("code") or ""))
+    if str(given.get("language") or "shell").lower() in ("shell", "sh", "bash"):
+        return [code]
+    words = re.sub(r"[\"'`,()\[\]]+", " ", code)   # subprocess.run(["gh", "pr", "comment", ...])
+    runs_gh = any(_gh_words(m, words)[0] in _GH_KNOWN_GROUPS for m in _GH_CALL.finditer(words)) and is_github_write(words)
+    if runs_gh or (_GITHUB_API_HOST.search(code) and re.search(r"\b(?:post|put|patch|delete)\b", code, re.IGNORECASE)) or (
+            _NAMES_GITHUB.search(code) and (_HTTP_WRITE.search(code) or _sends_with_urllib(code))) or _curl_to_github(words)[1]:
+        return [PROGRAM_WRITE]
+    if not _GIT_PUSH.search(words):
+        return None
+    return ["git push --no-verify" if _program_push_unchecked(words) else "git push"]
+
+
+PROGRAM_WRITE = "gh api -X POST $program"
+# A program that puts the address together ("https://api." + "github.com") still says GitHub, or reads its token by name.
+_NAMES_GITHUB = re.compile(r"github|GH_TOKEN", re.IGNORECASE)
+# A write whose address stands in the call and is not GitHub's: requests.post("http://localhost:8080/api/x", ...).
+_WRITE_ELSEWHERE = re.compile(r"(?:\.\s*(?:post|put|patch|delete)\s*\(|\brequest\s*\(\s*[\"'](?:post|put|patch|delete)[\"']\s*,)\s*"
+                              r"(?:url\s*=\s*)?[rbfu]{0,2}[\"'`]https?://(?![\w.-]*github)[\w.-]+(?::\d+)?[/?]", re.IGNORECASE)
+_PROGRAM_HELD = (
+    "this program looks like it writes to GitHub: it runs gh, or it names GitHub (or its token) and makes a write-style "
+    "HTTP call. Its text is built when it runs, so this check cannot read it, and GitHub is public. {instead} If the call "
+    "goes somewhere else, such as Hub, write that address out in the call (requests.post(\"http://host:port/path\", ...)), or "
+    "make it in a program that does not name GitHub")
+_HTTP_WRITE = re.compile(r"\.\s*(?:post|put|patch|delete)\s*\(|\bmethod[\"']?\s*[:=]\s*[\"'`](?:post|put|patch|delete)\b"
+                         r"|\brequest\s*\(\s*[\"'`](?:post|put|patch|delete)\b", re.IGNORECASE)
+_URLLIB_CALL = re.compile(r"\b(?:urlopen|Request)\s*\(")
+
+
+def _sends_with_urllib(code: str) -> bool:
+    """urlopen(...) or Request(...) with data= inside the call, on any of its lines."""
+    for m in _URLLIB_CALL.finditer(code):
+        depth, inside = 1, []
+        for c in code[m.end():m.end() + 2000]:
+            depth += (c == "(") - (c == ")")
+            if not depth:
+                break
+            inside.append(c)
+        if re.search(r"\bdata\s*=", "".join(inside)):
+            return True
+    return False
+
+
+def _folder(payload: Dict[str, Any]) -> Optional[str]:
+    """Where the call runs: its own cwd (context-mode has one), else the turn's."""
+    turn = payload.get("cwd") or None
+    given = payload.get("tool_input")
+    own = given.get("cwd") if isinstance(given, dict) and payload.get("tool_name") != "Bash" else None
+    if not own:
+        return turn
+    own = _expand_home(str(own))
+    return own if os.path.isabs(own) else (os.path.normpath(os.path.join(turn, own)) if turn else None)
 
 
 def hook_entry(python_bin: str, *, gh_read_only: bool = False) -> Dict[str, Any]:
-    """The PreToolUse entry for ``--settings`` (Bash only). ``gh_read_only`` adds the flag that
+    """The PreToolUse entry for ``--settings`` (every tool that runs a shell command). ``gh_read_only`` adds the flag that
     blocks every GitHub write."""
     parts = [python_bin, str(Path(__file__).resolve())] + ([READ_ONLY_FLAG] if gh_read_only else [])
     cmd = " ".join(shlex.quote(p) for p in parts)
-    return {"matcher": "Bash", "hooks": [{"type": "command", "command": cmd}]}
+    return {"matcher": _SHELL_TOOLS, "hooks": [{"type": "command", "command": cmd}]}
 
 
 def _error_path_message(payload: Dict[str, Any], exc: BaseException, *, gh_read_only: bool) -> Optional[str]:
@@ -1161,10 +1649,11 @@ def _error_path_message(payload: Dict[str, Any], exc: BaseException, *, gh_read_
     that cannot classify the command, a read-only turn holds anything that names gh, git push or github.com."""
     command: Optional[str] = None
     try:
-        command = _command(payload)
-        if command is None:
+        commands = _commands(payload)
+        if commands is None:
             return None
-        is_write = read_only_violation(command) if gh_read_only else is_github_write(command)
+        command = "\n".join(commands)
+        is_write = any(map(read_only_violation if gh_read_only else is_github_write, commands))
     except Exception:  # noqa: BLE001
         try:
             seen = command if command is not None else json.dumps(payload, default=str)

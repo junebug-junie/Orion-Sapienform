@@ -38,6 +38,13 @@ on:
       - "tests/test_roundup_github_read_only_contract.py"
       - "orion/fcc/mesh_edge_hook.py"
       - "orion/fcc/tests/test_mesh_edge_hook.py"
+      - "orion/privacy/**"
+      - "orion/consult/ticket.py"
+      - "services/orion-hub/scripts/consult_tickets.py"
+      - "services/orion-hub/tests/test_consult_tickets.py"
+      - "orion/memory/mesh_edge.py"
+      - "config/privacy/personal_terms.sha256"
+      - "services/orion-harness-governor/Dockerfile"
       - "scripts/gh_shim.sh"
       - "tests/test_gh_shim.py"
       - "scripts/install_gh_shim.sh"
@@ -77,6 +84,13 @@ on:
       - "tests/test_roundup_github_read_only_contract.py"
       - "orion/fcc/mesh_edge_hook.py"
       - "orion/fcc/tests/test_mesh_edge_hook.py"
+      - "orion/privacy/**"
+      - "orion/consult/ticket.py"
+      - "services/orion-hub/scripts/consult_tickets.py"
+      - "services/orion-hub/tests/test_consult_tickets.py"
+      - "orion/memory/mesh_edge.py"
+      - "config/privacy/personal_terms.sha256"
+      - "services/orion-harness-governor/Dockerfile"
       - "scripts/gh_shim.sh"
       - "tests/test_gh_shim.py"
       - "scripts/install_gh_shim.sh"
@@ -150,7 +164,7 @@ jobs:
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 \
             tests/test_session_threads_core.py tests/test_session_roundup_loop.py tests/test_session_pr_backfill.py \
             tests/test_session_thread_routes.py tests/test_session_threads_js.py tests/test_pr_review_claim_loop.py \
-            tests/test_ws_unified_history_orion_replies.py | tee /tmp/session_threads.out
+            tests/test_ws_unified_history_orion_replies.py tests/test_consult_tickets.py | tee /tmp/session_threads.out
           if grep -q "SKIPPED" /tmp/session_threads.out; then echo "session threads tests skipped (Postgres or node missing)" >&2; exit 1; fi
       - name: Review ask -- which chat messages start a PR review, and the number cortex-orch publishes
         env:
@@ -168,4 +182,4 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: |
           python -m pytest -q -p no:cacheprovider --timeout=180 tests/test_roundup_github_read_only_contract.py \
-            tests/scripts/test_session_roundup_recon.py orion/fcc/tests/test_mesh_edge_hook.py tests/test_gh_shim.py
+            tests/scripts/test_session_roundup_recon.py orion/fcc/tests/test_mesh_edge_hook.py orion/privacy/tests tests/test_gh_shim.py

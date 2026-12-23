@@ -236,7 +236,7 @@ If something changed, the refractory interval has passed and no Juniper turn is 
 economy (family `prime`, Tier 1, lane `chat`) and **obeys the answer**: funded thinks, and so does a `capacity_reserved` deferral with a positive net (the lane is full
 but the thought is worth its price; it queues at the GPU pool). Any other deferral, or no answer, waits.
 A thought is one model call on route `prime` (circe chat lane 0 at pool priority `system`; Juniper's call always
-starts first). Prime answers with how it reads things now, edits to its at most 3 concerns, and at most one move.
+starts first). Prime answers with how it reads things now, edits to its at most 7 concerns, and at most one move.
 
 **Waiting for the model (2026-11-03).** A try may wait `PRIME_SEAT_WAIT_SEC` (600) for a GPU pool seat, and then
 generate for `PRIME_LLM_TIMEOUT_SEC` (60). The two are separate numbers (llm-gateway option
@@ -418,9 +418,9 @@ docs/superpowers/specs/2026-11-17-prime-concerns-decided-by-attention-design.md 
 ### Prime's concern contest (2026-11-24, #3574 patch 2, #3656)
 
 `PRIME_CONCERN_CONTEST_ENABLED` (default true) and `PRIME_CONCERN_CONTEST_MARGIN` (default 0.1). Prime still holds
-at most 3 concerns, but nothing is lost for lack of room any more:
+at most 7 concerns (3 until 2026-12-23), but nothing is lost for lack of room any more:
 
-- A letter thread, a dream concern, or a concern Prime names while all 3 slots are full goes to a waiting list
+- A letter thread, a dream concern, or a concern Prime names while every slot is full goes to a waiting list
   (`waiting` in `orion:prime:state`, at most 10). It takes a free slot on the next tick (a letter at most 2).
 - The contest runs on Prime's tick (`orion/prime/slots.py`, rules in `orion/attention/concern_contest.py`). A
   waiting concern takes the slot of a held one only when nothing touched the held one for half its life (12 h) and
@@ -560,7 +560,7 @@ is retired, so off means no letters). Pure parts: `orion/prime/day_letter.py`; I
    `GET {PRIME_DURABLE_RUNS_URL}/temporal-self/day/<date>` answers 200 once the temporal chronicle drained it --
    and whether Hub has a letter for it (`GET {PRIME_HUB_URL}/api/orion-day/letters/<date>`). Closed with no
    letter: Prime holds it as its own end-of-day concern (`PrimeDayLetterOpenV1`), tracked apart from the
-   3-slot concern list so a full list never crowds out the letter.
+   concern list so a full list never crowds out the letter.
 2. **No bid (tier 0).** Juniper, 2026-11-12: "It needs to happen each day." The letter is not priced, never
    deferred by the market and not asked of the self-monitor gate. (Live 11-11: a tier-2 bid was deferred 10 h,
    then one failed run ended the day.)
@@ -592,7 +592,7 @@ is retired, so off means no letters). Pure parts: `orion/prime/day_letter.py`; I
 
 `PRIME_INTENTION_TAKE_ON_ENABLED` (default true). Design: `docs/superpowers/specs/2026-11-13-choice-as-expected-free-energy-design.md`
 (Step -1). Pure parts: `orion/prime/intention.py` and one adapter per source in `orion/prime/intention_sources/`
-(today: `turn_promise.py`); I/O: `app/prime_loop.py` `_take_on`, `_intention_*`.
+(`turn_promise.py`, `project_step.py`, `project_choice.py`, `chore.py`, `attention_win.py`); I/O: `app/prime_loop.py` `_take_on`, `_intention_*`.
 
 Today a promise Orion makes in chat becomes a Prime concern, and nothing could carry it out. Now Prime has three
 choices about such a concern:
@@ -625,6 +625,27 @@ and its finalize reserve (`HUB_CURIOSITY_HELD_TURN_FINALIZE_RESERVE_SEC`, 330 s 
 1800 the first live carry (a "lazy browse" dig on the agent lane) was cut at 1,440 s of motor time; with its findings
 carried, attempt 2 needed 317 s more, ~1,757 s in all. A cut attempt is still retried on the durable run with what it
 found (`retry_cut_short`).
+
+**One fix from a daily letter** (`PRIME_LETTER_CHORE_ENABLED`, default true; `orion/chores/letter_chore.py`). Every 15 min
+Prime asks Hub (`GET /api/chores/letter/status`) for the latest letter written for one of the last two Denver days, never
+today's. Each letter is offered once, as concern `letter_fix:<date>`, and holds at most one slot. Dropping it without
+taking it on is a no: Hub stores it and the letter is not offered again. Ageing out after 24 h is not a no. A yes is one
+`intention.carry` run of at most two hours, family `durable.letter_chore` (tier 2), started through Cortex. The act's note
+says how it ended: `pull request <url>` (1), `nothing to fix: ...` (1, only when every part of the letter was read),
+`blocked: ...` (0), `unclear: ...` (0), `never ran: ...` (0: no GPU came before the deadline). Logs:
+`prime_letter_chore_offered`, `prime_letter_chore_lived_unstored`, `prime_intention_cortex_admission_disabled`.
+
+**Something that won Orion's attention** (`attention_win:<win id>`, 2026-12-22; design
+`docs/superpowers/specs/2026-12-20-carry-what-woke-me-design.md`). Prime can take it on like a promise, with three
+differences. Prime may hold it for 24 h, and its run has 24 h from the order. The reply goes to the next daily letter, not to a chat (route `next_letter`). Only one is
+open at a time, whatever its source: a second one stays held and unmarked until the first closes. The act closes 1 when
+Hub has stored the reply, before any letter uses it.
+
+Rolling back orion-mind past 2026-12-22 while `orion:prime:intentions` names an `attention_win` (open or done): the older
+image cannot read the record, logs `prime_intentions_load_failed` and starts empty, and its next save overwrites the whole
+record. Open take-ons of every source lose their delivery. So, with orion-mind stopped, run
+`scripts/prime_state_to_plain.py --redis-url <url> --attention-wins-only --apply` before the older image starts. It takes out only
+those entries, keeps the old value for 7 days, and refuses while the record still changes. Without `--apply` it only prints.
 
 - Record: Redis `orion:prime:intentions` (`PrimeIntentionsStateV1`; no quote text is ever stored in Prime's state).
 - Logs: `prime_intention_taken`, `prime_intention_ordered`, `prime_intention_order_unanswered`,

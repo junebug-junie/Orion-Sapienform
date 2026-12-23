@@ -227,6 +227,18 @@ async def test_private_names_memory_and_mentions_never_reach_the_public_issue(wo
 
 
 @pytest.mark.asyncio
+async def test_a_person_orion_knows_is_left_out_of_the_ticket_though_no_list_names_them(world):
+    from orion.privacy.public_text import name_hashes
+
+    guard = MeshEdgeGuard()
+    guard.names = name_hashes(["Quillon"])
+    store, gh, filer = world(row(brief={"why_it_matters": "Quillon came by. The rest is fine."}), guard=lambda: guard)
+    store.answer("yes")
+    await filer.file(None, CID)
+    assert "Quillon" not in gh.issues[0]["body"] and "The rest is fine." in gh.issues[0]["body"]
+
+
+@pytest.mark.asyncio
 async def test_a_private_sentence_that_holds_a_listed_name_is_still_withheld(world):
     # The name used to be replaced first, and the sentence then no longer matched the stored one.
     # A short one: in a long one, eight words in a row without the name would still give it away.

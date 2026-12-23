@@ -265,7 +265,7 @@ def test_a_new_promise_never_pushes_out_a_promise_or_a_taken_on_concern_it_waits
                                             _signals(*_promise_turn("t1")), T0 + timedelta(minutes=3),
                                             taken_on=frozenset({"feedfeedfeedfeed"}))
     assert [c.concern_id for c in state.concerns] == [c.concern_id for c in held] and not state.concern_record
-    assert folded[0].thread_refused == "waiting: all 3 concerns I hold are promises or taken on"
+    assert folded[0].thread_refused == f"waiting: all {MAX_CONCERNS} concerns I hold are promises or taken on"
     assert [w.concern_id for w in state.waiting] == [hb.turn_concern_id("t1")]
 
 
@@ -274,7 +274,7 @@ def test_with_the_contest_off_a_promise_without_room_waits():
     state, _, folded = hb.fold_turn_signals(state, hb.PrimeTurnsStateV1(), _signals(*_promise_turn("t1")),
                                             T0 + timedelta(minutes=3), contest=False)
     assert len(state.concerns) == MAX_CONCERNS and not state.concern_record
-    assert "already holding 3 concerns" in folded[0].thread_refused and state.waiting
+    assert f"already holding {MAX_CONCERNS} concerns" in folded[0].thread_refused and state.waiting
 
 
 def test_at_most_four_turn_concerns_a_day():
@@ -473,6 +473,7 @@ def test_a_curiosity_promise_holding_the_turn_slot_does_not_hold_back_a_chat_pro
         "already holding 1 concern opened by a turn"
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_live_12_08_the_chat_promise_takes_a_dead_promises_slot_in_the_hand_back():
     # Live 2026-12-08 15:37Z, turn 74e983da: Orion said "I'm going to build it." and it waited 9th of 9, behind
     # two curiosity-run promises holding the slot and a project Prime took on.
@@ -499,7 +500,7 @@ def test_a_dead_promise_never_pushes_out_a_promise_it_waits():
     from orion.prime import slots
     new = _dead_promise("bbbbbbbbbbbbbbbb", "new")
     state, seated, why = slots.seat_promise(PrimeStateV1(concerns=held), new, T0)
-    assert not seated and why == "waiting: all 3 concerns I hold are promises or taken on"
+    assert not seated and why == f"waiting: all {MAX_CONCERNS} concerns I hold are promises or taken on"
     assert not state.concern_record
 
 
@@ -521,6 +522,7 @@ def test_the_waiting_list_opens_a_chat_promise_before_older_dead_promises():
     assert {w.concern_id for w in state.waiting} == {"ac8b14a6513c30a6", "360ddfc7a1440350"}
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_a_chat_promise_spares_a_dead_promise_with_a_question_in_flight():
     from orion.prime import slots
     from orion.prime.state import PrimeNominationV1
@@ -538,6 +540,7 @@ def test_a_chat_promise_spares_a_dead_promise_with_a_question_in_flight():
     assert "aaaaaaaaaaaaaaaa" in {c.concern_id for c in state.concerns}
 
 
+@pytest.mark.usefixtures("three_slots")
 @pytest.mark.parametrize("kind", ["promises", "mixed"])
 @pytest.mark.parametrize("chat_waits", [False, True])
 def test_a_chat_promise_never_moves_a_promise_onto_a_full_waiting_list(kind, chat_waits):
@@ -559,6 +562,7 @@ def test_a_chat_promise_never_moves_a_promise_onto_a_full_waiting_list(kind, cha
     assert "3859e80b792dd7af" in {c.concern_id for c in state.concerns}
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_a_chat_promise_moves_when_the_waiting_list_has_one_free_place():
     from orion.prime import slots
     held = [_dead_promise("3859e80b792dd7af", "c1", evidence_h=7), _dead_promise("56c63b5affb9fd6b", "c2", evidence_h=6),
@@ -574,6 +578,7 @@ def test_a_chat_promise_moves_when_the_waiting_list_has_one_free_place():
         assert not state.concern_record  # nothing closed
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_a_chat_promise_saved_before_the_turn_who_field_still_moves_and_goes_first():
     """Orion's review, PR #4770 round 3: the move and the waiting-list order read the kind of turn the same way the
     take-on does (concern_turn_who: the field, else the text), not the raw field."""
@@ -609,6 +614,7 @@ def test_the_project_prefix_has_one_home():
     assert project_step.PREFIX is state.PROJECT_EVENT_PREFIX
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_a_never_carried_promise_waits_rather_than_push_out_a_live_project():
     # Issue #4777's check: 3 full slots, an active project concern, a curiosity-run promise. The project stays.
     from orion.prime import slots
@@ -627,6 +633,7 @@ def test_a_never_carried_promise_waits_rather_than_push_out_a_live_project():
     assert len([o for o in again.recent_outcomes if "did not push my project out" in o]) == 1
 
 
+@pytest.mark.usefixtures("three_slots")
 @pytest.mark.parametrize("who", ["curiosity", "consult", "letter", "play"])
 def test_a_never_carried_promise_takes_the_next_weakest_slot_not_the_project(who):
     from orion.prime import slots
@@ -642,6 +649,7 @@ def test_a_never_carried_promise_takes_the_next_weakest_slot_not_the_project(who
     assert "my live project (4ae6ca29d94aff9c) was spared" in (state.concern_record[-1].note or "")
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_a_graded_project_is_not_protected():
     # Its act already closed: it is not live work, and it goes first as before.
     from orion.prime import slots
@@ -653,6 +661,7 @@ def test_a_graded_project_is_not_protected():
     assert not any("did not push my project out" in o for o in state.recent_outcomes)
 
 
+@pytest.mark.usefixtures("three_slots")
 @pytest.mark.parametrize("who", ["chat_juniper", None])
 def test_a_chat_promise_still_pushes_out_the_project_as_before(who):
     # The converse (Juniper 2026-12-09): a promise from a chat with Juniper keeps today's rule. With nothing it may
@@ -671,6 +680,7 @@ def test_a_chat_promise_still_pushes_out_the_project_as_before(who):
     assert not any("did not push my project out" in o for o in state.recent_outcomes)
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_a_never_carried_promise_the_loop_guard_queued_still_gets_its_line_once():
     # Review finding: the hand-back queues a promise its loop guard holds back without seat_promise; the line comes on
     # the first retry, and only once.
@@ -700,6 +710,7 @@ def _fresh(cid, *, evidence_h=2.0):
     return _concern(cid).model_copy(update={"opened_at": at, "last_evidence_at": at, "act_opened_at": at})
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_a_waiting_letter_thread_does_not_displace_a_quiet_live_project():
     # Live 2026-12-09 08:15:49Z: project 4ae6ca29 (quiet 16.2 h, unscored) lost its slot to letter thread 4ca6bdc5
     # ("both unscored, newer evidence"); act act_14f631499c5b65e88b8a92be closed. Now the project stays.
@@ -720,6 +731,7 @@ def test_a_waiting_letter_thread_does_not_displace_a_quiet_live_project():
     assert "never displaced: my live project" in line and "can be displaced" not in line
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_a_new_top_waiting_concern_does_not_repeat_the_project_line():
     # Review finding: the line is keyed on the project, so a different waiting concern on the next tick adds none.
     from orion.prime import slots
@@ -732,6 +744,7 @@ def test_a_new_top_waiting_concern_does_not_repeat_the_project_line():
     assert len([o for o in state.recent_outcomes if "my project kept its slot" in o]) == 1
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_one_tick_can_take_another_slot_and_still_keep_the_project():
     # Review finding: with 2 displacements per tick, the first takes a quiet plain concern, the second is blocked.
     from orion.prime import slots
@@ -756,6 +769,7 @@ def test_the_standing_line_marks_only_a_live_project(case):
     assert "my live project" not in line
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_the_contest_takes_the_next_weakest_displaceable_slot_not_the_project():
     from orion.prime import slots
     held = [_project(evidence_h=16.2), _fresh("cccccccccccccccc", evidence_h=14), _fresh("aaaaaaaaaaaaaaaa")]
@@ -766,6 +780,7 @@ def test_the_contest_takes_the_next_weakest_displaceable_slot_not_the_project():
     assert not any("my project kept its slot" in o for o in state.recent_outcomes)
 
 
+@pytest.mark.usefixtures("three_slots")
 @pytest.mark.parametrize("graded", ["settled", "lapsed"])
 def test_a_closed_project_is_displaceable_in_the_contest(graded):
     # The converse: once the project's own act closed or lapsed, it is not live work and goes as before.
@@ -778,6 +793,7 @@ def test_a_closed_project_is_displaceable_in_the_contest(graded):
     assert not any("my project kept its slot" in o for o in state.recent_outcomes)
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_a_waiting_chat_promise_still_displaces_the_project_through_seat_promise():
     # Juniper 2026-12-09: a promise from a chat with Juniper still can end the project (seat_promise rule).
     from orion.prime import slots
@@ -791,6 +807,7 @@ def test_a_waiting_chat_promise_still_displaces_the_project_through_seat_promise
     assert state.concern_record[-1].end == "displaced"
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_a_protected_project_still_fades_and_the_waiting_concern_then_gets_its_slot():
     # Orion's review of PR #4904: protection holds only until the project's own life (24 h) runs out.
     from orion.prime import slots
@@ -807,6 +824,7 @@ def test_a_protected_project_still_fades_and_the_waiting_concern_then_gets_its_s
     assert rep.seated == ["4ca6bdc59af63e66"] and not rep.kept
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_many_waiting_never_carried_promises_write_one_project_line():
     # Orion's review of PR #4904: PR #4851's line was once per promise, so 8 waiting promises took 8 of 10 lines.
     from orion.prime import slots

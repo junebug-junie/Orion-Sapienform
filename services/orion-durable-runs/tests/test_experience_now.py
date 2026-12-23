@@ -305,7 +305,7 @@ def test_dockerfile_copies_the_organ_registry():
 
 
 def test_now_route_enforces_temporal_self_now_max_items_cap(routes, monkeypatch):
-    """Review M2: GET /temporal-self/now honors TEMPORAL_SELF_NOW_MAX_ITEMS (24 during 2026-12-b,
+    """Review M2: GET /temporal-self/now honors TEMPORAL_SELF_NOW_MAX_ITEMS (24 during 2026-12-c,
     up to NOW_MAX_ITEMS=32 when raised) and Prime's frame footer reports the actual effective cap."""
     from datetime import datetime, timezone
     import app.temporal_self_store as store_mod
@@ -350,7 +350,7 @@ def test_now_route_enforces_temporal_self_now_max_items_cap(routes, monkeypatch)
     assert "32 in all" not in frame
 
     # Orion R1 Q1: organ-cap-only drops keep exact pre-PR wording ("at most 2 per organ, 24 in all)")
-    # so Prime's live frame wording stays unchanged during attention winner test 2026-12-b.
+    # so Prime's live frame wording stays unchanged during attention winner test 2026-12-c.
     organ_only = {**body_24, "items": body_24["items"][:5], "dropped_by_organ_cap": 3, "dropped_by_total_cap": 0}
     frame_organ = build_frame(PrimeStateV1(), FrameInputs(now=now, orion_now=organ_only))
     assert "(3 more were recorded and not shown: at most 2 per organ, 24 in all)" in frame_organ
@@ -490,6 +490,16 @@ def test_held_refs_bring_a_concerns_reading_from_before_the_window_first_and_mar
     plain = client.get("/temporal-self/now", params={"organ": "prime", "since": since}).json()
     assert r.event_id not in [i["event_id"] for i in plain["items"]]  # outside the window and not held
     assert all("held_refs" not in i for i in plain["items"])
+    # The refs that arrived are counted, matched or not: "nothing matched" is not "they never came" (Orion, PR #5769).
+    assert got["held_used"] == 2 and "held_used" not in plain
+    # Seven concerns carry at most 21 refs, so none is cut. More than the cap is cut, and said so (Orion, PR #5769).
+    warned: list[str] = []
+    monkeypatch.setattr(main.logger, "warning", lambda msg, *a: warned.append(msg % a))
+    for count, used in ((21, 21), (25, 24)):
+        refs = [("held", f"prime_concern:{n:016x}") for n in range(count)]
+        body = client.get("/temporal-self/now", params=[("organ", "prime"), ("since", since), *refs]).json()
+        assert body["held_used"] == used and all("held_refs" not in i for i in body["items"])
+    assert warned == ["temporal_self_now_held_cut organ=prime given=25 kept=24"]
 
 
 def test_the_now_route_can_be_called_directly_without_held(routes):

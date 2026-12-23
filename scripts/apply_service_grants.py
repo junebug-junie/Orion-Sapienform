@@ -11,7 +11,8 @@ for a service's grants. It is never a yes for Orion's own read login, orion_read
   python3 scripts/apply_service_grants.py --readonly-report                   # orion_readonly files not live yet
 
 WHAT IT GRANTS: only what missing_items() finds, the same list the gate refuses on:
-  SELECT, INSERT, UPDATE, DELETE on a table or view; USAGE on a schema; USAGE and SELECT on the sequence
+  SELECT, INSERT, UPDATE, DELETE on a table or view; UPDATE on the named columns when the registry limits it
+  to them (update_columns); USAGE on a schema; USAGE and SELECT on the sequence
   behind a serial column. Only in schemas public, orion_scope and gpu_pool. It never runs the role file.
 
 WHAT IT LEAVES FOR A PERSON (named, with the reason; the gate still refuses the service):
@@ -65,6 +66,7 @@ REGISTRY = Path("config") / "integration" / "postgres_table_writers.yaml"
 NEVER = frozenset({"orion_readonly", "postgres", "public"})
 ROLE = re.compile(r"^orion_[a-z0-9_]+$")
 RELATION = re.compile(r"^(public|orion_scope|gpu_pool)\.[a-z_][a-z0-9_]*$")
+COLUMN = re.compile(r"^[a-z_][a-z0-9_]*$")
 SCHEMAS = frozenset({"public", "orion_scope", "gpu_pool"})
 TABLE_PRIVILEGES = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"})
 READONLY_WINDOW_DAYS = 60
@@ -130,6 +132,8 @@ def grant_statement(item: Missing, role: str) -> tuple[str, str]:
         return "", "not a name a pull may grant on"
     if item.kind == "sequence":
         return f"GRANT USAGE, SELECT ON SEQUENCE {item.name} TO {role};", ""
+    if item.kind == "column" and item.privilege == "UPDATE" and COLUMN.match(item.column):
+        return f'GRANT UPDATE ("{item.column}") ON {item.name} TO {role};', ""
     if item.kind == "table" and item.privilege in TABLE_PRIVILEGES:
         return f"GRANT {item.privilege} ON {item.name} TO {role};", ""
     return "", f"{item.privilege} is not a right a pull may grant"

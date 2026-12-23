@@ -124,6 +124,23 @@ def test_hydrate_logs_warning_and_stamps_read_failures_on_42501_and_57014(caplog
     assert ctx[mod.LIVED_ANSWERS_READ_ERROR_KEY] == "_PgErr"
 
 
+def test_the_turn_record_says_which_live_self_state_the_turn_saw() -> None:
+    """PR #5794 review, question 9: ``cockpit_turn_sighting`` (stage motor_boot) is the row that keeps it."""
+    from types import SimpleNamespace
+
+    from orion.hub.cockpit_emit import emit_motor_boot_hop, motor_boot_operational_self
+
+    saw = {"reason": "fresh", "computed_at": "2026-12-23T05:20:00Z"}
+    thought = SimpleNamespace(grounding_capsule=SimpleNamespace(provenance={"operational_self": saw}))
+    hop = emit_motor_boot_hop("c1", prompt="hello", operational_self=motor_boot_operational_self(thought))["hop"]
+    assert hop["summary"]["operational_self"] == hop["raw"]["operational_self"] == saw
+    old_exec = SimpleNamespace(grounding_capsule=SimpleNamespace(provenance={}))
+    assert motor_boot_operational_self(old_exec) == {"reason": "no_receipt"}
+    assert motor_boot_operational_self(None) == motor_boot_operational_self(SimpleNamespace(grounding_capsule=None)) == {
+        "reason": "no_capsule"}
+    assert "operational_self" not in emit_motor_boot_hop("c2", prompt="hello")["hop"]["summary"]
+
+
 def test_emit_motor_boot_hop_persists_felt_state_read_failures_when_present() -> None:
     """PR #5634 review Round 3 Q1: felt_state_read_failures reaches motor_boot hop summary/raw (cockpit_turn_sighting)."""
     from types import SimpleNamespace

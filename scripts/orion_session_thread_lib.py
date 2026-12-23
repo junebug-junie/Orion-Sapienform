@@ -419,9 +419,10 @@ RECEIPT_THREAD_RE = re.compile(r"\bthread ([A-Za-z0-9_-]{6,})")
 CIRCLE_BACK_STEPS = """What to do with Orion's questions:
 1. Investigate each question against the code, live data and open tickets. Do not answer from memory.
 2. Fix small, clear findings on this PR's branch, in its worktree. Commit and push.
-3. File a ticket for each real finding you will not fix in this PR. Search first (gh issue list --search "<words>").
-   Then gh issue create with one kind label (bug, follow-up, verify-live, design) and one area:* label.
-   Add needs-juniper when it waits on Juniper. Then gh project item-add 1 --owner junebug-junie --url <issue-url>.
+3. A real finding you will not fix in this PR gets one line under Risks in the PR report. File a ticket only when
+   something is broken live or Juniper asked (.agents/wiki/tickets.md). Search first (gh issue list --search
+   "<words>"), then gh issue create with the label bug (or what Juniper asked for) and one area:* label. Then
+   gh project item-add 1 --owner junebug-junie --url <issue-url>.
 4. Answer every question in one numbered reply. Name the commits and issue numbers. Say plainly what is
    UNVERIFIED and what waits on Juniper. Write it to a file and send it with the reply command above.
 5. Once you answered Orion's first review, mark the pull request ready: gh pr ready <n>. Pull requests open

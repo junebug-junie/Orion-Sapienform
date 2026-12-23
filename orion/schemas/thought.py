@@ -224,6 +224,10 @@ class GroundingCapsuleV1(BaseModel):
     # and one-line self:body pointer (metadata only). ADDITIVE like core_pages and lived_gists.
     showing_note: SelfRecordV1 | None = None
     self_body: SelfRecordV1 | None = None
+    # How Orion is running right now, measured by code: printed lines, heading first (Patch 6,
+    # orion/self_state/operational.py). Beside identity_summary, never part of it. ADDITIVE as above.
+    # provenance["operational_self"] says which snapshot it was.
+    operational_self: list[str] = Field(default_factory=list)
 
 
 class AutonomySliceV1(BaseModel):

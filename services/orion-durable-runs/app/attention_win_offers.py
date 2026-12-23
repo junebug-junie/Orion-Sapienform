@@ -13,7 +13,7 @@ import asyncio
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from app import attention_win_evidence as ev
 from app.prime_presence import LAST_SWITCH_SQL
@@ -66,6 +66,8 @@ SELECT base.prime_reads AS before, base.thought_at AS first_at, later.at, later.
 LAST_READS_SQL = """
 SELECT prime_reads IS NOT NULL AS recorded FROM prime_thought_attention WHERE thought_at >= %(since)s ORDER BY thought_at DESC LIMIT 1
 """
+# What the newest thought could read. A deploy restarts this service before orion-mind, so a new test can meet the old Prime.
+NEWEST_READS_SQL = "SELECT prime_reads FROM prime_thought_attention ORDER BY thought_at DESC LIMIT 1"
 # What Orion may see (issue #5339). The total keeps its value until the next day, so a restart or a new state never shows a fresher one.
 PROGRESS_SQL = """
 INSERT INTO attention_test_progress AS p (test_id, state, counted_at_least, counted_needed, guard, counted_on, updated_at)
@@ -73,6 +75,11 @@ VALUES (%(test_id)s, %(state)s, %(at_least)s, %(needed)s, %(guard)s, %(day)s, %(
 ON CONFLICT (test_id) DO UPDATE SET state = EXCLUDED.state, guard = EXCLUDED.guard, updated_at = EXCLUDED.updated_at,
   counted_at_least = CASE WHEN EXCLUDED.counted_on > p.counted_on THEN EXCLUDED.counted_at_least ELSE p.counted_at_least END,
   counted_on = greatest(EXCLUDED.counted_on, p.counted_on)
+"""
+# A new test id ends the test before it. Nothing else would ever write that row again, and Orion would go on reading "running".
+REPLACED_SQL = """
+UPDATE attention_test_progress SET state = 'replaced', updated_at = %(now)s
+ WHERE test_id <> %(test_id)s AND state IN ('proving', 'running')
 """
 GAP_ROWS_SQL = "SELECT started_at, ended_at FROM attention_contest_gap"
 # Prime's thoughts only: claude_tools rows also carry actor prime.
@@ -113,9 +120,11 @@ def want_id(win_id: str) -> str:
 class AttentionWinOffers:
     """``pool_getter``/``market_getter`` return the process's database pool and Market (or None)."""
 
-    def __init__(self, *, test_id: str, tick_sec: float, pool_getter: Callable[[], Any], market_getter: Callable[[], Any],
+    def __init__(self, *, test_id: str, expects: Sequence[str], tick_sec: float, pool_getter: Callable[[], Any], market_getter: Callable[[], Any],
                  clock: Optional[Callable[[], datetime]] = None, draw: Callable[[], str] = wo.draw_arm) -> None:
         self._test_id, self._tick_sec = test_id, float(tick_sec)
+        self._expects = set(expects)  # what Prime reads in this test (config/attention_win_test.json)
+        self._not_ready = False
         self._pool, self._market = pool_getter, market_getter
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._draw = draw
@@ -184,6 +193,9 @@ class AttentionWinOffers:
             if shown in ("failed", "over", "changed") and shown != self._shown:
                 logger.warning("attention_win_reader_stopped state=%s", shown)
             self._state, self._shown = state, shown
+            self._not_ready = self._state == "proving" and not self._is_this_tests_prime(await rows(NEWEST_READS_SQL))
+            if not self._not_ready and self._reads["state"] == "waiting_for_the_new_prime":
+                self._reads = {"state": "not_started"}  # it came, or the test failed while waiting
             if self._state in ("proving", "running"):
                 known = {r["win_id"] for r in stored}
                 ticks = [wo.tick_from_row(r["generated_at"], r["contest"], r["loop_id"])
@@ -199,7 +211,7 @@ class AttentionWinOffers:
                         except Exception as exc:  # noqa: BLE001 -- nothing stored: tried again next tick, others go on
                             self._error("judge", exc)
                 stored = await rows(ROWS_SQL, test_id=self._test_id, since=now - wo.DAY)
-            guard = "waiting"
+            guard = "waiting for the new Prime" if self._not_ready else "waiting"
             if proven_at is not None:
                 last = await rows(LAST_READS_SQL, since=proven_at)
                 guard = "recording" if last and last[0]["recorded"] else "not recording"
@@ -223,9 +235,23 @@ class AttentionWinOffers:
             async with self._pool().connection() as conn:
                 await conn.execute(PROGRESS_SQL, {"test_id": self._test_id, "state": self._shown, "at_least": counted // 10 * 10,
                                                   "needed": wo.TARGET_COUNTED, "guard": guard, "day": now.date(), "now": now})
+                await conn.execute(REPLACED_SQL, {"test_id": self._test_id, "now": now})
             self._progress = key
         except Exception as exc:  # noqa: BLE001
             self._error("progress", exc)
+
+    def _is_this_tests_prime(self, got: list[Any]) -> bool:
+        """True once the newest thought could read exactly what this test was set up for. Until then no proof offer is made: the old
+        Prime could take it and set the list, and the new one would end the test as "changed" (Orion, PR #5769). An offer already
+        made is not taken back, so a setting changed in the half hour after it still ends the test as "changed"."""
+        reads = set(got[0]["prime_reads"] or ()) if got else set()
+        if reads == self._expects:
+            return True
+        now_reads = {"state": "waiting_for_the_new_prime", "missing": sorted(self._expects - reads), "extra": sorted(reads - self._expects)}
+        if now_reads != self._reads:
+            logger.warning("attention_win_prime_reads %s", json.dumps(now_reads))
+        self._reads = now_reads
+        return False
 
     def _watch_reads(self, got: list[Any]) -> Optional[datetime]:
         """When what Prime reads first differed from the test's first thought, or None. ``unrecorded``: no thought since the
@@ -273,6 +299,8 @@ class AttentionWinOffers:
             why = "lookup_failed" if failed else why if win.source in ev.KNOWN else "no_lookup"
         if late:
             why = "seen_late"  # the reader was down: stored, so the report can say how many wins that cost
+        if why is None and self._not_ready:
+            why = "prime_not_ready"
         proof = why is None and self._state == "proving"
         counted = why is None and not proof
         row = {"win_id": win.win_id, "test_id": self._test_id, "source": win.source, "loop_id": win.loop_id,

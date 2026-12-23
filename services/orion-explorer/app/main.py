@@ -21,7 +21,7 @@ from pydantic import AwareDatetime
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.bus_service_chassis import ChassisConfig, Hunter
-from orion.exploration.rules import public_work
+from orion.exploration.rules import pick_refusal, public_work
 from orion.integration.organs import load_organs
 from orion.postgres.dsn import require_nonempty, require_role
 from orion.rhythm.registry import load_clock_registry
@@ -51,12 +51,13 @@ class Presence:
     def __init__(self, redis: Any) -> None:
         self.redis = redis
 
-    async def __call__(self) -> tuple[str, str, str]:
+    async def __call__(self) -> tuple[str, str, str, Optional[str]]:
         try:
             raw = await asyncio.wait_for(self.redis.get(PRIME_PRESENCE_KEY), timeout=2.0)
         except Exception as exc:  # noqa: BLE001
-            return "off", "low_activity", f"unread: {type(exc).__name__}"
-        return presence_now(parse_presence(raw), datetime.now(timezone.utc))
+            return "off", "low_activity", f"unread: {type(exc).__name__}", "prime: unread"
+        state, now = parse_presence(raw), datetime.now(timezone.utc)
+        return *presence_now(state, now), pick_refusal(state, now)
 
 
 class Agenda:

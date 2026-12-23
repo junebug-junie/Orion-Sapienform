@@ -47,6 +47,7 @@ async def test_readout_sql_binds_naive_utc_against_timestamp_without_tz() -> Non
                     """
                     CREATE TABLE chat_history_log (
                       correlation_id text,
+                      reply_turn_id text,
                       response text,
                       source text,
                       created_at timestamp without time zone

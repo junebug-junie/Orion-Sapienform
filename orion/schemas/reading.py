@@ -285,6 +285,10 @@ class SourceFetchEvidenceV1(BaseModel):
     # site succeeded (argparse "usage: ... error:" lines are not matched), and
     # a positive count does not say which site failed.
     result_error_lines: int | None = Field(default=None, ge=0)
+    # Internal rows only: how many characters of output came back, blank space at both ends left out. Set only
+    # when this command was the whole Bash call (no pipe, redirect or second command), so the output is its own.
+    # Hub's letter chore checks it against the length of the part it asked for (orion/chores/letter_chore.py).
+    result_chars: int | None = Field(default=None, ge=0)
 
     @model_serializer(mode="wrap")
     def _omit_unset_sha(self, handler):
@@ -293,7 +297,7 @@ class SourceFetchEvidenceV1(BaseModel):
         data = handler(self)
         for key in (
             "content_sha256", "content_text", "tool_use_id", "invocation_index",
-            "result_error_lines",
+            "result_error_lines", "result_chars",
         ):
             if data.get(key) is None:
                 data.pop(key, None)

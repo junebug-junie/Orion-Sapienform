@@ -52,7 +52,8 @@ async def test_sittings_and_skips_round_trip_in_real_sql() -> None:
     try:
         await conn.execute(f'SET search_path TO "{schema}"')
         await conn.execute("CREATE TABLE self_concept_history (entry_id text PRIMARY KEY, concept_id text, "
-                           "created_at timestamptz)")
+                           "created_at timestamptz, version int, content text, retest_outcome text, "
+                           "prior_entry_id text)")
         for role in GRANTS:
             if not await conn.fetchval("SELECT 1 FROM pg_roles WHERE rolname = $1", role):
                 await conn.execute(f"CREATE ROLE {role}")
@@ -157,6 +158,41 @@ async def test_sittings_and_skips_round_trip_in_real_sql() -> None:
         assert (got["changed"], got["unchanged"]) == (1, 1)  # retry, same
         assert (got["partly_blind"], got["blind_sources"]) == (1, {"chat": 1})
         assert (got["refused"], got["never_finished"], got["not_landed"]) == ({"no_independent_cite": 1}, 1, 1)
+
+        # Orion's third review: the script recomputes "changed" from the stored words. It compares with the version Hub
+        # compared (prior_entry_id), or with the newest one before it when Hub had none. Version numbers do not matter:
+        # Hub restarts at 1 when it cannot read the newest.
+        assert got["stored_with_same_text"] == []
+        await conn.execute("INSERT INTO self_concept_history (entry_id, concept_id, created_at, version, content) "
+                           "VALUES ('body', 'self:body', $1, 150, 'I run on circe.')", T0 - timedelta(hours=1))
+
+        async def same_text(key="stored_with_same_text", **changes):
+            for entry, (version, content, prior) in changes.items():
+                await conn.execute(
+                    "UPDATE self_concept_history SET version = $2, content = $3, prior_entry_id = $4, "
+                    "retest_outcome = 'moved' WHERE entry_id = $1", f"self-definition:{entry}", version, content, prior)
+            now = T0 + timedelta(days=6)
+            return gate.evaluate(json.loads(await conn.fetchval(gate.SITTINGS_SQL)), now=now)[key]
+
+        v149 = "self-definition:v149"
+        assert await same_text(v149=(149, "I am a mesh.", None), blind=(150, "I run on circe.", v149),
+                               retry=(151, "I run on circe.", v149)) == []  # equal to each other, not to what Hub compared
+        assert await same_text(retry=(151, " I am\n a  mesh. ", v149)) == ["v151 (moved)"]
+        # Hub had no earlier version to compare and restarted at 1: the newest before it, by time, says the same.
+        assert await same_text(retry=(1, "I run on circe.", None)) == ["v1 (moved)"]
+        assert await same_text(blind=(1, "I am a mesh.", None)) == ["v1 (moved)"]
+        # A recorded id is followed into another concept, as live self:body version 1 points at a self:definition.
+        crossing = {"blind": (150, "I run on circe.", "body"), "retry": (151, "New words.", v149)}
+        assert await same_text(**crossing) == ["v150 (moved)"]
+        assert await same_text("stored_with_prior_missing", **crossing) == []
+        # A recorded id with no row, then one whose row has no text: not "changed with new words".
+        assert await same_text("stored_with_prior_missing", blind=(150, "I run.", "self-definition:gone")) == [
+            "v150 (moved)"]
+        await conn.execute("INSERT INTO self_concept_history (entry_id, concept_id, created_at) "
+                           "VALUES ('empty', 'self:definition', $1)", T0 - timedelta(hours=2))
+        for no_text in (None, "", " \n"):
+            await conn.execute("UPDATE self_concept_history SET content = $1 WHERE entry_id = 'empty'", no_text)
+            assert await same_text("stored_with_prior_missing", blind=(150, "I run.", "empty")) == ["v150 (moved)"]
 
         # A skip on a question with no row, then on one that was asked: the ask stays as it was.
         skip = ("self.now", "Who am I now?", "anatomy", True, "juniper", "open", "orion")

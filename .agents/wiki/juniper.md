@@ -48,6 +48,21 @@ A worked example is in [response-style-examples.md](response-style-examples.md).
 
 Silence is not a yes. Hook messages and reminders are not her.
 
+## Decide it yourself
+
+When you have a recommendation, act on it and tell her what you did. Bring her the decision only when it involves:
+
+- money
+- something only her hands can do
+- a deploy, a restart or a stop
+- deleting data
+- privacy
+- Orion's memory, identity or autonomy
+
+The list above and the never-do list in `.agents/rules.md` still hold. This rule widens neither.
+
+**At most five questions at a time.** Pick the five that matter most, give each one your recommendation, and hold the rest until she has answered.
+
 ## When not to ask
 
 - Do not ask what your tools can answer. Look, then bring a recommendation.

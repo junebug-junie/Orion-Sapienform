@@ -1,14 +1,11 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 774,
+  "metric_count": 771,
   "_last_change": {
-    "change_count": 4,
+    "change_count": 1,
     "high_severity_count": 0,
     "changes": [
-      "medium added metric://bus_channel/orion-hub/orion:vision:saved_pictures:delete",
-      "medium added metric://bus_channel/orion-sql-writer/orion:vision:picture_files:delete",
-      "medium added metric://bus_channel/orion-sql-writer/orion:vision:saved_pictures:delete:reply:*",
-      "medium added metric://bus_channel/orion-vision-host/orion:vision:picture_files:delete:reply:*"
+      "medium added metric://bus_channel/orion-harness-governor/orion:introspect:daydream_pictures:request"
     ]
   },
   "definitions": {
@@ -320,7 +317,6 @@
         "orion-cortex-gateway",
         "orion-dream",
         "orion-durable-runs",
-        "orion-graph-compression",
         "orion-hub",
         "orion-memory-consolidation"
       ],
@@ -1171,7 +1167,6 @@
         "orion-cortex-gateway",
         "orion-dream",
         "orion-durable-runs",
-        "orion-graph-compression",
         "orion-hub"
       ],
       "notes": "kind=result stability=experimental",
@@ -2144,6 +2139,17 @@
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-harness-governor/orion:introspect:daydream_pictures:request": {
+      "schema_id": "IntrospectRequestV1",
+      "all_producers": [
+        "orion-harness-governor"
+      ],
+      "declared_consumers": [
+        "orion-hub"
+      ],
+      "notes": "kind=request stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-harness-governor/orion:introspect:dream:request": {
       "schema_id": "IntrospectRequestV1",
       "all_producers": [
@@ -2756,17 +2762,6 @@
       ],
       "declared_consumers": [
         "orion-whisper-tts"
-      ],
-      "notes": "kind=request stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
-    "metric://bus_channel/orion-hub/orion:vision:saved_pictures:delete": {
-      "schema_id": "VisionSavedPicturesDeleteV1",
-      "all_producers": [
-        "orion-hub"
-      ],
-      "declared_consumers": [
-        "orion-sql-writer"
       ],
       "notes": "kind=request stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
@@ -3693,28 +3688,6 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
-    "metric://bus_channel/orion-sql-writer/orion:vision:picture_files:delete": {
-      "schema_id": "VisionPictureFilesDeleteV1",
-      "all_producers": [
-        "orion-sql-writer"
-      ],
-      "declared_consumers": [
-        "orion-vision-host"
-      ],
-      "notes": "kind=request stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
-    "metric://bus_channel/orion-sql-writer/orion:vision:saved_pictures:delete:reply:*": {
-      "schema_id": "VisionSavedPicturesDeleteResultV1",
-      "all_producers": [
-        "orion-sql-writer"
-      ],
-      "declared_consumers": [
-        "orion-hub"
-      ],
-      "notes": "kind=result stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
     "metric://bus_channel/orion-sql-writer/orion:vision:street:events": {
       "schema_id": "StreetEventV1",
       "all_producers": [
@@ -4102,17 +4075,6 @@
         "orion-vision-window"
       ],
       "notes": "kind=event stability=experimental",
-      "registry_source": "orion/bus/channels.yaml"
-    },
-    "metric://bus_channel/orion-vision-host/orion:vision:picture_files:delete:reply:*": {
-      "schema_id": "VisionPictureFilesDeleteResultV1",
-      "all_producers": [
-        "orion-vision-host"
-      ],
-      "declared_consumers": [
-        "orion-sql-writer"
-      ],
-      "notes": "kind=result stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
     "metric://bus_channel/orion-vision-host/orion:vision:reply:*": {

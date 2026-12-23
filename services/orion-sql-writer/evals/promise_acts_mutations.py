@@ -54,7 +54,8 @@ MUTANTS = {
     # Settle classes and stable refs (#3595, #3596, 2026-11-18).
     "conditional never not-due": (ACTS, "    if promise_condition(item) is not None and not condition_met:",
                                   "    if False:"),
-    "condition-met counts the promising turn": (LEDGER, "       AND t.correlation_id <> coalesce(:correlation_id, '')\n", ""),
+    "condition-met counts the promising turn": (LEDGER, "       AND coalesce(t.chat_correlation_id, t.correlation_id) <> coalesce(:correlation_id, '')\n", ""),
+    "a promise in an unsaved reply is graded": (LEDGER, "        return hit is True\n", "        return False\n"),
     "run promise graded 0": (ACTS, '    if cls == "run":\n        return VOID_NOT_CHAT_NOTE\n', ""),
     "re-publish replaces the promise list": (WRITER, "    if column == \"run_artifact\":\n        set_[\"run_artifact\"] = literal_column(RUN_ARTIFACT_ON_CONFLICT_SQL)\n", ""),
 }

@@ -106,7 +106,7 @@ def test_take_on_parses_and_passes_on_a_promise_concern():
 
 
 @pytest.mark.parametrize("cid,setup,words", [
-    ("f1e01e2a2cf54886", None, "only promises"),                       # no adapter for a letter thread (yet)
+    ("f1e01e2a2cf54886", None, "nothing can carry"),                       # no adapter for a letter thread (yet)
     ("0000000000000000", None, "I hold no concern"),
     ("d8db9d7b1bba4cf7", "open", "already took that concern on"),
     ("d8db9d7b1bba4cf7", "done", "once"),

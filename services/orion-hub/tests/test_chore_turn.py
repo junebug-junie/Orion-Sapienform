@@ -258,6 +258,72 @@ def test_an_offered_row_names_primes_concern_and_whether_it_held_a_slot():
     assert "concern_id" not in seen[1]["payload"] and "seated" not in seen[1]["payload"]
 
 
+def test_hub_keeps_the_offers_concern_id_so_prime_does_not_repeat_it_the_next_day():
+    """Issue #5624, through Hub's real routes: the stored id is what Prime compares."""
+    client, _redis = _client(FakeRedis(), writer=lambda body: True)
+    held = turn.concern_for(4, "Older", TODAY, set(), NOW)
+    state = SimpleNamespace(concerns=[held], waiting=[])
+    assert turn.lived_retry_issue(client.get("/api/chores").json(), state, TODAY) == 4  # not stored yet
+    client.post("/api/chores/lived", json={
+        "verb": "offered", "issue": 4, "day": TODAY, "concern_id": held.concern_id, "seated": True})
+    board = client.get("/api/chores").json()
+    assert board["offered_concern_id"] == held.concern_id
+    assert turn.lived_retry_issue(board, state, "2026-12-19") is None
+    # The same issue offered again is a new concern, so an offer Hub missed is still sent.
+    again = SimpleNamespace(concerns=[turn.concern_for(4, "Older", "2026-12-19", set(), NOW)], waiting=[])
+    assert turn.lived_retry_issue(board, again, "2026-12-19") == 4
+    # A no does not erase which offer was stored.
+    client.post("/api/chores/lived", json={"verb": "refused", "issue": 4, "day": TODAY})
+    assert client.get("/api/chores").json()["offered_concern_id"] == held.concern_id
+
+
+def test_with_two_chores_in_state_the_stored_one_is_found_in_either_place():
+    """Orion's review of PR #5775. Prime never makes two, but if a state ever holds two, the stored id may be the second's."""
+    first = turn.concern_for(4, "Older", TODAY, set(), NOW)
+    second = turn.concern_for(10, "Newer", TODAY, set(), NOW)
+    both = SimpleNamespace(concerns=[first], waiting=[second])
+    only = {4: SimpleNamespace(concerns=[first], waiting=[]), 10: SimpleNamespace(concerns=[second], waiting=[])}
+    for stored in (first, second):
+        board = {"offered_day": TODAY, "offered_concern_id": stored.concern_id}
+        assert turn.lived_retry_issue(board, both, "2026-12-19") is None
+    # The first one leaves: the second's own offer is stored, so nothing is sent.
+    board = {"offered_day": TODAY, "offered_concern_id": second.concern_id}
+    assert turn.lived_retry_issue(board, only[10], "2026-12-19") is None
+    # The stored one leaves: the other was never seen stored, so it is sent.
+    assert turn.lived_retry_issue(board, only[4], "2026-12-19") == 4
+
+
+def test_a_late_retry_for_a_chore_that_left_keeps_the_newer_offers_id():
+    """Second review of PR #5775: the retry carries no id, and used to wipe the id of the chore Prime holds."""
+    seen = []
+    client, _redis = _client(FakeRedis(), writer=lambda body: seen.append(body) or True)
+    client.post("/api/chores/lived", json={
+        "verb": "offered", "issue": 10, "day": TODAY, "concern_id": CID, "seated": True})
+    assert client.post("/api/chores/lived", json={"verb": "offered", "issue": 4, "day": TODAY}).json() == {"stored": True}
+    board = client.get("/api/chores").json()
+    assert (board["offered_issue"], board["offered_concern_id"]) == (10, CID)
+    assert [body["event_id"] for body in seen] == ["chore:2026-12-18:10:offered", "chore:2026-12-18:4:offered"]
+
+
+def test_an_offer_whose_day_did_not_save_leaves_one_row_that_day():
+    """Orion's review of PR #5775, Q6: the row lands before the day, and the retry reuses its event id."""
+    class DownOnce(FakeRedis):
+        down = True
+
+        async def set(self, key, value):
+            if self.down:
+                self.down = False
+                raise ConnectionError("down")
+            return await super().set(key, value)
+
+    rows = {}
+    client, _redis = _client(DownOnce(), writer=lambda body: rows.setdefault(body["event_id"], body) is not None)
+    post = {"verb": "offered", "issue": 4, "day": TODAY, "concern_id": CID, "seated": True}
+    assert client.post("/api/chores/lived", json=post).json() == {"stored": False}
+    assert client.post("/api/chores/lived", json=post).json() == {"stored": True}
+    assert list(rows) == ["chore:2026-12-18:4:offered"]
+
+
 def test_reading_the_board_writes_a_taken_row_the_order_lost():
     progress, _order, event = turn.rank_update(turn.empty_progress(), [], issue=4991, act_id="act-1", day=TODAY)
     assert event is not None

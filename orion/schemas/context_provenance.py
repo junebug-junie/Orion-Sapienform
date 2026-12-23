@@ -68,6 +68,13 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
             "during a self-inquiry curiosity run); hydrated by the shared self reader.",
         ),
         _entry(
+            "orion_operational_self",
+            "live_runtime_projection",
+            "How Orion is running right now, measured by code: failing faculties, recent changes, machines, "
+            "models, car link. Redis orion:self:operational:latest, written by orion-durable-runs; never "
+            "Orion's own words (orion/self_state/operational.py).",
+        ),
+        _entry(
             "orion_self_showing_chat",
             "live_runtime_projection",
             "Latest self:showing:chat row from self_concept_history (Orion's own note on how they "

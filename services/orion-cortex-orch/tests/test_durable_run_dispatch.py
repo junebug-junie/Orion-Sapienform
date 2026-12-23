@@ -283,3 +283,52 @@ def test_admission_forwards_a_chat_orion_turn_run():
     forwarded = DurableRunRequestV1.model_validate(bus.rpc_request.await_args.args[1].payload)
     assert forwarded.brief.chat_correlation_id == chat_corr
     assert forwarded.admission.priority == "interactive"
+
+
+def _letter_fix_payload() -> dict:
+    return {
+        "run_id": "intention-0123456789abcdef", "workflow": "intention.carry",
+        "correlation_id": "7dcc3944-29bb-5d8f-915f-90f4e6968d47",
+        "brief": {"intention": "intention.carry", "concern_id": "0123456789abcdef", "source": "letter_chore",
+                  "prime_act_id": "act_1", "prompt": "prime_concern:0123456789abcdef", "route": "letter_chore_pr",
+                  "route_target": "2026-12-21", "horizon_at": "2026-12-23T18:00:00Z", "timeout_sec": 7200.0},
+        "admission": {"resource": "llm.route.agent", "preferred_lane": "agent", "priority": "background",
+                      "deadline_at": "2026-12-23T18:00:00Z"},
+    }
+
+
+def test_admission_forwards_a_fix_from_a_daily_letter():
+    from orion.schemas.durable_run import DurableRunRequestV1
+
+    payload = _letter_fix_payload()
+    bus = _admission_bus({"run_id": payload["run_id"], "status": "waiting_resource", "workflow_kind": "intention.carry",
+                          "requested_resource": "llm.route.agent"})
+    result = asyncio.run(dispatch_durable_run(
+        bus=bus, source=ServiceRef(name="orion-cortex-orch"), req=_req({"durable_run": payload}), correlation_id="corr-1",
+        admission_enabled=True))
+    assert result.ok and result.status == "accepted" and result.verb == "durable:intention.carry"
+    forwarded = DurableRunRequestV1.model_validate(bus.rpc_request.await_args.args[1].payload)
+    assert forwarded.brief.source == "letter_chore" and forwarded.admission.priority == "background"
+
+
+def test_disabled_admission_says_the_words_hub_reads():
+    """Hub tells "switched off" from "no answer" by this sentence (services/orion-hub/scripts/cortex_kickoff.py)."""
+    from pathlib import Path
+
+    result = asyncio.run(dispatch_durable_run(
+        bus=_admission_bus({}), source=ServiceRef(name="orion-cortex-orch"), req=_req({"durable_run": _letter_fix_payload()}),
+        correlation_id="corr-1", admission_enabled=False))
+    said = result.error["message"]
+    hub = Path(__file__).resolve().parents[2] / "orion-hub" / "scripts" / "cortex_kickoff.py"
+    assert f'ADMISSION_DISABLED = "{said}"' in hub.read_text(encoding="utf-8")
+
+
+def test_admission_is_on_without_an_env_file(monkeypatch):
+    from pathlib import Path
+
+    from app.settings import Settings
+
+    monkeypatch.delenv("CORTEX_DURABLE_ADMISSION_ENABLED", raising=False)
+    assert Settings.model_fields["durable_admission_enabled"].default is True
+    compose = Path(__file__).resolve().parents[1] / "docker-compose.yml"
+    assert "${CORTEX_DURABLE_ADMISSION_ENABLED:-true}" in compose.read_text(encoding="utf-8")

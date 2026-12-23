@@ -15,8 +15,7 @@ from app.clustering.region_builder import build_region
 from app.federators.episodic import EpisodicFederator
 from app.federators.episodic_falkor import FalkorEpisodicFederator
 from app.federators.substrate_falkor import FalkorSubstrateFederator
-from orion.rest_mode.state import LLM_HOST
-from orion.rest_mode.store import RestReader
+from app.summarizer import structural_summary
 
 if TYPE_CHECKING:
     from orion.core.bus.async_service import OrionBusAsync
@@ -35,15 +34,12 @@ class CompressionWorker:
         self._settings = _app_settings.get_settings()
         self._store = store
         self._bus = bus
-        self._rest = RestReader(self._settings.orion_bus_url)
         self._stop = asyncio.Event()
         self._policy = self._load_policy()
         # Captured in start() so the sync _tick thread can schedule async bus
         # emits back onto the running event loop. None outside the running app
         # (e.g. unit tests calling _tick directly), in which case emits are skipped.
         self._loop: asyncio.AbstractEventLoop | None = None
-        # Shared LLM token budget for the current tick (reset each tick).
-        self._llm_budget_remaining: int = 0
 
     def _load_policy(self) -> dict[str, Any]:
         try:
@@ -78,17 +74,10 @@ class CompressionWorker:
     def _tick(self) -> None:
         if not self._settings.enable_compression_runtime:
             return
-        if self._settings.enable_llm_summaries and LLM_HOST in self._rest.refresh_sync():
-            # A region summarised now would keep a structural stand-in: nothing redoes it. The queue waits for the wake.
-            logger.info("compression_tick_skipped reason=host_resting host=%s", LLM_HOST)
-            return
 
         items = self._store.drain_stale_queue(batch_size=self._settings.compression_batch_size)
         if not items:
             return
-
-        # LLM token budget is shared across every scope processed this tick.
-        self._llm_budget_remaining = int(self._settings.compression_llm_budget_per_tick)
 
         scopes_to_process = list({item.get("scope") for item in items if item.get("scope")})
         if not scopes_to_process:
@@ -179,31 +168,14 @@ class CompressionWorker:
             channel_pressure=s.channel_substrate_mutation_pressure,
         )
 
-        summarizer = self._build_summarizer(s)
-        llm_n = 0
-        structural_n = 0
-        llm_attempted = 0
-
         for community in communities:
-            # Count an attempt before the call. Budget drops only after a
-            # successful llm sentence, so a later structural row can be the
-            # budget running out rather than cortex failing.
-            if summarizer is not None and self._can_use_llm():
-                llm_attempted += 1
-            summary, summary_kind = self._summarize_community(
-                summarizer=summarizer, scope=scope, kind=kind, community=community
-            )
-            if summary_kind == "llm":
-                llm_n += 1
-            else:
-                structural_n += 1
             salience = min(1.0, len(community) / max(1, G.number_of_nodes()))
             region = build_region(
                 nodes=community,
                 scope=scope,
                 kind=kind,
-                summary=summary,
-                summary_kind=summary_kind,
+                summary=structural_summary(scope=scope, kind=kind, nodes=community),
+                summary_kind="structural",
                 salience=salience,
                 trust_tier="unverified",
                 compression_version="1.0.0",
@@ -227,69 +199,8 @@ class CompressionWorker:
                 self._emit_events(writer, region)
             logger.info(
                 "region_written region_id=%s scope=%s kind=%s summary_kind=%s nodes=%d fuseki_ok=%s",
-                region.region_id, scope, kind, summary_kind, len(community), write_ok,
+                region.region_id, scope, kind, region.summary_kind, len(community), write_ok,
             )
-
-        logger.info(
-            "compression_summary_kinds scope=%s llm=%d structural=%d llm_attempted=%d",
-            scope, llm_n, structural_n, llm_attempted,
-        )
-        if llm_attempted and llm_n == 0:
-            logger.warning(
-                "compression_summaries_all_structural scope=%s regions=%d llm_attempted=%d",
-                scope, structural_n, llm_attempted,
-            )
-
-    def _build_summarizer(self, s: Any):
-        """Construct a RegionSummarizer when LLM summarization is viable, else None."""
-        if not self._can_use_llm():
-            return None
-        from app.summarizer import RegionSummarizer
-
-        return RegionSummarizer(
-            bus=self._bus,
-            request_channel=s.cortex_request_channel,
-            result_prefix=s.cortex_result_prefix,
-            service_name=s.service_name,
-            service_version=s.service_version,
-            max_tokens=s.compression_max_tokens_per_summary,
-            timeout_sec=float(s.compression_llm_timeout_sec),
-        )
-
-    def _can_use_llm(self) -> bool:
-        """LLM summaries require the feature flag, a bus, a running loop, and budget."""
-        return (
-            bool(self._settings.enable_llm_summaries)
-            and self._bus is not None
-            and self._loop is not None
-            and self._llm_budget_remaining >= int(self._settings.compression_max_tokens_per_summary)
-        )
-
-    def _summarize_community(
-        self, *, summarizer: Any, scope: str, kind: str, community: Any
-    ) -> tuple[str, str]:
-        """Return (summary_text, summary_kind). Asks cortex when budget allows,
-        otherwise a deterministic structural summary. Always falls back to
-        structural on any error so the tick never fails on summarization."""
-        structural = f"[structural] {scope} {kind} cluster: {len(community)} nodes."
-        if summarizer is None or not self._can_use_llm():
-            return structural, "structural"
-        try:
-            fut = asyncio.run_coroutine_threadsafe(
-                summarizer.summarize(scope=scope, kind=kind, nodes=community),
-                self._loop,
-            )
-            text, summary_kind = fut.result(
-                timeout=float(self._settings.compression_llm_timeout_sec) + 5.0
-            )
-            if summary_kind == "llm":
-                self._llm_budget_remaining -= int(
-                    self._settings.compression_max_tokens_per_summary
-                )
-            return text, summary_kind
-        except Exception:
-            logger.warning("community_summarize_failed scope=%s kind=%s", scope, kind)
-            return structural, "structural"
 
     def _emit_events(self, writer: "CompressionWriter", region: Any) -> None:
         """Bridge the async post-write bus emit from the sync tick thread to the

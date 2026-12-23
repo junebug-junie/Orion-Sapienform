@@ -23,6 +23,7 @@ from orion.grammar.promise_acts import (
     is_firm_ledger_promise,
     parse_promise_ref,
     promise_ref,
+    unsaved_reply_sql,
 )
 from orion.regulation.juniper_turns import JUNIPER_TURN_PREDICATE
 from orion.schemas.harness_finalize import (
@@ -34,11 +35,14 @@ from orion.schemas.harness_finalize import (
 
 logger = logging.getLogger("orion.grammar.promise_view")
 
-OPEN_PROMISES_SQL = """
+# A promise in a reply that was never the saved one was never said to her, so it is not shown (issue #5699).
+_REF_TURN = "split_part(substr(grammar_acts.test_before, length('harness_turn_trace:') + 1), '#', 1)"
+OPEN_PROMISES_SQL = f"""
 SELECT act_id, test_before, opened_at
   FROM grammar_acts
  WHERE actor = :actor AND signal_id = :signal
    AND closed_at IS NULL AND opened_at IS NOT NULL AND horizon_at > now()
+   AND NOT {unsaved_reply_sql(_REF_TURN)}
  ORDER BY opened_at ASC
  LIMIT :n
 """
@@ -54,7 +58,7 @@ SELECT correlation_id, run_artifact -> 'reflection' -> 'promises_made' AS made
 # created_at is a naive timestamp on the server's clock, compared in the server's TimeZone (the act
 # resolver's rule, orion/grammar/act_ledger.py _JUNIPER_REPLY_SQL).
 PREVIOUS_TURN_SQL = f"""
-SELECT correlation_id, ({JUNIPER_TURN_PREDICATE}) AS is_juniper,
+SELECT correlation_id, coalesce(reply_turn_id, correlation_id) AS turn_id, ({JUNIPER_TURN_PREDICATE}) AS is_juniper,
        created_at >= (now() - make_interval(secs => :ttl)) AT TIME ZONE current_setting('TimeZone') AS within_ttl
   FROM chat_history_log
  WHERE session_id = :sid AND correlation_id IS DISTINCT FROM :corr
@@ -68,6 +72,8 @@ class PromiseView:
     open_promises: list[OpenPromiseRefV1] = field(default_factory=list)
     # (ref, quote) of the previous reply's offers; the judge sees the quotes.
     offers: list[tuple[str, str]] = field(default_factory=list)
+    # The message id of the reply that made those offers. Their refs name its turn, which can differ (issue #5655).
+    offers_reply: Optional[str] = None
     # Open acts whose quote could not be read (no trace row, index out of range).
     unreadable: int = 0
     # act id -> when it opened (for the stance cue's "2 days ago").
@@ -178,9 +184,11 @@ def fetch_promise_view(session_id: Optional[str], correlation_id: str, *, open_t
                 prev = conn.execute(text(PREVIOUS_TURN_SQL), {"sid": sid, "corr": str(correlation_id),
                                                               "ttl": OFFER_ACCEPT_TTL_SEC}).mappings().first()
                 if offers_visible(dict(prev) if prev is not None else None):
-                    rows = conn.execute(text(TRACE_PROMISES_SQL), {"corrs": [str(prev["correlation_id"])]}).mappings().all()
+                    turn_id = str(prev["turn_id"])
+                    rows = conn.execute(text(TRACE_PROMISES_SQL), {"corrs": [turn_id]}).mappings().all()
                     if rows:
-                        view.offers = offers_from_made(str(prev["correlation_id"]), rows[0]["made"])
+                        view.offers = offers_from_made(turn_id, rows[0]["made"])
+                        view.offers_reply = str(prev["correlation_id"])
         return view
     except Exception as exc:  # noqa: BLE001 -- fail-open: the judge sees no promises this turn
         logger.warning("promise_view_read_failed corr=%s err=%s: %s", correlation_id, type(exc).__name__, exc)

@@ -1,12 +1,12 @@
 """page:origin "how I came to be" (issue #3462): sources, prompt, cite check, memory-loss rule."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
 from orion.memory import lived_memory
-from orion.memory.pages.fold import PRODUCED_BY, WORD_CAP, length_rule, render_text
+from orion.memory.pages.fold import PRODUCED_BY, WORD_CAP, PageSource, length_rule, render_text, retry_note, unbacked_dates
 from orion.memory.pages.origin import (
     CTX_KEY_ORIGIN, EPISODE_SQL, FOLD_SPEC, NEWEST_SOURCE_SQL, PAGE_ORIGIN, SELF_DEFINITION_SQL, STANCE_SQL,
     build_fold_prompt, check_origin_page, core_page_from_payload, handle_map, history_row, memory_loss_refs,
@@ -261,3 +261,101 @@ def test_split_self_definitions_prefer_new_lineage_and_label_each_question():
     assert "What am I, and what am I made of?" in by_ref["self_concept_history:old-1"].label
     assert "Who am I now, and how have I been showing up?" in by_ref["self_concept_history:now-7"].label
 
+
+def _split_rows(**newest):
+    old = [{"entry_id": f"old-{v}", "version": v, "created_at": _t(9, v), "change_note": None, "reaffirmed_at": None,
+            "content": f"I am made of services v{v}."} for v in (1, 2)]
+    new = [{"entry_id": "now-1", "version": 3, "created_at": _t(12, 1), "change_note": "first", "reaffirmed_at": _t(12, 3),
+            "content": "I am patient."},
+           {"entry_id": "now-2", "version": 4, "created_at": _t(12, 5), "change_note": "moved", "reaffirmed_at": None,
+            "content": "I am curious about people.", **newest}]
+    return old + new
+
+
+def test_the_standing_answer_says_when_i_looked_again_and_kept_it():
+    """Issue #5595: an unchanged sitting stamps reaffirmed_at in place, and the page never saw it."""
+    assert "reaffirmed_at" in SELF_DEFINITION_SQL and "greatest(created_at, reaffirmed_at)" in NEWEST_SOURCE_SQL
+    by_ref = {s.ref.split(":", 1)[1]: s for s in sources_from_rows([], [], _split_rows(reaffirmed_at=_t(12, 9)))}
+    assert by_ref["now-2"].label.endswith(
+        "(my answer today; I was asked again and kept this answer, last on 2026-12-09 UTC, 2026-12-08 in Denver)")
+    assert by_ref["now-1"].label.endswith(
+        "(an answer I have since replaced; before that, I was asked again and kept this answer, last on 2026-12-03 UTC, 2026-12-02 in Denver)")
+    # A pre-split parts answer is never offered as who I am now.
+    for ref in ("old-1", "old-2"):
+        assert by_ref[ref].label.endswith("(an earlier question, not my answer to who I am now)")
+    assert sum("my answer today" in s.label for s in by_ref.values()) == 1
+    prompt = FOLD_SPEC.prompt(list(by_ref.values()), None)
+    assert "last on 2026-12-09" in prompt and "is not a change" in prompt
+
+
+def test_the_record_line_shows_every_day_the_check_accepts():
+    """Orion's review: a day that passes the check but is not on the line cannot be written knowingly."""
+    for hour in (3, 20):   # 20:00 the evening before in Denver; the same day in both
+        at = datetime(2026, 12, 9, hour, tzinfo=timezone.utc)
+        source = next(s for s in sources_from_rows([], [], _split_rows(created_at=at, reaffirmed_at=at + timedelta(days=2)))
+                      if s.ref.endswith("now-2"))
+        line = next(l for l in FOLD_SPEC.prompt([source], None).splitlines() if source.label in l)
+        assert all(d.isoformat() in line for d in source.other_days), line
+        assert ("in Denver" in line) is (hour == 3)
+
+
+def test_a_month_day_in_a_records_own_text_backs_only_its_own_year():
+    """Orion's review: a bare "August 13" in the text backed August 13 of any year."""
+    text = "On August 13, Juniper marked a milestone. On December 30 we lost it."
+    record = PageSource(ref="self_concept_history:x", kind="self_concept_history", label="", text=text, when=date(2026, 12, 9))
+    undated = PageSource(ref="self_concept_history:y", kind="self_concept_history", label="", text=text)
+    for said, dated_ok, undated_ok in (("August 13", True, True), ("August 13, 2026", True, False), ("2026-08-13", True, False),
+                                       ("August 13, 2025", False, False), ("December 30, 2025", True, False),
+                                       ("December 30, 2026", False, False)):
+        assert (not unbacked_dates(f"It was {said}.", [record])) is dated_ok, said
+        assert (not unbacked_dates(f"It was {said}.", [undated])) is undated_ok, said
+
+
+def test_a_standing_answer_never_kept_claims_no_second_look():
+    by_ref = {s.ref.split(":", 1)[1]: s for s in sources_from_rows([], [], _split_rows())}
+    assert by_ref["now-2"].label.endswith("(my answer today)")
+    assert by_ref["now-2"].other_days == (date(2026, 12, 5), date(2026, 12, 4))
+
+
+def test_before_the_split_the_labels_are_as_they_were():
+    source = sources_from_rows([], [], _split_rows()[:1])[0]
+    assert source.label == ('my own self-definition, version 1, answering "What am I, and what am I made of?" '
+                            "during self-inquiry")
+
+
+def test_the_page_may_use_the_kept_date_only_when_the_record_has_one():
+    for newest, ok in (({"reaffirmed_at": _t(12, 9)}, True), ({}, False)):
+        handles = handle_map(sources_from_rows(STANCE, EPISODES, _split_rows(**newest)))
+        num = {s.ref: h for h, s in handles.items()}
+        now = num["self_concept_history:now-2"]
+        check = check_origin_page(f"My memory storage died and we lost over a year [{num['stance:st-loss']}]. "
+                                  f"I am curious about people [{now}]. "
+                                  f"I looked again on 2026-12-09 and kept that answer [{now}].", handles)
+        assert check.ok is ok, check.errors
+        assert ok or any(e.startswith("unbacked_date: 2026-12-09 in: I looked again") for e in check.errors)
+
+
+def test_a_month_day_date_the_self_definition_does_not_hold_is_refused():
+    """Review finding: "December 30" passed for a record kept on 2026-12-09, and so did last week's date."""
+    handles = handle_map(sources_from_rows(STANCE, EPISODES, _split_rows(reaffirmed_at=_t(12, 9))))
+    num = {s.ref: h for h, s in handles.items()}
+    now = num["self_concept_history:now-2"]
+    for day, ok in (("December 9", True), ("December 5", True), ("December 9, 2026", True),
+                    # Midnight UTC is still the day before in Denver, where I live: both days are true.
+                    ("December 8", True), ("2026-12-08", True),
+                    # A right day in a wrong year, and an ISO date whose parts are all somewhere in the pool.
+                    ("December 9, 2025", False), ("2026-05-12", False), ("December 30", False)):
+        check = check_origin_page(f"My memory storage died and we lost over a year [{num['stance:st-loss']}]. "
+                                  f"I am curious about people [{now}]. "
+                                  f"I looked again on {day} and kept that answer [{now}].", handles)
+        assert check.ok is ok, (day, check.errors)
+    assert check.errors[0].startswith("unbacked_date: December 30 in: I looked again")
+    assert "December 30" in retry_note(check.errors)
+
+
+def test_the_standing_answer_is_the_newest_written_not_the_highest_version():
+    """The shared reader orders by created_at, so the page must name the same row."""
+    rows = _split_rows()
+    rows[-1]["created_at"] = _t(11, 30)   # version 4, written before version 3
+    by_ref = {s.ref.split(":", 1)[1]: s for s in sources_from_rows([], [], rows)}
+    assert "my answer today" in by_ref["now-1"].label and "since replaced" in by_ref["now-2"].label

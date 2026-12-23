@@ -730,3 +730,32 @@ instruments:
           The rest point is inherited from Family A's per-reading calibration. A single Gaussian
           read off the 80 % range did NOT rest (+0.614 / +0.257): the scorer reads all 9 stored
           quantiles instead. Re-run after any Family A forecaster change.
+
+  - id: integration_over_organs
+    title: "How linked Orion's organs are, once shared work, Juniper and the GPU queue are taken out"
+    theory: "Integrated information over the minimum-information cut (Oizumi 2016), a linear held-out version"
+    program_ref: "docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md, issue #3296"
+    module: orion/substrate/integration_measure.py
+    entrypoint: measure
+    outcome: O3
+    storage:
+      kind: append_only
+      table: integration_measure
+      ts_column: stored_at
+    unlock: >-
+      One row a week over 27 days: prime, inquiry, imagining and seeing, main version, one-hour grain. The controls run
+      first in every week, and nothing real is scored unless they pass. A structural measurement: it is not evidence of
+      sentience, and nothing acts on it. The first window ends 2026-12-28, so no weekly row exists before then.
+      A week in which a kind nobody has placed has rows says could_not_measure and names the kind.
+    last_reviewed: 2026-12-23
+    claims:
+      - id: integration_measure_has_a_weekly_row
+        question: >-
+          Is there a row stored in the last 8 days, whatever it says? Needs the table, its grants and the first
+          Monday after deploy.
+        kind: manual
+        recorded: "no row yet: the table is not live on 2026-12-23"
+        recorded_at: 2026-12-23
+        note: >-
+          SELECT run_id, outcome, why, size_bits_per_step, p_real FROM integration_measure ORDER BY window_end DESC LIMIT 1.
+          Make this an SQL claim once the first row exists.

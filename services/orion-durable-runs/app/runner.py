@@ -393,7 +393,8 @@ class DurableRunner:
                 failed += 1
         return published, failed
 
-    async def _cortex_orch_rpc(self, request_payload: dict[str, Any], *, timeout_sec: float, label: str) -> dict[str, Any]:
+    async def _cortex_orch_rpc(self, request_payload: dict[str, Any], *, timeout_sec: float, label: str,
+                               reply_name: str = "compactor-digest") -> dict[str, Any]:
         """compactor.digest (admitted): one cortex-orch request -- a digest verb call carrying the
         run's hold as ``options.gpu_lease``, or the finalize workflow request -- and its decoded
         ``CortexClientResult`` payload. Validated as a ``CortexClientRequest`` before it leaves, so
@@ -403,7 +404,7 @@ class DurableRunner:
             raise RuntimeError("no_bus")
         request = CortexClientRequest.model_validate(request_payload)
         rpc_correlation_id = uuid4()
-        reply_channel = f"orion:cortex:result:compactor-digest:{rpc_correlation_id}"
+        reply_channel = f"orion:cortex:result:{reply_name}:{rpc_correlation_id}"
         envelope = BaseEnvelope(kind="cortex.orch.request", source=self._source(), correlation_id=rpc_correlation_id,
                                 reply_to=reply_channel, payload=request.model_dump(mode="json"))
         msg = await self._bus.rpc_request(self._settings.cortex_request_channel, envelope,

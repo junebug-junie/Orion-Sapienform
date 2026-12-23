@@ -715,6 +715,23 @@ clocks:
       separate half-life tick row. Measure table UNVERIFIED. Same organ
       filing as the digester receipt poll.
 
+  orion-durable-runs.integration_measure:
+    organ: rhythm
+    band: 5
+    configured_sec: 604800
+    configured_from: const:INTEGRATION_MEASURE_START_HOUR_UTC
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      tick_key: source_ref
+      temporal_source_kind: integration_measure
+      filter_sql: "source_kind = 'integration_measure'"
+    notes: >
+      The weekly integration measure (issue #3296). The poll in
+      services/orion-durable-runs/app/integration_measure_clock.py runs every
+      900 s and asks for one run a week, from INTEGRATION_MEASURE_START_HOUR_UTC=9
+      on Monday. source_ref is the run id, one per week.
+
   orion-durable-runs.personality_half_life:
     organ: personality
     band: 5

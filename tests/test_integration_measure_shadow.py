@@ -1,0 +1,75 @@
+"""The weekly integration measure stays out of Orion's now while an attention winner test is open (issue #3296, patch 3).
+
+The same surfaces as tests/test_feeling_shadow_isolation.py, plus Prime's frame itself: identical with and without the
+row. It must still show on Inner Sky, with a way back to its row.
+"""
+from __future__ import annotations
+
+import ast
+import json
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+import yaml
+
+from orion.temporal_self import catchup
+from orion.temporal_self.now import SHADOW_NOW_EXCLUDED_KINDS
+
+REPO = Path(__file__).resolve().parents[1]
+KIND = "integration_measure"
+
+
+def explorer_skips() -> set[str]:
+    tree = ast.parse((REPO / "services/orion-explorer/app/readers.py").read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "SKIP_KINDS" for t in node.targets):
+            return set(ast.literal_eval(node.value.args[0]))
+    raise AssertionError("SKIP_KINDS not found")
+
+
+def test_every_shadow_surface_agrees_while_the_attention_test_is_open():
+    """When the test closes, take the kind off all of them in one change. This fails if one is forgotten."""
+    text = json.dumps(json.loads((REPO / "config/attention_win_test.json").read_text(encoding="utf-8")))
+    surfaces = {"the now": KIND in SHADOW_NOW_EXCLUDED_KINDS, "Prime's catch-up": KIND in catchup.EXCLUDED_KINDS, "the explorers": KIND in explorer_skips()}
+    assert len(set(surfaces.values())) == 1, f"out of step: {surfaces}"
+    assert "2026-12-d" in text  # the open test that the comments beside each surface name
+    assert surfaces["the now"], "the attention test 2026-12-d is still the configured one, so the kind stays in shadow"
+    rhythm = yaml.safe_load((REPO / "config/integration/organs.yaml").read_text(encoding="utf-8"))["organs"]["rhythm"]
+    assert KIND in rhythm["temporal_sources"] and rhythm["exempt_read"] and KIND not in (rhythm.get("salience_magnitude") or {})
+
+
+def measure_row() -> dict:
+    from orion.schemas.integration_measure import IntegrationMeasureV1, run_id_for, window_bounds
+
+    end = date(2026, 12, 28)
+    a, b = window_bounds(end)
+    row = IntegrationMeasureV1(
+        run_id=run_id_for(end), window_start=a, window_end=b, finished_at=datetime(2026, 12, 28, 14, tzinfo=timezone.utc),
+        outcome="none_seen", sentence="No integration seen, down to the strength this test can detect: made up.", size_bits_per_step=0.0021,
+        size_low=-0.001, size_high=0.0052, weakest_cut="prime | inquiry+imagining+seeing", p_real=0.61, detectable="made up",
+        detectable_multiplier=1.4918, detectable_bits_per_step=0.031, parts_used=["prime", "inquiry", "imagining", "seeing"],
+        controls_runs=100, spec_revision="rev", parts_hash="h", code_revision="sha256:x")
+    return {**row.model_dump(), "stored_at": datetime(2026, 12, 28, 14, 5, tzinfo=timezone.utc)}
+
+
+def test_the_event_names_window_size_and_strength_and_carries_the_numbers():
+    from orion.temporal_self import sources
+    from orion.temporal_self.arcs import event_available_at
+
+    event = sources.ADAPTERS[KIND](measure_row(), "America/Denver")
+    assert event.event_id == "integration_measure:integration-measure-20261228" and event.source_table == KIND
+    for part in ("2026-12-01 to 2026-12-28", "0.0021", "95% -0.0010 to 0.0052", "multiplies a part's next step by 1.5"):
+        assert part in event.label
+    assert event.verdict == "none_seen" and event.payload["sentence"].startswith("No integration seen")
+    assert event.payload["parts_used"] == ["prime", "inquiry", "imagining", "seeing"] and event.payload["p_real"] == 0.61
+    assert event_available_at(event) == datetime(2026, 12, 28, 14, 5, tzinfo=timezone.utc)
+    broken = {**measure_row(), "size_low": None}
+    assert sources.ADAPTERS[KIND](broken, "America/Denver") is None  # logged, and no half-true event
+
+
+def test_inner_sky_opens_the_event_back_to_its_row():
+    from orion.sky_trail.hops import GENERIC_OK, uncovered_kinds
+    from orion.temporal_self import sources
+
+    assert KIND in GENERIC_OK and KIND not in uncovered_kinds()
+    assert KIND in sources.EXPERIENCE_ONLY_KINDS and KIND in sources.EXPERIENCE_ONLY_TABLES  # never evidence for an arc

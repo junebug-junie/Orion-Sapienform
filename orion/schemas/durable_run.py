@@ -51,6 +51,7 @@ from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.harness_step_run import HARNESS_ECHO_SMOKE_WORKFLOW, HarnessEchoSmokeBriefV1
 from orion.schemas.orion_day import ORION_DAY_WORKFLOW, OrionDayRunBriefV1
 from orion.schemas.pr_field_note_run import PR_FIELD_NOTE_WORKFLOW, PrFieldNoteBriefV1
+from orion.schemas.integration_measure import INTEGRATION_MEASURE_WORKFLOW, IntegrationMeasureRunBriefV1, run_id_for as integration_measure_run_id
 from orion.schemas.pr_review_brief_run import PR_REVIEW_BRIEF_WORKFLOW, PrReviewBriefRunBriefV1
 from orion.schemas.reminiscence_run import REMINISCENCE_WORKFLOW, ReminiscenceRunBriefV1
 from orion.schemas.consult_turn_run import CONSULT_ORION_TURN_WORKFLOW, ConsultOrionTurnBriefV1
@@ -140,6 +141,10 @@ DurableWorkflowV1 = Literal[
     # deploy orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch, then orion-durable-runs;
     # Hub submits last behind HUB_CHAT_DURABLE_ENABLED.
     "chat.orion_turn",
+    # The weekly integration measure (issue #3296, patch 3, orion/schemas/integration_measure.py): CPU only, no model and no
+    # GPU, submitted by the cortex verb skills.integration.measure.v1. ADDITIVE on Literal/forbid, consumer-first: deploy
+    # orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch, then orion-durable-runs, then orion-cortex-exec.
+    "integration.measure",
 ]
 
 # The runner's node names, in order. `attention_reason` on the surface lane
@@ -297,7 +302,7 @@ class DurableRunRequestV1(BaseModel):
     workflow: DurableWorkflowV1
     correlation_id: str
     requested_at: datetime = Field(default_factory=_utc_now)
-    brief: ReadingResonanceRunBriefV1 | CuriosityRunBriefV1 | ReadingRunBriefV1 | ReverieVisualRunBriefV1 | CompactorDigestRunBriefV1 | JournalComposeRunBriefV1 | OrionDayRunBriefV1 | EpisodeDistillBriefV1 | DreamCarryBriefV1 | CuriosityCompactionBriefV1 | HarnessEchoSmokeBriefV1 | PrFieldNoteBriefV1 | PrReviewBriefRunBriefV1 | ReminiscenceRunBriefV1 | ConsultOrionTurnBriefV1 | IntentionCarryBriefV1 | SessionRoundupBriefV1 | DreamDayBriefV1 | ChatOrionTurnBriefV1
+    brief: ReadingResonanceRunBriefV1 | CuriosityRunBriefV1 | ReadingRunBriefV1 | ReverieVisualRunBriefV1 | CompactorDigestRunBriefV1 | JournalComposeRunBriefV1 | OrionDayRunBriefV1 | EpisodeDistillBriefV1 | DreamCarryBriefV1 | CuriosityCompactionBriefV1 | HarnessEchoSmokeBriefV1 | PrFieldNoteBriefV1 | PrReviewBriefRunBriefV1 | ReminiscenceRunBriefV1 | ConsultOrionTurnBriefV1 | IntentionCarryBriefV1 | SessionRoundupBriefV1 | DreamDayBriefV1 | ChatOrionTurnBriefV1 | IntegrationMeasureRunBriefV1
     admission: ResourceRequirementV1 | None = None
 
     @model_validator(mode="after")
@@ -338,6 +343,10 @@ class DurableRunRequestV1(BaseModel):
             raise ValueError("dream.day requires DreamDayBriefV1")
         if (self.workflow == CHAT_ORION_TURN_WORKFLOW) != isinstance(self.brief, ChatOrionTurnBriefV1):
             raise ValueError("chat.orion_turn requires ChatOrionTurnBriefV1")
+        if (self.workflow == INTEGRATION_MEASURE_WORKFLOW) != isinstance(self.brief, IntegrationMeasureRunBriefV1):
+            raise ValueError("integration.measure requires IntegrationMeasureRunBriefV1")
+        if self.workflow == INTEGRATION_MEASURE_WORKFLOW and self.run_id != integration_measure_run_id(self.brief.window_end):
+            raise ValueError(f"integration.measure run_id must be {integration_measure_run_id(self.brief.window_end)}")
         if self.workflow == CHAT_ORION_TURN_WORKFLOW:
             expected_run_id = chat_turn_run_id(self.brief.chat_correlation_id)
             if self.run_id != expected_run_id:
@@ -345,7 +354,7 @@ class DurableRunRequestV1(BaseModel):
             if self.admission is not None and self.admission.deadline_at is None:
                 # Nothing else ends a run that is accepted but never granted a GPU hold.
                 raise ValueError("chat.orion_turn runs require admission.deadline_at")
-        if self.workflow in (CHAT_ORION_TURN_WORKFLOW, DREAM_DAY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, INTENTION_CARRY_WORKFLOW, CONSULT_ORION_TURN_WORKFLOW, READING_RESONANCE_WORKFLOW, REMINISCENCE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, PR_REVIEW_BRIEF_WORKFLOW, HARNESS_ECHO_SMOKE_WORKFLOW, CURIOSITY_COMPACTION_WORKFLOW, READING_WORKFLOW, REVERIE_VISUAL_WORKFLOW, COMPACTOR_DIGEST_WORKFLOW, JOURNAL_COMPOSE_WORKFLOW, ORION_DAY_WORKFLOW, MEMORY_EPISODE_DISTILL_WORKFLOW, DREAM_CARRY_WORKFLOW) and self.admission is None:
+        if self.workflow in (INTEGRATION_MEASURE_WORKFLOW, CHAT_ORION_TURN_WORKFLOW, DREAM_DAY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, INTENTION_CARRY_WORKFLOW, CONSULT_ORION_TURN_WORKFLOW, READING_RESONANCE_WORKFLOW, REMINISCENCE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, PR_REVIEW_BRIEF_WORKFLOW, HARNESS_ECHO_SMOKE_WORKFLOW, CURIOSITY_COMPACTION_WORKFLOW, READING_WORKFLOW, REVERIE_VISUAL_WORKFLOW, COMPACTOR_DIGEST_WORKFLOW, JOURNAL_COMPOSE_WORKFLOW, ORION_DAY_WORKFLOW, MEMORY_EPISODE_DISTILL_WORKFLOW, DREAM_CARRY_WORKFLOW) and self.admission is None:
             raise ValueError(f"{self.workflow} runs require durable resource admission")
         return self
 

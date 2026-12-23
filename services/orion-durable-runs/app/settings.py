@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import Literal, Optional
 
 from pydantic import Field, field_validator
@@ -629,6 +629,16 @@ class Settings(BaseSettings):
     # written; unsupported and unjudged (failed call, unparseable verdict) are counted and kept in the dream_day
     # row's grounding column, never written. false -> the ref check alone decides (rollback: false, restart).
     dream_day_grounding_gate_enabled: bool = Field(True, alias="DREAM_DAY_GROUNDING_GATE_ENABLED")
+    # The weekly integration measure (issue #3296, patch 3; app/integration_measure_clock.py): from START_HOUR_UTC on
+    # Monday, ask cortex for skills.integration.measure.v1 over the 27 days that ended at that Monday's 00:00 UTC. CPU
+    # only, in one low-priority process group (os.nice 19) of WORKERS one-thread workers: about 6 to 7 core-hours. It is
+    # killed after TIME_LIMIT_SEC, and the week's row then says could_not_measure. No window that ends before
+    # FIRST_WINDOW_END is asked for. false -> no tick, and a run asked for by hand is refused (rollback: false, restart).
+    integration_measure_enabled: bool = Field(True, alias="INTEGRATION_MEASURE_ENABLED")
+    integration_measure_start_hour_utc: int = Field(9, ge=0, le=23, alias="INTEGRATION_MEASURE_START_HOUR_UTC")
+    integration_measure_workers: int = Field(2, ge=1, le=16, alias="INTEGRATION_MEASURE_WORKERS")
+    integration_measure_time_limit_sec: float = Field(43200.0, ge=600.0, le=172800.0, alias="INTEGRATION_MEASURE_TIME_LIMIT_SEC")
+    integration_measure_first_window_end: date = Field(date(2026, 12, 28), alias="INTEGRATION_MEASURE_FIRST_WINDOW_END")
     # Core memory pages, Phase 1a (docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md):
     # every CORE_PAGE_FOLD_POLL_SEC, inside the Denver window [CORE_PAGE_FOLD_HOUR_LOCAL, CORE_PAGE_FOLD_END_HOUR_LOCAL),
     # fold each of Orion's pages once (one LLM call each, app/core_page_fold.py) when its records changed since

@@ -329,9 +329,13 @@ organs:
     # Layer A1 close (#4503): one experience per daily measure pass, so the now shows that the
     # clocks were counted and what rate, spread, and phase each one had. No magnitude: salience
     # NULL. The pass is a census reducer. It does not choose from other organs' experiences.
-    temporal_sources: [rhythm_measure]
+    # integration_measure (issue #3296): how linked Orion's organs were over 27 days, one row a week. No magnitude either:
+    # nothing may rank this number. Shadow until attention winner test 2026-12-d ends: kept out of GET /temporal-self/now,
+    # Prime's catch-up and the explorers, in lockstep (tests/test_integration_measure_shadow.py).
+    temporal_sources: [rhythm_measure, integration_measure]
+    workflows: [integration.measure]
     reads_now: null
-    exempt_read: "the daily pass counts clock rows; it does not choose from other organs' experiences, so a cite would be fake. Measure rows already exist (46 clocks as of 2026-12-06); the wait is now-reader rebuilds that know TemporalSourceKind.rhythm_measure (#4503, Orion r2 on PR #4528)"
+    exempt_read: "the daily pass counts clock rows, and the weekly integration measure counts rows per hour; neither chooses from other organs' experiences, so a cite would be fake. Measure rows already exist (46 clocks as of 2026-12-06); the wait is now-reader rebuilds that know TemporalSourceKind.rhythm_measure (#4503, Orion r2 on PR #4528)"
   physical_body:
     # Hermes car / orion-body-runtime (embodiment architecture v2 §16 / §21 Phase 1).
     # Distinct from organ `body` (cabinet reflex: body_binding, gpu_wait, arousal_transition).

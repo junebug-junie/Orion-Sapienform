@@ -40,6 +40,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
 from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql
+from orion.schemas.integration_measure import IntegrationMeasureV1
 from orion.schemas.temporal_self import TemporalSelfEventV1
 from orion.temporal_self.arcs import event_available_at
 from orion.temporal_self.broadcast import BroadcastTickView, tick_from_log_row
@@ -660,6 +661,13 @@ HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0
         ("rhythm_clock_measure", "source_coverage_sec"),
         ("rhythm_clock_measure", "phase_carried_from"),
     )),
+    # The weekly integration measure (issue #3296): one row per run, read by when it was stored and never changed after.
+    # waits_for_grant: this service fills the table under the same grant, so until the grant is there nothing is in it.
+    SourceQuery("integration_measure", f"""
+SELECT {', '.join(IntegrationMeasureV1.model_fields)}, stored_at
+FROM integration_measure
+WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
+""", optional_table="integration_measure", waits_for_grant=True),
     # Swing A (PR #4603): one settled curiosity finding bet, available at settled_at (orion-prediction writes the
     # graded row once, insert-only, so the window is exact). The clause (why, expected) is Hub's
     # curiosity_finding_bet row. optional_table: a database without manual_migration_curiosity_finding_bet_v1.sql

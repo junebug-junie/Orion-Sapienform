@@ -192,6 +192,7 @@ from .cabinet_cooling_routes import router as cabinet_cooling_router
 from .office_env_routes import router as office_env_router
 from .closet_env_routes import router as closet_env_router
 from .cabinet_climate_routes import router as cabinet_climate_router
+from .energy_bill_routes import router as energy_bill_router
 from .energy_routes import router as energy_router
 from .biometrics_preview_routes import router as biometrics_preview_router
 from .reverie_routes import router as reverie_router
@@ -219,6 +220,7 @@ router.include_router(office_env_router)
 router.include_router(closet_env_router)
 router.include_router(cabinet_climate_router)
 router.include_router(energy_router)
+router.include_router(energy_bill_router)
 router.include_router(biometrics_preview_router)
 router.include_router(reverie_router)
 router.include_router(dream_router)
@@ -563,6 +565,9 @@ class ChatMessageReceiptRequest(BaseModel):
 
 class ChatTurnCancelRequest(BaseModel):
     connection_id: str
+    # Which of the connection's turns to stop. Neither: all of them.
+    correlation_id: Optional[str] = None
+    client_turn_id: Optional[str] = None
 
 
 class RoomClaudeInviteRequest(BaseModel):
@@ -2337,7 +2342,9 @@ def api_chat_messages(
             timeout=10,
         )
         resp.raise_for_status()
-        return resp.json()
+        from scripts.chat_pictures import add_pictures
+
+        return add_pictures(resp.json())
     except Exception as exc:
         # 502, not []: the tray treats an empty list as "nothing is open" and
         # would hide live Orion messages while orion-notify is down.
@@ -2555,16 +2562,16 @@ async def _recent_room_transcript(session_id: Optional[str], limit: int) -> list
 
 @router.post("/api/chat/turn/cancel")
 async def api_chat_turn_cancel(payload: ChatTurnCancelRequest):
-    """Stop/kill whichever turn the caller's WS connection currently has in flight
-    (Orion unified-harness turn). No-ops if nothing is active
-    for that connection — this is a general "stop chat" control, not an error path.
+    """Stop one of the caller's WS connection's turns, by the page's own id for the message or by
+    correlation id, or every one of them when neither is given. A message still waiting for its lane
+    never starts. No-ops if nothing matches — this is a general "stop chat" control, not an error path.
 
     Keyed by connection_id (from the WS "connection_ready" frame), not session_id:
     session_id is shared across every browser tab via localStorage, so keying on it
     would let a stop click in one tab cancel another tab's turn.
     """
     from .main import bus, rpc_bus
-    from .websocket_handler import cancel_active_turn_for_connection
+    from .websocket_handler import cancel_turns_for_connection
 
     connection_id = str(payload.connection_id or "").strip()
     if not connection_id:
@@ -2572,15 +2579,25 @@ async def api_chat_turn_cancel(payload: ChatTurnCancelRequest):
     if not bus or not getattr(bus, "enabled", False):
         raise HTTPException(status_code=503, detail="Bus unavailable")
 
-    cancelled_corr = await cancel_active_turn_for_connection(
-        connection_id, bus=rpc_bus or bus, reason="user_stop"
-    )
-    logger.info(
-        "chat_turn_cancel_requested connection_id=%s cancelled_correlation_id=%s",
+    stopped = await cancel_turns_for_connection(
         connection_id,
-        cancelled_corr,
+        bus=rpc_bus or bus,
+        correlation_id=str(payload.correlation_id or "").strip() or None,
+        client_turn_id=str(payload.client_turn_id or "").strip() or None,
+        reason="user_stop",
     )
-    return {"cancelled": bool(cancelled_corr), "correlation_id": cancelled_corr}
+    cancelled_corrs = [m.correlation_id for m in stopped if m.correlation_id]
+    logger.info(
+        "chat_turn_cancel_requested connection_id=%s stopped=%d cancelled_correlation_ids=%s",
+        connection_id,
+        len(stopped),
+        cancelled_corrs,
+    )
+    return {
+        "cancelled": bool(stopped),
+        "correlation_id": cancelled_corrs[0] if cancelled_corrs else None,
+        "stopped": len(stopped),
+    }
 
 
 @router.post("/api/chat/response-feedback")

@@ -87,6 +87,10 @@ jobs:
       - name: Body car move verb has no caller yet
         run: python -m pytest tests/test_body_move_verb_has_one_caller.py -q -p no:cacheprovider
 
+      # Issue #3944: outreach timed on the served forecast would train its own trigger. A new reader must be explained.
+      - name: Reachable forecast readers are explained
+        run: python -m pytest tests/test_reachable_forecast_readers.py -q -p no:cacheprovider
+
       # Explore-and-talk design: the five-minute quiet, the Hub websocket, and the unverified speaker stay written.
       - name: Body car explore-and-talk spec stays the locked gap
         run: python -m pytest tests/test_body_explore_talk_spec.py -q -p no:cacheprovider

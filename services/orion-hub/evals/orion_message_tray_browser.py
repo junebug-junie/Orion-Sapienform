@@ -12,6 +12,8 @@ just page load:
   4. Dismiss saves a `dismissed` receipt; the badge hides at zero.
   5. After a reload, dismissed messages stay gone even though Hub's in-memory
      cache still holds their live in-app events.
+  6. Reply on a daydream message draws its picture from the reverie route, and a
+     click opens it full size.
 
 Run (needs the `playwright` Python package and a Chromium for it):
 
@@ -23,6 +25,7 @@ Exit 0 on pass, 1 on any failed check.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import mimetypes
 import sys
@@ -31,6 +34,12 @@ from pathlib import Path
 HUB = Path(__file__).resolve().parents[1]
 
 SESSION = "sess-outreach-1"
+PICTURE_SHA = "ab" * 32
+BROKEN_SHA = "cd" * 32  # the route answers 503 for this one, as when Hub's own lookup fails
+# 1x1 PNG, unless --picture names a real one.
+PICTURE = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+)
 MESSAGES = [
     {
         "message_id": "11111111-1111-4111-8111-111111111111",
@@ -42,6 +51,7 @@ MESSAGES = [
         "created_at": "2026-10-28T16:42:00Z",
         "tags": ["endogenous_outreach"],
         "status": "seen",
+        "attachments": [{"origin": "daydream", "sha256": PICTURE_SHA, "caption": "A warm cabinet at night"}],
     },
     {
         "message_id": "33333333-3333-4333-8333-333333333333",
@@ -92,7 +102,7 @@ def render_index() -> str:
     return html.replace("</head>", "<style>.hidden{display:none!important}</style></head>", 1)
 
 
-def run(screenshot: str | None) -> int:
+def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
     from playwright.sync_api import sync_playwright
 
     receipts: list = []
@@ -129,6 +139,10 @@ def run(screenshot: str | None) -> int:
             body = json.loads(request.post_data or "{}")
             receipts.append({"id": path_only.split("/")[4], "type": body.get("receipt_type"), "session": body.get("session_id")})
             return route.fulfill(status=200, body="{}", content_type="application/json")
+        if path_only == f"/api/reverie/visual/image/{PICTURE_SHA}":
+            return route.fulfill(status=200, body=PICTURE, content_type="image/png")
+        if path_only == f"/api/reverie/visual/image/{BROKEN_SHA}":
+            return route.fulfill(status=503, body='{"detail":"reverie_visual_query_failed"}', content_type="application/json")
         if path_only == "/api/session":
             return route.fulfill(status=200, body=json.dumps({"session_id": "sess-current"}), content_type="application/json")
         if path_only.startswith("/api/"):
@@ -141,7 +155,14 @@ def run(screenshot: str | None) -> int:
         errors: list = []
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.route("**/*", handle)
+        sockets: list = []
+        page.route_web_socket("**/*", lambda ws: sockets.append(ws))
         page.goto("http://hub.smoke/")
+        # The tray is a pop-up behind the bell in the top bar (2026-12-22); the badge sits on the bell.
+        bell = page.locator('[data-hub-pop-open="hubPopNotifications"]')
+        page.wait_for_selector("#notificationList .om-orion-msg", state="attached", timeout=20000)
+        check(page.locator("#orionMessagesBadge").is_visible(), "badge shows with the tray closed")
+        bell.click()
         page.wait_for_selector("#notificationList .om-orion-msg", timeout=20000)
 
         rows = page.locator("#notificationList .om-orion-msg")
@@ -164,13 +185,33 @@ def run(screenshot: str | None) -> int:
         check(sid == SESSION, "Reply switched the chat session")
         bubble_text = page.locator("#conversation").inner_text()
         check("ran hot again" in bubble_text, "Reply put the message in the chat window")
+        page.wait_for_function(
+            "() => { const i = document.querySelector('#conversation .om-orion-picture img');"
+            " return i && i.complete && i.naturalWidth > 0; }", timeout=5000)
+        check(True, "Reply drew the daydream picture in the chat")
+        if chat_screenshot:
+            page.locator("#conversation").screenshot(path=chat_screenshot)
         focused = page.evaluate("() => document.activeElement && document.activeElement.id")
         check(focused == "chatInput", "Reply focused the chat input")
+        check(not page.locator("#hubPopNotifications").is_visible(), "Reply closed the tray, so the chat is in sight")
+        page.locator("#conversation .om-orion-picture img").click()
+        full = page.locator("#imageLightboxImg")
+        check(full.is_visible() and full.get_attribute("src").endswith(PICTURE_SHA), "click opened the picture full size")
+        page.keyboard.press("Escape")
+        check(page.locator("#conversation .om-msg-thumb").count() == 0, "the picture is not also drawn as an upload")
+        page.locator("#conversation button[aria-label='Expand Orion message']").last.dispatch_event("click")
+        big = page.locator("#chatMessageExpandModalBody .om-orion-picture img")
+        check(big.count() == 1 and not big.get_attribute("title"), "Expand shows the picture, with no dead click")
+        big.dispatch_event("error")
+        check(page.locator("#chatMessageExpandModalBody .om-orion-picture").inner_text().endswith("(the picture did not load)"),
+              "a failed picture in the Expand window becomes words")
+        page.locator("#chatMessageExpandModalClose").click()
         page.wait_for_timeout(300)
         kinds = sorted(r["type"] for r in receipts if r["id"] == MESSAGES[0]["message_id"])
         check("opened" in kinds and "dismissed" in kinds, "Reply saved opened + dismissed receipts")
         check(badge.inner_text().strip() == "Orion 1", "badge dropped to 'Orion 1'")
 
+        bell.click()
         page.locator("#notificationList .om-orion-msg .om-orion-dismiss").first.click()
         page.wait_for_function("() => document.querySelectorAll('#notificationList .om-orion-msg').length === 0")
         page.wait_for_timeout(300)
@@ -179,12 +220,34 @@ def run(screenshot: str | None) -> int:
         check(not badge.is_visible(), "badge hidden at zero")
 
         page.reload()
-        page.wait_for_selector("#notificationList", timeout=20000)
+        page.wait_for_selector("#notificationList", state="attached", timeout=20000)
+        bell.click()
         page.wait_for_function("() => document.body.innerText.includes(\"Orion's day\")", timeout=20000)
         page.wait_for_timeout(500)
         check(page.locator("#notificationList .om-orion-msg").count() == 0,
               "after reload, dismissed messages stay gone")
         check(not page.locator("#orionMessagesBadge").is_visible(), "after reload, badge still hidden")
+
+        # The live path: the frame Hub pushes when Orion speaks first, with no reload and no tray.
+        check(page.locator("#conversation .om-orion-picture").count() == 0, "no picture in the chat before the live message")
+        sockets[-1].send(json.dumps({
+            "kind": "orion_outreach", "llm_response": "I keep picturing the brass orrery.", "mode": "orion",
+            "correlation_id": "55555555-5555-4555-8555-555555555555",
+            "message_id": "66666666-6666-4666-8666-666666666666",
+            "attachments": [{"origin": "daydream", "sha256": PICTURE_SHA, "caption": "A brass orrery"}]}))
+        page.wait_for_function(
+            "() => { const i = document.querySelector('#conversation .om-orion-picture img');"
+            " return i && i.complete && i.naturalWidth > 0; }", timeout=5000)
+        check(True, "a live message drew its picture")
+        sockets[-1].send(json.dumps({
+            "kind": "orion_outreach", "llm_response": "And the harbour one.", "mode": "orion",
+            "correlation_id": "77777777-7777-4777-8777-777777777777",
+            "message_id": "88888888-8888-4888-8888-888888888888",
+            "attachments": [{"origin": "daydream", "sha256": BROKEN_SHA, "caption": "A quiet harbour"}]}))
+        failed = page.locator("#conversation .om-orion-picture-gone")
+        failed.wait_for(timeout=5000)
+        # The exact words: the browser cannot tell a missing file from a database error, so they must not claim either.
+        check(failed.inner_text() == "A quiet harbour (the picture did not load)", "a failed picture says only that it did not load")
 
         tray_errors = [e for e in errors if "OrionMessageTray" in e or "renderNotifications" in e or "Orion" in e]
         check(not tray_errors, f"no tray page errors ({tray_errors[:2]})")
@@ -197,4 +260,9 @@ def run(screenshot: str | None) -> int:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--screenshot", default=None)
-    sys.exit(run(parser.parse_args().screenshot))
+    parser.add_argument("--chat-screenshot", default=None)
+    parser.add_argument("--picture", default=None, help="a real PNG to serve instead of the 1x1 one")
+    args = parser.parse_args()
+    if args.picture:
+        PICTURE = Path(args.picture).read_bytes()
+    sys.exit(run(args.screenshot, args.chat_screenshot))

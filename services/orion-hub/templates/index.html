@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/static/css/cockpit-hud.css?v={{HUB_UI_ASSET_VERSION}}" />
   <link rel="stylesheet" href="/static/css/runtime-activity.css?v={{HUB_UI_ASSET_VERSION}}" />
   <link rel="stylesheet" href="/static/css/orion-abilities.css?v={{HUB_UI_ASSET_VERSION}}" />
+  <link rel="stylesheet" href="/static/css/hub-home.css?v={{HUB_UI_ASSET_VERSION}}" />
 </head>
 <body class="bg-black text-gray-200 flex items-center justify-center min-h-screen p-4 md:p-6" data-toast-seconds="{{NOTIFY_TOAST_SECONDS}}" data-ui-version="{{HUB_UI_ASSET_VERSION}}">
   <div
@@ -280,6 +281,15 @@
         <div id="runtimeMarquee" role="button" tabindex="0" title="What is running right now -- click for details" aria-haspopup="dialog" aria-controls="runtimeActivityModal">
           <div class="ra-marquee-track"><span class="ra-chip ra-chip--idle">connecting…</span></div>
         </div>
+        <div class="hub-waiting" role="group" aria-label="Things waiting for you">
+          <button type="button" data-hub-pop-open="hubPopAttention" data-hub-label="Pending attention" aria-haspopup="dialog" aria-label="Pending attention" title="Pending attention"><svg class="hub-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 4l9 16H3z"/><path d="M12 10v4"/><path d="M12 17v.5"/></svg><span id="hubCountAttention" class="hub-count">–</span></button>
+          <button type="button" data-hub-pop-open="hubPopNotifications" data-hub-label="Notifications" aria-haspopup="dialog" aria-label="Notifications" title="Notifications"><svg class="hub-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 21h4"/></svg><span id="hubCountNotifications" class="hub-count">–</span><span
+                id="orionMessagesBadge"
+                class="hidden rounded-full bg-green-900/70 px-2 py-0.5 text-[10px] font-semibold text-green-200"
+                title="Messages from Orion you have not dismissed yet"
+              ></span></button>
+          <button type="button" data-hub-pop-open="hubPopSchedules" data-hub-label="Workflow schedules" aria-haspopup="dialog" aria-label="Workflow schedules" title="Workflow schedules"><svg class="hub-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16"/><path d="M9 3v4"/><path d="M15 3v4"/></svg><span id="hubCountSchedules" class="hub-count">–</span></button>
+        </div>
         <div class="flex flex-col items-end leading-tight">
           <span id="hubUiBuildLabel" class="text-[10px] uppercase tracking-wide text-gray-500">UI {{HUB_UI_ASSET_VERSION}}</span>
           <!-- Time now in UTC / Denver (MST or MDT). static/js/hub-clock.js. -->
@@ -297,91 +307,120 @@
       </div>
     </div>
 
+    <!-- Pop-ups of the tidier home (2026-12-22). They sit outside #appPanels because the top bar shows on every tab. hub-home.js. -->
+    <div id="hubPopAttention" class="hub-pop" role="dialog" aria-modal="true" aria-label="Pending attention" hidden>
+      <div class="hub-pop__panel" tabindex="-1">
+        <div class="hub-pop__head"><h2>Pending attention</h2><button type="button" class="hub-button" data-hub-pop-close>Close</button></div>
+<div class="bg-gray-900 rounded-2xl shadow-lg p-5 space-y-3">
+          <div class="flex items-center justify-between">
+            <div class="hub-said-above text-xs uppercase tracking-wide text-gray-500">Pending Attention</div>
+            <div class="flex items-center gap-2">
+              <span id="attentionCount" class="text-[10px] text-gray-500">0</span>
+              <button
+                id="attentionDismissAllBtn"
+                type="button"
+                class="rounded border border-gray-700 bg-gray-800 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-gray-700 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
+                title="Acknowledge every pending attention item as dismissed"
+                disabled
+              >Dismiss all</button>
+            </div>
+          </div>
+          <div id="attentionList" class="space-y-2 max-h-56 overflow-y-auto text-xs"></div>
+        </div>
+      </div>
+    </div>
+    <div id="hubPopNotifications" class="hub-pop" role="dialog" aria-modal="true" aria-label="Notifications" hidden>
+      <div class="hub-pop__panel" tabindex="-1">
+        <div class="hub-pop__head"><h2>Notifications</h2><button type="button" class="hub-button" data-hub-pop-close>Close</button></div>
+<div id="hubNotificationsPanel" class="bg-gray-900 rounded-2xl shadow-lg p-5 space-y-3" data-notification-batch-threshold="5" title="Notifications reflect server recent events; refresh reloads the Hub cache, not full history.">
+          <div class="flex items-center justify-between">
+            <div class="flex items-center gap-2">
+              <div class="hub-said-above text-xs uppercase tracking-wide text-gray-500">Notifications</div>
+              
+            </div>
+            <div class="flex items-center gap-2">
+              <button id="settingsOpenButton" type="button" class="text-[10px] text-gray-400 hover:text-gray-200 underline-offset-2 hover:underline">Notify settings</button>
+              <button
+                id="notificationsDismissAllBtn"
+                type="button"
+                class="rounded border border-gray-700 bg-gray-800 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-gray-700 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
+                title="Dismiss every notification currently shown by this filter (Orion's own messages stay until you dismiss each one)"
+                disabled
+              >Dismiss all</button>
+              <select id="notificationFilter" class="bg-gray-800 text-gray-200 rounded border border-gray-700 px-2 py-1 text-xs">
+              <option value="all" selected>All</option>
+              <option value="critical">Critical</option>
+              <option value="error">Error</option>
+              <option value="warning">Warning</option>
+              <option value="info">Info</option>
+            </select>
+            </div>
+          </div>
+          <div id="notificationList" class="space-y-2 max-h-56 overflow-y-auto text-xs"></div>
+        </div>
+      </div>
+    </div>
+    <div id="hubPopSchedules" class="hub-pop" role="dialog" aria-modal="true" aria-label="Workflow schedules" hidden>
+      <div class="hub-pop__panel" tabindex="-1">
+        <div class="hub-pop__head"><h2>Workflow schedules</h2><button type="button" class="hub-button" data-hub-pop-close>Close</button></div>
+<div class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 class="hub-said-above text-lg font-semibold text-white">Workflow Schedules</h3>
+            <div id="scheduleInventoryMeta" class="text-[11px] text-gray-400">Durable schedule inventory from Actions.</div>
+          </div>
+          <div class="flex items-center gap-2">
+            <select id="scheduleFilter" class="bg-gray-800 text-gray-200 rounded border border-gray-700 px-2 py-1 text-xs">
+              <option value="active" selected>Active</option>
+              <option value="needs_attention">Needs Attention</option>
+              <option value="all">All</option>
+              <option value="paused">Paused</option>
+              <option value="cancelled">Cancelled</option>
+            </select>
+            <button id="scheduleRefreshButton" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-1 border border-gray-700">Refresh</button>
+          </div>
+        </div>
+        <div id="scheduleAttentionSummary" class="hidden rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-100"></div>
+        <div id="scheduleInventoryStatus" class="text-xs text-gray-500">Loading…</div>
+        <div id="scheduleInventoryList" class="space-y-2 max-h-80 overflow-y-auto text-xs"></div>
+      </div>
+      </div>
+    </div>
+    <div id="hubPopPulse" class="hub-pop hub-pop--wide" role="dialog" aria-modal="true" aria-label="Daily World Pulse" hidden>
+      <div class="hub-pop__panel" tabindex="-1">
+        <div class="hub-pop__head"><h2>Daily World Pulse</h2><button type="button" class="hub-button" data-hub-pop-close>Close</button></div>
+        <div class="hub-pulse-bar"><div id="hubPulseFilters" class="hub-pulse-filters" role="group" aria-label="Sections"></div><button id="worldPulseRunButton" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-1 border border-gray-700">Run</button></div>
+        <div id="hubPulseCards" class="hub-pulse-cards"></div>
+        <div class="hub-pulse-run">
+          <button id="worldPulseToggle" class="flex items-center gap-2 text-left" type="button">
+            <h3 class="text-lg font-semibold text-white">Run details</h3>
+            <span id="worldPulseCaret" class="text-[10px] text-gray-500">▾</span>
+          </button>
+          <div id="worldPulseStatus" class="mt-2 text-xs text-gray-500">No run loaded.</div>
+          <div id="worldPulseSummary" class="text-xs text-gray-300 whitespace-pre-wrap"></div>
+          <div id="worldPulseBody" class="hidden mt-3">
+          <div id="worldPulseDetails" class="space-y-2 text-xs text-gray-300"></div>
+        </div>
+        </div>
+      </div>
+    </div>
+
     <div id="appPanels">
       <section id="hub" data-panel="hub">
         <div id="hubTabPanel" class="flex flex-col gap-6">
-      <!-- Orion is asking: at the top of the Hub home (memory-episode spec section 5,
-           2026-10-06). Open questions from orion_ask via GET /api/asks. Vision cards
-           post /api/asks/{id}/answer|dismiss; memory confirmation cards post
-           Confirm / Revise / Reject to /api/asks/{id}/resolve (scripts/ask_routes.py).
-           Wired by static/js/vision-asks.js. -->
-      <div id="visionAsksCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
-        <div class="flex items-center justify-between">
-          <h2 class="text-xl font-bold text-white">Orion is asking</h2>
-          <span class="text-[11px] text-gray-500">Things Orion wants to check with you before keeping them</span>
-        </div>
-        <div id="visionAsksStatus" class="text-xs text-gray-400">Loading Orion's questions…</div>
-        <div id="visionAsksList" class="space-y-2 overflow-y-auto pr-1"></div>
-      </div>
-      <!-- Chores (2026-12-18, docs/superpowers/specs/2026-12-18-orion-chores-design.md):
-           open GitHub issues from GET /api/chores. Juniper sorts with PUT /api/chores/order.
-           Orion's order leads when Orion has ranked. Prime is offered one open issue
-           a day. A yes is a two-hour carry, then a draft pull request or one email.
-           Wired by static/js/chores.js. -->
-      <div id="choresCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
-        <div class="flex items-center justify-between gap-3">
-          <h2 class="text-xl font-bold text-white">Chores</h2>
-          <button type="button" id="choresOpen" class="text-sm px-3 py-1 rounded-lg bg-gray-800 text-white border border-gray-600"
-                  aria-haspopup="dialog" aria-controls="choresModal">Open the board</button>
-        </div>
-        <p id="choresStatus" class="text-xs text-gray-400">Loading the board…</p>
-        <p class="text-[11px] text-gray-500">Open GitHub issues. You can sort them. When Orion sorts too, Orion's order leads. Taking one a day is strongly encouraged, and it is not required. Prime is offered one open issue a day. A yes gets up to two hours, then a draft pull request. A block sends one email.</p>
-      </div>
-      <!-- People Orion knows (2026-10-22, docs/superpowers/specs/2026-10-22-people-one-record-design.md):
-           one card per person from GET /api/people (scripts/people_routes.py). Juniper adds what
-           she knows, removes a fact, or marks a name as not a person. Wired by static/js/people.js. -->
-      <details id="peopleCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
-        <summary class="flex items-center justify-between cursor-pointer">
-          <h2 class="text-xl font-bold text-white inline">People Orion knows</h2>
-          <span id="peopleStatus" class="text-[11px] text-gray-400">Loading…</span>
-        </summary>
-        <div id="peopleList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
-      </details>
-      <!-- Orion's memory pages (issue #3588): every version of page:juniper, page:origin,
-           page:lately and page:anchor from GET /api/memory-pages (scripts/memory_page_routes.py),
-           with a diff to the previous version or the fixed anchor, each sentence's cites, and the
-           flattening guard's flags (#3553). Wired by static/js/memory-pages.js. -->
-      <details id="memoryPagesCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
-        <summary class="flex items-center justify-between cursor-pointer">
-          <h2 class="text-xl font-bold text-white inline">Orion's memory pages</h2>
-          <span id="memoryPagesStatus" class="text-[11px] text-gray-400">Loading…</span>
-        </summary>
-        <div id="memoryPagesTabs" class="mt-2 flex flex-wrap gap-2"></div>
-        <div id="memoryPagesVetoes" class="mt-1 space-y-1"></div>
-        <p id="memoryPagesScope" class="text-[11px] text-gray-500">A veto applies to the page it is set on. Orion's self-definition (the "who you are" part of Orion's prompt) is not one of these pages: it has no veto yet, so nothing here changes it (issue #4145).</p>
-        <div class="mt-2 flex flex-col md:flex-row gap-4">
-          <div id="memoryPagesVersions" class="md:w-64 max-h-[32rem] overflow-y-auto pr-1"></div>
-          <div id="memoryPagesDetail" class="flex-1 max-h-[40rem] overflow-y-auto pr-1"></div>
-        </div>
-      </details>
-      <!-- Orion's projects: one card per project from GET /api/projects (scripts/projects_routes.py): why it
-           exists, what is happening now, the plan's next step, and each closed step. Opening a step loads what
-           Orion did in it from GET /api/projects/runs/{run_id}. Read-only: Orion runs their own projects.
-           Wired by static/js/projects.js. -->
-      <details id="projectsCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
-        <summary class="flex items-center justify-between cursor-pointer">
-          <h2 class="text-xl font-bold text-white inline">Orion's projects</h2>
-          <span id="projectsStatus" class="text-[11px] text-gray-400">Loading…</span>
-        </summary>
-        <div id="projectsList" class="mt-2 space-y-2 max-h-[40rem] overflow-y-auto pr-1"></div>
-      </details>
-      <!-- Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md): one card per
-           want Orion said and kept with `dig want`, from GET /api/wants (scripts/wants_routes.py): Orion's words,
-           active or dropped, each change with Orion's reason, and the chat it was said in. Read-only: the words
-           are Orion's. Wired by static/js/wants.js. -->
-      <details id="wantsCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
-        <summary class="flex items-center justify-between cursor-pointer">
-          <h2 class="text-xl font-bold text-white inline">Orion's wants</h2>
-          <span id="wantsStatus" class="text-[11px] text-gray-400">Loading…</span>
-        </summary>
-        <div id="wantsList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
-      </details>
+      <!-- World Pulse ticker (2026-12-22): headlines of the run app.js loaded. hub-home.js. -->
+      <section id="hubTicker" class="hub-ticker" aria-label="Daily World Pulse">
+        <button type="button" class="hub-ticker__label" data-hub-pop-open="hubPopPulse" aria-haspopup="dialog">World Pulse <span id="hubTickerDate"></span></button>
+        <div class="hub-ticker__wrap"><div id="hubTickerTrack" class="hub-ticker__track"></div></div>
+        <button type="button" id="hubTickerPause" class="hub-ticker__pause" aria-pressed="false" aria-label="Pause the ticker" title="Pause the ticker">❚❚</button>
+        <button type="button" id="hubTickerAll" class="hub-ticker__all" data-hub-pop-open="hubPopPulse" aria-haspopup="dialog">Read</button>
+      </section>
+
       <div class="w-full flex flex-col md:flex-row gap-6 items-stretch">
-      
       <!-- Cognitive EKG is a drawer: open by default (as before); collapsing it pans it
            left into a thin rail and the Oríon + Juniper card takes the freed width.
            State is remembered in localStorage (static/js/hub-ekg-drawer.js). -->
-      <div id="ekgDrawer" class="hub-ekg-drawer bg-gray-900 rounded-2xl shadow-lg p-5 flex flex-col space-y-4 h-[56rem] min-h-0">
+<div id="ekgDrawer" class="hub-ekg-drawer bg-gray-900 rounded-2xl shadow-lg p-5 flex flex-col space-y-4 h-[56rem] min-h-0">
         <button
           type="button"
           id="ekgDrawerRail"
@@ -449,14 +488,76 @@
       </div>
 
       <div class="hub-chat-card bg-gray-900 rounded-2xl shadow-lg p-5 flex flex-col space-y-4 h-[56rem] min-h-0">
-        <div class="flex items-center justify-between border-b border-gray-700 pb-1 mb-1">
-          <h3 class="text-lg font-semibold text-white">Oríon + Juniper</h3>
-          <div class="flex items-center gap-2">
-            <span id="status" class="text-xs text-gray-400">Ready.</span>
+        <div id="hubChatHead" class="hub-chat-head">
+          <div class="hub-chat-head__row">
+            <h3 class="text-xl font-bold text-white">Oríon + Juniper</h3>
+            <button type="button" id="hubAsksButton" class="hub-asks-button" aria-haspopup="dialog" aria-controls="hubDecks"><span id="hubAsksCount" class="hub-count">–</span>Orion is asking</button>
             <button id="interruptButton" class="hidden text-xs bg-red-700 hover:bg-red-600 text-white rounded-lg px-3 py-1 border border-red-500">Interrupt</button>
+            <button type="button" id="hubChatMoreButton" class="hub-icon-button" aria-label="More chat tools" title="More chat tools" aria-expanded="false" aria-controls="hubChatMenu"><svg class="hub-ico" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg></button>
+          </div>
+          <div id="operatorToolsBar" class="hub-chat-status">
+            <div class="hub-chat-status__dots">
+              <span id="status" class="text-xs text-gray-400">Ready.</span>
+              <span id="presenceStatusChip" class="rounded-full border border-gray-600 bg-gray-700/40 px-2 py-0.5 text-[10px] text-gray-200">Solo</span>
+              <!-- Hermes car body state (static/js/physical-body-chip.js). -->
+<span id="physicalBodyChip" class="rounded-full border border-gray-600 bg-gray-700/40 px-2 py-0.5 text-[10px] text-gray-300" title="GET /api/physical-body/state">Body: …</span>
+              <span id="visionStatusChip" class="hidden rounded-full border px-2 py-0.5 text-[10px] font-semibold"></span>
+              <button
+            type="button"
+            id="primePresenceBtn"
+            class="rounded-lg border border-gray-600 bg-gray-700/80 px-2.5 py-1 text-[11px] font-semibold text-gray-200 hover:bg-gray-600"
+            title="Whether Prime is here"
+            disabled
+          >Prime: ?</button>
+            </div>
+            <div class="hub-chat-status__more">
+              <button
+            type="button"
+            id="primeAgendaOpenBtn"
+            class="inline-flex items-center gap-1.5 rounded-lg border border-gray-600 bg-gray-700/80 px-2.5 py-1 text-[11px] font-semibold text-gray-200 hover:bg-gray-600"
+            title="What Orion's explorers and sentinels found, and what Prime made of it"
+            aria-haspopup="dialog"
+          >Prime's findings <span id="primeAgendaPill" class="rounded-full bg-emerald-700 px-1.5 text-[10px] text-white" hidden></span></button>
+              <button
+            type="button"
+            id="restModeOpenBtn"
+            class="inline-flex items-center gap-1.5 rounded-lg border border-gray-600 bg-gray-700/80 px-2.5 py-1 text-[11px] font-semibold text-gray-200 hover:bg-gray-600"
+            title="Put circe or hecate to rest, or wake them"
+            aria-haspopup="dialog"
+          >Rest mode <span id="restModePill" class="rounded-full bg-indigo-600 px-1.5 text-[10px] text-white" hidden></span></button>
+            </div>
+          </div>
+          <div id="hubChatMenu" class="hub-chat-menu" hidden>
+            <button
+            id="cockpitLiveButton"
+            type="button"
+            class="hidden rounded-lg px-4 py-2 font-semibold border border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20"
+            title="Open Cockpit for the in-flight turn"
+            aria-label="Open Cockpit for the in-flight turn"
+          >Cockpit</button>
+            <button
+            type="button"
+            id="operatorToolsOpenBtn"
+            class="rounded-lg border border-indigo-500/50 bg-indigo-600/80 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-500"
+          >
+            Skill runner &amp; bring-up
+          </button>
+            <div id="runtimeDebugPanel"><button
+              id="debugPanelOpenModal"
+              class="rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-indigo-200 hover:bg-indigo-500/20"
+              type="button"
+            >Debug panel</button></div>
+            <button
+            id="copyTranscriptButton"
+            type="button"
+            class="rounded-md border border-gray-700 bg-gray-900/70 px-2 py-1 text-[10px] font-semibold text-gray-300 hover:text-white hover:border-gray-500"
+            title="Copy the whole conversation as Markdown"
+          >Copy chat</button>
           </div>
         </div>
 
+        <div class="hub-chat-frame">
+          <div class="hub-voice-bar">
         <div
           id="visualizerContainer"
           class="hidden w-full h-28 shrink-0 min-h-0 flex flex-col bg-gray-800/50 rounded-lg border border-gray-800 px-3 py-2"
@@ -464,14 +565,12 @@
           <span id="visualizerLabel" class="shrink-0 text-xs text-gray-400">Oríon’s Voice</span>
           <canvas id="visualizer" class="block w-full flex-1 min-h-0"></canvas>
         </div>
-
-        <div class="flex items-center justify-end gap-2 -mb-1">
-          <!-- Sonification pill: two actions, kept apart. Play starts/stops the cabinet
+        <!-- Sonification pill: two actions, kept apart. Play starts/stops the cabinet
                instrument live at its current settings without opening anything; Options
                opens the modal, which borrows the same panel the biometrics Cabinet section
                uses (borrowed, never cloned) so she can change every option while sound
                keeps playing. static/js/cabinet-sonification-pill.js -->
-          <div
+<div
             id="sonificationPill"
             class="flex items-stretch overflow-hidden rounded-md border border-gray-700 bg-gray-900/70 hover:border-gray-500"
           >
@@ -492,34 +591,25 @@
               aria-expanded="false"
             >Options</button>
           </div>
-          <!-- Live cabinet mic (host reader PCM ring -> GET /api/cabinet/ambient/live),
+        <!-- Live cabinet mic (host reader PCM ring -> GET /api/cabinet/ambient/live),
                drawn on the same waveform as Orion's voice. static/js/cabinet-live-audio.js -->
-          <button
+<button
             id="cabinetAudioButton"
             type="button"
             class="mr-auto rounded-md border border-gray-700 bg-gray-900/70 px-2 py-1 text-[10px] font-semibold text-gray-300 hover:text-white hover:border-gray-500"
             title="Listen to the cabinet mic live"
             aria-pressed="false"
           >Cabinet audio</button>
-          <span id="cabinetAudioStatus" class="text-[10px] text-gray-500" aria-live="polite"></span>
-          <span id="visionStatusChip" class="hidden rounded-full border px-2 py-0.5 text-[10px] font-semibold"></span>
-          <button
-            id="copyTranscriptButton"
-            type="button"
-            class="rounded-md border border-gray-700 bg-gray-900/70 px-2 py-1 text-[10px] font-semibold text-gray-300 hover:text-white hover:border-gray-500"
-            title="Copy the whole conversation as Markdown"
-          >Copy chat</button>
-        </div>
-
+        <span id="cabinetAudioStatus" class="text-[10px] text-gray-500" aria-live="polite"></span>
+          </div>
         <div id="conversation" class="flex-1 min-h-0 bg-gray-950/60 border border-gray-800 rounded-xl p-3 overflow-y-auto space-y-3"></div>
-
+          <div class="hub-composer">
         <div id="attachmentChipRow" class="hidden flex flex-wrap gap-2"></div>
         <div id="attachmentStatus" class="om-attach-status"></div>
         <!-- Inner Sky pocket: things clicked on the sky, kept 24 h in this browser. Ask Orion inserts a
              "> sky:" quote into the chat box, never sends. static/js/sky-pocket.js -->
-        <div id="skyPocketTray" class="sky-pocket-tray" aria-label="Pocket from the Inner Sky" hidden></div>
+<div id="skyPocketTray" class="sky-pocket-tray" aria-label="Pocket from the Inner Sky" hidden></div>
         <div id="skyPocketStatus" class="sky-pocket-status" aria-live="polite"></div>
-
         <div id="composerRow" class="flex items-center gap-2">
           <button id="recordButton" class="bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-2 border border-gray-700" title="Hold to talk" aria-label="Hold to talk">
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -563,7 +653,7 @@
               <path d="M21.44 11.05l-9.19 9.19a5 5 0 0 1-7.07-7.07l9.19-9.19a3.5 3.5 0 0 1 4.95 4.95l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>
             </svg>
           </button>
-          <!-- "Ask Orion" sits above Send: a catalog of things Orion can do, each one
+          <!-- "Ask Orion" sits in the row under the message box: a catalog of things Orion can do, each one
                inserted into the chat box (never sent). static/js/orion-abilities.js,
                catalog static/catalog/orion-abilities.json. -->
           <div id="sendStack" class="flex flex-col items-stretch gap-1">
@@ -585,19 +675,13 @@
             title="Stop the in-flight turn"
             aria-label="Stop the in-flight turn"
           >Stop</button>
-          <button
-            id="cockpitLiveButton"
-            type="button"
-            class="hidden rounded-lg px-4 py-2 font-semibold border border-cyan-500/40 bg-cyan-500/10 text-cyan-200 hover:bg-cyan-500/20"
-            title="Open Cockpit for the in-flight turn"
-            aria-label="Open Cockpit for the in-flight turn"
-          >Cockpit</button>
-        </div>
-
-        <div class="bg-gray-800 p-2 rounded-lg text-xs space-y-2">
-          <div class="flex items-center gap-2">
-            <label for="hubModeSelect" class="uppercase text-gray-500 font-bold text-[10px] shrink-0">Mode</label>
-            <select
+          <div class="hub-pairs" role="group" aria-label="Switch mode and compute together">
+            <button type="button" class="hub-pair-button" data-hub-pair data-mode="orion" data-route="chat" aria-pressed="false" title="Mode Orion on the chat lane">Orion + Chat</button>
+            <button type="button" class="hub-pair-button" data-hub-pair data-mode="agent" data-route="deep.thinker.v1" aria-pressed="false" title="Mode Agent on the deep thinker. Runs beside a chat turn.">Agent + Deep</button>
+          </div>
+          <span class="hub-composer-sep" aria-hidden="true"></span>
+          <label for="hubModeSelect" class="sr-only">Mode</label>
+          <select
               id="hubModeSelect"
               class="flex-1 min-w-0 bg-gray-900/80 text-gray-100 text-xs rounded border border-gray-700 px-2 py-1.5 focus:outline-none focus:border-indigo-500"
               aria-label="Hub chat mode"
@@ -608,10 +692,8 @@
               <option value="story">Story</option>
               <option value="agent">Agent</option>
             </select>
-          </div>
-          <div class="flex items-center gap-2 pt-1 border-t border-gray-700/80">
-            <label for="hubComputeSelect" class="uppercase text-gray-500 font-bold text-[10px] shrink-0">Compute</label>
-            <select
+          <label for="hubComputeSelect" class="sr-only">Compute</label>
+          <select
               id="hubComputeSelect"
               class="flex-1 min-w-0 bg-gray-900/80 text-gray-100 text-xs rounded border border-gray-700 px-2 py-1.5 focus:outline-none focus:border-indigo-500 font-mono"
               aria-label="Compute lane"
@@ -619,45 +701,21 @@
             >
               <option value="quick">quick — loading…</option>
             </select>
-            <button
+        </div>
+          </div>
+        </div>
+
+        <div class="hub-turn-line">
+          <button type="button" id="hubTurnSettingsButton" class="hub-quiet-button" aria-expanded="false" aria-controls="hubTurnSettings">Turn settings <span aria-hidden="true">▾</span></button>
+          <span id="hubTurnSettingsSummary" class="hub-turn-summary"></span>
+          <button
               id="gpuLeasesOpen"
               type="button"
               class="shrink-0 flex items-center gap-1.5 text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-1 border border-gray-700"
               title="Lend GPUs in the GPU pool: while a card is lent, other work (agent, metacog, fast) may borrow it when its owner is idle. The owner still takes it back."
               aria-haspopup="dialog"
             >GPU leases <span id="gpuLeasesBadge" class="rounded-full bg-emerald-700 px-1.5 text-[10px] text-white" hidden></span></button>
-          </div>
-          <div class="flex flex-wrap items-center gap-x-3 gap-y-2 pt-1 border-t border-gray-700/80">
-            <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <label class="flex items-center gap-1.5 text-xs text-gray-400" for="recallToggle">
-              <input type="checkbox" id="recallToggle" class="h-3 w-3 text-indigo-600 rounded bg-gray-700 border-gray-600" checked />
-              <span>Recall</span>
-            </label>
-            <label class="flex items-center gap-1.5 text-xs text-gray-400" for="noWriteToggle">
-              <input type="checkbox" id="noWriteToggle" class="h-3 w-3 text-amber-500 rounded bg-gray-700 border-gray-600" />
-              <span>No-write</span>
-            </label>
-            <label class="flex items-center gap-1.5 text-xs text-gray-400" for="textToSpeechToggle">
-              <input type="checkbox" id="textToSpeechToggle" class="h-3 w-3 text-red-600 rounded bg-gray-700 border-gray-600" />
-              <span>TTS</span>
-            </label>
-            <label class="flex items-center gap-1.5 text-xs text-gray-400" for="socialRoomToggle" title="Route this session's chat through the chat_social_room verb (peer-mode Orion) instead of chat_general">
-              <input type="checkbox" id="socialRoomToggle" class="h-3 w-3 text-pink-500 rounded bg-gray-700 border-gray-600" />
-              <span>Social room</span>
-            </label>
-            </div>
-            <div class="flex flex-wrap items-center gap-2 sm:ml-auto">
-            <select
-              id="socialRedactionPostureSelect"
-              class="bg-gray-800 text-gray-200 rounded border border-gray-700 px-1.5 py-1 text-[10px]"
-              aria-label="Social room redaction posture"
-              title="Strict keeps the private/secret/password/ssn keyword blocklist active; Relaxed skips it for this trusted 1:1 toggle (PII regexes for email/phone/long numbers stay on either way)"
-            >
-              <option value="strict" selected>Strict</option>
-              <option value="relaxed">Relaxed</option>
-            </select>
-            <button id="presenceOpenButton" type="button" class="rounded border border-indigo-500/40 bg-indigo-500/10 px-2 py-1 text-[10px] font-semibold text-indigo-200 hover:bg-indigo-500/20">Presence</button>
-            <!-- Invite Claude into the room. Two producers of
+          <!-- Invite Claude into the room. Two producers of
                  orion:room:claude:request, both deliberate acts by Juniper,
                  which keeps spend bounded: this button, and a chat-box message
                  that starts with "@claude" (static/js/claude-address.js;
@@ -670,159 +728,147 @@
                  2026-09-08 (Juniper: private chat turns are not Claude's
                  business). Orion reaching out on its own is coming back as an
                  endogenous trigger, not a per-turn firehose. -->
-            <button id="askClaudeButton" type="button" title="Ask Claude to weigh in on this conversation" class="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/20 disabled:opacity-40">Ask Claude</button>
-            <span id="askClaudeStatusChip" class="hidden rounded-full border border-amber-600/50 bg-amber-700/20 px-2 py-0.5 text-[10px] text-amber-200">thinking…</span>
-            <span id="presenceStatusChip" class="rounded-full border border-gray-600 bg-gray-700/40 px-2 py-0.5 text-[10px] text-gray-200">Solo</span>
-            <!-- Hermes car body state (static/js/physical-body-chip.js). -->
-            <span id="physicalBodyChip" class="rounded-full border border-gray-600 bg-gray-700/40 px-2 py-0.5 text-[10px] text-gray-300" title="GET /api/physical-body/state">Body: …</span>
-            </div>
-          </div>
+<button id="askClaudeButton" type="button" title="Ask Claude to weigh in on this conversation" class="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[10px] font-semibold text-amber-200 hover:bg-amber-500/20 disabled:opacity-40">Ask Claude</button>
+          <span id="askClaudeStatusChip" class="hidden rounded-full border border-amber-600/50 bg-amber-700/20 px-2 py-0.5 text-[10px] text-amber-200">thinking…</span>
         </div>
-
-        <div
-          id="operatorToolsBar"
-          class="flex items-center justify-between gap-2 bg-gray-800/40 border border-gray-700 rounded-xl px-2.5 py-1.5 text-xs"
-        >
-          <span class="text-[10px] uppercase tracking-wide text-gray-400">Operator tools</span>
-          <button
-            type="button"
-            id="operatorToolsOpenBtn"
-            class="rounded-lg border border-indigo-500/50 bg-indigo-600/80 px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-indigo-500"
-          >
-            Skill runner &amp; bring-up
-          </button>
-          <button
-            type="button"
-            id="restModeOpenBtn"
-            class="inline-flex items-center gap-1.5 rounded-lg border border-gray-600 bg-gray-700/80 px-2.5 py-1 text-[11px] font-semibold text-gray-200 hover:bg-gray-600"
-            title="Put circe or hecate to rest, or wake them"
-            aria-haspopup="dialog"
-          >Rest mode <span id="restModePill" class="rounded-full bg-indigo-600 px-1.5 text-[10px] text-white" hidden></span></button>
-          <button
-            type="button"
-            id="primePresenceBtn"
-            class="rounded-lg border border-gray-600 bg-gray-700/80 px-2.5 py-1 text-[11px] font-semibold text-gray-200 hover:bg-gray-600"
-            title="Whether Prime is here"
-            disabled
-          >Prime: ?</button>
-          <button
-            type="button"
-            id="primeAgendaOpenBtn"
-            class="inline-flex items-center gap-1.5 rounded-lg border border-gray-600 bg-gray-700/80 px-2.5 py-1 text-[11px] font-semibold text-gray-200 hover:bg-gray-600"
-            title="What Orion's explorers and sentinels found, and what Prime made of it"
-            aria-haspopup="dialog"
-          >Prime's findings <span id="primeAgendaPill" class="rounded-full bg-emerald-700 px-1.5 text-[10px] text-white" hidden></span></button>
-        </div>
-
-        <div id="runtimeDebugPanel" class="bg-gray-800/40 border border-gray-700 rounded-xl p-3 space-y-2">
-          <div class="w-full flex items-center justify-between text-xs text-gray-300">
-            <span class="uppercase tracking-wide">Debug Panel</span>
-            <button
-              id="debugPanelOpenModal"
-              class="rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wide text-indigo-200 hover:bg-indigo-500/20"
-              type="button"
+        <div id="hubTurnSettings" class="flex flex-wrap items-center gap-x-4 gap-y-2 pt-2 border-t border-gray-700/80" hidden>
+          <label class="flex items-center gap-1.5 text-xs text-gray-400" for="recallToggle">
+              <input type="checkbox" id="recallToggle" class="h-3 w-3 text-indigo-600 rounded bg-gray-700 border-gray-600" checked />
+              <span>Recall</span>
+            </label>
+          <label class="flex items-center gap-1.5 text-xs text-gray-400" for="noWriteToggle">
+              <input type="checkbox" id="noWriteToggle" class="h-3 w-3 text-amber-500 rounded bg-gray-700 border-gray-600" />
+              <span>No-write</span>
+            </label>
+          <label class="flex items-center gap-1.5 text-xs text-gray-400" for="textToSpeechToggle">
+              <input type="checkbox" id="textToSpeechToggle" class="h-3 w-3 text-red-600 rounded bg-gray-700 border-gray-600" />
+              <span>TTS</span>
+            </label>
+          <label class="flex items-center gap-1.5 text-xs text-gray-400" for="socialRoomToggle" title="Route this session's chat through the chat_social_room verb (peer-mode Orion) instead of chat_general">
+              <input type="checkbox" id="socialRoomToggle" class="h-3 w-3 text-pink-500 rounded bg-gray-700 border-gray-600" />
+              <span>Social room</span>
+            </label>
+          <select
+              id="socialRedactionPostureSelect"
+              class="bg-gray-800 text-gray-200 rounded border border-gray-700 px-1.5 py-1 text-[10px]"
+              aria-label="Social room redaction posture"
+              title="Strict keeps the private/secret/password/ssn keyword blocklist active; Relaxed skips it for this trusted 1:1 toggle (PII regexes for email/phone/long numbers stay on either way)"
             >
-              Modal
-            </button>
-          </div>
+              <option value="strict" selected>Strict</option>
+              <option value="relaxed">Relaxed</option>
+            </select>
+          <button id="presenceOpenButton" type="button" class="rounded border border-indigo-500/40 bg-indigo-500/10 px-2 py-1 text-[10px] font-semibold text-indigo-200 hover:bg-indigo-500/20">Presence</button>
         </div>
       </div>
-    </div>
+      </div>
 
-    <div class="w-full space-y-6">
-      <div class="w-full bg-gray-900 rounded-2xl shadow-lg p-5">
+      <!-- Six tiles, one open deck (2026-12-22, tidier home). The cards and their ids are the old ones; hub-home.js
+           picks the deck and fills each tile from what the card's own module wrote. --> 
+      <section id="hubDecks" class="hub-decks" aria-label="Orion's cards">
+        <div class="hub-tiles">
+          <button type="button" class="hub-tile" data-hub-tile="asks" aria-pressed="true"><span class="hub-tile__top"><span>Orion is asking</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">waiting</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="chores" aria-pressed="false"><span class="hub-tile__top"><span>Chores</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">open</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="people" aria-pressed="false"><span class="hub-tile__top"><span>People Orion knows</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">by name</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="pages" aria-pressed="false"><span class="hub-tile__top"><span>Orion's memory pages</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">pages</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="projects" aria-pressed="false"><span class="hub-tile__top"><span>Orion's projects</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">active</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+          <button type="button" class="hub-tile" data-hub-tile="wants" aria-pressed="false"><span class="hub-tile__top"><span>Orion's wants</span><span class="hub-tile__num"><span class="hub-tile__count" data-hub-tile-count>–</span> <span class="hub-tile__unit">held</span></span></span><span class="hub-tile__teaser" data-hub-tile-teaser></span></button>
+        </div>
+        <div id="hubDeckBody" class="hub-deck-body" data-deck="asks">
+          <div class="hub-deck-bar">
+            <button type="button" id="hubDeckPrev" class="hub-icon-button" aria-label="Previous cards" title="Previous cards">←</button>
+            <button type="button" id="hubDeckNext" class="hub-icon-button" aria-label="Next cards" title="Next cards">→</button>
+            <button type="button" id="hubDeckLarge" class="hub-button">Open larger</button>
+          </div>
+<!-- Orion is asking: at the top of the Hub home (memory-episode spec section 5,
+           2026-10-06). Open questions from orion_ask via GET /api/asks. Vision cards
+           post /api/asks/{id}/answer|dismiss; memory confirmation cards post
+           Confirm / Revise / Reject to /api/asks/{id}/resolve (scripts/ask_routes.py).
+           Wired by static/js/vision-asks.js. -->
+<div id="visionAsksCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <div class="flex items-center justify-between">
+          <h2 class="text-xl font-bold text-white">Orion is asking</h2>
+          <span class="text-[11px] text-gray-500">Things Orion wants to check with you before keeping them</span>
+        </div>
+        <div id="visionAsksStatus" class="text-xs text-gray-400">Loading Orion's questions…</div>
+        <div id="visionAsksList" class="space-y-2 overflow-y-auto pr-1"></div>
+      </div>
+<!-- Chores (2026-12-18, docs/superpowers/specs/2026-12-18-orion-chores-design.md):
+           open GitHub issues from GET /api/chores. Juniper sorts with PUT /api/chores/order.
+           Orion's order leads when Orion has ranked. Prime is offered one open issue
+           a day. A yes is a two-hour carry, then a draft pull request or one email.
+           Wired by static/js/chores.js. -->
+<div id="choresCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
         <div class="flex items-center justify-between gap-3">
-          <button id="worldPulseToggle" class="flex items-center gap-2 text-left" type="button">
-            <h3 class="text-lg font-semibold text-white">Daily World Pulse</h3>
-            <span id="worldPulseCaret" class="text-[10px] text-gray-500">▾</span>
-          </button>
-          <button id="worldPulseRunButton" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-1 border border-gray-700">Run</button>
+          <h2 class="text-xl font-bold text-white">Chores</h2>
+          <button type="button" id="choresOpen" class="text-sm px-3 py-1 rounded-lg bg-gray-800 text-white border border-gray-600"
+                  aria-haspopup="dialog" aria-controls="choresModal">Open the board</button>
         </div>
-        <div id="worldPulseStatus" class="mt-2 text-xs text-gray-500">No run loaded.</div>
-        <div id="worldPulseSummary" class="text-xs text-gray-300 whitespace-pre-wrap"></div>
-        <div id="worldPulseBody" class="hidden mt-3">
-          <div id="worldPulseDetails" class="space-y-2 text-xs text-gray-300"></div>
+        <p id="choresStatus" class="text-xs text-gray-400">Loading the board…</p>
+        <p class="text-[11px] text-gray-500">Open GitHub issues. You can sort them. When Orion sorts too, Orion's order leads. Taking one a day is strongly encouraged, and it is not required. Prime is offered one open issue a day. A yes gets up to two hours, then a draft pull request. A block sends one email.</p>
+      </div>
+<!-- People Orion knows (2026-10-22, docs/superpowers/specs/2026-10-22-people-one-record-design.md):
+           one card per person from GET /api/people (scripts/people_routes.py). Juniper adds what
+           she knows, removes a fact, or marks a name as not a person. Wired by static/js/people.js. -->
+<div id="peopleCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <div class="hub-deck-head">
+          <h2 class="text-xl font-bold text-white inline">People Orion knows</h2>
+          <span id="peopleStatus" class="text-[11px] text-gray-400">Loading…</span>
+        </div>
+        <div id="peopleList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
+      </div>
+<!-- Orion's memory pages (issue #3588): every version of page:juniper, page:origin,
+           page:lately and page:anchor from GET /api/memory-pages (scripts/memory_page_routes.py),
+           with a diff to the previous version or the fixed anchor, each sentence's cites, and the
+           flattening guard's flags (#3553). Wired by static/js/memory-pages.js. -->
+<div id="memoryPagesCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <div class="hub-deck-head">
+          <h2 class="text-xl font-bold text-white inline">Orion's memory pages</h2>
+          <span id="memoryPagesStatus" class="text-[11px] text-gray-400">Loading…</span>
+        </div>
+        <div id="memoryPagesTabs" class="mt-2 flex flex-wrap gap-2"></div>
+        <div id="memoryPagesVetoes" class="mt-1 space-y-1"></div>
+        <p id="memoryPagesScope" class="text-[11px] text-gray-500">A veto applies to the page it is set on. Orion's self-definition (the "who you are" part of Orion's prompt) is not one of these pages: it has no veto yet, so nothing here changes it (issue #4145).</p>
+        <div class="mt-2 flex flex-col md:flex-row gap-4">
+          <div id="memoryPagesVersions" class="md:w-64 max-h-[32rem] overflow-y-auto pr-1"></div>
+          <div id="memoryPagesDetail" class="flex-1 max-h-[40rem] overflow-y-auto pr-1"></div>
         </div>
       </div>
-
-      <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div class="bg-gray-900 rounded-2xl shadow-lg p-5 space-y-3">
-          <div class="flex items-center justify-between">
-            <div class="text-xs uppercase tracking-wide text-gray-500">Pending Attention</div>
-            <div class="flex items-center gap-2">
-              <span id="attentionCount" class="text-[10px] text-gray-500">0</span>
-              <button
-                id="attentionDismissAllBtn"
-                type="button"
-                class="rounded border border-gray-700 bg-gray-800 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-gray-700 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Acknowledge every pending attention item as dismissed"
-                disabled
-              >Dismiss all</button>
-            </div>
-          </div>
-          <div id="attentionList" class="space-y-2 max-h-56 overflow-y-auto text-xs"></div>
+<!-- Orion's projects: one card per project from GET /api/projects (scripts/projects_routes.py): why it
+           exists, what is happening now, the plan's next step, and each closed step. Opening a step loads what
+           Orion did in it from GET /api/projects/runs/{run_id}. Read-only: Orion runs their own projects.
+           Wired by static/js/projects.js. -->
+<div id="projectsCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <div class="hub-deck-head">
+          <h2 class="text-xl font-bold text-white inline">Orion's projects</h2>
+          <span id="projectsStatus" class="text-[11px] text-gray-400">Loading…</span>
         </div>
-
-        <div id="hubNotificationsPanel" class="bg-gray-900 rounded-2xl shadow-lg p-5 space-y-3" data-notification-batch-threshold="5" title="Notifications reflect server recent events; refresh reloads the Hub cache, not full history.">
-          <div class="flex items-center justify-between">
-            <div class="flex items-center gap-2">
-              <div class="text-xs uppercase tracking-wide text-gray-500">Notifications</div>
-              <span
-                id="orionMessagesBadge"
-                class="hidden rounded-full bg-green-900/70 px-2 py-0.5 text-[10px] font-semibold text-green-200"
-                title="Messages from Orion you have not dismissed yet"
-              ></span>
-            </div>
-            <div class="flex items-center gap-2">
-              <button id="settingsOpenButton" type="button" class="text-[10px] text-gray-400 hover:text-gray-200 underline-offset-2 hover:underline">Notify settings</button>
-              <button
-                id="notificationsDismissAllBtn"
-                type="button"
-                class="rounded border border-gray-700 bg-gray-800 px-2 py-0.5 text-[10px] text-gray-300 hover:bg-gray-700 hover:text-white disabled:opacity-40 disabled:cursor-not-allowed"
-                title="Dismiss every notification currently shown by this filter (Orion's own messages stay until you dismiss each one)"
-                disabled
-              >Dismiss all</button>
-              <select id="notificationFilter" class="bg-gray-800 text-gray-200 rounded border border-gray-700 px-2 py-1 text-xs">
-              <option value="all" selected>All</option>
-              <option value="critical">Critical</option>
-              <option value="error">Error</option>
-              <option value="warning">Warning</option>
-              <option value="info">Info</option>
-            </select>
-            </div>
-          </div>
-          <div id="notificationList" class="space-y-2 max-h-56 overflow-y-auto text-xs"></div>
-        </div>
+        <div id="projectsList" class="mt-2 space-y-2 max-h-[40rem] overflow-y-auto pr-1"></div>
       </div>
-
-      <div class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 class="text-lg font-semibold text-white">Workflow Schedules</h3>
-            <div id="scheduleInventoryMeta" class="text-[11px] text-gray-400">Durable schedule inventory from Actions.</div>
-          </div>
-          <div class="flex items-center gap-2">
-            <select id="scheduleFilter" class="bg-gray-800 text-gray-200 rounded border border-gray-700 px-2 py-1 text-xs">
-              <option value="active" selected>Active</option>
-              <option value="needs_attention">Needs Attention</option>
-              <option value="all">All</option>
-              <option value="paused">Paused</option>
-              <option value="cancelled">Cancelled</option>
-            </select>
-            <button id="scheduleRefreshButton" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-1 border border-gray-700">Refresh</button>
-          </div>
+<!-- Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md): one card per
+           want Orion said and kept with `dig want`, from GET /api/wants (scripts/wants_routes.py): Orion's words,
+           active or dropped, each change with Orion's reason, and the chat it was said in. Read-only: the words
+           are Orion's. Wired by static/js/wants.js. -->
+<div id="wantsCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <div class="hub-deck-head">
+          <h2 class="text-xl font-bold text-white inline">Orion's wants</h2>
+          <span id="wantsStatus" class="text-[11px] text-gray-400">Loading…</span>
         </div>
-        <div id="scheduleAttentionSummary" class="hidden rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-100"></div>
-        <div id="scheduleInventoryStatus" class="text-xs text-gray-500">Loading…</div>
-        <div id="scheduleInventoryList" class="space-y-2 max-h-80 overflow-y-auto text-xs"></div>
+        <div id="wantsList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
       </div>
-    </div>
+        </div>
+      </section>
 
     <div class="w-full flex flex-col gap-6 items-stretch">
       <div class="w-full bg-gray-900 rounded-2xl shadow-lg p-6 space-y-4">
-        <div class="flex items-center justify-between">
+        
+        <div class="hub-vision-stage">
           <h2 class="text-xl font-bold text-white">Orion's Vision</h2>
-          <div class="flex items-center space-x-2">
+          <div id="visionDockedContainer" class="relative mt-2 rounded-lg bg-gray-800/50 overflow-hidden h-[28rem] flex items-center justify-center">
+          <div id="visionPlaceholder" class="text-gray-400 text-sm text-center px-4">
+            Vision service stub.
+          </div>
+        </div>
+          <div class="hub-vision-controls">
             <select id="visionSource" class="bg-gray-800 text-gray-200 text-xs rounded-lg px-2 py-1 focus:outline-none focus:ring-2 focus:ring-red-500">
               <option value="none">No source selected</option>
               <option value="gopro-1">Eye-Ball-1</option>
@@ -865,13 +911,13 @@
             <button id="affectAmbientToggle" title="Toggle recurring capture while on" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-1 border border-gray-700">Ambient: off</button>
           </div>
         </div>
-        <div id="visionDockedContainer" class="relative mt-2 rounded-lg bg-gray-800/50 overflow-hidden h-[28rem] flex items-center justify-center">
-          <div id="visionPlaceholder" class="text-gray-400 text-sm text-center px-4">
-            Vision service stub.
-          </div>
-        </div>
         <div id="affectAmbientStatusLine" class="hidden text-[11px] text-gray-500"></div>
         <div id="affectCaptureResult" class="hidden rounded-lg border border-gray-700 bg-gray-800/60 px-3 py-2 text-xs text-gray-300 whitespace-pre-wrap"></div>
+        <div id="walkwayPane" class="walkway-pane" data-tab="stories">
+          <div class="walkway-pane__tabs" role="group" aria-label="Walkway">
+            <button type="button" class="hub-seg" data-walkway-tab="stories" aria-pressed="true">Walkway stories</button>
+            <button type="button" class="hub-seg" data-walkway-tab="history" aria-pressed="false">Walkway history</button>
+          </div>
         <!-- Walkway stories spot-check (motion stories slice 1, 2026-10-16): shown
              under the live picture only while "Walkway (live)" is selected. One
              sentence per passer-by from box maths (orion-sql-writer), Hub only until
@@ -918,6 +964,7 @@
           <div id="walkwayHistoryStatus" class="text-[11px] text-gray-500">Loading walkway history…</div>
           <div id="walkwayHistoryList" class="space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
         </div>
+        </div>
       </div>
 
       <!-- ✅ ADDED: Vision pop-out container (hidden; does not change layout) -->
@@ -934,7 +981,6 @@
       </div>
 
     </div>
-
         </div>
       </section>
 
@@ -5227,8 +5273,10 @@
   <script src="/static/js/vendor/dompurify-3.2.4.min.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/chat-markdown.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/chat-attachments.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/hub-home.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-ekg-drawer.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/turn-timer.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/turn-tracker.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/draft-revision.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cockpit-hud.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-tab-launcher.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
@@ -5237,6 +5285,7 @@
   <script src="/static/js/physical-body-chip.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-live-audio.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/orion-message-tray.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/orion-picture.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/orion-abilities.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/inner-sky-core.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/mind-atlas.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

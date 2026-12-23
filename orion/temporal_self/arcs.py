@@ -703,7 +703,20 @@ def _company_arc(state: TemporalSelfStateV1, subject: str) -> TemporalSelfArcV1 
 def _end_company(state: TemporalSelfStateV1, arc: TemporalSelfArcV1, reason: str, at: datetime) -> None:
     _close(arc, reason, at)
     if state.active.get("company") == arc.arc_id:
+        # Closing one camera's stretch must not say nobody is there while the other still sees someone.
         del state.active["company"]
+        _point_at_company(state)
+
+
+def _point_at_company(state: TemporalSelfStateV1) -> None:
+    """Two room cameras (the office, the laptop on her desk) can each hold an open arc for one person.
+    The stretch that began first speaks, so "since 18:00" does not turn into "since 19:40", or flip
+    between the cameras, each time one of them sees her again. Both carried over midnight start together:
+    the one already speaking goes on."""
+    still = [a for a in state.arcs.values() if a.kind == "company" and a.status == "open"]
+    if still:
+        speaking = state.active.get("company")
+        state.active["company"] = min(still, key=lambda a: (a.began_at, a.arc_id != speaking, a.arc_id)).arc_id
 
 
 def _fold_presence(state: TemporalSelfStateV1, e: TemporalSelfEventV1) -> None:  # noqa: C901
@@ -742,7 +755,7 @@ def _fold_presence(state: TemporalSelfStateV1, e: TemporalSelfEventV1) -> None: 
             state.arcs[arc.arc_id] = arc
         else:
             _extend(arc, t, ref, accrue=True)
-        state.active["company"] = arc.arc_id
+        _point_at_company(state)
         if e.payload.get("identity_confirmed") and e.label and not arc.subject_label:
             arc.subject_label = e.label
     elif arc is None:
@@ -1416,8 +1429,12 @@ def _roll_day(state: TemporalSelfStateV1, cfg: ReducerConfig) -> None:
             continuations.append(cont)
         else:
             state.carry[f"{arc.kind}|{arc.subject_ref}"] = {"arc_id": arc.arc_id, "last_seen": arc.last_seen_at.isoformat()}
+    speaking = state.active.get("company")
     state.active = {(binding_active_key(c.subject_ref) if c.kind == "binding" else c.kind): c.arc_id
                     for c in continuations if c.kind in ("company", "strain", "binding")}
+    for c in continuations:
+        if c.kind == "company" and c.carried_from_arc_id == speaking:
+            state.active["company"] = c.arc_id  # two cameras: the one that spoke before midnight still does
     day_arcs = sorted((a for a in state.arcs.values() if a.day_id == old_day), key=lambda a: (a.began_at, a.arc_id))
     state.pending_closed_days.append(
         TemporalSelfDayV1(day_id=old_day, closed_at=day_end, frame=frame, arcs=[a.model_copy(deep=True) for a in day_arcs])

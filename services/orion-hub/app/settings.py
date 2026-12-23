@@ -534,6 +534,9 @@ class Settings(BaseSettings):
     )
     # Local day boundary for the Hub Energy strip's daily kWh bars (Postgres AT TIME ZONE name).
     HUB_ENERGY_TIMEZONE: str = Field(default="America/Denver", alias="HUB_ENERGY_TIMEZONE")
+    HUB_ENERGY_BILL_INBOX_DIR: str = Field(
+        default="/var/lib/orion/energy-bill-inbox", alias="HUB_ENERGY_BILL_INBOX_DIR"
+    )
     # Host ambient-audio snapshot plus biometrics-summary history for Cabinet.
     AMBIENT_AUDIO_PATH: str = Field(
         default="/run/orion-audio/latest.json",
@@ -1949,6 +1952,9 @@ class Settings(BaseSettings):
     HUB_HISTORY_ALL_CHATS_ENABLED: bool = Field(
         default=True, alias="HUB_HISTORY_ALL_CHATS_ENABLED"
     )
+    # One chat turn per compute lane (chat, agent, deep) at the same time on one page
+    # (scripts/turn_lanes.py). Off: every message waits for the one before it.
+    HUB_PARALLEL_LANE_TURNS_ENABLED: bool = Field(default=True, alias="HUB_PARALLEL_LANE_TURNS_ENABLED")
     # Hard cap to avoid runaway prompts when users paste long text
     HUB_CONTEXT_MAX_CHARS: int = Field(default=12000, alias="HUB_CONTEXT_MAX_CHARS")
 
@@ -2156,7 +2162,7 @@ class Settings(BaseSettings):
     )
     # Walkway cameras for the Street line. Empty string disables that line.
     ORION_SITUATION_STREET_STREAM_IDS: str = Field(
-        default="doorbell,walkway,cam0", alias="ORION_SITUATION_STREET_STREAM_IDS"
+        default="doorbell,walkway,cam0,carbon", alias="ORION_SITUATION_STREET_STREAM_IDS"
     )
 
     @field_validator("ORION_SITUATION_WEATHER_LAT", "ORION_SITUATION_WEATHER_LON", mode="before")

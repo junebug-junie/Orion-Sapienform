@@ -75,7 +75,7 @@ streams:
     # Opt-in identity_face secondary dispatch (2026-08-26, docs/superpowers/
     # specs/2026-08-21-...-design.md section 4/6.1) -- deliberately NOT in
     # defaults.triggered above; see policy.py's decide_identity docstring for
-    # why a global default would be wrong here. carbon stays opted out.
+    # why a global default would be wrong here.
     triggered:
       task_type: retina_fast
       trigger_labels: [person, dog]
@@ -142,27 +142,80 @@ streams:
     # reach the `triggered` tier that decide_identity requires (6 hits in
     # 6h, same window), so this is not inert.
     #
-    # Fully overrides defaults.triggered (resolve_stream_policy's shallow
-    # merge replaces the whole `triggered` key rather than merging per
-    # field), so every sibling field is repeated here on purpose -- same
-    # reason cam0's block below repeats them.
-    #
     # min_seconds_between_dispatch is 60 here, not cam0's 5: carbon is a
     # webcam pointed at one seated person for hours, so a face that matched
     # once is overwhelmingly likely to still match; cam0 is a room camera
     # where a genuinely new person can walk in.
-    triggered:
+    #
+    # Live camera at walkway pace (2026-12-22, Juniper): 2 fps from the
+    # laptop, one detector task per ~2.5 s, captions from the Qwen lane
+    # instead of the host's BLIP, face and body crops like cam0's. Crops need
+    # a zone for this stream in config/vision_zones.yaml; without one the host
+    # embeds none. Both tiers are spelled out in full: resolve_stream_policy's
+    # shallow merge replaces each tier key whole. No tiled_detect: she is
+    # about 50 cm from the lens.
+    #
+    # Crops on every second look, about the office's rate: person crops are
+    # never pruned, and one per look would store ~11,500 a day (~110 MB) of one
+    # person sitting still.
+    #
+    # Keep these three in order: seconds between looks (2.4) <= seconds between
+    # crops (4.8), and crops plus one missed look well under orion-sql-writer's
+    # VISION_INDIVIDUALS_CONTINUATION_GAP_SEC (10). Past it, one person at rest
+    # becomes many. A router test checks it. The crop PICTURE has its own limit,
+    # VISION_CROP_THUMB_MIN_INTERVAL_SEC (10, orion-vision-host): it only decides
+    # how many pictures are kept, never who is who. To look less often, set both
+    # tiers and this to 3.9.
+    crops_min_seconds_between: 4.8
+    # The laptop gives way: one of the global max_inflight_total slots is never
+    # its own, so the other cameras always find one free of laptop work.
+    leave_free_slots: 1
+    baseline:
       task_type: retina_fast
-      trigger_labels: [person]
-      trigger_ttl_seconds: 8
-      min_seconds_between_tasks_per_camera: 2
+      # Time decides the pace, not the frame count: with every 5th frame, one
+      # busy tick would cost a whole 2.5 s. 2.4, not 2.5: frames come every
+      # 0.5 s, and a 2.5 s floor would lose a tick to jitter and land on 3 s.
+      every_n_frames: 1
+      min_seconds_between_tasks_per_camera: 2.4
       max_inflight_per_camera: 1
       request:
-        want_caption: true
+        want_caption: false
         want_embeddings: true
+        want_crop_embeddings: true
+        want_crop_faces: true
+        crop_embedding_labels: [person, dog]
+    triggered:
+      task_type: retina_fast
+      trigger_labels: [person, dog]
+      trigger_ttl_seconds: 8
+      every_n_frames: 1
+      min_seconds_between_tasks_per_camera: 2.4
+      max_inflight_per_camera: 1
+      request:
+        want_caption: false
+        want_embeddings: true
+        want_crop_embeddings: true
+        want_crop_faces: true
+        crop_embedding_labels: [person, dog]
       identity_dispatch:
         enabled: true
         min_seconds_between_dispatch: 60
+    # Same lane and same-scene skip as cam0: sitting still costs one caption
+    # per same_scene_ttl_sec, a new pose or a second person asks again.
+    caption_dispatch:
+      enabled: true
+      tiers: [triggered]
+      labels: [person, dog]
+      min_score: 0.25
+      min_seconds_between_dispatch: 8
+      same_scene_iou: 0.5
+      same_scene_ttl_sec: 300
+      max_inflight: 1
+      timeout_sec: 20
+      crop_to_detections: true
+      crop_pad: 0.5
+      prompt: >-
+        In one short sentence, describe what the person in this image is doing.
 
   walkway:
     enabled: true

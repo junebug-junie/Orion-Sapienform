@@ -6,7 +6,8 @@ refusal leaves the running container up.
 
 The migration gate cannot see these files. It reads services/orion-sql-db/*.sql
 and confirms tables, columns, indexes, and sequences. CREATE ROLE is none of
-those, and the file is a hand-applied production write, so it must not be auto-applied.
+those, and the file can set a password, so it is never auto-applied. Missing grants on a role that
+exists are applied by the post-pull run before it gets here (scripts/apply_service_grants.py).
 
 A service with no scripts/sql/*_create_role_<role>.sql is not checked.
 
@@ -21,6 +22,7 @@ from __future__ import annotations
 import argparse
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -110,14 +112,31 @@ FROM unnest(%s::text[]) AS w(name) LEFT JOIN pg_roles r ON r.rolname = w.name
 """
 
 
-def missing_privileges(conn, reg: dict, service: str, role: str) -> tuple[list[str], int]:
-    """(what the live role lacks, how many privileges were checked), against the registry."""
+@dataclass(frozen=True)
+class Missing:
+    """One privilege the live role lacks. kind: table | schema | sequence | member."""
+    kind: str
+    name: str
+    privilege: str
+    present: bool = True  # False: the table, schema or role itself is not in the database
+
+    def __str__(self) -> str:
+        if self.kind == "table":
+            return f"{self.privilege} on {self.name}" + ("" if self.present else " (the table is not in the database)")
+        if self.kind == "member":
+            return f"membership in {self.name}"
+        return f"{self.privilege} on {self.kind} {self.name}"
+
+
+def missing_items(conn, reg: dict, service: str, role: str) -> tuple[list[Missing], int]:
+    """(what the live role lacks, how many privileges were checked), against the registry.
+    scripts/apply_service_grants.py grants from this same list, so it cannot disagree with the gate."""
     grants = grants_for(reg, service)
     pairs = sorted((table, priv) for table, privs in grants.items() for priv in privs)
     schemas = sorted({table.split(".", 1)[0] for table in grants})
     inserts = sorted(table for table, privs in grants.items() if "INSERT" in privs)
     members = list(ROLE_MEMBERSHIP.get(service, ()))
-    missing: list[str] = []
+    missing: list[Missing] = []
     checked = 0
     cur = conn.cursor()
     try:
@@ -127,22 +146,27 @@ def missing_privileges(conn, reg: dict, service: str, role: str) -> tuple[list[s
             raise RuntimeError(f"asked about {len(pairs)} table privileges, got {len(rows)} answers")
         checked += len(rows)
         for table, priv, exists, held in sorted(rows):
-            if not exists:
-                missing.append(f"{priv} on {table} (the table is not in the database)")
-            elif not held:
-                missing.append(f"{priv} on {table}")
-        for sql, what, names in (
-            (_SCHEMAS_SQL, "USAGE on schema", schemas),
-            (_SEQUENCES_SQL, "USAGE on sequence", inserts),
-            (_MEMBERS_SQL, "membership in", members),
+            if not exists or not held:
+                missing.append(Missing("table", table, priv, bool(exists)))
+        for sql, kind, names in (
+            (_SCHEMAS_SQL, "schema", schemas),
+            (_SEQUENCES_SQL, "sequence", inserts),
+            (_MEMBERS_SQL, "member", members),
         ):
             cur.execute(sql, (role, names))
             rows = cur.fetchall()
             checked += len(rows)
-            missing += [f"{what} {name}" for name, held in sorted(rows) if not held]
+            missing += [Missing(kind, name, "MEMBER" if kind == "member" else "USAGE", held is not None)
+                        for name, held in sorted(rows) if not held]
     finally:
         cur.close()
     return missing, checked
+
+
+def missing_privileges(conn, reg: dict, service: str, role: str) -> tuple[list[str], int]:
+    """missing_items() as the lines the gate prints."""
+    items, checked = missing_items(conn, reg, service, role)
+    return [str(item) for item in items], checked
 
 
 def ledger_state(conn, schema: str) -> tuple[bool, int | None]:

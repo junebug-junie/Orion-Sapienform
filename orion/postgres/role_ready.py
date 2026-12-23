@@ -6,7 +6,8 @@ running container up, because compose has not started.
 The migration gate cannot do this job. It only reads services/orion-sql-db/*.sql,
 and CREATE ROLE is not a table, column, index, or sequence it can see. A
 REQUIRED-BY header on scripts/sql/*_create_role_*.sql would not hold ``up``.
-The role file is a hand-applied production write, so post-pull auto-apply must not run it.
+The role file is a hand-applied production write, so post-pull auto-apply must not run it. A pull does
+grant single missing rights to a service login that exists: scripts/apply_service_grants.py.
 """
 from __future__ import annotations
 
@@ -125,7 +126,8 @@ def grants_verdict(service: str, role: str, role_files: list[Path], missing: lis
         1,
         f"{tag}: {role} is missing {len(missing)} of {checked} privileges:\n"
         + "\n".join(f"  {line}" for line in missing)
-        + "\nAfter Juniper's yes, apply the grants on the database host, from the primary checkout root "
+        + "\nA pull grants these by itself (scripts/apply_service_grants.py); its SERVICE_GRANTS line says why it did not. "
+        "By hand, after Juniper's yes, on the database host, from the primary checkout root "
         "(Orion's own container may not exec into the database). This sends no password "
         f"and changes none:\n{commands}\n{_stay_up(service)}",
     )

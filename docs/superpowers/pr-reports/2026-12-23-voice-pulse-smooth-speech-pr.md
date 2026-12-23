@@ -142,13 +142,31 @@ docker compose --env-file .env --env-file services/orion-whisper-tts/.env -f ser
 docker compose --env-file .env --env-file services/orion-hub/.env -f services/orion-hub/docker-compose.yml up -d --build
 ```
 
-Then: look for `stt_warm_done` and `tts_warm_done`, compare `synthesis_ms` with `duration_sec` in `Sent TTS reply` while athena is busy, and have Juniper listen.
+Then: look for `stt_warm_done` and `tts_warm_done`, run the speed check below, and have Juniper listen.
+
+**Speed check, with a pass mark.** Ratio = `synthesis_ms` / 1000 / `duration_sec`, from Hub's `voice.tts.done` lines. Read at least 10 clips made while athena's 1-minute load is 130 or more, the low end of the load on 2026-12-23. A quiet hour does not count.
+
+| Median ratio | Extra wait after the first clip (one-minute reply) | Verdict |
+|---|---|---|
+| 0.6 or less, no clip over 0.8 | under 10 s, usually under 5 s | pass |
+| up to 1 | up to about 20 s | keep it, not done: find what is left |
+| over 1 | over 20 s | the CPU share was not enough: move the voice to a faster card or host |
+
+On 2026-12-23, 20:16 to 21:00 UTC, 22 clips had ratios from 0.54 to 3.88. A failed check is no reason to roll back: the old code is no faster, and puts the same waiting inside the reply.
 
 ## Risks / concerns
 
 - Severity: medium
 - Concern: on a very busy athena the voice may still be made slower than it plays. Then there is one long wait at the front.
 - Mitigation: the pulse plays during the wait, and the check after the deploy measures it.
+
+- Severity: medium
+- Concern: the CPU priority was only checked on one core with three busy loops. That shows the weight works (532 against the default 100 on this host). It does not predict a host with 96 busy cores, and it does not count against work outside containers, which has its own equal half.
+- Mitigation: the speed check above is only valid at real load.
+
+- Severity: low
+- Concern: between the pull and the Hub restart, the new page talks to the old Hub. Clips play at once as today, so stops inside a reply are still possible, with the chime again after each long one. The pulse ends with the turn, before the first clip.
+- Mitigation: restart Hub right after the pull. The browser eval covers this state.
 
 - Severity: low
 - Concern: the pulse and chime are quiet by design, and nobody has heard them yet.

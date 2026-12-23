@@ -331,7 +331,16 @@ def run(shot: str | None = None) -> int:
         check(len(sounds("note", 392, 440)) == quiet, "no pulse when TTS is off")
         close(silent, None)
 
+        # A new page with a Hub from before the plan: no tts_pending, no chunk_chars.
         read_aloud(True)
+        before = len(sounds("voice")), len(sounds("note", 523, 784))
+        unplanned = send("No plan question")
+        close(unplanned, "corr-unplanned")
+        frame({"state": "speaking", "correlation_id": "corr-unplanned", "audio_response": base64.b64encode(clip.getvalue()).decode(),
+               "tts_meta": {"duration_sec": 0.5, "metadata": {"synthesis_ms": 8000}}})
+        page.wait_for_timeout(2500)
+        check((len(sounds("voice")), len(sounds("note", 523, 784))) == (before[0] + 1, before[1] + 2),
+              "a slow clip from an older Hub is not held, and still gets its chime")
         muted = send("Muted question")
         frame({"kind": "turn_started", "correlation_id": "corr-muted", "client_turn_id": muted["client_turn_id"], "mode": "orion"})
         page.wait_for_timeout(100)
@@ -345,7 +354,7 @@ def run(shot: str | None = None) -> int:
             part("corr-later", index, 100)
         frame({"kind": "tts_finished", "correlation_id": "corr-later"})
         page.wait_for_timeout(4000)
-        check(len(sounds("voice")) == 6, "a turn she silenced does not silence a later reply")
+        check(len(sounds("voice")) == 7, "a turn she silenced does not silence a later reply")
         read_aloud(False)
 
         # 7

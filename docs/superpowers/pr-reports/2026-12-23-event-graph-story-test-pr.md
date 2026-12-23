@@ -47,7 +47,7 @@ New package and one script. It reads closed chats and active memories as `orion_
 
 ## Files changed
 
-This is over the 20-file guide: 30 files with this report and the spec, three of them empty `__init__.py`. The builder, its scorer and the page are only useful together.
+This is over the 20-file guide: 29 files with this report and the spec, three of them empty `__init__.py`. The builder, its scorer and the page are only useful together.
 
 - `orion/schemas/memory_event.py`: events, links and stories, as contracts
 - `orion/cognition/prompts/memory_event_build.j2`: the builder's prompt

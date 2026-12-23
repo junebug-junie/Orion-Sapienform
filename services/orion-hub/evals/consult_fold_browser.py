@@ -88,28 +88,80 @@ def slow_picture_url() -> str:
     return f"http://127.0.0.1:{server.server_address[1]}/slow.png"
 
 
-# Reports every write to the chat thread's scroll, however it is spelled, that page code makes outside
-# chat-scroll.js, a fold's line (keepLineInView) and Reply (replyToOrionMessage). This check's own writes
-# have no page file on their stack.
+# Reports what page code does to the chat thread's scroll outside chat-scroll.js, a fold's line
+# (keepLineInView in consult.js) and Reply (replyToOrionMessage in app.js): a write to scrollTop however it
+# is spelled, the scroll methods, a focus() in the thread that moves it, and a hash change that names a row.
+# A scroll that the browser itself calls, such as setTimeout(row.scrollIntoView.bind(row)), has no page file on
+# its stack and counts too; this check's own writes are known by Playwright's frame. armed() below makes one
+# jump of each kind on every page, so a trap that is not there fails. Not seen: a scroll setter borrowed from another
+# frame's prototype, a focus() in WebKit (it scrolls after focus() returns, so armed() fails there), reportValidity(), a second click on a link to the same #row, a page that loads with #row.
 TRAP = """(() => {
   const thread = () => document.getElementById('conversation');
   function look() {
+    // Only the innermost page file counts, on purpose: a new file that does the scrolling must be named here.
     const stack = new Error().stack.split('\\n');
     const from = stack.find(l => l.includes('hub.smoke'));
-    if (from && !/chat-scroll\\.js|keepLineInView|replyToOrionMessage/.test(from)) console.error('CHAT-JUMP ' + from.trim());
+    const ours = /\\/chat-scroll\\.js[?:]|\\bkeepLineInView\\b.*\\/consult\\.js[?:]|\\breplyToOrionMessage\\b.*\\/app\\.js[?:]/;
+    const check = stack.some(l => /UtilityScript|\\bevaluate@/.test(l));
+    if (from ? !ours.test(from) : !check) console.error('CHAT-JUMP ' + (from || 'called by the browser, no page file').trim());
   }
   const top = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
   Object.defineProperty(Element.prototype, 'scrollTop', { ...top,
     set(v) { if (this === thread()) look(); top.set.call(this, v); } });
-  for (const name of ['scroll', 'scrollTo', 'scrollBy', 'scrollIntoView']) {
+  for (const name of ['scroll', 'scrollTo', 'scrollBy', 'scrollIntoView', 'scrollIntoViewIfNeeded']) {
     const real = Element.prototype[name];
+    if (!real) continue;   // Firefox has no scrollIntoViewIfNeeded
     Element.prototype[name] = function (...a) {
       const t = thread();
-      if (t && (name === 'scrollIntoView' ? t.contains(this) : this === t)) look();
+      if (t && (name.startsWith('scrollIntoView') ? t.contains(this) : this === t)) look();
       return real.apply(this, a);
     };
   }
+  // A focus() that leaves the thread where it was is not a jump (the reason box under a brief's buttons).
+  for (const proto of [HTMLElement.prototype, SVGElement.prototype]) {
+    const focus = proto.focus;
+    if (!focus) continue;
+    proto.focus = function (...a) {
+      const t = thread();
+      const was = t && t.contains(this) ? t.scrollTop : null;
+      const out = focus.apply(this, a);
+      if (was !== null && t.scrollTop !== was) look();
+      return out;
+    };
+  }
+  addEventListener('hashchange', () => {
+    const t = thread();
+    let row = null;
+    try { row = document.getElementById(decodeURIComponent(location.hash.slice(1))); } catch (e) { /* a hash that is not an id */ }
+    if (t && row && t.contains(row)) console.error('CHAT-JUMP a hash that names a chat row: ' + location.hash);
+  });
 })()"""
+
+
+# Served as a page file: one stray jump of each kind the trap must report.
+JUMPS = """window.smokeJumps = (() => {
+  const t = document.getElementById('conversation');
+  const box = document.createElement('div');
+  box.innerHTML = '<div style="height:6000px"></div><button id="smoke-row">x</button><svg tabindex="0" width="9" height="9"></svg>';
+  t.appendChild(box);
+  const row = box.children[1];
+  const all = {
+    scrollTop: () => { t.scrollTop = 50; },
+    scroll: () => t.scroll(0, 50),
+    scrollTo: () => t.scrollTo(0, 50),
+    scrollBy: () => t.scrollBy(0, 50),
+    scrollIntoView: () => row.scrollIntoView(),
+    scrollIntoViewIfNeeded: () => row.scrollIntoViewIfNeeded(),
+    focus: () => row.focus(),
+    'focus on an SVG': () => box.children[2].focus(),
+    'a hash': () => { location.hash = row.id; },
+    'called by the browser': () => { setTimeout(t.scrollTo.bind(t, 0, 50), 0); },
+  };
+  if (!row.scrollIntoViewIfNeeded) delete all.scrollIntoViewIfNeeded;   // Firefox
+  if (!box.children[2].focus) delete all['focus on an SVG'];
+  window.smokeJumpsOver = () => { box.remove(); history.replaceState(null, '', location.pathname); };
+  return all;
+})();"""
 
 
 def run() -> int:
@@ -143,6 +195,8 @@ def run() -> int:
             time.sleep(0.3)   # after the message is on the page
             return route.fulfill(status=200, content_type="image/svg+xml",
                                  body='<svg xmlns="http://www.w3.org/2000/svg" width="400" height="500"><rect width="400" height="500"/></svg>')
+        if path_only == "/static/js/smoke-jumps.js":
+            return route.fulfill(status=200, body=JUMPS, content_type="text/javascript")
         if path_only.startswith("/static/"):
             file = HUB / path_only.lstrip("/")
             if file.is_file():
@@ -166,9 +220,7 @@ def run() -> int:
         if path_only == "/api/session-threads" and threads_down["on"]:
             return route.fulfill(status=503, body="")
         if path_only == "/api/session-threads" and many_threads["on"]:
-            return route.fulfill(status=200, content_type="application/json", body=json.dumps({"threads": [
-                {"thread_id": f"m{i}", "title": f"feat: review {i}", "session_name": "wt-a", "status": "asked",
-                 "updated_at": f"2026-12-09T01:00:{i:02d}Z"} for i in range(40)]}))
+            return late.append(route)   # answered by the check, after everything else has landed
         if path_only == "/api/session-threads":
             return route.fulfill(status=200, content_type="application/json", body=json.dumps({"threads": [
                 {"thread_id": "t1", "title": "feat: a long review", "session_name": "wt-a", "status": "asked",
@@ -197,6 +249,29 @@ def run() -> int:
         def trap(pg) -> None:
             pg.add_init_script(TRAP)
             pg.on("console", lambda m: jumps.append(m.text) if m.text.startswith("CHAT-JUMP") else None)
+
+        def armed(pg, name: str) -> None:
+            # Without this, a trap that failed to install reports no jumps and every check on it passes.
+            before = len(jumps)
+            pg.add_script_tag(url="http://hub.smoke/static/js/smoke-jumps.js")
+            missed, reported = [], 0
+            for kind in pg.evaluate("() => Object.keys(window.smokeJumps)"):
+                pg.evaluate("() => { document.activeElement.blur(); document.getElementById('conversation').scrollTop = 0; }")
+                pg.wait_for_timeout(50)
+                was = len(jumps)
+                pg.evaluate("(kind) => window.smokeJumps[kind]()", kind)
+                for _ in range(40):   # a slow machine reports late, and one page holds timers back 80 ms
+                    if len(jumps) > was:
+                        break
+                    pg.wait_for_timeout(50)
+                pg.wait_for_timeout(100)   # a second report would be wrong too
+                reported += len(jumps) - was
+                if len(jumps) != was + 1:
+                    missed.append(f"{kind}: {len(jumps) - was}")
+            other = len(jumps) - before - reported   # reported while nothing was planted
+            del jumps[before:]   # planted here, not the page's
+            pg.evaluate("() => window.smokeJumpsOver()")
+            check(not missed and not other, f"{name}: the scroll trap reports each kind of stray jump once (wrong: {missed}, not planted: {other})")
 
         trap(page)
         page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -395,6 +470,13 @@ def run() -> int:
         page.wait_for_selector('[data-brief-line="b2"]')
         page.locator('[data-brief-line="b2"]').click()
         check(not page.locator('[data-brief-detail="b2"]').is_visible(), "brief: a click on its line folds it")
+        # "No, because…" opens a box and puts the cursor in it. That is not a chat jump.
+        top_now = "() => Math.round(document.getElementById('conversation').scrollTop)"
+        was = page.evaluate(top_now)
+        page.get_by_role("button", name="No, because…", exact=True).click()
+        boxed = page.evaluate("() => /^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName) && document.getElementById('conversation').contains(document.activeElement)")
+        check(boxed and page.evaluate(top_now) == was and not jumps,
+              f"brief: the reason box takes the cursor and chat stays put (top {was} -> {page.evaluate(top_now)}, jumps {len(jumps)})")
         page.get_by_role("button", name="No", exact=True).click()
         page.wait_for_timeout(200)
         want = [("/api/consults/b1/decision", {"decision": "yes", "reason": None}),
@@ -607,6 +689,37 @@ def run() -> int:
             check(kept == int(up) and left == 0,
                   f"a consult goes live behind another tab, {'scrolled up: its old summary goes at the next turn' if up else 'at the bottom: its old summary is gone on return'} ({kept}, then {left})")
 
+        # The thread is not on the page for two steps, then back for one. The card must count the one row it shows.
+        fresh()
+        page.evaluate("() => { const c = document.getElementById('conversation'); window.heldThread = [c, c.parentNode, c.nextSibling]; c.remove(); }")
+        for _ in range(2):
+            frame({"kind": "claude_step", "correlation_id": "gone", "step": step})
+        page.wait_for_timeout(200)
+        page.evaluate("() => { const [c, parent, next] = window.heldThread; parent.insertBefore(c, next); }")
+        frame({"kind": "claude_step", "correlation_id": "gone", "step": step})
+        page.wait_for_timeout(200)
+        rows = page.locator("#claude-live-gone .agent-live-trace__step")
+        head = page.locator("#claude-live-gone .agent-live-trace__heading").inner_text() if rows.count() else ""
+        first = rows.first.inner_text() if rows.count() else ""
+        check(rows.count() == 1 and head.lower().endswith("1 step") and first.startswith("#0 "),
+              f"two harness steps with no thread, then one with it: the card counts the row it shows ({rows.count()} row, {head!r}, {first[:12]!r})")
+
+        # She presses Clear while a turn is running. The thread stays on the page, empty; the next step starts a new card.
+        fresh()
+        for _ in range(2):
+            frame({"kind": "claude_step", "correlation_id": "wiped", "step": step})
+        rows = page.locator("#claude-live-wiped .agent-live-trace__step")
+        page.wait_for_timeout(200)
+        had = rows.count()
+        page.evaluate("() => document.getElementById('clearButton').click()")   # it sits in a dialog that is closed here
+        left = page.evaluate("() => document.getElementById('conversation').children.length")
+        frame({"kind": "claude_step", "correlation_id": "wiped", "step": step})
+        page.wait_for_timeout(200)
+        head = page.locator("#claude-live-wiped .agent-live-trace__heading").inner_text() if rows.count() else ""
+        first = rows.first.inner_text() if rows.count() else ""
+        check(had == 2 and left == 0 and rows.count() == 1 and head.lower().endswith("1 step") and first.startswith("#0 "),
+              f"Clear pressed mid-turn: the next step's card counts the row it shows ({had} rows, {left} left, then {rows.count()} row, {head!r}, {first[:12]!r})")
+
         # She opens a thread at the bottom and reads from its top. A late picture or a tab switch must not carry her to the end.
         for name in ("a late picture", "a message while another tab was open"):
             fresh()
@@ -720,13 +833,21 @@ def run() -> int:
         check(fits == 0 and page.evaluate(gap) > 1000 and abs(page.evaluate(scroll_top) - top) <= 2,
               f"a consult she opened before its earlier turns came: the next message does not carry her to its end (top {top} -> {page.evaluate(scroll_top)})")
 
-        # More page-load threads than fit: the page opens at the newest.
+        # More page-load threads than fit: the page opens at the newest. Their list comes last, so no later row
+        # can bring her to the end for it.
         many_threads["on"] = True
         page.goto("http://hub.smoke/")
+        page.wait_for_selector('#conversation [data-role="consult-summary"]', timeout=20000)
+        page.wait_for_timeout(1000)
+        late.pop().fulfill(status=200, content_type="application/json", body=json.dumps({"threads": [
+            {"thread_id": f"m{i}", "title": f"feat: review {i}", "session_name": "wt-a", "status": "asked",
+             "updated_at": f"2026-12-09T01:00:{i:02d}Z"} for i in range(40)]}))
         page.wait_for_function("() => document.querySelectorAll('[data-role=\"session-thread\"]').length === 40")
         page.wait_for_timeout(300)
         tall = page.evaluate("() => { const c = document.getElementById('conversation'); return c.scrollHeight - c.clientHeight; }")
         check(tall > 200 and page.evaluate(gap) <= 1, f"page load with 40 threads opens at the newest (thread overflows by {tall} px, gap {page.evaluate(gap)})")
+
+        armed(page, "main page")
 
         # Headless Chromium hides scrollbars. With real ones, opening a consult in a short chat brings one in,
         # which narrows the thread. She must stay at the top of what she opened.
@@ -752,10 +873,12 @@ def run() -> int:
         page.wait_for_timeout(300)
         check(g == 0 and page.evaluate(width) < w and page.evaluate(scroll_top) == 0,
               f"opening a consult in a short chat: the scrollbar it brings does not move her (width {w} -> {page.evaluate(width)}, top {page.evaluate(scroll_top)})")
+        armed(page, "page with real scrollbars")
         wide.close()
 
         # Without chat-scroll.js her message to Orion never leaves the page. The page must say so, not just keep it in the box.
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
+        trap(page)
         sent: list = []
         page.route_web_socket("**/ws", lambda ws: ws.on_message(lambda m: sent.append(str(m))))
         page.route("**/*", handle)
@@ -772,6 +895,7 @@ def run() -> int:
         check("Reload the page" in shown and page.input_value("#chatInput") == "zebra" and not any("zebra" in m for m in sent),
               f"chat-scroll.js did not load: chat says to reload, and her words stay in the box ({shown[:60]!r})")
 
+        armed(page, "page without chat-scroll.js")
         check(not jumps, f"only chat-scroll.js and her own fold or Reply scroll the chat ({len(jumps)} others: {sorted(set(jumps))[:3]})")
         check(not errors, f"no page errors ({errors[:2]})")
         browser.close()

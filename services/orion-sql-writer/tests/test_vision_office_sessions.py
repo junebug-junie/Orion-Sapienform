@@ -274,19 +274,19 @@ def test_settings_ship_on_and_match_env_example():
 
     env = (SERVICE / ".env_example").read_text()
     keys = {"VISION_OFFICE_SESSIONS_ENABLED": "true", "VISION_OFFICE_SESSIONS_INTERVAL_SEC": "60",
-            "VISION_OFFICE_SESSIONS_STREAMS": "cam0", "VISION_OFFICE_SESSIONS_SETTLE_SEC": "660",
+            "VISION_OFFICE_SESSIONS_STREAMS": "cam0,carbon", "VISION_OFFICE_SESSIONS_SETTLE_SEC": "660",
             "VISION_OFFICE_SESSIONS_LOOKBACK_HOURS": "24", "VISION_OFFICE_ASK_DAILY_CAP": "4"}
     for k, v in keys.items():
         assert f"\n{k}={v}\n" in env, k
     for k in keys:
         os.environ.pop(k, None)
     s = Settings()
-    assert s.vision_office_sessions_enabled is True and s.vision_office_sessions_streams == "cam0"
+    assert s.vision_office_sessions_enabled is True and s.vision_office_sessions_streams == "cam0,carbon"
     assert s.vision_office_sessions_settle_sec > s.vision_person_model_interval_sec
     from app.vision_office_sessions_loop import office_sessions_config
 
     cfg = office_sessions_config(s)
-    assert cfg.streams == ("cam0",) and cfg.ask_daily_cap == 4
+    assert cfg.streams == ("cam0", "carbon") and cfg.ask_daily_cap == 4
 
 
 def test_the_rebuild_never_touches_the_hub_reach_out_mark():

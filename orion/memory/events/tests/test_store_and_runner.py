@@ -512,13 +512,18 @@ def test_the_builders_seat_is_checked_and_recorded(tmp_path, builder):
     inputs, gold = ready(tmp_path)
     grant = SimpleNamespace(role="agent", profile_name=runner.BUILDER_PROFILE)
 
-    def seat(status=200, top_k=20):
-        says = {"model_path": "/data/models/IQ3_S/Flash-00001-of-00002.gguf", "default_generation_settings": {"params": {"top_k": top_k}}}
+    def seat(status=200, top_k=20, **other):
+        says = {"model_path": "/data/models/IQ3_S/Flash-00001-of-00002.gguf", "default_generation_settings": {"params": {"top_k": top_k}},
+                "chat_template": "{{ messages }}", "model_alias": runner.BUILDER_MODEL, "build_info": "Strata 0", **other}
+        says = other.get("all_of_it", says)
         return runner.seat_of(SimpleNamespace(lane="agent", lease=SimpleNamespace(grant=grant), worker_read=lambda method, path: SimpleNamespace(status_code=status, json=lambda: says)))
     assert {k: seat()[k] for k in SEAT} == SEAT and seat()["file"] == "flash-00001-of-00002.gguf"
     assert seat()["running_sha"] == seat()["running_sha"] != seat(top_k=40)["running_sha"]
     with pytest.raises(LaneCallError):
         seat(status=503)
+    for silent in ({"all_of_it": {}}, {"all_of_it": None}, {"all_of_it": ["x"]}, {"model_path": ""}, {"build_info": None}, {"chat_template": None}):
+        with pytest.raises(LaneCallError, match="did not say what it runs .missing: "):   # a 200 that says nothing is no record
+            seat(**silent)
     for other in ({"role": "chat"}, {"profile": "qwen38-flash-next-iq3s-strata-1xv100-circe-chat"}, {"profile": None}):
         with pytest.raises(runner.WrongModel):
             runner.run(inputs, gold, "tuning", Recorded(), seat={**SEAT, **other})

@@ -168,6 +168,12 @@ A subagent then reviewed the commit with Juniper's last two answers. It found no
 
 Nobody else reviewed these last three fixes.
 
+Orion's third review, two questions:
+
+- Finding: a model server that answered with an empty report was recorded as if it had said what it runs, and two such servers would look like the same one.
+  - Fix: a report without its file, engine, settings, chat template or model name is refused before anything is asked.
+  - Evidence: `test_the_builders_seat_is_checked_and_recorded`
+
 ## Restart required
 
 ```text

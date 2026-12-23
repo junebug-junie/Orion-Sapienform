@@ -57,9 +57,16 @@ def seat_of(lane: Any) -> dict[str, Optional[str]]:
     reply = lane.worker_read("GET", "/props")
     if reply.status_code != 200:
         raise LaneCallError(f"the model server did not say what it runs (http {reply.status_code})", reply.status_code)
-    says = reply.json()
-    running = {k: says.get(k) for k in ("default_generation_settings", "chat_template", "model_alias", "build_info")}
-    return {"lane": lane.lane, "role": grant.role, "profile": grant.profile_name, "file": _model_name(says.get("model_path")) or "no file named", "engine": str(says.get("build_info") or "no engine named"),
+    try:
+        says = reply.json()
+    except ValueError:
+        says = None
+    says = says if isinstance(says, dict) else {}
+    parts = ("model_path", "build_info", "default_generation_settings", "chat_template", "model_alias")
+    if missing := [k for k in parts if not says.get(k)]:   # two servers that say nothing would look like the same one
+        raise LaneCallError(f"the model server did not say what it runs (missing: {', '.join(missing)})", reply.status_code)
+    running = {k: says[k] for k in parts[1:]}
+    return {"lane": lane.lane, "role": grant.role, "profile": grant.profile_name, "file": _model_name(says["model_path"]), "engine": str(says["build_info"]),
             "running_sha": hashlib.sha256(json.dumps(running, sort_keys=True).encode("utf-8")).hexdigest()}
 
 

@@ -481,6 +481,23 @@ def test_an_answer_that_stands_has_no_cause(world):
     assert world.verdicts()[-1] == "review" and "cause" not in world.rows[-1]["payload"]
 
 
+@pytest.mark.parametrize("traces, cause, ran, read", [
+    ([{"correlation_id": "turn-1", "receipts": None}], "receipts_missing", None, 0),
+    ([{"correlation_id": "turn-1", "receipts": "[]"}], "parts_no_receipt", 0, 0),
+    ([trace(chars=1)], "parts_not_whole", len(LENGTHS), 0),
+    ([{"correlation_id": "turn-1", "receipts": json.dumps([{k: v for k, v in r.items() if k != "result_chars"}
+                                                           for r in json.loads(trace()["receipts"])])}],
+     "parts_no_length", len(LENGTHS), 0)])
+def test_a_pull_request_from_an_unread_letter_stands_and_the_row_says_so(world, traces, cause, ran, read):
+    """The review on the pull request judges the work. The row must not look like a fix that came from the letter."""
+    ordered(world)
+    world.run, world.traces = completed(URL), traces
+    assert go(world.intentions().deliver(deliver_req())).detail == f"pull request {URL}"
+    body = world.rows[-1]["payload"]
+    assert (world.verdicts()[-1], body["pr_url"], body["cause"]) == ("review", URL, cause)
+    assert (body.get("letter_parts_ran"), body["letter_parts_read"]) == (ran, read)
+
+
 def test_parts_read_in_an_earlier_attempt_count(world):
     ordered(world)
     world.run = completed("NOTHING_TO_FIX: quiet", corr="turn-2")

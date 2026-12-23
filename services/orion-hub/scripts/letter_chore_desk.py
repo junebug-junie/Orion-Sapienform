@@ -273,7 +273,8 @@ class LetterChoreDesk:
         receipts = [x for found in lists for x in found]
         ran = lc.parts_ran(receipts, day, lengths) if lists else None
         read = lc.parts_read(receipts, day, lengths)
-        verdict = lc.judge(lc.read_reply(text, repo=repo_name()), parts=len(lengths), read=read, ran=ran)
+        verdict = lc.judge(lc.read_reply(text, repo=repo_name()), parts=len(lengths), read=read, ran=ran,
+                           sized=lc.has_lengths(receipts))
         if verdict["kind"] == "review":
             # Unread is asked again later, never guessed: a link alone does not show that this run opened it.
             not_ours = lc.pull_not_from_run(await self._named_pull(verdict["url"]), day=day, ordered_at=ordered_at)

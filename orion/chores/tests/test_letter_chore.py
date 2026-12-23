@@ -106,7 +106,7 @@ def test_every_part_received_whole_counts():
 def test_a_part_that_did_not_come_back_whole_fails_nothing_to_fix_closed(rows):
     read = lc.parts_read(rows, DAY, LENGTHS)
     assert read == [1, 2]
-    verdict = lc.judge(lc.read_reply("NOTHING_TO_FIX: all quiet"), parts=3, read=read, ran=lc.parts_ran(rows, DAY, LENGTHS))
+    verdict = lc.judge(lc.read_reply("NOTHING_TO_FIX: all quiet"), parts=3, read=read, ran=lc.parts_ran(rows, DAY, LENGTHS), sized=True)
     assert verdict["kind"] == "unclear" and "2 of 3" in verdict["reason"]
     assert lc.close_from_detail(lc.delivery_detail(verdict)) == {"outcome": "not_carried", "produced": False}
 
@@ -168,10 +168,13 @@ def test_only_a_pull_request_orion_opened_in_this_run_is_its_fix(record, cause):
     ([], "parts_no_receipt"), (whole()[:2], "parts_no_receipt"),
     ([*whole()[:2], receipt(3)], "parts_not_whole"),            # run, but no length: a sub-agent may have received it
     ([*whole()[:2], receipt(3, chars=299)], "parts_not_whole"),  # run, and cut by one character
+    ([receipt(k) for k in (1, 2, 3)], "parts_no_length"),        # an older governor or sql-writer: not a bad reading
+    ([*[receipt(k) for k in (1, 2, 3)], receipt(0, chars=9, args="days")], "parts_not_whole"),  # lengths are kept, not for these
+    ([receipt(1), receipt(2)], "parts_no_receipt"),
 ])
 def test_a_part_that_was_run_but_not_proven_whole_differs_from_one_with_no_receipt(rows, cause):
     verdict = lc.judge(lc.read_reply("NOTHING_TO_FIX: quiet"), parts=3, read=lc.parts_read(rows, DAY, LENGTHS),
-                       ran=lc.parts_ran(rows, DAY, LENGTHS))
+                       ran=lc.parts_ran(rows, DAY, LENGTHS), sized=lc.has_lengths(rows))
     assert (verdict["kind"], verdict["cause"]) == ("unclear", cause) and cause in lc.CAUSES
 
 

@@ -43,12 +43,14 @@ VERDICTS = ("offered", "refused", "taken", "review", "nothing_to_fix", "blocked"
 # its last day can be taken on a day later, and its run ends a day after that.
 ANSWER_DAYS = 3
 # Why a fix ended "unclear" or "never_ran", for a reader that must not parse the reason's words. Only a fix has one, not the
-# check after its merge.
+# check after its merge. A "review" has one only when the letter was not read whole: the pull request stands, and the row says so.
 CAUSES = (
     "reply_malformed", "reply_empty",
     "receipts_missing",   # the turn's record holds no list of receipts at all: nothing is known about what it read
     "parts_no_receipt",   # a part has no receipt: never run, or its command failed
     "parts_not_whole",    # every part ran, and one came back cut, shared a call, or may have gone to a sub-agent
+    "parts_no_length",    # every part ran, and no receipt of the whole run holds a length: a service older than the length
+                          # (governor, sql-writer), or no command of the run counted as its own. Not known which
     "pull_not_found", "pull_not_orions", "pull_not_in_run", "pull_not_tied",
     "run_failed", "run_cancelled",
     "reply_not_delivered",  # it had a GPU, no failure is on record, and no reply was delivered
@@ -413,15 +415,35 @@ def pull_not_from_run(pull: Optional[Mapping[str, Any]], *, day: str, ordered_at
     return None
 
 
-def judge(reply: Mapping[str, Any], *, parts: int, read: list[int], ran: Optional[list[int]]) -> dict[str, Any]:
-    """The verdict. "Nothing to fix" is a claim about the whole letter, so it needs every part received whole.
-    ``ran`` None: the turn's record holds no receipts at all."""
-    if reply.get("kind") == "nothing_to_fix" and (parts < 1 or len(read) < parts):
-        if ran is None:
-            return {"kind": "unclear", "cause": "receipts_missing",
-                    "reason": "it said nothing to fix, but the turn's record does not say what it read"}
-        return {"kind": "unclear", "cause": "parts_not_whole" if parts and len(ran) >= parts else "parts_no_receipt",
-                "reason": f"it said nothing to fix, but {len(read)} of {parts} letter parts were read whole ({len(ran)} have a receipt)"}
+def has_lengths(receipts: Iterable[Any]) -> bool:
+    """Some receipt of the run holds a length, so the services that write and store receipts know the field."""
+    return any(isinstance(row, Mapping) and type(row.get("result_chars")) is int for row in receipts)
+
+
+def unread_cause(*, parts: int, read: list[int], ran: Optional[list[int]], sized: bool) -> Optional[str]:
+    """Why the letter does not count as read whole, or None when it does. ``ran`` None: the turn's record holds no receipts
+    at all. ``sized``: ``has_lengths``. Without it a missing length may be the services' doing, not the reader's."""
+    if parts >= 1 and len(read) >= parts:
+        return None
+    if ran is None:
+        return "receipts_missing"
+    if parts < 1 or len(ran) < parts:
+        return "parts_no_receipt"
+    return "parts_not_whole" if sized else "parts_no_length"
+
+
+def judge(reply: Mapping[str, Any], *, parts: int, read: list[int], ran: Optional[list[int]], sized: bool) -> dict[str, Any]:
+    """The verdict. "Nothing to fix" is a claim about the whole letter, so it needs every part received whole. A pull request
+    stands without that, because its own review judges the work, and it carries the cause so nobody counts it as a fix that
+    came from reading the letter."""
+    cause = unread_cause(parts=parts, read=read, ran=ran, sized=sized)
+    if cause and reply.get("kind") == "review":
+        return {**reply, "cause": cause}
+    if cause and reply.get("kind") == "nothing_to_fix":
+        what = {"receipts_missing": "the turn's record does not say what it read",
+                "parts_no_length": f"no receipt says how much of the {parts} letter parts came back"}.get(
+            cause, f"{len(read)} of {parts} letter parts were read whole ({len(ran or [])} have a receipt)")
+        return {"kind": "unclear", "cause": cause, "reason": f"it said nothing to fix, but {what}"}
     return dict(reply)
 
 
@@ -468,7 +490,7 @@ __all__ = [
     "CARRY_FORWARD_CAP", "CAUSES", "CHECK_SEC", "DELIVERED", "EVENT_PREFIX", "HORIZON_SEC", "NOW_ITEMS", "NO_RECORD", "ORION_GITHUB_LOGIN", "PREFIX", "PROGRESS_KEY",
     "ROUTE", "SOURCE", "SUBJECT_REF", "TIMEOUT_SEC", "VERDICTS", "branch_name", "card_of", "carry_instructions", "cited",
     "close_from_detail", "concern_for", "concern_id_for", "decide", "delivery_detail", "dig_command", "dump_progress",
-    "empty_progress", "ended_cause", "event_id", "event_ref", "in_offer_window", "judge", "label", "letter_day", "letter_is_open",
+    "empty_progress", "ended_cause", "event_id", "event_ref", "has_lengths", "in_offer_window", "judge", "label", "letter_day", "letter_is_open",
     "never_ran_reason", "note", "now_block", "offer_window", "part_lengths", "parts_ran", "parts_read", "payload", "placed",
-    "progress_from_raw", "pull_not_from_run", "read_reply", "refusal_from_answer", "unstored_offer", "worth_storing",
+    "progress_from_raw", "pull_not_from_run", "read_reply", "refusal_from_answer", "unread_cause", "unstored_offer", "worth_storing",
 ]

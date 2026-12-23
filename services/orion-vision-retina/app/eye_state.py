@@ -28,6 +28,25 @@ def is_paused(pause_file: str | None) -> bool:
     return bool(pause_file) and os.path.exists(pause_file)
 
 
+def set_paused(pause_file: str, paused: bool) -> None:
+    """Flip the switch file. Raises OSError when the folder cannot be written.
+
+    This container writes as root and Juniper's own switch script runs as her, so
+    the file is left writable by all: `rm` in a terminal would otherwise stop to ask."""
+    if paused:
+        with open(pause_file, "a", encoding="utf-8"):
+            pass
+        try:
+            os.chmod(pause_file, 0o666)
+        except PermissionError:
+            pass  # her script made it: already hers
+        return
+    try:
+        os.unlink(pause_file)
+    except FileNotFoundError:
+        pass
+
+
 def brightness(frame) -> float:
     """How bright the bright parts of the picture are (0-255).
 

@@ -13,14 +13,18 @@ from loguru import logger
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.schemas.vision import (
+    RetinaCameraSwitchRequestPayload,
+    RetinaCameraSwitchResultPayload,
     RetinaClipCaptureRequestPayload,
     RetinaClipCaptureResultPayload,
     VisionFramePointerPayload,
 )
 
+from orion.vision import camera_switch
+
 from .clip_capture import ClipCaptureCooldownError, ClipCaptureError, capture_clip
 from .envelopes import make_frame_pointer_envelope
-from .eye_state import COVERED, NO_FRAME, PAUSED, SEEING, brightness, is_covered, is_paused
+from .eye_state import COVERED, NO_FRAME, PAUSED, SEEING, brightness, is_covered, is_paused, set_paused
 from .frame_store import (
     PerceptUploadError,
     cleanup_old_frames,
@@ -35,6 +39,9 @@ from .sources import create_frame_source
 
 # Longest self-look key value (a handoff id) kept for logs and health.
 SELF_LOOK_VALUE_MAX_CHARS = 80
+# How long an "off" from Hub waits for a clip that is still recording to let go
+# of the camera. Below Hub's own wait, so Hub hears "not confirmed", not silence.
+SWITCH_LOCK_WAIT_SEC = 8.0
 
 
 class RetinaService:
@@ -110,6 +117,8 @@ class RetinaService:
         # -- both must serialize through the same lock, not one each.
         self._clip_capture_lock = asyncio.Lock()
         self._clip_consumer_task: Optional[asyncio.Task] = None
+        self._switch_consumer_task: Optional[asyncio.Task] = None
+        self._switch_requests: set[asyncio.Task] = set()
         # 0.0 means "no prior capture" -- the very first request is never
         # subject to the cooldown. See RETINA_CLIP_MIN_INTERVAL_SEC.
         self._last_clip_capture_ts: float = 0.0
@@ -157,6 +166,9 @@ class RetinaService:
             logger.info(
                 f"[RETINA] clip RPC intake → {self.settings.CHANNEL_RETINA_CLIP_INTAKE}"
             )
+        if self._is_webcam and self.settings.RETINA_PAUSE_FILE:
+            self._switch_consumer_task = self._spawn_forever(self._switch_consume_loop(), "switch_consume_loop")
+            logger.info(f"[RETINA] camera switch intake → {camera_switch.REQUEST_CHANNEL}")
         logger.info(f"[RETINA] Started → {self.settings.CHANNEL_RETINA_PUB}")
 
     def _spawn_forever(self, coro, name: str) -> asyncio.Task:
@@ -214,7 +226,8 @@ class RetinaService:
 
     async def stop(self) -> None:
         self._shutdown.set()
-        for task in (self._capture_task, self._health_task, self._clip_consumer_task, self._self_look_task):
+        for task in (self._capture_task, self._health_task, self._clip_consumer_task, self._switch_consumer_task,
+                     self._self_look_task):
             if task:
                 task.cancel()
                 try:
@@ -441,6 +454,84 @@ class RetinaService:
         corr_id = str(envelope.correlation_id)
         reply_channel = envelope.reply_to or f"{s.CHANNEL_RETINA_CLIP_REPLY_PREFIX}:{corr_id}"
         await self.bus.publish(reply_channel, reply_envelope)
+
+    async def _switch_consume_loop(self) -> None:
+        """Hub's camera button (Orion's Vision card). Same switch file as
+        scripts/laptop_camera_switch.sh, so the two always agree."""
+        while not self._shutdown.is_set():
+            try:
+                async with self.bus.subscribe(camera_switch.REQUEST_CHANNEL) as pubsub:
+                    async for msg in self.bus.iter_messages(pubsub):
+                        data = msg.get("data")
+                        if not data:
+                            continue
+                        decoded = self.bus.codec.decode(data)
+                        if not decoded.ok or not decoded.envelope:
+                            logger.error(f"[RETINA] camera switch decode failed: {decoded.error}")
+                            continue
+                        task = asyncio.create_task(self._handle_switch_request(decoded.envelope))
+                        self._switch_requests.add(task)
+                        task.add_done_callback(self._switch_requests.discard)
+            except Exception as exc:  # noqa: BLE001 -- a bus hiccup must not kill the switch
+                logger.error(f"[RETINA] camera switch consumer error: {exc}")
+            await asyncio.sleep(1)
+
+    async def _handle_switch_request(self, envelope: BaseEnvelope) -> None:
+        s = self.settings
+        try:
+            payload = envelope.payload
+            req = (payload if isinstance(payload, RetinaCameraSwitchRequestPayload)
+                   else RetinaCameraSwitchRequestPayload(**payload))
+        except Exception as exc:  # noqa: BLE001
+            logger.error(f"[RETINA] camera switch payload invalid: {exc}")
+            return
+        if req.target_stream_id != s.RETINA_STREAM_ID:
+            # No reply: the camera that was meant answers for itself.
+            logger.warning(f"[RETINA] camera switch for {req.target_stream_id!r}, this is {s.RETINA_STREAM_ID!r}: ignored")
+            return
+        try:
+            result = await self.switch_camera(req.action)
+        except Exception as exc:  # noqa: BLE001 -- always answer; silence reads as "the laptop is away"
+            logger.error(f"[RETINA] camera switch {req.action} failed: {type(exc).__name__}: {exc}")
+            result = self._switch_result(ok=False, error=f"{type(exc).__name__}: {exc}", error_code="unexpected_error")
+        reply = envelope.derive_child(
+            kind=camera_switch.RESULT_KIND,
+            source=ServiceRef(name=s.SERVICE_NAME, version=s.SERVICE_VERSION),
+            payload=result,
+        )
+        await self.bus.publish(envelope.reply_to or f"{camera_switch.REPLY_PREFIX}:{envelope.correlation_id}", reply)
+
+    def _switch_result(self, *, ok: bool, error: str | None = None,
+                       error_code: str | None = None) -> RetinaCameraSwitchResultPayload:
+        return RetinaCameraSwitchResultPayload(
+            ok=ok, stream_id=self.settings.RETINA_STREAM_ID, paused=self._paused(),
+            eye_state=self.metrics.eye_state, error=error, error_code=error_code,
+        )
+
+    async def switch_camera(self, action: str) -> RetinaCameraSwitchResultPayload:
+        """Off answers ok only once the device is released, not when the file is written."""
+        if action == "status":
+            return self._switch_result(ok=True)
+        try:
+            set_paused(self.settings.RETINA_PAUSE_FILE, action == "off")
+        except OSError as exc:
+            logger.error(f"[RETINA] camera switch file not writable: {exc}")
+            return self._switch_result(ok=False, error=str(exc), error_code="switch_not_writable")
+        logger.info(f"[RETINA] camera switched {action} from Hub")
+        if action == "on":
+            return self._switch_result(ok=True)  # the next capture tick opens it
+        try:
+            await asyncio.wait_for(self._device_lock.acquire(), timeout=SWITCH_LOCK_WAIT_SEC)
+        except asyncio.TimeoutError:
+            return self._switch_result(ok=False, error="a recording still holds the camera; it closes when that ends",
+                                       error_code="not_confirmed")
+        try:
+            await self.source.stop()
+            self.metrics.eye_brightness = None
+            self._set_eye_state(PAUSED)
+        finally:
+            self._device_lock.release()
+        return self._switch_result(ok=True)
 
     @asynccontextmanager
     async def pause_device(self):

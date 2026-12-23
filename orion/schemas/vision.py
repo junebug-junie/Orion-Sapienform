@@ -299,6 +299,33 @@ class RetinaClipCaptureResultPayload(BaseModel):
     error_code: Optional[str] = None
 
 
+class RetinaCameraSwitchRequestPayload(BaseModel):
+    """Bus RPC request: turn one webcam off or on, or ask how it stands (Hub's vision card, 2026-12-23).
+
+    ``target_stream_id`` is required for the same reason as on the clip request above: only the
+    camera that is named may act on it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_stream_id: str = Field(..., min_length=1)
+    action: Literal["off", "on", "status"]
+
+
+class RetinaCameraSwitchResultPayload(BaseModel):
+    """Reply to RetinaCameraSwitchRequestPayload. ``ok`` with ``paused`` true is only sent after the
+    camera was let go, never on the switch file alone."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ok: bool
+    stream_id: str
+    paused: Optional[bool] = None
+    eye_state: Optional[str] = None
+    error: Optional[str] = None
+    error_code: Optional[str] = None
+
+
 class VisionEdgeActivityPayload(BaseModel):
     model_config = ConfigDict(extra="forbid")
     stream_id: str

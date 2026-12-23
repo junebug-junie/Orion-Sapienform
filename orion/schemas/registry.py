@@ -637,6 +637,8 @@ from orion.schemas.vision import (
     VisionEventCandidateV1,
     VisionEventPayload,
     VisionFramePointerPayload,
+    RetinaCameraSwitchRequestPayload,
+    RetinaCameraSwitchResultPayload,
     RetinaClipCaptureRequestPayload,
     RetinaClipCaptureResultPayload,
     VisionGrammarProjectionCandidateV1,
@@ -1133,6 +1135,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "AffectGptAssessRequestPayload": AffectGptAssessRequestPayload,
     "AffectGptAssessResultPayload": AffectGptAssessResultPayload,
     "JuniperMultimodalAffectV1": JuniperMultimodalAffectV1,
+    "RetinaCameraSwitchRequestPayload": RetinaCameraSwitchRequestPayload,
+    "RetinaCameraSwitchResultPayload": RetinaCameraSwitchResultPayload,
     "RetinaClipCaptureRequestPayload": RetinaClipCaptureRequestPayload,
     "RetinaClipCaptureResultPayload": RetinaClipCaptureResultPayload,
     "VisionTaskRequestPayload": VisionTaskRequestPayload,
@@ -2044,6 +2048,10 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     # orion-vision-retina bus-reachable clip capture (2026-08-22). Request
     # kind is set literally by the producer (orion-juniper-affective-state),
     # same pattern as AffectGptAssessRequestPayload above.
+    "RetinaCameraSwitchResultPayload": SchemaRegistration(
+        model=RetinaCameraSwitchResultPayload,
+        kind="retina.camera_switch.result",
+    ),
     "RetinaClipCaptureResultPayload": SchemaRegistration(
         model=RetinaClipCaptureResultPayload,
         kind="retina.clip_capture.result",

@@ -85,14 +85,15 @@ def removed_facts(dsn: str, current, sources) -> set[str]:
 
 
 def call_gateway(url: str, route: str, prompt: str, *, max_tokens: int, timeout: float,
-                 temperature: float = 0.3, queue_wait: float = 1800.0) -> dict:
+                 temperature: float = 0.3, queue_wait: float = 1800.0,
+                 headers: dict[str, str] | None = None) -> dict:
     import httpx
 
     started = time.monotonic()
     # The HTTP passthrough waits at most ~60 s for a pool lease; a busy seat answers 503 (reason
     # "deadline"). Wait and ask again, up to ``queue_wait`` seconds in all, like the bus path's longer budget.
     while True:
-        resp = httpx.post(f"{url.rstrip('/')}/v1/chat/completions", timeout=timeout, json={
+        resp = httpx.post(f"{url.rstrip('/')}/v1/chat/completions", timeout=timeout, headers=headers, json={
             "model": route, "messages": [{"role": "user", "content": prompt}], "max_tokens": max_tokens,
             "temperature": temperature, "chat_template_kwargs": {"enable_thinking": False}})
         if resp.status_code == 503 and time.monotonic() - started < queue_wait:

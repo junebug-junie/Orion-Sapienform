@@ -126,7 +126,10 @@ def render_closed_day_block(
     lines: list[tuple[int, str]] = []
     closed_local = day.closed_at.astimezone(tz).strftime("%Y-%m-%d %H:%M")
     kinds = Counter(a.kind for a in arcs)
-    kind_text = ", ".join(f"{kinds[k]} {k}" for k in KIND_ORDER if kinds.get(k)) or "none"
+    # Each room camera keeps its own company stretch, so one sit-down can be two (issue #5770).
+    per_camera = len({a.subject_ref for a in arcs if a.kind == "company"}) > 1
+    notes = {"company": " (counted per camera)"} if per_camera else {}
+    kind_text = ", ".join(f"{kinds[k]} {k}{notes.get(k, '')}" for k in KIND_ORDER if kinds.get(k)) or "none"
     lines.append((0, f"Closed day {day.day_id} ({tz_name}, midnight to midnight), as recorded at close, "
                      f"{closed_local} local: rows that arrived later are not in it. "
                      f"{_plural(len(arcs), 'arc')}: {kind_text} {day_ref}."))

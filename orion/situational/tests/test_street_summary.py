@@ -261,7 +261,8 @@ def _stub_room(monkeypatch, percept=None):
 
 def test_street_defaults_to_walkway_and_empty_disables() -> None:
     # cam0 (the office camera) joined 2026-11-04: who is in the room, by name.
-    assert _cfg().street_stream_ids == ["doorbell", "walkway", "cam0"]
+    # carbon (the laptop webcam) joined 2026-12-22: its captions reach chat only through this line.
+    assert _cfg().street_stream_ids == ["doorbell", "walkway", "cam0", "carbon"]
     cfg = situation_mod.settings_from_runtime(SimpleNamespace(orion_situation_street_stream_ids=""))
     assert cfg.street_stream_ids == []
 
@@ -345,6 +346,7 @@ def test_office_camera_reads_as_a_word_not_an_id() -> None:
     from datetime import datetime, timezone
 
     assert street_camera_word("cam0") == "office camera"
+    assert street_camera_word("carbon") == "laptop camera"
     assert street_camera_word("walkway") == "walkway"
     now = datetime(2026, 11, 4, 23, 15, tzinfo=timezone.utc)
     lines = summarize_street(

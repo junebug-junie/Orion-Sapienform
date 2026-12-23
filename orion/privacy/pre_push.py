@@ -5,17 +5,19 @@ Git runs this with the remote's name and URL as arguments and one line per ref o
 script started the push. ``orion/privacy/git_hook.sh`` runs it; services/orion-harness-governor/Dockerfile installs
 that for every repo in the image.
 
-Read for each commit the remote does not have: its message, the paths it touches and the lines it adds (a merge's
-own lines too). Also each branch or tag name, and a tag's message. Code is checked against the hashed list and its
-``allow`` lines, the same as CI's gate on tracked files, which only sees them once they are public. Prose (messages,
-ref names, Markdown and text files) is checked against the people Orion knows as well; code is not, because test
-data is full of ordinary first names.
+Read for each commit the remote does not have: its message, its author and committer (unless that name or address is
+already public there), the paths it adds and the lines it adds (a merge's own lines too), whatever git thinks of the
+file: UTF-16 and text with NUL bytes are read, pictures are not. Also each branch or tag name, and a tag's message.
+Code is checked against the hashed list and its ``allow`` lines, the same as CI's gate on tracked files, which only
+sees them once they are public. Prose (messages, Markdown and text files) is checked against the people Orion knows as
+well; code is not, because test data is full of ordinary first names. Branch and path names are, in any case.
 
 Anything that stops the check stops the push. A push to a folder on this machine is not public and is not read.
 """
 from __future__ import annotations
 
 import re
+import secrets
 import subprocess
 import sys
 from fnmatch import fnmatch
@@ -32,9 +34,17 @@ class Unreadable(RuntimeError):
     """What the push would publish could not be read."""
 
 
+# Settings of the user or the repo that would change the text of a diff or leave a commit out of it.
+_PLAIN = ("core.fsmonitor=", "core.quotePath=false", "log.showRoot=true", "diff.noprefix=false", "diff.mnemonicPrefix=false")
+# Every added line, binary or not. A file that only moved shows no lines: its text is public already.
+_DIFF = ("-p", "-U0", "--inter-hunk-context=0", "--text", "-M100%", "--no-relative", "--submodule=short", "--src-prefix=a/",
+         "--dst-prefix=b/", "--no-color", "--no-ext-diff", "--no-textconv")
+_LOST = "\N{REPLACEMENT CHARACTER}"   # what a byte that is not UTF-8 decodes to
+
+
 def _git(*args: str) -> str:
     try:
-        proc = subprocess.run(["git", "-c", "core.fsmonitor=", "-c", "core.quotePath=false", *args],
+        proc = subprocess.run(["git", *(w for s in _PLAIN for w in ("-c", s)), *args],
                               capture_output=True, timeout=GIT_TIMEOUT_SEC, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Unreadable(f"git {args[0]}: {type(exc).__name__}") from exc
@@ -47,32 +57,85 @@ def is_public(url: str) -> bool:
     return not url.startswith(("/", "./", "../", "file://"))
 
 
+def _repo_of(url: str) -> Tuple[str, str]:
+    """(host, path) of a remote's URL, the same for its ssh and https forms."""
+    m = re.match(r"(?:[a-z][\w+.-]*://)?(?:[^@/]*@)?([^/:]+)(?::\d+(?=/))?[/:]+(.+?)(?:\.git)?/*$", url, re.IGNORECASE)
+    return (m.group(1).lower(), m.group(2).lower()) if m else ("", url)
+
+
+def _public_refs(remote: str, url: str) -> List[str]:
+    """What this clone last saw on the repo pushed to, also when the push names it by URL."""
+    names = [n for n in _git("remote").split("\n") if n and (n == remote or any(
+        _repo_of(u) == _repo_of(url) for flag in ((), ("--push",))
+        for u in _git("remote", "get-url", *flag, "--all", n).split("\n") if u))]
+    return [r for n in names for r in _git("for-each-ref", "--format=%(refname)", f"refs/remotes/{n}/").split()]
+
+
+def _path(name: str) -> str:
+    """The path in the last half of a "diff --git" line. Git quotes one that holds a quote mark or a control character."""
+    if name.endswith('"'):
+        name = re.sub(r"\\(?:([0-7]{3})|(.))", lambda m: chr(int(m[1], 8)) if m[1] else {"t": "\t", "n": " "}.get(m[2], m[2]),
+                      name[:-1])
+        return name.rsplit(' "b/', 1)[-1]
+    return name.rsplit(" b/", 1)[-1]
+
+
+def _readable(line: str) -> str:
+    """The line as text: UTF-16 loses its NUL bytes. "" for a line of a picture or other data: letters turn up in
+    it by chance."""
+    text = line.replace("\0", "").lstrip(_LOST + "\N{ZERO WIDTH NO-BREAK SPACE}")
+    junk = sum(ch == _LOST or (ch < " " and ch not in "\t\r\f\x1b") for ch in text)
+    return text if junk * 10 <= len(text) else ""
+
+
 def added_lines(diff: str) -> Iterable[Tuple[str, Optional[str]]]:
-    """(path, None) for each file a diff touches and (path, line) for each line it adds. File headers are only read
+    """(path, None) for each path a diff adds and (path, line) for each line it adds. File headers are only read
     outside hunks, so an added line that starts with "++ " is text, not a path."""
     path, left = "", 0
     for line in diff.split("\n"):
         if left > 0:
             if line.startswith("+"):
                 left -= 1
-                yield path, line[1:]
+                yield path, _readable(line[1:])
         elif line.startswith("diff --git "):
-            path = line.rsplit(" b/", 1)[-1]
+            path = _path(line)
+        elif line.startswith(("new file mode ", "rename to ", "copy to ")):
             yield path, None
         elif line.startswith("@@ "):
             m = _HUNK.match(line)
-            left = int(m.group(1)) if m and m.group(1) is not None else 1
+            if not m:
+                raise Unreadable("a diff in a form this check does not know")
+            left = int(m.group(1)) if m.group(1) is not None else 1
+
+
+def _commits(sha: str, have: Sequence[str]) -> Iterable[Tuple[str, List[str], str, List[Tuple[str, Optional[str]]]]]:
+    """(short id, [author name, author address, committer name, committer address], message, added lines) of each
+    commit of sha that is not in have."""
+    mark = f"commit-{secrets.token_hex(16)}"   # a file can hold any byte, but not this
+    parts = _git("log", "--encoding=UTF-8", f"--format={mark}%h%n%P%n%an%n%ae%n%cn%n%ce%n%B{mark}", *_DIFF, "--remerge-diff",
+                 "--no-show-signature", sha, "--not", *have).split(mark)
+    if len(parts) % 2 == 0 or parts[0].strip():
+        raise Unreadable("git log came out in a form this check does not know")
+    for head, diff in zip(parts[1::2], parts[2::2]):
+        short, parents, *who = head.split("\n", 6)
+        message = who.pop()
+        added = list(added_lines(diff))
+        if len(parents.split()) > 2:   # git shows nothing for these: a line new to every parent is the merge's own
+            sides = [list(added_lines(_git("diff", *_DIFF, parent, short))) for parent in parents.split()]
+            own = set(sides[0]).intersection(*sides[1:])
+            added = [pair for pair in sides[0] if pair in own]
+        yield short, who, message, added
 
 
 def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, hashes: set[str],
-                  allow: Sequence[Tuple[str, str]], people: Collection[str]) -> List[str]:
-    """Where the push holds a private name: a commit's message, a path in a commit, a ref name, a tag's message."""
+                  allow: Sequence[Tuple[str, str]], people: Collection[str], url: str = "") -> List[str]:
+    """Where the push holds a private name: a commit's message, author or path, a file, a ref name, a tag's message."""
     from orion.privacy.personal_terms import line_hits
     from orion.privacy.public_text import holds_name
 
     found: Dict[str, None] = {}
-    known = _git("for-each-ref", "--format=%(refname)", f"refs/remotes/{remote}/").split() \
-        if re.fullmatch(r"[\w.-]+(?:/[\w.-]+)*", remote) else []
+    public = _public_refs(remote, url)
+    signed: Optional[set] = None   # every name and address that signed a public commit
 
     def bad(text: str, path: str) -> bool:
         allowed = {h for h, glob in allow if fnmatch(path, glob)}
@@ -80,31 +143,44 @@ def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, has
             return True
         return path.lower().endswith(PROSE) and holds_name(text, set(), people)
 
+    def new_signer(who: Iterable[str], have: Sequence[str]) -> bool:
+        nonlocal signed
+        private = {w for w in who if holds_name(w, hashes, people)}
+        if private and signed is None:
+            signed = set(_git("log", "--encoding=UTF-8", "--format=%an%n%ae%n%cn%n%ce", *have).split("\n")) if have else set()
+        return bool(private - (signed or set()))
+
     for local_ref, sha, remote_ref, remote_sha in refs:
         if not sha.strip("0"):   # a delete publishes nothing
             continue
-        if holds_name(remote_ref, hashes, people):
+        if holds_name(remote_ref, hashes, people, any_case=True):
             found["the branch or tag name"] = None
-        if _git("cat-file", "-t", sha).strip() == "tag" and holds_name(
-                _git("cat-file", "tag", sha).partition("\n\n")[2].replace("\n", " "), hashes, people):
-            found[f"the message of tag {local_ref.rsplit('/', 1)[-1]}"] = None
-        have = list(known)
+        have = list(public)
         if remote_sha.strip("0"):
             try:
                 _git("cat-file", "-e", remote_sha + "^{commit}")
                 have.append(remote_sha)
             except Unreadable:
                 pass   # someone else pushed since the last fetch; git itself refuses a push that is not forced
-        # One NUL before each message and one after it: NUL is in no message, and in no text diff.
-        log = _git("log", "--format=%x00%h%n%B%x00", "-p", "-U0", "--remerge-diff", "--no-renames", "--no-color",
-                   "--no-ext-diff", "--no-textconv", "--no-show-signature", sha, "--not", *have).split("\0")
-        for head, diff in zip(log[1::2], log[2::2]):
-            short, _, message = head.partition("\n")
+        at = sha
+        while _git("cat-file", "-t", at).strip() == "tag":   # a tag can point to a tag
+            header, _, message = _git("cat-file", "tag", at).partition("\n\n")
+            tagger = re.search(r"^tagger (.*?) ?<(.*?)>", header, re.MULTILINE)
+            if any(holds_name(line, hashes, people) for line in message.split("\n")) or (
+                    tagger and new_signer(tagger.groups(), have)):
+                found[f"the message or author of tag {local_ref.rsplit('/', 1)[-1]}"] = None
+            at = header.partition("\n")[0].removeprefix("object ")
+        for short, who, message, added in _commits(at, have):
             if any(holds_name(line, hashes, people) for line in message.split("\n")):
                 found[f"the message of commit {short}"] = None
-            for path, line in added_lines(diff):
-                if bad(path if line is None else line, path):
-                    found[f"{'a file name' if line is None else path} in commit {short}"] = None
+            if new_signer(who, have):
+                found[f"the author of commit {short}"] = None
+            for path, line in added:
+                if line is None:
+                    if bad(path, path) or holds_name(path, set(), people, any_case=True):
+                        found[f"a file name in commit {short}"] = None
+                elif bad(line, path):
+                    found[f"{path} in commit {short}"] = None
     return list(found)
 
 
@@ -124,7 +200,8 @@ def main(argv: Optional[Sequence[str]] = None, stdin: Optional[TextIO] = None, *
         if not refs:
             return 0
         hashes, allow = load_terms()
-        found = names_in_push(remote, refs, hashes=hashes, allow=allow, people=(guard_loader or load_guard)().names)
+        found = names_in_push(remote, refs, hashes=hashes, allow=allow,
+                              people=(guard_loader or load_guard)().names, url=url)
     except Exception as exc:  # noqa: BLE001 -- a check that breaks must not let the push through
         why = str(exc) if isinstance(exc, Unreadable) else type(exc).__name__
         sys.stderr.write(f"{MARKER} Push refused: it could not be checked for private names ({why}), and GitHub is "

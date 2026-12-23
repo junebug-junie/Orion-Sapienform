@@ -26,8 +26,11 @@ from orion.privacy.personal_terms import (DENYLIST_REL, LINE_WITHHELD, REPLACEME
 LEFT_OUT = "[not copied here]"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 # "Quillon (neighbor)", "Quillon from next door", "Quillon's mom": the name is what comes before.
-_LABEL_NOTE = re.compile(r"\s*(?:[(,]|['’]s\b|\s(?:from|at|with|the)\s).*$")
-_NOT_NAMES = frozenset({"the", "mrs"})   # a card's "The Mailman" must not hide every "The"
+_LABEL_NOTE = re.compile(r"\s*(?:[(,]|['’]s\s+[a-z]|\s(?:from|at|with|the)\s).*$")
+# Words of a label that say nothing about whether it is a name: "Ana de Quillon", "Mia and Zoe", "Quillon #2".
+_JOINERS = re.compile(r"(?:and|y|e|de|da|do|dos|du|di|del|della|der|den|la|le|van|von|bin|al|ter|#\d+|[^\w]+)$")
+# A card's "The Mailman" or "Dr Quillon" must not hide every "The" and "Dr".
+_NOT_NAMES = frozenset({"the", "mrs", "mr", "ms", "dr", "st", "de", "la", "le", "it", "my", "mom", "dad"})
 _JSON_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|([nrt]))")
 
 
@@ -45,14 +48,15 @@ def load_hashes(root: Path | None = None) -> set[str]:
 
 def name_hashes(display_names: Iterable[str]) -> frozenset[str]:
     """Hashes of the words of each personal name, cut into words the way the matcher cuts text. Only a label whose
-    every word starts with a capital is a name: "Mail carrier" or "UPS delivery" is a description."""
+    every word starts with a capital, joining words aside, is a name: "Mail carrier" or "UPS delivery" is a
+    description."""
     out: set[str] = set()
     for label in display_names:
         name = _LABEL_NOTE.sub("", _ascii_fold(str(label or "")).strip())
-        words = name.split()
+        words = [w for w in name.split() if not _JOINERS.match(w)]
         if words and all(w[0].isupper() for w in words):
             out |= {_h(t.lower()) for t in _TOKEN.findall(name)
-                    if len(t) > 2 and t[0].isupper() and t.lower() not in _NOT_NAMES}
+                    if len(t) > 1 and t[0].isupper() and t.lower() not in _NOT_NAMES}
     return frozenset(out)
 
 
@@ -62,13 +66,14 @@ def unescaped(text: str) -> str:
     return _JSON_ESCAPE.sub(lambda m: chr(int(m.group(1), 16)) if m.group(1) else " ", text)
 
 
-def _is_person(token: str, people: Collection[str]) -> bool:
-    return token[0].isupper() and _h(token.lower()) in people
+def _is_person(token: str, people: Collection[str], any_case: bool = False) -> bool:
+    return (any_case or token[0].isupper()) and _h(token.lower()) in people
 
 
-def holds_name(line: str, hashes: set[str], people: Collection[str] = ()) -> bool:
+def holds_name(line: str, hashes: set[str], people: Collection[str] = (), *, any_case: bool = False) -> bool:
+    """any_case: people count without a capital too, for branch and file names, which are written in lower case."""
     return bool(line_hits(line, hashes)) or bool(people) and any(
-        _is_person(t, people) for t in _TOKEN.findall(_ascii_fold(line)))
+        _is_person(t, people, any_case) for t in _TOKEN.findall(_ascii_fold(line)))
 
 
 def leave_names_out(text: str, hashes: set[str], people: Collection[str] = ()) -> tuple[str, int]:

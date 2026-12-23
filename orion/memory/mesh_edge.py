@@ -353,11 +353,13 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
             cur.execute(GUARD_MEMORY_SQL)
             items.extend((str(r["source"]), str(r["text"] or "")) for r in cur.fetchall())
             cur.execute(PERSON_NAMES_SQL)
-            names = name_hashes(str(r["text"] or "") for r in cur.fetchall())
+            labels = [str(r["text"] or "") for r in cur.fetchall()]
     finally:
         conn.close()
     guard = MeshEdgeGuard.from_texts(items)
-    guard.names = names
+    guard.names = name_hashes(labels)
+    # A label that gives no name ("Mail carrier") protects nobody: how many, never which.
+    logger.info("mesh_edge_people labels=%d without_a_name=%d", len(labels), sum(not name_hashes([x]) for x in labels))
     return guard
 
 

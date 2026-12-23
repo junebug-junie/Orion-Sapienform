@@ -87,6 +87,23 @@ def test_the_loaded_guard_carries_the_names_of_people_orion_knows(monkeypatch):
     assert all(role in mesh_edge.PERSON_NAMES_SQL for role in ("'interlocutor'", "'self'", "'animal'"))
 
 
+@pytest.mark.parametrize("label,text", [
+    ("Ana de Quillon", "Quillon"), ("Mia and Zoe", "Zoe"), ("Quillon #2", "Quillon"), ("Bo", "Bo"), ("Øystein", "Oystein"),
+    ("Øystein", "Øystein"), ("Łukasz", "Łukasz"), ("It's Quillon!", "Quillon"), ("Quillon's mom", "Quillon")])
+def test_every_shape_of_a_name_on_a_card_is_protected(label, text):
+    assert pub.holds_name(f"{text} came by", set(), pub.name_hashes([label]))
+
+
+@pytest.mark.parametrize("label", ["Mail carrier", "Amazon delivery person", "Person 3", "quillon", "#2", "de la"])
+def test_a_description_is_not_a_name(label):
+    assert not pub.name_hashes([label])
+
+
+def test_joining_words_and_titles_of_a_label_hide_nothing_in_ordinary_text():
+    people = pub.name_hashes(["Dr Ana de la Quillon", "It's Quillon", "Quillon's Mom"])
+    assert not pub.holds_name("It is Mom. De facto, La Paz. Dr and And.", set(), people)
+
+
 # --- gh writes -----------------------------------------------------------------------------------
 
 
@@ -164,6 +181,60 @@ def test_ordinary_writes_pass(listed, tmp_path, command):
     assert hook.decide(_bash(command, tmp_path), guard_loader=_guard) is None
 
 
+API = "https://api.github.com/repos/o/r/issues"
+
+
+@pytest.mark.parametrize("command", [
+    # flags joined to other flags, or to their value
+    "gh pr review 5 -rF b.md", "gh pr create --title t -dF b.md", "gh pr merge 5 -sF b.md", "gh pr merge 5 -mFb.md",
+    "gh issue create -t t -F=b.md", "gh pr edit 5 --body-file=b.md", "gh api repos/o/r/issues -Fbody=@b.md",
+    "gh api repos/o/r/issues --field body=@b.md", "gh workflow run x.yml -F note=@b.md",
+    f"curl {API} -sd @b.md", f"curl -sSd@b.md {API}", f"curl {API} --data-urlencode body@b.md", f"curl {API} -F 'body=<b.md'",
+    f"curl {API} -T b.md", f"curl {API} --json @b.md",
+    # a shell inside the command
+    'bash -c "gh pr comment 5 --body-file b.md"', "sh -ec 'gh pr comment 5 -F b.md'", 'eval "gh pr comment 5 --body-file b.md"',
+    "bash <<'EOF'\ngh pr comment 5 -F b.md\nEOF", "timeout 30s gh pr comment 5 -F b.md",
+    # standard input
+    "cat b.md | gh pr comment 5 -F-", "cat b.md | gh pr comment 5 --body-file '-'", "cat b.md | gh api repos/o/r/issues -F body=@-",
+    "cat b.md | gh gist create -", "cat b.md | gh gist create", f"cat b.md | curl {API} -d @-", "gh pr comment 5 -F - < b.md",
+    "cat b.md | gh pr comment 5 --body-file /dev/stdin", "cat b.md | (gh pr comment 5 -F -)", "gh pr comment 5 -F /dev/fd/0 < b.md",
+    "cat b.md | bash -c 'gh pr comment 5 -F -'", "gh pr comment 5 --body-file <(cat b.md)", "echo hi; cat b.md | cat | gh pr comment 5 -F -",
+    "echo b.md | xargs gh pr comment 5 -F", "find . -name b.md -exec gh pr comment 5 -F {} +",
+    # files published as they are
+    "gh gist edit abc --add b.md", "gh gist edit abc -a b.md", "gh gist edit abc b.md", "gh gist create -d desc -p b.md",
+    # a file the same command changes first
+    "cp b.md clean.md && gh pr comment 5 --body-file clean.md", "cat b.md > clean.md; gh pr comment 5 --body-file clean.md",
+    "cat clean.md b.md > new.md <<'EOF'\nEOF\ngh pr comment 5 -F new.md", "cat b.md | tee clean.md; gh pr comment 5 -F clean.md",
+    "python3 - > clean.md <<'EOF'\nprint(open('b.md').read())\nEOF\ngh pr comment 5 -F clean.md",
+    "python3 build.py; gh pr comment 5 -F clean.md", "git checkout other && gh pr comment 5 -F clean.md",
+    "sed -i s/a/b/ clean.md && gh pr comment 5 -F clean.md", "gh pr view 4 > clean.md; gh pr comment 5 -F clean.md",
+    "cp b.md clean.md; echo more >> clean.md; gh pr comment 5 -F clean.md", "echo more >> b.md; gh pr comment 5 -F b.md",
+    "python3 build.py; echo more >> clean.md; gh pr comment 5 -F clean.md",
+    # a workflow's inputs are public
+    "gh workflow run x.yml -f note=Zorblax"])
+def test_text_from_anywhere_but_the_command_is_read_or_held(listed, tmp_path, command):
+    (tmp_path / "b.md").write_text("Zorblax\n")
+    (tmp_path / "clean.md").write_text("fine\n")
+    msg = hook.decide(_bash(command, tmp_path), guard_loader=_guard)
+    assert msg and ("private name" in msg or "could not read" in msg), msg
+
+
+@pytest.mark.parametrize("command", [
+    "gh pr review 5 -rF clean.md", "gh pr close 5 -c '- Fixed elsewhere'", "gh pr create -t 'Fix: -F flag' -F clean.md",
+    "bash -c 'cd . && gh pr comment 5 -F clean.md'", f"curl {API} -sd @clean.md", "gh pr comment 5 -F - < clean.md",
+    "echo 'all good' | gh pr comment 5 -F -", "cat <<'EOF' | gh pr comment 5 -F -\nall good\nEOF",
+    "cat > b.md <<'EOF'\nall good\nEOF\ngh pr comment 5 -F b.md && rm b.md", "echo fine > b.md; gh pr comment 5 -F b.md",
+    "python3 -m pytest -q; printf 'fine\\n' > b.md; gh pr comment 5 -F b.md", "echo more >> clean.md && gh pr comment 5 -F clean.md",
+    "git add -A && git commit -m 'gh pr create --body-file b.md is held' && git push && gh pr create --title t --body-file clean.md",
+    "wc -l clean.md; gh pr view 5 | tail -3; gh pr edit 5 --body-file clean.md > /dev/null 2>&1", "gh workflow run x.yml -f note=ok",
+    "gh release create v1 -t 'v1' -n 'first' clean.md", "python3 build.py && gh pr merge 5 --squash", "yes | gh pr close 5"])
+def test_text_the_check_can_see_passes(listed, tmp_path, command):
+    """b.md holds a name before the command runs: a draft that is written anew must not be judged by its old text."""
+    (tmp_path / "b.md").write_text("Zorblax\n")
+    (tmp_path / "clean.md").write_text("fine\n")
+    assert hook.decide(_bash(command, tmp_path), guard_loader=_guard) is None
+
+
 # --- git push: real pushes through the installed hook ----------------------------------------------
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -214,15 +285,19 @@ def repo(tmp_path):
     _git(work, "config", "core.sshCommand", str(ssh))
     _git(work, "config", "ssh.variant", "simple")
     _git(work, "push", "-q", "origin", "main")
-    _git(work, "config", "core.hooksPath", str(hooks))
     _git(work, "checkout", "-qb", "feat/x")
     return work
+
+
+def _hooks(repo: Path) -> dict:
+    """The environment services/orion-harness-governor/Dockerfile sets."""
+    return {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": str(repo.parent / "hooks")}
 
 
 def push(repo: Path, *args: str) -> str:
     """"" when the push went out, else what the hook said."""
     path = f"{repo.parent / 'bin'}:{os.environ['PATH']}"
-    out = _git(repo, "push", *(args or ("-u", "origin", "feat/x")), env={"PATH": path}, check=False)
+    out = _git(repo, "push", *(args or ("-u", "origin", "feat/x")), env={"PATH": path, **_hooks(repo)}, check=False)
     if out.returncode == 0:
         return ""
     assert "[orion-private-names]" in out.stderr, out.stderr
@@ -254,7 +329,7 @@ def test_a_name_in_a_file_a_message_a_path_or_a_ref_stops_the_push(repo):
     _commit(repo, "a.md", "ok\n")
     assert "branch or tag name" in push(repo, "origin", "HEAD:refs/heads/zorblax-crops")
     _git(repo, "tag", "-a", "v1", "-m", "for Quillon")
-    assert "message of tag v1" in push(repo, "origin", "v1")
+    assert "tag v1" in push(repo, "origin", "v1")
     assert push(repo) == ""
 
 
@@ -309,19 +384,149 @@ def test_a_check_that_breaks_stops_the_push(repo):
     assert "could not be checked" in push(repo)
 
 
-def test_the_repos_own_hooks_still_run(repo):
-    own = repo / ".git" / "hooks"
+@pytest.mark.parametrize("folder", [".git/hooks", ".husky"])
+def test_the_repos_own_hooks_still_run(repo, monkeypatch, folder):
+    own = repo / folder
     own.mkdir(exist_ok=True)
+    if folder == ".husky":
+        _git(repo, "config", "core.hooksPath", folder)
+        (repo / ".git" / "info" / "exclude").write_text(".husky\nran-commit\npushed-refs\n")
+    for key, value in _hooks(repo).items():
+        monkeypatch.setenv(key, value)
     for name, body in (("pre-commit", "touch ran-commit"), ("pre-push", "cat > pushed-refs")):
         (own / name).write_text(f"#!/bin/sh\n{body}\n")
         (own / name).chmod(0o755)
     _commit(repo, "a.md", "fine\n")
     assert (repo / "ran-commit").exists()
     assert push(repo) == "" and "refs/heads/feat/x" in (repo / "pushed-refs").read_text()
+    _commit(repo, "a.md", "Zorblax\n")
+    assert "a.md" in push(repo), "a repo that names its own hooks folder does not turn the check off"
+
+
+def test_hooks_turned_off_on_the_command_line_stay_off(repo):
+    """orion/fcc/sandbox_sync.py runs git that way in a folder Orion can write."""
+    (repo.parent / "hooks" / "post-commit").symlink_to(repo.parent / "lib" / "git_hook.sh")
+    own = repo / ".git" / "hooks" / "post-commit"
+    own.parent.mkdir(exist_ok=True)
+    own.write_text("#!/bin/sh\ntouch ran\n")
+    own.chmod(0o755)
+    _git(repo, "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "x", env=_hooks(repo))
+    assert not (repo / "ran").exists()
+    _git(repo, "commit", "--allow-empty", "-qm", "x", env=_hooks(repo))
+    assert (repo / "ran").exists()
+
+
+@pytest.mark.parametrize("rel,data", [
+    ("a.txt", "one\nZorblax was here\n".encode("utf-16")), ("a.txt", "one\nQuillon was here\n".encode("utf-16-be")),
+    ("a.md", b"\0\nZorblax\n"), ("a.json", b'{"who": "zorblax"}\n'), ("a.md", b"x\n" * 5000 + b"\0\nZorblax\n")])
+def test_a_file_git_calls_binary_is_read(repo, rel, data):
+    (repo / ".gitattributes").write_text("*.json -diff\n")
+    (repo / rel).write_bytes(data)
+    _commit(repo, "b.md", "fine\n")
+    assert f"{rel} in commit" in push(repo)
+
+
+def test_a_nul_in_a_file_does_not_hide_the_next_message(repo):
+    (repo / "a.md").write_bytes(b"x\n" * 5000 + b"\0 one \0 two\n")
+    _commit(repo, "b.md", "fine\n")
+    _commit(repo, "b.md", "finer\n", message="for Quillon")
+    _commit(repo, "b.md", "finest\n")
+    assert "the message of commit" in push(repo)
+
+
+def test_a_picture_is_not_read_as_text(repo):
+    (repo / "a.png").write_bytes(bytes(range(256)) * 8 + b" Zorblax " + bytes(range(128, 256)) * 2)
+    _commit(repo, "b.md", "fine\n")
+    assert push(repo) == ""
+
+
+def test_people_count_in_any_case_in_branch_and_file_names(repo):
+    _commit(repo, "a.md", "will not say quillon here\n")
+    assert "branch or tag name" in push(repo, "origin", "HEAD:refs/heads/feat/quillon-face")
+    assert push(repo) == ""
+    _commit(repo, "quillon.png", "x\n")
+    assert "a file name" in push(repo)
+
+
+def test_a_new_private_author_stops_the_push_and_a_public_one_does_not(repo):
+    who = {"GIT_AUTHOR_NAME": "Zorblax", "GIT_AUTHOR_EMAIL": "z@example.org"}
+    (repo / "a.md").write_text("fine\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "work", env=who)
+    assert "the author of commit" in push(repo)
+    _git(repo, "-c", "core.hooksPath=/dev/null", "push", "-q", "origin", "feat/x")
+    (repo / "a.md").write_text("finer\n")
+    _git(repo, "commit", "-qam", "work", env=who)
+    assert push(repo) == "", "Orion rebasing a commit whose author is public already"
+
+
+def test_a_tag_that_points_to_a_tag_is_read(repo):
+    _git(repo, "tag", "-a", "inner", "-m", "for Quillon")
+    _git(repo, "tag", "-a", "outer", "-m", "fine", "inner")
+    assert "tag outer" in push(repo, "origin", "outer")
+
+
+def test_a_name_typed_in_a_merge_of_three_is_seen(repo):
+    for n in "12":
+        _git(repo, "checkout", "-qb", f"side{n}", "main")
+        _commit(repo, f"s{n}.md", "fine\n")
+    _git(repo, "checkout", "-q", "feat/x")
+    _commit(repo, "a.md", "fine\n")
+    _git(repo, "merge", "-q", "--no-commit", "side1", "side2")
+    (repo / "a.md").write_text("Zorblax\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "merge")
+    assert len(_git(repo, "log", "-1", "--format=%P").stdout.split()) == 3
+    assert "a.md in commit" in push(repo)
+
+
+def test_the_users_git_settings_do_not_hide_anything(repo):
+    for key, value in (("log.showRoot", "false"), ("diff.interHunkContext", "20"), ("diff.noprefix", "true")):
+        _git(repo, "config", key, value)
+    _commit(repo, "a.md", "".join(f"{n}\n" for n in range(30)))
+    assert push(repo) == ""
+    _commit(repo, "a.md", "".join(f"{n}{' x' if n in (3, 9) else ''}{' Zorblax' if n == 15 else ''}\n" for n in range(30)))
+    assert "a.md in commit" in push(repo)
+    _git(repo, "checkout", "-q", "--orphan", "root")
+    _git(repo, "commit", "-qm", "a first commit")
+    assert "a.md in commit" in push(repo, "origin", "root")
+
+
+def test_a_quoted_path_is_still_a_markdown_file(repo):
+    _commit(repo, 'a "b"\t.md', "Quillon came by\n")
+    assert ".md in commit" in push(repo)
+
+
+def test_a_push_by_url_does_not_recheck_public_history(repo):
+    _git(repo, "checkout", "-qb", "feat/y", "main")
+    _commit(repo, "a.md", "fine\n")
+    url = _git(repo, "remote", "get-url", "origin").stdout.strip()
+    assert push(repo, url, "feat/y") == ""
+    assert push(repo, url.replace("git@github.com:", "ssh://git@github.com"), "feat/y:feat/z") == ""
+    _commit(repo, "a.md", "Zorblax\n")
+    assert "a.md" in push(repo, url, "feat/y")
+
+
+def test_moving_a_public_file_is_fine_unless_the_new_name_is_private(repo):
+    _git(repo, "mv", "old.md", "older.md")
+    _git(repo, "commit", "-qm", "move")
+    assert push(repo) == ""
+    _git(repo, "mv", "older.md", "zorblax.md")
+    _git(repo, "commit", "-qm", "move")
+    assert "a file name" in push(repo)
+
+
+@pytest.mark.parametrize("a,b,same", [
+    ("git@github.com:o/r.git", "https://github.com/O/r", True), ("ssh://git@github.com:22/o/r", "https://x:tok@github.com/o/r.git/", True),
+    ("git@github.com:o/r.git", "git@github.com:o/other.git", False), ("git@github.com:o/r", "git@gitlab.com:o/r", False)])
+def test_two_urls_of_one_repo(a, b, same):
+    from orion.privacy.pre_push import _repo_of
+
+    assert (_repo_of(a) == _repo_of(b)) is same
 
 
 def test_the_governor_image_holds_the_list_and_the_hook():
     docker = (ROOT / "services" / "orion-harness-governor" / "Dockerfile").read_text()
     assert "COPY config/privacy/personal_terms.sha256 ./config/privacy/personal_terms.sha256" in docker
     assert "/app/orion/privacy/git_hook.sh" in docker and "pre-push" in docker
-    assert "git config --global core.hooksPath /usr/local/share/orion-git-hooks" in docker
+    assert "GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/usr/local/share/orion-git-hooks" in docker

@@ -44,7 +44,7 @@ TABLES = {
                                       "happened", "p_no_hub", "fit"),
     "prediction_act_chain_forecast": ("forecast_id", "origin", "probs", "served", "observed", "surprise", "excess"),
     "prediction_bill_forecast": ("bet_id", "origin", "period_start", "projected_kwh", "kwh_lo80", "usd_hi80",
-                                 "settled_at", "kwh_in_80", "usd_in_80"),
+                                 "settled_at", "kwh_in_80", "usd_in_80", "regrades"),
 }
 # Checked at boot only when family A runs (PREDICTION_FAMILY_A_ENABLED): the kill switch removes the
 # dependency on the table (app/main.py).
@@ -1061,6 +1061,14 @@ class PostgresStore:
         sets = ", ".join(f"{c} = %s" for c in BILL_SETTLE_COLS)
         return len(self._all(f"UPDATE prediction_bill_forecast SET {sets} WHERE bet_id = %s AND settled_at IS NULL "
                              "RETURNING bet_id", [fields[c] for c in BILL_SETTLE_COLS] + [bet_id]))
+
+    def regrade_bill_bet(self, bet_id: str, fields: dict, entry: dict) -> int:
+        """Overwrite one settled grade after a corrected bill and append what it replaced to ``regrades``."""
+        sets = ", ".join(f"{c} = %s" for c in BILL_SETTLE_COLS)
+        return len(self._all(f"UPDATE prediction_bill_forecast SET {sets}, "
+                             "regrades = COALESCE(regrades, '[]'::jsonb) || jsonb_build_array(%s::jsonb) "
+                             "WHERE bet_id = %s AND settled_at IS NOT NULL RETURNING bet_id",
+                             [fields[c] for c in BILL_SETTLE_COLS] + [_j(entry), bet_id]))
 
     def bill_bet_rows(self, since: datetime) -> list[dict]:
         return self._all(f"SELECT {', '.join(BILL_BET_COLS + BILL_SETTLE_COLS)} FROM prediction_bill_forecast "

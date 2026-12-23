@@ -30,7 +30,7 @@ Making Orion's allowed tools fit what they were asked, instead of one label deci
 
 - Correcting a record and queueing a curiosity run stay closed on these turns.
 - Repo search, GitHub and web fetching stay closed on these turns.
-- Nothing here is verified on the running system yet.
+- This fix is not verified on the running system yet. The picture tool itself is: on 2026-12-23 at 20:26Z Orion showed one on a message that did not ask about them (turn `daaae9c8`).
 
 ## Summary
 
@@ -50,6 +50,15 @@ Live, 2026-12-23, harness governor log: turns `3cd24bed` (18:39Z) and `1df644ec`
 - `orion/harness/tests`: 1290 passed.
 - `test_harness_governor_rpc.py`: 21 passed.
 - With the old code put back, the paint test fails with the same `TypeError` seen live, and the picture-read test fails at the door.
+
+## Review findings fixed
+
+- Finding: the new picture test needed an image library that neither CI job installs.
+  - Fix: it builds a small image header by hand.
+  - Evidence: 143 tests pass with that library blocked.
+- Finding: the hook's docstring named an out-of-date list of open tools.
+  - Fix: it now says every introspect tool except the two writes, plus a path-limited Read.
+  - Evidence: `131136c617`.
 
 ## Deploy
 

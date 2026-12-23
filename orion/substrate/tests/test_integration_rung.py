@@ -854,3 +854,30 @@ def test_a_controls_run_never_looks_at_how_the_real_parts_line_up(tmp_path, monk
     assert "result" not in out["versions"]["main"] and "scores" not in out["versions"]["main"]
     assert out["reach"] == {"gpu_wait": {"rows": 9, "same_id_rows": 3, "same_id_distinct": 2}}
     assert out["census"]["gpu_wait"]["part"] is None and out["changed_from_rev_6"] == list(ir.DEPARTURES)
+
+
+def test_the_fast_sums_and_fits_equal_the_plain_ones():
+    """The quick road is for complete data only. Both roads must give the same numbers, or the controls and the real score part ways."""
+    rng = np.random.default_rng(7)
+    grid = ir.window_grid(3.0)
+    y = rng.poisson(2.0, (grid.n, 4)).astype(float)
+    causes = np.column_stack([rng.normal(size=(grid.n, 3)), np.zeros(grid.n)])  # the last never happens: no weight, not a wild one
+    prep = ir.prepare(y, grid, causes=causes)
+    X = np.concatenate([np.eye(grid.per_day)[np.arange(grid.n) % grid.per_day], causes], axis=1)
+    L = prep.resid.shape[3]
+    for o, f in ((0, 0), (3, 2), (6, prep.resid.shape[2] - 1)):
+        a = o * grid.per_day
+        plain = ir.take_out(np.log1p(y[a:a + L]), X[a:a + L], prep.fold != f).T
+        np.testing.assert_allclose(prep.resid[:, o, f], plain, atol=1e-10)
+    shifts = np.concatenate([np.zeros((1, 4), dtype=int), ir.draw_shifts(4, 30, rng)])
+    for f in range(prep.resid.shape[2]):
+        for fast, plain in zip(ir._sums_complete(prep, shifts, f), ir._sums(prep, shifts, f)):
+            np.testing.assert_allclose(fast, plain, atol=1e-8)
+
+
+def test_a_missing_step_takes_the_plain_road(monkeypatch):
+    grid = ir.window_grid(3.0)
+    y = np.random.default_rng(8).poisson(2.0, (grid.n, 4)).astype(float)
+    y[20, 1] = np.nan
+    monkeypatch.setattr(ir, "_sums_complete", lambda *a: pytest.fail("a missing step must not be looked up as if it were there"))
+    ir.score(ir.prepare(y, grid), ("a", "b", "c", "d"), n_null=20, rng=np.random.default_rng(1))

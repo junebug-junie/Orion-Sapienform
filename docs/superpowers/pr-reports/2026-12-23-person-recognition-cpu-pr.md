@@ -1,6 +1,6 @@
 ## Why this exists
 
-A nightly check of how well Orion recognises people used about 46 processor cores for more than ten hours, and had not finished. It is `run_person_recognition_eval.py`. The live service that saves camera sightings (`orion-sql-writer`) has a smaller form of the same fault: each time it refreshes who it thinks people are, person matching stops for about 21 minutes. Juniper asked for a cheaper way.
+A nightly check of how well Orion recognises people used about 46 processor cores for almost twelve hours. It is `run_person_recognition_eval.py`. The live service that saves camera sightings (`orion-sql-writer`) has a smaller form of the same fault: each time it refreshes who it thinks people are, person matching stops for about 21 minutes. Juniper asked for a cheaper way.
 
 ## The broader arc
 
@@ -22,7 +22,7 @@ The nightly check takes about 3.3 minutes on about one core. The live refresh co
 ## What this does not do
 
 - It does not make Orion better at recognising people. The check still finds no confident name for anybody.
-- It does not stop the check that is running now, and it does not change the nightly schedule.
+- It does not change the nightly schedule.
 - The live service is not faster until this is merged and `orion-sql-writer` is rebuilt.
 
 ## Summary
@@ -36,11 +36,11 @@ The nightly check takes about 3.3 minutes on about one core. The live refresh co
 
 | | before | after |
 |---|---|---|
-| Nightly check, live data | over 15 days of processor time in 10 h 41 min, unfinished | 3 min 19 s, 150 s of processor time |
+| Nightly check, live data | over 15 days of processor time; finished after 11 h 54 min (09:23Z to 21:16Z) | 3 min 19 s, 150 s of processor time |
 | Live pass (fit and guess), live data, one thread | 74.0 s of processor time | 13.8 s |
 | One held-out group, live data, one thread | 51 to 61 s | 0.3 to 0.5 s (11 s for the first, which builds the look-up) |
 
-The "before" of the first row is the 2026-12-23 09:23Z run with the default threads. The live service pass after deploy is UNVERIFIED.
+The "before" of the first row is the 2026-12-23 09:23Z run with the default threads; the processor time was last read an hour before it ended. The live service pass after deploy is UNVERIFIED.
 
 Threads, new code, one live-size pass on made-up street data: 1 thread 19.5 s wall and 19.2 s processor time; 4 threads 12.9 s and 37.2 s. One thread is chosen: 7 seconds are not worth twice the processor time on a shared host. The default thread count was not timed; I stopped that run because the host was overloaded.
 
@@ -101,4 +101,4 @@ The image builds. Inside it, a large matrix product runs in a process with one t
 
 ## PR link
 
-Not opened yet.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5846

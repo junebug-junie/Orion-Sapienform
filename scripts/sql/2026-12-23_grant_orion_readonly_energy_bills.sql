@@ -14,29 +14,37 @@
 --   * No name, address or account number.
 --   * Named columns only, so a column added later stays closed until somebody looks at it.
 --
--- NOT granted, both on energy_bill_actual:
---   * source_file: a bill dropped in by hand keeps its original file name, which could hold a name or account number.
---   * statement_artifact_id: empty today, and meant to point at the stored statement, which carries Juniper's name,
+-- NOT granted:
+--   * usage_point_id, on all four: the meter's id, copied from the utility's file. It is "01" today, but the utility
+--     chooses it, and a real meter or account number would look the same. There is one meter, so nothing is lost.
+--   * energy_bill_actual.source_file: a bill dropped in by hand keeps its original file name, which could hold a name or account number.
+--   * energy_bill_actual.statement_artifact_id: empty today, and meant to point at the stored statement, which carries Juniper's name,
 --     address and account number. Keeping bills is undecided (issue #5739).
 --
--- has_table_privilege stays false after this, because the grants are per column. Check with has_column_privilege.
+-- has_table_privilege stays false after this, because the grants are per column. To check, before or after, read-only,
+-- as any role (Orion's included). Expect open = 15, 22, 16, 31, and only the columns above under closed:
+--   SELECT c.relname, count(*) FILTER (WHERE has_column_privilege('orion_readonly', c.oid, a.attnum, 'SELECT')) AS open,
+--   string_agg(a.attname, ', ') FILTER (WHERE NOT has_column_privilege('orion_readonly', c.oid, a.attnum, 'SELECT')) AS closed
+--   FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+--   WHERE c.oid IN ('public.energy_bill_actual'::regclass, 'public.energy_reconcile'::regclass, 
+--   'public.energy_stakes_snapshot'::regclass, 'public.prediction_bill_forecast'::regclass) GROUP BY 1 ORDER BY 1;
 -- The blind gate does not notice when a column grant goes missing (issue #5261).
 BEGIN;
 SET LOCAL lock_timeout = '10s';
-GRANT SELECT (id, source, usage_point_id, billing_period_start, billing_period_end, kwh_billed, energy_charge,
+GRANT SELECT (id, source, billing_period_start, billing_period_end, kwh_billed, energy_charge,
               customer_charge, adjustments, fees, taxes, credits, current_charges, amount_due, due_date,
               retrieved_at)
   ON public.energy_bill_actual TO orion_readonly;
-GRANT SELECT (id, reconcile_kind, usage_point_id, billing_period_start, billing_period_end, utility_as_of,
+GRANT SELECT (id, reconcile_kind, billing_period_start, billing_period_end, utility_as_of,
               utility_kwh, utility_total_usd, utility_basis, orion_method, orion_covered_through, orion_kwh,
               orion_energy_usd, orion_fixed_usd, orion_total_usd, reconcile_gap, delta_kwh, delta_usd, delta_pct,
               bucket_deltas, tariff_version, cost_basis, computed_at)
   ON public.energy_reconcile TO orion_readonly;
-GRANT SELECT (id, as_of, usage_point_id, cycle_start, cycle_end, covered_through, cycle_accumulated_kwh,
+GRANT SELECT (id, as_of, cycle_start, cycle_end, covered_through, cycle_accumulated_kwh,
               cycle_to_date_total_usd, marginal_usd_per_kwh, orion_projected_total_usd, forecast_total_usd,
               forecast_as_of, projected_to_forecast_ratio, importer_state, pressure, pressure_reason, tariff_version)
   ON public.energy_stakes_snapshot TO orion_readonly;
-GRANT SELECT (bet_id, usage_point_id, bet_date, origin, as_of, model, period_start, period_end, covered_through,
+GRANT SELECT (bet_id, bet_date, origin, as_of, model, period_start, period_end, covered_through,
               days_into_cycle, remaining_days, observed_kwh, projected_kwh, projected_usd, coverage, kwh_lo80,
               kwh_hi80, usd_lo80, usd_hi80, range_reason, range_inputs, tariff_version, created_at, settled_at,
               bill_period_start, bill_period_end, billed_kwh, billed_usd, billed_basis, kwh_in_80, usd_in_80, regrades)

@@ -16,7 +16,9 @@ GRANT = REPO / "scripts/sql/2026-12-23_grant_orion_readonly_energy_bills.sql"
 MODELS = REPO / "services/orion-sql-writer/app/models/energy.py"
 MIGRATIONS = [REPO / f"services/orion-sql-db/manual_migration_prediction_bill_forecast_{n}.sql" for n in ("v1", "regrades_v1")]
 MODEL_TABLES = ("energy_bill_actual", "energy_reconcile", "energy_stakes_snapshot")
-CLOSED = {"energy_bill_actual": {"source_file", "statement_artifact_id"}}
+METER_ID = {"usage_point_id"}
+CLOSED = {"energy_bill_actual": METER_ID | {"source_file", "statement_artifact_id"}}
+OPEN_COUNTS = {"energy_bill_actual": 15, "energy_reconcile": 22, "energy_stakes_snapshot": 16, "prediction_bill_forecast": 31}
 PG = os.getenv("ORION_TEST_PG_URI", "")
 
 
@@ -26,7 +28,7 @@ def _model_columns(table: str) -> set[str]:
 
 
 @pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
-def test_orion_reads_every_column_but_the_two_that_could_name_juniper():
+def test_orion_reads_every_column_but_those_that_could_identify_juniper():
     psycopg2 = pytest.importorskip("psycopg2")
     conn = psycopg2.connect(PG)
     conn.autocommit = True
@@ -49,9 +51,15 @@ def test_orion_reads_every_column_but_the_two_that_could_name_juniper():
     assert all(columns(t, True) == set() for t in tables)
     for _ in range(2):
         cur.execute(GRANT.read_text())
+    # The live check written in the grant file's header, run as Orion's own role.
+    header = "\n".join(line.removeprefix("--") for line in GRANT.read_text().splitlines() if line.startswith("--"))
+    cur.execute("SET ROLE orion_readonly")
+    cur.execute(re.search(r"SELECT c\.relname.*?ORDER BY 1", header, re.S).group(0))
+    assert {name: opened for name, opened, _ in cur.fetchall()} == OPEN_COUNTS
+    cur.execute("RESET ROLE")
     for table in tables:
-        assert columns(table, False) == CLOSED.get(table, set()), table
-        assert columns(table, True)
+        assert columns(table, False) == CLOSED.get(table, METER_ID), table
+        assert len(columns(table, True)) == OPEN_COUNTS[table]
         cur.execute("SELECT has_any_column_privilege('orion_readonly', %s, 'INSERT, UPDATE')", (table,))
         assert cur.fetchone()[0] is False
         cur.execute(f"ALTER TABLE {table} ADD COLUMN added_later text")

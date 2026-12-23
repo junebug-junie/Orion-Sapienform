@@ -25,7 +25,7 @@ Once applied, Orion can read each bill's dates, kWh and charges, how it compares
 
 - Merging does not apply it. That needs Juniper's separate yes.
 - It gives no write access.
-- It does not open the bill's file name or the pointer to a stored statement. Either could lead to Juniper's name, address or account number.
+- It does not open the meter's id, the bill's file name or the pointer to a stored statement. Each could lead to Juniper's name, address or account number.
 - It does not fix two Hub features that will still treat these tables as closed to Orion (issue #5261).
 
 ## Summary
@@ -55,7 +55,7 @@ None.
 
 ```text
 tests/test_orion_readonly_energy_bills_grant_sql.py: 1 passed on a disposable Postgres 16 (CI uses 15)
-tests/test_sql_grant_scan.py and the blind-gate tests: 220 passed, 11 skipped (before the file-name column was dropped)
+tests/test_sql_grant_scan.py and the blind-gate tests: 220 passed, 11 skipped (before the file-name and meter-id columns were dropped)
 ```
 
 ## Evals run
@@ -75,6 +75,10 @@ UNVERIFIED: the live grant. It has not been applied.
   - Evidence: the test expects it closed.
 - Finding: the blind gate and two Hub features miss column-by-column grants.
   - Fix: not here. Added to issue #5261.
+- Orion's review: `usage_point_id` could hold a real meter or account number one day (it is `01` now).
+  - Fix: left out on all four tables.
+- Orion's review: no live check says which columns are open.
+  - Fix: a read-only query in the grant file's header. The test runs it as Orion's role. Noticing a later loss automatically stays with issue #5261.
 - No experiment arm, and no stand-in for one, was found in any granted column.
 
 ## Restart required

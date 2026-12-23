@@ -513,6 +513,12 @@ def _post_json(url: str, body: dict[str, Any], timeout: float = ORDER_HTTP_TIMEO
         return json.loads(resp.read())
 
 
+def _held_used(page: dict[str, Any]) -> Optional[int]:
+    """How many held refs the now says it ranked with. None: it did not say (an older orion-durable-runs, or none arrived)."""
+    n = page.get("held_used")
+    return n if isinstance(n, int) and not isinstance(n, bool) else None
+
+
 def _with_outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
     """Show a line in the next frame WITHOUT making it a change (a refusal Prime caused itself must
     not wake it again, or a refused move would loop)."""
@@ -596,6 +602,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         self._now_seen_as_of: Optional[datetime] = None
         self._now_unseen: Optional[tuple[Optional[str], datetime, dict[str, Any]]] = None
         self._now_unseen_include: str = ""
+        self._now_refs: Optional[tuple[int, Optional[int]]] = None  # held refs sent with the now shown / how many it used
         # The catch-up (PRIME_CATCHUP_ENABLED, orion/prime/stretch.py), in memory only: what is read is decided by the
         # closed rows in Postgres, so losing this, or Redis, hides no episode. ``_stretch_view``: the last good read's
         # summary for the Prime block. ``_stretch_unseen``: (read at, page) stored for a try that never reached the
@@ -2378,7 +2385,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         self._now_after_call(orion_now, reached=reply.kind == "model")
         self._stretch_after_call(inputs.stretch, reached=reply.kind == "model")
         reply.context.update(focus_pending=focus_pending, focus_unread=focus_unread,
-                             now_shown_id=(orion_now or {}).get("shown_id"),
+                             now_shown_id=(orion_now or {}).get("shown_id"), now_refs=self._now_refs,
                              now_event_ids=shown_experience_ids(inputs),
                              receptors=receptors, shown_concerns=shown, shown_processes=processes_shown,
                              ranked_event_ids=event_ids(inputs) if inputs.event_mode else [],
@@ -2627,6 +2634,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         # #3783: what Prime holds, so rows about a held concern rank first. Repeated ``held=`` keys (refs may hold
         # commas); the reuse check below keys on them too, so a concern change reads a fresh now.
         held = held_now_refs(self.state)
+        self._now_refs = None
         reuse_key = include + "\n" + "\n".join(held)
         clock = self.clock()
         if self._now_unseen is not None:
@@ -2634,6 +2642,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             if (u_since == since and reuse_key == self._now_unseen_include
                     and (clock - read_at).total_seconds() <= NOW_REUSE_MAX_SEC):
                 logger.info("prime_now_reused shown_id=%s items=%d", page.get("shown_id"), len(page.get("items") or []))
+                self._now_refs = (len(held), _held_used(page))
                 return page
             self._now_unseen = None
         if self._thought_id:
@@ -2653,6 +2662,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         logger.info("prime_now_read shown_id=%s items=%d candidates=%s", data["shown_id"], len(data["items"]),
                     data.get("candidates"))
         self._now_unseen, self._now_unseen_include = (since, clock, data), reuse_key
+        self._now_refs = (len(held), _held_used(data))
         return data
 
     def _now_since(self) -> Optional[str]:
@@ -2934,7 +2944,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         if stretch_cites:
             use = f"{use}, stretch {stretch_use}" if now_cites else f"stretch {stretch_use}"
         note = summary_note(applied, now_use=None if use == "none" else use,
-                            slots=slots_seen) + (f"; {threads_note}" if threads_note else "")
+                            slots=slots_seen, now_refs=reply.context.get("now_refs")) + (f"; {threads_note}" if threads_note else "")
         if self._hunger_on():
             # Guard 1: shown needs and nothing changed (no move sent, no concern added or dropped) -> halve them.
             acted = applied.move is not None or bool(applied.added) or bool(applied.dropped)

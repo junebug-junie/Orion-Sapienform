@@ -39,7 +39,7 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 - `BLOCK_CAP` 600 to 1600, with dropped and cut concerns named in the text and counted in `harness_turn_trace`.
 - The consent frame renders Prime's block to the room the ask leaves. The act note stores what was left out.
 - Every finished thought's act note says `held=<n> waiting=<m>`, as the thought found them.
-- The final check's notes grow by the same 1000 characters as the block.
+- The final check's notes limit goes from 6000 to 9000 characters, so Prime's block and Hub's whole Situation brief always fit.
 - The attention winner test restarts as `2026-12-d`.
 
 ## Outcome moved
@@ -72,7 +72,8 @@ Prime (`services/orion-mind`) keeps its state in Redis. Hub, the harness governo
 - `orion/prime/block.py`, `consent.py`: the block, its footer and counts, and the room in the consent frame.
 - `orion/prime/reads.py`, `config/attention_win_test.json`: the slot count is part of what the test compares.
 - `orion/schemas/temporal_self.py`: `NOW_MAX_HELD_REFS` 12 to 24. Seven concerns can carry 21 references. The design missed this.
-- `orion/harness/finalize.py`: the judge's notes limit, 6000 to 7000.
+- `orion/harness/finalize.py`: the judge's notes limit, 6000 to 9000, and a log line when it cuts.
+- `orion/situational/context.py`: a log line when Hub's own cap leaves a caution out.
 - `scripts/prime_slot_census.py`: before and after.
 - `orion/prime/evals/slot_limit.py`: the November replays run with the 3 slots Prime had then.
 - `.github/workflows/orion-prime-tests.yml`: runs the census test.
@@ -80,6 +81,8 @@ Prime (`services/orion-mind`) keeps its state in Redis. Hub, the harness governo
 ## Schema / bus / API changes
 
 - Added: `prime_block_dropped_lines`, `prime_block_dropped_concerns`, `prime_block_cut_concerns` on `HarnessRunRequestV1` and `HarnessRunV1`. Null or missing means unknown (no block, a stale one, or an older service), never zero. `scripts/prime_slot_census.py` reads them.
+- Added: `held_used` on `TemporalNowV1`, only in the answer to a read that sent `held=`. A reader built before it drops the unknown key.
+- Added to act notes: `now_refs=<sent>/<used>` on Prime's thoughts, `room=<n>` in the consent note's block part.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: `PrimeConcernsViewV1.concerns` may hold 7.
@@ -130,8 +133,8 @@ Not run. No dependency, port or compose file changed.
 A subagent reviewed the first commit by hand (the review skill was not available to it).
 
 - Finding: a full 1600 block could push the last caution about what the camera saw out of the final check's notes, which were cut at 6000 characters.
-  - Fix: the limit is 7000.
-  - Evidence: `test_a_full_prime_block_does_not_push_out_the_last_caution`.
+  - Fix: the limit was raised to 7000. That was too small; see Orion's second review.
+  - Evidence: `test_a_full_prime_block_and_the_longest_brief_keep_the_last_caution`.
 - Finding: the census counted "before" as a thought began and "after" when it ended. That alone would have looked like an improvement of about 0.2.
   - Fix: both sides count as the thought began, and only finished thoughts.
   - Evidence: the live output above.
@@ -154,6 +157,24 @@ Orion's first review (7 questions, 2026-12-23):
 - Finding: a list of held refs over the limit was cut in silence.
   - Fix: orion-durable-runs logs `temporal_self_now_held_cut`.
   - Evidence: the 25-ref case in `test_held_refs_bring_a_concerns_reading_from_before_the_window_first_and_mark_it`.
+
+Orion's second review (3 questions, 2026-12-23):
+
+- Finding: nothing showed whether the references of held concerns reached the now read.
+  - Fix: orion-durable-runs answers with how many it used, and each thought's act note stores `now_refs=<sent>/<used>`. The census counts the confirmed ones.
+  - Evidence: `test_the_act_note_says_whether_what_prime_holds_reached_the_now`.
+- Finding: the consent act note had no reader, and the room an ask leaves was never stored.
+  - Fix: the note stores the room, and the census prints the least and the median.
+  - Evidence: `test_the_after_side_says_whether_held_refs_reached_the_now_and_what_room_an_ask_left`.
+- Finding: the 4,940 characters used to size the final check's notes was wrong. Over 4,055 turns in 14 days, the Situation brief ran to a median of 5,036, a 99th percentile of 5,908 and a most of 6,211. 987 of them (24%) were over the 5,398 that a full Prime block leaves, under the old limits and under 7000 alike.
+  - Fix: the limit is 9000, which holds a full block and a brief at Hub's own cap of 7,200. Only what Hub appends after the brief can be cut, and a cut is logged as `finalize_situation_notes_cut`.
+  - Evidence: `test_a_full_prime_block_and_the_longest_brief_keep_the_last_caution`.
+
+A subagent reviewed these fixes and found no bug in what ships, and two ways the census could look better than the truth. Both are fixed: a thought whose now read failed counts as not confirmed, and the room is stored when Prime's block could not be shown.
+
+The live checks after the deploy are issue #5812.
+
+After these fixes, with main merged in: 1702 passed over Prime, harness, Claude tools, temporal self, situational and census; orion-mind 663 passed; orion-durable-runs (2 files) 20 passed; integration and schemas 148 passed. Six more deliberate breaks were all caught. The golden replay did not change.
 
 ## Restart required
 

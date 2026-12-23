@@ -40,7 +40,7 @@ Row = Mapping[str, Any]
 # Same predicate as services/orion-cortex-exec/app/admission_cue.py:85-97 (WAIT_THRESHOLD_MS).
 GPU_WAIT_THRESHOLD_MS = 500.0
 METACOG_SEVERITIES = frozenset({"degraded", "critical"})
-ROOM_STREAMS = frozenset({"cam0"})
+ROOM_STREAMS = frozenset({"cam0", "carbon"})
 _log = logging.getLogger(__name__)
 
 # A real state word is one or two short lowercase words (live, repost_refused). Anything
@@ -1181,7 +1181,7 @@ def street_event(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
 
 # Words for the place a room stream looks at. Restated from orion-sql-writer
 # app/vision_office_sessions.py PLACE_WORDS; services/orion-sql-writer/tests fail if they disagree.
-ROOM_PLACE_WORDS = {"cam0": "the office"}
+ROOM_PLACE_WORDS = {"cam0": "the office", "carbon": "front of the laptop"}
 
 
 def office_session(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:

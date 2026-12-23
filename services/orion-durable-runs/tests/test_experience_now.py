@@ -490,12 +490,15 @@ def test_held_refs_bring_a_concerns_reading_from_before_the_window_first_and_mar
     plain = client.get("/temporal-self/now", params={"organ": "prime", "since": since}).json()
     assert r.event_id not in [i["event_id"] for i in plain["items"]]  # outside the window and not held
     assert all("held_refs" not in i for i in plain["items"])
+    # The refs that arrived are counted, matched or not: "nothing matched" is not "they never came" (Orion, PR #5769).
+    assert got["held_used"] == 2 and "held_used" not in plain
     # Seven concerns carry at most 21 refs, so none is cut. More than the cap is cut, and said so (Orion, PR #5769).
     warned: list[str] = []
     monkeypatch.setattr(main.logger, "warning", lambda msg, *a: warned.append(msg % a))
-    for count in (21, 25):
+    for count, used in ((21, 21), (25, 24)):
         refs = [("held", f"prime_concern:{n:016x}") for n in range(count)]
-        assert client.get("/temporal-self/now", params=[("organ", "prime"), ("since", since), *refs]).status_code == 200
+        body = client.get("/temporal-self/now", params=[("organ", "prime"), ("since", since), *refs]).json()
+        assert body["held_used"] == used and all("held_refs" not in i for i in body["items"])
     assert warned == ["temporal_self_now_held_cut organ=prime given=25 kept=24"]
 
 

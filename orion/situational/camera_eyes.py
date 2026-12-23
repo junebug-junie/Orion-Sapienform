@@ -56,12 +56,15 @@ ENV_KEY = "ORION_CAMERA_DESCRIPTIONS"
 # Overall bound callers put on one fetch_camera_eyes call (the per-statement
 # timeout alone would allow ~12 s across 3 streams on a slow database).
 CAMERA_EYES_DEADLINE_SEC = 2.0
+# Cameras that go dark on purpose and often (the laptop: closed, paused, asleep)
+# stop counting as "receiving frames" this soon, instead of after the room gate.
+SOON_DARK_SEC = {"carbon": 120.0}
 
 # Equal to the .env_example value in orion-cortex-exec, orion-hub and
 # orion-thought (tests/test_camera_eyes.py pins this).
 DEFAULT_CAMERA_DESCRIPTIONS: dict[str, dict[str, Any]] = {
     "cam0": {"name": "your office camera", "view": "the office where Juniper works", "outside": False},
-    "carbon": {"name": "the laptop webcam", "view": "Juniper at her laptop", "outside": False},
+    "carbon": {"name": "the laptop webcam", "view": "whoever is at Juniper's laptop", "outside": False},
     "walkway": {
         "name": "your outdoor camera",
         "view": "the community walkway, the street and our patio",
@@ -327,6 +330,7 @@ def to_sense(
     live_max_age_seconds: float,
 ) -> CameraSenseV1:
     """Live state + description -> the structured sense the brief carries."""
+    live_max_age_seconds = min(live_max_age_seconds, SOON_DARK_SEC.get(eye.stream_id, live_max_age_seconds))
     age = None if eye.last_frame_at is None else max(0.0, (now - eye.last_frame_at).total_seconds())
     if age is None:
         status = "no_frames"

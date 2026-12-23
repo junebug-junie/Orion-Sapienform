@@ -1904,7 +1904,7 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     content (Prime hunger, at most 3, other organs only); they are pinned first, so citing one is valid.
     ``held`` (repeatable, #3783): refs of what the reader holds (Prime: each concern's event_ref, ``arc:<id>``,
     ``prime_concern:<id>``). Rows of the last 24 h whose own ids match one exactly rank first and name the ref
-    (``held_refs``). No ``held``: the body is exactly the old one."""
+    (``held_refs``), and the body says how many refs arrived (``held_used``). No ``held``: the body is exactly the old one."""
     from datetime import datetime, timedelta, timezone
     from uuid import uuid4
 
@@ -1977,7 +1977,9 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
                                        shuffle_share=share))
     if organ == "prime" and run_ref and experience_graph is not None:
         experience_graph.snapshot_soon(run_ref[:300])  # what was within reach as this thought began
-    return now.model_dump(mode="json")
+    if held_refs:
+        return now.model_copy(update={"held_used": len(held_refs)}).model_dump(mode="json")
+    return now.model_dump(mode="json", exclude={"held_used"})
 
 
 @app.get("/working-context")

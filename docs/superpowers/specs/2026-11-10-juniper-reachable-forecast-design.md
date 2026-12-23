@@ -201,14 +201,14 @@ Checked against live data on 2026-11-25:
 - **hub_unknown is an era marker.** It is 1 for every pre-11-11 hour and 0 for every live origin, so it acts as an era intercept: it absorbs the base-rate gap between the summer and November. The other coefficients are still pooled across both eras; the 60-day half-life limits how much the summer counts.
 - **The sensor measures "the Hub is in focus and touched in the last 2 min".** It does not measure reading. A Hub on a second monitor, or reading without input, reads as "not looking".
 - **The table holds one row per (minute, client).** The primary key is (minute, client). On 11-25: 1,489 rows = 1,489 distinct minutes (desktop 1,483, mobile 6, no minute on both); 5 rows had 2 beats (two tabs). The service reads DISTINCT minute.
-- **Outreach feedback loop.** A reply to Orion's outreach is a positive label. Before outreach timing consumes this forecast, the loop must be broken: #3944.
+- **Outreach feedback loop.** A reply to Orion's outreach is a positive label. Before outreach timing consumes this forecast, the loop must be broken: #3944. Built 2026-12-22 (PR #4539): each row also stores `p_no_outreach`, the same model refit without the past hours Orion's unsolicited messages touched. **Outreach timing reads `orion/prediction/outreach_timing.py: outreach_timing_p` and never `p`.** About a quarter of her known replies arrive too late for the mask and still train it. `tests/test_reachable_forecast_readers.py` fails on any new unexplained reader of this forecast. Spec: `2026-12-06-reachable-outreach-confound-design.md`.
 - **What the live Hub test decides (#3945).** It decides nothing about the forecast: the Hub inputs are Juniper's rule and stay in. It decides whether the Hub inputs may be cited as helping, by Orion, by outreach, or by any reader of the number. A reader who acts on p should treat the Hub part as unproven until #3945 reads.
 - **How big an effect the live test can see.** At 14 live days the daily gap SE is about 0.02 nats/day (replay: 0.021 all hours, 0.011 cold). A true gain of about 0.03 nats/day (the replay's all-hours size) reads P(better) of about 0.9. To read P(better) above 0.97, the gain must be about 2 SE, i.e. 0.04. A gain under 0.015 cannot be told from zero at 14 days. Stopping rule: read at 14 and at 28 live days after #3945 deploys; the 28-day read is final. P below 0.5 means that on average the Hub inputs made the forecast worse.
 - **Composing spill, measured both ways (342 hours, 11-11..11-25).** (a) End the Hub window 5 min before the origin ([h-20m, h-5m)): 6 of 62 Hub hours flip off, 2 of them with a message; the message rate with the Hub on stays 49% vs 9% off. (b) Drop hours whose first message lands in the first 5 min: 9 hours removed. #3945 uses (a), because it changes the input rather than discarding outcomes, and re-runs the 14-day paired comparison for its own number.
 - **How much the live era counts.** With the 60-day half-life, the 14 live days carry about 20% of the training weight (310 of 1,540 weighted hours); the ~103 pre-sensor days carry 80%. The live era becomes the majority after about 46 live days (around 2026-12-27).
 - **What it adds where outreach aims: in hours with no recent Hub attention, it adds almost nothing.** Those hours have a 9% message rate (7% in cold hours), and the forecast cannot yet tell which of them she will break. What it can say there is "low" and "lower at night, weekend mornings and Mondays", Juniper's rules.
 - **Orion's read access.** orion_readonly had no grant on hub_attention_minute or prediction_reachable_forecast, so Orion could not check any of these numbers. The grant file is scripts/sql/2026-11-25_grant_orion_readonly_reachable_tables.sql, applied by hand.
-- **When family B item 1 counts as done.** It is done when the forecast is live and graded (true since 11-10), the Hub inputs are live (true since 11-25), and #3945's 28-day read is recorded, whatever it says. A number is required only of a consumer: outreach timing must state its own bar on cold prob_better before it reads p.
+- **When family B item 1 counts as done.** It is done when the forecast is live and graded (true since 11-10), the Hub inputs are live (true since 11-25), and #3945's 28-day read is recorded, whatever it says. A number is required only of a consumer: outreach timing must state its own bar on cold prob_better before it reads the forecast, and the number it reads is `p_no_outreach` (see the outreach feedback loop above), not p.
 
 ## Re-read at 22 live days (2026-12-01)
 
@@ -248,10 +248,14 @@ Live grade from `GET :8132/reachable`, read 2026-12-01 10:53Z: 482 settled hours
 - Ties: `n_tied` counts hours where the arms are equal by construction; `gap_untied` is the same read
   without them, so their dilution shows.
 - `no_outreach`: the same read without outreach-exposed hours. An hour is exposed when an unsolicited
-  Orion message (`chat_message` role assistant, `metadata.client_meta.unsolicited = true`, session not
-  `orion_*`) landed in [h-65m, h+1h): far enough back that a notification could have opened the Hub
+  Orion message (`chat_message` role assistant, `metadata.client_meta.unsolicited = true`) landed in
+  [h-65m, h+1h): far enough back that a notification could have opened the Hub
   inside the looking windows, and through the hour, where it could have drawn her reply. The predicate
   is exposure, not "her message was a reply", so dropping these hours does not select on the outcome.
+  Until PR #4539 the SQL also required a session outside `orion_*`, which missed outreach sent with no
+  browser open (stored under `orion_outreach`; issue #4582). Reads taken before that deploy undercount
+  exposure: the live grade on 2026-12-22 showed 206 of 480 hours exposed under the old filter, and the
+  41-day replay with the filter gone shows 449 of 960. The numbers quoted below are from before.
 - Each row stores `fit` (jsonb): Hub window version (`v2`; rows before #3945 are v1 and never pooled,
   since they have no `p_no_hub`), arm (rules / state_fallback / prior; the last two are ties by
   construction), typing_log_covered, and both arms' fitted coefficients. The replay's
@@ -290,6 +294,23 @@ Live grade from `GET :8132/reachable`, read 2026-12-01 10:53Z: 482 settled hours
   the Hub arm's edge can be Orion's own act causing her message. The clock does not restart. Each read
   records `all` (the bar) and `no_outreach` side by side. If `all` clears the bar and `no_outreach`
   does not, the Hub inputs may be cited only with that caveat (#3944).
+- **14-day read, taken late, on 2026-12-22** (it was due about 12-16; nobody recorded it). The stored
+  rows of the first 14 full Denver days, origins 2026-12-02 07:00Z to 2026-12-16 07:00Z, 336 hours,
+  graded with `hub_vs_no_hub`. Later hours were not used. Gap is Hub minus no Hub per day; negative
+  means the Hub inputs help.
+
+  | Hours | n | with a message | gap/day | SE | P(Hub better) |
+  |---|---|---|---|---|---|
+  | all (the bar) | 336 | 67 | -0.018 | 0.019 | 0.82 |
+  | no_outreach | 207 | 42 | -0.020 | 0.016 | 0.89 |
+  | cold (descriptive) | 207 | 20 | -0.059 | 0.029 | 0.97 |
+  | hub_on (descriptive) | 158 | 56 | -0.027 | 0.035 | 0.78 |
+
+  P on all hours is above 0.5, so the bar is not failed. It is not the final read. `no_outreach` uses the
+  session filter live at the time, which missed messages stored under `orion_outreach` (issue #4582): it
+  counts 129 exposed hours. With those messages counted, 158 are exposed and `no_outreach` reads 178 h,
+  gap -0.021, SE 0.018, P 0.87. PR #4539 removes that filter, so the exposure counts in the 28-day read
+  (about 2026-12-30) will differ from this one. `all` does not use them.
 
 ## Files
 
@@ -304,6 +325,9 @@ Live grade from `GET :8132/reachable`, read 2026-12-01 10:53Z: 482 settled hours
 - Live Hub arm (#3945): `p_no_hub` column (`manual_migration_prediction_reachable_forecast_v2.sql`),
   `reachable.hub_vs_no_hub`, `reachable.mark_outreach`, `store.orion_outreach_times`, `HUB_GAP` spill
   fix; the replay's `hub_paired` is the same grade (`--until` fixes the clock)
+- Outreach arm (#3944): `p_no_outreach` column (`manual_migration_prediction_reachable_forecast_v3.sql`),
+  `reachable._exposed`, `orion/prediction/outreach_timing.py`, `reachable.outreach_vs_served`,
+  `tests/test_reachable_forecast_readers.py`; spec `2026-12-06-reachable-outreach-confound-design.md`
 
 ## Non-goals
 

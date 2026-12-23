@@ -53,14 +53,19 @@ def test_a_runaway_fragment_is_capped() -> None:
     assert len(got) <= finalize.FINALIZE_SITUATION_NOTES_MAX_CHARS + len(" [notes cut]")
 
 
-def test_a_full_prime_block_does_not_push_out_the_last_caution() -> None:
-    """The governor puts Prime's block before the Situation block. Live 2026-12-23 the Situation block ran up to 4,940
-    characters and its last line was the "not live, do not say you see anyone" caution."""
+def test_a_full_prime_block_and_the_longest_brief_keep_the_last_caution(caplog) -> None:
+    """The governor puts Prime's block before Hub's Situation brief, whose last line is the "not live, do not say you see
+    anyone" caution. Live briefs ran up to 6,211 characters in the 14 days to 2026-12-23; Hub never sends more than its cap.
+    Only what Hub appends after the brief may be cut, and the cut is logged (Orion, PR #5769)."""
     from orion.prime.block import BLOCK_CAP
+    from orion.situational.context import _DEFAULT_PROMPT_MAX_CHARS
 
     caution = "- Your last visual read of the room is 40 min ago, not live."
-    notes = "p" * BLOCK_CAP + "\n\n" + "s" * (4950 - len(caution)) + caution
-    assert _ctx(notes)["situation_notes"].endswith(caution)
+    notes = "p" * BLOCK_CAP + "\n\n" + "s" * (_DEFAULT_PROMPT_MAX_CHARS - len(caution)) + caution
+    assert _ctx(notes)["situation_notes"] == notes and "finalize_situation_notes_cut" not in caplog.text
+    got = _ctx(notes + "\n\n" + "o" * 9000)["situation_notes"]
+    assert caution in got and got.endswith("[notes cut]")
+    assert f"finalize_situation_notes_cut chars={len(notes) + 9002}" in caplog.text
 
 
 def test_prompt_shows_the_notes_and_the_claims_check_only_when_there_are_notes() -> None:

@@ -771,6 +771,9 @@ class TemporalNowV1(_Forbid):
     # None: a server built before this field (its cap was NOW_DEFAULT_MAX_ITEMS). No upper bound: a newer server's
     # larger cap must not blank this reader's now.
     max_items: int | None = Field(default=None, ge=1)
+    # How many of the refs the reader sent (``held=``) this read ranked with, so a reader can tell "nothing it holds was in
+    # the window" from "its refs never arrived" (Orion, PR #5769). Left out of the body when no ref arrived.
+    held_used: int | None = Field(default=None, ge=1)
 
 
 def coerce_temporal_now(raw: Any) -> Optional[TemporalNowV1]:

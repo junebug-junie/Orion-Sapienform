@@ -16,6 +16,10 @@ writes it), unless --split gives another moment.
 * waiting at a thought: only after. Nothing recorded it before.
 * turns that did not show Orion every concern Prime held: only after (harness_turn_trace, prime_block_dropped_concerns).
   A turn with no count (no Prime block, a stale one, or an older Hub or governor) is left out, never read as zero.
+* whether what Prime holds reached the now it read: only after. Each thought's note says ``now_refs=<sent>/<used>``; fewer
+  used than sent, "none" (an older orion-durable-runs, or the refs were lost), or no such note (the read failed) is
+  counted as not confirmed.
+* the room Claude's asks left for Prime's block in the consent frame: only after (the consent act's note, ``block room=``).
 
 If the wide Prime displaces as much as before, or is full as often, the extra slots only moved the queue.
 """
@@ -28,6 +32,7 @@ import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from statistics import median
 from typing import Any, Optional, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -36,6 +41,8 @@ from orion.prime.state import CONCERN_OUTCOME_DISPLACED_PREFIX, MAX_CONCERNS  # 
 
 SLOTS_BEFORE = 3
 NOTE_RE = re.compile(r"\bheld=(\d+) waiting=(\d+)\b")
+NOW_REFS_RE = re.compile(r"\bnow_refs=(\d+)/(\d+|none)\b")
+CONSENT_RE = re.compile(r"\bblock room=(\d+) (?:dropped=\d+ concerns=(\d+) cut=\d+|\w+)")
 
 SPLIT_SQL = """
 SELECT min(opened_at) AS at FROM grammar_acts
@@ -66,6 +73,26 @@ FROM (SELECT (run_artifact->>'prime_block_dropped_concerns')::int AS dropped,
       FROM harness_turn_trace WHERE created_at >= %(lo)s AND created_at < %(hi)s) t
 WHERE dropped IS NOT NULL
 """
+CONSENT_SQL = """
+SELECT outcome_note AS note FROM grammar_acts
+WHERE actor = 'prime' AND object_ref LIKE 'claude_tools:consent:%%' AND opened_at >= %(lo)s AND opened_at < %(hi)s
+  AND outcome_note IS NOT NULL
+"""
+
+
+def now_refs(notes: Sequence[str]) -> dict[str, int]:
+    """Finished thoughts that held a concern, and in how many the now used every ref sent. A failed now read leaves no
+    ``now_refs`` in the note: that thought counts too, as not confirmed."""
+    got = [NOW_REFS_RE.search(n) for n in notes if (held := read_note(n)) and held[0]]
+    return {"thoughts": len(got), "confirmed": sum(bool(m) and m[1] == m[2] for m in got)}
+
+
+def consent_room(notes: Sequence[str]) -> dict[str, Any]:
+    """The characters each of Claude's asks left for Prime's block, and how many asks left a concern out."""
+    got = [m for n in notes if (m := CONSENT_RE.search(n or ""))]
+    rooms, left_out = [int(m[1]) for m in got], [int(m[2]) for m in got if m[2] is not None]
+    return {"asks": len(notes), "with_a_block": len(left_out), "room_least": min(rooms, default=None),
+            "room_median": median(rooms) if rooms else None, "left_a_concern_out": sum(n > 0 for n in left_out)}
 
 
 def read_note(note: str) -> Optional[tuple[int, int]]:
@@ -106,7 +133,8 @@ def gather(conn: Any, *, days: float, split: Optional[datetime], now: datetime) 
         held_from=min((r["at"] for r in snaps), default=None))}
     if split:
         hi = min(now, split + timedelta(days=days))
-        noted = [(r["at"], r["snapshot"], got) for r in rows(NOTES_SQL, lo=split, hi=hi) if (got := read_note(r["note"]))]
+        thoughts = rows(NOTES_SQL, lo=split, hi=hi)
+        noted = [(r["at"], r["snapshot"], got) for r in thoughts if (got := read_note(r["note"]))]
         # As many days as the before side has snapshots for, and the same kind of thought.
         first = min((r["at"] for r in snaps), default=None)
         held_hi = min(hi, split + (end - first)) if first else hi
@@ -115,6 +143,8 @@ def gather(conn: Any, *, days: float, split: Optional[datetime], now: datetime) 
                             slots=MAX_CONCERNS, held_from=min((at for at, _ in same), default=None), held_to=held_hi,
                             waiting=[g[1] for _, _, g in noted])
         out["after"]["all_slots_full_every_thought"] = full_share([g[0] for _, _, g in noted], MAX_CONCERNS)
+        out["after"]["now_refs"] = now_refs([r["note"] for r in thoughts])
+        out["after"]["consent_room"] = consent_room([r["note"] for r in rows(CONSENT_SQL, lo=split, hi=hi)])
         out["after"]["turns_with_a_block"] = dict(rows(TURNS_SQL, lo=split, hi=hi)[0])
     return out
 
@@ -138,6 +168,11 @@ def words(out: dict[str, Any]) -> str:
         if turns := s.get("turns_with_a_block"):
             lines.append(f"  turns whose Prime block left a concern out: {turns['short']} of {turns['turns']} (most left out: "
                          f"{turns['most']}); turns with a concern cut short: {turns['cut']}")
+        if refs := s.get("now_refs"):
+            lines.append(f"  what Prime holds reached the now: confirmed in {refs['confirmed']} of {refs['thoughts']} thoughts")
+        if c := s.get("consent_room"):
+            lines.append(f"  Claude's asks: {c['with_a_block']} of {c['asks']} showed a Prime block; room least {c['room_least']}, "
+                         f"median {c['room_median']} characters; {c['left_a_concern_out']} left a concern out")
     return "\n".join(lines)
 
 

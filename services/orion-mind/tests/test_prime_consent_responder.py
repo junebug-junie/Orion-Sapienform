@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -79,7 +80,7 @@ def test_a_parsed_yes_is_orions_answer_and_one_act_opens_and_closes():
     assert ans.act_id == acts[0]["act"]["act_id"]
     assert acts[1]["act"]["outcome"]["value"] == 1.0
     assert acts[0]["correlation_id"] == "room-claude-req-1", "the act shares the Claude turn's request id"
-    assert json.dumps(acts[1]).count("; block absent") == 1, "Prime had no saved state, and the act says so"
+    assert re.search(r"; block room=\d+ absent", json.dumps(acts[1])), "Prime had no saved state, and the act says so"
 
 
 def _ask_with_seven_concerns(req):
@@ -102,8 +103,10 @@ def _ask_with_seven_concerns(req):
 
 
 def test_the_act_note_says_what_primes_block_left_out():
+    from orion.prime.consent import prime_block_room
+
     prompt, act = _ask_with_seven_concerns(_req())
-    assert "block dropped=0 concerns=0 cut=7" in act
+    assert f"block room={prime_block_room(_req())} dropped=0 concerns=0 cut=7" in act
     assert prompt.count("- Holding (") == 7 and len(prompt) <= 4000
 
 

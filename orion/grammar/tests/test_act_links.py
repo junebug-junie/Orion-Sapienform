@@ -600,7 +600,9 @@ def test_experience_cites_v1_and_record_use_support_optional_citing_act_id():
         cited_at=ts,
     )
     assert len(res.uses) == 1
-    assert res.uses[0].citing_ref == f"act:{aid}"
+    # The run's ref survives beside the act (#5591): the field goal verdict and the experience graph match on it.
+    assert res.uses[0].citing_ref == "curiosity_run:r1"
+    assert res.uses[0].citing_act_id == aid
 
     # Code-marked cites (|) preserve their mark even if citing_act_id is passed
     code_res = record_use(
@@ -613,10 +615,22 @@ def test_experience_cites_v1_and_record_use_support_optional_citing_act_id():
         cited_at=ts,
     )
     assert code_res.uses[0].citing_ref == "reverie_question:q1|seed:s1"
+    assert code_res.uses[0].citing_act_id is None
 
     # Rejects invalid citing_act_id
     with pytest.raises(ValidationError):
         ExperienceCitesV1(shown_id="s1", citing_ref="r1", citing_act_id="not_an_act", cites=[])
+
+
+def test_a_citing_act_the_ledger_does_not_hold_writes_no_link():
+    """An urgent curiosity run opens no act, but its caller still computes an id (#5591)."""
+    citing, cited = "act_0123456789abcdef01234567", "act_89abcdef0123456789abcdef"
+    row = {"use_id": "u1", "event_id": f"reading_turn:{cited}", "citing_organ": "curiosity",
+           "citing_ref": "curiosity_run:r1", "citing_act_id": citing,
+           "cited_at": datetime(2026, 12, 20, 8, 0, tzinfo=timezone.utc)}
+    assert derive_cites_links([row], known_act_ids={cited}) == []
+    links = derive_cites_links([row], known_act_ids={cited, citing})
+    assert [(l.from_act_id, l.to_act_id, l.kind) for l in links] == [(citing, cited, "cites")]
 
 
 def test_blind_gate_drop_counts_differential_against_orion_scope_view_predicates():

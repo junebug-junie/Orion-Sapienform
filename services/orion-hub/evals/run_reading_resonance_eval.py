@@ -384,7 +384,9 @@ async def _replay(args: argparse.Namespace, conn: Any, fk: "Falkor", out: Path) 
         print(f"pool={len(pool)} embed_calls={emb.calls} ({time.perf_counter() - t0:.0f}s)")
 
         # ---- 1. similarity diagnosis ----
-        all_raw = [v for _, v in pool] + [v for rd in reads for v in rd["qraw"]]
+        # Production leaves other reads' open threads out of the mean (resonance_retrieval.score_pool).
+        all_raw = ([v for d, v in pool if d.ref_kind != "open_thread" or d.floorless]
+                   + [v for rd in reads for v in rd["qraw"]])
         mu = mean_vector(all_raw)
         C = lambda v: center(v, mu)  # noqa: E731
         diag: dict[str, Any] = {}

@@ -81,6 +81,7 @@ class World(Readers):
         self.agenda: dict = {"raw": None, "failed": None}       # the saved agenda, and why it can not be read
         self.named: dict[str, datetime] = {}                    # the newest record that names a thing
         self.base, self.named_reads = self, 0
+        self.wordless: set[str] = set()                         # refs with no label
 
     def fresh(self) -> "World":
         one = World(cost=self.cost)
@@ -109,6 +110,9 @@ class World(Readers):
         self.seconds += self.cost
         self.base.named_reads += 1
         return {r: at for r in refs if (at := self.named.get(r)) is not None and at > since}
+
+    async def labels(self, refs):
+        return {r: ("memory", f"words of {r}") for r in refs if r not in self.base.wordless}
 
     async def joined(self, a, c):
         return False

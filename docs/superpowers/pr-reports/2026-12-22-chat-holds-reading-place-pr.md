@@ -108,6 +108,7 @@ any click counts as leaving the bottom                1 failed
 the second commit's chat-scroll.js                    3 failed
 the third commit's chat-scroll.js                     3 failed
 page-load threads not followed                        0 failed: the next row to land brings her to the end
+                                                     (PR #5734 makes the list land last: 1 failed)
 ```
 
 ## Docker/build/smoke checks
@@ -174,7 +175,7 @@ None run. No image, compose or dependency change.
   - Not covered by the trap: a scroll setter borrowed from another frame, `reportValidity()`, a second click on a link to the same row, and a page that loads with a row's hash.
 - Finding: page-load threads and the composer's height had no browser check.
   - Fix: one check each.
-  - Evidence: the composer check fails with the rule removed. The page-load check no longer does (see the table above).
+  - Evidence: the composer check fails with the rule removed. The page-load check did not at first, because a later row hid the fault (see the table above). PR #5734 makes the list land last, and it fails again.
 
 ## Restart required
 

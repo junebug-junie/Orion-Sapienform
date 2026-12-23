@@ -224,6 +224,12 @@ def test_the_page_links_the_asset_and_app_js_hands_it_the_frames():
     writes = {p.name: [line.strip() for line in p.read_text(encoding="utf-8").splitlines() if write.search(line)]
               for p in pages if names_chat.search(p.read_text(encoding="utf-8"))}
     assert writes == hers
+    # focus() can move chat too. The files that build chat rows may focus only the two boxes that her own click
+    # on a brief's button opens. app.js is not covered: it focuses dialogs and the composer, outside the thread.
+    builders = ("consult.js", "session-threads.js", "agent-claude-trace.js", "chat-markdown.js", "chat-attachments.js", "draft-revision.js")
+    focuses = [line.strip() for name in builders for line in (HUB / "static" / "js" / name).read_text(encoding="utf-8").splitlines()
+               if re.search(r"\.\s*focus\s*(\?\.)?\s*\(", line)]
+    assert focuses == ["reasonBox.focus();", "noteBox.focus();"]
     # Two ways to move chat that write no scroll at all: a hash that names a row, and reportValidity(). The
     # browser check cannot see every form of them, so no page file may use them. 'chat' names no element, so it
     # moves nothing; Hub opens its first tab for it. Not seen: a location kept in another name first.

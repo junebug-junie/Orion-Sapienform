@@ -33,6 +33,10 @@ It changes no page code and needs no deploy. It does not put PR #5693 on the run
 - The trap's allow-list matches `keepLineInView` only in `consult.js` and `replyToOrionMessage` only in `app.js`, by whole name.
 - A second step-count check presses the real Clear button mid-turn. The next step must start a card that reads "1 step".
 - The text test bans `reportValidity()` and address writes (`location.hash`, `location.href`, `assign`, `replace`) in every page file. The one allowed is `'chat'`, which names no row.
+- Each page now proves its trap works. A page script makes one stray jump of each of ten kinds, and the trap must report each one once.
+- The trap also reports a scroll that the browser calls itself, with no page file on the stack.
+- The page-load check can fail on its own bug again: the thread list now lands last.
+- The files that build chat rows may call `focus()` only on a brief's two answer boxes.
 - The trap is on all three pages the check opens, including the one that loads without `chat-scroll.js`.
 - A new check presses "No, because…" on a brief: the cursor goes to the reason box and chat stays put.
 - The merged report for PR #5693 is corrected where it said more than the tests proved, and gains Firefox and WebKit results.
@@ -82,10 +86,13 @@ pytest tests/test_consult_js.py tests/test_session_threads_js.py tests/test_agen
 
 ```text
 python services/orion-hub/evals/consult_fold_browser.py   (mocked API and socket, nothing live)
-Chromium 161: 108 passed, 0 failed
-Firefox 162:  107 passed, 1 failed
-WebKit 27.2 (Playwright 1.66 image, Linux build, not Safari itself): 107 passed, 1 failed
-The one failure is the same in both. It needs a scrollbar that takes width; theirs does not.
+Chromium 161: 111 passed, 0 failed
+Firefox 162:  110 passed, 1 failed
+WebKit 27.2 (Playwright 1.66 image, Linux build, not Safari itself): 107 passed, 4 failed
+One failure is the same in both. It needs a scrollbar that takes width; theirs does not.
+The other three in WebKit are the trap's self-test: WebKit scrolls after focus() returns, so the trap cannot
+see a focus() jump there. CI runs Chromium only.
+After these two runs only the self-test's wait was made longer; Chromium was run again.
 One earlier Firefox run stopped at a page-load timeout while three browsers ran at once. Alone it finished.
 
 Faults planted in scratch copies, one per run (Chromium):
@@ -97,6 +104,14 @@ location.hash = '#50%'                           0 failed, no page error: the tr
 replyToOrionMessage in a new retro-app.js        3 failed, names retro-app.js
 replyToOrionMessageSoon in app.js scrolls chat   3 failed, names app.js
 any focus() in chat counts (the first rule)      2 failed, names consult.js:584
+
+The same, for the self-test and the page-load check:
+the trap throws halfway                          4 failed, lists the nine kinds it missed
+no trap on the third page                        1 failed, names that page
+the no-page-file rule removed                    3 failed, "called by the browser"
+setTimeout(row.scrollIntoView.bind(row))         3 failed
+page-load threads not followed                   1 failed (0 before this)
+row.focus() after a harness step                 3 failed, and the text test fails
 
 Faults planted for the text test (pytest), one per run, in consult.js:
 reasonBox.reportValidity() / location.hash = row.id / location.href = "#" + row.id    each fails it
@@ -131,6 +146,12 @@ None. No service code changed.
 - Finding (review of those fixes): the ban missed `+=`, `["hash"]` and `?.assign`, and would have failed a harmless variable named `location`.
   - Fix: a tighter pattern.
   - Evidence: nine forms it must catch and six it must leave alone, all as expected.
+- Finding (Orion's second round): nothing proved the trap was installed; it never saw a scroll with no page file on the stack; the page-load check could not fail on its own rule; `focus()` had no text rule.
+  - Fix: all four, as listed in the summary.
+  - Evidence: the planted faults above.
+- Finding (review of those fixes): the self-test had 20 ms of slack on one page and could fail on a slow machine.
+  - Fix: it waits up to 2 s for each report.
+  - Evidence: 111 of 111 after the change.
 
 ## Restart required
 
@@ -141,7 +162,7 @@ No restart required.
 ## Risks / concerns
 
 - Severity: low
-- Concern: the trap sees only code the check runs, and four ways to scroll are outside it (listed above).
+- Concern: the trap sees only code the check runs, and four ways to scroll are outside it (listed above). In WebKit it also cannot see `focus()`.
 - Mitigation: the text test from PR #5693 still bans direct scroll writes in the page files that name the thread, and now `reportValidity()` and address writes in every page file.
 - Issues opened: issue #5726 (closed by this), issue #5727 (live proof for PR #5693, still open).
 

@@ -3,10 +3,10 @@
   "metric_count": 770,
   "_last_change": {
     "change_count": 2,
-    "high_severity_count": 0,
+    "high_severity_count": 2,
     "changes": [
-      "medium added metric://coupling/orion-field-digester/whole_body_structure#body_coupling",
-      "medium added metric://coupling/orion-field-digester/whole_body_structure#body_mind_coupling"
+      "high   routing_changed metric://bus_channel/orion-actions/orion:cortex:request (all_producers: \u2026ns', 'orion-graph-compression', 'orion-hub', 'orion\u2026 -> \u2026ns', 'orion-hub', 'orion\u2026)",
+      "high   routing_changed metric://bus_channel/orion-cortex-orch/orion:cortex:result* (declared_consumers: \u2026ns', 'orion-graph-compression', 'orion-hub'] -> \u2026ns', 'orion-hub'])"
     ]
   },
   "definitions": {
@@ -318,7 +318,6 @@
         "orion-cortex-gateway",
         "orion-dream",
         "orion-durable-runs",
-        "orion-graph-compression",
         "orion-hub",
         "orion-memory-consolidation"
       ],
@@ -1169,7 +1168,6 @@
         "orion-cortex-gateway",
         "orion-dream",
         "orion-durable-runs",
-        "orion-graph-compression",
         "orion-hub"
       ],
       "notes": "kind=result stability=experimental",

@@ -1,5 +1,3 @@
-import logging
-
 import pytest
 import asyncio
 from unittest.mock import MagicMock, AsyncMock, patch
@@ -11,8 +9,6 @@ def _make_worker(enable=True):
         s.enable_compression_runtime = enable
         s.compression_batch_size = 5
         s.compression_poll_interval_sec = 0.01
-        s.compression_max_tokens_per_summary = 200
-        s.compression_llm_budget_per_tick = 5000
         s.compression_max_age_sec = 86400
         s.compression_policy_path = "config/compression_policy.v1.yaml"
         s.rdf_store_query_url = "http://fuseki/query"
@@ -22,9 +18,6 @@ def _make_worker(enable=True):
         s.rdf_store_timeout_sec = 5.0
         s.graph_compression_substrate_falkor_enabled = False
         s.graph_compression_episodic_falkor_enabled = False
-        s.cortex_request_channel = "orion:cortex:request"
-        s.cortex_result_prefix = "orion:cortex:result"
-        s.compression_llm_timeout_sec = 120.0
         s.channel_graph_compression_events = "orion:graph:compression:events"
         s.service_name = "orion-graph-compression"
         s.service_version = "0.1.0"
@@ -42,18 +35,6 @@ def test_worker_disabled_skips_tick():
     worker, store, bus = _make_worker(enable=False)
     worker._tick()
     store.drain_stale_queue.assert_not_called()
-
-
-def test_a_resting_model_host_leaves_the_queue_for_the_wake():
-    """A region summarised during a rest would keep its structural stand-in for good."""
-    worker, store, bus = _make_worker(enable=True)
-    worker._rest = MagicMock(refresh_sync=lambda: frozenset({"circe"}))
-    worker._tick()
-    store.drain_stale_queue.assert_not_called()
-    store.drain_stale_queue.return_value = []
-    worker._rest = MagicMock(refresh_sync=lambda: frozenset({"hecate"}))
-    worker._tick()
-    store.drain_stale_queue.assert_called_once()
 
 
 def test_worker_empty_federators_no_crash():
@@ -74,24 +55,28 @@ def test_worker_empty_federators_no_crash():
         store.delete_stale_queue_items.assert_called_once_with([1])
 
 
-def test_worker_budget_gate_halts_mid_batch():
-    """If LLM token budget is 0, no summarization occurs but regions are still processed structurally."""
+def test_a_region_is_written_with_the_structural_line_and_no_bus_request():
+    """With a bus and a running loop, the tick still asks no model."""
     worker, store, bus = _make_worker(enable=True)
-    worker._settings.compression_llm_budget_per_tick = 0
-
+    worker._loop = object()
     store.drain_stale_queue.return_value = [
         {"id": 1, "region_id": None, "scope": "episodic", "reason": "test", "priority": 0}
     ]
+    triples = [("http://x/A", "http://rel", "http://x/B"), ("http://x/B", "http://rel", "http://x/C")]
 
-    # Federator returns some triples
-    fake_triples = [("http://A", "http://rel", "http://B"), ("http://B", "http://rel", "http://C")]
-
-    with patch("app.worker.EpisodicFederator") as mock_ep:
-        mock_ep.return_value.fetch.return_value = fake_triples
+    with patch("app.worker.EpisodicFederator") as mock_ep, \
+         patch("app.writer.CompressionWriter") as mock_writer, \
+         patch.object(worker, "_emit_events"):
+        mock_ep.return_value.fetch.return_value = triples
+        mock_writer.return_value.write.return_value = True
 
         worker._tick()
-        # Should have processed without calling LLM (structural fallback used)
-        store.upsert_artifact.assert_called()
+
+    region = mock_writer.return_value.write.call_args.args[0]
+    assert region.summary == "[structural] episodic community cluster: 3 nodes. Sample: A, B, C."
+    assert region.summary_kind == "structural"
+    assert store.upsert_artifact.call_args.kwargs["summary_kind"] == "structural"
+    bus.rpc_request.assert_not_called()
 
 
 def test_substrate_scope_labels_clusters_hotspot_not_contradiction():
@@ -221,56 +206,3 @@ def test_falkor_federators_unioned_with_sparql_when_flags_on():
         assert captured["triples"] >= set(sparql_triples)
         assert captured["triples"] >= set(falkor_triples)
         store.upsert_artifact.assert_called()
-
-
-def test_all_structural_after_an_llm_attempt_is_warned(caplog):
-    """A tick that asked cortex and stored only structural rows must say so.
-
-    Budget zero is not this case: no attempt was made, so structural is expected.
-    """
-    worker, store, bus = _make_worker(enable=True)
-    worker._loop = object()
-    store.drain_stale_queue.return_value = [
-        {"id": 1, "region_id": None, "scope": "episodic", "reason": "test", "priority": 0}
-    ]
-    triangle = [
-        ("http://A", "http://rel", "http://B"),
-        ("http://B", "http://rel", "http://C"),
-        ("http://C", "http://rel", "http://A"),
-    ]
-
-    def _structural(*_args, **_kwargs):
-        return ("[structural] episodic community cluster: 3 nodes.", "structural")
-
-    with patch("app.worker.EpisodicFederator") as mock_ep, \
-         patch("app.writer.CompressionWriter") as mock_writer, \
-         patch.object(worker, "_summarize_community", side_effect=_structural):
-        mock_ep.return_value.fetch.return_value = triangle
-        mock_writer.return_value.write.return_value = True
-        with caplog.at_level(logging.INFO, logger="orion.graph-compression.worker"):
-            worker._tick()
-
-    assert "compression_summaries_all_structural" in caplog.text
-    assert "summary_kind=structural" in caplog.text
-
-
-def test_budget_zero_structural_is_not_an_llm_failure_warning(caplog):
-    worker, store, bus = _make_worker(enable=True)
-    worker._settings.compression_llm_budget_per_tick = 0
-    worker._loop = object()
-    store.drain_stale_queue.return_value = [
-        {"id": 1, "region_id": None, "scope": "episodic", "reason": "test", "priority": 0}
-    ]
-    triangle = [
-        ("http://A", "http://rel", "http://B"),
-        ("http://B", "http://rel", "http://C"),
-        ("http://C", "http://rel", "http://A"),
-    ]
-    with patch("app.worker.EpisodicFederator") as mock_ep, \
-         patch("app.writer.CompressionWriter") as mock_writer:
-        mock_ep.return_value.fetch.return_value = triangle
-        mock_writer.return_value.write.return_value = True
-        with caplog.at_level(logging.WARNING, logger="orion.graph-compression.worker"):
-            worker._tick()
-
-    assert "compression_summaries_all_structural" not in caplog.text

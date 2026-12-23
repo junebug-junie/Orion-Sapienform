@@ -1,6 +1,6 @@
 # orion-graph-compression
 
-Offline service that federates Fuseki graph data, clusters it with Leiden community detection, summarizes regions through the cortex verb `graph_compression_summarize`, and writes cached `CompressionRegionV1` artifacts to `orion:compressions` for downstream recall.
+Offline service that federates Fuseki graph data, clusters it with Leiden community detection, describes each region in one structural line (counts and sample node names, no model), and writes cached `CompressionRegionV1` artifacts to `orion:compressions` for downstream recall.
 
 ## Architecture
 
@@ -41,7 +41,7 @@ stale_listener.py   ──► stale_queue (Postgres)
                          │
                  region_builder.py
                          │
-                  summarizer.py (cortex verb, structural fallback)
+                  summarizer.py (one structural line, no model)
                          │
                     writer.py
                          │
@@ -160,11 +160,6 @@ the mechanism that exists if/when it's flipped on.
 | `ENABLE_COMPRESSION_RUNTIME` | `true` | Gate to disable worker entirely |
 | `COMPRESSION_POLL_INTERVAL_SEC` | `300` | Worker poll interval |
 | `COMPRESSION_BATCH_SIZE` | `10` | Stale queue drain batch size |
-| `COMPRESSION_LLM_BUDGET_PER_TICK` | `5000` | Token budget per tick for cortex summaries |
-| `CORTEX_REQUEST_CHANNEL` | `orion:cortex:request` | Where the summarizer publishes `graph_compression_summarize` |
-| `CORTEX_RESULT_PREFIX` | `orion:cortex:result` | Reply channel prefix (`<prefix>:<correlation id>`) |
-| `COMPRESSION_LLM_TIMEOUT_SEC` | `120` | How long one summary waits for cortex |
-| `ENABLE_LLM_SUMMARIES` | `true` | Off: every region gets a structural summary |
 | `POSTGRES_URI` | — | Postgres for artifact index + stale queue |
 | `RDF_STORE_QUERY_URL` | — | Fuseki SPARQL query endpoint |
 | `RDF_STORE_UPDATE_URL` | — | Fuseki SPARQL update endpoint |
@@ -196,9 +191,5 @@ PYTHONPATH=services/orion-graph-compression:. pytest services/orion-graph-compre
 ## Postgres Tables
 
 - `stale_queue` — work queue; rows drain per tick and are deleted after processing
-- `compression_artifacts` — idempotent artifact index (region_id PK, ON CONFLICT upsert)
+- `compression_artifacts` — idempotent artifact index (region_id PK, ON CONFLICT upsert). `summary_kind` is always `structural`; model-written summaries were retired 2026-12-23 (issue #4650)
 - `compression_jobs` — optional job audit log
-
-## Rest mode
-
-While circe rests, the tick is skipped and the stale queue waits, so no region keeps a structural stand-in summary. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.

@@ -218,6 +218,21 @@ A reviewer read the commit that names take-on sources in the guard and restarts 
 - Finding: the Feeling and Understanding designs still waited for 2026-12-b to close.
   - Fix: they name 2026-12-c. Issue #5637 says the same in its text and still needs a note after the merge.
 
+## Orion's first review (session thread 051e9c09ee26)
+
+Ten questions. Two led to a change here, four tickets were filed, and the rest are answered on the pull request.
+
+- Question 3: a stored reply named its concern but not the win. It now does: `orion_letter_input.about_ref` holds `attention_win:<win id>`, and Orion can read it.
+  - Evidence: `test_next_letter_stores_the_reply_once_and_answers_with_the_row_as_proof`, and the join read as `orion_readonly` in `tests/test_attention_win_carry_grants_sql.py` on Postgres 15.
+- Question 8: the rollback step was described, not scripted. Now: `scripts/prime_state_to_plain.py --attention-wins-only --apply`.
+  - Evidence: two tests, and a rehearsal on a real throwaway Redis. The code on main refused the record before the script and loaded it after, with the other take-on still there.
+- Not fixed here: a reply made without looking anything up is not marked as such (issue #5779), what offers wins after the test (issue #5780), a report split for wins that fell while a carry was open (issue #5781), and the live proofs (issue #5782).
+- A reviewer read this last commit. No bug. One note: after a rollback and a new deploy, an unsettled win that was already carried could be taken on once more. Its stored reply would not be doubled.
+
+Tests after this change: `test_intention_order.py` 66 passed, grants test with orion/orion_day 222 passed on Postgres 15, `test_prime_state_to_plain.py` 4 passed. The full suites are left to CI. CI was green on the commit before it (7c32d32).
+
+**How long the test will take.** The first test counted at least 10 wins in its first 5 days, so about 2 to 4 a day. At that rate 166 wins take 44 to 84 days, and the 45-day limit will probably end it first, in early February 2027. It may then hold only about 90 wins, and would find a true rise of 20 points about half the time (81% with 166). That was already so for 2026-12-b. The restart costs about 5 days.
+
 ## Open pull requests that touch the same files
 
 Whichever merges second has to merge main again. Checked on 2026-12-23.
@@ -256,8 +271,8 @@ Do not add the read grant's file to `GRANT_FILES` in `scripts/check_orion_readon
 
 - Severity: medium
 - Concern: rolling orion-mind back while `orion:prime:intentions` names an attention win. The older image cannot read the record, starts empty, and overwrites it. Open take-ons of every source then lose their delivery.
-- Mitigation: with orion-mind stopped, remove those entries first. It is in `services/orion-mind/README.md`.
+- Mitigation: with orion-mind stopped, run `scripts/prime_state_to_plain.py --redis-url <url> --attention-wins-only --apply` first. It is in `services/orion-mind/README.md`.
 
 - Severity: owed
 - Concern: two live proofs. A real win taken on, carried, stored and graded 1. Then the next letter citing it, with `used_by_letter_date` set.
-- Mitigation: check both after the deploy (acceptance checks 2 and 3 of the design).
+- Mitigation: check both after the deploy (acceptance checks 2 and 3 of the design). The list is issue #5782.

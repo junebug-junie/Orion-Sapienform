@@ -1,0 +1,79 @@
+"""The open-set face eval (evals/face_model_trial/open_set.py), on made-up vectors with a known answer."""
+from __future__ import annotations
+
+import importlib.util
+import math
+from pathlib import Path
+
+import numpy as np
+
+_PATH = Path(__file__).resolve().parents[1] / "evals" / "face_model_trial" / "open_set.py"
+_spec = importlib.util.spec_from_file_location("face_open_set_eval", _PATH)
+ev = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(ev)
+
+
+def _visits(facenet, person, cluster, day):
+    x = np.array(facenet, float)
+    x /= np.linalg.norm(x, axis=1, keepdims=True)
+    return ev.Visits(np.array(person), np.array(cluster), np.array(day), {c: x for c in ev.CLUES})
+
+
+def test_known_visit_matches_own_album_and_stranger_score_hides_it() -> None:
+    v = _visits([[1, 0], [1, 0.1], [0, 1]], [0, 0, 1], ["a", "b", "c"], ["d1", "d2", "d3"])
+    known, strangers = ev.scores(v, "facenet")
+    assert [(k.person, k.right) for k in known] == [(0, True), (0, True)]   # person 1 has no other visit
+    assert known[0].score > 0.99
+    assert max(s.score for s in strangers) < 0.2                            # own album never counted
+
+
+def test_same_day_and_same_cluster_pairs_are_not_evidence() -> None:
+    same_day = _visits([[1, 0], [1, 0], [0, 1]], [0, 0, 1], ["a", "b", "c"], ["d1", "d1", "d2"])
+    same_cluster = _visits([[1, 0], [1, 0], [0, 1]], [0, 0, 1], ["a", "a", "c"], ["d1", "d2", "d3"])
+    assert ev.scores(same_day, "facenet")[0] == []
+    assert ev.scores(same_cluster, "facenet")[0] == []
+
+
+def test_bar_keeps_strangers_named_at_or_below_the_rate() -> None:
+    s = [i / 100 for i in range(100)]
+    for rate in (0.0, 0.01, 0.05, 0.1):
+        assert sum(x > ev.bar_at(s, rate) for x in s) <= rate * len(s)
+    assert ev.bar_at([], 0.05) == math.inf                                  # no strangers seen: name nobody
+
+
+def test_crossfit_shows_a_lookalike_the_in_sample_bar_hides() -> None:
+    """Person 9 scores high as a stranger. One bar for everyone is set on person 9 too and hides it."""
+    strangers = [ev.Stranger(0.1, p) for p in range(5)] + [ev.Stranger(0.9, 9)]
+    known = [ev.Known(0.8, True, 0), ev.Known(0.95, False, 1)]
+    assert ev.tally(known, strangers, 0.0, crossfit=False)["strangers_named"] == 0
+    fair = ev.tally(known, strangers, 0.0, crossfit=True)
+    assert fair["strangers_named"] == 1 and fair["people_named_as_stranger"] == 1
+    assert (fair["right"], fair["wrong"]) == (0, 1)
+
+
+def test_build_visits_keeps_only_visits_every_clue_can_be_scored_on() -> None:
+    meta = [{"p": 0, "ind": "a", "day": "d1"}, {"p": 0, "ind": "a", "day": "d1"},
+            {"p": 1, "ind": None, "day": "d1"}, {"p": 2, "ind": None, "day": "d1"}]
+    nan = [np.nan, np.nan]
+    face = np.array([[2.0, 0], nan, nan, [0, 3.0]])
+    body = np.array([[1.0, 0], [0, 1.0], [1.0, 0], [1.0, 0]])
+    v = ev.build_visits(meta, face, face, body)
+    assert v.person.tolist() == [0, 2]
+    assert np.allclose(np.linalg.norm(v.vecs["body"], axis=1), 1)
+    assert np.allclose(v.vecs["body"][0], [math.sqrt(0.5)] * 2)              # body: both crops of the visit
+    assert v.vecs["facenet"][0].tolist() == [1, 0]                          # face: only the crop with a face
+
+
+def test_better_clue_wins_end_to_end() -> None:
+    rng = np.random.RandomState(0)
+    centre = rng.normal(size=(8, 32))
+    person = np.repeat(np.arange(8), 6)
+    sharp = centre[person] + 0.3 * rng.normal(size=(48, 32))
+    noise = rng.normal(size=(48, 32))
+    unit = lambda x: x / np.linalg.norm(x, axis=1, keepdims=True)  # noqa: E731
+    v = ev.Visits(person, np.array([f"c{i}" for i in range(48)]), np.array([f"d{i}" for i in range(48)]),
+                  {"facenet": unit(noise), "adaface": unit(sharp), "body": unit(noise)})
+    clues = ev.report(v, rounds=50)["clues"]
+    assert clues["adaface"]["right_person_first"] == 48
+    assert clues["adaface"]["crossfit"]["0.05"]["right"] > 40
+    assert clues["facenet"]["crossfit"]["0.05"]["right"] < 10

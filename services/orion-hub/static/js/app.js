@@ -3802,7 +3802,10 @@ document.addEventListener("DOMContentLoaded", () => {
     );
     chatMessageExpandModalBody.innerHTML = '';
     // Clone so the live transcript nodes keep their own listeners and position.
-    nodes.forEach((node) => chatMessageExpandModalBody.appendChild(node.cloneNode(true)));
+    // A function builds a fresh node, for content whose own listeners must work here.
+    nodes.forEach((node) => chatMessageExpandModalBody.appendChild(
+      typeof node === 'function' ? node() : node.cloneNode(true),
+    ));
     chatMessageExpandModalRoot.classList.remove('hidden');
     chatMessageExpandModalRoot.setAttribute('aria-hidden', 'false');
     syncDebugModalScrollLock();
@@ -6900,6 +6903,7 @@ document.addEventListener("DOMContentLoaded", () => {
           turnId: m.correlation_id || m.message_id,
           mode: 'orion',
           unsolicited: true,
+          attachments: m.attachments || null,
         });
         bubble = conversationDiv.lastElementChild;
       }
@@ -7988,11 +7992,12 @@ document.addEventListener("DOMContentLoaded", () => {
     const img = document.getElementById('imageLightboxImg');
     const caption = document.getElementById('imageLightboxCaption');
     if (!box || !img || !ref) return;
-    img.src = `${ATTACHMENT_ENDPOINT}/${ref.sha256}`;
+    img.src = ref.src || `${ATTACHMENT_ENDPOINT}/${ref.sha256}`;
     img.alt = ref.filename || 'attachment';
     if (caption) {
       const dims = ref.width && ref.height ? `${ref.width}x${ref.height}` : '';
-      const size = window.ChatAttachments ? window.ChatAttachments.formatBytes(ref.bytes) : `${ref.bytes} B`;
+      const size = !ref.bytes ? ''
+        : (window.ChatAttachments ? window.ChatAttachments.formatBytes(ref.bytes) : `${ref.bytes} B`);
       caption.textContent = [ref.filename, dims, size].filter(Boolean).join(' · ');
     }
     box.classList.remove('hidden');
@@ -8016,7 +8021,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const strip = document.createElement('div');
     strip.className = 'om-msg-attachments';
     refs.forEach((ref) => {
-      if (!ref || !ref.sha256) return;
+      // Orion's own pictures live in another store; orion-picture.js draws them.
+      if (!ref || !ref.sha256 || ref.origin === 'daydream') return;
       const thumb = document.createElement('img');
       thumb.className = 'om-msg-thumb';
       thumb.src = `${ATTACHMENT_ENDPOINT}/${ref.sha256}`;
@@ -8252,6 +8258,11 @@ document.addEventListener("DOMContentLoaded", () => {
     const attachmentStrip = buildMessageAttachmentStrip(meta);
     if (attachmentStrip) div.appendChild(attachmentStrip);
     if (!workflowOnlyTurn) div.appendChild(body);
+    const orionPicture = sender === 'Orion' && window.OrionPicture
+      ? window.OrionPicture.buildFigures(meta, openImageLightbox) : null;
+    if (orionPicture) div.appendChild(orionPicture);
+    // No click there: the picture is already large, and the lightbox opens behind that window.
+    const expandedPicture = orionPicture ? () => window.OrionPicture.buildFigures(meta) : null;
     const prov = meta.outreachProvenance || meta.outreach_provenance || null;
     if (prov && typeof prov === 'object' && (prov.prompt_text || prov.promptText)) {
       const details = document.createElement('details');
@@ -8286,7 +8297,7 @@ document.addEventListener("DOMContentLoaded", () => {
         // header is not (the modal has its own title), and neither are the
         // trace/feedback action rows -- cloned buttons would be dead controls.
         expandBtn.addEventListener('click', () =>
-          openChatMessageExpandModal(sender, [attachmentStrip, body], displayText),
+          openChatMessageExpandModal(sender, [attachmentStrip, body, expandedPicture], displayText),
         );
         msgActions.appendChild(expandBtn);
       }
@@ -11913,6 +11924,7 @@ document.addEventListener("DOMContentLoaded", () => {
                 mode: d.mode || 'orion',
                 unsolicited: true,
                 outreachProvenance: d.outreach_provenance || null,
+                attachments: d.attachments || null,
               });
             }
             return;

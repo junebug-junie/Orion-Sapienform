@@ -48,8 +48,9 @@ so the extra columns fall back to the paired path and the line still says ok.
 --grants skips that sweep and prints only a relation the role can read that no grant file names.
 Neither line is a failure.
 An orion_scope view orion_readonly cannot select does not count as showing its columns, and it fails the gate.
-Three live views are pinned by shape, not only by presence: bus_fallback_log_meta, personality_choice, and
-vision_naming_answer (its columns, vision cards only, no answer_detail or image ref; PR #5586).
+Four live views are pinned by shape, not only by presence: bus_fallback_log_meta, personality_choice,
+vision_naming_answer (its columns, vision cards only, no answer_detail or image ref; PR #5586), and
+reading_comparison (its whole definition, by hash; PR #5799).
 --line on a run that finishes (exit 0 or 1) always carries hidden=<n> uncovered=<n> retried=<n> assessed=<n>,
 on ok and on failed.
 A failed line names every finding kind (kinds=a,b), so a naming_view finding shows even when it is not first.
@@ -396,6 +397,14 @@ NAMING_VIEW_SQL = (
     "THEN 'non-vision rows' "
     "ELSE 'ok' END"
 )
+# How Orion's readings are compared with their beliefs (issue #5752). The columns under it hold article text and a
+# judgment's words, and a same-named column could be rebuilt to show them, so the whole definition is pinned (Orion's
+# review of PR #5799). A test builds the view from its grant file and compares: change the file, then this hash. A new
+# major Postgres version can print the same view another way; the hash is then taken again.
+READING_VIEW = "orion_scope.reading_comparison"
+READING_VIEW_MD5 = "2d38f3e4d3d0f50e3e414b4a4c51434c"
+READING_VIEW_SQL = (f"SELECT CASE WHEN md5(pg_get_viewdef('{READING_VIEW}'::regclass, true)) = '{READING_VIEW_MD5}' "
+                    "THEN 'ok' ELSE 'definition' END")
 # Marks hidden until a stored closing time (issue #5155): (relation never readable, the view that opens, its window).
 # One entry per table and column, so a harmless column of the same name elsewhere is not caught.
 BLIND_WINDOWS = (("public.experience_shown_shuffle.shuffled", "orion_scope.experience_shown_shuffle", "now_shuffle"),)
@@ -850,7 +859,8 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
     # Each pinned view reads on its own guard (Orion's review of PR #5586, question 1). A statement that
     # fails here is that view's finding, so a slow personality_choice read (issue #5584) no longer
     # ends the run as db_unreadable before the naming view is checked.
-    for kind, view, sql in (("choice_view", CHOICE_VIEW, CHOICE_VIEW_SQL), ("naming_view", NAMING_VIEW, NAMING_VIEW_SQL)):
+    for kind, view, sql in (("choice_view", CHOICE_VIEW, CHOICE_VIEW_SQL), ("naming_view", NAMING_VIEW, NAMING_VIEW_SQL),
+                            ("reading_view", READING_VIEW, READING_VIEW_SQL)):
         if view not in readable:
             continue
         try:

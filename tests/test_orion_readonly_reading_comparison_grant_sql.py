@@ -1,6 +1,7 @@
 """Orion can see how their readings are compared with their beliefs: times, counts and coverage, never the words."""
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import re
@@ -32,6 +33,13 @@ def test_the_view_reads_only_the_named_fields() -> None:
     assert set(re.findall(r"#>>? '\{([\w,]+)\}'", select)) == {
         "brief,packet,candidates", "brief,retrieval_basis,open_threads", "judgment,citations",
         "judgment,bears_on_prior", "judgment,strained_prior_id", "judgment,confidence"}
+
+
+def _gate():
+    spec = importlib.util.spec_from_file_location("blind_live", REPO / "scripts/check_orion_readonly_blind_live.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def test_against_the_real_table() -> None:
@@ -84,6 +92,18 @@ def test_against_the_real_table() -> None:
                 (offered, *coverage, False, "none", ["quote_not_in_read"], *(5 * [None])),
                 (offered, *coverage, *(8 * [None])),
                 ({"dream": 1}, *(13 * [None]))]
+            # The live check pins this definition: same names and types, but one column now shows the judgment's words.
+            cur.execute("RESET ROLE")
+            pin = _gate().READING_VIEW_SQL
+            cur.execute(pin)
+            assert cur.fetchone() == ("ok",)
+            leaky = grant.replace("a.verdict->>'decision' AS decision", "r.result_json #>> '{judgment,connection}' AS decision")
+            assert leaky != grant
+            cur.execute(leaky)
+            cur.execute("SELECT decision FROM orion_scope.reading_comparison WHERE seed_id = '1'")
+            assert cur.fetchone() == ("SECRET",)
+            cur.execute(pin)
+            assert cur.fetchone() == ("definition",)
     finally:
         conn.rollback()
         conn.close()

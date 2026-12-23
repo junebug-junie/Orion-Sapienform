@@ -21,27 +21,29 @@ This finishes the reading-comparison work that came out of the causal geometry f
 
 ## What this changes
 
-The live check now reports a missing grant if Orion loses access to `orion_scope.reading_comparison`. It runs on deploys and every two hours. It only reports: it does not stop a deploy.
+The live check now reports a missing grant if Orion loses access to `orion_scope.reading_comparison`. It also reports if the view is rebuilt in any other form, for example to show article text. It runs on deploys and every two hours. It only reports: it does not stop a deploy.
 
 ## What this does not do
 
-It changes no access and no view. It does not touch the Hub's own access, which a different check covers. It does not check that the view keeps the same columns.
-
+It changes no access and no view. It does not touch the Hub's own access, which a different check covers.
 ## Summary
 
 - Added `scripts/sql/2026-12-23_grant_orion_readonly_reading_comparison.sql` to `GRANT_FILES` in `scripts/check_orion_readonly_blind_live.py`.
 - Added it to the test that removes each relation in turn and expects `grant_missing`. The test had dates in its name; it is now `test_applied_grant_files_are_checked_forward`.
+- Added a `reading_view` finding: the live view's whole definition is compared by hash with the one its file makes (Orion's review, round 1). A test on a real Postgres rebuilds the view with the same column names but the judgment's words in one of them, and the check catches it.
 - The SQL file's header comment now says it is applied. No SQL statement changed.
 
 ## Outcome moved
 
-A dropped or revoked view is now reported as `grant_missing`.
+A dropped or revoked view is now reported as `grant_missing`, and a changed one as `reading_view`.
 
 ## Files changed
 
 - `scripts/check_orion_readonly_blind_live.py`
 - `scripts/sql/2026-12-23_grant_orion_readonly_reading_comparison.sql` (comment only)
 - `tests/test_orion_readonly_blind_and_sky_sources_sql.py`
+- `tests/test_orion_readonly_reading_comparison_grant_sql.py`
+- `tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py` (its fake reader answers the new query)
 - `docs/superpowers/pr-reports/2026-12-23-reading-comparison-grant-check-pr.md`
 
 ## Schema / bus / API changes
@@ -57,8 +59,10 @@ None.
 ```text
 python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_blind_and_sky_sources_sql.py \
   tests/test_apply_orion_readonly_grant.py tests/test_orion_readonly_reading_comparison_grant_sql.py \
+  tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py \
+  tests/test_orion_readonly_personality_choice_grant_sql.py \
   tests/test_orion_readonly_blind_between_deploys.py tests/test_session_start_readonly_grants.py
-47 passed, 4 skipped (the 4 need a throwaway Postgres; CI runs them)
+66 passed (with BLIND_ARM_GUARD_TEST_POSTGRES_URI set to a throwaway Postgres 15)
 ```
 
 ## Evals run
@@ -70,6 +74,9 @@ None apply. This is a fixed database access check.
 ```text
 The changed check, run read-only against the live database from this branch:
 ok orion_readonly: no arm column or arm key readable, no default grant, every grant written down (213 JSON columns, 229924 rows read)
+exit 0
+After the definition check was added:
+ok columns=213 rows_read=230743 hidden=65 uncovered=4 retried=2 assessed=3
 exit 0
 ```
 
@@ -83,4 +90,5 @@ No restart required.
 
 ## Risks / concerns
 
+- Severity: Low. The hash depends on how Postgres prints a view. Live and CI both run version 15. After a major upgrade the check would report `reading_view` until the hash is taken again.
 - Severity: Low. The post-pull check runs the copy on main, so nothing changes until this is merged and pulled.

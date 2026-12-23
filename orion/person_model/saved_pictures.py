@@ -1,6 +1,6 @@
 """What "everything saved of" one crop, one individual or one person means (issue #5753).
 
-One set of SQL for both sides of a delete: orion-hub counts with it before Juniper confirms, and
+One set of SQL for both sides of a delete: orion-hub counts with it before the operator confirms, and
 orion-sql-writer deletes with it. If the two disagreed, the confirm step would lie.
 
 - crop: that one row of vision_crop_observation.

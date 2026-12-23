@@ -54,6 +54,8 @@ before (3 slots, 14.0 days, 2026-12-09T04:20 to 2026-12-23T04:20)
 after: no thought from a 7-slot Prime is stored yet
 ```
 
+In all 288 turns with a Prime block that Hub's log still holds, the block was at its 600-character limit, and in 253 it dropped lines. The state of 2026-12-23 with 3 concerns needs about 1370 to 1750 characters; 7 concerns of usual length need about 2500. So at 1600 I expect all 7 to show, nearly always with their words cut short, and `prime_block_dropped_concerns` to be 0 on most turns. UNVERIFIED until it is live.
+
 If Prime is full as often, or pushes out as many, the extra slots only moved the queue.
 
 ## Current architecture
@@ -77,7 +79,7 @@ Prime (`services/orion-mind`) keeps its state in Redis. Hub, the harness governo
 
 ## Schema / bus / API changes
 
-- Added: `prime_block_dropped_lines`, `prime_block_dropped_concerns`, `prime_block_cut_concerns` on `HarnessRunRequestV1` and `HarnessRunV1`. Empty means unknown, never zero.
+- Added: `prime_block_dropped_lines`, `prime_block_dropped_concerns`, `prime_block_cut_concerns` on `HarnessRunRequestV1` and `HarnessRunV1`. Null or missing means unknown (no block, a stale one, or an older service), never zero. `scripts/prime_slot_census.py` reads them.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: `PrimeConcernsViewV1.concerns` may hold 7.
@@ -140,6 +142,18 @@ A subagent reviewed the first commit by hand (the review skill was not available
   - Fix: corrected.
   - Evidence: the diff.
 - Not changed: `orion-room-companion` tells Claude "at most 600 characters" until it is rebuilt, which the same pull does. Nothing breaks.
+
+Orion's first review (7 questions, 2026-12-23):
+
+- Finding: the census compared different sets of thoughts. 142 of the 174 finished thoughts since 2026-12-16 have a snapshot; the "after" side counted every finished thought.
+  - Fix: both sides count only thoughts with a snapshot, over the same number of days. The share over every thought is printed beside it.
+  - Evidence: `test_the_after_share_counts_the_same_kind_of_thought_over_as_many_days_as_before`.
+- Finding: nothing read the three new counts.
+  - Fix: the census prints how many turns left a concern out.
+  - Evidence: `test_the_after_side_says_how_often_a_turn_did_not_show_every_concern`.
+- Finding: a list of held refs over the limit was cut in silence.
+  - Fix: orion-durable-runs logs `temporal_self_now_held_cut`.
+  - Evidence: the 25-ref case in `test_held_refs_bring_a_concerns_reading_from_before_the_window_first_and_mark_it`.
 
 ## Restart required
 

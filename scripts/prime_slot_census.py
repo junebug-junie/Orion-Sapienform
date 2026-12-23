@@ -10,7 +10,12 @@ writes it), unless --split gives another moment.
 * thoughts with every slot full, both as the thought began and only for thoughts that finished. Before: the
   working_context_snapshot stored as the thought began held 3 concerns; that table began 2026-12-16, and the number of days it
   really covers is printed. After: held=7 in the thought's note, because the snapshot stays at 3 (issue #5155).
+  Both sides count only thoughts that have such a snapshot (a thought that never read its now has none), and the after
+  side stops after as many days as the before side has records for. The share over every finished thought is printed beside
+  it: if the two differ much, which thoughts are counted matters.
 * waiting at a thought: only after. Nothing recorded it before.
+* turns that did not show Orion every concern Prime held: only after (harness_turn_trace, prime_block_dropped_concerns).
+  A turn with no count (no Prime block, a stale one, or an older Hub or governor) is left out, never read as zero.
 
 If the wide Prime displaces as much as before, or is full as often, the extra slots only moved the queue.
 """
@@ -47,9 +52,19 @@ WHERE s.reason LIKE 'prime_thought:%%' AND s.concerns_read AND s.at >= %(lo)s AN
   AND a.outcome_note ~ 'concerns \\+[0-9]+ -[0-9]+ kept'
 """
 NOTES_SQL = """
-SELECT opened_at AS at, outcome_note AS note FROM grammar_acts
-WHERE actor = 'prime' AND object_ref LIKE 'prime_thought:%%' AND opened_at >= %(lo)s AND opened_at < %(hi)s
-  AND outcome_note IS NOT NULL
+SELECT a.opened_at AS at, a.outcome_note AS note, EXISTS (
+  SELECT 1 FROM working_context_snapshot s WHERE s.reason = a.object_ref AND s.concerns_read) AS snapshot
+FROM grammar_acts a
+WHERE a.actor = 'prime' AND a.object_ref LIKE 'prime_thought:%%' AND a.opened_at >= %(lo)s AND a.opened_at < %(hi)s
+  AND a.outcome_note IS NOT NULL
+"""
+TURNS_SQL = """
+SELECT count(*) AS turns, count(*) FILTER (WHERE dropped > 0) AS short, count(*) FILTER (WHERE cut > 0) AS cut,
+  max(dropped) AS most
+FROM (SELECT (run_artifact->>'prime_block_dropped_concerns')::int AS dropped,
+        (run_artifact->>'prime_block_cut_concerns')::int AS cut
+      FROM harness_turn_trace WHERE created_at >= %(lo)s AND created_at < %(hi)s) t
+WHERE dropped IS NOT NULL
 """
 
 
@@ -66,12 +81,12 @@ def full_share(held: Sequence[int], slots: int) -> dict[str, Any]:
 
 
 def side(*, lo: datetime, hi: datetime, closed: int, displaced: int, held: Sequence[int], slots: int,
-         held_from: Optional[datetime], waiting: Optional[Sequence[int]] = None) -> dict[str, Any]:
+         held_from: Optional[datetime], held_to: Optional[datetime] = None, waiting: Optional[Sequence[int]] = None) -> dict[str, Any]:
     days = max(0.0, (hi - lo).total_seconds() / 86400)
     out = {"from": lo.isoformat(), "to": hi.isoformat(), "days": round(days, 2), "slots": slots, "closed": closed,
            "displaced": displaced, "displaced_a_day": round(displaced / days, 2) if days else None,
            "all_slots_full": full_share(held, slots),
-           "all_slots_full_days": round((hi - held_from).total_seconds() / 86400, 2) if held_from else 0}
+           "all_slots_full_days": round(((held_to or hi) - held_from).total_seconds() / 86400, 2) if held_from else 0}
     if waiting is not None:
         out["waiting_mean"] = round(sum(waiting) / len(waiting), 2) if waiting else None
         out["waiting_max"] = max(waiting, default=None)
@@ -91,10 +106,16 @@ def gather(conn: Any, *, days: float, split: Optional[datetime], now: datetime) 
         held_from=min((r["at"] for r in snaps), default=None))}
     if split:
         hi = min(now, split + timedelta(days=days))
-        noted = [(r["at"], got) for r in rows(NOTES_SQL, lo=split, hi=hi) if (got := read_note(r["note"]))]
-        out["after"] = side(lo=split, hi=hi, **rows(CLOSED_SQL, lo=split, hi=hi)[0], held=[g[0] for _, g in noted],
-                            slots=MAX_CONCERNS, held_from=min((at for at, _ in noted), default=None),
-                            waiting=[g[1] for _, g in noted])
+        noted = [(r["at"], r["snapshot"], got) for r in rows(NOTES_SQL, lo=split, hi=hi) if (got := read_note(r["note"]))]
+        # As many days as the before side has snapshots for, and the same kind of thought.
+        first = min((r["at"] for r in snaps), default=None)
+        held_hi = min(hi, split + (end - first)) if first else hi
+        same = [(at, g[0]) for at, snapshot, g in noted if snapshot and at < held_hi]
+        out["after"] = side(lo=split, hi=hi, **rows(CLOSED_SQL, lo=split, hi=hi)[0], held=[h for _, h in same],
+                            slots=MAX_CONCERNS, held_from=min((at for at, _ in same), default=None), held_to=held_hi,
+                            waiting=[g[1] for _, _, g in noted])
+        out["after"]["all_slots_full_every_thought"] = full_share([g[0] for _, _, g in noted], MAX_CONCERNS)
+        out["after"]["turns_with_a_block"] = dict(rows(TURNS_SQL, lo=split, hi=hi)[0])
     return out
 
 
@@ -112,6 +133,11 @@ def words(out: dict[str, Any]) -> str:
                   f"from {s['all_slots_full_days']} days of records",
                   f"  waiting at a thought: mean {s['waiting_mean']}, most {s['waiting_max']}" if "waiting_mean" in s
                   else "  waiting at a thought: not recorded then"]
+        if every := s.get("all_slots_full_every_thought"):
+            lines.append(f"  every slot full, over every finished thought: {every['full']} of {every['thoughts']} (share {every['share']})")
+        if turns := s.get("turns_with_a_block"):
+            lines.append(f"  turns whose Prime block left a concern out: {turns['short']} of {turns['turns']} (most left out: "
+                         f"{turns['most']}); turns with a concern cut short: {turns['cut']}")
     return "\n".join(lines)
 
 

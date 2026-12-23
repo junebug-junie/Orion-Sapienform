@@ -2564,7 +2564,9 @@ turns (`services/orion-mind/app/prime_loop.py`).
   regulate signals with their settle state, and the last body read. Every line ends with a ref.
 - **How:** code renders it (`orion/prime/block.py::fetch_prime_block`) from Redis
   `orion:prime:state` plus the tick time `orion:prime:concerns.as_of`. No model writes it. Capped at
-  600 characters; free text is cut, refs never are.
+  1600 characters (600 while Prime had 3 slots); free text is cut, refs never are. What did not fit is named in the
+  block and counted in `harness_turn_trace.run_artifact` (`prime_block_dropped_concerns`; `scripts/prime_slot_census.py`
+  reads it).
 - **Stale means absent:** a last tick older than `HUB_PRIME_BLOCK_STALE_MIN` (default 10 min; Prime
   ticks every 15 s) renders only "Prime has not ticked since <time>". Unreadable Redis renders a
   labelled absent line. The turn never fails on it.

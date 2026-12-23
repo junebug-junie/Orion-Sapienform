@@ -20,9 +20,13 @@ class Conn:
             out = [{"closed": 10, "displaced": 7 if params["lo"] < SPLIT else 1}]
         elif sql == census.SNAPSHOT_SQL:
             out = [{"at": SPLIT - timedelta(days=8 - k), "held": h} for k, h in enumerate((3, 3, 2, 3))]
+        elif sql == census.TURNS_SQL:
+            out = [{"turns": 6, "short": 2, "cut": 5, "most": 3}]
         else:
-            out = [{"at": SPLIT + timedelta(hours=k), "note": n} for k, n in enumerate((
-                "woke: x | concerns +0 -0 kept 7 | held=7 waiting=2 | no move", "concerns +0 | held=5 waiting=0", "failed: timeout"))]
+            out = [{"at": SPLIT + timedelta(hours=h), "note": n, "snapshot": snap} for h, n, snap in (
+                (0, "woke: x | concerns +0 -0 kept 7 | held=7 waiting=2 | no move", True), (1, "concerns +0 | held=5 waiting=0", True),
+                (2, "failed: timeout", True), (3, "held=7 waiting=1", False), (24 * 9, "held=7 waiting=1", True))
+                   if SPLIT + timedelta(hours=h) < params["hi"]]
         return type("C", (), {"fetchall": lambda self: out})()
 
 
@@ -34,6 +38,20 @@ def test_both_sides_are_counted_with_their_own_number_of_slots():
     assert (a["days"], a["displaced_a_day"], a["all_slots_full"]) == (2, 0.5, {"thoughts": 2, "full": 1, "share": 0.5})
     assert (a["waiting_mean"], a["waiting_max"]) == (1, 2)
     assert "not recorded then" in census.words(out)
+
+
+def test_the_after_share_counts_the_same_kind_of_thought_over_as_many_days_as_before():
+    """A thought with no snapshot, or later than the 8 days the before side has, is not in the compared share."""
+    a = census.gather(Conn(SPLIT), days=14, split=None, now=SPLIT + timedelta(days=12))["after"]
+    assert a["days"] == 12 and a["all_slots_full_days"] == 8
+    assert a["all_slots_full"] == {"thoughts": 2, "full": 1, "share": 0.5}
+    assert a["all_slots_full_every_thought"] == {"thoughts": 4, "full": 3, "share": 0.75}
+
+
+def test_the_after_side_says_how_often_a_turn_did_not_show_every_concern():
+    out = census.gather(Conn(SPLIT), days=14, split=None, now=SPLIT + timedelta(days=2))
+    assert "left a concern out: 2 of 6 (most left out: 3)" in census.words(out)
+    assert "WHERE dropped IS NOT NULL" in census.TURNS_SQL  # an unknown count is never a zero
 
 
 def test_before_the_deploy_there_is_no_after_side():

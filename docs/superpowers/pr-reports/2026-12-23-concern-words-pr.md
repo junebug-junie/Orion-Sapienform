@@ -57,7 +57,7 @@ None.
 
 ```text
 Timeline on a throwaway Postgres 15, concern stored end to end:   1 passed (fails without the fix); the version
-  with a real prompt and a second raise runs in CI, not run locally
+  with a real prompt and a second raise passed in CI (it was not run locally)
 orion/temporal_self sources + arcs, world_pulse_read, orion_day:   552 passed, 1 skipped
 durable-runs: every query against its adapter, chronicle:          82 passed
 ```

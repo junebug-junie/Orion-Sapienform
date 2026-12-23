@@ -1886,6 +1886,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             f"{self.s.PRIME_HUB_URL.rstrip('/')}/api/chores", get_json=self.get_json_chore)
         if not isinstance(data, dict) or "prime_order" not in data:
             return
+        if data.get("order_error"):  # no offer and no retry on an unread day; the next check asks again
+            logger.info("prime_chore_order_unread err=%s", str(data["order_error"])[:200])
         today = chore_turn.denver_day(now)
         retry = chore_turn.lived_retry_issue(data, self.state, today)
         if retry is not None:

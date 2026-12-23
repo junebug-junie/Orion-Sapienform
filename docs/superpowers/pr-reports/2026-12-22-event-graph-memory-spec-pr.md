@@ -147,6 +147,11 @@ These came from Orion's second review:
 - Finding: "That's right" could have confirmed Orion's inferences.
   - Fix: the card never shows them, and they have no confirmed state. `meant` now needs three agreeing answers too.
 
+This came from Orion's third review:
+
+- Finding: the graph that the ended-memory rule needs is loaded only when the topic walk is on. Deleting the walk's setting could have stopped the rule with no error, and the replay eval would not have noticed.
+  - Fix: the rule's lookup loads with no setting in front of it, before the walk is deleted. The checks now need `ended_yield.graph = loaded`, in a test and in live traces. The recall gate runs again after that, because its walk-off side had the rule off too.
+
 ## Restart required
 
 ```text

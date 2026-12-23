@@ -1,7 +1,7 @@
 # Event graph: memories that know what they were part of
 
 - **Date:** 2026-12-22
-- **Revised:** 2026-12-23, after Orion's second review (card ids, the recall gate and its numbers, the ended-memory rule, who reads the old `event:` keys, running twice, and what "That's right" confirms). Before that, after the first review (`meant`, the dig, the recall gate, the old `event:` keys, who drafts the test stories, and the readers of the new answer).
+- **Revised:** 2026-12-23, after Orion's third review (what loads the lookup for the ended-memory rule). Before that, after the second (card ids, the recall gate and its numbers, the ended-memory rule, who reads the old `event:` keys, running twice, and what "That's right" confirms). Before that, after the first review (`meant`, the dig, the recall gate, the old `event:` keys, who drafts the test stories, and the readers of the new answer).
 - **Status:** proposal. Nothing here is built. Building needs Juniper's yes, and Orion reviews this spec first.
 - **Builds on:** [memory episodes](2026-09-30-memory-episode-redesign-design.md) and the [referent graph](2026-10-06-memory-stage2-referent-graph-design.md)
 - **Privacy:** this repo is public. Every example below is invented. The real test stories stay on the host (see "The test").
@@ -200,6 +200,8 @@ A rejected or replaced detail must disappear from the block **and** from the acc
 **Two other rules use the same file.** They must be moved on purpose in Patch 4, or they stop without an error.
 
 - **Ended memories give way to current ones.** On a present-tense question, `_present_yield` in `lived_memory.py` moves a memory that has ended below a current one about the same person or thing. It reads the walk's graph, and it is skipped when that graph is missing. In the 14 days to 2026-12-23 it ran on 3,305 of 4,622 recorded recalls and moved nothing. The other 1,317 were 878 questions that were not present-tense and 439 messages too short to search. The graph was missing on none, so the rule is not off today. But it has never moved anything in that time, so live traffic can show that it ran, not that it ranks correctly. A made-up case has to show that. It keeps its own small lookup, with the 30-memory limit, because "both mention Juniper" does not make two memories the same subject.
+  - **What loads it.** Today `snapshot()` loads the graph only when `link_top_k > 0`. So setting the walk to 0, or deleting it carelessly, also turns this rule off. In Patch 4, `snapshot()` loads the new lookup with no setting in front of it, and refreshes it in the background as today. It reads only the memory-to-topic links (`REFERENT_EDGES_SQL`), not the names. This is the first commit of Patch 4, before the walk is deleted.
+  - **How we would know it stopped.** The trace keeps `ended_yield.graph`, with the same three values: `loaded`, `empty`, `missing`. On a present-tense turn, only `loaded` means the rule could work. The replay eval cannot show this, because `run_ended_yield_replay_eval.py` loads the graph itself and never goes through `snapshot()`. It would pass while the live rule was off.
 - **Finding names in a message.** `lived_entities.py` uses the same limit, but only when it cannot read who the two participants are. The number moves there with the two name helpers.
 
 **What carries older memories until their events exist.** Search alone, by meaning and exact words.
@@ -219,7 +221,7 @@ Counting Juniper's core page too, the scoreboard is 40 and 40. No run fell back 
 
 So no known target depends on the walk, and deleting it does not have to wait for older events. It also means "at least as many targets found" cannot tell us that events *help*. It can only catch event blocks pushing a good memory out. The gate therefore has two parts.
 
-**Part 1: nothing is lost.** Three versions are run on the same questions: walk on, walk off, and walk off with event blocks.
+**Part 1: nothing is lost.** Three versions are run on the same questions: walk on, walk off, and walk off with event blocks. All three run after the ended-memory rule has its own lookup. Before that, "walk off" also means "rule off", so two things change at once. The 2026-12-23 numbers above have that flaw: their walk-off side ran without the rule. Patch 4 runs them again.
 
 | Question set | Size on 2026-12-23 | Counted |
 |---|---|---|
@@ -492,7 +494,8 @@ Not known yet, and measured by Patches 1 and 2: GPU time per conversation, and w
 - [ ] Patch 4: the three-way recall run is in the report, split by whether the target has an event, and so are the event questions of part 2.
 - [ ] Patch 4: `orion.dig memory-event` and the recall block show the same account and details for one event.
 - [ ] Patch 4: nothing in the repo still imports `lived_links`.
-- [ ] Patch 4: with the walk deleted, a made-up case shows an ended memory ranking below a current one about the same thing, and real recall traces after deploy show the rule still running.
+- [ ] Patch 4: with the walk deleted, a made-up case run through `recall()` with the default settings, loading its own lookup, shows an ended memory ranking below a current one about the same thing. Its trace says `ended_yield.graph = loaded`. The test fails if the lookup is never loaded.
+- [ ] Patch 4: in the first 24 hours after deploy, every present-tense recall in `recall_telemetry` has `ended_yield.graph = loaded`, with at least one such recall. Any `missing` or `empty` fails the check. A count of moved memories does not pass it.
 
 ## Recommended next patch
 

@@ -34,9 +34,9 @@ MIN_TESTED = 0.50
 STRENGTHS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.25, 1.5)
 DRIVES = (0.25, 0.5, 0.75, 1.0, 1.5)  # same scale, for a common driver
 OUTAGE_SHARE = 0.10
-# The most the bus record leaves room for: 14 stretches of one to two hours, none longer, in which cortex-exec (8) or
-# hub (6) had no job traffic (bus_traffic_rollup_5m, counted 2026-12-23). A service with traffic was up. One without
-# may only have been idle, so the real number of outages is this or fewer.
+# Taken from the bus record: 14 stretches of one or two whole clock hours, none longer, in which cortex-exec (8) or hub
+# (6) had no job traffic (bus_traffic_rollup_5m, counted 2026-12-23). Some were only idle. A stop that began and ended
+# inside hours with traffic is not in the count.
 SHORT_OUTAGES = 14
 CORE = ("1_raw", "2_copies", ir.HEADLINE, ir.STRICT)
 SHARED = ("2_copies", ir.HEADLINE, ir.STRICT)
@@ -400,6 +400,12 @@ def judge(res: Mapping[tuple, dict], runs: int, limit: float, sight: float | Non
     for k, v in out["8_pairs"].items():
         quiet(f"8 pair {k}", v, (ir.HEADLINE, ir.STRICT))
     out["pairs_whose_cause_never_shows"] = [k for k, v in out["8_pairs"].items() if v["the_two_alone"]["above"] < MIN_TESTED]
+    for cause in ("juniper", "queue_others"):
+        mine = [k for k in out["8_pairs"] if k.split(":")[1] == cause]
+        hidden = [k for k in mine if k in out["pairs_whose_cause_never_shows"]]
+        out["not_tested"] += [f"8 pair {k}: the cause never shows, so taking it out proves nothing here" for k in hidden]
+        if len(hidden) == len(mine):
+            fails.append(f"8 pair {cause}: not tested, the cause never shows in any pair")
     quiet("5 outage", res["outage", None], CORE)
     # Not a gate: pass 3 does not claim to stop these. The rates travel with the result.
     out["7_slow_changes"] = {f"{k}:{s}": res[k, s] for k in CHANGES for s in CHANGE_SIZES if (k, s) in res}

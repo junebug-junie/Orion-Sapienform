@@ -329,8 +329,9 @@ def test_short_outages_only_hit_parts_that_ever_fall_silent(world, monkeypatch):
 
 def test_an_hour_is_missing_when_a_needed_service_was_down_not_when_it_was_idle(monkeypatch):
     rp = script("integration_rung_replay")
-    every = " ".join(rp.NEEDED)
-    signed = [[str(h), f"b{h}.{b}", every.replace("orion-mind", "") if (h, b) == (500, 3) else every] for h in range(400, 648) for b in range(12)]
+    every = " ".join(f"{s}=30" for s in rp.NEEDED)
+    odd = {(500, 3): every.replace("orion-mind=30", ""), (600, 0): every.replace("cortex-exec=30", "cortex-exec=20 cortex-exec=1")}
+    signed = [[str(h), f"b{h}.{b}", odd.get((h, b), every)] for h in range(400, 648) for b in range(12) if (h, b) != (450, 7)]
     asked = []
 
     def read(q):
@@ -342,6 +343,8 @@ def test_an_hour_is_missing_when_a_needed_service_was_down_not_when_it_was_idle(
     assert np.flatnonzero(down).tolist() == [9, 500]  # the first 400 hours cannot be checked, and are kept
     assert rec["hours_down_by_service"]["orion-mind"] == 1 and sum(rec["hours_down_by_service"].values()) == 1
     assert rec["hours_that_cannot_be_checked"] == 400 and rec["hours_without_a_record"] == 1
+    assert rec["hours_checked_for_health"] == 247 and rec["hours_checked_in_part"] == 1  # hour 450 has no bucket 7
+    assert rec["fewest_health_messages_as_share_of_usual"]["cortex-exec"] == 0.7  # fewer, but not gone: shown, not marked
     assert not any("hops" in q for q in asked)  # no job traffic only means idle
     monkeypatch.setattr(rp, "read", lambda q: [[r[0], r[1], ""] for r in signed] if "publishes" in q else [[str(h), "1"] for h in range(648)])
     with pytest.raises(SystemExit):
@@ -405,7 +408,7 @@ def test_control_6_the_queue_needs_pass_3(world):
     assert max(rate(world, spec, ir.HEADLINE), rate(world, spec, ir.STRICT)) <= 0.1
 
 
-def judged(*, leak=None, blind=False, hidden=(), outage=0.0, limit=0.5, sight=None, weak=(), pair=0.0) -> dict:
+def judged(*, leak=None, blind=False, hidden=(), outage=0.0, limit=0.5, sight=None, weak=(), pair=0.0, pair_shows=("juniper", "queue_others")) -> dict:
     """judge() on made-up rates. ``leak`` is (kind, drive, pass) that stays above."""
     rate_ = lambda x: {"above": x, "median_bits": 0.0}  # noqa: E731
     res = {(k, None): {p: rate_(0.0) for p in ic.LINKED} for k in ("independent", "outage", "outage_unmarked", "outage_short")}
@@ -414,8 +417,10 @@ def judged(*, leak=None, blind=False, hidden=(), outage=0.0, limit=0.5, sight=No
     res["one_system_own_queue", 0.4][ir.STRICT] = rate_(0.2)
     for p in weak:
         res["one_system", 0.4][p] = rate_(0.5)  # seen at 0.8 only
-    res["pair", ("prime", "seeing", "juniper", "same_hour", limit)] = {
-        "2_copies": rate_(0.0), ir.HEADLINE: rate_(pair), ir.STRICT: rate_(0.0), "the_two_alone": rate_(1.0)}
+    for cause in ("juniper", "queue_others"):
+        for how, shows in (("same_hour", False), ("one_after_another", cause in pair_shows)):
+            res["pair", ("prime", "seeing", cause, how, limit)] = {
+                "2_copies": rate_(0.0), ir.HEADLINE: rate_(pair), ir.STRICT: rate_(0.0), "the_two_alone": rate_(1.0 if shows else 0.0)}
     res["outage_some", ("prime",)] = {p: rate_(0.04) for p in ic.CORE}
     res |= {(k, None): {"1_raw": rate_(1.0), "2_copies": rate_(0.0)} for k in ("copies", "copies_no_ids")}
     for k in ("juniper", "queue_others", "queue_all"):
@@ -439,6 +444,11 @@ def test_judge_fails_on_a_pair_leak_and_carries_the_worst_outage_rate():
     assert ic.outage_reads(judged()) == 0.04
 
 
+def test_control_8_fails_when_its_cause_shows_in_no_pair():
+    assert judged()["passed"] and len([t for t in judged()["not_tested"] if t.startswith("8 pair")]) == 2  # listed, not hidden
+    assert any("8 pair queue_others: not tested" in f for f in judged(pair_shows=("juniper",))["failures"])
+
+
 def test_both_versions_leak_columns_cover_the_same_drivers():
     """The main parts leave room for 0.48, so main is judged up to 0.5. The column to read beside outreach must be too."""
     j = judged(leak=("juniper", 0.5, ir.HEADLINE), limit=0.75, sight=0.48)
@@ -448,7 +458,7 @@ def test_both_versions_leak_columns_cover_the_same_drivers():
 
 def test_judge_passes_a_clean_run_and_carries_what_the_strict_pass_finds():
     j = judged()
-    assert j["passed"] and not j["leaks_beyond_the_limit"] and not j["not_tested"]
+    assert j["passed"] and not j["leaks_beyond_the_limit"] and all(t.startswith("8 pair") for t in j["not_tested"])
     assert j["2_one_system"]["strict_pass_finds_it_when_own_jobs_fill_the_queue"] == 0.2
 
 
@@ -465,7 +475,7 @@ def test_judge_fails_on_a_blind_test_an_outage_and_a_cause_that_never_shows():
     assert any("2 one system" in f for f in judged(blind=True)["failures"])
     assert any("5 outage" in f for f in judged(outage=0.5)["failures"])
     j = judged(hidden=("queue_others",))
-    assert any("6 queue_others: not tested" in f for f in j["failures"]) and len(j["not_tested"]) == len(ic.HOWS)
+    assert any("6 queue_others: not tested" in f for f in j["failures"]) and len([t for t in j["not_tested"] if t.startswith("6")]) == len(ic.HOWS)
 
 
 def test_the_drive_limit_is_the_second_largest_spread_rounded_up(world):
@@ -794,7 +804,7 @@ def test_a_controls_run_never_looks_at_how_the_real_parts_line_up(tmp_path, monk
 
     def read(sql):
         if "bus_traffic_rollup_5m" in sql:
-            return [[str(h), f"b{h}", " ".join(rp.NEEDED)] for h in range(ir.WINDOW_HOURS)]
+            return [[str(h), f"b{h}", " ".join(f"{s}=30" for s in rp.NEEDED)] for h in range(ir.WINDOW_HOURS)]
         if "floor(" in sql:
             return [[str(h), "5"] for h in range(ir.WINDOW_HOURS)]
         if "FROM retro_sitting" in sql:

@@ -150,16 +150,23 @@ def missing_hours() -> tuple[np.ndarray, dict]:
         down[int(h)] = False
     no_record = int(down.sum())
     signed = read(f"""SELECT floor(extract(epoch FROM bucket_start - '{ir.WINDOW_START}'::timestamptz) / 3600)::int, bucket_start::text,
-        array_to_string(ARRAY(SELECT p->>'organ' FROM jsonb_array_elements(publishes) p WHERE p->>'channel' = 'orion:system:health'), ' ')
+        array_to_string(ARRAY(SELECT concat(p->>'organ', '=', p->>'count') FROM jsonb_array_elements(publishes) p WHERE p->>'channel' = 'orion:system:health'), ' ')
       FROM bus_traffic_rollup_5m WHERE bucket_start >= '{ir.WINDOW_START}' AND bucket_start < '{ir.WINDOW_END}'
         AND NOT partial AND jsonb_array_length(publishes) > 0""")
     hours_down = {s: set() for s in NEEDED}
+    sent: dict[str, list[int]] = {s: [] for s in NEEDED}
     for h, _, names in signed:
-        for s in NEEDED.keys() - set(names.split()):
-            hours_down[s].add(int(h))
+        got_from = Counter()
+        for organ, _, n in (x.rpartition("=") for x in names.split()):
+            got_from[organ] += int(n)
+        for s in NEEDED:
+            sent[s].append(got_from[s])
+            if not got_from[s]:
+                hours_down[s].add(int(h))
     for hs in hours_down.values():
         down[list(hs)] = True
-    checked = {int(h) for h, _, _ in signed}
+    buckets = Counter(int(h) for h, _, _ in signed)  # a five-minute bucket that is absent or partial says nothing
+    checked = {h for h, n in buckets.items() if n == 12}
     if down.mean() > 0.25:
         raise SystemExit(f"{down.mean():.0%} of hours would be left out: the bus record is not usable here")
     return down, {
@@ -167,10 +174,13 @@ def missing_hours() -> tuple[np.ndarray, dict]:
                "parts need sent no health message in a complete five-minute bucket of it (bus_traffic_rollup_5m)",
         "missing_hours": int(down.sum()), "hours_without_a_record": no_record,
         "hours_down_by_service": {s: len(hs) for s, hs in hours_down.items()},
-        "hours_checked_for_health": len(checked), "hours_that_cannot_be_checked": ir.WINDOW_HOURS - len(checked),
-        "cannot_tell": "hours before the record named who sent each health message, and any outage of orion-dream, still read as "
-                       "silence. equilibrium_service_transitions records each service going down, and Orion's login may not read "
-                       "it (issue #5627).",
+        "hours_checked_for_health": len(checked), "hours_checked_in_part": len(buckets) - len(checked),
+        "hours_that_cannot_be_checked": ir.WINDOW_HOURS - len(buckets),
+        # Several cortex-exec containers sign with one name, so one of them down shows only as fewer messages. Not a rule: read it.
+        "fewest_health_messages_as_share_of_usual": {s: round(min(v) / max(float(np.median(v)), 1.0), 2) for s, v in sent.items() if v},
+        "cannot_tell": "hours before the record named who sent each health message, any outage of orion-dream, one cortex-exec "
+                       "container down while the others run, and a stop of under five minutes still read as silence. "
+                       "equilibrium_service_transitions records each service going down, and Orion's login may not read it (issue #5627).",
     }
 
 

@@ -11,8 +11,9 @@ import json
 import os
 import sys
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -171,6 +172,36 @@ def test_a_missed_first_message_of_the_day_splits_the_episode_it_falls_inside(wo
         assert await w.episodes() == [("closed", ["yesterday"]), ("open", ["opener", "followup"])]
         assert [e["turn_ids"] for e in w.bus.closed] == [["yesterday"]]
     world(t)
+
+
+def test_a_real_denver_midnight_splits_turns_that_sit_minutes_apart(world, monkeypatch):
+    """The other tests run in a zone where it is noon (``_midday_tz``). This one keeps the live zone: 40 minutes
+    apart is one episode, unless Juniper's midnight falls between the two turns."""
+    zone = ZoneInfo("America/Denver")
+    # The last local midnight at least two hours ago, so every turn is old enough to place.
+    two_hours_ago = datetime.now(timezone.utc) - timedelta(hours=2)
+    midnight = datetime.combine(two_hours_ago.astimezone(zone).date(), time(), zone).astimezone(timezone.utc)
+    noon_then = f"Etc/GMT{midnight.hour - 12:+d}"   # where that same moment is 12:00 (POSIX sign, as above)
+
+    async def t(w):
+        ago = (w.now - midnight).total_seconds() / 3600
+        await w.live("before", ago + 1 / 3)
+        await w.save("after", ago - 1 / 3)
+        await w.save("later", ago - 1)
+        await w.run()
+        return await w.episodes()
+
+    def episodes_in(tz):
+        monkeypatch.setattr(missed.settings, "MEMORY_EPISODE_REPORT_TZ", tz)
+        seen = []
+
+        async def keep(w):
+            seen.extend(await t(w))
+        world(keep)
+        return seen
+
+    assert episodes_in("America/Denver") == [("closed", ["before"]), ("open", ["after", "later"])]
+    assert episodes_in(noon_then) == [("open", ["before", "after", "later"])]
 
 
 def test_orions_missed_message_joins_the_reply_that_was_seen_live(world):

@@ -85,7 +85,7 @@ Tests, four workflows, one constant in `orion/curiosity`, and unreachable code i
 - `tests/test_attention_world_first_parity.py` and its `golden.json`: the two retired body nodes are put back for the ranking comparison, and the field half of the golden is untouched. Three values changed in the broadcast half (the camera node is now called scene_change). One new test pins the real, empty membership.
 - `services/orion-cortex-exec/tests/test_cognition_trace_verb_runtime.py`, `test_chat_general_stance_plumbing.py`: fixtures match the real call.
 - `services/orion-topic-foundry/tests/test_drift_bands.py`, `test_chat_corpus_builder_stages.py`: fixtures match the real rows.
-- `services/orion-memory-consolidation/tests/test_missed_turns_pg.py`: always noon.
+- `services/orion-memory-consolidation/tests/test_missed_turns_pg.py`: always noon, except one new test that keeps the America/Denver zone and checks that its midnight splits an episode.
 - `services/orion-durable-runs/tests/test_physiology_market_replay_off_loop.py`: the 0.2 s limit starts after the healthy first read.
 - `.github/workflows/orion-static-gates.yml`: six repo-wide files. No path filter, because any file can break them.
 - `.github/workflows/self-state-reader-tests.yml`: two cortex-exec files and the lived-answers file.
@@ -125,7 +125,7 @@ After:
 static-gates step, its six files (only that job's packages)   90 passed in 72.82s
 orion-topic-foundry tests (CI step as written)                219 passed
 orion-recall tests, whole folder                              791 passed, 14 skipped
-memory test_missed_turns_pg.py (Postgres 16)                  14 passed; also 14 with midnight set 0.5-1 h ago
+memory test_missed_turns_pg.py (Postgres 16)                  15 passed; also 14 of the first 14 with midnight set 0.5-1 h ago
 cortex-exec stance / trace / felt-state reader                15 / 1 / 11 passed
 orion/substrate/tests/test_felt_state_lived_answers.py        8 passed
 stuck-worker test with a 0.15 s database read                 1 passed
@@ -176,11 +176,12 @@ The code-review skill was called by name in a subagent, but it hung for 10 minut
 
 ## Restart required
 
-orion-prediction refuses to grade such a bet, and orion-hub stops offering the table to a curiosity run. Both copy `orion/` into their image, so both need a rebuild after merge. Nothing breaks until then. Each deploy needs Juniper's yes.
+orion-prediction voids such a bet instead of grading it. It copies `orion/` into its image, so it needs a rebuild after merge. Until then a bet on that table would be graded; none of the 190 bet rows names it. The deploy needs Juniper's yes.
+
+orion-hub needs no rebuild for this. It lists only tables Orion's read role can read whole, and that role can read only some columns of `orion_project_session`, so Hub never offered it.
 
 ```bash
 scripts/safe_docker_build.sh orion-prediction up -d --build
-scripts/safe_docker_build.sh orion-hub up -d --build
 ```
 
 orion-recall needs no rebuild: the deleted code never loaded.
@@ -194,6 +195,14 @@ orion-recall needs no rebuild: the deleted code never loaded.
 - Severity: low
 - Concern: any change under `services/orion-topic-foundry` now starts the gpu-pool workflow.
 - Mitigation: the folder took 36 s; installing its packages is the larger part.
+
+- Severity: low
+- Concern: recall code that nothing live uses is still there: `scoring.py`, `fetch_sql_fragments`, `postprocessing.py` and the key `RECALL_DEFAULT_MODE`.
+- Mitigation: none here. No ticket, because nothing is broken.
+
+- Severity: low
+- Concern: the field half of the attention golden checks the old ranking (`ATTENTION_WORLD_FIRST_ENABLED=false`), which is not what runs live. With that setting and no retired nodes put back, the contest has no winner.
+- Mitigation: live runs with the setting on, and named a winner in 6,593 of 9,938 frames in the six hours before 2026-12-23 06:56Z.
 
 ## PR link
 

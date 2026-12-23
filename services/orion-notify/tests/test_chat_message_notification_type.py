@@ -116,6 +116,29 @@ def test_chat_messages_proxy_passes_the_tag_filter(monkeypatch) -> None:
     assert seen["params"]["tag"] == "endogenous_outreach"
 
 
+def test_chat_messages_proxy_sends_the_cursor_only_when_it_has_one(monkeypatch) -> None:
+    """httpx writes a None as an empty value, and sql-writer refuses `before=` as a bad date: every tray
+    load would then fail with 502."""
+    from fastapi.testclient import TestClient
+
+    import app.main as main
+
+    seen = []
+
+    async def fake_proxy_get(path, params=None):
+        seen.append(params)
+        return []
+
+    monkeypatch.setattr(main, "_proxy_get", fake_proxy_get)
+    monkeypatch.setattr(main.settings, "API_TOKEN", None, raising=False)
+    client = TestClient(main.app)  # no `with`: startup would open the bus
+    assert client.get("/chat/messages", params={"limit": 101, "status": "open"}).status_code == 200
+    cursor = {"before": "2026-12-20T12:00:00.123456", "before_id": "m2"}
+    assert client.get("/chat/messages", params={"limit": 101, **cursor}).status_code == 200
+    assert "before" not in seen[0] and "before_id" not in seen[0]
+    assert {k: seen[1][k] for k in cursor} == cursor
+
+
 def test_chat_message_without_a_bus_is_refused_not_faked(monkeypatch) -> None:
     """A 200 with no bus meant nothing was saved or delivered, yet Hub skipped
     its fallback. 503 lets the caller fall back."""

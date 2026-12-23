@@ -432,6 +432,24 @@ jobs:
             echo "chat-row client_meta Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi
+      # The tray's older-messages cursor (issue #5737). The test DROPs the notify tables, so it gets its own database.
+      - name: Run notify chat-message paging Postgres test (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/notify_paging_test
+        run: |
+          set -o pipefail
+          python - <<'PY'
+          import psycopg2
+          conn = psycopg2.connect("postgresql://postgres:postgres@localhost:5432/conjourney")
+          conn.autocommit = True
+          conn.cursor().execute("CREATE DATABASE notify_paging_test")
+          PY
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-sql-writer/tests/test_notify_chat_messages_paging_pg.py | tee notify_paging_pg.out
+          if grep -q "SKIPPED" notify_paging_pg.out; then
+            echo "notify paging Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
       # One message gets one reply (issue #5683): the claim on chat_turn_path, and the refusal at the save.
       # Both files DROP the chat tables, so they get their own database.
       - name: Run one-reply-per-message Postgres tests (must not skip)

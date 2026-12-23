@@ -2325,6 +2325,8 @@ def api_chat_messages(
     status: Optional[str] = None,
     session_id: Optional[str] = None,
     tag: Optional[str] = None,
+    before: Optional[str] = None,
+    before_id: Optional[str] = None,
 ):
     # The notification tray reads Orion's open (not yet dismissed) outreach
     # here: status=open&tag=endogenous_outreach. Durable in notify_requests,
@@ -2337,7 +2339,9 @@ def api_chat_messages(
     try:
         resp = requests.get(
             f"{settings.NOTIFY_BASE_URL}/chat/messages",
-            params={"limit": limit, "status": status, "session_id": session_id, "tag": tag},
+            # requests leaves a None out of the URL. before + before_id: the next older page.
+            params={"limit": limit, "status": status, "session_id": session_id, "tag": tag,
+                    "before": before, "before_id": before_id},
             headers=headers,
             timeout=10,
         )

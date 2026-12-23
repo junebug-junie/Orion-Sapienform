@@ -5,6 +5,8 @@ flag column here (``has_prompt``, ``unsolicited``, ``attach``, the ``chat_turn``
 thought list, ``trigger_timestamp``); the replay eval loads that export into these same table shapes
 and checks that this module reproduces it. ``attach`` is ``client_meta->'attach'`` (sha256 and state
 only; the adapter drops a caption). A recorded day with no attach stays the no-attach case.
+``attachments`` is the pictures the message showed Juniper; the adapter keeps the hash of Orion's own
+paintings only.
 
 How a window is read. The reducer orders items by when they became AVAILABLE (a process event at
 its end, ``arcs._event_available_at``). Each query selects a SUPERSET by an indexed natural column
@@ -164,7 +166,8 @@ QUERIES: tuple[SourceQuery, ...] = (
 SELECT id, correlation_id, session_id, source, created_at,
   btrim(coalesce(prompt, '')) <> '' AS has_prompt,
   coalesce((client_meta->>'unsolicited')::boolean, false) AS unsolicited,
-  client_meta->'attach' AS attach
+  client_meta->'attach' AS attach,
+  client_meta->'attachments' AS attachments
 FROM chat_history_log
 WHERE created_at >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND created_at < (%(hi)s::timestamptz AT TIME ZONE 'UTC')
 """),

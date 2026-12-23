@@ -131,3 +131,76 @@ test("collapseSelfClearing: critical items are never folded", () => {
   const clear = { event_kind: "k_cleared", created_at: "2026-10-28T10:01:00Z" };
   assert.deepEqual(collapseSelfClearing([crit, clear]).visible, [crit]);
 });
+
+// --- Pages (issue #5737) ---
+
+// Row i of `total`, newest first. Every pair shares one created_at, as two sends in one tick would.
+function openRow(i) {
+  const at = new Date(Date.UTC(2026, 11, 20) - Math.floor(i / 2) * 60000).toISOString().replace("Z", "123");
+  return { message_id: "m" + String(9999 - i), tags: ["endogenous_outreach"], preview_text: "row " + i, created_at: at };
+}
+
+// The server side of the cursor, as orion-sql-writer does it: (created_at, message_id) before the cursor.
+function serve(all, query) {
+  const q = new URLSearchParams(query);
+  const before = q.get("before");
+  const id = q.get("before_id");
+  return all
+    .filter((r) => !before || r.created_at < before || (r.created_at === before && r.message_id < id))
+    .slice(0, Number(q.get("limit")));
+}
+
+function liveCopy(row) {
+  return { ...row, event_kind: "orion.chat.message", notification_type: "endogenous_outreach" };
+}
+
+test("pages: every open message is reached once, and the badge says + until then", () => {
+  const all = Array.from({ length: 251 }, (_, i) => openRow(i));
+  let pages = null;
+  const badges = [];
+  do {
+    pages = tray.addPage(pages, serve(all, tray.pageQuery(pages)), []);
+    badges.push(tray.badgeText(pages.rows.length, pages.more));
+  } while (pages.more && badges.length < 10);
+  assert.deepEqual(badges, ["Orion 100+", "Orion 200+", "Orion 251"]);
+  assert.deepEqual(pages.rows.map((r) => r.message_id), all.map((r) => r.message_id));
+});
+
+test("pages: exactly one full page is the whole count, with no older button", () => {
+  const all = Array.from({ length: 100 }, (_, i) => openRow(i));
+  const pages = tray.addPage(null, serve(all, tray.pageQuery(null)), []);
+  assert.equal(pages.more, false);
+  assert.equal(tray.badgeText(100, pages.more), "Orion 100");
+});
+
+test("pages: an open message older than the page is not taken for a dismissed one", () => {
+  const all = Array.from({ length: 150 }, (_, i) => openRow(i));
+  const old = liveCopy(all[120]);
+  const dismissedNew = liveCopy({ ...openRow(4), message_id: "dismissed-new" });
+  const dismissedOld = liveCopy({ ...openRow(130), message_id: "dismissed-old" });
+  const live = [dismissedNew, old, dismissedOld];
+  let pages = tray.addPage(null, serve(all, tray.pageQuery(null)), live);
+  assert.deepEqual([...pages.closed], ["dismissed-new"]);
+  assert.ok(mergeOpenMessages(pages.rows, live, pages.closed).some((m) => m.message_id === old.message_id));
+  // A message that arrives after page one is in no page. Loading page two must not close it.
+  const arrived = liveCopy({ ...openRow(0), message_id: "arrived", created_at: "2026-12-21T00:00:00" });
+  pages = tray.addPage(pages, serve(all, tray.pageQuery(pages)), live.concat(arrived));
+  assert.deepEqual([...pages.closed].sort(), ["dismissed-new", "dismissed-old"]);
+});
+
+test("pages: a server that ignores the cursor stops the paging and keeps the +", () => {
+  const all = Array.from({ length: 150 }, (_, i) => openRow(i));
+  const first = tray.addPage(null, all.slice(0, 101), []);
+  const again = tray.addPage(first, all.slice(0, 101), []);
+  assert.equal(again.stuck, true);
+  assert.equal(again.rows.length, 100);
+  assert.equal(tray.badgeText(again.rows.length, again.more), "Orion 100+");
+  // Same server, one new message since: still no older page, and the new one is not filed as old.
+  const shifted = tray.addPage(first, [{ ...openRow(0), message_id: "new", created_at: "2026-12-21T00:00:00" }, ...all.slice(0, 99)], []);
+  assert.equal(shifted.stuck, true);
+});
+
+test("badgeText: nothing loaded but older ones remain is not an empty badge", () => {
+  assert.equal(tray.badgeText(0, false), "");
+  assert.equal(tray.badgeText(0, true), "Orion: older");
+});

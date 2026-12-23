@@ -346,9 +346,9 @@ def test_a_stuck_worker_is_killed_and_the_next_replay_gets_a_new_one(monkeypatch
             _Stuck.killed = True
 
     async def go():
-        monkeypatch.setattr(pm, "REFRESH_TIMEOUT_SEC", 0.2)
         m = _market(_state(tick).model_dump_json(), _Pool(acts=_heavy_acts(20, at=tick)), [])
         await m.bid(_want(0), tick)                        # boot weights, in a thread (no factory yet)
+        monkeypatch.setattr(pm, "REFRESH_TIMEOUT_SEC", 0.2)   # after the boot: only the stuck worker times out
         made = []
 
         def factory():

@@ -761,6 +761,7 @@ def note_device_playback(
     chunk_index: Optional[int] = None,
     chunk_total: Optional[int] = None,
     device: Optional[str] = None,
+    start_quiet: bool = True,
 ) -> None:
     """The Pi reported aplay's result. Quiet starts only when the device
     accepted the bytes. Hub finishing the send is not the speaker finishing.
@@ -810,7 +811,8 @@ def note_device_playback(
             correlation_id=correlation_id,
             extra=extra,
         )
-        clock.note_playback_done(connection_id)
+        if start_quiet:
+            clock.note_playback_done(connection_id)
     else:
         store.record(
             "playback_device_failed",

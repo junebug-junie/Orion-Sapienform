@@ -563,6 +563,9 @@ class ChatMessageReceiptRequest(BaseModel):
 
 class ChatTurnCancelRequest(BaseModel):
     connection_id: str
+    # Which of the connection's turns to stop. Neither: all of them.
+    correlation_id: Optional[str] = None
+    client_turn_id: Optional[str] = None
 
 
 class RoomClaudeInviteRequest(BaseModel):
@@ -2555,16 +2558,16 @@ async def _recent_room_transcript(session_id: Optional[str], limit: int) -> list
 
 @router.post("/api/chat/turn/cancel")
 async def api_chat_turn_cancel(payload: ChatTurnCancelRequest):
-    """Stop/kill whichever turn the caller's WS connection currently has in flight
-    (Orion unified-harness turn). No-ops if nothing is active
-    for that connection — this is a general "stop chat" control, not an error path.
+    """Stop one of the caller's WS connection's turns, by the page's own id for the message or by
+    correlation id, or every one of them when neither is given. A message still waiting for its lane
+    never starts. No-ops if nothing matches — this is a general "stop chat" control, not an error path.
 
     Keyed by connection_id (from the WS "connection_ready" frame), not session_id:
     session_id is shared across every browser tab via localStorage, so keying on it
     would let a stop click in one tab cancel another tab's turn.
     """
     from .main import bus, rpc_bus
-    from .websocket_handler import cancel_active_turn_for_connection
+    from .websocket_handler import cancel_turns_for_connection
 
     connection_id = str(payload.connection_id or "").strip()
     if not connection_id:
@@ -2572,15 +2575,25 @@ async def api_chat_turn_cancel(payload: ChatTurnCancelRequest):
     if not bus or not getattr(bus, "enabled", False):
         raise HTTPException(status_code=503, detail="Bus unavailable")
 
-    cancelled_corr = await cancel_active_turn_for_connection(
-        connection_id, bus=rpc_bus or bus, reason="user_stop"
-    )
-    logger.info(
-        "chat_turn_cancel_requested connection_id=%s cancelled_correlation_id=%s",
+    stopped = await cancel_turns_for_connection(
         connection_id,
-        cancelled_corr,
+        bus=rpc_bus or bus,
+        correlation_id=str(payload.correlation_id or "").strip() or None,
+        client_turn_id=str(payload.client_turn_id or "").strip() or None,
+        reason="user_stop",
     )
-    return {"cancelled": bool(cancelled_corr), "correlation_id": cancelled_corr}
+    cancelled_corrs = [m.correlation_id for m in stopped if m.correlation_id]
+    logger.info(
+        "chat_turn_cancel_requested connection_id=%s stopped=%d cancelled_correlation_ids=%s",
+        connection_id,
+        len(stopped),
+        cancelled_corrs,
+    )
+    return {
+        "cancelled": bool(stopped),
+        "correlation_id": cancelled_corrs[0] if cancelled_corrs else None,
+        "stopped": len(stopped),
+    }
 
 
 @router.post("/api/chat/response-feedback")

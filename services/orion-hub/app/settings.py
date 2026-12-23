@@ -1949,6 +1949,9 @@ class Settings(BaseSettings):
     HUB_HISTORY_ALL_CHATS_ENABLED: bool = Field(
         default=True, alias="HUB_HISTORY_ALL_CHATS_ENABLED"
     )
+    # One chat turn per compute lane (chat, agent, deep) at the same time on one page
+    # (scripts/turn_lanes.py). Off: every message waits for the one before it.
+    HUB_PARALLEL_LANE_TURNS_ENABLED: bool = Field(default=True, alias="HUB_PARALLEL_LANE_TURNS_ENABLED")
     # Hard cap to avoid runaway prompts when users paste long text
     HUB_CONTEXT_MAX_CHARS: int = Field(default=12000, alias="HUB_CONTEXT_MAX_CHARS")
 

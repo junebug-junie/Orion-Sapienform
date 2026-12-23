@@ -179,3 +179,5 @@ An older Hub already knows `IntentionOrderV1.horizon_at` (PR #5769). A Hub from 
 - Severity: low. A question can lose a word or two where an id was. The act's note names what was taken out.
 - Severity: low. A project step and a project choice also count their deadline from the order and send no `horizon_at`, so an order answered late can still outlive their act. That was so before this change and was left alone.
 - Severity: low. A concern Prime wrote with no event behind it cannot be recognised when it is written again: it gets a new id and can be taken on again. Mitigation: one at a time.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

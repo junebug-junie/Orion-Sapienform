@@ -12,6 +12,7 @@ Postgres half in session-threads-tests.yml and fails if it skips.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import uuid
@@ -1017,6 +1018,47 @@ def test_the_commenter_refuses_a_body_quoting_a_core_page_sentence_and_never_cal
 
     asyncio.run(go())
     assert calls == []
+
+
+def test_a_private_name_is_left_out_of_the_comment_and_the_issue_and_the_rest_is_posted(monkeypatch):
+    """PR #5747: a posted review question named two children. Both sources count: the hashed list and the people
+    Orion knows. With no list, nothing is posted."""
+    import httpx
+
+    from orion.privacy.personal_terms import _h
+    from orion.privacy.public_text import LEFT_OUT, name_hashes
+
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"state": "open", "head": {"ref": "feat/a"}})
+        sent.append(json.loads(request.content))
+        return httpx.Response(201, json={"html_url": "https://github.com/o/r/x"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    guard = _clean_guard()
+    guard.names = name_hashes(["Quillon"])
+
+    def missing():
+        raise ValueError("empty")
+
+    async def go():
+        ok = srl.GitHubCommenter("o/r", token_provider=lambda: "tok", guard_loader=lambda: guard,
+                                 hashes_loader=lambda: {_h("zorblax")})
+        assert await ok.post(5, "1. Zorblax and Quillon lean in.\n2. How long are crops kept?", branch="feat/a")
+        assert await ok.open_issue("Zorblax's crops", "Quillon too")
+        down = srl.GitHubCommenter("o/r", token_provider=lambda: "tok", guard_loader=lambda: guard,
+                                   hashes_loader=missing)
+        assert await down.post(5, "harmless", branch="feat/a") is None
+        assert await down.open_issue("harmless", "harmless") is None
+
+    asyncio.run(go())
+    assert len(sent) == 2
+    assert not any(n in json.dumps(sent).lower() for n in ("zorblax", "quillon"))
+    assert LEFT_OUT in sent[0]["body"] and "2. How long are crops kept?" in sent[0]["body"]
+    assert LEFT_OUT in sent[1]["title"]
 
 
 def test_the_commenter_checks_the_pull_request_before_it_posts_and_never_raises(monkeypatch):

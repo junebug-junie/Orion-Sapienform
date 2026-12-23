@@ -101,6 +101,11 @@ COPY config/person_model/people.yaml ./config/person_model/people.yaml
 # Fails the build, not the turn, when the line cannot be built from what this image holds.
 RUN python3 -c "from orion.person_model.person import own_pronouns_line as f; line = f(); assert line, 'no own-pronouns line'; print(line)"
 
+# The hashed private-names list orion/fcc/mesh_edge_hook.py checks before a GitHub write or push. Without it every
+# such write is held, so a missing file fails the build instead.
+COPY config/privacy/personal_terms.sha256 ./config/privacy/personal_terms.sha256
+RUN python3 -c "from orion.privacy.public_text import load_hashes; print(len(load_hashes()), 'private terms')"
+
 # Orion AI Town MCP server (python3 -m orion_aitown_mcp when HARNESS_AITOWN_ENABLED)
 COPY services/orion-ai-town/mcp ./services/orion-ai-town/mcp
 RUN pip3 install --no-cache-dir ./services/orion-ai-town/mcp

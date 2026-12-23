@@ -66,6 +66,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tup
 
 from orion.session_threads import core
 from orion.hub.runtime_activity import get_runtime_activity
+from orion.privacy.public_text import leave_names_out, load_hashes
 
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG   # the round's harness source tag prefix
 
@@ -783,24 +784,40 @@ class GitHubCommenter:
     def __init__(self, repo: str, *, token_provider: Callable[[], str] = lambda: (
             os.environ.get("ORION_GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""),
             timeout_sec: float = 15.0, api_base: str = "https://api.github.com",
-            guard_loader: Optional[Callable[[], Any]] = None) -> None:
+            guard_loader: Optional[Callable[[], Any]] = None,
+            hashes_loader: Callable[[], set] = load_hashes) -> None:
         self.repo = repo.strip().strip("/")
         self._token_provider = token_provider
         self.timeout_sec = timeout_sec
         self.api_base = api_base.rstrip("/")
         # Mesh-edge check (orion/memory/mesh_edge.py, issue #3409): None = load from Postgres.
         self._guard_loader = guard_loader
+        self._hashes_loader = hashes_loader
 
-    async def mesh_edge_refusal(self, body: str) -> Optional[str]:
-        """Why this body must not be posted publicly, or None when it may (fail closed)."""
+    async def public_copy(self, *texts: str) -> Tuple[List[str], Optional[str]]:
+        """(``texts`` as they may be posted, None), or ([], why nothing may be posted). Fail closed.
+
+        A quote from private memory refuses the post. A private name is left out and the rest is posted: Orion's
+        questions still reach the pull request, and the session reads them whole on the thread, which is not
+        public (a review of PR #5747 named two children; the names were on the list, nothing here read it)."""
         from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
 
         try:
             guard = await asyncio.to_thread(self._guard_loader or load_guard)
         except MeshEdgeUnavailable:
-            return "mesh_edge_unavailable"
-        hits = guard.find(body)
-        return f"mesh_edge_leak:{len(hits)}" if hits else None
+            return [], "mesh_edge_unavailable"
+        try:
+            hashes = self._hashes_loader() | set(guard.names)
+        except (OSError, ValueError) as exc:
+            return [], f"private_names_unavailable:{type(exc).__name__}"
+        hits = guard.find("\n".join(texts))   # as written: a name taken out first would hide a quoted sentence
+        if hits:
+            return [], f"mesh_edge_leak:{len(hits)}"
+        copies = [leave_names_out(t, hashes) for t in texts]
+        held = sum(n for _, n in copies)
+        if held:
+            logger.info("session_thread_names_left_out lines=%d", held)
+        return [t for t, _ in copies], None
 
     async def post(self, pr_number: int, body: str, *, branch: Optional[str] = None) -> Optional[str]:
         """The comment's URL, or None when it was not posted (no token, no repo, API error, or the
@@ -808,10 +825,11 @@ class GitHubCommenter:
         number, so Hub checks it before Orion's account writes anywhere)."""
         import httpx
 
-        refusal = await self.mesh_edge_refusal(body)
+        copies, refusal = await self.public_copy(body)
         if refusal:
             logger.warning("session_thread_pr_comment_skipped pr=%s why=%s", pr_number, refusal)
             return None
+        (body,) = copies
         token = (self._token_provider() or "").strip()
         if not token or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", self.repo):
             logger.warning("session_thread_pr_comment_skipped pr=%s why=%s", pr_number,
@@ -843,13 +861,14 @@ class GitHubCommenter:
 
     async def open_issue(self, title: str, body: str, *, labels: Sequence[str] = ()) -> Optional[str]:
         """One issue on the configured repo, as Orion (a merged PR's post-merge findings). Its URL, or None
-        when it was not filed (mesh-edge refusal, no token, API error)."""
+        when it was not filed (privacy refusal, no token, API error)."""
         import httpx
 
-        refusal = await self.mesh_edge_refusal(title + "\n" + body)
+        copies, refusal = await self.public_copy(title, body)
         if refusal:
             logger.warning("session_thread_issue_skipped why=%s", refusal)
             return None
+        title, body = copies
         token = (self._token_provider() or "").strip()
         if not token or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", self.repo):
             logger.warning("session_thread_issue_skipped why=%s", "no_token" if not token else "bad_repo")

@@ -22,10 +22,10 @@ import logging
 import os
 import re
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from orion.consult import ticket as words
+from orion.privacy.public_text import load_hashes as load_personal_hashes
 
 logger = logging.getLogger("orion-hub.consult.ticket")
 
@@ -196,16 +196,6 @@ def _issue_number(url: str) -> int:
     return int(found.group(1))
 
 
-def load_personal_hashes() -> set[str]:
-    import orion
-    from orion.privacy.personal_terms import DENYLIST_REL, load_denylist
-
-    hashes, _ = load_denylist(Path(orion.__path__[0]).resolve().parent / DENYLIST_REL)
-    if not hashes:
-        raise ValueError("the personal-terms list is empty")
-    return hashes
-
-
 # --- filing ------------------------------------------------------------------------------------
 
 
@@ -221,8 +211,8 @@ class ConsultTicketFiler:
         from orion.memory.mesh_edge import load_guard
 
         try:
-            return {"hashes": self._hashes_loader(),
-                    "guard": await asyncio.to_thread(self._guard_loader or load_guard)}
+            guard = await asyncio.to_thread(self._guard_loader or load_guard)
+            return {"hashes": self._hashes_loader() | set(guard.names), "guard": guard}
         except Exception as exc:  # noqa: BLE001 -- fail closed
             logger.warning("consult_ticket_check_unavailable err=%s", type(exc).__name__)
             raise TicketError("the private-text check could not load, so nothing was posted") from exc

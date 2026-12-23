@@ -77,6 +77,10 @@ GUARD_MEMORY_SQL = (
     "FROM person_fact f LEFT JOIN person p ON p.person_id = f.person_id"
 )
 
+# Everyone Orion knows, whatever their status: a name taken off a card is still private. ``Juniper`` and ``Orion``
+# are the public names of this project, and pets are not people.
+PERSON_NAMES_SQL = "SELECT display_name AS text FROM person WHERE coalesce(role, 'other') NOT IN ('interlocutor', 'self', 'animal')"
+
 # DSN env keys tried in order. All already exist in the services that write at the mesh edge
 # (orion-hub: POSTGRES_URI; orion-harness-governor: SUBSTRATE_FELT_STATE_DATABASE_URL; orion-notify:
 # POSTGRES_URI). ORION_MESH_EDGE_PG_DSN overrides them.
@@ -191,6 +195,9 @@ class MeshEdgeGuard:
     shingles: dict[str, str] = field(default_factory=dict)
     source_rows: int = 0      # rows read (every page version, every retired memory): grows with time
     source_sentences: int = 0  # guarded-length sentences before dedup; ``phrases`` is after
+    # Hashed words of the names of people Orion knows. Not read by ``find``: an email to a friend may name them.
+    # Only the GitHub writers use it (orion/privacy/public_text.py).
+    names: frozenset[str] = frozenset()
 
     @classmethod
     def from_texts(cls, items: Iterable[tuple[str, str]], *, min_words: int = MIN_WORDS,
@@ -334,6 +341,8 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
     import psycopg2  # type: ignore
     import psycopg2.extras  # type: ignore
 
+    from orion.privacy.public_text import name_hashes
+
     conn = psycopg2.connect(dsn, connect_timeout=5)
     try:
         conn.set_session(readonly=True, autocommit=True)
@@ -342,9 +351,13 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
             items = [(str(r["concept_id"]), str(r["content"] or "")) for r in cur.fetchall()]
             cur.execute(GUARD_MEMORY_SQL)
             items.extend((str(r["source"]), str(r["text"] or "")) for r in cur.fetchall())
+            cur.execute(PERSON_NAMES_SQL)
+            names = name_hashes(str(r["text"] or "") for r in cur.fetchall())
     finally:
         conn.close()
-    return MeshEdgeGuard.from_texts(items)
+    guard = MeshEdgeGuard.from_texts(items)
+    guard.names = names
+    return guard
 
 
 _cache_lock = threading.Lock()

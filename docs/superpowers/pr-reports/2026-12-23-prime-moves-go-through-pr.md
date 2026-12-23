@@ -142,7 +142,7 @@ A subagent reviewed the diff.
 A second, independent review of `88e60570d7..10f63eeec0` found seven more.
 
 - **One event could be taken on again and again.** (The wait was changed later, see Orion's round 1.) "Once" went by the concern's id, and an event dropped and added again gets a new id. The end of a general take-on now keeps what it was about (`PrimeIntentionDoneV1.carry_ref`). The same thing is refused for 24 h after it ended, however it ended, and the refusal says when it can go again. Prime's list does not offer it in that time. The list of ended take-ons holds 30; an entry that still counts stays past that. Other sources are unchanged.
-- **A run could keep working for nobody.** Every close without a delivery now tries once to cancel, also when the order's answer was lost and after 30 failed reads. Not when the run ended, Hub refused, `not_before` still held the order, or the carry turn already answered the concern. A failed cancel is logged as a warning and does not stop the close.
+- **A run could keep working for nobody.** (Changed later: a cancel that is not confirmed is now asked again, see below.) Every close without a delivery now tries to cancel, also when the order's answer was lost and after 30 failed reads. Not when the run ended, Hub refused, `not_before` still held the order, or the carry turn already answered the concern. A failed cancel is logged as a warning and does not stop the close.
 - **A lost order answer could throw away a finished reply.** Hub now looks for the run before an adapter may refuse, for every source, and answers with the run's own route and first deadline. When no run exists, the same refusals still apply. Prime finds the concern's words in its record of ended concerns.
 - **A late order could outlive its act.** `horizon_at` is now sent for a general take-on and an attention win, never later than the act can wait, also after a pause. Hub gives the run the earlier of the two times.
 - **Held words were loose in the prompt.** The concern's words and the why are now one quoted line each, and the turn is told they are notes, not instructions.
@@ -171,10 +171,16 @@ Orion's round 1 on PR #5845:
 
 Asked for by Juniper after the draft opened:
 
-- **A cancel that failed was never tried again.** Now it is, once a minute, until orion-durable-runs says the run is over or the run's latest deadline has passed. Until then the run counts as open, so no second one of its kind starts beside it, and Prime's list and the refusal say why. The act still closes at once. What is owed is saved (`cancel_until`), so it survives a restart.
+- **A cancel that failed was never tried again.** Now it is, once a minute, until orion-durable-runs says the run is over or the run's latest deadline has passed. Until then the run counts as open wherever Prime carries one at a time: the general take-on, an attention win, a chore, a letter fix and the turn that chooses a project. No second one of those starts beside it, and Prime's list says why. For the first two the refusal says it too. Promises and project steps have no such rule, and an owed cancel holds none of them back. The act still closes at once. What is owed is saved (`cancel_until`), so it survives a restart.
 - **"No such run" was taken as proof.** Hub may still be starting it. Every order now names the last moment its run may start (`start_by`, 120 s after it was sent), and Hub checks that right before it starts one. After that, Hub's client can spend at most 45 s more. So "no such run" is final 10 minutes after the close; the rest is room for a slow insert and clocks that differ. This also closes the other side: Hub cannot start a run after the cancel was settled. A cancelled run is never started again by a repeated order: orion-durable-runs keeps the first record.
 - **A letter fix starts through Cortex,** which has no such last moment. There, "no such run" is never final, and Prime asks until the deadline.
 - **A run that finished before the cancel landed delivers nothing.** Prime let it go, or its act had already closed as not carried. That was the rule before. The ended take-on's note now says the run had finished and its reply was not passed on, with the run's id. The reply stays in the run's own record.
+
+A review of this batch (`a6926be437..d8a9615c46`) found nothing serious. Fixed from it:
+
+- Chores, letter fixes and the choosing turn looked only at open take-ons. They now also count one whose run is not known to have stopped, with the same end (`PrimeIntentionsStateV1.counts_as_open`).
+- While Prime is switched off, an owed cancel was not asked again. Now only that runs, and its result is saved. No order, delivery or thought starts.
+- Two tests were missing: a cancel answered with a status that is not an end, and the latest deadline of a project order nobody answered.
 
 What truly remains: if orion-durable-runs cannot be reached until the run's latest deadline, Prime stops asking and the slot frees. A run that gave way to a body session gets that wait added to its own deadline, so in that case it could still be working then. A letter fix whose start is stuck in Cortex past the deadline is not covered either.
 

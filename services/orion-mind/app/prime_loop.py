@@ -901,8 +901,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 self._presence_sent = event.seq
 
     async def tick(self) -> None:
-        """OFF: no thought starts and nothing is ordered, opened or let go. Turns are still heard, and are folded when presence
-        is back. A thought under way when the switch is thrown finishes."""
+        """OFF: no thought starts and nothing is ordered, opened or let go. A cancel still owed is asked again. Turns are still
+        heard, and are folded when presence is back. A thought under way when the switch is thrown finishes."""
         if not self._presence_on():
             return await super().tick()
         if self.presence is None:
@@ -915,6 +915,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             await self._presence_step()
             if self._is_off():
                 await self._keep_heard()
+                if self._intentions_on():
+                    await self._ask_owed_cancels(self.clock())
                 await self.save()
                 return
             await super().tick()
@@ -1211,8 +1213,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             # The clock write was lost. The turn is already open, so nothing seats or orders another.
             clock = project_choice.note_turn_opened(clock, now)
         offer = None
-        # A choosing turn already open does not seat a second one beside it.
-        if (not clock.turn_open and project_choice.trigger_on(
+        # A choosing turn already open, or one whose run is not known to have stopped, does not seat a second one beside it.
+        if (not clock.turn_open and not self.intentions.counts_as_open("project_choice", now) and project_choice.trigger_on(
                 active_n, len(ideas), quiet_until=clock.quiet_until, now=now)):
             born = newest or now
             offer = project_choice.ChoiceOffer(
@@ -1777,9 +1779,11 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                              not_before_raw: Any, now: datetime) -> bool:
         """Open the act and the intention, then order when it is due. False when the act was not recorded."""
         adapter = it.adapter_for(concern.event_ref)
-        if adapter.SOURCE == "project_choice" and any(
-                op.source == "project_choice" for op in self.intentions.open):
+        if adapter.SOURCE == "project_choice" and self.intentions.counts_as_open("project_choice", now):
             logger.info("prime_project_choice_already_open concern=%s", concern.concern_id)
+            if not any(op.source == "project_choice" for op in self.intentions.open):
+                self._tell(f"I did not take on concern {concern.concern_id}: my last choosing turn was told to stop and that is "
+                           "not confirmed yet")
             return False
         not_before, _ = it.parse_not_before(not_before_raw, now, it.latest_for(concern, now))
         # The act must outlive the run it orders: a project step's deadline counts from the order, not the concern.
@@ -1825,6 +1829,18 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             await self._close_intention(op, now, outcome="let_go", produced=False,
                                         note=f"{INTENTION_OUTCOME_LET_GO_PREFIX} {drop.why[:200] or 'no reason given'}")
 
+    async def _ask_owed_cancels(self, now: datetime) -> None:
+        """Also runs while presence is OFF: it only stops what Prime already ended."""
+        for done in it.owed_cancels(self.intentions):
+            last = self._intention_checked_at.get(done.concern_id)
+            if last is not None and (now - last).total_seconds() < it.CHECK_INTERVAL_SEC:
+                continue
+            self._intention_checked_at[done.concern_id] = now
+            try:
+                await self._cancel_again(done, now)
+            except Exception:  # noqa: BLE001
+                logger.warning("prime_intention_cancel_retry_failed concern=%s", done.concern_id, exc_info=True)
+
     async def _intention_upkeep(self, now: datetime) -> None:
         """One step per open intention at most every CHECK_INTERVAL_SEC. Never raises into the tick."""
         for op in list(self.intentions.open):
@@ -1836,15 +1852,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 await self._intention_step(op, now)
             except Exception:  # noqa: BLE001
                 logger.warning("prime_intention_step_failed concern=%s", op.concern_id, exc_info=True)
-        for done in it.owed_cancels(self.intentions):
-            last = self._intention_checked_at.get(done.concern_id)
-            if last is not None and (now - last).total_seconds() < it.CHECK_INTERVAL_SEC:
-                continue
-            self._intention_checked_at[done.concern_id] = now
-            try:
-                await self._cancel_again(done, now)
-            except Exception:  # noqa: BLE001
-                logger.warning("prime_intention_cancel_retry_failed concern=%s", done.concern_id, exc_info=True)
+        await self._ask_owed_cancels(now)
         live = {o.concern_id for o in self.intentions.open} | {d.concern_id for d in it.owed_cancels(self.intentions)}
         for cid in [k for k in self._intention_checked_at if k not in live]:
             del self._intention_checked_at[cid]
@@ -1923,7 +1931,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         retry = chore_turn.lived_retry_issue(data, self.state, today)
         if retry is not None:
             await self._remember_chore_lived("offered", retry, today)
-        if chore_turn.chore_is_open(self.state, self.intentions):
+        if chore_turn.chore_is_open(self.state, self.intentions, now):
             return
         issue = chore_turn.decide(data, today=today, chore_open=False)
         if issue is None:
@@ -1985,7 +1993,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         if unstored is not None:
             await self._remember_letter_lived("offered", unstored, now)
         # known_ids: a letter Prime answered is not offered again, even when Hub missed the answer.
-        day = letter_chore.decide(status, letter_open=letter_chore.letter_is_open(self.state, self.intentions),
+        day = letter_chore.decide(status, letter_open=letter_chore.letter_is_open(self.state, self.intentions, now),
                                   known_ids=slots.known_ids(self.state))
         if day is None:
             return

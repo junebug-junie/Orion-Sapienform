@@ -393,3 +393,46 @@ def test_taking_the_choice_on_marks_the_turn_open(monkeypatch):
     saved = ChoiceClockV1.model_validate_json(rt.bus.redis.kv[CHOICE_KEY])
     assert saved.turn_open is True
     assert rt.intentions.open[0].source == "project_choice"
+
+
+def test_no_second_choosing_turn_while_the_last_ones_run_may_still_work(monkeypatch):
+    from datetime import timedelta
+
+    from orion.prime import intention as it
+    from orion.prime.project_choice import CHOICE_KEY, ChoiceClockV1
+    from orion.prime.state import PrimeConcernV1
+
+    monkeypatch.setenv(ENABLED_ENV, "true")
+    rt = runtime(answer={})
+    rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_INTENTION_TAKE_ON_ENABLED": True})
+    now = datetime(2026, 12, 18, 12, 0, tzinfo=timezone.utc)
+    until = now + timedelta(hours=1)
+    first, second = (PrimeConcernV1(concern_id=c * 16, text="an idea", event_ref=f"project_choice:{n}", opened_at=now,
+                                    last_evidence_at=now) for c, n in (("a", 1), ("b", 2)))
+    st = it.take_on(it.PrimeIntentionsStateV1(), first, why="w", thought_id="t", horizon_sec=3600, not_before=None, now=now,
+                    act=it.make_act(first.concern_id, source="project_choice", horizon_sec=3600))
+    rt.intentions = it.finish(st, st.open[0], outcome="let_go", note="x", now=now, cancel_until=until)
+    rt.state = PrimeStateV1()
+    rt.read_active_projects = lambda: []
+    rt.read_project_ideas = lambda: [{"idea_id": "idea_aaaaaaaaaaaa", "created_at": now - timedelta(days=8)}]
+    rt.bus.redis.kv[CHOICE_KEY] = ChoiceClockV1(trigger_since=now - timedelta(days=8)).model_dump_json()
+    opened = []
+
+    async def record(act, *_a, **_k):
+        opened.append(act)
+        return True
+
+    async def ordered(*_a, **_k):
+        return None
+
+    monkeypatch.setattr(rt, "_open", record)
+    monkeypatch.setattr(rt, "_order_intention", ordered)
+    asyncio.run(rt._open_project_concerns(now))
+    assert rt.state.concerns == [] and opened == []             # not seated, and the weekly backstop orders none
+    assert ChoiceClockV1.model_validate_json(rt.bus.redis.kv[CHOICE_KEY]).turn_open is False     # nothing would close it again
+    move = SimpleNamespace(concern_id=second.concern_id, not_before=None, why="pick one")
+    rt.state = PrimeStateV1(concerns=[second])                  # one already held cannot start either, and Prime is told
+    asyncio.run(rt._take_on(move, thought_id="t2", now=now))
+    assert opened == [] and any("my last choosing turn was told to stop" in x for x in rt.state.recent_outcomes)
+    asyncio.run(rt._take_on(move, thought_id="t3", now=until))
+    assert len(opened) == 1 and rt.intentions.open[0].concern_id == second.concern_id

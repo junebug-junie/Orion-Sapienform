@@ -203,6 +203,10 @@ class PrimeIntentionsStateV1(BaseModel):
     open: list[PrimeIntentionOpenV1] = Field(default_factory=list)
     done: list[PrimeIntentionDoneV1] = Field(default_factory=list)
 
+    def counts_as_open(self, source: str, now: datetime) -> bool:
+        """A take-on of this source is open, or an ended one's run is not known to have stopped (never past its latest deadline)."""
+        return any(o.source == source for o in self.open) or any(d.source == source for d in stopping(self, now))
+
 
 # --- adapters ---------------------------------------------------------------------------------------------------
 
@@ -376,6 +380,11 @@ def update_open(st: PrimeIntentionsStateV1, op: PrimeIntentionOpenV1) -> PrimeIn
 
 def open_ids(st: PrimeIntentionsStateV1) -> set[str]:
     return {o.concern_id for o in st.open}
+
+
+# Also one at a time, kept where they are offered: orion/chores/turn.py, orion/chores/letter_chore.py and the choosing turn in
+# services/orion-mind/app/prime_loop.py. Each asks ``counts_as_open``.
+OFFERED_ONE_AT_A_TIME = frozenset({"chore", "letter_chore", "project_choice"})
 
 
 def open_same_kind(st: PrimeIntentionsStateV1, concern: PrimeConcernV1) -> Optional[PrimeIntentionOpenV1]:
@@ -566,7 +575,7 @@ def frame_lines(st: PrimeIntentionsStateV1, now: datetime) -> list[str]:
         line = f"- concern {d.concern_id} ({d.source}) ended {d.outcome} {_age(now, d.closed_at)}: {d.note}"
         if d in live:
             line += ". Its run was told to stop and that is not confirmed yet"
-            if d.source in ONE_AT_A_TIME:
+            if d.source in ONE_AT_A_TIME or d.source in OFFERED_ONE_AT_A_TIME:
                 line += (f", so I take on nothing else of this kind until it is, or until {d.cancel_until:%Y-%m-%d %H:%MZ} "
                          "at the latest")
         out.append(line)
@@ -574,7 +583,7 @@ def frame_lines(st: PrimeIntentionsStateV1, now: datetime) -> list[str]:
 
 
 __all__ = [
-    "ACT_GRACE_SEC", "ADAPTERS", "FALLBACK", "ONE_AT_A_TIME", "CHECK_INTERVAL_SEC", "INTENTIONS_KEY", "INTENTION_COMPONENT", "MAKE_BASIS", "MAX_DONE",
+    "ACT_GRACE_SEC", "ADAPTERS", "FALLBACK", "ONE_AT_A_TIME", "OFFERED_ONE_AT_A_TIME", "CHECK_INTERVAL_SEC", "INTENTIONS_KEY", "INTENTION_COMPONENT", "MAKE_BASIS", "MAX_DONE",
     "RETAKE_SEC", "MAX_UNREAD_READS", "MIN_RUN_ROOM_SEC", "OBJECT_PREFIX", "PrimeIntentionDoneV1", "PrimeIntentionOpenV1", "PrimeIntentionsStateV1",
     "CARRY_SUBAGENT_HINT", "CARRY_SUBAGENT_TYPES", "act_horizon_sec", "adapter_for", "age_out", "can_take_on", "carry_prompt", "carry_ref", "cooling", "CANCEL_404_FINAL_SEC", "RETAKE_FAILED_SEC", "stopping", "stopping_same_kind", "owed_cancels", "no_run_is_final", "with_unused_reply", "update_done", "find_open", "finish", "frame_lines", "latest_for", "open_same_kind",
     "horizon_for", "order_horizon_for", "turn_timeout_sec", "keep_taken_on", "make_act", "no_take_on_ids", "open_ids", "order_due", "parse_not_before", "past_horizon", "run_may_live", "run_terminal",

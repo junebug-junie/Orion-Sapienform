@@ -113,11 +113,11 @@ def concern_for(day: str, now: datetime) -> PrimeConcernV1:
                           opened_at=now, last_evidence_at=now)
 
 
-def letter_is_open(state: Any, intentions: Any) -> bool:
-    """Prime holds one, has one waiting, or has one running: at most one of its slots at a time."""
+def letter_is_open(state: Any, intentions: Any, now: datetime) -> bool:
+    """Prime holds one, has one waiting, has one running, or ended one whose run is not known to have stopped: one at a time."""
     held = list(getattr(state, "concerns", None) or []) + list(getattr(state, "waiting", None) or [])
     return (any((getattr(c, "event_ref", None) or "").startswith(PREFIX) for c in held)
-            or any(getattr(op, "source", None) == SOURCE for op in (getattr(intentions, "open", None) or [])))
+            or intentions.counts_as_open(SOURCE, now))
 
 
 def offer_window(now: datetime) -> tuple[date, date]:

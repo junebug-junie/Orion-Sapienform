@@ -656,8 +656,9 @@ command that opens where the concern came from, or that none does (`own_choice.h
 answer was lost (the run may exist) and when the run could not be read 30 times in a row. Not when the run ended, when Hub
 refused the order, or when the carry turn already answered the concern. The act closes at once either way. When
 orion-durable-runs did not say the run is over, the ended take-on keeps `cancel_until` (the run's latest deadline, saved in
-`orion:prime:intentions`) and Prime asks again once a minute. Until that is settled the run counts as open for `ONE_AT_A_TIME`, and the
-frame and the refusal say so. It is settled when the run's status is terminal, when `cancel_until` passes
+`orion:prime:intentions`) and Prime asks again once a minute. Until that is settled the run counts as open for `ONE_AT_A_TIME` (the
+frame and the refusal say so) and for the offers of a chore, a letter fix and a choosing turn (`counts_as_open`). This asking goes on
+while presence is OFF; nothing else does. It is settled when the run's status is terminal, when `cancel_until` passes
 (`prime_intention_run_cancel_given_up`), or on a 404 later than 10 min after the close (`CANCEL_404_FINAL_SEC`). An earlier 404 can
 mean Hub is still starting the run: each order carries `IntentionOrderV1.start_by`, 120 s after it was sent, and Hub starts no run
 later than that. A letter fix starts through Cortex, which has no such limit, so its 404 is never final. A run that had already

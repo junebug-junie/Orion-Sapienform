@@ -377,6 +377,15 @@ def test_an_owed_cancel_of_a_promise_holds_back_no_other_promise():
     assert "take on nothing else" not in it.frame_lines(st, T0)[0]
 
 
+@pytest.mark.parametrize("ref", ["chore:7", "letter_fix:2026-12-19", "project_choice:1"])
+def test_the_frame_says_a_kind_offered_one_at_a_time_is_held_back_too(ref):
+    until = T0 + timedelta(hours=5)
+    c = held(ref=ref)
+    st, source = stopping(c, until=until), it.adapter_for(ref).SOURCE
+    assert "take on nothing else of this kind" in it.frame_lines(st, T0)[0]
+    assert st.counts_as_open(source, T0) and not st.counts_as_open(source, until) and not st.counts_as_open("own_choice", T0)
+
+
 def test_an_owed_cancel_outlasts_the_done_lists_size_and_stays_in_the_frame():
     until = T0 + timedelta(hours=5)
     st = stopping(held(ref=WIN.format(1)), until=until)

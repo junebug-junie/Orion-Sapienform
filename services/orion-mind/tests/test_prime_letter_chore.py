@@ -268,6 +268,38 @@ def test_a_letter_fix_whose_cancel_failed_is_asked_again_and_a_404_is_never_the_
     assert asked() == 4 and rt.intentions.done[-1].cancel_until is None and verbs(rt).count("never_ran") == 1
 
 
+def _ended(source, ref, until):
+    from orion.prime import intention as it
+
+    c = lc.concern_for(DAY, T0).model_copy(update={"concern_id": "e" * 16, "event_ref": ref})
+    st = it.take_on(it.PrimeIntentionsStateV1(), c, why="w", thought_id="t", horizon_sec=3600, not_before=None, now=T0,
+                    act=it.make_act(c.concern_id, source=source, horizon_sec=3600))
+    return it.finish(st, st.open[0], outcome="let_go", note="x", now=T0, cancel_until=until)
+
+
+def test_no_letter_fix_is_offered_while_the_last_ones_run_may_still_work():
+    until = T0 + timedelta(hours=1)
+    rt = make(held=False)
+    rt.intentions = _ended("letter_chore", "letter_fix:2026-12-01", until)
+    asyncio.run(rt._letter_chore_offer(until - timedelta(minutes=30)))
+    assert rt.state.concerns == [] and rt.lived == []
+    rt._letter_offer_checked_at = None
+    asyncio.run(rt._letter_chore_offer(until))      # the end: its run's latest deadline
+    assert [c.concern_id for c in rt.state.concerns] == [CID]
+
+
+def test_no_chore_is_offered_while_the_last_ones_run_may_still_work():
+    until = T0 + timedelta(hours=1)
+    rt = make(held=False)
+    rt.intentions = _ended("chore", "chore:7", until)
+    rt.get_json_chore = lambda url: {"prime_order": [9], "cards": [{"number": 9, "title": "A gate", "column": "open"}]}
+    asyncio.run(rt._chore_offer(until - timedelta(minutes=30)))
+    assert rt.state.concerns == []
+    rt._chore_offer_checked_at = None
+    asyncio.run(rt._chore_offer(until))
+    assert [c.event_ref for c in rt.state.concerns] == ["chore:9"]
+
+
 def test_an_order_that_never_went_out_ends_never_ran_and_the_run_is_cancelled():
     """Cortex stayed off. From hour 22 Hub answers that no room is left: that is not a no from Prime."""
     rt = make(YES, order="off", lived=lambda b: {"stored": True, "ran": False, "reason": "no record of the run"})

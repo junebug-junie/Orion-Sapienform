@@ -389,3 +389,64 @@ def test_every_order_names_the_last_moment_its_run_may_start():
     asyncio.run(rt.tick())
     check(rt, 7)
     assert [o.start_by for o in rt.orders] == [T0 + timedelta(minutes=m, seconds=ORDER_START_SEC) for m in (0, 7)]
+
+
+def test_an_answer_that_is_not_an_end_leaves_the_cancel_owed():
+    rt = with_runs(rt_with(concern(A, LETTER), concern(B, DREAM), answer=take(A), source="own_choice"))
+    asyncio.run(rt.tick())
+    rt.ended = "running"
+    think(rt, T0 + timedelta(minutes=10), {**drop(A), "concerns": {"keep": [B], **drop(A)["concerns"]}})
+    check(rt, 12)
+    assert rt.intentions.done[0].cancel_until is not None and refused(rt, 12) is not None and len(rt.cancels) == 2
+    rt.ended = "failed"
+    check(rt, 14)
+    assert rt.intentions.done[0].cancel_until is None and refused(rt, 14) is None
+
+
+@pytest.mark.parametrize("ref,source", [("project:proj_aaaaaaaaaaaa", "project_step"), ("project_choice:1", "project_choice")])
+@pytest.mark.parametrize("status,late", [("unavailable", True), (None, True), ("submitted", False)])
+def test_an_unanswered_project_order_owes_its_cancel_until_the_last_run_it_may_have_started_ends(ref, source, status, late):
+    """Hub counts these deadlines from the order, so the order of just now may have started a run that outlives the horizon."""
+    from orion.prime import intention as it
+
+    rt = with_runs(rt_with(answer=drop(A), source=source), cancel=AWAY)
+    act = it.make_act(A, source=source, horizon_sec=8 * 86400)
+    st = it.take_on(rt.intentions, concern(A, ref), why="w", thought_id="t", act=act, horizon_sec=8 * 86400, not_before=None, now=T0)
+    horizon, now = T0 + timedelta(days=7), T0 + timedelta(days=2)
+    op = st.open[0].model_copy(update={"horizon_at": horizon, "order_status": status})
+    rt.intentions = st.model_copy(update={"open": [op]})
+    asyncio.run(rt._close_intention(op, now, outcome="let_go", produced=False, note="let go: x"))
+    assert rt.intentions.done[0].cancel_until == (now + timedelta(days=7) if late else horizon)
+
+
+def off(rt, value):
+    from orion.schemas.presence import PRIME_PRESENCE_SWITCH_KEY, PrimePresenceSwitchV1
+    from test_prime_presence_loop import calm
+
+    rt.s.PRIME_PRESENCE_ENABLED = True
+    rt.bus.redis.kv["orion:regulation:latest"] = calm(T0)
+    rt.bus.redis.kv[PRIME_PRESENCE_SWITCH_KEY] = PrimePresenceSwitchV1(off=value, at=T0).model_dump_json()
+
+
+def test_while_prime_is_off_only_the_owed_cancel_is_asked_again_and_its_end_is_saved():
+    from orion.prime import intention as it
+
+    rt = let_go(cancel=AWAY)
+    st = it.take_on(rt.intentions, concern("c" * 16, TURN, turn_who="consult"), why="w", thought_id="t",
+                    act=it.make_act("c" * 16, source="turn_promise", horizon_sec=86400), horizon_sec=86400, not_before=None, now=T0)
+    rt.intentions = st          # an order that is due, and stays unsent
+    off(rt, True)
+    before = (len(rt.orders), len(rt.deliveries), len(rt.llm.calls), len(make_acts(rt)), len(rt.cancels))
+    rt.state = rt.state.model_copy(update={"pending_changes": ["something changed"]})
+
+    async def ticks():
+        await rt.load()
+        rt.intentions = st
+        for minute in (15, 17):
+            rt.clock_box["now"] = T0 + timedelta(minutes=minute)
+            await rt.tick()
+            rt.cancel = None
+    asyncio.run(ticks())
+    assert (len(rt.orders), len(rt.deliveries), len(rt.llm.calls), len(make_acts(rt)), len(rt.cancels)) == (*before[:4], before[4] + 2)
+    saved = it.PrimeIntentionsStateV1.model_validate_json(rt.bus.redis.kv[it.INTENTIONS_KEY])
+    assert saved.done[0].cancel_until is None and saved.open[0].order_status is None and rt.presence.presence == "off"

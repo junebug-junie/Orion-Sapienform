@@ -2686,9 +2686,10 @@ Empty-transcript WebSocket errors include `audio_debug` with client and STT meta
 **What she hears around Orion's voice** (`static/js/voice-cues.js`, TTS switch on):
 
 - A soft three-note pulse every 4 seconds from the moment she sends until the voice starts, and again if
-  the voice runs dry mid-reply. Never while Orion speaks or the mic is open. The TTS switch turns it off.
+  the voice runs dry mid-reply. Never while Orion speaks or the mic is open.
+- Turning the TTS switch off stops the voice at once, also for replies still on their way.
 - A gentle chime about a second before the first word, and after any silence over 2.5 seconds.
-- A reply does not start until the page can tell the rest will be ready in time. On a slow host that is
+- A reply does not start until the page works out that the rest will be ready in time. On a slow host that is
   one longer wait up front instead of a stop between every part.
 
 Hub sends `{"kind": "tts_pending"}` when speech is dispatched, `chunk_chars` (the length of each part) on

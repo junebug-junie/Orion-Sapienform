@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 
 const {
-  PULSE_FIRST_DELAY_MS, PULSE_PERIOD_MS, canSpeakWithoutStopping, createSpeechGate, createWaitingPulse, playChime,
+  PULSE_FIRST_DELAY_MS, PULSE_PERIOD_MS, secondsToHold, createSpeechGate, createWaitingPulse, playChime,
 } = require('./voice-cues.js');
 
 function fakeAudio(state = 'running') {
@@ -73,11 +73,55 @@ test('the voice starts after the chime has sounded', () => {
 });
 
 test('a fast voice starts on its first clip', () => {
-  assert.equal(canSpeakWithoutStopping({ parts: [{ durationSec: 8.3, renderSec: 3 }], unplayedSec: 8.3, chunkChars: CHUNKS }), true);
+  assert.equal(secondsToHold({ parts: [{ durationSec: 8.3, renderSec: 3 }], unplayedSec: 8.3, chunkChars: CHUNKS }), 0);
+  // The usual speed on a quiet host, 0.5 s per second of speech, with Hub's usual part sizes.
+  assert.ok(secondsToHold({ parts: [{ durationSec: 5.3, renderSec: 2.65 }], unplayedSec: 5.3, chunkChars: [85, 165, 285, 285] }) < 0.5);
 });
 
 test('a slow voice waits', () => {
-  assert.equal(canSpeakWithoutStopping({ parts: [{ durationSec: 7.3, renderSec: 13.4 }], unplayedSec: 7.3, chunkChars: CHUNKS }), false);
+  assert.ok(secondsToHold({ parts: [{ durationSec: 7.3, renderSec: 13.4 }], unplayedSec: 7.3, chunkChars: CHUNKS }) > 30);
+});
+
+test('a held reply starts when enough has been waited, before the next clip lands', () => {
+  let ms = 0;
+  const gate = createSpeechGate({ now: () => ms });
+  gate.begin('a');
+  const queue = [];
+  [[7.3, 13.4], [12.3, 28.5], [21.0, 64.4]].forEach(([durationSec, renderSec], index) => {
+    ms += renderSec * 1000;
+    queue.push(clip(index, durationSec, renderSec));
+    gate.received(queue[index]);
+  });
+  const hold = gate.holdMs(queue);
+  assert.ok(hold > 20000 && hold < 50000, `held ${hold} ms; the last clip lands after 63300`);
+  assert.equal(gate.take(queue), null);
+  ms += hold;
+  assert.ok(gate.take(queue), 'the wait is over, with no new clip');
+});
+
+test('time spent waiting behind another page counts as slow', () => {
+  let ms = 0;
+  const gate = createSpeechGate({ now: () => ms });
+  gate.begin('a');
+  const queue = [clip(0, 7, 2), clip(1, 7, 2)];
+  gate.received(queue[0]);
+  assert.equal(gate.holdMs(queue.slice(0, 1)), 0);
+  ms += 30000; // 2 s to make, 28 s in line
+  gate.received(queue[1]);
+  assert.ok(gate.holdMs(queue) > 0);
+});
+
+test('a hushed reply takes no more clips and is no longer waited for', () => {
+  const gate = createSpeechGate();
+  gate.begin('a');
+  gate.begin('b');
+  gate.hush(['c', null]);
+  assert.equal(gate.isPending(), false);
+  gate.begin('c');
+  assert.equal(gate.isPending(), false, 'named before Hub began to speak it');
+  assert.deepEqual(['a', 'b', 'c', null].map(gate.isHushed), [true, true, true, false]);
+  gate.begin('d');
+  assert.equal(gate.isPending(), true, 'the next reply is not affected');
 });
 
 // Play the reply as the page would: clips land when they are rendered, the gate says when to start.

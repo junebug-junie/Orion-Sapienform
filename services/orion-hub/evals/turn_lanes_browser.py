@@ -22,7 +22,7 @@ It checks:
   8. The HTTP path keeps its own clock.
   6c. Sounds around the voice: a pulse repeats while a spoken reply is on its way, a slow reply is held until
      the rest can keep up, a chime comes just before the first words and only there, and the pulse is silent
-     over the voice and after it. With TTS off there is no pulse.
+     over the voice and after it. With TTS off there is no pulse, and a reply still held is dropped.
   9. A Hub from before turn_closed (it does not say "turn_closed_frames" when the socket opens) still ends
      a turn on its idle frame. The page is served from the checkout, so after a pull it can be newer than Hub.
 
@@ -301,21 +301,31 @@ def run(shot: str | None = None) -> int:
               f"a pulse of three notes repeats every 4 s while Orion works {[round(t - pulse[0], 2) for t in pulse]}")
         frame({"kind": "tts_pending", "correlation_id": "corr-aloud"})
         close(aloud, "corr-aloud")
-        part("corr-aloud", 0, 1500)
+        part("corr-aloud", 0, 8000)
         page.wait_for_timeout(300)
         check(not sounds("voice") and status() == "Getting the voice ready...",
               f"a voice made slower than it plays is held, and the line says so ({status()!r})")
         page.wait_for_timeout(4000)
         check(len(sounds("note", 392, 440)) > 6, "the pulse goes on while the voice is being made")
-        part("corr-aloud", 1, 1500), part("corr-aloud", 2, 1500)
+        part("corr-aloud", 1, 8000), part("corr-aloud", 2, 8000)
         frame({"kind": "tts_finished", "correlation_id": "corr-aloud"})
         page.wait_for_timeout(5000)
         voice, chime, pulse = sounds("voice"), sounds("note", 523, 784), sounds("note", 392, 440)
         check(len(voice) == 3 and voice[-1] - voice[0] < 1.6, f"then all three parts play without a stop {voice}")
         check(len(chime) == 2 and bool(voice) and 0.8 < voice[0] - chime[0] < 1.4, f"one chime, about a second before the first word {chime}")
         check(bool(chime) and max(pulse) < chime[0] + 0.8, "no pulse over the voice or after it")
-        quiet = len(pulse)
+        dropped = send("Say it, then do not")
+        frame({"kind": "tts_pending", "correlation_id": "corr-dropped"})
+        close(dropped, "corr-dropped")
+        part("corr-dropped", 0, 8000)
+        page.wait_for_timeout(300)
         read_aloud(False)
+        part("corr-dropped", 1, 8000), part("corr-dropped", 2, 8000)
+        frame({"kind": "tts_finished", "correlation_id": "corr-dropped"})
+        page.wait_for_timeout(2500)
+        check(len(sounds("voice")) == 3 and status() == "Ready.",
+              f"turning TTS off drops a reply that was held, and its later parts ({status()!r})")
+        quiet = len(sounds("note", 392, 440))
         silent = send("Just text")
         page.wait_for_timeout(2500)
         check(len(sounds("note", 392, 440)) == quiet, "no pulse when TTS is off")

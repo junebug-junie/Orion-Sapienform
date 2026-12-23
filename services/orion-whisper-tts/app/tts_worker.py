@@ -6,7 +6,7 @@ import asyncio
 import logging
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict, Optional, cast
+from typing import Any, Callable, Dict, Optional, cast
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
@@ -24,6 +24,29 @@ _tts_engine_lock = threading.Lock()
 # One clip at a time. XTTS keeps the running clip's state on the model object
 # (its GPT cache), so two at once would mix, and the small card is no faster for it.
 _tts_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="tts-synth")
+
+# Held from the start of a clip until its thread is really done, also after a timeout.
+_synth_slot = asyncio.Lock()
+
+
+async def _synthesize_in_turn(fn: Callable[[], TTSOutput], timeout: float | None) -> TTSOutput:
+    """Run one clip when the one before it is done. `timeout` covers this clip alone.
+
+    Two open pages can each ask for a clip. With the wait counted in, a slow
+    clip in front would time out the one behind it and cut that reply short.
+    The wait has a limit of its own, of the same length.
+    """
+    await asyncio.wait_for(_synth_slot.acquire(), timeout)
+
+    try:
+        future = asyncio.get_running_loop().run_in_executor(_tts_executor, fn)
+    except BaseException:
+        _synth_slot.release()
+        raise
+    future.add_done_callback(lambda _: _synth_slot.release())
+    # shield: a timeout cannot stop the thread, so the slot must stay taken until it ends.
+    return await asyncio.wait_for(asyncio.shield(future), timeout)
+
 
 # Running synthesis tasks. asyncio keeps only a weak reference to a task, so an
 # unreferenced fire-and-forget task can be garbage-collected mid-run.
@@ -47,8 +70,8 @@ async def warm_tts() -> None:
     the next request tries the load again, as it always did.
     """
     try:
-        out = await asyncio.get_running_loop().run_in_executor(
-            _tts_executor, lambda: get_tts_engine().synthesize_to_b64("Hello there.")
+        out = await _synthesize_in_turn(
+            lambda: get_tts_engine().synthesize_to_b64("Hello there."), timeout=None
         )
         logger.info("tts_warm_done synthesis_ms=%s", out.metadata.get("synthesis_ms"))
     except Exception as exc:
@@ -147,8 +170,6 @@ async def process_tts_request(
 
     # 2. Synthesize (run in thread pool)
     try:
-        loop = asyncio.get_running_loop()
-
         def _synthesize():
             engine = get_tts_engine()
             return engine.synthesize_to_b64(
@@ -158,8 +179,8 @@ async def process_tts_request(
                 options=request_data.options,
             )
 
-        result: TTSOutput = await asyncio.wait_for(
-            loop.run_in_executor(_tts_executor, _synthesize),
+        result: TTSOutput = await _synthesize_in_turn(
+            _synthesize,
             timeout=float(settings.whisper_tts_synth_timeout_sec),
         )
         audio_b64 = result.audio_b64

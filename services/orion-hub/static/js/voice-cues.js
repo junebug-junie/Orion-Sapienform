@@ -85,15 +85,16 @@
     return CHIME_LEAD_SEC;
   }
 
-  // Will every later part arrive before the parts in front of it have been played?
-  // `parts` are the clips so far: { durationSec, renderSec }.
-  function canSpeakWithoutStopping({ parts, unplayedSec, chunkChars }) {
+  // Seconds to hold a reply so that every later part arrives before the parts in front
+  // of it have been played. 0 means start now. `parts` are the clips so far:
+  // { durationSec, renderSec }. `sinceLastSec` is how long the next one has been in the making.
+  function secondsToHold({ parts, unplayedSec, chunkChars, sinceLastSec = 0 }) {
     const got = parts.length;
-    if (got >= chunkChars.length) return true;
+    if (got >= chunkChars.length) return 0;
     const sum = (list, key) => list.reduce((total, item) => total + item[key], 0);
     const heardSec = sum(parts, 'durationSec');
     const chars = chunkChars.slice(0, got).reduce((a, b) => a + b, 0);
-    if (!(heardSec > 0) || !(chars > 0)) return true; // nothing to plan with
+    if (!(heardSec > 0) || !(chars > 0)) return 0; // nothing to plan with
     const last = parts[got - 1];
     const rate = RENDER_MARGIN * Math.max(
       sum(parts, 'renderSec') / heardSec,
@@ -101,52 +102,71 @@
     );
     const secPerChar = heardSec / chars;
     let ready = 0;
-    let covered = unplayedSec;
+    let covered = CHIME_LEAD_SEC + unplayedSec;
+    let hold = 0;
     for (let i = got; i < chunkChars.length; i += 1) {
       const lengthSec = chunkChars[i] * secPerChar;
-      ready += lengthSec * rate;
-      if (ready > covered) return false;
+      ready += i === got ? Math.max(0, lengthSec * rate - sinceLastSec) : lengthSec * rate;
+      hold = Math.max(hold, ready - covered);
       covered += lengthSec;
     }
-    return true;
+    return hold;
   }
 
   // Decides, for app.js's queue of clips, which clip may play now and whether it needs
-  // the chime first. A clip is { corr, index, total, chunkChars, durationSec, renderSec }.
+  // the chime first. A clip is { corr, chunkChars, durationSec, renderSec }.
   // A Hub from before these fields sends none of them: those clips play at once.
   function createSpeechGate({ now = () => Date.now() } = {}) {
     const pending = new Set(); // replies Hub said it is still making clips for
-    const partsOf = new Map(); // corr -> clips received so far
+    const arrived = new Map(); // corr -> { parts, lastAt } of the clips received so far
+    const hushed = new Set(); // replies she turned the voice off for: later clips are dropped
     let speaking = null; // the reply being spoken without a break
     let lastCorr = null;
     let endedAt = null;
 
-    function begin(corr) { pending.add(corr); }
+    function begin(corr) { if (!hushed.has(corr)) pending.add(corr); }
 
     function finish(corr) {
       pending.delete(corr);
-      partsOf.delete(corr);
+      arrived.delete(corr);
     }
 
     function finishAll() {
       pending.clear();
-      partsOf.clear();
+      arrived.clear();
+    }
+
+    // These replies, and every one still being made, stay silent from here on.
+    function hush(corrs = []) {
+      [...corrs, ...pending].forEach((corr) => { if (corr) hushed.add(corr); });
+      hushed.forEach(finish);
     }
 
     function received(clip) {
       if (!pending.has(clip.corr)) return;
-      if (!partsOf.has(clip.corr)) partsOf.set(clip.corr, []);
-      partsOf.get(clip.corr).push({ durationSec: clip.durationSec || 0, renderSec: clip.renderSec || 0 });
+      const at = now();
+      const seen = arrived.get(clip.corr);
+      let renderSec = clip.renderSec || 0;
+      // The speech service makes one clip at a time for every open page. Its own
+      // timing leaves out the wait behind another page's reply; the gap does not.
+      if (seen) renderSec = Math.max(renderSec, (at - seen.lastAt) / 1000);
+      const parts = seen ? seen.parts : [];
+      parts.push({ durationSec: clip.durationSec || 0, renderSec });
+      arrived.set(clip.corr, { parts, lastAt: at });
     }
 
-    function ready(queue) {
+    // How long until the reply at the front of `queue` may start.
+    function holdMs(queue) {
+      if (!queue.length) return 0;
       const { corr, chunkChars } = queue[0];
+      const seen = arrived.get(corr);
       // Another reply is already waiting behind this one, so this one is complete.
-      if (!pending.has(corr) || !Array.isArray(chunkChars) || queue.some((clip) => clip.corr !== corr)) return true;
-      return canSpeakWithoutStopping({
-        parts: partsOf.get(corr) || [],
+      if (!pending.has(corr) || !seen || !Array.isArray(chunkChars) || queue.some((clip) => clip.corr !== corr)) return 0;
+      return 1000 * secondsToHold({
+        parts: seen.parts,
         unplayedSec: queue.reduce((total, clip) => total + (clip.durationSec || 0), 0),
         chunkChars,
+        sinceLastSec: (now() - seen.lastAt) / 1000,
       });
     }
 
@@ -155,7 +175,7 @@
       if (!queue.length) return null;
       const corr = queue[0].corr;
       const goingOn = speaking !== null && speaking === corr;
-      if (!goingOn && !ready(queue)) return null;
+      if (!goingOn && holdMs(queue) > 0) return null;
       const chime = !goingOn
         && (corr !== lastCorr || endedAt === null || now() - endedAt > CHIME_AFTER_SILENCE_MS);
       speaking = corr;
@@ -170,12 +190,15 @@
       if (!queue.length || queue[0].corr !== speaking) speaking = null;
     }
 
-    return { begin, finish, finishAll, received, take, ended, isPending: () => pending.size > 0 };
+    return {
+      begin, finish, finishAll, hush, received, holdMs, take, ended,
+      isPending: () => pending.size > 0, isHushed: (corr) => hushed.has(corr),
+    };
   }
 
   const api = {
     CHIME_LEAD_SEC, PULSE_PERIOD_MS, PULSE_FIRST_DELAY_MS,
-    canSpeakWithoutStopping, createSpeechGate, createWaitingPulse, playChime,
+    secondsToHold, createSpeechGate, createWaitingPulse, playChime,
   };
 
   global.OrionVoiceCues = api;

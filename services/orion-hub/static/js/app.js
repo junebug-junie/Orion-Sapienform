@@ -78,6 +78,7 @@ let analyser;
 let animationFrameId;
 let audioQueue = [];
 let isPlayingAudio = false;
+let playingCorr = null; // the reply the playing clip belongs to
 // Releases `isPlayingAudio` if a clip never fires `onended`. Without this the
 // flag is a one-way latch: it is set before playAudio() and cleared ONLY in
 // src.onended, so any playback that starts but never ends -- suspended
@@ -90,6 +91,7 @@ let audioWatchdogId = null;
 // The waiting pulse, the chime before the voice, and when a reply may start (voice-cues.js).
 const voicePulse = window.OrionVoiceCues.createWaitingPulse({ getContext: () => audioContext });
 const speechGate = window.OrionVoiceCues.createSpeechGate();
+let speechHoldTimer = null;
 let orionState = 'idle';
 // Her messages Orion is still working on (turn-tracker.js). There can be several: Hub
 // runs one turn per compute lane at once. A socket turn ends on the server's
@@ -3321,7 +3323,10 @@ document.addEventListener("DOMContentLoaded", () => {
   }
 
   function nameTurn(frame) {
-    if (turnTracker.name({ clientTurnId: frame.client_turn_id, correlationId: frame.correlation_id })) syncTurnControls();
+    const turn = turnTracker.name({ clientTurnId: frame.client_turn_id, correlationId: frame.correlation_id });
+    if (!turn) return;
+    if (turn.hushed) speechGate.hush([turn.correlationId]);
+    syncTurnControls();
   }
 
   // `note` says how a turn ended when it did not end with its reply.
@@ -10640,7 +10645,31 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  if (textToSpeechToggle) textToSpeechToggle.addEventListener('change', () => syncVoicePulse());
+  // Off means off for the replies already on their way too. One can be held for a
+  // minute before it starts, and would speak long after she turned the voice off.
+  function hushSpeech() {
+    turnTracker.running().forEach((turn) => {
+      turn.wantsVoice = false;
+      turn.hushed = true; // no server id yet: nameTurn or turn_closed hushes it
+    });
+    speechGate.hush([
+      ...turnTracker.running().map((turn) => turn.correlationId),
+      ...audioQueue.map((clip) => clip.corr),
+      playingCorr,
+    ]);
+    audioQueue = [];
+    // Ending the clip runs its onended, which clears the rest.
+    try { if (isPlayingAudio && currentAudioSource) currentAudioSource.stop(); } catch (_) { /* already stopped */ }
+    noteSpeechOver();
+    processAudioQueue();
+  }
+
+  if (textToSpeechToggle) {
+    textToSpeechToggle.addEventListener('change', () => {
+      if (textToSpeechToggle.checked) syncVoicePulse();
+      else hushSpeech();
+    });
+  }
 
   if (interruptButton) {
     // NOTE (2026-09-02): this handler is currently unreachable -- #interruptButton
@@ -12182,6 +12211,7 @@ document.addEventListener("DOMContentLoaded", () => {
           }
           if (d.kind === 'turn_closed') {
             const closing = turnTracker.find({ clientTurnId: d.client_turn_id, correlationId: d.correlation_id });
+            if (closing && closing.hushed) speechGate.hush([d.correlation_id]);
             finishTurn(closing, { note: d.stopped ? 'stopped' : (closing && closing.problem) || '' });
             return;
           }
@@ -12625,7 +12655,7 @@ document.addEventListener("DOMContentLoaded", () => {
               );
             }
             updateMemoryPanelFromResponse(d);
-            handleTtsFields(d);
+            if (!httpTurn.hushed) handleTtsFields(d);
             updateStatusBasedOnState();
         })
         .catch(e => {
@@ -13035,7 +13065,9 @@ document.addEventListener("DOMContentLoaded", () => {
     if (d.tts_debug) {
       console.info('[tts] debug', d.tts_debug);
     }
-    if (d.audio_response) {
+    if (d.audio_response && speechGate.isHushed(d.correlation_id)) {
+      noteSpeechOver();
+    } else if (d.audio_response) {
       console.info('[tts] audio_response received', {
         audio_b64_len: d.audio_response.length,
         tts_meta: d.tts_meta || null,
@@ -13093,10 +13125,18 @@ document.addEventListener("DOMContentLoaded", () => {
     // Every playback exit path (ended, watchdog, error, interrupt) lands here
     // with nothing left to play: collapse the voice box.
     if (!isPlayingAudio && !audioQueue.length) setVoiceBoxVisible(false);
+    window.clearTimeout(speechHoldTimer);
     const next = isPlayingAudio ? null : speechGate.take(audioQueue);
     if (next) isPlayingAudio = true;
     syncVoicePulse();
-    if (!next) return;
+    if (!next) {
+      // Held: look again when the wait is over, not only when the next clip lands.
+      if (!isPlayingAudio && audioQueue.length) {
+        speechHoldTimer = window.setTimeout(processAudioQueue, Math.max(50, speechGate.holdMs(audioQueue)));
+      }
+      return;
+    }
+    playingCorr = next.clip.corr;
     if (orionState === 'speaking') updateStatusBasedOnState();
     playAudio(next.clip, next.chime);
   }
@@ -13126,6 +13166,13 @@ document.addEventListener("DOMContentLoaded", () => {
         for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
         const buf = await audioContext.decodeAudioData(arr.buffer.slice(0));
         console.info('[tts] decoded', { duration: buf.duration, sampleRate: buf.sampleRate });
+        if (speechGate.isHushed(item.corr)) { // turned off while this clip was being decoded
+          isPlayingAudio = false;
+          speechGate.ended(audioQueue);
+          noteSpeechOver();
+          processAudioQueue();
+          return;
+        }
         const src = audioContext.createBufferSource();
         src.buffer = buf;
         const gain = audioContext.createGain();

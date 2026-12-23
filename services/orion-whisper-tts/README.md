@@ -108,7 +108,8 @@ orion-actions has not worked so far (issue #5362).
 - **Both models load at boot** (`tts_warm_done`, `stt_warm_done` in the log). They used to load on the first
   request, which cost 100 seconds of one reply on 2026-12-23.
 - **The reference clips are read once** (`[TTS] voice references read`), not once per sentence.
-- **One clip is made at a time.** XTTS keeps the running clip's state on the model.
+- **One clip is made at a time.** XTTS keeps the running clip's state on the model. A clip's time limit
+  (`WHISPER_TTS_SYNTH_TIMEOUT_SEC`) starts when its turn comes, not while it waits behind another.
 - **CPU priority** (`cpu_shares` in compose). One CPU thread feeds the GPU, so a full host CPU makes speech
   slower than it plays. Judge speed by `synthesis_ms` against `duration_sec` in `Sent TTS reply`: below 1 the
   voice can keep up.

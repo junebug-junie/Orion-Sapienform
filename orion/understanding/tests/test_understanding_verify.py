@@ -162,8 +162,10 @@ def test_a_merge_is_told_by_its_own_field_and_not_by_the_drops_words():
     assert second(events={k: v for k, v in EVENTS.items() if k != "b"}) == ("evidence_expired", True)
     # not merged: the model ended it, or only used the same words
     assert second([ModelDrop(two, "contradicted", MERGED)]) == ("contradicted", False)
+    # "superseded" is no reason the model can give: with no claim that replaces it, the claim stands
     kept = C(prev[0].claim_text, ("a",), carried_from_claim_id=one)
-    assert second([ModelDrop(two, "superseded", MERGED)], claims=(kept,)) == ("superseded", False)
+    stands = run([kept], prev, drops=[ModelDrop(two, "superseded", MERGED)])
+    assert (stands.outcome, stands.dropped, stands.refused_drops_by_reason) == ("nothing_changed", (), {"bad_reason": 1})
 
 
 def test_a_released_concern_is_remembered_until_the_claim_gets_a_new_one():

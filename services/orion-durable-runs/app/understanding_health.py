@@ -27,7 +27,7 @@ GRADE_WINDOW = timedelta(days=7)
 GRADED_SHARE_MIN = 0.9
 CHECK_SEC = 600.0
 FAILED_CHECKS_ALERT = 3  # in a row: half an hour in which nobody would hear that the picture stopped
-PICTURE_LOST_ALERT = 0.5  # the most one run lost in the benchmark was 0.4 (32 runs, 2026-12-23)
+PICTURE_LOST_ALERT = 0.5  # of the two 40-turn benchmarks kept (2026-12-23), one run went over it: 4 of 5 claims
 PICTURE_LOST_MIN_CLAIMS = 3  # one of one claim gone is a picture that ended, not a collapse
 RUNS_LISTED = 50
 

@@ -175,7 +175,7 @@ The pure rules and the benchmark differ from the text above in these ways. Where
 - **A miss can take claims out of the picture (open).** `UnderstandingMissV1.dropped_claims` holds the claims whose evidence is gone, the ones that no longer pass, and the ones the model dropped by name. The current picture is the latest version's claims minus what later misses dropped. Without this the picture could never lose its last claim, because a version needs at least one. The second PR builds `GET /understanding/latest` on this rule.
 - **One claim per set of links (open).** A second claim with the same events, concern and thread is refused as `duplicate_claim`, a new refusal reason.
 - **A refused rewrite changes nothing (open).** The old claim is carried as it was, before any claim that replaces nothing can take its place. One exception: when the model also dropped the old claim as `contradicted` or `resolved`, it leaves. That drop says the claim no longer holds, whatever became of the new one. A new claim on the same links as a claim dropped that way is a new claim, not a change of wording.
-- **A drop needs a reason (Orion, 2026-12-23).** The model must give `superseded`, `contradicted` or `resolved`. Without one the drop is refused, the claim stands, and it is counted in `refused_drops_by_reason` as `no_reason` or `bad_reason` (an invented one). A claim the model only leaves out gets a drop reason of its own, `not_returned`, and never leaves through a miss.
+- **A drop needs a reason (Orion, 2026-12-23).** The model must give `contradicted` or `resolved` (at first `superseded` too, see the second PR below). Without one the drop is refused, the claim stands, and it is counted in `refused_drops_by_reason` as `no_reason` or `bad_reason` (an invented one). A claim the model only leaves out gets a drop reason of its own, `not_returned`, and never leaves through a miss.
 - **A claim may replace several.** It carries the first; the others are dropped as `superseded`. If it is refused, all of them stand. When two rewrites land on the same links, the first is stored.
 - **A lost concern link is kept in view.** When Prime lets a concern go, the claim keeps its id in `released_concern_id`, a claim that replaces it keeps it too, and the prompt says the concern was let go, so the model can link the claim to a concern held now. No rule ends such a claim while its evidence holds; the 14-day review counts them (issue #5743).
 - **Refusal reasons are finer than the list above.** `too_long` is apart from `empty_claim` (too short), and `bad_handle` (a joining word, a range, a raw id) is apart from `unresolved_ref` (an event that does not exist).
@@ -204,25 +204,39 @@ The workflow differs from the text above in these ways. Where they conflict, thi
 - No Prime state in Redis fails the run. Reading it as "no concerns" would take the concern link off every claim.
 - No new readable event: the model is not asked and no GPU seat is taken. The run stores a `nothing_changed` miss with the detail "no new readable events". A change of words alone stores one with "wording only".
 - A run whose parent is no longer the newest version stores nothing and fails.
+- A version made without asking the model (a claim lost some evidence and nothing new happened) carries its parent's `model_id` and an `elapsed_ms` of 0.
+- Both verbs stay off cortex-exec's structured-output list. That path keeps only the first object of a bare list, and repairs a cut-off reply into a picture with fewer claims.
+
+**The prompt, after two model runs on 40 stored turns**
+
+- **The model can no longer drop a claim as `superseded`.** It used that word for claims that were still true, because newer events were about something else (22 of 33 drops). Its reasons are now `contradicted` and `resolved`. A claim that replaces another names it in `replaces`, and code still writes `superseded` for that.
+- With no picture, "nothing changed" is not offered: it was the answer 7 times of 7. An empty `claims` list is then a `no_valid_claims` miss, not an error.
+- A shown claim written out again word for word is that claim kept, or that claim with a new event or concern. Before, 17 such copies in 40 runs were refused as duplicates and cost up to 43 s of model time.
+- The links stand before a claim's text in the prompt, and a note such as "(from E1)" is cut from a claim: the model had copied one.
+- **Open:** pictures grow past the asked 8 claims (to 12), and many claims rest on one event.
 
 **When a run starts**
 
 - **An attention winner's id is never stored.** The design had it as `trigger_ref`. `attention_win_offer` is closed to Orion while the winner test is blind, and Orion reads the tables, the logs and the health page. An away trigger is `away:<start of the 6 hours>`, and only "was there a winner since the last look" is read.
+- A message starts a run once it is a minute old, because rows stamped just before it can still be landing.
+- A message whose tries are used up, or whose run a person cancelled, counts as read for the away rule. Otherwise it would block every away run until the next message.
+- A run that ended as `model_error` read nothing: its trigger is tried again like a failed one.
 - One winner starts at most one run. A run that a person cancelled is not started again. A failed one is tried 3 times, 20 minutes apart.
 - Redis not answering is not "Prime is off": the poller asks again a minute later. A missing or stale saved presence reads as off, as every other reader takes it.
 
 **The grader**
 
-- After a failed grade it waits 10 minutes. `lag_reason` has one more value, `evidence_gone`: nothing the claims cite can be read any more.
+- After a useless answer it waits 10, then 20 minutes, and gives up on the version after 3. All versions together get at most 40 answers a day. Both counts live in memory. `lag_reason` has three more values: `evidence_gone` (nothing the claims cite can be read any more), `nobody_listening` and `day_cap`.
+- A judge is trusted or thrown out by its own pairs only, and only the versions it graded are thrown out.
 - The wrong pairs are drawn with the version id as seed, so a second try asks about the same pairs.
 - "A turn of Juniper's is active" means an unfinished `chat.orion_turn` run younger than 2 hours.
 - It runs at `system` priority on gpu1, so it can interrupt work that only borrows that card.
 
 **Health**
 
-- The status has no `capped`. A cap needs runs in the last 24 hours, so it can never be why there was no version for 24 hours. Capped triggers are counted under `runs.misses`. Two values are added: `unchanged` (it looked, and the picture still held) and `starting`.
+- The status has no `capped`. A cap needs runs in the last 24 hours, so it can never be why there was no version for 24 hours. Capped triggers are counted under `runs.misses`. Four values are added: `unchanged` (it looked, and the picture still held), `emptied` (it looked, and the last claims ended with a reason), `starting`, and `waiting` (the oldest unanswered trigger is under 6 hours old).
 - The status looks for triggers since the newest good version or `nothing_changed` miss, so a winner that was already looked at raises no false alarm.
-- Alerts go to Hub, in the app only, once each: dark, one run that lost most of the picture (from 3 claims up), and a kind that lost its labels.
+- Alerts go to Hub, in the app only, once each: dark, one run that lost most of the picture (from 3 claims up), a kind that lost its labels, and three failed checks in a row.
 - "Invalidated memories" reads `unexercised` when no claim ever cited one, `clean` when none was stored after the memory was taken back, else `failing`.
 
 **Switch and grants**

@@ -74,7 +74,7 @@ _RULES = f"""- A claim says what events mean: a connection, a change, a cause, s
 _WITH_A_PICTURE = f"""- Keep a claim of the current picture that still holds: put its handle in "keep", and nothing else. "claims" is only for new or changed claims: never write a kept claim there, not in the same words and not in others.
 - If a claim's own concern was let go and one of the concerns held now is about the same thing, write the claim again with that concern and put the old handle in "replaces".
 - If new events change a claim, write the new claim and put the old handle in "replaces".
-- If a claim no longer holds, put it in "dropped" with one of these reasons: {", ".join(sorted(MODEL_DROP_REASONS))}. Without one of them the claim stays.
+- A claim stays while it is still true, also when the new events are about something else. Drop one only when an event shows that it is no longer true: put it in "dropped" with "contradicted" (an event says otherwise) or "resolved" (what it waited for or asked has ended). No other reason counts.
 
 Answer with one JSON object and nothing else:
 {{"keep": ["P1"], "claims": [{{"text": "...", "evidence": ["E1", "E4"], "concern": null, "replaces": null}}], "dropped": [{{"claim": "P2", "reason": "resolved", "detail": "..."}}]}}

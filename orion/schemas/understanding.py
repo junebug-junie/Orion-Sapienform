@@ -33,7 +33,7 @@ UnderstandingTriggerKind = Literal["chat_turn", "away_winner"]
 UnderstandingGradeStatus = Literal["not_checked_yet", "graded", "never_checked", "thrown_out"]
 UnderstandingDropReason = Literal["evidence_expired", "evidence_unreadable", "superseded", "contradicted", "resolved",
                                   "not_returned"]  # the model left the claim out, or named it in no way code can read
-UnderstandingDropRefusal = Literal["no_reason", "bad_reason"]  # a drop needs one of the model's own three reasons
+UnderstandingDropRefusal = Literal["no_reason", "bad_reason"]  # a drop needs one of the two reasons the model can give
 UnderstandingMissOutcome = Literal["nothing_changed", "no_valid_claims", "model_error", "capped", "skipped_presence_off"]
 UnderstandingRefusalReason = Literal[
     "unresolved_ref",  # a citation of an event that does not exist, or no citation at all

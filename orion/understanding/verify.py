@@ -42,8 +42,9 @@ from orion.understanding.evidence import ALLOWED_KINDS, evidence_text
 EVIDENCE_MAX_AGE = timedelta(days=180)
 RESTATEMENT_MIN = 0.85
 UNKNOWN_KIND = "unknown"  # refused_citations_by_kind key for an id that is no stored event
-MODEL_DROP_REASONS = frozenset({"superseded", "contradicted", "resolved"})  # the evidence_* reasons are code's to give
-NO_LONGER_HOLDS = frozenset({"contradicted", "resolved"})  # "superseded" may be the same claim in new words
+# The other reasons are code's to give. "superseded" was the model's too: it then dropped claims that still held because newer
+# events were about something else (22 of 33 drops, 2026-12-23). A claim that replaces another says so in ``replaces``.
+MODEL_DROP_REASONS = frozenset({"contradicted", "resolved"})
 NOT_RETURNED = "not_returned"  # the drop reason of a claim the model left out
 NOT_A_HANDLE = "not_a_handle:"  # prompt.py puts it before a citation that is no handle; no stored event has such an id
 MERGED = "merged into another claim"
@@ -183,7 +184,7 @@ def verify(
     refused: Counter[str] = Counter()
     refused_carried: Counter[str] = Counter()
     bad_cites: Counter[str] = Counter()
-    ended = {i for i, drop in said.items() if drop.reason in NO_LONGER_HOLDS}
+    ended = set(said)
     failed: dict[str, str] = {}  # previous claim -> why it no longer passes as it stood
     merged: set[str] = set()  # previous claims that a stored claim took the place of
     concern_restatements = 0

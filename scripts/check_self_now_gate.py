@@ -46,8 +46,9 @@ DSN_ENVS = ("ORION_READONLY_PG_DSN", "ORION_CURIOSITY_PG_DSN")
 # landed: Hub publishes a new version over the bus, so "stored" alone does not prove the row exists.
 # same_text: read from the stored words, not from what Hub decided. The version this sitting wrote says the same as the
 #   earlier version Hub recorded for it (prior_entry_id), spacing aside. Hub records one on every self.now version
-#   after the first. Without one (no_prior): the newest version before it, by time and not by number, because Hub restarts at version 1 when it cannot read the newest number. Hub repeats the old version when the words
-#   are the same, so on a "stored" sitting this must be false.
+#   after the first. Without one (no_prior): the newest version before it, by time and not by number, because Hub
+#   restarts at version 1 when it cannot read the newest number. Hub repeats the old version when the words are the
+#   same, so on a "stored" sitting this must be false.
 SITTINGS_SQL = """
 SELECT coalesce(json_agg(json_build_object(
          'run_id', s.run_id, 'started_at', s.started_at, 'unreadable', s.unreadable, 'outcome', s.outcome,

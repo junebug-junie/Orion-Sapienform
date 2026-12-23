@@ -38,6 +38,7 @@ logger = logging.getLogger("orion-hub.letter_verify")
 
 NOTICE_TIMEOUT_SEC = 10.0  # a notice goes out while a lock is held
 NO_REPLY_REASON = "Hub has no record of its reply"
+OWN = ("evidence_own_record", "the evidence is this check's own record, or a letter")
 EXPIRED_REASON = "14 days passed and nothing confirmed it"
 GITHUB_BUDGET_SEC = 2.0  # Prime waits 4 s for the whole status answer
 COMMAND_TIMEOUT_SEC = 60.0
@@ -419,11 +420,13 @@ class LetterVerifyDesk:
         self._must_be_open(lv.event_ref(day, st["pr"], attempt), st, attempt, card)
         run_id = intention_run_id(lv.concern_id_for(day, st["pr"], attempt))
         events = await self._desk._sql("fetch", RUN_EVENTS_SQL, run_id)
-        reason = lc.never_ran_reason([{"event": r["event"], "detail": _loads(r["detail"])} for r in events])
+        events = [{"event": r["event"], "detail": _loads(r["detail"])} for r in events]
+        reason = lc.never_ran_reason(events)
         verdict = "verify_unclear" if reason is None else "verify_never_ran"
         reason = (LET_GO_RUNNING_REASON if let_go else ENDED_REASON) if reason is None else (
             LET_GO_REASON if let_go else self._desk.clean(reason))
-        await self._event(day, verdict, st, attempt, run_id=run_id, reason=reason, act_id=self._act(rows, attempt))
+        await self._event(day, verdict, st, attempt, run_id=run_id, reason=reason, act_id=self._act(rows, attempt),
+                          cause=lc.no_reply_cause(events, let_go=let_go))
         await self._tell_unanswered(day, st, attempt, card, NO_REPLY_REASON if reason == ENDED_REASON else reason)
         logger.info("letter_verify_ended day=%s pr=%s attempt=%s verdict=%s", day, st["pr"], attempt, verdict)
         if verdict == "verify_unclear":
@@ -523,7 +526,7 @@ class LetterVerifyDesk:
             if st["status"] == "unverified_expired":
                 return {"detail": lv.delivery_detail("verify_unclear", "it answered after its 14 days", attempt=attempt)}
             reply = lv.read_reply(text)
-            kind, reason, chars, looked_at = reply["kind"], reply["reason"], None, None
+            kind, reason, cause, chars, looked_at = reply["kind"], reply["reason"], reply.get("cause"), None, None
             if kind == "verified_fixed":
                 turns = await self._desk._sql("fetch", RECEIPTS_SQL, lv.workflow_of(req.concern_id))
                 turn = ((run.get("harness_steps") or {}).get(INTENTION_CARRY_STEP_KEY) or {}).get("turn_correlation_id")
@@ -532,12 +535,14 @@ class LetterVerifyDesk:
                 since, away = await self._runs_since(day, st, await self._card(day))
                 refusal, chars = (None, None) if since is None else await self._weigh(day, st, reply["evidence"], turns, since)
                 if since is None:
-                    kind, reason = "not_deployed", "it said fixed, but not every service this fix touches runs a build with the merge"
+                    kind, cause = "not_deployed", "build_not_running"
+                    reason = "it said fixed, but not every service this fix touches runs a build with the merge"
                 elif refusal:  # older than the containers is no answer yet, and a later try can give one
                     kind = "not_deployed" if refusal == lv.BEFORE_DEPLOY else "verify_unclear"
-                    reason = f"it said fixed, but {refusal}"
+                    cause, reason = refusal[0], f"it said fixed, but {refusal[1]}"
                 elif away:
-                    kind, reason = "verify_unclear", f"it said fixed, but Hub cannot see from this machine whether {', '.join(away)} runs it"
+                    kind, cause = "verify_unclear", "other_machine"
+                    reason = f"it said fixed, but Hub cannot see from this machine whether {', '.join(away)} runs it"
             if kind == "not_deployed":
                 granted = await self._desk._sql("fetchval", GRANTED_SQL, req.run_id)
                 looked_at = granted.isoformat() if granted is not None else None
@@ -547,27 +552,29 @@ class LetterVerifyDesk:
             act = self._act(days[day], attempt) or (run.get("carry") or {}).get("prime_act_id")
             # The same row again is a no-op, so a yes whose row was lost gets it here.
             await self._event(day, "verify_taken", st, attempt, at=ordered_at, act_id=act, run_id=req.run_id)
-            await self._event(day, kind, st, attempt, act_id=act, run_id=req.run_id, reason=reason, evidence=evidence,
+            await self._event(day, kind, st, attempt, act_id=act, run_id=req.run_id, reason=reason, cause=cause, evidence=evidence,
                               result_chars=chars, looked_at=looked_at)
-            logger.info("letter_verify_settled day=%s pr=%s attempt=%s run=%s verdict=%s", day, st["pr"], attempt, req.run_id, kind)
+            logger.info("letter_verify_settled day=%s pr=%s attempt=%s run=%s verdict=%s cause=%s", day, st["pr"], attempt, req.run_id, kind, cause)
             return {"detail": lv.delivery_detail(kind, reason, attempt=attempt)}
 
     async def _weigh(self, day: str, st: Mapping[str, Any], ref: str, turns: list[Any],
-                     since: datetime) -> tuple[Optional[str], Optional[int]]:
-        """(why this evidence does not count or None, how much output the named command gave)."""
+                     since: datetime) -> tuple[Optional[tuple[str, str]], Optional[int]]:
+        """((cause, reason) when this evidence does not count or None, how much output the named command gave)."""
         receipts = [x for r in turns for x in (_loads(r["receipts"]) or [])]
         own = lv.chain_ids(day, st["pr"]) | {str(r["correlation_id"]) for r in turns if r["correlation_id"]}
         if not ref:
-            return "it named no evidence", None
+            return ("evidence_none", "it named no evidence"), None
         named, chars = lv.evidence_id(ref), None
         if named is None:
             chars = lv.command_receipt(ref, receipts)
             if not chars:
-                return "no command of this turn matches its evidence", None
+                if receipts and not lc.has_lengths(receipts):
+                    return ("evidence_no_length", "no receipt of this turn says how much its commands gave"), None
+                return ("evidence_no_receipt", "no command of this turn matches its evidence"), None
             if lv.own_record(ref, own):
-                return "the evidence is this check's own record, or a letter", chars
+                return OWN, chars
             if lv.reads_nothing(ref):
-                return "its query reads no table", chars
+                return ("evidence_no_table", "its query reads no table"), chars
             act = lv.opened_act(ref)
             if act is None:
                 return None, chars
@@ -576,7 +583,7 @@ class LetterVerifyDesk:
         found = await self._desk._sql("fetchrow", EVIDENCE_SQL[kind], ident)
         row = dict(found) if found is not None else None
         if lv.own_record(ident, own) or (row is not None and row.get("source_kind") in ("letter_chore", "day_letter")):
-            return "the evidence is this check's own record, or a letter", None
+            return OWN, None
         return lv.id_refusal(ident, row, merged_at=st["merged_at"], since=since, receipts=receipts, chain=own), chars
 
 

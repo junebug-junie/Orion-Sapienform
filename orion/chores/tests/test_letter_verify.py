@@ -114,8 +114,8 @@ def test_only_the_last_line_is_the_verdict_and_the_evidence_sits_right_above_it(
     assert good == {"kind": "verified_fixed", "reason": "the gate holds", "evidence": "act:act_123456"}
     assert lv.read_reply("EVIDENCE: act:act_123456\nmore\nFIXED_CONFIRMED: ok")["evidence"] == ""
     assert lv.read_reply("NOT_DEPLOYED: old image")["kind"] == "not_deployed"
-    assert lv.read_reply("STILL_BROKEN: same error\nThanks")["kind"] == "verify_unclear"
-    assert lv.read_reply("")["kind"] == "verify_unclear"
+    for text, cause in (("STILL_BROKEN: same error\nThanks", "reply_malformed"), (" \n", "reply_empty")):
+        assert (lv.read_reply(text)["kind"], lv.read_reply(text)["cause"]) == ("verify_unclear", cause)
 
 
 def receipt(url, chars=50, errors=0):
@@ -139,20 +139,22 @@ def test_an_id_must_be_newer_than_the_merge_looked_up_and_not_the_checks_own():
     fresh = {"at": MERGED + H, "text": "prime make"}
 
     def refusal(stored=fresh, receipts=seen, since=MERGED):
-        return lv.id_refusal(ident, stored, merged_at=MERGED, since=since, receipts=receipts, chain=chain)
+        said = lv.id_refusal(ident, stored, merged_at=MERGED, since=since, receipts=receipts, chain=chain)
+        assert said is None or said[0] in lc.CAUSES
+        return said
 
     assert refusal() is None
-    assert "not stored" in refusal(None)
-    assert "before the merge" in refusal({**fresh, "at": MERGED})
+    assert refusal(None)[0] == "evidence_not_stored"
+    assert refusal({**fresh, "at": MERGED})[0] == "evidence_before_merge"
     assert refusal(since=MERGED + H) == lv.BEFORE_DEPLOY and refusal(since=MERGED + 0.9 * H) is None
     assert refusal(receipts=[receipt(f"python -P -m orion.dig act act:{ident}")]) is None
-    assert "no command" in refusal(receipts=[receipt(f"python -P -m orion.dig act {ident}9")])
+    assert refusal(receipts=[receipt(f"python -P -m orion.dig act {ident}9")])[0] == "evidence_not_looked_up"
     for attempt in (1, 5):
         own = lv.concern_id_for(DAY, PR, attempt)
-        assert "own record" in refusal({**fresh, "text": f"durable_run:intention-{own}"})
-    assert "own record" in refusal({**fresh, "text": lc.concern_id_for(DAY)})
+        assert refusal({**fresh, "text": f"durable_run:intention-{own}"})[0] == "evidence_own_record"
+    assert refusal({**fresh, "text": lc.concern_id_for(DAY)})[0] == "evidence_own_record"
     for notice in (lv.start_correlation_id, lv.end_correlation_id):  # Hub's own words in the chat
-        assert "own record" in refusal({**fresh, "text": notice(PR, 5)})
+        assert refusal({**fresh, "text": notice(PR, 5)})[0] == "evidence_own_record"
 
 
 def test_a_command_that_reads_the_checks_own_story_is_known():

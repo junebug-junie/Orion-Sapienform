@@ -364,13 +364,28 @@ def test_nothing_is_stored_before_the_reply_is_in_the_chat(world):
     assert go(world.intentions().deliver(deliver())).status == "failed" and len(world.rows) == n and world.focus == []
 
 
-@pytest.mark.parametrize("evidence", [
-    "act:<act id>", "act:act_unknown_1", "14 rows", "act:act_old_0001", "act:act_not_named", "corr:turn-9", "act:act_own_take_on", "act:act_same_turn",
-    "experience:letter_chore:own", "experience:day_letter:2026-12-24", "experience:tse_other_letter", "sql SELECT something else", "",
-    "dig act act_old_0001", "dig act act_own_take_on", "dig mind-now --turn turn-9",
-    "sql SELECT * FROM temporal_self_event WHERE source_kind = 'letter_chore'", "sql SELECT 1",
-    "sql SELECT letter_date FROM orion_day_letter WHERE letter_date = '2026-12-20'"])
-def test_evidence_that_does_not_hold_is_unclear_and_curiosity_is_not_told(world, evidence):
+@pytest.mark.parametrize("evidence, cause", [
+    ("act:<act id>", "evidence_no_receipt"),
+    ("act:act_unknown_1", "evidence_not_stored"),
+    ("14 rows", "evidence_no_receipt"),
+    ("act:act_old_0001", "evidence_before_merge"),
+    ("act:act_not_named", "evidence_not_looked_up"),
+    ("corr:turn-9", "evidence_own_record"),
+    ("act:act_own_take_on", "evidence_own_record"),
+    ("act:act_same_turn", "evidence_own_record"),
+    ("experience:letter_chore:own", "evidence_own_record"),
+    ("experience:day_letter:2026-12-24", "evidence_own_record"),
+    ("experience:tse_other_letter", "evidence_own_record"),
+    ("sql SELECT something else", "evidence_no_receipt"),
+    ("", "evidence_none"),
+    ("dig act act_old_0001", "evidence_before_merge"),
+    ("dig act act_own_take_on", "evidence_own_record"),
+    ("dig mind-now --turn turn-9", "evidence_own_record"),
+    ("sql SELECT * FROM temporal_self_event WHERE source_kind = 'letter_chore'", "evidence_own_record"),
+    ("sql SELECT 1", "evidence_no_table"),
+    ("sql SELECT letter_date FROM orion_day_letter WHERE letter_date = '2026-12-20'", "evidence_own_record"),
+])
+def test_evidence_that_does_not_hold_is_unclear_and_curiosity_is_not_told(world, evidence, cause):
     running(world)
     fresh = NOW + timedelta(minutes=5)
     world.evidence = {
@@ -385,6 +400,7 @@ def test_evidence_that_does_not_hold_is_unclear_and_curiosity_is_not_told(world,
         "psql x -Atc \"SELECT * FROM temporal_self_event WHERE source_kind = 'letter_chore'\"", "psql x -Atc 'SELECT 1'",
         "psql x -Atc \"SELECT letter_date FROM orion_day_letter WHERE letter_date = '2026-12-20'\""])
     assert result.detail.startswith("unclear: it said fixed, but ") and world.last()[0] == "verify_unclear"
+    assert world.last()[1]["cause"] == cause
     world.status()
     assert world.focus == []
 
@@ -425,6 +441,7 @@ def test_a_yes_while_the_fix_does_not_run_is_not_deployed_and_tried_again(world,
     said = verdict(world, FIXED)
     assert said.detail.startswith("not deployed (attempt 1): it said fixed, but")
     assert world.last()[0] == "not_deployed" and world.last()[1]["looked_at"] == world.granted.isoformat()
+    assert world.last()[1]["cause"] == "build_not_running"  # Hub decided this, not the reply
     world.now += 7 * H
     assert world.status()["verify"] == ref(2) and world.focus == []
 
@@ -453,7 +470,8 @@ def test_a_fix_this_machine_cannot_see_is_never_confirmed(world):
     world.touched, world.files = "", ["services/orion-llamacpp-host/app/main.py"]
     said = verdict(world, FIXED)
     assert said.detail == "unclear: it said fixed, but Hub cannot see from this machine whether orion-llamacpp-host runs it"
-    assert world.last()[0] == "verify_unclear" and world.status()["verify"] is None and world.focus == []
+    assert (world.last()[0], world.last()[1]["cause"]) == ("verify_unclear", "other_machine")
+    assert world.status()["verify"] is None and world.focus == []
 
 
 @pytest.mark.parametrize("path, built, said", [
@@ -478,6 +496,7 @@ def test_proof_from_the_old_container_is_tried_again(world):
     world.evidence = {"act_live_row_1": {"at": MERGED + 8 * M, "text": ""}}  # pulled at 5, running at 10
     said = verdict(world, "EVIDENCE: act:act_live_row_1\nFIXED_CONFIRMED: ok")
     assert said.detail.startswith("not deployed (attempt 1): it said fixed, but the evidence is older")
+    assert world.last()[1]["cause"] == "evidence_before_deploy"
 
 
 def test_the_turns_own_record_must_be_stored_before_a_yes_is_judged(world):
@@ -545,6 +564,34 @@ def test_a_failed_run_never_passes_its_error_text_on(world):
     running(world)
     world.run = {"status": "failed", "error": "Zebulon said no"}
     assert go(world.intentions().deliver(deliver())).detail == "the run ended failed"
+
+
+def test_receipts_from_an_older_governor_are_not_called_a_command_that_never_ran(world):
+    running(world)
+    replied(world, FIXED)
+    world.traces = [{"correlation_id": "turn-9", "receipts": json.dumps([{"url": PSQL, "kind": "command"}])}]
+    desk = world.intentions()
+    go(desk.deliver(deliver()))
+    assert go(desk.deliver(deliver())).detail.startswith("unclear: ")
+    assert world.last()[1]["cause"] == "evidence_no_length"
+
+
+@pytest.mark.parametrize("text, cause", [("I looked around.", "reply_malformed"), (FIXED, None), ("STILL_BROKEN: same error", None)])
+def test_only_an_answer_that_did_not_stand_has_a_cause(world, text, cause):
+    running(world)
+    verdict(world, text)
+    assert world.last()[1].get("cause") == cause
+
+
+@pytest.mark.parametrize("events, let_go, cause", [
+    (["run.resource_granted", "run.failed"], False, "run_failed"), (["run.resource_granted", "run.cancelled"], False, "run_cancelled"),
+    (["run.resource_granted"], False, "reply_not_delivered"), (["run.resource_granted"], True, "let_go"), ([], True, "let_go"),
+    ([], False, "no_record"), (["run.waiting_resource"], False, "no_gpu")])
+def test_a_check_that_left_no_reply_stores_why(world, events, let_go, cause):
+    running(world)
+    world.run_events = [{"event": e, "detail": None} for e in events]
+    go(world.desk().verify.lived("verify_ended", ref(), let_go=let_go))
+    assert world.last()[1]["cause"] == cause
 
 
 @pytest.mark.parametrize("events, answer, kind", [
@@ -633,6 +680,7 @@ def waiting(world):
 def test_not_deployed_is_offered_again_six_hours_later(world):
     running(world)
     assert verdict(world, "NOT_DEPLOYED: the old image runs").detail == "not deployed (attempt 1): the old image runs"
+    assert "cause" not in world.last()[1]  # the reply said it
     assert world.status()["verify"] is None
     world.now += 6 * H
     assert world.status()["verify"] == ref(2)

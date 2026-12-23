@@ -49,8 +49,8 @@ SOURCES = (SOURCE, VERIFY_SOURCE)
 # An answer Hub did not store is sent again this many days after the letter may no longer be offered. A letter offered on
 # its last day can be taken on a day later, and its run ends a day after that.
 ANSWER_DAYS = 3
-# Why a fix ended "unclear" or "never_ran", for a reader that must not parse the reason's words. Only a fix has one, not the
-# check after its merge. A "review" has one only when the letter was not read whole: the pull request stands, and the row says so.
+# Why a fix or its check ended "unclear" or "never ran", for a reader that must not parse the reason's words. A "not_deployed"
+# has one when Hub decided it against a FIXED_CONFIRMED, and none when the reply said it. A "review" has one only when the letter was not read whole: the pull request stands, and the row says so.
 CAUSES = (
     "reply_malformed", "reply_empty",
     "receipts_missing",   # the turn's record holds no list of receipts at all: nothing is known about what it read
@@ -61,7 +61,13 @@ CAUSES = (
     "pull_not_found", "pull_not_orions", "pull_not_in_run", "pull_not_tied",
     "run_failed", "run_cancelled",
     "reply_not_delivered",  # it had a GPU, no failure is on record, and no reply was delivered
-    "let_go", "no_gpu", "no_record")
+    "let_go", "no_gpu", "no_record",
+    # The check only: why its FIXED_CONFIRMED did not count.
+    "evidence_none", "evidence_no_receipt",
+    "evidence_no_length",  # as parts_no_length: no receipt of the run holds a length, so no command could be matched
+    "evidence_own_record", "evidence_no_table", "evidence_not_stored", "evidence_before_merge", "evidence_not_looked_up",
+    "other_machine",
+    "build_not_running", "evidence_before_deploy")  # these two end as "not_deployed"
 NO_RECORD = "no record of the run"
 # What a delivered reply can end as. ``never_ran`` is not one: no reply exists.
 DELIVERED = ("review", "nothing_to_fix", "blocked", "unclear")
@@ -530,13 +536,22 @@ def ended_cause(events: Iterable[Mapping[str, Any]]) -> str:
     return "run_failed" if "run.failed" in seen else "run_cancelled" if "run.cancelled" in seen else "reply_not_delivered"
 
 
+def no_reply_cause(events: Iterable[Mapping[str, Any]], *, let_go: bool) -> str:
+    """Why a run ended with no reply, whether or not it got a GPU."""
+    events = list(events)
+    if let_go:
+        return "let_go"
+    never = never_ran_reason(events)
+    return ended_cause(events) if never is None else "no_record" if never == NO_RECORD else "no_gpu"
+
+
 __all__ = [
     "CARRY_FORWARD_CAP", "CAUSES", "CHECK_SEC", "DELIVERED", "EVENT_PREFIX", "HORIZON_SEC", "NOW_ITEMS", "NO_RECORD",
     "ORION_GITHUB_LOGIN", "PREFIX", "PROGRESS_KEY", "ROUTE", "SOURCE", "SOURCES", "SUBJECT_REF", "TIMEOUT_SEC",
     "VERDICTS", "VERIFY_PREFIX", "VERIFY_SOURCE", "VERIFY_VERDICTS", "branch_name", "card_of", "carry_instructions",
     "cited", "close_from_detail", "concern_for", "concern_id_for", "decide", "delivery_detail", "dig_command",
     "dump_progress", "empty_progress", "ended_cause", "event_id", "event_ref", "has_lengths", "in_offer_window", "judge", "label",
-    "letter_day", "letter_is_open", "never_ran_reason", "note", "now_block", "offer_window", "part_lengths",
+    "letter_day", "letter_is_open", "never_ran_reason", "no_reply_cause", "note", "now_block", "offer_window", "part_lengths",
     "parts_ran", "parts_read", "payload", "placed", "placed_ref", "progress_from_raw", "pull_not_from_run",
     "read_reply", "refusal_from_answer", "settled_kind", "unread_cause", "unstored_offer", "worth_storing",
 ]

@@ -43,7 +43,7 @@ ENDS = ("verified_fixed", "still_broken", "not_deployed", "verify_unclear", "ver
 TELL_CURIOSITY = timedelta(hours=48)
 SEND_AGAIN = timedelta(days=3)
 QUERY_CAP = 300  # the harness keeps 500 characters of a command (reading_receipts): psql's own, and 5 for each ' in the query
-BEFORE_DEPLOY = "the evidence is older than the containers that run the fix"
+BEFORE_DEPLOY = ("evidence_before_deploy", "the evidence is older than the containers that run the fix")
 
 _REF = re.compile(r"letter_verify:(\d{4}-\d{2}-\d{2}):pr([1-9]\d{0,8}):a([1-9])")
 _ENDINGS = (("verified_fixed", re.compile(r"^FIXED_CONFIRMED:\s*(\S.*)$")),
@@ -292,7 +292,7 @@ def read_reply(text: str) -> dict[str, Any]:
             above = _EVIDENCE.match(lines[-2]) if len(lines) > 1 else None
             return {"kind": kind, "reason": " ".join(found.group(1).split()),
                     "evidence": " ".join(above.group(1).split()) if above else ""}
-    return {"kind": "verify_unclear", "evidence": "",
+    return {"kind": "verify_unclear", "evidence": "", "cause": "reply_malformed" if lines else "reply_empty",
             "reason": "the reply did not end with FIXED_CONFIRMED, NOT_DEPLOYED or STILL_BROKEN"}
 
 
@@ -382,18 +382,18 @@ def workflow_of(concern_id: str) -> str:
 
 
 def id_refusal(ident: str, row: Optional[Mapping[str, Any]], *, merged_at: datetime, since: datetime,
-               receipts: Iterable[Any], chain: Iterable[str]) -> Optional[str]:
-    """Why a stored row cannot be the evidence, or None. ``since``: when the fix started to run here. ``row``: its time ``at`` and every id it carries, ``text``."""
+               receipts: Iterable[Any], chain: Iterable[str]) -> Optional[tuple[str, str]]:
+    """(cause, reason) when a stored row cannot be the evidence, else None. ``since``: when the fix started to run here. ``row``: its time ``at`` and every id it carries, ``text``."""
     if row is None:
-        return "the evidence id is not stored anywhere"
+        return "evidence_not_stored", "the evidence id is not stored anywhere"
     at = _when(row.get("at"))
     if at is None or at <= merged_at:
-        return "the evidence is from before the merge"
+        return "evidence_before_merge", "the evidence is from before the merge"
     if not looked_up(ident, receipts):
-        return "the evidence id is in no command this turn ran"
+        return "evidence_not_looked_up", "the evidence id is in no command this turn ran"
     text = f"{ident} {row.get('text') or ''}"
     if any(own in text for own in chain):
-        return "the evidence is this check's own record"
+        return "evidence_own_record", "the evidence is this check's own record"
     return BEFORE_DEPLOY if at <= since else None
 
 

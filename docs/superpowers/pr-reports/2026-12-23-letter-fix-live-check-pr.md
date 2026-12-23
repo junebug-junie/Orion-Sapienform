@@ -27,6 +27,7 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 - "Still broken" ends the check. It opens no second pull request; Juniper decides what is next.
 - A confirmed fix is passed once to Curiosity, with the question whether anything Orion believed because of the old bug needs another look. It says how the evidence was checked. If another question holds the one place, Hub tries again for 48 hours.
 - If the check ends with no answer, or its 14 days end, Hub says so in the same chat.
+- A check that ends unclear or never ran stores a fixed `cause`, as a fix does. So does a yes that Hub stored as "not deployed"; a "not deployed" that Orion said has none.
 
 ## What this does not do
 
@@ -168,6 +169,12 @@ A third subagent review looked at those fixes and found five mistakes, all fixed
   - Evidence: `test_the_last_word_is_not_left_at_not_deployed`, `test_a_refused_start_notice_gets_no_end_notice`, `test_a_lost_reply_is_not_called_undelivered`.
 
 Those five fixes had no further review.
+
+Added after Orion's third round on PR #5802, which asked for causes that keep a service's fault apart from a bad reading:
+
+- Finding: the check's rows had no cause, so "unclear" could mean a failed run, thin evidence or a service on another machine.
+  - Fix: every such row stores one, from the same list as the fix.
+  - Evidence: `test_evidence_that_does_not_hold_is_unclear_and_curiosity_is_not_told`, `test_a_check_that_left_no_reply_stores_why`, `test_receipts_from_an_older_governor_are_not_called_a_command_that_never_ran`.
 
 ## Restart required
 

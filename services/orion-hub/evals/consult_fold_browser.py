@@ -25,7 +25,7 @@ Run (needs the `playwright` Python package and a Chromium for it; Tailwind comes
     python services/orion-hub/evals/consult_fold_browser.py
 
 Set CHAT_SCROLL_BROWSER to firefox or webkit to run it there (default chromium). CI runs all three.
-For Firefox put xvfb-run -a in front: without a screen its scrollbar has no width and that part is not tested.
+For Firefox put xvfb-run -a in front: without a screen its scrollbar has no width and one check fails.
 
 Exit 0 on pass, 1 on any failed check.
 """
@@ -95,7 +95,7 @@ def slow_picture_url() -> str:
 # (keepLineInView in consult.js) and Reply (replyToOrionMessage in app.js): a write to scrollTop however it
 # is spelled, the scroll methods, a focus() in the thread that moves it, and a hash change that names a row.
 # A scroll that the browser itself calls, such as setTimeout(row.scrollIntoView.bind(row)), has no page file on
-# its stack and counts too; this check's own writes are known by Playwright's frame. armed() below makes one
+# its stack and counts too (Firefox names the file that set the timer, so there one set by an allowed file passes); this check's own writes are known by Playwright's frame. armed() below makes one
 # jump of each kind on every page, so a trap that is not there fails. Not seen: in WebKit, a focus()
 # with an allowed scroll in the same moment, before WebKit has moved, or one that moves chat later than two frames; a scroll setter borrowed from another
 # frame's prototype, reportValidity(), a second click on a link to the same #row, a page that loads with #row.
@@ -306,12 +306,20 @@ def run(engine: str = "chromium") -> int:
                     wait(50)
                 wait(100)   # one report too many would be wrong too
                 reported += len(jumps) - was
+                # The report must name the file that scrolled, or say that no page file did.
+                # Firefox names it even for a scroll that the browser calls: it remembers who set the timer.
+                says = {"a hash": "a hash that names a chat row"}.get(kind, "/smoke-jumps.js:")
+                if kind == "called by the browser" and engine != "firefox":
+                    says = "no page file"
+                unnamed = [j for j in jumps[was:] if says not in j]
+                if unnamed:
+                    missed.append(f"{kind}: reported as {unnamed}")
                 if len(jumps) != was + want:
                     missed.append(f"{kind}: {len(jumps) - was} of {want}")
             other = len(jumps) - before - reported   # reported while nothing was planted
             del jumps[before:]   # planted here, not the page's
             pg.evaluate("() => window.smokeJumpsOver()")
-            check(not missed and not other, f"{name}: the scroll trap reports each kind of stray jump (wrong: {missed}, not planted: {other})")
+            check(not missed and not other, f"{name}: the scroll trap reports each kind of stray jump and names its file (wrong: {missed}, not planted: {other})")
 
         trap(page)
         page.on("pageerror", lambda exc: errors.append(str(exc)))
@@ -894,13 +902,13 @@ def run(engine: str = "chromium") -> int:
         # which narrows the thread. She must stay at the top of what she opened.
         many_threads["on"] = False
         # Playwright hides scrollbars or draws them over the text. Each browser needs its own way to a real one:
-        # Firefox a window on a screen (xvfb-run in CI) and WebKit a style rule.
-        bars = engine != "firefox" or bool(os.environ.get("DISPLAY"))
+        # Firefox a window on a screen (xvfb-run in CI) and WebKit a style rule. Without one this must fail, not skip.
+        screen = bool(os.environ.get("DISPLAY"))
         how = {"chromium": {"args": local_ok, "ignore_default_args": ["--hide-scrollbars"]},
-               "firefox": {"headless": not bars, "firefox_user_prefs": {"ui.useOverlayScrollbars": 0, "widget.gtk.overlay-scrollbars.enabled": False}},
+               "firefox": {"headless": not screen, "firefox_user_prefs": {"ui.useOverlayScrollbars": 0, "widget.gtk.overlay-scrollbars.enabled": False}},
                "webkit": {}}[engine]
-        if not bars:
-            print("INFO no DISPLAY: Firefox has no scrollbar with a width here, so that part is not tested. Use xvfb-run -a.")
+        if engine == "firefox" and not screen:
+            print("INFO no DISPLAY: Firefox has no scrollbar with a width, so the check of it fails. Put xvfb-run -a in front.")
         wide = getattr(p, engine).launch(**how)
         page = wide.new_page(viewport={"width": 1440, "height": 1000})
         trap(page)
@@ -917,15 +925,17 @@ def run(engine: str = "chromium") -> int:
             frame({"kind": "consult_turn", "consult_id": "c1", "speaker": t["speaker"], "turn_no": t["turn_no"], "llm_response": t["text"]})
         wait(300)
         width = "() => document.getElementById('conversation').clientWidth"
+        size = page.evaluate("() => [innerWidth, innerHeight]")   # a window can be cut to its screen
+        check(size == [1440, 1000], f"the page with real scrollbars has the size asked for ({size[0]} x {size[1]})")
         if engine == "webkit":
             page.add_style_tag(content="::-webkit-scrollbar { width: 15px; }")
             wait(50)
         w, g = page.evaluate(width), page.evaluate(gap)
         page.locator("[data-consult-preview]").click()
         wait(300)
-        check(g == 0 and (page.evaluate(width) < w or not bars) and page.evaluate(scroll_top) == 0,
-              f"opening a consult in a short chat: {'the scrollbar it brings does not move her' if bars else 'she stays at its top (no scrollbar with a width here)'} (width {w} -> {page.evaluate(width)}, top {page.evaluate(scroll_top)})")
-        armed(page, "page with real scrollbars" if bars else "second page")
+        check(g == 0 and page.evaluate(width) < w and page.evaluate(scroll_top) == 0,
+              f"opening a consult in a short chat: the scrollbar it brings does not move her (width {w} -> {page.evaluate(width)}, top {page.evaluate(scroll_top)})")
+        armed(page, "page with real scrollbars")
         wide.close()
 
         # Without chat-scroll.js her message to Orion never leaves the page. The page must say so, not just keep it in the box.

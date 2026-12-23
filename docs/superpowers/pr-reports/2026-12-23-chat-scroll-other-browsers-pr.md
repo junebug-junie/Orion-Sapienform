@@ -33,7 +33,8 @@ It changes no page code and needs no deploy. WebKit here is Playwright's Linux b
 - The trap now sees a `focus()` jump in WebKit, which scrolls a moment after `focus()` returns.
 - Fixed waits in the check also wait until the browser has drawn two frames. One wait inside a double-click stays as it was.
 - The check has a real scrollbar with a width in all three browsers. Firefox needs a window for that, so CI runs it under `xvfb-run`.
-- Two more self-test jumps guard the code that sees a late `focus()`.
+- Two more self-test jumps guard the code that sees a late `focus()`. Each report must name the file that scrolled.
+- Firefox with no screen fails the check instead of skipping the scrollbar part. The page with real scrollbars must be 1440 x 1000.
 - Playwright is pinned to 1.66.0 in both jobs. The check prints the browser and its version.
 - No list of known failures is needed: there are none.
 
@@ -85,7 +86,10 @@ python services/orion-hub/evals/consult_fold_browser.py   (mocked API and socket
 Clean runs, 111 of 111 each time:
 GitHub runner:                      Chromium 10 of 10, Firefox 10 of 10, WebKit 10 of 10
 athena at a load of 200 to 306:     Chromium 2 of 2, Firefox 3 of 3, WebKit 5 of 5
-(after these, only a docstring and the version pin of the Chromium job changed)
+Then Orion's second review added one check and stricter self-tests. Since then, 112 of 112 once in each browser
+on athena at a load of 165 to 220.
+The page with real scrollbars is the only one Firefox opens in a window, on a virtual screen. It measured 1440 x 1000.
+All widths here come from these test browsers, not from Juniper's.
 WebKit is Playwright's Linux build, not Safari itself.
 
 Planted faults:
@@ -93,6 +97,8 @@ the resize pin removed from chat-scroll.js, on GitHub       all three jobs red, 
 row.focus() after a harness step, WebKit, athena            3 of 3 runs failed and named agent-claude-trace.js
 two focus() calls a frame apart, WebKit                     failed, names both (run before Orion's review)
 the trap's look before the next scroll removed, WebKit      2 failed: "a focus, then a scroll back: 1 of 2"
+the trap reports without a file name, WebKit                3 failed: each page's self-test
+Firefox with no screen                                      1 failed: the scrollbar check
 the trap's hidden-chat guard removed, WebKit                3 failed: "a focus, then chat is hidden: 2 of 1"
 
 Before the waits followed drawn frames, at a load of about 200: two clean WebKit runs each failed 1 of 111,
@@ -124,9 +130,12 @@ None. No service code changed.
   - Evidence: the runs above, at the same load.
 - Finding (Orion's review): the tab-switch risk could be planted.
   - Fix: planted; it is real in all three browsers. Filed as issue #5832, not fixed here.
-  - Evidence: 5 of 5 in each browser, chat 35 to 37 px above the bottom until the next message.
+  - Evidence: 5 of 5 in each browser, the whole new message below the view until the next one.
 - Finding (Orion's review): two branches of the late `focus()` code had no guard in CI; the scrollbar check ran in Chromium only; `bottom_gap()` could hide a slow return to the bottom; the env key could change the pytest run; Playwright was not pinned; the job was never seen red.
   - Fix: all six.
+  - Evidence: the runs above.
+- Finding (Orion's second review): Firefox could lose its scrollbar and stay green; nothing showed the window's real size; nothing in CI checked that a report names its file.
+  - Fix: all three.
   - Evidence: the runs above.
 - Finding (review of those fixes): the Chromium job was still not pinned; the docstring did not mention `xvfb-run`.
   - Fix: both.

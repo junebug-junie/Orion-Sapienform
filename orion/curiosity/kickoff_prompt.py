@@ -1345,6 +1345,16 @@ def _finding_bet_section(*, run_id: str, readable_tables: Sequence[str] = ()) ->
         "If the finding predicts nothing you could check, say so instead: "
         'SET t.no_bet = "why there is nothing to bet on". That is allowed and stored.',
         "",
+        "You may also say which belief the bet tests. If a miss would make you look at that "
+        "belief again, name it on the same node, one id or two, each written in full:",
+        "",
+        '    SET t.bet_prior_ids = ["<prior_id>"]',
+        "",
+        "If the bet misses at a stated chance above 50%, a later run may find that belief near the "
+        "top of its list, with the facts of the miss beside it. What it means is yours to decide; "
+        "nothing changes the belief. A belief's line also counts the bets that named it, held and "
+        "missed. Leaving this out is fine, and the bet stands either way.",
+        "",
         "How it is graded. At the deadline, code runs your query once, read-only, as the "
         "role Orion reads with, with a short timeout. No model grades it. Use single quotes "
         "inside the query; no semicolons, no comments, no writes. The bet is VOID when the "

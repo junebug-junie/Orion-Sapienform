@@ -404,6 +404,16 @@ nats vs 1.795 for the clock hour (gap -0.061/day ± 0.063, P 0.83) and 1.855 for
 (P 0.98); excess surprise +0.05 ± 0.07 overall, +0.16 ± 0.05 in the asleep block (rarer acts --
 ask, sense, infer, say -- are more common at night than forecast; #3344).
 
+## Lost bets that came back (`app/returned_bets.py`)
+
+Hub shows a lost curiosity bet beside the belief it tested. This counts whether that leads to another test. When the
+first ten bets to come back are each tested again or expired (7 days after the grade), it stores one
+`prediction_effect_estimate` row (`details.estimator` `returned_bets_answer`) and then stops. 7 or more of 10 is
+`works`, 4 or fewer is `adds_nothing`, 5 or 6 is `unclear`; before the change it was 5 of 15. Held bets over the same
+weeks are counted beside it. The row becomes one `experiment_result` event on Orion's timeline. Progress is in
+`/health` under `turn_self_bets.finding_bets.last_pass.returned_bets`. It runs in the finding-bet pass. No flag, no
+bus event. Rules: `orion/curiosity/returned_bets.py`.
+
 ## Power-bill bet (`GET /bill-forecast`)
 
 Once a day: "this Rocky Mountain Power bill will come to X kWh and $Y before tax", each with an 80 %

@@ -205,3 +205,36 @@ def test_the_bet_ask_lists_the_readable_tables():
     assert "TABLES YOUR BET MAY READ" not in "\n".join(_finding_bet_section(run_id=RUN))
     assert "SELECT c.relname" in fbets.READABLE_TABLES_SQL and "has_table_privilege('orion_readonly'" in \
         fbets.READABLE_TABLES_SQL
+
+
+# --- a lost bet comes back to the belief it tested ----------------------------------------------------------
+MIGRATION_V2 = MIGRATION.with_name("manual_migration_curiosity_finding_bet_v2_prior_links.sql")
+
+
+def test_the_v2_migration_is_additive_and_names_its_consumers():
+    from orion.sql_migration_drift import auto_apply_refusals, parse_required_by
+
+    text = MIGRATION_V2.read_text()
+    assert "orion-hub" in str(parse_required_by(text)) and "orion-prediction" in str(parse_required_by(text))
+    assert not auto_apply_refusals(text)
+
+
+def test_a_lost_bet_that_cannot_be_read_or_marked_never_costs_the_run(caplog):
+    from types import SimpleNamespace
+
+    class _Down:
+        def acquire(self):
+            raise RuntimeError("no privilege")
+
+    view = SimpleNamespace(live_priors=[SimpleNamespace(lost_bet_run_id="aa11"), SimpleNamespace(lost_bet_run_id="")])
+    empty = asyncio.run(fbets.load_belief_bets(_Down(), NOW))
+    assert not empty.lost and not empty.tally and "curiosity_belief_bets_unreadable" in caplog.text
+    assert asyncio.run(fbets.mark_returned(_Down(), RUN, view, NOW)) == ["aa11"]
+    assert "curiosity_lost_bets_mark_failed" in caplog.text
+
+
+def test_both_curiosity_lines_mark_what_their_list_showed_before_the_prompt():
+    src = (Path(fbets.__file__).parent / "curiosity_investigation.py").read_text()
+    for build in ("prompt = build_kickoff_prompt(", "prompt = build_self_inquiry_prompt("):
+        before = src.split(build)[0]
+        assert "await mark_returned(self._pool_provider(), run_id, view)" in before[before.rindex("await self._read_worldview("):]

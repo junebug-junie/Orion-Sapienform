@@ -26,6 +26,7 @@ import re
 from datetime import date, datetime
 from typing import Any, Callable, Iterable, Mapping
 
+from orion.curiosity.returned_bets import RETURNED_BETS_ESTIMATOR
 from orion.dream.correlation import cycle_correlation_id
 from orion.embodiment.body_motion_table import words_for_speeds
 from orion.regulation.arousal import strain_causes
@@ -1459,6 +1460,9 @@ def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
 # app/run_cap.py). ``run_cap_answer`` is the one row that ends a series of mornings, with all of them together.
 # services/orion-durable-runs/app/temporal_self_sources.py builds its SQL from this tuple.
 EXPERIMENT_RESULT_ESTIMATORS = ("family_c_pooled_run", "run_cap_switchback", "run_cap_answer")
+# The row that says whether bringing lost bets back to their beliefs did anything (orion-prediction
+# app/returned_bets.py) is RETURNED_BETS_ESTIMATOR. Counted, not randomised, so its claim_kind is
+# 'observational_effect' and it has no effect size.
 
 
 def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
@@ -1474,6 +1478,15 @@ def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV
             details = json.loads(details)
         except ValueError:
             return None
+    if details.get("estimator") == RETURNED_BETS_ESTIMATOR:
+        return _event(
+            kind="experiment_result", table="prediction_effect_estimate", ref=row.get("estimate_id"),
+            at=row.get("created_at"), tz_name=tz_name, subject_ref=None,
+            related_refs=[f"curiosity_run:{r}" for r in (details.get("bet_run_ids") or [])],
+            label=clip(details.get("summary")), verdict=details.get("verdict"),
+            payload={"action": row.get("action"), "series_id": row.get("series_id"),
+                     **{k: details.get(k) for k in ("returned", "missed_retested", "held_read", "held_retested",
+                                                    "lowered", "raised", "placed", "named", "baseline")}})
     if details.get("estimator") not in EXPERIMENT_RESULT_ESTIMATORS:
         return None
     verdict = (details.get("manipulation") or {}).get("verdict")

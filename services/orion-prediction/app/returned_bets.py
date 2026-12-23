@@ -1,0 +1,42 @@
+"""Did bringing a lost bet back to its belief do anything? Counted by code, once.
+
+Design: docs/superpowers/specs/2026-12-23-lost-bets-return-to-beliefs-design.md. Rules and thresholds, fixed before
+the first bet returned: orion/curiosity/returned_bets.py (``judge_returns``).
+
+Runs in the finding-bet pass (app/finding_bets.py). When the first ten returned misses are each tested again or
+expired, it stores ONE prediction_effect_estimate row, which Orion's read role reads and the chronicle turns into one
+``experiment_result`` event. claim_kind is 'observational_effect': nothing was randomised. Later passes see the row
+and stop. It removes nothing: taking the note away would be its own pull request.
+"""
+from __future__ import annotations
+
+import logging
+import uuid
+from datetime import datetime
+
+from orion.curiosity.returned_bets import BASELINE, RETURNED_BETS_ESTIMATOR, judge_returns, verdict_summary
+
+logger = logging.getLogger("orion-prediction.returned_bets")
+
+VERDICT_ID = str(uuid.uuid5(uuid.NAMESPACE_URL, f"{RETURNED_BETS_ESTIMATOR}:v1"))
+
+
+def check_returned_bets(store, now: datetime) -> dict:
+    """The count so far (for /health), writing the answer on the pass that completes it."""
+    if store.effect_exists(VERDICT_ID):
+        return {"answered": True}
+    bets = store.named_finding_bets()
+    outcomes = store.run_outcomes_since(min(b["settled_at"] for b in bets)) if bets else []
+    found = judge_returns(bets, outcomes, now)
+    naming = store.finding_bet_naming()
+    progress = {"answered": False, **{k: found[k] for k in ("returned", "finished")}, **naming}
+    if found["verdict"] is None:
+        return progress
+    summary = verdict_summary(found, naming["named"], naming["placed"])
+    store.insert_effect({
+        "estimate_id": VERDICT_ID, "action": "curiosity.lost_bet_return", "series_id": "belief_tested_again_7d",
+        "claim_kind": "observational_effect", "effect": None, "ci_lo": None, "ci_hi": None, "p_value": None,
+        "n": found["returned"], "created_at": now,
+        "details": {"estimator": RETURNED_BETS_ESTIMATOR, "summary": summary, "baseline": BASELINE, **found, **naming}})
+    logger.info("returned_bets_answered %s", summary)
+    return {**progress, "answered": True}

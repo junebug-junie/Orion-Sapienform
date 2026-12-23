@@ -6,7 +6,8 @@ Parser and rules: orion/curiosity/finding_bet.py. Grader: services/orion-predict
 After a curiosity turn of either line ends, Hub reads the bet properties the run wrote on its own
 ``:TurnOutcome`` (the same way it reads ``focus_disposition``) and writes ONE ``curiosity_finding_bet`` row:
 ``placed`` with the parsed clause, or ``no_bet`` with the reason (stated, absent, unparsed, graph_unread).
-Insert-only: the first row for a run wins, so a retried turn never re-bets. The settled row lands in
+The clause is insert-only: the first row for a run wins, so a retried turn never re-bets. A bet may name the one or
+two beliefs it tests; when it misses, that belief comes back on a later run's list and ``mark_returned`` records it. The settled row lands in
 prediction_turn_self_bet (orion-prediction owns it); this module only reads it back for the kickoff.
 
 Never raises into the turn. Log line: ``curiosity_finding_bet run=<id> status=<s> reason=<r>``.
@@ -22,6 +23,7 @@ from typing import Any, Optional, Sequence
 
 from orion.curiosity.finding_bet import (FACULTY, SELF_GRADING_TABLES, FindingBetDecision, independence_key,
                                          one_per_observable_thread_day, read_bet)
+from orion.curiosity.returned_bets import BeliefBets, belief_bets
 
 logger = logging.getLogger("orion.hub.curiosity_finding_bets")
 
@@ -31,9 +33,26 @@ OBSERVABLE_SHOWN = 240   # characters of the earlier query shown at kickoff
 INSERT_BET_SQL = """
 INSERT INTO curiosity_finding_bet (
     run_id, line, placed_at, status, no_bet_reason, observable, expected_op, expected_a, expected_b,
-    deadline, stated_p, why, clamped)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+    deadline, stated_p, why, clamped, prior_ids, prior_link_reason)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
 ON CONFLICT (run_id) DO NOTHING
+"""
+
+# Graded bets that named a belief, for the belief list (orion/curiosity/returned_bets.py). All of them, not only the
+# recent ones: a belief's line counts every bet it had. Void bets answered nothing, so they are not read.
+BELIEF_BETS_SQL = f"""
+SELECT b.run_id, b.prior_ids, b.observable, b.expected_op, b.expected_a, b.expected_b, b.stated_p, b.clamped,
+       s.status, s.observed, s.settled_at, o.per_prior
+FROM curiosity_finding_bet b
+JOIN prediction_turn_self_bet s ON s.bet_id = '{FACULTY}:' || b.run_id
+LEFT JOIN curiosity_run_outcomes o ON o.run_id = b.run_id
+WHERE b.prior_ids IS NOT NULL AND s.status IN ('happened', 'not_happened')
+"""
+
+# The first run a lost bet was shown to. Later runs may see it again; this never moves.
+MARK_RETURNED_SQL = """
+UPDATE curiosity_finding_bet SET returned_run_id = $1, returned_at = $2
+WHERE run_id = ANY($3::text[]) AND returned_run_id IS NULL
 """
 
 # Settled bets on the thread this run continues: the continued run's own bet and bets of runs whose finding sat
@@ -170,7 +189,37 @@ def _distinct(bets: list[PriorFindingBet]) -> list[PriorFindingBet]:
 def bet_row(run_id: str, line: str, placed_at: datetime, d: FindingBetDecision) -> tuple:
     exp = d.expected
     return (run_id, line, placed_at, d.status, d.reason, d.observable, exp.op if exp else None,
-            exp.a if exp else None, exp.b if exp else None, d.deadline, d.stated_p, d.why, list(d.clamped))
+            exp.a if exp else None, exp.b if exp else None, d.deadline, d.stated_p, d.why, list(d.clamped),
+            list(d.prior_ids) or None, d.prior_link_reason)
+
+
+async def load_belief_bets(pool: Any, now: datetime) -> BeliefBets:
+    """What the belief list shows of the bets that named each belief. Empty on any failure, with a warning: the list
+    is then the one Orion had before bets came back."""
+    if pool is None:
+        return BeliefBets()
+    try:
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(BELIEF_BETS_SQL)
+        return belief_bets(rows, now)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("curiosity_belief_bets_unreadable err=%s", f"{type(exc).__name__}: {exc}"[:200])
+        return BeliefBets()
+
+
+async def mark_returned(pool: Any, run_id: str, view: Any, now: Optional[datetime] = None) -> list[str]:
+    """Record on each lost bet's own row that this run's list showed it. Returns the bets shown. Never raises."""
+    shown = sorted({p.lost_bet_run_id for p in getattr(view, "live_priors", ()) if p.lost_bet_run_id})
+    if not shown or pool is None:
+        return shown
+    try:
+        async with pool.acquire() as conn:
+            await conn.execute(MARK_RETURNED_SQL, run_id, now or datetime.now(timezone.utc), shown)
+        logger.info("curiosity_lost_bets_returned run=%s bets=%s", run_id, shown)
+    except Exception as exc:  # noqa: BLE001 -- Orion still sees the note; only the count of returns loses this one
+        logger.warning("curiosity_lost_bets_mark_failed run=%s bets=%s err=%s", run_id, shown,
+                       f"{type(exc).__name__}: {exc}"[:200])
+    return shown
 
 
 async def place_finding_bet(pool: Any, reader: Any, run_id: str, line: str,
@@ -184,14 +233,16 @@ async def place_finding_bet(pool: Any, reader: Any, run_id: str, line: str,
         decision = await asyncio.to_thread(read_bet, reader, run_id, placed_at)
         async with pool.acquire() as conn:
             status = await conn.execute(INSERT_BET_SQL, *bet_row(run_id, line, placed_at, decision))
-        logger.info("curiosity_finding_bet run=%s status=%s reason=%s stated_p=%s deadline=%s written=%s",
+        logger.info("curiosity_finding_bet run=%s status=%s reason=%s stated_p=%s deadline=%s beliefs=%s "
+                    "link_reason=%s written=%s",
                     run_id, decision.status, decision.reason, decision.stated_p,
-                    decision.deadline.isoformat() if decision.deadline else None, str(status).endswith(" 1"))
+                    decision.deadline.isoformat() if decision.deadline else None, list(decision.prior_ids),
+                    decision.prior_link_reason, str(status).endswith(" 1"))
         return decision
     except Exception as exc:  # noqa: BLE001 -- the turn's own result stands
         logger.warning("curiosity_finding_bet_failed run=%s err=%s", run_id, f"{type(exc).__name__}: {exc}"[:200])
         return None
 
 
-__all__ = ["INSERT_BET_SQL", "KIN_BETS_SQL", "PRIOR_LIMIT", "PriorFindingBet", "READABLE_TABLES_SQL", "RECENT_BETS_SQL", "bet_row",
-           "place_finding_bet", "read_prior_bets", "read_readable_tables"]
+__all__ = ["BELIEF_BETS_SQL", "INSERT_BET_SQL", "KIN_BETS_SQL", "MARK_RETURNED_SQL", "PRIOR_LIMIT", "PriorFindingBet",
+           "READABLE_TABLES_SQL", "RECENT_BETS_SQL", "bet_row", "load_belief_bets", "mark_returned", "place_finding_bet", "read_prior_bets", "read_readable_tables"]

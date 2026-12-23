@@ -1082,7 +1082,8 @@ services:
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/hub/chat_turn_path.py
     - name: public.curiosity_finding_bet
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
+      update_columns: [returned_at, returned_run_id]
       ref: services/orion-hub/scripts/curiosity_finding_bets.py
     - name: public.curiosity_finding_register
       privileges: [INSERT, SELECT]
@@ -1595,6 +1596,7 @@ services:
     - public.curiosity_finding_bet
     - public.curiosity_finding_register
     - public.curiosity_focus_request
+    - public.curiosity_run_outcomes
     - public.energy_bill_actual
     - public.energy_usage_interval
     - public.gpu_pool_leases

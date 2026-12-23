@@ -14,8 +14,8 @@ The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self
 
 ## Related tickets
 
-- Refs #5526: the evolving-self arc. This does not close it.
-- Refs #5679: the trial that patch 4 waits on. This PR leaves that trial alone.
+- Refs issue #5526: the evolving-self arc. This does not close it.
+- Refs issue #5679: the trial that patch 4 waits on. This PR leaves that trial alone.
 
 ## What this changes
 

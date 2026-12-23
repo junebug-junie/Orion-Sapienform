@@ -4,15 +4,15 @@ Why: the Postgres saver keeps every checkpoint, every pending write and every ch
 forever. Its hot read (``aget_tuple``: the newest checkpoint of a thread) joins
 ``checkpoint_blobs`` on ``thread_id`` and hashes EVERY blob the thread ever wrote, so its cost grows
 with the thread's history, not with its state. Measured 2026-11-12: one temporal_self day thread
-held 5,321 blob rows to return 10; the boot resume sweep (``runner.py``'s ``alist(None)``) touched
-~4M buffers and ran 16 s warm over 53.7k checkpoints of 5.3k threads.
+held 5,321 blob rows to return 10; the resume sweep, which listed every checkpoint until
+2026-12 (issue #5219), touched ~4M buffers and ran 16 s warm over 53.7k checkpoints of 5.3k threads.
 
 What a thread needs to resume (langgraph-checkpoint-postgres 3.1.2, every row here ``v`` = 4):
 
 * its NEWEST checkpoint per ``(thread_id, checkpoint_ns)`` -- ``aget_tuple`` without a
   ``checkpoint_id`` reads ``ORDER BY checkpoint_id DESC LIMIT 1``; durable-runs never reads history
-  (no ``aget_state_history``, no ``checkpoint_id`` in a config; ``alist(None)`` keeps only the
-  newest per thread). The parent checkpoint is read only for ``v`` < 4 (pending-sends migration);
+  (no ``aget_state_history``). The resume sweep does read by ``checkpoint_id``, but only the newest id it
+  has just listed; when that row is gone the thread has moved on, and the next sweep reads its new one. The parent checkpoint is read only for ``v`` < 4 (pending-sends migration);
 * the pending writes of that newest checkpoint (an interrupted or half-done superstep);
 * for each channel, the blob at the version the newest checkpoint names.
 

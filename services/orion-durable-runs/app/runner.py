@@ -233,6 +233,49 @@ def sweep_window(before: dict | None, after: dict | None, took_s: float,
     return out
 
 
+# Each thread's newest checkpoint, ids only. The saver's own `alist(None)` returns EVERY checkpoint of every
+# thread with its blobs and writes, and decodes them on the event loop: live 2026-12-22, 125k rows, a 19 s
+# freeze of the whole service every ~4 min (issue #5219). Grouped in the primary key's own order, so Postgres
+# walks that index once and sorts nothing. A thread with more than one namespace gets one row for each; the
+# highest checkpoint_id wins, as in `alist`.
+NEWEST_CHECKPOINTS_SQL = """
+SELECT thread_id, checkpoint_ns, max(checkpoint_id) AS checkpoint_id
+  FROM checkpoints
+ GROUP BY thread_id, checkpoint_ns
+"""
+
+
+@dataclass
+class _SweepHead:
+    """A thread's newest checkpoint as the sweep read it. ``workflow`` "": not this sweep's to resume.
+    ``finished``: the graph had no next node there, so there is nothing to ask until the thread moves."""
+
+    checkpoint_ns: str
+    checkpoint_id: str
+    ts: datetime | None
+    workflow: str
+    finished: bool = False
+
+
+def _read_head(ns: str, checkpoint_id: str, checkpoint: dict[str, Any]) -> _SweepHead:
+    values = checkpoint.get("channel_values") or {}
+    workflow_raw = values.get("workflow")
+    if values.get("admission") or workflow_raw in SELF_DRIVEN_WORKFLOWS:
+        # The admission runtime owns admitted threads (including workflows this runner never registers, e.g.
+        # reading.turn / reverie.visual), and self-driven ones have their own writer (app/situation_driver.py):
+        # never resumed by this sweep, not even a skip warning.
+        return _SweepHead(ns, checkpoint_id, None, "")
+    ts = None
+    ts_raw = checkpoint.get("ts")
+    if isinstance(ts_raw, str):
+        try:
+            ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
+        except ValueError:
+            ts = None
+    workflow = str(workflow_raw) if isinstance(workflow_raw, str) and workflow_raw else DEFAULT_WORKFLOW
+    return _SweepHead(ns, checkpoint_id, ts, workflow)
+
+
 class DurableRunner:
     _corr_for_admission = staticmethod(_corr_uuid)
     def __init__(self, settings: Settings, *, bus: OrionBusAsync | None, checkpointer: Any,
@@ -244,7 +287,7 @@ class DurableRunner:
         self._pool_stats = pool_stats
         self._bus = bus
         self._checkpointer = checkpointer
-        # The resume sweep's full listing (`unfinished_threads`) runs on its own saver over the same connection
+        # The resume sweep (`unfinished_threads`) reads on its own saver over the same connection
         # pool. LangGraph's Postgres saver takes ONE asyncio.Lock for every call and `alist` holds it until the
         # listing ends. Live 2026-12-02: the listing of 84.5k checkpoints ran 3-5 min, every 120 s, and every
         # `GET /runs/<id>` and checkpoint write waited behind it (Hub's round-up reads timed out at 15 s; a
@@ -270,6 +313,18 @@ class DurableRunner:
                 finish_detail=self_sense_finish_detail,
             ),
         }
+        # thread_id -> what the last sweep learned from that thread's newest checkpoint (`unfinished_threads`).
+        # A head is read again only when its checkpoint_id moves. That rests on this: a row's content never changes
+        # under the same id. The graphs are the only writers and every new state gets a new id (the saver's upsert
+        # can touch an existing id only to write that same checkpoint again), its blobs are DO NOTHING on conflict,
+        # and app/checkpoint_prune.py only deletes. Code that UPDATEs a checkpoint in place would break the sweep.
+        self._sweep_heads: dict[str, _SweepHead] = {}
+        self._sweep_lock = asyncio.Lock()
+        # What the last listing saw, for durable_run_sweep_window: `moved` is checkpoints read, `finished_cached`
+        # and `not_ours` are threads skipped from memory. `moved` at 0 for long while runs are being written means
+        # the memory is wrong, not that all is quiet (Orion, PR #5757 r2 Q5). Empty: the listing failed.
+        self._sweep_stats: dict[str, int] = {}
+        self.last_sweep: dict[str, int] = {}
         self._active: dict[str, asyncio.Task[None]] = {}
         # thread_id -> node the resume picked up at; consumed by the first
         # state event after a resume so `resumed_from_node` is stamped once.
@@ -1001,69 +1056,91 @@ class DurableRunner:
 
     # --- resume -------------------------------------------------------------
 
+    async def _newest_checkpoints(self) -> dict[str, tuple[str, str]]:
+        """thread_id -> (checkpoint_ns, checkpoint_id) of its newest checkpoint."""
+        saver = self._sweep_checkpointer
+        pool = getattr(saver, "conn", None)
+        if pool is not None:
+            async with pool.connection() as conn:
+                rows = await (await conn.execute(NEWEST_CHECKPOINTS_SQL)).fetchall()
+            newest: dict[str, tuple[str, str]] = {}
+            for r in rows:
+                thread_id, ns, checkpoint_id = str(r["thread_id"]), str(r["checkpoint_ns"]), str(r["checkpoint_id"])
+                if thread_id not in newest or checkpoint_id > newest[thread_id][1]:
+                    newest[thread_id] = (ns, checkpoint_id)
+            return newest
+        # A saver with no database (LangGraph's in-memory one): its listing is newest first.
+        newest = {}
+        async for cp in saver.alist(None):
+            cfg = (cp.config or {}).get("configurable") or {}
+            thread_id = str(cfg.get("thread_id") or "")
+            if thread_id:
+                newest.setdefault(thread_id, (str(cfg.get("checkpoint_ns") or ""), str(cfg.get("checkpoint_id") or "")))
+        return newest
+
     async def unfinished_threads(self) -> list[tuple[str, str, datetime | None, str]]:
-        """(thread_id, next_node, checkpoint_ts, workflow) for every thread
-        whose latest checkpoint still has a next node. Newest checkpoint per
-        thread wins (`alist` yields newest first). `workflow` is read
-        straight off the SAME checkpoint tuple this scan already holds (not
-        a second `_peek_workflow` round trip per thread -- review finding,
-        2026-09-21), still strictly BEFORE any graph-specific `aget_state`
-        call; see the module docstring for why that ordering matters."""
-        # MATERIALISE the listing before asking for any state. The Postgres
-        # saver serialises its cursor use behind one asyncio.Lock; `alist` is
-        # an async generator that holds that lock while it yields, and
-        # `aget_state` needs the same lock -- calling one inside the other
-        # deadlocked the runner at boot the first time a checkpoint existed
-        # (live, 2026-09-07 01:16Z: "Waiting for application startup" forever,
-        # zero Postgres activity). Newest checkpoint per thread wins.
-        newest: dict[str, tuple[datetime | None, str]] = {}
-        # The sweep's own saver (see __init__): this listing holds only that saver's lock, so status reads and
-        # graph steps on the shared saver go on while it runs.
-        async for cp in self._sweep_checkpointer.alist(None):
-            thread_id = str(((cp.config or {}).get("configurable") or {}).get("thread_id") or "")
-            if not thread_id or thread_id in newest:
-                continue
-            checkpoint = cp.checkpoint or {}
-            ts_raw = checkpoint.get("ts")
-            ts = None
-            if isinstance(ts_raw, str):
-                try:
-                    ts = datetime.fromisoformat(ts_raw.replace("Z", "+00:00"))
-                except ValueError:
-                    ts = None
-            values = checkpoint.get("channel_values") or {}
-            if values.get("admission"):
-                # The admission runtime owns admitted threads (including workflows this runner
-                # never registers, e.g. reading.turn / reverie.visual): not even a skip warning.
-                newest[thread_id] = (None, "")
-                continue
-            workflow_raw = values.get("workflow")
-            if workflow_raw in SELF_DRIVEN_WORKFLOWS:
-                # Driven by their own writer (app/situation_driver.py), never resumed by this sweep.
-                newest[thread_id] = (None, "")
-                continue
-            workflow = str(workflow_raw) if isinstance(workflow_raw, str) and workflow_raw else DEFAULT_WORKFLOW
-            newest[thread_id] = (ts, workflow)
+        """One caller at a time: `GET /runs/unfinished` during a first sweep waits and then reads what that sweep
+        remembered, instead of reading every thread a second time."""
+        async with self._sweep_lock:
+            return await self._unfinished_threads()
+
+    async def _unfinished_threads(self) -> list[tuple[str, str, datetime | None, str]]:
+        """(thread_id, next_node, checkpoint_ts, workflow) for every thread whose newest checkpoint still has a
+        next node. Only threads that moved since the last call are read (``_sweep_heads``), one checkpoint each.
+        `workflow` comes off the raw checkpoint, strictly BEFORE any graph-specific `aget_state` call; see the
+        module docstring for why that ordering matters."""
+        # MATERIALISE the listing before asking for any state: the saver serialises its cursor use behind one
+        # asyncio.Lock, and a saver call made inside an open `alist` deadlocked the runner at boot (live,
+        # 2026-09-07 01:16Z). The listing and the checkpoint reads use the sweep's own saver (see __init__);
+        # `aget_state` is the graph's own call on the shared saver, one short read at a time.
+        stats = self._sweep_stats = {"threads": 0, "moved": 0, "finished_cached": 0, "not_ours": 0, "unfinished": 0}
+        started = time.monotonic()
+        newest = await self._newest_checkpoints()
+        stats["list_ms"] = round((time.monotonic() - started) * 1000)
+        stats["threads"] = len(newest)
+        for gone in self._sweep_heads.keys() - newest.keys():   # pruned since the last call
+            self._sweep_heads.pop(gone, None)
         out: list[tuple[str, str, datetime | None, str]] = []
-        for thread_id, (ts, workflow) in newest.items():
-            if not workflow:
+        for thread_id, (ns, checkpoint_id) in newest.items():
+            head = self._sweep_heads.get(thread_id)
+            if head is None or (head.checkpoint_ns, head.checkpoint_id) != (ns, checkpoint_id):
+                cp = await self._sweep_checkpointer.aget_tuple({"configurable": {
+                    "thread_id": thread_id, "checkpoint_ns": ns, "checkpoint_id": checkpoint_id}})
+                if cp is None:
+                    continue   # pruned between the listing and this read
+                head = self._sweep_heads[thread_id] = _read_head(ns, checkpoint_id, cp.checkpoint or {})
+                stats["moved"] += 1
+            if not head.workflow:
+                stats["not_ours"] += 1
                 continue
-            spec = self._spec_for(workflow)
+            if head.finished:
+                stats["finished_cached"] += 1
+                continue
+            spec = self._spec_for(head.workflow)
             if spec is None:
-                logger.warning("durable_run_resume_unknown_workflow thread=%s workflow=%s -- skipped", thread_id, workflow)
+                logger.warning("durable_run_resume_unknown_workflow thread=%s workflow=%s -- skipped",
+                               thread_id, head.workflow)
                 continue
             snap = await spec.graph.aget_state(self._config(thread_id))
             if not snap or not snap.next:
+                # Kept against the LISTED id: if the thread moved meanwhile, its new id is read next time. Pending
+                # writes that land on this same id later cannot bring a next node back: LangGraph works out the next
+                # nodes from the checkpoint alone, and a write only takes its own node off that list.
+                head.finished = True
                 continue
             if snap.values.get("admission"):
                 continue  # admission runtime owns these graph interrupts
-            out.append((thread_id, str(snap.next[0]), ts, workflow))
+            out.append((thread_id, str(snap.next[0]), head.ts, head.workflow))
+        stats["unfinished"] = len(out)
         return out
 
     async def resume_unfinished(self) -> dict[str, int]:
         counts = {"resumed": 0, "abandoned": 0, "active": 0}
         now = datetime.now(timezone.utc)
-        for thread_id, next_node, ts, workflow in await self.unfinished_threads():
+        self.last_sweep = {}
+        threads = await self.unfinished_threads()
+        self.last_sweep = dict(self._sweep_stats)   # this sweep's own; a later GET /runs/unfinished starts new ones
+        for thread_id, next_node, ts, workflow in threads:
             if thread_id in self._active:
                 counts["active"] += 1
                 continue
@@ -1119,17 +1196,9 @@ class DurableRunner:
             except Exception:  # noqa: BLE001
                 logger.exception("durable_run_sweep_failed")
             after = self._pool_snapshot()
-            logger.info("durable_run_sweep_window %s", sweep_window(before, after, time.monotonic() - started,
-                                                                    previous_end))
+            logger.info("durable_run_sweep_window %s", {
+                **sweep_window(before, after, time.monotonic() - started, previous_end), **self.last_sweep})
             previous_end = after
-
-    @property
-    def sweep_listing(self) -> bool:
-        """True while a listing holds the sweep saver's lock (LangGraph's AsyncPostgresSaver ``lock``)."""
-        if self._sweep_checkpointer is self._checkpointer:
-            return False   # one shared saver (a test double): its lock is held by any call, not only a listing
-        lock = getattr(self._sweep_checkpointer, "lock", None)
-        return bool(lock is not None and getattr(lock, "locked", lambda: False)())
 
     def _pool_snapshot(self) -> dict | None:
         if self._pool_stats is None:

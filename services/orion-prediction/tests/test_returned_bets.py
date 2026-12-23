@@ -21,7 +21,9 @@ def _world(n, tested):
     for i in range(n):
         settled = NOW - timedelta(days=12) + timedelta(hours=i)
         bets.append({"run_id": f"r{i:02d}", "prior_ids": [f"b{i}"], "returned_at": settled + timedelta(hours=1),
+                     "returned_run_id": f"s{i:02d}", "returned_prior_ids": [f"b{i}"], "stated_p": 0.8,
                      "status": "not_happened", "settled_at": settled})
+        outcomes.append({"run_id": f"s{i:02d}", "completed_at": settled + timedelta(hours=2), "per_prior": []})
         if i < tested:
             outcomes.append({"run_id": f"t{i:02d}", "completed_at": settled + timedelta(days=1),
                              "per_prior": [{"kind": "tested", "prior_id": f"b{i}", "before": 0.8, "after": 0.7}]})
@@ -45,8 +47,9 @@ class _Store:
     def run_outcomes_since(self, since):
         return self.outcomes
 
-    def finding_bet_naming(self):
-        return {"placed": 60, "named": 40}
+    def finding_bet_naming(self, since):
+        assert since == NOW - timedelta(days=14)
+        return {"placed": 60, "named": 45, "linked": 40}
 
     def insert_effect(self, row):
         self.effects[row["estimate_id"]] = row
@@ -54,7 +57,8 @@ class _Store:
 
 def test_nine_returns_write_nothing_the_tenth_writes_one_row_and_an_eleventh_none():
     store = _Store(9, 9)
-    assert check_returned_bets(store, NOW) == {"answered": False, "returned": 9, "finished": 9, "placed": 60, "named": 40}
+    assert check_returned_bets(store, NOW) == {
+        "answered": False, "returned": 9, "never_shown": 0, "placed": 60, "named": 45, "linked": 40}
     assert store.effects == {}
     store.bets, store.outcomes = _world(10, 8)
     assert check_returned_bets(store, NOW)["answered"] is True
@@ -109,15 +113,17 @@ def test_the_real_sql_counts_and_stores_the_answer_once():
                       "curiosity_finding_bet_v2_prior_links"):
                 conn.execute((SQL / f"manual_migration_{m}.sql").read_text())
             bets, outcomes = _world(10, 7)
-            bets.append({**bets[0], "run_id": "held", "status": "happened", "returned_at": None, "prior_ids": ["bh"]})
+            bets.append({**bets[0], "run_id": "held", "status": "happened", "returned_at": None, "returned_run_id": None,
+                         "returned_prior_ids": None, "prior_ids": ["bh"]})
             bets.append({**bets[0], "run_id": "void", "status": "void", "returned_at": None})
             bets.append({**bets[0], "run_id": "none", "returned_at": None, "prior_ids": None})
             for b in bets:
                 conn.execute("INSERT INTO curiosity_finding_bet (run_id, line, placed_at, status, observable, expected_op, "
-                             "expected_a, deadline, stated_p, prior_ids, returned_at) VALUES (%s, 'investigate', %s, "
-                             "'placed', 'SELECT 1', '>', 5, %s, 0.8, %s, %s)",
+                             "expected_a, deadline, stated_p, prior_ids, returned_at, returned_run_id, "
+                             "returned_prior_ids) VALUES (%s, 'investigate', %s, 'placed', 'SELECT 1', '>', 5, %s, 0.8, "
+                             "%s, %s, %s, %s)",
                              (b["run_id"], b["settled_at"] - timedelta(days=2), b["settled_at"], b["prior_ids"],
-                              b["returned_at"]))
+                              b["returned_at"], b["returned_run_id"], b["returned_prior_ids"]))
                 conn.execute("INSERT INTO prediction_turn_self_bet (bet_id, correlation_id, caller, faculty, claim_kind, "
                              "coverage, placed_at, settled_at, status) VALUES (%s, %s, 'curiosity', 'curiosity.finding', "
                              "'probability', 0.8, %s, %s, %s)",
@@ -126,8 +132,13 @@ def test_the_real_sql_counts_and_stores_the_answer_once():
             for o in outcomes:
                 conn.execute("INSERT INTO curiosity_run_outcomes (run_id, completed_at, turn_ok, per_prior) "
                              "VALUES (%s, %s, true, %s::jsonb)", (o["run_id"], o["completed_at"], json.dumps(o["per_prior"])))
+            # Fourteen days of bets that name nothing must read as none of them, not as no bets.
+            conn.execute("INSERT INTO curiosity_finding_bet (run_id, line, placed_at, status, observable, expected_op, "
+                         "expected_a, deadline, stated_p, prior_link_reason) VALUES ('dead', 'investigate', %s, 'placed', "
+                         "'SELECT 1', '>', 5, %s, 0.8, 'not a live belief: x')", (NOW, NOW + timedelta(days=1)))
         store = PostgresStore(scoped)
-        assert store.finding_bet_naming() == {"placed": 13, "named": 12}
+        assert store.finding_bet_naming(NOW - timedelta(days=60)) == {"placed": 14, "named": 13, "linked": 12}
+        assert store.finding_bet_naming(NOW) == {"placed": 1, "named": 1, "linked": 0}
         assert check_returned_bets(store, NOW)["answered"] is True
         assert check_returned_bets(store, NOW + timedelta(days=1)) == {"answered": True}
         [row] = store._all("SELECT * FROM prediction_effect_estimate")

@@ -49,10 +49,10 @@ LEFT JOIN curiosity_run_outcomes o ON o.run_id = b.run_id
 WHERE b.prior_ids IS NOT NULL AND s.status IN ('happened', 'not_happened')
 """
 
-# The first run a lost bet was shown to. Later runs may see it again; this never moves.
+# The first run a lost bet was shown to, and beside which of its beliefs. Later runs may see it again; this never moves.
 MARK_RETURNED_SQL = """
-UPDATE curiosity_finding_bet SET returned_run_id = $1, returned_at = $2
-WHERE run_id = ANY($3::text[]) AND returned_run_id IS NULL
+UPDATE curiosity_finding_bet SET returned_run_id = $1, returned_at = $2, returned_prior_ids = $4
+WHERE run_id = $3 AND returned_run_id IS NULL
 """
 
 # Settled bets on the thread this run continues: the continued run's own bet and bets of runs whose finding sat
@@ -209,12 +209,17 @@ async def load_belief_bets(pool: Any, now: datetime) -> BeliefBets:
 
 async def mark_returned(pool: Any, run_id: str, view: Any, now: Optional[datetime] = None) -> list[str]:
     """Record on each lost bet's own row that this run's list showed it. Returns the bets shown. Never raises."""
-    shown = sorted({p.lost_bet_run_id for p in getattr(view, "live_priors", ()) if p.lost_bet_run_id})
+    beliefs: dict[str, list[str]] = {}
+    for p in getattr(view, "live_priors", ()):
+        if p.lost_bet_run_id:
+            beliefs.setdefault(p.lost_bet_run_id, []).append(p.prior_id)
+    shown = sorted(beliefs)
     if not shown or pool is None:
         return shown
     try:
         async with pool.acquire() as conn:
-            await conn.execute(MARK_RETURNED_SQL, run_id, now or datetime.now(timezone.utc), shown)
+            for bet in shown:
+                await conn.execute(MARK_RETURNED_SQL, run_id, now or datetime.now(timezone.utc), bet, beliefs[bet])
         logger.info("curiosity_lost_bets_returned run=%s bets=%s", run_id, shown)
     except Exception as exc:  # noqa: BLE001 -- Orion still sees the note; only the count of returns loses this one
         logger.warning("curiosity_lost_bets_mark_failed run=%s bets=%s err=%s", run_id, shown,

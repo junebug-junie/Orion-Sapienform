@@ -1083,7 +1083,7 @@ services:
       ref: orion/hub/chat_turn_path.py
     - name: public.curiosity_finding_bet
       privileges: [INSERT, UPDATE, SELECT]
-      update_columns: [returned_at, returned_run_id]
+      update_columns: [returned_at, returned_prior_ids, returned_run_id]
       ref: services/orion-hub/scripts/curiosity_finding_bets.py
     - name: public.curiosity_finding_register
       privileges: [INSERT, SELECT]

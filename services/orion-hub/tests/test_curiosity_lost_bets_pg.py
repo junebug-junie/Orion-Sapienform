@@ -81,9 +81,9 @@ async def test_a_lost_bet_round_trips() -> None:
             assert await fbets.mark_returned(pool, "ee5500", view, NOW) == ["aa1100"]
             await fbets.mark_returned(pool, "ff6600", view, NOW + timedelta(hours=1))     # shown again: the first stays
             async with pool.acquire() as conn:
-                got = await conn.fetch("SELECT run_id, returned_run_id, returned_at FROM curiosity_finding_bet "
+                got = await conn.fetch("SELECT run_id, returned_run_id, returned_at, returned_prior_ids FROM curiosity_finding_bet "
                                        "WHERE returned_run_id IS NOT NULL")
-            assert [tuple(r) for r in got] == [("aa1100", "ee5500", NOW)]
+            assert [tuple(r) for r in got] == [("aa1100", "ee5500", NOW, ["b.one"])]
 
             tested, _, _ = select_priors(beliefs(NOW), sample=3, stale_after=0, bets=await fbets.load_belief_bets(pool, NOW))
             assert not [p for p in tested if p.lost_bet_note]

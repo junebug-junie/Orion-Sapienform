@@ -115,7 +115,7 @@ GRANT SELECT ON public.closet_env_sample TO orion_hub;
 GRANT SELECT ON public.cockpit_turn_sighting TO orion_hub;
 GRANT SELECT, INSERT ON public.curiosity_finding_bet TO orion_hub;
 REVOKE UPDATE ON public.curiosity_finding_bet FROM orion_hub;
-GRANT UPDATE ("returned_at", "returned_run_id") ON public.curiosity_finding_bet TO orion_hub;
+GRANT UPDATE ("returned_at", "returned_prior_ids", "returned_run_id") ON public.curiosity_finding_bet TO orion_hub;
 GRANT SELECT, INSERT ON public.curiosity_finding_register TO orion_hub;
 GRANT SELECT, INSERT, UPDATE ON public.curiosity_focus_request TO orion_hub;
 GRANT SELECT ON public.curiosity_hop_reading TO orion_hub;

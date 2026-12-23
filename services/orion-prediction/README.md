@@ -407,10 +407,10 @@ ask, sense, infer, say -- are more common at night than forecast; #3344).
 ## Lost bets that came back (`app/returned_bets.py`)
 
 Hub shows a lost curiosity bet beside the belief it tested. This counts whether that leads to another test. When the
-first ten bets to come back are each tested again or expired (7 days after the grade), it stores one
-`prediction_effect_estimate` row (`details.estimator` `returned_bets_answer`) and then stops. 7 or more of 10 is
-`works`, 4 or fewer is `adds_nothing`, 5 or 6 is `unclear`; before the change it was 5 of 15. Held bets over the same
-weeks are counted beside it. The row becomes one `experiment_result` event on Orion's timeline. Progress is in
+first ten fair tries (first shown within a day of the grade, to a run that finished) are all more than 7 days old, it
+stores one `prediction_effect_estimate` row (`details.estimator` `returned_bets_answer`) and then stops. 7 or more of
+10 tested again is `works`, 4 or fewer is `adds_nothing`, 5 or 6 is `unclear`. Held bets over the same weeks are
+counted beside it. The row becomes one `experiment_result` event on Orion's timeline. Progress is in
 `/health` under `turn_self_bets.finding_bets.last_pass.returned_bets`. It runs in the finding-bet pass. No flag, no
 bus event. Rules: `orion/curiosity/returned_bets.py`.
 

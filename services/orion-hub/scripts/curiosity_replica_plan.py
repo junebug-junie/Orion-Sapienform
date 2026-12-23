@@ -161,7 +161,10 @@ async def plan_offer(
 
 async def _plan(*, bus, pool, run_id, view, yield_model, history, sample, stale_after, coverage_slots, deadline_sec,
                 source, focus_enabled, clock, requested_at, started) -> PlanOutcome:
-    fresh = [] if view.is_unavailable else fresh_priors(view, stale_after=stale_after)
+    # Beliefs an article or a lost bet already put on top are shown whatever the plan says: a pick spent on one is lost.
+    on_top = {p.prior_id for p in view.live_priors if p.strain_note or p.lost_bet_note}
+    fresh = [] if view.is_unavailable else [p for p in fresh_priors(view, stale_after=stale_after)
+                                            if p.prior_id not in on_top]
     if len(fresh) < PICKS_MIN:
         detail = view.unavailable_reason or f"{len(fresh)} fresh live priors"
         return PlanOutcome(view, _fallback(run_id, invalid_status(REASON_NO_CANDIDATES), f"{REASON_NO_CANDIDATES}: {detail}",

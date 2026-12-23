@@ -14,9 +14,9 @@ SQL = (ROOT / "scripts/sql/2026-12-09_grant_orion_readonly_curiosity_finding_bet
 BODY = "\n".join(line for line in SQL.splitlines() if not line.lstrip().startswith("--")).strip()
 DDL = (ROOT / "services/orion-sql-db/manual_migration_curiosity_finding_bet_v1.sql").read_text()
 DDL_V2 = "services/orion-sql-db/manual_migration_curiosity_finding_bet_v2_prior_links.sql"
-# v2 (lost bets come back), read for private text: prior_ids are ids of Orion's own beliefs, prior_link_reason is code
+# v2 (lost bets come back), read for private text: prior_ids and returned_prior_ids are ids of Orion's own beliefs, prior_link_reason is code
 # words and those ids, returned_run_id is a run id, returned_at a time. No arm, no chat text.
-COLUMNS_V2 = ["prior_ids", "prior_link_reason", "returned_run_id", "returned_at"]
+COLUMNS_V2 = ["prior_ids", "prior_link_reason", "returned_run_id", "returned_at", "returned_prior_ids"]
 COLUMNS = ["run_id", "line", "placed_at", "status", "no_bet_reason", "observable", "expected_op", "expected_a",
            "expected_b", "deadline", "stated_p", "why", "clamped", "created_at"]
 
@@ -56,8 +56,8 @@ def test_writer_writes_exactly_these_columns():
     src = (ROOT / "services/orion-hub/scripts/curiosity_finding_bets.py").read_text()
     cols = re.search(r"INSERT INTO curiosity_finding_bet \(([^)]+)\)", src).group(1)
     assert [c.strip() for c in cols.replace("\n", " ").split(",")] == (
-        COLUMNS[:-1] + COLUMNS_V2[:2])   # created_at is the default; the returned_* pair is written later
-    assert "SET returned_run_id = $1, returned_at = $2" in src
+        COLUMNS[:-1] + COLUMNS_V2[:2])   # created_at is the default; the returned_* columns are written later
+    assert "SET returned_run_id = $1, returned_at = $2, returned_prior_ids = $4" in src
 
 
 def test_a_bet_reading_this_table_is_still_void():

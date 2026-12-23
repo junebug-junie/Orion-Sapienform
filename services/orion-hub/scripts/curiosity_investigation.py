@@ -1720,6 +1720,7 @@ class CuriosityInvestigation:
         # Exactly what `build_kickoff_prompt` renders from `material` (it always
         # renders the material section), street captions and day card included.
         material_ids = kickoff_material_ids(material)
+        lost_bets = [p.prior_id for p in view.live_priors if p.lost_bet_note]
         written = await record_offer_decision(
             self._pool_provider(),
             run_id=run_id,
@@ -1735,6 +1736,8 @@ class CuriosityInvestigation:
                 "prior_coverage_slots": self.prior_coverage_slots,
                 "stale_after": self.stale_prior_tests,
                 "graph_unavailable": view.unavailable_reason,
+                # Beliefs a lost bet put on top of the list, outside the order this row records.
+                **({"lost_bet_priors": lost_bets} if lost_bets else {}),
                 **({"reverie_focus": self.reverie_focus_version} if self.reverie_focus_version else {}),
             },
         )

@@ -226,7 +226,8 @@ def test_a_lost_bet_that_cannot_be_read_or_marked_never_costs_the_run(caplog):
         def acquire(self):
             raise RuntimeError("no privilege")
 
-    view = SimpleNamespace(live_priors=[SimpleNamespace(lost_bet_run_id="aa11"), SimpleNamespace(lost_bet_run_id="")])
+    view = SimpleNamespace(live_priors=[SimpleNamespace(prior_id="b1", lost_bet_run_id="aa11"),
+                                        SimpleNamespace(prior_id="b2", lost_bet_run_id="")])
     empty = asyncio.run(fbets.load_belief_bets(_Down(), NOW))
     assert not empty.lost and not empty.tally and "curiosity_belief_bets_unreadable" in caplog.text
     assert asyncio.run(fbets.mark_returned(_Down(), RUN, view, NOW)) == ["aa11"]

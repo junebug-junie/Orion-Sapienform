@@ -109,65 +109,68 @@ def belief_bets(rows: Iterable[Mapping[str, Any]], now: datetime) -> BeliefBets:
 
 
 # --- did it work? ------------------------------------------------------------------------------------------
-# Fixed before the first bet returned. Today, without the note, 5 of 15 missed bets had a belief of theirs tested
-# again within 7 days of the grade (read 2026-12-23).
+# Fixed before the first bet returned. Held bets over the same weeks are the comparison. 5 of 15 lost bets had one of
+# their beliefs tested again within 7 days before this change (read 2026-12-23); that is where the bar came from, but it
+# counted every belief a run touched, so it is not the same measure and is kept out of what Orion is told.
 VERDICT_MISSES = 10
 WORKS_AT_LEAST = 7
-ADDS_NOTHING_AT_MOST = 4      # near 5 in 15
-BASELINE = "5 of 15"
-VERDICT_WORDS = {"works": "works", "adds_nothing": "adds nothing", "unclear": "is unclear"}
+ADDS_NOTHING_AT_MOST = 4
+SHOWN_WITHIN = timedelta(days=1)   # a miss first shown later had too little time left to be a fair try
 RETURNED_BETS_ESTIMATOR = "returned_bets_answer"   # prediction_effect_estimate.details.estimator of the one answer row
+VERDICT_WORDS = {"works": "works", "adds_nothing": "adds nothing", "unclear": "is unclear"}
 
 
-def _retests(bet: Mapping[str, Any], outcomes: Sequence[Mapping[str, Any]], since: datetime) -> list[dict]:
-    """Every later test of a belief this bet named, from ``since`` until RETURN_WINDOW after the grade."""
-    until = bet["settled_at"] + RETURN_WINDOW
-    found = []
+def _retests(prior_ids: Iterable[str], outcomes: Sequence[Mapping[str, Any]], since: datetime, until: datetime,
+             shown_to: Optional[str] = None) -> list[dict]:
+    """Every test of one of these beliefs by the run ``shown_to``, or by a run that finished after ``since``."""
+    prior_ids, found = tuple(prior_ids), []
     for o in outcomes:
-        if o["run_id"] == bet["run_id"] or not since < o["completed_at"] <= until:
+        if o["completed_at"] > until or not (o["run_id"] == shown_to or o["completed_at"] > since):
             continue
-        entries = (belief_change(o["per_prior"], p) for p in bet["prior_ids"])
-        found += [e for e in entries if e and e.get("kind") == "tested"]
+        found += [e for e in (belief_change(o["per_prior"], p) for p in prior_ids) if e and e.get("kind") == "tested"]
     return found
 
 
-def _direction(entries: Iterable[dict]) -> tuple[int, int]:
-    pairs = [(e.get("before"), e.get("after")) for e in entries]
-    pairs = [(b, a) for b, a in pairs if b is not None and a is not None]
-    return sum(a < b for b, a in pairs), sum(a > b for b, a in pairs)
-
-
 def judge_returns(bets: Sequence[Mapping[str, Any]], outcomes: Sequence[Mapping[str, Any]], now: datetime) -> dict:
-    """The count so far, and ``verdict`` once the first VERDICT_MISSES returned misses are each tested or expired
-    (else None). The first to RETURN are read, not the first to finish: those would be the quickly tested ones.
+    """The count so far, and ``verdict`` once the first VERDICT_MISSES fair tries are all more than RETURN_WINDOW old
+    (else None). It waits for all of them even when each was tested at once, so that the held bets of the same weeks
+    have had their full 7 days too.
 
-    Held bets graded over the same weeks are read the same way, once their own 7 days are over."""
-    returned = sorted((b for b in bets if b["status"] == "not_happened" and b["returned_at"] is not None),
-                      key=lambda b: (b["returned_at"], b["run_id"]))[:VERDICT_MISSES]
-    tests = {b["run_id"]: _retests(b, outcomes, b["returned_at"]) for b in returned}
-    finished = [b for b in returned if tests[b["run_id"]] or now > b["settled_at"] + RETURN_WINDOW]
-    out: dict[str, Any] = {"returned": len(returned), "finished": len(finished), "verdict": None}
-    if len(finished) < VERDICT_MISSES:
+    A fair try is a miss first shown within SHOWN_WITHIN of its grade, to a run that finished. A retest counts only for
+    a belief that run was shown, by that run or by one that finished after it: a run already under way when the note
+    first appeared never saw it."""
+    done = {o["run_id"]: o["completed_at"] for o in outcomes}
+    misses = [b for b in bets if b["status"] == "not_happened"]
+    fair = sorted((b for b in misses if b["returned_run_id"] in done
+                   and b["returned_at"] <= b["settled_at"] + SHOWN_WITHIN), key=lambda b: (b["returned_at"], b["run_id"]))
+    never_shown = sum(b["returned_at"] is None and b["stated_p"] > MIN_STATED_P and now > b["settled_at"] + RETURN_WINDOW
+                      for b in misses)
+    out: dict[str, Any] = {"returned": len(fair), "never_shown": never_shown, "verdict": None}
+    first = fair[:VERDICT_MISSES]
+    if len(first) < VERDICT_MISSES or now <= max(b["settled_at"] for b in first) + RETURN_WINDOW:
         return out
-    retested = sum(bool(tests[b["run_id"]]) for b in returned)
-    lowered, raised = _direction(e for es in tests.values() for e in es)
-    lo, hi = min(b["settled_at"] for b in returned), max(b["settled_at"] for b in returned)
-    held = [b for b in bets if b["status"] == "happened" and lo <= b["settled_at"] <= hi
-            and now > b["settled_at"] + RETURN_WINDOW]
-    held_retested = sum(bool(_retests(b, outcomes, b["settled_at"])) for b in held)
+    tests = [_retests(b["returned_prior_ids"] or (), outcomes, done[b["returned_run_id"]],
+                      b["settled_at"] + RETURN_WINDOW, b["returned_run_id"]) for b in first]
+    retested = sum(map(bool, tests))
+    pairs = [(e["before"], e["after"]) for es in tests for e in es
+             if e.get("before") is not None and e.get("after") is not None]
+    lo, hi = min(b["settled_at"] for b in first), max(b["settled_at"] for b in first)
+    held = [b for b in bets if b["status"] == "happened" and lo <= b["settled_at"] <= hi]
     verdict = ("works" if retested >= WORKS_AT_LEAST
                else "adds_nothing" if retested <= ADDS_NOTHING_AT_MOST else "unclear")
-    out.update(verdict=verdict, missed_retested=retested, held_read=len(held), held_retested=held_retested,
-               lowered=lowered, raised=raised, bet_run_ids=[b["run_id"] for b in returned])
+    out.update(verdict=verdict, returned=len(first), missed_retested=retested, held_read=len(held),
+               held_retested=sum(bool(_retests(b["prior_ids"], outcomes, b["settled_at"], b["settled_at"] + RETURN_WINDOW))
+                                 for b in held),
+               lowered=sum(a < b for b, a in pairs), raised=sum(a > b for b, a in pairs),
+               bet_run_ids=[b["run_id"] for b in first])
     return out
 
 
-def verdict_summary(v: Mapping[str, Any], named: int, placed: int) -> str:
-    """One line for Orion's timeline: the counts, then the word that was fixed in advance."""
-    # The answer comes first: Orion's now cuts a label at 200 characters.
+def verdict_summary(v: Mapping[str, Any], naming: Mapping[str, int]) -> str:
+    """One line for Orion's timeline: the answer, then the warning sign if there is one, then the rest. Orion's now
+    cuts a label at 200 characters."""
     line = (f"showing a lost bet beside its belief {VERDICT_WORDS[v['verdict']]}: {v['missed_retested']} of "
-            f"{v['returned']} tested again within 7 days (before, {BASELINE}); held bets {v['held_retested']} of "
-            f"{v['held_read']}. {named} of {placed} new bets named a belief.")
+            f"{v['returned']} tested again within 7 days, held bets {v['held_retested']} of {v['held_read']}.")
     if v["lowered"] and not v["raised"]:
         line += f" Every retest that moved a belief lowered it ({v['lowered']})."
-    return line
+    return line + f" {naming['linked']} of the last {naming['placed']} bets named a live belief."

@@ -1266,8 +1266,10 @@ def select_priors(
     places = min(2, max(0, sample - max(0, coverage_slots)))
     strain_picks = strain_picks[:places]
     strain_ids = {p.prior_id for p in strain_picks}
-    # Lost bets take only the places the article challenges leave empty, biggest surprise first. A miss is over once
-    # the belief was tested after its grade; a belief shows one, the most surprising still open.
+    # Lost bets take only the places the article challenges leave empty, biggest surprise first, and
+    # they lengthen the list instead of pushing another belief off it: a replica plan's picks would lose their last
+    # place otherwise, on that arm only. A miss is over once the belief was tested after its grade; a belief shows one,
+    # the most surprising still open.
     lost = []
     for p in priors:
         open_misses = [n for n in bets.lost.get(p.prior_id, ())
@@ -1276,8 +1278,9 @@ def select_priors(
             lost.append(max(open_misses, key=lambda n: (n.surprise, n.settled_at)))
     lost.sort(key=lambda n: (-n.surprise, -n.settled_at.timestamp(), n.prior_id))
     by_prior = {p.prior_id: p for p in priors}
-    strain_picks += [replace(by_prior[n.prior_id], lost_bet_note=n.preview(), lost_bet_run_id=n.bet_run_id)
-                     for n in lost[:places - len(strain_picks)]]
+    lost_picks = [replace(by_prior[n.prior_id], lost_bet_note=n.preview(), lost_bet_run_id=n.bet_run_id)
+                  for n in lost[:places - len(strain_picks)]]
+    strain_picks += lost_picks
     strain_ids = {p.prior_id for p in strain_picks}
     priors = [p for p in priors if p.prior_id not in strain_ids]
     stale = [p for p in priors if stale_after > 0 and p.times_tested >= stale_after]
@@ -1316,7 +1319,8 @@ def select_priors(
         picked_ids = {p.prior_id for p in picks}
         fresh = picks + [p for p in fresh if p.prior_id not in picked_ids]
     fresh = strain_picks + fresh
-    head, tail = fresh[: sample - k], fresh[sample - k :]
+    ordered = sample - k + len(lost_picks)
+    head, tail = fresh[:ordered], fresh[ordered:]
     # Coverage slots: the order above only ever reaches priors near 0.5, so a confident prior with
     # a few tests ranked past the sample is never shown and never re-checked (live 2026-10-16: 72
     # of 119 live self-priors never offered in 140 runs). These slots draw from the rest by the

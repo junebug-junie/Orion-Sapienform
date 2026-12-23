@@ -304,11 +304,11 @@ def test_the_ceiling_is_1_and_only_root_env_example_remains() -> None:
         assert f"services/{service}/.env_example" not in files
 
 
-def test_hub_may_update_only_the_two_return_columns_of_a_finding_bet() -> None:
-    """The clause a run stated is never rewritten: Hub's UPDATE reaches returned_run_id and returned_at, nothing else."""
+def test_hub_may_update_only_the_return_columns_of_a_finding_bet() -> None:
+    """The clause a run stated is never rewritten: Hub's UPDATE reaches the three returned_* columns, nothing else."""
     code = _code(render_role_sql(_reg(), "orion-hub"))
     assert [line for line in code.splitlines() if " ON public.curiosity_finding_bet " in line] == [
         "GRANT SELECT, INSERT ON public.curiosity_finding_bet TO orion_hub;",
         "REVOKE UPDATE ON public.curiosity_finding_bet FROM orion_hub;",
-        'GRANT UPDATE ("returned_at", "returned_run_id") ON public.curiosity_finding_bet TO orion_hub;',
+        'GRANT UPDATE ("returned_at", "returned_prior_ids", "returned_run_id") ON public.curiosity_finding_bet TO orion_hub;',
     ]

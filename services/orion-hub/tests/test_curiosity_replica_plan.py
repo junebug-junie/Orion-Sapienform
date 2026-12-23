@@ -242,3 +242,43 @@ def test_a_pending_focus_rides_on_the_request_and_prime_is_recognised():
     got = asyncio.run(_pending_focus(_Pool(row(origin="juniper", chat_correlation_id="c1")), enabled=True))
     assert got.origin == "juniper" and not got.from_prime
     assert asyncio.run(_pending_focus(_Pool(row()), enabled=False)) is None
+
+
+def test_a_lost_bet_goes_on_top_of_a_full_plan_and_is_recorded_as_shown():
+    """The whole loop: the belief is read, never offered to the replica, shown above its five picks, and marked."""
+    from datetime import datetime, timedelta, timezone
+
+    from scripts.curiosity_finding_bets import BELIEF_BETS_SQL, MARK_RETURNED_SQL
+    from test_curiosity_investigation import _graph_loop
+
+    marked = []
+
+    class _BetConn(_PlanConn):
+        async def fetch(self, sql, *args):
+            if sql == BELIEF_BETS_SQL:
+                return [{"run_id": "bet00001", "prior_ids": ["p8"], "observable": "SELECT count(*) FROM chat_history_log",
+                         "expected_op": ">", "expected_a": 5.0, "expected_b": None, "stated_p": 0.85, "clamped": [],
+                         "status": "not_happened", "observed": 2.0, "per_prior": None,
+                         "settled_at": datetime.now(timezone.utc) - timedelta(hours=3)}]
+            return await super().fetch(sql, *args)
+
+        async def execute(self, sql, *args):
+            if sql == MARK_RETURNED_SQL:
+                marked.append((args[0], args[2], args[3]))
+                return "UPDATE 1"
+            return await super().execute(sql, *args)
+
+    picks = ["p7", "p3", "p9", "p5", "p1"]
+    bus, conn, reader = _PlanBus(_ok(picks)), _BetConn(), _reader(STATES)
+    loop = _graph_loop(bus, reader=reader, conn=conn, replica_arm_enabled=True, replica_arm_propensity=1.0,
+                       value_order_enabled=False)
+    _moves_during_turn(loop, reader, lambda rid: STATES)
+    assert asyncio.run(loop.tick()) is None
+    ((run_id, decision),) = conn.decisions.items()
+    request = CuriosityOfferPlanRequestV1.model_validate(bus.requests[0][1].payload)
+    assert "p8" not in {c.prior_id for c in request.candidates}
+    assert conn.plans[run_id]["status"] == "ok"
+    assert _offered(decision)[:6] == ["p8", *picks] and len(decision["offered"]) == 9
+    assert decision["constants"]["lost_bet_priors"] == ["p8"]
+    assert "A bet that named this belief missed. bet: curiosity.finding:bet00001" in loop.seen_prompt
+    assert marked == [(run_id, "bet00001", ["p8"])]

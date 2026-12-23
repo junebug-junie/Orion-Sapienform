@@ -141,6 +141,8 @@ def test_article_challenges_take_the_places_first():
     assert {p.prior_id for p in both if p.strain_note} == {"x", "y"} and returned(both) == []
     one = pick(rows, bets, strained=strain("x"))
     assert [p.prior_id for p in one[:2]] == ["x", "a"] and returned(one) == [("a", "a1")]
+    # A lost bet lengthens the list; it pushes no other belief off it. An article challenge takes a place, as before.
+    assert len(one) == 7 and len(both) == 6
     # One belief with both: the article's note, and one place, not two.
     same = pick(rows, bets, strained=strain("a"))
     assert [p.prior_id for p in same[:2]] == ["a", "b"] and same[0].strain_note and not same[0].lost_bet_note
@@ -167,16 +169,23 @@ def test_the_list_is_unchanged_without_bets_and_the_replica_reorder_keeps_the_no
     again = with_head(view, ["f3"], sample=6, stale_after=0, rotate_seed="r", coverage_slots=1)
     assert returned(view.live_priors) == returned(again.live_priors) == [("sure", "aa11")]
     assert again.live_priors[1].prior_id == "f3"
+    picks = ["f1", "f2", "f3", "f4", "f5"]     # as many as the ordered places: none is cut by the returned belief
+    full = with_head(view, picks, sample=6, stale_after=0, rotate_seed="r", coverage_slots=1)
+    assert [p.prior_id for p in full.live_priors[:6]] == ["sure", *picks]
 
 
 # --- did it work? --------------------------------------------------------------------------------------------
-def lost(i, retested=None, status="not_happened", returned=True):
-    """One graded bet on belief b<i>, and the outcome row of the run that tested it (before, after), if one did."""
+def lost(i, retested=None, status="not_happened", shown_after=timedelta(hours=2), tested_after=timedelta(days=2)):
+    """One graded bet on belief b<i>, shown to run s<i>, and the run t<i> that tested it (before, after), if one did."""
     settled = NOW - timedelta(days=30) + timedelta(hours=i)
-    row = {"run_id": f"r{i:04.1f}", "prior_ids": [f"b{i}"], "status": status, "settled_at": settled,
-           "returned_at": settled + timedelta(hours=2) if returned else None}
-    out = [] if retested is None else [{"run_id": f"t{i:04.1f}", "completed_at": settled + timedelta(days=2), "per_prior": [
-        {"kind": "tested", "prior_id": f"b{i}", "before": retested[0], "after": retested[1]}]}]
+    came_back = status == "not_happened" and shown_after is not None
+    row = {"run_id": f"r{i:04.1f}", "prior_ids": [f"b{i}"], "status": status, "settled_at": settled, "stated_p": 0.8,
+           "returned_at": settled + shown_after if came_back else None, "returned_run_id": f"s{i}" if came_back else None,
+           "returned_prior_ids": [f"b{i}"] if came_back else None}
+    out = [{"run_id": f"s{i}", "completed_at": settled + shown_after + timedelta(hours=1), "per_prior": []}] if came_back else []
+    if retested is not None:
+        out.append({"run_id": f"t{i}", "completed_at": settled + tested_after, "per_prior": [
+            {"kind": "tested", "prior_id": f"b{i}", "before": retested[0], "after": retested[1]}]})
     return row, out
 
 
@@ -191,32 +200,56 @@ def test_the_word_is_fixed_by_how_many_of_ten_were_tested_again(n, word):
     assert (v["verdict"], v["missed_retested"], v["lowered"], v["raised"]) == (word, n, n, 0)
 
 
-def test_nine_returns_or_one_still_open_is_no_answer_yet():
+def test_there_is_no_answer_before_ten_or_before_their_seven_days_are_over():
     assert judged([lost(i, (0.8, 0.6)) for i in range(9)])["verdict"] is None
-    ten = [lost(i, (0.8, 0.6)) for i in range(9)] + [lost(9)]
-    during = ten[9][0]["settled_at"] + timedelta(days=6)
-    assert judged(ten, during) == {"returned": 10, "finished": 9, "verdict": None}
-    assert judged(ten, during + timedelta(days=2))["verdict"] == "works"
+    # All ten tested within two days. The held bets of the same weeks still need their full 7 days.
+    ten = [lost(i, (0.8, 0.6)) for i in range(10)]
+    last = ten[9][0]["settled_at"]
+    assert judged(ten, last + timedelta(days=7)) == {"returned": 10, "never_shown": 0, "verdict": None}
+    assert judged(ten, last + timedelta(days=7, minutes=1))["verdict"] == "works"
 
 
-def test_only_the_first_ten_to_return_are_read_and_only_real_retests_count():
-    cases = [lost(i) for i in range(10)] + [lost(i, (0.8, 0.6)) for i in range(10, 20)]
-    assert judged(cases)["missed_retested"] == 0
-    row, (out,) = lost(0, (0.8, 0.6))
-    for change in ({"completed_at": row["settled_at"] + timedelta(hours=1)},     # tested before it came back
-                   {"completed_at": row["settled_at"] + timedelta(days=8)},      # after it had expired
-                   {"run_id": row["run_id"]},                                    # the run that placed the bet
-                   {"per_prior": [{**out["per_prior"][0], "kind": "formed"}]}):
-        assert judged([(row, [{**out, **change}])] + [lost(i) for i in range(1, 10)])["missed_retested"] == 0, change
+def test_only_the_first_ten_to_return_are_read():
+    assert judged([lost(i) for i in range(10)] + [lost(i, (0.8, 0.6)) for i in range(10, 20)])["missed_retested"] == 0
+
+
+def test_a_miss_first_shown_late_or_to_a_run_that_never_finished_is_no_fair_try():
+    ten = [lost(i, (0.8, 0.6)) for i in range(9)]
+    assert judged(ten + [lost(9, shown_after=timedelta(days=6))])["returned"] == 9
+    row, _ = lost(9)
+    assert judged(ten + [(row, [])])["returned"] == 9
+    never = [lost(20 + i, shown_after=None) for i in range(3)]
+    assert judged(ten + never)["never_shown"] == 3
+
+
+def test_only_a_retest_of_a_shown_belief_by_a_run_that_could_see_it_counts():
+    row, (shown, tested) = lost(0, (0.8, 0.6))
+    rest = [lost(i) for i in range(1, 10)]
+    entry = tested["per_prior"][0]
+    count = lambda r, outs: judged([(r, outs)] + rest)["missed_retested"]  # noqa: E731
+    assert count(row, [shown, tested]) == 1
+    assert count(row, [{**shown, "per_prior": [entry]}]) == 1                                  # the run it was shown to
+    under_way = {**tested, "completed_at": shown["completed_at"] - timedelta(minutes=30)}      # began before the note did
+    assert count(row, [shown, under_way]) == 0
+    assert count(row, [shown, {**tested, "completed_at": row["settled_at"] + timedelta(days=8)}]) == 0
+    assert count(row, [shown, {**tested, "per_prior": [{**entry, "kind": "formed"}]}]) == 0
+    assert count({**row, "prior_ids": ["b0", "other"], "returned_prior_ids": ["other"]}, [shown, tested]) == 0
 
 
 def test_held_bets_are_the_comparison_over_the_same_weeks():
-    held = [lost(i, (0.8, 0.9) if i == 3.5 else None, status="happened", returned=False) for i in (2.5, 3.5, 4.5)]
-    v = judged([lost(i, (0.8, 0.9)) for i in range(10)] + held + [lost(500, status="happened", returned=False)])
+    held = [lost(i, (0.8, 0.9) if i == 3.5 else None, status="happened") for i in (2.5, 3.5, 4.5)]
+    v = judged([lost(i, (0.8, 0.9)) for i in range(10)] + held + [lost(500, status="happened")])
     assert (v["held_read"], v["held_retested"]) == (3, 1)
-    text = rb.verdict_summary(v, 12, 20)
-    assert text.startswith("showing a lost bet beside its belief works: 10 of 10 tested again within 7 days")
-    assert "held bets 1 of 3" in text and "12 of 20 new bets named a belief" in text and "lowered it" not in text
-    down = judged([lost(i, (0.8, 0.6)) for i in range(10)])
-    assert "Every retest that moved a belief lowered it (10)." in rb.verdict_summary(down, 1, 1)
-    assert len(rb.verdict_summary(down, 100, 200)) <= 300
+    naming = {"placed": 20, "named": 14, "linked": 12}
+    text = rb.verdict_summary(v, naming)
+    assert text == ("showing a lost bet beside its belief works: 10 of 10 tested again within 7 days, held bets 1 of 3. "
+                    "12 of the last 20 bets named a live belief.")
+
+
+def test_the_warning_sign_survives_the_cut_of_orions_now():
+    from orion.schemas.temporal_self import NOW_LABEL_MAX
+
+    v = judged([lost(i, (0.8, 0.6)) for i in range(10)])
+    text = "experiment result: " + rb.verdict_summary({**v, "verdict": "adds_nothing", "held_read": 100, "held_retested": 100},
+                                                      {"placed": 100, "named": 100, "linked": 100})
+    assert "Every retest that moved a belief lowered it (10)." in text[:NOW_LABEL_MAX - 1]

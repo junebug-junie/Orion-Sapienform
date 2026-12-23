@@ -19,7 +19,9 @@ PR #5766 (camera person-learning). This is a small part of it: one question, abo
 - PR #5747 put the laptop camera in. The camera's habit ("this is Juniper's laptop") gives "Juniper (probably)".
 - PR #5835 (open) tries a better face model silently. This change does not depend on it. They merge cleanly.
 
-## Related tickets, and a tension to decide on
+## Related tickets
+
+The first one holds a tension for Juniper to decide on.
 
 - **Issue #5788: a corrected name does not reach what Orion already said.** PR #5766 says no name from the new method is
   spoken before that is fixed. **This change speaks a name from a face before it is fixed.** "Juniper (probably)" is already live for

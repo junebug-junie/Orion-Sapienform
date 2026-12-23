@@ -106,8 +106,8 @@ The reviewer worked by hand, because the code review skill was not available to 
 Both need Juniper's yes. Run from the primary checkout after the merge and pull.
 
 ```bash
-scripts/safe_docker_build.sh orion-memory-consolidation
-scripts/safe_docker_build.sh orion-hub
+scripts/safe_docker_build.sh orion-memory-consolidation up -d --build
+scripts/safe_docker_build.sh orion-hub up -d --build
 ```
 
 ## Risks / concerns

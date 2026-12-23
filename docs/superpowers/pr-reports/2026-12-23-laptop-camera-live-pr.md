@@ -1,0 +1,160 @@
+## Why this exists
+
+Orion misses seeing Juniper when she works away from the office camera. The laptop camera had been off since September, and when it ran it was slow: Orion looked every 10 seconds and Hub refreshed every 5.
+
+## The broader arc
+
+Giving every home camera the same treatment: live view, captions, visits, and people Orion knows. The design it follows is `docs/superpowers/specs/2026-11-05-office-camera-attention-and-reach-out-design.md`. This is the last indoor camera that did not have it.
+
+## What came before
+
+- PR #1821 let a second machine send pictures without sharing a disk. The laptop still sends them that way.
+- PR #1838 put the laptop camera in Hub's Vision panel. This makes that view refresh at the walkway's pace.
+- PR #3125 gave the office camera the walkway's captions and crops. This copies that setup to the laptop.
+- PR #3129 taught the office camera "it is almost always Juniper". The laptop gets the same starting guess.
+
+## Related tickets
+
+None. I searched the issue list for "laptop camera" and "carbon webcam" and found no ticket about this.
+
+## What this changes
+
+Once deployed and started, with Juniper's yes:
+
+- The laptop sends 2 pictures a second. Orion looks about every 2.5 seconds, and Hub refreshes every 1.5.
+- Orion reads short captions of what the person at the laptop is doing. The same scene is not captioned again for 5 minutes.
+- Orion remembers visits: arrived, walked off, came back, how long. They say "in front of the laptop", never a room, because the laptop travels.
+- Someone Orion does not know is noticed, with saved face and body crops like the office. No "Who is this?" card ever opens from this camera.
+- A closed, sleeping, offline, busy or paused laptop reads as "I can't see", never "Juniper is gone".
+- Juniper gets a pause switch. It says OFF only after the camera program reports that it let go.
+
+## What this does not do
+
+- It deploys nothing and starts nothing on the laptop. Both need Juniper's yes.
+- It records no video and no sound, and reads no emotions.
+- It cannot tell a lone child at the laptop from Juniper: that reads "Juniper (probably)", as in the office.
+- It does not treat the laptop as proof that she is home.
+- Orion does not send her a message because of a laptop visit. Only office visits do that.
+
+## Summary
+
+- Laptop side: pause file, black-picture check, health reports `eye_state`; a blind camera publishes nothing.
+- Router: `carbon` gets walkway pace, the Qwen caption lane, face and body crops.
+- Zones: `carbon` has `asks: false` (no cards) and `rhythm: false` (nobody is expected there at a usual time).
+- Visits and company stretches include `carbon`; closing the laptop does not end an office visit.
+- Captions reach chat through the per-camera line, labelled as captions. The council still does not get them.
+
+## Outcome moved
+
+Orion can see Juniper at her laptop, and a dark laptop no longer risks an absence claim. UNVERIFIED on the running system.
+
+## Current architecture
+
+The laptop published by content hash at one picture per 5 s (since 2026-09-09: nothing). It had presence and an identity check, but no zone, crops, visits or detector-checked captions.
+
+## Architecture touched
+
+`orion-vision-retina`, `orion-vision-frame-router` config, `orion-vision-host` (both lanes), `orion-vision-window`, `orion-sql-writer`, `orion-durable-runs` (through `orion/temporal_self`), `orion-cortex-exec`, `orion-hub`.
+
+## Files changed
+
+- `services/orion-vision-retina/app/{eye_state,main,sources,health,settings}.py`: the switch, the black check, the retry wait
+- `scripts/laptop_camera_switch.sh`: the switch Juniper clicks
+- `config/vision_frame_router.yaml`, `config/vision_zones.yaml`, `orion/vision/zones.py`: pace, zone, the two "never" flags
+- `services/orion-sql-writer/app/{ask_bind,vision_individuals,vision_office_sessions,vision_rhythm}.py`: visits, no cards, no rhythm
+- `orion/temporal_self/{arcs,sources,stance_cue}.py`: laptop stretches and their wording
+- `orion/situational/{context,perception_reader,camera_eyes,street_material}.py`: chat wording
+- `docs/operations/carbon-webcam.md`: rewritten guide
+
+## Schema / bus / API changes
+
+- Added: `eye_state` in the retina's health details
+- Removed: none
+- Renamed: none
+- Behavior changed: a caption older than 2 minutes now says its age ("13 min ago") instead of "just now", on every camera
+- Compatibility notes: no new channel, table or model
+
+## Env/config changes
+
+- Added keys: `RETINA_PAUSE_HOST_DIR`, `RETINA_PAUSE_FILE`, `RETINA_COVERED_MAX_BRIGHTNESS`
+- Changed: `VISION_OFFICE_SESSIONS_STREAMS`, `CIRCE_QWEN_VISION_ARTIFACT_BROADCAST_STREAMS`, `WINDOW_CAPTION_GATE_STREAMS`, `ORION_SITUATION_STREET_STREAM_IDS` (each gains `carbon`), `ORION_CAMERA_DESCRIPTIONS` (no longer assumes it is Juniper)
+- `.env_example` updated: yes
+- local `.env` synced, `--check` exits 0: yes
+- needs an operator: `config/person_model/camera_priors.local.yaml` on athena needs the `carbon` lines; the laptop's own `.env` needs the values in the guide
+
+## Tests run
+
+```text
+orion/situational + orion/vision zones          329 passed, 17 skipped
+orion-vision-retina                             240 passed, 13 skipped, 5 failed (doorbell tests; ring_doorbell, aiortc, http_ece not installed here)
+orion-vision-window                             188 passed
+orion-vision-frame-router                       131 passed
+orion-vision-host lane compose test             6 passed (the full suite needs torch: not run)
+orion-cortex-exec presence and perception       74 passed
+orion-sql-writer rhythm                         50 passed, 1 skipped
+orion-sql-writer asks, sessions, people         168 passed, 57 skipped (at 54884a642)
+orion-sql-writer office sessions on Postgres    7 passed (at 54884a642)
+orion-hub office_reach_out                      55 passed (at 54884a642)
+```
+
+## Evals run
+
+```text
+None. The measure is the live load on the other cameras, before and after, which needs the laptop running.
+```
+
+## Docker/build/smoke checks
+
+```text
+Not built. Nothing deployed.
+```
+
+## Review findings fixed
+
+- Finding: the switch said OFF without checking, so an old camera program could keep watching.
+  - Fix: it asks the camera program and otherwise says NOT CONFIRMED. The guide retires the August service.
+  - Evidence: `test_the_switch_flips_and_compose_watches_the_same_file`
+- Finding: after about 5 days a closed laptop could read "no match for Juniper yet today".
+  - Fix: `rhythm: false`; the laptop is never a rhythm subject.
+  - Evidence: `test_the_laptop_never_becomes_a_rhythm_subject`
+- Finding: the wrong deploy order could open cards or record "she left".
+  - Fix: the order is in the guide and below.
+  - Evidence: documentation only
+- Finding: pausing during a clip could leave the camera open.
+  - Fix: a paused camera is not reopened, and is released on every paused tick.
+  - Evidence: `test_pausing_during_a_clip_leaves_the_camera_closed`
+- Finding: a camera in use was retried twice a second.
+  - Fix: wait 5 s between tries.
+  - Evidence: `test_a_camera_in_use_is_not_retried_every_read`
+- Finding: a just-closed laptop read as "receiving frames" for 15 minutes, and an old caption as "just now".
+  - Fix: 2 minutes for the laptop; captions say their age.
+  - Evidence: `test_laptop_camera_dark.py`
+- Finding: the guide missed the Docker network, the root `.env`, the clock check, the starting guess and one key.
+  - Fix: all added.
+  - Evidence: documentation only
+
+## Restart required
+
+Nothing until Juniper says yes. Then, in this order:
+
+```text
+1. laptop: make sure no old camera program runs
+2. athena: carbon lines in config/person_model/camera_priors.local.yaml
+3. orion-sql-writer
+4. orion-vision-host (athena, and the Qwen lane on circe), orion-vision-window, orion-vision-frame-router
+5. orion-durable-runs, orion-cortex-exec, orion-hub
+6. laptop: docker compose --env-file .env --env-file services/orion-vision-retina/.env -f services/orion-vision-retina/docker-compose.yml up -d --build orion-vision-retina
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: the laptop could add about 250 detector tasks per 10 minutes to about 340 now, and more work for the caption card, which read 98% busy in one sample. Other cameras could slow down.
+- Mitigation: measure before and after. If they slow down, look less often while she sits still.
+- Severity: medium
+- Concern: UNVERIFIED on the laptop: that brightness 16 catches its shutter, that pausing frees the camera for a call, and how much space 2 pictures a second take in the one-hour store.
+- Mitigation: check all three at the first start, before leaving it running.
+
+## PR link
+
+LINK_HERE

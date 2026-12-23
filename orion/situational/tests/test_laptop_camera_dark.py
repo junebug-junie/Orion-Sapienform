@@ -109,3 +109,19 @@ def test_both_cameras_seeing_her_reads_as_one_person(prompt):
 def test_no_camera_description_presumes_who_is_at_the_laptop():
     from orion.situational.camera_eyes import DEFAULT_CAMERA_DESCRIPTIONS
     assert "whoever" in DEFAULT_CAMERA_DESCRIPTIONS["carbon"]["view"]
+
+
+def test_the_laptop_stops_counting_as_live_after_two_minutes():
+    from orion.situational.camera_eyes import CameraEye, build_senses
+    eyes = [CameraEye(s, NOW - timedelta(days=3), NOW - timedelta(seconds=180)) for s in ("carbon", "cam0")]
+    got = {s.stream_id: s.status for s in build_senses(eyes, now=NOW, tz=timezone.utc, live_max_age_seconds=900)}
+    assert got == {"carbon": "not_seeing", "cam0": "live"}
+
+
+def test_an_old_caption_says_its_age_not_just_now():
+    from orion.situational.street_material import street_caption_line
+    def line(sec):
+        cap = {"narrative": "A person types.", "observed_at": NOW - timedelta(seconds=sec)}
+        return street_caption_line([cap], camera="laptop camera", now=NOW)
+    assert line(60) == "On the laptop camera just now: A person types."
+    assert line(780) == "On the laptop camera 13 min ago: A person types."

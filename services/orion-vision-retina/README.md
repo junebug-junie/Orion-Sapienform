@@ -392,6 +392,9 @@ on purpose, so `app/eye_state.py` decides whether it can see before anything is 
 | `covered` | the picture is black (99th percentile brightness at or below `RETINA_COVERED_MAX_BRIGHTNESS`): lid, shutter, no light |
 | `no_frame` | the camera is missing, busy or failing |
 
+A paused or busy camera is not reopened: pause is re-checked every tick and after a clip, and a failed open waits
+`SOURCE_RECONNECT_SECONDS`. A clip already recording runs to its end.
+
 A blind webcam publishes no frame. `orion-vision-window` turns 120 s of silence into presence `unknown`, so Orion
 reads "I can't see", never "nobody is there". A black picture would have read as an empty chair. Other source types are
 unchanged and report `eye_state: null`.

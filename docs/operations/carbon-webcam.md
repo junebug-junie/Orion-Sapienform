@@ -28,8 +28,12 @@ scripts/laptop_camera_switch.sh install    # adds an "Orion camera on/off" app i
 The switch is a file, `~/.orion-camera/paused`. While it exists the camera is let go, so a video call can use it, and it
 stays off across restarts. It needs no network and nothing from athena.
 
+The switch says OFF only after the camera program itself reports that it let go (it asks `127.0.0.1:8027`). If it says
+**NOT CONFIRMED**, treat the camera as on, and run `docker stop orion-vision-retina`.
+
 Paused, lid closed, asleep, offline, or in use by another program: the laptop sends no picture, and after 2 minutes Orion
-reads "I can't see". Never "Juniper is gone".
+reads "I can't see" (a chat may reuse a description up to 5 minutes old). Never "Juniper is gone". Orion also never
+expects her at the laptop at a usual time (`rhythm: false`), so a closed laptop is not "no Juniper yet today".
 
 ## Set it up
 
@@ -52,14 +56,27 @@ JPEG_QUALITY=75
 RETINA_CLIP_ENABLED=false
 # Full paths: use the laptop's own home and repo folders.
 RETINA_PAUSE_HOST_DIR=/home/juniper/.orion-camera
+RETINA_HTTP_PORT=8027
 ORION_HOST_REPO_ROOT=/home/juniper/Orion-Sapienform
 ```
 
-Make the switch folder first, or Docker creates it owned by root and the switch cannot write to it:
+Before the first start, on the laptop:
 
 ```bash
-mkdir -p ~/.orion-camera
+mkdir -p ~/.orion-camera                            # or Docker creates it owned by root and the switch cannot write to it
+systemctl --user disable --now orion-retina         # the August version ran this way and ignores the switch; "not loaded" is fine
+docker network inspect app-net >/dev/null 2>&1 || docker network create app-net
+test -f .env || touch .env                          # the command below reads a root .env too
+timedatectl show -p NTPSynchronized                 # must say yes: a clock 20 s slow drops every caption
 ```
+
+**Order matters when this is first deployed.** athena first, laptop last:
+
+1. Make sure no old camera program runs on the laptop. It would send black pictures, which read as "she left".
+2. On athena, add `carbon` to `config/person_model/camera_priors.local.yaml` (copy the lines from the example file). Without
+   it, Juniper alone reads as "someone I don't know".
+3. Deploy `orion-sql-writer` before `orion-vision-host`. The old sql-writer would open cards about people at the laptop.
+4. Deploy the other athena and circe services, then update and start the laptop.
 
 Start it, from the repo root. **Always name the service**: a bare `up` on this file also starts the doorbell camera.
 

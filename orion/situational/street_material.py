@@ -301,12 +301,18 @@ def _shrink(text: str, by: int) -> str:
     return _clean(text, max(SHRINK_FLOOR_CHARS, len(text) - by))
 
 
+# "just now" holds this long; past it the line says how old the newest caption is.
+JUST_NOW_SEC = 120.0
+
+
 def street_caption_line(
-    captions: Sequence[Mapping[str, Any]], *, camera: str = "walkway", tz: Any = None
+    captions: Sequence[Mapping[str, Any]], *, camera: str = "walkway", tz: Any = None, now: datetime | None = None
 ) -> str | None:
     """One labelled sentence for the brief: "On the walkway just now: X; Y."
     None when there is nothing -- never an empty sentence. A camera caption
-    renders with its frame's local time when `tz` is given."""
+    renders with its frame's local time when `tz` is given. With `now`, a newest
+    caption over JUST_NOW_SEC old says its age instead of "just now": the camera
+    may have gone dark since."""
     texts: list[str] = []
     for c in captions or ():
         note = str(c.get("count_note") or "")
@@ -330,7 +336,11 @@ def street_caption_line(
     if not texts:
         return None
     camera = (camera or "").strip() or "street camera"
-    return f"On the {camera} just now: " + "; ".join(texts) + "."
+    when = " just now"
+    seen = [t for t in (_utc(c.get("observed_at")) for c in captions) if t is not None]
+    if now is not None and seen and (now - max(seen)).total_seconds() > JUST_NOW_SEC:
+        when = f" {round((now - max(seen)).total_seconds() / 60)} min ago"
+    return f"On the {camera}{when}: " + "; ".join(texts) + "."
 
 
 # --- Graded predictions -------------------------------------------------------

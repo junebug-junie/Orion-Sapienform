@@ -454,7 +454,8 @@ class RetinaService:
                 yield
             finally:
                 try:
-                    await self.source.start()
+                    if not self._paused():  # paused during the clip: stay closed
+                        await self.source.start()
                 except Exception as exc:
                     # Don't let a failed reopen crash the caller (e.g. the
                     # HTTP handler returning a clip result) -- capture_loop's
@@ -573,9 +574,10 @@ class RetinaService:
     async def capture_once(self) -> bool:
         self._sample_attempted = True
         if self._paused():
-            if self.metrics.eye_state != PAUSED:
-                await self.source.stop()  # release the device for the video call
-                self._set_eye_state(PAUSED)
+            # Every paused tick, not only the first: anything that reopened the
+            # camera meanwhile must not keep it from the video call.
+            await self.source.stop()
+            self._set_eye_state(PAUSED)
             self.metrics.last_error = None
             return False
         result = await self.source.read()

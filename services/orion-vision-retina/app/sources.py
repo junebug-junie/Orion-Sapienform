@@ -815,8 +815,10 @@ class WebcamFrameSource(_VideoCaptureSource):
             reconnect_seconds=reconnect_seconds,
             source_type="webcam",
         )
+        self._retry_open_at = 0.0
 
     async def _open(self) -> None:
+        self._retry_open_at = time.monotonic() + self._reconnect_seconds
         await super()._open()
         if self._cap is not None:
             self._cap.set(cv2.CAP_PROP_BUFFERSIZE, 1.0)
@@ -828,6 +830,8 @@ class WebcamFrameSource(_VideoCaptureSource):
         BUFFERSIZE still lags by its queue, minus one."""
         if self._cap is not None and self._cap.isOpened():
             await asyncio.to_thread(self._cap.grab)
+        elif time.monotonic() < self._retry_open_at:
+            return None  # missing or in use: do not poke a camera a call is using twice a second
         return await super().read()
 
 

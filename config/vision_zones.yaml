@@ -20,6 +20,9 @@
 # asks: false (on a stream, default true) means no camera card is ever opened
 # about anyone seen on it (orion-sql-writer app/ask_bind.py open_camera_ask).
 #
+# rhythm: false (on a stream, default true) means the rhythm learner never
+# expects anyone there at a usual time (orion-sql-writer app/vision_rhythm.py).
+#
 # dwell_rare_sec: dwell longer than this is unusual here (attention score input).
 #
 # Traced 2026-10-15 from a 2560x1920 frame of the mounted walkway camera
@@ -77,8 +80,11 @@ streams:
   # Juniper has too many camera cards already, and a kid leaning into her
   # webcam is not worth one. The visit still records "someone I don't know"
   # (vision_office_session.unknown_people).
+  # rhythm: false -- the laptop is often closed, and closed must never read as
+  # "no match for Juniper yet today".
   carbon:
     asks: false
+    rhythm: false
     zones:
       - name: laptop
         embed: true

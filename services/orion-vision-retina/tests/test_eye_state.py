@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import numpy as np
@@ -116,6 +119,45 @@ def test_a_clip_request_cannot_open_a_paused_camera(tmp_path, monkeypatch):
     assert svc.source.opens == 0
 
 
+def test_pausing_during_a_clip_leaves_the_camera_closed(tmp_path, monkeypatch):
+    svc = _service(tmp_path, monkeypatch, BRIGHT)
+
+    async def go():
+        async with svc.pause_device():
+            (tmp_path / "paused").touch()
+        assert svc.source.open is False
+        await svc.capture_once()
+        await svc.source.start()  # whatever reopens it while paused
+        await svc.capture_once()
+        assert svc.source.open is False
+
+    asyncio.run(go())
+
+
+def test_a_camera_in_use_is_not_retried_every_read(monkeypatch):
+    class Busy:
+        made = 0
+
+        def __init__(self, *_a):
+            Busy.made += 1
+
+        def isOpened(self):
+            return False
+
+        def set(self, *_a): ...
+        def release(self): ...
+
+    monkeypatch.setattr("app.sources.cv2.VideoCapture", Busy)
+    src = WebcamFrameSource("0", reconnect_seconds=60)
+
+    async def go():
+        for _ in range(5):
+            assert await src.read() is None
+
+    asyncio.run(go())
+    assert Busy.made == 1
+
+
 def test_a_black_picture_is_not_published(tmp_path, monkeypatch):
     svc = _service(tmp_path, monkeypatch, BLACK)
     assert asyncio.run(svc.capture_once()) is False
@@ -180,10 +222,36 @@ def test_the_switch_flips_and_compose_watches_the_same_file(tmp_path):
     script = _REPO / "scripts" / "laptop_camera_switch.sh"
     env = {**os.environ, "ORION_CAMERA_SWITCH_DIR": str(tmp_path), "XDG_DATA_HOME": str(tmp_path / "x"),
            "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent"}
-    subprocess.run([str(script)], env=env, check=True, capture_output=True)
-    assert (tmp_path / "paused").exists()
-    subprocess.run([str(script)], env=env, check=True, capture_output=True)
-    assert not (tmp_path / "paused").exists()
+    state = {"eye": "paused"}
+
+    class Health(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps({"details": {"eye_state": state["eye"]}}).encode())
+
+        def log_message(self, *_a): ...
+
+    server = HTTPServer(("127.0.0.1", 0), Health)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    env |= {"ORION_CAMERA_HEALTH_URL": f"http://127.0.0.1:{server.server_port}/health", "ORION_CAMERA_SWITCH_TRIES": "2"}
+
+    def flip():
+        return subprocess.run([str(script)], env=env, capture_output=True, text=True)
+
+    got = flip()
+    assert got.returncode == 0 and "is OFF" in got.stdout and (tmp_path / "paused").exists()
+    got = flip()
+    assert got.returncode == 0 and "is ON" in got.stdout and not (tmp_path / "paused").exists()
+    # A camera program that ignores the switch, or is not answering, never reads as OFF.
+    state["eye"] = "seeing"
+    got = flip()
+    assert got.returncode == 1 and "NOT CONFIRMED" in got.stdout and "is OFF" not in got.stdout
+    server.shutdown()
+    server.server_close()
+    flip()
+    got = flip()
+    assert got.returncode == 1 and "NOT CONFIRMED" in got.stdout
     svc = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["orion-vision-retina"]
     path = next(e.split("=", 1)[1] for e in svc["environment"] if e.startswith("RETINA_PAUSE_FILE="))
     assert Path(path).name == "paused"

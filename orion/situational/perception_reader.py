@@ -1185,6 +1185,7 @@ def summarize_street(
         ),
         camera=camera,
         tz=tz,
+        now=now,
     )
     if caption:
         lines.append(caption)

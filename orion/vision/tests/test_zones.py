@@ -80,9 +80,10 @@ def test_no_no_embed_zone_means_no_intersection_and_bad_input_fails_closed():
 
 
 def test_the_laptop_keeps_crops_but_opens_no_cards():
-    from orion.vision.zones import load_no_ask_streams, load_zones, may_embed, zone_for_box
+    from orion.vision.zones import load_no_ask_streams, load_no_rhythm_streams, load_zones, may_embed, zone_for_box
 
     assert load_no_ask_streams() == frozenset({"carbon"})
+    assert load_no_rhythm_streams() == frozenset({"carbon"})
     z = zone_for_box(load_zones()["carbon"], (100, 50, 500, 480), 640, 480)
     assert z is not None and z.name == "laptop" and may_embed(z) and not z.counts_presence
 

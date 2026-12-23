@@ -33,13 +33,13 @@ from app import vision_person_model as pm  # noqa: E402
 
 THUMBS = Path(os.environ.get("VISION_CROP_THUMB_DIR", "/mnt/telemetry/orion-vision-host/crop_thumbs"))
 COLUMNS = {"body": 5, "face": 6}
-QUERY = text("SELECT crop_id, camera_id, observed_at, individual_id, face_thumb_ref, embedding, face_embedding "
+QUERY = text("SELECT crop_id, stream_id, observed_at, individual_id, face_thumb_ref, embedding, face_embedding "
              "FROM vision_crop_observation WHERE crop_id = ANY(:ids)")
 
 # One recipe at a time: vectors and lengths from two model ids are never compared. The newest one is used.
 LIVE_MODEL = text("SELECT adaface_model_id FROM vision_crop_observation WHERE adaface_embedding IS NOT NULL "
                   "ORDER BY observed_at DESC LIMIT 1")
-LIVE_QUERY = text("SELECT c.crop_id, c.camera_id, c.observed_at, c.individual_id, c.face_thumb_ref, c.embedding, c.face_embedding, "
+LIVE_QUERY = text("SELECT c.crop_id, c.stream_id, c.observed_at, c.individual_id, c.face_thumb_ref, c.embedding, c.face_embedding, "
                   "c.adaface_embedding, c.adaface_norm, c.adaface_face_px, i.label "
                   "FROM vision_crop_observation c LEFT JOIN vision_individual i USING (individual_id) "
                   "WHERE c.adaface_embedding IS NOT NULL AND c.adaface_model_id = :model")

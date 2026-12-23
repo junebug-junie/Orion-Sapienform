@@ -28,7 +28,7 @@ Input: a bundle directory from export.py + embed.py. Offline: no database, no ne
     python3 evals/face_model_trial/open_set.py <export.py --live bundle> --live [--face-px LO HI] [--json out.json]
 
 --live answers with real strangers: groups in no album. Everything is per camera, each with that camera's own bar.
-One group is one stranger, however often it came by. A mix-up between two album people is "wrong", never a stranger.
+One group is one stranger, however often it came by. Pairs the clusterer had grouped are left out ("hard"). A mix-up between two album people is "wrong", never a stranger.
 "lookalikes" hides each album person in turn from the finished albums, so a familiar face stays in the count.
 Before a bar is used, Juniper sees the best-scoring unnamed groups (--top). The ones she names join the
 albums: export again, and keep both outputs. Removing them alone would only loosen the bar.

@@ -136,11 +136,17 @@
       arrived.clear();
     }
 
-    // These replies, and every one still being made, stay silent from here on.
-    function hush(corrs = []) {
-      [...corrs, ...pending].forEach((corr) => { if (corr) hushed.add(corr); });
-      hushed.forEach(finish);
+    // These replies stay silent from here on, and no others: a turn she silenced can
+    // be named again while a later reply, sent with the voice back on, is being spoken.
+    function hush(corrs) {
+      corrs.filter(Boolean).forEach((corr) => {
+        hushed.add(corr);
+        finish(corr);
+      });
     }
+
+    // The voice was turned off: these replies and every one still being made.
+    function hushAll(corrs = []) { hush([...corrs, ...pending]); }
 
     function received(clip) {
       if (!pending.has(clip.corr)) return;
@@ -191,7 +197,7 @@
     }
 
     return {
-      begin, finish, finishAll, hush, received, holdMs, take, ended,
+      begin, finish, finishAll, hush, hushAll, received, holdMs, take, ended,
       isPending: () => pending.size > 0, isHushed: (corr) => hushed.has(corr),
     };
   }

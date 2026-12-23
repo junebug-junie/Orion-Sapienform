@@ -331,6 +331,23 @@ def run(shot: str | None = None) -> int:
         check(len(sounds("note", 392, 440)) == quiet, "no pulse when TTS is off")
         close(silent, None)
 
+        read_aloud(True)
+        muted = send("Muted question")
+        frame({"kind": "turn_started", "correlation_id": "corr-muted", "client_turn_id": muted["client_turn_id"], "mode": "orion"})
+        page.wait_for_timeout(100)
+        read_aloud(False)
+        read_aloud(True)
+        later = send("Later question")
+        frame({"kind": "tts_pending", "correlation_id": "corr-later"})
+        close(later, "corr-later")
+        close(muted, "corr-muted")
+        for index in range(3):
+            part("corr-later", index, 100)
+        frame({"kind": "tts_finished", "correlation_id": "corr-later"})
+        page.wait_for_timeout(4000)
+        check(len(sounds("voice")) == 6, "a turn she silenced does not silence a later reply")
+        read_aloud(False)
+
         # 7
         send("Cut off question")
         voice = speak()

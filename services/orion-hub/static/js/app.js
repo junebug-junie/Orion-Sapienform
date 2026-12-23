@@ -10652,7 +10652,7 @@ document.addEventListener("DOMContentLoaded", () => {
       turn.wantsVoice = false;
       turn.hushed = true; // no server id yet: nameTurn or turn_closed hushes it
     });
-    speechGate.hush([
+    speechGate.hushAll([
       ...turnTracker.running().map((turn) => turn.correlationId),
       ...audioQueue.map((clip) => clip.corr),
       playingCorr,

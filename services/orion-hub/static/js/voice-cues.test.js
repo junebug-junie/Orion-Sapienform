@@ -111,11 +111,20 @@ test('time spent waiting behind another page counts as slow', () => {
   assert.ok(gate.holdMs(queue) > 0);
 });
 
+test('hushing one turn again leaves a later reply alone', () => {
+  const gate = createSpeechGate();
+  gate.hushAll(['a']); // she turned the voice off, then on, and asked something else
+  gate.begin('b');
+  gate.hush(['a']); // every step of the first turn names it again
+  assert.equal(gate.isHushed('b'), false);
+  assert.equal(gate.isPending(), true);
+});
+
 test('a hushed reply takes no more clips and is no longer waited for', () => {
   const gate = createSpeechGate();
   gate.begin('a');
   gate.begin('b');
-  gate.hush(['c', null]);
+  gate.hushAll(['c', null]);
   assert.equal(gate.isPending(), false);
   gate.begin('c');
   assert.equal(gate.isPending(), false, 'named before Hub began to speak it');

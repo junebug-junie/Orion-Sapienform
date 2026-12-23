@@ -6,8 +6,10 @@ family B). No consumer yet; outreach timing is the intended one, in a later patc
 One forecast per hour, issued at the top of the hour for the window ``[origin, origin + 1 h)``. The
 outcome arrives on its own: a message from Juniper in the window, or none. A message is a
 ``chat_message`` row with ``role = 'user'`` outside Orion's own sessions (``store.JUNIPER_MESSAGE_SQL``).
-Its ``timestamp`` is when the turn landed, not when she hit send (user and reply rows are stamped
-together): "hour" means the hour the turn landed. Training and settling use the same stamp.
+Its ``timestamp`` is when her message reached Hub, from the deploy of issue #5797 on. Rows saved before that
+carry the time Orion's reply ended (median 4 min later over 60 days, longest 122 min), and they stay as
+they are. The row is still saved only when the reply ends, so settling waits SETTLE_GRACE for it, and a
+message whose reply is not finished at the origin is not seen by that hour's forecast.
 
 Every model is fit from scratch at each origin, from data strictly before the origin. Training rows
 are the past hours; weight = 0.5 ** (age / 60 days).
@@ -746,7 +748,9 @@ def served_p(row: dict, served: str) -> float:
 
 
 ISSUE_SLACK = timedelta(minutes=10)    # a forecast is issued only in the first 10 min of its hour
-SETTLE_GRACE = timedelta(minutes=10)   # chat rows land via the hub; wait before reading the window
+# Her row carries its send time but is saved only when Orion's reply ends, and an hour is settled once. Longest
+# send-to-save gap in 60 days to 2026-12-23: 122 min over 446 turns (issue #5797). A turn slower than this is lost.
+SETTLE_GRACE = timedelta(minutes=150)
 VERDICT_DAYS = 60
 
 

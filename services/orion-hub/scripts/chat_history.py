@@ -237,9 +237,13 @@ def build_chat_history_envelope(
     reasoning_trace: Optional[MetacognitiveTraceV1 | dict] = None,
     reply_run_id: Optional[str] = None,
     reply_attempt: Optional[int] = None,
+    timestamp: Optional[str] = None,
 ) -> ChatHistoryMessageEnvelope:
     """
     Construct a versioned chat history envelope with Orion's canonical bus schema.
+
+    ``timestamp``: when the message was sent (ISO, UTC). None stamps it now, which is right for a reply that
+    has just ended and wrong for the message that asked for it (issue #5797).
     """
     normalized_reasoning_trace = _normalize_reasoning_trace(
         trace=reasoning_trace,
@@ -267,6 +271,8 @@ def build_chat_history_envelope(
     }
     if message_id:
         payload_kwargs["message_id"] = message_id
+    if timestamp:
+        payload_kwargs["timestamp"] = timestamp
 
     payload = ChatHistoryMessageV1(**payload_kwargs)
 

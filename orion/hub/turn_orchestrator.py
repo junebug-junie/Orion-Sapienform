@@ -1257,6 +1257,7 @@ async def _execute_unified_turn_body(
     stored_user_message: str | None = None,
     chat_retry_remains: bool = False,
     persist_attempt: int | None = None,
+    user_sent_at: str | None = None,
 ) -> list[dict[str, Any]]:
     """Orion capability: unified Hub chat turn.
 
@@ -1295,7 +1296,12 @@ async def _execute_unified_turn_body(
     governor to publish the draft before the finalize judge (spec L8). The
     draft reaches the client through the step relay; this function's returned
     frames still carry only the final text, which is all that is persisted.
+
+    ``user_sent_at`` (ISO, UTC): when the message reached Hub. It becomes the saved
+    user row's time; the reply row keeps the time the reply ended (issue #5797).
+    None means the start of this call.
     """
+    user_sent_at = user_sent_at or datetime.now(timezone.utc).isoformat()
     from scripts.settings import settings as hub_settings
 
     cfg = settings or hub_settings
@@ -2086,6 +2092,7 @@ async def _execute_unified_turn_body(
             stored_user_message=stored_user_message,
             chat_retry_remains=chat_retry_remains,
             persist_attempt=persist_attempt,
+            user_sent_at=user_sent_at,
         )
         degraded_frame = {
             "type": "turn_degraded",
@@ -2128,6 +2135,7 @@ async def _execute_unified_turn_body(
         stored_user_message=stored_user_message,
         chat_retry_remains=chat_retry_remains,
         persist_attempt=persist_attempt,
+        user_sent_at=user_sent_at,
     )
     await _finish_cockpit(run, success=True)
     return _with_staged_count(_success_frames(
@@ -2176,6 +2184,7 @@ async def _publish_unified_turn_chat_history(
     stored_user_message: str | None = None,
     chat_retry_remains: bool = False,
     persist_attempt: int | None = None,
+    user_sent_at: str | None = None,
 ) -> None:
     """Orion capability: unified-turn persistence after successful handoff.
 
@@ -2206,6 +2215,9 @@ async def _publish_unified_turn_chat_history(
     preamble. ``chat_retry_remains``: see ``_durable_chat_withhold_reason``.
     ``persist_attempt``: the run's attempt number. It and the run id are stamped on every envelope, so
     orion-sql-writer can refuse to replace a reply another writer saved (issue #5683).
+
+    ``user_sent_at``: the user row's time. This runs after the reply is final, so without it her message
+    was stored minutes to two hours late (issue #5797).
 
     Persists the finalized turn only after the governor returned final text:
     chat-history envelopes (so sql-writer lands chat_history_log rows) and a
@@ -2313,6 +2325,7 @@ async def _publish_unified_turn_chat_history(
                 memory_status="accepted",
                 memory_tier="ephemeral",
                 client_meta=dict(client_meta) if client_meta else None,
+                timestamp=user_sent_at,
                 **reply_writer,
             )
         )
@@ -2695,8 +2708,11 @@ async def run_unified_turn(
     utterance_origin: str | None = "juniper",
     caller_outside_docker: bool = False,
     turn_origin: str | None = None,
+    user_sent_at: str | None = None,
 ) -> list[dict[str, Any]]:
     """Execute unified turn and emit WS frames.
+
+    ``user_sent_at``: when her message came off the socket, which is before any wait for its lane.
 
     ``utterance_origin``: "juniper" for her own turn (the default). None for a speaker who is not known to be
     her: a guest typing in the game page's chat box (game company patch 3), like a relayed third-party room
@@ -2833,6 +2849,7 @@ async def run_unified_turn(
             draft_preview=draft_first,
             caller_outside_docker=caller_outside_docker,
             turn_origin=turn_origin,
+            user_sent_at=user_sent_at,
         )
     except Exception as exc:  # noqa: BLE001 -- re-raised below, after the drain flush
         # Held until the step drain has flushed, so a draft still queued is

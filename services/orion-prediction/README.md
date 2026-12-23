@@ -328,8 +328,9 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney < services/ori
 
 Every hour: "will Juniper send Orion a message in the next hour?" (`app/reachable.py`; spec
 `docs/superpowers/specs/2026-11-10-juniper-reachable-forecast-design.md`). Issued in the first 10 min
-of the hour from data before it, settled 10 min after the hour ends from `chat_message`
-(`role = 'user'`, outside `orion_*` sessions). Served model: ridge logistic on hours since her last
+of the hour from data before it, settled 150 min after the hour ends from `chat_message`
+(`role = 'user'`, outside `orion_*` sessions). The wait is there because a message is saved with its send
+time, but only once Orion's reply ends (issue #5797). Served model: ridge logistic on hours since her last
 message, her clock rules (asleep 03-08, weekend mornings, evenings, Mondays), whether she typed to
 Claude Code recently (`juniper_affective_state_log`) and whether she had the Hub open and in view in
 the 15 min / 15-60 min before the hour (`hub_attention_minute`, any client; her rule "looking at the Hub

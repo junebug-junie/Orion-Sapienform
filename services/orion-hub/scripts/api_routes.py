@@ -3762,6 +3762,7 @@ async def api_chat(
     from .docker_caller_guard import refuse_docker_network_caller
     from .main import bus, cortex_client
 
+    received_at = datetime.now(timezone.utc).isoformat()
     # Direct skill dispatch (Skill Runner or a single verb) can change containers (prune, bring-up).
     # Never for a caller inside a Docker network (spec 2026-12-03 A1). Ordinary chat stays open.
     if _normalize_bool(payload.get("skill_runner_origin"), default=False) or payload.get("verbs"):
@@ -3837,6 +3838,7 @@ async def api_chat(
                         speaker=payload.get("user_id") or "user",
                         tags=[result.get("mode", "brain")],
                         client_meta=social_meta or None,
+                        timestamp=received_at,
                     )
                 )
             envelopes.append(

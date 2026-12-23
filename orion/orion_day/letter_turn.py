@@ -114,12 +114,12 @@ _ANY_REF = re.compile(r"\[([a-z_]+:[^\]\s]+)\]")
 
 
 def looked_line(tool_calls: Any) -> str:
-    """What the turn's own record says about whether Orion looked at anything before writing the reply."""
+    """What the run's own record says about whether Orion looked at anything before writing the reply."""
     if tool_calls is None:
-        return "Not known whether that turn looked anything up."
+        return "Not known whether that run looked anything up."
     if tool_calls == 0:
-        return "That turn looked nothing up: no tool was called, so the reply is what I thought, not what I found."
-    return f"Tool calls in that turn: {tool_calls}."
+        return "That run looked nothing up: no tool was called, so the reply is what I thought, not what I found."
+    return f"Tool calls in that run: {tool_calls}."
 
 
 def letter_input_lines(inputs: Sequence[Mapping[str, Any]]) -> str:

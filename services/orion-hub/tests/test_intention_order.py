@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from scripts.intention_order import (
-    DELIVERED_SQL, LETTER_INPUT_INSERT_SQL, LETTER_INPUT_STORED_SQL, TURN_TOOLS_SQL, IntentionDesk, build_carry_request,
+    DELIVERED_SQL, LETTER_INPUT_INSERT_SQL, LETTER_INPUT_STORED_SQL, RUN_TOOLS_SQL, IntentionDesk, build_carry_request,
 )
 from scripts.orion_day_order import DurableUnavailable
 from orion.schemas.durable_run import DurableRunRequestV1
@@ -420,7 +420,7 @@ class LetterConn(Conn):
 
     def __init__(self, row=None, fail=None):
         super().__init__(row)
-        self.inputs, self.fail, self.turn = {}, fail, {"steps": 46, "tools": 13}
+        self.inputs, self.fail, self.turn = {}, fail, {"turns": 1, "last_steps": 46, "tools": 13}
 
     async def execute(self, sql, *args):
         assert sql == LETTER_INPUT_INSERT_SQL
@@ -429,13 +429,14 @@ class LetterConn(Conn):
         self.inputs.setdefault(args[0], args)
 
     async def fetchval(self, sql, *args):
-        assert sql == LETTER_INPUT_STORED_SQL
-        return 1 if args[0] in self.inputs else None
+        raise AssertionError(sql)
 
     async def fetchrow(self, sql, *args):
-        if sql != TURN_TOOLS_SQL:
+        if sql == LETTER_INPUT_STORED_SQL:
+            return {"tool_calls": self.inputs[args[0]][4]} if args[0] in self.inputs else None
+        if sql != RUN_TOOLS_SQL:
             return await super().fetchrow(sql, *args)
-        assert args == (TURN_ID,)
+        assert args == (TURN_ID, intention_run_id(CID))
         if isinstance(self.turn, Exception):
             raise self.turn
         return self.turn
@@ -523,13 +524,18 @@ def test_next_letter_keeps_a_report_that_has_a_pass_line_in_it():
 
 
 def test_next_letter_says_how_much_the_turn_looked_up_and_a_zero_only_when_every_step_was_stored():
-    for turn, stored, said in (({"steps": 46, "tools": 0}, 0, "0"), ({"steps": 45, "tools": 0}, None, "not known"),
-                               ({"steps": 0, "tools": 0}, None, "not known"), (OSError("down"), None, "not known")):
+    def counted(turns, last_steps, tools):
+        return {"turns": turns, "last_steps": last_steps, "tools": tools}
+    for turn, stored, said in ((counted(1, 46, 0), 0, "0"), (counted(1, 45, 0), None, "not known"), (counted(1, 0, 0), None, "not known"),
+                               # The second try only wrote up what the first one found.
+                               (counted(2, 46, 40), 40, "40"), (counted(2, 46, 0), None, "not known"), (OSError("down"), None, "not known")):
         d, _ = _letter_desk(CARRIED_WIN)
         d.conn.turn = turn
         res = asyncio.run(d.deliver(_letter_req()))
-        assert res.status == "already_delivered" and res.detail == f"tool calls in that turn: {said}"
+        assert res.status == "already_delivered" and res.detail == f"tool calls in that run: {said}"
         assert [row[4] for row in d.conn.inputs.values()] == [stored]
+        d.conn.turn = counted(1, 46, 13)   # a repeat call says what the row says, not a fresh count
+        assert asyncio.run(d.deliver(_letter_req())).detail == res.detail
 
 
 def test_next_letter_waits_for_a_missing_table_and_fails_on_a_refused_value():

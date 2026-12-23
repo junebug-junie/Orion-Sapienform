@@ -4226,8 +4226,8 @@ order and emails the result. Hub's old letter timer is retired.
 - **Something that won Orion's attention** (route `next_letter`, 2026-12-22): the adapter
   (`orion/prime/intention_sources/attention_win.py`) reads the win from the view `attention_win_offered`, which holds
   offered wins only; the login `orion_hub` cannot read the table behind it. On delivery Hub stores the reply once in
-  `orion_letter_input` and answers `already_delivered`. That row is the proof. It names the win (`about_ref`) and how many tools the turn
-  called (`tool_calls`, counted from `orion_turn_step`; NULL when not every step was stored), and the letter shows the count. A reply that is nothing but the word PASS is not stored and closes 0; a report with a PASS line in
+  `orion_letter_input` and answers `already_delivered`. That row is the proof. It names the win (`about_ref`) and how many tools the run
+  called (`tool_calls`, over all its tries, counted from `orion_turn_step`; NULL when a 0 could not be trusted), and the letter shows the count. A reply that is nothing but the word PASS is not stored and closes 0; a report with a PASS line in
   it, or a reply that says Orion found nothing and why, is stored. The
   run's deadline is 24 h from the order, and a re-sent order keeps the first one. There is no chat message and no wait for
   the letter; orion-durable-runs puts the reply in the next daily letter's turn. Before deploying Hub, apply

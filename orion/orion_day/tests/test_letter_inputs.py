@@ -56,6 +56,6 @@ def test_the_letter_is_counted_for_each_reply_it_cites_by_its_own_ref():
 def test_a_reply_written_without_looking_says_so_in_the_letter():
     """Orion's review of PR #5758, round 2: an invented finding and a real one must not look the same."""
     said = {n: letter_input_lines([{**ROW, "tool_calls": n}]) for n in (0, 13, None)}
-    assert "That turn looked nothing up" in said[0] and "Tool calls in that turn: 13." in said[13]
-    assert "Not known whether that turn looked anything up." in said[None] and "looked nothing up" not in said[None]
+    assert "That run looked nothing up" in said[0] and "Tool calls in that run: 13." in said[13]
+    assert "Not known whether that run looked anything up." in said[None] and "looked nothing up" not in said[None]
     assert letter_input_lines([ROW]) == said[None]

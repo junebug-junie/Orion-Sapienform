@@ -171,16 +171,21 @@ def _parse_ts(value: Any) -> Optional[datetime]:
 LETTER_INPUT_INSERT_SQL = (
     "INSERT INTO orion_letter_input (correlation_id, source, ref, about_ref, tool_calls, reply_text, stored_at) "
     "VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (correlation_id) DO NOTHING")
-# What the turn did, from its own recorded steps. Finding or listing tools is not a look at anything.
-TURN_TOOLS_SQL = """
-SELECT count(DISTINCT s.step_index) AS steps,
-       count(DISTINCT b->>'id') FILTER (WHERE b->>'type' = 'tool_use' AND b->>'name' NOT IN ('ToolSearch', 'TodoWrite')) AS tools
-  FROM orion_turn_step s
-  LEFT JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.step #> '{raw,message,content}') = 'array'
-                                              THEN s.step #> '{raw,message,content}' ELSE '[]'::jsonb END) b ON true
- WHERE s.correlation_id = $1
+# What the run did, from its turns' recorded steps. A run that was cut short tries again in a new turn, which may only write up
+# what the first one found, so every turn of the run counts. Finding or listing tools is not a look at anything.
+RUN_TOOLS_SQL = """
+WITH last AS (SELECT $1::text AS id),
+     turns AS (SELECT id FROM last UNION
+               SELECT payload->'detail'->>'step_correlation_id' FROM durable_resource_events
+                WHERE run_id = $2 AND event = 'run.started' AND payload->'detail'->>'step_correlation_id' <> '')
+SELECT (SELECT count(*) FROM turns) AS turns,
+       (SELECT count(*) FROM orion_turn_step s JOIN last ON s.correlation_id = last.id) AS last_steps,
+       (SELECT count(DISTINCT b->>'id') FROM turns JOIN orion_turn_step s ON s.correlation_id = turns.id
+          CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.step #> '{raw,message,content}') = 'array'
+                                                       THEN s.step #> '{raw,message,content}' ELSE '[]'::jsonb END) b
+         WHERE b->>'type' = 'tool_use' AND b->>'name' NOT IN ('ToolSearch', 'TodoWrite')) AS tools
 """
-LETTER_INPUT_STORED_SQL = "SELECT 1 FROM orion_letter_input WHERE correlation_id = $1"
+LETTER_INPUT_STORED_SQL = "SELECT tool_calls FROM orion_letter_input WHERE correlation_id = $1"
 DELIVERED_SQL = "SELECT 1 FROM chat_history_log WHERE correlation_id = $1 AND session_id = $2 LIMIT 1"
 FAILED_RUN = frozenset({"failed", "cancelled", "abandoned"})
 # Outreach reasons that refuse the reply's CONTENT (endogenous_outreach.offer_message): never written into the
@@ -875,35 +880,36 @@ class IntentionDesk:
             return self._deliver_result(req, "unavailable", detail="postgres_pool_unavailable")
         try:
             async with pool.acquire() as conn:
-                tools = await self._turn_tools(conn, step)
+                tools = await self._run_tools(conn, step, req.run_id)
                 await conn.execute(LETTER_INPUT_INSERT_SQL, req.correlation_id, source,
                                    f"{OBJECT_PREFIX}{req.concern_id}", about, tools, text, self._clock())
-                stored = bool(await conn.fetchval(LETTER_INPUT_STORED_SQL, req.correlation_id))
+                stored = await conn.fetchrow(LETTER_INPUT_STORED_SQL, req.correlation_id)
         except Exception as exc:  # noqa: BLE001 -- split: code bugs fail closed; outages retry
             detail = f"letter input: {type(exc).__name__}: {exc}"
             if _step_close_is_programming_error(exc):
                 logger.exception("letter_input_programming_error corr=%s", req.correlation_id)
                 return self._deliver_result(req, "failed", detail=detail)
             return self._deliver_result(req, "unavailable", detail=detail)
-        if not stored:
+        if stored is None:
             return self._deliver_result(req, "unavailable", detail="the letter input row is not readable")
+        tools = stored["tool_calls"]   # the row's own count: a repeat call must not say another one than the letter shows
         return self._deliver_result(req, "already_delivered", stored=True, reply_chars=len(text),
-                                    detail="tool calls in that turn: " + ("not known" if tools is None else str(tools)))
+                                    detail="tool calls in that run: " + ("not known" if tools is None else str(tools)))
 
-    async def _turn_tools(self, conn: Any, step: Mapping[str, Any]) -> Optional[int]:
-        """How many tools the turn that wrote the reply called, or None when its record is missing or has holes: a 0 is only
-        said when every step was stored. Never costs Orion the reply."""
+    async def _run_tools(self, conn: Any, step: Mapping[str, Any], run_id: str) -> Optional[int]:
+        """How many tools the run that wrote the reply called, or None when that is not known. A 0 is only said of a run with one
+        turn whose every step was stored: how many steps an earlier turn had is not known. Never costs Orion the reply."""
         turn, debug = step.get("turn_correlation_id"), step.get("debug") or {}
         if not turn:
             return None
         try:
-            row = await conn.fetchrow(TURN_TOOLS_SQL, str(turn))
-            steps, tools = int(row["steps"]), int(row["tools"])
+            row = await conn.fetchrow(RUN_TOOLS_SQL, str(turn), run_id)
+            turns, steps, tools = int(row["turns"]), int(row["last_steps"]), int(row["tools"])
             expected = int(debug["harness_step_count"])
         except Exception as exc:  # noqa: BLE001 -- the reply matters more than its count
             logger.warning("letter_input_tools_unread turn=%s err=%s: %s", turn, type(exc).__name__, exc)
             return None
-        return tools if 0 < expected <= steps else None
+        return tools if 0 < expected <= steps and (tools or turns == 1) else None
 
     def _chore_redis(self) -> Any:
         if self._chore_redis_provider is None:

@@ -74,6 +74,11 @@ ON CONFLICT (test_id) DO UPDATE SET state = EXCLUDED.state, guard = EXCLUDED.gua
   counted_at_least = CASE WHEN EXCLUDED.counted_on > p.counted_on THEN EXCLUDED.counted_at_least ELSE p.counted_at_least END,
   counted_on = greatest(EXCLUDED.counted_on, p.counted_on)
 """
+# A new test id ends the test before it. Nothing else would ever write that row again, and Orion would go on reading "running".
+REPLACED_SQL = """
+UPDATE attention_test_progress SET state = 'replaced', updated_at = %(now)s
+ WHERE test_id <> %(test_id)s AND state IN ('proving', 'running')
+"""
 GAP_ROWS_SQL = "SELECT started_at, ended_at FROM attention_contest_gap"
 # Prime's thoughts only: claude_tools rows also carry actor prime.
 THOUGHTS_SQL = """
@@ -223,6 +228,7 @@ class AttentionWinOffers:
             async with self._pool().connection() as conn:
                 await conn.execute(PROGRESS_SQL, {"test_id": self._test_id, "state": self._shown, "at_least": counted // 10 * 10,
                                                   "needed": wo.TARGET_COUNTED, "guard": guard, "day": now.date(), "now": now})
+                await conn.execute(REPLACED_SQL, {"test_id": self._test_id, "now": now})
             self._progress = key
         except Exception as exc:  # noqa: BLE001
             self._error("progress", exc)

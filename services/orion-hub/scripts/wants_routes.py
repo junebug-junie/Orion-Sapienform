@@ -37,8 +37,8 @@ SELECT e.event_id, e.want_id, e.action, e.words, e.because, e.status, e.at, e.tu
        e.also_supersedes, e.stored_at, c.session_id, c.created_at AS chat_at, left(c.prompt, {QUOTE_CHARS}) AS prompt,
        left(c.response, {QUOTE_CHARS}) AS response, h.workflow, h.created_at AS trace_at
 FROM orion_want_event e
-LEFT JOIN LATERAL (SELECT session_id, created_at, prompt, response FROM chat_history_log
-                    WHERE e.turn_corr <> '' AND correlation_id = e.turn_corr
+LEFT JOIN LATERAL (SELECT session_id, created_at, prompt, response FROM chat_history_log c
+                    WHERE e.turn_corr <> '' AND (c.correlation_id = e.turn_corr OR c.reply_turn_id = e.turn_corr)
                     ORDER BY created_at DESC LIMIT 1) c ON true
 LEFT JOIN LATERAL (SELECT workflow, created_at FROM harness_turn_trace
                     WHERE e.turn_corr <> '' AND correlation_id = e.turn_corr

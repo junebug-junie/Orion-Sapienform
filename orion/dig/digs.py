@@ -98,7 +98,7 @@ SELECT t.corr AS correlation_id, coalesce(h.workflow, '') AS workflow, (h.correl
   FROM unnest(ARRAY[{ids}]::text[]) t(corr)
   LEFT JOIN harness_turn_trace h ON h.correlation_id = t.corr
   LEFT JOIN LATERAL (SELECT id, session_id FROM chat_history_log c
-                      WHERE c.correlation_id = t.corr ORDER BY created_at LIMIT 1) c ON true
+                      WHERE (c.correlation_id = t.corr OR c.reply_turn_id = t.corr) ORDER BY created_at LIMIT 1) c ON true
 """
 
 

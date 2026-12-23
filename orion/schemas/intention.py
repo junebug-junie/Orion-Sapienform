@@ -51,12 +51,16 @@ CONCERN_ID_PATTERN = r"^[0-9a-f]{16}$"
 # (acceptance check S-1.9). ``project_step`` is the Swing B project-folder carry (slice 2).
 # ``project_choice`` is the choosing turn (issue #5273).
 # ``chore`` is one open GitHub issue (orion/prime/intention_sources/chore.py). Route ``chore_pr``.
+# ``attention_win`` is something that won Orion's attention (orion/prime/intention_sources/attention_win.py). Route
+# ``next_letter``. Deploy orion-hub and orion-durable-runs before orion-mind offers it: an older Hub refuses the order,
+# and a refusal spends the concern's one run.
 # ADDITIVE on these Literals (extra=forbid). An older Hub rejects route chore_pr, and an older
 # durable-runs rejects timeout 7200. Prime retries both. Deploy orion-thought, orion-prediction,
 # and orion-mind first: an older now reader drops a chore item and keeps the rest of the now.
 # It does not answer 422. Then orion-durable-runs. Hub is last: it accepts the order and writes
 # the first chore row.
-IntentionSource = Literal["turn_promise", "letter_thread", "project_step", "project_choice", "chore"]
+IntentionSource = Literal["turn_promise", "letter_thread", "project_step", "project_choice", "chore",
+                          "attention_win"]
 IntentionRoute = Literal["chat_thread", "next_letter", "notes_only", "chore_pr"]
 
 
@@ -204,12 +208,14 @@ IntentionDeliverStatus = Literal["published", "already_delivered", "not_ready", 
 
 class IntentionDeliverResultV1(_Model):
     """``already_delivered`` (``stored`` true): a ``chat_history_log`` row with this intention's correlation id is
-    in the thread. That row is the only proof that closes Prime's act 1. ``published``: the reply was published
+    in the thread (route ``next_letter``: its ``orion_letter_input`` row exists). That row is the only proof that
+    closes Prime's act 1. ``published``: the reply was published
     on the bus (sent live, or written to the thread's history only) and its row is not visible yet: ask again.
     ``pinged``: it was sent live through the normal outreach gates (quiet hours, the shared daily cap, the
     economy); ``ping_reason`` is the outreach decision's reason either way. ``not_ready``: the run is not
     completed. ``failed``: the run ended without a reply, or outreach's content guards refused the reply (a PASS,
-    an ungrounded internal-signal claim): it is never written into Juniper's thread. ``unavailable``: transient."""
+    an ungrounded internal-signal claim): it is never written into Juniper's thread. On the route next_letter only a
+    reply that is nothing but the word PASS is refused. ``unavailable``: transient."""
 
     schema_version: Literal["intention.deliver_result.v1"] = "intention.deliver_result.v1"
     concern_id: str

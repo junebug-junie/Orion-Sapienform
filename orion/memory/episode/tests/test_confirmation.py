@@ -109,6 +109,22 @@ def test_date_falls_back_to_created_at_and_is_omitted_when_unknown():
     assert _q(occurred_at=None, created_at=None).startswith("You told me something, and")
 
 
+@pytest.mark.parametrize("at, day", [
+    (datetime(2026, 12, 17, 2, 47, tzinfo=timezone.utc), "Dec 16"),  # winter: 19:47 the evening before
+    (datetime(2026, 7, 9, 5, 30, tzinfo=timezone.utc), "Jul 8"),     # summer time: 23:30 the evening before
+    (datetime(2026, 7, 9, 6, 30, tzinfo=timezone.utc), "Jul 9"),     # 00:30 the same day
+    (datetime(2026, 12, 17, 2, 47), "Dec 16"),                       # a naive time is UTC
+])
+def test_the_card_names_the_day_juniper_lived_not_the_utc_day(at, day):
+    """Regression (2026-12-22): an evening chat was shown as the next day."""
+    assert f"on {day}," in _q(occurred_at=at)
+    assert f"on {day}," in _q(occurred_at=None, created_at=at)
+
+
+def test_the_card_date_follows_the_given_timezone():
+    assert "on Dec 17," in _q(occurred_at=datetime(2026, 12, 17, 2, 47, tzinfo=timezone.utc), tz_name="Europe/Paris")
+
+
 def test_ids_are_deterministic_and_round_trip():
     mid = str(uuid.uuid4())
     loop = c.loop_id_for(mid)

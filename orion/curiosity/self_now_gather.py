@@ -250,7 +250,7 @@ CHAT_COUNTS_SQL = """
 SELECT floor(extract(epoch FROM ($2 - h.created_at)) / $3)::int AS w, count(*) AS replies,
        count(*) FILTER (WHERE t.run_artifact ->> 'response_repair_ran' = 'true') AS repaired,
        (SELECT min(created_at) FROM harness_turn_trace) AS first_at
-FROM chat_history_log h LEFT JOIN harness_turn_trace t ON t.correlation_id = h.correlation_id
+FROM chat_history_log h LEFT JOIN harness_turn_trace t ON t.correlation_id = coalesce(h.reply_turn_id, h.correlation_id)
 WHERE h.source = 'hub_orion' AND h.created_at >= $1 AND h.created_at < $2 GROUP BY 1
 """
 #: (name, sql, naive UTC args, ((column, label), ...))

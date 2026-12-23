@@ -17,16 +17,13 @@ import re
 from typing import Any, Callable, Mapping, Optional
 
 from orion.memory.mesh_edge import REDACTION_MARKER
-from orion.privacy.personal_terms import LINE_WITHHELD, REPLACEMENT, redact_terms
+from orion.privacy.public_text import LEFT_OUT, leave_names_out
 
 YES_LABELS = ("follow-up",)
 DISCUSSION_LABELS = ("design", "needs-juniper")
 DISCUSSION_TITLE = "Needs discussion: "
 YES_TITLE = "Juniper said yes: "
 TITLE_MAX = 120
-# What the public copy shows in place of withheld words. It does not say why they are missing: a
-# stranger must not learn that private memory or a private name stood there (Orion, PR #5354).
-LEFT_OUT = "[not copied here]"
 _MENTION = re.compile(r"@(?=[A-Za-z0-9])")
 # An "@" followed by a zero-width space notifies nobody on GitHub.
 _QUIET_AT = "@" + chr(0x200B)
@@ -197,9 +194,7 @@ def scrub(text: str, *, hashes: set[str], guard: Any) -> str:
     still in it after redaction. The guard reads the text as written, so it goes first: with a name
     already replaced, a private sentence holding that name no longer matches the stored one."""
     out, _ = guard.redact(text)
-    out = _MENTION.sub(_QUIET_AT, redact_terms(out, hashes))
-    for mark in (REDACTION_MARKER, LINE_WITHHELD, REPLACEMENT):
-        out = out.replace(mark, LEFT_OUT)
+    out = _MENTION.sub(_QUIET_AT, leave_names_out(out, hashes, getattr(guard, "names", ()))[0]).replace(REDACTION_MARKER, LEFT_OUT)
     if guard.find(out):
         raise TicketRefused("the text quotes private memory that could not be taken out cleanly")
     return out

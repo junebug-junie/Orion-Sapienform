@@ -41,6 +41,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
+from zoneinfo import ZoneInfo
 
 logger = logging.getLogger(__name__)
 
@@ -173,12 +174,14 @@ CLOSER_BY_REASON: dict[str, str] = {
 CLOSER_DEFAULT = "Want me to remember that?"
 
 
-def _when(occurred_at: Optional[datetime], created_at: Optional[datetime]) -> str:
+def _when(occurred_at: Optional[datetime], created_at: Optional[datetime], tz_name: str = DEFAULT_TZ) -> str:
+    """The local calendar day, as Juniper lived it: an evening chat is already the next day in UTC."""
     ts = occurred_at or created_at
     if not isinstance(ts, datetime):
         return ""
     if ts.tzinfo is None:
         ts = ts.replace(tzinfo=timezone.utc)
+    ts = ts.astimezone(ZoneInfo(tz_name))
     return f" on {ts.strftime('%b')} {ts.day}"
 
 
@@ -209,6 +212,7 @@ def render_question(
     stakes_reason: Optional[str],
     occurred_at: Optional[datetime] = None,
     created_at: Optional[datetime] = None,
+    tz_name: str = DEFAULT_TZ,
 ) -> str:
     text = " ".join(str(statement or "").split())
     if len(text) > MAX_STATEMENT_CHARS:
@@ -218,7 +222,7 @@ def render_question(
     closer = CLOSER_BY_REASON.get(reason, CLOSER_DEFAULT)
     if reason == "identity_conclusion_about_juniper" and channel == "chat" and voice in ("juniper_said", "worked_out_together"):
         why, closer = WHY_IDENTITY_QUOTED, CLOSER_DEFAULT
-    return f"{opener(voice, channel, _when(occurred_at, created_at))} “{text}” {why} {closer}"
+    return f"{opener(voice, channel, _when(occurred_at, created_at, tz_name))} “{text}” {why} {closer}"
 
 
 # --- the outcome record (built by the Hub, read by the consumer) ------------------------------
@@ -294,8 +298,6 @@ async def _event(conn, *, key: str, memory_id: Optional[str], op: str, actor: st
 
 
 def local_day_start(now: datetime, tz_name: str = DEFAULT_TZ) -> datetime:
-    from zoneinfo import ZoneInfo
-
     local = now.astimezone(ZoneInfo(tz_name))
     return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
 
@@ -385,6 +387,7 @@ async def open_cards(
             question = render_question(
                 statement=r["statement"], voice=r["voice"], channel=r["channel"],
                 stakes_reason=r["stakes_reason"], occurred_at=r["occurred_at"], created_at=r["created_at"],
+                tz_name=tz_name,
             )
             await conn.execute(
                 """

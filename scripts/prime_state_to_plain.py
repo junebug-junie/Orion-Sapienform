@@ -11,7 +11,12 @@ It also removes the saved presence: left there, the next new image would take th
 every time limit by it. It keeps the switch and the turns heard while off: the next new image takes both up. An older image
 does not know the switch, so this says when the switch is off. The old value is kept for 7 days.
 
-    python3 scripts/prime_state_to_plain.py --redis-url redis://<host>:6379/0 [--apply]
+An image older than PR #5758 also refuses the whole take-on record (orion:prime:intentions) when one entry is about something
+that won Orion's attention. This takes those entries out, open and done, and leaves every other take-on. The run of an open one
+may still finish, but nobody stores its reply, and its act closes at its horizon. When only that is needed (the older image is from
+after issue #5158), add --attention-wins-only: the saved state and the presence are then left as they are.
+
+    python3 scripts/prime_state_to_plain.py --redis-url redis://<host>:6379/0 [--attention-wins-only] [--apply]
 """
 from __future__ import annotations
 
@@ -24,6 +29,7 @@ from typing import Any
 KEY = "orion:prime:state"
 PRESENCE_KEY = "orion:prime:presence:latest"
 SWITCH_KEY = "orion:prime:presence:switch"
+INTENTIONS_KEY = "orion:prime:intentions"
 KEEP_SEC = 7 * 86400
 
 
@@ -34,33 +40,45 @@ def plain(state: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def without_attention_wins(record: dict[str, Any]) -> dict[str, Any]:
+    return {**record, **{k: [e for e in record.get(k, []) if e.get("source") != "attention_win"] for k in ("open", "done")}}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--redis-url", required=True)
+    ap.add_argument("--attention-wins-only", action="store_true")
     ap.add_argument("--apply", action="store_true")
     args = ap.parse_args()
     import redis
 
     r = redis.Redis.from_url(args.redis_url, decode_responses=True, socket_timeout=3)
-    raw = r.get(KEY)
-    if not raw:
-        print("no saved state: nothing to do")
+    raw, taken = r.get(KEY), r.get(INTENTIONS_KEY)
+    new: dict[str, str] = {}
+    if raw and not args.attention_wins_only:
+        new[KEY] = json.dumps(plain(json.loads(raw)))
+    if taken and (kept := without_attention_wins(json.loads(taken))) != json.loads(taken):
+        new[INTENTIONS_KEY] = json.dumps(kept)
+    if not new:
+        print("nothing to change")
         return 0
-    new = json.dumps(plain(json.loads(raw)))
     if json.loads(r.get(SWITCH_KEY) or "{}").get("off"):
         print("WARNING: Prime is switched off. The older image does not know the switch: Prime will think again when it starts.",
               file=sys.stderr)
     if not args.apply:
-        print(new)
+        for key, value in new.items():
+            print(f"{key}\n{value}")
         return 0
     time.sleep(20)  # orion-mind saves every 15 s: a state that moves means it still runs
-    if r.get(KEY) != raw:
+    if r.get(KEY) != raw or r.get(INTENTIONS_KEY) != taken:
         print("Prime's state is still changing: stop orion-mind first", file=sys.stderr)
         return 1
-    r.set(KEY + ":before_plain", raw, ex=KEEP_SEC)
-    r.set(KEY, new)
-    r.delete(PRESENCE_KEY)
-    print(f"written; the old value is in {KEY}:before_plain for 7 days")
+    for key, value in new.items():
+        r.set(key + ":before_plain", raw if key == KEY else taken, ex=KEEP_SEC)
+        r.set(key, value)
+        print(f"written; the old value is in {key}:before_plain for 7 days")
+    if KEY in new:
+        r.delete(PRESENCE_KEY)
     return 0
 
 

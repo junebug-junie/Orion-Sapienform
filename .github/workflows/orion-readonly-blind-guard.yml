@@ -23,8 +23,14 @@ on:
       - 'tests/test_orion_readonly_reading_comparison_grant_sql.py'
       - 'tests/test_orion_readonly_vision_identity_and_gpu_leases_grant_sql.py'
       - 'tests/test_orion_readonly_orion_day_correction_grant_sql.py'
+      - 'tests/test_attention_win_carry_grants_sql.py'
+      - 'services/orion-durable-runs/app/orion_day_store.py'   # its letter-input SQL runs in that test, as the role
+      - 'services/orion-hub/scripts/intention_order.py'        # the same, for Hub's two statements
       - 'tests/test_orion_readonly_fingerprints_and_pe_history_grant_sql.py'
       - 'tests/test_orion_readonly_chat_turn_path_grant_sql.py'
+      - 'tests/test_orion_readonly_energy_bills_grant_sql.py'
+      - 'services/orion-sql-writer/app/models/energy.py'
+      - 'orion/self_monitor/collect.py'
       - 'scripts/check_orion_readonly_blind_live.py'
       - 'scripts/pg_query_target.py'
       - 'scripts/apply_orion_readonly_grant.py'
@@ -34,6 +40,8 @@ on:
       - 'tests/test_apply_orion_readonly_grant.py'
       - 'tests/test_orion_readonly_blind_between_deploys.py'
       - 'tests/test_session_start_readonly_grants.py'
+      - 'scripts/hooks/session_start_letter_inputs.py'
+      - 'tests/test_session_start_letter_inputs.py'
       - 'scripts/check_orion_readonly_view_live.py'
       - 'tests/test_orion_readonly_view_deploy_pg.py'
       - 'tests/test_cortex_routing_census_view_pg.py'
@@ -73,7 +81,7 @@ jobs:
           python-version: "3.12"
           cache: "on"
           cache-dependency-path: .github/workflows/orion-readonly-blind-guard.yml
-      - run: pip install pytest psycopg2-binary "psycopg[binary]" pydantic pyyaml
+      - run: pip install pytest psycopg2-binary "psycopg[binary]" pydantic pyyaml numpy
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:
@@ -109,6 +117,11 @@ jobs:
       # Orion's own letter corrections: named-column view, base table and internal columns closed (issue #5519).
       - name: Day correction view against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_orion_day_correction_grant_sql.py
+      # Offered wins for Hub, the held-back ones closed to Hub and Orion; who may write and mark a letter input (issue #5644).
+      - name: Attention-win carry view and letter-input grants against real Postgres
+        env:
+          CARRY_GRANTS_TEST_DSN: postgresql://postgres:test-only@localhost:5432/blind_arm_guard_test
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_attention_win_carry_grants_sql.py tests/test_session_start_letter_inputs.py
       # Schema fingerprints and per-node prediction-error history: SELECT-only grants (issues #5524, #4354).
       - name: Fingerprints and PE history grants against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_fingerprints_and_pe_history_grant_sql.py
@@ -122,6 +135,16 @@ jobs:
           psql postgresql://postgres:test-only@localhost:5432/postgres -c "CREATE DATABASE chat_turn_path_grant_test"
           python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_chat_turn_path_grant_sql.py | tee chat_turn_path_grant.out
           if grep -q "SKIPPED" chat_turn_path_grant.out; then exit 1; fi
+      # Power bills and graded guesses: named columns, file name and statement pointer closed (issue #5738).
+      # DROPs the energy tables, so it gets its own database.
+      - name: Energy bills grant against real Postgres (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:test-only@localhost:5432/energy_bills_grant_test
+        run: |
+          set -o pipefail
+          psql postgresql://postgres:test-only@localhost:5432/postgres -c "CREATE DATABASE energy_bills_grant_test"
+          python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_energy_bills_grant_sql.py | tee energy_bills_grant.out
+          if grep -q "SKIPPED" energy_bills_grant.out; then exit 1; fi
       # The model-call counter: v1 and v2 migrations, both views, and reserve/refuse/sweep on real SQL (PR #5581).
       - name: Model-call budget counter against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider orion/exploration/tests/test_call_budget.py

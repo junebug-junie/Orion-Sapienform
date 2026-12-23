@@ -27,10 +27,13 @@ import asyncio
 import hashlib
 import json
 import logging
+import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional, Sequence
+
+import numpy as np
 
 from orion.physiology import personality_values as pv
 from orion.physiology.weights import ChoiceRecord, choice_record
@@ -42,6 +45,7 @@ EmbedFn = Callable[[str, str], Awaitable[list[float]]]
 CHOICE_WINDOW = timedelta(days=30)
 EMBED_CACHE_MAX = 4000
 GUARD_MAX_TEXTS = 2000           # shown options embedded per refresh (the cache keeps the rest)
+MATCH_CHECK_TEXTS = 20           # about 1.6 ms each on the event loop
 GUARD_EMBED_CONCURRENCY = 2      # leaves vector-host room for the per-bid care embeds
 # More guard embeds failed than this share of shown options: the shares are unknown, so the last caps are kept
 # (a failed embed would otherwise read as "matched nothing" and silently lift every cap).
@@ -114,6 +118,31 @@ def parse_tendency_row(r: Any) -> Optional[pv.Tendency]:
     return pv.Tendency(str(r["disposition_id"]), str(r.get("label") or ""), d, w)
 
 
+def match_uncapped(vecs: Sequence[Sequence[float]], tendencies: Sequence[pv.Tendency]) -> list[Optional[str]]:
+    """``pv.best_tendency(v, tendencies, with_cap=False)`` for many vectors at once: the winner's id, or None
+    when nothing scores above 0. One matrix product per vector length instead of a Python loop per pair."""
+    out: list[Optional[str]] = [None] * len(vecs)
+    if not tendencies:
+        return out
+    by_dim: dict[int, list[int]] = {}
+    for i, v in enumerate(vecs):
+        by_dim.setdefault(len(v), []).append(i)
+    for dim, idx in by_dim.items():
+        # A tendency of another length has cosine 0, as in ``pv.best_tendency``.
+        dirs = np.array([t.direction if len(t.direction) == dim else (0.0,) * dim for t in tendencies], dtype=float)
+        m = np.array([vecs[i] for i in idx], dtype=float)
+        norms = np.linalg.norm(m, axis=1)
+        ok = np.isfinite(norms) & (norms > 0.0)
+        m[~ok] = 0.0
+        m[ok] /= norms[ok, None]
+        scores = (m @ dirs.T) * np.array([pv.strength(t.weight) for t in tendencies])
+        best = scores.argmax(axis=1)   # the first of equals, as in ``best_tendency``
+        for row, i in enumerate(idx):
+            if scores[row, best[row]] > 0.0:
+                out[i] = tendencies[int(best[row])].disposition_id
+    return out
+
+
 @dataclass
 class Snapshot:
     at: datetime
@@ -121,6 +150,9 @@ class Snapshot:
     choices: list[ChoiceRecord] = field(default_factory=list)
     caps: dict[str, pv.Cap] = field(default_factory=dict)
     shown_options: int = 0
+    match_ms: int = 0          # how long the guard's match held the event loop
+    match_checked: int = 0     # shown options matched a second time, one by one
+    match_differs: int = 0     # of those, how many named another tendency
     shown_matched: int = 0
     guard_embed_failed: int = 0
     caps_kept: bool = False      # the guard could not read this refresh; the previous caps stand
@@ -200,8 +232,10 @@ class PersonalityValues:
             logger.warning("personality_values_tendency_capped tendency=%s label=%r share_7d=%.3f factor=%.3f",
                            cap.disposition_id, label[:80], cap.mean_share, cap.factor)
         logger.info("personality_values_refresh tendencies=%d choices=%d shown_options_7d=%d matched=%d "
-                    "guard_embed_failed=%d caps_kept=%s capped=%d", len(tendencies), len(snap.choices),
-                    snap.shown_options, snap.shown_matched, snap.guard_embed_failed, snap.caps_kept, len(snap.caps))
+                    "guard_embed_failed=%d caps_kept=%s capped=%d match_ms=%d match_differs=%d/%d",
+                    len(tendencies), len(snap.choices), snap.shown_options, snap.shown_matched,
+                    snap.guard_embed_failed, snap.caps_kept, len(snap.caps), snap.match_ms, snap.match_differs,
+                    snap.match_checked)
         return snap
 
     async def _guard(self, snap: Snapshot, shown: Sequence[ShownChoice], now: datetime) -> None:
@@ -216,19 +250,26 @@ class PersonalityValues:
         recent = [s for s in shown if s.occurred_at >= since]
         texts = list(dict.fromkeys(t for s in recent for t in s.texts))[:GUARD_MAX_TEXTS]
         vecs = await self._embed_many(texts)
+        # One match per distinct text, all at once: a per-option Python loop here froze the event loop for
+        # 9-12 s on 5.6k shown options (issue #5219).
+        read = [t for t in texts if vecs.get(t) is not None]
+        started = time.perf_counter()
+        matched = dict(zip(read, match_uncapped([vecs[t] for t in read], snap.tendencies)))
+        snap.match_ms = round((time.perf_counter() - started) * 1000)
+        # The newest few again, one at a time with the function the bids use: the log line then shows on live data
+        # that both name the same tendency.
+        for t in read[-MATCH_CHECK_TEXTS:]:
+            best, _cos, score = pv.best_tendency(vecs[t], snap.tendencies, with_cap=False)
+            snap.match_checked += 1
+            snap.match_differs += matched[t] != (best.disposition_id if best is not None and score > 0 else None)
         entries = []
         failed = 0
         for s in recent:
             d = s.occurred_at.astimezone(timezone.utc).date()
             for t in s.texts:
-                v = vecs.get(t)
-                tid = None
-                if v is None:
+                if t not in matched:
                     failed += 1
-                else:
-                    best, _c, score = pv.best_tendency(v, snap.tendencies, with_cap=False)
-                    tid = best.disposition_id if best is not None and score > 0 else None
-                entries.append((d, tid))
+                entries.append((d, matched.get(t)))
         snap.shown_options = len(entries)
         snap.shown_matched = sum(1 for _d, tid in entries if tid)
         snap.guard_embed_failed = failed

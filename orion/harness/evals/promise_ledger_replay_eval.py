@@ -170,7 +170,7 @@ def _turns(conn, since: datetime, until: datetime) -> list[dict]:
 
     rows = conn.execute(text(
         "SELECT c.correlation_id, c.session_id, c.created_at, c.prompt, c.response, t.run_artifact "
-        "FROM chat_history_log c JOIN harness_turn_trace t ON t.correlation_id = c.correlation_id "
+        "FROM chat_history_log c JOIN harness_turn_trace t ON t.correlation_id = coalesce(c.reply_turn_id, c.correlation_id) "
         "WHERE c.created_at >= :s AND c.created_at < :u AND coalesce(c.prompt, '') <> '' "
         "AND c.source = 'hub_orion' "
         "ORDER BY c.created_at"), {"s": since, "u": until}).mappings().all()

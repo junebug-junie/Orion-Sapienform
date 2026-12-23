@@ -38,7 +38,10 @@ none. Every 5th step is told to start with a review and leave REVIEW.json. At de
 the commits before and after: a step that changed only the plan closes produced=0 ("plan only"), and a step that
 changed work but not the plan is marked, so the next prompt says the plan is behind. A review the prompt asked for is stored only when
 its quote is in the project's why and its commits can be read; otherwise the row says why it was refused.
-``next_letter`` is still refused. ``chore_pr`` reads the carry reply: a pull request URL moves the card to
+``next_letter`` (an attention win) stores the reply in ``orion_letter_input`` and answers ``already_delivered``. That row is
+the proof: the act does not wait for the letter. orion-durable-runs shows it to the next daily letter and marks which one
+used it. No chat ping. A reply that is nothing but the word PASS is not
+stored: the answer is ``failed``. ``chore_pr`` reads the carry reply: a pull request URL moves the card to
 review, a ``BLOCKED:`` line sends one email and moves the card to blocked, and anything else leaves the card
 working. A chore order also writes Orion's rank (``record_orion_rank``). A failed rank write does not refuse
 the order.
@@ -95,7 +98,7 @@ from orion.dig.project_plan import (
     stop_block,
 )
 from orion.dig.project_now import read_project_now
-from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
+from orion.prime.intention import MIN_RUN_ROOM_SEC, OBJECT_PREFIX, adapter_for, carry_prompt
 from orion.prime.intention_sources import project_choice as project_choice_adapter
 from orion.prime.intention_sources import project_step as project_step_adapter
 from orion.projects.hecate_session import plan_has_next_step
@@ -114,6 +117,7 @@ from orion.schemas.intention import (
     IntentionSourceV1,
 )
 from scripts.chore_events import write_chore_event
+from scripts.endogenous_outreach import pass_shape
 from scripts.orion_day_order import DurableUnavailable
 
 logger = logging.getLogger("orion-hub.intention_order")
@@ -163,6 +167,25 @@ def _parse_ts(value: Any) -> Optional[datetime]:
     except ValueError:
         return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+# A repeat delivery keeps the first row. The SELECT after it is the proof.
+LETTER_INPUT_INSERT_SQL = (
+    "INSERT INTO orion_letter_input (correlation_id, source, ref, about_ref, tool_calls, reply_text, stored_at) "
+    "VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (correlation_id) DO NOTHING")
+# What the run did, from its turns' recorded steps. A run that was cut short tries again in a new turn, which may only write up
+# what the first one found, so every turn of the run counts. Finding or listing tools is not a look at anything.
+RUN_TOOLS_SQL = """
+WITH last AS (SELECT $1::text AS id),
+     turns AS (SELECT id FROM last UNION
+               SELECT payload->'detail'->>'step_correlation_id' FROM durable_resource_events
+                WHERE run_id = $2 AND event = 'run.started' AND payload->'detail'->>'step_correlation_id' <> '')
+SELECT (SELECT count(*) FROM turns) AS turns,
+       (SELECT count(*) FROM orion_turn_step s JOIN last ON s.correlation_id = last.id) AS last_steps,
+       (SELECT count(DISTINCT b->>'id') FROM turns JOIN orion_turn_step s ON s.correlation_id = turns.id
+          CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(s.step #> '{raw,message,content}') = 'array'
+                                                       THEN s.step #> '{raw,message,content}' ELSE '[]'::jsonb END) b
+         WHERE b->>'type' = 'tool_use' AND b->>'name' NOT IN ('ToolSearch', 'TodoWrite')) AS tools
+"""
+LETTER_INPUT_STORED_SQL = "SELECT tool_calls FROM orion_letter_input WHERE correlation_id = $1"
 DELIVERED_SQL = "SELECT 1 FROM chat_history_log WHERE correlation_id = $1 AND session_id = $2 LIMIT 1"
 FAILED_RUN = frozenset({"failed", "cancelled", "abandoned"})
 # Outreach reasons that refuse the reply's CONTENT (endogenous_outreach.offer_message): never written into the
@@ -764,6 +787,8 @@ class IntentionDesk:
             return await self._deliver_chore(req)
         if req.route == "notes_only":
             return await self._deliver_notes_only(req)
+        if req.route == "next_letter":
+            return await self._deliver_next_letter(req)
         if req.route != "chat_thread" or not req.route_target:
             return self._deliver_result(req, "refused", detail=f"route {req.route} is not delivered by Hub yet")
         try:
@@ -816,6 +841,75 @@ class IntentionDesk:
                                         detail="chat history is not published (no bus, or PUBLISH_CHAT_HISTORY_LOG off)")
         return self._remember(req, self._deliver_result(req, "published", pinged=False, ping_reason=reason,
                                                         reply_chars=len(text)))
+
+    async def _deliver_next_letter(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+        """The stored row is the delivery. No outreach, no chat history. Nothing here waits for the letter."""
+        try:
+            run = await self.durable.get_run(req.run_id)
+        except DurableUnavailable as exc:
+            return self._deliver_result(req, "unavailable", detail=f"durable_runs: {exc}")
+        if run is None:
+            return self._deliver_result(req, "failed", detail=f"run {req.run_id} not found")
+        status = str(run.get("status") or "")
+        if status in FAILED_RUN:
+            return self._deliver_result(req, "failed", detail=f"the run ended {status}: {run.get('error') or '-'}")
+        if status != "completed":
+            return self._deliver_result(req, "not_ready", detail=f"run {status or 'unknown'}")
+        step = (run.get("harness_steps") or {}).get(INTENTION_CARRY_STEP_KEY) or {}
+        # Postgres text cannot hold a NUL byte.
+        text = str(step.get("text") or "").replace("\x00", "").strip()
+        if not text:
+            return self._deliver_result(req, "failed", detail="the run completed with no reply text")
+        # Refused: a reply that is nothing but the word PASS. The carry prompt never offers PASS as an answer, so a report with
+        # a PASS line in it (a check that passed) is a finding, and the chat route's wider PASS check would throw it away.
+        # The chat route's other content check is not used here either: it asks whether an internal signal Orion names is
+        # active right now, and this reply is about a reading that won their attention earlier.
+        if pass_shape(text) == "bare":
+            return self._deliver_result(req, "failed", detail="the reply was a PASS: nothing to put in the letter")
+        carry = run.get("carry") or {}
+        source = str(carry.get("source") or "")
+        if not source:
+            return self._deliver_result(req, "unavailable", detail="the run does not say which source it carried")
+        about = carry.get("quote_ref") or None
+        if source == "attention_win" and about is None:
+            # The adapter always names the win, so this is a bug. A row without it could never be joined back to its win.
+            logger.error("letter_input_no_win corr=%s run=%s", req.correlation_id, req.run_id)
+            return self._deliver_result(req, "failed", detail="the run does not say which win it was about")
+        pool = self._pool_provider()
+        if pool is None:
+            return self._deliver_result(req, "unavailable", detail="postgres_pool_unavailable")
+        try:
+            async with pool.acquire() as conn:
+                tools = await self._run_tools(conn, step, req.run_id)
+                await conn.execute(LETTER_INPUT_INSERT_SQL, req.correlation_id, source,
+                                   f"{OBJECT_PREFIX}{req.concern_id}", about, tools, text, self._clock())
+                stored = await conn.fetchrow(LETTER_INPUT_STORED_SQL, req.correlation_id)
+        except Exception as exc:  # noqa: BLE001 -- split: code bugs fail closed; outages retry
+            detail = f"letter input: {type(exc).__name__}: {exc}"
+            if _step_close_is_programming_error(exc):
+                logger.exception("letter_input_programming_error corr=%s", req.correlation_id)
+                return self._deliver_result(req, "failed", detail=detail)
+            return self._deliver_result(req, "unavailable", detail=detail)
+        if stored is None:
+            return self._deliver_result(req, "unavailable", detail="the letter input row is not readable")
+        tools = stored["tool_calls"]   # the row's own count: a repeat call must not say another one than the letter shows
+        return self._deliver_result(req, "already_delivered", stored=True, reply_chars=len(text),
+                                    detail="tool calls in that run: " + ("not known" if tools is None else str(tools)))
+
+    async def _run_tools(self, conn: Any, step: Mapping[str, Any], run_id: str) -> Optional[int]:
+        """How many tools the run that wrote the reply called, or None when that is not known. A 0 is only said of a run with one
+        turn whose every step was stored: how many steps an earlier turn had is not known. Never costs Orion the reply."""
+        turn, debug = step.get("turn_correlation_id"), step.get("debug") or {}
+        if not turn:
+            return None
+        try:
+            row = await conn.fetchrow(RUN_TOOLS_SQL, str(turn), run_id)
+            turns, steps, tools = int(row["turns"]), int(row["last_steps"]), int(row["tools"])
+            expected = int(debug["harness_step_count"])
+        except Exception as exc:  # noqa: BLE001 -- the reply matters more than its count
+            logger.warning("letter_input_tools_unread turn=%s err=%s: %s", turn, type(exc).__name__, exc)
+            return None
+        return tools if 0 < expected <= steps and (tools or turns == 1) else None
 
     def _chore_redis(self) -> Any:
         if self._chore_redis_provider is None:

@@ -163,6 +163,12 @@ def test_a_step_skipping_the_same_way_twice_is_reported() -> None:
     assert crl.stuck_steps([_step("2026-12-02T09:00:00Z", old)] * 2) == []
 
 
+def test_service_grants_that_wait_for_a_person_are_reported() -> None:
+    line = "SERVICE_GRANTS failed reason=needs_a_person for_a_person=orion-hub"
+    out = crl.stuck_steps([_step("2026-12-23T04:00:00Z", line), _step("2026-12-23T05:00:00Z", line)])
+    assert len(out) == 1 and "SERVICE_GRANTS failed the same way (reason=needs_a_person)" in out[0]
+
+
 def test_sandbox_sync_and_consult_export_are_watched_too() -> None:
     """Round 2, q2: the other two never-fail post-run steps. A sandbox retry line counts as the step's next line."""
     lines = [_step("2026-12-02T09:00:00Z", "SANDBOX_SYNC failed reason=no_verdict rc=137"),

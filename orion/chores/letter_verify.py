@@ -1,0 +1,343 @@
+"""Pure decisions for the live check of a merged letter fix. No Redis, HTTP, SQL, docker or clock.
+
+When a pull request from a daily letter (orion/chores/letter_chore.py) merges, Prime may take on one turn that looks at the
+running system and says whether the fix works: concern ``letter_verify:<letter date>:pr<number>:a<attempt>``. A no is a
+no, and ends it. The turn ends in one of three lines, and "it works" counts only with a reference Hub can look up.
+
+A fix that is not running yet is tried again: twice more, six hours apart, within two days of the merge. After that it
+waits for a deploy, up to 14 days from the merge. Each deploy of a service the fix touches allows one more try, two at most.
+
+``state_of`` works the whole state out from the stored ``letter_chore`` rows, so a lost Redis string loses no answer.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from datetime import datetime, timedelta, timezone
+from typing import Any, Iterable, Mapping, Optional
+from uuid import NAMESPACE_URL, uuid5
+
+from orion.chores.letter_chore import VERIFY_PREFIX as PREFIX
+from orion.chores.letter_chore import VERIFY_SOURCE as SOURCE
+from orion.chores.letter_chore import VERIFY_VERDICTS as VERDICTS
+from orion.chores.letter_chore import _day, concern_id_for as fix_concern_id
+from orion.chores.turn import dropped_without_take_on, merged_when
+from orion.prime.state import CONCERN_TEXT_CAP, PrimeConcernV1
+from orion.schemas.intention import INTENTION_CARRY_TAG, intention_correlation_id, intention_run_id
+
+ROUTE = "letter_verify_chat"
+HORIZON_SEC = 24 * 3600
+TIMEOUT_SEC = 3600
+RETRY = timedelta(hours=6)
+RETRY_ATTEMPTS = 3
+RETRY_WINDOW = timedelta(hours=48)
+EXPIRES = timedelta(days=14)
+# A turn taken on just before the 14 days end may still answer.
+RUNNING_GRACE = timedelta(days=2)
+MAX_REARMS = 2
+MAX_ATTEMPTS = RETRY_ATTEMPTS + MAX_REARMS
+QUERY_CAP = 400  # the harness keeps 500 characters of a command (reading_receipts), and this one also holds psql's own
+
+_REF = re.compile(r"letter_verify:(\d{4}-\d{2}-\d{2}):pr([1-9]\d{0,8}):a([1-9])")
+_ENDINGS = (("verified_fixed", re.compile(r"^FIXED_CONFIRMED:\s*(\S.*)$")),
+            ("not_deployed", re.compile(r"^NOT_DEPLOYED:\s*(\S.*)$")),
+            ("still_broken", re.compile(r"^STILL_BROKEN:\s*(\S.*)$")))
+_EVIDENCE = re.compile(r"^EVIDENCE:\s*(\S.*)$")
+_ID_REF = re.compile(r"(act|experience|corr):(\S{6,200})")
+
+
+# --- the concern --------------------------------------------------------------------------------
+
+
+def event_ref(day: str, pr: int, attempt: int) -> str:
+    return f"{PREFIX}{day}:pr{int(pr)}:a{int(attempt)}"
+
+
+def parse_ref(ref: Optional[str]) -> Optional[tuple[str, int, int]]:
+    """(letter date, pull request, attempt), or None when it is not a check's reference."""
+    found = _REF.fullmatch(ref or "")
+    if found is None or _day(found.group(1)) is None or int(found.group(3)) > MAX_ATTEMPTS:
+        return None
+    return found.group(1), int(found.group(2)), int(found.group(3))
+
+
+def concern_id_for(day: str, pr: int, attempt: int) -> str:
+    return hashlib.sha256(event_ref(day, pr, attempt).encode()).hexdigest()[:16]
+
+
+def concern_text(day: str, pr: int) -> str:
+    return (f"PR #{int(pr)}, my fix from the daily letter of {day}, is merged. Taking this on means looking at the running "
+            "system and telling Juniper in chat whether it works. Prime chooses; a no is a no.")[:CONCERN_TEXT_CAP]
+
+
+def concern_for(ref: str, now: datetime) -> PrimeConcernV1:
+    day, pr, attempt = parse_ref(ref) or ("", 0, 0)
+    return PrimeConcernV1(concern_id=concern_id_for(day, pr, attempt), text=concern_text(day, pr), event_ref=ref,
+                          opened_at=now, last_evidence_at=now)
+
+
+def decide(status: Any, *, letter_open: bool, known_ids: Iterable[str]) -> Optional[str]:
+    """The check to offer, or None. Any answer that is not a clean read offers nothing."""
+    if letter_open or not isinstance(status, dict):
+        return None
+    ref = status.get("verify")
+    parts = parse_ref(ref) if isinstance(ref, str) else None
+    return ref if parts is not None and concern_id_for(*parts) not in set(known_ids) else None
+
+
+def refusal_from_answer(state: Any, intentions: Any, answer: Any) -> Optional[str]:
+    """The check a seated concern named, when this answer drops it without taking it on. That is a no."""
+    return next((ref for c in dropped_without_take_on(state, intentions, answer)
+                 if parse_ref(ref := getattr(c, "event_ref", None)) is not None), None)
+
+
+# --- the state, from the stored rows ------------------------------------------------------------
+
+
+def _when(value: Any) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    return merged_when(value) if isinstance(value, str) else None
+
+
+def state_of(rows: Iterable[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
+    """The check of one letter's fix, from that letter's rows oldest first. None until its pull request is merged.
+
+    ``status``: pending (offer ``attempt`` from ``next_offer_at``), offered, taken, waiting_deploy, or how it ended.
+    """
+    rows = list(rows)
+    done = next((r for r in rows if r.get("verdict") == "done"), None)
+    merged_at = _when((done or {}).get("merged_at"))
+    if done is None or merged_at is None:
+        return None
+    st: dict[str, Any] = {"status": "pending", "attempt": 1, "next_offer_at": merged_at, "merged_at": merged_at,
+                          "sha": done.get("merge_commit_sha") or "", "pr_url": done.get("pr_url") or "",
+                          "pr": int(done.get("pr_number") or 0), "rearms": 0, "taken_at": None, "summary": "", "evidence": ""}
+    for row in rows:
+        verdict = row.get("verdict")
+        if verdict not in VERDICTS:
+            continue
+        attempt, at = int(row.get("attempt") or st["attempt"]), _when(row.get("occurred_at")) or merged_at
+        if attempt < st["attempt"]:
+            continue  # a late row of an earlier attempt says nothing about this one
+        if attempt > st["attempt"] and st["status"] == "waiting_deploy":
+            st["rearms"] += 1
+        st["attempt"] = attempt
+        if verdict == "verify_offered":
+            if st["status"] in ("pending", "waiting_deploy"):
+                st["status"] = "offered"
+        elif verdict == "verify_taken":
+            if st["status"] in ("pending", "offered", "waiting_deploy"):
+                st.update(status="taken", taken_at=at)
+        elif verdict == "not_deployed":
+            st.update(summary=row.get("reason") or "")
+            if attempt < RETRY_ATTEMPTS and at + RETRY < merged_at + RETRY_WINDOW:
+                st.update(status="pending", attempt=attempt + 1, next_offer_at=at + RETRY)
+            else:
+                st.update(status="waiting_deploy", next_offer_at=None)
+            st["not_deployed_attempt"] = attempt
+        else:
+            st.update(status=verdict, summary=row.get("reason") or "", evidence=row.get("evidence") or "")
+    return st
+
+
+def is_over(st: Mapping[str, Any], now: datetime) -> bool:
+    """The 14 days are gone and nothing confirmed the fix. A turn that is running gets two days more."""
+    limit = st["merged_at"] + EXPIRES + (RUNNING_GRACE if st["status"] == "taken" else timedelta(0))
+    return st["status"] in ("pending", "offered", "taken", "waiting_deploy") and now >= limit
+
+
+def due(st: Mapping[str, Any], now: datetime) -> bool:
+    return st["status"] == "pending" and st["next_offer_at"] is not None and now >= st["next_offer_at"] and not is_over(st, now)
+
+
+def rearmed(st: Mapping[str, Any], *, deployed: bool, now: datetime) -> Optional[int]:
+    """The next attempt when a deploy allows one, else None."""
+    if st["status"] != "waiting_deploy" or not deployed or st["rearms"] >= MAX_REARMS or is_over(st, now):
+        return None
+    return int(st["attempt"]) + 1
+
+
+def deployed_since(builds: Iterable[tuple[str, datetime, datetime]], services: Iterable[str], *, merged_at: datetime,
+                   tried_at: Optional[datetime]) -> bool:
+    """A touched service runs an image built after the merge, in a container made after the last try began.
+
+    ``builds``: (service, image built, container created). A restart changes neither, so it does not count. A container
+    the last try could already see does not count twice."""
+    wanted = set(services)
+    return any(name in wanted and built > merged_at and (tried_at is None or created > tried_at)
+               for name, built, created in builds)
+
+
+# --- the turn -----------------------------------------------------------------------------------
+
+
+def start_correlation_id(pr: int, attempt: int) -> str:
+    """Its own id: the delivery check looks for the findings by the order's id, and must not find this instead."""
+    return str(uuid5(NAMESPACE_URL, f"letter-verify-start:{int(pr)}:a{int(attempt)}"))
+
+
+def start_notice(day: str, pr: int, attempt: int) -> str:
+    again = "" if attempt == 1 else f" This is try {attempt}."
+    return (f"From Hub: Orion took on a live check of PR #{pr} (a fix from the daily letter of {day}), which is merged.{again} "
+            "What they find comes into this chat.")
+
+
+def carry_instructions(day: str, pr: int, attempt: int, *, why: str, pr_url: str, title: str, sha: str,
+                       merged_at: str) -> str:
+    why_s = " ".join(str(why or "").split()) or "(no why)"
+    return (
+        f"You took this on: PR #{pr}, your fix from the daily letter of {day}, is merged. Find out whether it works on the "
+        "running system.\n"
+        f"Why you took it on: {why_s}\n\n"
+        f"The pull request: {pr_url}\nTitle: {' '.join(title.split()) or '(not read)'}\n"
+        f"Merge commit: {sha or '(not read)'}, merged at {merged_at}. This is try {attempt}.\n\n"
+        "1. Read what the pull request changed, and what should be different in the running system because of it.\n"
+        "2. Look at the running system: a row, an act, an experience or a turn made AFTER the merge that shows the new "
+        "behavior, or the old one. Code, a passing test or a merged branch is not proof. An empty result is not proof.\n"
+        "3. A merge is not a deploy. If the running services do not have the change yet, say NOT_DEPLOYED.\n"
+        "Change nothing: no deploy, no restart, no new pull request. If it is still broken, say so; Juniper decides what is next.\n\n"
+        "Your reply is posted in Juniper's Hub chat. Write to her: what you looked at, what you saw, and what it means.\n\n"
+        "The last line of your reply is exactly one of:\n"
+        "FIXED_CONFIRMED: <one line, technical>\n"
+        "NOT_DEPLOYED: <one line>\n"
+        "STILL_BROKEN: <one line, technical>\n\n"
+        "FIXED_CONFIRMED needs this line directly above it, with ONE reference:\n"
+        "EVIDENCE: act:<act id> | experience:<event id> | corr:<correlation id> | dig <arguments> | sql <query>\n"
+        "Hub checks it. An id must be from after the merge, must not be this check's own, and must appear in a dig or a "
+        "psql \"$ORION_CURIOSITY_PG_DSN\" command you ran yourself in this turn. For dig and sql, repeat the arguments or "
+        f"the query exactly as you ran it (under {QUERY_CAP} characters), as the only command of its Bash call: no pipe, "
+        "no redirect, not in the background. Without that, the check ends unclear.\n\n"
+        "Only when it is confirmed: if your own graph orion_worldview holds an open :Prior about this bug, add the evidence "
+        f"to it and close it (status 'refuted', or 'retired_unresolvable'), naming PR #{pr}. Use 'revised' only when a "
+        "related question should stay open. The connection is in $ORION_CURIOSITY_GRAPH_HOST, _PORT, _USER and _PASSWORD "
+        "(redis-cli, GRAPH.QUERY). No such prior is a normal answer."
+    )
+
+
+# --- the evidence gate --------------------------------------------------------------------------
+
+
+def read_reply(text: str) -> dict[str, Any]:
+    """Only the last non-empty line counts, and the evidence only directly above it."""
+    lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
+    for kind, pattern in _ENDINGS:
+        found = pattern.match(lines[-1]) if lines else None
+        if found:
+            above = _EVIDENCE.match(lines[-2]) if len(lines) > 1 else None
+            return {"kind": kind, "reason": " ".join(found.group(1).split()),
+                    "evidence": " ".join(above.group(1).split()) if above else ""}
+    return {"kind": "verify_unclear", "evidence": "",
+            "reason": "the reply did not end with FIXED_CONFIRMED, NOT_DEPLOYED or STILL_BROKEN"}
+
+
+def evidence_id(ref: str) -> Optional[tuple[str, str]]:
+    """("act" | "experience" | "corr", id), or None."""
+    found = _ID_REF.fullmatch(ref or "")
+    return (found.group(1), found.group(2)) if found else None
+
+
+def _command_args(url: Any) -> tuple[str, Any]:
+    """What one stored command asked: ("dig", its arguments), ("sql", its one query), or ("", None)."""
+    from orion.dig.invocation import is_direct_dig_argv, shell_tokens
+
+    argv = shell_tokens(str(url or "")) or []
+    if is_direct_dig_argv(argv):
+        return "dig", argv[argv.index("orion.dig") + 1:]
+    if argv and argv[0].rsplit("/", 1)[-1] == "psql":
+        queries = [argv[i + 1] for i, tok in enumerate(argv[:-1])
+                   if tok == "--command" or (tok.startswith("-") and not tok.startswith("--") and tok.endswith("c"))]
+        if len(queries) == 1:
+            return "sql", " ".join(queries[0].split()).rstrip("; ")
+    return "", None
+
+
+def command_receipt(ref: str, receipts: Iterable[Any]) -> Optional[int]:
+    """How much output the named dig or query gave in this turn, or None when no receipt of it can carry a verdict.
+
+    ``result_chars`` is there only when the command was the whole Bash call and the turn's own."""
+    from orion.dig.invocation import shell_tokens
+
+    kind, _, rest = (ref or "").partition(" ")
+    if kind not in ("dig", "sql") or not rest.strip():
+        return None
+    wanted: Any = (shell_tokens(rest) or []) if kind == "dig" else " ".join(rest.split()).rstrip("; ")
+    if not wanted:
+        return None
+    for row in receipts:
+        if not isinstance(row, Mapping):
+            continue
+        chars = row.get("result_chars")
+        if type(chars) is not int or chars < 1 or row.get("result_error_lines"):
+            continue
+        if _command_args(row.get("url")) == (kind, wanted):
+            return chars
+    return None
+
+
+def looked_up(ident: str, receipts: Iterable[Any]) -> bool:
+    """The id appears, whole, in a command this turn ran."""
+    whole = re.compile(rf"(?<![\w:.-]){re.escape(ident)}(?![\w:.-])")
+    return any(isinstance(row, Mapping) and whole.search(str(row.get("url") or "")) for row in receipts)
+
+
+def chain_ids(day: str, pr: int) -> set[str]:
+    """Every id of the fix and of its checks. None of them can be proof that the fix works."""
+    concerns = [fix_concern_id(day), *(concern_id_for(day, pr, k) for k in range(1, MAX_ATTEMPTS + 1))]
+    return {x for cid in concerns for x in (cid, intention_run_id(cid), intention_correlation_id(cid))}
+
+
+def workflow_of(concern_id: str) -> str:
+    return f"{INTENTION_CARRY_TAG}:{concern_id}"
+
+
+def id_refusal(ident: str, row: Optional[Mapping[str, Any]], *, merged_at: datetime, receipts: Iterable[Any],
+               chain: Iterable[str]) -> Optional[str]:
+    """Why a stored row cannot be the evidence, or None. ``row``: its time ``at`` and every id it carries, ``text``."""
+    if row is None:
+        return "the evidence id is not stored anywhere"
+    at = _when(row.get("at"))
+    if at is None or at <= merged_at:
+        return "the evidence is from before the merge"
+    if not looked_up(ident, receipts):
+        return "the evidence id is in no command this turn ran"
+    text = f"{ident} {row.get('text') or ''}"
+    if any(own in text for own in chain):
+        return "the evidence is this check's own record"
+    return None
+
+
+# --- the verdict --------------------------------------------------------------------------------
+
+_WORDS = {"verified_fixed": "verified fixed", "still_broken": "still broken", "verify_unclear": "unclear",
+          "verify_never_ran": "never ran"}
+
+
+def delivery_detail(kind: str, reason: str, *, attempt: int) -> str:
+    """Hub's answer, and the note on Prime's act. Each verdict starts with its own words."""
+    head = f"not deployed (attempt {attempt})" if kind == "not_deployed" else _WORDS.get(kind, "unclear")
+    return f"{head}: {reason or 'no reason given'}"
+
+
+def close_from_detail(detail: Optional[str]) -> dict[str, Any]:
+    """How Prime's act closes. A clear yes or a clear no about the running system produced something."""
+    good = str(detail or "").startswith(("verified fixed: ", "still broken: "))
+    return {"outcome": "carried" if good else "not_carried", "produced": good}
+
+
+def focus_question(pr: int, summary: str) -> str:
+    return f"PR #{pr} is confirmed fixed on the running system: {summary} Does anything you believed because of the old bug need another look?"
+
+
+def focus_why(day: str, evidence: str) -> str:
+    return f"The live check of the fix from the daily letter of {day} confirmed it. Evidence: {evidence}"
+
+
+__all__ = [
+    "HORIZON_SEC", "MAX_ATTEMPTS", "MAX_REARMS", "PREFIX", "ROUTE", "SOURCE", "TIMEOUT_SEC", "VERDICTS", "carry_instructions",
+    "chain_ids", "close_from_detail", "command_receipt", "concern_for", "concern_id_for", "decide", "delivery_detail",
+    "deployed_since", "due", "event_ref", "evidence_id", "focus_question", "focus_why", "id_refusal", "is_over", "looked_up",
+    "parse_ref", "read_reply", "rearmed", "refusal_from_answer", "start_correlation_id", "start_notice", "state_of",
+    "workflow_of",
+]

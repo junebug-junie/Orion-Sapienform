@@ -30,12 +30,19 @@ CHECK_SEC = 900
 PROGRESS_KEY = "orion:chores:letter:progress"
 # A letter may be offered this many days after its own day: 48 hours, on Denver days. Never today's.
 OFFER_DAYS = 2
-KEEP_DAYS = 30
+KEEP_DAYS = 60  # letters remembered: a pull request may wait weeks for its merge, and is then checked for up to 14 days
 CARRY_FORWARD_CAP = 4000
 REASON_CAP = 300
 NOW_ITEMS = 3
 
-VERDICTS = ("offered", "refused", "taken", "review", "nothing_to_fix", "blocked", "unclear", "never_ran")
+VERDICTS = ("offered", "refused", "taken", "review", "nothing_to_fix", "blocked", "unclear", "never_ran", "done")
+# The check after the merge (orion/chores/letter_verify.py): the same kind of row, never the letter's own state. Each one
+# but the last belongs to one attempt, and its id says which.
+VERIFY_PREFIX = "letter_verify:"
+VERIFY_SOURCE = "letter_verify"
+VERIFY_VERDICTS = ("verify_offered", "verify_refused", "verify_taken", "verified_fixed", "still_broken", "not_deployed",
+                   "verify_unclear", "verify_never_ran", "unverified_expired")
+SOURCES = (SOURCE, VERIFY_SOURCE)
 # An answer Hub did not store is sent again this many days after the letter may no longer be offered. A letter offered on
 # its last day can be taken on a day later, and its run ends a day after that.
 ANSWER_DAYS = 3
@@ -52,6 +59,16 @@ _LABELS = {
     "blocked": "was blocked on a fix from the daily letter of {day}",
     "unclear": "a fix from the daily letter of {day} ended unclear",
     "never_ran": "a fix from the daily letter of {day} never ran",
+    "done": "a fix from the daily letter of {day} was merged",
+    "verify_offered": "offered a live check of the merged fix from the daily letter of {day}",
+    "verify_refused": "said no to a live check of the merged fix from the daily letter of {day}",
+    "verify_taken": "took on a live check of the merged fix from the daily letter of {day}",
+    "verified_fixed": "checked the running system: the fix from the daily letter of {day} works",
+    "still_broken": "checked the running system: the fix from the daily letter of {day} did not fix it",
+    "not_deployed": "the merged fix from the daily letter of {day} is not running yet",
+    "verify_unclear": "a live check of the fix from the daily letter of {day} ended unclear",
+    "verify_never_ran": "a live check of the fix from the daily letter of {day} never ran",
+    "unverified_expired": "the fix from the daily letter of {day} was never confirmed on the running system",
 }
 
 _BLOCKED = re.compile(r"^BLOCKED:\s*(\S.*)$")
@@ -96,10 +113,10 @@ def concern_for(day: str, now: datetime) -> PrimeConcernV1:
 
 
 def letter_is_open(state: Any, intentions: Any) -> bool:
-    """Prime holds one, has one waiting, or has one running: at most one of its slots at a time."""
+    """Prime holds a fix or a check of one, has one waiting, or has one running: the two share one slot."""
     held = list(getattr(state, "concerns", None) or []) + list(getattr(state, "waiting", None) or [])
-    return (any((getattr(c, "event_ref", None) or "").startswith(PREFIX) for c in held)
-            or any(getattr(op, "source", None) == SOURCE for op in (getattr(intentions, "open", None) or [])))
+    return (any((getattr(c, "event_ref", None) or "").startswith((PREFIX, VERIFY_PREFIX)) for c in held)
+            or any(getattr(op, "source", None) in SOURCES for op in (getattr(intentions, "open", None) or [])))
 
 
 def offer_window(now: datetime) -> tuple[date, date]:
@@ -165,6 +182,10 @@ def refusal_from_answer(state: Any, intentions: Any, answer: Any) -> Optional[st
 _DAY_LISTS = ("offered_days", "refused_days", "taken_days")
 _CARD_TEXT = {"act_id": 200, "run_id": 80, "correlation_id": 200, "pr": 500, "reason": REASON_CAP, "now_shown_id": 200}
 
+# The check's own small facts: the chat it reports to, the attempt whose start was announced, whether Curiosity was told.
+_VERIFY_TEXT = {"title": 200, "route_target": 200, "rearm_at": 40}
+_VERIFY_COUNTS = ("start_notified_attempt", "curiosity_notified", "rearm_attempt")
+
 
 def empty_progress() -> dict[str, Any]:
     return {**{key: [] for key in _DAY_LISTS}, "letters": {}}
@@ -198,6 +219,14 @@ def progress_from_raw(raw: Any) -> dict[str, Any]:
                 card[name] = [str(x)[:400] for x in value[name]][:NOW_ITEMS]
         if value.get("now_closed") is True:
             card["now_closed"] = True
+        check = value.get("verify")
+        if isinstance(check, dict):
+            # Only what no stored row says. The state of the check is worked out from the rows (letter_verify.state_of).
+            kept_check: dict[str, Any] = {k: check[k][:cap] for k, cap in _VERIFY_TEXT.items() if isinstance(check.get(k), str)}
+            kept_check.update({k: check[k] for k in _VERIFY_COUNTS if type(check.get(k)) is int})
+            if isinstance(check.get("services"), list):
+                kept_check["services"] = [str(s)[:80] for s in check["services"]][:100]
+            card["verify"] = kept_check
         kept[day] = card
     base["letters"] = dict(sorted(kept.items())[-KEEP_DAYS:])
     return base
@@ -219,8 +248,8 @@ def note(progress: dict[str, Any], day: str, *, verdict: Optional[str] = None, *
         nxt[key] = [*nxt[key], day]
     card = card_of(nxt, day)
     card.update({k: v for k, v in facts.items() if v is not None})
-    # A late or repeated early moment never takes an ended letter back.
-    if verdict and not (verdict in ("offered", "taken") and VERDICTS.index(card.get("state", "offered")) > VERDICTS.index(verdict)):
+    # A late or repeated early moment never takes an ended letter back, and nothing takes back a merge.
+    if verdict and card.get("state") != "done" and not (verdict in ("offered", "taken") and VERDICTS.index(card.get("state", "offered")) > VERDICTS.index(verdict)):
         card["state"] = verdict
     nxt["letters"] = {**nxt["letters"], day: card}
     return progress_from_raw(json.dumps(nxt))
@@ -229,16 +258,20 @@ def note(progress: dict[str, Any], day: str, *, verdict: Optional[str] = None, *
 # --- the experience row -------------------------------------------------------------------------
 
 
-def event_id(day: str, verdict: str) -> str:
-    return f"{EVENT_PREFIX}{day}:{verdict}"
+def event_id(day: str, verdict: str, attempt: Optional[int] = None) -> str:
+    """One row a verdict, and one an attempt for a check: a later attempt may end the same way."""
+    tail = f":a{int(attempt)}" if attempt and verdict in VERIFY_VERDICTS else ""
+    return f"{EVENT_PREFIX}{day}:{verdict}{tail}"
 
 
 def label(verdict: str, day: str) -> str:
     return _LABELS[verdict].format(day=day)
 
 
-_PAYLOAD_TEXT = {"concern_id": 64, "act_id": 200, "run_id": 80, "pr_url": 500, "reason": REASON_CAP}
-_PAYLOAD_COUNTS = ("note_md_chars", "carry_forward_chars", "letter_parts", "letter_parts_read")
+_PAYLOAD_TEXT = {"concern_id": 64, "act_id": 200, "run_id": 80, "pr_url": 500, "reason": REASON_CAP, "merged_at": 40,
+                 "merge_commit_sha": 64, "evidence": 600}
+_PAYLOAD_COUNTS = ("note_md_chars", "carry_forward_chars", "letter_parts", "letter_parts_read", "attempt", "pr_number",
+                   "result_chars")
 
 
 def payload(*, day: str, verdict: str, facts: Mapping[str, Any]) -> dict[str, Any]:
@@ -249,6 +282,12 @@ def payload(*, day: str, verdict: str, facts: Mapping[str, Any]) -> dict[str, An
     if isinstance(facts.get("seated"), bool):
         body["seated"] = facts["seated"]
     return body
+
+
+def settled_kind(card: Mapping[str, Any]) -> Optional[str]:
+    """How a delivered letter ended, or None. A merged one was delivered as a pull request."""
+    state = card.get("state")
+    return "review" if state == "done" else state if state in DELIVERED else None
 
 
 # --- the turn -----------------------------------------------------------------------------------
@@ -390,9 +429,11 @@ def never_ran_reason(events: Iterable[Mapping[str, Any]]) -> Optional[str]:
 
 __all__ = [
     "CARRY_FORWARD_CAP", "CHECK_SEC", "DELIVERED", "EVENT_PREFIX", "HORIZON_SEC", "NOW_ITEMS", "PREFIX", "PROGRESS_KEY",
-    "ROUTE", "SOURCE", "SUBJECT_REF", "TIMEOUT_SEC", "VERDICTS", "card_of", "carry_instructions", "cited",
+    "ROUTE", "SOURCE", "SOURCES", "SUBJECT_REF", "TIMEOUT_SEC", "VERDICTS", "VERIFY_PREFIX", "VERIFY_SOURCE",
+    "VERIFY_VERDICTS", "card_of", "carry_instructions", "cited",
     "close_from_detail", "concern_for", "concern_id_for", "decide", "delivery_detail", "dig_command", "dump_progress",
     "empty_progress", "event_id", "event_ref", "in_offer_window", "judge", "label", "letter_day", "letter_is_open",
     "never_ran_reason", "note", "now_block", "offer_window", "part_lengths", "parts_read", "payload", "placed",
-    "progress_from_raw", "read_reply", "refusal_from_answer", "unstored_offer", "worth_storing",
+    "progress_from_raw", "read_reply", "refusal_from_answer", "settled_kind", "unstored_offer",
+    "worth_storing",
 ]

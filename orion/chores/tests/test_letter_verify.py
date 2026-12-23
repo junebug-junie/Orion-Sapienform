@@ -1,0 +1,168 @@
+"""The live check of a merged letter fix: its reference, its state from the stored rows, and what may count as proof."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from orion.chores import letter_chore as lc
+from orion.chores import letter_verify as lv
+from orion.prime.intention_sources import letter_verify as adapter
+
+DAY, PR = "2026-12-21", 5802
+MERGED = datetime(2026, 12, 23, 12, 0, tzinfo=timezone.utc)
+H = timedelta(hours=1)
+DONE = {"verdict": "done", "merged_at": MERGED.isoformat(), "merge_commit_sha": "abc123", "pr_number": PR,
+        "pr_url": f"https://github.com/o/r/pull/{PR}", "occurred_at": MERGED}
+
+
+def row(verdict, attempt, hours, **more):
+    return {"verdict": verdict, "attempt": attempt, "occurred_at": MERGED + hours * H, **more}
+
+
+def test_a_reference_reads_back_and_anything_else_is_none():
+    assert lv.parse_ref(lv.event_ref(DAY, PR, 3)) == (DAY, PR, 3)
+    for bad in (None, "", f"letter_fix:{DAY}", "letter_verify:2026-13-40:pr1:a1", f"letter_verify:{DAY}:pr1:a6",
+                f"letter_verify:{DAY}:pr0:a1", f"letter_verify:{DAY}:pr1:a1 "):
+        assert lv.parse_ref(bad) is None
+    assert lc.letter_day(lv.event_ref(DAY, PR, 1)) is None
+
+
+def test_no_check_before_the_merge_and_one_at_once_after_it():
+    assert lv.state_of([{"verdict": "review"}]) is None
+    st = lv.state_of([DONE])
+    assert (st["status"], st["attempt"], st["pr"]) == ("pending", 1, PR) and lv.due(st, MERGED)
+
+
+def test_not_deployed_is_tried_three_times_then_waits_for_a_deploy():
+    rows = [DONE, row("verify_offered", 1, 0), row("verify_taken", 1, 0), row("not_deployed", 1, 1)]
+    st = lv.state_of(rows)
+    assert (st["status"], st["attempt"]) == ("pending", 2)
+    assert not lv.due(st, MERGED + 6.9 * H) and lv.due(st, MERGED + 7 * H)
+    rows += [row("not_deployed", 2, 8), row("not_deployed", 3, 15)]
+    st = lv.state_of(rows)
+    assert (st["status"], st["attempt"]) == ("waiting_deploy", 3) and not lv.due(st, MERGED + 40 * H)
+
+
+def test_a_retry_never_starts_later_than_two_days_after_the_merge():
+    assert lv.state_of([DONE, row("not_deployed", 1, 41)])["status"] == "pending"
+    assert lv.state_of([DONE, row("not_deployed", 1, 42)])["status"] == "waiting_deploy"
+
+
+def test_a_deploy_allows_one_more_try_two_at_most():
+    rows = [DONE, *(row("not_deployed", k, 7 * k) for k in (1, 2, 3))]
+    for attempt in (4, 5):
+        st = lv.state_of(rows)
+        assert lv.rearmed(st, deployed=False, now=MERGED + 30 * H) is None
+        assert lv.rearmed(st, deployed=True, now=MERGED + 30 * H) == attempt
+        rows += [row("verify_offered", attempt, 10 * attempt), row("not_deployed", attempt, 10 * attempt + 1)]
+    st = lv.state_of(rows)
+    assert st["rearms"] == 2 and lv.rearmed(st, deployed=True, now=MERGED + 60 * H) is None
+
+
+def test_fourteen_days_end_it_and_a_running_turn_gets_two_more():
+    late = MERGED + timedelta(days=14)
+    waiting = lv.state_of([DONE, row("not_deployed", 3, 20)])
+    assert lv.is_over(waiting, late) and not lv.is_over(waiting, late - H) and lv.rearmed(waiting, deployed=True, now=late) is None
+    running = lv.state_of([DONE, row("verify_taken", 1, 1)])
+    assert not lv.is_over(running, late) and lv.is_over(running, late + timedelta(days=2))
+    assert not lv.is_over(lv.state_of([DONE, row("still_broken", 1, 1)]), late)
+
+
+@pytest.mark.parametrize("built,created,tried,ok", [
+    (1, 1, None, True), (-1, 1, None, False),  # an image from before the merge
+    (1, 3, 2, True), (1, 1, 2, False)])        # the last try could already see this container
+def test_only_a_new_build_in_a_new_container_is_a_deploy(built, created, tried, ok):
+    builds = [("orion-hub", MERGED + built * H, MERGED + created * H)]
+    tried_at = None if tried is None else MERGED + tried * H
+    assert lv.deployed_since(builds, ["orion-hub"], merged_at=MERGED, tried_at=tried_at) is ok
+    assert not lv.deployed_since(builds, ["orion-mind"], merged_at=MERGED, tried_at=tried_at)
+
+
+@pytest.mark.parametrize("verdict", ["verify_refused", "verified_fixed", "still_broken", "verify_unclear", "verify_never_ran",
+                                     "unverified_expired"])
+def test_an_ended_check_is_not_offered_again(verdict):
+    st = lv.state_of([DONE, row(verdict, 1, 1)])
+    assert st["status"] == verdict and not lv.due(st, MERGED + 9 * H)
+    assert lv.state_of([DONE, row(verdict, 1, 1), row("verify_offered", 1, 2)])["status"] == verdict
+
+
+def test_only_the_last_line_is_the_verdict_and_the_evidence_sits_right_above_it():
+    good = lv.read_reply("I looked.\nEVIDENCE: act:act_123456\nFIXED_CONFIRMED: the gate holds")
+    assert good == {"kind": "verified_fixed", "reason": "the gate holds", "evidence": "act:act_123456"}
+    assert lv.read_reply("EVIDENCE: act:act_123456\nmore\nFIXED_CONFIRMED: ok")["evidence"] == ""
+    assert lv.read_reply("NOT_DEPLOYED: old image")["kind"] == "not_deployed"
+    assert lv.read_reply("STILL_BROKEN: same error\nThanks")["kind"] == "verify_unclear"
+    assert lv.read_reply("")["kind"] == "verify_unclear"
+
+
+def receipt(url, chars=50, errors=0):
+    return {"url": url, "result_chars": chars, "result_error_lines": errors}
+
+
+def test_a_command_counts_only_as_it_was_run_alone_with_output():
+    psql = "psql '$ORION_CURIOSITY_PG_DSN' -Atc 'SELECT count(*) FROM t WHERE a > 1;'"
+    ref = "sql SELECT count(*)  FROM t WHERE a > 1"
+    assert lv.command_receipt(ref, [receipt(psql)]) == 50
+    assert lv.command_receipt("dig acts --last 5", [receipt("python -P -m orion.dig acts --last 5")]) == 50
+    for bad in (receipt(psql, None), receipt(psql, 0), receipt(psql, 50, 1), receipt(psql.replace("a > 1", "a > 2"))):
+        assert lv.command_receipt(ref, [bad]) is None
+    for placeholder in ("sql <query>", "dig <arguments>", "14 rows", "sql", ""):
+        assert lv.command_receipt(placeholder, [receipt(psql)]) is None
+
+
+def test_an_id_must_be_newer_than_the_merge_looked_up_and_not_the_checks_own():
+    ident, chain = "act_0123456789", lv.chain_ids(DAY, PR)
+    seen = [receipt(f"python -P -m orion.dig act {ident}")]
+    fresh = {"at": MERGED + H, "text": "prime make"}
+
+    def refusal(stored=fresh, receipts=seen):
+        return lv.id_refusal(ident, stored, merged_at=MERGED, receipts=receipts, chain=chain)
+
+    assert refusal() is None
+    assert "not stored" in refusal(None)
+    assert "before the merge" in refusal({**fresh, "at": MERGED})
+    assert "no command" in refusal(receipts=[receipt(f"python -P -m orion.dig act {ident}9")])
+    for attempt in (1, 5):
+        own = lv.concern_id_for(DAY, PR, attempt)
+        assert "own record" in refusal({**fresh, "text": f"durable_run:intention-{own}"})
+    assert "own record" in refusal({**fresh, "text": lc.concern_id_for(DAY)})
+
+
+def test_how_primes_act_closes():
+    for kind, produced in (("verified_fixed", True), ("still_broken", True), ("not_deployed", False), ("verify_unclear", False)):
+        assert lv.close_from_detail(lv.delivery_detail(kind, "x", attempt=2))["produced"] is produced
+    assert lv.delivery_detail("not_deployed", "old image", attempt=2) == "not deployed (attempt 2): old image"
+
+
+def test_a_fix_and_its_check_share_one_slot_and_a_known_check_is_not_offered():
+    ref = lv.event_ref(DAY, PR, 1)
+    concern = lv.concern_for(ref, MERGED)
+
+    class State:
+        concerns, waiting = [concern], []
+
+    assert lc.letter_is_open(State, None)
+    assert lv.decide({"verify": ref}, letter_open=False, known_ids=[]) == ref
+    assert lv.decide({"verify": ref}, letter_open=True, known_ids=[]) is None
+    assert lv.decide({"verify": ref}, letter_open=False, known_ids=[concern.concern_id]) is None
+    assert lv.decide({"verify": None}, letter_open=False, known_ids=[]) is None
+
+
+def test_the_order_asks_for_evidence_and_forbids_a_deploy():
+    ref = lv.event_ref(DAY, PR, 1)
+    src = adapter.adapt(ref, {"merged_at": MERGED, "pr_url": DONE["pr_url"], "title": "a gate", "sha": "abc", "route_target": "s1"},
+                        why="I want to know", now=MERGED)
+    assert (src.source, src.route, src.route_target) == ("letter_verify", "letter_verify_chat", "s1")
+    assert "EVIDENCE:" in src.prompt and "no deploy" in src.prompt and src.horizon_at == MERGED + 24 * H
+    assert isinstance(adapter.adapt(ref, None, why="x"), str)
+
+
+def test_the_stored_rows_keep_attempts_apart_and_a_merge_is_never_taken_back():
+    assert lc.event_id(DAY, "not_deployed", 1) != lc.event_id(DAY, "not_deployed", 2)
+    assert lc.event_id(DAY, "review", 2) == f"letter_chore:{DAY}:review"
+    progress = lc.note(lc.note(lc.empty_progress(), DAY, verdict="done"), DAY, verdict="review")
+    assert lc.settled_kind(lc.card_of(progress, DAY)) == "review" and lc.card_of(progress, DAY)["state"] == "done"
+    kept = lc.note(progress, DAY, verify={"route_target": "s1", "start_notified_attempt": 1, "junk": 1})
+    assert lc.card_of(kept, DAY)["verify"] == {"route_target": "s1", "start_notified_attempt": 1}

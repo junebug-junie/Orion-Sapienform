@@ -1,0 +1,39 @@
+# The service's whole suite. rest-mode-tests.yml used to run its worker tests; the service has no rest rule any more.
+name: orion-graph-compression tests
+
+on:
+  pull_request:
+    paths:
+      - "services/orion-graph-compression/**"
+      - "orion/schemas/graph_compression.py"
+      - ".github/workflows/orion-graph-compression-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/orion-graph-compression/**"
+      - "orion/schemas/graph_compression.py"
+      - ".github/workflows/orion-graph-compression-tests.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-graph-compression/requirements.txt
+      - run: python -m pip install -r services/orion-graph-compression/requirements.txt pytest pytest-asyncio
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-graph-compression/requirements.txt
+      - name: Service tests
+        working-directory: services/orion-graph-compression
+        run: PYTHONPATH=${{ github.workspace }}:. python -m pytest -q -p no:cacheprovider tests

@@ -16,7 +16,6 @@ on:
       - 'services/orion-actions/**'
       - 'services/orion-cortex-orch/app/workflow_runtime.py'
       - 'services/orion-cortex-orch/tests/test_rest_mode_workflow_notify.py'
-      - 'services/orion-graph-compression/**'
       - 'services/orion-memory-consolidation/**'
       - 'services/orion-thought/app/visual_chain_health_monitor.py'
       - 'services/orion-thought/tests/test_rest_mode.py'
@@ -75,13 +74,6 @@ jobs:
           /tmp/orion-cortex-orch/bin/python -m pip install -r services/orion-cortex-orch/requirements.txt pytest pytest-asyncio
           cd services/orion-cortex-orch
           PYTHONPATH=${{ github.workspace }}:. /tmp/orion-cortex-orch/bin/python -m pytest -q -p no:cacheprovider tests/test_rest_mode_workflow_notify.py
-      - name: orion-graph-compression
-        if: ${{ !cancelled() }}
-        run: |
-          python -m venv /tmp/orion-graph-compression
-          /tmp/orion-graph-compression/bin/python -m pip install -r services/orion-graph-compression/requirements.txt pytest pytest-asyncio
-          cd services/orion-graph-compression
-          PYTHONPATH=${{ github.workspace }}:. /tmp/orion-graph-compression/bin/python -m pytest -q -p no:cacheprovider tests/test_worker_degraded.py
       - name: orion-memory-consolidation
         if: ${{ !cancelled() }}
         run: |

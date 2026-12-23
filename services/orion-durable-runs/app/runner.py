@@ -789,8 +789,7 @@ class DurableRunner:
         stance. Raises when no reply came, and ``RpcPublishedToNobody`` when no worker got the request.
 
         It runs on the background cortex worker, not on the one that answers Juniper. ``llm_lane=chat`` only makes the
-        gateway keep ``llm_route``: a background llm_lane would send metacog_background instead
-        (services/orion-graph-compression/app/summarizer.py does the same)."""
+        gateway keep ``llm_route``: a background llm_lane would send metacog_background instead."""
         if self._bus is None:
             raise RpcPublishedToNobody("no bus: the request was not sent")
         request = CortexClientRequest(

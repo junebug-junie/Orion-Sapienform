@@ -11,16 +11,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
 import uuid
 from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
-from orion.memory.events.build import BUILDER_LANE, BUILDER_MODEL, BUILDER_PROFILE, CALL_OPTIONS, MAX_TOKENS, Ask, Reply, build_story, builder_sha, prompt_sha
+from orion.memory.events.build import BUILDER_LANE, BUILDER_MODEL, BUILDER_PROFILE, CALL_OPTIONS, MAX_TOKENS, OUTSIDE_OFFERED, Ask, Reply, build_story, builder_sha, prompt_sha
 from orion.memory.events.prompt import prompt_version
 from orion.memory.events.score import (
     RUNS_PER_STORY, StoryRuns, cause_difference, draft_difference, grouping_difference, judgement_items, recount_outside, score_run, scorer_sha, verdict)
-from orion.memory.events.store import N_HELD_OUT, N_TUNING, Draft, GoldStore, InputStore, Part, Refused, held_out_outcomes, now, permission, refuse_if_changed, write_private
+from orion.memory.events.store import FIRST_CAUSES, N_HELD_OUT, N_TUNING, Draft, GoldStore, InputStore, Part, Refused, held_out_outcomes, now, permission, refuse_if_changed, write_private
 from orion.schemas.memory_event import EventGraphV1
 
 REPO = Path(__file__).resolve().parents[3]
@@ -47,9 +48,19 @@ class UnreadableReply(ValueError):
 
 
 def seat_of(lane: Any) -> dict[str, Optional[str]]:
-    """Which model server the pool gave us, as the pool announces it."""
+    """Which model server the pool gave us, as the pool announces it, and what that server says it is running: the file it
+    loaded, and a hash of its own defaults and chat template. It does not report the file's size or hash, so another
+    file under the same name does not show."""
+    from orion.evals.leased_llm import LaneCallError
+
     grant = lane.lease.grant
-    return {"lane": lane.lane, "role": grant.role, "profile": grant.profile_name}
+    reply = lane.worker_read("GET", "/props")
+    if reply.status_code != 200:
+        raise LaneCallError(f"the model server did not say what it runs (http {reply.status_code})", reply.status_code)
+    says = reply.json()
+    running = {k: says.get(k) for k in ("default_generation_settings", "chat_template", "model_alias", "build_info")}
+    return {"lane": lane.lane, "role": grant.role, "profile": grant.profile_name, "file": _model_name(says.get("model_path")) or "no file named", "engine": str(says.get("build_info") or "no engine named"),
+            "running_sha": hashlib.sha256(json.dumps(running, sort_keys=True).encode("utf-8")).hexdigest()}
 
 
 def seat_config_sha() -> str:
@@ -61,6 +72,14 @@ def seat_config_sha() -> str:
     profile = yaml.safe_load((REPO / "config" / "llm_profiles.yaml").read_text(encoding="utf-8"))["profiles"][BUILDER_PROFILE]
     said = {k: v for k, v in profile.items() if k not in ("display_name", "notes")}
     return hashlib.sha256(json.dumps(said, sort_keys=True).encode("utf-8") + (REPO / profile["strata"]["defaults"]).read_bytes()).hexdigest()
+
+
+def tree_rev() -> str:
+    """The commit this code and those two files came from, so that a hash points at something that can be read."""
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    return git("rev-parse", "HEAD") + (" with changes" if git("status", "--porcelain", "--untracked-files=no") else "")
 
 
 def refuse_other_seat(seat: dict[str, Optional[str]]) -> None:
@@ -154,7 +173,7 @@ def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, seat: Opti
     same command, with the answers it already has."""
     if seat is not None:
         refuse_other_seat(seat)
-    sha = builder_sha()
+    sha, config_sha, tree = builder_sha(), seat_config_sha(), tree_rev()   # what cannot be read fails here, not after a build
     allowed = permission(inputs, gold, part, sha)
     ids = list(allowed["held_out"]) if part == "held_out" else list(allowed["tuning"])
     run_id = allowed["resume"]
@@ -177,7 +196,7 @@ def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, seat: Opti
                 continue
             built = build_story(story, ask, others=others)
             write_private(path, json.dumps({   # saved before anything is scored
-                "graph": built.graph.model_dump(mode="json"), "failed": built.failed, "seat": seat, "seat_config_sha": seat_config_sha(),
+                "graph": built.graph.model_dump(mode="json"), "failed": built.failed, "seat": seat, "seat_config_sha": config_sha, "tree": tree,
                 "conversations": [{"conversation_id": c.conversation_id, "outcome": c.outcome, "dropped": dict(c.dropped),
                                    "raw": c.raw, "models": c.models, "longest_prompt": c.longest_prompt,
                                    "longest_answer": c.longest_answer, "outside_offered": c.outside_offered,
@@ -191,19 +210,28 @@ def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, seat: Opti
 
 
 def built_stories(inputs: InputStore, gold: GoldStore, run_id: str, ids: Sequence[str]) -> list[tuple[Any, EventGraphV1]]:
-    """Stories with the events this builder made of them the first time. Never Juniper's version."""
-    return [(inputs.load(i), EventGraphV1.model_validate(json.loads(gold.run_path(run_id, i, 1).read_text(encoding="utf-8"))["graph"])) for i in ids]
+    """Stories with the events this builder made of them, never Juniper's version. Of the three runs it is the first one that
+    made an event and joined nothing from outside. After a join, code gives the event a new id and a title of its own, and the
+    builder must not be tested on refusing that. A story with no such run is left out."""
+    found = []
+    for story_id in ids:
+        for saved in _saved(gold, run_id, story_id):
+            if not saved["failed"] and saved["graph"]["events"] and not any(c["outside_joined"] for c in saved["conversations"]):
+                found.append((inputs.load(story_id), EventGraphV1.model_validate(saved["graph"])))
+                break
+    return found
 
 
 def other_stories(inputs: InputStore, gold: GoldStore, tuning_run: str) -> list[tuple[Any, EventGraphV1]]:
     found = built_stories(inputs, gold, tuning_run, _started(gold, tuning_run)["stories"])
-    if not any(graph.events for _, graph in found):
-        raise Refused("The builder made no event from the tuning stories, so there is nothing from another story to offer it.")
+    n = sum(len(graph.events) for _, graph in found)
+    if n < OUTSIDE_OFFERED:   # with fewer, a zero for mixed stories would mean little, and it would cost one of two tries
+        raise Refused(f"The tuning stories gave {n} usable event(s) to offer from other stories, and the held-out run needs {OUTSIDE_OFFERED}. Run tuning again, or improve the builder.")
     return found
 
 
 # What the record keeps of a result, and all that ``public_report`` gives away: counts, shares and model names.
-TOTALS = ("verdict", "models", "seats", "seat_config_shas", "rows", "shares", "by_story", "stories", "runs_each", "judgements", "pronouns_decided_by",
+TOTALS = ("verdict", "models", "seats", "seat_config_shas", "trees", "rows", "shares", "by_story", "stories", "runs_each", "judgements", "pronouns_decided_by",
           "answers_cut_off", "longest_prompt_tokens", "longest_answer_tokens", "answer_limit_tokens", "drafted_by",
           "outside_events_offered", "outside_events_joined_worst", "sentences_from_another_story_worst", "links_to_another_story_worst", "times_that_differ_worst", "left_out_details_kept_worst", "her_first_grouping_against_her_corrections",
           "drafts_against_her_corrections", "scorer_changed_since_the_run_began")
@@ -214,13 +242,18 @@ def public_report(gold: GoldStore, part: Part) -> dict[str, Any]:
     chat ids. The hashes let a reader check it against the private record, line by line."""
     ledger = gold.ledger()
     last = _newest(ledger, part)
+    mine = {x["run_id"]: x for x in ledger if x["what"] == "started" and x["part"] == part}
+    disagreed = {x["run_id"]: len(x["chats"]) for x in ledger if x["what"] == "counts_disagree" and x["run_id"] in mine}
+    if last is None and disagreed:
+        run_id, chats = list(disagreed.items())[-1]
+        return {"run_id": run_id, "part": part, "verdict": "NO_RESULT", "builder_sha": mine[run_id]["builder_sha"], "chats_where_the_two_counts_disagree": chats}
     if last is None:
         raise Refused(f"No {part.replace('_', '-')} run has finished yet, so there is nothing to report.")
     start = _started(gold, last["run_id"])
     return {"run_id": last["run_id"], "part": start["part"], "set_id": start["set_id"], "started_at": start["at"], "result_at": last["at"],
             **{k: start[k] for k in ("builder_sha", "prompt_sha", "prompt_version")}, "scorer_sha": last["scorer_sha"],
             **{k: last[k] for k in TOTALS}, "models": [_model_name(m) for m in last["models"]], "record_line_before_this_result": last["after"],
-            "about_the_drafts": DRAFTS_SHARE_A_FAMILY,
+            "about_the_drafts": DRAFTS_SHARE_A_FAMILY, "runs_where_the_two_counts_disagreed": len(disagreed),
             "held_out_runs_so_far": [r["verdict"] or "UNFINISHED" for r in held_out_outcomes(ledger)]}
 
 
@@ -258,7 +291,7 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
         refuse_if_changed(inputs, gold, next(e for e in gold.ledger() if e["what"] == "locked" and e["set_id"] == start["set_id"]))
     judgements = gold.judgements()
     stories, dropped, outcomes, models, steering, drafts, asked = [], Counter(), Counter(), set(), [], [], {}
-    seats, seat_configs, drafted_by, longest, offered = set(), set(), set(), Counter(), 0
+    seats, seat_configs, trees, drafted_by, longest, offered, disagree = set(), set(), set(), set(), Counter(), 0, []
     for story_id in start["stories"]:
         story, corrected = inputs.load(story_id), gold.gold(story_id)
         if corrected is None or not corrected.right:
@@ -269,17 +302,21 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
             chats = saved["conversations"]
             offered += sum(c["outside_offered"] for c in chats)
             for c in chats:
-                if c["with_outside"] and recount_outside(EventGraphV1.model_validate(c["with_outside"]), c["outside_details"], c["outside_link_ids"]) != (
-                        c["outside_joined"], c["outside_cited"], sum(c["outside_linked"].values())):
-                    raise Refused(f"{story_id}: two counts of what was taken from other stories disagree. That is a fault in the test, so there is no result.")
+                if c["with_outside"]:
+                    counts = {"builder": [c["outside_joined"], c["outside_cited"], sum(c["outside_linked"].values())],
+                              "scorer": list(recount_outside(EventGraphV1.model_validate(c["with_outside"]), c["outside_details"], c["outside_link_ids"]))}
+                    if counts["builder"] != counts["scorer"]:
+                        disagree.append({"story": story_id, "conversation": c["conversation_id"], **counts})
             runs.append(score_run(story, built, corrected.graph, failed=saved["failed"], judgements=judgements,
                                   outside_offered=sum(c["outside_offered"] for c in chats),
+                                  fewest_offered=min(c["outside_offered"] for c in chats),
                                   outside_joined=sum(c["outside_joined"] for c in chats),
                                   outside_cited=sum(c["outside_cited"] for c in chats),
                                   outside_linked=sum((Counter(c["outside_linked"]) for c in chats), Counter())))
             asked.update({i.key: i.kind for i in judgement_items(story, built, corrected.graph)})
             seats.add(" / ".join(str(v) for v in saved["seat"].values()) if saved["seat"] else "not recorded")
             seat_configs.add(saved["seat_config_sha"])
+            trees.add(saved["tree"])
             for c in saved["conversations"]:
                 longest |= Counter(prompt=c["longest_prompt"], answer=c["longest_answer"])   # the larger of each
                 dropped.update(c["dropped"])
@@ -290,14 +327,24 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
         if draft is not None:
             drafts.append((draft.graph, corrected.graph))
             drafted_by.add(_model_name(draft.model))
-        if blank is not None:   # with no draft there was nothing to steer her, and a small difference proves nothing
-            steering.append({"measured": True, **grouping_difference(blank.groups, corrected.graph), **cause_difference(
-                blank.groups, [(c.from_end, c.relation, c.to_end) for c in blank.causes], corrected.graph, draft.graph)} if draft else {"measured": False})
+        number = len(stories)
+        if blank is None:
+            if (plan := gold.plan(story_id)) and plan.group_first:
+                steering.append({"story": number, "first_look": "not taken", "measured": False})
+        else:   # with no draft there was nothing to steer her, and a small difference proves nothing
+            look = {"story": number, "first_look": "taken", "causes_before_the_draft": len(blank.causes), "room_for_causes": FIRST_CAUSES}
+            steering.append({**look, "measured": True, **grouping_difference(blank.groups, corrected.graph), **cause_difference(
+                blank.groups, [(c.from_end, c.relation, c.to_end) for c in blank.causes], corrected.graph, draft.graph)} if draft else {**look, "measured": False})
+    if disagree:
+        if not any(x["what"] == "counts_disagree" and x["run_id"] == run_id and x["chats"] == disagree for x in gold.ledger()):
+            gold.record("counts_disagree", run_id=run_id, chats=disagree)
+        raise Refused(f"Two counts of what was taken from other stories disagree in {len(disagree)} place(s). That is a fault in the test, so there is "
+                      "no result. Both counts are in the record. Nothing has to be asked again if the scorer was wrong.")
     return {"run_id": run_id, "part": start["part"], "prompt_version": start["prompt_version"], "prompt_sha": start["prompt_sha"],
             "models": sorted(models) or ["no answer said which model gave it"], **verdict(stories, stories_needed=N_HELD_OUT if start["part"] == "held_out" else N_TUNING),
             "judgements": {"questions": len(asked), "answered": sum(k in judgements for k in asked),
                            "said_wrong": dict(sorted(Counter(kind for k, kind in asked.items() if judgements.get(k)).items()))},
-            "seats": sorted(seats), "seat_config_shas": sorted(seat_configs), "drafted_by": sorted(drafted_by), "answer_limit_tokens": MAX_TOKENS,
+            "seats": sorted(seats), "seat_config_shas": sorted(seat_configs), "trees": sorted(trees), "drafted_by": sorted(drafted_by), "answer_limit_tokens": MAX_TOKENS,
             "longest_prompt_tokens": longest["prompt"] or None, "longest_answer_tokens": longest["answer"] or None,
             "outside_events_offered": offered,   # over every chat and run
             "answers_cut_off": dropped[f"unreadable:{CUT_OFF}"],

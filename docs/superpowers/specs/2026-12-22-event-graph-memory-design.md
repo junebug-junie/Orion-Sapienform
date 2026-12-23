@@ -408,7 +408,7 @@ Each held-out story runs three times. The worst run counts.
 
 Juniper decided three things about this table on 2026-12-23 (issue #5796):
 
-- **Events from other stories.** Each chat is also offered up to 3 events that the same builder made from the tuning stories. Joining one is a blend, and so is a sentence that rests on a link of one. Any other new link to one is a wrong link.
+- **Events from other stories.** Each chat is also offered up to 3 events that the same builder made from the tuning stories. The held-out run does not start with fewer than 3 such events. Joining one is a blend, and so is a sentence that rests on a link of one. Any other new link to one is a wrong link.
 - **Details she left out.** In the story with no event, making one fails the test. In the other stories, a left-out detail that lands in an event is reported and decides nothing by itself.
 - **Wrong times** are reported and decide nothing.
 

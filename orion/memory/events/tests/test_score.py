@@ -207,7 +207,7 @@ def test_a_failure_can_be_traced_to_one_story_by_number():
     assert len(r["by_story"]) == len(STORIES)
     low = [s["story"] for s in r["by_story"] if s["shares"]["led_to"]["good"] < s["shares"]["led_to"]["of"]]
     assert low == [list(STORIES).index("rehearsal") + 1]
-    assert all(set(s) == {"story", "outside_events_offered", "builds_that_failed", "shares", *COUNT_ROWS} for s in r["by_story"])
+    assert all(set(s) == {"story", "outside_events_offered", "links_to_another_story", "builds_that_failed", "shares", *COUNT_ROWS} for s in r["by_story"])
     texts = sum(len(g.events) + sum(len(e.account) for e in g.events) for g in BUILT.values())
     assert sum(r["pronouns_decided_by"].values()) == 3 * texts
 
@@ -310,4 +310,4 @@ def test_her_causes_from_before_the_draft_are_compared_with_after():
     draft = graph({"ferry": ("Juniper missed the ferry", ["missed", "bridge", "slept"])}, [link(d("missed"), "led_to", d("slept"))])
     first = [(d("bridge"), "led_to", "Event A"), (d("slept"), "meant", "Event A")]
     assert cause_difference(groups, first, corrected, draft) == {
-        "causes_before_the_draft": 2, "causes_kept": 1, "causes_only_after_the_draft": 1, "of_those_in_the_draft": 1}
+        "causes_before_the_draft": 2, "causes_in_her_version": 2, "causes_kept": 1, "kept_only_by_a_shared_detail": 1, "causes_only_after_the_draft": 1, "of_those_in_the_draft": 1}

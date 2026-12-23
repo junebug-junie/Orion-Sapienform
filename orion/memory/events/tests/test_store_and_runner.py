@@ -511,7 +511,14 @@ def test_the_public_report_holds_totals_and_no_story(tmp_path, command, capsys):
 def test_the_builders_seat_is_checked_and_recorded(tmp_path, builder):
     inputs, gold = ready(tmp_path)
     grant = SimpleNamespace(role="agent", profile_name=runner.BUILDER_PROFILE)
-    assert runner.seat_of(SimpleNamespace(lane="agent", lease=SimpleNamespace(grant=grant))) == SEAT
+
+    def seat(status=200, top_k=20):
+        says = {"model_path": "/data/models/IQ3_S/Flash-00001-of-00002.gguf", "default_generation_settings": {"params": {"top_k": top_k}}}
+        return runner.seat_of(SimpleNamespace(lane="agent", lease=SimpleNamespace(grant=grant), worker_read=lambda method, path: SimpleNamespace(status_code=status, json=lambda: says)))
+    assert {k: seat()[k] for k in SEAT} == SEAT and seat()["file"] == "flash-00001-of-00002.gguf"
+    assert seat()["running_sha"] == seat()["running_sha"] != seat(top_k=40)["running_sha"]
+    with pytest.raises(LaneCallError):
+        seat(status=503)
     for other in ({"role": "chat"}, {"profile": "qwen38-flash-next-iq3s-strata-1xv100-circe-chat"}, {"profile": None}):
         with pytest.raises(runner.WrongModel):
             runner.run(inputs, gold, "tuning", Recorded(), seat={**SEAT, **other})
@@ -830,6 +837,8 @@ def test_events_from_other_stories_are_offered_and_refusing_them_passes(tmp_path
     kiln = [p for p in model.prompts if "Kiln news" in p][0]
     assert kiln.count("\n- e") == 4                                    # its own event is still there
     done = judge_all(inputs, gold, r["run_id"])
+    [blend] = [x for x in done["rows"] if x["check"] == "blended_events"]
+    assert blend["events_offered"] == 72 and blend["fewest_offered_to_a_chat"] == 3
     assert done["verdict"] == "PASS" and done["outside_events_joined_worst"] == 0 and done["outside_events_offered"] == 3 * 3 * 8
     report = runner.public_report(gold, "held_out")
     assert report["outside_events_offered"] == 72 and "memory_event:" not in json.dumps(report) and "memory_episode:" not in json.dumps(report)
@@ -864,7 +873,7 @@ def test_a_held_out_run_needs_events_to_offer(tmp_path, builder):
     inputs, gold = ready(tmp_path)
     nothing = {c.conversation_id: answer(none=[f"d{i}" for i, _ in enumerate(c.details, start=1)]) for s in STORIES.values() for c in s.conversations}
     runner.run(inputs, gold, "tuning", Recorded(nothing))
-    with pytest.raises(Refused, match="no event from the tuning stories"):
+    with pytest.raises(Refused, match="gave 0 usable event"):
         runner.run(inputs, gold, "held_out", Recorded())
     assert not [x for x in gold.ledger() if x["what"] == "started" and x["part"] == "held_out"]
 
@@ -898,6 +907,7 @@ def test_causes_she_wrote_before_the_draft_are_in_the_result(tmp_path, builder):
     path.write_text(json.dumps({**json.loads(path.read_text()), "causes": [{"from_end": d("leak"), "relation": "led_to", "to_end": d("buckets")}]}))
     done = runner.run(inputs, gold, "held_out", Recorded())["her_first_grouping_against_her_corrections"]
     assert sorted(x["causes_before_the_draft"] for x in done) == [0, 1] and all("of_those_in_the_draft" in x for x in done)
+    assert all(x["first_look"] == "taken" and x["room_for_causes"] == 6 and x["story"] for x in done)   # 0 causes here is "she saw none"
 
 
 @pytest.mark.tuning_first
@@ -986,9 +996,41 @@ def test_joins_are_counted_twice_and_a_difference_gives_no_result(tmp_path, buil
         real(built, conversation, outside)
         built.outside_joined = 0
     monkeypatch.setattr(build_mod, "set_outside_apart", forgets)
-    with pytest.raises(Refused, match="ferry: two counts"):
+    with pytest.raises(Refused, match="Two counts .* in 3 place"):
         runner.run(inputs, gold, "held_out", Recorded({"ferry": joins}))
     assert not [x for x in gold.ledger() if x["what"] == "finished" and x["run_id"].startswith("held_out")]
+    kept = gold.ledger()[-1]
+    assert kept["what"] == "counts_disagree" and [(x["builder"], x["scorer"]) for x in kept["chats"]] == [([0, 0, 0], [1, 0, 0])] * 3
+    report = runner.public_report(gold, "held_out")
+    assert report["verdict"] == "NO_RESULT" and report["chats_where_the_two_counts_disagree"] == 3 and "ferry" not in json.dumps(report)
+
+    def nobody(prompt, temperature):
+        raise AssertionError("no model is asked again")
+    with pytest.raises(Refused, match="Two counts"):
+        runner.run(inputs, gold, "held_out", nobody)
+    assert gold.ledger()[-1] == kept                                    # said once
+    monkeypatch.setattr(runner, "recount_outside", lambda *a: (0, 0, 0))   # as if the scorer had been the wrong one, and was mended
+    runner.run(inputs, gold, "held_out", nobody)
+    assert runner.public_report(gold, "held_out")["runs_where_the_two_counts_disagreed"] == 1
+
+
+@pytest.mark.tuning_first
+def test_an_event_that_a_wrong_join_left_behind_is_never_offered(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    run_id = runner.run(inputs, gold, "tuning", Recorded())["run_id"]
+    path = gold.run_path(run_id, "kiln-tuning", 1)
+    saved = json.loads(path.read_text())
+    saved["conversations"][0]["outside_joined"] = 1
+    saved["graph"]["events"][0]["title"] = "Made by code"
+    path.write_text(json.dumps(saved))
+    [(_, used)] = runner.built_stories(inputs, gold, run_id, ["kiln-tuning"])
+    assert used.events and all(e.title != "Made by code" for e in used.events)
+    for n in (2, 3):
+        path = gold.run_path(run_id, "kiln-tuning", n)
+        saved = json.loads(path.read_text())
+        saved["conversations"][0]["outside_joined"] = 1
+        path.write_text(json.dumps(saved))
+    assert runner.built_stories(inputs, gold, run_id, ["kiln-tuning"]) == []
 
 
 def test_the_settings_of_the_seat_are_recorded(tmp_path, builder, monkeypatch):

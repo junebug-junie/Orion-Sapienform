@@ -25,7 +25,7 @@ from pydantic import ValidationError
 from orion.memory.episode.validate import DEFAULT_TZ
 from orion.memory.events import runner
 from orion.memory.events.checks import her_words, link_id_for, quote_in_turn
-from orion.memory.events.store import KINDS, FirstCause, GoldStore, InputStore, Refused, StoryPlan, held_out_outcomes, lock, lock_problems, unanswered
+from orion.memory.events.store import FIRST_CAUSES, KINDS, FirstCause, GoldStore, InputStore, Refused, StoryPlan, held_out_outcomes, lock, lock_problems, unanswered
 from orion.schemas.memory_event import (
     EVENT_PREFIX,
     MAX_ACCOUNT_SENTENCES,
@@ -53,7 +53,6 @@ PART_WORDS = {"held_out": "Hold it back for the real test", "tuning": "Use it fo
 RELATION_WORDS = {"led_to": "led to", "involved": "was involved in", "at": "happened at", "meant": "says what this meant:"}
 ROLE_WORDS = {"did": "did something", "received": "it was done to or for them", "affected": "was affected", "present": "was there"}
 FIRST_WORDS = {"led_to": RELATION_WORDS["led_to"], "meant": RELATION_WORDS["meant"]}
-FIRST_CAUSES = 6   # lines for causes on the first grouping page
 GROUPS = tuple(f"Event {n}" for n in "ABCDEFGH")
 NO_CAUSES = "I looked, and I see no cause and no meaning in this chat"
 BASIS_WORDS = {"juniper_words": "I said so, in these words", "orion_reading": "I did not say so, but it is right"}

@@ -71,6 +71,9 @@ class FirstCause(_Record):
     to_end: str
 
 
+FIRST_CAUSES = 6   # lines for causes and meanings on the first grouping page
+
+
 class BlankGrouping(_Record):
     groups: dict[str, Optional[str]]     # detail -> her group name, or None for "no event"
     causes: list[FirstCause]             # empty: she looked, and saw none

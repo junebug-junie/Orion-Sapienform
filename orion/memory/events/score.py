@@ -222,7 +222,7 @@ def judgement_items(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1
 
 
 def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, failed: bool = False,
-              judgements: Mapping[str, bool] = {}, tz_name: str = DEFAULT_TZ, outside_offered: int = 0, outside_joined: int = 0,
+              judgements: Mapping[str, bool] = {}, tz_name: str = DEFAULT_TZ, outside_offered: int = 0, fewest_offered: int = 0, outside_joined: int = 0,
               outside_cited: int = 0, outside_linked: Mapping[str, int] = {}) -> RunScore:
     """``judgements`` maps an item key to True when a person said it is a problem. ``outside_*`` count what the build
     joined or linked to events of other stories, which are no longer in ``built``."""
@@ -288,7 +288,7 @@ def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, f
                "led_to": correct.get("led_to", Rate()), "found": Rate(len(wanted & hit), len(wanted))},
         to_judge=[i for i in items if i.key not in judgements],
         # Reported, never part of the verdict: Juniper decided so for times and left-out details (issue #5796).
-        info={"outside_events_offered": outside_offered, "links_to_another_story": sum(outside_linked.values()), "outside_events_joined": outside_joined, "sentences_from_another_story": outside_cited, "left_out_details_kept": len(set(built.event_of()) & set(gold.not_in_event)), "times_that_differ": sum(
+        info={"outside_events_offered": outside_offered, "fewest_offered_to_a_chat": fewest_offered, "links_to_another_story": sum(outside_linked.values()), "outside_events_joined": outside_joined, "sentences_from_another_story": outside_cited, "left_out_details_kept": len(set(built.event_of()) & set(gold.not_in_event)), "times_that_differ": sum(
             1 for k in built.links if k.relation == "part_of" and k.happened_at and k.from_ref in gold_time
             and gold_time[k.from_ref].happened_at != k.happened_at), **{f"pronouns_{b}": pronouns[b] for b in PRONOUN_BASES}})
 
@@ -335,6 +335,7 @@ def _one_story(n: int, s: StoryRuns) -> dict[str, Any]:
     """Where a failure came from: one story's worst counts and shares, under a number and nothing else."""
     worst = {row: _worst([[r.rates[row] for r in s.runs]]) for row in RATE_ROWS}
     return {"story": n, "outside_events_offered": sum(r.info.get("outside_events_offered", 0) for r in s.runs),   # 0: it had nothing to refuse
+            "links_to_another_story": max(r.info.get("links_to_another_story", 0) for r in s.runs),
             "builds_that_failed": sum(r.failed for r in s.runs), **{row: max(r.counts[row] for r in s.runs) for row in COUNT_ROWS},
             "shares": {k: {"good": r.good, "of": r.of} for k, r in worst.items()}}
 
@@ -359,6 +360,10 @@ def verdict(stories: Sequence[StoryRuns], *, runs_needed: int = RUNS_PER_STORY,
 
     rows: list[dict[str, Any]] = [{"check": "builds_that_failed", "got": failed_builds, "need": 0, "ok": failed_builds == 0}]
     rows += [{"check": row, "got": counts[row], "need": 0, "ok": counts[row] == 0} for row in COUNT_ROWS]
+    # What the zero stands on. A zero with nothing offered would only mean that nothing was tried.
+    next(r for r in rows if r["check"] == "blended_events").update(
+        events_offered=sum(r.info.get("outside_events_offered", 0) for s in stories for r in s.runs),
+        fewest_offered_to_a_chat=min(r.info.get("fewest_offered_to_a_chat", 0) for s in stories for r in s.runs))
     for name, got, need in (
         ("details_in_right_event", low("placed_all", "placed_in_events"), NEED_PLACED),
         ("links_correct", low("links_all", "links_without_part_of"), NEED_LINKS),
@@ -409,9 +414,13 @@ def cause_difference(groups: Mapping[str, Optional[str]], causes: Sequence[tuple
     def among(one: tuple[str, set[str], set[str]], many: Sequence[tuple[str, set[str], set[str]]]) -> bool:
         return any(one[0] == x[0] and one[1] & x[1] and one[2] & x[2] for x in many)
 
+    def exactly(one: tuple[str, set[str], set[str]], many: Sequence[tuple[str, set[str], set[str]]]) -> bool:
+        return one in many
+
     after, theirs = drawn(corrected), drawn(draft)
     late = [k for k in after if not among(k, first)]
-    return {"causes_before_the_draft": len(first), "causes_kept": sum(among(k, after) for k in first),
+    return {"causes_before_the_draft": len(first), "causes_in_her_version": len(after), "causes_kept": sum(among(k, after) for k in first),
+            "kept_only_by_a_shared_detail": sum(among(k, after) and not exactly(k, after) for k in first),
             "causes_only_after_the_draft": len(late), "of_those_in_the_draft": sum(among(k, theirs) for k in late)}
 
 

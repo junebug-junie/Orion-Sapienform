@@ -190,6 +190,7 @@ The order that matters: orion-durable-runs, orion-cortex-orch and orion-harness-
   - Concern: Orion's pull request is public, and the letter is private. The name check covers what Hub stores, not what Orion writes on GitHub.
   - Mitigation: the task forbids letter text and names, and tells Orion to run `check_personal_terms.py` before a push. PR #5795 enforces it: it stops a push or a GitHub post that holds a private name. Deploy it before this, or together. It does not catch a private fact told without a name.
 - Issues opened: #5814 (Orion is not told when their own run holds a lane others wait for). Issues closed: none.
+- **Understanding may not cite these rows yet.** Main gained a list of the experience kinds that Understanding may cite. `letter_chore` is excluded there, because a new kind starts excluded and no live row exists to read. The sibling kind `chore` is allowed, so this can change once real rows exist.
 
 ## PR link
 

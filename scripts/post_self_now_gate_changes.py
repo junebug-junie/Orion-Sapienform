@@ -29,7 +29,8 @@ ISSUE = "repos/junebug-junie/Orion-Sapienform/issues/5679"
 BOT = "orion-claude-bot[bot]"
 #: Named on purpose: a mention is what makes GitHub tell her.
 TELL = "@junebug-junie"
-MARK = re.compile(r"<!-- self-now-gate:([a-z_,]*) -->")
+#: The whole comment, from its first word to the mark: a coding session posts as the same account and may quote one.
+MARK = re.compile(re.escape(TELL) + r" .*<!-- self-now-gate:([a-z_,]*) -->\s*", re.DOTALL)
 CHECK = Path(__file__).resolve().with_name("check_self_now_gate.py")
 TRIES, WAIT_S = 3, 600
 
@@ -69,18 +70,20 @@ def last_said() -> set[str]:
     found: set[str] = set()
     pages = json.loads(gh(["api", "--paginate", "--slurp", f"{ISSUE}/comments?per_page=100"]))  # oldest first
     for comment in (c for page in pages for c in page):
-        mark = MARK.search(comment["body"] or "") if (comment["user"] or {}).get("login") == BOT else None
+        mark = MARK.fullmatch(comment["body"] or "") if (comment["user"] or {}).get("login") == BOT else None
         if mark:
             found = set(filter(None, mark.group(1).split(",")))
     return found
 
 
-def kinds_of(trial: dict[str, Any]) -> set[str]:
+def kinds_of(trial: dict[str, Any], before: set[str]) -> set[str]:
+    if "cannot_check" in trial["problem_kinds"]:
+        return before | {"cannot_check"}  # nothing is known today, so nothing said before is taken back
     return set(trial["problem_kinds"]) | ({"passed"} if trial["met"] else set())
 
 
 def comment_text(trial: dict[str, Any], before: set[str], today: str) -> str:
-    now = kinds_of(trial)
+    now = kinds_of(trial, before)
     if trial["met"]:
         head = "the 14-day `self.now` trial has met its counts. The verdict can be written here."
     elif trial["problems"]:
@@ -109,7 +112,8 @@ def main(argv: Optional[list[str]] = None) -> int:
                   "scripts/install_self_now_gate_cron.sh --remove")
             return 0
         trial = read_trial()
-        before, now = last_said(), kinds_of(trial)
+        before = last_said()
+        now = kinds_of(trial, before)
         named = ",".join(sorted(now)) or "none"
         if now == before:
             print(f"{stamp} no change (problems: {named}), nothing posted")

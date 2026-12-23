@@ -96,8 +96,11 @@ def test_the_counts_being_met_is_said_once(run):
 def test_only_the_bots_own_comments_are_the_memory(run, issue):
     issue.add("<!-- self-now-gate:no_whole_answer -->", login="somebody")
     issue.add("<!-- self-now-gate:no_whole_answer -->", login=None)  # a deleted account
-    issue.add("a note from a coding session")
-    assert len(run(_trial(3.1))[1]) == 1
+    said = run(_trial(3.1))[1]
+    assert len(said) == 1
+    run(_trial(3.2, hub_can_write=False))
+    issue.add("For the record, it said:\n\n" + said[0])  # a coding session posts as the same account
+    assert run(_trial(3.3, hub_can_write=False)) == (0, [])
 
 
 def test_a_failed_post_is_tried_again(run, issue, capsys):
@@ -133,6 +136,16 @@ def test_a_check_that_cannot_run_is_a_problem_after_three_tries(monkeypatch, run
     assert run(trial) == (0, [])
 
 
+def test_a_day_that_cannot_be_read_takes_nothing_back(run):
+    unread = {"met": False, "problem_kinds": ["cannot_check"], "problems": ["could not be read"], "waiting_for": []}
+    run(_trial(3.1))
+    said = run(unread)[1]
+    assert len(said) == 1 and "New: could not be read" in said[0] and "Gone" not in said[0]
+    said = run(_trial(5.1))[1]
+    assert "Still there: no whole answer for 5 days" in said[0] and "New" not in said[0]
+    assert "Gone: `cannot_check`" in said[0] and said[0].count("Gone") == 1
+
+
 def test_every_kind_fits_the_mark():
     """A kind the mark cannot hold would be read back as nothing, and posted again every day."""
     same = {**_row(1, "stored"), "same_text": True, "version": 2, "retest_outcome": "moved"}
@@ -141,14 +154,15 @@ def test_every_kind_fits_the_mark():
     trial = _trial(9, [same, gone], hub_can_write=False, last_asked_at=asked)
     assert len(trial["problem_kinds"]) == len(trial["problems"]) == 5
     text = mod.comment_text(trial, set(), "2026-12-23")
-    assert set(mod.MARK.search(text).group(1).split(",")) == set(trial["problem_kinds"])
+    assert set(mod.MARK.fullmatch(text).group(1).split(",")) == set(trial["problem_kinds"])
 
 
 def test_gh_acts_as_the_bot_from_cron(monkeypatch):
     """Without CLAUDECODE the shim is Juniper's login: her name on the comment, and no notice to her."""
     seen = {}
     monkeypatch.delenv("CLAUDECODE", raising=False)
-    monkeypatch.setattr(mod.subprocess, "run", lambda cmd, **kw: seen.update(kw) or subprocess.CompletedProcess(cmd, 0, "{}", ""))
+    monkeypatch.setattr(
+        mod.subprocess, "run", lambda cmd, **kw: seen.update(kw) or subprocess.CompletedProcess(cmd, 0, "{}", ""))
     mod.gh(["api", mod.ISSUE])
     assert seen["env"]["CLAUDECODE"] == "1"
 

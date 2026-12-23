@@ -6,6 +6,7 @@ orion-hub-office-reach-out-pg.yml runs them.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import os
 from datetime import datetime, timedelta, timezone
@@ -219,7 +220,9 @@ def test_outreach_starts_and_stops_the_alarm_even_with_its_own_tick_off(monkeypa
     from scripts.endogenous_outreach import EndogenousOutreach
 
     seen = []
-    monkeypatch.setattr(M.OutreachMarkAlarm, "run_once", lambda self: _note(seen))
+    # Looked up now, not at import: other tests in the full suite load the scripts package again, and M is then an old copy.
+    current = importlib.import_module("scripts.outreach_mark_alarm")
+    monkeypatch.setattr(current.OutreachMarkAlarm, "run_once", lambda self: _note(seen))
 
     async def scenario():
         outreach = EndogenousOutreach(

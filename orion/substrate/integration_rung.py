@@ -28,7 +28,9 @@ import json
 import math
 from collections import Counter
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from typing import Iterable, Mapping, Sequence
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
@@ -51,6 +53,7 @@ DEPARTURES = (
 WINDOW_START = "2026-11-25T00:00:00+00:00"
 WINDOW_END = "2026-12-22T00:00:00+00:00"
 WINDOW_HOURS = 648
+DENVER = ZoneInfo("America/Denver")
 LEAD_IN_HOURS = 24  # causes are read this far before the window, for the 12-hour look back
 
 GRAINS = (1.0, 0.5, 3.0)  # hours; the first is the main one
@@ -225,6 +228,7 @@ class Grid:
     hours: float  # length of one step
     n: int
     start_hour: int = 0  # hour of day (UTC) at step 0
+    start: str = WINDOW_START  # when step 0 is; only weekends read it
 
     @property
     def per_day(self) -> int:
@@ -235,8 +239,8 @@ class Grid:
         return np.arange(self.n) * self.hours
 
 
-def window_grid(hours: float, total_hours: float = WINDOW_HOURS) -> Grid:
-    return Grid(hours=hours, n=int(round(total_hours / hours)))
+def window_grid(hours: float, total_hours: float = WINDOW_HOURS, start: str = WINDOW_START) -> Grid:
+    return Grid(hours=hours, n=int(round(total_hours / hours)), start=start)
 
 
 def between(times: np.ndarray, lo: np.ndarray, hi: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
@@ -294,14 +298,13 @@ def queue_causes(waits: np.ndarray, waited_ms: np.ndarray, grid: Grid) -> np.nda
 
 
 def slow_causes(grid: Grid) -> np.ndarray:
-    """Weekend in Denver (UTC-7 all window), and a smooth drift over the window. No part's rows are used.
+    """Weekend in Denver, and a smooth drift over the window. No part's rows are used.
 
     The null moves each part by one to six days, so a weekly rhythm or a lasting change that all parts share
     never survives it, and would read as a link.
     """
-    local = (grid.starts - 7) / 24
-    day = np.floor(local).astype(int)  # day 0 is Wednesday 2026-11-25
-    weekend = np.isin((day + 2) % 7, (5, 6)).astype(float)
+    zero = datetime.fromisoformat(grid.start)
+    weekend = np.array([(zero + timedelta(hours=float(s))).astimezone(DENVER).weekday() >= 5 for s in grid.starts], dtype=float)
     t = np.linspace(-1, 1, grid.n)
     return np.stack([weekend, t, t ** 2, t ** 3], axis=1)
 
@@ -634,14 +637,15 @@ def cause_of_loss(scores: Mapping[str, Score]) -> str:
 def sentence(
     scores: Mapping[str, Score] | None, *, copies: Mapping | None = None, detectable: str = "",
     refused: str | None = None, strict_finds: float | None = None, outage_reads: float | None = None,
-    noticing: str = "", second: str = "",
+    noticing: str = "", second: str = "", beside: str = "The version with outreach is printed beside it.",
 ) -> dict:
     """The one sentence the spec's table allows, chosen by code, with everything that must travel with it.
     A pass missing from ``scores`` was not measured, because its own controls showed it is blind.
 
     ``strict_finds``: how often 3b still finds a planted link of the detectable strength when the parts' own
     jobs fill the queue (control 2). ``outage_reads``: how often short unmarked outages read as a link (control 5).
-    ``second``: set for the version with outreach only, and says why it is not the main result."""
+    ``second``: set for the version with outreach only, and says why it is not the main result.
+    ``beside``: what the main result says of the version with outreach. The weekly run does not run it, and says so."""
     if refused or not scores:
         return {"verdict": "could_not_measure", "sentence": "Could not measure.", "why": refused or "nothing was scored"}
     a, b, raw = scores[HEADLINE], scores.get(STRICT), scores["1_raw"]
@@ -680,7 +684,7 @@ def sentence(
                  "change that all of them share is not ruled out.")
     c = copies or {"shared_job_ids": 0, "rows_removed": 0}
     text += f" Pass 2 found {c['shared_job_ids']} job ids shared between parts and took out {c['rows_removed']} rows. "
-    text += " ".join(t for t in (LEFT_OUT_TEXT, "" if second else "The version with outreach is printed beside it.",
+    text += " ".join(t for t in (LEFT_OUT_TEXT, "" if second else beside,
                                  noticing, UNSEEN_TEXT) if t)
     return {"verdict": verdict, "sentence": f"{second} {text}" if second else text}
 

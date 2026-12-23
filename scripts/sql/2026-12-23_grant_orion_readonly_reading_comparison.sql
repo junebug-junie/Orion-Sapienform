@@ -15,8 +15,12 @@
 --   cited_by_kind    what an accepted answer cites, counted by kind; empty (NULL) when not judged or not accepted
 --   bears_on_prior   an accepted answer's claim: supports, strains, or empty for neither. supports may rest on another kind
 --                    of record, so read it with cited_prior_ids
---   strained_prior_id, cited_prior_ids   ids of Orion's own beliefs, checked to be among those offered
---   confidence       the model's own number, 0 to 1. Not checked against anything
+--   strained_prior_id, cited_prior_ids   ids of Orion's own beliefs, checked to be among those offered. They are prior_id on
+--                    :Prior and :PriorRevision in the orion_worldview graph, and the same ids as
+--                    orion_scope.orion_day_correction.prior_ids. For 14 days a strained belief can be put on the curiosity
+--                    menu, until it is tested again; a later :PriorRevision with that prior_id is the receipt
+--   confidence       the model's own number, 0 to 1. GRADED BY NOTHING, and nothing reads it. On 2026-12-23, 97 of 113
+--                    accepted answers said 0.85 or more. Do not quote it as a measurement
 -- At most four of each kind are offered to one reading, so low counts are normal. Belief counts are right on every row: the
 -- faults fixed in PR #5688 stopped whole comparisons and never filed a belief under another kind.
 -- submitted_at is the start of the pass that sent the reading, so it can be a few minutes before created_at.

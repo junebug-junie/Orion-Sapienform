@@ -98,6 +98,7 @@ jobs:
   # The chat scroll check in the two engines the job above does not run (issue #5773).
   chat-scroll-other-browsers:
     runs-on: ubuntu-latest
+    timeout-minutes: 30   # a slow Ubuntu mirror has taken 14 to install WebKit's packages
     strategy:
       fail-fast: false
       matrix:
@@ -119,7 +120,8 @@ jobs:
       - name: Install ${{ matrix.browser }}
         run: python -m playwright install --with-deps ${{ matrix.browser }}
       - name: Chat scroll check in ${{ matrix.browser }}
+        timeout-minutes: 10   # it takes about 2
         env:
           CHAT_SCROLL_BROWSER: ${{ matrix.browser }}
         # A virtual screen: Firefox has a scrollbar with a width only in a real window.
-        run: xvfb-run -a python services/orion-hub/evals/consult_fold_browser.py
+        run: xvfb-run -a python -u services/orion-hub/evals/consult_fold_browser.py

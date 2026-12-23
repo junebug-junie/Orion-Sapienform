@@ -287,7 +287,12 @@ def run(engine: str = "chromium") -> int:
             # A scroll event, a resize and a hidden tab are only noticed when the browser draws. An overloaded machine
             # can take longer than ms to draw, so also wait for two frames.
             page.wait_for_timeout(ms)
-            page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())))")
+            drawn = page.evaluate("""() => new Promise(done => {
+                setTimeout(() => done(false), 20000);
+                requestAnimationFrame(() => requestAnimationFrame(() => done(true))); })""")
+            if not drawn:   # every later wait would hang too, so stop here
+                check(False, "the browser draws a frame within 20 s")
+                raise SystemExit(1)
 
         def armed(pg, name: str) -> None:
             # Without this, a trap that failed to install reports no jumps and every check on it passes.

@@ -168,6 +168,8 @@ No restart required. The scripts take effect on the first pull after the merge.
   - Concern: this conflicts with PR #5762 (`scripts/rebuild_services_from_git_diff.sh`) and PR #5758 (`scripts/check_service_role_ready.py`). Both were test-merged on 2026-12-23.
   - Mitigation: whichever merges second needs a merge from main and a rerun of those tests.
 
+Filed from the reviews: issue #5790 (a step that keeps failing is seen only by a Claude session), issue #5791 (a merged migration can be edited), issue #5792 (a drop written with `ALTER TABLE IF EXISTS`). The rest of Orion's points on their read report are on issue #4040.
+
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/5778

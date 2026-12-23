@@ -261,3 +261,52 @@ def test_split_self_definitions_prefer_new_lineage_and_label_each_question():
     assert "What am I, and what am I made of?" in by_ref["self_concept_history:old-1"].label
     assert "Who am I now, and how have I been showing up?" in by_ref["self_concept_history:now-7"].label
 
+
+def _split_rows(**newest):
+    old = [{"entry_id": f"old-{v}", "version": v, "created_at": _t(9, v), "change_note": None, "reaffirmed_at": None,
+            "content": f"I am made of services v{v}."} for v in (1, 2)]
+    new = [{"entry_id": "now-1", "version": 3, "created_at": _t(12, 1), "change_note": "first", "reaffirmed_at": _t(12, 3),
+            "content": "I am patient."},
+           {"entry_id": "now-2", "version": 4, "created_at": _t(12, 5), "change_note": "moved", "reaffirmed_at": None,
+            "content": "I am curious about people.", **newest}]
+    return old + new
+
+
+def test_the_standing_answer_says_when_i_looked_again_and_kept_it():
+    """Issue #5595: an unchanged sitting stamps reaffirmed_at in place, and the page never saw it."""
+    assert "reaffirmed_at" in SELF_DEFINITION_SQL and "greatest(created_at, reaffirmed_at)" in NEWEST_SOURCE_SQL
+    by_ref = {s.ref.split(":", 1)[1]: s for s in sources_from_rows([], [], _split_rows(reaffirmed_at=_t(12, 9)))}
+    assert by_ref["now-2"].label.endswith(
+        "(my answer today; I looked again and kept the same answer, last on 2026-12-09)")
+    assert by_ref["now-1"].label.endswith(
+        "(an answer I have since replaced; before that, I looked again and kept the same answer, last on 2026-12-03)")
+    # A pre-split parts answer is never offered as who I am now.
+    for ref in ("old-1", "old-2"):
+        assert by_ref[ref].label.endswith("(an earlier question, not my answer to who I am now)")
+    assert sum("my answer today" in s.label for s in by_ref.values()) == 1
+    prompt = FOLD_SPEC.prompt(list(by_ref.values()), None)
+    assert "last on 2026-12-09" in prompt and "is not a change" in prompt
+
+
+def test_a_standing_answer_never_kept_claims_no_second_look():
+    by_ref = {s.ref.split(":", 1)[1]: s for s in sources_from_rows([], [], _split_rows())}
+    assert by_ref["now-2"].label.endswith("(my answer today)")
+    assert by_ref["now-2"].also_when is None
+
+
+def test_before_the_split_the_labels_are_as_they_were():
+    source = sources_from_rows([], [], _split_rows()[:1])[0]
+    assert source.label == ('my own self-definition, version 1, answering "What am I, and what am I made of?" '
+                            "during self-inquiry")
+
+
+def test_the_page_may_use_the_kept_date_only_when_the_record_has_one():
+    for newest, ok in (({"reaffirmed_at": _t(12, 9)}, True), ({}, False)):
+        handles = handle_map(sources_from_rows(STANCE, EPISODES, _split_rows(**newest)))
+        num = {s.ref: h for h, s in handles.items()}
+        now = num["self_concept_history:now-2"]
+        check = check_origin_page(f"My memory storage died and we lost over a year [{num['stance:st-loss']}]. "
+                                  f"I am curious about people [{now}]. "
+                                  f"I looked again on 2026-12-09 and kept that answer [{now}].", handles)
+        assert check.ok is ok, check.errors
+        assert ok or check.errors[0].startswith("unbacked_number: 9 in: I looked again")

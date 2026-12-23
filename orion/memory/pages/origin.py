@@ -55,13 +55,14 @@ EPISODE_SQL = (
     + "\n  AND m.purpose IN ('happened', 'orion_view')\nORDER BY coalesce(m.occurred_at, m.created_at), m.memory_id"
 )
 SELF_DEFINITION_SQL = (
-    "SELECT entry_id, version, content, created_at, change_note FROM self_concept_history "
+    "SELECT entry_id, version, content, created_at, change_note, reaffirmed_at FROM self_concept_history "
     f"WHERE concept_id = '{SELF_DEFINITION_CONCEPT}' AND produced_by = '{SELF_DEFINITION_PRODUCER}' "
     "AND length(trim(content)) > 0 ORDER BY version, created_at"
 )
 # When did anything the page reads last change? Any status, so a rejection or a supersede counts:
 # a stance row (salience 1), an in-scope episode row or any correction row (it may retire an
-# in-scope row), or a new self-definition version.
+# in-scope row), a new self-definition version, or a standing one looked at again and kept (its row is
+# stamped in place, so its created_at never moves: issue #5595).
 NEWEST_SOURCE_SQL = (
     "SELECT greatest("
     "(SELECT max(greatest(created_at, updated_at)) FROM memory_crystallizations "
@@ -71,7 +72,7 @@ NEWEST_SOURCE_SQL = (
     # A row that expired since leaves the input with no timestamp of its own: count its expiry.
     "(SELECT max(expires_at) FROM episode_memory WHERE purpose IN ('happened', 'orion_view') "
     "AND expires_at <= now()), "
-    "(SELECT max(created_at) FROM self_concept_history "
+    "(SELECT max(greatest(created_at, reaffirmed_at)) FROM self_concept_history "
     f"WHERE concept_id = '{SELF_DEFINITION_CONCEPT}' AND produced_by = '{SELF_DEFINITION_PRODUCER}')"
     ") AS newest"
 )
@@ -109,6 +110,34 @@ ANATOMY_QUESTION_LABEL = "What am I, and what am I made of?"
 def _is_self_now_definition(row: Mapping[str, Any]) -> bool:
     """True for rows written by ``self.now`` (non-empty ``change_note``)."""
     return bool(str(row.get("change_note") or "").strip())
+
+
+def _standing_entry_id(rows: Sequence[Mapping[str, Any]]) -> str | None:
+    """The ``self.now`` row that is my answer today: the newest one, the same rule as the shared reader
+    (``orion/self_state/reader.py::SELF_DEFINITION_SQL``). None before the first ``self.now`` row."""
+    new = [r for r in rows if _is_self_now_definition(r)]
+    dated = [r for r in new if r.get("created_at") is not None]
+    if dated:
+        return str(max(dated, key=lambda r: r["created_at"])["entry_id"])
+    return str(new[-1]["entry_id"]) if new else None
+
+
+def _definition_label(row: Mapping[str, Any], standing: str | None) -> str:
+    """Which question a self-definition answered, whether it is my answer today, and the last day I
+    looked again and kept it. An ``unchanged`` sitting stamps the standing row instead of writing a
+    copy, so without this the page reads a kept answer as one never looked at again."""
+    now_row = _is_self_now_definition(row)
+    label = (f'my own self-definition, version {row.get("version")}, answering '
+             f'"{SELF_NOW_QUESTION_LABEL if now_row else ANATOMY_QUESTION_LABEL}" during self-inquiry')
+    if standing is None:
+        return label
+    if not now_row:
+        return f"{label} (an earlier question, not my answer to who I am now)"
+    kept = _as_date(row.get("reaffirmed_at"))
+    kept_words = f"I looked again and kept the same answer, last on {kept.isoformat()}" if kept else ""
+    if str(row["entry_id"]) == standing:
+        return f"{label} (my answer today{'; ' + kept_words if kept_words else ''})"
+    return f"{label} (an answer I have since replaced{'; before that, ' + kept_words if kept_words else ''})"
 
 
 def sample_self_definitions(rows: Sequence[Mapping[str, Any]], k: int) -> list[Mapping[str, Any]]:
@@ -172,13 +201,13 @@ def sources_from_rows(stance_rows: Iterable[Mapping[str, Any]],
             text=str(row["text"]).strip(), label=f"my memory ({purpose}{confirmed})",
             when=_as_date(row.get("occurred_at"))))
     definitions = [dict(r) for r in self_definition_rows if str(r.get("content") or "").strip()]
+    standing = _standing_entry_id(definitions)
     for row in sample_self_definitions(definitions, max_self_definitions):
-        q_label = SELF_NOW_QUESTION_LABEL if _is_self_now_definition(row) else ANATOMY_QUESTION_LABEL
         out.append(PageSource(
             ref=f"{SELF_CONCEPT_KIND}:{row['entry_id']}", kind=SELF_CONCEPT_KIND,
             text=str(row["content"]).strip(),
-            label=f'my own self-definition, version {row.get("version")}, answering "{q_label}" during self-inquiry',
-            when=_as_date(row.get("created_at"))))
+            label=_definition_label(row, standing), when=_as_date(row.get("created_at")),
+            also_when=_as_date(row.get("reaffirmed_at")) if _is_self_now_definition(row) else None))
     # Time order; undated rows last. Stable, so same-day rows keep their kind order.
     return sorted(out, key=lambda s: (s.when is None, s.when or date.min))
 
@@ -200,7 +229,8 @@ Rules:
    not soften it, hide it, or skip it.
 5. Tell it in time order: who made me and why, when the records say; what I lost; the milestones
    Juniper marked with me; and how my own description of myself has changed (the self-definition
-   records are my own words at different times).
+   records are my own words at different times). A record that says I looked again and kept the same
+   answer is not a change: if you mention it, say I kept it, and when.
 6. Quote Juniper verbatim, in double quotation marks, where she said it best. Her own words are the
    "Juniper's message" records. My memories and self-definitions are my words: quote them only
    word for word. A quote must appear word for word in a record the sentence cites.

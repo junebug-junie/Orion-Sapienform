@@ -95,6 +95,9 @@ class PageSource:
     # these holds is pinned as hers by the flattening guard (guard.py): a quote of Orion's stays unpinned.
     # Episode memories get theirs from verified chat_prompt evidence (guard_sql.with_prompt_quotes).
     juniper_words: tuple[str, ...] = ()
+    # A second date the record holds and the label names: the day a standing self-definition was looked
+    # at again and kept (``reaffirmed_at``, issue #5595). A sentence that cites the record may use it.
+    also_when: date | None = None
 
 
 @dataclass
@@ -374,7 +377,7 @@ def check_page(raw: str, handles: Mapping[str, PageSource], *, word_cap: int = W
                 errors.append(f"unresolvable_cite: {handle}")
                 continue
             cited_texts.append(_norm(src.text))
-            raw_texts.append(f"{src.text} {date_parts(src.when)}")
+            raw_texts.append(f"{src.text} {date_parts(src.when)} {date_parts(src.also_when)}")
             if src.ref not in refs:
                 refs.append(src.ref)
         if not cites:

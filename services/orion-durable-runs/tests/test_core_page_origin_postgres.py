@@ -40,7 +40,7 @@ CREATE TABLE memory_crystallizations (crystallization_id uuid PRIMARY KEY, kind 
   created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE self_concept_history (entry_id varchar PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),
   concept_id varchar NOT NULL, version integer NOT NULL, content text NOT NULL, evidence_refs json,
-  produced_by varchar NOT NULL, change_note text);
+  produced_by varchar NOT NULL, change_note text, reaffirmed_at timestamptz);
 """
 OLD_CLAIM = uuid.uuid4()   # active, but an active correction points at it (pointer form)
 
@@ -163,6 +163,16 @@ def test_dead_rows_never_reach_the_origin_fold_and_the_change_signal_sees_them()
             async with pool.connection() as conn:
                 await conn.execute("UPDATE episode_memory SET created_at = %s, updated_at = %s "
                                    "WHERE statement = 'Juniper corrected me about the disk.'", (OLD, OLD))
+            assert (await _folder(pool, prompts).tick_once()).decision == "no_new_sources"
+            async with pool.connection() as conn:
+                # Looking again and keeping the answer stamps the standing row in place (issue #5595): its
+                # created_at never moves, so only reaffirmed_at can tell the fold.
+                await conn.execute("UPDATE self_concept_history SET change_note = 'first', reaffirmed_at = %s "
+                                   "WHERE entry_id = 'e2'", (NOW - timedelta(hours=1),))
+            assert (await _folder(pool, prompts).tick_once()).decision == "rejected"   # it folded
+            assert "I looked again and kept the same answer, last on 2026-11-15" in prompts[-1]
+            async with pool.connection() as conn:
+                await conn.execute("UPDATE self_concept_history SET reaffirmed_at = NULL")
             assert (await _folder(pool, prompts).tick_once()).decision == "no_new_sources"
             async with pool.connection() as conn:
                 # Rejecting a stance is a change too.

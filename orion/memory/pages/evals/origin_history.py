@@ -348,7 +348,11 @@ _FETCH_SQL = {
                  "WHERE crystallization_id::text = ANY(%(ids)s)",
     EPISODE_MEMORY_KIND: "SELECT memory_id::text AS id, statement AS text, coalesce(occurred_at, created_at) AS at FROM episode_memory "
                          "WHERE memory_id::text = ANY(%(ids)s)",
-    SELF_CONCEPT_KIND: "SELECT entry_id::text AS id, content AS text, created_at AS at FROM self_concept_history "
+    # The day a standing self-definition was looked at again and kept is part of the record the fold was
+    # shown (origin.py::_definition_label), so a page sentence that uses it is backed (issue #5595).
+    SELF_CONCEPT_KIND: "SELECT entry_id::text AS id, content || coalesce(' (I looked again and kept the same answer, "
+                       "last on ' || to_char(reaffirmed_at AT TIME ZONE 'UTC', 'FMMonth FMDD, YYYY-MM-DD') || ')', '') "
+                       "AS text, created_at AS at FROM self_concept_history "
                        "WHERE entry_id::text = ANY(%(ids)s)",
 }
 _VERSIONS_SQL = ("SELECT version, created_at, content, evidence_refs FROM self_concept_history "

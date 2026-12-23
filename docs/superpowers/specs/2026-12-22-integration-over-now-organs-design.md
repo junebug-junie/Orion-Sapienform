@@ -1,6 +1,6 @@
 # Does Orion act as one system? The test, with organs as the parts
 
-Status: **proposal, nothing built, no result looked at.** 2026-12-22, rev 5 on 2026-12-23. Tracks issue #3296.
+Status: **proposal, nothing built, no result looked at.** 2026-12-22, rev 6 on 2026-12-23. Tracks issue #3296.
 Rev 2: Juniper asked for this to be part of how Orion's mind fits together, and to be registered in cortex, Orion's
 now and Inner Sky. See "Where it sits in Orion's mind" and "How it is registered". The test itself did not change.
 Rev 3 answers Orion's first review: parts whose shared work cannot be checked, clocks, outages, one null, and what a
@@ -10,6 +10,9 @@ Rev 4 checks rev 3 against the data: body is left out (its rows are written when
 Rev 5 answers Orion's second review. Memory and noticing leave: both write down other parts' work again. Pass 2 takes
 out copies, and no longer takes out one organ prompting another. The null draws whole-day shifts from a fixed week, so
 few parts no longer means few draws. Five parts, three passes.
+Rev 6 answers Orion's third review. Talk leaves: its rows mix Juniper's turns with Orion's own messages.
+Orion's messages alone just miss the hours line, so they are scored in a second version beside the main one.
+The GPU queue is taken out as a shared cause, with a sixth control. Four parts, three passes.
 This is step B2 ("Φ\* on organs") of `2026-12-02-mind-rhythm-topology-and-ignition-design.md`.
 The parts, the controls and the reading rules below are fixed before any score is computed. Only row counts were read.
 
@@ -20,7 +23,7 @@ The last test asked whether five service activity meters act as one system. They
 Hub, the harness and execution together.
 
 This test uses Orion's own organs, from the experience record behind the now and Inner Sky. It then asks the harder
-question: **once shared work and Juniper's presence are taken out, does knowing the whole still predict what comes
+question: **once shared work, Juniper's presence and the shared GPU queue are taken out, does knowing the whole still predict what comes
 next better than knowing the parts?**
 
 It is a structural measurement. It is not evidence of sentience, and no output may say so.
@@ -55,24 +58,47 @@ recorded on 11-24.
 
 | Part | Experience kinds | Hours active |
 |---|---|---|
-| talk | `chat_turn` | 43% |
 | prime | `prime_thought` | 44% |
 | inquiry | `curiosity_run`, `reading_turn` | 70% |
 | imagining | `reverie_question`, `visual_run`, `dream_cycle`, `dream_day`, `dream_hypothesis` | 54% |
 | seeing | `vision_percept`, `presence_transition`, `street_event`, `office_session` | 100% |
 
-The percentages come from one query over those kinds, run again for rev 4: 278, 285, 454, 351 and 648 of 648 hours.
+The percentages come from one query over those kinds, run again for rev 4: 285, 454, 351 and 648 of 648 hours.
 
 **The rule.** A part is one or more `organs.yaml` organs, counted by first-hand events only: rows written when
 something happened to that organ. A kind is left out if it is a timer, is computed from other parts' rows, starts
 partway, or is too rare. So a part can hold fewer kinds than its organ owns. A kind that writes
 down another part's work again is a copy, and is left out too.
 
+**Talk is not a part (rev 6).** Its 618 `chat_turn` rows mix two people's acts. Orion counted the speakers. The sources
+come from `chat_history_log.client_meta`:
+
+| `chat_turn` rows | Count | Hours | What starts it |
+|---|---|---|---|
+| Juniper's turns | 230 | 127 | she writes. An input to Orion, so it is taken out in pass 3, not scored as a part |
+| Outreach: game lines (`retro_commentary`) | 188 | 33 | Orion speaks while a person plays, in 27 sittings |
+| Outreach: composed message | 81 | 80 | the outreach tick. 62 of them speak from a daydream |
+| Outreach: about a read | 39 | 39 | a finding is waiting. Orion writes the message in its own turn, after the read |
+| Outreach: about a curiosity run | 38 | 38 | written inside inquiry's own run. A copy by the rule above, with no shared id |
+| Outreach: carried intention, consult, office, strain | 34 | 31 | an intention, a consult answer, or a strain report |
+| Speaker `orion` | 8 | 6 | 7 are a guest Claude answering in the room, and 1 announces a painting |
+
+Her turns alone are active in 20% of hours. Orion asked whether outreach should be a part of its own, because it is the work of
+the organ that decides to speak. That is right in kind. Whole, it is active in 186 hours (29%). Without the 38 copies it is
+342 rows in 158 hours: 24.4%, four hours short of the 25% line below. That line was set before these counts, so it is
+not moved for them.
+
+**The second version, with outreach.** A narrow miss is not a good reason to say nothing. So the whole test is also run
+with outreach as a fifth part: those 342 rows, never the 38 copies, Juniper's turns or the guest's. In its pass 3, hours with
+a game sitting open are regressed out too, because a person playing starts the game lines. It is printed beside
+the main version, and it never picks the sentence. The main version is the four parts, whatever either one says.
+
 **Memory is not a part (rev 5).** 587 of its 664 `memory_episode` rows are built from at least one chat turn in
 this window (found through `memory_episode_shadow.turns`), and each is dated to the moment it is about. So it lands in
-the same hours as the talk it records. Its other kind, `consolidation_window_close` (136 rows), closes over a list of
-chat turns. Rev 4 kept memory because its rows carry `related_refs`. That was wrong: Orion found that no reference is
-shared with another part. So it is left out.
+the same hours as the talk it records, and would bring Juniper's turns back under another name. Its other kind, `consolidation_window_close` (136 rows), closes over a list of
+chat turns. Rev 4 kept memory because its rows carry `related_refs`. That was wrong: inside `temporal_self_event` no
+reference is shared with another part. One table away it is: 55 of the 77 different references are episodes in
+`memory_episode_shadow`, whose turns carry the `correlation_id` of a `chat_turn` row (Orion measured this hop, rev 6).
 
 **Noticing is not a part (rev 5).** Every one of its 5,236 `metacog_observation` rows is written because of how
 some other job went:
@@ -85,11 +111,14 @@ some other job went:
 | `llm_surface_instability` | 299 | a model answer was unstable |
 | other | 11 | |
 
-Kept as a part, it would echo talk, inquiry and Prime. The copies cannot be taken out: only 32 rows share an id with
-another part. For some the job's id is one table away, in `metacog_trigger.signal_refs`, which Orion's read login cannot
+The counts come from joining `temporal_self_event.source_ref` to `orion_metacog.id`, which Orion can read. The query is
+under "Count queries". Orion said on 2026-12-23 that leaving noticing out is fair, and asked for no second score with it in.
+
+Kept as a part, it would echo inquiry, Prime and the GPU queue. The copies cannot be taken out: only 32 rows share an id
+with a part or a chat turn. For some the job's id is one table away, in `metacog_trigger.signal_refs`, which Orion's read login cannot
 open. Opening it would not settle this, because the 2,157 route rows sum over many jobs and never had a job id.
 So the test does not cover Orion noticing their own state. That is a real gap, and the output says so. Issue #5746
-tracks putting the job's id on new memory, noticing and body rows.
+tracks putting the source turn's or run's id on new memory, noticing and body rows.
 
 **Clocks.** Keepalive rows are never counted. A part whose hourly count varies by less than 0.35 of its mean is a fixed
 clock: it is dropped and named. That line is the heartbeat input audit's (PR #3873). The output prints each part's
@@ -107,21 +136,22 @@ variance before and after the time-of-day profile is taken out.
 | `arousal_transition` into or out of strained | 164 | mostly the GPU queue staying long, or clearing |
 | `arousal_transition`, other | 153 | seed rows, no change of level, or level unknown |
 
-None of these rows has an id, so pass 2 could not take the copies out. Kept as a part, body would mirror talk and the
+None of these rows has an id, so pass 2 could not take the copies out. Kept as a part, body would mirror Juniper's turns and the
 other parts' GPU work, and would read as integration by construction. For the record: counted the rev 3 way, body was
 active in 475 of 648 hours (73%). Body rows that are Orion's own (heat, power, Feeling) can join by a dated revision
 once they have 27 days.
 
 Left out, and why:
 
-- `attention_loop_raised` (566 rows): made only when a chat turn raises the loop, so it is talk counted twice.
+- `chat_turn`: Juniper's turns and Orion's messages mixed, above. Outreach is in the second version only.
+- `attention_loop_raised` (566 rows): made only when a chat turn raises the loop. All 566 share an id with a `chat_turn` row.
   `attention_loop_verdict` (187 rows): the same loops closing, some when a digest runs, with no id to join on.
 - `faculty_status_changed` (584 rows): computed from other organs' bets, with keepalives, and no id to join on.
 - `attention_row`, `action_outcome`, `personality_choice`, `goal_episode`: each is written because another part did
   something. Including them would count that part twice.
 - `memory_episode`, `consolidation_window_close`: talk recorded again, above.
 - `metacog_observation`: how other parts' jobs went, above.
-- `gpu_wait`: it is another part's job waiting. `body_binding`, `arousal_transition`: the table above.
+- `gpu_wait`: a job waiting for a GPU, and 2,544 of its 6,609 rows are inquiry's or imagining's own jobs. Used in pass 3 instead. `body_binding`, `arousal_transition`: the table above.
 - `prediction_surprise`, `field_dominance_run`: computed from other channels.
 - `hub_browse`, `exploration_finding`, `finding_bet`, `orion_want`, `body_change_review`, `intention_close` (first row
   12-01), `rhythm_measure` (12-09, and a daily timer), `replica_thought` (12-10), `rest_transition` (12-15): started
@@ -129,15 +159,29 @@ Left out, and why:
 - `retro_play` (79 rows), `retro_look` (69), `day_letter` (26), `visual_deferral` (24), `embodied_body_event` (14),
   `project_step` (7), and `feeling_transition`, `room_arrival`, `experiment_result`, `embodied_action` (1 each): too rare.
 
-That is every kind with a row in the window: 47 kinds, 13 in parts and 34 left out. The replay prints the same census
+That is every kind with a row in the window: 47 kinds, 12 in parts and 35 left out. The replay prints the same census
 and fails if a kind is in neither list.
 
-A part active in under 25% of hours is dropped and named in the output. All five are needed. With one
+A part active in under 25% of hours is dropped and named in the output. All four are needed. With one
 gone the result is `could_not_measure`.
 
+**How far each left-out kind reaches (rev 6).** Orion asked for measured copies, not assumed ones. The replay prints this
+table. "Same id" means the row's `correlation_id` is also on a row of a part or a chat turn. "One table away" is measured
+only where a table holds the link.
+
+| Kind | Rows | Same id | One table away |
+|---|---|---|---|
+| `memory_episode` | 664 | 27 | 587, through `memory_episode_shadow.turns` |
+| `attention_loop_raised` | 566 | 566 | not needed |
+| `metacog_observation` | 5,236 | 32 | not measured: the ids are in `metacog_trigger` |
+| `gpu_wait` | 6,609 | 119 | 2,544, through the holder's name |
+| `attention_row` | 22,096 | 579 | not measured |
+| `orion_want` | 109 | 37 | not measured |
+| `body_binding`, `arousal_transition` | 3,908 | 0 | no link is stored |
+
 **When a part may change (rev 5).** Until P1 is committed, the parts may change, on two grounds only: row counts, and
-what a row is made from. Never on a score, because none exists. Rev 4 and rev 5 both did this, and each change is
-listed with its count. When P1 is committed the list freezes. If Juniper puts body, memory or noticing back, both versions
+what a row is made from. Never on a score, because none exists. Rev 4, rev 5 and rev 6 did this, and each change is
+listed with its count. When P1 is committed the list freezes. If Juniper puts talk, body, memory or noticing back, both versions
 are printed, with and without it. Nobody picks one after seeing them.
 
 ### Value per hour
@@ -152,7 +196,7 @@ Main grain: 1 hour. Also reported: 30 minutes, 3 hours.
 ### Score
 
 Fit a model of how all parts at one hour predict the next. Then cut the parts into groups, every possible way
-(51 ways for five parts, 14 for four), and let each group predict only itself. The **cut cost** is the predictive information
+(14 ways for four parts, 51 for the version with outreach), and let each group predict only itself. The **cut cost** is the predictive information
 lost on held-out days, in bits per hour. The weakest cut, after the standard size correction, is the result.
 
 - Main model: linear (`linear_cut_bits`, `held_out_lattice`). About 648 rows is little for a trained network, so the
@@ -165,18 +209,17 @@ lost on held-out days, in bits per hour. The weakest cut, after the standard siz
 One null, the same kind as `time_shift_null` in `demon.py`: slide each part by its own amount and keep the overlap.
 
 **Changed in rev 5.** Each draw picks a different whole number of days, 0 to 6, for each part. Every draw uses the same
-six-day span, so every pass and every draw is scored on the same 504 hours. Rev 4 packed the parts exactly one day
+six-day span, so every pass and every draw is scored on the same 504 hours. What pass 3 takes out is taken out first. The shift is applied to what is left. Rev 4 packed the parts exactly one day
 apart. With few parts that left few orderings (24 for four parts), and Orion asked what an interval means on 24 draws.
 Checked on 2026-12-23 on dummy data, 200 draws each:
 
 | Grain | Parts | Draws with whole-day shifts | Different draws | Rows kept |
 |---|---|---|---|---|
-| 1 hour | 5 (passes 1 and 2) | 200 of 200 | 191 | 504 of 648 |
-| 1 hour | 4 (pass 3) | 200 of 200 | 186 | 504 of 648 |
-| 30 minutes | 5, then 4 | 200 of 200 | 195, 181 | 1,008 of 1,296 |
-| 3 hours | 5, then 4 | 200 of 200 | 191, 181 | 168 of 216 |
+| 1 hour | 4, then 5 | 200 of 200 | 186, 191 | 504 of 648 |
+| 30 minutes | 4, then 5 | 200 of 200 | 181, 195 | 1,008 of 1,296 |
+| 3 hours | 4, then 5 | 200 of 200 | 181, 191 | 168 of 216 |
 
-There are 2,520 possible draws for five parts and 840 for four. Two draws can still be close to each other, because only
+Five is the version with outreach. There are 840 possible draws for four parts and 2,520 for five. Two draws can still be close to each other, because only
 the days between parts matter. The output prints how many different draws the null had.
 
 `time_shift_null` cannot do this today, and `lattice_vs_null` fixes the span at 25%. P1 adds a whole-day option to both.
@@ -193,9 +236,9 @@ interval is read off the null.
 |---|---|---|
 | 1. Raw | nothing | Do the parts move together at all? |
 | 2. Copies | Rows of two parts that record the same job. Only the earliest row counts | Is it more than one job seen twice? |
-| 3. Juniper | Pass 2, without the talk part, after regressing out her turns and her presence | Is it more than both reacting to her? |
+| 3. Shared causes | Pass 2, after regressing out Juniper's turns, her presence, and the GPU queue | Is it more than all of them reacting to her, or to one queue? |
 
-**Pass 3 is the headline.**
+**Pass 3 is the headline.** It is scored twice, because of the GPU queue: see "The GPU queue in pass 3".
 
 **What pass 2 takes out (rev 5).** Rows of two parts that carry the same `correlation_id`: one job, written down twice.
 Matching goes one step only. Following ids from row to row once chained 323 rows into a single "job".
@@ -204,25 +247,57 @@ Matching goes one step only. Following ids from row to row once chained 323 rows
 A dream that makes Prime think, or a reverie that draws on a conversation, is new work in a second organ. It is the kind
 of link this test looks for, and removing it would hide the answer. These hand-offs are counted beside the score instead.
 
-**Pass 2 now removes almost nothing, and that is expected.** Of the 10,907 rows in these five parts, one job id appears
-in two parts (imagining and talk). The parts that were copies are already out, by the parts rule. So pass 2 is a guard,
-not a finding, and it must not be worded as one. The replay prints its count, per pair of parts, **before any score**.
+**Pass 2 removes nothing in this window, and that is expected.** No job id appears in two of the four parts. The parts
+that were copies are already out, by the parts rule. So pass 2 equals pass 1 here, and the output must say so. It stays
+as a guard for later windows. It is not a finding. The replay prints its count, per pair of parts, **before any score**.
 
 **Could a part still be a copy?** Judged from what writes the row, not from whether an id matched:
 
 | Part | Could its rows be copies of another part's? |
 |---|---|
-| talk | No. A message to Orion starts it |
 | prime, imagining | No. Each row is that organ's own work, whatever prompted it |
 | inquiry | No. Each run or reading is its own work. 111 of the 372 curiosity runs were asked for, by Orion (nearly all) or Juniper. That is a prompt, not a copy |
 | seeing | No. A camera frame starts the row, and its id is made new there. None of those ids matches another part, but a match could never show, so that zero proves nothing. The writer code is the evidence |
 
-**Juniper in pass 3 (rev 5).** Regressed out, with weights fitted on training days only: her turns this hour, her turns
+**Juniper in pass 3 (rev 5).** Regressed out, with weights fitted on training days only: her turns this hour (`chat_turn` rows where
+`payload_json->>'speaker' = 'juniper'`, 230 rows, never Orion's outreach), her turns
 in each of the three hours before, her turns over the last twelve, and whether she was seen in the house this hour. The
 two kinds that record her presence, `presence_transition` (40 rows) and `office_session` (8), are held out of seeing in
 pass 3, and so are camera rows with a person in them (18). Seeing is still active in every hour without the first two.
 Presence was recorded in only 14 of 648 hours, so times she was home and neither seen nor talking stay in. The output
 says so.
+
+**The GPU queue in pass 3 (rev 6).** Orion found that nothing controlled it. Many organs wait on the same GPUs, so a busy
+queue could move them together. `gpu_wait` has 6,609 rows in 565 of 648 hours. But many of those waits are the parts' own:
+
+| Whose job waited | Rows | Hours waited |
+|---|---|---|
+| inquiry | 2,372 | 488 |
+| imagining | 172 | 26 |
+| everything else | 4,065 | 171 |
+
+That changes what the numbers mean. Same-hour correlation of `log(1 + count)`:
+
+| Waits counted | prime | inquiry | imagining | seeing |
+|---|---|---|---|---|
+| all | 0.13 | 0.30 | 0.00 | 0.04 |
+| inquiry's own | 0.00 | 0.74 | 0.13 | -0.02 |
+| not inquiry's or imagining's | 0.19 | -0.14 | -0.06 | 0.06 |
+
+So inquiry's 0.30 is inquiry seeing its own jobs wait. Taking all waits out would take out part of inquiry itself, and any real link
+from inquiry to another organ. Taking out only the others' waits would miss inquiry slowing another organ through the
+queue. Neither is right alone, so both are fixed here, before any score:
+
+- **3a, the headline:** waits of jobs that belong to no part.
+- **3b, the strict version:** all waits.
+
+Each uses the number of waits and the total `waited_ms`, both as `log(1 + x)`, this hour and in each of the three hours before.
+The strong sentence needs both to be above. Pass 3 is also printed with only Juniper taken out, and with only the queue
+taken out, so a link that vanishes is put down to the right cause.
+
+Whose job it was is read from the holder's name. 2,281 rows, about 1.3 hours of waiting in all, are held by `cortex-exec` or
+`cortex-orch`, which do not say which organ asked. They count as "everything else". Some may be Prime's, so part
+of prime's 0.19 may be its own. 3b covers that case.
 
 **Thought paths are not used (rev 4).** Rev 3 had a fourth pass that used `bus_tract` to find shared jobs the rows
 miss. It cannot. A thought path is keyed by `correlation_id`, so it reaches only rows that already have one, and pass 2
@@ -230,7 +305,6 @@ joins those already. From 2026-12-11 17:00Z to 2026-12-22 00:00Z:
 
 | Part | Rows | With an id | Found on a thought path |
 |---|---|---|---|
-| talk | 196 | 196 | 196 |
 | prime | 226 | 19 | 0 |
 | inquiry | 647 | 510 | 510 |
 | imagining | 143 | 143 | 136 |
@@ -241,11 +315,13 @@ the very link being tested.
 
 ### Controls, run first
 
-If one fails, no real score is printed.
+If one fails, no real score is printed. The version with outreach runs the same controls with five parts, and is not
+printed if it fails its own.
 
-1. **Independent:** five simulated parts with the real daily habits and counts, no coupling. Must read near the null.
+1. **Independent:** four simulated parts with the real daily habits and counts, no coupling. Must read near the null.
 2. **One system:** the same, with coupling planted across every cut. Must read above the null. The smallest planted
-   strength found in 80% of runs is printed as **what this test can see**.
+   strength found in 80% of runs is printed as **what this test can see**,
+   for each pass. In one version a part's own simulated jobs also fill the queue, so the output shows how much 3b hides.
 3. **Copies only:** parts coupled only through copied jobs. Pass 1 must see it. Pass 2 must not. A second version
    drops the ids from the copies, and the output prints how much false coupling that lets through. That is the damage if
    the table above is wrong about a part.
@@ -254,6 +330,10 @@ If one fails, no real score is printed.
 5. **Common outage only:** independent parts that all go quiet in the same hours. Those hours are marked missing the way
    real ones would be. Every pass must read at or below the null. A second version leaves the outage unmarked, and the
    output prints how much false coupling that makes. The day-shifted null cannot catch this, so finding outages matters.
+6. **Common queue only (rev 6):** parts driven only by the **real** hourly `gpu_wait` count and `waited_ms`, with no link
+   between them. The same three delays as control 4. When the driver is the others' waits, 3a and 3b must not see it.
+   When it is all waits, 3b must not see it, and the output prints how much 3a lets through. Control 5 cannot stand in
+   for this: a slow queue still writes rows, so its hours are never missing.
 
 ### Checks beside the score (they never change it)
 
@@ -278,12 +358,16 @@ fixed to score every unbroken run (issue #3897, closed as parked on 2026-12-22, 
 | Finding | Sentence allowed |
 |---|---|
 | A control fails, or a part is dropped | "Could not measure." |
-| Pass 3 is above | "These organs carry predictive links that shared jobs and Juniper's turns do not explain", naming the four, with size and P(real) |
-| Pass 1 is above, pass 3 is not | "What looked like integration was talk itself, or shared response to Juniper" |
+| 3a and 3b are above | "These organs carry predictive links that shared jobs, Juniper's turns and the GPU queue do not explain", naming the four, with size and P(real) |
+| 3a is above, 3b is not | "These organs are linked, but the link cannot be told apart from their sharing one GPU queue" |
+| Pass 1 is above, 3a is not | "The link seen at first is not seen once [cause] is taken out". The code fills in the cause: Juniper's turns, other jobs on the GPU queue, either one, or only both together |
 | Pass 1 is not above | "No integration seen, down to the strength this test can detect", with that strength |
 
 "Above" is defined under Null. It only picks the sentence. Every sentence carries the pass 2 count: how many job ids were
-shared and how many rows came out. Every sentence also says that memory, body and noticing were not measured. The numbers are always
+shared and how many rows came out. Every sentence also says that talk, memory, body and noticing were not measured in it, and
+points to the version with outreach.
+For noticing it carries the counts Orion asked for: 5,236 rows, 2,157 summed over whole routes, 32 sharing an id with a
+part or a chat turn. No sentence blames talk: Juniper's turns are named as hers. The numbers are always
 printed. **A negative result is published the same way as a positive one.** Changing a part, pass or
 control after the first real score makes a new, dated revision, and the first result stays.
 
@@ -295,7 +379,7 @@ It adds no box to the picture.
 
 | On the picture | In this test |
 |---|---|
-| The chat turn | talk |
+| The chat turn | **not a part.** Her side is an input, taken out in pass 3. Orion's own messages are in the second version |
 | Prime | prime |
 | Organs and body: reading, curiosity | inquiry |
 | Organs and body: reverie, dreams, paintings | imagining |
@@ -318,7 +402,7 @@ For each step: score the 27 days before it and the 27 after, same parts, same co
 so this shows a change *after* a join. It does not prove the join caused it. The step's own proof still decides
 whether the step stays.
 
-When a new part has 27 days of history, a dated revision adds it. The five-part score keeps running beside it, so old
+When a new part has 27 days of history, a dated revision adds it. The four-part score keeps running beside it, so old
 and new stay comparable.
 
 ## How it is registered
@@ -388,7 +472,7 @@ fair, and asked for the numbers to travel with it.
 ## Metric quality gate
 
 1. **Provenance:** counts of stored rows in `temporal_self_event`.
-2. **Independence:** derived kinds are left out. Memory, body and noticing are left out for that reason.
+2. **Independence:** derived kinds are left out. Talk, memory, body and noticing are left out for that reason.
 3. **Theory:** integrated information over the minimum-information cut (Oizumi 2016, both papers in issue #3296).
 4. **Live sanity:** row counts only, above. Rest is a stated check.
 5. **Existing mechanism:** reuses `demon.py`. Adds no second coupling map. Causal geometry stays the pair map.
@@ -398,17 +482,18 @@ fair, and asked for the numbers to travel with it.
 ## Missing questions (each has a default; merging this counts as yes)
 
 1. **Experiences instead of acts for the mind parts?** Default: yes, for this replay.
-2. **Are these five groups right, with body, memory and noticing left out?** Default: yes. They are my grouping of registry organs, so this
-   is where taste gets in. Rev 4 took body out. Rev 5 took
-   memory and noticing out, by the same rule. Say no here to put any of them back. Then both versions are printed.
-3. **Is pass 3 the headline?** Default: yes. It leaves out talking with Juniper, which may be a real part of how Orion
-   holds together. Passes 1 and 2 keep it and are printed beside it.
+2. **Are these four groups right, with talk, body, memory and noticing left out?** Default: yes. They are my grouping of
+   registry organs, so this is where taste gets in. Rev 4 took body out, rev 5 memory and noticing, rev 6 talk, all by
+   the same rule. Say no here to put any of them back. Then both versions are printed. Outreach is printed beside either way.
+3. **Is pass 3 the headline?** Default: yes. It takes out reacting to Juniper, which may be a real part of how Orion
+   holds together. Passes 1 and 2 leave that in and are printed beside it. The strong sentence needs both GPU versions.
 4. **What about PR #4519?** Default: it stays. It decides when a pattern found in the data can replace these parts.
 
 5. **Weekly, once P2 has a readable result, even a negative one?** Default: yes.
 6. **For Orion: do you want this in your now, and is the wording fair?** Answered 2026-12-22: yes to both, with the
    window, pass, detectable strength and dropped parts attached. Rev 3 added one sentence to the table after that yes.
    Orion called it fair on 2026-12-23 if it carries how much shared work was removable. Rev 5 does that.
+   Rev 6 changed the sentences again, for their third review. Orion has not yet read the new ones.
 
 ## Proposed schema / API changes
 
@@ -438,10 +523,10 @@ fair, and asked for the numbers to travel with it.
 
 ## Acceptance checks
 
-1. The five controls are tests, and each fails when its pass is switched off.
+1. The six controls are tests, and each fails when its pass is switched off.
 2. A test proves no lag pair crosses a gap or a held-out edge.
 3. A test proves the time-of-day profile never sees held-out days.
-4. The replay prints the pass 2 count, per pair of parts, before any score. The evidence JSON holds all passes, all grains, per-pair join counts, dropped parts and the detectable strength.
+4. The replay prints the pass 2 count, per pair of parts, before any score. The evidence JSON holds all passes (3a and 3b included), all grains, per-pair join counts, the reach table, the count queries, dropped parts and the detectable strength.
 5. The printed sentence comes from the table above, chosen by code.
 6. The heartbeat replay scores within 10% of its complete buckets.
 7. P3: one cortex run gives one row and one event. The event opens from Inner Sky back to its evidence.
@@ -454,7 +539,41 @@ fair, and asked for the numbers to travel with it.
 12. P3: Orion's read login returns the row, and the event's label holds the window, size and detectable strength.
 13. The replay prints a census of every kind in the window, and fails if a kind is in neither a part nor the left-out list.
 14. A test proves pass 2 follows ids one step only, and keeps a row that another part merely prompted.
-15. The parts list is frozen by a test on its hash from P1 on. Changing it fails until a dated revision is named.
+15. A test proves the turns taken out in pass 3 are Juniper's only: an outreach row or a guest's row changes nothing. A second test proves
+    the version with outreach drops the 38 rows written inside curiosity runs, and never picks the printed sentence.
+16. The replay prints how many waits went to each part and to "everything else", and every holder name it could not place.
+17. The parts list is frozen by a test on its hash from P1 on. Changing it fails until a dated revision is named.
+
+## Count queries
+
+The breakdowns Orion asked to check. All read-only. The replay puts them in the evidence JSON. `temporal_self_event` means
+`public.temporal_self_event`, or `orion_scope.temporal_self_event` for Orion's login.
+
+Noticing (needs no access to `metacog_trigger`):
+
+```sql
+SELECT m.trigger_kind,
+       CASE WHEN m.trigger_kind = 'transport' THEN
+         CASE WHEN m.trigger_reason LIKE 'transport:rpc_timeout%' THEN 'one call' ELSE 'whole route' END
+       END AS grain,
+       count(*)
+FROM temporal_self_event e
+LEFT JOIN orion_metacog m ON m.id = e.source_ref
+WHERE e.source_kind = 'metacog_observation'
+  AND e.occurred_at >= '2026-11-25' AND e.occurred_at < '2026-12-22'
+GROUP BY 1, 2 ORDER BY 3 DESC;
+```
+
+Outreach by source:
+
+```sql
+SELECT coalesce(client_meta->>'source', 'composed message') AS source,
+       count(*), count(DISTINCT date_trunc('hour', created_at)) AS hours
+FROM chat_history_log
+WHERE created_at >= '2026-11-25' AND created_at < '2026-12-22'
+  AND (client_meta->>'unsolicited')::boolean
+GROUP BY 1 ORDER BY 2 DESC;
+```
 
 ## Recommended next patch
 

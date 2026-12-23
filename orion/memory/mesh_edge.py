@@ -77,9 +77,10 @@ GUARD_MEMORY_SQL = (
     "FROM person_fact f LEFT JOIN person p ON p.person_id = f.person_id"
 )
 
-# Everyone Orion knows, whatever their status: a name taken off a card is still private. ``Juniper`` and ``Orion``
-# are the public names of this project, and pets are not people.
-PERSON_NAMES_SQL = "SELECT display_name AS text FROM person WHERE coalesce(role, 'other') NOT IN ('interlocutor', 'self', 'animal')"
+# Everyone Orion knows. ``Juniper`` and ``Orion`` are the public names of this project; pets and cards Juniper marked
+# "not a person" are not people.
+PERSON_NAMES_SQL = ("SELECT display_name AS text FROM person WHERE coalesce(role, 'other') NOT IN ('interlocutor', 'self', 'animal') "
+                    "AND status IS DISTINCT FROM 'not_a_person'")
 
 # DSN env keys tried in order. All already exist in the services that write at the mesh edge
 # (orion-hub: POSTGRES_URI; orion-harness-governor: SUBSTRATE_FELT_STATE_DATABASE_URL; orion-notify:

@@ -807,13 +807,13 @@ class GitHubCommenter:
         except MeshEdgeUnavailable:
             return [], "mesh_edge_unavailable"
         try:
-            hashes = self._hashes_loader() | set(guard.names)
+            hashes = self._hashes_loader()
         except (OSError, ValueError) as exc:
             return [], f"private_names_unavailable:{type(exc).__name__}"
         hits = guard.find("\n".join(texts))   # as written: a name taken out first would hide a quoted sentence
         if hits:
             return [], f"mesh_edge_leak:{len(hits)}"
-        copies = [leave_names_out(t, hashes) for t in texts]
+        copies = [leave_names_out(t, hashes, guard.names) for t in texts]
         held = sum(n for _, n in copies)
         if held:
             logger.info("session_thread_names_left_out lines=%d", held)

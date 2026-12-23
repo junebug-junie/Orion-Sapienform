@@ -194,7 +194,7 @@ def scrub(text: str, *, hashes: set[str], guard: Any) -> str:
     still in it after redaction. The guard reads the text as written, so it goes first: with a name
     already replaced, a private sentence holding that name no longer matches the stored one."""
     out, _ = guard.redact(text)
-    out = _MENTION.sub(_QUIET_AT, leave_names_out(out, hashes)[0]).replace(REDACTION_MARKER, LEFT_OUT)
+    out = _MENTION.sub(_QUIET_AT, leave_names_out(out, hashes, getattr(guard, "names", ()))[0]).replace(REDACTION_MARKER, LEFT_OUT)
     if guard.find(out):
         raise TicketRefused("the text quotes private memory that could not be taken out cleanly")
     return out

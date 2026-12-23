@@ -211,8 +211,8 @@ class ConsultTicketFiler:
         from orion.memory.mesh_edge import load_guard
 
         try:
-            guard = await asyncio.to_thread(self._guard_loader or load_guard)
-            return {"hashes": self._hashes_loader() | set(guard.names), "guard": guard}
+            return {"hashes": self._hashes_loader(),
+                    "guard": await asyncio.to_thread(self._guard_loader or load_guard)}
         except Exception as exc:  # noqa: BLE001 -- fail closed
             logger.warning("consult_ticket_check_unavailable err=%s", type(exc).__name__)
             raise TicketError("the private-text check could not load, so nothing was posted") from exc

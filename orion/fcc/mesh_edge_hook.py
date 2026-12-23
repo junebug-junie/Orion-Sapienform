@@ -11,9 +11,9 @@ is blocked (exit 2; stderr goes back to the
 model). Reads (``gh pr view``, ``gh api`` GET) pass untouched.
 
 The same writes are blocked when they hold a private name: a word on the repo's hashed list or the name of a
-person Orion knows (``orion/privacy/public_text.py``). ``git push`` to GitHub is checked against the hashed list:
-the messages and added lines of every commit no remote has yet. CI has the same gate on files, but only sees
-them once they are public.
+person Orion knows (``orion/privacy/public_text.py``). A body file this hook cannot read is a refusal too: it reads
+as empty, and empty is clean. ``git push`` is not judged here: git's own pre-push hook
+(``orion/privacy/pre_push.py``) sees exactly what is sent.
 
 With ``--gh-read-only`` (session round-up turns, issue #4141) every GitHub write is blocked outright:
 durable-runs may re-send a round-up turn, so a write there could land twice, and Hub posts the
@@ -1104,6 +1104,84 @@ def _read(path: str, cwd: Optional[str]) -> str:
         return ""
 
 
+# Files a gh call publishes as they are: the plain words after these, past the first N (a gist id, a release tag).
+_GH_FILE_ARGS = {("gist", "create"): 0, ("gist", "edit"): 1, ("release", "create"): 1, ("release", "upload"): 1}
+_GH_ARG_FLAGS = frozenset({"-d", "--desc", "-f", "--filename", "-a", "--add", "-R", "--repo", "-t", "--title", "-n", "--notes",
+                           "--target", "--notes-start-tag", "--discussion-category", "-F", "--notes-file", "-r", "--remove"})
+
+
+def _public_files(command: str, cwd: Optional[str]) -> List[tuple]:
+    """(name as written, full path or None when the folder is set at run time) of each file a GitHub write in this
+    command reads. Each is placed in the folder its own call runs in: ``cd`` is followed, a subshell's ends with it."""
+    cmd = _unfold(_strip_heredocs(command)[0])
+    out: Dict[str, Optional[str]] = {}
+    here: Optional[str] = cwd
+    outer: List[Optional[str]] = []
+    for seg in _segments(cmd):
+        while len(outer) > seg["depth"]:
+            here = outer.pop()
+        while len(outer) < seg["depth"]:
+            outer.append(here)
+        text = cmd[seg["start"]:seg["end"]].strip()
+        try:
+            words = shlex.split(text, comments=True)
+        except ValueError:
+            words = text.split()
+        while words and (words[0] in _PREFIX_WORDS or _ASSIGNMENT.match(words[0])):
+            words = words[1:]
+        if not words:
+            continue
+        if words[0] in ("cd", "pushd", "popd"):
+            args = [w for w in words[1:] if w == "-" or not w.startswith("-")]
+            target = _expand_home(args[0]) if args else (_home() if words[0] == "cd" else "-")
+            fixed = target != "-" and not _DYNAMIC_CHARS.search(target) and (os.path.isabs(target) or here)
+            here = os.path.normpath(os.path.join(here or "/", target)) if fixed else None
+            continue
+        if not is_github_write(text):
+            continue
+        names = referenced_files(_HEREDOC_OP.sub(" ", text))
+        names += [w[2:] for w in words if w.startswith("-F") and len(w) > 2 and "=" not in w]
+        try:
+            at = next(i for i, w in enumerate(words) if os.path.basename(w) in ("gh", "gh.real"))
+        except StopIteration:
+            at = len(words)
+        plain, i = [], at + 1
+        while i < len(words):
+            if words[i] in _GH_ARG_FLAGS:
+                i += 2
+                continue
+            if not words[i].startswith("-") and not re.match(r"\d*[<>]", words[i]):
+                plain.append(words[i])
+            i += 1
+        skip = _GH_FILE_ARGS.get(tuple(plain[:2]))
+        if skip is not None:
+            names += [w.split("#", 1)[0] for w in plain[2 + skip:]]
+        for name in names:
+            path = _expand_home(name)
+            if name and name != "-":
+                out[name] = path if os.path.isabs(path) else (os.path.join(here, path) if here else None)
+    return list(out.items())
+
+
+def _read_whole(path: Optional[str]) -> Optional[str]:
+    """The file's text, or None when it cannot all be read as text."""
+    if path is None:
+        return None
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read(MAX_FILE_BYTES + 1)
+    except OSError:
+        return None
+    if len(data) > MAX_FILE_BYTES or b"\0" in data:
+        return None
+    return data.decode("utf-8", errors="replace")
+
+
+def _written_here(name: str, command: str) -> bool:
+    """True when the command itself writes this file from a heredoc: its text is then in the command, which is read."""
+    return "<<" in command and bool(re.search(r"(?:>\s*|\btee\s+(?:-a\s+)?)['\"]?" + re.escape(name) + r"(?=['\"\s;&|)]|$)", command))
+
+
 def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]] = None,
            gh_read_only: bool = False) -> Optional[str]:
     """Block message for this PreToolUse payload, or None to allow."""
@@ -1114,20 +1192,25 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
         reason = read_only_reason(command, payload.get("cwd") or None)
         if reason is not None:
             return f"{READ_ONLY_MESSAGE} Rule: {reason}."
-    push = push_refusal(command, payload.get("cwd") or None)
-    if push is not None:
-        return push
     if not is_github_write(command):
         return None
     from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
-    from orion.privacy.public_text import lines_with_names, load_hashes
+    from orion.privacy.public_text import lines_with_names, load_hashes, unescaped
 
     if hidden_body(command):
         return (f"{BLOCK_MARKER} Blocked: this GitHub write builds its text at run time ($(...), "
                 "backticks, a shell variable or a pipe), so it cannot be checked for private memory "
                 "text. GitHub is public. Write the body to a file and pass --body-file <path> instead.")
-    parts = {"the command": command}
-    parts.update({f: _read(f, payload.get("cwd")) for f in referenced_files(command)})
+    parts, unread = {"the command": command}, []
+    for name, path in _public_files(command, payload.get("cwd") or None):
+        body = _read_whole(path)
+        if body is None and not _written_here(name, command):
+            unread.append(name)
+        parts[name] = body or ""
+    if unread:
+        return (f"{BLOCK_MARKER} Blocked: this GitHub write takes its text from {', '.join(unread[:5])}, which this check "
+                "could not read (missing, over 1 MB, not text, or made by the same command). GitHub is public. "
+                "Write the file in one command, then make the GitHub write in the next, with the full path.")
     text = "\n".join(parts.values())
     try:
         guard = (guard_loader or load_guard)()
@@ -1137,9 +1220,9 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
                 "held and why.")
     hits = guard.find(text)
     if not hits:
-        hashes = load_hashes() | set(guard.names)   # a list that cannot load raises: main() holds the write
-        named = [f"{where} (line {', '.join(map(str, lines[:5]))})"
-                 for where, body in parts.items() if (lines := lines_with_names(body, hashes))]
+        hashes = load_hashes()   # a list that cannot load raises: main() holds the write
+        named = [f"{where} (line {', '.join(map(str, lines[:5]))})" for where, body in parts.items()
+                 if (lines := lines_with_names(unescaped(body), hashes, guard.names))]
         if not named:
             return None
         return (f"{BLOCK_MARKER} Blocked: this GitHub write holds a private name or contact detail in "
@@ -1155,84 +1238,6 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
     return (f"{BLOCK_MARKER} Blocked: this GitHub write {what} from your core pages or stored "
             f"memories ({', '.join(kinds)}). GitHub is public and those lines stay inside your mesh. "
             "Rewrite the text in your own words without quoting them, then write again.")
-
-
-PUSH_ALONE = ("Run the push on its own from the repo: `cd <folder>` then `git push ...`, with no variables or "
-              "nested shell.")
-
-
-def _push_calls(command: str, cwd: Optional[str]) -> Optional[List[tuple]]:
-    """(folder, words after ``push``) of each git push in the command; [] when it has none; None when it has one
-    this hook cannot place (inside ``bash -c``, a script fed to a shell, a folder set at run time)."""
-    stripped, bodies, _ = _strip_heredocs(command)
-    if any(kind != "data" and _GIT_PUSH.search(body) for body, kind in bodies):
-        return None
-    cmd = _unfold(stripped)
-    here, calls = cwd, []
-    for seg in _segments(cmd):
-        text = cmd[seg["start"]:seg["end"]].strip()
-        may_push = bool(_GIT_PUSH.search(text))
-        try:
-            words = shlex.split(text, comments=True)
-        except ValueError:
-            if may_push:
-                return None
-            continue
-        while words and (words[0] in _PREFIX_WORDS or _ASSIGNMENT.match(words[0])):
-            words = words[1:]
-        name = os.path.basename(words[0]) if words else ""
-        if name == "cd":
-            target = _expand_home(words[1]) if len(words) > 1 else _home()
-            fixed = target != "-" and not _DYNAMIC_CHARS.search(target) and (os.path.isabs(target) or here)
-            here = os.path.normpath(os.path.join(here or "/", target)) if fixed else None
-        elif name == "git":
-            folder, i = here, 1
-            while i < len(words) and words[i].startswith("-"):
-                if words[i] == "-C" and i + 1 < len(words):
-                    folder = os.path.join(folder or "/", _expand_home(words[i + 1]))
-                i += 2 if words[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
-            if i < len(words) and words[i] == "push":
-                if not folder or _DYNAMIC_CHARS.search(folder + " ".join(words[i:])):
-                    return None
-                calls.append((folder, words[i + 1:]))
-        elif may_push and name not in ("gh", "gh.real") and not _literal_args(text):
-            return None
-    return calls
-
-
-def push_refusal(command: str, cwd: Optional[str]) -> Optional[str]:
-    """Why this command's git push must not run, or None (no push, not to GitHub, or nothing private in it)."""
-    if not _GIT_PUSH.search(_unfold(command)):
-        return None
-    from orion.privacy.public_text import PushUnreadable, lines_with_names, load_terms, push_hits, pushes_to_github
-
-    calls = _push_calls(command, cwd)
-    if calls == []:
-        return None
-    if calls is None:
-        return (f"{BLOCK_MARKER} Blocked: this git push could not be checked for private names, and GitHub is "
-                f"public. {PUSH_ALONE}")
-    try:
-        hashes, allow = load_terms()
-        found = ["the command"] if lines_with_names(command, hashes) else []
-        commits_too = bool(re.search(r"\bcommit\b", command))
-        for folder, words in calls:
-            if "github.com" not in " ".join(words).lower() and not pushes_to_github(folder):
-                continue
-            everything = any(w in ("--all", "--mirror", "--tags", "--branches") for w in words)
-            refs = [w.lstrip("+").split(":", 1)[0] for w in words if not w.startswith("-")][1:]
-            revs = ["--branches", "--tags"] if everything else [r for r in refs if r] or ["HEAD"]
-            found += push_hits(folder, revs, hashes, allow, uncommitted=commits_too)
-    except (PushUnreadable, OSError, ValueError) as exc:
-        return (f"{BLOCK_MARKER} Blocked: this git push could not be checked for private names ({exc}), and "
-                f"GitHub is public. {PUSH_ALONE}")
-    if not found:
-        return None
-    more = f" and {len(found) - 8} more" if len(found) > 8 else ""
-    return (f"{BLOCK_MARKER} Blocked: this git push would publish a private name or contact detail in "
-            f"{', '.join(dict.fromkeys(found[:8]))}{more}. GitHub is public. Say who it is without the name. If it is "
-            "already committed, change that commit (amend it, or reset softly and commit again): a later "
-            "commit that removes the name still publishes the old one.")
 
 
 def _command(payload: Dict[str, Any]) -> Optional[str]:

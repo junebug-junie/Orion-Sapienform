@@ -76,6 +76,8 @@ def test_the_consent_frame_keeps_the_ask_and_the_blocks_footer_at_the_longest_in
     frame = build_consent_frame(req, b.text)
     assert b.dropped_concerns and b.text in frame and len(frame) <= FRAME_CAP
     assert frame.endswith("Answer with the one JSON object.")
+    full = _render(asks, cap=min(BLOCK_CAP, room))
+    assert len(full.text) > 700 and full.text in build_consent_frame(req, full.text), "the old 700 clip is gone"
     assert build_consent_frame(req, "x" * 9000).endswith("Answer with the one JSON object.")
 
 

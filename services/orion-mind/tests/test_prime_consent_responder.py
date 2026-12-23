@@ -82,7 +82,7 @@ def test_a_parsed_yes_is_orions_answer_and_one_act_opens_and_closes():
     assert json.dumps(acts[1]).count("; block absent") == 1, "Prime had no saved state, and the act says so"
 
 
-def test_the_act_note_says_what_primes_block_left_out():
+def _ask_with_seven_concerns(req):
     from orion.prime.block import PRIME_STATE_KEY
     from orion.prime.state import PRIME_CONCERNS_KEY, PrimeConcernV1, PrimeStateV1, concerns_view
 
@@ -97,9 +97,26 @@ def test_the_act_note_says_what_primes_block_left_out():
         return kv.get(key)
 
     bus.redis.get = get
-    asyncio.run(r.decide(_req()))
-    assert "block dropped=0 concerns=0 cut=7" in json.dumps(_acts(bus)[1])
-    assert llm.calls[0]["user_prompt"].count("- Holding (") == 7 and len(llm.calls[0]["user_prompt"]) <= 4000
+    asyncio.run(r.decide(req))
+    return llm.calls[0]["user_prompt"], json.dumps(_acts(bus)[1])
+
+
+def test_the_act_note_says_what_primes_block_left_out():
+    prompt, act = _ask_with_seven_concerns(_req())
+    assert "block dropped=0 concerns=0 cut=7" in act
+    assert prompt.count("- Holding (") == 7 and len(prompt) <= 4000
+
+
+def test_a_long_ask_gets_a_block_rendered_to_its_room_not_one_cut_off_at_the_end():
+    from orion.schemas.claude_tools import PrimeConsentPastAnswerV1
+
+    past = [PrimeConsentPastAnswerV1(at=T0, tool="t" * 60, answer="no", reason="n" * 200)] * 5
+    prompt, act = _ask_with_seven_concerns(_req().model_copy(update={
+        "tool_summary": "s" * 300, "reason": "r" * 300, "topic": "t" * 300, "topic_from": "Juniper",
+        "recent_answers": past, "history_note": "h" * 300}))
+    lines = [ln for ln in prompt.splitlines() if ln.startswith("- Holding (")]
+    assert lines and all(ln.endswith("]") for ln in lines), "a cut-off block ends in the middle of a line"
+    assert len(prompt) <= 4000 and "cut=" in act
 
 
 def test_an_unparsed_answer_is_a_no_and_the_act_closes_zero():

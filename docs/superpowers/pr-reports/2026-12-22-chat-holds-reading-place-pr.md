@@ -26,7 +26,7 @@ A consult, summary or session thread she has on screen while scrolled up stays w
 
 ## What this does not do
 
-It does not tell her that something new landed below while she reads. That is the other half of issue #4953, now issue #5701, and Juniper has not decided on it. This was tested in Chromium and Firefox, not in her own browser and not in Safari. It is not on the running Hub.
+It does not tell her that something new landed below while she reads. That is the other half of issue #4953, now issue #5701, and Juniper has not decided on it. This was tested in Chromium, Firefox and WebKit (the engine under Safari, in its Linux test build), not in her own browser and not in Safari itself. It is not on the running Hub.
 
 ## Summary
 
@@ -89,12 +89,16 @@ pytest tests/test_consult_js.py tests/test_session_threads_js.py tests/test_agen
 
 ```text
 python services/orion-hub/evals/consult_fold_browser.py   (headless Chromium, mocked API and socket)
+What merged, run again on 2026-12-23 at main commit c68a81c63, which holds this check as merged:
 ok: all 103 checks passed (Chromium 161, the version CI installs)
-Firefox, from a scratch copy, before the last 4 checks were added: 98 passed, 1 failed. The failed one needs a scrollbar that takes width;
-Firefox's does not, so the case never arose. She stayed at the top there too.
+Firefox 162, same checks, launched from a scratch wrapper: 102 passed, 1 failed.
+WebKit 27.2 (Playwright 1.66 image, Linux build, not Safari itself): 102 passed, 1 failed.
+The trap as merged has no self-test. PR #5734 adds one, and it shows the trap cannot see focus() in WebKit.
+The failed one is the same in both. It needs a scrollbar that takes width; theirs does not, so the case
+never arose. She stayed at the top there too.
 
 The same check with one rule broken on purpose, in a scratch copy each time. These ran on the final
-chat code, before the last 10 checks were added:
+chat code, before the last 13 checks were added:
 always follow (the old rule)                         17 failed
 never follow                                         14 failed
 summary removed while she reads it                    2 failed
@@ -106,6 +110,7 @@ any click counts as leaving the bottom                1 failed
 the second commit's chat-scroll.js                    3 failed
 the third commit's chat-scroll.js                     3 failed
 page-load threads not followed                        0 failed: the next row to land brings her to the end
+                                                     (PR #5734 makes the list land last: 1 failed)
 ```
 
 ## Docker/build/smoke checks
@@ -158,13 +163,21 @@ None run. No image, compose or dependency change.
   - Evidence: the same browser check now presses Clear before it looks.
 - Finding (Orion's third review): the harness card's step count could be higher than the rows on it.
   - Fix: the count is the rows on the card.
-  - Evidence: with the thread missing for two steps, the card said "3 steps" over one row. It now says "1 step". A browser check compares the two.
+  - Evidence: with the thread missing for two steps, the card said "3 steps" over one row. It now says "1 step". A browser check runs exactly that; with the old count put back in a scratch copy it fails ("3 STEPS", row "#2").
+  - Side effect: if she presses Clear in the middle of a turn, the new card starts again at #0 and counts only the steps after Clear.
 - Finding (Orion's third review): the text test cannot see a file that is handed the thread, or a rare spelling.
-  - Fix: the browser check now traps every scroll of the chat thread and fails on any that `chat-scroll.js`, a fold or Reply did not make. It sees only code the check runs, so the text test stays.
+  - Fix: the browser check now traps scrolls of the chat thread and fails on any that `chat-scroll.js`, a fold or Reply did not make. It sees only code the check runs, so the text test stays.
   - Evidence: `container["scrollTop"] = h` and `Object.assign` in `draft-revision.js`, in scratch copies: both fail, and the message names the file and line.
+- Finding (code review of that trap): it missed `focus()` on a row, `scrollIntoViewIfNeeded()` and a hash that names a row. It let through any function whose name began with `replyToOrionMessage`. The page that loads without `chat-scroll.js` had no trap. The new step-count check also passed on the old code.
+  - Fix: the trap covers those three, matches the two allowed functions by whole name and file, and is on all three pages. The step-count check now takes the thread off the page for two steps.
+  - Evidence: `focus()`, `scrollIntoViewIfNeeded()` and the hash, planted in `agent-claude-trace.js` in a scratch copy, each fail with the file and line, or the hash, named. A function named `replyToOrionMessageSoon`, planted in `app.js`, fails too.
+- Finding (second review of that trap): it counted any `focus()` in the chat as a jump. Pressing "No, because…" on a brief puts the cursor in a box and does not move chat, so a check that pressed it would have failed for no reason.
+  - Fix: a `focus()` counts only when the chat moved across it. A new check presses that button.
+  - Evidence: with the old rule put back in a scratch copy, the new check fails and names `consult.js:584`.
+  - Not covered by the trap: a scroll setter borrowed from another frame, `reportValidity()`, a second click on a link to the same row, and a page that loads with a row's hash.
 - Finding: page-load threads and the composer's height had no browser check.
   - Fix: one check each.
-  - Evidence: the composer check fails with the rule removed. The page-load check no longer does (see the table above).
+  - Evidence: the composer check fails with the rule removed. The page-load check did not at first, because a later row hid the fault (see the table above). PR #5734 makes the list land last, and it fails again.
 
 ## Restart required
 
@@ -176,8 +189,8 @@ that service. That is a deploy and needs Juniper's yes. It cuts off any reply in
 
 ## Risks / concerns
 
-- Severity: low in Chromium and Firefox; medium if Juniper uses Safari, until it is tested there. She has been asked which browser she uses.
-- Concern: when a row above her is removed or moves, her text stays still only because the browser holds it (scroll anchoring). This was seen in Chromium and Firefox. Safari was not tested.
+- Severity: low in Chromium and Firefox; medium in Safari until it is seen there. WebKit 27.2's test build behaves like the other two, but it is not Safari. She has been asked which browser she uses.
+- Concern: when a row above her is removed or moves, her text stays still only because the browser holds it (scroll anchoring). This was seen in Chromium 161, Firefox 162 and WebKit 27.2. Safari itself, on a Mac or a phone, was not tested, and older Safari versions do not do this.
 - Mitigation: rows on her screen are never moved or removed. In a browser without anchoring, a row above her could still shift her text by its own height.
 - Severity: low
 - Concern: if she is reading a page-load summary when that consult's brief arrives, the summary stays beside the brief with its old status until she reloads.

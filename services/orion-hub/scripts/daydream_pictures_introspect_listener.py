@@ -85,7 +85,7 @@ class DaydreamPicturesIntrospectListener:
         if turn is None:
             raise Refused("not opened: a picture can only be opened during a turn that is running in Hub")
         if show and not turn.can_show:
-            raise Refused("not opened: only a saved chat turn with Juniper can show her a picture. "
+            raise Refused("not opened: only a saved chat turn with Juniper on her Hub chat page can show her a picture. "
                           "Call again without show_juniper to look at it yourself")
         async with self._pool().acquire() as conn:
             rows = await resolve_picture(conn, prefix)

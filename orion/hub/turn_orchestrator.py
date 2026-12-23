@@ -910,6 +910,13 @@ def _with_staged_count(frames: list[dict[str, Any]], staged: Any) -> list[dict[s
     return frames
 
 
+def _reply_can_draw_a_picture(payload: dict[str, Any], turn_origin: str | None) -> bool:
+    """False for the car, which speaks the reply, and the game page, whose chat box draws only text."""
+    surface = payload.get("surface_context")
+    on_game_page = isinstance(surface, dict) and str(surface.get("surface") or "").strip().lower() == "retro"
+    return not on_game_page and not str(turn_origin or "").startswith("car")
+
+
 def _with_shown_pictures(frames: list[dict[str, Any]], shown: list[dict[str, str]]) -> list[dict[str, Any]]:
     """Put the pictures Orion chose to show on the final frame, where the page draws them (orion-picture.js)."""
     if shown:
@@ -2005,7 +2012,9 @@ async def _execute_unified_turn_body(
     picture_turn = (
         turn_pictures.begin(correlation_id, can_show=(
             reading_context == "unified_chat" and utterance_origin == "juniper"
-            and not (payload.get("no_write") or payload.get("x_no_write"))))
+            and not (payload.get("no_write") or payload.get("x_no_write"))
+            and _reply_can_draw_a_picture(payload, turn_origin)
+            and (client_meta or {}).get("audio_origin") != "car"))
         if reading_binding is not None else None
     )
     try:

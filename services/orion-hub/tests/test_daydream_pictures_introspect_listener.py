@@ -241,6 +241,10 @@ def test_a_turn_hub_stopped_waiting_for_keeps_its_files_and_loses_the_tool(house
     (dict(reading_context="curiosity", utterance_origin="orion"), True),
     (dict(payload={"no_write": True}), True),
     (dict(payload={"x_no_write": True}), True),
+    (dict(reading_context="curiosity"), True),
+    (dict(payload={"surface_context": {"surface": "retro"}}), True),  # the game page draws only text
+    (dict(turn_origin="car_voice"), True),  # the car speaks the reply
+    (dict(client_meta={"audio_origin": "car"}), True),
     (dict(utterance_origin=None), True),  # someone else's words, relayed from a social room
 ])
 def test_only_a_saved_chat_turn_with_juniper_can_show(house, turn, may_open) -> None:
@@ -346,3 +350,12 @@ def test_other_reply_channels_and_operations_are_not_answered(house) -> None:
     assert _ask(house, {}, reply_to="orion:somewhere:else") is None
     assert "not answered here" in _ask(house, {}, operation="node_history").error
     assert _ask(house, {"show_juniper": True}).error.startswith("invalid daydream_pictures request")
+
+
+def test_orion_is_given_the_governors_path_not_hubs(tmp_path) -> None:
+    from orion.harness.attachment_staging import stage_picture_bytes
+
+    (tmp_path / "mount").mkdir()
+    staged = stage_picture_bytes(_png(1), correlation_id="t", root=tmp_path / "sandbox", write_root=tmp_path / "mount")
+    assert staged.path.startswith(str(tmp_path / "sandbox"))
+    assert (tmp_path / "mount" / "t" / Path(staged.path).name).read_bytes() == _png(1)

@@ -174,6 +174,7 @@ Orion's second round, 6 questions. Three led to changes:
 - Finding: a part that was run but whose length was not kept looked the same as a part never read.
   - Fix: `letter_parts_ran` beside `letter_parts_read`, and two causes, `parts_no_receipt` and `parts_not_whole`.
 - A subagent reviewed these fixes and found 7 things. Fixed: a run that failed was filed as a delivery problem, a missing record was filed as parts not read, an empty reply had no cause of its own, a refused pull request link was not stored (`named_pr_url`), and untested causes. The branch name is public and holds a hash of the letter's date; that is accepted and now said in the code.
+- Checked live, no change: stored carry turns have `workflow` = `intention_carry:<16 hex>` and receipts with `kind` and `url`, as the gate expects (read as `orion_readonly`, 2026-12-23).
 
 Orion's third round, 3 questions. Two led to changes:
 
@@ -183,9 +184,9 @@ Orion's third round, 3 questions. Two led to changes:
 - Finding: a governor older than Hub gave the same cause as a part that came back cut.
   - Fix: `parts_no_length`, when no receipt of the whole run holds a length. An older orion-sql-writer gives the same, because it drops the field.
   - Evidence: `test_a_part_that_was_run_but_not_proven_whole_differs_from_one_with_no_receipt`.
-- Checked, no change: every reader of `content_chars` first keeps only web fetches, so no reader takes a dig's 0 as "nothing received", and `result_chars` changes no conclusion of theirs.
-
-- Checked live, no change: stored carry turns have `workflow` = `intention_carry:<16 hex>` and receipts with `kind` and `url`, as the gate expects (read as `orion_readonly`, 2026-12-23).
+- Checked, no change: no reader takes a dig's `content_chars` 0 as "nothing received". The readers that judge a read by its length first keep only web fetches or Hub's own document record, and no other reader uses `result_chars`.
+- A subagent reviewed the second and third round's fixes and found four causes that could be false, all fixed: a turn the harness stopped (`reply_cut_short`), a run that failed before any queue (`run_failed`), and two in part 3.
+  - Evidence: `test_a_turn_the_harness_stopped_is_not_a_badly_ended_reply`, `test_a_run_that_left_no_reply_says_why`.
 
 ## Restart required
 

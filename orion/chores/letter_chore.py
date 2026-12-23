@@ -53,8 +53,9 @@ ANSWER_DAYS = 3
 # has one when Hub decided it against a FIXED_CONFIRMED, and none when the reply said it. A "review" has one only when the letter was not read whole: the pull request stands, and the row says so.
 CAUSES = (
     "reply_malformed", "reply_empty",
+    "reply_cut_short",    # the harness stopped the turn before its last line, so its ending says nothing about the reader
     "receipts_missing",   # the turn's record holds no list of receipts at all: nothing is known about what it read
-    "parts_no_receipt",   # a part has no receipt: never run, or its command failed
+    "parts_no_receipt",   # a part has no receipt: never run, its command failed, or it was run in a form the task forbids (a loop)
     "parts_not_whole",    # every part ran, and one came back cut, shared a call, or may have gone to a sub-agent
     "parts_no_length",    # every part ran, and no receipt of the whole run holds a length: a service older than the length
                           # (governor, sql-writer), or no command of the run counted as its own. Not known which
@@ -516,7 +517,7 @@ def close_from_detail(detail: Optional[str]) -> dict[str, Any]:
 
 def never_ran_reason(events: Iterable[Mapping[str, Any]]) -> Optional[str]:
     """Why a run that ended never got a GPU, from its events oldest first. None when it did get one."""
-    reason = NO_RECORD
+    events, reason = list(events), NO_RECORD
     for row in events:
         event = row.get("event")
         if event == "run.resource_granted":
@@ -527,6 +528,8 @@ def never_ran_reason(events: Iterable[Mapping[str, Any]]) -> Optional[str]:
             reason = f"held by the body economy{f' ({held})' if held else ''}"
         elif event == "run.waiting_resource":
             reason = "queued at the pool"
+    if reason == NO_RECORD and ended_cause(events) != "reply_not_delivered":
+        reason = "the run ended before it was queued for a GPU"
     return reason[:200]
 
 
@@ -541,8 +544,19 @@ def no_reply_cause(events: Iterable[Mapping[str, Any]], *, let_go: bool) -> str:
     events = list(events)
     if let_go:
         return "let_go"
-    never = never_ran_reason(events)
-    return ended_cause(events) if never is None else "no_record" if never == NO_RECORD else "no_gpu"
+    if never_ran_reason(events) is not None:
+        if {row.get("event") for row in events} & {"run.economy_held", "run.waiting_resource"}:
+            return "no_gpu"
+        if ended_cause(events) == "reply_not_delivered":
+            return "no_record"
+    return ended_cause(events)
+
+
+def with_cut_short(reply: Mapping[str, Any], step: Mapping[str, Any]) -> dict[str, Any]:
+    """A reply with no answer at its end, from a turn the harness stopped, was not badly written."""
+    if step.get("cut_short") and reply.get("cause") in ("reply_malformed", "reply_empty"):
+        return {**reply, "cause": "reply_cut_short", "reason": "the turn was stopped before it could answer"}
+    return dict(reply)
 
 
 __all__ = [
@@ -553,5 +567,6 @@ __all__ = [
     "dump_progress", "empty_progress", "ended_cause", "event_id", "event_ref", "has_lengths", "in_offer_window", "judge", "label",
     "letter_day", "letter_is_open", "never_ran_reason", "no_reply_cause", "note", "now_block", "offer_window", "part_lengths",
     "parts_ran", "parts_read", "payload", "placed", "placed_ref", "progress_from_raw", "pull_not_from_run",
-    "read_reply", "refusal_from_answer", "settled_kind", "unread_cause", "unstored_offer", "worth_storing",
+    "read_reply", "refusal_from_answer", "settled_kind", "unread_cause", "unstored_offer", "with_cut_short",
+    "worth_storing",
 ]

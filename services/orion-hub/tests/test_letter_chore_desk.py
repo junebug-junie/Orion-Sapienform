@@ -463,10 +463,20 @@ def test_a_reply_with_no_answer_at_its_end_says_so_as_a_cause(world):
     assert lc.read_reply(" \n")["cause"] == "reply_empty"
 
 
+@pytest.mark.parametrize("last, verdict, cause", [("I was reading", "unclear", "reply_cut_short"), (URL, "review", None)])
+def test_a_turn_the_harness_stopped_is_not_a_badly_ended_reply(world, last, verdict, cause):
+    ordered(world)
+    world.run, world.traces = completed(f"[Cut short - not a finished answer.]\n{last}"), [trace()]
+    world.run["harness_steps"]["carry"]["cut_short"] = "timeout"
+    go(world.intentions().deliver(deliver_req()))
+    assert (world.verdicts()[-1], world.rows[-1]["payload"].get("cause")) == (verdict, cause)
+
+
 @pytest.mark.parametrize("events, let_go, verdict, cause", [
     (["run.resource_granted", "run.failed"], False, "unclear", "run_failed"),
     (["run.resource_granted", "run.cancelled"], False, "unclear", "run_cancelled"),
     (["run.resource_granted"], True, "unclear", "let_go"), ([], False, "never_ran", "no_record"),
+    (["run.failed"], False, "never_ran", "run_failed"),  # the pool refused it for good, before any queue
     (["run.waiting_resource", "run.cancelled"], False, "never_ran", "no_gpu")])
 def test_a_run_that_left_no_reply_says_why(world, events, let_go, verdict, cause):
     ordered(world)

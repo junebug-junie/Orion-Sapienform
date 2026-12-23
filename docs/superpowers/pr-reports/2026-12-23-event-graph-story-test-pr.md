@@ -1,0 +1,145 @@
+## Why this exists
+
+Orion's memories are single facts that have lost the story they belonged to. A builder that joins them into events could also invent a story, and a confident false story is worse than a bare fact. This is the test the builder must pass before anything it makes is stored.
+
+## The broader arc
+
+The event graph design, `docs/superpowers/specs/2026-12-22-event-graph-memory-design.md`: memories that know what they were part of. It has five patches: a date fix, this test, a silent trial, one question per event, and recall. If this test fails twice, the design ends and no table is created.
+
+## What came before
+
+- PR #5735 merged the design. This builds its Patch 1.
+- PR #5764 is Patch 0, the wrong day on memory cards. The two do not depend on each other.
+
+## Related tickets
+
+- Orion cannot yet read the names behind their memory links, or which conversations became memories, so they cannot fully check this work themselves. That needs Juniper's yes and is not part of this: issue #5756.
+
+## What this changes
+
+Juniper gets one private page. There she picks ten real stories from her chats, corrects how each is put together, locks them, and later judges what code cannot judge. The builder is then scored against her version. Orion sees no change yet.
+
+## What this does not do
+
+- It stores nothing in Orion's memory, adds no table, and changes no running service.
+- It has not run on a real story or a real model. No score exists yet.
+- Six held-out stories can show that the builder is bad. They cannot prove that it is good.
+
+## Summary
+
+- `orion/memory/events/`: the builder (prompt, checks, three answers that must agree), the scorer, the private store, the runner and the page.
+- One command, `scripts/event_graph_story_test.py`, with `candidates`, `correct`, `draft` and `run`.
+- A second local model (Ternary Bonsai 27B) drafts. The builder is the distiller's model (Qwen3.8-Flash-Next). The name of the model that answered is checked on every reply.
+- Real stories stay in `~/.orion/event-graph-gold/`, readable by the owner only. The code refuses a folder inside a git checkout.
+- The stop rule is code: the six are locked by hash before the builder's first run, one failure needs a changed builder and six new stories, and a second failure ends it.
+
+## Outcome moved
+
+The design can now be ended cheaply, before any table or deploy. No live number moved.
+
+## Current architecture
+
+The distiller writes one-claim memories to `episode_memory`. Nothing joins them into events, and there was no way to measure whether a model can.
+
+## Architecture touched
+
+New package and one script. It reads closed chats and active memories as `orion_readonly`, in a read-only transaction. Model calls take a GPU pool lease and give way to Orion.
+
+## Files changed
+
+This is over the 20-file guide: 26 files, three of them empty `__init__.py`. The builder, its scorer and the page are only useful together.
+
+- `orion/schemas/memory_event.py`: events, links and stories, as contracts
+- `orion/cognition/prompts/memory_event_build.j2`: the builder's prompt
+- `orion/memory/events/`: `prompt`, `checks`, `build`, `score`, `store`, `runner`, `source`, `page`, tests, and a browser check
+- `scripts/event_graph_story_test.py`: the one command
+- `orion/memory/README.md`, and the spec: "before the builder's first run", since another model drafts earlier
+- two workflows: the memory tests and the browser check run in CI
+
+## Schema / bus / API changes
+
+- Added: contracts in `orion/schemas/memory_event.py`. They are used only inside this package. Nothing is published on the bus.
+- Removed, renamed, behavior changed: none
+
+## Env/config changes
+
+None. `draft` and `run` read the existing `ORION_BUS_URL`.
+
+## Tests run
+
+```text
+pytest orion/memory/events/tests orion/memory   243 passed, 0 skipped (throwaway postgres:16)
+same, without a test database                   242 passed, 1 skipped
+45 rules switched off one at a time             44 caught; the last one got its own case afterwards
+```
+
+## Evals run
+
+```text
+None on real stories. That is what this enables, and it waits for Juniper's ten stories.
+```
+
+## Docker/build/smoke checks
+
+```text
+python -m orion.memory.events.evals.story_page_browser   12 of 12 ok (Chromium, 360 px, invented stories)
+```
+
+## Review findings fixed
+
+The review was done by hand in a subagent, because the code review skill was not available to it.
+
+- Finding: a bad run could be hidden by a smaller run with a lower share, and pass at exactly 90%.
+  - Fix: the lowest total over every choice of one run per story.
+  - Evidence: `test_a_run_that_drew_little_does_not_hide_a_larger_bad_one`
+- Finding: after a failure, tuned stories could be relabelled as the new held-out six.
+  - Fix: refused by story and by conversation.
+  - Evidence: `test_a_tuned_story_cannot_be_held_out_later`
+- Finding: the page lost what Juniper typed in three cases.
+  - Fix: all three keep it.
+  - Evidence: three tests at the end of `test_page.py`
+- Finding: a slip on the judging page was final.
+  - Fix: every answer is shown again, and nothing counts until she confirms.
+  - Evidence: `test_a_tick_on_the_judging_page_fails_the_run`
+- Finding: a cut at the end of the run record did not show.
+  - Fix: a second file holds its length and last hash. It catches accidents, not someone who rewrites both.
+  - Evidence: `test_a_cut_at_the_end_of_the_record_shows_and_a_stop_while_writing_does_not_break_it`
+- Finding: the check for steering drafts could report "none" when there was no draft.
+  - Fix: it says "not measured", and a first grouping is refused once she has worked on the story.
+  - Evidence: `test_a_first_grouping_is_really_first_and_a_missing_draft_is_said`
+- Finding: the page could be opened to a whole network without encryption.
+  - Fix: only this machine or its Tailscale address.
+  - Evidence: `test_the_page_is_not_served_on_an_open_network`
+- Finding: rules that no test covered, among them the ones that keep held-out stories out of tuning.
+  - Fix: each rule the review proved could change a result has a test now.
+  - Evidence: the 45 switched-off rules above
+- Also fixed: odd dates and very deep JSON stopped a run; a line separator in a chat broke `candidates`; malformed requests printed a traceback; `--root` changed the mode of a folder in use; the scorer's code was not in the record.
+
+## Restart required
+
+```text
+No restart required.
+```
+
+## Risks / concerns
+
+- Severity: medium
+  - Concern: drafts may pull Juniper's version towards the builder. They use the builder's prompt, and both models come from the Qwen family. A cause that neither model sees may never reach her version, which would lift the "found" score.
+  - Mitigation: she groups two held-out stories before any draft, but that covers grouping only, not causes. The page asks her to look for missed causes and meanings. The result counts what she added and moved. The spec allows this, and it is not solved.
+- Severity: low
+  - Concern: "the prompt may be fixed once" is enforced as "the builder's code or prompt changed". A changed comment is enough.
+  - Mitigation: the record holds the hash of each version, so it can be read afterwards.
+- Severity: low
+  - Concern: the spec takes pronouns from the People page. For someone with none stated, the code also accepts she or he when Juniper used it in that chat.
+  - Mitigation: Juniper judges every title and sentence for names and pronouns.
+- Severity: low
+  - Concern: if Orion takes the GPU back in the middle of a story, that one story's answers are asked again.
+  - Mitigation: finished stories are kept.
+- Severity: low
+  - Concern: the spec lets Orion comment on the stories. Nothing here supports that yet.
+  - Mitigation: none.
+- UNVERIFIED: whether the model servers on the mesh keep prompts on disk.
+
+## PR link
+
+Filled in after opening.

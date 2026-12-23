@@ -7,7 +7,7 @@ import pytest
 from orion.memory.events.build import build_story
 from orion.memory.events.checks import link_id_for
 from orion.memory.events.score import (
-    COUNT_ROWS, StoryRuns, baseline_graph, grouping_difference, judgement_items, match_events, placement, score_run, verdict)
+    COUNT_ROWS, Rate, StoryRuns, baseline_graph, draft_difference, grouping_difference, judgement_items, match_events, placement, score_run, verdict)
 from orion.memory.events.tests.stories import FERRY, GOLD, JUNIPER, KILN, PUNCTURES, QUAY, REHEARSAL, SATURDAY, STORIES, WENDELL, Recorded, d, ev, graph, link
 from orion.schemas.memory_event import EventGraphV1, EventLinkV1
 
@@ -235,3 +235,43 @@ def test_link_ids_follow_content():
     a = EventLinkV1(**link(WENDELL, "involved", ev("a"), role="did"))
     assert a.link_id == link_id_for(a.model_dump()) != link_id_for({**a.model_dump(), "role": "present"})
     assert KILN.juniper.ref == JUNIPER and QUAY in {t.ref for t in PUNCTURES.things}
+
+
+def with_rates(row, *per_story):
+    """Right runs, with one row's share replaced: a (good, of) for each run of the first stories."""
+    out = []
+    for i, (name, s) in enumerate(STORIES.items()):
+        runs = [score_run(s, BUILT[name], GOLD[name], judgements=judged(s, BUILT[name])) for _ in range(3)]
+        for r, share in zip(runs, per_story[i] if i < len(per_story) else [(0, 0)] * 3):
+            r.rates[row] = Rate(*share)
+        out.append(StoryRuns(s, GOLD[name], runs))
+    return verdict(out)
+
+
+@pytest.mark.parametrize("row", ["links_all", "links_without_part_of", "led_to"])
+def test_a_run_that_drew_little_does_not_hide_a_larger_bad_one(row):
+    # Story one: a bad large run (15 of 18), and a small one with a lower share (1 of 2). Story two is right.
+    r = with_rates(row, [(15, 18), (1, 2), (18, 18)], [(8, 8)] * 3)
+    share = r["shares"][row]
+    assert (share["good"], share["of"]) == (23, 26) and r["verdict"] == "FAIL"
+
+
+@pytest.mark.parametrize("row, check, need", [("links_all", "links_correct", 90), ("led_to", "led_to_correct", 90), ("found", "causes_and_meanings_found", 60),
+                                              ("placed_all", "details_in_right_event", 85)])
+def test_the_needed_shares_are_the_specs(row, check, need):
+    for good, ok in ((need, True), (need - 1, False)):
+        assert (check in bad_rows(with_rates(row, [(good, 100)] * 3))) is not ok
+
+
+def test_a_verdict_counts_its_stories():
+    runs = [score_run(FERRY, BUILT["ferry"], GOLD["ferry"])] * 3
+    with pytest.raises(ValueError, match="exactly 6 stories"):
+        verdict([StoryRuns(FERRY, GOLD["ferry"], runs)], stories_needed=6)
+
+
+def test_what_she_changed_in_the_drafts_is_counted():
+    assert draft_difference([(GOLD["kiln"], GOLD["kiln"])]) == {
+        "drafts": 1, "links_drafted": 2, "links_kept": 2, "links_she_added": 0, "details_moved": 0}
+    bare = graph({"ferry": ("The ferry", ["missed", "bridge"])}, none=["slept"])
+    assert draft_difference([(bare, GOLD["ferry"])]) == {
+        "drafts": 1, "links_drafted": 0, "links_kept": 0, "links_she_added": 1, "details_moved": 1}

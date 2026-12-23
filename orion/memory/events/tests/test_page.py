@@ -12,8 +12,8 @@ from urllib.parse import urlencode
 import pytest
 
 from orion.memory.events import runner
-from orion.memory.events.page import Page, make_server, new_token
-from orion.memory.events.store import Pool, StoryPlan
+from orion.memory.events.page import Page, make_server, new_token, refuse_open_network
+from orion.memory.events.store import Pool, Refused, StoryPlan
 from orion.memory.events.tests.stories import DRAFTER, FERRY, GOLD, JUNIPER, KILN, KIND_OF, SATURDAY, STORIES, Recorded, d, ev
 from orion.memory.events.tests.stories_on_disk import ready, stores
 from orion.schemas.memory_event import StoryInputV1
@@ -334,6 +334,70 @@ def test_a_tick_on_the_judging_page_fails_the_run(tmp_path, web):
     runner.run(inputs, gold, "held_out", Recorded())
     b = web(inputs, gold)
     f = b.form("/judge")
-    b.ask("POST", "/judge", {**f.values, "bad": f.values["seen"][0]})
+    key = f.values["seen"][0]
+    b.ask("POST", "/judge", {**f.values, "bad": key, "seen": [*f.values["seen"], "never-asked"]})
+    assert "never-asked" not in gold.judgements()
+    assert runner.waiting_run(gold) and "one is enough to fail the test" in b.ask("GET", "/judge")[1]   # not final yet
+    review = b.form("/judge/finish")
+    assert review.values["bad"] == [key]
+    b.ask("POST", "/judge", {k: v for k, v in review.values.items() if k != "bad"} | {"do": "look"})    # a slip, taken back
+    assert gold.judgements()[key] is False and "one is enough" not in b.ask("GET", "/judge")[1]
+    b.ask("POST", "/judge", {**review.values, "bad": key})
     assert gold.ledger()[-1]["verdict"] == "FAIL" and runner.waiting_run(gold) is None
     assert ev("x") and "It did not pass." in b.ask("GET", "/")[1]
+
+
+# --- nothing she typed is lost, and nobody else gets in ------------------------------------------------------------------
+
+
+def test_a_refused_change_of_plan_keeps_what_she_typed(tmp_path, web):
+    inputs, gold = drafted(tmp_path)
+    b = web(inputs, gold)
+    form = {**b.form("/story/ferry").values, "ev0_title": ["A long evening at the quay"], "group_first": "1"}
+    status, text = b.ask("POST", "/story/ferry", form)
+    assert status == 409 and "too late" in text and "A long evening at the quay" in text and 'data-unsaved="1"' in text
+    assert gold.gold("ferry") is None
+    assert b.ask("POST", "/story/ferry", {**Form(text).values, "do": ["save"]})[0] == 303
+    assert gold.gold("ferry").graph.events[0].title == "A long evening at the quay"
+
+
+def test_a_time_she_marked_wrong_stays_wrong_after_another_mistake(tmp_path, web):
+    inputs, gold = drafted(tmp_path, KILN)
+    b = web(inputs, gold)
+    form = b.form("/story/kiln").values
+    at = next(i for i, x in enumerate(KILN.details) if x.ref == d("rewired"))
+    status, text = b.ask("POST", "/story/kiln", {**form, f"notime{at}": "1", "ev0_title": [""]})
+    assert status == 400
+    assert b.ask("POST", "/story/kiln", {**Form(text).values, "ev0_title": ["The kiln"], "do": ["save"]})[0] == 303
+    assert [k for k in gold.draft("kiln").graph.links if k.happened_at]
+    assert not [k for k in gold.gold("kiln").graph.links if k.happened_at]
+
+
+def test_the_first_grouping_page_keeps_her_choices_when_one_is_missing(tmp_path, web):
+    b = web(*drafted(tmp_path, SATURDAY, group_first=True))
+    status, text = b.ask("POST", "/story/saturday", {"do": "blank", "place0": "Event A", "place1": "none", "place3": "Event B"})
+    assert status == 400
+    values = Form(text).values
+    assert [values[f"place{i}"] for i in range(4)] == [["Event A"], ["none"], [""], ["Event B"]]
+
+
+def test_the_page_is_not_served_on_an_open_network(tmp_path):
+    page = Page(*stores(tmp_path), new_token())
+    for host in ("0.0.0.0", "192.168.1.20", "100.128.0.1", "::", "::1", "", "athena"):
+        with pytest.raises(Refused):
+            make_server(page, host, 0)
+    refuse_open_network("100.100.1.2")
+    make_server(page, "localhost", 0).server_close()
+
+
+def test_a_large_or_broken_request_is_refused_and_the_address_reaches_no_log(tmp_path, web, capfd):
+    b = web(*drafted(tmp_path))
+    kind = {"Content-Type": "application/x-www-form-urlencoded"}
+    for length in ("5000000", "-1", "many"):
+        assert b.ask("POST", "/story/ferry", headers={**kind, "Content-Length": length})[0] == 400
+    c = http.client.HTTPConnection("127.0.0.1", b.server.server_address[1], timeout=10)
+    c.request("POST", f"/{b.page.token}/story/ferry", b"do=" + bytes([255, 254]), kind)
+    assert c.getresponse().status in (400, 409)
+    c.close()
+    shown = capfd.readouterr()
+    assert b.page.token not in shown.out + shown.err and "Traceback" not in shown.err

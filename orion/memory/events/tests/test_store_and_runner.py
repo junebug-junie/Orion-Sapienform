@@ -12,8 +12,9 @@ import pytest
 
 from orion.evals.leased_llm import LaneCallError, LaneRecalled
 from orion.memory.events import runner
+from orion.memory.events import store as store_mod
 from orion.memory.events.store import DEFAULT_ROOT, GoldStore, InputStore, Refused, StoryPlan, kind_problem, lock, lock_problems, private_root
-from orion.memory.events.tests.stories import DRAFTER, FERRY, GOLD, KIND_OF, MODEL, STORIES, Recorded, answer, d, ev, graph
+from orion.memory.events.tests.stories import DRAFTER, FERRY, GOLD, KIND_OF, MODEL, STORIES, Recorded, answer, d, ev, graph, link
 from orion.memory.events.tests.stories_on_disk import add_held_out, clone, ready, stores
 from orion.schemas.memory_event import EventGraphV1
 
@@ -457,3 +458,157 @@ def test_a_crash_prints_where_and_not_what(tmp_path, command, capsys):
 def test_graph_helper_ids_are_not_the_builders():
     assert ev("x") not in {e.event_id for e in runner.build_story(FERRY, Recorded()).graph.events}
     assert graph({}) == EventGraphV1() and InputStore and GoldStore
+
+
+# --- which stories are in which part, and what the record holds ---------------------------------------------------------------------
+
+
+def second_set(inputs, gold, builder):
+    runner.run(inputs, gold, "held_out", Recorded(BAD))
+    add_held_out(inputs, gold, "-new")
+    builder("v2")
+    return lock(inputs, gold)
+
+
+def test_each_lock_holds_its_own_six_and_tuning_never_sees_them(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    second = second_set(inputs, gold, builder)
+    first = gold.ledger()[0]
+    tuning = {f"{n}-tuning" for n in ("ferry", "code", "kiln", "saturday")}
+    assert set(first["held_out"]) == set(STORIES) and set(first["tuning"]) == tuning
+    assert set(second["held_out"]) == {f"{n}-new" for n in STORIES} and set(second["tuning"]) == tuning
+    r = runner.run(inputs, gold, "tuning", Recorded())
+    assert {p.name.rsplit(".", 2)[0] for p in (tmp_path / "runs" / r["run_id"]).iterdir()} == tuning
+
+
+def test_a_tuned_story_cannot_be_held_out_later(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    with pytest.raises(Refused, match="in use for tuning"):
+        gold.save_plan(StoryPlan(story_id="ferry-tuning", part="held_out", kind="cause_stated"))
+    runner.run(inputs, gold, "held_out", Recorded(BAD))
+    add_held_out(inputs, gold, "-new")
+    assert lock_problems(inputs, gold) == []
+    inputs.save(clone(FERRY, "-tuning").model_copy(update={"story_id": "ferry-new"}))    # the same chat under a new name
+    assert "A held-out story uses a conversation the builder was tuned on." in lock_problems(inputs, gold)
+
+
+def test_a_change_after_the_second_lock_is_seen_when_scoring(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    second_set(inputs, gold, builder)
+    r = runner.run(inputs, gold, "held_out", Recorded())
+    path = tmp_path / "gold" / "code-new.json"
+    path.write_text(path.read_text() + " ")
+    with pytest.raises(Refused, match="changed after it was locked"):
+        runner.settle(inputs, gold, r["run_id"])
+
+
+def test_a_tuning_run_does_not_carry_on_a_held_out_one(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+
+    def recalled(prompt, temperature):
+        raise LaneRecalled("owner waits")
+    with pytest.raises(LaneRecalled):
+        runner.run(inputs, gold, "held_out", recalled)
+    r = runner.run(inputs, gold, "tuning", Recorded())
+    assert r["part"] == "tuning" and r["run_id"].startswith("tuning-")
+
+
+def test_a_guessed_cause_is_not_a_stated_one():
+    guessed = graph({"ferry": ("The ferry", ["missed", "bridge", "slept"])}, [link(d("bridge"), "led_to", d("missed"))])
+    for story_graph in (guessed, GOLD["rehearsal"]):
+        assert kind_problem("cause_stated", FERRY, story_graph) and kind_problem("cause_tempting", FERRY, story_graph) is None
+
+
+def test_a_cut_at_the_end_of_the_record_shows_and_a_stop_while_writing_does_not_break_it(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    head, path = tmp_path / "ledger.head", tmp_path / "ledger.jsonl"
+    before = head.read_text()
+    runner.run(inputs, gold, "held_out", Recorded(BAD))
+    lines, after = path.read_text().splitlines(keepends=True), head.read_text()
+    assert len(lines) == 3
+    for kept in (lines[:1], []):                                     # the failed run is gone
+        path.write_text("".join(kept))
+        with pytest.raises(Refused, match="changed by hand"):
+            gold.ledger()
+    path.write_text("".join(lines))
+    head.write_text(before)                                          # two lines behind: that is not a stop
+    with pytest.raises(Refused):
+        gold.ledger()
+    head.write_text(after)
+    assert len(gold.ledger()) == 3
+    path.write_text("".join([*lines[:2], lines[2].replace("FAIL", "PASS")]))    # nothing comes after the last line to show an edit
+    with pytest.raises(Refused, match="changed by hand"):
+        gold.ledger()
+    path.write_text("".join(lines[:2]))
+    head.write_text(before)                                          # one behind: it stopped between the two writes
+    assert len(gold.ledger()) == 2
+    gold.record("finished", run_id="x", verdict="FAIL")
+    assert head.read_text().startswith("3 ") and len(gold.ledger()) == 3
+
+
+def test_a_first_grouping_is_really_first_and_a_missing_draft_is_said(tmp_path, builder):
+    inputs, gold = chosen(tmp_path / "a")
+    gold.save_gold("ferry", GOLD["ferry"], right=False)
+    with pytest.raises(Refused, match="too late"):
+        gold.save_plan(StoryPlan(story_id="ferry", part="held_out", group_first=True))
+    with pytest.raises(Refused, match="not be a first look"):
+        gold.save_blank("ferry", {})
+    with pytest.raises(Refused, match="too late"):
+        gold.refuse_draft("ferry")
+    inputs, gold = ready(tmp_path / "b", locked=False)
+    gold.save_plan(gold.plan("saturday"))                            # an edit of a story that was grouped first is fine
+    (tmp_path / "b" / "drafts" / "saturday.json").unlink()
+    lock(inputs, gold)
+    r = runner.run(inputs, gold, "held_out", Recorded())
+    assert sorted(g["measured"] for g in r["her_first_grouping_against_her_corrections"]) == [False, True]
+    assert r["drafts_against_her_corrections"]["drafts"] == 5
+
+
+def test_a_score_by_changed_code_says_so(tmp_path, builder, monkeypatch):
+    inputs, gold = ready(tmp_path)
+    r = runner.run(inputs, gold, "held_out", Recorded())
+    assert r["scorer_changed_since_the_run_began"] is False
+    monkeypatch.setattr(runner, "scorer_sha", lambda: "other")
+    assert runner.score_saved(inputs, gold, r["run_id"])["scorer_changed_since_the_run_began"] is True
+
+
+def test_a_folder_that_is_open_and_in_use_is_left_alone(tmp_path):
+    (tmp_path / "shared").mkdir()
+    (tmp_path / "shared").chmod(0o755)
+    (tmp_path / "shared" / "x").write_text("x")
+    with pytest.raises(Refused, match="open to others"):
+        private_root(tmp_path / "shared")
+    assert stat.S_IMODE((tmp_path / "shared").stat().st_mode) == 0o755
+
+
+def test_private_text_is_never_written_outside_its_own_folder(tmp_path, monkeypatch):
+    seen, real = [], os.replace
+    monkeypatch.setattr(store_mod.os, "replace", lambda a, b: seen.append((Path(a).parent, Path(b).parent)) or real(a, b))
+    store_mod.write_private(tmp_path / "deep" / "x.json", "{}")
+    assert seen == [(tmp_path / "deep", tmp_path / "deep")]
+
+
+def test_an_unknown_error_shows_no_message(tmp_path, command, capsys, monkeypatch):
+    def breaks(*a, **k):
+        raise RuntimeError("a private sentence")
+    monkeypatch.setattr(command, "permission", breaks)
+    assert command.main(["--root", str(tmp_path / "gold"), "run", "--part", "tuning"]) == 1
+    shown = capsys.readouterr()
+    assert "BROKE: RuntimeError" in shown.err and "private sentence" not in shown.out + shown.err
+
+
+def test_the_database_error_is_not_passed_on_and_a_line_separator_is_read(monkeypatch):
+    from orion.evals.model_replay import sandbox
+    from orion.memory.events.source import host_fetch
+
+    with monkeypatch.context() as m:
+        m.setattr(sandbox.ReadOnlyPsql, "run", lambda self, sql, flags: ("ERROR: a private sentence", 1))
+        with pytest.raises(RuntimeError) as caught:
+            host_fetch()("SELECT 1")
+    assert "private" not in str(caught.value)
+
+    class Done:
+        stderr, returncode = "", 0
+        stdout = "\n".join(["BEGIN", '[{"prompt": "one' + chr(0x2028) + 'two"}]', "ROLLBACK", ""])
+    monkeypatch.setattr(sandbox.subprocess, "run", lambda *a, **k: Done)
+    assert host_fetch()("SELECT 1")[0]["prompt"].split() == ["one", "two"]

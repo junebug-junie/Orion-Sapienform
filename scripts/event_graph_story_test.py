@@ -15,7 +15,8 @@ from __future__ import annotations
 
 import argparse
 import json
-import socket
+import shutil
+import subprocess
 import sys
 import traceback
 from pathlib import Path
@@ -48,15 +49,21 @@ def cmd_candidates(args: argparse.Namespace, inputs: InputStore, gold: GoldStore
     return 0
 
 
+def tailnet_address() -> str:
+    found = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=10) if shutil.which("tailscale") else None
+    if found is None or found.returncode != 0 or not found.stdout.split():
+        raise Refused("This machine has no Tailscale address right now.")
+    return found.stdout.split()[0]
+
+
 def cmd_correct(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> int:
     from orion.memory.events.page import Page, make_server, new_token
 
     page = Page(inputs, gold, new_token())
-    server = make_server(page, args.host, args.port)
-    name = socket.gethostname() if args.host in ("0.0.0.0", "::") else args.host
-    print(f"Open this address: http://{name}:{server.server_address[1]}/{page.token}/", flush=True)
-    if args.host not in ("127.0.0.1", "localhost", "::1"):
-        print("Anyone on this network who has the whole address can read the stories. Stop it when you are done.", flush=True)
+    host = tailnet_address() if args.host == "tailnet" else args.host
+    server = make_server(page, host, args.port)
+    print(f"Open this address: http://{host}:{server.server_address[1]}/{page.token}/", flush=True)
+    print("The address is a key: whoever has all of it can read and change the stories. Stop the page when you are done.", flush=True)
     print("Everything is saved as you press Save. Ctrl+C stops the page.", flush=True)
     try:
         server.serve_forever()
@@ -103,7 +110,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--min-details", type=int, default=5)
     p.set_defaults(run=cmd_candidates)
     p = sub.add_parser("correct")
-    p.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to open it from another machine")
+    p.add_argument("--host", default="127.0.0.1", help="use tailnet to open it from another of your machines, over Tailscale")
     p.add_argument("--port", type=int, default=8899)
     p.set_defaults(run=cmd_correct)
     sub.add_parser("draft").set_defaults(run=cmd_draft)

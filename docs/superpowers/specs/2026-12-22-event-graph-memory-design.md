@@ -383,7 +383,7 @@ Patch 3 adds a test that fails when a reader of `confirmation_state` or `resolut
    - For two of the held-out stories, Juniper groups the details before she sees any draft. If her blank grouping differs much from how she corrects drafts, the drafts are steering her, and the report says so.
    - The builder is never shown a gold graph, for tuning or held-out stories, in its prompt or its examples. A test checks that nothing in its input comes from the gold folder.
    - If no second local model is good enough to draft, a plain script lists the details and Juniper groups them. The builder's own model is never used to draft.
-2. Four are for tuning. **Six are held out:** the prompt is never tuned on them, and they are fixed before the first model run.
+2. Four are for tuning. **Six are held out:** the prompt is never tuned on them, and they are fixed before the builder's first run. (Drafts come earlier, and another model makes them.) A story used for tuning is never held out later.
 3. The held-out six include: one event across several chats, two similar events that must stay apart, one conversation with two events, one with no event, one where the cause is stated, and one where it is tempting to invent a cause.
 4. Real stories, their graphs and the raw answers stay on the host in `~/.orion/event-graph-gold/`, readable by the owner only. The repo gets the invented stories, for CI, and the total scores.
 
@@ -478,7 +478,7 @@ Not known yet, and measured by Patches 1 and 2: GPU time per conversation, and w
 ## Acceptance checks
 
 - [ ] Patch 0: a chat at 02:47 UTC shows the previous day's date on the card, in winter and in summer time.
-- [ ] Patch 1: the held-out stories were fixed before the first model run, and the report gives the worst of three runs.
+- [ ] Patch 1: the held-out stories were fixed before the builder's first run, and the report gives the worst of three runs.
 - [ ] Patch 1: no real story, name or quote is in the repo.
 - [ ] Patch 2: a failed build still saves every memory, and leaves a `failed` row.
 - [ ] Patch 2: running the same conversation twice adds no second event or link, even when the model groups it differently the second time. Two runs at once leave one build.

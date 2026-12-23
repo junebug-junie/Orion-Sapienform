@@ -66,7 +66,8 @@ def host_fetch() -> Fetch:
         if code != 0:
             # psql's message can hold a value from a row, so only the fact is passed on.
             raise RuntimeError(f"the database read failed (psql exit {code})")
-        return json.loads(out)
+        # psql's output is split into lines on the way here, and a chat may hold a line separator (U+2028).
+        return json.loads(out, strict=False)
 
     return fetch
 

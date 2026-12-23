@@ -78,6 +78,7 @@ def main() -> int:
         page.goto(base + "/judge")
         while page.get_by_role("button", name="I read these").count():
             page.get_by_role("button", name="I read these").click()
+        page.get_by_role("button", name="These are my answers").click()
         page.goto(base + "/")
         check(page.get_by_text("It passed.").is_visible(), "judging every answer gives the result")
         # Chromium logs the 400 the refused quote was answered with. Anything else is real trouble.

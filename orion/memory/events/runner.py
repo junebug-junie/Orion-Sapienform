@@ -16,8 +16,9 @@ from typing import Any, Callable, Optional
 
 from orion.memory.events.build import MAX_TOKENS, Ask, Reply, build_story, builder_sha, prompt_sha
 from orion.memory.events.prompt import prompt_version
-from orion.memory.events.score import RUNS_PER_STORY, StoryRuns, grouping_difference, judgement_items, score_run, verdict
-from orion.memory.events.store import Draft, GoldStore, InputStore, Part, Refused, now, permission, refuse_if_changed, write_private
+from orion.memory.events.score import (
+    RUNS_PER_STORY, StoryRuns, draft_difference, grouping_difference, judgement_items, score_run, scorer_sha, verdict)
+from orion.memory.events.store import N_HELD_OUT, N_TUNING, Draft, GoldStore, InputStore, Part, Refused, now, permission, refuse_if_changed, write_private
 from orion.schemas.memory_event import EventGraphV1
 
 BUILDER_LANE = "agent"          # the distiller's lane and model
@@ -101,7 +102,7 @@ def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, say: Calla
     if run_id is None:
         run_id = f"{part}-{now():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"
         gold.record("started", run_id=run_id, part=part, set_id=allowed["set_id"], builder_sha=sha,
-                    prompt_sha=prompt_sha(), prompt_version=prompt_version(), stories=ids)
+                    scorer_sha=scorer_sha(), prompt_sha=prompt_sha(), prompt_version=prompt_version(), stories=ids)
     ask = _only(ask, is_builder_model, "the builder is the distiller's model, and this was another one")
     for story_id in ids:
         story = inputs.load(story_id)
@@ -116,7 +117,8 @@ def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, say: Calla
                                    "raw": c.raw, "models": c.models} for c in built.conversations]}, indent=1))
             say(f"{story_id} run {n} of {RUNS_PER_STORY}: {'failed' if built.failed else 'done'}")
     result = score_saved(inputs, gold, run_id)
-    gold.record("finished", run_id=run_id, verdict=result["verdict"], models=result["models"], rows=result["rows"])
+    gold.record("finished", run_id=run_id, verdict=result["verdict"], models=result["models"], rows=result["rows"],
+                scorer_sha=scorer_sha())
     return result
 
 
@@ -134,7 +136,7 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
     if start["part"] == "held_out":
         refuse_if_changed(inputs, gold, next(e for e in gold.ledger() if e["what"] == "locked" and e["set_id"] == start["set_id"]))
     judgements = gold.judgements()
-    stories, dropped, outcomes, models, steering = [], Counter(), Counter(), set(), []
+    stories, dropped, outcomes, models, steering, drafts = [], Counter(), Counter(), set(), [], []
     for story_id in start["stories"]:
         story, corrected = inputs.load(story_id), gold.gold(story_id)
         if corrected is None or not corrected.right:
@@ -148,12 +150,16 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
                 outcomes[c["outcome"]] += 1
                 models.update(c["models"])
         stories.append(StoryRuns(story, corrected.graph, runs))
-        blank = gold.blank(story_id)
-        if blank is not None:
-            steering.append(grouping_difference(blank.groups, corrected.graph))
+        blank, draft = gold.blank(story_id), gold.draft(story_id)
+        if draft is not None:
+            drafts.append((draft.graph, corrected.graph))
+        if blank is not None:   # with no draft there was nothing to steer her, and a small difference proves nothing
+            steering.append({"measured": True, **grouping_difference(blank.groups, corrected.graph)} if draft else {"measured": False})
     return {"run_id": run_id, "part": start["part"], "prompt_version": start["prompt_version"], "prompt_sha": start["prompt_sha"],
-            "models": sorted(models), **verdict(stories), "conversations": dict(outcomes), "dropped_by_checks": dict(sorted(dropped.items())),
-            "her_first_grouping_against_her_corrections": steering}
+            "models": sorted(models), **verdict(stories, stories_needed=N_HELD_OUT if start["part"] == "held_out" else N_TUNING),
+            "scorer_changed_since_the_run_began": start["scorer_sha"] != scorer_sha(), "conversations": dict(outcomes), "dropped_by_checks": dict(sorted(dropped.items())),
+            "her_first_grouping_against_her_corrections": steering,
+            "drafts_against_her_corrections": draft_difference(drafts)}
 
 
 def waiting_run(gold: GoldStore) -> Optional[str]:
@@ -165,22 +171,26 @@ def waiting_run(gold: GoldStore) -> Optional[str]:
     return next((r for r, v in reversed(list(last.items())) if v == "NEEDS_JUDGEMENT"), None)
 
 
-def to_judge(inputs: InputStore, gold: GoldStore, run_id: str) -> list[tuple[str, Any]]:
-    """(story id, item) for every question nobody has answered yet."""
-    done = gold.judgements()
+def questions(inputs: InputStore, gold: GoldStore, run_id: str) -> list[tuple[str, Any]]:
+    """(story id, item) for every question a person has to answer about a run, answered or not."""
     out: dict[str, tuple[str, Any]] = {}
     for story_id in _started(gold, run_id)["stories"]:
         story, corrected = inputs.load(story_id), gold.gold(story_id)
         for saved in _saved(gold, run_id, story_id):
             for item in judgement_items(story, EventGraphV1.model_validate(saved["graph"]), corrected.graph):
-                if item.key not in done:
-                    out.setdefault(item.key, (story_id, item))
+                out.setdefault(item.key, (story_id, item))
     return list(out.values())
+
+
+def to_judge(inputs: InputStore, gold: GoldStore, run_id: str) -> list[tuple[str, Any]]:
+    """The questions nobody has answered yet."""
+    done = gold.judgements()
+    return [(story_id, item) for story_id, item in questions(inputs, gold, run_id) if item.key not in done]
 
 
 def settle(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, Any]:
     """Score again after her answers, and record the verdict once nothing is waiting."""
     result = score_saved(inputs, gold, run_id)
     if result["verdict"] != "NEEDS_JUDGEMENT" and waiting_run(gold) == run_id:
-        gold.record("judged", run_id=run_id, verdict=result["verdict"], rows=result["rows"])
+        gold.record("judged", run_id=run_id, verdict=result["verdict"], rows=result["rows"], scorer_sha=scorer_sha())
     return result

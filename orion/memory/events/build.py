@@ -95,7 +95,7 @@ def build_conversation(inp: BuildInput, ask: Ask, *, votes: int = VOTES) -> Conv
                 out.raw.append(reply.text)
                 out.models.append(reply.model)
                 return check_answer(parse_answer(reply.text), inp)
-            except ValueError as exc:
+            except (ValueError, OverflowError, RecursionError) as exc:   # a date or a nesting no code can hold is a bad answer too
                 out.dropped[f"unreadable:{str(exc).split(':')[0]}"] += 1
         return None
 

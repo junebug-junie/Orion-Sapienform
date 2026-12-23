@@ -12,7 +12,8 @@ How the rows are read, where the spec leaves room. Each choice is the stricter o
   are many of and which the row above already covers. The lower one counts.
 * **Nothing to divide by is never 100%.** No links drawn, or no causes in the corrected stories, fails the row.
 * **A failed build fails the test.** It is not left out of the average.
-* **Worst of three**: each story's worst run is taken row by row, then the stories are added up.
+* **Worst of three**: any run of one story could have gone with any run of another. A share is the lowest total over
+  every such choice. Taking each story's own lowest share is not enough: a run that drew few links would hide a larger bad one.
 """
 
 from __future__ import annotations
@@ -21,9 +22,13 @@ import hashlib
 from collections import Counter
 from dataclasses import dataclass, field
 from functools import lru_cache
+from itertools import product
+from pathlib import Path
 from typing import Any, Literal, Mapping, Optional, Sequence
 
+from orion.memory.episode import validate
 from orion.memory.episode.validate import DEFAULT_TZ, fold_text
+from orion.memory.events import checks
 from orion.memory.events.checks import (
     basis_label,
     grounding_text,
@@ -33,6 +38,8 @@ from orion.memory.events.checks import (
     text_problem,
     words_in_her_messages,
 )
+from orion.person_model import person
+from orion.schemas import memory_event as contracts
 from orion.schemas.memory_event import (
     EVENT_PREFIX,
     EventGraphV1,
@@ -63,6 +70,14 @@ class JudgementItem:
     text: str
     context: str = ""
     link_id: Optional[str] = None   # the built link a quote question is about
+
+
+def scorer_sha() -> str:
+    """The code that decides a result. A run records it, so a score made by changed code says so."""
+    digest = hashlib.sha256()
+    for path in (Path(__file__), *(Path(m.__file__) for m in (checks, contracts, validate, person))):
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
 
 
 def _key(story_id: str, kind: str, *parts: str) -> str:
@@ -285,19 +300,22 @@ class StoryRuns:
     runs: list[RunScore]
 
 
-def _worst(rates: Sequence[Rate]) -> Rate:
-    """The lowest share. A run with nothing to divide by is passed over here; the rows for what was found
-    and placed are where doing nothing shows."""
-    real = [r for r in rates if r.of]
-    return min(real, key=lambda r: (r.value, -r.of)) if real else Rate()
+def _worst(runs_of: Sequence[Sequence[Rate]]) -> Rate:
+    """The lowest total over every choice of one run per story. A choice with nothing to divide by is passed
+    over; the rows for what was found and placed are where doing nothing shows."""
+    totals = {sum(choice, Rate()) for choice in product(*(set(runs) for runs in runs_of))}
+    return min((t for t in totals if t.of), key=lambda t: (t.value, -t.of), default=Rate())
 
 
-def verdict(stories: Sequence[StoryRuns], *, runs_needed: int = RUNS_PER_STORY) -> dict[str, Any]:
+def verdict(stories: Sequence[StoryRuns], *, runs_needed: int = RUNS_PER_STORY,
+            stories_needed: Optional[int] = None) -> dict[str, Any]:
     """The whole test as totals only: no story text, no story ids."""
+    if stories_needed is not None and len(stories) != stories_needed:
+        raise ValueError(f"a verdict needs exactly {stories_needed} stories")
     if not stories or any(len(s.runs) != runs_needed for s in stories):
         raise ValueError(f"every story needs exactly {runs_needed} runs before there is a verdict")
     counts = {row: sum(max(r.counts[row] for r in s.runs) for s in stories) for row in COUNT_ROWS}
-    rates = {row: sum((_worst([r.rates[row] for r in s.runs]) for s in stories), Rate()) for row in RATE_ROWS}
+    rates = {row: _worst([[r.rates[row] for r in s.runs] for s in stories]) for row in RATE_ROWS}
     base = sum((placement(baseline_graph(s.story), s.gold, [d.ref for d in s.story.details])[0] for s in stories), Rate())
     failed_builds = sum(sum(r.failed for r in s.runs) for s in stories)
     # The same sentence can come back in all three runs. She judges it once, so it is counted once.
@@ -338,3 +356,18 @@ def grouping_difference(blank: Mapping[str, Optional[str]], corrected: EventGrap
     share = max(differ / len(pairs) if pairs else 0.0, in_or_out / len(refs) if refs else 0.0)
     return {"pairs": len(pairs), "pairs_that_differ": differ, "details": len(refs), "in_or_out_differs": in_or_out,
             "share": round(share, 4), "drafts_may_be_steering": share > round(1 - NEED_PLACED, 4)}
+
+
+def draft_difference(drafts: Sequence[tuple[EventGraphV1, EventGraphV1]]) -> dict[str, int]:
+    """What Juniper changed in the drafts she was given, as totals: (draft, corrected) pairs. Few links added
+    can mean good drafts, or drafts she leaned on. The report shows it, and it decides nothing."""
+    out = Counter(drafts=len(drafts), links_drafted=0, links_kept=0, links_she_added=0, details_moved=0)
+    for draft, gold in drafts:
+        match = match_events(draft, gold)
+        hers = {i for i, k in _content_ids(gold).items() if k.relation != "part_of"}
+        drawn = [_mapped(k, match) for k in draft.links if k.relation != "part_of"]
+        kept = {i for i in drawn if i in hers}
+        before, after = draft.event_of(), gold.event_of()
+        out.update(links_drafted=len(drawn), links_kept=len(kept), links_she_added=len(hers - kept),
+                   details_moved=sum(1 for x in {*before, *after} if match.get(before.get(x, "")) != after.get(x)))
+    return dict(out)

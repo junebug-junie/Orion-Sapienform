@@ -11,6 +11,7 @@
     judgements.json        her answers to the questions code cannot answer
     pool.json              conversations to choose from
     ledger.jsonl           append only: what was locked, what was run, what came out
+    ledger.head            how long that record is, and the hash of its last line
 
 The two stores are two classes so that code holding an ``InputStore`` has no way to reach a corrected graph.
 """
@@ -89,6 +90,8 @@ def private_root(path: Path | str = DEFAULT_ROOT) -> Path:
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     if root.stat().st_uid != os.getuid():
         raise Refused(f"{root} belongs to another user")
+    if root.stat().st_mode & 0o077 and any(root.iterdir()):
+        raise Refused(f"{root} is open to others and already holds something. Choose an empty folder.")
     root.chmod(0o700)
     return root
 
@@ -181,17 +184,22 @@ class GoldStore:
         if self.is_locked(story_id):
             raise Refused("This story is locked for the test, so it can no longer be changed.")
 
+    def _used_for_tuning(self, story_id: str) -> bool:
+        return any(story_id in e["tuning"] for e in self.ledger() if e["what"] == "locked")
+
     def save_plan(self, plan: StoryPlan) -> None:
         self._refuse_if_locked(plan.story_id)
+        if plan.part != "tuning" and self._used_for_tuning(plan.story_id):
+            raise Refused("This story is in use for tuning, so it cannot be held back for the test.")
         before = self.plan(plan.story_id)
-        if plan.group_first and not (before and before.group_first) and self.draft(plan.story_id):
-            raise Refused("A draft of this story exists already, so it is too late to group it by hand first.")
+        if plan.group_first and not (before and before.group_first) and (self.draft(plan.story_id) or self.gold(plan.story_id)):
+            raise Refused("There is a draft or a saved version of this story already, so it is too late to group it by hand first.")
         self._save("plans", plan.story_id, plan)
 
     def remove(self, story_id: str) -> None:
         """Take a story out of the test. Its files are set aside, not deleted."""
         self._refuse_if_locked(story_id)
-        if any(story_id in e["tuning"] for e in self.ledger() if e["what"] == "locked"):
+        if self._used_for_tuning(story_id):
             raise Refused("This story is in use for tuning. You can still correct it, but not take it out.")
         aside = self.root / "removed" / f"{_checked_id(story_id)}-{now():%Y%m%dT%H%M%S%f}"
         for folder in ("inputs", "plans", "blank", "drafts", "gold"):
@@ -210,14 +218,16 @@ class GoldStore:
         plan = self.plan(story_id)
         if plan is None:
             raise Refused("This story has not been chosen yet.")
+        if self.gold(story_id) is not None:
+            raise Refused("Juniper has started on this story already, so a draft would come too late.")
         if plan.group_first and self.blank(story_id) is None:
             raise Refused("Juniper groups this story by hand before any draft of it is made.")
 
     def save_blank(self, story_id: str, groups: dict[str, Optional[str]]) -> None:
         if self.blank(story_id) is not None:
             raise Refused("Your first grouping of this story is saved and is kept as it was.")
-        if self.draft(story_id) is not None:
-            raise Refused("A draft of this story exists already, so a first grouping would not be a first look.")
+        if self.draft(story_id) is not None or self.gold(story_id) is not None:
+            raise Refused("There is a draft or a saved version of this story already, so a first grouping would not be a first look.")
         self._save("blank", story_id, BlankGrouping(groups=groups, made_at=now()))
 
     def save_gold(self, story_id: str, graph: EventGraphV1, *, right: bool) -> None:
@@ -256,10 +266,22 @@ class GoldStore:
                 raise Refused(f"The test's record was changed by hand: {path} no longer adds up.")
             before = hashlib.sha256(line.encode("utf-8")).hexdigest()
             entries.append(entry)
+        # The chain shows an edit. The head shows a cut at the end. A stop between the two writes in
+        # record() leaves the head one line behind, and that is all it may be.
+        head = self.root / "ledger.head"
+        count, last = head.read_text(encoding="utf-8").split() if head.exists() else ("0", "")
+        n = int(count)
+        if not n <= len(entries) <= n + 1 or (n and self._line_sha(path, n) != last):
+            raise Refused(f"The test's record was changed by hand: {path} no longer adds up.")
         return entries
 
+    @staticmethod
+    def _line_sha(path: Path, n: int) -> str:
+        return hashlib.sha256(path.read_text(encoding="utf-8").splitlines()[n - 1].encode("utf-8")).hexdigest()
+
     def record(self, what: str, **fields: Any) -> dict[str, Any]:
-        """Add one line. Each line holds the hash of the one before, so an edit or a cut shows."""
+        """Add one line. Each line holds the hash of the one before, and ``ledger.head`` the hash of the last, so
+        an accidental edit or cut shows. Someone who rewrites both files on purpose is not stopped."""
         self.ledger()   # refuses to add to a record that does not add up
         path = self.root / "ledger.jsonl"
         lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
@@ -270,6 +292,7 @@ class GoldStore:
             f.write(json.dumps(entry, sort_keys=True) + "\n")
             f.flush()
             os.fsync(f.fileno())
+        write_private(self.root / "ledger.head", f"{len(lines) + 1} {self._line_sha(path, len(lines) + 1)}\n")
         return entry
 
 
@@ -353,6 +376,9 @@ def lock_problems(inputs: InputStore, gold: GoldStore) -> list[str]:
     earlier = {c for e in locks for c in e["held_out_conversations"]}
     if earlier & set(chats):
         problems.append("A story uses a conversation from the held-out stories of the failed test.")
+    tuned = {c for e in locks for c in e["tuning_conversations"]}
+    if tuned & set(_conversations(inputs, [p.story_id for p in held])):
+        problems.append("A held-out story uses a conversation the builder was tuned on.")
     return problems
 
 
@@ -372,8 +398,9 @@ def lock(inputs: InputStore, gold: GoldStore) -> dict[str, Any]:
                          "gold_sha": gold.gold_sha(p.story_id)}
             for p in gold.plans() if p.part == "held_out" and p.story_id not in used}
     set_id = hashlib.sha256(json.dumps(held, sort_keys=True).encode("utf-8")).hexdigest()[:12]
+    tuning = [p.story_id for p in gold.plans() if p.part == "tuning"]
     return gold.record("locked", set_id=set_id, held_out=held, held_out_conversations=_conversations(inputs, held),
-                       tuning=[p.story_id for p in gold.plans() if p.part == "tuning"])
+                       tuning=tuning, tuning_conversations=_conversations(inputs, tuning))
 
 
 def refuse_if_changed(inputs: InputStore, gold: GoldStore, locked: dict[str, Any]) -> None:

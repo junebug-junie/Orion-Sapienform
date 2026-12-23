@@ -10,12 +10,13 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import ipaddress
 import secrets
 import threading
 import uuid
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, Sequence
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -38,6 +39,7 @@ from orion.schemas.memory_event import (
 )
 
 MAX_BODY = 4_000_000
+TAILNET = ipaddress.ip_network("100.64.0.0/10")   # Tailscale's addresses. What travels between them is encrypted
 JUDGE_AT_ONCE = 10
 KIND_WORDS = {
     "several_chats": "One event told over several chats",
@@ -137,6 +139,7 @@ def state_from_graph(story: StoryInputV1, graph: Optional[EventGraphV1]) -> dict
     return {
         "place": {d.ref: where.get(d.ref) or ("none" if d.ref in graph.not_in_event else "") for d in story.details},
         "times": {k.from_ref: k for k in graph.links if k.relation == "part_of" and k.happened_at},
+        "wrong_times": [],
         "events": [{"id": ev.event_id, "title": ev.title, "inside": parent.get(ev.event_id, ""),
                     "account": [{"text": s.text, "cites": list(s.cites), "links": list(s.links)} for s in ev.account]}
                    for ev in graph.events],
@@ -150,10 +153,12 @@ def state_from_form(story: StoryInputV1, form: dict[str, list[str]], before: dic
     def one(name: str) -> str:
         return (form.get(name) or [""])[0].strip()
 
-    place, times = {}, {}
+    place, times, wrong_times = {}, {}, []
     for i, d in enumerate(story.details):
         place[d.ref] = one(f"place{i}")
-        if d.ref in before["times"] and not one(f"notime{i}"):
+        if one(f"notime{i}"):
+            wrong_times.append(d.ref)
+        elif d.ref in before["times"]:
             times[d.ref] = before["times"][d.ref]
     events, gone = [], set()
     i = 0
@@ -178,7 +183,8 @@ def state_from_form(story: StoryInputV1, form: dict[str, list[str]], before: dic
         if not one(f"lk{i}_delete") and (link["from"] or link["to"] or link["quote"]) and not gone & {link["from"], link["to"]}:
             links.append(link)
         i += 1
-    return {"place": {d: "" if p in gone else p for d, p in place.items()}, "times": times, "events": events, "links": links}
+    return {"place": {d: "" if p in gone else p for d, p in place.items()}, "times": times, "wrong_times": wrong_times,
+            "events": events, "links": links}
 
 
 def graph_from_state(story: StoryInputV1, state: dict[str, Any]) -> tuple[Optional[EventGraphV1], list[str]]:
@@ -264,11 +270,15 @@ class Page:
         self.base = f"/{token}"
         self._lock = threading.Lock()
 
-    def handle(self, method: str, path: str, form: dict[str, list[str]]) -> tuple[int, str]:
+    def knows(self, path: str) -> bool:
+        """The address starts with the token."""
         parts = [p for p in urlsplit(path).path.split("/") if p]
-        if not parts or not hmac.compare_digest(parts[0].encode(), self.token.encode()):
+        return bool(parts) and hmac.compare_digest(parts[0].encode(), self.token.encode())
+
+    def handle(self, method: str, path: str, form: dict[str, list[str]]) -> tuple[int, str]:
+        if not self.knows(path):
             return 404, self._frame("Not found", "<p>This address is not complete. Use the whole address that was printed.</p>")
-        where, story_id = parts[1:], ""
+        where, story_id = [p for p in urlsplit(path).path.split("/") if p][1:], ""
         if len(where) == 2 and where[0] == "story" and where[1] in self.inputs.ids():
             where, story_id = ["story"], where[1]
         with self._lock:
@@ -280,6 +290,8 @@ class Page:
                         return 200, self._choose()
                     if where == ["judge"]:
                         return 200, self._judge()
+                    if where == ["judge", "finish"]:
+                        return 200, self._judge(finish=True)
                     if story_id:
                         return 200, self._story(story_id)
                 else:
@@ -431,10 +443,10 @@ class Page:
     def _whole_chat(self, story: StoryInputV1) -> str:
         return "<details open><summary>Read the chat</summary>" + "".join(self._chat(c) for c in story.conversations) + "</details>"
 
-    def _blank(self, story: StoryInputV1, problem: str = "") -> str:
+    def _blank(self, story: StoryInputV1, problem: str = "", chosen: Sequence[str] = ()) -> str:
         groups = [("", "Choose"), ("none", "Not part of anything that happened"), *((f"Event {n}", f"Event {n}") for n in "ABCDEFGH")]
         rows = "".join(f'<div class="card"><p>{i + 1}. {e(d.statement)}</p>'
-                       f'<select name="place{i}" aria-label="Group for detail {i + 1}">{options(groups, None)}</select></div>'
+                       f'<select name="place{i}" aria-label="Group for detail {i + 1}">{options(groups, chosen[i] if chosen else None)}</select></div>'
                        for i, d in enumerate(story.details))
         return self._frame(f"Group {story.story_id} yourself", self._back() + (f'<div class="card bad">{e(problem)}</div>' if problem else "")
                            + "<p>Give the details that belong to the same event the same letter. No draft of this story has been made. "
@@ -448,7 +460,7 @@ class Page:
         note = ("This story is locked for the test. You can read it, but not change it." if locked
                 else "You marked this story right. If you save a change, mark it right again." if done and done.right
                 else "This is your saved version." if done
-                else "Another local model made this draft. Change anything that is wrong. Your version is the one that counts." if draft
+                else "Another local model made this draft. Change anything that is wrong, and read the chat for causes and meanings it missed. Your version is the one that counts." if draft
                 else "There is no draft of this story. You can put it together by hand.")
         head = self._back() + f"<p>{e(note)}</p>"
         if problems:
@@ -471,7 +483,9 @@ class Page:
         rows = []
         for i, d in enumerate(story.details):
             time, when = state["times"].get(d.ref), ""
-            if time is not None:
+            if d.ref in state["wrong_times"]:   # ticked, and not saved yet: the next save must still know it
+                when = f'<div class="dim">{tick(f"notime{i}", "1", "The time in the draft is wrong", True)}</div>'
+            elif time is not None:
                 when = (f'<div class="dim">When: {time.happened_at.astimezone(self.tz):%A %d %B %Y, %H:%M} '
                         f'(to the {e(time.happened_precision)}), from "{e(time.time_quote)}"{tick(f"notime{i}", "1", "This time is wrong")}</div>')
             rows.append(f'<div class="card"><p>{i + 1}. {e(d.statement)}</p><select name="place{i}" aria-label="Event for detail {i + 1}">'
@@ -535,7 +549,7 @@ class Page:
         if do == "blank":
             places = [(form.get(f"place{i}") or [""])[0] for i in range(len(story.details))]
             if "" in places:
-                return 400, self._blank(story, "Choose something for every detail. Nothing is saved yet.")
+                return 400, self._blank(story, "Choose something for every detail. Nothing is saved yet, and what you chose is still here.", places)
             self.gold.save_blank(story_id, {d.ref: None if p == "none" else p for d, p in zip(story.details, places)})
             return 303, self.base + "/"
         if plan and plan.group_first and self.gold.blank(story_id) is None:
@@ -550,44 +564,75 @@ class Page:
             problems = [f'Not ready: {missing}. Choose an event, or "Not part of an event".']
         if problems:
             return 400, self._editor(story, state, problems, unsaved=True)
-        self.gold.save_plan(new_plan)
+        try:
+            self.gold.save_plan(new_plan)
+        except Refused as exc:
+            return 409, self._editor(story, state, [str(exc)], unsaved=True)
         self.gold.save_gold(story_id, graph, right=do == "right")
         return 303, self.base + ("/" if do == "right" else f"/story/{story_id}")
 
     # -- judging
 
-    def _judge(self) -> str:
+    def _judge(self, finish: bool = False) -> str:
+        """The next few questions, or every answer once more before it counts."""
         run_id = runner.waiting_run(self.gold)
         if run_id is None:
             return self._frame("Nothing to judge", "<p>No run waits for you.</p>" + self._back())
         groups: dict[tuple[str, str, str], list[Any]] = {}
-        for story_id, item in runner.to_judge(self.inputs, self.gold, run_id):
+        given = self.gold.judgements()
+        every = runner.questions(self.inputs, self.gold, run_id)
+        left = [x for x in every if x[1].key not in given]
+        finish = finish or not left
+        for story_id, item in [x for x in every if x[1].key in given] if finish else left:
             groups.setdefault((story_id, item.text, item.context), []).append(item)
         cards = []
-        for (story_id, text, context), items in list(groups.items())[:JUDGE_AT_ONCE]:
+        for (story_id, text, context), items in list(groups.items())[:None if finish else JUDGE_AT_ONCE]:
             lead = (f'<p>Your words: <strong>"{e(text)}"</strong></p><p>The builder says they show this: {e(context)}</p>'
                     if items[0].kind == "quote_does_not_say_it" else
                     f'<p><strong>{e(text)}</strong></p><p class="dim">It rests on:</p>{listed(context.splitlines())}')
-            ticks = "".join(f'<input type="hidden" name="seen" value="{e(i.key)}">{tick("bad", i.key, QUESTION_WORDS[i.kind])}' for i in items)
+            ticks = "".join(f'<input type="hidden" name="seen" value="{e(i.key)}">{tick("bad", i.key, QUESTION_WORDS[i.kind], given.get(i.key, False))}' for i in items)
             cards.append(f'<div class="card">{lead}{ticks}<p class="dim"><a href="{self.base}/story/{e(story_id)}" target="_blank" '
                          f'rel="noreferrer">Open {e(story_id)}</a></p></div>')
-        return self._frame("The builder's answers", self._back() + f"<p>{len(groups)} left. Tick a box only when something is wrong.</p>"
+        if finish:
+            return self._frame("Your answers", self._back() + "<p>These are your answers so far. Change any that is not right. "
+                               "Nothing counts until you press the button at the end.</p>"
+                               f'<form method="post" action="{self.base}/judge"><input type="hidden" name="do" value="finish">{"".join(cards)}'
+                               '<button class="main">These are my answers</button></form>')
+        enough = (f'<p>You ticked something that is wrong, and one is enough to fail the test. '
+                  f'<a href="{self.base}/judge/finish">Check your answers and finish</a>, or go on.</p>'
+                  if any(given.get(i.key) for _, i in every) else "")
+        return self._frame("The builder's answers", self._back() + f"<p>{len(groups)} left. Tick a box only when something is wrong. "
+                           f"You can change your answers at the end.</p>{enough}"
                            f'<form method="post">{"".join(cards)}<button class="main">I read these, and ticked what is wrong</button></form>')
 
     def _post_judge(self, form: dict[str, list[str]]) -> tuple[int, str]:
         run_id = runner.waiting_run(self.gold)
         if run_id is not None:
-            asked = {item.key for _, item in runner.to_judge(self.inputs, self.gold, run_id)}
+            asked = {item.key for _, item in runner.questions(self.inputs, self.gold, run_id)}
             bad = set(form.get("bad", []))
             self.gold.add_judgements({k: k in bad for k in form.get("seen", []) if k in asked})
-            runner.settle(self.inputs, self.gold, run_id)
+            if (form.get("do") or [""])[0] == "finish":
+                runner.settle(self.inputs, self.gold, run_id)
         return 303, self.base + ("/judge" if runner.waiting_run(self.gold) else "/")
 
 
 # --- the server ----------------------------------------------------------------------------------------------
 
 
+def refuse_open_network(host: str) -> None:
+    """This page has no encryption of its own, so it is only served to this machine or over Tailscale."""
+    try:
+        address = ipaddress.IPv4Address("127.0.0.1" if host == "localhost" else host)
+    except ValueError:
+        address = None
+    if address is None or not (address.is_loopback or address in TAILNET):
+        raise Refused("The page is only served on this machine (127.0.0.1) or on its Tailscale address (--host tailnet). "
+                      "On any other network the stories could be read on the way.")
+
+
 def make_server(page: Page, host: str, port: int) -> ThreadingHTTPServer:
+    refuse_open_network(host)
+
     def allow(text: str) -> str:
         return "'sha256-" + base64.b64encode(hashlib.sha256(text.encode()).digest()).decode() + "'"
 
@@ -596,6 +641,7 @@ def make_server(page: Page, host: str, port: int) -> ThreadingHTTPServer:
 
     class Handler(BaseHTTPRequestHandler):
         server_version, sys_version = "stories", ""
+        timeout = 30   # seconds of silence before a connection is dropped
 
         def log_message(self, *args: Any) -> None:
             pass   # the address holds the token, and must not reach a log
@@ -623,12 +669,17 @@ def make_server(page: Page, host: str, port: int) -> ThreadingHTTPServer:
             self._run("GET", {})
 
         def do_POST(self) -> None:
-            size = int(self.headers.get("Content-Length") or 0)
+            length = self.headers.get("Content-Length") or "0"
+            size = int(length) if length.isascii() and length.isdigit() else -1
+            if not page.knows(self.path):   # nothing large is read for someone without the address
+                self.rfile.read(min(max(size, 0), 65536))
+                self._run("POST", {})
+                return
             if not 0 <= size <= MAX_BODY or not (self.headers.get("Content-Type") or "").startswith("application/x-www-form-urlencoded"):
                 self.close_connection = True
                 self._send(400, page._frame("Not saved", "<p>That was too large, or not from this page.</p>"))
                 return
-            self._run("POST", parse_qs(self.rfile.read(size).decode("utf-8"), keep_blank_values=True))
+            self._run("POST", parse_qs(self.rfile.read(size).decode("utf-8", "replace"), keep_blank_values=True))
 
     return ThreadingHTTPServer((host, port), Handler)
 

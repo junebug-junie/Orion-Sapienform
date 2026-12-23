@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from orion.memory.events import prompt as prompt_mod
 from orion.memory.events.build import MAX_ATTEMPTS, build_conversation, build_story, candidates_for
-from orion.memory.events.checks import basis_label, check_answer, grounding_text, unknown_names, wrong_pronouns
+from orion.memory.events.checks import basis_label, check_answer, grounding_text, unknown_names, words_in_her_messages, wrong_pronouns
 from orion.memory.events.prompt import BuildInput, parse_answer, render_prompt
 from orion.memory.events.runner import UnreadableReply
 from orion.memory.events.tests.stories import (
@@ -194,6 +194,15 @@ def test_the_label_says_whose_words_they_are():
 # --- names, pronouns and times ---------------------------------------------------------------------------
 
 
+def test_a_reflexive_pronoun_counts_and_a_command_is_not_her_talking():
+    said = KILN.turns[0].model_copy(update={"prompt": "My sister let herself in."})
+    assert wrong_pronouns("Wendell let herself in.", KILN.things, [said]) == ["she/her"]     # hers are not his
+    assert wrong_pronouns("Tamsin let herself in.", PUNCTURES.things, [said]) == []
+    command = said.model_copy(update={"is_command": True})
+    assert wrong_pronouns("Tamsin let herself in.", PUNCTURES.things, [command]) == ["she/her"]
+    assert words_in_her_messages("let herself in", [said]) and not words_in_her_messages("let herself in", [command])
+
+
 def test_names_come_from_the_chat_or_the_people_shown():
     ground = grounding_text(PUNCTURES.turns, "America/Denver")
     things = PUNCTURES.things
@@ -308,6 +317,34 @@ def test_a_cause_only_two_of_three_answers_give_is_dropped(position):
 def test_a_cause_the_other_way_round_is_not_the_same_cause():
     turned = votes("ferry", lambda a: a["links"][0].update({"from": "d1", "to": "d2"}))[2]
     assert build_story(FERRY, Recorded({"ferry": turned})).dropped["led_to_not_agreed"] == 1
+
+
+@pytest.mark.parametrize("ends", [{"from": "d3"}, {"to": "d3"}])
+def test_a_cause_between_other_ends_is_not_the_same_cause(ends):
+    other = votes("ferry", lambda a: a["links"][0].update(ends))[2]
+    assert build_story(FERRY, Recorded({"ferry": other})).dropped["led_to_not_agreed"] == 1
+
+
+def test_a_cause_between_events_needs_mostly_the_same_events():
+    def with_cause(first, second, none=()):
+        return answer([said("n1", "The choir forgot a verse", first), said("n2", "The ceiling in the hall leaked", second)],
+                      [drew("k1", "n1", "led_to", "n2")], list(none))
+    same = with_cause(["d1", "d2"], ["d3", "d4"])
+    close = with_cause(["d1"], ["d3", "d4"], ["d2"])
+    other = with_cause(["d2", "d3"], ["d4"], ["d1"])
+    for third, dropped in ((close, 0), (other, 1)):
+        built = build_story(SATURDAY, Recorded({"saturday": [same, same, third]}))
+        assert built.dropped["led_to_not_agreed"] == dropped
+
+
+@pytest.mark.parametrize("bad", ['{"events": ' + "[" * 200_000 + "]" * 200_000 + "}", None])
+def test_an_answer_no_code_can_hold_is_a_failed_attempt_and_is_kept(bad):
+    if bad is None:
+        a = copy.deepcopy(RIGHT["ferry"])
+        a["events"][0]["details"][0] = {"id": "d1", "happened_at": "0001-01-01T00:00:00+00:00", "precision": "day", "time_quote": "in the waiting room"}
+        bad = json.dumps(a)
+    built = build_story(FERRY, Recorded({"ferry": bad}))
+    assert built.failed and len(built.conversations[0].raw) == MAX_ATTEMPTS
 
 
 def test_a_meaning_needs_all_three_too():

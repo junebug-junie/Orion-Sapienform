@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from orion.understanding.evidence import ALLOWED_KINDS, EVIDENCE_RULES
-from orion.understanding.verify import NOT_RETURNED
+from orion.understanding.verify import MERGED, NOT_RETURNED
 from scripts.analysis import benchmark_understanding_prompt as bench
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
@@ -171,6 +171,22 @@ def test_drops_the_model_only_left_out_are_their_own_line():
     got = bench.summarize(runs, {})
     assert got["dropped_by_reason"] == {NOT_RETURNED: 1, "superseded": 1, "evidence_expired": 1}
     assert got["not_returned_share"] == {"n": 1, "median": 0.25, "max": 0.25}
+
+
+def test_a_picture_lost_without_a_silent_drop_still_shows():
+    def drop(cid, reason, detail=None):
+        return {"claim_id": cid, "reason": reason, "detail": detail}
+
+    got = bench.summarize([
+        # As many claims after as before, and three of the four earlier ones are gone; the merged one is not lost.
+        bench.Run("t", "2026-12-22T12:00", "version", previous=4, kept=4, dropped=[
+            drop("a", "contradicted"), drop("b", "resolved"), drop("c", "contradicted"), drop("d", "superseded", MERGED)]),
+        bench.Run("t", "2026-12-22T13:00", "no_valid_claims", previous=2, dropped=[drop("e", "resolved"), drop("f", "resolved")]),
+        bench.Run("t", "2026-12-22T14:00", "nothing_changed", previous=4),
+        bench.Run("t", "2026-12-22T15:00", "call_failed", previous=4),
+        bench.Run("t", "2026-12-22T16:00", "version", kept=3)], {})
+    assert got["picture_lost_share"] == {"n": 3, "median": 0.75, "max": 1.0}
+    assert got["not_returned_share"] == {"n": 1, "median": 0.0, "max": 0.0}
 
 
 def test_the_prompts_unenforced_rules_are_counted():

@@ -61,7 +61,7 @@ from orion.understanding.prompt import (  # noqa: E402
 from orion.understanding.sql import (  # noqa: E402
     ARC_SUBJECTS_SQL, BODY_SQL, EVENTS_BY_ID_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params,
 )
-from orion.understanding.verify import NOT_RETURNED, Verified, as_candidate, standing_text, verify  # noqa: E402
+from orion.understanding.verify import MERGED, NOT_RETURNED, Verified, as_candidate, standing_text, verify  # noqa: E402
 
 CALLER = "understanding-bench"  # gpu_pool_events records it as holder http:openai/understanding-bench
 FIRST_WINDOW = timedelta(hours=24)  # what a run with no earlier version looks back on
@@ -251,6 +251,9 @@ def summarize(runs: Sequence[Run], seats: Mapping[str, Mapping[str, Any]]) -> di
     stored = [r for r in runs if r.outcome == "version"]
     texts = {c["claim_text"] for r in stored for c in r.picture}  # a claim kept through five versions counts once
     silent = [sum(d["reason"] == NOT_RETURNED for d in r.dropped) / r.previous for r in stored if r.previous]
+    # Every run that was answered: a miss can drop claims too. A merged claim lives on in another one. New claims do not
+    # make up for lost ones, so a picture that keeps its size can still show a loss.
+    lost = [sum(d.get("detail") != MERGED for d in r.dropped) / r.previous for r in with_picture]
     return {
         "runs": len(runs),
         "outcomes": dict(Counter(r.outcome for r in runs)),
@@ -271,6 +274,8 @@ def summarize(runs: Sequence[Run], seats: Mapping[str, Mapping[str, Any]]) -> di
         "unread_names": sum(r.unread_names for r in runs),
         # The share of the picture one stored version lost only because the model left the claims out.
         "not_returned_share": {"n": len(silent), "median": percentile(silent, 0.5), "max": max(silent, default=None)},
+        # The share of the picture one run lost for any reason; dropped_by_reason says which. The alert is set from this.
+        "picture_lost_share": {"n": len(lost), "median": percentile(lost, 0.5), "max": max(lost, default=None)},
         "wording_only": _rate(sum(r.outcome == "wording_only" for r in with_picture), len(with_picture)),
         "picture_size": {"median": percentile([r.kept for r in runs if r.outcome == "version"], 0.5),
                          "max": max((r.kept for r in runs if r.outcome == "version"), default=None)},

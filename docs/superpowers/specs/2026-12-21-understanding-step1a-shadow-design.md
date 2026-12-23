@@ -191,7 +191,7 @@ The pure rules and the benchmark differ from the text above in these ways. Where
 
 **The benchmark**
 
-- The "valid-claim rate" is reported as `stored_new_claims`: new claims a version stored, out of the claims the model wrote. `over_the_aim` (pictures above 8 claims), `third_person_claims` (different claims that say "Orion"), `restated_with_a_concern`, `refused_drops`, `unread_names`, `not_returned_share`, `passed_but_changed_nothing`, `seat_ends` and `dropped_by_reason` are reported next to it.
+- The "valid-claim rate" is reported as `stored_new_claims`: new claims a version stored, out of the claims the model wrote. `over_the_aim` (pictures above 8 claims), `third_person_claims` (different claims that say "Orion"), `restated_with_a_concern`, `refused_drops`, `unread_names`, `not_returned_share`, `picture_lost_share` (the share of the picture one run lost for any reason, merges left out; the alert on a collapse is set from it), `passed_but_changed_nothing`, `seat_ends` and `dropped_by_reason` are reported next to it.
 
 ## Recommended next patch
 

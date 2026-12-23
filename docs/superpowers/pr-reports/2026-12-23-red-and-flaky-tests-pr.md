@@ -51,7 +51,7 @@ A finding bet that reads `orion_project_session` is now refused, so Orion's bets
 
 - It does not retire `spark_introspector`. That touches the live signal gateway's adapter, its layer map and the metric lock, about seven more files.
 - It does not make the whole cortex-exec folder runnable in one go (issue #3621). That was not the cause of any ticket here.
-- The new CI steps have not run on GitHub yet. I ran the same commands locally in clean environments.
+- It changes no live service by itself. The bet rule takes effect after the two rebuilds below.
 
 ## Summary
 
@@ -141,6 +141,15 @@ issue #3476   both files pass: 8 and 11 (reader file fixed by d56dcf019)
 issues #5304, #5280   5 of 5 runs pass with a 200 ms sleep between the hold and the request (fixed by 44ca5e59e)
 issue #4742   20 of 20 runs pass (fixed by 9b6192a0d)
 issues #4728, #4198   20 of 20 runs pass (fixed by fc229d68b)
+```
+
+On GitHub, commit 6243fd3c8 (2026-12-23 03:10Z), the four changed workflows passed:
+
+```text
+orion-static-gates           run 51235147809, with the new repo-wide pins step
+orion-gpu-pool tests         run 51235147889, with the topic foundry folder step
+lived-memory-recall-tests    run 51235147987
+self-state-reader-tests      run 51235147928
 ```
 
 ## Evals run

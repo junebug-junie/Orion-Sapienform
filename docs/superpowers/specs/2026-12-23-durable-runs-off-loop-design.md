@@ -1,6 +1,6 @@
 # Keep slow work off the durable-runs main loop
 
-Status: DESIGN for issue #5219. Nothing here is built yet. Juniper asked for this page and its draft pull request on 2026-12-23. The code follows on the same branch.
+Status: BUILT on this branch for issue #5219, not live. All five parts are in pull request #5837. One bullet changed while building: the service does not kill a running child when it stops (see part 1).
 
 ## Arsonist summary
 
@@ -42,6 +42,13 @@ There is a second fault in the same place. Hub waits 90 seconds for a body map, 
 
 The child runs skipped the organ-id ledger write, so nothing live was changed.
 
+**The built code, same day, same live data (read only):**
+
+| Test | Result |
+|---|---|
+| Three callers at once on a cold cache | one rebuild, 75 s, all three got the same map (365 parts, 13 organs); the parent's longest pause 0.015 s |
+| Relief read, 19,786 rows | same rows, same order; longest pause 0.13 s, against 1.9 s all at once |
+
 ## Missing questions
 
 None block the build. Three things are not known:
@@ -59,7 +66,7 @@ No schema, bus channel, table or env key changes. `GET /body-map-preview/{pr}` k
 - One rebuild at a time. A second caller waits for the one that is running and gets the same answer, including a failure.
 - The 10-minute cache stays in the parent. A failure is still not cached.
 - A rebuild that passes 300 s is killed. A killed or crashed child reads as "map unavailable", which callers already handle and tell Orion. It does not fall back to a thread: that would bring the freeze back.
-- When the service stops, it kills a running child, so a restart does not wait for it.
+- The service does **not** kill a running child when it stops. The first version of this page said it would. That would give the brief writer a "map unavailable" answer in the middle of a shutdown, and it would save that brief for good. Left alone, the container's end takes the child with it, and the brief's run resumes after boot with a real map. That is what happens to a rebuild today.
 - The organ-id ledger is still written, now by the child, under the file lock it already uses.
 
 **2. `build_state` runs in a thread.** One line. It is a pure function of rows already read.
@@ -68,7 +75,7 @@ No schema, bus channel, table or env key changes. `GET /body-map-preview/{pr}` k
 
 **4. Hub waits 240 s for a body map, not 90.** `BODY_MAP_PREVIEW_TIMEOUT_SEC` in `orion_day_order.py`. Without this, a rebuild that runs a little slow still leaves Orion without a map. The cost: a round-up that meets a cold map can start up to 2.5 minutes later than it does now.
 
-**5. The service logs its own freezes.** When the loop is held for over 1 s, it writes one line, `event_loop_stalled`, with how long and how much of that was garbage collection. The last investigation needed a sampler attached at the right minute and missed the main cause. The line cannot name the function. It gives the time, and says whether to look for a memory cause.
+**5. The service logs its own freezes.** When the loop is held for over 1 s, it writes one line, `event_loop_stalled`, with how long, how much of that was garbage collection, and how much was this process's own CPU. The last investigation needed a sampler attached at the right minute and missed the main cause. The line cannot name the function. It gives the time, and says whether to look for a memory cause, a calculation on the loop, or a blocking call.
 
 ### Rejected
 
@@ -80,7 +87,7 @@ No schema, bus channel, table or env key changes. `GET /body-map-preview/{pr}` k
 ## Files likely to touch
 
 - `orion/dig/body_map.py`: one rebuild at a time, in a child
-- `services/orion-durable-runs/app/main.py`: `build_state` in a thread, kill the child on stop, start the stall log
+- `services/orion-durable-runs/app/main.py`: `build_state` in a thread, start the stall log
 - `services/orion-durable-runs/app/relief_store.py`: batches
 - `services/orion-durable-runs/app/loop_stall.py`: new, the stall log
 - `services/orion-hub/scripts/orion_day_order.py`: the wait

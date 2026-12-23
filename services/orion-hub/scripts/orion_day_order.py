@@ -77,10 +77,11 @@ class DurableUnavailable(RuntimeError):
     pass
 
 
-# The shared client waits 15s. A body-map preview measured 52s on 2026-12-09 (issue #4832),
-# so every round-up gave up. This call alone waits long enough for one atlas read.
-# The preview process keeps that atlas for ten minutes, so the next pull request is faster.
-BODY_MAP_PREVIEW_TIMEOUT_SEC = 90.0
+# The shared client waits 15s. A body-map preview measured 52s on 2026-12-09 (issue #4832) and
+# about 115s on 2026-12-23, when a 90s wait here gave up on 5 of 8. This call alone waits long
+# enough for one atlas read. The preview process keeps that atlas for ten minutes, so the next
+# pull request is faster.
+BODY_MAP_PREVIEW_TIMEOUT_SEC = 240.0
 
 
 class DurableRunsClient:

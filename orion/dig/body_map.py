@@ -8,19 +8,26 @@ map in place of that scan (the field-note poll's ``bmap=[]`` is a different path
 from __future__ import annotations
 
 import logging
+import multiprocessing
 import os
+import threading
 import time
+import traceback
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 log = logging.getLogger("orion.dig.body_map")
 
 _UNSET = object()
 # One round-up asks for a map per pull request. The live atlas read is the slow part
-# (measured about 52s on 2026-12-09). Keep a successful read for ten minutes so the
-# next pull request in that round-up does not pay it again. A failure is not cached.
+# (52s on 2026-12-09, about 115s on 2026-12-23). Keep a successful read for ten minutes so
+# the next pull request in that round-up does not pay it again. A failure is not cached.
 _ATLAS_TTL_SEC = 600.0
 _atlas_cache: tuple[float, Any] | None = None
+# A rebuild that takes longer than this is killed, and reads as "atlas unavailable".
+_REBUILD_LIMIT_SEC = 300.0
+_rebuild_lock = threading.Lock()
+_rebuild: "_Rebuild | None" = None
 _importer_cache: dict[tuple, tuple[float, dict]] = {}
 
 
@@ -71,18 +78,103 @@ def _try_atlas() -> Any:
         return None
 
 
+class _Rebuild:
+    """One rebuild in progress. Callers that arrive while it runs wait for ``done``."""
+
+    def __init__(self) -> None:
+        self.done = threading.Event()
+        self.atlas: Any = None
+
+
+def _child_main(conn: Any, build: Callable[[], Any]) -> None:
+    """In the child: build once, send ``(atlas, error text)``, exit.
+
+    Garbage collection is off: the scan keeps many parsed files, and walking them again and
+    again was a third of its time (120s with it, 81s without, 2026-12-23). The process ends
+    right after, so the memory it holds (2 GB at most) goes back to the host.
+    """
+    import gc
+
+    gc.disable()
+    logging.basicConfig(level=logging.WARNING)
+    try:
+        result = (build(), None)
+    except BaseException:  # noqa: BLE001 -- the parent logs it; a silent child reads as a crash
+        result = (None, traceback.format_exc())
+    conn.send(result)
+    conn.close()
+
+
+def _atlas_in_child(build: Callable[[], Any] = _try_atlas, *, limit_sec: float | None = None) -> Any:
+    """``build()`` in a process of its own, or None when it fails, dies or passes the limit.
+
+    Not a thread: the scan's full garbage collections stop every thread in the process for up
+    to 5s, so a thread froze the durable-runs main loop (issue #5219). There is no fallback to
+    a thread, for the same reason. ``spawn``, not ``fork``: forking a process that runs threads
+    can copy a held lock into the child. ``build`` is a module-level function (sent by name).
+    """
+    limit = _REBUILD_LIMIT_SEC if limit_sec is None else limit_sec
+    ctx = multiprocessing.get_context("spawn")
+    recv, send = ctx.Pipe(duplex=False)
+    proc = ctx.Process(target=_child_main, args=(send, build), name="body-map-rebuild", daemon=True)
+    started = time.monotonic()
+    try:
+        proc.start()
+        send.close()   # the child holds the only write end now, so its death reads as end-of-file
+        if not recv.poll(limit):
+            log.warning("body_map_rebuild_killed after_sec=%.0f limit_sec=%.0f", time.monotonic() - started, limit)
+            return None
+        atlas, error = recv.recv()
+        if error:
+            log.warning("body_map_atlas_unavailable\n%s", error)
+        log.info("body_map_rebuild_done sec=%.1f ok=%s", time.monotonic() - started, atlas is not None)
+        return atlas
+    except EOFError:
+        proc.join(5)
+        log.warning("body_map_rebuild_died exit_code=%s after_sec=%.0f", proc.exitcode, time.monotonic() - started)
+        return None
+    except Exception:
+        log.warning("body_map_rebuild_failed", exc_info=True)
+        return None
+    finally:
+        recv.close()
+        send.close()
+        if proc.pid is not None:
+            proc.join(1)
+            if proc.is_alive():
+                proc.kill()
+                proc.join(5)
+
+
 def _cached_live_atlas() -> Any:
-    """The live atlas, reused for ten minutes after a successful read."""
-    global _atlas_cache
-    now = time.monotonic()
-    if _atlas_cache is not None and now - _atlas_cache[0] < _ATLAS_TTL_SEC:
-        log.info("body_map_atlas_cache hit")
-        return _atlas_cache[1]
+    """The live atlas, reused for ten minutes after a successful read.
+
+    One rebuild at a time. A caller that arrives while one runs waits for it and gets the same
+    answer, a failure included. The next caller after a failure starts a new one.
+    """
+    global _atlas_cache, _rebuild
+    with _rebuild_lock:
+        now = time.monotonic()
+        if _atlas_cache is not None and now - _atlas_cache[0] < _ATLAS_TTL_SEC:
+            log.info("body_map_atlas_cache hit")
+            return _atlas_cache[1]
+        running = _rebuild
+        if running is None:
+            mine = _rebuild = _Rebuild()
+    if running is not None:
+        log.info("body_map_atlas_cache joined a running rebuild")
+        running.done.wait()
+        return running.atlas
     log.info("body_map_atlas_cache miss")
-    atlas = _try_atlas()
-    if atlas is not None:
-        _atlas_cache = (now, atlas)
-    return atlas
+    try:
+        mine.atlas = _atlas_in_child()
+    finally:
+        with _rebuild_lock:
+            if mine.atlas is not None:
+                _atlas_cache = (now, mine.atlas)
+            _rebuild = None
+        mine.done.set()
+    return mine.atlas
 
 
 def _cached_importers(root: Path, shared: set[str]) -> dict:

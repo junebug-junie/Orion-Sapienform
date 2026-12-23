@@ -35,7 +35,8 @@ def test_a_failed_live_atlas_is_logged_and_marked_unavailable(tmp_path, caplog, 
         assert _try_atlas() is None
     assert "body_map_atlas_unavailable" in caplog.text
     assert "graph down" in caplog.text
-    monkeypatch.setattr("orion.dig.body_map._try_atlas", lambda: None)
+    monkeypatch.setattr("orion.dig.body_map._atlas_cache", None)
+    monkeypatch.setattr("orion.dig.body_map._atlas_in_child", lambda: None)
     entries = map_changed_paths(["services/something-new/app/main.py"], root=tmp_path)
     assert entries.atlas_unavailable is True
     assert entries[0].atlas_gap is True and entries[0].organ_id is None
@@ -57,7 +58,7 @@ def test_a_successful_atlas_read_is_reused(tmp_path, monkeypatch):
         return sentinel
 
     monkeypatch.setattr(bm, "_atlas_cache", None)
-    monkeypatch.setattr(bm, "_try_atlas", once)
+    monkeypatch.setattr(bm, "_atlas_in_child", once)
     first = map_changed_paths(["services/orion-hub/app/main.py"], root=tmp_path, importers={})
     second = map_changed_paths(["services/orion-hub/app/main.py"], root=tmp_path, importers={})
     assert calls["n"] == 1
@@ -74,7 +75,7 @@ def test_a_failed_atlas_read_is_not_reused(tmp_path, monkeypatch):
         return None
 
     monkeypatch.setattr(bm, "_atlas_cache", None)
-    monkeypatch.setattr(bm, "_try_atlas", fail)
+    monkeypatch.setattr(bm, "_atlas_in_child", fail)
     first = map_changed_paths(["services/orion-hub/app/main.py"], root=tmp_path, importers={})
     second = map_changed_paths(["services/orion-hub/app/main.py"], root=tmp_path, importers={})
     assert calls["n"] == 2
@@ -96,7 +97,7 @@ def test_a_cached_atlas_is_reread_after_ten_minutes(tmp_path, monkeypatch):
         calls["n"] += 1
         return _Atlas()
 
-    monkeypatch.setattr(bm, "_try_atlas", once)
+    monkeypatch.setattr(bm, "_atlas_in_child", once)
     monkeypatch.setattr(bm, "_atlas_cache", (time.monotonic() - 601, _Atlas()))
     mapped = map_changed_paths(["services/orion-hub/app/main.py"], root=tmp_path, importers={})
     assert calls["n"] == 1

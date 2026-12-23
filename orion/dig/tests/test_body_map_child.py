@@ -1,0 +1,123 @@
+"""The live atlas is rebuilt in a child process, one rebuild at a time (issue #5219).
+
+The builders below are module-level: ``spawn`` sends them to the child by name.
+"""
+from __future__ import annotations
+
+import gc
+import logging
+import multiprocessing
+import os
+import threading
+import time
+
+import pytest
+
+import orion.dig.body_map as bm
+
+
+def _who_built():
+    return {"pid": os.getpid(), "gc": gc.isenabled(), "uri": os.environ.get("FALKORDB_URI")}
+
+
+def _raises():
+    raise RuntimeError("graph down")
+
+
+def _dies():
+    os._exit(7)
+
+
+def _hangs():
+    time.sleep(120)
+
+
+def _no_child_left() -> bool:
+    return not [p for p in multiprocessing.active_children() if p.name == "body-map-rebuild"]
+
+
+@pytest.fixture(autouse=True)
+def _cold(monkeypatch):
+    monkeypatch.setattr(bm, "_atlas_cache", None)
+    monkeypatch.setattr(bm, "_rebuild", None)
+
+
+def test_the_rebuild_runs_in_another_process_with_the_callers_environment(monkeypatch):
+    # The service sets FALKORDB_URI just before the call (publish_atlas_env).
+    monkeypatch.setenv("FALKORDB_URI", "redis://set-late:6379")
+    built = bm._atlas_in_child(_who_built)
+    assert built["pid"] != os.getpid()
+    assert built["gc"] is False and gc.isenabled()
+    assert built["uri"] == "redis://set-late:6379"
+    assert _no_child_left()
+
+
+def test_a_cache_miss_uses_the_child(monkeypatch):
+    """The live path, not only the helper: an unreachable graph is refused in the child, never here."""
+    monkeypatch.delenv("FALKORDB_URI", raising=False)
+
+    def here():
+        raise AssertionError("the atlas was built in the calling process")
+
+    monkeypatch.setattr("orion.dig.__main__._live_atlas", here)
+    seen = []
+    real = bm._atlas_in_child
+    monkeypatch.setattr(bm, "_atlas_in_child", lambda: seen.append(1) or real(_who_built))
+    assert bm._cached_live_atlas()["pid"] != os.getpid()
+    assert seen == [1]
+
+
+@pytest.mark.parametrize("build, said", [(_raises, "graph down"), (_dies, "exit_code=7")])
+def test_a_failed_child_reads_as_unavailable_and_says_why(build, said, caplog):
+    with caplog.at_level(logging.WARNING, logger="orion.dig.body_map"):
+        assert bm._atlas_in_child(build) is None
+    assert said in caplog.text
+    assert _no_child_left()
+
+
+def test_a_child_past_the_limit_is_killed(caplog):
+    started = time.monotonic()
+    with caplog.at_level(logging.WARNING, logger="orion.dig.body_map"):
+        assert bm._atlas_in_child(_hangs, limit_sec=0.5) is None
+    assert time.monotonic() - started < 30
+    assert "body_map_rebuild_killed" in caplog.text
+    assert _no_child_left()
+
+
+def _together(n: int) -> list:
+    out: list = []
+    threads = [threading.Thread(target=lambda: out.append(bm._cached_live_atlas())) for _ in range(n)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(20)
+    assert len(out) == n
+    return out
+
+
+@pytest.mark.parametrize("answer", [object(), None])
+def test_callers_at_the_same_time_share_one_rebuild(monkeypatch, answer):
+    calls = []
+
+    def slow():
+        calls.append(1)
+        time.sleep(0.5)
+        return answer
+
+    monkeypatch.setattr(bm, "_atlas_in_child", slow)
+    assert _together(4) == [answer] * 4
+    assert len(calls) == 1
+    bm._cached_live_atlas()
+    assert len(calls) == (2 if answer is None else 1)   # a failure is tried again, a map is kept
+
+
+def test_a_rebuild_that_raises_does_not_leave_the_next_caller_waiting(monkeypatch):
+    def broken():
+        raise RuntimeError("no more processes")
+
+    monkeypatch.setattr(bm, "_atlas_in_child", broken)
+    with pytest.raises(RuntimeError):
+        bm._cached_live_atlas()
+    good = object()
+    monkeypatch.setattr(bm, "_atlas_in_child", lambda: good)
+    assert _together(1) == [good]

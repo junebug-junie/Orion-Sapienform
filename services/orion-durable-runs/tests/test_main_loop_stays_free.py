@@ -1,0 +1,156 @@
+"""The main loop keeps ticking while the self-monitor and the relief learner work (issue #5219), and a stall is logged."""
+
+from __future__ import annotations
+
+import asyncio
+import gc
+import logging
+import time
+
+import pytest
+
+from app import loop_stall
+from app import relief_store as rs
+
+
+async def _longest_pause(work) -> tuple[float, object]:
+    """Run ``work`` beside a ticking loop: (longest pause between ticks, its result)."""
+    worst = 0.0
+    done = asyncio.Event()
+
+    async def tick():
+        nonlocal worst
+        while not done.is_set():
+            at = time.monotonic()
+            await asyncio.sleep(0.01)
+            worst = max(worst, time.monotonic() - at - 0.01)
+
+    ticker = asyncio.create_task(tick())
+    await asyncio.sleep(0.05)
+    try:
+        result = await work
+        await asyncio.sleep(0.05)
+    finally:
+        done.set()
+        await ticker
+    return worst, result
+
+
+@pytest.mark.asyncio
+async def test_the_self_monitor_fold_leaves_the_loop_free(monkeypatch):
+    async def read_sources(_pool, _now, _days):
+        return {"rows": 1}
+
+    def build_state(results, *, now, window_days):
+        time.sleep(1.0)
+        return ("state", results, now)
+
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://unused/unused")   # read once, when app.main is imported
+    from app import main as main_mod
+
+    monkeypatch.setattr("app.self_monitor_store.read_sources", read_sources)
+    monkeypatch.setattr("orion.self_monitor.collect.build_state", build_state)
+    collect = main_mod._build_self_monitor()["collect_self_monitor"]
+    pause, state = await _longest_pause(collect("now"))
+    assert state == ("state", {"rows": 1}, "now")
+    assert pause < 0.5
+
+
+class _Cursor:
+    """psycopg's shape: the rows are local after execute(), and each one costs time to decode."""
+
+    COST_SEC = 0.0005
+
+    def __init__(self, n: int):
+        self._left = [{"i": i} for i in range(n)]
+
+    async def fetchmany(self, size: int) -> list[dict]:
+        out, self._left = self._left[:size], self._left[size:]
+        time.sleep(self.COST_SEC * len(out))
+        return out
+
+    async def fetchall(self) -> list[dict]:
+        return await self.fetchmany(len(self._left))
+
+
+class _Conn:
+    def __init__(self, n: int):
+        self._n = n
+
+    async def execute(self, _sql, _args):
+        return _Cursor(self._n)
+
+
+@pytest.mark.asyncio
+async def test_the_relief_read_leaves_the_loop_free():
+    pause, rows = await _longest_pause(rs._rows(_Conn(2000), "SELECT", {}))
+    assert [r["i"] for r in rows] == list(range(2000))
+    assert pause < 0.5   # all at once is 1.0 s
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("n", [0, 1, 199, 200, 201, 400])
+async def test_the_relief_read_returns_every_row_in_order(n):
+    assert await rs._rows(_Conn(n), "SELECT", {}) == [{"i": i} for i in range(n)]
+
+
+async def _watched(hold, caplog) -> list[str]:
+    watch = loop_stall.LoopStallWatch(tick_sec=0.02, held_sec=0.2)
+    task = asyncio.create_task(watch.run_forever())
+    with caplog.at_level(logging.WARNING, logger="orion-durable-runs.loop_stall"):
+        await asyncio.sleep(0.05)
+        hold(watch)
+        await asyncio.sleep(0.1)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert watch._on_gc not in gc.callbacks
+    return [r.getMessage() for r in caplog.records if "event_loop_stalled" in r.getMessage()]
+
+
+def _field(line: str, name: str) -> float:
+    return float(line.split(f"{name}=")[1].split()[0])
+
+
+@pytest.mark.asyncio
+async def test_a_blocking_call_is_logged_once_with_no_gc_or_cpu(caplog):
+    lines = await _watched(lambda _w: time.sleep(0.5), caplog)
+    assert len(lines) == 1
+    assert 0.4 <= _field(lines[0], "held_sec")
+    assert _field(lines[0], "gc_sec") == 0.0
+    assert _field(lines[0], "cpu_sec") < 0.3
+
+
+@pytest.mark.asyncio
+async def test_a_stall_made_of_garbage_collection_says_so(caplog):
+    def collect(watch):
+        # The interpreter calls the callbacks around a collection; hold one open for half a second.
+        watch._on_gc("start", {})
+        time.sleep(0.5)
+        watch._on_gc("stop", {})
+
+    lines = await _watched(collect, caplog)
+    assert len(lines) == 1
+    assert _field(lines[0], "gc_sec") >= 0.4
+
+
+@pytest.mark.asyncio
+async def test_a_free_loop_logs_nothing(caplog):
+    assert await _watched(lambda _w: None, caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_the_watch_hears_real_collections():
+    watch = loop_stall.LoopStallWatch()
+    task = asyncio.create_task(watch.run_forever())
+    await asyncio.sleep(0)
+    heard = []
+    assert watch._on_gc in gc.callbacks
+    gc.callbacks.append(lambda phase, _i: heard.append(phase))
+    try:
+        gc.collect()
+    finally:
+        gc.callbacks.pop()
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert heard[:2] == ["start", "stop"]
+    assert watch._gc_started is None   # the watch closed the same collection

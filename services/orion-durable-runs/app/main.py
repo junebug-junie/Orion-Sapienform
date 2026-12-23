@@ -537,7 +537,8 @@ def _build_self_monitor() -> dict:
 
     async def collect(now):
         results = await self_monitor_store.read_sources(_checkpointer_cm, now, WINDOW_DAYS)
-        return build_state(results, now=now, window_days=WINDOW_DAYS)
+        # A thread: folding 30 days of rows held the main loop for up to 2 s (issue #5219).
+        return await asyncio.to_thread(build_state, results, now=now, window_days=WINDOW_DAYS)
 
     async def publish(state) -> None:
         if rpc_bus is None:
@@ -1249,9 +1250,14 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("durable_runs disabled (DURABLE_RUNS_ENABLED=false)")
 
+    from app.loop_stall import LoopStallWatch
+
+    stall_watch = LoopStallWatch()
+    stall_task = asyncio.create_task(stall_watch.run_forever(), name="loop-stall-watch")
     try:
         yield
     finally:
+        stall_task.cancel()
         _stop.set()
         if _sweep_task is not None:
             _sweep_task.cancel()

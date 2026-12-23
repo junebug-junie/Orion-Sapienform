@@ -22,7 +22,7 @@ from typing import Any, Mapping, Optional, Sequence
 from orion.core.llm_json import parse_json_object
 from orion.schemas.understanding import CLAIM_TEXT_MAX, UnderstandingClaimV1
 from orion.understanding.gather import GatheredEvent
-from orion.understanding.verify import MODEL_DROP_REASONS, CandidateClaim, ModelDrop, as_candidate
+from orion.understanding.verify import MODEL_DROP_REASONS, NOT_A_HANDLE, CandidateClaim, ModelDrop, as_candidate
 
 NOT_SHOWN = "not_shown:"  # an id made from a handle the model invented: no stored event or concern has it
 PICTURE_AIM = 8  # how many claims the prompt asks for at most; asked, not enforced
@@ -266,7 +266,7 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
         concern, parent = _first(item.get("concern")), shown.previous.get(_first(item.get("replaces")) or "")
         fresh.append(CandidateClaim(
             text=item["text"] if isinstance(item.get("text"), str) else "",
-            event_ids=tuple(shown.events.get(h, NOT_SHOWN + h) for h in _handles(item.get("evidence"))),
+            event_ids=tuple(shown.events.get(h, (NOT_SHOWN if _HANDLE.fullmatch(h) else NOT_A_HANDLE) + h) for h in _handles(item.get("evidence"))),
             concern_id=None if concern is None else shown.concerns.get(concern, NOT_SHOWN + concern),
             carried_from_claim_id=parent.claim_id if parent else None))
     said = root.get("dropped")

@@ -58,7 +58,9 @@ def test_chat_turn_carries_both_sides_cut_at_600():
 
 
 @pytest.mark.parametrize("event", [
-    ev("rest_transition", host="hecate"), ev("rest_transition", to="awake"), ev("chore", verdict="done"),
+    ev("rest_transition", host="hecate"), ev("rest_transition", to="awake"), ev("rest_transition", host="hecate", to="awake"),
+    ev("presence_transition", from_state=None, to_state="absent"), ev("presence_transition", from_state="", to_state="absent"),
+    ev("vision_percept", entities=["None"]), ev("chore", verdict="done"),
     ev("vision_percept", entities=["", " "]),
 ])
 def test_a_template_kind_needs_every_one_of_its_fields(event):

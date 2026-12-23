@@ -15,6 +15,7 @@ from typing import Any, Mapping, Optional, Sequence
 
 from orion.temporal_self.now import OrganRegistry, build_now, keep_latest_review_per_pr
 from orion.understanding.evidence import ALLOWED_KINDS, event_payload, evidence_text, label_lost_by_kind
+from orion.understanding.verify import EVIDENCE_MAX_AGE
 
 READER_ORGAN = "understanding"
 GATHER_MAX_EVENTS = 24
@@ -33,8 +34,8 @@ class GatheredEvent:
 @dataclass(frozen=True)
 class Gathered:
     events: tuple[GatheredEvent, ...]
-    seen_by_kind: dict[str, int] = field(default_factory=dict)  # allowed rows in the window
-    unreadable_by_kind: dict[str, int] = field(default_factory=dict)
+    seen_by_kind: dict[str, int] = field(default_factory=dict)  # allowed rows in the window, before the per-kind cut
+    unreadable_by_kind: dict[str, int] = field(default_factory=dict)  # of the rows read; too old to cite counts too
     gathered_by_kind: dict[str, int] = field(default_factory=dict)  # what took a seat
     label_lost_by_kind: dict[str, int] = field(default_factory=dict)
 
@@ -67,7 +68,8 @@ def gather(
     for row in allowed:
         event_id, kind = str(row["event_id"]), str(row["source_kind"])
         evidence = evidence_text(row, bodies.get(event_id))
-        if not evidence.readable:
+        # Too old to cite is refused later, so it takes no seat now.
+        if not evidence.readable or as_of - row["occurred_at"] > EVIDENCE_MAX_AGE:
             unreadable[kind] += 1
             continue
         texts[event_id] = evidence.text
@@ -77,9 +79,12 @@ def gather(
         shown_id=run_ref, registry=with_reader(registry), max_items=max_events, held=held, arc_subjects=arc_subjects)
     events = tuple(GatheredEvent(i.event_id, i.source_kind, i.organ, i.occurred_at, texts[i.event_id], tuple(i.held_refs or ()))
                    for i in now.items)
+    seen = Counter(str(r["source_kind"]) for r in allowed)
+    for row in allowed:
+        seen[str(row["source_kind"])] = max(seen[str(row["source_kind"])], int(row.get("kind_total") or 0))
     return Gathered(
         events=events,
-        seen_by_kind=dict(Counter(str(r["source_kind"]) for r in allowed)),
+        seen_by_kind=dict(seen),
         unreadable_by_kind=dict(unreadable),
         gathered_by_kind=dict(Counter(e.source_kind for e in events)),
         label_lost_by_kind=label_lost_by_kind(allowed),

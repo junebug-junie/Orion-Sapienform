@@ -7,7 +7,7 @@ import re
 
 from orion.understanding import gather as gather_module
 from orion.understanding.gather import READER_ORGAN, gather, with_reader
-from orion.understanding.sql import BODY_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params
+from orion.understanding.sql import BODY_SQL, WINDOW_EVENTS_SQL, WINDOW_ROWS_PER_KIND, bodies_by_event, body_params
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
 UUID = "cd239b59-1fd0-5ec2-bc17-a61fdc05ea5c"
@@ -78,6 +78,16 @@ def test_the_statements_read_what_the_rules_need():
     assert set(BODY_SQL) == {"chat_turn", "memory_episode", "curiosity_run", "reading_turn"}
     # a row stored exactly at the last run's end belongs to that run, and one stored exactly now belongs to this one
     assert "ingested_at > %(since)s AND ingested_at <= %(as_of)s" in WINDOW_EVENTS_SQL
+
+
+def test_an_event_too_old_to_cite_takes_no_seat_and_a_late_one_does():
+    got = run([ev("late", minutes=11 * 1440), ev("ancient", minutes=181 * 1440)])
+    assert [e.event_id for e in got.events] == ["late"] and got.unreadable_by_kind == {"prime_thought": 1}
+
+
+def test_the_window_is_cut_per_kind_and_still_counts_every_row():
+    assert f"kind_rank <= {WINDOW_ROWS_PER_KIND}" in WINDOW_EVENTS_SQL and "AS kind_total" in WINDOW_EVENTS_SQL
+    assert run([ev("a", kind_total=4000), ev("b", kind_total=4000)]).seen_by_kind == {"prime_thought": 4000}
 
 
 def test_a_lost_label_is_reported_and_a_window_with_nothing_is_empty():

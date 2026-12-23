@@ -10,6 +10,7 @@ a render whose content fields are missing is unreadable, and an unreadable event
 
 from __future__ import annotations
 
+import re
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Iterable, Literal, Mapping, Optional
@@ -22,6 +23,7 @@ UnreadableReason = Literal["no_content", "label_missing", "fields_missing", "bod
 CHAT_BODY_MAX = 600  # each of prompt and response
 MEMORY_BODY_MAX = 400
 READING_BODY_MAX = 600
+_HOLE = re.compile(r"\bNone\b")  # what a template prints for a value the row does not hold
 PRIOR_ENTRIES_MAX = 3
 
 
@@ -64,7 +66,7 @@ EVIDENCE_RULES: dict[str, EvidenceRule] = {
     "personality_choice": _LABEL,
     # world and perception
     "vision_percept": EvidenceRule("template", ("entities",)),
-    "presence_transition": EvidenceRule("template", ("to_state",)),
+    "presence_transition": EvidenceRule("template", ("from_state", "to_state")),
     "room_arrival": EvidenceRule("template", ("stream_id",)),
     "street_event": _LABEL,
     "office_session": _LABEL,
@@ -78,7 +80,7 @@ EVIDENCE_RULES: dict[str, EvidenceRule] = {
     "faculty_status_changed": EvidenceRule("label", ("faculty",)),  # the label is only the new status (issue #5673)
     "prediction_surprise": _LABEL,
     "experiment_result": _LABEL,
-    "rest_transition": EvidenceRule("template", ("host", "to")),
+    "rest_transition": EvidenceRule("template", ("host", "from", "to")),
 }
 ALLOWED_KINDS: frozenset[str] = frozenset(EVIDENCE_RULES)
 
@@ -195,6 +197,8 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
     worded = any(ch.isalpha() for ch in own)  # a label of digits alone says nothing, on any kind
     if rule.source == "label" and not worded:
         return no("numbers_only")
+    if not own and _HOLE.search(text):
+        return no("fields_missing")  # "room presence None -> absent" would tell the model something false
     fields_held = all(_has_content(payload.get(f)) for f in rule.fields)
     if rule.source == "template" and not worded and not fields_held:
         return no("fields_missing")

@@ -12,11 +12,20 @@ from typing import Any, Iterable, Mapping
 _EVENT_COLUMNS = ("event_id, source_kind, occurred_at, ingested_at, label, verdict, related_refs, payload_json, salience, "
                   "surprise_nats, source_table, source_ref, correlation_id, subject_ref")
 
-# Every row of the allowed kinds in the window, with no per-kind cut. NOW_CANDIDATES_SQL keeps only a few rows per kind,
-# so a kind whose newest rows are unreadable would lose its place to rows that never could be cited.
+# The window is by arrival (ingested_at), so an event that is stored late is still seen once. How old it may be is another
+# question, by occurred_at (verify.EVIDENCE_MAX_AGE).
+#
+# At most this many rows of one kind, the newest to arrive, so a run after a long dark time stays small. NOW_CANDIDATES_SQL
+# keeps only a few per kind, and a kind whose newest rows are unreadable would then lose its place. The busiest kind has
+# about 560 rows a day (2026-12-23). ``kind_total`` is the count before the cut.
+WINDOW_ROWS_PER_KIND = 1000
 WINDOW_EVENTS_SQL = f"""
-SELECT {_EVENT_COLUMNS} FROM temporal_self_event
-WHERE ingested_at > %(since)s AND ingested_at <= %(as_of)s AND source_kind = ANY(%(kinds)s)
+SELECT * FROM (
+  SELECT {_EVENT_COLUMNS}, count(*) OVER (PARTITION BY source_kind) AS kind_total,
+         row_number() OVER (PARTITION BY source_kind ORDER BY ingested_at DESC, event_id) AS kind_rank
+  FROM temporal_self_event
+  WHERE ingested_at > %(since)s AND ingested_at <= %(as_of)s AND source_kind = ANY(%(kinds)s)) w
+WHERE kind_rank <= {WINDOW_ROWS_PER_KIND}
 """
 
 # Any kind on purpose: the verifier must see that a cited row is of a disallowed kind, not that it is missing.

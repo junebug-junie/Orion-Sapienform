@@ -58,7 +58,7 @@ def test_a_good_claim_stores_code_written_labels():
     (C(TEXT, ("blank",)), "unreadable_evidence", "prime_thought"),
     (C(TEXT, ("a",), concern_id="k9"), "unknown_concern", None),
     (C("too short", ("a",)), "empty_claim", None),
-    (C("x" * 281, ("a",)), "empty_claim", None),
+    (C("x" * 281, ("a",)), "too_long", None),
     (C("The fan order is late again.", ("a",)), "restatement_only", None),
     (C("The fan order is late again.", ("a", "blank")), "restatement_only", "prime_thought"),
 ])
@@ -227,7 +227,7 @@ def test_every_previous_claim_that_is_not_carried_says_why():
               drops=[ModelDrop(ids[1], "resolved", "it was cleaned"), ModelDrop("nobody", "resolved")])
     assert [(d.claim_id, d.reason, d.detail) for d in got.dropped] == [
         (ids[1], "resolved", "it was cleaned"),
-        (ids[2], "superseded", NOT_RETURNED),
+        (ids[2], NOT_RETURNED, None),
     ]
     assert [c.carried_from_claim_id for c in got.claims] == [None, ids[0]]  # the refused rewrite changed nothing
 

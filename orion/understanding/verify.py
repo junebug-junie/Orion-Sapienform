@@ -35,7 +35,8 @@ EVIDENCE_MAX_AGE = timedelta(days=180)
 RESTATEMENT_MIN = 0.85
 UNKNOWN_KIND = "unknown"  # refused_citations_by_kind key for an id that is no stored event
 MODEL_DROP_REASONS = frozenset({"superseded", "contradicted", "resolved"})  # the evidence_* reasons are code's to give
-NOT_RETURNED = "the model did not return it"
+NOT_RETURNED = "not_returned"  # the drop reason of a claim the model left out without a word
+NOT_A_HANDLE = "not_a_handle:"  # prompt.py puts it before a citation that is no handle; no stored event has such an id
 NO_REASON = "the model dropped it and gave none of its reasons"
 
 _WORD = re.compile(r"\w+")
@@ -96,6 +97,8 @@ def _standing(event_id: str, *, events: Mapping[str, Mapping[str, Any]], bodies:
               as_of: datetime, once_cited: Collection[str]) -> tuple[Optional[str], Optional[str]]:
     """(what is wrong with this citation or None, its evidence text as it reads now)."""
     event = events.get(event_id)
+    if event is None and event_id.startswith(NOT_A_HANDLE):
+        return "bad_handle", None
     if event is None:
         return ("evidence_expired" if event_id in once_cited else "unresolved_ref"), None
     if str(event["source_kind"]) not in ALLOWED_KINDS:
@@ -157,9 +160,10 @@ def verify(
 
     def check(cand: CandidateClaim, parent: Optional[UnderstandingClaimV1]) -> UnderstandingClaimV1 | str:
         text = " ".join(str(cand.text or "").split())
-        # The contract has no reason of its own for a claim that is too long; both ends count as empty_claim.
-        if not CLAIM_TEXT_MIN <= len(text) <= CLAIM_TEXT_MAX:
+        if len(text) < CLAIM_TEXT_MIN:
             return "empty_claim"
+        if len(text) > CLAIM_TEXT_MAX:
+            return "too_long"
         cites: list[UnderstandingCitationV1] = []
         texts: list[str] = []
         problems: list[str] = []
@@ -173,7 +177,7 @@ def verify(
                 continue
             problems.append(problem)
             bad_cites[str(events[event_id]["source_kind"]) if event_id in events else UNKNOWN_KIND] += 1
-        for fatal in ("unresolved_ref", "disallowed_kind"):
+        for fatal in ("bad_handle", "unresolved_ref", "disallowed_kind"):
             if fatal in problems:
                 return fatal
         if not cites:
@@ -265,7 +269,7 @@ def verify(
             reason = "superseded" if not lost else "evidence_expired" if lost == {"evidence_expired"} else "evidence_unreadable"
             detail = f"what is left of it did not pass: {failed[old.claim_id]}"
         else:
-            reason, detail, proven = "superseded", NOT_RETURNED, False
+            reason, proven = NOT_RETURNED, False
         return UnderstandingDroppedClaimV1(claim_id=old.claim_id, reason=reason, detail=detail), proven
 
     if not kept:

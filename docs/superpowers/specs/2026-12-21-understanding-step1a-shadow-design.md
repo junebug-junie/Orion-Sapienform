@@ -164,6 +164,9 @@ The pure rules and the benchmark differ from the text above in these ways. Where
 - `exploration_finding` is allowed but never readable for now. All 223 of its labels in 14 days were ids and joining words. So four kinds have content `none`: `dream_cycle`, `consolidation_window_close`, `visual_run` and `exploration_finding`.
 - The lost-label alert covers 21 kinds, not 19: `day_letter` and `exploration_finding` are added.
 - A chat turn whose message and reply hold no letter is unreadable.
+- An event with a hole in its words ("room presence None -> absent", 3 rows in 14 days) is unreadable.
+- **Two clocks, on purpose.** The window is by arrival (`ingested_at`), so an event stored late is still seen once. What may be cited is by when it happened (`occurred_at`, 180 days). An event too old to cite takes no seat.
+- A window reads at most the newest 1,000 rows of each kind. `events_seen_by_kind` still counts them all.
 - The benchmark's kinds check looks at the newest 20 rows of a kind and fails when none is readable. Looking only at the newest row failed on one reading without a journal entry.
 
 **The picture**
@@ -171,7 +174,8 @@ The pure rules and the benchmark differ from the text above in these ways. Where
 - **A miss can take claims out of the picture (open).** `UnderstandingMissV1.dropped_claims` holds the claims whose evidence is gone, the ones that no longer pass, and the ones the model dropped by name. The current picture is the latest version's claims minus what later misses dropped. Without this the picture could never lose its last claim, because a version needs at least one. The second PR builds `GET /understanding/latest` on this rule.
 - **One claim per set of links (open).** A second claim with the same events, concern and thread is refused as `duplicate_claim`, a new refusal reason.
 - **A refused rewrite changes nothing (open).** The old claim is carried as it was.
-- **A drop needs no reason (open).** A claim the model drops by name leaves the picture even when it gives none of its reasons; that is stored as `superseded` with a detail that says so. A claim the model only leaves out also becomes `superseded`, with its own detail, but never through a miss.
+- **A drop needs no reason (open).** A claim the model drops by name leaves the picture even when it gives none of its reasons; that is stored as `superseded` with a detail that says so. A claim the model only leaves out gets a drop reason of its own, `not_returned`, and never leaves through a miss.
+- **Refusal reasons are finer than the list above.** `too_long` is apart from `empty_claim` (too short), and `bad_handle` (a joining word, a range, a raw id) is apart from `unresolved_ref` (an event that does not exist).
 - A cited row that was deleted reads `evidence_expired`. A carried claim outlives a concern Prime let go, and loses the link.
 - Older events are shown to the model in today's words, read again by id. The label stored with a citation is never put in a prompt, so an invalidated memory does not come back.
 
@@ -183,7 +187,7 @@ The pure rules and the benchmark differ from the text above in these ways. Where
 
 **The benchmark**
 
-- The "valid-claim rate" is reported as `stored_new_claims`: new claims a version stored, out of the claims the model wrote. `passed_but_changed_nothing`, `seat_ends` and `dropped_by_reason` are reported next to it.
+- The "valid-claim rate" is reported as `stored_new_claims`: new claims a version stored, out of the claims the model wrote. `over_the_aim` (pictures above 8 claims), `first_person_claims`, `passed_but_changed_nothing`, `seat_ends` and `dropped_by_reason` are reported next to it.
 
 ## Recommended next patch
 

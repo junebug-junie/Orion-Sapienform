@@ -37,6 +37,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 import time
 import uuid
@@ -55,12 +56,12 @@ from orion.integration.organs import load_organs  # noqa: E402
 from orion.understanding.evidence import ALLOWED_KINDS, EVIDENCE_RULES, evidence_text  # noqa: E402
 from orion.understanding.gather import gather  # noqa: E402
 from orion.understanding.prompt import (  # noqa: E402
-    Concern, ParsedReply, PromptInputs, UnderstandingReplyError, build_prompt, parse_reply,
+    PICTURE_AIM, Concern, ParsedReply, PromptInputs, UnderstandingReplyError, build_prompt, parse_reply,
 )
 from orion.understanding.sql import (  # noqa: E402
     ARC_SUBJECTS_SQL, BODY_SQL, EVENTS_BY_ID_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params,
 )
-from orion.understanding.verify import NO_REASON, NOT_RETURNED, Verified, as_candidate, standing_text, verify  # noqa: E402
+from orion.understanding.verify import NO_REASON, Verified, as_candidate, standing_text, verify  # noqa: E402
 
 CALLER = "understanding-bench"  # gpu_pool_events records it as holder http:openai/understanding-bench
 FIRST_WINDOW = timedelta(hours=24)  # what a run with no earlier version looks back on
@@ -87,6 +88,7 @@ SEAT_SQL = """
 SELECT turn_correlation_id AS corr, lease_id, created_at, event, role, waited_ms, held_ms FROM gpu_pool_events
 WHERE turn_correlation_id = ANY(%(corrs)s) AND event IN ('granted', 'released', 'expired', 'aborted')
 """
+FIRST_PERSON = re.compile(r"\bI\b|\b(?:me|my|mine|myself)\b", re.I)  # claims are asked for in the third person
 READ_ONLY = "-c default_transaction_read_only=on"
 # call_failed: no reply came back. model_error: a reply came back and cannot be used. not_asked: --no-model.
 UNANSWERED = ("call_failed", "model_error", "not_asked")
@@ -240,6 +242,7 @@ def summarize(runs: Sequence[Run], seats: Mapping[str, Mapping[str, Any]]) -> di
               for o in ("version", "wording_only")}
     answered = [r for r in runs if r.outcome not in UNANSWERED]
     with_picture = [r for r in answered if r.previous]
+    stored = [r for r in runs if r.outcome == "version"]
     return {
         "runs": len(runs),
         "outcomes": dict(Counter(r.outcome for r in runs)),
@@ -254,12 +257,15 @@ def summarize(runs: Sequence[Run], seats: Mapping[str, Mapping[str, Any]]) -> di
         "passed_but_changed_nothing": _rate(passed["wording_only"], new),
         "restated": _rate(refused.get("restatement_only", 0), new),
         "refused_by_reason": dict(refused),
-        # "superseded" with nothing behind it but the model's silence is its own line: code cannot stand behind it.
-        "dropped_by_reason": dict(Counter(d["detail"] if d.get("detail") in (NOT_RETURNED, NO_REASON) else str(d.get("reason"))
+        "dropped_by_reason": dict(Counter(NO_REASON if d.get("detail") == NO_REASON else str(d.get("reason"))
                                           for r in runs for d in r.dropped)),
         "wording_only": _rate(sum(r.outcome == "wording_only" for r in with_picture), len(with_picture)),
         "picture_size": {"median": percentile([r.kept for r in runs if r.outcome == "version"], 0.5),
                          "max": max((r.kept for r in runs if r.outcome == "version"), default=None)},
+        # The prompt's own rules that code does not enforce, over every stored picture. (Length is enforced: too_long.)
+        "over_the_aim": _rate(sum(r.kept > PICTURE_AIM for r in stored), len(stored)),
+        "first_person_claims": _rate(sum(bool(FIRST_PERSON.search(c["claim_text"])) for r in stored for c in r.picture),
+                                     sum(len(r.picture) for r in stored)),
         "prompt_chars": {"median": percentile([r.prompt_chars for r in runs], 0.5),
                          "max": max((r.prompt_chars for r in runs), default=None)},
         "errors": [r.error for r in runs if r.error],

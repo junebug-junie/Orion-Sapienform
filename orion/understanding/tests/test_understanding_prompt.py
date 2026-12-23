@@ -161,11 +161,11 @@ def test_the_prompts_example_is_never_an_answer():
 
 
 @pytest.mark.parametrize("field, value, reason", [
-    ("evidence", ["E1", "E77"], "unresolved_ref"), ("evidence", ["P1"], "unresolved_ref"), ("evidence", ["ev-b"], "unresolved_ref"),
+    ("evidence", ["E1", "E77"], "unresolved_ref"), ("evidence", ["P1"], "unresolved_ref"), ("evidence", ["ev-b"], "bad_handle"),
     ("evidence", None, "unresolved_ref"), ("concern", "C9", "unknown_concern"), ("text", None, "empty_claim"),
     # a handle is a whole token: one found inside other text would turn an invented id into real citations
-    ("evidence", ["E1", "chat_turn:7e2e1"], "unresolved_ref"), ("evidence", "E1-E2", "unresolved_ref"),
-    ("evidence", "[E1] and [e2]", "unresolved_ref"), ("evidence", ["E1", {"id": "E2"}], "unresolved_ref"),
+    ("evidence", ["E1", "chat_turn:7e2e1"], "bad_handle"), ("evidence", "E1-E2", "bad_handle"),
+    ("evidence", "[E1] and [e2]", "bad_handle"), ("evidence", ["E1", {"id": "E2"}], "bad_handle"),
     ("concern", "k1", "unknown_concern"),  # the stored id, written out: the model was never shown it
 ])
 def test_what_the_model_invents_is_refused_and_counted(field, value, reason):

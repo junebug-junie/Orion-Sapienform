@@ -25,14 +25,17 @@ CITATION_LABEL_MAX = 280
 
 UnderstandingTriggerKind = Literal["chat_turn", "away_winner"]
 UnderstandingGradeStatus = Literal["not_checked_yet", "graded", "never_checked", "thrown_out"]
-UnderstandingDropReason = Literal["evidence_expired", "evidence_unreadable", "superseded", "contradicted", "resolved"]
+UnderstandingDropReason = Literal["evidence_expired", "evidence_unreadable", "superseded", "contradicted", "resolved",
+                                  "not_returned"]  # the model left the claim out and said nothing about it
 UnderstandingMissOutcome = Literal["nothing_changed", "no_valid_claims", "model_error", "capped", "skipped_presence_off"]
 UnderstandingRefusalReason = Literal[
-    "unresolved_ref",
+    "unresolved_ref",  # a citation of an event that does not exist, or no citation at all
+    "bad_handle",  # a citation that is no handle: a joining word, a range, a raw id
     "disallowed_kind",
     "unknown_concern",
     "evidence_expired",
-    "empty_claim",
+    "empty_claim",  # under CLAIM_TEXT_MIN
+    "too_long",
     "restatement_only",
     "unreadable_evidence",
     "duplicate_claim",

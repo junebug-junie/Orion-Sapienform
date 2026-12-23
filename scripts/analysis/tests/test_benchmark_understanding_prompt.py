@@ -164,11 +164,20 @@ def test_a_kept_claim_that_lost_its_evidence_is_not_counted_against_the_model():
 
 def test_drops_the_model_only_left_out_are_their_own_line():
     runs = [bench.Run("t", "2026-12-22T12:00", "version", dropped=[
-        {"claim_id": "a", "reason": "superseded", "detail": NOT_RETURNED},
+        {"claim_id": "a", "reason": NOT_RETURNED, "detail": None},
         {"claim_id": "b", "reason": "superseded", "detail": "a newer claim says more"},
         {"claim_id": "c", "reason": "evidence_expired", "detail": None},
         {"claim_id": "d", "reason": "superseded", "detail": NO_REASON}])]
     assert bench.summarize(runs, {})["dropped_by_reason"] == {NOT_RETURNED: 1, "superseded": 1, "evidence_expired": 1, NO_REASON: 1}
+
+
+def test_the_prompts_unenforced_rules_are_counted():
+    def stored(*texts):
+        return bench.Run("t", "2026-12-22T12:00", "version", kept=len(texts), picture=[{"claim_text": t} for t in texts])
+
+    got = bench.summarize([stored("I am waiting on the fan.", "Orion is in the workshop."), stored(*["Juniper is waiting."] * 9)], {})
+    assert (got["first_person_claims"]["count"], got["first_person_claims"]["of"]) == (1, 11)
+    assert (got["over_the_aim"]["count"], got["over_the_aim"]["of"]) == (1, 2)
 
 
 def test_a_seat_is_counted_once_however_many_end_rows_it_has():

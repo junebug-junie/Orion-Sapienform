@@ -247,7 +247,7 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
                  "finalize_ran": True, "correlation_id": "99999999-9999-4999-8999-999999999999"}
         before = page.locator("#conversation .om-orion-picture img").count()
         sockets[-1].send(json.dumps({"type": "draft_preview", "correlation_id": reply["correlation_id"],
-                                     "text": "This is the one with a lamp."}))
+                                     "draft_text": "This is the one with a lamp."}))
         page.wait_for_function("() => document.querySelector('#conversation').innerText.includes('with a lamp')", timeout=5000)
         check(page.locator("#conversation .om-orion-picture img").count() == before, "a draft shows no picture")
         sockets[-1].send(json.dumps({**reply, "attachments": [

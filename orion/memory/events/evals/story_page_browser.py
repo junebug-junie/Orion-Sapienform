@@ -14,11 +14,11 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from orion.memory.events import runner, store
+from orion.memory.events import runner
 from orion.memory.events.page import Page, make_server, new_token
-from orion.memory.events.store import lock
-from orion.memory.events.tests.stories import GOLD, Recorded, d
-from orion.memory.events.tests.stories_on_disk import ready
+from orion.memory.events.store import StoryPlan, lock
+from orion.memory.events.tests.stories import GOLD, STORIES, Recorded, d
+from orion.memory.events.tests.stories_on_disk import clone, ready
 
 
 def check(ok: bool, what: str) -> None:
@@ -28,7 +28,6 @@ def check(ok: bool, what: str) -> None:
 
 
 def main() -> int:
-    store.OPEN_CHOICES = {step: () for step in store.OPEN_CHOICES}   # as if Juniper had answered them
     with tempfile.TemporaryDirectory() as tmp, sync_playwright() as p:
         inputs, gold = ready(Path(tmp) / "gold", locked=False)
         page_app = Page(inputs, gold, new_token())
@@ -55,6 +54,22 @@ def main() -> int:
         for path in ("/", "/story/kiln", "/choose"):
             page.goto(base + path)
             check(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), f"{path} fits a phone")
+
+        first = clone(STORIES["saturday"], "-first")
+        inputs.save(first)
+        gold.save_plan(StoryPlan(story_id=first.story_id, part="tuning", group_first=True))
+        page.goto(f"{base}/story/{first.story_id}")
+        check(page.evaluate("document.documentElement.scrollWidth <= window.innerWidth"), "the first grouping page fits a phone")
+        for n in range(1, 5):
+            page.get_by_label(f"Group for detail {n}").select_option("Event A")
+        page.get_by_role("button", name="Save my grouping").click()
+        check(page.get_by_text("One of the two, not both").is_visible() and gold.blank(first.story_id) is None, "causes she passed over are asked for")
+        page.get_by_label("Cause 1, from").select_option(index=9)
+        page.get_by_label("Cause 1, to").select_option("Event A")
+        page.get_by_role("button", name="Save my grouping").click()
+        page.wait_for_url(base + "/")
+        check(len(gold.blank(first.story_id).causes) == 1, "a cause is saved before any draft")
+        gold.remove(first.story_id)
 
         page.goto(base + "/story/ferry")
         page.get_by_label("Add an event").fill("A cold night")

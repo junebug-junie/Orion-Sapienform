@@ -193,3 +193,35 @@ def test_an_unreadable_line_is_skipped_and_an_unwritable_ledger_still_gives_a_bo
 def test_build_still_sets_the_member_hash_and_a_past_body_keeps_it_as_its_id():
     atlas = _atlas()
     assert all(o.member_hash == o.organ_id == organ_ids.member_hash(o.members) for o in atlas.organs)
+
+
+def test_a_write_killed_part_way_costs_one_line_and_is_said(tmp_path, caplog):
+    """A killed writer leaves half a line. The next append must not be glued onto it, and the loss is logged."""
+    ledger = tmp_path / "organ_ids.jsonl"
+    day1 = _carry(_atlas(), ledger)
+    whole = ledger.read_bytes()
+    ledger.write_bytes(whole + whole.splitlines()[0][:40])
+    with caplog.at_level("WARNING", logger="orion.body_atlas.organ_ids"):
+        day2 = _carry(_atlas(CATALOG + PTZ), ledger)
+    assert "organ_id_ledger_lines_unreadable count=1" in caplog.text
+    assert _multi_ids(day2) == _multi_ids(day1)
+    records, skipped = organ_ids.load(ledger)
+    assert skipped == 1
+    assert records[-1].members == sorted(_organ(day2, "orion-vision-host").members)
+
+
+def test_an_id_that_could_not_be_recorded_is_said(tmp_path, caplog, monkeypatch):
+    """The map cites the new ids either way, so a ledger that missed them must not be silent."""
+    def full(*_a):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(organ_ids, "append", full)
+    with caplog.at_level("WARNING", logger="orion.body_atlas.organ_ids"):
+        out = _carry(_atlas(), tmp_path / "organ_ids.jsonl")
+    assert "organ_id_ledger_not_written" in caplog.text and "No space left" in caplog.text
+    assert all(i in caplog.text for i in _multi_ids(out))
+    caplog.clear()
+    (tmp_path / "file").write_text("")
+    with caplog.at_level("WARNING", logger="orion.body_atlas.organ_ids"):
+        _carry(_atlas(), tmp_path / "file" / "organ_ids.jsonl")   # the lock cannot be opened
+    assert "organ_id_ledger_not_written" in caplog.text

@@ -48,7 +48,7 @@ CREATE TABLE chat_history_log (correlation_id varchar, prompt text, response tex
 def _midday_tz() -> str:
     """The zone where it is now between 12:00 and 13:00. The turns below are placed hours before the
     real clock (the SQL reads the database's now()), and a turn on a new local day opens a new episode.
-    In a fixed zone, a run within an hour after its midnight splits turns that belong together (issue #5423)."""
+    In a fixed zone, a run within two hours after its midnight splits turns that belong together (issue #5423)."""
     offset = 12 - datetime.now(timezone.utc).hour
     return f"Etc/GMT{-offset:+d}"   # POSIX sign: Etc/GMT-3 is UTC+3
 

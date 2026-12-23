@@ -71,9 +71,9 @@ def test_every_registry_resolves_nonempty():
     assert len(resolve_field_channels()) >= 38
     assert len(resolve_bus_channels()) >= 250
     # Floor, not census -- see docstring. 208 on 2026-12-23. The 42 that left were
-    # all retired on purpose: rpc_health_cortex_exec (3, 2026-09-24) and 13 of
-    # graph_cognition's signals x 3 dimensions (39, 2026-11-16, commit 72cc4253a),
-    # which no producer ever emitted.
+    # all retired on purpose: rpc_health_cortex_exec (3, 2026-09-24), and three
+    # graph_cognition kinds x 12 dimensions plus 3 dimensions of its fourth kind
+    # (39, 2026-11-16, commit 72cc4253a), which no producer ever emitted.
     assert len(resolve_organ_signals()) >= 150
     # 13 signals + their enumerable scalar fields
     assert len(resolve_inner_state()) >= 13
@@ -527,14 +527,14 @@ def test_prediction_error_blast_radius_includes_endogenous_curiosity(repo_scan):
     radius is that both files surface together, so retiring a metric by
     editing one consumer is visibly incomplete.
 
-    attention_self_model.py no longer reads the key itself: its one read left
-    with the harness_closure producer (2026-11-11, commit ba94a2b26). The
-    substrate-runtime worker reads it from the nodes and hands the self-model
-    the per-domain values, so the worker is the file that must surface.
+    attention_self_model.py left this list: its one read went with the
+    harness_closure producer (2026-11-11, commit ba94a2b26). The second reader
+    pinned here is the attention contest, which reads the same key from every
+    node to type its signal.
     """
     consumers = {h.path for h in repo_scan.consumers_for("prediction_error")}
     assert "orion/substrate/endogenous_curiosity.py" in consumers
-    assert "services/orion-substrate-runtime/app/worker.py" in consumers
+    assert "orion/substrate/attention_broadcast.py" in consumers
 
 
 def test_cpu_pressure_generic_consumers_are_discovered(repo_scan):

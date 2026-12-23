@@ -8,6 +8,7 @@ accurate: it never saw the notes, so it had nothing to check it against.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from jinja2 import Environment
@@ -53,19 +54,32 @@ def test_a_runaway_fragment_is_capped() -> None:
     assert len(got) <= finalize.FINALIZE_SITUATION_NOTES_MAX_CHARS + len(" [notes cut]")
 
 
-def test_a_full_prime_block_and_the_longest_brief_keep_the_last_caution(caplog) -> None:
-    """The governor puts Prime's block before Hub's Situation brief, whose last line is the "not live, do not say you see
-    anyone" caution. Live briefs ran up to 6,211 characters in the 14 days to 2026-12-23; Hub never sends more than its cap.
-    Only what Hub appends after the brief may be cut, and the cut is logged (Orion, PR #5769)."""
-    from orion.prime.block import BLOCK_CAP
+REPO = Path(__file__).resolve().parents[3]
+
+
+def _hub_brief_caps() -> list[int]:
+    """Every place that sets how long Hub's brief may be: the shared default, Hub's setting, Hub's example env."""
     from orion.situational.context import _DEFAULT_PROMPT_MAX_CHARS
 
+    env = re.search(r"^ORION_SITUATION_PROMPT_MAX_CHARS=(\d+)", (REPO / "services/orion-hub/.env_example").read_text(), re.M)
+    field = re.search(r"ORION_SITUATION_PROMPT_MAX_CHARS: int = Field\(\s*default=(\d+)", (REPO / "services/orion-hub/app/settings.py").read_text())
+    return [_DEFAULT_PROMPT_MAX_CHARS, int(env[1]), int(field[1])]
+
+
+def test_a_full_prime_block_the_longest_brief_and_what_woke_orion_all_reach_the_judge(caplog) -> None:
+    """The governor puts Prime's block before Hub's Situation brief, whose last line is the "not live, do not say you see
+    anyone" caution. After it comes the prompt behind an unasked message, when Juniper answers one: 8,695 characters was the
+    longest of 524 stored by 2026-12-23. A longer text loses its end, never the caution, and the cut is logged (Orion, PR #5769)."""
+    from orion.prime.block import BLOCK_CAP
+
     caution = "- Your last visual read of the room is 40 min ago, not live."
-    notes = "p" * BLOCK_CAP + "\n\n" + "s" * (_DEFAULT_PROMPT_MAX_CHARS - len(caution)) + caution
-    assert _ctx(notes)["situation_notes"] == notes and "finalize_situation_notes_cut" not in caplog.text
-    got = _ctx(notes + "\n\n" + "o" * 9000)["situation_notes"]
+    brief_cap = max(_hub_brief_caps())
+    woke = "\n\nYour last message to Juniper was unsolicited" + "o" * 9200 + " END OF THE PROMPT"
+    notes = "p" * BLOCK_CAP + "\n\n" + "s" * (brief_cap - len(caution)) + caution
+    assert _ctx(notes + woke)["situation_notes"] == notes + woke and "finalize_situation_notes_cut" not in caplog.text
+    got = _ctx(notes + "\n\n" + "o" * 30000)["situation_notes"]
     assert caution in got and got.endswith("[notes cut]")
-    assert f"finalize_situation_notes_cut chars={len(notes) + 9002}" in caplog.text
+    assert f"finalize_situation_notes_cut chars={len(notes) + 30002}" in caplog.text
 
 
 def test_prompt_shows_the_notes_and_the_claims_check_only_when_there_are_notes() -> None:

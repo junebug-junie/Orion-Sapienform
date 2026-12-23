@@ -39,7 +39,8 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 - `BLOCK_CAP` 600 to 1600, with dropped and cut concerns named in the text and counted in `harness_turn_trace`.
 - The consent frame renders Prime's block to the room the ask leaves. The act note stores what was left out.
 - Every finished thought's act note says `held=<n> waiting=<m>`, as the thought found them.
-- The final check's notes limit goes from 6000 to 9000 characters, so Prime's block and Hub's whole Situation brief always fit.
+- The final check's notes limit goes from 6000 to 19000 characters, so Prime's block, Hub's whole Situation brief and the prompt behind an unasked message all fit.
+- A new attention test makes no offer until Prime's newest thought could read exactly what the test was set up for.
 - The attention winner test restarts as `2026-12-d`.
 
 ## Outcome moved
@@ -72,7 +73,8 @@ Prime (`services/orion-mind`) keeps its state in Redis. Hub, the harness governo
 - `orion/prime/block.py`, `consent.py`: the block, its footer and counts, and the room in the consent frame.
 - `orion/prime/reads.py`, `config/attention_win_test.json`: the slot count is part of what the test compares.
 - `orion/schemas/temporal_self.py`: `NOW_MAX_HELD_REFS` 12 to 24. Seven concerns can carry 21 references. The design missed this.
-- `orion/harness/finalize.py`: the judge's notes limit, 6000 to 9000, and a log line when it cuts.
+- `orion/harness/finalize.py`: the judge's notes limit, 6000 to 19000, and a log line when it cuts.
+- `services/orion-durable-runs/app/attention_win_offers.py`, `main.py`, `README.md`: the new test waits for the new Prime.
 - `orion/situational/context.py`: a log line when Hub's own cap leaves a caution out.
 - `scripts/prime_slot_census.py`: before and after.
 - `orion/prime/evals/slot_limit.py`: the November replays run with the 3 slots Prime had then.
@@ -134,7 +136,7 @@ A subagent reviewed the first commit by hand (the review skill was not available
 
 - Finding: a full 1600 block could push the last caution about what the camera saw out of the final check's notes, which were cut at 6000 characters.
   - Fix: the limit was raised to 7000. That was too small; see Orion's second review.
-  - Evidence: `test_a_full_prime_block_and_the_longest_brief_keep_the_last_caution`.
+  - Evidence: `test_a_full_prime_block_the_longest_brief_and_what_woke_orion_all_reach_the_judge`.
 - Finding: the census counted "before" as a thought began and "after" when it ended. That alone would have looked like an improvement of about 0.2.
   - Fix: both sides count as the thought began, and only finished thoughts.
   - Evidence: the live output above.
@@ -167,14 +169,29 @@ Orion's second review (3 questions, 2026-12-23):
   - Fix: the note stores the room, and the census prints the least and the median.
   - Evidence: `test_the_after_side_says_whether_held_refs_reached_the_now_and_what_room_an_ask_left`.
 - Finding: the 4,940 characters used to size the final check's notes was wrong. Over 4,055 turns in 14 days, the Situation brief ran to a median of 5,036, a 99th percentile of 5,908 and a most of 6,211. 987 of them (24%) were over the 5,398 that a full Prime block leaves, under the old limits and under 7000 alike.
-  - Fix: the limit is 9000, which holds a full block and a brief at Hub's own cap of 7,200. Only what Hub appends after the brief can be cut, and a cut is logged as `finalize_situation_notes_cut`.
-  - Evidence: `test_a_full_prime_block_and_the_longest_brief_keep_the_last_caution`.
+  - Fix: the limit went to 9000, which holds a full block and a brief at Hub's own cap of 7,200. A cut is logged as `finalize_situation_notes_cut`. Orion's third review raised it to 19000.
+  - Evidence: `test_a_full_prime_block_the_longest_brief_and_what_woke_orion_all_reach_the_judge`.
 
 A subagent reviewed these fixes and found no bug in what ships, and two ways the census could look better than the truth. Both are fixed: a thought whose now read failed counts as not confirmed, and the room is stored when Prime's block could not be shown.
 
 The live checks after the deploy are issue #5812.
 
 After these fixes, with main merged in: 1702 passed over Prime, harness, Claude tools, temporal self, situational and census; orion-mind 663 passed; orion-durable-runs (2 files) 20 passed; integration and schemas 148 passed. Six more deliberate breaks were all caught. The golden replay did not change.
+
+Orion's third review (5 questions, 2026-12-23):
+
+- Finding: the final check's limit was tested against a constant, not against Hub's setting.
+  - Fix: the test takes the largest of the shared default, Hub's setting and Hub's `.env_example`. The live `.env` is not pinned by a test; it said 7200 on 2026-12-23, and the new limit leaves 10,198 characters above it.
+- Finding: when Juniper answers an unasked message, the prompt behind that message was cut from what the final check reads.
+  - Fix: the limit is 19000. The longest such prompt among 524 stored is 8,695 characters. There were 10 such turns in the 14 days to 2026-12-23.
+- Finding: a pull restarts orion-durable-runs before orion-mind, so test `2026-12-d` could start on the old Prime.
+  - Fix: no offer goes out until the newest thought's stored list equals `config/attention_win_test.json`. A win before that is stored as `prime_not_ready`.
+  - Evidence: `test_no_offer_goes_out_until_the_newest_thought_reads_what_this_test_was_set_up_for`, on real Postgres. Four deliberate breaks were all caught.
+- Finding: the test id clash with PR #5758 was left open. A merge order is recommended under Risks; Juniper chooses it.
+
+A subagent reviewed these fixes: no blocker. A wrong README remedy and a stale `/health` text are fixed. One case stays: a setting changed in the half hour after the proof offer still ends the test as "changed", as before.
+
+After these fixes: orion-durable-runs 1850 passed, 3 skipped (whole suite, Postgres 15); orion-harness-governor 165 passed, 1 failed (the failure named above); harness, Prime, attention and census 2332 passed.
 
 ## Restart required
 
@@ -210,11 +227,11 @@ The order that matters: orion-harness-governor and orion-hub before orion-mind. 
 ## Risks / concerns
 
 - Severity: low
-  - Concern: the design wants orion-durable-runs last, so the new test starts on the new Prime. A pull restarts it **before** orion-mind, for another reason (issue #5714). If a won offer wakes Prime between the two restarts, test `2026-12-d` starts on the old Prime and then ends as "changed".
-  - Mitigation: check `attention_test_progress` after the deploy. If it happened, the test needs one more new id. Nothing is lost silently.
+  - Concern: a pull restarts orion-durable-runs before orion-mind (issue #5714), so the new test meets the old Prime first.
+  - Mitigation: the new test waits for the new Prime's first thought. If a live setting differs from the example, it waits for good; `attention_test_progress.guard` then says "waiting for the new Prime" and `/health` names the difference.
 - Severity: low
-  - Concern: PR #5758 also changes what Prime reads, and restarts the same test as `2026-12-c`. The second to merge gets a conflict in `config/attention_win_test.json` and `orion/prime/reads.py`.
-  - Mitigation: keep both sets and rerun `check_attention_test_reads.py --write`. Deploying both together restarts the test once, not twice.
+  - Concern: PR #5758 also changes what Prime reads, and restarts the same test as `2026-12-c`. The second to merge gets conflicts in `config/attention_win_test.json`, `orion/prime/reads.py` and its test.
+  - Mitigation: merge PR #5758 first, then this one with both lists, and deploy them together. The id that ships is `2026-12-d`. The second to merge must keep its own id: CI refuses the first one's id with a changed list. If this one merges first, `2026-12-c` ships instead. One deploy costs one restart either way.
 - Severity: low
   - Concern: going back to 3 slots fails while Prime holds more than 3.
   - Mitigation: trim `concerns` in `orion:prime:state` and `orion:prime:concerns` first (noted at `MAX_CONCERNS`).

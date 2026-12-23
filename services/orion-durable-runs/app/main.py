@@ -76,6 +76,8 @@ _presence_recorder_task: asyncio.Task | None = None
 agenda_recorder: Any = None  # app.prime_agenda.AgendaRecorder: copies each changed item of Prime's work agenda
 _agenda_recorder_task: asyncio.Task | None = None
 surprise_nudge: Any = None  # app.prime_presence.SurpriseNudge: tells Prime a surprise was stored
+operational_self: Any = None  # app.operational_self.OperationalSelf: how Orion is running right now (Redis)
+_operational_self_task: asyncio.Task | None = None
 rhythm_measure: Any = None  # app.rhythm_measure_loop.RhythmMeasureLoop while the service is enabled
 _rhythm_measure_task: asyncio.Task | None = None
 project_sessions: Any = None  # app.project_session_loop.ProjectSessionLoop while ORION_HECATE_PROJECT_SESSIONS_ENABLED
@@ -486,6 +488,7 @@ def _build_temporal_self(saver: Any):
         binding_max_gap_sec=3.0 * s.temporal_self_tick_sec,
         self_monitor_interval_sec=s.self_monitor_interval_sec,
         self_monitor_timeout_sec=s.self_monitor_timeout_sec,
+        refresh_operational=operational_self.request if operational_self is not None else None,
         **monitor,
         **feeling,
     )
@@ -494,6 +497,32 @@ def _build_temporal_self(saver: Any):
     return TemporalSelfDriver(checkpointer=saver, deps=deps,
                               timezone_name=s.orion_situation_timezone, tick_sec=s.temporal_self_tick_sec,
                               retention_days=s.temporal_self_retention_days)
+
+
+def _build_operational_self() -> None:
+    """Evolving self, Patch 6: the live operational self-state, or the one snapshot that says it is off."""
+    global operational_self, _operational_self_task
+    from app.operational_self import OperationalSelf
+    from orion.gpu_pool.placement import fetch_pool_state
+
+    async def pool_state():
+        return await fetch_pool_state(rpc_bus, source=_settings.service_name, timeout_sec=2.0, include_config=True)
+
+    built = OperationalSelf(pool=lambda: _checkpointer_cm, redis=lambda: rpc_bus.redis, pool_state=pool_state)
+    if _settings.operational_self_state_enabled:
+        operational_self = built
+        _operational_self_task = asyncio.create_task(built.run_forever(_stop), name="operational-self-timer")
+    else:
+        operational_self = None
+        _operational_self_task = asyncio.create_task(built.write_disabled(), name="operational-self-off")
+
+
+def _chronicle_committed(events, now) -> None:
+    """Everyone the chronicle tells after a commit. Each one only starts its own task."""
+    if surprise_nudge is not None:
+        surprise_nudge.committed(events, now)
+    if operational_self is not None:
+        operational_self.committed(events)
 
 
 def _build_self_monitor() -> dict:
@@ -803,7 +832,7 @@ def _build_chronicle():
                                             ("feeling_transition", s.feeling_shadow_enabled))
                                     if not on)),
                       cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book(),
-                      committed=surprise_nudge.committed if surprise_nudge is not None else None)
+                      committed=_chronicle_committed)
 
 
 def _salience_book():
@@ -963,6 +992,8 @@ async def lifespan(app: FastAPI):
         if _settings.situation_graph_enabled and _settings.orion_bus_enabled:
             situation = _build_situation(saver)
             await situation.start(_stop)
+        if _settings.orion_bus_enabled:
+            _build_operational_self()   # before the graph that asks it for rebuilds; its timer needs no graph
         if _settings.temporal_self_enabled and _settings.orion_bus_enabled:
             temporal_self = _build_temporal_self(saver)
             await temporal_self.start(_stop)
@@ -1250,6 +1281,10 @@ async def lifespan(app: FastAPI):
             _presence_recorder_task.cancel()
         if _agenda_recorder_task is not None:
             _agenda_recorder_task.cancel()
+        if _operational_self_task is not None:
+            _operational_self_task.cancel()
+        if operational_self is not None:
+            operational_self.close()
         if _core_pages_task is not None:
             _core_pages_task.cancel()
         if _cooling_act_task is not None:
@@ -1348,6 +1383,9 @@ async def health() -> dict[str, Any]:
         "prime_agenda": agenda_recorder.health() if agenda_recorder is not None else None,
         "surprise_nudge": ({"sent": surprise_nudge.sent, "last_error": surprise_nudge.last_error}
                            if surprise_nudge is not None else None),
+        "operational_self": ({"last_written_at": operational_self.last_written_at,
+                              "last_error": operational_self.last_error}
+                             if operational_self is not None else None),
         "rhythm_measure": rhythm_measure.health() if rhythm_measure is not None else None,
         "project_sessions": project_sessions.health() if project_sessions is not None else None,
         # Core memory pages: the last page:juniper fold tick (decision, version, check; no text). Kept as

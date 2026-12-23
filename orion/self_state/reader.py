@@ -11,6 +11,9 @@ One function (`read_current_self`) returns the current self for a surface (``"ch
     ``self:showing:prime``).
   * ``self:body``: metadata for a one-line pointer (date, version, where to read the rest) on
     ``"chat"``; ``None`` on ``"prime"``.
+  * ``operational``: how Orion is running right now, measured by code (Patch 6,
+    ``orion/self_state/operational.py``), on ``"chat"`` only. A separate field: it never edits
+    ``self:definition``. Prime waits for the attention winner test.
 
 Rules enforced here:
   1. Never cuts Orion's stored text. Orion is held to length on write (1,200 chars for
@@ -34,6 +37,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Literal, Mapping
 
+from orion.self_state.operational import OPERATIONAL_SELF_CTX_KEY, read_operational_payload
 from orion.self_state.formatting import (
     DEFINITION_UNREADABLE_TEXT,
     SELF_BODY_CONCEPT_ID,
@@ -62,6 +66,7 @@ CURRENT_SELF_CTX_KEYS: tuple[str, ...] = (
     SELF_DEFINITION_CTX_KEY,
     SELF_SHOWING_CHAT_CTX_KEY,
     SELF_BODY_CTX_KEY,
+    OPERATIONAL_SELF_CTX_KEY,
 )
 
 DEFAULT_CACHE_TTL_SEC = 300.0
@@ -223,6 +228,8 @@ class CurrentSelf:
     definition: SelfRecord
     showing: SelfRecord | None = None
     body: SelfRecord | None = None
+    # {"state": OperationalSelfStateV1 as JSON | None, "reason": ...}; print it with ``operational_lines``.
+    operational: Mapping[str, Any] | None = None
 
 
 def _record_from_row(
@@ -549,7 +556,8 @@ class SelfStateReader:
             if surface == "chat"
             else None
         )
-        return CurrentSelf(surface=surface, definition=definition, showing=showing, body=body)
+        operational = read_operational_payload() if surface == "chat" else None
+        return CurrentSelf(surface=surface, definition=definition, showing=showing, body=body, operational=operational)
 
     def hydrate_ctx(
         self,
@@ -567,7 +575,7 @@ class SelfStateReader:
             now_utc = now_utc.replace(tzinfo=timezone.utc)
         showing_key = SELF_SHOWING_CHAT_CTX_KEY if surface == "chat" else f"orion_self_showing_{surface}"
         default_keys = (
-            (SELF_DEFINITION_CTX_KEY, showing_key, SELF_BODY_CTX_KEY)
+            (SELF_DEFINITION_CTX_KEY, showing_key, SELF_BODY_CTX_KEY, OPERATIONAL_SELF_CTX_KEY)
             if surface == "chat"
             else (SELF_DEFINITION_CTX_KEY, showing_key)
         )
@@ -605,6 +613,12 @@ class SelfStateReader:
             elif ctx.get(SELF_BODY_CTX_KEY) is not None:
                 body = self_record_from_ctx_payload(SELF_BODY_CONCEPT_ID, ctx.get(SELF_BODY_CTX_KEY), now=now_utc)
 
+        operational: Mapping[str, Any] | None = None
+        if surface == "chat":
+            if OPERATIONAL_SELF_CTX_KEY in wanted and ctx.get(OPERATIONAL_SELF_CTX_KEY) is None:
+                ctx[OPERATIONAL_SELF_CTX_KEY] = read_operational_payload()
+            operational = ctx.get(OPERATIONAL_SELF_CTX_KEY)
+
         return CurrentSelf(
             surface=surface,
             definition=definition
@@ -618,6 +632,7 @@ class SelfStateReader:
             ),
             showing=showing,
             body=body,
+            operational=operational,
         )
 
 

@@ -172,8 +172,10 @@ def test_a_failing_query_emits_read_failed_for_self_definition_and_caches_retry(
 
     opted_in = sum(1 for lane in _LANES if lane.cache_ttl_sec is not None)
     lived = 1 if _pinned_lived_concept_ids() else 0
-    # 3 shared self-state concepts (each cached on failure) + _LANES + lived
-    assert len(reader._engine.queries) == 2 * len(_LANES) - opted_in + lived + len(CURRENT_SELF_CTX_KEYS)
+    # 3 shared self-state concepts (each cached on failure) + _LANES + lived. The operational key is a
+    # Redis read, not a query.
+    concepts = len(CURRENT_SELF_CTX_KEYS) - 1
+    assert len(reader._engine.queries) == 2 * len(_LANES) - opted_in + lived + concepts
 
 
 def test_hydrate_can_be_limited_to_one_lane() -> None:

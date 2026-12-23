@@ -277,6 +277,18 @@ def test_hub_keeps_the_offers_concern_id_so_prime_does_not_repeat_it_the_next_da
     assert client.get("/api/chores").json()["offered_concern_id"] == held.concern_id
 
 
+def test_a_late_retry_for_a_chore_that_left_keeps_the_newer_offers_id():
+    """Second review of PR #5775: the retry carries no id, and used to wipe the id of the chore Prime holds."""
+    seen = []
+    client, _redis = _client(FakeRedis(), writer=lambda body: seen.append(body) or True)
+    client.post("/api/chores/lived", json={
+        "verb": "offered", "issue": 10, "day": TODAY, "concern_id": CID, "seated": True})
+    assert client.post("/api/chores/lived", json={"verb": "offered", "issue": 4, "day": TODAY}).json() == {"stored": True}
+    board = client.get("/api/chores").json()
+    assert (board["offered_issue"], board["offered_concern_id"]) == (10, CID)
+    assert [body["event_id"] for body in seen] == ["chore:2026-12-18:10:offered", "chore:2026-12-18:4:offered"]
+
+
 def test_an_offer_whose_day_did_not_save_leaves_one_row_that_day():
     """Orion's review of PR #5775, Q6: the row lands before the day, and the retry reuses its event id."""
     class DownOnce(FakeRedis):

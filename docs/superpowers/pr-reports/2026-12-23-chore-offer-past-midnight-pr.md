@@ -70,7 +70,7 @@ None. `python3 scripts/check_env_template_parity.py` passes.
 
 ```text
 services/orion-mind: pytest tests                          663 passed
-services/orion-hub: pytest test_chore_{turn,routes,board,now_read}.py   50 passed
+services/orion-hub: pytest test_chore_{turn,routes,board,now_read}.py   51 passed
 Before the fix: the two midnight tests fail (second stored row on 2026-12-22).
 With the id comparison removed: both midnight tests and the unread-board test fail.
 ```
@@ -91,6 +91,10 @@ Not run. No dependency, image or compose change.
 - Finding: the design doc promised more than the code does.
   - Fix: it now names the two cases that do use up the new day.
   - Evidence: `docs/superpowers/specs/2026-12-18-orion-chores-design.md`
+
+- Finding (second review): a late retry for a chore that had left could wipe the stored id of the chore Prime holds now.
+  - Fix: a retry with no id does not replace an offer with an id on the same day. Its row is still written.
+  - Evidence: `test_a_late_retry_for_a_chore_that_left_keeps_the_newer_offers_id`
 
 ## Restart required
 

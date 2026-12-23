@@ -317,6 +317,8 @@ def note_lived(progress: dict[str, Any], verb: str, issue: int, day: str, *,
     nxt = _copied(progress)
     number = int(issue)
     if verb == "offered":
+        if concern_id is None and nxt.get("offered_day") == day and nxt.get("offered_concern_id"):
+            return nxt  # a late retry for a chore Prime no longer has must not replace the one Prime was offered since
         nxt["offered_day"] = day
         nxt["offered_issue"] = number
         nxt["offered_concern_id"] = concern_id

@@ -22,16 +22,18 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 - When a letter fix is merged, Orion may be offered a check of it. They can take it on, or drop it. A no ends it, and that check is never offered again.
 - A yes starts one turn that looks at the running system. Hub tells Juniper in chat that it started, and the answer comes into the same chat.
 - The answer is one of three: it works, it is not running yet, or it is still broken.
-- "It works" counts only with something Hub can look up: a dig or a query that this turn ran, or a stored record newer than the containers that run the fix. The check's own records do not count. Hub also looks at the containers: if the fix is not running yet, the yes is stored as "not deployed".
+- "It works" counts only with something Hub can look up: a dig or a query that this turn ran, or a stored record newer than the containers that run the fix. The check's own records and the letters do not count, nor does a query that reads no table. Hub also looks at the containers: if the fix is not running yet, the yes is stored as "not deployed".
 - "Not running yet" is offered again six hours later, up to three tries. After that it waits for a deploy, and gets at most two more tries. After 14 days with no answer it ends as not verified.
 - "Still broken" ends the check. It opens no second pull request; Juniper decides what is next.
-- A confirmed fix is passed once to Curiosity, with the question whether anything Orion believed because of the old bug needs another look.
+- A confirmed fix is passed once to Curiosity, with the question whether anything Orion believed because of the old bug needs another look. It says how the evidence was checked. If another question holds the one place, Hub tries again for 48 hours.
+- If the check ends with no answer, Hub says so in the same chat.
 
 ## What this does not do
 
 - It does not deploy, restart, merge or open a pull request.
 - It does not judge how good the evidence is. A query that finds nothing still counts as one that ran; the task tells Orion it is no proof.
-- It sees only athena's containers. A fix for another machine counts as running once athena has pulled it.
+- "Newer than the containers" is checked only when the evidence names one stored record. A query or another dig is not dated. In no form does Hub check that the record has anything to do with what the fix changed (issue #ISSUE).
+- It sees only athena's containers. A yes for a service that athena builds nothing for ends as unclear.
 - If a pull request changes only comments in one service, that service is not rebuilt, so the fix reads as not deployed until something else rebuilds it.
 - A check whose run failed, or never got a GPU, is not tried again.
 - If orion-mind restarts while Hub cannot store a no, that no is respected but not recorded.
@@ -60,7 +62,8 @@ orion-hub (merge, offer, order, verdict), orion-mind (offer, no, close), orion-d
 
 - The design asked only for evidence from after the merge. A merge is not a deploy, so an id must be newer than the containers that run the fix. An older one is stored as "not deployed" and tried again.
 - A deploy counts only when every touched service on athena has a build from after the pull that brought the merge. The design said "the fixed service". For a mounted file or a compose change, a new container is enough.
-- A dig or a query that reads the check's own rows is refused too.
+- A dig or a query that reads the check's own rows, or a letter, is refused too.
+- An open belief about the bug is closed only when the evidence names one stored record.
 
 ## Files changed
 
@@ -133,7 +136,23 @@ Two reviews by one subagent, by hand (the review skill was not used). The second
   - Evidence: `test_a_compose_change_needs_a_new_container_and_a_test_needs_nothing`, `test_a_yes_is_judged_later_when_the_machine_could_not_be_read`.
 - Not changed: a no that Hub could not store is lost if orion-mind restarts first. The no still holds. Part 2 has the same gap.
 
-The second fixes had no third review.
+Orion's first review (12 questions), fixed on this branch:
+
+- Finding: `sql SELECT 1`, or a query of the letter the fix came from, could confirm a fix.
+  - Fix: both are refused, and the text here says what is and is not checked.
+  - Evidence: `test_evidence_that_does_not_hold_is_unclear_and_curiosity_is_not_told`.
+- Finding: a yes for a service on another machine counted from athena's pull.
+  - Fix: it ends as unclear.
+  - Evidence: `test_a_fix_this_machine_cannot_see_is_never_confirmed`.
+- Finding: the note to Curiosity was dropped for good when its one place was taken, and stated a thin yes as fact.
+  - Fix: tried again for 48 hours, and it says how the evidence was checked.
+  - Evidence: `test_a_taken_slot_and_a_down_store_are_asked_again_and_an_earlier_queue_is_not`, `test_curiosity_is_told_how_thin_the_evidence_was`.
+- Finding: Juniper was told that a check runs, and never that it ended without an answer.
+  - Fix: one line in the same chat.
+  - Evidence: `test_a_check_juniper_was_told_about_says_so_when_no_answer_comes`.
+- Finding: a query as long as the task allowed could be too long for its own receipt.
+  - Fix: 300 characters, not 400.
+  - Evidence: `test_the_longest_query_the_order_allows_still_matches_its_receipt`.
 
 ## Restart required
 

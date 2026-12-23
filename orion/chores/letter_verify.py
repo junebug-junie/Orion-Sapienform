@@ -42,7 +42,7 @@ ENDS = ("verified_fixed", "still_broken", "not_deployed", "verify_unclear", "ver
 # Curiosity is told about a confirmed fix only while it is news.
 TELL_CURIOSITY = timedelta(hours=48)
 SEND_AGAIN = timedelta(days=3)
-QUERY_CAP = 400  # the harness keeps 500 characters of a command (reading_receipts), and this one also holds psql's own
+QUERY_CAP = 300  # the harness keeps 500 characters of a command (reading_receipts): psql's own, and 5 for each ' in the query
 BEFORE_DEPLOY = "the evidence is older than the containers that run the fix"
 
 _REF = re.compile(r"letter_verify:(\d{4}-\d{2}-\d{2}):pr([1-9]\d{0,8}):a([1-9])")
@@ -51,7 +51,9 @@ _ENDINGS = (("verified_fixed", re.compile(r"^FIXED_CONFIRMED:\s*(\S.*)$")),
             ("still_broken", re.compile(r"^STILL_BROKEN:\s*(\S.*)$")))
 _EVIDENCE = re.compile(r"^EVIDENCE:\s*(\S.*)$")
 _DIG_ACT = re.compile(r"dig (?:--dig \S+ )?act (?:act:)?(\S+)")
-_OWN_ROWS = re.compile(r"letter_(?:chore|verify|fix)", re.IGNORECASE)
+_OWN_ROWS = re.compile(r"letter_(?:chore|verify|fix)|day[-_]letter", re.IGNORECASE)
+_READS_ROWS = re.compile(r"\bfrom\b", re.IGNORECASE)
+UNSEEN = ":unseen"  # a touched service this machine builds nothing for
 _ID_REF = re.compile(r"(act|experience|corr):(\S{6,200})")
 
 
@@ -126,7 +128,7 @@ def state_of(rows: Iterable[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
         return None
     st: dict[str, Any] = {"status": "pending", "attempt": 1, "next_offer_at": merged_at, "merged_at": merged_at,
                           "sha": done.get("merge_commit_sha") or "", "pr_url": done.get("pr_url") or "",
-                          "pr": int(done.get("pr_number") or 0), "rearms": 0, "taken_at": None, "tried_at": None, "ended_at": None, "summary": "", "evidence": ""}
+                          "pr": int(done.get("pr_number") or 0), "rearms": 0, "taken_at": None, "tried_at": None, "ended_at": None, "summary": "", "evidence": "", "result_chars": None}
     for row in rows:
         verdict = row.get("verdict")
         if verdict not in VERDICTS:
@@ -152,7 +154,8 @@ def state_of(rows: Iterable[Mapping[str, Any]]) -> Optional[dict[str, Any]]:
                 st.update(status="waiting_deploy", next_offer_at=None)
             st["not_deployed_attempt"] = attempt
         else:
-            st.update(status=verdict, ended_at=at, summary=row.get("reason") or "", evidence=row.get("evidence") or "")
+            st.update(status=verdict, ended_at=at, summary=row.get("reason") or "", evidence=row.get("evidence") or "",
+                      result_chars=row.get("result_chars"))
     return st
 
 
@@ -193,6 +196,12 @@ def deploy_paths(paths: Iterable[str]) -> tuple[list[str], list[str]]:
     return [p for p in kept if p not in compose], compose
 
 
+def unseen_services(paths: Iterable[str], planned: Iterable[str]) -> list[str]:
+    """Services whose own files changed and that this machine builds nothing for. A migration is applied by the pull."""
+    names = {p.split("/")[1] for p in paths if p.startswith("services/") and p.count("/") > 1 and not p.endswith(".sql")}
+    return sorted(f"{name}{UNSEEN}" for name in names - set(planned))
+
+
 def running_since(builds: Iterable[tuple[str, datetime, datetime]], services: Iterable[str], *,
                   pulled_at: datetime) -> Optional[datetime]:
     """When the last touched service started with the fix, or None while one of them does not run it.
@@ -223,6 +232,15 @@ def start_notice(day: str, pr: int, attempt: int) -> str:
             "What they find comes into this chat.")
 
 
+def end_correlation_id(pr: int, attempt: int) -> str:
+    return str(uuid5(NAMESPACE_URL, f"letter-verify-end:{int(pr)}:a{int(attempt)}"))
+
+
+def end_notice(day: str, pr: int, reason: str) -> str:
+    return (f"From Hub: the live check of PR #{pr} (a fix from the daily letter of {day}) ended without an answer: {reason}. "
+            "Whether the fix works is not known, and Hub does not offer this check again.")
+
+
 def carry_instructions(day: str, pr: int, attempt: int, *, why: str, pr_url: str, title: str, sha: str,
                        merged_at: str) -> str:
     why_s = " ".join(str(why or "").split()) or "(no why)"
@@ -248,9 +266,10 @@ def carry_instructions(day: str, pr: int, attempt: int, *, why: str, pr_url: str
         "Hub checks it. It must not be this check's own record. An id must be newer than the containers that run the fix, and must appear in a dig or a "
         "psql \"$ORION_CURIOSITY_PG_DSN\" command you ran yourself in this turn. For dig and sql, repeat the arguments or "
         f"the query exactly as you ran it (under {QUERY_CAP} characters), as the only command of its Bash call: no pipe, "
-        "no redirect, not in the background. A dig or a query with letter_chore, letter_verify or letter_fix in it does not "
-        "count; for a fix of that code, name an id. Without that, the check ends unclear.\n\n"
-        "Only when it is confirmed: if your own graph orion_worldview holds an open :Prior about this bug, add the evidence "
+        "no redirect, not in the background. A query must read a table. A dig or a query with letter_chore, letter_verify, letter_fix or "
+        "day_letter in it does not count; for a fix of that code, name an id. Without that, the check ends unclear. Name an id when you can: Hub can "
+        "look up when that record was made, and it cannot do that for a query.\n\n"
+        "Only when it is confirmed and your EVIDENCE line names an id (act:, experience:, corr: or dig act <id>): if your own graph orion_worldview holds an open :Prior about this bug, add the evidence "
         f"to it and close it (status 'refuted', or 'retired_unresolvable'), naming PR #{pr}. Use 'revised' only when a "
         "related question should stay open. The connection is in $ORION_CURIOSITY_GRAPH_HOST, _PORT, _USER and _PASSWORD "
         "(redis-cli, GRAPH.QUERY). No such prior is a normal answer."
@@ -328,12 +347,23 @@ def chain_ids(day: str, pr: int) -> set[str]:
     """Every id of the fix and of its checks. None of them can be proof that the fix works."""
     concerns = [fix_concern_id(day), *(concern_id_for(day, pr, k) for k in range(1, MAX_ATTEMPTS + 1))]
     return {x for cid in concerns for x in (cid, intention_run_id(cid), intention_correlation_id(cid))} | {
-        start_correlation_id(pr, k) for k in range(1, MAX_ATTEMPTS + 1)}
+        notice(pr, k) for notice in (start_correlation_id, end_correlation_id) for k in range(1, MAX_ATTEMPTS + 1)}
 
 
 def own_record(ref: str, own: Iterable[str]) -> bool:
-    """This dig or query reads the check's own story: an id of it, or the rows that letter fixes and checks write."""
+    """This dig or query reads the check's own story: an id of it, the rows that letter fixes and checks write, or the
+    letters themselves, which say what was wrong and never that it works."""
     return bool(_OWN_ROWS.search(ref)) or any(x in ref for x in own)
+
+
+def reads_nothing(ref: str) -> bool:
+    """A query with no FROM, such as ``sql SELECT 1``: it gives output and says nothing about the running system."""
+    return ref.startswith("sql ") and _READS_ROWS.search(ref) is None
+
+
+def names_a_record(evidence: str) -> bool:
+    """The evidence is one stored record, so Hub knew when it was made. A query or another dig is not dated."""
+    return evidence_id(evidence) is not None or opened_act(evidence) is not None
 
 
 def opened_act(ref: str) -> Optional[str]:
@@ -380,18 +410,23 @@ def close_from_detail(detail: Optional[str]) -> dict[str, Any]:
     return {"outcome": "carried" if good else "not_carried", "produced": good}
 
 
-def focus_question(pr: int, summary: str) -> str:
-    return f"PR #{pr} is confirmed fixed on the running system: {summary} Does anything you believed because of the old bug need another look?"
+def focus_question(pr: int, summary: str, evidence: str) -> str:
+    said = ("is confirmed fixed on the running system" if names_a_record(evidence)
+            else "was reported fixed on the running system, by you, from a command Hub could not date")
+    return f"PR #{pr} {said}: {summary} Does anything you believed because of the old bug need another look?"
 
 
-def focus_why(day: str, evidence: str) -> str:
-    return f"The live check of the fix from the daily letter of {day} confirmed it. Evidence: {evidence}"
+def focus_why(day: str, evidence: str, chars: Any = None) -> str:
+    size = f" ({chars} characters of output)" if type(chars) is int else ""
+    held = ("Hub checked that this record is newer than the deploy, not that it shows the fix." if names_a_record(evidence)
+            else "Hub checked only that the command ran and gave output. Look for yourself before you change a belief.")
+    return f"The live check of the fix from the daily letter of {day} said it works. Evidence: {evidence}{size}. {held}"
 
 
 __all__ = [
     "ENDS", "HORIZON_SEC", "MAX_ATTEMPTS", "MAX_REARMS", "PREFIX", "ROUTE", "SOURCE", "TELL_CURIOSITY", "TIMEOUT_SEC",
-    "VERDICTS", "answerable", "attempt_end", "carry_instructions", "chain_ids", "close_from_detail", "command_receipt", "concern_for", "concern_id_for", "decide", "delivery_detail",
-    "BEFORE_DEPLOY", "deploy_paths", "due", "event_ref", "evidence_id", "focus_question", "focus_why", "id_refusal", "is_over", "looked_up", "opened_act", "own_record",
-    "parse_ref", "read_reply", "rearmed", "refusal_from_answer", "running_since", "start_correlation_id", "start_notice", "state_of",
+    "VERDICTS", "answerable", "attempt_end", "carry_instructions", "chain_ids", "close_from_detail", "command_receipt", "concern_for", "concern_id_for", "decide", "delivery_detail", "end_correlation_id", "end_notice",
+    "BEFORE_DEPLOY", "deploy_paths", "due", "event_ref", "evidence_id", "focus_question", "focus_why", "id_refusal", "is_over", "looked_up", "names_a_record", "opened_act", "own_record", "reads_nothing",
+    "parse_ref", "read_reply", "rearmed", "refusal_from_answer", "running_since", "start_correlation_id", "start_notice", "state_of", "UNSEEN", "unseen_services",
     "workflow_of", "worth_sending",
 ]

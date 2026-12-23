@@ -42,7 +42,7 @@ MOMENTS_SQL = ("SELECT payload_json->>'day' AS day, verdict, payload_json->>'pr_
                "payload_json->>'reason' AS reason, occurred_at, payload_json->>'merged_at' AS merged_at, "
                "payload_json->>'merge_commit_sha' AS merge_commit_sha, payload_json->>'evidence' AS evidence, "
                "payload_json->>'act_id' AS act_id, payload_json->>'looked_at' AS looked_at, (payload_json->>'attempt')::int AS attempt, "
-               "(payload_json->>'pr_number')::int AS pr_number FROM temporal_self_event "
+               "(payload_json->>'pr_number')::int AS pr_number, (payload_json->>'result_chars')::int AS result_chars FROM temporal_self_event "
                "WHERE source_kind = 'letter_chore' AND source_table = 'hub' AND occurred_at >= $1 ORDER BY occurred_at, event_id")
 MOMENTS_DAYS = lc.KEEP_DAYS  # a pull request may wait weeks for its merge, and its check up to 14 days more
 ENDED_REASON = "the run got a GPU, and its reply was never delivered"

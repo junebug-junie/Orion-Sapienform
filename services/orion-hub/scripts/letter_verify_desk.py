@@ -22,7 +22,7 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional
 from orion.chores import letter_chore as lc
 from orion.chores import letter_verify as lv
 from orion.chores.turn import merged_at_of, merged_when, pull_coords, pull_in_repo, repo_name
-from orion.schemas.intention import INTENTION_CARRY_STEP_KEY, intention_run_id
+from orion.schemas.intention import INTENTION_CARRY_STEP_KEY, INTENTION_CARRY_TAG, intention_correlation_id, intention_run_id
 from scripts.letter_chore_desk import (
     ENDED_REASON,
     LET_GO_REASON,
@@ -121,8 +121,10 @@ def docker_time(text: str) -> Optional[datetime]:
 class LetterVerifyDesk:
     def __init__(self, desk: Any, *, pull_reader: Callable[[str], Awaitable[Optional[dict[str, Any]]]] = read_pull,
                  files_reader: Callable[[str], Awaitable[Optional[list[str]]]] = read_files,
-                 runner: Callable[[list[str]], Awaitable[tuple[int, str]]] = run_command) -> None:
+                 runner: Callable[[list[str]], Awaitable[tuple[int, str]]] = run_command,
+                 outreach_provider: Callable[[], Any] = lambda: None) -> None:
         self._desk = desk
+        self._outreach_provider = outreach_provider
         self._pull_reader = pull_reader
         self._files_reader = files_reader
         self._runner = runner
@@ -221,10 +223,16 @@ class LetterVerifyDesk:
                 logger.info("letter_verify_expired day=%s pr=%s last=%s", day, pr, st["status"])
 
     async def _tell_curiosity(self, day: str, st: Mapping[str, Any], rows: list[dict[str, Any]], card: Mapping[str, Any]) -> None:
-        """Queue one focus about a confirmed fix, once. A slot that is taken is an answer; a store that is down is not."""
-        from orion.curiosity.focus import LETTER_VERIFY_CORRELATION_PREFIX, ORIGIN_SELF, FocusRefused, queue_focus
+        """Queue one focus about a confirmed fix, once. While another focus holds the one slot, or the store is down, it is
+        asked again on each poll until TELL_CURIOSITY has passed. A focus of these words that was queued earlier is an end."""
+        from orion.curiosity.focus import (JUNIPER_PROTECTED, LETTER_VERIFY_CORRELATION_PREFIX, ORIGIN_SELF, PENDING_KEPT,
+                                           FocusRefused, queue_focus)
 
-        if card.get("curiosity_notified") or self._desk._clock() - st["ended_at"] > lv.TELL_CURIOSITY:
+        if card.get("curiosity_notified"):
+            return
+        if self._desk._clock() - st["ended_at"] > lv.TELL_CURIOSITY:
+            await self._desk._note(day, verify={"curiosity_notified": 1})
+            logger.warning("letter_verify_curiosity_untold day=%s pr=%s", day, st["pr"])
             return
         act = (lv.attempt_end(rows, st["attempt"]) or {}).get("act_id")
         known = bool(act) and await self._desk._sql("fetchval", ACT_EXISTS_SQL, act) is not None
@@ -233,12 +241,15 @@ class LetterVerifyDesk:
         try:
             # The words come from the stored row, so a second try has the same focus id and cannot queue it twice.
             await queue_focus(
-                self._desk._pool_provider(), question=lv.focus_question(st["pr"], st["summary"]),
-                why=lv.focus_why(day, st["evidence"]), origin=ORIGIN_SELF, keep_pending=True,
+                self._desk._pool_provider(), question=lv.focus_question(st["pr"], st["summary"], st["evidence"]),
+                why=lv.focus_why(day, st["evidence"], st["result_chars"]), origin=ORIGIN_SELF, keep_pending=True,
                 chat_correlation_id=f"{LETTER_VERIFY_CORRELATION_PREFIX}{st['pr']}",
                 refs=[{"kind": "act", "id": act}] if known else [])
             said = "queued"
         except FocusRefused as exc:
+            if str(exc).startswith((PENDING_KEPT, JUNIPER_PROTECTED)):
+                logger.info("letter_verify_curiosity_slot_taken day=%s pr=%s", day, st["pr"])
+                return
             said = f"not queued: {str(exc)[:80]}"
         except Exception as exc:  # noqa: BLE001 -- asked again on the next poll
             logger.warning("letter_verify_focus_unwritten day=%s err=%s", day, type(exc).__name__)
@@ -264,7 +275,7 @@ class LetterVerifyDesk:
         pulled_at = await self._pulled_at(st)
         if pulled_at is None:
             return False
-        services = await self._services(day, st, card)
+        services = self._seen(await self._services(day, st, card))
         if not services:
             return st["rearms"] == 0  # nothing is built for it, so the checkout itself is the deploy: one more try
         since = lv.running_since(await self._builds(), services, pulled_at=pulled_at)
@@ -272,12 +283,16 @@ class LetterVerifyDesk:
 
     async def _runs_since(self, day: str, st: Mapping[str, Any], card: Mapping[str, Any]) -> Optional[datetime]:
         """When this fix started to run here, or None while it does not. The pull itself when no service of this machine
-        is built for it: the resolver lists only this machine's, and Hub cannot see the others."""
+        is built for it, as for a script or a migration."""
         pulled_at = await self._pulled_at(st)
         if pulled_at is None:
             return None
-        services = await self._services(day, st, card)
+        services = self._seen(await self._services(day, st, card))
         return lv.running_since(await self._builds(), services, pulled_at=pulled_at) if services else pulled_at
+
+    @staticmethod
+    def _seen(services: Iterable[str]) -> list[str]:
+        return [s for s in services if not s.endswith(lv.UNSEEN)]
 
     async def _git(self, *args: str) -> tuple[int, str]:
         code, out = await self._runner(["git", "-c", f"safe.directory={REPO}", "-C", REPO, *args])
@@ -321,7 +336,8 @@ class LetterVerifyDesk:
                 return None
             for name, _, mode in (line.strip().partition("\t") for line in out.splitlines() if "\t" in line):
                 modes.setdefault(name, "recreate" if compose else mode)  # a compose file changes the container, not the image
-        return sorted(f"{name}:recreate" if mode == "recreate" else name for name, mode in modes.items())
+        return sorted([f"{name}:recreate" if mode == "recreate" else name for name, mode in modes.items()]
+                      + lv.unseen_services([p for group in lv.deploy_paths(paths) for p in group], modes))
 
     async def _builds(self) -> list[tuple[str, datetime, datetime]]:
         """(service, image built, container created) for every running container of a compose service. Never empty because
@@ -388,10 +404,31 @@ class LetterVerifyDesk:
         reason = (LET_GO_RUNNING_REASON if let_go else ENDED_REASON) if reason is None else (
             LET_GO_REASON if let_go else self._desk.clean(reason))
         await self._event(day, verdict, st, attempt, run_id=run_id, reason=reason, act_id=self._act(rows, attempt))
+        await self._tell_unanswered(day, st, attempt, card, reason)
         logger.info("letter_verify_ended day=%s pr=%s attempt=%s verdict=%s", day, st["pr"], attempt, verdict)
         if verdict == "verify_unclear":
             return {"stored": False, "ran": True}
         return {"stored": True, "ran": False, "reason": reason}
+
+    async def _tell_unanswered(self, day: str, st: Mapping[str, Any], attempt: int, card: Mapping[str, Any], reason: str) -> None:
+        """Juniper was told that this check runs, so tell her in the same chat that no answer comes. Not when the reply is
+        already there. Best effort: a miss is logged, and how the check ended is stored either way."""
+        from scripts.intention_order import DELIVERED_SQL
+
+        chat, outreach = card.get("route_target"), self._outreach_provider()
+        if outreach is None or not chat or card.get("route_attempt") != attempt or card.get("start_notified_attempt") != attempt:
+            return
+        concern = lv.concern_id_for(day, st["pr"], attempt)
+        try:
+            if await self._desk._sql("fetchval", DELIVERED_SQL, intention_correlation_id(concern), chat):
+                return
+            told = await outreach.record_in_thread(
+                text=lv.end_notice(day, st["pr"], reason), session_id=chat, source_tag=INTENTION_CARRY_TAG,
+                correlation_id=lv.end_correlation_id(st["pr"], attempt),
+                meta={"concern_id": concern, "run_id": intention_run_id(concern), "door_policy": INTENTION_CARRY_TAG})
+            logger.info("letter_verify_end_notice day=%s pr=%s attempt=%s stored=%s", day, st["pr"], attempt, bool(told))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("letter_verify_end_untold day=%s pr=%s err=%s", day, st["pr"], type(exc).__name__)
 
     @staticmethod
     def _act(rows: Iterable[Mapping[str, Any]], attempt: int) -> Optional[str]:
@@ -468,6 +505,8 @@ class LetterVerifyDesk:
                 elif refusal:  # older than the containers is no answer yet, and a later try can give one
                     kind = "not_deployed" if refusal == lv.BEFORE_DEPLOY else "verify_unclear"
                     reason = f"it said fixed, but {refusal}"
+                elif away := [s.partition(":")[0] for s in await self._services(day, st, await self._card(day)) if s.endswith(lv.UNSEEN)]:
+                    kind, reason = "verify_unclear", f"it said fixed, but Hub cannot see from this machine whether {', '.join(away)} runs it"
             if kind == "not_deployed":
                 granted = await self._desk._sql("fetchval", GRANTED_SQL, req.run_id)
                 looked_at = granted.isoformat() if granted is not None else None
@@ -496,6 +535,8 @@ class LetterVerifyDesk:
                 return "no command of this turn matches its evidence", None
             if lv.own_record(ref, own):
                 return "the evidence is this check's own record", chars
+            if lv.reads_nothing(ref):
+                return "its query reads no table", chars
             act = lv.opened_act(ref)
             if act is None:
                 return None, chars

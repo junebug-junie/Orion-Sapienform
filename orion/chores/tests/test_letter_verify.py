@@ -151,7 +151,8 @@ def test_an_id_must_be_newer_than_the_merge_looked_up_and_not_the_checks_own():
         own = lv.concern_id_for(DAY, PR, attempt)
         assert "own record" in refusal({**fresh, "text": f"durable_run:intention-{own}"})
     assert "own record" in refusal({**fresh, "text": lc.concern_id_for(DAY)})
-    assert "own record" in refusal({**fresh, "text": lv.start_correlation_id(PR, 5)})  # Hub's own start notice
+    for notice in (lv.start_correlation_id, lv.end_correlation_id):  # Hub's own words in the chat
+        assert "own record" in refusal({**fresh, "text": notice(PR, 5)})
 
 
 def test_a_command_that_reads_the_checks_own_story_is_known():
@@ -159,9 +160,28 @@ def test_a_command_that_reads_the_checks_own_story_is_known():
     for own in (f"dig act {lv.concern_id_for(DAY, PR, 2)}", "sql SELECT * FROM temporal_self_event WHERE source_kind='letter_chore'",
                 f"dig days {lv.event_ref(DAY, PR, 1)}"):
         assert lv.own_record(own, chain)
-    assert not lv.own_record("sql SELECT letter_date FROM orion_day_letter", chain)
+    for letter in ("sql SELECT letter_date FROM orion_day_letter WHERE letter_date = '2026-12-20'", "dig day-letter 2026-12-20 1"):
+        assert lv.own_record(letter, chain)  # what the fix came from is not proof that it works
+    assert not lv.own_record("sql SELECT day FROM orion_day_page", chain)
+    assert lv.reads_nothing("sql SELECT 1") and not lv.reads_nothing("sql SELECT 1 FROM t") and not lv.reads_nothing("dig acts")
     assert lv.opened_act("dig act act_0123456789") == lv.opened_act("dig --dig d1 act act:act_0123456789") == "act_0123456789"
     assert lv.opened_act("dig acts --last 5") is None and lv.opened_act("dig act a b") is None
+
+
+def test_curiosity_is_told_how_thin_the_evidence_was():
+    for record in ("act:act_0123456789", "corr:turn-123456", "dig act act_0123456789"):
+        assert "is confirmed fixed" in lv.focus_question(PR, "ok", record) and "newer than the deploy" in lv.focus_why(DAY, record, 40)
+    for command in ("sql SELECT x FROM t", "dig acts --last 5"):
+        assert "confirmed" not in lv.focus_question(PR, "ok", command)
+        why = lv.focus_why(DAY, command, 40)
+        assert "only that the command ran" in why and "(40 characters of output)" in why
+    assert "characters" not in lv.focus_why(DAY, "sql SELECT x FROM t")
+
+
+def test_a_service_nothing_is_built_for_here_is_named_and_a_migration_is_not():
+    paths = ["services/orion-hub/scripts/a.py", "services/orion-llamacpp-host/app/main.py", "services/orion-sql-db/m.sql",
+             "orion/x.py", "services/README"]
+    assert lv.unseen_services(paths, ["orion-hub"]) == ["orion-llamacpp-host:unseen"]
 
 
 def test_how_primes_act_closes():
@@ -225,6 +245,22 @@ def test_the_real_receipt_of_a_query_can_carry_a_verdict():
         [(kind, url)] = internal_bash_reads(command)
         assert is_sole_psql_command(command)
         assert lv.command_receipt(f"sql {sql};", [{"kind": kind, "url": url, "result_chars": 2, "result_error_lines": 0}]) == 2
+
+
+def test_the_longest_query_the_order_allows_still_matches_its_receipt():
+    """The record keeps 500 characters of a command. A longer one is cut there and can never carry a verdict."""
+    from orion.harness.reading_receipts import internal_bash_reads
+
+    def counts(sql):
+        [(kind, url)] = internal_bash_reads(f'psql "$ORION_CURIOSITY_PG_DSN" -Atc "{sql}"')
+        return lv.command_receipt(f"sql {sql}", [{"kind": kind, "url": url, "result_chars": 2, "result_error_lines": 0}]) == 2
+
+    start = "SELECT x FROM t WHERE a IN (" + ", ".join(f"'{n}'" for n in range(15)) + ") AND b = "
+    assert start.count("'") == 30
+    assert counts(start + "9" * (lv.QUERY_CAP - len(start)))
+    plain = "SELECT x FROM t WHERE b = "
+    longest = 500 - len("psql '$ORION_CURIOSITY_PG_DSN' -Atc ''")
+    assert counts(plain + "9" * (longest - len(plain))) and not counts(plain + "9" * (longest + 1 - len(plain)))
 
 
 @pytest.mark.parametrize("verdict, attempt", [("not_deployed", 2), ("verified_fixed", 1), ("unverified_expired", None)])

@@ -16,7 +16,7 @@ from test_letter_chore_desk import DAY, NOW, World, go
 from orion.chores import letter_chore as lc
 from orion.chores import letter_verify as lv
 from orion.chores.turn import DEFAULT_REPO
-from orion.curiosity.focus import FocusRefused
+from orion.curiosity.focus import JUNIPER_PROTECTED, PENDING_KEPT, QUEUED_EARLIER, FocusRefused
 from orion.schemas.intention import IntentionDeliverV1, IntentionOrderV1, intention_correlation_id, intention_run_id
 from scripts.intention_order import DELIVERED_SQL
 from scripts.letter_chore_desk import RECEIPTS_SQL, RUN_EVENTS_SQL
@@ -141,7 +141,8 @@ class CheckWorld(World):
 
         return LetterChoreDesk(pool_provider=lambda: self, redis_provider=lambda: self.redis, durable_runs_url="http://dr",
                                clock=lambda: self.now, event_writer=self.write, hashes_loader=lambda: {_h("zebulon")},
-                               http=self.http, pull_reader=self.read_pull, files_reader=self.read_files, runner=self.command)
+                               http=self.http, pull_reader=self.read_pull, files_reader=self.read_files, runner=self.command,
+                               outreach_provider=lambda: self.out)
 
     def intentions(self, **kw):
         return super().intentions(outreach_provider=lambda: self.out, **kw)
@@ -367,7 +368,8 @@ def test_nothing_is_stored_before_the_reply_is_in_the_chat(world):
     "act:<act id>", "act:act_unknown_1", "14 rows", "act:act_old_0001", "act:act_not_named", "corr:turn-9", "act:act_own_take_on", "act:act_same_turn",
     "experience:letter_chore:own", "sql SELECT something else", "",
     "dig act act_old_0001", "dig act act_own_take_on", "dig mind-now --turn turn-9",
-    "sql SELECT * FROM temporal_self_event WHERE source_kind = 'letter_chore'"])
+    "sql SELECT * FROM temporal_self_event WHERE source_kind = 'letter_chore'", "sql SELECT 1",
+    "sql SELECT letter_date FROM orion_day_letter WHERE letter_date = '2026-12-20'"])
 def test_evidence_that_does_not_hold_is_unclear_and_curiosity_is_not_told(world, evidence):
     running(world)
     fresh = NOW + timedelta(minutes=5)
@@ -379,7 +381,8 @@ def test_evidence_that_does_not_hold_is_unclear_and_curiosity_is_not_told(world,
     line = f"EVIDENCE: {evidence}\n" if evidence else ""
     result = verdict(world, f"{line}FIXED_CONFIRMED: it works", commands=[
         PSQL, *seen, "python -P -m orion.dig mind-now --turn turn-9",
-        "psql x -Atc \"SELECT * FROM temporal_self_event WHERE source_kind = 'letter_chore'\""])
+        "psql x -Atc \"SELECT * FROM temporal_self_event WHERE source_kind = 'letter_chore'\"", "psql x -Atc 'SELECT 1'",
+        "psql x -Atc \"SELECT letter_date FROM orion_day_letter WHERE letter_date = '2026-12-20'\""])
     assert result.detail.startswith("unclear: it said fixed, but ") and world.last()[0] == "verify_unclear"
     world.status()
     assert world.focus == []
@@ -442,6 +445,14 @@ def test_a_fix_no_service_here_is_built_for_is_judged_by_its_evidence(world):
     running(world)
     world.touched = ""
     assert verdict(world, FIXED).detail == "verified fixed: the gate holds"
+
+
+def test_a_fix_this_machine_cannot_see_is_never_confirmed(world):
+    running(world)
+    world.touched, world.files = "", ["services/orion-llamacpp-host/app/main.py"]
+    said = verdict(world, FIXED)
+    assert said.detail == "unclear: it said fixed, but Hub cannot see from this machine whether orion-llamacpp-host runs it"
+    assert world.last()[0] == "verify_unclear" and world.status()["verify"] is None and world.focus == []
 
 
 def test_a_compose_change_needs_a_new_container_and_a_test_needs_nothing(world):
@@ -541,6 +552,32 @@ def test_a_run_that_ended_without_an_answer_says_whether_it_ran(world, events, a
     assert world.client().post("/api/chores/letter/lived", json=body).json() == answer and len(world.rows) == n
 
 
+def test_a_check_juniper_was_told_about_says_so_when_no_answer_comes(world):
+    running(world)
+    body = {"verb": "verify_ended", "day": DAY, "ref": ref()}
+    for _ in range(2):
+        world.client().post("/api/chores/letter/lived", json=body)
+    [told] = world.out.recorded
+    assert told["session_id"] == SESSION and told["correlation_id"] == lv.end_correlation_id(PR, 1)
+    assert f"PR #{PR}" in told["text"] and "ended without an answer: no record of the run" in told["text"]
+
+
+@pytest.mark.parametrize("case", ["reply in the chat", "start not told", "chat down"])
+def test_no_end_notice_when_it_would_be_wrong_and_a_miss_changes_nothing(world, case):
+    running(world)
+    if case == "reply in the chat":
+        world.chat.add((order().correlation_id, SESSION))
+    elif case == "start not told":
+        world.redis.values.clear()
+    else:
+        async def down(**kw):
+            raise ConnectionError("down")
+
+        world.out.record_in_thread = down
+    world.client().post("/api/chores/letter/lived", json={"verb": "verify_ended", "day": DAY, "ref": ref()})
+    assert world.out.recorded == [] and world.last()[0] == "verify_never_ran"
+
+
 # --- the deploy it waits for ----------------------------------------------------------------------
 
 
@@ -633,13 +670,30 @@ def confirmed(world, **more):
     world.add("verified_fixed", 1, NOW, reason="ok", evidence="dig acts", act_id=ACT, **more)
 
 
-@pytest.mark.parametrize("error, tries", [(FocusRefused("Juniper asked"), 1), (ConnectionError("down"), 2)])
-def test_a_taken_slot_is_an_answer_and_a_down_store_is_asked_again(world, error, tries):
+@pytest.mark.parametrize("error, tries", [
+    (FocusRefused(f"{QUEUED_EARLIER} expired"), 1), (FocusRefused(f"{PENDING_KEPT} (pending: 'x')"), 2),
+    (FocusRefused(f"{JUNIPER_PROTECTED} (pending: 'x')"), 2), (ConnectionError("down"), 2)])
+def test_a_taken_slot_and_a_down_store_are_asked_again_and_an_earlier_queue_is_not(world, error, tries):
     confirmed(world)
     world.focus_error = error
     world.status()
     world.status()
     assert len(world.focus) == tries
+    world.focus_error = None
+    world.status()
+    world.status()
+    assert len(world.focus) == (tries if tries == 1 else tries + 1)
+
+
+def test_a_note_that_never_found_a_free_slot_is_given_up_after_two_days(world, caplog):
+    confirmed(world)
+    world.focus_error = FocusRefused(PENDING_KEPT)
+    world.status()
+    world.now += timedelta(hours=49)
+    with caplog.at_level("WARNING", "orion-hub.letter_verify"):
+        world.status()
+        world.status()
+    assert len(world.focus) == 1 and caplog.text.count("letter_verify_curiosity_untold") == 1
 
 
 def test_an_act_that_is_not_stored_is_not_named_and_old_news_is_not_told(world):

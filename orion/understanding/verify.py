@@ -7,14 +7,20 @@ refused and counted under one ``UnderstandingRefusalReason``.
   that has expired or cannot be read is only left out; the claim is refused when none is left.
 * One claim per set of links (events, concern, thread). A second claim on the same links is the first in other words, and
   is refused as ``duplicate_claim``.
-* A refused claim changes nothing: every claim it was to replace stands as it was, while its own evidence does.
+* A refused claim changes nothing: every claim it was to replace stands as it was, while its own evidence does. No claim
+  that replaces nothing can take its place. Of two rewrites on the same links the first is stored, and an earlier claim
+  on those links is then "superseded" by it.
+* A claim dropped as contradicted or resolved does not come back when its rewrite is refused: the model said that it no
+  longer holds, whatever became of the new claim.
 * A new claim may replace several. It carries the first, and the others are dropped as "superseded".
+* A concern that was let go stays on the claim, and on a claim that replaces it, as ``released_concern_id``. Of several,
+  the first one named wins.
 * A drop needs one of the model's own reasons. Without one it is refused and counted, and the claim stands.
 * A previous claim carried as it stood is admitted before anything else, so no other claim can take its place.
 * In a new version, a previous claim that is not carried is always listed as dropped, with a reason.
-* A picture whose only change is wording is ``nothing_changed``. A run with no claim left is ``no_valid_claims``. Such a
-  miss still drops the previous claims code can stand behind dropping: evidence gone, the claim itself no longer passes,
-  or the model dropped it by name with a reason. It never drops one only because the model left it out.
+* A picture whose only change is wording, with no claim dropped as contradicted or resolved, is ``nothing_changed``.
+  A run with no claim left is ``no_valid_claims``. Such a miss still drops the previous claims code can stand behind
+  dropping: evidence gone, the claim itself no longer passes, or the model dropped it by name with a reason. It never drops one only because the model left it out.
 """
 
 from __future__ import annotations
@@ -24,7 +30,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Collection, Literal, Mapping, Optional, Sequence
+from typing import Any, Collection, Iterable, Literal, Mapping, Optional, Sequence
 
 from orion.schemas.understanding import (
     CITATION_LABEL_MAX, CLAIM_TEXT_MAX, CLAIM_TEXT_MIN, UnderstandingCitationV1, UnderstandingClaimV1,
@@ -36,6 +42,7 @@ EVIDENCE_MAX_AGE = timedelta(days=180)
 RESTATEMENT_MIN = 0.85
 UNKNOWN_KIND = "unknown"  # refused_citations_by_kind key for an id that is no stored event
 MODEL_DROP_REASONS = frozenset({"superseded", "contradicted", "resolved"})  # the evidence_* reasons are code's to give
+NO_LONGER_HOLDS = frozenset({"contradicted", "resolved"})  # "superseded" may be the same claim in new words
 NOT_RETURNED = "not_returned"  # the drop reason of a claim the model left out
 NOT_A_HANDLE = "not_a_handle:"  # prompt.py puts it before a citation that is no handle; no stored event has such an id
 MERGED = "merged into another claim"
@@ -91,6 +98,13 @@ def restates(claim_text: str, evidence: str) -> bool:
     the design's "containment / Jaccard" needs only the one test."""
     words = set(_WORD.findall(claim_text.lower()))
     return bool(words) and len(words & set(_WORD.findall(evidence.lower()))) / len(words) >= RESTATEMENT_MIN
+
+
+def _released(claim: UnderstandingClaimV1, concern_ids: Collection[str]) -> Optional[str]:
+    """The concern an earlier claim was about and that Prime no longer holds: let go since the last run, or before it."""
+    if claim.concern_id is None:
+        return claim.released_concern_id
+    return None if claim.concern_id in concern_ids else claim.concern_id
 
 
 def _links(claim: UnderstandingClaimV1) -> tuple[frozenset[str], Optional[str], Optional[str]]:
@@ -168,7 +182,7 @@ def verify(
     refused: Counter[str] = Counter()
     refused_carried: Counter[str] = Counter()
     bad_cites: Counter[str] = Counter()
-    rewrites: dict[str, str] = {}  # previous claim -> why the claim written to replace it was refused
+    ended = {i for i, drop in said.items() if drop.reason in NO_LONGER_HOLDS}
     failed: dict[str, str] = {}  # previous claim -> why it no longer passes as it stood
     merged: set[str] = set()  # previous claims that a stored claim took the place of
     concern_restatements = 0
@@ -178,7 +192,12 @@ def verify(
     def standing(event_id: str) -> tuple[Optional[str], Optional[str]]:
         return _standing(event_id, events=events, bodies=bodies, as_of=as_of, once_cited=once_cited)
 
-    def check(cand: CandidateClaim, parent: Optional[UnderstandingClaimV1]) -> UnderstandingClaimV1 | str:
+    def replaces(cand: CandidateClaim) -> list[UnderstandingClaimV1]:
+        return [before[i] for i in dict.fromkeys((cand.carried_from_claim_id, *cand.also_replaces)) if i in before]
+
+    def check(cand: CandidateClaim) -> UnderstandingClaimV1 | str:
+        """The claim as it would be stored, or why not. Looks at nothing else in the picture; admit() sets its ids."""
+        olds = replaces(cand)
         text = " ".join(str(cand.text or "").split())
         if len(text) < CLAIM_TEXT_MIN:
             return "empty_claim"
@@ -204,73 +223,102 @@ def verify(
             return ("unreadable_evidence" if "unreadable_evidence" in problems
                     else "evidence_expired" if problems else "unresolved_ref")
         concern = cand.concern_id or None
-        released = parent.released_concern_id if parent is not None and concern is None else None
-        if concern is not None and concern not in concern_ids:
+        released = None
+        if concern is None:
+            released = next((gone_id for old in olds if (gone_id := _released(old, concern_ids))), None)
+        elif concern not in concern_ids:
             # Prime let go of the concern since: the claim stands without the link. A concern nobody held is invented.
-            if parent is None or parent.concern_id != concern:
+            if all(old.concern_id != concern for old in olds):
                 return "unknown_concern"
             concern, released = None, concern
         if len(cites) == 1 and concern is None and restates(text, texts[0]):
             return "restatement_only"
         return UnderstandingClaimV1(
-            claim_id=claim_id_for(version_id, len(kept)), claim_text=text, citations=cites, concern_id=concern,
-            open_thread_ref=cand.open_thread_ref or None, carried_from_claim_id=parent.claim_id if parent else None,
-            released_concern_id=released)
+            claim_id=version_id, claim_text=text, citations=cites, concern_id=concern,
+            open_thread_ref=cand.open_thread_ref or None, released_concern_id=released)
 
-    def admit(cand: CandidateClaim, parent: Optional[UnderstandingClaimV1]) -> Optional[str]:
-        """Puts the claim in the picture, or says why not."""
+    def links_now(old: UnderstandingClaimV1) -> tuple[frozenset[str], Optional[str], Optional[str]]:
+        cites, concern, thread = _links(old)
+        return cites, concern if concern in concern_ids else None, thread
+
+    def admit(got: UnderstandingClaimV1, parent: Optional[UnderstandingClaimV1], *, written: bool) -> bool:
+        """Puts a checked claim in the picture. False: a claim on the same links is there already."""
         nonlocal concern_restatements
-        got = check(cand, parent)
-        if isinstance(got, str):
-            return got
         if any(_links(k) == _links(got) for k in kept):
-            return "duplicate_claim"
-        if got.carried_from_claim_id is None:
-            # The model often forgets to say it carried a claim. The same evidence and links means it did.
-            same = [c for c in previous if c.claim_id not in carried and c.claim_id not in replaced
-                    and _links(c) == _links(got)]
+            return False
+        if parent is None:
+            # The model often forgets to say it carried a claim. The same evidence and links means it did, unless it
+            # also said that the earlier claim no longer holds.
+            same = [c for c in previous if c.claim_id not in carried | replaced | ended and links_now(c) == _links(got)]
             if len(same) == 1:
-                got = got.model_copy(update={"carried_from_claim_id": same[0].claim_id,
-                                              "released_concern_id": same[0].released_concern_id})
-        if got.carried_from_claim_id is not None:
-            carried.add(got.carried_from_claim_id)
-        if (got.concern_id is not None and len(got.citations) == 1 and (parent is None or cand != as_candidate(parent))
+                parent = same[0]
+                got = got.model_copy(update={"released_concern_id": _released(parent, concern_ids)})
+        if parent is not None:
+            carried.add(parent.claim_id)
+        if (written and got.concern_id is not None and len(got.citations) == 1
                 and restates(got.claim_text, standing(got.citations[0].event_id)[1] or "")):
             concern_restatements += 1
-        kept.append(got)
-        return None
+        kept.append(got.model_copy(update={"claim_id": claim_id_for(version_id, len(kept)),
+                                           "carried_from_claim_id": parent.claim_id if parent else None}))
+        return True
 
-    def stands(cand: CandidateClaim) -> bool:
-        """A previous claim carried as it stood, whose links cannot change in this run."""
-        parent = before.get(cand.carried_from_claim_id or "")
-        return (parent is not None and cand == as_candidate(parent)
-                and (parent.concern_id is None or parent.concern_id in concern_ids))
+    def as_now(olds: Iterable[UnderstandingClaimV1]) -> list[tuple[UnderstandingClaimV1, UnderstandingClaimV1 | str]]:
+        """Earlier claims with what check() says of each. One that lost its concern or some of its evidence goes last:
+        its links changed, and could now be those of an untouched one."""
+        pairs = [(old, check(as_candidate(old))) for old in olds]
+        return sorted(pairs, key=lambda pair: isinstance(pair[1], str) or _links(pair[1]) != _links(pair[0]))
 
-    # Those go first. Otherwise a claim that loses its concern, or a rewrite, could land on the links of an untouched
-    # claim that comes after it and push it out as a duplicate.
-    for cand in sorted(candidates, key=lambda c: not stands(c)):
-        olds = [before[i] for i in (cand.carried_from_claim_id, *cand.also_replaces) if i in before]
-        # Two claims cannot both be the same earlier one.
-        parent = next((old for old in olds if old.claim_id not in carried), None)
-        why = admit(cand, parent)
-        if why is None:
-            merged.update(old.claim_id for old in olds)
-            continue
-        refused[why] += 1
-        if parent is not None and cand == as_candidate(parent):
-            refused_carried[why] += 1
-            failed.setdefault(parent.claim_id, why)
-        else:
-            for old in olds:
-                rewrites.setdefault(old.claim_id, why)
-    for claim_id in rewrites:
-        if claim_id in carried or claim_id in failed or claim_id in merged:
-            continue
-        why = admit(as_candidate(before[claim_id]), before[claim_id])
-        if why is not None:
+    def carry(old: UnderstandingClaimV1, got: UnderstandingClaimV1 | str, *, again: bool = False) -> None:
+        """An earlier claim as it stood; ``got`` is what check() says of it. ``again``: put back after a rewrite of it was
+        refused as a duplicate. If a claim on its links is there by then, that one took its place; its own evidence is
+        not what failed."""
+        why = got if isinstance(got, str) else None if admit(got, old, written=False) else "duplicate_claim"
+        if why == "duplicate_claim" and again:
+            merged.add(old.claim_id)
+        elif why is not None:
             refused[why] += 1
             refused_carried[why] += 1
-            failed[claim_id] = why
+            failed[old.claim_id] = why
+
+    # 1. The earlier claims carried as they stood, and those whose rewrite cannot pass whatever else is in the picture.
+    # 2. The rewrites, then what the ones refused as duplicates were to replace. 3. The claims that replace nothing.
+    # In any other order a claim could land on the links of an earlier one and push it out as a duplicate.
+    stand: dict[str, UnderstandingClaimV1] = {}
+    rewrites: list[tuple[list[UnderstandingClaimV1], UnderstandingClaimV1]] = []
+    fresh: list[UnderstandingClaimV1] = []
+    spare: list[UnderstandingClaimV1] = []  # what the claims that cannot pass were to replace
+    for cand in candidates:
+        olds = replaces(cand)
+        if olds and cand == as_candidate(olds[0]):
+            stand[olds[0].claim_id] = olds[0]
+            continue
+        got = check(cand)
+        if isinstance(got, str):
+            refused[got] += 1
+            spare += olds
+        elif olds:
+            rewrites.append((olds, got))
+        else:
+            fresh.append(got)
+    taken = {old.claim_id for olds, _ in rewrites for old in olds}
+    stand.update({old.claim_id: old for old in spare if old.claim_id not in taken | ended})
+    for old, got in as_now(stand.values()):
+        carry(old, got)
+    spare = []
+    for olds, got in rewrites:
+        # Two claims cannot both be the same earlier one.
+        parent = next((old for old in olds if old.claim_id not in carried), None)
+        if admit(got, parent, written=True):
+            merged.update(old.claim_id for old in olds)
+        else:
+            refused["duplicate_claim"] += 1
+            spare += olds
+    for old, got in as_now(old for old in {o.claim_id: o for o in spare}.values()
+                           if old.claim_id not in carried | merged | ended | failed.keys()):
+        carry(old, got, again=True)
+    for got in fresh:
+        if not admit(got, None, written=True):
+            refused["duplicate_claim"] += 1
 
     counts = dict(refused_claims_by_reason=dict(refused), refused_carried_by_reason=dict(refused_carried),
                   refused_drops_by_reason=dict(refused_drops), refused_citations_by_kind=dict(bad_cites),
@@ -299,7 +347,7 @@ def verify(
     if not kept:
         proven_gone = tuple(drop for drop, proven in map(gone, previous) if proven)
         return Verified("no_valid_claims", dropped=proven_gone, **counts)
-    if previous and len(kept) == len(previous) == len(carried) and all(
+    if previous and len(kept) == len(previous) == len(carried) and not ended & carried and all(
             _links(c) == _links(before[c.carried_from_claim_id]) for c in kept):
         return Verified("nothing_changed", **counts)
     return Verified("version", tuple(kept), tuple(gone(old)[0] for old in previous if old.claim_id not in carried), **counts)

@@ -64,6 +64,8 @@ def test_chat_turn_carries_both_sides_cut_at_600():
     ev("presence_transition", from_state="null", to_state="absent"),
     # words in the label do not make up for a hole
     ev("presence_transition", label="room presence None -> home", from_state=None, to_state="home"),
+    # not even when the words show no hole: which fields a kind needs does not depend on its label (Orion, 2026-12-23)
+    ev("presence_transition", label="Juniper", verdict="present", from_state=None, to_state="present"),
     ev("vision_percept", label="a chair by the door"),
     ev("vision_percept", entities=["", " "]),
 ])

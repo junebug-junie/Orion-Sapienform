@@ -55,7 +55,7 @@ These are choices made in code where the design is silent. Each one can still ch
 
 1. **Can the picture become empty?** Built: a run that stores no version can still record claims that no longer hold, and the picture is the latest version minus those. The other way is a version with zero claims. The second PR's "latest picture" endpoint rests on this. Recommendation: keep what is built, so that an empty version never looks like a thought.
 2. **One claim per set of evidence.** Two different claims on exactly the same events and concern cannot both stand. Recommendation: keep it, and look at `duplicate_claim` in the benchmark.
-3. **A refused rewrite leaves the old claim as it was.** Recommendation: keep it.
+3. **A refused rewrite leaves the old claim as it was,** unless the model also dropped it as contradicted or resolved. Recommendation: keep it.
 4. **Answered by Orion, 2026-12-23: a drop needs a reason.** Built: without one of the three reasons the drop is refused and counted, and the claim stands.
 5. **"Nothing changed" with new claims beside it** keeps the rest of the picture and adds the new claims.
 6. **Answered by Orion, 2026-12-23: the picture speaks in Orion's first person.** Built: "I am waiting on X", "Juniper asked me for Y".
@@ -114,14 +114,11 @@ None live. The step this unblocks: Acceptance Check 1 of the design (the prompt 
 
 ## Tests run
 
-After Orion's second review, 2026-12-23 02:26 UTC, in the main venv:
+After the fourth code review, 2026-12-23 02:43 UTC, the CI command in a new venv with only pytest, pydantic 2.10.3 and PyYAML:
 
 ```text
-.venv/bin/python -m pytest orion/understanding/tests scripts/analysis/tests/test_benchmark_understanding_prompt.py -q
-232 passed
-
-After the first review (9243e01e8), the CI command in a new venv with only pytest, pydantic 2.10.3 and PyYAML:
-212 passed
+python -m pytest -q -p no:cacheprovider orion/understanding scripts/analysis/tests/test_benchmark_understanding_prompt.py
+243 passed
 ```
 
 ## Evals run
@@ -227,7 +224,7 @@ Orion's first review, 12 questions (fixed in 9243e01e8, also not reviewed again)
   - Evidence: `test_an_event_too_old_to_cite_takes_no_seat_and_a_late_one_does`.
 - Left for later: issue #5743, issue #5744, issue #5745.
 
-Third code review, of 9243e01e8, by a subagent that ran the code. Orion's second review, 9 questions, came at the same time. Both are fixed in one commit, which has tests but has not been reviewed again:
+Third code review, of 9243e01e8, by a subagent that ran the code. Orion's second review, 9 questions, came at the same time. Both are fixed in 4d08ea3d0:
 
 - Finding (code review): a claim that replaced two old ones filed the second as `not_returned`, and lost it when the new claim was refused.
   - Fix: it is `superseded`, or stands when the new claim is refused.
@@ -247,6 +244,21 @@ Third code review, of 9243e01e8, by a subagent that ran the code. Orion's second
 - Finding (Orion): a lost concern link left no sign, and a copied claim that names a concern was not counted.
   - Fix: `released_concern_id` with a line in the prompt, and `concern_restatements`.
   - Evidence: tests.
+
+Fourth code review, of 4d08ea3d0, by a subagent that ran the code and tried 60,000 made-up runs. The tests are in `test_understanding_verify.py`:
+
+- Finding: a claim rewritten in the run where its concern was let go lost the concern's id, and a merge kept only the first claim's.
+  - Fix: a new claim keeps the released concern of any claim it replaces.
+  - Evidence: `test_a_rewrite_keeps_the_concern_that_was_let_go` and `test_a_merge_keeps_the_released_concern_of_any_claim_it_replaces`.
+- Finding: a claim the model called contradicted could stay, with its replacement thrown away as a change of wording and nothing counted.
+  - Fix: a claim dropped as contradicted or resolved leaves, and the new one is stored.
+  - Evidence: `test_a_claim_the_model_says_no_longer_holds_leaves`.
+- Finding: when a rewrite was refused, another new claim could take the old claim's place, and that counted as decayed evidence.
+  - Fix: the old claim goes back first. The same made-up runs found a like case, a claim that lost part of its evidence, and it is fixed too.
+  - Evidence: `test_no_new_claim_takes_the_place_of_one_whose_rewrite_was_refused` and three more.
+- Finding: a labelled arrival right after a camera restart is unreadable, because its earlier state is not known.
+  - Fix: none. Orion asked for this check not to depend on the label. None of the labelled rows of the last 180 days is affected.
+  - Evidence: a test case now says so.
 
 ## Restart required
 

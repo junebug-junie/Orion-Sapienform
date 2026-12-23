@@ -267,7 +267,7 @@ def test_every_previous_claim_that_is_not_carried_says_why():
         (ids[1], "resolved", "it was cleaned"),
         (ids[2], NOT_RETURNED, None),
     ]
-    assert [c.carried_from_claim_id for c in got.claims] == [None, ids[0]]  # the refused rewrite changed nothing
+    assert [c.carried_from_claim_id for c in got.claims] == [ids[0], None]  # the refused rewrite changed nothing
 
 
 def test_the_model_cannot_claim_evidence_reasons():
@@ -292,3 +292,94 @@ def test_two_claims_cannot_carry_the_same_one():
 def test_claims_fit_the_contract():
     for claim in run([C(TEXT, ("a", "b"))]).claims:
         UnderstandingClaimV1.model_validate(claim.model_dump())
+
+
+def test_a_rewrite_keeps_the_concern_that_was_let_go():
+    prev = picture(C(TEXT, ("a", "b"), concern_id="k1"))
+    one = prev[0].claim_id
+    # the run that first sees the release; the prompt shows no handle for that concern, so the model writes none
+    for new in (C("The fan and the dream are one plan now.", ("a", "b"), carried_from_claim_id=one),
+                C("The fan and the dream are one plan now.", ("a", "b"))):  # the second does not say what it replaces
+        got = run([new], prev, concerns=())
+        assert [(c.carried_from_claim_id, c.concern_id, c.released_concern_id) for c in got.claims] == [(one, None, "k1")]
+        assert got.dropped == ()
+    # a concern still held that the model took off the claim is the model's choice, not a release
+    got = run([C("The fan and the dream are one plan now.", ("a", "b"), carried_from_claim_id=one)], prev)
+    assert got.claims[0].released_concern_id is None
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_a_merge_keeps_the_released_concern_of_any_claim_it_replaces(swap):
+    prev = picture(C(TEXT, ("a",)), C("Orion wants a calmer workshop.", ("b",), concern_id="k1"))
+    first, second = sorted((c.claim_id for c in prev), key=lambda i: (i == prev[0].claim_id) == swap)
+    for concern in (None, "k1"):  # "k1": it was let go between the prompt and this check
+        got = run([C("The late fan is why I want a calmer workshop.", ("a", "b"), concern, None, first, (second,))], prev, concerns=())
+        assert [(c.concern_id, c.released_concern_id) for c in got.claims] == [(None, "k1")]
+
+
+@pytest.mark.parametrize("reason", ["contradicted", "resolved"])
+def test_a_claim_the_model_says_no_longer_holds_leaves(reason):
+    prev = picture(C(TEXT, ("a",)))
+    one = prev[0].claim_id
+    drop = [ModelDrop(one, reason)]
+    new = "The fan came and nobody waits for it."
+    # a new claim on the same links is not the old one in other words
+    got = run([C(new, ("a",))], prev, drops=drop)
+    assert got.outcome == "version" and [(c.claim_text, c.carried_from_claim_id) for c in got.claims] == [(new, None)]
+    assert [(d.claim_id, d.reason) for d in got.dropped] == [(one, reason)]
+    # named as its rewrite, it is stored too, not thrown away as a change of wording
+    got = run([C(new, ("a",), carried_from_claim_id=one)], prev, drops=drop)
+    assert got.outcome == "version" and [(c.claim_text, c.carried_from_claim_id) for c in got.claims] == [(new, one)]
+    # the drop stands on its own: a refused rewrite does not bring the claim back
+    got = run([C("short", ("a",), carried_from_claim_id=one)], prev, drops=drop)
+    assert got.outcome == "no_valid_claims" and [(d.claim_id, d.reason) for d in got.dropped] == [(one, reason)]
+
+
+def test_superseded_by_a_claim_on_the_same_links_is_still_only_wording():
+    prev = picture(C(TEXT, ("a",)))
+    for text in ("The fan is what Juniper still waits for.", "short"):
+        got = run([C(text, ("a",), carried_from_claim_id=prev[0].claim_id)], prev, drops=[ModelDrop(prev[0].claim_id, "superseded")])
+        assert (got.outcome, got.dropped) == ("nothing_changed", ())
+
+
+def test_no_new_claim_takes_the_place_of_one_whose_rewrite_was_refused():
+    prev = picture(C(TEXT, ("a",)), C("Orion wants a calmer workshop.", ("b",)))
+    one, two = (c.claim_id for c in prev)
+    bad = C("short", ("b",), None, None, one, (two,))
+    onto = C("My two needs have become one plan now.", ("a",))
+    for order in ([bad, onto], [onto, bad]):
+        got = run(order, prev)
+        assert (got.outcome, got.dropped, got.refused_carried_by_reason) == ("nothing_changed", (), {})
+        assert got.refused_claims_by_reason == {"empty_claim": 1, "duplicate_claim": 1}
+
+
+def test_two_rewrites_on_the_same_links_do_not_count_as_evidence_decaying():
+    prev = picture(C(TEXT, ("a",)), C("Orion wants a calmer workshop.", ("b",)))
+    one, two = (c.claim_id for c in prev)
+    # the first moves onto the second one's links, and the second one's own rewrite is then a duplicate
+    got = run([C("The dream was about the fan.", ("b",), carried_from_claim_id=one),
+               C("The dream was about a calmer day.", ("b",), carried_from_claim_id=two)], prev)
+    assert [c.carried_from_claim_id for c in got.claims] == [one]
+    assert [(d.claim_id, d.reason, d.detail) for d in got.dropped] == [(two, "superseded", MERGED)]
+    assert (got.refused_claims_by_reason, got.refused_carried_by_reason) == ({"duplicate_claim": 1}, {})
+
+
+def test_a_claim_that_loses_evidence_cannot_push_out_an_untouched_one():
+    prev = picture(C(TEXT, ("a", "b")), C("Orion wants a calmer workshop.", ("b",)))
+    half, whole = (c.claim_id for c in prev)
+    left = {k: v for k, v in EVENTS.items() if k != "a"}
+    got = run(None, prev, events=left)
+    assert [c.carried_from_claim_id for c in got.claims] == [whole]
+    assert [(d.claim_id, d.reason) for d in got.dropped] == [(half, "evidence_expired")]
+
+
+def test_that_order_also_holds_for_claims_put_back_after_a_duplicate():
+    prev = picture(C("Juniper ordered it at last, I think.", ("mem", "chat")), C(TEXT, ("a", "b")),
+                   C("Orion wants a calmer workshop.", ("b",)))
+    fan, half, whole = (c.claim_id for c in prev)
+    left = {k: v for k, v in EVENTS.items() if k != "a"}
+    got = run([C("Juniper chose the quiet fan.", ("mem",), carried_from_claim_id=fan),
+               C("The quiet fan was the right one.", ("mem",), carried_from_claim_id=half),
+               C("I liked the quiet fan best.", ("mem",), carried_from_claim_id=whole)], prev, events=left)
+    assert [c.carried_from_claim_id for c in got.claims] == [fan, whole]
+    assert [d.claim_id for d in got.dropped] == [half]

@@ -1814,7 +1814,9 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
 4. **The clock** starts only after a first offer, with no coin, is funded and wakes a thought (`prime_thought_attention.woke_ref`)
    that recorded what it could read. Without that list there is no guard, so there is no clock.
    It must wake one within 30 minutes: an orion-mind without the `attention.win` rule also wakes on it, but at 90 minutes. So
-   deploy orion-mind first. If no offer wakes Prime in 24 hours the reader stops. Fix the cause, then set a new test id in `config/attention_win_test.json` and deploy.
+   deploy orion-mind first, with one exception: when the same change also starts a new test, build both images, stop orion-mind, start
+   orion-durable-runs, then start orion-mind. Otherwise a thought from the old orion-mind can start the new clock, and the new
+   orion-mind then looks like a change and stops the test. If no offer wakes Prime in 24 hours the reader stops. Fix the cause, then set a new test id in `config/attention_win_test.json` and deploy.
 5. **The end:** 166 counted wins, or 45 days that count.
    **Or Prime changed** (issue #5334). Every thought stores what it could read: the headers of its frame, its moves, what it can take on, a few switches and limits
    (`prime_thought_attention.prime_reads`, made by `orion/prime/reads.py`). The first thought since the clock started sets the list. The first
@@ -1829,7 +1831,7 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    seen after thoughts that recorded nothing counts from the first of those. The report also counts calls to Prime's model that got no answer. A pull request that changes the list fails `scripts/check_attention_test_reads.py` unless it also sets a new test id
    in `config/attention_win_test.json`, the only place it is set. A new id restarts the test on deploy: ask Juniper.
    **What Orion may see** (issue #5339): `attention_test_progress`, one row per test: its state, the counted wins rounded down to tens and moved at
-   most once a day, and whether the guard is recording. `attention_win_offer` stays closed to Orion.
+   most once a day, and whether the guard is recording. A test that a new test id cut short reads `replaced`. `attention_win_offer` stays closed to Orion.
 6. **The result** (issue #5221). Rules: `orion/attention/win_report.py`, fixed while the test ran. Command:
    `evals/attention_win_report.py`. `--dry-run` is safe at any time: it prints totals and reads no arm. `--final --out <dir>`
    refuses until the test is over and its last window has closed. It then stores each win's four descriptions

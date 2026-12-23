@@ -83,7 +83,7 @@ None. No key was added, removed or renamed. Two comments in `services/orion-dura
 
 ## Tests run
 
-These ran on 2026-12-23, after the third merge of main (d512d36), except the whole Hub suite. Main was merged once more before the push, and the test restart was added; CI on this pull request covers those.
+These ran on 2026-12-23, after the third merge of main (d512d36), except the whole Hub suite. Main was merged once more before the push and the test restart was added. After that the durable-runs suite (1852 passed, 3 skipped), the grants test with orion/orion_day (222), orion-mind (664) and the 56 static gate steps ran again and passed.
 
 ```text
 orion/prime                                        733 passed
@@ -204,6 +204,20 @@ A reviewer read only the fixes above, and ran the tests on its own throwaway Pos
 - Finding: the apply script refuses the read grant file if Orion already holds the whole table. That can only happen after a hand grant. The header now says to use psql then.
 - Left as it is: nothing reads `letter_inputs_mark_error` except the run's finish detail and a warning in the log.
 
+## Fourth review, of the test restart
+
+A reviewer read the commit that names take-on sources in the guard and restarts the test. No bug in the code. Four findings, all fixed.
+
+- Finding: the check after the deploy could pass while the new test was already spoiled.
+  - Fix: the check waits for the new orion-mind's first thought and reads its list.
+- Finding: deploying the two services back to back left a gap in which the old Prime could start the new clock.
+  - Fix: the steps stop orion-mind first. The orion-durable-runs README said "deploy orion-mind first"; it now names this exception.
+- Finding: Orion reads `attention_test_progress`, and the 2026-12-b row would have said `running` for good.
+  - Fix: a new test marks an unfinished earlier one `replaced` (`REPLACED_SQL` in `attention_win_offers.py`).
+  - Evidence: `test_a_new_test_marks_the_one_it_replaced_and_leaves_an_ended_one_alone` on Postgres 15. Red without the statement.
+- Finding: the Feeling and Understanding designs still waited for 2026-12-b to close.
+  - Fix: they name 2026-12-c. Issue #5637 says the same in its text and still needs a note after the merge.
+
 ## Open pull requests that touch the same files
 
 Whichever merges second has to merge main again. Checked on 2026-12-23.
@@ -223,10 +237,13 @@ Each step waits for its own yes. Nothing here has run.
 docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_orion_letter_input_v1.sql
 docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-22_grant_services_attention_win_carry.sql
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-22_grant_orion_readonly_orion_letter_input.sql
-# 2. deploy in this order: orion-hub, orion-durable-runs, orion-mind
-#    orion-mind right after orion-durable-runs. The new test starts with durable-runs. If its clock started on a thought from the
-#    old orion-mind, the new orion-mind would then look like a change and stop the test.
-# 3. check: attention_test_progress has a 2026-12-c row, state proving or running, not changed.
+# 2. build orion-hub, orion-durable-runs and orion-mind
+# 3. start the new orion-hub
+# 4. stop orion-mind, start the new orion-durable-runs, start the new orion-mind.
+#    Prime is off for that gap. With no old Prime running, no old thought can start the new test's clock.
+# 5. check, after the new orion-mind has stored a thought:
+#    the newest prime_thought_attention.prime_reads holds "take on: attention_win", and
+#    attention_test_progress has 2026-12-c as proving or running (not changed) and 2026-12-b as replaced.
 ```
 
 Do not add the read grant's file to `GRANT_FILES` in `scripts/check_orion_readonly_blind_live.py`. That check reads whole-table grants only, so for this column grant it would check nothing (issue #5261).
@@ -234,8 +251,8 @@ Do not add the read grant's file to `GRANT_FILES` in `scripts/check_orion_readon
 ## Risks / concerns
 
 - Severity: medium
-- Concern: between the deploys of orion-durable-runs and orion-mind, a proof offer could wake the old orion-mind and start the new test's clock with the old list. The new orion-mind would then stop the test (`state=changed`).
-- Mitigation: deploy the two back to back, then read `attention_test_progress`. If it happened, a new test id is needed.
+- Concern: if the old orion-mind still runs when the new orion-durable-runs starts, one of its thoughts could start the new test's clock with the old list. The new orion-mind would then stop the test (`state=changed`), and a new test id would be needed.
+- Mitigation: stop orion-mind first, as in the steps above. A check right after the deploy is not enough: the state turns `changed` only after the new orion-mind's first thought.
 
 - Severity: medium
 - Concern: rolling orion-mind back while `orion:prime:intentions` names an attention win. The older image cannot read the record, starts empty, and overwrites it. Open take-ons of every source then lose their delivery.

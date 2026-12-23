@@ -115,6 +115,7 @@ async def vision_individuals_loop(settings: Settings) -> None:
     if interval <= 0 or not postgres_uri:
         logger.info("vision_individuals_loop DISABLED (VISION_INDIVIDUALS_INTERVAL_SEC=%s)", interval)
         return
+    from app.ask_bind import cards_blocked, no_ask_streams
     from orion.vision.zones import load_zones
 
     try:
@@ -122,6 +123,8 @@ async def vision_individuals_loop(settings: Settings) -> None:
     except Exception as exc:
         logger.error("vision_zones_load_failed error=%s -- running with no zones (no patio rule here!)", exc)
         zones = {}
+    if not cards_blocked():
+        logger.info("camera_cards quiet_streams=%s (config/vision_zones.yaml asks: false)", sorted(no_ask_streams()))
     cfg = individuals_config(settings)
     person_cfg = person_model_config(settings)
     record_cfg = person_record_config(settings)

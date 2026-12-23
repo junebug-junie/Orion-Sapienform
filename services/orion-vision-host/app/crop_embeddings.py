@@ -38,15 +38,15 @@ thumbnail. Since 2026-10-15 no configured zone is no-embed (Juniper lifted the
 patio rule), so this is a generic mechanism nothing uses today.
 
 **Faces (2026-10-15).** When the request also sets ``want_crop_faces`` (the
-router's walkway policy; no other stream), each EMBEDDED crop whose label is
+router's policy for that stream), each EMBEDDED crop whose label is
 in ``crop_face_labels`` (default ``person``) is handed to ``face_fn`` -- the
 identity_face profile's already-loaded MTCNN + InceptionResnetV1 -- which
 returns the most confident face's 512-d vector, its probability and the face
 crop, or None. The vector rides on the object (``face_embedding``) to the
 individuals reducer; the face crop becomes ``face_thumb_ref`` (own rate
 limiter, triggered tier only), which the ask card prefers. A stream with no
-zones on file (cam0, carbon) never reaches the embed list, so it can never
-get a face here. Juniper's enrolled gallery is not read or written by this
+zones on file never reaches the embed list, so it can never get a face here
+(cam0 has had a zone since 2026-11, carbon since 2026-12-22). Juniper's enrolled gallery is not read or written by this
 path.
 
 **OSNet shadow vector (2026-10-16).** When ``osnet_fn`` is given (the

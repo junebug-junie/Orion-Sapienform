@@ -78,6 +78,43 @@ def load_zones(path: Optional[str | Path] = None) -> Dict[str, List[Zone]]:
     return out
 
 
+def load_no_ask_streams(path: Optional[str | Path] = None) -> frozenset[str]:
+    """Streams marked ``asks: false``: Orion may keep crops and records there, but never opens a
+    "Who is this?" / "Is this <name>?" / "Same person?" card about anyone seen on them."""
+    return _streams_with_false("asks", path)
+
+
+def load_no_rhythm_streams(path: Optional[str | Path] = None) -> frozenset[str]:
+    """Streams marked ``rhythm: false``: nobody is ever expected there at a usual time, so a dark
+    camera can never read as "no match for Juniper yet today"."""
+    return _streams_with_false("rhythm", path)
+
+
+STREAM_KEYS = frozenset({"zones", "asks", "rhythm"})
+
+
+def _streams_with_false(key: str, path: Optional[str | Path]) -> frozenset[str]:
+    """Raises when the file is missing, a flag is not true/false, or a stream has a key nobody reads (a
+    misspelled ``asks``): these flags are promises, and "no file" must not read as "nothing was promised"."""
+    p = Path(path or os.getenv("VISION_ZONES_PATH") or DEFAULT_ZONES_PATH)
+    raw = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    streams = raw.get("streams") or {}
+    if not streams:
+        raise ValueError(f"{p}: no streams")
+    out = set()
+    for stream_id, cfg in streams.items():
+        cfg = cfg or {}
+        unknown = set(cfg) - STREAM_KEYS
+        if unknown:
+            raise ValueError(f"{p}: {stream_id} has unknown keys {sorted(map(str, unknown))}")
+        value = cfg.get(key, True)
+        if not isinstance(value, bool):
+            raise ValueError(f"{p}: {stream_id}.{key} must be true or false, got {value!r}")
+        if value is False:
+            out.add(str(stream_id))
+    return frozenset(out)
+
+
 def zone_for_box(
     zones: Sequence[Zone], box_xyxy: Sequence[float], width: float, height: float
 ) -> Optional[Zone]:

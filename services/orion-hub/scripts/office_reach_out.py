@@ -100,7 +100,8 @@ _SESSIONS_SQL = """
 SELECT session_id, stream_id, status, started_at, last_seen_at, ended_at, who_text, who, unknown_people,
        timeline, label, ask_id, {reached}
 FROM vision_office_session
-WHERE started_at >= $1 AND started_at <= $2
+WHERE stream_id = 'cam0'  -- the office only: laptop visits (carbon) share the table, and every line here says "office"
+  AND started_at >= $1 AND started_at <= $2
 ORDER BY started_at, session_id
 """
 SESSIONS_SQL = _SESSIONS_SQL.format(reached="reached_out_at")

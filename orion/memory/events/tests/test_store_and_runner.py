@@ -956,9 +956,60 @@ def test_taking_an_outside_event_apart_keeps_this_story_and_skips_what_was_only_
         "not_in_event": [d("off"), d("soup")]})
     built = build_mod.ConversationBuild(chat.conversation_id, "built", joined)
     build_mod.set_outside_apart(built, chat, outside)
+    from orion.memory.events.score import recount_outside
+    assert recount_outside(built.with_outside, built.outside_details, built.outside_link_ids) == (1, 0, 0)
     [event] = built.graph.events
     assert event.event_id != ev("ferry") and built.graph.members(event.event_id) == {d("hail")}
     # The link it was only shown is not a link it drew, and its own link follows the event to its new name.
     assert built.outside_joined == 1 and not built.outside_linked
     assert {(k.from_ref, k.relation, k.to_ref) for k in built.graph.links} == {
         (d("hail"), "part_of", event.event_id), (d("soup"), "led_to", event.event_id)}
+
+
+def test_a_detail_of_another_story_never_gets_into_an_event_of_this_one():
+    """Orion's question on PR #5834. The same check runs live, so what is refused here is refused there."""
+    other, right = for_tuning("ferry")
+    takes = answer([{"key": "n1", "title": "Rehearsal was called off", "details": ["d1", "o1"], "account": []}], none=["d2", "d3"])
+    built = build_mod.build_story(STORIES["rehearsal"], Recorded({"rehearsal": takes}), others=[(other, right)])
+    assert built.graph.event_of().keys() == {d("off")} and built.dropped["moves_an_old_detail"] == 1
+
+
+@pytest.mark.tuning_first
+def test_joins_are_counted_twice_and_a_difference_gives_no_result(tmp_path, builder, monkeypatch):
+    inputs, gold = ready(tmp_path)
+    tuned = runner.run(inputs, gold, "tuning", Recorded())
+    assert [x["outside_events_offered"] > 0 for x in tuned["by_story"]] == [False, False, True, True]   # the first has none before it, and made none
+    joins = json.dumps(answer([{"key": "e1", "title": "Juniper missed the ferry", "details": ["d1", "d2", "d3"], "account": []}]))
+    real = build_mod.set_outside_apart
+
+    def forgets(built, conversation, outside):
+        real(built, conversation, outside)
+        built.outside_joined = 0
+    monkeypatch.setattr(build_mod, "set_outside_apart", forgets)
+    with pytest.raises(Refused, match="ferry: two counts"):
+        runner.run(inputs, gold, "held_out", Recorded({"ferry": joins}))
+    assert not [x for x in gold.ledger() if x["what"] == "finished" and x["run_id"].startswith("held_out")]
+
+
+def test_the_settings_of_the_seat_are_recorded(tmp_path, builder, monkeypatch):
+    inputs, gold = ready(tmp_path)
+    runner.run(inputs, gold, "tuning", Recorded())
+    sha = runner.seat_config_sha()
+    assert runner.public_report(gold, "tuning")["seat_config_sha"] == sha
+    (tmp_path / "repo" / "config").mkdir(parents=True)
+    defaults = tmp_path / "repo" / "services/orion-llamacpp-host/strata/agent-defaults.json"
+    defaults.parent.mkdir(parents=True)
+    for name in ("config/llm_profiles.yaml", "services/orion-llamacpp-host/strata/agent-defaults.json"):
+        (tmp_path / "repo" / name).write_bytes((REPO / name).read_bytes())
+    monkeypatch.setattr(runner, "REPO", tmp_path / "repo")
+    assert runner.seat_config_sha() == sha
+    defaults.write_text(defaults.read_text().replace('"top_k": 20', '"top_k": 40'))
+    assert runner.seat_config_sha() != sha
+
+
+def test_a_file_from_an_older_version_names_the_field_and_no_story_text(tmp_path):
+    inputs, gold = ready(tmp_path, locked=False)
+    path = tmp_path / "blank" / "saturday.json"
+    path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "causes"}))
+    with pytest.raises(Refused, match=r"^blank/saturday.json does not fit this version of the test. Wrong or missing: causes\.$"):
+        gold.blank("saturday")

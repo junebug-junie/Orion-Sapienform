@@ -207,7 +207,7 @@ def test_a_failure_can_be_traced_to_one_story_by_number():
     assert len(r["by_story"]) == len(STORIES)
     low = [s["story"] for s in r["by_story"] if s["shares"]["led_to"]["good"] < s["shares"]["led_to"]["of"]]
     assert low == [list(STORIES).index("rehearsal") + 1]
-    assert all(set(s) == {"story", "builds_that_failed", "shares", *COUNT_ROWS} for s in r["by_story"])
+    assert all(set(s) == {"story", "outside_events_offered", "builds_that_failed", "shares", *COUNT_ROWS} for s in r["by_story"])
     texts = sum(len(g.events) + sum(len(e.account) for e in g.events) for g in BUILT.values())
     assert sum(r["pronouns_decided_by"].values()) == 3 * texts
 

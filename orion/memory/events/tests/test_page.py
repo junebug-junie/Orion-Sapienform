@@ -291,6 +291,13 @@ def test_the_first_grouping_page_shows_no_draft_and_saves_once(tmp_path, web):
     assert b.ask("POST", "/story/saturday", form)[0] == 409
 
 
+def test_a_first_look_with_no_cause_is_saved_as_none_seen(tmp_path, web):
+    inputs, gold = drafted(tmp_path, SATURDAY, group_first=True)
+    form = {"do": "blank", **{f"place{i}": "Event A" for i in range(4)}, "no_causes": "1"}
+    assert web(inputs, gold).ask("POST", "/story/saturday", form)[0] == 303
+    assert gold.blank("saturday").causes == [] and set(gold.blank("saturday").groups.values()) == {"Event A"}
+
+
 def test_choosing_a_story_from_the_chats(tmp_path, web):
     inputs, gold = stores(tmp_path)
     b = web(inputs, gold)
@@ -317,7 +324,10 @@ def test_locking_then_judging_from_the_page(tmp_path, web, monkeypatch):
     assert "ferry: you have not marked it right yet." in b.ask("GET", "/")[1]
     assert b.ask("POST", "/lock", {})[0] == 409
     gold.save_gold("ferry", GOLD["ferry"], right=True)
-    assert "Lock them" in b.ask("GET", "/")[1] and b.ask("POST", "/lock", {})[0] == 303
+    home = b.ask("GET", "/")[1]
+    assert "<li>kiln-tuning and kiln: Wendell</li>" in home            # a tuning story next to a held-out one about the same person
+    assert home.count("<li>") == 1 and "Juniper</li>" not in home
+    assert "Lock them" in home and b.ask("POST", "/lock", {})[0] == 303
     status, text = b.ask("GET", "/story/ferry")
     assert "locked for the test" in text and "<fieldset disabled>" in text
     assert b.ask("POST", "/story/ferry", {**Form(text).values, "do": ["right"]})[0] == 409

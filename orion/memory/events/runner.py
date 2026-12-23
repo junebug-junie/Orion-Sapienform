@@ -9,6 +9,7 @@ Everything returned for printing is ids, counts and totals.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import uuid
 from collections import Counter
@@ -18,10 +19,11 @@ from typing import Any, Callable, Optional, Sequence
 from orion.memory.events.build import BUILDER_LANE, BUILDER_MODEL, BUILDER_PROFILE, CALL_OPTIONS, MAX_TOKENS, Ask, Reply, build_story, builder_sha, prompt_sha
 from orion.memory.events.prompt import prompt_version
 from orion.memory.events.score import (
-    RUNS_PER_STORY, StoryRuns, cause_difference, draft_difference, grouping_difference, judgement_items, score_run, scorer_sha, verdict)
+    RUNS_PER_STORY, StoryRuns, cause_difference, draft_difference, grouping_difference, judgement_items, recount_outside, score_run, scorer_sha, verdict)
 from orion.memory.events.store import N_HELD_OUT, N_TUNING, Draft, GoldStore, InputStore, Part, Refused, held_out_outcomes, now, permission, refuse_if_changed, write_private
 from orion.schemas.memory_event import EventGraphV1
 
+REPO = Path(__file__).resolve().parents[3]
 BUILDER_FAMILY = "qwen3.8-flash-next"        # no quant of it may draft
 CUT_OFF = "cut_off_at_the_token_limit"
 DRAFT_LANE = "agent-gpu2"
@@ -48,6 +50,17 @@ def seat_of(lane: Any) -> dict[str, Optional[str]]:
     """Which model server the pool gave us, as the pool announces it."""
     grant = lane.lease.grant
     return {"lane": lane.lane, "role": grant.role, "profile": grant.profile_name}
+
+
+def seat_config_sha() -> str:
+    """What this repo says the builder's seat runs with: its profile, and the server defaults that profile names. It is
+    recorded and not part of the builder's hash, so an unrelated change does not block CI. It says nothing about the
+    model's weights, or about a server that was not restarted since."""
+    import yaml
+
+    profile = yaml.safe_load((REPO / "config" / "llm_profiles.yaml").read_text(encoding="utf-8"))["profiles"][BUILDER_PROFILE]
+    said = {k: v for k, v in profile.items() if k not in ("display_name", "notes")}
+    return hashlib.sha256(json.dumps(said, sort_keys=True).encode("utf-8") + (REPO / profile["strata"]["defaults"]).read_bytes()).hexdigest()
 
 
 def refuse_other_seat(seat: dict[str, Optional[str]]) -> None:
@@ -152,7 +165,7 @@ def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, seat: Opti
         run_id = f"{part}-{now():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"
         gold.record("started", run_id=run_id, part=part, set_id=allowed["set_id"], builder_sha=sha,
                     scorer_sha=scorer_sha(), prompt_sha=prompt_sha(), prompt_version=prompt_version(), stories=ids,
-                    tuning_run=tuning_run)
+                    tuning_run=tuning_run, seat_config_sha=seat_config_sha())
     ask = _only(ask, is_builder_model, "the builder is the distiller's model, and this was another one")
     for story_id in ids:
         story = inputs.load(story_id)
@@ -168,7 +181,9 @@ def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, seat: Opti
                 "conversations": [{"conversation_id": c.conversation_id, "outcome": c.outcome, "dropped": dict(c.dropped),
                                    "raw": c.raw, "models": c.models, "longest_prompt": c.longest_prompt,
                                    "longest_answer": c.longest_answer, "outside_offered": c.outside_offered,
-                                   "outside_joined": c.outside_joined, "outside_linked": dict(c.outside_linked), "outside_cited": c.outside_cited} for c in built.conversations]}, indent=1))
+                                   "outside_joined": c.outside_joined, "outside_linked": dict(c.outside_linked), "outside_cited": c.outside_cited,
+                                   "with_outside": c.with_outside and c.with_outside.model_dump(mode="json"), "outside_details": c.outside_details,
+                                   "outside_link_ids": c.outside_link_ids} for c in built.conversations]}, indent=1))
             say(f"{story_id} run {n} of {RUNS_PER_STORY}: {'failed' if built.failed else 'done'}")
     result = score_saved(inputs, gold, run_id)
     gold.record("finished", run_id=run_id, scorer_sha=scorer_sha(), **{k: result[k] for k in TOTALS})
@@ -190,7 +205,7 @@ def other_stories(inputs: InputStore, gold: GoldStore, tuning_run: str) -> list[
 # What the record keeps of a result, and all that ``public_report`` gives away: counts, shares and model names.
 TOTALS = ("verdict", "models", "seats", "rows", "shares", "by_story", "stories", "runs_each", "judgements", "pronouns_decided_by",
           "answers_cut_off", "longest_prompt_tokens", "longest_answer_tokens", "answer_limit_tokens", "drafted_by",
-          "outside_events_offered", "outside_events_joined_worst", "sentences_from_another_story_worst", "times_that_differ_worst", "left_out_details_kept_worst", "her_first_grouping_against_her_corrections",
+          "outside_events_offered", "outside_events_joined_worst", "sentences_from_another_story_worst", "links_to_another_story_worst", "times_that_differ_worst", "left_out_details_kept_worst", "her_first_grouping_against_her_corrections",
           "drafts_against_her_corrections", "scorer_changed_since_the_run_began")
 
 
@@ -203,7 +218,7 @@ def public_report(gold: GoldStore, part: Part) -> dict[str, Any]:
         raise Refused(f"No {part.replace('_', '-')} run has finished yet, so there is nothing to report.")
     start = _started(gold, last["run_id"])
     return {"run_id": last["run_id"], "part": start["part"], "set_id": start["set_id"], "started_at": start["at"], "result_at": last["at"],
-            **{k: start[k] for k in ("builder_sha", "prompt_sha", "prompt_version")}, "scorer_sha": last["scorer_sha"],
+            **{k: start[k] for k in ("builder_sha", "seat_config_sha", "prompt_sha", "prompt_version")}, "scorer_sha": last["scorer_sha"],
             **{k: last[k] for k in TOTALS}, "models": [_model_name(m) for m in last["models"]], "record_line_before_this_result": last["after"],
             "about_the_drafts": DRAFTS_SHARE_A_FAMILY,
             "held_out_runs_so_far": [r["verdict"] or "UNFINISHED" for r in held_out_outcomes(ledger)]}
@@ -253,7 +268,12 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
             built = EventGraphV1.model_validate(saved["graph"])
             chats = saved["conversations"]
             offered += sum(c["outside_offered"] for c in chats)
+            for c in chats:
+                if c["with_outside"] and recount_outside(EventGraphV1.model_validate(c["with_outside"]), c["outside_details"], c["outside_link_ids"]) != (
+                        c["outside_joined"], c["outside_cited"], sum(c["outside_linked"].values())):
+                    raise Refused(f"{story_id}: two counts of what was taken from other stories disagree. That is a fault in the test, so there is no result.")
             runs.append(score_run(story, built, corrected.graph, failed=saved["failed"], judgements=judgements,
+                                  outside_offered=sum(c["outside_offered"] for c in chats),
                                   outside_joined=sum(c["outside_joined"] for c in chats),
                                   outside_cited=sum(c["outside_cited"] for c in chats),
                                   outside_linked=sum((Counter(c["outside_linked"]) for c in chats), Counter())))

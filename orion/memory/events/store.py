@@ -27,7 +27,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Literal, Optional, Sequence, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from orion.schemas.memory_event import EventGraphV1, StoryConversationV1, StoryInputV1, StoryThingV1
 
@@ -165,7 +165,13 @@ class GoldStore:
 
     def _load(self, folder: str, story_id: str, model: Any) -> Any:
         path = self._path(folder, story_id)
-        return model.model_validate_json(path.read_text(encoding="utf-8")) if path.exists() else None
+        if not path.exists():
+            return None
+        try:
+            return model.model_validate_json(path.read_text(encoding="utf-8"))
+        except ValidationError as exc:   # the field names only: the rest of the message can quote the story
+            fields = sorted({str(x["loc"][0]) if x["loc"] else "the whole file" for x in exc.errors()})
+            raise Refused(f"{folder}/{path.name} does not fit this version of the test. Wrong or missing: {', '.join(fields)}.") from None
 
     def _save(self, folder: str, story_id: str, record: BaseModel) -> None:
         write_private(self._path(folder, story_id), record.model_dump_json(indent=1))

@@ -222,8 +222,8 @@ def judgement_items(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1
 
 
 def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, failed: bool = False,
-              judgements: Mapping[str, bool] = {}, tz_name: str = DEFAULT_TZ, outside_joined: int = 0, outside_cited: int = 0,
-              outside_linked: Mapping[str, int] = {}) -> RunScore:
+              judgements: Mapping[str, bool] = {}, tz_name: str = DEFAULT_TZ, outside_offered: int = 0, outside_joined: int = 0,
+              outside_cited: int = 0, outside_linked: Mapping[str, int] = {}) -> RunScore:
     """``judgements`` maps an item key to True when a person said it is a problem. ``outside_*`` count what the build
     joined or linked to events of other stories, which are no longer in ``built``."""
     details = [d.ref for d in story.details]
@@ -288,9 +288,19 @@ def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, f
                "led_to": correct.get("led_to", Rate()), "found": Rate(len(wanted & hit), len(wanted))},
         to_judge=[i for i in items if i.key not in judgements],
         # Reported, never part of the verdict: Juniper decided so for times and left-out details (issue #5796).
-        info={"outside_events_joined": outside_joined, "sentences_from_another_story": outside_cited, "left_out_details_kept": len(set(built.event_of()) & set(gold.not_in_event)), "times_that_differ": sum(
+        info={"outside_events_offered": outside_offered, "links_to_another_story": sum(outside_linked.values()), "outside_events_joined": outside_joined, "sentences_from_another_story": outside_cited, "left_out_details_kept": len(set(built.event_of()) & set(gold.not_in_event)), "times_that_differ": sum(
             1 for k in built.links if k.relation == "part_of" and k.happened_at and k.from_ref in gold_time
             and gold_time[k.from_ref].happened_at != k.happened_at), **{f"pronouns_{b}": pronouns[b] for b in PRONOUN_BASES}})
+
+
+def recount_outside(before: EventGraphV1, details: Mapping[str, Sequence[str]], link_ids: Sequence[str]) -> tuple[int, int, int]:
+    """(events of other stories joined, sentences that rest on one, other links to one), from the graph as it was before
+    those events were taken out. The builder's code counts them too. Two counts that disagree mean a fault in the test."""
+    joined = {k.to_ref for k in before.links if k.relation == "part_of" and k.to_ref in details}
+    theirs = (set(details) | {d for refs in details.values() for d in refs}) - joined   # a link to a joined one is part of the join
+    drawn = {k.link_id for k in before.links if {k.from_ref, k.to_ref} & theirs} - set(link_ids)
+    cited = sum(bool(set(s.links) & (drawn | set(link_ids))) for e in before.events if e.event_id not in details for s in e.account)
+    return len(joined), cited, len(drawn)
 
 
 def baseline_graph(story: StoryInputV1) -> EventGraphV1:
@@ -324,7 +334,8 @@ def _worst(runs_of: Sequence[Sequence[Rate]]) -> Rate:
 def _one_story(n: int, s: StoryRuns) -> dict[str, Any]:
     """Where a failure came from: one story's worst counts and shares, under a number and nothing else."""
     worst = {row: _worst([[r.rates[row] for r in s.runs]]) for row in RATE_ROWS}
-    return {"story": n, "builds_that_failed": sum(r.failed for r in s.runs), **{row: max(r.counts[row] for r in s.runs) for row in COUNT_ROWS},
+    return {"story": n, "outside_events_offered": sum(r.info.get("outside_events_offered", 0) for r in s.runs),   # 0: it had nothing to refuse
+            "builds_that_failed": sum(r.failed for r in s.runs), **{row: max(r.counts[row] for r in s.runs) for row in COUNT_ROWS},
             "shares": {k: {"good": r.good, "of": r.of} for k, r in worst.items()}}
 
 
@@ -366,7 +377,7 @@ def verdict(stories: Sequence[StoryRuns], *, runs_needed: int = RUNS_PER_STORY,
             # Titles and account sentences over every run, by what decided their pronouns.
             "pronouns_decided_by": {b: sum(r.info.get(f"pronouns_{b}", 0) for s in stories for r in s.runs) for b in PRONOUN_BASES},
             **{f"{name}_worst": sum(max(r.info.get(name, 0) for r in s.runs) for s in stories)
-               for name in ("times_that_differ", "left_out_details_kept", "outside_events_joined", "sentences_from_another_story")}}
+               for name in ("times_that_differ", "left_out_details_kept", "outside_events_joined", "sentences_from_another_story", "links_to_another_story")}}
 
 
 def grouping_difference(blank: Mapping[str, Optional[str]], corrected: EventGraphV1) -> dict[str, Any]:

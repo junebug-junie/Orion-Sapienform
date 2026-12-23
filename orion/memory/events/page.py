@@ -372,12 +372,29 @@ class Page:
             body.append("<p>The builder passed. Six new stories are only needed if it is changed.</p>")
         body.append(f"<p>Before they can be locked:</p>{listed(problems)}" if problems else
                     f'<form method="post" action="{self.base}/lock"><p>Everything is ready. After this the six held-out stories cannot be changed. '
-                    'Check first that no tuning story is about the same event as a held-out one. The builder is shown events from the tuning stories, and joining one counts as a mistake.</p>'
+                    'Check first that no tuning story is about the same event as a held-out one. The builder is shown events from the tuning stories, and joining one counts as a mistake. The same goes for two tuning stories.</p>'
+                    f'{self._could_be_the_same()}'
                     '<button class="main">Lock them</button></form>')
         results = [x for x in ledger if x["what"] in ("finished", "judged")]
         if results:
             body.append("<h2>Last result</h2>" + self._result(results[-1]))
         return self._frame("Event stories", "".join(body))
+
+    def _could_be_the_same(self) -> str:
+        """Tuning stories next to every story that is offered their events, when both are about the same person or place."""
+        about, plans = {}, [p for p in self.gold.plans() if not self.gold.is_locked(p.story_id)]
+        for p in plans:
+            story = self.inputs.load(p.story_id)
+            used = {r for d in story.details for r in d.things}
+            about[p.story_id] = {t.ref: t.name for t in story.things if t.ref in used and t.role not in ("juniper", "orion")}
+        pairs = []
+        for i, a in enumerate(plans):
+            for b in plans[i + 1:]:
+                if "tuning" in (a.part, b.part) and (both := about[a.story_id].keys() & about[b.story_id].keys()):
+                    pairs.append(f"{a.story_id} and {b.story_id}: {', '.join(sorted(about[a.story_id][r] for r in both))}")
+        if not pairs:
+            return "<p>No two of them share a person or a place. They could still be about the same event.</p>"
+        return f"<p>Look at these first. They share a person or a place:</p>{listed(pairs)}"
 
     def _result(self, r: dict[str, Any]) -> str:
         def show(v: Any) -> str:

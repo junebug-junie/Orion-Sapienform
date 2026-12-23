@@ -70,7 +70,7 @@ None.
 ## Tests run
 
 ```text
-pytest orion/memory/events      281 passed, 1 skipped (needs a test database)
+pytest orion/memory/events      PENDING
 pytest orion/memory             3766 passed, 56 skipped
 ```
 

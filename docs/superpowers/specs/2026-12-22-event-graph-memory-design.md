@@ -422,7 +422,7 @@ Finding every link matters less than inventing none, so the found rate is lower 
 
 ### Shadow period
 
-Fourteen days live, writing the new tables, read by nothing that talks to Juniper. Then Juniper and Orion each look at 20 events, or all of them if there are fewer. Any blended pair of events stops the rollout. It also reports GPU time per conversation, how often `failed` happened, and how many conversations got `none`.
+Fourteen days live, writing the new tables, read by nothing that talks to Juniper. Then Juniper and Orion each look at 20 events, or all of them if there are fewer. Any blended pair of events stops the rollout. It also reports GPU time per conversation, how often `failed` happened, and how many conversations got `none`. The test offers a chat at most 3 events from other stories, and live it can be offered 8 from other conversations. So the report also counts, over every conversation and not only the 20 that are read: how many events from other conversations were offered, how many were joined, and how many got another link. A join is not wrong by itself here, so the 20 events that are read start with joined ones. Before the shadow starts, `seat_config_sha` in the report that passed is compared with the one of that day.
 
 ### Metric gate
 

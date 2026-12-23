@@ -71,6 +71,9 @@ class ConversationBuild:
     outside_joined: int = 0    # and how many of those it put something of this chat into
     outside_linked: Counter = field(default_factory=Counter)   # other links to them, by relation
     outside_cited: int = 0     # sentences about this chat that rest on a link from, or to, another story
+    with_outside: Optional[EventGraphV1] = None   # the graph before those events were taken out, so the scorer can count again
+    outside_details: dict[str, list[str]] = field(default_factory=dict)   # each event of another story it was shown -> its details
+    outside_link_ids: list[str] = field(default_factory=list)             # and the links it was shown with them
 
 
 @dataclass
@@ -231,6 +234,8 @@ def set_outside_apart(built: ConversationBuild, conversation: StoryConversationV
     joined = [e for e in sorted(theirs) if graph.members(e)]
     new_id = {e: event_id_for(conversation.conversation_id, graph.members(e), "outside") for e in joined}
     built.outside_offered, built.outside_joined = len(outside), len(joined)
+    built.with_outside, built.outside_link_ids = graph, sorted(shown)
+    built.outside_details = {c.event.event_id: [d.ref for d in c.details] for c in outside}
     links = []
     for k in graph.links:
         ends = {end: new_id.get(getattr(k, end), getattr(k, end)) for end in ("from_ref", "to_ref")}

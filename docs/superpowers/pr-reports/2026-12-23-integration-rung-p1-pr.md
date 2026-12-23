@@ -87,6 +87,9 @@ None.
 ```text
 integration, demon and demon network files: 120 passed in 73.98s (0:01:13)
 heartbeat seat rollup (it uses demon.py): 39 passed in 14.46s
+the 40 static gate test commands from orion-static-gates.yml, run locally: all pass
+
+CI: test_missed_turns_pg failed once. It fails between midnight and 2 AM Denver (issue #5423, fixed by open PR #5760).
 ```
 
 17 deliberate breaks were tried on copies of the code. All 17 now fail a test. The review had found 15 that got past the first tests.

@@ -35,7 +35,7 @@ def test_nothing_to_say_is_silence_and_github_is_not_asked():
 
 def test_a_reply_no_letter_showed_is_named():
     said = _hook().text((2, "2027-01-03", "", False), _never_asked)
-    assert said.startswith("2 of Orion's replies (oldest stored 2027-01-03 UTC) were never shown")
+    assert said.startswith("2 of Orion's replies (oldest stored 2027-01-03 UTC) are not marked as shown")
 
 
 def test_the_first_win_reply_asks_for_the_live_proof_until_the_issue_is_closed():
@@ -45,13 +45,31 @@ def test_the_first_win_reply_asks_for_the_live_proof_until_the_issue_is_closed()
     assert hook.text((0, "", "2027-01-03", True), lambda: False) == ""
 
 
-def test_a_read_that_failed_is_not_silence(monkeypatch):
-    hook = _hook()
-    monkeypatch.setenv("ORION_MIGRATION_APPLY_PSQL", "x")   # the database counts as running on this host
-    monkeypatch.syspath_prepend(str(ROOT / "scripts"))
-    import check_orion_readonly_blind_live as gate
+def _docker(monkeypatch, tmp_path, script: str):
+    fake = tmp_path / "docker"
+    fake.write_text("#!/bin/sh\n" + script)
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
 
-    monkeypatch.setattr(gate, "_psql", lambda *_a, **_k: 1 / 0)
+
+@pytest.mark.parametrize("script, silent", [
+    ('echo "Error response from daemon: No such container: x" >&2; exit 1', True),   # a host without the database
+    ('echo "Cannot connect to the Docker daemon" >&2; exit 1', False),
+    ('[ "$1" = container ] && { echo false; exit 0; }; echo "container is not running" >&2; exit 1', False),
+])
+def test_only_a_host_without_the_database_is_silent(monkeypatch, tmp_path, script, silent):
+    hook = _hook()
+    _docker(monkeypatch, tmp_path, script)
+    assert hook.session_text() == ("" if silent else hook.READ_FAILED)
+
+
+def test_a_docker_that_hangs_is_not_silence(monkeypatch):
+    hook = _hook()
+
+    def hang(cmd, **kwargs):
+        raise hook.subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+
+    monkeypatch.setattr(hook.subprocess, "run", hang)
     assert hook.session_text() == hook.READ_FAILED
 
 
@@ -79,7 +97,7 @@ def test_the_query_on_a_real_postgres():
             ("waiting", None, 3.9, None),               # a letter may still show it
             ("shown", None, 6, "2027-01-01"),
             ("lost", None, 5, None),
-            ("long-ago", None, 31, None),               # no longer named
+            ("long-ago", None, 12, None),               # no longer named
             ("not-a-win", "attentionXwin:1", 1, None),  # the underscore is not a wildcard
         ):
             conn.execute("INSERT INTO orion_letter_input (correlation_id, source, ref, about_ref, reply_text, stored_at, "

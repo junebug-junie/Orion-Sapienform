@@ -33,7 +33,7 @@ The design is `docs/superpowers/specs/2026-12-20-carry-what-woke-me-design.md`. 
 
 ## Summary
 
-- **New database rights, granted by the pull that brings this in** (since PR #5778, a merge is the yes for these): orion-hub may read `attention_win_offered` and read and insert into `orion_letter_input`. orion-durable-runs may read `orion_letter_input` and update its one column `used_by_letter_date`. Orion's own read access is not among them and needs its own yes.
+- **New database rights, granted by the pull that brings this in** (since PR #5778, a merge is the yes for these): orion-hub may read and insert into `orion_letter_input`. orion-durable-runs may read `orion_letter_input` and update its one column `used_by_letter_date`. Not granted by the pull: orion-hub's right to read the new view `attention_win_offered` (step 1 under "Restart required" makes the view and gives it), and Orion's own read access, which needs its own yes.
 - New adapter for `attention_win:<win id>` concerns, and a one-at-a-time rule in Prime.
 - Hub reads the win through a view that holds offered wins only, and stores the reply once in the new table `orion_letter_input`.
 - The daily letter's turn shows unused replies. The letter's own transaction marks exactly the ones it was shown.
@@ -254,13 +254,13 @@ Tests after this change: `test_intention_order.py` 67, grants test with orion/or
 Two questions.
 
 - Question 1: the count of 15 was the newest 15 harness turns, not all of them, and it counted turns, not runs or acts. The line under the second review is corrected. A newer carry (concern 4ae6ca2940326308, 2026-12-23 08:22Z) shows the guard working on a real gap: 325 of its 328 steps are stored, because orion-sql-writer restarted at 08:15:54Z in the middle of it. Its count would be stored as "not known".
-- Question 2: nothing would have noticed either case. `scripts/hooks/session_start_letter_inputs.py` now runs at the start of every coding session on the database host. It names replies that no letter showed and that no letter can show any more, and it names issue #5782 once the first reply about a win is stored, until that issue is closed.
+- Question 2: nothing would have noticed either case. `scripts/hooks/session_start_letter_inputs.py` now runs at the start of every coding session on the database host. It names, for about a week, replies that are not marked as shown in a letter and are too old for the next one, and it names issue #5782 once the first reply about a win is stored, until that issue is closed.
   - Evidence: run as the hook runs (system Python, real psql) on a throwaway Postgres 15 with one such row, both lines came out. On the live host it says nothing, because the table is not there yet.
   - It tells whoever opens the next coding session. It does not message Orion or Juniper.
 
 The merge with main also needed a real change. PR #5778 made a pull grant what a service lacks, but only whole-table rights. The one-column UPDATE here would have failed the pull's grant step if step 1 was missed. `scripts/apply_service_grants.py` now grants it, that column only.
 
-Tests after this change, on Postgres 15: 123 passed (grants, letter-input check, pull grants, role gate, role files, table writers, drift), then 16 passed after the hook was changed to use psql. The full suites are left to CI.
+Tests after this change, on Postgres 15: 123 passed (grants, letter-input check, pull grants, role gate, role files, table writers, drift), then 387 passed and 1 skipped in the pull and deploy tests. A separate review found four small faults: the check was silent when docker failed, it repeated for too long, and two lines here were wrong. All are fixed, and the hook and grants tests pass again (15). The full suites are left to CI.
 
 ## Open pull requests that touch the same files
 
@@ -273,12 +273,12 @@ The Hub role file is generated. If it conflicts, render it again from the merged
 
 ## Restart required
 
-Each step waits for its own yes. Nothing here has run. Run step 1 from this branch's worktree: the primary checkout does not have the files until the pull.
+Each step waits for its own yes. Nothing here has run. Run step 1 after the merge and before the pull, from this branch's worktree: the primary checkout does not have the files yet, and the script for Orion's read grant refuses a file that is not on main.
 
 Step 1 is still needed now that a pull grants by itself (PR #5778). The pull can make the table and give the rights on it, but it does not make a view, so without step 1 orion-hub would be refused.
 
 ```bash
-# 1. BEFORE the pull: table, then view and grants, then Orion's read grant. Without the grants the pull refuses durable-runs and Hub.
+# 1. BEFORE the pull: table, then view and grants, then Orion's read grant. Without the view the pull refuses Hub.
 docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < services/orion-sql-db/manual_migration_orion_letter_input_v1.sql
 docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-22_grant_services_attention_win_carry.sql
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-22_grant_orion_readonly_orion_letter_input.sql

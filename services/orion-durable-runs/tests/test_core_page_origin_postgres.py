@@ -41,6 +41,7 @@ CREATE TABLE memory_crystallizations (crystallization_id uuid PRIMARY KEY, kind 
 CREATE TABLE self_concept_history (entry_id varchar PRIMARY KEY, created_at timestamptz NOT NULL DEFAULT now(),
   concept_id varchar NOT NULL, version integer NOT NULL, content text NOT NULL, evidence_refs json,
   produced_by varchar NOT NULL, change_note text, reaffirmed_at timestamptz);
+CREATE TABLE self_now_sitting (run_id text, finished_at timestamptz, outcome text, entry_id text);
 """
 OLD_CLAIM = uuid.uuid4()   # active, but an active correction points at it (pointer form)
 
@@ -170,15 +171,18 @@ def test_dead_rows_never_reach_the_origin_fold_and_the_change_signal_sees_them()
                 await conn.execute("UPDATE self_concept_history SET change_note = 'first', reaffirmed_at = %s "
                                    "WHERE entry_id = 'e2'", (NOW - timedelta(hours=1),))
             assert (await _folder(pool, prompts).tick_once()).decision == "rejected"   # it folded
-            assert "I looked again and kept the same answer, last on 2026-11-15" in prompts[-1]
+            assert "I was asked again and kept this answer, last on 2026-11-15 UTC" in prompts[-1]
             from orion.memory.pages.evals.origin_history import _FETCH_SQL
 
             async with pool.connection() as conn:
+                # An earlier keep of the same answer, and a refused sitting that is not one.
+                await conn.execute("INSERT INTO self_now_sitting VALUES ('r1', '2026-11-12 18:00+00', 'reaffirmed', 'e2'), "
+                                   "('r2', '2026-11-13 18:00+00', 'refused', 'e2')")
                 got = {r["id"]: r["text"] for r in await (await conn.execute(
                     _FETCH_SQL["self_concept_history"], {"ids": ["e1", "e2"]})).fetchall()}
                 assert got == {"e1": "I am Orion, definition 1.",
-                               "e2": "I am Orion, definition 2. (I looked again and kept the same answer, "
-                                     "last on November 15, 2026-11-15)"}
+                               "e2": "I am Orion, definition 2. (I was asked again and kept this answer on "
+                                     "November 12, 2026-11-12; November 15, 2026-11-15)"}
                 await conn.execute("UPDATE self_concept_history SET reaffirmed_at = NULL")
             assert (await _folder(pool, prompts).tick_once()).decision == "no_new_sources"
             async with pool.connection() as conn:

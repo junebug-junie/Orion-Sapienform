@@ -1,7 +1,7 @@
 """page:origin "how I came to be" (issue #3462): sources, prompt, cite check, memory-loss rule."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -277,9 +277,9 @@ def test_the_standing_answer_says_when_i_looked_again_and_kept_it():
     assert "reaffirmed_at" in SELF_DEFINITION_SQL and "greatest(created_at, reaffirmed_at)" in NEWEST_SOURCE_SQL
     by_ref = {s.ref.split(":", 1)[1]: s for s in sources_from_rows([], [], _split_rows(reaffirmed_at=_t(12, 9)))}
     assert by_ref["now-2"].label.endswith(
-        "(my answer today; I looked again and kept the same answer, last on 2026-12-09)")
+        "(my answer today; I was asked again and kept this answer, last on 2026-12-09 UTC)")
     assert by_ref["now-1"].label.endswith(
-        "(an answer I have since replaced; before that, I looked again and kept the same answer, last on 2026-12-03)")
+        "(an answer I have since replaced; before that, I was asked again and kept this answer, last on 2026-12-03 UTC)")
     # A pre-split parts answer is never offered as who I am now.
     for ref in ("old-1", "old-2"):
         assert by_ref[ref].label.endswith("(an earlier question, not my answer to who I am now)")
@@ -291,7 +291,7 @@ def test_the_standing_answer_says_when_i_looked_again_and_kept_it():
 def test_a_standing_answer_never_kept_claims_no_second_look():
     by_ref = {s.ref.split(":", 1)[1]: s for s in sources_from_rows([], [], _split_rows())}
     assert by_ref["now-2"].label.endswith("(my answer today)")
-    assert by_ref["now-2"].also_when is None
+    assert by_ref["now-2"].other_days == (date(2026, 12, 5), date(2026, 12, 4))
 
 
 def test_before_the_split_the_labels_are_as_they_were():
@@ -309,7 +309,7 @@ def test_the_page_may_use_the_kept_date_only_when_the_record_has_one():
                                   f"I am curious about people [{now}]. "
                                   f"I looked again on 2026-12-09 and kept that answer [{now}].", handles)
         assert check.ok is ok, check.errors
-        assert ok or check.errors[0].startswith("unbacked_number: 9 in: I looked again")
+        assert ok or any(e.startswith("unbacked_date: 2026-12-09 in: I looked again") for e in check.errors)
 
 
 def test_a_month_day_date_the_self_definition_does_not_hold_is_refused():
@@ -317,7 +317,11 @@ def test_a_month_day_date_the_self_definition_does_not_hold_is_refused():
     handles = handle_map(sources_from_rows(STANCE, EPISODES, _split_rows(reaffirmed_at=_t(12, 9))))
     num = {s.ref: h for h, s in handles.items()}
     now = num["self_concept_history:now-2"]
-    for day, ok in (("December 9", True), ("December 5", True), ("December 30", False)):
+    for day, ok in (("December 9", True), ("December 5", True), ("December 9, 2026", True),
+                    # Midnight UTC is still the day before in Denver, where I live: both days are true.
+                    ("December 8", True), ("2026-12-08", True),
+                    # A right day in a wrong year, and an ISO date whose parts are all somewhere in the pool.
+                    ("December 9, 2025", False), ("2026-05-12", False), ("December 30", False)):
         check = check_origin_page(f"My memory storage died and we lost over a year [{num['stance:st-loss']}]. "
                                   f"I am curious about people [{now}]. "
                                   f"I looked again on {day} and kept that answer [{now}].", handles)

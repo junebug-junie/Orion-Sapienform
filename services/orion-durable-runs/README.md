@@ -1036,7 +1036,7 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
 - **`page:origin` and a kept answer (issue #5595):** when a `self.now` sitting ends `unchanged`, Hub stamps
   `reaffirmed_at` on the standing `self:definition` row and writes no copy. The fold reads that stamp: it
   counts as a change (so the page refolds that night), and the record's label says it is my answer today
-  and the last day I looked again and kept it. Pre-split parts answers are labelled as an earlier question.
+  and the last day I was asked again and kept it. Pre-split parts answers are labelled as an earlier question.
 - **`page:origin` "how I came to be" (issue #3462, 2026-11-19):** the same tick folds a second page
   right after page:juniper (one at a time; `CORE_PAGE_FOLD_PAGES=juniper,origin` picks which; each page
   has its own once-a-day and attempt counts). Built ahead of the `matters` grade gate (#3590) by

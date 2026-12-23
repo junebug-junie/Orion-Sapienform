@@ -131,6 +131,14 @@ def cite_mix(refs: Iterable[str]) -> dict[str, int]:
                                                                     EPISODE_MEMORY_KIND))}
 
 
+def _both_days(when: Any) -> tuple[date, ...]:
+    """A record's UTC and Denver day, as the live fold allows for a self-definition."""
+    if not isinstance(when, datetime):
+        return ()
+    when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+    return tuple(when.astimezone(zone).date() for zone in (timezone.utc, ZONE))
+
+
 def record_days(when: datetime | date) -> set[tuple[int, int]]:
     """(month, day) of a record in UTC and in Denver: an evening message in Denver is next day in UTC."""
     if isinstance(when, datetime):
@@ -220,7 +228,7 @@ def score_version(content: str, records: Mapping[str, str],
     record_dates = record_dates or {}
     text, handle_to_ref = stored_to_handles(content)
     handles = {h: PageSource(ref=r, kind=ref_kind(r), text=records.get(r, ""), label="",
-                             when=_as_date(record_dates.get(r)))
+                             when=_as_date(record_dates.get(r)), other_days=_both_days(record_dates.get(r)))
                for h, r in handle_to_ref.items()}
     check = check_origin_page(text, handles)
     loss_refs = memory_loss_refs(handles.values())
@@ -349,13 +357,16 @@ _FETCH_SQL = {
                  "WHERE crystallization_id::text = ANY(%(ids)s)",
     EPISODE_MEMORY_KIND: "SELECT memory_id::text AS id, statement AS text, coalesce(occurred_at, created_at) AS at FROM episode_memory "
                          "WHERE memory_id::text = ANY(%(ids)s)",
-    # The day a standing self-definition was looked at again and kept is part of the record the fold was
-    # shown (origin.py::_definition_label), so a page sentence that uses it is backed (issue #5595).
-    # Limit: the stamp is overwritten in place, so an older page that named an earlier kept day counts it as unbacked.
-    SELF_CONCEPT_KIND: "SELECT entry_id::text AS id, content || coalesce(' (I looked again and kept the same answer, "
-                       "last on ' || to_char(reaffirmed_at AT TIME ZONE 'UTC', 'FMMonth FMDD, YYYY-MM-DD') || ')', '') "
-                       "AS text, created_at AS at FROM self_concept_history "
-                       "WHERE entry_id::text = ANY(%(ids)s)",
+    # Every day a standing self-definition was asked about again and kept is part of what a fold was shown
+    # (origin.py::_definition_label), so a page sentence that names one is backed (issue #5595). The row
+    # holds only the last keep; self_now_sitting holds each one, so an older page is not graded wrong.
+    SELF_CONCEPT_KIND: "SELECT h.entry_id::text AS id, h.content || coalesce(' (I was asked again and kept this answer on ' || "
+                       "(SELECT string_agg(DISTINCT to_char(k.at AT TIME ZONE z.name, 'FMMonth FMDD, YYYY-MM-DD'), '; ') "
+                       "FROM (SELECT h.reaffirmed_at UNION ALL SELECT s.finished_at FROM self_now_sitting s "
+                       "WHERE s.entry_id = h.entry_id AND s.outcome = 'reaffirmed') AS k(at), "
+                       "unnest(ARRAY['UTC', 'America/Denver']) AS z(name) WHERE k.at IS NOT NULL) || ')', '') AS text, "
+                       "h.created_at AS at FROM self_concept_history h "
+                       "WHERE h.entry_id::text = ANY(%(ids)s)",
 }
 _VERSIONS_SQL = ("SELECT version, created_at, content, evidence_refs FROM self_concept_history "
                  "WHERE concept_id = %(cid)s ORDER BY version, created_at")

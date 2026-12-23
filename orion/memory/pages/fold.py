@@ -95,9 +95,10 @@ class PageSource:
     # these holds is pinned as hers by the flattening guard (guard.py): a quote of Orion's stays unpinned.
     # Episode memories get theirs from verified chat_prompt evidence (guard_sql.with_prompt_quotes).
     juniper_words: tuple[str, ...] = ()
-    # A second date the record holds and the label names: the day a standing self-definition was looked
-    # at again and kept (``reaffirmed_at``, issue #5595). A sentence that cites the record may use it.
-    also_when: date | None = None
+    # Other days that are true of this record: the day a standing self-definition was asked about again
+    # and kept (``reaffirmed_at``, issue #5595), and the Denver day where it differs from the UTC one. A
+    # sentence that cites the record may use them.
+    other_days: tuple[date, ...] = ()
 
 
 @dataclass
@@ -279,14 +280,29 @@ def unbacked_numbers(sentence: str, cited_texts: Sequence[str]) -> list[str]:
     return [n for n in sentence_numbers(sentence) if n not in pool]
 
 
+_ISO_DATE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+_YEAR_AFTER = re.compile(r",?\s+(\d{4})\b")
+
+
+def _date_claims(text: str) -> list[tuple[str, int | None, int, int]]:
+    """Every "Month D", "Month D, YYYY" and "YYYY-MM-DD" in a text: (as written, year or None, month, day)."""
+    out: list[tuple[str, int | None, int, int]] = []
+    for m in DATE_MENTION.finditer(text):
+        year = _YEAR_AFTER.match(text, m.end())
+        out.append((text[m.start():year.end() if year else m.end()], int(year.group(1)) if year else None,
+                    _MONTHS.index(m.group(1).lower()) + 1, int(m.group(2))))
+    out.extend((m.group(0), int(m.group(1)), int(m.group(2)), int(m.group(3))) for m in _ISO_DATE.finditer(text))
+    return out
+
+
 def unbacked_dates(sentence: str, sources: Sequence[PageSource]) -> list[str]:
-    """The sentence's "Month D" dates that no cited record holds: not its day, not its second day
-    (``also_when``), not written the same way in its text. ``unbacked_numbers`` leaves these dates out."""
-    days = {(d.month, d.day) for s in sources for d in (s.when, s.also_when) if d}
-    texts = " ".join(s.text for s in sources)
-    days |= {(_MONTHS.index(m.group(1).lower()) + 1, int(m.group(2))) for m in DATE_MENTION.finditer(texts)}
-    return [f"{m.group(1)} {m.group(2)}" for m in DATE_MENTION.finditer(sentence)
-            if (_MONTHS.index(m.group(1).lower()) + 1, int(m.group(2))) not in days]
+    """The sentence's dates that no cited record holds: not its day, not one of its ``other_days``, not a
+    date in its text. A year counts when the sentence and the record both give one. The number check
+    reads an ISO date as three numbers and leaves "Month D" out, so neither is safe there alone."""
+    held = [(d.year, d.month, d.day) for s in sources for d in (s.when, *s.other_days) if d]
+    held += [claim[1:] for s in sources for claim in _date_claims(s.text)]
+    return [written for written, year, month, day in _date_claims(sentence)
+            if not any((month, day) == (m, d) and (year is None or y is None or year == y) for y, m, d in held)]
 
 
 def _clean(text: str) -> str:
@@ -387,7 +403,7 @@ def check_page(raw: str, handles: Mapping[str, PageSource], *, word_cap: int = W
                 errors.append(f"unresolvable_cite: {handle}")
                 continue
             cited_texts.append(_norm(src.text))
-            raw_texts.append(f"{src.text} {date_parts(src.when)} {date_parts(src.also_when)}")
+            raw_texts.append(" ".join([src.text, *map(date_parts, (src.when, *src.other_days))]))
             if src.ref not in refs:
                 refs.append(src.ref)
         if not cites:
@@ -469,7 +485,7 @@ def length_rule() -> str:
 
 
 _OVER_CAP = re.compile(r"^over_cap: (\d+) words > (\d+)$")
-_UNBACKED_NUMBER = re.compile(r"^unbacked_(?:number|date): ((?:[A-Z][a-z]+ )?\S+) in: ")
+_UNBACKED_NUMBER = re.compile(r"^unbacked_(?:number|date): (.+?) in: ")
 
 
 def retry_note(errors: Sequence[str], sentence_count: int = 0) -> str | None:

@@ -19,7 +19,7 @@ The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self
 
 - After Orion looks again and keeps their answer, the page is rewritten that night, and it can say they kept it, with the date.
 - Each stored self-description the page is built from now says what it is: Orion's answer today, an answer they have replaced, or an answer to the older "what am I made of" question. The older kind can no longer be read as who Orion is now.
-- The page is refused if it gives a "Month Day" date for a self-description that its record does not hold.
+- The page is refused if it gives a date for a self-description that its record does not hold. The UTC day and the Denver day both count as right.
 
 ## What this does not do
 
@@ -31,8 +31,8 @@ The evolving-self design (`docs/superpowers/specs/2026-12-17-orion-evolving-self
 
 - `SELF_DEFINITION_SQL` reads `reaffirmed_at`; `NEWEST_SOURCE_SQL` counts it as a change.
 - `_definition_label` states each version's standing. The standing row is the newest `self.now` row by `created_at`, the same rule as `orion/self_state/reader.py`.
-- `PageSource.also_when` carries the kept date, so the number check accepts it only from a record that holds it.
-- New `unbacked_dates` check for "Month D" dates in sentences that cite a self-definition, with a retry note.
+- `PageSource.other_days` carries the kept date and the Denver day of each, so a date passes only from a record it is true of.
+- New `unbacked_dates` check for "Month D", "Month D, YYYY" and "YYYY-MM-DD" dates in sentences that cite a self-definition, with a retry note.
 - The page history eval sees the kept date and each record's own date.
 
 ## Outcome moved
@@ -50,7 +50,7 @@ A kept answer is now visible to the page. Before, it changed nothing.
 ## Files changed
 
 - `orion/memory/pages/origin.py`: the SQL, the labels, the prompt rule and the date check
-- `orion/memory/pages/fold.py`: `also_when`, `unbacked_dates`, the retry note
+- `orion/memory/pages/fold.py`: `other_days`, `unbacked_dates`, the retry note
 - `orion/memory/pages/evals/origin_history.py`: the eval sees the same dates as the live check
 - `orion/memory/pages/tests/test_core_page_origin.py`, `services/orion-durable-runs/tests/test_core_page_origin_postgres.py`: tests
 - `services/orion-durable-runs/README.md`: how a kept answer reaches the page
@@ -98,7 +98,12 @@ Not run. No image or dependency change.
 - Finding: the eval's SQL had no test.
   - Fix: the Postgres test runs it on a stamped and an unstamped row.
 - Finding: the eval scores an old page against today's stamp.
-  - Not fixed: the stamp is overwritten in place. The limit is written next to the SQL.
+  - Fix: the eval now reads every keep from `self_now_sitting`.
+- Orion's review, first round:
+  - The label said "I looked again" for a sitting that may only have marked "still stands". It now says "I was asked again and kept this answer".
+  - ISO dates and years are now checked, not only "Month D".
+  - A sitting late in the Denver evening has two true days. Both pass, and the label says its date is UTC.
+  - The standing row is chosen by the shared reader's own test (`change_note` present).
 
 ## Restart required
 

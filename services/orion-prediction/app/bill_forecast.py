@@ -321,6 +321,22 @@ class BillForecast:
             n += self.store.settle_bill_bet(row["bet_id"], settlement(row, bill, now=now))
         return n
 
+    def regrade(self, bills: Sequence[EnergyBillActualV1], now: datetime) -> int:
+        """Grade settled bets again when the bill for their period now says something else (a corrected bill).
+        Compares the graded values, not times: a bet can settle after a correction was filed but before it
+        reached the table."""
+        n = 0
+        for row in self.store.bill_bet_rows(datetime(2000, 1, 1, tzinfo=timezone.utc)):
+            if row["settled_at"] is None:
+                continue
+            bill = match_bill(row["period_start"], bills_for_point(bills, row["usage_point_id"]))
+            if bill is None:
+                continue
+            fields = settlement(row, bill, now=now)
+            if any(fields[k] != row[k] for k in fields if k != "settled_at"):
+                n += self.store.regrade_bill_bet(row["bet_id"], fields, was_settled_at=row["settled_at"])
+        return n
+
     def tick(self, now: Optional[datetime] = None) -> dict:
         now = now or datetime.now(timezone.utc)
         intervals, bad_iv = _valid(EnergyUsageIntervalV1, self.store.energy_intervals(now - timedelta(days=HISTORY_DAYS)))
@@ -351,6 +367,10 @@ class BillForecast:
                 logger.info("bill_bet_placed bet_id=%s period=%s projected_kwh=%.0f range=%s..%s usd=%.2f",
                             row["bet_id"], row["period_start"], row["projected_kwh"], row["kwh_lo80"],
                             row["kwh_hi80"], row["projected_usd"])
+        # Before settling, so a bet settled in this tick is not looked at twice.
+        out["regraded"] = self.regrade(bills, now)
+        if out["regraded"]:
+            logger.info("bill_bets_regraded n=%d", out["regraded"])
         out["settled"] = self.settle(bills, now)
         if out["settled"]:
             logger.info("bill_bets_settled n=%d", out["settled"])
@@ -422,6 +442,13 @@ class MemoryBillStore:
     def settle_bill_bet(self, bet_id: str, fields: dict) -> int:
         row = self.bets.get(bet_id)
         if row is None or row["settled_at"] is not None:
+            return 0
+        row.update(fields)
+        return 1
+
+    def regrade_bill_bet(self, bet_id: str, fields: dict, *, was_settled_at: datetime) -> int:
+        row = self.bets.get(bet_id)
+        if row is None or row["settled_at"] != was_settled_at:
             return 0
         row.update(fields)
         return 1

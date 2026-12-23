@@ -15,7 +15,13 @@ The energy watcher (`docs/superpowers/specs/2026-09-26-orion-energy-watcher-desi
 
 ## Related tickets
 
-No ticket covers this. Juniper asked for it directly on 2026-12-22. Nearby and not changed here: RMP's meter hours may be stamped one or two hours late (issue #3301).
+Juniper asked for the upload directly on 2026-12-22. Nearby and not changed here: RMP's meter hours may be stamped one or two hours late (issue #3301).
+
+A guess that was already graded was never graded again when its bill was corrected. This fixes it. Fixes #5740
+
+Two bill files read in the same scan were told apart only by file order, and the page's 3-minute warning had no test. Fixes #5741
+
+Proving the upload on the running system is tracked separately (issue #5742). Orion's own read access waits on Juniper (issue #5738), and so does keeping the bill's text (issue #5739).
 
 ## What this changes
 
@@ -34,7 +40,8 @@ Juniper can upload a bill PDF on the Orion Energy tab, check the numbers it fill
 - `orion/energy/bill_text.py` reads a bill's text. Unclear values stay blank, and charge lines are returned only when they add up to the total.
 - Hub writes the JSON file orion-energy already reads. orion-energy stays the only publisher of a bill.
 - Hub's database login gets read access to `energy_bill_actual`.
-- orion-prediction ignores the old end date of a re-issued bill.
+- orion-prediction ignores the old end date of a re-issued bill, and grades settled guesses again when the bill changes (`bill_bets_regraded` in its log).
+- Hub refuses a save while a hand-dropped bill file is still waiting to be read.
 
 ## Outcome moved
 
@@ -79,9 +86,9 @@ Hub (routes, static page, compose mount, settings), `orion/energy`, orion-predic
 
 ```text
 orion/energy/tests + Hub bill routes + Hub tab wiring: 248 passed
-Hub Orion Energy browser smoke (Chromium): 2 passed
+Hub Orion Energy browser smoke (Chromium): 3 passed
 orion-energy-bills.test.js: 5 passed
-orion-prediction tests/test_bill_forecast.py: 20 passed
+orion-prediction tests/test_bill_forecast.py: 21 passed
 tests/test_sql_grant_scan.py: 99 passed
 ```
 

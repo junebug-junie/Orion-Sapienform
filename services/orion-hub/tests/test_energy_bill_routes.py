@@ -161,3 +161,13 @@ def test_a_bill_still_on_its_way_counts_as_on_file(client, tmp_path) -> None:
     fixed = {**NOVEMBER, "billing_period_end": "2026-11-17", "replace": True}
     assert client.post("/api/energy/bills", json=fixed).status_code == 200
     assert [p.name for p in tmp_path.iterdir()] == ["hub-bill-2026-10-19-to-2026-11-17.json"]
+
+
+def test_a_hand_dropped_file_still_waiting_blocks_the_save(client, tmp_path) -> None:
+    waiting = tmp_path / "bill-2026-11-19.json"
+    waiting.write_text("{}")
+    res = client.post("/api/energy/bills", json=NOVEMBER)
+    assert res.status_code == 409 and "Try again" in res.json()["detail"]
+    assert list(tmp_path.iterdir()) == [waiting]
+    waiting.unlink()
+    assert client.post("/api/energy/bills", json=NOVEMBER).status_code == 200

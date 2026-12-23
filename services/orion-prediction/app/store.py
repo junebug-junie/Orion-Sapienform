@@ -1062,6 +1062,12 @@ class PostgresStore:
         return len(self._all(f"UPDATE prediction_bill_forecast SET {sets} WHERE bet_id = %s AND settled_at IS NULL "
                              "RETURNING bet_id", [fields[c] for c in BILL_SETTLE_COLS] + [bet_id]))
 
+    def regrade_bill_bet(self, bet_id: str, fields: dict, *, was_settled_at: datetime) -> int:
+        """Overwrite one settled grade after a corrected bill; a no-op when someone else changed it first."""
+        sets = ", ".join(f"{c} = %s" for c in BILL_SETTLE_COLS)
+        return len(self._all(f"UPDATE prediction_bill_forecast SET {sets} WHERE bet_id = %s AND settled_at = %s "
+                             "RETURNING bet_id", [fields[c] for c in BILL_SETTLE_COLS] + [bet_id, was_settled_at]))
+
     def bill_bet_rows(self, since: datetime) -> list[dict]:
         return self._all(f"SELECT {', '.join(BILL_BET_COLS + BILL_SETTLE_COLS)} FROM prediction_bill_forecast "
                          "WHERE as_of >= %s ORDER BY as_of", (since,))

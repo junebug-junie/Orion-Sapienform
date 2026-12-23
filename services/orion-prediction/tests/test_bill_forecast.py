@@ -209,6 +209,30 @@ def test_lifecycle_daily_bets_settle_on_the_bill_and_grade_as_one_answer():
     assert rec["forecast.energy.bill_usd"].n_graded == 1
 
 
+def test_a_corrected_bill_grades_settled_bets_again_once():
+    feed = _rows(SEP1, NOV1 + timedelta(days=3))
+    store = B.MemoryBillStore()
+    bf = B.BillForecast(store, flat_test_tariff(), tz=UTC, cycle_start_day=1)
+    bf.replayed = True
+    now = OCT1 + timedelta(days=20, minutes=30)
+    store.intervals = [r for r in feed if r["retrieved_at"] <= now]
+    bf.tick(now)
+    wrong = _bill(date(2026, 10, 1), date(2026, 11, 1), 5.0)
+    store.bills = [wrong]
+    assert bf.tick(NOV1 + timedelta(days=4))["settled"] == 1
+    first = next(r for r in store.bill_bet_rows(SEP1) if r["settled_at"] is not None)
+    assert first["billed_kwh"] == 5.0 and first["kwh_in_80"] is False
+    # Same start, corrected end and kWh: a second row in energy_bill_actual. Filed before the first grade was
+    # written, so comparing times would miss it.
+    store.bills = [wrong, {**_bill(date(2026, 10, 1), date(2026, 10, 31), first["projected_kwh"]),
+                           "retrieved_at": wrong["retrieved_at"] + timedelta(seconds=1)}]
+    later = NOV1 + timedelta(days=5)
+    assert bf.tick(later)["regraded"] == 1
+    again = next(r for r in store.bill_bet_rows(SEP1) if r["bet_id"] == first["bet_id"])
+    assert again["bill_period_end"] == date(2026, 10, 31) and again["kwh_in_80"] is True and again["settled_at"] == later
+    assert bf.tick(later + timedelta(hours=1))["regraded"] == 0
+
+
 def test_a_second_meter_never_leaks_into_the_spread_or_the_replay():
     one = _rows(SEP1, OCT1 + timedelta(days=12))
     other = [{**r, "usage_point_id": "UP2", "energy_kwh": r["energy_kwh"] * (5 + (r["interval_start"].day % 4))}

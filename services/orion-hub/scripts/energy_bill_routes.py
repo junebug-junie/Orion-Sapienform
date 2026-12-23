@@ -215,6 +215,10 @@ async def api_energy_bill_save(bill: BillSubmit) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             logger.warning("Energy bills unavailable: %s", exc)
             raise HTTPException(503, "The bills on file could not be checked, so nothing was saved.") from exc
+        # A hand-dropped file read in the same scan gets the same stamp, and then only file order would say
+        # which bill is newer.
+        if any(not p.name.startswith("hub-bill-") for p in inbox.glob("*.json")):
+            raise HTTPException(409, "Another bill file is waiting to be read. Nothing was saved. Try again in a minute.")
         # The file's stamp drops fractions of a second, so the stored retrieved_at can read just before now.
         submitted_at = datetime.now(timezone.utc) - timedelta(seconds=1)
         _refuse_conflicts(bill, _with_landing(rows, submitted_at))

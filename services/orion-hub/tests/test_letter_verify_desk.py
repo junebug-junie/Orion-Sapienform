@@ -74,8 +74,8 @@ class CheckWorld(World):
         self.now, self.session, self.chat, self.out = NOW, SESSION, set(), Out(self)
         self.pull = {"merged_at": MERGED.isoformat(), "merge_commit_sha": "abc123", "title": "Fix the gate"}
         self.evidence, self.acts, self.commands = {}, {ACT}, []
-        self.ancestor, self.files, self.built, self.created, self.touched = 0, ["orion/x.py"], MERGED + 10 * M, MERGED + 10 * M, "orion-hub\n"
-        self.pulled, self.granted, self.docker_down = MERGED + 5 * M, None, False
+        self.ancestor, self.files, self.built, self.created, self.touched = 0, ["orion/x.py"], MERGED + 10 * M, MERGED + 10 * M, "orion-hub\tbuild\n"
+        self.pulled, self.granted, self.docker_down = MERGED + 5 * M, None, ()
         self.add("review", None, NOW - 5 * H, pr_url=URL)
 
     def add(self, verdict, attempt, at, **more):
@@ -127,7 +127,9 @@ class CheckWorld(World):
         if argv[0] == "python3":
             return 0, self.touched
         if argv[1] == "ps":
-            return (1, "") if self.docker_down else (0, "c1\nc2\n")
+            return (1, "") if "ps" in self.docker_down else (0, "c1\nc2\n")
+        if argv[1] in self.docker_down:
+            return -1, ""
         if argv[1] == "inspect":
             return 1, (f'"{self.created.isoformat()}" sha256:i "/mnt/scripts/x/services/orion-hub"\n'
                        f'"{self.created.isoformat()}" sha256:other ""\n')
@@ -364,7 +366,7 @@ def test_nothing_is_stored_before_the_reply_is_in_the_chat(world):
 @pytest.mark.parametrize("evidence", [
     "act:<act id>", "act:act_unknown_1", "14 rows", "act:act_old_0001", "act:act_not_named", "corr:turn-9", "act:act_own_take_on", "act:act_same_turn",
     "experience:letter_chore:own", "sql SELECT something else", "",
-    "act:act_before_pull", "dig act act_before_pull", "dig act act_own_take_on", "dig mind-now --turn turn-9",
+    "dig act act_old_0001", "dig act act_own_take_on", "dig mind-now --turn turn-9",
     "sql SELECT * FROM temporal_self_event WHERE source_kind = 'letter_chore'"])
 def test_evidence_that_does_not_hold_is_unclear_and_curiosity_is_not_told(world, evidence):
     running(world)
@@ -372,7 +374,7 @@ def test_evidence_that_does_not_hold_is_unclear_and_curiosity_is_not_told(world,
     world.evidence = {
         "act_old_0001": {"at": MERGED - H, "text": ""}, "act_not_named": {"at": fresh, "text": ""},
         "turn-9": {"at": fresh, "text": f"intention_carry:{cid()}"}, "act_own_take_on": {"at": fresh, "text": f"intention:{cid()}"},
-        "act_before_pull": {"at": MERGED + 2 * M, "text": ""}, "act_same_turn": {"at": fresh, "text": "turn-9"}, "letter_chore:own": {"at": fresh, "source_kind": "letter_chore", "text": ""}}
+        "act_same_turn": {"at": fresh, "text": "turn-9"}, "letter_chore:own": {"at": fresh, "source_kind": "letter_chore", "text": ""}}
     seen = [f"python -P -m orion.dig act {x}" for x in world.evidence if x != "act_not_named"]
     line = f"EVIDENCE: {evidence}\n" if evidence else ""
     result = verdict(world, f"{line}FIXED_CONFIRMED: it works", commands=[
@@ -404,13 +406,15 @@ def test_the_real_evidence_queries_carry_every_id_a_row_has():
         assert column in EVIDENCE_SQL["act"]
 
 
-@pytest.mark.parametrize("change", ["not pulled", "old build", "built before the pull"])
+@pytest.mark.parametrize("change", ["not pulled", "old build", "built before the pull", "not running"])
 def test_a_yes_while_the_fix_does_not_run_is_not_deployed_and_tried_again(world, change):
     running(world)
     if change == "not pulled":
         world.ancestor = 1
     elif change == "old build":
         world.built = world.created = MERGED - H
+    elif change == "not running":
+        world.touched = "orion-voice\tbuild\n"
     else:
         world.pulled = MERGED + 20 * M
     world.granted = NOW + 5 * M
@@ -421,22 +425,38 @@ def test_a_yes_while_the_fix_does_not_run_is_not_deployed_and_tried_again(world,
     assert world.status()["verify"] == ref(2) and world.focus == []
 
 
-def test_a_yes_is_judged_later_when_the_machine_could_not_be_read(world):
+@pytest.mark.parametrize("down, up", [*(({"docker_down": (x,)}, {"docker_down": ()}) for x in ("ps", "inspect", "image")), ({"ancestor": -1}, {"ancestor": 0}),
+                                      ({"files": None}, {"files": ["orion/x.py"]})])
+def test_a_yes_is_judged_later_when_the_machine_could_not_be_read(world, down, up):
     running(world)
     replied(world, FIXED)
-    world.docker_down = True
+    vars(world).update(down)
     desk = world.intentions()
     go(desk.deliver(deliver()))
     assert go(desk.deliver(deliver())).status == "unavailable" and world.last()[0] == "verify_taken"
-    world.docker_down = False
+    vars(world).update(up)
     assert go(desk.deliver(deliver())).detail.startswith("verified fixed: ")
 
 
-@pytest.mark.parametrize("touched", ["orion-voice\n", ""])
-def test_a_fix_hub_sees_no_container_of_is_judged_by_its_evidence(world, touched):
+def test_a_fix_no_service_here_is_built_for_is_judged_by_its_evidence(world):
     running(world)
-    world.touched = touched
+    world.touched = ""
     assert verdict(world, FIXED).detail == "verified fixed: the gate holds"
+
+
+def test_a_compose_change_needs_a_new_container_and_a_test_needs_nothing(world):
+    running(world)
+    world.files = ["services/orion-hub/docker-compose.yml", "services/orion-mind/tests/test_x.py"]
+    world.built = MERGED - 9 * H  # the image did not change
+    assert verdict(world, FIXED).detail == "verified fixed: the gate holds" and world.card["services"] == ["orion-hub:recreate"]
+    assert [c[-1] for c in world.commands if c[0] == "python3"] == ["services/orion-hub/docker-compose.yml"]
+
+
+def test_proof_from_the_old_container_is_tried_again(world):
+    running(world)
+    world.evidence = {"act_live_row_1": {"at": MERGED + 8 * M, "text": ""}}  # pulled at 5, running at 10
+    said = verdict(world, "EVIDENCE: act:act_live_row_1\nFIXED_CONFIRMED: ok")
+    assert said.detail.startswith("not deployed (attempt 1): it said fixed, but the evidence is older")
 
 
 def test_the_turns_own_record_must_be_stored_before_a_yes_is_judged(world):

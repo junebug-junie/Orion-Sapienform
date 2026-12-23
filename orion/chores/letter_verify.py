@@ -43,13 +43,14 @@ ENDS = ("verified_fixed", "still_broken", "not_deployed", "verify_unclear", "ver
 TELL_CURIOSITY = timedelta(hours=48)
 SEND_AGAIN = timedelta(days=3)
 QUERY_CAP = 400  # the harness keeps 500 characters of a command (reading_receipts), and this one also holds psql's own
+BEFORE_DEPLOY = "the evidence is older than the containers that run the fix"
 
 _REF = re.compile(r"letter_verify:(\d{4}-\d{2}-\d{2}):pr([1-9]\d{0,8}):a([1-9])")
 _ENDINGS = (("verified_fixed", re.compile(r"^FIXED_CONFIRMED:\s*(\S.*)$")),
             ("not_deployed", re.compile(r"^NOT_DEPLOYED:\s*(\S.*)$")),
             ("still_broken", re.compile(r"^STILL_BROKEN:\s*(\S.*)$")))
 _EVIDENCE = re.compile(r"^EVIDENCE:\s*(\S.*)$")
-_DIG_ACT = re.compile(r"dig act (?:act:)?(\S+)")
+_DIG_ACT = re.compile(r"dig (?:--dig \S+ )?act (?:act:)?(\S+)")
 _OWN_ROWS = re.compile(r"letter_(?:chore|verify|fix)", re.IGNORECASE)
 _ID_REF = re.compile(r"(act|experience|corr):(\S{6,200})")
 
@@ -184,18 +185,28 @@ def rearmed(st: Mapping[str, Any], *, deployed: bool, now: datetime) -> Optional
     return int(st["attempt"]) + 1
 
 
-def deployed_since(builds: Iterable[tuple[str, datetime, datetime]], services: Iterable[str], *, pulled_at: datetime,
-                   tried_at: Optional[datetime] = None) -> bool:
-    """Every touched service that runs here has an image built after the merge was pulled, and at least one of those
-    containers was made after the last try began.
+def deploy_paths(paths: Iterable[str]) -> tuple[list[str], list[str]]:
+    """(paths a new image or a mounted file can carry, compose files). Tests, evals and prose reach no container."""
+    kept = [p for p in dict.fromkeys(paths) if not p.startswith(("-", "docs/")) and not p.endswith((".md", ".env_example"))
+            and not {"tests", "evals"} & set(p.split("/")[:-1])]
+    compose = [p for p in kept if p.rsplit("/", 1)[-1].startswith("docker-compose")]
+    return [p for p in kept if p not in compose], compose
+
+
+def running_since(builds: Iterable[tuple[str, datetime, datetime]], services: Iterable[str], *,
+                  pulled_at: datetime) -> Optional[datetime]:
+    """When the last touched service started with the fix, or None while one of them does not run it.
 
     ``builds``: (service, image built, container created). A restart changes neither, so it does not count. A build from
-    before the pull has the old code. One new service of several is a deploy that is not finished."""
-    wanted = set(services)
-    here = {name for name, _, _ in builds if name in wanted}
-    new = [(name, created) for name, built, created in builds if name in wanted and built > pulled_at]
-    return bool(here) and here == {name for name, _ in new} and (
-        tried_at is None or any(created > tried_at for _, created in new))
+    before the pull has the old code. A service named ``<name>:recreate`` gets no new image: a new container is enough."""
+    builds, started = list(builds), []
+    for service in services:
+        name, _, recreate = service.partition(":")
+        new = [created for other, built, created in builds if other == name and (created if recreate else built) > pulled_at]
+        if not new:
+            return None
+        started.append(max(new))
+    return max(started, default=None)
 
 
 # --- the turn -----------------------------------------------------------------------------------
@@ -234,10 +245,11 @@ def carry_instructions(day: str, pr: int, attempt: int, *, why: str, pr_url: str
         "STILL_BROKEN: <one line, technical>\n\n"
         "FIXED_CONFIRMED needs this line directly above it, with ONE reference:\n"
         "EVIDENCE: act:<act id> | experience:<event id> | corr:<correlation id> | dig <arguments> | sql <query>\n"
-        "Hub checks it. It must not be this check's own record. An id must be from after the merge was pulled, and must appear in a dig or a "
+        "Hub checks it. It must not be this check's own record. An id must be newer than the containers that run the fix, and must appear in a dig or a "
         "psql \"$ORION_CURIOSITY_PG_DSN\" command you ran yourself in this turn. For dig and sql, repeat the arguments or "
         f"the query exactly as you ran it (under {QUERY_CAP} characters), as the only command of its Bash call: no pipe, "
-        "no redirect, not in the background. Without that, the check ends unclear.\n\n"
+        "no redirect, not in the background. A dig or a query with letter_chore, letter_verify or letter_fix in it does not "
+        "count; for a fix of that code, name an id. Without that, the check ends unclear.\n\n"
         "Only when it is confirmed: if your own graph orion_worldview holds an open :Prior about this bug, add the evidence "
         f"to it and close it (status 'refuted', or 'retired_unresolvable'), naming PR #{pr}. Use 'revised' only when a "
         "related question should stay open. The connection is in $ORION_CURIOSITY_GRAPH_HOST, _PORT, _USER and _PASSWORD "
@@ -308,7 +320,7 @@ def command_receipt(ref: str, receipts: Iterable[Any]) -> Optional[int]:
 
 def looked_up(ident: str, receipts: Iterable[Any]) -> bool:
     """The id appears, whole, in a command this turn ran."""
-    whole = re.compile(rf"(?<![\w:.-]){re.escape(ident)}(?![\w:.-])")
+    whole = re.compile(rf"(?<![\w:.-])(?:(?:act|experience|corr):)?{re.escape(ident)}(?![\w:.-])")
     return any(isinstance(row, Mapping) and whole.search(str(row.get("url") or "")) for row in receipts)
 
 
@@ -334,20 +346,20 @@ def workflow_of(concern_id: str) -> str:
     return f"{INTENTION_CARRY_TAG}:{concern_id}"
 
 
-def id_refusal(ident: str, row: Optional[Mapping[str, Any]], *, since: datetime, receipts: Iterable[Any],
-               chain: Iterable[str]) -> Optional[str]:
-    """Why a stored row cannot be the evidence, or None. ``since``: when the merge reached the running checkout. ``row``: its time ``at`` and every id it carries, ``text``."""
+def id_refusal(ident: str, row: Optional[Mapping[str, Any]], *, merged_at: datetime, since: datetime,
+               receipts: Iterable[Any], chain: Iterable[str]) -> Optional[str]:
+    """Why a stored row cannot be the evidence, or None. ``since``: when the fix started to run here. ``row``: its time ``at`` and every id it carries, ``text``."""
     if row is None:
         return "the evidence id is not stored anywhere"
     at = _when(row.get("at"))
-    if at is None or at <= since:
-        return "the evidence is from before the merge was pulled"
+    if at is None or at <= merged_at:
+        return "the evidence is from before the merge"
     if not looked_up(ident, receipts):
         return "the evidence id is in no command this turn ran"
     text = f"{ident} {row.get('text') or ''}"
     if any(own in text for own in chain):
         return "the evidence is this check's own record"
-    return None
+    return BEFORE_DEPLOY if at <= since else None
 
 
 # --- the verdict --------------------------------------------------------------------------------
@@ -379,7 +391,7 @@ def focus_why(day: str, evidence: str) -> str:
 __all__ = [
     "ENDS", "HORIZON_SEC", "MAX_ATTEMPTS", "MAX_REARMS", "PREFIX", "ROUTE", "SOURCE", "TELL_CURIOSITY", "TIMEOUT_SEC",
     "VERDICTS", "answerable", "attempt_end", "carry_instructions", "chain_ids", "close_from_detail", "command_receipt", "concern_for", "concern_id_for", "decide", "delivery_detail",
-    "deployed_since", "due", "event_ref", "evidence_id", "focus_question", "focus_why", "id_refusal", "is_over", "looked_up", "opened_act", "own_record",
-    "parse_ref", "read_reply", "rearmed", "refusal_from_answer", "start_correlation_id", "start_notice", "state_of",
+    "BEFORE_DEPLOY", "deploy_paths", "due", "event_ref", "evidence_id", "focus_question", "focus_why", "id_refusal", "is_over", "looked_up", "opened_act", "own_record",
+    "parse_ref", "read_reply", "rearmed", "refusal_from_answer", "running_since", "start_correlation_id", "start_notice", "state_of",
     "workflow_of", "worth_sending",
 ]

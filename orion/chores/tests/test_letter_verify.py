@@ -70,24 +70,28 @@ def test_fourteen_days_end_it_and_a_running_turn_gets_two_more():
     assert not lv.is_over(lv.state_of([DONE, row("still_broken", 1, 1)]), late)
 
 
-@pytest.mark.parametrize("built,created,tried,ok", [
-    (1, 1, None, True), (-1, 1, None, False),  # an image from before the pull
-    (1, 3, 2, True), (1, 1, 2, False)])        # the last try could already see this container
-def test_only_a_new_build_in_a_new_container_is_a_deploy(built, created, tried, ok):
-    builds = [("orion-hub", MERGED + built * H, MERGED + created * H)]
-    tried_at = None if tried is None else MERGED + tried * H
-    assert lv.deployed_since(builds, ["orion-hub"], pulled_at=MERGED, tried_at=tried_at) is ok
-    assert not lv.deployed_since(builds, ["orion-mind"], pulled_at=MERGED, tried_at=tried_at)
+def test_only_a_new_build_is_a_deploy_and_a_mounted_file_needs_a_new_container():
+    def since(built, created, *services):
+        return lv.running_since([("orion-hub", MERGED + built * H, MERGED + created * H)], services, pulled_at=MERGED)
+
+    assert since(1, 2, "orion-hub") == MERGED + 2 * H
+    assert since(-1, 2, "orion-hub") is None and since(-1, 2, "orion-hub:recreate") == MERGED + 2 * H
+    assert since(-1, -1, "orion-hub:recreate") is None and since(1, 1, "orion-mind") is None  # stopped, or not here
 
 
-def test_every_touched_service_that_runs_here_must_be_new():
-    hub, mind = ("orion-hub", MERGED + H, MERGED + H), ("orion-mind", MERGED - H, MERGED - H)
-    wanted = ["orion-hub", "orion-mind", "only-on-circe"]
-    assert not lv.deployed_since([hub, mind], wanted, pulled_at=MERGED)
-    later = ("orion-mind", MERGED + 3 * H, MERGED + 3 * H)
-    assert lv.deployed_since([hub, later], wanted, pulled_at=MERGED, tried_at=MERGED + 2 * H)
+def test_every_touched_service_must_be_new_and_the_last_one_counts():
+    hub, old = ("orion-hub", MERGED + H, MERGED + H), ("orion-mind", MERGED - H, MERGED - H)
+    wanted = ["orion-hub", "orion-mind"]
+    assert lv.running_since([hub, old], wanted, pulled_at=MERGED) is None
+    assert lv.running_since([hub, ("orion-mind", MERGED + 3 * H, MERGED + 4 * H)], wanted, pulled_at=MERGED) == MERGED + 4 * H
     # A second container of the same service (a stock Redis, say) keeps its old image.
-    assert lv.deployed_since([hub, ("orion-hub", MERGED - 99 * H, MERGED - H)], ["orion-hub"], pulled_at=MERGED)
+    assert lv.running_since([hub, ("orion-hub", MERGED - 99 * H, MERGED - H)], ["orion-hub"], pulled_at=MERGED) == MERGED + H
+
+
+def test_only_paths_that_reach_a_container_are_asked_about():
+    assert lv.deploy_paths(["--exec", "docs/a.py", "services/a/README.md", "services/a/tests/t.py", "orion/x/evals/e.py",
+                            "services/a/.env_example", "services/a/docker-compose.yml", "services/a/app/tests.py", "orion/x.py",
+                            "orion/x.py"]) == (["services/a/app/tests.py", "orion/x.py"], ["services/a/docker-compose.yml"])
 
 
 def test_a_deploy_from_the_turns_time_in_the_queue_is_one_it_saw():
@@ -134,12 +138,14 @@ def test_an_id_must_be_newer_than_the_merge_looked_up_and_not_the_checks_own():
     seen = [receipt(f"python -P -m orion.dig act {ident}")]
     fresh = {"at": MERGED + H, "text": "prime make"}
 
-    def refusal(stored=fresh, receipts=seen):
-        return lv.id_refusal(ident, stored, since=MERGED, receipts=receipts, chain=chain)
+    def refusal(stored=fresh, receipts=seen, since=MERGED):
+        return lv.id_refusal(ident, stored, merged_at=MERGED, since=since, receipts=receipts, chain=chain)
 
     assert refusal() is None
     assert "not stored" in refusal(None)
     assert "before the merge" in refusal({**fresh, "at": MERGED})
+    assert refusal(since=MERGED + H) == lv.BEFORE_DEPLOY and refusal(since=MERGED + 0.9 * H) is None
+    assert refusal(receipts=[receipt(f"python -P -m orion.dig act act:{ident}")]) is None
     assert "no command" in refusal(receipts=[receipt(f"python -P -m orion.dig act {ident}9")])
     for attempt in (1, 5):
         own = lv.concern_id_for(DAY, PR, attempt)
@@ -154,7 +160,7 @@ def test_a_command_that_reads_the_checks_own_story_is_known():
                 f"dig days {lv.event_ref(DAY, PR, 1)}"):
         assert lv.own_record(own, chain)
     assert not lv.own_record("sql SELECT letter_date FROM orion_day_letter", chain)
-    assert lv.opened_act("dig act act_0123456789") == lv.opened_act("dig act act:act_0123456789") == "act_0123456789"
+    assert lv.opened_act("dig act act_0123456789") == lv.opened_act("dig --dig d1 act act:act_0123456789") == "act_0123456789"
     assert lv.opened_act("dig acts --last 5") is None and lv.opened_act("dig act a b") is None
 
 

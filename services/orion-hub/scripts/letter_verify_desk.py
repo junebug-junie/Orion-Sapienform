@@ -267,19 +267,17 @@ class LetterVerifyDesk:
         services = await self._services(day, st, card)
         if not services:
             return st["rearms"] == 0  # nothing is built for it, so the checkout itself is the deploy: one more try
-        return lv.deployed_since(await self._builds(), services, pulled_at=pulled_at, tried_at=st["tried_at"])
+        since = lv.running_since(await self._builds(), services, pulled_at=pulled_at)
+        return since is not None and (st["tried_at"] is None or since > st["tried_at"])
 
     async def _runs_since(self, day: str, st: Mapping[str, Any], card: Mapping[str, Any]) -> Optional[datetime]:
-        """The time a proof of this fix must be newer than, or None while the fix does not run. The merge itself when
-        every touched service runs on another machine: Hub cannot see those."""
-        services = await self._services(day, st, card)
-        builds = await self._builds() if services else []
-        if services and not any(name in services for name, _, _ in builds):
-            return st["merged_at"]
+        """When this fix started to run here, or None while it does not. The pull itself when no service of this machine
+        is built for it: the resolver lists only this machine's, and Hub cannot see the others."""
         pulled_at = await self._pulled_at(st)
-        if pulled_at is None or (services and not lv.deployed_since(builds, services, pulled_at=pulled_at)):
+        if pulled_at is None:
             return None
-        return pulled_at
+        services = await self._services(day, st, card)
+        return lv.running_since(await self._builds(), services, pulled_at=pulled_at) if services else pulled_at
 
     async def _git(self, *args: str) -> tuple[int, str]:
         code, out = await self._runner(["git", "-c", f"safe.directory={REPO}", "-C", REPO, *args])
@@ -314,14 +312,20 @@ class LetterVerifyDesk:
         paths = await self._files_reader(url)
         if paths is None:
             return None
-        paths = [p for p in dict.fromkeys(paths) if not p.startswith("-")]
-        if not paths:
-            return []
-        code, out = await self._runner(["python3", f"{REPO}/scripts/rebuild_affected_services.py", "--list-only", "--paths", *paths])
-        return sorted({line.strip() for line in out.splitlines() if line.strip()}) if code == 0 else None
+        modes: dict[str, str] = {}
+        for group, compose in zip(lv.deploy_paths(paths), (False, True)):
+            if not group:
+                continue
+            code, out = await self._runner(["python3", f"{REPO}/scripts/rebuild_affected_services.py", "--plan", "--paths", *group])
+            if code != 0:
+                return None
+            for name, _, mode in (line.strip().partition("\t") for line in out.splitlines() if "\t" in line):
+                modes.setdefault(name, "recreate" if compose else mode)  # a compose file changes the container, not the image
+        return sorted(f"{name}:recreate" if mode == "recreate" else name for name, mode in modes.items())
 
     async def _builds(self) -> list[tuple[str, datetime, datetime]]:
-        """(service, image built, container created) for every running container of a compose service."""
+        """(service, image built, container created) for every running container of a compose service. Never empty because
+        docker did not answer."""
         code, out = await self._runner(["docker", "ps", "-q", "--no-trunc"])
         if code != 0:
             raise LetterChoreUnavailable("the containers could not be read")
@@ -329,11 +333,15 @@ class LetterVerifyDesk:
         if not ids:
             return []
         # A container that ends between the two calls makes docker exit 1, and the others are still printed.
-        _, out = await self._runner(["docker", "inspect", "--format", '{{json .Created}} {{.Image}} '
+        code, out = await self._runner(["docker", "inspect", "--format", '{{json .Created}} {{.Image}} '
                                      '{{json (index .Config.Labels "com.docker.compose.project.working_dir")}}', *ids])
         rows = [line.split(" ", 2) for line in out.splitlines() if line.count(" ") >= 2]
         images = sorted({image for _, image, _ in rows})
-        _, out = await self._runner(["docker", "image", "inspect", "--format", "{{.Id}} {{.Created}}", *images]) if images else (0, "")
+        if code == -1 or not images:
+            raise LetterChoreUnavailable("the containers could not be read")
+        code, out = await self._runner(["docker", "image", "inspect", "--format", "{{.Id}} {{.Created}}", *images])
+        if code == -1 or not out.strip():
+            raise LetterChoreUnavailable("the images could not be read")
         built = {ident: docker_time(at) for ident, _, at in (line.partition(" ") for line in out.splitlines())}
         found = []
         for created, image, folder in rows:
@@ -457,8 +465,9 @@ class LetterVerifyDesk:
                 refusal, chars = (None, None) if since is None else await self._weigh(day, st, reply["evidence"], turns, since)
                 if since is None:
                     kind, reason = "not_deployed", "it said fixed, but not every service this fix touches runs a build with the merge"
-                elif refusal:
-                    kind, reason = "verify_unclear", f"it said fixed, but {refusal}"
+                elif refusal:  # older than the containers is no answer yet, and a later try can give one
+                    kind = "not_deployed" if refusal == lv.BEFORE_DEPLOY else "verify_unclear"
+                    reason = f"it said fixed, but {refusal}"
             if kind == "not_deployed":
                 granted = await self._desk._sql("fetchval", GRANTED_SQL, req.run_id)
                 looked_at = granted.isoformat() if granted is not None else None
@@ -496,7 +505,7 @@ class LetterVerifyDesk:
         row = dict(found) if found is not None else None
         if row is not None and row.get("source_kind") == "letter_chore":
             return "the evidence is this check's own record", None
-        return lv.id_refusal(ident, row, since=since, receipts=receipts, chain=own), chars
+        return lv.id_refusal(ident, row, merged_at=st["merged_at"], since=since, receipts=receipts, chain=own), chars
 
 
 __all__ = ["ACT_EXISTS_SQL", "EVIDENCE_SQL", "LetterVerifyDesk", "docker_time", "read_files", "read_pull", "run_command"]

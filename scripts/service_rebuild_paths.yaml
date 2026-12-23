@@ -152,6 +152,7 @@ start_before:
   orion-sql-writer:
     - orion-hub
     - orion-durable-runs
+    - orion-vision-window   # crop rows with a new vector field (VisionCropV1 refuses unknown fields)
 
 # Single files at repo root with no runtime docker effect.
 skip_exact:

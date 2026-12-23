@@ -815,13 +815,28 @@ def test_the_database_error_is_not_passed_on_and_a_line_separator_is_read(monkey
 
 def test_an_open_choice_stops_the_step_that_waits_for_it(tmp_path, monkeypatch):
     inputs, gold = ready(tmp_path / "g", locked=False)
-    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"lock": ("1, a test choice",), "held_out": ()})
+    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"first_draft": (), "lock": ("1, a test choice",), "held_out": ()})
     assert lock_problems(inputs, gold) == ["Your choice 1, a test choice, is still open (issue #5796)."]
     with pytest.raises(Refused, match="choice 1"):
         lock(inputs, gold)
-    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"lock": (), "held_out": ("4, another",)})
+    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"first_draft": (), "lock": (), "held_out": ("4, another",)})
     lock(inputs, gold)
     runner.run(inputs, gold, "tuning", Recorded())   # tuning does not wait for it
     with pytest.raises(Refused, match="choice 4"):
         runner.run(inputs, gold, "held_out", Recorded())
+    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"first_draft": (), "lock": ("1, opened after the lock",), "held_out": ()})
+    with pytest.raises(Refused, match="choice 1"):
+        runner.run(inputs, gold, "held_out", Recorded())
     assert not [x for x in gold.ledger() if x["what"] == "started" and x["part"] == "held_out"]
+
+
+def test_no_draft_of_a_group_first_story_while_her_choice_about_it_is_open(tmp_path, monkeypatch):
+    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"first_draft": ("3, a test choice",), "lock": (), "held_out": ()})
+    inputs, gold = chosen(tmp_path, group_first=True)
+    gold.save_blank("ferry", {x.ref: None for x in FERRY.details})
+    assert runner.draft_waiting(gold) == ([], ["ferry"])
+    with pytest.raises(Refused, match="choice 3"):
+        runner.draft_story(inputs, gold, "ferry", Recorded(model=DRAFTER))
+    assert "Your choice 3, a test choice, is still open (issue #5796)." in lock_problems(inputs, gold)
+    gold.save_plan(StoryPlan(story_id="ferry", part="held_out", kind="cause_stated"))
+    assert runner.draft_waiting(gold) == (["ferry"], [])   # the other stories do not wait for it

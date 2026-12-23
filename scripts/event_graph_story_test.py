@@ -94,7 +94,10 @@ def say_unreported(gold: GoldStore) -> None:
 def cmd_draft(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> int:
     ready, waiting = runner.draft_waiting(gold)
     for story_id in waiting:
-        print(f"{story_id}: waits for Juniper to group it on the page first")
+        try:
+            gold.refuse_draft(story_id)
+        except Refused as why:
+            print(f"{story_id}: waits. {why}")
     if not ready:
         print("nothing to draft")
         return 0

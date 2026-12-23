@@ -19,7 +19,7 @@ from orion.memory.events.build import BUILDER_LANE, BUILDER_MODEL, BUILDER_PROFI
 from orion.memory.events.prompt import prompt_version
 from orion.memory.events.score import (
     RUNS_PER_STORY, StoryRuns, draft_difference, grouping_difference, judgement_items, score_run, scorer_sha, verdict)
-from orion.memory.events.store import N_HELD_OUT, N_TUNING, Draft, GoldStore, InputStore, Part, Refused, held_out_outcomes, now, permission, refuse_if_changed, write_private
+from orion.memory.events.store import N_HELD_OUT, N_TUNING, Draft, GoldStore, InputStore, Part, Refused, held_out_outcomes, now, permission, refuse_if_changed, write_private, still_open
 from orion.schemas.memory_event import EventGraphV1
 
 BUILDER_FAMILY = "qwen3.8-flash-next"        # no quant of it may draft
@@ -111,12 +111,12 @@ def _only(ask: Ask, allowed: Callable[[str], bool], why: str) -> Ask:
 
 
 def draft_waiting(gold: GoldStore) -> tuple[list[str], list[str]]:
-    """(stories to draft now, stories that wait for her own first grouping)."""
+    """(stories to draft now, stories that wait for her own first grouping or for her choice about it)."""
     ready, waiting = [], []
     for plan in gold.plans():
         if gold.draft(plan.story_id) or gold.gold(plan.story_id) or gold.is_locked(plan.story_id):
             continue
-        (waiting if plan.group_first and gold.blank(plan.story_id) is None else ready).append(plan.story_id)
+        (waiting if plan.group_first and (gold.blank(plan.story_id) is None or still_open("first_draft")) else ready).append(plan.story_id)
     return ready, waiting
 
 

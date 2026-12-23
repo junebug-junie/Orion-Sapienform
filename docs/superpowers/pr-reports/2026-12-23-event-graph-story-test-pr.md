@@ -32,7 +32,7 @@ Juniper gets one private page. There she picks ten real stories from her chats, 
 - A second local model (Ternary Bonsai 27B) drafts. The builder is the distiller's model (Qwen3.8-Flash-Next). The builder is pinned to one model and quant, `qwen3.8-flash-next-iq3_s`, and the name of the model that answered is checked on every reply.
 - Real stories stay in `~/.orion/event-graph-gold/`, readable by the owner only. The code refuses a folder inside a git checkout.
 - The stop rule is code: the six are locked by hash before the builder's first run, the held-out run waits until the same builder finished the tuning stories with no failed build, one failure needs a changed builder and six new stories, and a second failure ends it.
-- Juniper's open choices about what passing means (issue #5796) are code too: locking waits for choices 1 to 3, and the held-out run waits for choice 4.
+- Juniper's open choices about what passing means (issue #5796) are code too: drafts of the two "group first" stories wait for choice 3, locking waits for choices 1 to 3, and the held-out run waits for all four.
 - A pass counts only for the builder that got it. CI compares the hashes once an event table is in the repo.
 
 ## Outcome moved
@@ -150,7 +150,8 @@ The review was done by hand in a subagent, because the code review skill was not
 
 - Orion's third review:
   - any old pass opened the check on event tables, also for a builder changed since. Now the pass must carry this builder's hash (`test_no_table_before_a_pass.py`)
-  - nothing made the open choices in issue #5796 wait for an answer. Now the lock and the held-out run are refused while theirs are open (`test_an_open_choice_stops_the_step_that_waits_for_it`)
+  - nothing made the open choices in issue #5796 wait for an answer. Now the draft, the lock and the held-out run are refused while theirs are open (`test_an_open_choice_stops_the_step_that_waits_for_it`)
+- A subagent reviewed those changes and found three faults. All are fixed: choice 3 only stopped the lock, when the drafts it is about already existed (`test_no_draft_of_a_group_first_story_while_her_choice_about_it_is_open`); the text said a changed profile is noticed, and only its name is; stories locked earlier skipped choices 1 to 3. Nobody else reviewed these last fixes.
 
 ## Restart required
 
@@ -185,7 +186,10 @@ No restart required.
   - Concern: once a builder passes, it is frozen. A change to it fails CI after the tables exist, and the runner refuses another held-out run.
   - Mitigation: what a later change needs is choice 5 in issue #5796. Nothing waits for it now.
 - Severity: low
-  - Concern: the builder's hash leaves out two files it borrows rules from, the distiller's `validate.py` and `person.py`. A change there can change what is kept, and the check on event tables does not see it.
+  - Concern: the builder's hash holds the name of its profile, not what `config/llm_profiles.yaml` or the server's `agent-defaults.json` say. The second sets `top_p` and `top_k`, which the builder does not send. A change there is another builder, and the check on event tables does not see it.
+  - Mitigation: each report has its date, so the history of those two files shows what changed since. They are left out because an unrelated change to that GPU seat would then block CI.
+- Severity: low
+  - Concern: the builder's hash also leaves out two files it borrows rules from, the distiller's `validate.py` and `person.py`. A change there can change what is kept, and the check on event tables does not see it.
   - Mitigation: the scorer's hash covers both and is in every report, so it can be found afterwards. They are left out because an unrelated change to today's distiller would then block CI.
 - Severity: medium
   - Concern: the live distiller's request for JSON is never sent (issue #5809). Patch 2 uses the same call path, so it could differ from what was tested.

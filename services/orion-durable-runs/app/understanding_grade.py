@@ -4,8 +4,8 @@ It never holds up a version, and never changes one: it only adds rows to ``under
 ``understanding_grader_check``. Its call runs outside every run's hold on route ``understanding_judge`` (class of the same name,
 ``system``): a call that carried the run's hold or turn id would be lowered to background and never run.
 
-A version that could not be graded keeps its reason (``lag_reason``); a new row is added only when the reason changes. An answer
-that was no use costs a call, so each version gets MAX_ASKS of them, further and further apart, and all versions together
+A version that could not be graded keeps its reason (``lag_reason``); a new row is added only when the reason changes. What fails
+before the judge is asked (Redis or the database is away) is ``read_failed`` and costs no try. An answer that was no use costs a call, so each version gets MAX_ASKS of them, further and further apart, and all versions together
 MAX_CALLS_PER_DAY. Both are counted in memory: a restart starts them again."""
 from __future__ import annotations
 
@@ -139,6 +139,7 @@ class UnderstandingGrader:
         self._not_before: dict[str, datetime] = {}
         self._asked: Counter[str] = Counter()  # answers per version that were no use
         self._calls: list[datetime] = []  # answers of the last 24 h, useful or not
+        self._judge_asked = False  # did the version under way get as far as its call
         self._events: Optional[tuple[datetime, EventPool]] = None
         self.graded_total = 0
         self.last_error: Optional[str] = None
@@ -163,11 +164,12 @@ class UnderstandingGrader:
                 for v in due:  # each keeps its reason; none is skipped for the next look
                     await self._lag(v, "turn_active" if busy else "day_cap")
                 break
+            self._judge_asked = False
             try:
                 lag = await self._grade(version)
             except Exception as exc:  # noqa: BLE001 -- one version that cannot be graded must not stop the others
                 logger.warning("understanding_grade_failed version=%s", version["version_id"], exc_info=True)
-                self.last_error, lag = f"{type(exc).__name__}: {exc}"[:300], "judge_error"
+                self.last_error, lag = f"{type(exc).__name__}: {exc}"[:300], "judge_error" if self._judge_asked else "read_failed"
             if lag is None or lag in ("judge_error", SAME_MODEL):
                 self._calls.append(self.now())
             if lag is None:
@@ -222,8 +224,10 @@ class UnderstandingGrader:
                                         concern_refs=await self._concern_refs())
         if not any(p.tier == "real" for p in sheet.pairs):
             return "evidence_gone"  # nothing it cites can be read any more: there is nothing to judge it by
+        prompt = build_grade_prompt(sheet)
+        self._judge_asked = True
         try:
-            payload = await self.call(GRADE_VERB, {"understanding_grade_prompt": build_grade_prompt(sheet)}, GRADE_ROUTE,
+            payload = await self.call(GRADE_VERB, {"understanding_grade_prompt": prompt}, GRADE_ROUTE,
                                       seat_wait_sec=SEAT_WAIT_SEC, timeout_sec=CALL_TIMEOUT_SEC, options={})
         except RpcPublishedToNobody:
             return "nobody_listening"

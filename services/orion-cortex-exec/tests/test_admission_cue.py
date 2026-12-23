@@ -255,6 +255,8 @@ class TestFirstPersonScope:
         assert "gpu_pool_events" in seen["sql"]
         # A call made inside a hold is not a deferral (Orion's review of #4265, round 2).
         assert "ha.detail->>'hold_lease_id' IS NOT NULL" in seen["sql"] and "NOT EXISTS" in seen["sql"]
+        # Nor is a wait of the understanding shadow: nothing of it may reach Orion before Step 1b.
+        assert "<> 'durable-runs:mind-understanding-'" in seen["sql"]
         assert seen["params"] == {"threshold": mod.WAIT_THRESHOLD_MS, "window_s": 21600.0}
         assert mod.render_admission_cue(snap) == {"n": 2, "of": 12, "h": 6.0, "max_s": 4.2}
 

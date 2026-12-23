@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -18,8 +19,9 @@ from understanding_world import (
 )
 
 from app import understanding_store as store_mod
+from app.temporal_self_sources import QUERIES
 from orion.schemas.durable_run import DurableRunRequestV1
-from orion.schemas.understanding import UNDERSTANDING_WORKFLOW
+from orion.schemas.understanding import UNDERSTANDING_WORKFLOW, UnderstandingRunBriefV1
 
 pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
 
@@ -203,4 +205,30 @@ def test_a_run_whose_parent_is_no_longer_the_newest_stores_nothing_over_it():
         with pytest.raises(ParentMoved):
             await persist(pool, "r2", version("r2", None))
         assert (await counts(pool))["understanding_version"] == 1
+    asyncio.run(with_database(scenario))
+
+
+@pytest.mark.parametrize("kind,ref,settled", [("chat_turn", "chat_turn:t1", False), ("away_winner", "away:2026-12-23T18:00Z", True)])
+def test_an_away_window_ends_a_minute_back_also_just_after_a_boundary(kind, ref, settled):
+    async def scenario(pool, saver, store):
+        await make_tables(pool)
+        now = now_utc()
+        at = now - 10 * MINUTE / 60  # the trigger's own time, ten seconds ago
+        run_brief = UnderstandingRunBriefV1.model_validate(brief(ref, at, trigger_kind=kind))
+        got = await store_mod.gather_run(pool, bus().redis.get, run_brief, "r", now=now)
+        assert datetime.fromisoformat(got["as_of"]) == (now - store_mod.WINDOW_SETTLE if settled else at)
+    asyncio.run(with_database(scenario))
+
+
+def test_a_wait_of_the_shadow_is_no_gpu_wait_of_orions():
+    async def scenario(pool, saver, store):
+        async with pool.connection() as conn:
+            await conn.execute("CREATE TABLE gpu_pool_events (event_id text, generated_at timestamptz, event text, holder text, priority text, "
+                               "work_class text, waited_ms float8, turn_correlation_id text, lease_id text, detail jsonb)")
+            for name, holder in (("mine", "durable-runs:reading-1"), ("shadow", "durable-runs:mind-understanding-1")):
+                await conn.execute("INSERT INTO gpu_pool_events VALUES (%s, now(), 'granted', %s, 'background', 'agent', 9000, NULL, %s, '{}')",
+                                   (name, holder, name))
+        [query] = [q for q in QUERIES if q.kind == "gpu_wait"]
+        got = await rows(pool, query.sql, {"lo": now_utc() - MINUTE, "hi": now_utc() + MINUTE})
+        assert [r["event_id"] for r in got] == ["mine"]
     asyncio.run(with_database(scenario))

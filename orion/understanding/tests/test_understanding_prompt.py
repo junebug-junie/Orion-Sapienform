@@ -246,8 +246,41 @@ def test_a_shown_claim_written_again_word_for_word_is_that_claim():
     assert of({"keep": ["P1", "P2"], "claims": [{**again, "evidence": ["E2"]}]}) == ([("uc_2", ("ev-old",), None), ("uc_1", ("ev-a", "ev-b"), "k1")], 1)
     # a concern it did not have
     assert of({"keep": ["P2"], "claims": [{**again, "evidence": ["E3"]}]}) == ([("uc_2", ("ev-old",), "k1")], 1)
-    # dropped as well: the drop wins
+    # dropped as well: the drop wins, also over a copy with a new event; a drop with no usable reason does not
     assert of({"claims": [again], "dropped": [{"claim": "P1", "reason": "resolved"}]}) == ([], 1)
+    linked = {**again, "evidence": ["E2"]}
+    assert of({"claims": [linked], "dropped": [{"claim": "P1", "reason": "resolved"}]}) == ([], 1)
+    assert of({"claims": [linked], "dropped": ["P1"]}) == ([("uc_1", ("ev-a", "ev-b"), "k1")], 1)
+    # what the dropped copy was to replace stands
+    assert of({"claims": [{**linked, "replaces": ["P1", "P2"]}], "dropped": [{"claim": "P1", "reason": "resolved"}]}) == ([("uc_2", ("ev-old",), None)], 1)
+
+
+def test_two_copies_with_different_new_events_are_one_claim_with_both():
+    shown = build_prompt([shown_event(e) for e in ("ev-a", "ev-b", "ev-c")], as_of=NOW, previous=[old_claim("uc_1", "ev-a")], standing={})
+    got = parse_reply(json.dumps({"claims": [{"text": TEXT, "evidence": [e]} for e in ("E2", "E3")]}), shown)
+    assert [(c.carried_from_claim_id, c.event_ids) for c in got.candidates] == [("uc_1", ("ev-a", "ev-b", "ev-c"))]
+
+
+def test_two_copies_with_two_new_concerns_keep_the_first_and_count_the_other():
+    shown = build_prompt([shown_event("ev-a")], as_of=NOW, previous=[old_claim("uc_1", "ev-a")], standing={},
+                         concerns=[Concern("k1", "is the fan late?"), Concern("k2", "is the room hot?")])
+    got = parse_reply(json.dumps({"claims": [{"text": TEXT, "evidence": ["E1"], "concern": c} for c in ("C1", None, "C2")]}), shown)
+    assert [(c.concern_id, c.event_ids) for c in got.candidates] == [("k1", ("ev-a",))] and (got.unread, got.copied) == (1, 3)
+
+
+def test_every_line_of_the_picture_copied_back_is_its_claim():
+    """The model has copied a line's note into a claim. Whatever ``picture_line`` writes must be cut again."""
+    let_go = old_claim("uc_gone", "ev-a", "The fan was the reason.", concern="k-gone")
+    both = old_claim("uc_both", "ev-a", "The fan and the workshop belong together.", concern="k1").model_copy(
+        update={"citations": [*old_claim("x", "ev-a").citations, *old_claim("x", "ev-b").citations]})
+    claims = [old_claim("uc_1", "ev-a"), both, let_go]
+    shown = build_prompt([shown_event("ev-a"), shown_event("ev-b")], as_of=NOW, concerns=[Concern("k1", "is the fan late?")], previous=claims, standing={})
+    lines = [line for line in shown.prompt.splitlines() if line.startswith(("P1 [", "P2 [", "P3 ["))]
+    assert len(lines) == 3 and "was let go]" in lines[2]
+    for line, old in zip(lines, claims):
+        for text in (line, line.split(" ", 1)[1], f"{line[:2]}: {old.claim_text}", f"{line[:2]} {old.claim_text}"):
+            got = parse_reply(json.dumps({"claims": [{"text": text, "evidence": ["E1"]}]}), shown)
+            assert got.copied == 1 and got.candidates == (as_candidate(old),), text
 
 
 @pytest.mark.parametrize("note", ["(from E1)", "[from E1, E2; about C1]", "(E1 and E2)", "[E1]"])

@@ -2455,7 +2455,7 @@ One run at a time writes what recent events mean for Orion, as claims that each 
 | Loop | Every | What it does |
 |---|---|---|
 | `app/understanding_poll.py` | 60 s | Starts a run for Juniper's newest message since the last run read the world, once it is a minute old. When the last look is over 6 h old and a thought won Orion's attention since, it starts one for that part of the day. At most 6 runs an hour and 40 a day. Prime off or a cap reached: one `understanding_miss` row, no run. A failed run, or one whose model failed, is tried 3 times, 20 min apart; after that the message no longer holds up an away run. |
-| `app/understanding_grade.py` | after each run, and on a timer | A second model checks each version on route `understanding_judge` (priority `system`, gpu1), against its own evidence and against wrong events. Not while a turn of Juniper's runs. A useless answer is asked again after 10, then 20 min, 3 answers per version and 40 a day in all. |
+| `app/understanding_grade.py` | after each run, and on a timer | A second model checks each version on route `understanding_judge` (priority `system`, gpu1), against its own evidence and against wrong events. Not while a turn of Juniper's runs. A useless answer is asked again after 10, then 20 min, 3 answers per version and 40 a day in all. When Redis or the database is away before the judge is asked, the reason is `read_failed` and no try is used. |
 | `app/understanding_health.py` | 10 min | Counts from the stored rows and tells Hub, in the app only and once each: no picture for 24 h, one run that lost most of the picture, a kind of event that lost its words, three failed checks in a row. |
 
 The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> finish` (`app/understanding_graph.py`) and stores exactly one version or one miss, also after a restart. It waits for its seat as `background` on `metacog_background`.
@@ -2466,9 +2466,11 @@ The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> fini
 
 **Routes** (503 when the switch is off): `GET /understanding/latest` (the picture, how old, its grade; 404 when there is none), `GET /understanding/health?days=14` (all figures, for up to 60 days back), `GET /understanding/grades/{version_id}` (every pair the judge saw, in today's words).
 
-**Status** in `/understanding/health`: `ok`, `unchanged` (it looked and the picture still held), `emptied` (it looked and no claim still held), `quiet` (nothing happened that would start a run), `presence_off`, `starting` (first 24 h), `waiting` (something happened under 6 h ago), `dark` (something did happen and no picture came).
+**Status** in `/understanding/health`: `ok`, `unchanged` (it looked and the picture still held), `emptied` (it looked and ended every claim that was left; ending only some is not this), `quiet` (nothing happened that would start a run), `presence_off`, `starting` (first 24 h), `waiting` (something happened under 6 h ago, or longer ago while Prime was off and the first run for it has not ended yet), `dark` (something did happen and no picture came).
 
 **Switch and rollback:** `UNDERSTANDING_SHADOW_ENABLED=false` and restart stops all three loops. A run that is already on its way still finishes. The rows stay.
+
+**What Orion can still notice of it:** its GPU waits are left out of the `gpu_wait` events and of the metacog cue (`not_a_shadow_run_sql`, `orion/gpu_pool/priority_ceiling.py`). The time it holds a card does count in the physiology report, because that measures the cards.
 
 ## Feeling shadow node (Patch 1)
 

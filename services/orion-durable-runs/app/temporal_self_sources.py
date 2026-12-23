@@ -39,7 +39,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
-from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql
+from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql, not_a_shadow_run_sql
 from orion.schemas.temporal_self import TemporalSelfEventV1
 from orion.temporal_self.arcs import event_available_at
 from orion.temporal_self.broadcast import BroadcastTickView, tick_from_log_row
@@ -203,9 +203,9 @@ SELECT event_id, generated_at, event, holder, priority, work_class, waited_ms, t
 FROM gpu_pool_events
 WHERE generated_at >= %(lo)s AND generated_at < %(hi)s
   AND priority = 'background' AND holder NOT LIKE 'http:%%'
-  AND holder NOT LIKE 'durable-runs:mind-understanding-%%'  -- shadow (Step 1a): its waits may not reach Orion's now
   AND (event = 'unavailable' OR (event = 'granted' AND waited_ms >= 500))
   AND """ + not_a_hold_child_sql() + """
+  AND """ + not_a_shadow_run_sql() + """
 """),
     SourceQuery("dream_cycle", """
 SELECT cycle_id, trigger, status, started_at, ended_at, pressure, replay_count, hypothesis_count,

@@ -119,9 +119,43 @@ def test_the_oldest_unanswered_message_makes_it_dark_however_new_the_newest_is()
         miss = dict(created_at=t - 2 * MINUTE, trigger_kind="chat_turn", trigger_ref="x", outcome="no_valid_claims", claims_before=1)
         await record_skip(pool, UnderstandingMissV1(miss_id="refused", **miss))
         assert (await h.report())["status"] == "dark", "it found nothing and ended nothing"
-        await record_skip(pool, UnderstandingMissV1(miss_id="ended", **miss, dropped_claims=[
-            UnderstandingDroppedClaimV1(claim_id="c", reason="resolved")]))
+        ended = [UnderstandingDroppedClaimV1(claim_id="c", reason="resolved")]
+        await record_skip(pool, UnderstandingMissV1(miss_id="one_of_three", **{**miss, "claims_before": 3}, dropped_claims=ended))
+        assert (await h.report())["status"] == "dark", "two claims still stand, so the picture is not empty"
+        await record_skip(pool, UnderstandingMissV1(miss_id="ended", **miss, dropped_claims=ended))
         assert (await h.report())["status"] == "emptied"
+    go(scenario)
+
+
+@postgres
+def test_prime_back_after_hours_off_is_not_dark_before_a_run_had_its_chance():
+    async def scenario(pool):
+        await make_tables(pool)
+        t = now_utc()
+
+        async def status(back_min_ago):
+            back = t - back_min_ago * MINUTE
+            event = {"event_id": "p1", "epoch": "e", "seq": 1, "at": back.isoformat(), "presence": "present", "activation": "low_activity", "reason": "switched_on"}
+            # ``since`` moves with every change of activation, so it cannot say when Prime came back.
+            on = {"presence": "present", "since": t.isoformat(), "as_of": t.isoformat(), "tick_sec": 60, "epoch": "e", "recent": [event]}
+            h = UnderstandingHealth(pool, lambda: Redis(**{PRIME_PRESENCE_KEY: json.dumps(on)}), Hub(), now=lambda: t)
+            h.up_since = t - 48 * HOUR
+            return (await h.report())["status"]
+
+        async def run_row(run_id, terminal, at):
+            await rows(pool, "INSERT INTO durable_admission_runs (run_id, request, terminal, created_at, updated_at) "
+                             "VALUES (%s, '{}', %s, %s, %s) RETURNING run_id", (run_id, terminal, at, at))
+
+        await run_row("mind-understanding-before", "completed", t - 40 * HOUR)
+        await add_turn(pool, "old", at=t - 8 * HOUR)
+        assert await status(2) == "waiting" and await status(20) == "dark"
+        await run_row("mind-understanding-x", None, t - 15 * MINUTE)
+        assert await status(20) == "waiting", "its first run is on its way"
+        await rows(pool, "UPDATE durable_admission_runs SET created_at = %s WHERE run_id = 'mind-understanding-x' RETURNING run_id", (t - 7 * HOUR,))
+        assert await status(20) == "dark", "that run is past its deadline"
+        await run_row("mind-understanding-y", None, t - MINUTE)
+        await run_row("mind-understanding-z", "failed", t - 30 * MINUTE)
+        assert await status(2) == await status(20) == "dark", "a run was tried and gave no picture"
     go(scenario)
 
 

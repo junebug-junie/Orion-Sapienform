@@ -196,3 +196,41 @@ def test_a_judge_that_says_yes_to_everything_throws_every_version_out():
         assert len(thrown) == 10 and "20 of 20 wrong pairs" in thrown[0]["thrown_out_reason"]
         assert (await counts(pool))["understanding_version"] == 10, "the versions themselves are never changed"
     go(scenario)
+
+
+def test_an_outage_before_the_judge_is_asked_costs_no_try():
+    async def scenario(pool):
+        await world(pool)
+        clock, up = [now_utc()], [False]
+
+        def redis():
+            if not up[0]:
+                raise ConnectionError("Redis is away")
+            return bus().redis
+        judge = Judge()
+        g = UnderstandingGrader(pool, redis, judge, now=lambda: clock[0])
+        for _ in range(120):
+            await g.look()
+            clock[0] += MINUTE
+        assert judge.calls == [] and (g.health()["calls_24h"], g.health()["given_up"]) == (0, 0)
+        assert [r["lag_reason"] for r in await rows(pool, "SELECT * FROM understanding_version_grade")] == ["read_failed"]
+        up[0] = True
+        clock[0] += RETRY_AFTER
+        assert await g.look() == 1 and len(judge.calls) == 1
+    go(scenario)
+
+
+def test_a_judge_call_that_breaks_costs_a_try():
+    async def scenario(pool):
+        await world(pool)
+        clock, calls = [now_utc()], []
+
+        async def broken(*args, **kwargs):
+            calls.append(args)
+            raise TimeoutError("no reply")
+        g = grader(pool, broken, now=lambda: clock[0])
+        for _ in range(200):
+            await g.look()
+            clock[0] += MINUTE
+        assert len(calls) == MAX_ASKS == g.health()["calls_24h"] and g.health()["given_up"] == 1
+    go(scenario)

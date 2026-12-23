@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, Mapping, Optional, Sequence
 
@@ -29,6 +29,7 @@ from orion.understanding.verify import (
 
 NOT_SHOWN = "not_shown:"  # an id made from a handle the model invented: no stored event or concern has it
 PICTURE_AIM = 8  # how many claims the prompt asks for at most; asked, not enforced
+LET_GO = "the concern it was about was let go"  # stands in a claim's note in the picture, and is cut when the model copies it
 OLDER_EVENT_MAX = 280  # characters of an older event's words; a new event is shown in full
 
 
@@ -130,7 +131,7 @@ def build_prompt(
     def picture_line(handle: str, claim: UnderstandingClaimV1) -> str:
         links = ", ".join(handle_of[c.event_id] for c in claim.citations if c.event_id in handle_of)
         about = f"; about {concern_of[claim.concern_id]}" if claim.concern_id in concern_of else (
-            "; the concern it was about was let go" if claim.concern_id or claim.released_concern_id else "")
+            f"; {LET_GO}" if claim.concern_id or claim.released_concern_id else "")
         return f"{handle} [from {links}{about}] {claim.claim_text}"  # before the text, or the model copies it into a claim
 
     parts = [_INTRO + _RULES + (_WITH_A_PICTURE if claims else _NO_PICTURE), f"It is {as_of:%Y-%m-%d %H:%M} UTC."]
@@ -153,7 +154,10 @@ _ANSWER_KEYS = ("claims", "keep", "dropped", "nothing_changed")
 _HANDLE = re.compile(r"[A-Za-z]\d+")
 _BETWEEN_HANDLES = re.compile(r"[\s,;]+")
 _AROUND_A_HANDLE = "[](){}<>\"'`."
-_HANDLE_NOTE = re.compile(r"\s*[(\[](?:from |about )?[ECP]\d+(?:(?:[\s,;]|and|from|about)+[ECP]\d+)*[)\]]")
+# What ``picture_line`` puts before a claim, when the model copies it into the text: "[from E1, E2; about C1]", and "P1" before
+# such a note or before the sentence itself.
+_HANDLE_NOTE = re.compile(rf"\s*[(\[](?:from |about )?[ECP]\d+(?:(?:[\s,;]|and|from|about)+[ECP]\d+)*(?:[\s,;]+{LET_GO})?[)\]]")
+_LEADING_HANDLE = re.compile(r"^\s*P\d+(?:\s*[:.]\s*|\s+)(?=[(\[\"'A-Z])")
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
 
 
@@ -267,6 +271,10 @@ def _same_text(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
+def _claim_text(value: Any) -> str:
+    return _HANDLE_NOTE.sub("", _LEADING_HANDLE.sub("", value)).strip() if isinstance(value, str) else ""
+
+
 def _copy_of(item: CandidateClaim, olds: Sequence[UnderstandingClaimV1], shown: PromptInputs) -> Optional[CandidateClaim]:
     """A shown claim written out again word for word, as what it means: that claim kept, or, with an event or a concern it did not
     have, that claim with the new link. None: the text is no shown claim's."""
@@ -299,7 +307,8 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
 
     With no claim shown, an empty "claims" is an answer: these events are nothing to claim.
 
-    A shown claim written out again word for word is that claim (``_copy_of``), never a second one."""
+    A shown claim written out again word for word is that claim (``_copy_of``), never a second one, however often it is
+    written. When it is dropped as well, the drop wins."""
     root = _answer(text)
     written = root.get("claims")
     if written is None:
@@ -309,6 +318,7 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
 
     fresh: list[CandidateClaim] = []
     copies: list[UnderstandingClaimV1] = []
+    linked: dict[str, CandidateClaim] = {}  # a shown claim's id -> that claim with the new links of all its copies
     unread = copied = 0
     for item in written:
         if not isinstance(item, dict):
@@ -320,7 +330,7 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
         olds, missed = _claims(item.get("replaces"), shown)
         unread += missed
         claim = CandidateClaim(
-            text=_HANDLE_NOTE.sub("", item["text"]) if isinstance(item.get("text"), str) else "",
+            text=_claim_text(item.get("text")),
             event_ids=tuple(shown.events.get(h, (NOT_SHOWN if _HANDLE.fullmatch(h) else NOT_A_HANDLE) + h) for h in _handles(item.get("evidence"))),
             concern_id=None if concern is None else shown.concerns.get(concern, NOT_SHOWN + concern),
             carried_from_claim_id=olds[0].claim_id if olds else None,
@@ -331,7 +341,14 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
             if copy == as_candidate(old):
                 copies.append(old)
                 continue
-            claim = copy
+            if (first := linked.get(old.claim_id)) is not None:  # copied twice: one claim, with the links of both
+                new = list(dict.fromkeys(c.concern_id for c in (first, copy) if c.concern_id not in (None, old.concern_id)))
+                unread += len(new) > 1  # one claim holds one concern
+                copy = replace(copy, event_ids=tuple(dict.fromkeys((*first.event_ids, *copy.event_ids))),
+                               concern_id=new[0] if new else copy.concern_id,
+                               also_replaces=tuple(dict.fromkeys((*first.also_replaces, *copy.also_replaces))))
+            linked[old.claim_id] = copy
+            continue
         fresh.append(claim)
     said = root.get("dropped")
     drops: dict[str, ModelDrop] = {}
@@ -347,6 +364,13 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
             first = drops.get(claim.claim_id)
             if first is None or (first.reason not in MODEL_DROP_REASONS and reason in MODEL_DROP_REASONS):
                 drops[claim.claim_id] = ModelDrop(claim.claim_id, reason, detail if isinstance(detail, str) else None)
+
+    for claim_id, copy in linked.items():
+        if claim_id in drops and drops[claim_id].reason in MODEL_DROP_REASONS:
+            # The drop wins over the copy, as over a "keep". What the copy was to replace then stands.
+            copies += [c for c in shown.previous.values() if c.claim_id in copy.also_replaces]
+        else:
+            fresh.append(copy)
 
     keep, missed = _claims(root.get("keep"), shown)
     unread += missed

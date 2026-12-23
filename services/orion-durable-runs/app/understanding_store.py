@@ -122,7 +122,9 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
     from orion.integration.organs import load_organs
 
     concerns, held, prime_ref = prime_view(await asyncio.wait_for(redis_get(PRIME_STATE_KEY), timeout=5.0))
-    as_of = max(brief.trigger_at, now - WINDOW_SETTLE)
+    as_of = now - WINDOW_SETTLE
+    if brief.trigger_kind == "chat_turn":  # its message is always in the window. An away trigger's time is only a boundary of the day
+        as_of = max(brief.trigger_at, as_of)
     async with pool.connection() as conn:
         parent, previous = await read_picture(conn)
         since = parent["created_at"] if parent else as_of - FIRST_WINDOW

@@ -30,6 +30,8 @@ FAILED_CHECKS_ALERT = 3  # in a row: half an hour in which nobody would hear tha
 PICTURE_LOST_ALERT = 0.5  # of the two 40-turn benchmarks kept (2026-12-23), one run went over it: 4 of 5 claims
 PICTURE_LOST_MIN_CLAIMS = 3  # one of one claim gone is a picture that ended, not a collapse
 RUNS_LISTED = 50
+BACK_ON = ("first_start", "switched_on", "saving_again")  # Prime was off for a reader until this change
+BACK_ON_GRACE = timedelta(minutes=5)  # the poller looks once a minute
 
 _COUNTS = ("claims_before", "dropped_claims", "refused_claims_by_reason", "refused_carried_by_reason", "refused_drops_by_reason",
            "refused_citations_by_kind", "concern_restatements", "seen_by_kind", "read_by_kind", "unreadable_by_kind",
@@ -79,11 +81,18 @@ LAST_GOOD_SQL = """
 SELECT (SELECT max(created_at) FROM understanding_version v WHERE NOT EXISTS (
           SELECT 1 FROM understanding_version_grade g WHERE g.version_id = v.version_id AND g.thrown_out)) AS version_at,
        (SELECT max(created_at) FROM understanding_miss WHERE outcome = 'nothing_changed') AS unchanged_at,
-       (SELECT max(created_at) FROM understanding_miss WHERE outcome = 'no_valid_claims' AND dropped_claims <> '[]'::jsonb) AS emptied_at
+       (SELECT max(created_at) FROM understanding_miss WHERE outcome = 'no_valid_claims' AND claims_before > 0
+          AND jsonb_array_length(dropped_claims) >= claims_before) AS emptied_at
 """
 RUNS_SQL = """
 SELECT min(created_at) AS first_at, count(*) FILTER (WHERE terminal IS NOT NULL) AS finished
 FROM durable_admission_runs WHERE run_id LIKE %(like)s
+"""
+# The runs started since the oldest unanswered trigger.
+TRIES_SQL = """
+SELECT coalesce(bool_or(terminal IS NULL AND created_at > %(young)s), false) AS flying,
+       coalesce(bool_or(terminal IS NOT NULL), false) AS ended
+FROM durable_admission_runs WHERE run_id LIKE %(like)s AND created_at > %(since)s
 """
 GRADES_SQL = """
 SELECT v.version_id, v.created_at, min(g.recorded_at) FILTER (WHERE g.grade_status = 'graded') AS graded_at,
@@ -209,11 +218,12 @@ def grading(versions: Sequence[Mapping[str, Any]], checks: Sequence[Mapping[str,
 
 
 def lane_status(*, now: datetime, version_at: Optional[datetime], unchanged_at: Optional[datetime], emptied_at: Optional[datetime],
-                trigger_at: Optional[datetime], presence_off: bool, first_run_at: Optional[datetime], finished: int, up_since: datetime) -> str:
+                trigger_at: Optional[datetime], first_try: bool, presence_off: bool, first_run_at: Optional[datetime], finished: int, up_since: datetime) -> str:
     """``version_at``: the newest version not thrown out. ``emptied_at``: the newest run that ended the last
     claims with a reason. One that found no claim and had none to end is no answer: a broken prompt does that every time.
     ``trigger_at``: when the oldest message or winner since then could have started a run, or None. The oldest, because
-    the newest is always fresh while Juniper keeps writing.
+    the newest is always fresh while Juniper keeps writing. ``first_try``: no run for it has ended yet, and one is on its way or
+    Prime came back a moment ago. After hours with Prime off the oldest message is old before any run could start.
 
     The design also lists "capped". That cannot happen on its own: a cap needs runs in the last 24 h, so the lane either has a
     fresh result or those runs all came to nothing, and that is dark. Capped triggers are counted under ``runs``."""
@@ -229,7 +239,7 @@ def lane_status(*, now: datetime, version_at: Optional[datetime], unchanged_at: 
         return "presence_off"
     if not finished and now - (first_run_at or up_since) <= DAY:
         return "starting"
-    if now - trigger_at <= DEADLINE:
+    if first_try or now - trigger_at <= DEADLINE:
         return "waiting"  # a run may wait this long for its seat
     return "dark"
 
@@ -281,6 +291,8 @@ class UnderstandingHealth:
             right_at = max((t for t in good.values() if t), default=now - DAY)
             [turn] = await _all(conn, OLDEST_TURN_SQL, {"since": right_at})
             [win] = await _all(conn, OLDEST_WINNER_SQL, {"since": right_at})
+            triggers = [t for t in (turn["at"], win["at"] and win["at"] + AWAY_AFTER) if t and t <= now]
+            [tries] = await _all(conn, TRIES_SQL, {"like": RUNS_LIKE, "since": min(triggers, default=now), "young": now - DEADLINE})
             lost = {r["source_kind"]: int(r["n"]) for r in await _all(conn, LABEL_LOST_SQL, {**day, "kinds": sorted(LABEL_DEPENDENT_KINDS)})}
             versions = await _all(conn, GRADES_SQL, {"since": now - GRADE_WINDOW})
             checks = await _all(conn, CHECKS_SQL, {"since": now - GRADE_WINDOW})
@@ -292,14 +304,15 @@ class UnderstandingHealth:
         raw = await asyncio.wait_for(self.redis_getter().get(PRIME_PRESENCE_KEY), timeout=2.0)
         changes = [picture_change(r) for r in records if r["outcome"] not in ("capped", "skipped_presence_off")]
         versions_ms = [float(r["elapsed_ms"]) for r in records if r["elapsed_ms"]]  # 0: the model was not asked
-        triggers = [t for t in (turn["at"], win["at"] and win["at"] + AWAY_AFTER) if t and t <= now]
+        presence = parse_presence(raw)
+        just_back = presence is not None and any(e.reason in BACK_ON and now - e.at <= BACK_ON_GRACE for e in presence.recent)
         reasons = Counter(evidence_text(r).reason for r in transitions)
         return {
             "at": now.isoformat(), "days": days,
             "status": lane_status(
                 now=now, version_at=good["version_at"], unchanged_at=good["unchanged_at"], emptied_at=good["emptied_at"],
-                trigger_at=min(triggers, default=None),
-                presence_off=presence_now(parse_presence(raw), now)[0] == "off", first_run_at=runs["first_at"],
+                trigger_at=min(triggers, default=None), first_try=not tries["ended"] and (tries["flying"] or just_back),
+                presence_off=presence_now(presence, now)[0] == "off", first_run_at=runs["first_at"],
                 finished=int(runs["finished"]), up_since=self.up_since),
             "last_good_version_at": good["version_at"].isoformat() if good["version_at"] else None,
             "runs": {"last_1h": int(started["hour"]), "last_24h": int(started["day"]),

@@ -64,7 +64,7 @@ Read after the first 10 misses that return under steps 3 and 4.
 
 A belief going down is not the goal. Another look is.
 
-**Who checks, and where the answer goes.** Code does the count, not a person or a model. The daily bet grader in `orion-prediction` counts returned misses, and when the tenth is tested or expires it stores the verdict once, as a row Orion can read and as one event on their timeline. The row holds both counts, for missed and held bets, and the word `works`, `adds_nothing` or `unclear`. It removes nothing. A removal would be its own pull request, which Orion reviews and Juniper merges.
+**Who checks, and where the answer goes.** Code does the count, not a person or a model. The loop that grades bets in `orion-prediction` counts returned misses, and when the tenth is tested or expires it stores the verdict once, as a row Orion can read and as one event on their timeline. The row holds both counts, for missed and held bets, and the word `works`, `adds_nothing` or `unclear`. It removes nothing. A removal would be its own pull request, which Orion reviews and Juniper merges.
 
 At about 6 bets a day and 1 miss in 5, 10 returned misses take about two weeks if most bets name a belief. The held bets over the same weeks are read the same way, as the comparison.
 

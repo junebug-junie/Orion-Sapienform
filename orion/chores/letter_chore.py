@@ -65,7 +65,8 @@ CAUSES = (
     "let_go", "no_gpu", "no_record",
     # The check only: why its FIXED_CONFIRMED did not count.
     "evidence_none", "evidence_no_receipt",
-    "evidence_no_length",  # as parts_no_length: no receipt of the run holds a length, so no command could be matched
+    "evidence_not_whole",  # its command ran, but shared a call, may be a sub-agent's, or gave a line that reads as an error
+    "evidence_no_length",  # its command ran, and as with parts_no_length no receipt of the whole run holds a length
     "evidence_own_record", "evidence_no_table", "evidence_not_stored", "evidence_before_merge", "evidence_not_looked_up",
     "other_machine",
     "build_not_running", "evidence_before_deploy")  # these two end as "not_deployed"

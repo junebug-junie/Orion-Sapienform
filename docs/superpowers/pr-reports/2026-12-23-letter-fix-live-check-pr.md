@@ -174,7 +174,8 @@ Added after Orion's third round on PR #5802, which asked for causes that keep a 
 
 - Finding: the check's rows had no cause, so "unclear" could mean a failed run, thin evidence or a service on another machine.
   - Fix: every such row stores one, from the same list as the fix.
-  - Evidence: `test_evidence_that_does_not_hold_is_unclear_and_curiosity_is_not_told`, `test_a_check_that_left_no_reply_stores_why`, `test_receipts_from_an_older_governor_are_not_called_a_command_that_never_ran`.
+  - Evidence: `test_evidence_that_does_not_hold_is_unclear_and_curiosity_is_not_told`, `test_a_check_that_left_no_reply_stores_why`, `test_a_command_that_ran_and_does_not_count_differs_from_one_that_never_ran`.
+- A subagent reviewed the causes and found that a stopped turn, a run that failed before its queue, and a command that ran but does not count were each stored under a false one. No verdict was wrong. Fixed; these last fixes had no further review.
 
 ## Restart required
 

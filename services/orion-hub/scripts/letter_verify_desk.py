@@ -525,11 +525,12 @@ class LetterVerifyDesk:
                 return {"detail": lv.delivery_detail(end["verdict"], end.get("reason") or "", attempt=attempt)}
             if st["status"] == "unverified_expired":
                 return {"detail": lv.delivery_detail("verify_unclear", "it answered after its 14 days", attempt=attempt)}
-            reply = lv.read_reply(text)
+            step = (run.get("harness_steps") or {}).get(INTENTION_CARRY_STEP_KEY) or {}
+            reply = lc.with_cut_short(lv.read_reply(text), step)
             kind, reason, cause, chars, looked_at = reply["kind"], reply["reason"], reply.get("cause"), None, None
             if kind == "verified_fixed":
                 turns = await self._desk._sql("fetch", RECEIPTS_SQL, lv.workflow_of(req.concern_id))
-                turn = ((run.get("harness_steps") or {}).get(INTENTION_CARRY_STEP_KEY) or {}).get("turn_correlation_id")
+                turn = step.get("turn_correlation_id")
                 if not turns or (turn and not any(str(r["correlation_id"]) == str(turn) for r in turns)):
                     return {"not_ready": "the turn's own record is not stored yet"}
                 since, away = await self._runs_since(day, st, await self._card(day))
@@ -560,7 +561,8 @@ class LetterVerifyDesk:
     async def _weigh(self, day: str, st: Mapping[str, Any], ref: str, turns: list[Any],
                      since: datetime) -> tuple[Optional[tuple[str, str]], Optional[int]]:
         """((cause, reason) when this evidence does not count or None, how much output the named command gave)."""
-        receipts = [x for r in turns for x in (_loads(r["receipts"]) or [])]
+        lists = [_loads(r["receipts"]) for r in turns]
+        receipts = [x for found in lists if isinstance(found, list) for x in found]
         own = lv.chain_ids(day, st["pr"]) | {str(r["correlation_id"]) for r in turns if r["correlation_id"]}
         if not ref:
             return ("evidence_none", "it named no evidence"), None
@@ -568,9 +570,7 @@ class LetterVerifyDesk:
         if named is None:
             chars = lv.command_receipt(ref, receipts)
             if not chars:
-                if receipts and not lc.has_lengths(receipts):
-                    return ("evidence_no_length", "no receipt of this turn says how much its commands gave"), None
-                return ("evidence_no_receipt", "no command of this turn matches its evidence"), None
+                return lv.refused_command(ref, receipts if any(isinstance(x, list) for x in lists) else None), None
             if lv.own_record(ref, own):
                 return OWN, chars
             if lv.reads_nothing(ref):

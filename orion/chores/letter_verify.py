@@ -21,7 +21,7 @@ from uuid import NAMESPACE_URL, uuid5
 from orion.chores.letter_chore import VERIFY_PREFIX as PREFIX
 from orion.chores.letter_chore import VERIFY_SOURCE as SOURCE
 from orion.chores.letter_chore import VERIFY_VERDICTS as VERDICTS
-from orion.chores.letter_chore import _day, concern_id_for as fix_concern_id
+from orion.chores.letter_chore import _day, concern_id_for as fix_concern_id, has_lengths
 from orion.chores.turn import dropped_without_take_on, merged_when
 from orion.prime.state import CONCERN_TEXT_CAP, PrimeConcernV1
 from orion.schemas.intention import INTENTION_CARRY_TAG, intention_correlation_id, intention_run_id
@@ -318,27 +318,37 @@ def _command_args(url: Any) -> tuple[str, Any]:
     return "", None
 
 
-def command_receipt(ref: str, receipts: Iterable[Any]) -> Optional[int]:
-    """How much output the named dig or query gave in this turn, or None when no receipt of it can carry a verdict.
-
-    ``result_chars`` is there only when the command was the whole Bash call and the turn's own."""
+def _ran(ref: str, receipts: Iterable[Any]) -> list[Mapping[str, Any]]:
+    """Every receipt of the named dig or query, whether or not it can carry a verdict."""
     from orion.dig.invocation import shell_tokens
 
     kind, _, rest = (ref or "").partition(" ")
     if kind not in ("dig", "sql") or not rest.strip():
-        return None
+        return []
     wanted: Any = (shell_tokens(rest) or []) if kind == "dig" else " ".join(rest.split()).rstrip("; ")
-    if not wanted:
-        return None
-    for row in receipts:
-        if not isinstance(row, Mapping):
-            continue
+    return [row for row in receipts if isinstance(row, Mapping) and _command_args(row.get("url")) == (kind, wanted)] if wanted else []
+
+
+def command_receipt(ref: str, receipts: Iterable[Any]) -> Optional[int]:
+    """How much output the named dig or query gave in this turn, or None when no receipt of it can carry a verdict.
+
+    ``result_chars`` is there only when the command was the whole Bash call and the turn's own."""
+    for row in _ran(ref, receipts):
         chars = row.get("result_chars")
-        if type(chars) is not int or chars < 1 or row.get("result_error_lines"):
-            continue
-        if _command_args(row.get("url")) == (kind, wanted):
+        if type(chars) is int and chars >= 1 and not row.get("result_error_lines"):
             return chars
     return None
+
+
+def refused_command(ref: str, receipts: Optional[list[Any]]) -> tuple[str, str]:
+    """(cause, reason) when ``command_receipt`` found nothing to count. ``receipts`` None: the record holds no list of them."""
+    if receipts is None:
+        return "receipts_missing", "the turn's record does not say what it ran"
+    if not _ran(ref, receipts):
+        return "evidence_no_receipt", "no command of this turn matches its evidence"
+    if not has_lengths(receipts):
+        return "evidence_no_length", "no receipt of this turn says how much its commands gave"
+    return "evidence_not_whole", "the command it named ran, but not alone, or with an error in its output"
 
 
 def looked_up(ident: str, receipts: Iterable[Any]) -> bool:
@@ -431,7 +441,7 @@ def focus_why(day: str, evidence: str, chars: Any = None) -> str:
 __all__ = [
     "ENDS", "HORIZON_SEC", "MAX_ATTEMPTS", "MAX_REARMS", "PREFIX", "ROUTE", "SOURCE", "TELL_CURIOSITY", "TIMEOUT_SEC",
     "VERDICTS", "answerable", "attempt_end", "carry_instructions", "chain_ids", "close_from_detail", "command_receipt", "concern_for", "concern_id_for", "decide", "delivery_detail", "end_correlation_id", "end_notice",
-    "BEFORE_DEPLOY", "deploy_paths", "due", "event_ref", "evidence_id", "focus_question", "focus_why", "id_refusal", "is_over", "looked_up", "names_a_record", "opened_act", "own_record", "reads_nothing",
+    "BEFORE_DEPLOY", "deploy_paths", "due", "event_ref", "evidence_id", "focus_question", "focus_why", "id_refusal", "is_over", "looked_up", "names_a_record", "opened_act", "own_record", "reads_nothing", "refused_command",
     "parse_ref", "read_reply", "rearmed", "refusal_from_answer", "running_since", "start_correlation_id", "start_notice", "state_of", "UNSEEN", "unseen_services",
     "workflow_of", "worth_sending",
 ]

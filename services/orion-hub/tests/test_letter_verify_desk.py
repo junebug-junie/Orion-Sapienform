@@ -566,14 +566,33 @@ def test_a_failed_run_never_passes_its_error_text_on(world):
     assert go(world.intentions().deliver(deliver())).detail == "the run ended failed"
 
 
-def test_receipts_from_an_older_governor_are_not_called_a_command_that_never_ran(world):
+OTHER_COMMAND = {"url": "python -P -m orion.dig acts --last 5", "result_chars": 9}
+
+
+@pytest.mark.parametrize("receipts, cause", [
+    ([{"url": PSQL}], "evidence_no_length"),                         # an older governor: it ran, and nothing holds a length
+    ([{"url": PSQL}, OTHER_COMMAND], "evidence_not_whole"),          # it shared its call
+    ([{"url": PSQL, "result_chars": 40, "result_error_lines": 1}], "evidence_not_whole"),
+    ([{"url": "https://example.org/a", "content_chars": 900}], "evidence_no_receipt"),  # it never ran: no length is no excuse
+    ([], "evidence_no_receipt"), (None, "receipts_missing")])
+def test_a_command_that_ran_and_does_not_count_differs_from_one_that_never_ran(world, receipts, cause):
     running(world)
     replied(world, FIXED)
-    world.traces = [{"correlation_id": "turn-9", "receipts": json.dumps([{"url": PSQL, "kind": "command"}])}]
+    world.traces = [{"correlation_id": "turn-9", "receipts": None if receipts is None else json.dumps(receipts)}]
     desk = world.intentions()
     go(desk.deliver(deliver()))
     assert go(desk.deliver(deliver())).detail.startswith("unclear: ")
-    assert world.last()[1]["cause"] == "evidence_no_length"
+    assert world.last()[1]["cause"] == cause
+
+
+def test_a_check_the_harness_stopped_is_not_a_badly_ended_reply(world):
+    running(world)
+    replied(world, "[Cut short - not a finished answer.]\nI was reading")
+    world.run["harness_steps"]["carry"]["cut_short"] = "timeout"
+    desk = world.intentions()
+    go(desk.deliver(deliver()))
+    go(desk.deliver(deliver()))
+    assert (world.last()[0], world.last()[1]["cause"]) == ("verify_unclear", "reply_cut_short")
 
 
 @pytest.mark.parametrize("text, cause", [("I looked around.", "reply_malformed"), (FIXED, None), ("STILL_BROKEN: same error", None)])
@@ -586,7 +605,7 @@ def test_only_an_answer_that_did_not_stand_has_a_cause(world, text, cause):
 @pytest.mark.parametrize("events, let_go, cause", [
     (["run.resource_granted", "run.failed"], False, "run_failed"), (["run.resource_granted", "run.cancelled"], False, "run_cancelled"),
     (["run.resource_granted"], False, "reply_not_delivered"), (["run.resource_granted"], True, "let_go"), ([], True, "let_go"),
-    ([], False, "no_record"), (["run.waiting_resource"], False, "no_gpu")])
+    ([], False, "no_record"), (["run.failed"], False, "run_failed"), (["run.waiting_resource"], False, "no_gpu")])
 def test_a_check_that_left_no_reply_stores_why(world, events, let_go, cause):
     running(world)
     world.run_events = [{"event": e, "detail": None} for e in events]

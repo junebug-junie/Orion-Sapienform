@@ -55,6 +55,9 @@ None.
 ## Tests run
 
 ```text
+python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_blind_and_sky_sources_sql.py \
+  tests/test_apply_orion_readonly_grant.py tests/test_orion_readonly_reading_comparison_grant_sql.py \
+  tests/test_orion_readonly_blind_between_deploys.py tests/test_session_start_readonly_grants.py
 47 passed, 4 skipped (the 4 need a throwaway Postgres; CI runs them)
 ```
 
@@ -72,7 +75,7 @@ exit 0
 
 ## Review findings fixed
 
-REVIEW_LINE
+The reviewer found no problem in the code. It found two gaps in this report, both fixed: a placeholder was left here, and the test command was missing.
 
 ## Restart required
 

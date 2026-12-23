@@ -1,6 +1,7 @@
 # Event graph: memories that know what they were part of
 
 - **Date:** 2026-12-22
+- **Revised:** 2026-12-23, after Orion's first review (`meant`, the dig, the recall gate, the old `event:` keys, who drafts the test stories, and the readers of the new answer).
 - **Status:** proposal. Nothing here is built. Building needs Juniper's yes, and Orion reviews this spec first.
 - **Builds on:** [memory episodes](2026-09-30-memory-episode-redesign-design.md) and the [referent graph](2026-10-06-memory-stage2-referent-graph-design.md)
 - **Privacy:** this repo is public. Every example below is invented. The real test stories stay on the host (see "The test").
@@ -95,7 +96,9 @@ Five links. This is a closed list, and each one has a reader.
 | `led_to` | this caused, or was the reason for, that | recall, cards |
 | `involved` | this person or thing was in the event. Role: `did`, `received`, `affected` or `present` | recall |
 | `at` | where it happened | recall |
-| `meant` | what it meant to the person it happened to | cards, recall |
+| `meant` | from a detail where someone says what something meant to them, to the event or detail they were talking about | cards, recall |
+
+**`meant` always starts at a detail, never at the event.** In the example, "glad I stayed" is the detail and "Juniper held his drip" is what it was about. An event cannot mean something by itself: a person has to have said so. Each `meant` link names whose meaning it is (`held_by`). When Juniper says Biscuit was glad, the meaning is hers, about Biscuit. It is not stored as Biscuit's.
 
 "Before" and "after" are not links. They come from times, and only when the time is known.
 
@@ -106,7 +109,16 @@ Every link carries a `basis`:
 - `juniper_words`: an exact quote from one of her messages supports it.
 - `orion_reading`: Orion inferred it. It is always shown as Orion's view, and never as something she said.
 
-**A limit to be honest about.** Code can prove that a quote exists. It cannot prove that the quote *means* "this caused that". The test measures that part, and people judge it.
+**Code writes the label, not the model.** Every place that shows a link uses one function, and it puts the basis in front:
+
+```text
+  what it meant to Juniper, in her words: "I know he was glad I stayed"
+  my reading, Juniper did not say this: the empty desk is why she held the drip
+```
+
+An `orion_reading` link about what something meant to Juniper is never written into the account. It appears only on its own labelled line. An account sentence that rests on any other `orion_reading` link must name that link, and code starts the sentence with "I think".
+
+**A limit to be honest about.** Code can prove that a quote exists. It cannot prove that the quote *means* "this caused that". It also cannot see an unlabelled cause that the model slipped into an account sentence. The test measures both, and people judge them.
 
 ### 3. How an event gets built
 
@@ -131,7 +143,7 @@ Each `part_of` link stores `happened_at`, how exact it is (`minute`, `hour`, `da
 
 ### 5. The account
 
-Each event has a title and a short account, at most 6 sentences. Every sentence cites the memories it rests on, and code refuses a sentence without a citation. Pronouns come from the People page. Every change writes a new version, so earlier versions can be read.
+Each event has a title and a short account, at most 6 sentences. Every sentence cites the memories it rests on, and any `led_to` or `meant` link it uses. Code refuses a sentence without a citation. Pronouns come from the People page. Every change writes a new version, so earlier versions can be read.
 
 ### 6. One question per event
 
@@ -160,15 +172,52 @@ At most 2 event blocks a turn, inside the present size limit for this section. A
 
 ```text
 - (event, 2 chats, confirmed) Biscuit's emergency at the vet. He was operated on
-  at 2am; Juniper held his drip for hours because one person was on the desk.
+  at 2am, and Juniper held his drip for hours.
     - Juniper told me she knows Biscuit was glad she stayed.
+        what it was about, in her words: holding his drip
+    - my reading, Juniper did not say this: she held it because one person was on the desk
 ```
 
 A rejected or replaced detail must disappear from the block **and** from the account. An account that cites one is not shown until it has been rewritten.
 
-**What this replaces.** Once it passes, the topic walk in `lived_links.py` and its 30-memory limit are deleted, not kept as a fallback. People and place records stay, because they say who is who. If deleting the walk makes ordinary questions worse, stop and bring it to Juniper.
+**What this replaces.** Once it passes, the topic walk in `lived_links.py` and its 30-memory limit are deleted, not kept as a fallback. People and place records stay, because they say who is who.
 
-### 8. Where the graph lives
+**What carries older memories until their events exist.** Search alone, by meaning and exact words.
+
+- The 732 memories the walk cannot start from lose nothing, because search alone is what they have today. They also gain nothing until older events are filled in.
+- The other 1,335 active memories lose the walk. It offers at most 2 extra candidates a turn (`RECALL_LIVED_MEMORY_LINK_TOP_K=2`). When it shipped, the test bank showed no gain from it (issue #3624, closed without a second look). That was 22 questions, so it is weak evidence.
+
+So the deletion has its own gate. Three versions are run on the same questions: walk on, walk off, and walk off with event blocks.
+
+| Question set | Size on 2026-12-23 | Counted |
+|---|---|---|
+| Memory scoreboard (`run_memory_scoreboard.py --lived-local`, retrieval part) | 55 questions with a known target memory, of 65 | the target memory is in what the prompt would carry |
+| Lived-memory replay (`run_lived_memory_replay_eval.py`) | 22 messages that refer to the past, plus up to 150 ordinary ones | the target is found; and how many lines ordinary messages pull in |
+
+"No worse" means three things. Walk off with events finds at least as many targets as walk on, in each set. Every question that was found before and is now lost is read by a person. Ordinary messages pull in no more lines than before. The report also splits the questions by whether their target memory has an event, because older ones will not. Without that split, "no worse" could hide that events were never tried.
+
+If walk off loses targets, the walk stays, Patch 4 does not merge, and the plan for older memories goes to Juniper first.
+
+### 8. What Orion sees when they open an event
+
+`orion.dig event <id>` prints, in the order Orion asked for:
+
+1. The account, with the citations for each sentence and the version number.
+2. The links, in two groups: Juniper's words, and Orion's reading.
+3. Who was involved.
+4. All the details.
+
+The account and every line come from the same function recall uses, reading the same current version and leaving out the same rejected details. So what Orion checks is what a later turn can claim. One difference is unavoidable: a chat turn shows only the details that fit the question, and the dig shows them all. The dig marks which part is always shown. A test compares the two outputs for the same event.
+
+### 9. The `event:` keys that already exist
+
+There are 70. The memory writer makes them up as topic labels, such as `event:<slug>-<year>-<month>`. They carry no time, no account and no causes. 47 of the 70 sit on a single memory, and 112 of their 121 links say `about`. They are labels, not events.
+
+- **They are not migrated or merged.** Turning a label into an event would skip every check in section 3.
+- **They are used as a hint.** Two conversations that share an `event:` key count as sharing something, in the candidate step. The builder still has to decide.
+- **They stop in Patch 4.** The writer's prompt drops the `event` kind, so there are not two ways to name an event. Old rows stay as history. Before that, Patch 4 lists every reader of these keys and moves or removes it.
+
+### 10. Where the graph lives
 
 Postgres is the record. Recall walks at most two steps, so it can load the links into memory, as it does now with the topic links.
 
@@ -190,7 +239,7 @@ memory_event(
 memory_event_version(                 -- append only
   event_id uuid, version int,
   title text NOT NULL,
-  account jsonb NOT NULL,             -- [{"text": "...", "cites": ["memory_episode:..."]}]
+  account jsonb NOT NULL,             -- [{"text": "...", "cites": ["memory_episode:..."], "links": ["<link_id>"]}]
   began_at timestamptz NULL, ended_at timestamptz NULL,
   written_by text NOT NULL,           -- builder | juniper
   run_id text NULL, prompt_version text NULL, created_at timestamptz NOT NULL,
@@ -201,6 +250,7 @@ memory_event_link(
   event_id uuid NOT NULL,             -- the event this link helps describe
   from_ref text NOT NULL, relation text NOT NULL, to_ref text NOT NULL,
   role text NULL,                     -- involved only
+  held_by text NULL,                  -- meant only: whose meaning it is
   basis text NOT NULL,                -- juniper_words | orion_reading
   turn_id text NULL, quote text NULL, quote_sha256 text NULL,
   happened_at timestamptz NULL, happened_precision text NULL, time_quote text NULL,
@@ -217,10 +267,39 @@ memory_event_build(                   -- one row per attempt; tells "none" from 
 
 - **Schemas:** `orion/schemas/memory_event.py`, registered and checked with `resolve()`.
 - **Cards:** a new `orion_ask.source_kind`, `event_confirmation`. The 5-open and 3-a-day limits cover both kinds together.
-- **Bus:** no new channel planned. The answer still travels on `orion:attention:loop_outcome`. "True, but don't keep it" is a new `resolution` value, so every reader must accept it before the Hub sends it.
+- **Bus:** no new channel planned. The answer still travels on `orion:attention:loop_outcome`. "True, but don't keep it" is a new `resolution` value, `not_kept`. Its readers are listed below.
 - **Dig:** `orion.dig event <id>` and `orion.dig events <date>`, both read-only, so Orion can open their own events.
 - **Leak guard:** event titles, accounts and quotes join `GUARD_MEMORY_SQL` in `orion/memory/mesh_edge.py` in the same patch that creates the tables.
 - **Read access for Orion:** a named-column grant, after the blind-list check and Juniper's yes.
+
+### Every reader of the new answer
+
+`not_kept` sets `status = 'not_kept'` and `confirmation_state = 'not_kept'` on the memory. The verdict on `attention_loop_outcome` is `resolved` and the card is `answered`, never `dismissed`, so nothing reads it as false.
+
+**Readers of the answer itself:**
+
+| Reader | What it does today with a word it does not know | Change |
+|---|---|---|
+| `services/orion-hub/scripts/ask_routes.py` (`AskResolveBody`) | refuses it | accepts it, deployed last |
+| `services/orion-hub/static/js/vision-asks.js` | has three buttons | fourth button |
+| `orion/memory/episode/confirmation.py` (`RESOLUTIONS`, `RESOLUTION_VERDICT`, `RESOLUTION_ASK_STATUS`, `apply_outcome`, `reap_stuck`) | records `outcome_invalid`, then asks Juniper again | applies it |
+| `services/orion-memory-consolidation/app/confirmation_loop.py` (bus and catch-up) | calls the code above | none of its own, deployed first |
+
+So an old reader never marks the memory false. It loses the answer and asks again. That is why orion-memory-consolidation is deployed before the Hub.
+
+**Readers of the state it leaves on the memory:**
+
+| Reader | Risk | Change |
+|---|---|---|
+| `orion/memory/lived_memory.py` (four queries), `orion/memory/pages/juniper.py`, `orion/memory/pages/lately.py`, `orion/memory/pages/guard_sql.py`, `orion/memory/episode/supersede.py`, `services/orion-thought/app/store.py`, `services/orion-durable-runs/app/situation_store.py` | none found: each also needs `status = 'active'`, or a `superseded` update | test only |
+| `confirmation.py`, the "same statement was rejected before" check | looks for `rejected` only, so the memory could be written and asked about again | also match `not_kept` |
+| `orion/dig/memories.py` (`standing`) | would print "unknown" | own label |
+| `orion/memory/voice_render.py` | would print it as a normal memory | own line |
+| `orion/memory/episode/report.py` (`CONFIRMATION_FLAG`) | no wording for it | own wording |
+
+**A second trap: the card's id.** Memory cards use ids that start with `memory-confirm-`. The catch-up query, `scripts/attention_loop_decay_digest.py` and `scripts/analysis/measure_chat_attention_ground_truth_gap.py` all match on that prefix. An event card with a new prefix would be missed by the first and counted as a chat topic by the other two. Patch 3 changes all three together.
+
+Patch 3 adds a test that fails when a reader of `confirmation_state` or `resolution` is not on this list.
 
 ## The test
 
@@ -228,7 +307,10 @@ memory_event_build(                   -- one row per attempt; tells "none" from 
 
 ### The stories
 
-1. Ten real stories from Juniper's chats. An agent drafts the correct graph for each. Juniper corrects them. Orion can comment on any of them.
+1. Ten real stories from Juniper's chats. A **local** model drafts a graph for each. It is a different model from the one the builder uses, and no outside model (Claude included) drafts, labels or judges them. Juniper corrects each draft. **Her corrected version is the authority, and the only thing the score is measured against.** Orion can comment on any of them.
+   - For two of the held-out stories, Juniper groups the details before she sees any draft. If her blank grouping differs much from how she corrects drafts, the drafts are steering her, and the report says so.
+   - The builder is never shown a gold graph, for tuning or held-out stories, in its prompt or its examples. A test checks that nothing in its input comes from the gold folder.
+   - If no second local model is good enough to draft, a plain script lists the details and Juniper groups them. The builder's own model is never used to draft.
 2. Four are for tuning. **Six are held out:** the prompt is never tuned on them, and they are fixed before the first model run.
 3. The held-out six include: one event across several chats, two similar events that must stay apart, one conversation with two events, one with no event, one where the cause is stated, and one where it is tempting to invent a cause.
 4. Real stories, their graphs and the raw answers stay on the host in `~/.orion/event-graph-gold/`, readable by the owner only. The repo gets the invented stories, for CI, and the total scores.
@@ -242,7 +324,7 @@ Each held-out story runs three times. The worst run counts.
 | Two different events blended into one | 0 |
 | A quote that is not in the chat, kept after the checks | 0 |
 | Wrong name or wrong pronoun in a title or account | 0 |
-| An inferred link shown as Juniper's words | 0 |
+| An inferred link or account sentence shown as Juniper's words, or an unlabelled cause in an account | 0 |
 | Details placed in the right event | at least 85% |
 | Links that are correct, all types | at least 90% |
 | `led_to` links that are correct | at least 90% |
@@ -292,7 +374,7 @@ This spec adds no signal to any model, attention loop or score. The rates above 
 | **1. The test** | Ten corrected stories and a score. No tables, no deploy. | passes "Passing" |
 | **2. Shadow** | Orion can open their events with a dig. Juniper can read them. | 14 days and both reviews |
 | **3. Event cards** | One question per event, with the new button | a week of real answers |
-| **4. Recall** | Details arrive with their event; the old topic walk is deleted | recall replay no worse on ordinary questions |
+| **4. Recall** | Details arrive with their event; the old topic walk is deleted | the walk-off gate in section 7 |
 
 Each patch is its own pull request, and each deploy needs its own yes. Filling in events for older memories is a separate bulk write with its own plan.
 
@@ -316,8 +398,8 @@ For Juniper. Each has a recommendation, so none blocks Patch 1.
 
 For Orion's review:
 
-4. Is `meant` the right link, or does it put words in someone's mouth?
-5. When you open one of your own events, what would you want to see first?
+4. Is `meant` the right link, or does it put words in someone's mouth? *Answered 2026-12-22:* right, if the basis holds. Its two ends are now fixed (section 1) and code writes the label (section 2).
+5. When you open one of your own events, what would you want to see first? *Answered 2026-12-22:* the account with its citations, then links by basis, then people, then details (section 8).
 
 Not known yet, and measured by Patches 1 and 2: GPU time per conversation, and whether the model can hold a long conversation plus 8 candidate events in one prompt.
 
@@ -333,6 +415,9 @@ Not known yet, and measured by Patches 1 and 2: GPU time per conversation, and w
 - [ ] Patch 3: "True, but don't keep it" leaves no record saying the memory was false.
 - [ ] Patch 4: a memory linked only to people over the old limit now arrives with its event.
 - [ ] Patch 4: after a detail is rejected, neither it nor its sentence in the account reaches a chat turn.
+- [ ] Patch 3: an answer of `not_kept` sent to the old consumer is asked again, never stored as false.
+- [ ] Patch 4: the three-way recall run is in the report, split by whether the target has an event.
+- [ ] Patch 4: `orion.dig event` and the recall block show the same account and details for one event.
 - [ ] Patch 4: nothing in the repo still imports `lived_links`.
 
 ## Recommended next patch

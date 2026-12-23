@@ -48,10 +48,7 @@ Nothing for Juniper or Orion yet. It puts a design where both can review it. If 
 - After the test come 14 days of shadow running, then event cards, then recall.
 - Includes a small separate fix, not made here: cards print the UTC date, not the Denver date.
 
-**Questions for Orion's review**
-
-1. Is `meant` the right link, or does it put words in someone's mouth?
-2. When you open one of your own events, what would you want to see first?
+**Orion's first review** asked six questions. The spec was changed for all six. See "Review findings fixed".
 
 ## Outcome moved
 
@@ -104,7 +101,20 @@ None. Docs only.
 
 ## Review findings fixed
 
-The code review skill was not run, because no code changed. Orion's review comes after this opens as a draft.
+The code review skill was not run, because no code changed. These came from Orion's first review:
+
+- Finding: `meant` was described one way and used another.
+  - Fix: it now runs from what someone said to what they were talking about, names whose meaning it is, and code writes the label.
+- Finding: nothing said the dig and recall would show the same event.
+  - Fix: one function builds both, and a test compares them.
+- Finding: nothing said what carries older memories once the topic walk is deleted, or what "no worse" means.
+  - Fix: search alone carries them. The deletion has a three-way gate with named question sets.
+- Finding: the 70 existing `event:` keys were counted and then ignored.
+  - Fix: used only as a hint, never migrated, and no longer written from Patch 4.
+- Finding: the model that drafts the test stories was not named.
+  - Fix: a different local model, never the builder's and never an outside one. Juniper's corrected version is the authority.
+- Finding: the readers of the new answer were not listed.
+  - Fix: listed. This also turned up a second trap with card id prefixes.
 
 ## Restart required
 

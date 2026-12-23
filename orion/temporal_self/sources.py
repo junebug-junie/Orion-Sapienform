@@ -420,7 +420,7 @@ def attention_row(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
 
 # Types whose chat-raised rows were all read and were all Juniper's topics, mostly reworded (104 rows in 60 days, read
 # 2026-12-23, PR #5842). Any other type, a new one too, needs its phrase in her message. "other" is also what the
-# situation and world-activity detectors write; none of those was in the 104.
+# situation detector writes for the chat frame; none of its labels was in the 104.
 CHAT_LOOP_TYPES = frozenset({"activity", "belief", "other", "person", "place", "plan"})
 
 

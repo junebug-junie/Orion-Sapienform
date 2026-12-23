@@ -195,6 +195,19 @@ def test_a_tall_third_question_is_not_cut_off(browser):
     page.close()
 
 
+@pytest.mark.parametrize("width", [1440, 360])
+def test_a_hidden_label_in_a_far_card_does_not_widen_the_page(browser, width):
+    # An owner-face question holds a visually hidden <legend>, placed absolutely. Live on 2026-12-23 it stood
+    # outside the row's own scrolling, and the page scrolled 459 px sideways into nothing (999 px on a phone).
+    asks = [{**API["/api/asks"]["asks"][0], "ask_id": f"a{i}"} for i in range(9)]
+    page, _ = _open(browser, width, 1000, asks={"ok": True, "asks": asks})
+    page.evaluate("""() => { const n = document.createElement('legend'); n.textContent = '[Hidden label]';
+        n.style.cssText = 'position:absolute;width:1px;height:1px;overflow:hidden'; document.getElementById('visionAsksList').lastElementChild.appendChild(n); }""")
+    assert page.evaluate("() => document.getElementById('visionAsksList').scrollWidth") > width
+    assert page.evaluate("() => document.documentElement.scrollWidth") <= width
+    page.close()
+
+
 def test_a_redrawn_card_keeps_its_reading_place(browser):
     page, _ = _open(browser, 1440, 1000)
     page.click('[data-hub-tile="projects"]')

@@ -75,10 +75,45 @@ def test_without_a_usable_answer_codes_step_stands_and_says_why(answer):
     assert first.pick.outcome == "refused" and first.pick.reason and first.pick.model_took is None
 
 
-@pytest.mark.parametrize("activation", ["low_activity", "wake"])
-def test_no_model_is_asked_at_rest_or_while_prime_thinks(activation):
-    work, read, asked = look(says("picked", 2), activation=activation)
-    assert asked == [] and work.steps_json[0].pick is None and read == [M + x for x in "sabc"]
+def test_a_model_is_asked_while_prime_is_at_rest():
+    work, read, asked = look(says("picked", 2), activation="low_activity")
+    assert asked and work.steps_json[0].pick.outcome == "picked" and read[:2] == [M + "s", M + "c"]
+
+
+@pytest.mark.parametrize("activation, body, why", [
+    ("wake", "idle", "prime: wake"), ("low_activity", "strained", "prime: body strained"), ("low_activity", "unknown", "prime: body unknown"),
+    ("low_activity", None, "prime: body blank"), ("gathering", "strained", "prime: body strained")])
+def test_no_model_is_asked_while_prime_thinks_or_the_body_is_not_calm(activation, body, why):
+    async def go(co, world, clock, presence):
+        star(world)
+        presence.update(activation=activation, body=body)
+        asked = []
+
+        async def pick(want):
+            asked.append(want)
+            return says("picked", 2)(want)
+        co.pick = pick
+        await run(co, clock)
+        work = (await all_work(co))[0]
+        assert asked == [] and work.steps_json[0].pick is None and world.read == [M + x for x in "sabc"]
+        assert co.health()["model_picks"]["not_asked"] == {why: 2}       # a, b, c were a tie, then b and c
+    play_at_rest(go)
+
+
+def test_a_strain_that_begins_during_a_look_stops_the_next_question_though_prime_stays_at_rest():
+    async def go(co, world, clock, presence):
+        star(world)
+        asked = []
+
+        async def pick(want):
+            asked.append(want)
+            presence["body"] = "strained"
+            return says("picked", 2)(want)
+        co.pick = pick
+        await run(co, clock)
+        assert presence["activation"] == "low_activity" and len(asked) == 1
+        assert co.health()["model_picks"]["not_asked"] == {"prime: body strained": 1}
+    play_at_rest(go)
 
 
 def test_no_tie_asks_nobody():
@@ -123,7 +158,7 @@ def test_after_a_refusal_no_tie_is_asked_about_for_a_while():
             clock.on(days=2)
             await run(co, clock)
             assert len(asked) == len(words) == 2
-            assert co.health()["model_picks"] == {"picked": 0, "stopped": 0, "refused": 2, "refused_by_reason": {"exploration_share_zero": 2}}
+            assert co.health()["model_picks"] == {"picked": 0, "stopped": 0, "refused": 2, "refused_by_reason": {"exploration_share_zero": 2}, "not_asked": {}}
         finally:
             type(world).labels = real
     play(go)

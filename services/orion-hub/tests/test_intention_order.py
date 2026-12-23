@@ -12,7 +12,11 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from scripts.intention_order import DELIVERED_SQL, IntentionDesk, build_carry_request
+import pytest
+
+from scripts.intention_order import (
+    DELIVERED_SQL, LETTER_INPUT_INSERT_SQL, LETTER_INPUT_STORED_SQL, RUN_TOOLS_SQL, IntentionDesk, build_carry_request,
+)
 from scripts.orion_day_order import DurableUnavailable
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.intention import IntentionDeliverV1, IntentionOrderV1, intention_correlation_id, intention_run_id
@@ -404,9 +408,147 @@ def test_notes_only_without_a_project_step_source_is_still_refused():
     res = asyncio.run(d.deliver(_notes_req()))
     assert res.status == "refused" and "project_step" in (res.detail or "")
     assert out.offers == []
-    nxt = IntentionDeliverV1(
-        concern_id=CID, run_id=intention_run_id(CID), correlation_id=CORR, route="next_letter")
-    assert asyncio.run(d.deliver(nxt)).status == "refused"
+
+
+WIN = "6f1f7a52-0c1e-5b7e-9a53-0c8a6f0f3a11"
+WIN_ROW = {"win_id": WIN, "source": "node:office_env", "won_at": NOW - timedelta(hours=1),
+           "what_happened": "humidity missed its forecast", "evidence_ref": None, "salience": 0.97}
+
+
+class LetterConn(Conn):
+    """orion_letter_input as a dict: one row per correlation id."""
+
+    def __init__(self, row=None, fail=None):
+        super().__init__(row)
+        self.inputs, self.fail, self.turn = {}, fail, {"turns": 1, "last_steps": 46, "tools": 13}
+
+    async def execute(self, sql, *args):
+        assert sql == LETTER_INPUT_INSERT_SQL
+        if self.fail is not None:
+            raise self.fail
+        self.inputs.setdefault(args[0], args)
+
+    async def fetchval(self, sql, *args):
+        raise AssertionError(sql)
+
+    async def fetchrow(self, sql, *args):
+        if sql == LETTER_INPUT_STORED_SQL:
+            return {"tool_calls": self.inputs[args[0]][4]} if args[0] in self.inputs else None
+        if sql != RUN_TOOLS_SQL:
+            return await super().fetchrow(sql, *args)
+        assert args == (TURN_ID, intention_run_id(CID))
+        if isinstance(self.turn, Exception):
+            raise self.turn
+        return self.turn
+
+
+def _letter_desk(run, **kw):
+    out = Outreach()
+    d = desk(run=run, outreach=out)
+    d.conn = LetterConn(**kw)
+    d._pool_provider = lambda: Pool(d.conn)
+    return d, out
+
+
+def _letter_req():
+    return IntentionDeliverV1(concern_id=CID, run_id=intention_run_id(CID),
+                              correlation_id=intention_correlation_id(CID), route="next_letter")
+
+
+TURN_ID = "74f952f0-16b7-5481-a385-5488f98fcfe5"
+CARRIED_WIN = {**COMPLETED, "harness_steps": {"carry": {**COMPLETED["harness_steps"]["carry"], "turn_correlation_id": TURN_ID,
+                                                        "debug": {"harness_step_count": 46}}},
+               "carry": {"source": "attention_win", "route": "next_letter", "quote_ref": f"attention_win:{WIN}"}}
+
+
+def test_an_attention_win_order_submits_one_run_for_the_next_letter():
+    d, _ = _letter_desk(None, row=WIN_ROW)
+    res = asyncio.run(d.order(order(event_ref=f"attention_win:{WIN}")))
+    assert res.status == "submitted" and res.source == "attention_win" and res.route == "next_letter"
+    assert res.route_target is None and res.horizon_at == NOW + timedelta(hours=24)
+    req = DurableRunRequestV1.model_validate(d.durable.submitted[0])
+    assert req.brief.source == "attention_win" and "humidity missed its forecast" in req.brief.prompt
+
+
+@pytest.mark.parametrize("won_ago", [21, 23, 40])   # both sides of win + 22 h, and long after the win
+def test_a_late_win_order_runs_and_a_resend_keeps_its_first_deadline(won_ago):
+    row = {**WIN_ROW, "won_at": NOW - timedelta(hours=won_ago)}
+    d, _ = _letter_desk(None, row=row)
+    first = asyncio.run(d.order(order(event_ref=f"attention_win:{WIN}")))
+    assert first.status == "submitted" and first.horizon_at == NOW + timedelta(hours=24)
+    again, _ = _letter_desk({"status": "running", "created_at": NOW.isoformat()}, row=row)
+    again._clock = lambda: NOW + timedelta(hours=3)
+    res = asyncio.run(again.order(order(event_ref=f"attention_win:{WIN}")))
+    assert res.status == "exists" and res.horizon_at == first.horizon_at and again.durable.submitted == []
+
+
+def test_a_win_with_no_offered_row_is_refused_and_nothing_runs():
+    d, _ = _letter_desk(None, row=None)
+    res = asyncio.run(d.order(order(event_ref=f"attention_win:{WIN}")))
+    assert res.status == "refused" and "no offered win" in res.detail and d.durable.submitted == []
+
+
+def test_next_letter_stores_the_reply_once_and_answers_with_the_row_as_proof():
+    d, out = _letter_desk(CARRIED_WIN)
+    for _ in range(2):
+        res = asyncio.run(d.deliver(_letter_req()))
+        assert res.status == "already_delivered" and res.stored and res.pinged is False and res.reply_chars > 0
+    corr = intention_correlation_id(CID)
+    assert d.conn.inputs == {corr: (corr, "attention_win", f"intention:{CID}", f"attention_win:{WIN}", 13, "I browsed the PRs; two stand out.", NOW)}
+    assert out.offers == [] and out.recorded == []
+
+
+def test_next_letter_stores_nothing_without_a_finished_reply():
+    for run, status in (({"status": "running"}, "not_ready"), ({"status": "failed", "error": "x"}, "failed"), (None, "failed"),
+                        ({**CARRIED_WIN, "harness_steps": {"carry": {"text": " "}}}, "failed"),
+                        ({**CARRIED_WIN, "harness_steps": {"carry": {"text": "PASS"}}}, "failed"),
+                        ({**CARRIED_WIN, "harness_steps": {"carry": {"text": "**PASS.**\n"}}}, "failed"),
+                        # A reply nobody can join to its win is an error, not a row with a hole in it.
+                        ({**CARRIED_WIN, "carry": {"source": "attention_win", "route": "next_letter"}}, "failed"),
+                        ({**CARRIED_WIN, "carry": {}}, "unavailable")):
+        d, _ = _letter_desk(run)
+        assert asyncio.run(d.deliver(_letter_req())).status == status
+        assert d.conn.inputs == {}
+
+
+def test_next_letter_keeps_a_report_that_has_a_pass_line_in_it():
+    """The carry prompt never offers PASS as an answer. A line that says a check passed is part of what Orion found."""
+    for text in ("Sensor self-check:\nPASS\n\nThe reading held for two hours.",
+                 "## Pass\nI compared both runs.", "I looked at both runs. The second came back clean. PASS",
+                 # The prompt asks Orion to say so when they found nothing. That is their reply, with its why.
+                 "I found nothing: the reading was back to normal before I looked.\n\nPASS"):
+        d, _ = _letter_desk({**CARRIED_WIN, "harness_steps": {"carry": {"text": text}}})
+        res = asyncio.run(d.deliver(_letter_req()))
+        assert res.status == "already_delivered" and res.stored
+        assert [row[5] for row in d.conn.inputs.values()] == [text]
+
+
+def test_next_letter_says_how_much_the_turn_looked_up_and_a_zero_only_when_every_step_was_stored():
+    def counted(turns, last_steps, tools):
+        return {"turns": turns, "last_steps": last_steps, "tools": tools}
+    for turn, stored, said in ((counted(1, 46, 0), 0, "0"), (counted(1, 45, 0), None, "not known"), (counted(1, 0, 0), None, "not known"),
+                               # The second try only wrote up what the first one found.
+                               (counted(2, 46, 40), 40, "40"), (counted(2, 46, 0), None, "not known"), (OSError("down"), None, "not known")):
+        d, _ = _letter_desk(CARRIED_WIN)
+        d.conn.turn = turn
+        res = asyncio.run(d.deliver(_letter_req()))
+        assert res.status == "already_delivered" and res.detail == f"tool calls in that run: {said}"
+        assert [row[4] for row in d.conn.inputs.values()] == [stored]
+        d.conn.turn = counted(1, 46, 13)   # a repeat call says what the row says, not a fresh count
+        assert asyncio.run(d.deliver(_letter_req())).detail == res.detail
+
+
+def test_next_letter_waits_for_a_missing_table_and_fails_on_a_refused_value():
+    class Missing(Exception):
+        sqlstate = "42P01"
+
+    class DataError(Exception):
+        sqlstate = "22021"
+
+    for exc, status in ((Missing("no table"), "unavailable"), (DataError("bad"), "failed"), (OSError("down"), "unavailable")):
+        d, _ = _letter_desk(CARRIED_WIN, fail=exc)
+        res = asyncio.run(d.deliver(_letter_req()))
+        assert res.status == status and not res.stored
 
 
 def test_notes_only_project_choice_reads_the_choice_row():

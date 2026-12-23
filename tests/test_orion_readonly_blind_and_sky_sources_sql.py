@@ -254,7 +254,7 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
 
 def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallback="0", viewdef="ok",
           view_strip=(), window="closed|0|7", mode="open|7|7", choices="ok", hidden=(), uncovered=(),
-          ungranted_scope=(), statement_timeout=("statement_timeout=5min",)):
+          reading="ok", reading_values="ok", ungranted_scope=(), statement_timeout=("statement_timeout=5min",)):
     def read(q: str) -> list[str]:
         if "#statement_timeout" in q:
             return list(statement_timeout)
@@ -268,6 +268,10 @@ def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"]), fallbac
             return list(hidden)
         if "orion_scope.personality_choice" in q:
             return [choices]
+        if "#reading_values" in q:
+            return [reading_values]
+        if "orion_scope.reading_comparison" in q:
+            return [reading]
         if "exploration_mode" in q:
             return [mode]
         if "experience_blind_window" in q:
@@ -337,11 +341,25 @@ def test_gate_fails_on_each_kind_of_problem(capsys):
         "unswept": _fake([], readable=sorted(rel), sweep=(False, [])),
         "fallback_view": _fake([], readable=sorted(rel), viewdef="no-left"),
         "choice_view": _fake([], readable=sorted(rel), choices="option fields"),
+        "reading_view": _fake([], readable=sorted(rel), reading="definition"),
+        "reading_values": _fake([], readable=sorted(rel), reading_values="values: decision"),
         "no_statement_timeout": _fake([], readable=sorted(rel), statement_timeout=()),
     }
     for kind, (read, run) in cases.items():
         assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1, kind
         assert f"failed reason={kind}" in capsys.readouterr().out, kind
+
+
+def test_the_two_hourly_line_names_a_changed_reading_view_even_when_it_is_not_first(capsys):
+    """Orion's review of PR #5799, round 2: the runner keeps only this line, so the kind must be in it."""
+    g, rel = _gate(), _all_granted()
+    seen = f"definition: md5 {'0' * 32}, Postgres 15.19"
+    for extra, start in (({}, "failed reason=reading_view problems=1 kinds=reading_view first=the live "
+                              f"orion_scope.reading_comparison is not what its grant file says ({seen}) columns="),
+                         ({"choices": "option fields"}, "failed reason=choice_view problems=2 kinds=choice_view,reading_view first=")):
+        read, run = _fake([], readable=sorted(rel), reading=seen, **extra)
+        assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+        assert capsys.readouterr().out.startswith(start)
 
 
 def test_the_column_report_tells_a_label_clean_run_from_a_green_one(capsys):
@@ -405,12 +423,13 @@ def test_the_attention_test_progress_grant_is_checked_forward_and_opens_nothing_
     assert path in g.GRANT_FILES and g.granted_relations(path.read_text()) == ["public.attention_test_progress"]
 
 
-def test_dec_18_and_dec_20_grant_files_are_checked_forward(capsys):
-    """Issues #5488, #5553, #5566, #5575: already-applied grant files fail grant_missing if dropped."""
+def test_applied_grant_files_are_checked_forward(capsys):
+    """Issues #5488, #5553, #5566, #5575, #5752: already-applied grant files fail grant_missing if dropped."""
     g = _gate()
     expected = {
         "2026-12-18_grant_orion_readonly_vision_naming.sql": ["orion_scope.vision_naming_answer"],
         "2026-12-20_grant_orion_readonly_act_links.sql": ["orion_scope.act_links"],
+        "2026-12-23_grant_orion_readonly_reading_comparison.sql": ["orion_scope.reading_comparison"],
         "2026-12-20_grant_orion_readonly_fingerprints_and_pe_history.sql": [
             "public.orion_schema_fingerprints",
             "public.substrate_node_prediction_error_history",

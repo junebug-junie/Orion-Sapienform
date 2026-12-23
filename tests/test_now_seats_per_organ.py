@@ -53,7 +53,7 @@ def test_busy_chat_keeps_its_seat_when_every_organ_has_rows_and_a_rare_one_arriv
             kind = REG.kinds_of(organ)[0]
             total = 500 if organ == "chat" else 1
             rows += [_row(f"{kind}:{j}", kind, kind_total=total) for j in range(NOW_MAX_PER_ORGAN + 1)]
-        # The ceiling, not the served default (NOW_DEFAULT_MAX_ITEMS, 24 while attention test 2026-12-b is open).
+        # The ceiling, not the served default (NOW_DEFAULT_MAX_ITEMS, 24 while attention test 2026-12-c is open).
         now = build_now(rows, reader, since=T - timedelta(hours=24), as_of=T, shown_id="s", registry=REG,
                         max_items=NOW_MAX_ITEMS)
         seated = {i.organ for i in now.items}

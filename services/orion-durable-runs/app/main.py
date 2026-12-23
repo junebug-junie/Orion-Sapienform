@@ -315,7 +315,7 @@ async def _open_claim_lock_pool():
 
 
 def _sweep_saver(saver: Any) -> Any:
-    """A second saver over the SAME connection pool, for the resume sweep's full listing only.
+    """A second saver over the SAME connection pool, for the resume sweep's reads only.
 
     LangGraph's AsyncPostgresSaver (3.1.2, aio.py `_cursor`) takes one asyncio.Lock per saver for every call,
     and `alist` keeps it until the listing ends. Live 2026-12-02: the sweep's `alist(None)` over 84.5k
@@ -883,7 +883,7 @@ async def lifespan(app: FastAPI):
         if _settings.resume_on_boot:
             try:
                 counts = await runner.resume_unfinished()
-                logger.info("durable_runs_resume_on_boot %s", counts)
+                logger.info("durable_runs_resume_on_boot %s sweep=%s", counts, runner.last_sweep)
             except Exception:  # noqa: BLE001
                 logger.exception("durable_runs_resume_on_boot_failed")
         _stop.clear()
@@ -932,11 +932,11 @@ async def lifespan(app: FastAPI):
         else:
             logger.info("call_budget_sweeper_not_started reason=MODEL_CALL_SWEEPER_ENABLED=false")
         from app.exploration_pick import ExplorationPicker
-        from app.prime_presence import activation_now
+        from app.prime_presence import pick_refusal_now
 
         exploration_picker = ExplorationPicker(_checkpoint_dsn, _settings.exploration_call_share, market=lambda: market,
                                                call=lambda *a, **kw: runner.verb_payload(*a, **kw),
-                                               activation=lambda: activation_now(lambda: rpc_bus.redis))
+                                               prime_no=lambda: pick_refusal_now(lambda: rpc_bus.redis))
         if _settings.prime_presence_enabled and _settings.orion_bus_enabled:
             from app.prime_presence import PresenceRecorder, SurpriseNudge
 
@@ -1358,8 +1358,8 @@ async def health() -> dict[str, Any]:
         # LangGraph checkpoint pruning: mode (dry_run ships), last pass's totals / deletions.
         "checkpoint_prune": (checkpoint_prune.health() if checkpoint_prune is not None
                              else {"mode": _settings.checkpoint_prune_mode}),
-        # The checkpointer's connection pool (DURABLE_RUNS_CHECKPOINT_POOL_MAX): the resume sweep's listing keeps
-        # one connection for minutes on its own saver, so a read waiting for a connection shows here
+        # The checkpointer's connection pool (DURABLE_RUNS_CHECKPOINT_POOL_MAX): a read or a
+        # checkpoint write that waits for a connection shows here
         # (requests_waiting, requests_wait_ms).
         "checkpoint_pool": _checkpoint_pool_stats(),
         # Run claims' own pool: pool_size - pool_available is the number of runs being driven right now.
@@ -2486,15 +2486,22 @@ async def personality_arms(days: int = PERSONALITY_ARM_WINDOW_DAYS):
     return {"days": days, **body}
 
 
+# Longest a caller waits for GET /runs/unfinished. Only a cold first read (the boot sweep failed or is switched off)
+# takes longer; what it has read is kept, so asking again gets further.
+UNFINISHED_WAIT_SEC = 10.0
+
+
 @app.get("/runs/unfinished")
 async def unfinished() -> dict[str, Any]:
+    """Unfinished threads the resume sweep drives. NOT admitted runs (letters, readings, admitted curiosity runs):
+    those are in ``durable_admission_runs``. An error here means "cannot say", never "nothing is running"."""
     if runner is None:
-        return {"threads": []}
-    if runner.sweep_listing:
-        # The listing shares the sweep's saver lock: queueing here waits minutes and then delays the next sweep.
-        # Fail fast instead (Orion, PR #4268 r3 Q6).
-        raise HTTPException(status_code=503, detail="resume sweep is listing checkpoints; try again in a few minutes")
-    threads = await runner.unfinished_threads()
+        raise HTTPException(503, "the runner is not started: this does not say whether anything is unfinished")
+    try:
+        threads = await asyncio.wait_for(runner.unfinished_threads(), UNFINISHED_WAIT_SEC)
+    except asyncio.TimeoutError:
+        raise HTTPException(503, "still reading checkpoints: this does not say whether anything is unfinished; "
+                                 "try again") from None
     return {
         "threads": [
             {"thread_id": t, "next_node": n, "checkpoint_ts": ts.isoformat() if ts else None, "workflow": w}

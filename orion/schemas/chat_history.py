@@ -54,6 +54,8 @@ class ChatHistoryMessageV1(BaseModel):
     # orion-sql-writer refuses to replace a saved reply that another writer produced.
     reply_run_id: Optional[str] = None
     reply_attempt: Optional[int] = None
+    # The attempt itself: harness_turn_trace.correlation_id (issue #5655). None: the turn id is the message id.
+    reply_turn_id: Optional[str] = None
 
     def to_document(
         self,
@@ -167,6 +169,8 @@ class ChatHistoryTurnV1(BaseModel):
     # orion-sql-writer refuses to replace a saved reply that another writer produced.
     reply_run_id: Optional[str] = None
     reply_attempt: Optional[int] = None
+    # The attempt itself: harness_turn_trace.correlation_id (issue #5655). None: the turn id is the message id.
+    reply_turn_id: Optional[str] = None
 
 
 class ChatHistoryTurnEnvelope(Envelope[ChatHistoryTurnV1]):

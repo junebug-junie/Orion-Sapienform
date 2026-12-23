@@ -51,7 +51,7 @@ CREATE TABLE substrate_action_effect_posterior (
     PRIMARY KEY (dispatch_kind, target_id, signal_id, baseline_bin));
 CREATE TABLE chat_history_log (
     id VARCHAR PRIMARY KEY, correlation_id VARCHAR, source VARCHAR, prompt TEXT, response TEXT,
-    client_meta JSONB, created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now());
+    client_meta JSONB, created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT now(), reply_turn_id TEXT);
 """
 
 

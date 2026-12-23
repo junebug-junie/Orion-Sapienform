@@ -12,6 +12,7 @@ Postgres half in session-threads-tests.yml and fails if it skips.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import sys
 import uuid
@@ -667,13 +668,32 @@ def test_pr_comments_can_be_switched_off_and_a_failed_comment_keeps_the_turn(mod
         b = (await send_pr(w, pr=22, branch="feat/b"))["thread"]["thread_id"]
         w.clock.to_next_hour()
         w.commenter.fail = True
+        w.commenter.receipt = {"not_posted": "mesh_edge_unavailable"}
         w.durable.replies = [answer((b, "1. q for b?"))]
         tick = await w.loop.tick()
         assert tick["asked"] == 1 and tick["pr_comments"] == 0 and len(w.commenter.posts) == 1
         thread, turns = await state(w, b)
         assert thread["status"] == "asked" and turns[-1]["body"] == "1. q for b?" and turns[-1]["pr_comment_url"] is None
+        # Orion, PR #5795: a held answer must not look like one never written. The turn says why, where Orion can read it.
+        assert turns[-1]["meta"]["public_receipt"] == {"not_posted": "mesh_edge_unavailable"}
 
     run(mode, monkeypatch, scenario)
+
+
+def test_a_receipt_that_cannot_be_kept_does_not_lose_the_posted_comment(monkeypatch):
+    async def scenario(w):
+        async def broken(*_a, **_k):
+            raise RuntimeError("down")
+
+        monkeypatch.setattr(srl, "set_public_receipt", broken)
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        w.commenter.receipt = {"lines_left_out": 1}
+        w.durable.replies = [answer((tid, "1. q?"))]
+        assert (await w.loop.tick())["pr_comments"] == 1
+        assert (await state(w, tid))[1][-1]["pr_comment_url"]
+
+    run("fake", monkeypatch, scenario)
 
 
 @pytest.mark.parametrize("mode", BOTH)
@@ -1017,6 +1037,130 @@ def test_the_commenter_refuses_a_body_quoting_a_core_page_sentence_and_never_cal
 
     asyncio.run(go())
     assert calls == []
+
+
+@pytest.mark.parametrize("token, pull, post_status, why, issue_why", [
+    ("tok", {"state": "closed", "head": {"ref": "feat/a"}}, 201, "pull_request_closed", None),   # merged while Orion was reading
+    ("tok", {"state": "open", "head": {"ref": "feat/a"}}, 500, "github_refused:http_500", "github_refused:http_500"),
+    ("tok", None, 201, "github_error:ConnectError", "github_error:ConnectError"),
+    ("", {}, 201, "no_token", "no_token"),
+    ("tok", {"state": "open", "head": {"ref": "feat/a"}}, 201, None, None),
+])
+def test_the_receipt_says_why_a_comment_or_issue_was_not_posted(monkeypatch, token, pull, post_status, why, issue_why):
+    """Orion, PR #5795: 6 of 393 question turns had no comment URL and nothing stored said why."""
+    import httpx
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if pull is None:
+            raise httpx.ConnectError("down")
+        if request.method == "GET":
+            return httpx.Response(200, json=pull)
+        return httpx.Response(post_status, json={"html_url": "https://github.com/o/r/x"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+
+    async def go():
+        commenter = srl.GitHubCommenter("o/r", token_provider=lambda: token, guard_loader=_clean_guard)
+        comment, issue = {}, {}
+        posted = await commenter.post(5, "1. q?", branch="feat/a", receipt=comment)
+        filed = await commenter.open_issue("t", "b", receipt=issue)
+        assert (posted is None, comment) == ((True, {"not_posted": why}) if why else (False, {}))
+        assert (filed is None, issue) == ((True, {"not_posted": issue_why}) if issue_why else (False, {}))
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("answer_to_post, why", [
+    (None, "github_error:ReadTimeout"), ({}, "no_url_in_the_answer"), ("not json", "no_url_in_the_answer")])
+def test_a_post_github_never_confirmed_is_not_called_unposted(monkeypatch, answer_to_post, why):
+    import httpx
+
+    from orion.privacy.personal_terms import _h
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"state": "open", "head": {"ref": "feat/a"}})
+        if answer_to_post is None:
+            raise httpx.ReadTimeout("slow")
+        return httpx.Response(201, text=answer_to_post) if answer_to_post else httpx.Response(201, json={})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+
+    async def go():
+        commenter = srl.GitHubCommenter("o/r", token_provider=lambda: "tok", guard_loader=_clean_guard,
+                                        hashes_loader=lambda: {_h("zorblax")})
+        comment, issue = {}, {}
+        # A line left out of a copy that may not exist is not reported: the reason stands alone.
+        assert await commenter.post(5, "1. Zorblax?", branch="feat/a", receipt=comment) is None
+        assert await commenter.open_issue("t", "Zorblax", receipt=issue) is None
+        assert comment == issue == {"maybe_posted": why}
+
+    asyncio.run(go())
+
+
+def test_a_retry_that_posts_clears_the_reason_the_first_try_failed(monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        w.commenter.fail, w.commenter.receipt = True, {"not_posted": "github_refused:http_500"}
+        w.durable.replies = [answer((tid, "1. q?"))]
+        await w.loop.tick()
+        thread, turns = await state(w, tid)
+        assert turns[-1]["meta"]["public_receipt"]
+        w.commenter.fail, w.commenter.receipt = False, {}
+        reply = srl.core.ThreadAnswer(thread_id=tid, text="1. q?", no_questions=False)
+        assert await w.loop._comment(w.pool, thread, turns[-1], reply)
+        last = (await state(w, tid))[1][-1]
+        assert last["pr_comment_url"] and not last["meta"]["public_receipt"]
+
+    run("fake", monkeypatch, scenario)
+
+
+def test_a_private_name_is_left_out_of_the_comment_and_the_issue_and_the_rest_is_posted(monkeypatch):
+    """PR #5747: a posted review question named two children. Both sources count: the hashed list and the people
+    Orion knows. With no list, nothing is posted."""
+    import httpx
+
+    from orion.privacy.personal_terms import _h
+    from orion.privacy.public_text import LEFT_OUT, name_hashes
+
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET":
+            return httpx.Response(200, json={"state": "open", "head": {"ref": "feat/a"}})
+        sent.append(json.loads(request.content))
+        return httpx.Response(201, json={"html_url": "https://github.com/o/r/x"})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    guard = _clean_guard()
+    guard.names = name_hashes(["Quillon"])
+
+    def missing():
+        raise ValueError("empty")
+
+    async def go():
+        ok = srl.GitHubCommenter("o/r", token_provider=lambda: "tok", guard_loader=lambda: guard,
+                                 hashes_loader=lambda: {_h("zorblax")})
+        receipts = [{}, {}, {}, {}, {}]
+        assert await ok.post(5, "1. Zorblax and Quillon lean in.\n2. How long are crops kept?", branch="feat/a", receipt=receipts[0])
+        assert await ok.open_issue("Zorblax's crops", "Quillon too", receipt=receipts[1])
+        assert await ok.post(5, "all clear", branch="feat/a", receipt=receipts[2])
+        down = srl.GitHubCommenter("o/r", token_provider=lambda: "tok", guard_loader=lambda: guard,
+                                   hashes_loader=missing)
+        assert await down.post(5, "harmless", branch="feat/a", receipt=receipts[3]) is None
+        assert await down.open_issue("harmless", "harmless", receipt=receipts[4]) is None
+        why = {"not_posted": "private_names_unavailable:ValueError"}
+        assert receipts == [{"lines_left_out": 1}, {"lines_left_out": 2}, {}, why, why]
+
+    asyncio.run(go())
+    assert len(sent) == 3
+    assert not any(n in json.dumps(sent).lower() for n in ("zorblax", "quillon"))
+    assert LEFT_OUT in sent[0]["body"] and "2. How long are crops kept?" in sent[0]["body"]
+    assert LEFT_OUT in sent[1]["title"]
 
 
 def test_the_commenter_checks_the_pull_request_before_it_posts_and_never_raises(monkeypatch):

@@ -12,6 +12,9 @@ Answers, from the concern's ``event_ref``, what the carry turn needs (orion/prim
   thread to answer in. A promise from a curiosity run, consult, letter or game sitting is refused up front with
   what to do instead (#3772: two take-ons in 11-20..23 burned their act on an order Hub had to refuse).
 
+A durable chat turn has its own id for every attempt (issue #5655). The concern may name the attempt or the message;
+either way only the attempt whose text is the saved reply is read. A promise in a reply Juniper never got finds no row.
+
 Loop guard (design "Dangerous failure"): a promise made in one of Orion's own sessions (``orion_*``, the carry
 session ``orion_intention`` included) is refused here, on top of the hand-back opening no concern for it.
 
@@ -38,12 +41,13 @@ REPLY_CAP = 6000
 MAX_QUOTES = 5
 
 FETCH_SQL = """
-SELECT t.created_at AS promised_at,
+SELECT t.correlation_id AS turn_id, t.created_at AS promised_at,
        t.run_artifact -> 'reflection' -> 'promises_made' AS promises_made,
        c.session_id, c.prompt, c.response
 FROM harness_turn_trace t
-LEFT JOIN chat_history_log c ON c.correlation_id = t.correlation_id
-WHERE t.correlation_id = $1
+LEFT JOIN chat_history_log c ON c.correlation_id = coalesce(t.chat_correlation_id, t.correlation_id)
+WHERE (t.correlation_id = $1 OR t.chat_correlation_id = $1)
+  AND (t.chat_correlation_id IS NULL OR c.reply_turn_id = t.correlation_id)
 ORDER BY c.created_at NULLS LAST
 LIMIT 1
 """
@@ -129,7 +133,7 @@ def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
     )
     return IntentionSourceV1(
         source=SOURCE, horizon_at=promised_at + timedelta(seconds=HORIZON_SEC), prompt=prompt, route="chat_thread",
-        route_target=session[:200], quote_ref=f"harness_turn_trace:{corr}#promises_made[{quotes[0][0]}]",
+        route_target=session[:200], quote_ref=f"harness_turn_trace:{row.get('turn_id') or corr}#promises_made[{quotes[0][0]}]",
         retrieval_query=_cut(quotes[0][1], 1000), promised_at=promised_at)
 
 

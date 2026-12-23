@@ -20,12 +20,17 @@ on:
       - "orion/substrate/**"
       - "orion/autonomy/prediction.py"
       - "tests/test_act_ledger_contract.py"
+      - "tests/test_chat_turn_attempts_pg.py"
+      - "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql"
+      - "scripts/sql/2026-12-2*_grant_orion_readonly_chat_*.sql"
       - "tests/test_output_used_families.py"   # reads these Dockerfiles: each listed actor's image COPYs the file
       - "services/orion-hub/Dockerfile"
       - "services/orion-hub/scripts/projects_routes.py"
       - "services/orion-hub/static/js/projects.js"
       - "services/orion-hub/tests/*projects*"
       - "services/orion-hub/tests/test_chat_turn_path_pg.py"
+      - "services/orion-hub/tests/test_unanswered_chat_pg.py"
+      - "services/orion-hub/scripts/unanswered_chat.py"
       - "services/orion-thought/Dockerfile"
       - "services/orion-thought/app/mind_enrichment.py"   # test_mind_run_failure_integration.py
       - "scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql"   # same test reads its view
@@ -61,12 +66,17 @@ on:
       - "orion/substrate/**"
       - "orion/autonomy/prediction.py"
       - "tests/test_act_ledger_contract.py"
+      - "tests/test_chat_turn_attempts_pg.py"
+      - "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql"
+      - "scripts/sql/2026-12-2*_grant_orion_readonly_chat_*.sql"
       - "tests/test_output_used_families.py"   # reads these Dockerfiles: each listed actor's image COPYs the file
       - "services/orion-hub/Dockerfile"
       - "services/orion-hub/scripts/projects_routes.py"
       - "services/orion-hub/static/js/projects.js"
       - "services/orion-hub/tests/*projects*"
       - "services/orion-hub/tests/test_chat_turn_path_pg.py"
+      - "services/orion-hub/tests/test_unanswered_chat_pg.py"
+      - "services/orion-hub/scripts/unanswered_chat.py"
       - "services/orion-thought/Dockerfile"
       - "services/orion-thought/app/mind_enrichment.py"   # test_mind_run_failure_integration.py
       - "scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql"   # same test reads its view
@@ -466,7 +476,10 @@ jobs:
           PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
             services/orion-sql-writer/tests/test_one_reply_per_message_pg.py | tee one_reply_pg.out
           (cd services/orion-hub && PYTHONPATH=../..:. python -m pytest -q -rs -p no:cacheprovider \
-            tests/test_chat_turn_path_pg.py) | tee -a one_reply_pg.out
+            tests/test_chat_turn_path_pg.py tests/test_unanswered_chat_pg.py) | tee -a one_reply_pg.out
+          # Every attempt is found from the message id, read as orion_readonly (issue #5655).
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
+            tests/test_chat_turn_attempts_pg.py | tee -a one_reply_pg.out
           if grep -q "SKIPPED" one_reply_pg.out; then
             echo "one-reply-per-message Postgres tests skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1

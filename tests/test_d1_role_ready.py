@@ -22,7 +22,7 @@ from orion.postgres.role_ready import (  # noqa: E402
     role_sql_files,
     unknown_verdict,
 )
-from scripts.check_service_role_ready import run  # noqa: E402
+from scripts.check_service_role_ready import missing_privileges, run  # noqa: E402
 
 ENTRY = {
     "current_role": "orion_gpu_pool",
@@ -161,6 +161,47 @@ class _Conn:
 
     def close(self) -> None:
         pass
+
+
+class _ColumnCursor(_Cursor):
+    """Answers the column question too. held: the (table, column) pairs the role may UPDATE; None is no such column."""
+
+    def __init__(self, held: dict) -> None:
+        super().__init__(None)
+        self.held, self.asked = held, []
+
+    def execute(self, sql: str, args: tuple) -> None:
+        if "has_column_privilege" in sql:
+            self.rows = [(t, c, self.held.get((t, c)) is not None, self.held.get((t, c)))
+                         for t, c in zip(args[1], args[2])]
+        else:
+            super().execute(sql, args)
+            if "has_table_privilege" in sql:
+                self.asked = list(zip(args[1], args[2]))
+
+
+def test_an_update_limited_to_columns_is_asked_about_per_column() -> None:
+    reg = {"services": {
+        "orion-owner": {"role": "orion_owner", "tables": [{
+            "name": "public.inputs", "privileges": ["INSERT", "SELECT"],
+            "shared_writers": [{"service": "orion-marker", "privileges": ["UPDATE", "SELECT"],
+                                "update_columns": ["used_at", "gone"]}]}]},
+        "orion-marker": {"role": "orion_marker", "tables": []},
+    }}
+
+    def ask(held: dict) -> tuple[list[str], int, list]:
+        cur = _ColumnCursor(held)
+        conn = type("C", (), {"cursor": lambda self: cur})()
+        missing, checked = missing_privileges(conn, reg, "orion-marker", "orion_marker")
+        return missing, checked, cur.asked
+
+    missing, checked, asked = ask({("public.inputs", "used_at"): True, ("public.inputs", "gone"): True})
+    # The whole-table question is not asked for UPDATE: a column grant would answer no to it.
+    assert asked == [("public.inputs", "SELECT")]
+    assert missing == [] and checked == 4  # SELECT, two columns, USAGE on schema public
+    missing, _, _ = ask({("public.inputs", "used_at"): False})
+    assert missing == ["UPDATE (gone) on public.inputs (the column is not in the database)",
+                       "UPDATE (used_at) on public.inputs"]
 
 
 def test_the_gate_run_refuses_a_missing_grant_and_an_unreadable_database(tmp_path: Path, capsys) -> None:

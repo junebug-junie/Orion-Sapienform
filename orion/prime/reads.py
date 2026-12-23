@@ -4,7 +4,7 @@ The attention winner test compares how often Prime acts. If what Prime reads cha
 different Primes. So orion-mind stores this list with every thought (``PrimeThoughtAttentionV1.prime_reads``), and
 orion-durable-runs stops the test when the list differs from the one it started with.
 
-The list holds the headers of the frame's sections, the moves Prime can make, the switches that change Prime without adding a
+The list holds the headers of the frame's sections, the moves Prime can make, what Prime can take on, the switches that change Prime without adding a
 section, and the few numbers that set how often Prime thinks. It is built from
 the switches, plus the sections this thought was really shown. A section that shows only sometimes (a game sitting, the now) is
 therefore listed always while its switch is on, so an ordinary quiet hour is not a change. The words inside a section, and the
@@ -20,6 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from orion.prime.intention import ADAPTERS
 from orion.prime.state import PrimeStateV1
 from orion.prime.thought import MOVE_KINDS, FrameInputs, frame_sections
 
@@ -136,6 +137,8 @@ def prime_reads(settings: Any, state: PrimeStateV1, shown: Sequence[str] = ()) -
             names.update(headers)
     names.update(name for name, switch in SWITCHES.items() if _on(settings, switch))
     names.update(f"move: {kind}" for kind in MOVE_KINDS)
+    if _on(settings, "PRIME_INTENTION_TAKE_ON_ENABLED"):  # a new source changes what Prime can do about a concern, and opens no section
+        names.update(f"take on: {prefix.rstrip(':')}" for prefix in ADAPTERS)
     names.update(f"{name}={_amount(settings, name)}" for name in AMOUNTS)
     names.add(f"route: {_text(settings, 'PRIME_LLM_ROUTE') or 'unset'}")
     names.add(f"route when starved: {_text(settings, 'PRIME_STARVED_LLM_ROUTE') or 'unset'}")

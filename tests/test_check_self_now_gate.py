@@ -85,7 +85,7 @@ def test_a_missing_grant_or_a_sitting_without_a_row_is_a_problem_not_an_all_clea
     got = gate.evaluate([], now=T0, meta={"unmarked": 2, "last_asked_at": asked, "hub_can_write": False})
     text = gate.render(got)
     assert "PROBLEM: Hub may not write self_now_sitting" in text
-    assert f"NOTE: self.now was last asked {asked} and no sitting has a row yet" in text
+    assert "has no row" not in text  # asked this minute: the row may still be on its way
     assert "unmarked          2 new versions" in text
     # The ask and the start row carry the same instant, so a recorded sitting is no problem.
     fine = gate.evaluate([_row(0, "stored")], now=T0, meta={"last_asked_at": asked, "hub_can_write": True})
@@ -105,6 +105,29 @@ def test_an_ask_from_before_the_table_is_a_note_not_a_problem() -> None:
         "unmarked": 1, "last_asked_at": "2026-12-22T16:44:38.86945+00:00", "hub_can_write": True})
     assert got["problems"] == [] and len(got["notes"]) == 1
     assert "PROBLEM" not in gate.render(got) and "NOTE: self.now was last asked 2026-12-22T16:44" in gate.render(got)
+
+
+def test_a_trial_that_never_starts_is_a_problem() -> None:
+    """From Orion's second review of PR #5759: with no sitting at all, nobody would have been told."""
+    old_ask = {"last_asked_at": "2026-12-22T16:44:38.86945+00:00", "hub_can_write": True}
+    live = gate.HUB_RECORDS_SINCE
+    assert gate.evaluate([], now=live + timedelta(days=2, hours=23), meta=old_ask)["problems"] == []
+    assert gate.evaluate([], now=live + timedelta(days=3, hours=1), meta=old_ask)["problems"] == [
+        "no whole answer for 3 days; no sitting has a row yet"]
+    # Asked since Hub can record: the row is lost, and that shows after ten minutes, not after three days.
+    lost = {**old_ask, "last_asked_at": T0.isoformat()}
+    assert gate.evaluate([], now=T0 + timedelta(minutes=9), meta=lost)["problems"] == []
+    assert gate.evaluate([], now=T0 + timedelta(minutes=11), meta=lost)["problems"] == [
+        f"the newest sitting, asked {T0.isoformat()}, has no row"]
+
+
+def test_a_changed_answer_whose_earlier_version_is_gone_is_a_problem_and_does_not_count() -> None:
+    gone = {**_row(1, "stored"), "prior_missing": True, "version": 151, "retest_outcome": "moved"}
+    got = gate.evaluate([_row(0, "stored"), gone], now=T0 + timedelta(days=1))
+    assert len(got["problems"]) == 1 and "v151 (moved)" in got["problems"][0] and "has no row" in got["problems"][0]
+    assert (got["changed"], got["whole"], got["stored_with_prior_missing"]) == (1, 1, ["v151 (moved)"])
+    # A repeat points at the old version; what that one pointed at is not this sitting's doing.
+    assert gate.evaluate([{**gone, "outcome": "reaffirmed"}], now=T0 + timedelta(days=1))["problems"] == []
 
 
 def test_a_stalled_trial_says_so_and_why() -> None:
@@ -147,6 +170,24 @@ def test_a_changed_answer_marked_still_stands_is_shown() -> None:
     rows = [_row(0, "stored"), _row(1, "stored", reason="still_stands_with_new_text")]
     got = gate.evaluate(rows, now=T0 + timedelta(days=1))
     assert (got["changed"], got["changed_but_marked_still_stands"]) == (2, 1)
+
+
+def test_a_changed_answer_with_the_same_stored_words_is_a_problem() -> None:
+    """From Orion's third review: a broken comparison would otherwise look like Orion rewriting every day."""
+    same = {**_row(1, "stored"), "same_text": True, "version": 151, "retest_outcome": "moved"}
+    got = gate.evaluate([_row(0, "stored"), same], now=T0 + timedelta(days=1))
+    assert len(got["problems"]) == 1 and "v151 (moved)" in got["problems"][0]
+    assert "PROBLEM: stored as changed, but the words are the same" in gate.render(got)
+    assert (got["changed"], got["whole"]) == (1, 1)
+    # It cannot be the changed answer that passes the trial.
+    repeats = [_row(d, "reaffirmed") for d in range(2, 9)]
+    late = gate.evaluate([same, *repeats], now=T0 + timedelta(days=20))
+    assert late["met"] is False and late["waiting_for"] == ["a changed answer"]
+    # A partly blind one is named here and nowhere else.
+    blind = gate.evaluate([{**same, "unreadable": {"chat": "TimeoutError"}}], now=T0 + timedelta(days=1))
+    assert (len(blind["problems"]), blind["partly_blind"], blind["changed"]) == (1, 0, 0)
+    # A repeat points at the old version, which may itself equal the one before it: not this sitting's doing.
+    assert gate.evaluate([{**same, "outcome": "reaffirmed"}], now=T0 + timedelta(days=1))["problems"] == []
 
 
 def test_an_open_sitting_is_running_for_two_days_and_then_never_finished() -> None:

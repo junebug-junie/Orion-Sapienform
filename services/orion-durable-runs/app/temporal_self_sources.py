@@ -253,7 +253,7 @@ FROM substrate_attention_schema WHERE generated_at >= %(lo)s AND generated_at < 
 """),
     SourceQuery("attention_loop_raised", """
 SELECT trace_id, loop_id, scope, correlation_id, created_at,
-  EXISTS (SELECT 1 FROM chat_history_log c WHERE c.correlation_id = t.correlation_id) AS chat_turn
+  EXISTS (SELECT 1 FROM chat_history_log c WHERE (c.correlation_id = t.correlation_id OR c.reply_turn_id = t.correlation_id)) AS chat_turn
 FROM attention_salience_trace t
 WHERE scope = 'chat' AND created_at >= %(lo)s AND created_at < %(hi)s
 """),

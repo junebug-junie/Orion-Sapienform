@@ -317,7 +317,6 @@
         "orion-cortex-gateway",
         "orion-dream",
         "orion-durable-runs",
-        "orion-graph-compression",
         "orion-hub",
         "orion-memory-consolidation"
       ],
@@ -1168,7 +1167,6 @@
         "orion-cortex-gateway",
         "orion-dream",
         "orion-durable-runs",
-        "orion-graph-compression",
         "orion-hub"
       ],
       "notes": "kind=result stability=experimental",

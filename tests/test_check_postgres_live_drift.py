@@ -205,6 +205,29 @@ def test_shared_writer_privileges_count_for_the_shared_role() -> None:
     assert ("public.later_rows", "UPDATE") in want and ("public.later_rows", "INSERT") in want
 
 
+def test_an_update_limited_to_columns_is_compared_column_by_column() -> None:
+    reg = _reg()
+    reg["services"]["orion-pilot"]["tables"][0].update(privileges=["UPDATE", "SELECT"], update_columns=["used_at"])
+    assert drift.expected_grants(reg)["orion_pilot"] == {
+        ("public.pilot_rows", "SELECT"), ("public.pilot_rows", "UPDATE (used_at)")}
+    narrow = [("orion_pilot", "public.pilot_rows", "SELECT"), ("orion_pilot", "public.pilot_rows", "UPDATE (used_at)")]
+    assert not drift.diff(reg, LIVE_TABLES, LIVE_ROLES, live_grants=narrow).failed
+    # UPDATE on the whole table is more than the registry gives: both sides of the difference are named.
+    whole = [narrow[0], ("orion_pilot", "public.pilot_rows", "UPDATE")]
+    d = drift.diff(reg, LIVE_TABLES, LIVE_ROLES, live_grants=whole)
+    assert d.missing_grants == ["orion_pilot: UPDATE (used_at) on public.pilot_rows"]
+    assert d.extra_grants == ["orion_pilot: UPDATE on public.pilot_rows"]
+    # A column grant the registry does not list is an extra grant.
+    d = drift.diff(reg, LIVE_TABLES, LIVE_ROLES, live_grants=narrow + [("orion_pilot", "public.pilot_rows", "UPDATE (body)")])
+    assert d.extra_grants == ["orion_pilot: UPDATE (body) on public.pilot_rows"]
+    # A shared writer can carry the key too.
+    reg = _reg()
+    reg["services"]["orion-later"]["tables"][0]["shared_writers"] = [
+        {"service": "orion-pilot", "privileges": ["UPDATE", "SELECT"], "update_columns": ["a", "b"]}]
+    want = drift.expected_grants(reg)["orion_pilot"]
+    assert {p for t, p in want if t == "public.later_rows"} == {"SELECT", "UPDATE (a)", "UPDATE (b)"}
+
+
 def test_a_reads_list_is_select_on_that_role() -> None:
     reg = _reg()
     reg["services"]["orion-pilot"]["reads"] = ["public.other_rows"]

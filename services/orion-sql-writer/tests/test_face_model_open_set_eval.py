@@ -1,0 +1,180 @@
+"""The open-set face eval (evals/face_model_trial/open_set.py), on made-up vectors with a known answer."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+
+_DIR = Path(__file__).resolve().parents[1] / "evals" / "face_model_trial"
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(f"face_model_trial_{name}", _DIR / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ev = _load("open_set")
+
+
+def _visits(facenet, person, cluster, day):
+    x = np.array(facenet, float)
+    x /= np.linalg.norm(x, axis=1, keepdims=True)
+    return ev.Visits(np.array(person), np.array(cluster), np.array(day), {c: x for c in ev.CLUES})
+
+
+def test_known_visit_matches_own_album_and_stranger_score_hides_it() -> None:
+    v = _visits([[1, 0], [1, 0.1], [0, 1]], [0, 0, 1], ["a", "b", "c"], ["d1", "d2", "d3"])
+    known, strangers = ev.scores(v, "facenet")
+    assert [(k.person, k.right) for k in known] == [(0, True), (0, True)]   # person 1 has no other visit
+    assert known[0].score > 0.99
+    assert max(s.score for s in strangers) < 0.2                            # own album never counted
+
+
+def test_same_day_and_same_cluster_pairs_are_not_evidence() -> None:
+    same_day = _visits([[1, 0], [1, 0], [0, 1]], [0, 0, 1], ["a", "b", "c"], ["d1", "d1", "d2"])
+    same_cluster = _visits([[1, 0], [1, 0], [0, 1]], [0, 0, 1], ["a", "a", "c"], ["d1", "d2", "d3"])
+    assert ev.scores(same_day, "facenet")[0] == []
+    assert ev.scores(same_cluster, "facenet")[0] == []
+    assert len(ev.scores(same_cluster, "facenet", grouped=True)[0]) == 2     # "all pairs" keeps the clusterer's joins
+    assert ev.true_pairs(same_cluster) == {"all": 1, "already_grouped": 1}
+
+
+def test_bar_keeps_strangers_named_at_or_below_the_rate() -> None:
+    s = [i / 100 for i in range(100)]
+    for rate in (0.0, 0.01, 0.05, 0.1):
+        assert sum(x > ev.bar_at(s, rate) for x in s) <= rate * len(s)
+    assert ev.bar_at([], 0.05) == math.inf                                  # no strangers seen: name nobody
+
+
+def test_crossfit_shows_a_lookalike_the_in_sample_bar_hides() -> None:
+    """Person 9 scores high as a stranger. One bar for everyone is set on person 9 too and hides it."""
+    strangers = [ev.Stranger(0.1, p) for p in range(5)] + [ev.Stranger(0.9, 9)]
+    known = [ev.Known(0.8, True, 0), ev.Known(0.95, False, 1)]
+    assert ev.tally(known, strangers, 0.0, crossfit=False)["strangers_named"] == 0
+    fair = ev.tally(known, strangers, 0.0, crossfit=True)
+    assert fair["strangers_named"] == 1 and fair["people_named_as_stranger"] == 1
+    assert (fair["right"], fair["wrong"]) == (0, 1)
+
+
+def test_build_visits_keeps_only_visits_every_clue_can_be_scored_on() -> None:
+    meta = [{"p": 0, "ind": "a", "day": "d1"}, {"p": 0, "ind": "a", "day": "d1"},
+            {"p": 1, "ind": None, "day": "d1"}, {"p": 2, "ind": None, "day": "d1"}]
+    nan = [np.nan, np.nan]
+    face = np.array([[2.0, 0], nan, nan, [0, 3.0]])
+    body = np.array([[1.0, 0], [0, 1.0], [1.0, 0], [1.0, 0]])
+    v = ev.build_visits(meta, face, face, body)
+    assert v.person.tolist() == [0, 2]
+    assert np.allclose(np.linalg.norm(v.vecs["body"], axis=1), 1)
+    assert np.allclose(v.vecs["body"][0], [math.sqrt(0.5)] * 2)              # body: both crops of the visit
+    assert v.vecs["facenet"][0].tolist() == [1, 0]                          # face: only the crop with a face
+
+
+def test_a_face_adaface_cannot_read_is_counted_not_hidden() -> None:
+    meta = [{"p": 0, "ind": "a", "day": "d1", "fthumb": "x.jpg"}, {"p": 1, "ind": "b", "day": "d1", "fthumb": None}]
+    x = np.array([[1.0, 0], [1.0, 0]])
+    v = ev.build_visits(meta, x, np.full((2, 2), np.nan), x)
+    assert len(v.person) == 0 and v.no_adaface == 1
+
+
+def test_a_picture_juniper_refused_is_never_that_person() -> None:
+    rows = [{"person": "Ann", "crop_id": "1", "polarity": 1}, {"person": "ann ", "crop_id": "1", "polarity": -1},
+            {"person": "Ann", "crop_id": "2", "polarity": 1}, {"person": "Wreath", "crop_id": "3", "polarity": 1}]
+    assert _load("export").album_people(rows, {"wreath"}) == ({"2": "Ann"}, 0)
+
+
+def test_a_no_on_an_is_this_card_removes_the_picture(monkeypatch) -> None:
+    """The rebuilt album leaves card answers out, so the export must add them itself."""
+    export = _load("export")
+    monkeypatch.setattr(export.pm, "desired_exemplars", lambda conn, tz: (
+        [{"person": "Ann", "crop_id": c, "polarity": 1} for c in ("1", "2")], {}))
+
+    class Conn:
+        def execute(self, stmt, params):
+            assert "vision_person_exemplar" in str(stmt) and "cluster_label" in params["s"]
+            return self
+
+        def fetchall(self):
+            return [("ann", "1", -1), ("Bea", "3", 1)]
+
+    assert export.album_people(export.labels(Conn(), None), set()) == ({"2": "Ann", "3": "Bea"}, 0)
+
+
+def test_a_picture_under_two_names_is_dropped_and_counted() -> None:
+    rows = [{"person": "Ann", "crop_id": "1", "polarity": 1}, {"person": "Bea", "crop_id": "1", "polarity": 1},
+            {"person": "Ann", "crop_id": "2", "polarity": 1}, {"person": "ann ", "crop_id": "2", "polarity": 1}]
+    assert _load("export").album_people(rows, set()) == ({"2": "Ann"}, 1)
+
+
+def test_export_stops_when_the_picture_folder_is_empty(tmp_path, monkeypatch, capsys) -> None:
+    export = _load("export")
+    monkeypatch.setattr(export, "THUMBS", tmp_path)
+    monkeypatch.setattr(export.sys, "argv", ["export.py", str(tmp_path / "bundle")])
+    monkeypatch.delenv("DSN", raising=False)                                # must stop before the database
+    assert export.main() == 2
+    assert "no pictures under" in capsys.readouterr().out
+    assert not (tmp_path / "bundle").exists()
+
+
+def test_every_labelled_visit_is_counted_once_in_the_losses() -> None:
+    meta = [{"p": i, "ind": str(i), "day": "d1", "cam": "door", "fthumb": t}
+            for i, t in enumerate((None, None, "a.jpg", "b.jpg", "c.jpg"))]
+    ok, nan = [1.0, 0.0], [np.nan, np.nan]
+    row = ev.losses(meta, np.array([nan, ok, ok, ok, ok]), np.array([nan, nan, nan, ok, ok]),
+                    np.array([ok, ok, ok, nan, ok]))["door"]
+    assert row.pop("labelled") == sum(row.values()) == 5
+    assert set(row.values()) == {1}
+
+
+def test_weighting_by_length_changes_only_adaface(tmp_path) -> None:
+    (tmp_path / "meta.json").write_text(json.dumps({"meta": [
+        {"p": 0, "ind": "a", "day": "d1", "cam": "door", "fthumb": "x.jpg"}] * 2}))
+    x = np.array([[1.0, 0], [0, 1.0]])
+    np.savez(tmp_path / "vec.npz", face=x, body=x)
+    np.savez(tmp_path / "ada.npz", emb=x, qual=np.array([3.0, 1.0]))
+    plain, _ = ev.load_bundle(tmp_path)
+    heavy, _ = ev.load_bundle(tmp_path, weighted=True)
+    assert np.allclose(plain.vecs["adaface"][0], [math.sqrt(0.5)] * 2)
+    assert np.allclose(heavy.vecs["adaface"][0], np.array([3, 1]) / math.sqrt(10))
+    assert np.allclose(heavy.vecs["facenet"], plain.vecs["facenet"])
+
+
+def test_a_bad_camera_shows_in_the_split_and_the_split_adds_up() -> None:
+    """All the strangers named are at one camera. The pooled count alone would not say so."""
+    known = [ev.Known(0.8, True, 0, "door", True), ev.Known(0.8, True, 1, "walk", False), ev.Known(0.8, False, 2, "walk", True)]
+    strangers = ([ev.Stranger(0.1, p, "door") for p in range(8)] + [ev.Stranger(0.1, 7, "walk")]
+                 + [ev.Stranger(0.9, 9, "walk"), ev.Stranger(0.7, 8, "walk")])
+    t = ev.tally(known, strangers, 0.1, crossfit=True)
+    door, walk = t["by_camera"]["door"], t["by_camera"]["walk"]
+    assert door["strangers_named"] == 0 and walk["strangers_named"] == t["strangers_named"] == 2
+    assert (door["right_matched_on_same_camera"], walk["right_matched_on_same_camera"]) == (1, 0)
+    for key in ("known_visits", "right", "wrong", "stranger_visits", "strangers_named"):
+        assert door[key] + walk[key] == t[key]
+
+
+def test_the_camera_follows_the_visit_into_the_score() -> None:
+    meta = [{"p": p, "ind": f"c{n}", "day": f"d{n}", "cam": cam} for n, (p, cam) in enumerate(
+        ((0, "door"), (0, "door"), (0, "walk"), (1, "walk")))]
+    x = np.array([[1.0, 0], [1.0, 0.01], [1.0, 0.5], [0, 1.0]])
+    known, strangers = ev.scores(ev.build_visits(meta, x, x, x), "facenet")
+    assert [(k.cam, k.same_cam) for k in known] == [("door", True), ("door", True), ("walk", False)]
+    assert [s.cam for s in strangers] == ["door", "door", "walk", "walk"]
+
+
+def test_better_clue_wins_end_to_end() -> None:
+    rng = np.random.RandomState(0)
+    centre = rng.normal(size=(8, 32))
+    person = np.repeat(np.arange(8), 6)
+    sharp = centre[person] + 0.3 * rng.normal(size=(48, 32))
+    noise = rng.normal(size=(48, 32))
+    unit = lambda x: x / np.linalg.norm(x, axis=1, keepdims=True)  # noqa: E731
+    v = ev.Visits(person, np.array([f"c{i}" for i in range(48)]), np.array([f"d{i}" for i in range(48)]),
+                  {"facenet": unit(noise), "adaface": unit(sharp), "body": unit(noise)})
+    clues = ev.report(v, rounds=50)["clues"]
+    assert clues["adaface"]["right_person_first"] == 48
+    assert clues["adaface"]["crossfit"]["0.05"]["right"] > 40
+    assert clues["facenet"]["crossfit"]["0.05"]["right"] < 10

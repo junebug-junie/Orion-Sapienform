@@ -21,9 +21,9 @@ What it compares:
             missing  a service's current_role (the role its DSN logs in as) is not live,
                      or a known_roles entry is not live                               -> fails
             planned  a service's role or target_role that is not live yet              -> note
-  grants  for every writer role that exists live: its table privileges (pg_class.relacl, readable by
-          every role) against the registry's privileges for the tables it writes (primary and
-          shared_writers entries).
+  grants  for every writer role that exists live: its table and column privileges (pg_class.relacl and
+          pg_attribute.attacl, readable by every role) against the registry's privileges for the tables
+          it writes (primary and shared_writers entries). update_columns makes UPDATE a per-column grant.
             missing grant  the registry lists the privilege, the role lacks it         -> fails
             extra grant    the role holds a table privilege the registry does not list -> fails
           Read-only target roles are not compared: their reads are not inventoried.
@@ -84,13 +84,24 @@ WHERE c.relkind IN ('r', 'p')
 LIVE_ROLES_SQL = "SELECT rolname FROM pg_roles WHERE rolname !~ '^pg_'"
 # Table and view privileges granted to the named roles (grantee 0 is PUBLIC and is skipped). A registry reads list
 # may name a view, so leaving views out here would report that grant as missing forever.
+# The second half is grants on single columns (pg_attribute.attacl), reported as 'UPDATE (column)'. The registry
+# writes those as update_columns. Without it a column-limited UPDATE would read as a missing UPDATE forever.
 LIVE_GRANTS_SQL = """
+WITH who AS (SELECT oid, rolname FROM pg_roles WHERE rolname = ANY(%s))
 SELECT r.rolname, n.nspname || '.' || c.relname, a.privilege_type
 FROM pg_class c
 JOIN pg_namespace n ON n.oid = c.relnamespace
 CROSS JOIN LATERAL aclexplode(c.relacl) a
-JOIN pg_roles r ON r.oid = a.grantee
-WHERE c.relkind IN ('r', 'p', 'v', 'm') AND c.relacl IS NOT NULL AND r.rolname = ANY(%s)
+JOIN who r ON r.oid = a.grantee
+WHERE c.relkind IN ('r', 'p', 'v', 'm') AND c.relacl IS NOT NULL
+UNION ALL
+SELECT r.rolname, n.nspname || '.' || c.relname, a.privilege_type || ' (' || att.attname || ')'
+FROM pg_attribute att
+JOIN pg_class c ON c.oid = att.attrelid
+JOIN pg_namespace n ON n.oid = c.relnamespace
+CROSS JOIN LATERAL aclexplode(att.attacl) a
+JOIN who r ON r.oid = a.grantee
+WHERE c.relkind IN ('r', 'p', 'v', 'm') AND att.attacl IS NOT NULL AND NOT att.attisdropped
 """
 # usename and application_name are visible to orion_readonly for every session (checked live 2026-12-09). The query
 # column is not NULL for other roles' sessions, but it reads '<insufficient privilege>' (105 of 105 postgres rows,
@@ -178,6 +189,22 @@ def must_read(reg: dict[str, Any]) -> dict[str, list[str]]:
     return out
 
 
+def _priv(priv: Any) -> str:
+    """'UPDATE', or 'UPDATE (column)' for a grant on one column: the keyword upper case, the column as written."""
+    word, sep, rest = str(priv).partition(" ")
+    return word.upper() + sep + rest
+
+
+def _entry_privileges(entry: dict[str, Any]) -> set[str]:
+    """An entry's privileges. With update_columns, UPDATE becomes one 'UPDATE (column)' per column."""
+    privs = {str(p).upper() for p in entry.get("privileges") or []}
+    columns = entry.get("update_columns") or []
+    if columns and "UPDATE" in privs:
+        privs.discard("UPDATE")
+        privs.update(f"UPDATE ({c})" for c in columns)
+    return privs
+
+
 def expected_grants(reg: dict[str, Any]) -> dict[str, set[tuple[str, str]]]:
     """writer role -> {(table, privilege)} the registry says it holds.
 
@@ -192,12 +219,12 @@ def expected_grants(reg: dict[str, Any]) -> dict[str, set[tuple[str, str]]]:
             t = t or {}
             name = str(t.get("name", "")).lower()
             if svc in role_of:
-                out[role_of[svc]].update((name, str(p).upper()) for p in t.get("privileges") or [])
+                out[role_of[svc]].update((name, p) for p in _entry_privileges(t))
             for sw in t.get("shared_writers") or []:
                 sw = sw or {}
                 other = str(sw.get("service", ""))
                 if other in role_of:
-                    out[role_of[other]].update((name, str(p).upper()) for p in sw.get("privileges") or [])
+                    out[role_of[other]].update((name, p) for p in _entry_privileges(sw))
         if svc in role_of:
             for name in (entry or {}).get("reads") or []:
                 out[role_of[svc]].add((str(name).lower(), "SELECT"))
@@ -262,7 +289,7 @@ def diff(reg: dict[str, Any], live_tables: Iterable[str], live_roles: Iterable[s
     if live_grants is not None:
         held: dict[str, set[tuple[str, str]]] = {}
         for role, table, priv in live_grants:
-            held.setdefault(role, set()).add((table.lower(), priv.upper()))
+            held.setdefault(role, set()).add((table.lower(), _priv(priv)))
         for role, want in sorted(expected_grants(reg).items()):
             if role not in live_r:
                 continue

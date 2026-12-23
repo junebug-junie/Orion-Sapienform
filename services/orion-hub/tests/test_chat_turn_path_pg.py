@@ -26,7 +26,8 @@ from orion.schemas.chat_turn_run import CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnB
 
 PG = os.getenv("ORION_TEST_PG_URI", "")
 pytestmark = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
-MIGRATION = Path(__file__).resolve().parents[3] / "services/orion-sql-db/manual_migration_chat_turn_path_v1.sql"
+SQL = Path(__file__).resolve().parents[3] / "services/orion-sql-db"
+MIGRATIONS = [SQL / f"manual_migration_chat_turn_path_{v}.sql" for v in ("v1", "v2")]
 
 
 @pytest_asyncio.fixture
@@ -34,18 +35,21 @@ async def pool():
     asyncpg = pytest.importorskip("asyncpg")
     pool = await asyncpg.create_pool(PG, min_size=1, max_size=8)
     async with pool.acquire() as conn:
-        await conn.execute("DROP TABLE IF EXISTS chat_turn_path, chat_history_log, aitown_chat_history_log")
+        await conn.execute("DROP TABLE IF EXISTS chat_turn_path, chat_reply_refusal, harness_turn_trace, chat_history_log, "
+                           "aitown_chat_history_log")
         for table in ("chat_history_log", "aitown_chat_history_log"):
             await conn.execute(f"CREATE TABLE {table} (id varchar primary key, prompt text, response text)")
+        await conn.execute("CREATE TABLE harness_turn_trace (correlation_id varchar primary key)")
         for _ in range(2):    # applied twice: the deploy may run it again
-            await conn.execute(MIGRATION.read_text())
+            for migration in MIGRATIONS:
+                await conn.execute(migration.read_text())
     yield pool
     await pool.close()
 
 
 async def _claim(pool, corr, session="s1"):
     """None: claimed. Else why not."""
-    return await path.claim_durable(pool, chat_correlation_id=corr, session_id=session)
+    return await path.claim_durable(pool, chat_correlation_id=corr, session_id=session, message="hi")
 
 
 async def _begin(pool, corr, session="s1"):

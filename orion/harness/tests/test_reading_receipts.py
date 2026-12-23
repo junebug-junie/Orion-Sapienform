@@ -988,7 +988,8 @@ def _received(steps):
 def test_a_real_sub_agents_call_is_marked_and_does_not_count_as_the_turns_own():
     steps = list(_real_sub_agent_steps())
     assert [bool(s["raw"]["parent_tool_use_id"]) for s in steps] == [False] * 4 + [True] * 4
-    assert _received(steps)["2"] is None
+    # The turn's own call came before the first mark. The mark seen later still proves whose it was.
+    assert _received(steps) == {"1": len("own-ran"), "2": None}
 
 
 def test_without_claude_codes_mark_no_call_after_a_sub_agent_starts_counts():
@@ -996,7 +997,12 @@ def test_without_claude_codes_mark_no_call_after_a_sub_agent_starts_counts():
     assert _received(_real_sub_agent_steps(marked=False)) == {"1": None, "2": None}
 
 
-def test_the_turns_own_reads_count_before_a_sub_agent_and_again_once_the_mark_is_seen():
+def test_an_unmarked_sub_agent_does_not_undo_what_was_read_before_it_started():
+    before = [_bash_use("b", "python -P -m orion.dig day-letter 2026-12-19 3"), _tool_result("b", "before")]
+    assert _received([*before, *_real_sub_agent_steps(marked=False)]) == {"3": len("before"), "1": None, "2": None}
+
+
+def test_the_turns_own_reads_count_before_and_after_a_marked_sub_agent():
     dig = "python -P -m orion.dig day-letter 2026-12-19 "
     before = [_bash_use("b", dig + "3"), _tool_result("b", "before")]
     after = [_bash_use("a", dig + "4"), _tool_result("a", "after")]

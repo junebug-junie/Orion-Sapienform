@@ -679,8 +679,9 @@ class ReadingReceiptTracker:
         self._successful_fetch_urls: list[str] = []
         self._successful_fetches: list[SourceFetchEvidenceV1] = []
         self._anonymous_id = 0
-        # Only Claude Code's own mark tells a sub-agent's call from this turn's. After the turn starts one, no call
-        # counts as this turn's own until that mark has been seen, so a Claude Code that stops setting it fails closed.
+        # Only Claude Code's own mark tells a sub-agent's call from this turn's. When a turn started a sub-agent and
+        # no mark was ever seen, the calls after that start may be either's, so none counts as this turn's own.
+        self._after_sub_agent_ids: set[str] = set()
         self._started_sub_agent = False
         self._saw_sub_agent_mark = False
 
@@ -708,7 +709,8 @@ class ReadingReceiptTracker:
         tool_use_id = self._tool_use_id(block)
         if name in _SUB_AGENT_TOOLS:
             self._started_sub_agent = True
-        own = own and (self._saw_sub_agent_mark or not self._started_sub_agent)
+        elif self._started_sub_agent:
+            self._after_sub_agent_ids.add(tool_use_id)
         if name == _RECOMMEND_TOOL:
             args = arguments if isinstance(arguments, dict) else {}
             raw_url = str(args.get("url") or "").strip()
@@ -869,7 +871,10 @@ class ReadingReceiptTracker:
         ``kind`` so Epic 1 can query them without treating them as outside
         fetches. Tool-trace evidence, not model prose -- see
         SourceFetchEvidenceV1."""
-        return list(self._successful_fetches)
+        if self._saw_sub_agent_mark or not self._after_sub_agent_ids:
+            return list(self._successful_fetches)
+        return [row.model_copy(update={"result_chars": None}) if row.tool_use_id in self._after_sub_agent_ids else row
+                for row in self._successful_fetches]
 
     def outcomes(self) -> list[ReadingRecommendationOutcomeV1]:
         outcomes: list[ReadingRecommendationOutcomeV1] = []

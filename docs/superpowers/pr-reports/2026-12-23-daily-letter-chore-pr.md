@@ -158,7 +158,8 @@ Orion's review, 11 questions. Two found real gaps:
   - Fix: Hub asks GitHub who opened it and when. Not Orion, or before the order: "unclear". If GitHub does not answer, Hub asks again later.
   - Evidence: `test_a_link_to_a_pull_request_this_run_did_not_open_is_unclear`, `test_a_pull_request_github_did_not_answer_for_is_asked_again`.
 - Finding: nothing showed that Claude Code really marks a sub-agent's calls, and if it stopped, a sub-agent's reads would count as the turn's own.
-  - Fix: after a turn starts a sub-agent, no call counts until that mark has been seen.
+  - Fix: when a turn started a sub-agent and that mark was never seen, no call after the start counts.
+  - A subagent review of these two fixes found one flaw: the turn's own reads just after the start were dropped too. Fixed; the same fixture now covers it.
   - Evidence: a real stream from Claude Code 2.1.357, the governor's version, kept as a fixture; `test_without_claude_codes_mark_no_call_after_a_sub_agent_starts_counts`.
 
 ## Restart required
@@ -182,6 +183,9 @@ The order that matters: orion-durable-runs, orion-cortex-orch and orion-harness-
 - Severity: low
   - Concern: PR #5758 changes some of the same files (`config/attention_win_test.json`, `orion/prime/intention.py`, `orion/prime/reads.py`). The second to merge gets conflicts.
   - Mitigation: keep both sets and rerun `check_attention_test_reads.py --write`. PR #5775 does not conflict.
+- Severity: low
+  - Concern: the letter's text is copied inside our own database. Every turn's tool output is kept in `orion_turn_step`, and what the letter carries forward is in the run's prompt. The receipt and the experience rows hold none of it.
+  - Mitigation: none here. It is the same database as the letter, and none of it is public.
 - Severity: low
   - Concern: Orion's pull request is public, and the letter is private. The name check covers what Hub stores, not what Orion writes on GitHub.
   - Mitigation: the task forbids letter text and names, and tells Orion to run `check_personal_terms.py` before a push. PR #5795 enforces it: it stops a push or a GitHub post that holds a private name. Deploy it before this, or together. It does not catch a private fact told without a name.

@@ -20,6 +20,9 @@ Safety:
   * Heat: any raw cabinet reading >= the experiment_guard line (thermal_gate.hot), a missing
     reading, or a failed guard check aborts: key cleared, abort row logged (arm NULL, so the
     analysis ignores it), experiment status -> cancelled.
+  * Slow guard: the guard is a forecast build and can take minutes on a busy host. It runs beside the
+    ticks, so the key, the lock and the raw heat reading stay fresh meanwhile (issue #5831). It must still
+    answer in time: within the key's TTL while the held arm adds load, else within one guard interval.
   * Dead runner: the key's TTL (PREDICTION_EXPERIMENT_OVERRIDE_TTL_SEC) expires on its own; the
     router also ignores an "on" key that has no TTL.
   * Double run: one task per process plus a Redis lock (SET NX EX, refreshed every tick).
@@ -147,6 +150,7 @@ class VisionFocus:
     """``vision.focus:<stream_id>``: ON blocks hold the key, OFF is normal operation."""
 
     held_arm = "on"
+    adds_load = True   # holding it heats the cabinet, so a guard that is slow to answer ends the run sooner
     bridge = False   # clear the key between two held blocks
 
     def __init__(self, stream_id: str, probe: Any):
@@ -182,6 +186,7 @@ class RunCapHold:
     as it ends."""
 
     held_arm = "off"
+    adds_load = False   # holding it only takes work away
     bridge = True    # keep holding between two OFF blocks, or a start slips in while the next one is set up
     stream_id = ""
 
@@ -234,6 +239,7 @@ class RunState:
     abort_reason: str | None = None
     last_reading: float | None = None
     last_guard: dict | None = None
+    guard_slowest_sec: float = 0.0   # the longest guard judged since the last block was logged
     blocks_logged: int = 0
     n_blocks: int = 0
     result: dict | None = None
@@ -258,6 +264,7 @@ class ExperimentRunner:
         self._cancel_reason: str | None = None
         self.state: RunState | None = None
         self._act: VisionFocus | RunCapHold | None = None
+        self._guard_run: tuple[asyncio.Task, datetime] | None = None   # the guard running beside the ticks
 
     @property
     def clock(self):
@@ -335,6 +342,7 @@ class ExperimentRunner:
         return True
 
     async def _release(self, key: str) -> None:
+        self._drop_guard()
         await self._safe(self.redis.delete(key))
         await self._safe(self.redis.eval(LUA_RELEASE, 1, LOCK_KEY, self.state.experiment_id))
         if self.state.status != "running":   # status is final in the DB (or recorded as not)
@@ -353,13 +361,17 @@ class ExperimentRunner:
                 b0, b1 = _ts(b["start"]), _ts(b["end"])
                 st.block_index, st.arm = None, None
                 on, held = b["arm"] == "on", b["arm"] == act.held_arm
-                # waiting: watch heat, keep the lock. The guard runs just below for an ON block, and as soon as the
-                # key is set for a held OFF block (a forecast build here would start the hold late).
+                adds_load = held and act.adds_load
+                # waiting: watch heat, keep the lock. The guard runs just below for a block that adds load, and as soon
+                # as the block starts for a run cap (a forecast build here would start the hold late).
                 await self._hold(b0, spec, hot, carried, guard_now=not on and not held)
                 st.block_index, st.arm = b["index"], b["arm"]
                 segment_start = self.clock()
-                if on:
-                    await self._check_guard(spec)              # never start an ON block on a stale "safe"
+                if adds_load:
+                    self._drop_guard()
+                    fresh = await self._to_thread(self._guard, spec)
+                    st.guard_slowest_sec = max(st.guard_slowest_sec, (self.clock() - segment_start).total_seconds())
+                    self._judge_guard(fresh)              # never add load on a stale "safe"
                 snap0 = await self._to_thread(act.snapshot)
                 actual_start = self.clock()
                 if held and actual_start - b0 > MAX_START_LAG:
@@ -367,12 +379,14 @@ class ExperimentRunner:
                 carried = _Held(b["index"], actual_start) if held else None
                 if held:
                     await self._write_key(carried)
-                await self._hold(b1, spec, hot, carried, guard_now=not on)
+                await self._hold(b1, spec, hot, carried, guard_now=not adds_load)
                 snap1 = await self._to_thread(act.snapshot)   # before clearing
                 if held and not (act.bridge and i + 1 < len(blocks) and blocks[i + 1]["arm"] == act.held_arm):
                     await self.redis.delete(key)
                     carried = None
-                notes = {"actual_start": actual_start.isoformat(), **act.notes(snap0, snap1)}
+                notes = {"actual_start": actual_start.isoformat(), "guard_slowest_sec": round(st.guard_slowest_sec, 1),
+                         **act.notes(snap0, snap1)}
+                st.guard_slowest_sec = 0.0
                 await self._to_thread(self.effects.log_intervention, st.action, b0, b1, RUNNER_SOURCE,
                                       json.dumps(notes), b["arm"], st.experiment_id)
                 logged.append({**b, "notes": notes})
@@ -397,6 +411,7 @@ class ExperimentRunner:
             return
         # Every block ran: from here a failure must not cancel a complete experiment. DB status stays
         # 'designed' (or 'analyzed'), so POST /experiments/{id}/analyze still applies.
+        self._drop_guard()
         await self._safe(self.redis.delete(key))
         try:
             st.result = await self._finish(exp, logged)
@@ -417,7 +432,9 @@ class ExperimentRunner:
     async def _hold(self, until: datetime, spec: SeriesSpec, hot: float, held: _Held | None,
                     guard_now: bool = True) -> None:
         """Sleep until ``until`` in ticks; each tick refreshes the held key and the lock, checks the heat.
-        The guard (a forecast build) runs every ``guard_every`` seconds."""
+        The guard (a forecast build) starts every ``guard_every`` seconds and runs beside the ticks. One still running
+        when this returns is judged by the next call."""
+        patience = self.ttl if held is not None and self._act.adds_load else self.guard_every
         next_guard = self.clock() + (timedelta(0) if guard_now else timedelta(seconds=self.guard_every))
         last_refresh = self.clock()
         while True:
@@ -431,14 +448,46 @@ class ExperimentRunner:
             if not await self.redis.eval(LUA_REFRESH, 1, LOCK_KEY, self.state.experiment_id, self.lock_ttl):
                 raise _Abort("lost the runner lock (it expired, or another run took it)")
             await self._check_heat(spec, hot)
+            self._collect_guard(patience)
             now = self.clock()
-            if now >= next_guard:
-                await self._check_guard(spec)
+            if self._guard_run is None and now >= next_guard:
+                self._guard_run = (asyncio.create_task(self._to_thread(self._guard, spec)), now)
                 next_guard = now + timedelta(seconds=self.guard_every)
             left = (until - self.clock()).total_seconds()
             if left <= 0:
                 return
-            await self._sleep(min(self.tick, left))
+            await self._nap(min(self.tick, left))
+
+    async def _nap(self, seconds: float) -> None:
+        """Sleep, but wake as soon as a running guard answers, so a breach is acted on at once."""
+        if self._guard_run is None:
+            await self._sleep(seconds)
+            return
+        nap = asyncio.ensure_future(self._sleep(seconds))
+        try:
+            await asyncio.wait({nap, self._guard_run[0]}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            nap.cancel()
+
+    def _collect_guard(self, patience: float) -> None:
+        """Judge the guard running beside the ticks if it has answered. No answer within ``patience`` ends the run."""
+        if self._guard_run is None:
+            return
+        task, began = self._guard_run
+        took = (self.clock() - began).total_seconds()
+        if not task.done():
+            if took >= patience:
+                raise _Abort(f"the guard gave no answer in {took:.0f} s (limit {patience:g} s)")
+            return
+        self._guard_run = None
+        self.state.guard_slowest_sec = max(self.state.guard_slowest_sec, took)
+        self._judge_guard(task.result())
+
+    def _drop_guard(self) -> None:
+        """Forget a guard nobody will judge. Its thread ends by itself."""
+        if self._guard_run is not None:
+            self._guard_run[0].cancel()
+            self._guard_run = None
 
     async def _check_heat(self, spec: SeriesSpec, hot: float) -> None:
         now = self.clock()
@@ -450,8 +499,7 @@ class ExperimentRunner:
         if self.state.last_reading >= hot:
             raise _Abort(f"{spec.series_id} read {self.state.last_reading:.2f} >= hot line {hot:g}")
 
-    async def _check_guard(self, spec: SeriesSpec) -> None:
-        g = await self._to_thread(self._guard, spec)
+    def _judge_guard(self, g: dict) -> None:
         self.state.last_guard = g
         if not g.get("safe"):
             raise _Abort(f"guard breached: {g.get('reason')} (p={g.get('probability')})")

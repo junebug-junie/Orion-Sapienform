@@ -66,6 +66,12 @@ def test_a_process_that_breaks_is_a_failure_with_its_last_words(script, why):
         go(script)
 
 
+def test_the_real_command_starts_and_a_database_that_is_away_is_a_failure_not_a_row():
+    """The command the service runs, unmocked, as far as its first read. The port is closed: nothing is read."""
+    with pytest.raises(MeasureFailed, match="connection"):
+        asyncio.run(run_measure_process(END, dsn="postgresql://nobody@127.0.0.1:1/none?connect_timeout=2", workers=1, time_limit_sec=120.0))
+
+
 def gone(pid: int) -> bool:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"

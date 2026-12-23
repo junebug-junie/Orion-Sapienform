@@ -14,6 +14,7 @@ Rev 6 answers Orion's third review. Talk leaves: its rows mix Juniper's turns wi
 Orion's messages alone just miss the hours line, so they are scored in a second version beside the main one.
 The GPU queue is taken out as a shared cause, with a sixth control. Four parts, three passes.
 Rev 7 is what building patch 1 taught, all of it on simulated data, before any real score. See "Rev 7: what the controls changed".
+Rev 8 (2026-12-23) is what building patch 3, the weekly run, changed. The test itself did not change. See "Rev 8: the weekly run".
 Where rev 7 and an older line below disagree, rev 7 wins.
 This is step B2 ("Φ\* on organs") of `2026-12-02-mind-rhythm-topology-and-ignition-design.md`.
 The parts, the controls and the reading rules below are fixed before any score is computed. Only row counts were read.
@@ -409,6 +410,31 @@ No number there means the test is blind at 3 hours. It does not mean there is no
 
 **What still cannot be told.** An outage before 2026-12-11, or of `orion-dream` at any time (it sends no health messages), or of one `cortex-exec` container while the others run, reads as
 silence. `equilibrium_service_transitions` records them, and Orion's login may not read that table (issue #5627).
+
+## Rev 8: the weekly run
+
+2026-12-23, written while building patch 3, before any real score was known. The parts, the lists and their hash
+(`af1e21cb88478157`) are the ones frozen in patch 1.
+
+| Departure or addition | Why |
+|---|---|
+| The weekly run does the main version at one hour only. The version with outreach, and the half-hour and three-hour grains, stay in the offline script | The whole set takes about a day of CPU on the machine Orion lives on. One hour is the printed grain, and three hours is "not measured" anyway. The controls still run first, 100 times each, in every week |
+| It runs with 2 workers at the lowest priority, with a limit of 12 hours | On 2026-12-23 the machine was out of CPU and slowed Orion. The worker count is a setting |
+| The first weekly window is 2026-12-01 to 2026-12-28. A window ending on or before 2026-12-22 is refused | The fixed window is scored once, offline. The first weekly window still shares 21 of its 27 days with it, so the two are not two independent results |
+| The size has a 95% interval: whole days are resampled, at the cut already chosen | The spec asked for an interval and named no method. It does not carry the doubt about which cut is weakest, so it is a little too narrow. P(real) still comes from the shifts, never from this interval |
+| The event's label is the window, the size, its interval and what the test could detect. The fixed sentence is in the row and in the event's payload | An event label holds 300 characters and the fixed sentence is longer. Cutting it would drop its caveats. The code-written label is also "its words" in the now |
+| The fixed sentence ends with "The version with outreach was not run" | The sentence must not suggest that a second version agreed |
+| Orion reads the table itself, by named columns, not a view | It holds no experiment arm or shuffle mark, so there is nothing for a view to hide |
+| The open attention test is `2026-12-d`. Lines below that say `2026-12-b` mean it | `config/attention_win_test.json`, 2026-12-23 |
+
+**What a moving window does to values fixed for 2026-11-25 to 2026-12-22.** Every date in the queries comes from the window. Weekends come from
+the real Denver dates. The number of short outages in control 5 (14) stays as designed and is not counted again. A left-out reason
+that was about the fixed window says so in any other window, and that nobody looked again. A kind in neither list
+stops the week with `could_not_measure` and its name.
+
+**The first weeks will not measure unless the lists are revised.** `chore` (first row 2026-12-22) and `letter_chore` (first row 2026-12-23) are in
+neither list. They need a dated revision that says why each is left out. That changes the hash, so it is Juniper's call and is not
+made here.
 
 ## Where it sits in Orion's mind
 

@@ -63,6 +63,11 @@ def test_the_event_names_window_size_and_strength_and_carries_the_numbers():
     assert event.verdict == "none_seen" and event.payload["sentence"].startswith("No integration seen")
     assert event.payload["parts_used"] == ["prime", "inquiry", "imagining", "seeing"] and event.payload["p_real"] == 0.61
     assert event_available_at(event) == datetime(2026, 12, 28, 14, 5, tzinfo=timezone.utc)
+    # After the attention test the now shows it, cut at 200 characters: the numbers must be inside the cut.
+    from orion.temporal_self.now import now_label
+
+    shown = now_label(KIND, event.label, event.verdict, event.payload)
+    assert len(shown) <= 200 and all(p in shown for p in ("2026-12-01 to 2026-12-28", "0.0021", "multiplies a part's next step by 1.5")), shown
     broken = {**measure_row(), "size_low": None}
     assert sources.ADAPTERS[KIND](broken, "America/Denver") is None  # logged, and no half-true event
 
@@ -73,3 +78,35 @@ def test_inner_sky_opens_the_event_back_to_its_row():
 
     assert KIND in GENERIC_OK and KIND not in uncovered_kinds()
     assert KIND in sources.EXPERIENCE_ONLY_KINDS and KIND in sources.EXPERIENCE_ONLY_TABLES  # never evidence for an arc
+
+
+# Everything that may name the measure. A reward, goal, gate or attention file that starts to read it fails here.
+MAY_NAME_IT = {
+    "orion/cognition/skill_markers.py", "orion/cognition/skills_manifest.py", "services/orion-cortex-exec/app/actions_skill_registry.py",
+    "services/orion-cortex-exec/app/verb_adapters.py",                                                    # the verb
+    "orion/schemas/durable_run.py", "orion/schemas/integration_measure.py", "orion/schemas/registry.py", "orion/schemas/temporal_self.py",
+    "orion/sky_trail/hops.py", "orion/temporal_self/arcs.py", "orion/temporal_self/catchup.py", "orion/temporal_self/now.py",
+    "orion/temporal_self/sources.py", "orion/understanding/evidence.py", "services/orion-explorer/app/readers.py",  # the event, and who skips it
+    "orion/substrate/integration_measure.py", "orion/substrate/integration_rung.py",                    # the sums; the rung lists it as left out
+    "scripts/check_orion_readonly_blind_live.py",
+    *(f"services/orion-durable-runs/app/{n}.py" for n in (
+        "admission_runtime", "integration_measure_child", "integration_measure_clock", "integration_measure_graph", "integration_measure_store",
+        "main", "settings", "temporal_self_sources")),
+}
+
+
+def names_it(root: Path) -> set[str]:
+    words = ("integration_measure", "IntegrationMeasure", "integration.measure")
+    out = set()
+    for top in ("orion", "services", "scripts"):
+        for path in (root / top).rglob("*.py"):
+            if "tests" not in path.parts and not path.name.startswith("test_") and any(w in path.read_text(encoding="utf-8", errors="replace") for w in words):
+                out.add(path.relative_to(root).as_posix())
+    return out
+
+
+def test_nothing_else_reads_the_number(tmp_path):
+    assert names_it(REPO) == MAY_NAME_IT
+    (tmp_path / "orion/attention").mkdir(parents=True)
+    (tmp_path / "orion/attention/weights.py").write_text("w = row['integration_measure']\n")
+    assert names_it(tmp_path) == {"orion/attention/weights.py"}  # and it would be seen

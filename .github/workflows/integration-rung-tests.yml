@@ -9,7 +9,17 @@ on:
       - "orion/substrate/integration_rung*.py"
       - "orion/substrate/demon.py"
       - "orion/substrate/born_machine.py"
-      - "orion/substrate/tests/test_integration_rung.py"
+      - "orion/substrate/integration_measure.py"
+      - "orion/schemas/integration_measure.py"
+      - "orion/substrate/tests/test_integration_*.py"
+      - "tests/test_integration_measure_shadow.py"
+      - "orion/temporal_self/now.py"        # the shadow test reads the four lists that keep the measure out of Orion's now
+      - "orion/temporal_self/catchup.py"
+      - "orion/temporal_self/sources.py"
+      - "orion/sky_trail/hops.py"
+      - "services/orion-explorer/app/readers.py"
+      - "config/attention_win_test.json"
+      - "config/integration/organs.yaml"
       - "orion/schemas/temporal_self.py"
       - "scripts/integration_rung_*.py"
       - "scripts/demon_network_replay.py"
@@ -21,7 +31,17 @@ on:
       - "orion/substrate/integration_rung*.py"
       - "orion/substrate/demon.py"
       - "orion/substrate/born_machine.py"
-      - "orion/substrate/tests/test_integration_rung.py"
+      - "orion/substrate/integration_measure.py"
+      - "orion/schemas/integration_measure.py"
+      - "orion/substrate/tests/test_integration_*.py"
+      - "tests/test_integration_measure_shadow.py"
+      - "orion/temporal_self/now.py"        # the shadow test reads the four lists that keep the measure out of Orion's now
+      - "orion/temporal_self/catchup.py"
+      - "orion/temporal_self/sources.py"
+      - "orion/sky_trail/hops.py"
+      - "services/orion-explorer/app/readers.py"
+      - "config/attention_win_test.json"
+      - "config/integration/organs.yaml"
       - "orion/schemas/temporal_self.py"
       - "scripts/integration_rung_*.py"
       - "scripts/demon_network_replay.py"
@@ -53,4 +73,6 @@ jobs:
       - name: Integration test  # the demon files have their own job, field-demon-tests
         env:
           OPENBLAS_NUM_THREADS: "1"
-        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/substrate/tests/test_integration_rung.py
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/substrate/tests/test_integration_rung.py orion/substrate/tests/test_integration_rung_load.py orion/substrate/tests/test_integration_measure.py
+      - name: The weekly measure stays out of Orion's now, and nothing else reads it
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider tests/test_integration_measure_shadow.py

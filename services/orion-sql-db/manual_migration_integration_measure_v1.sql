@@ -56,5 +56,3 @@ CREATE TABLE IF NOT EXISTS integration_measure (
         AND (outcome = 'could_not_measure') = (size_high IS NULL)
         AND (outcome = 'could_not_measure') = (p_real IS NULL))
 );
-
-CREATE INDEX IF NOT EXISTS idx_integration_measure_stored_at ON integration_measure (stored_at);

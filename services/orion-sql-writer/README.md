@@ -570,18 +570,21 @@ file is confirmed gone does one transaction change the rows. Any "no" or no answ
 request works again. What goes:
 
 - the `vision_crop_observation` row (body, face and OSNet vectors), its thumbnails, and the camera frames kept
-  from that moment (vision-host's `face_frames`, this service's story pictures);
+  within 2 seconds of it (vision-host's `face_frames`, this service's story pictures, whoever's story);
 - its examples in `vision_person_exemplar` (revoked), its share of `centroid` / `face_centroid`, its refs on
   visits, cards, picture answers, office sessions and stories, and the averages copied into
   `vision_individual_split` and `vision_individual_reanchor`.
 
 An unnamed individual with nothing left is removed with its visits. A named one keeps its name and visit dates.
-Not covered: hourly frames (14 days), orion-bus-mirror's raw log (24 hours), Postgres backups, Juniper's own
+Crops from before 2026-10-16 name no individual. One goes with an individual only when a visit points at it, or
+nobody else of that kind was on that camera at that moment. The rest stay, are counted (`unmatched` in Hub,
+`older_pictures_not_matched:N` in the reply's `warnings`) and are told to her. Not covered: hourly frames (14 days), orion-bus-mirror's raw log (24 hours), Postgres backups, Juniper's own
 enrolled face (`identity_gallery`), and thumbnails of non-person crops whose row was already pruned.
 
 **Expiry for people nobody named.** `VISION_UNNAMED_PERSON_EXPIRY_DAYS=carbon=30` deletes, by the same path,
 person crops older than 30 days on that camera. Named = a label on the individual, or a live
-`vision_person_exemplar` for the crop. A camera not listed keeps its pictures: person learning trains on them
+`vision_person_exemplar` for the crop that says who it is (not "not X"). An old crop with no individual, taken
+while someone named was there, also stays. A camera not listed keeps its pictures: person learning trains on them
 (Juniper 2026-10-20). `VISION_CROP_RETENTION_KEEP_LABELS` still protects person crops from the 7-day prune; this
 is the one exception. Tests: `tests/test_vision_saved_delete_pg.py`.
 

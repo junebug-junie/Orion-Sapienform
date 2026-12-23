@@ -86,6 +86,8 @@ def test_no_face_frames_folder_yet_is_fine(tmp_path) -> None:
     span = {"stream_id": "cam0", "start": T, "end": T}
     assert _delete({"face_frames": [span]}, frames=tmp_path / "face_frames").ok
     assert not _delete({"face_frames": [span]}, frames="/nonexistent/a/b").ok
+    blank = delete_picture_files(VisionPictureFilesDeleteV1(face_frames=[span]), thumb_dir=None, face_frames_dir="")
+    assert not blank.ok      # switched off: older frames may still be on disk
 
 
 def test_the_listener_answers_and_refuses_a_stray_reply_channel(tmp_path, monkeypatch) -> None:

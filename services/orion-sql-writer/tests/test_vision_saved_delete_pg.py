@@ -428,6 +428,166 @@ def test_the_count_shown_before_is_what_goes(world) -> None:
             two_people(world)
 
 
+# --- found by the code review of this change ---------------------------------------------------------------
+
+
+@needs_pg
+def test_deleting_one_picture_keeps_the_older_ones_reachable(world) -> None:
+    """Old crops name no group. With only them left, the individual is not "empty"."""
+    p = two_people(world)
+    world.x("UPDATE vision_crop_observation SET individual_id = NULL WHERE crop_id = 'a1'")
+    world.x("UPDATE vision_individual_sighting SET started_at = started_at - interval '1 hour', "
+            "ended_at = ended_at - interval '1 hour' WHERE sighting_id = 's-b'")      # nobody else was there
+    assert world.delete("crop", "a2").ok
+    assert world.on_disk(p.a1)
+    assert world.one("SELECT centroid_n, face_n FROM vision_individual WHERE individual_id='ind-a'") == (1, 1)
+    assert world.one("SELECT thumb_ref, evidence_ref FROM vision_individual_sighting WHERE sighting_id='s-a'") == (
+        p.a1, "crop:a1")
+    out = world.delete("individual", "ind-a")
+    assert out.ok and out.crops_deleted == 1 and not world.on_disk(p.a1)
+
+
+@needs_pg
+def test_someone_unnamed_stays_while_an_old_picture_may_be_theirs(world) -> None:
+    p = two_people(world)
+    world.x("UPDATE vision_individual SET label = NULL WHERE individual_id = 'ind-a'")
+    world.x("UPDATE vision_crop_observation SET individual_id = NULL WHERE crop_id = 'a1'")      # Tamsin was there too
+    assert world.delete("crop", "a2").ok
+    assert world.on_disk(p.a1)
+    assert world.one("SELECT centroid_n FROM vision_individual WHERE individual_id='ind-a'") == (1,)
+    assert world.one("SELECT count(*) FROM vision_individual_sighting WHERE individual_id='ind-a'") == (1,)
+
+
+@needs_pg
+def test_every_old_crop_of_a_visit_goes_and_an_unclear_one_is_reported(world) -> None:
+    from orion.person_model.saved_pictures import counts_sql
+
+    p = two_people(world)
+    alone, both = world.pic("alone"), world.pic("both")
+    world.crop("alone", None, p.t + timedelta(seconds=30), thumb=alone, face=FACE_A)     # only Marlow was there
+    world.crop("both", None, p.t, thumb=both, face=FACE_A)                               # Tamsin was there too
+    assert world.one(counts_sql("person", ":id"), id="per-a").unmatched == 1
+    out = world.delete("person", "per-a")
+    assert out.ok and out.crops_deleted == 3 and out.warnings == ["older_pictures_not_matched:1"]
+    assert not world.on_disk(alone) and world.on_disk(both)
+
+
+@needs_pg
+def test_an_old_crop_leaves_the_average_too(world) -> None:
+    two_people(world)
+    world.x("UPDATE vision_crop_observation SET individual_id = NULL WHERE crop_id = 'a2'")
+    assert world.delete("crop", "a2").ok
+    c, n = world.one("SELECT centroid, centroid_n FROM vision_individual WHERE individual_id='ind-a'")
+    assert n == 1 and c == pytest.approx(BODY_A, abs=1e-5)
+
+
+@needs_pg
+def test_her_answer_about_another_picture_of_the_visit_stays(world) -> None:
+    p = two_people(world)
+    # The visit's evidence is its last crop, a2; the face it shows is a1's.
+    world.x("UPDATE vision_individual_sighting SET face_thumb_ref = :r WHERE sighting_id='s-a'", r=p.fa1)
+    world.ask("k", "ind-a", [p.fa1], answer="Marlow")
+    world.ask("open", "ind-a", [p.fa1], status="open")
+    world.x("INSERT INTO vision_ask_picture_verdict (ask_id, image_ref, picture_index, individual_id, verdict, crop_id, "
+            "answered_at) VALUES ('k', :r, 0, 'ind-a', 'same', 'a1', now())", r=p.fa1)
+    out = world.delete("crop", "a2")
+    assert out.ok and out.pictures_kept_shared == 0 and world.on_disk(p.fa1)
+    assert world.one("SELECT crop_id, image_ref FROM vision_ask_picture_verdict") == ("a1", p.fa1)
+    assert world.one("SELECT image_refs FROM orion_ask WHERE ask_id='k'") == ([p.fa1],)
+    assert world.one("SELECT status FROM orion_ask WHERE ask_id='open'") == ("open",)
+    assert world.one("SELECT face_thumb_ref FROM vision_individual_sighting WHERE sighting_id='s-a'") == (p.fa1,)
+
+
+@needs_pg
+def test_frames_go_only_around_the_deleted_crops_never_for_a_whole_visit(world) -> None:
+    t = NOW - timedelta(days=40)
+    world.individual("u", bodies=[BODY_A, BODY_A])
+    for cid, at in (("u1", t), ("u2", t + timedelta(hours=3))):
+        world.crop(cid, "u", at, thumb=world.pic(cid))
+    world.sighting("s-u", "u", t, t + timedelta(hours=3), crop="u2")
+    assert world.delete("individual", "u").ok
+    ((_, spans),) = world.asked
+    assert len(spans) == 2 and all(b - a <= 2 * vsd.CROP_SPAN for _, a, b in spans)
+
+
+@needs_pg
+def test_the_whole_scene_picture_in_someone_elses_story_goes(world) -> None:
+    p = two_people(world)
+    for sid, at in (("e" * 32, p.t + timedelta(seconds=1)), ("d" * 32, p.t + timedelta(seconds=40))):
+        (world.strips / sid).mkdir()
+        for n in ("crop_0.jpg", "frame.jpg"):
+            (world.strips / sid / n).write_bytes(b"x")
+        strip = {"version": 1, "crops": [{"crop_id": "b1", "t": p.t.isoformat(), "file": "crop_0.jpg"}],
+                 "frame": {"file": "frame.jpg", "t": at.isoformat(), "crop_id": "b1"}}
+        world.x("INSERT INTO vision_motion_story (story_id, stream_id, started_at, ended_at, crop_ids, evidence, "
+                "evidence_strip) VALUES (:s, 'cam0', :a, :b, '{b1}', '[]', CAST(:st AS jsonb))", s=sid, a=p.t,
+                b=p.t + timedelta(seconds=45), st=json.dumps(strip))
+    assert world.delete("crop", "a1").ok
+    left = {f"{f.parent.name[0]}/{f.name}" for f in world.strips.glob("?" * 32 + "/*")}
+    assert left == {"e/crop_0.jpg", "d/crop_0.jpg", "d/frame.jpg"}
+
+
+@needs_pg
+def test_a_waiting_story_card_answer_forgets_the_crop(world) -> None:
+    two_people(world)
+    pics = [{"image_ref": f"crop:{c}", "crop_id": c, "verdict": "same", "index": i} for i, c in enumerate(("a1", "a2"))]
+    world.ask("story", "ind-a", [], answer="yes", detail={"story_id": "x", "pictures": pics})
+    assert world.delete("crop", "a2").ok
+    got = world.one("SELECT answer_detail->'pictures' FROM orion_ask WHERE ask_id='story'")[0]
+    assert got[0] == pics[0] and got[1]["crop_id"] is None and got[1]["image_ref"] == vsd.tombstone("crop:a2")
+
+
+@needs_pg
+def test_losing_the_lock_leaves_the_rows_and_says_so(world, monkeypatch) -> None:
+    two_people(world)
+    real = world.owner
+
+    def owner(refs, spans):
+        world.x("SELECT pg_terminate_backend(pid) FROM pg_locks WHERE locktype='advisory' AND pid <> pg_backend_pid()")
+        return real(refs, spans)
+
+    monkeypatch.setattr(world, "owner", owner)
+    out = world.delete("crop", "a1")
+    assert not out.ok and out.error == "rows_not_deleted:lock_lost"
+    assert world.one("SELECT count(*) FROM vision_crop_observation WHERE crop_id='a1'") == (1,)
+    monkeypatch.setattr(world, "owner", real)
+    assert world.delete("crop", "a1").ok
+
+
+@needs_pg
+def test_two_people_with_one_name_do_not_lose_each_others_examples(world) -> None:
+    p = two_people(world)
+    world.person("per-c", "marlow")
+    world.individual("mixed", bodies=[BODY_A])
+    m1 = world.pic("m1")
+    world.crop("m1", "mixed", p.t, body=BODY_A, thumb=m1)
+    world.exemplar("m1", "Marlow", source="confirm_pick_yes")
+    assert world.delete("person", "per-a").crops_deleted == 2 and world.on_disk(m1)
+
+
+@needs_pg
+def test_no_story_folder_is_not_success(world) -> None:
+    p = two_people(world)
+    strip = {"version": 1, "crops": [{"crop_id": "a1", "t": p.t.isoformat(), "file": "crop_0.jpg"}], "frame": None}
+    world.x("INSERT INTO vision_motion_story (story_id, stream_id, crop_ids, evidence, evidence_strip) VALUES (:s, 'cam0', "
+            "'{a1}', '[]', CAST(:st AS jsonb))", s="f" * 32, st=json.dumps(strip))
+    out = vsd.delete_saved(world.engine, lambda c: vsd.resolve_targets(c, "crop", "a1"), delete_files=world.owner,
+                           strip_dir="", now=NOW)
+    assert not out.ok and out.error == "story_pictures_folder_unavailable"
+
+
+@needs_pg
+def test_a_big_group_subtracts_instead_of_reading_every_vector(world, monkeypatch) -> None:
+    two_people(world)
+    monkeypatch.setattr(vsd, "RECOMPUTE_MAX", 0)
+    read = []
+    real = vsd._vectors
+    monkeypatch.setattr(vsd, "_vectors", lambda conn, col, ids: read.extend(ids) or real(conn, col, ids))
+    assert world.delete("crop", "a2").ok
+    assert set(read) == {"a2"}
+    assert world.one("SELECT centroid_n, face_n FROM vision_individual WHERE individual_id='ind-a'") == (1, 1)
+
+
 # --- expiry ------------------------------------------------------------------------------------------------
 
 
@@ -447,8 +607,12 @@ def test_only_unnamed_people_on_a_listed_camera_expire(world) -> None:
     add("regular-old", "regular", old, "carbon")
     add("regular-young", "regular", young, "carbon")
     add("loose-old", None, old, "carbon")
+    add("not-marlow", None, old, "carbon")
+    world.exemplar("not-marlow", "Marlow", polarity=-1, source="confirm_pick_no")
+    add("maybe-named", None, old - timedelta(days=1), "carbon")
     world.individual("named", stream="carbon", label="Marlow", bodies=[BODY_A])
     add("named-old", "named", old, "carbon")
+    world.sighting("s-n", "named", old - timedelta(days=1), old - timedelta(days=1), stream="carbon", crop="named-old")
     world.individual("example", stream="carbon", bodies=[BODY_A, BODY_A])
     add("example-old", "example", old, "carbon")
     world.exemplar("example-old", "Marlow", source="confirm_pick_yes")
@@ -465,7 +629,7 @@ def test_only_unnamed_people_on_a_listed_camera_expire(world) -> None:
     (out,) = asyncio.run(d.expire({"carbon": 30.0}, now=NOW))
     assert out.ok
     left = {r[0] for r in world.x("SELECT crop_id FROM vision_crop_observation")}
-    assert left == {"regular-young", "named-old", "example-old", "walker-old", "dog-old"}
+    assert left == {"regular-young", "named-old", "example-old", "walker-old", "dog-old", "maybe-named"}
     assert {c for c in pics if world.on_disk(pics[c])} == left
     assert {r[0] for r in world.x("SELECT individual_id FROM vision_individual")} == {
         "regular", "named", "example", "walker"}
@@ -522,5 +686,5 @@ def test_request_to_reply_with_the_real_contracts(world) -> None:
     assert not out.ok and "no_confirmation" in out.error and world.on_disk(p.a1)
     bus.heard = True
     out = ask("person", "per-a")
-    assert out.ok and out.crops_deleted == 2 and out.face_frames_deleted == 1 and not world.on_disk(p.a1)
+    assert out.ok and out.crops_deleted == 2 and out.face_frames_deleted == 2 and not world.on_disk(p.a1)
     assert ask("everything", "per-a").error.startswith("failed:")

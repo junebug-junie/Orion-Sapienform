@@ -68,6 +68,9 @@ def _node(expr: str):
 
 
 def test_the_words_she_reads() -> None:
+    ask, told = _node("""[api.confirmText("Marlow", {pictures: 4, face_vectors: 1, crops: 3, unmatched: 2}, "person"),
+      api.doneText({pictures_deleted: 4, face_vectors_deleted: 1, warnings: ["older_pictures_not_matched:2"]})]""")
+    assert all("2 older pictures from the same moments stay" in t for t in (ask, told))
     one, everyone, done, shared = _node("""[
       api.confirmText("this picture", {pictures: 2, face_vectors: 1, crops: 1}, "crop"),
       api.confirmText("Marlow", {pictures: 40, face_vectors: 12, crops: 31}, "person"),
@@ -82,9 +85,12 @@ def test_the_words_she_reads() -> None:
 
 @pytest.mark.parametrize("error", [
     "saved_pictures_delete_no_answer_yet", "saved_pictures_delete_not_running", "busy", "not_found",
-    "picture_files_not_deleted:no_confirmation:TimeoutError", "rows_not_deleted:OperationalError", "missing_grant:x", ""])
+    "picture_files_not_deleted:no_confirmation:TimeoutError", "rows_not_deleted:OperationalError", "missing_grant:x", "",
+    "failed:OperationalError", "saved_pictures_delete_reply_undecodable", "status 500"])
 def test_no_failure_reads_as_deleted(error) -> None:
     text = _node(f"api.errorText({json.dumps(error)})")
+    if error.startswith(("failed:", "status 5")) or error.endswith("undecodable"):
+        assert "cannot say" in text and "ot deleted" not in text      # nobody knows, so neither is claimed
     assert not text.startswith("Deleted") and any(w in text for w in ("ot deleted", "ot finished", "cannot say", "nothing saved"))
 
 
@@ -156,7 +162,7 @@ def test_another_page_cannot_send_it(monkeypatch) -> None:
 
 
 @needs_pg
-def test_lists_counts_and_unnamed_people_by_camera() -> None:
+def test_lists_counts_and_unnamed_people_by_camera(monkeypatch) -> None:
     import asyncpg
 
     async def go():
@@ -190,19 +196,30 @@ def test_lists_counts_and_unnamed_people_by_camera() -> None:
                                    "VALUES ($1, 'p', $1, $2, 'camera_name')", kind, ref)
             async with _client(pool) as c:
                 r = (await c.get("/api/saved-pictures", params={"scope": "person", "id": "p"})).json()
-                assert r["counts"] == {"crops": sp.PAGE + 1, "pictures": sp.PAGE + 2, "face_vectors": 5, "individuals": 1}
-                assert len(r["crops"]) == sp.PAGE and r["next_offset"] == sp.PAGE
+                assert r["counts"] == {"crops": sp.PAGE + 1, "pictures": sp.PAGE + 2, "face_vectors": 5, "individuals": 1,
+                                       "unmatched": 0}
+                assert len(r["crops"]) == sp.PAGE and r["next"]["id"] == f"c{sp.PAGE - 1:03d}"
                 assert r["crops"][0]["crop_id"] == "c000" and r["crops"][0]["face_vector"] is True
                 assert [b["individual_id"] for b in r["belongings"]] == ["bike"]
-                r = (await c.get("/api/saved-pictures", params={"scope": "person", "id": "p", "offset": sp.PAGE})).json()
-                assert [x["crop_id"] for x in r["crops"]] == [f"c{sp.PAGE:03d}"] and r["next_offset"] is None
-                r = (await c.get("/api/saved-pictures/count", params={"scope": "crop", "id": "c001"})).json()
-                assert r["counts"] == {"crops": 1, "pictures": 1, "face_vectors": 1, "individuals": 0}
+                # Five of the first page are deleted before "Show more": the next page still misses nobody.
+                await pool.execute("DELETE FROM vision_crop_observation WHERE crop_id < 'c005'")
+                r = (await c.get("/api/saved-pictures", params={"scope": "person", "id": "p", "after_at": r["next"]["at"],
+                                                                "after_id": r["next"]["id"]})).json()
+                assert [x["crop_id"] for x in r["crops"]] == [f"c{sp.PAGE:03d}"] and r["next"] is None
+                r = (await c.get("/api/saved-pictures/count", params={"scope": "crop", "id": "c006"})).json()
+                assert r["counts"] == {"crops": 1, "pictures": 1, "face_vectors": 0, "individuals": 0, "unmatched": 0}
                 r = (await c.get("/api/saved-pictures/unnamed")).json()
                 assert r["cameras"] == [{"camera": "carbon", "people": 1}, {"camera": "walkway", "people": 1}]
                 assert {p["individual_id"] for p in r["people"]} == {"u1", "u2"}
                 r = (await c.get("/api/saved-pictures/unnamed", params={"camera": "carbon"})).json()
-                assert [p["individual_id"] for p in r["people"]] == ["u1"] and r["next_offset"] is None
+                assert [p["individual_id"] for p in r["people"]] == ["u1"] and r["next"] is None
+                monkeypatch.setattr(sp, "PAGE", 1)
+                seen, params = [], {}
+                for _ in range(2):
+                    r = (await c.get("/api/saved-pictures/unnamed", params=params)).json()
+                    seen += [p["individual_id"] for p in r["people"]]
+                    params = {"after_at": r["next"]["at"], "after_id": r["next"]["id"]}
+                assert sorted(seen) == ["u1", "u2"]
         finally:
             await pool.close()
             await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')

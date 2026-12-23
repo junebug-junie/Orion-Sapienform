@@ -35,18 +35,26 @@
       n(Number(c.face_vectors || 0), "face vector", "face vectors");
   }
 
+  // Old crops that could be theirs or someone else's: never deleted, and never kept quiet about.
+  function unsure(k) {
+    if (!k) return "";
+    return " " + n(k, "older picture", "older pictures") + " from the same moments " + (k === 1 ? "stays" : "stay") +
+      ", because the camera reader cannot tell whose " + (k === 1 ? "it is." : "they are.");
+  }
+
   function confirmText(what, c, scope) {
     if (scope === "crop") {
       return "Delete this picture? " + goes(c) + " will go, with the camera frames kept from that moment. This cannot be undone.";
     }
     return "Delete everything saved of " + what + "? " + goes(c) + " from " + n(Number(c.crops || 0), "sighting", "sightings") +
-      " will go, with the camera frames kept from those moments. That includes pictures of anyone else that were sorted in with them. This cannot be undone.";
+      " will go, with the camera frames kept from those moments. That includes pictures of anyone else that were sorted in with them. This cannot be undone." + unsure(Number(c.unmatched || 0));
   }
 
   function doneText(r) {
     let t = "Deleted: " + goes({ pictures: r.pictures_deleted, face_vectors: r.face_vectors_deleted }) + ".";
     if (r.pictures_kept_shared) t += " " + n(r.pictures_kept_shared, "file stays because", "files stay because") + " another saved picture uses it.";
-    return t;
+    const m = /^older_pictures_not_matched:(\d+)$/.exec((r.warnings || [])[0] || "");
+    return t + unsure(m ? Number(m[1]) : 0);
   }
 
   function errorText(error) {
@@ -57,6 +65,9 @@
     if (e === "not_found") return "There is nothing saved under this any more.";
     if (e.indexOf("picture_files_not_deleted") === 0 || e.indexOf("story_picture") === 0) return "Not finished: not every picture file could be removed, so the records are kept. Please try again. (" + e + ")";
     if (e.indexOf("rows_not_deleted") === 0) return "Not finished: the picture files are gone, but their records are not. Please try again. (" + e + ")";
+    if (e.indexOf("failed:") === 0 || e === "saved_pictures_delete_reply_undecodable" || e.indexOf("status 5") === 0) {
+      return "Something went wrong, so I cannot say it is deleted. Open this again to see what is left. (" + e + ")";
+    }
     return "Not deleted. (" + (e || "unknown reason") + ")";
   }
 
@@ -73,6 +84,10 @@
     img.setAttribute("alt", alt);
     img.setAttribute("loading", "lazy");
     return img;
+  }
+
+  function after(next) {
+    return next ? "&after_at=" + encodeURIComponent(next.at) + "&after_id=" + encodeURIComponent(next.id) : "";
   }
 
   async function getJson(fetchFn, url) {
@@ -165,19 +180,19 @@
       return t;
     }
 
-    async function load(offset) {
+    async function load(next) {
       more.textContent = "";
       let body;
       try {
-        body = await getJson(fetchFn, BASE + "?scope=" + target.scope + "&id=" + encodeURIComponent(target.id) + "&offset=" + offset);
+        body = await getJson(fetchFn, BASE + "?scope=" + target.scope + "&id=" + encodeURIComponent(target.id) + after(next));
       } catch (_e) { head.textContent = "Could not load the saved pictures."; return; }
-      if (!offset) {
+      if (!next) {
         const c = body.counts;
-        head.textContent = c.crops || c.pictures ? "Saved: " + goes(c) + "." : "Nothing is saved of " + target.what + ".";
+        head.textContent = c.crops || c.pictures ? "Saved: " + goes(c) + "." : "Nothing is saved of " + target.what + "." + unsure(Number(c.unmatched || 0));
         if (c.crops || c.pictures) {
           const all = deleter(doc, fetchFn, { scope: target.scope, id: target.id, what: target.what,
             text: "Delete everything saved of " + target.what, label: "Delete everything saved of " + target.what,
-            done: function () { grid.textContent = ""; more.textContent = ""; head.textContent = "Nothing is saved of " + target.what + "."; } });
+            done: function () { grid.textContent = ""; more.textContent = ""; head.textContent = "Nothing is saved of " + target.what + "." + unsure(Number(c.unmatched || 0)); } });
           all.setAttribute("data-saved-all", "1");
           root.insertBefore(all, grid);
         }
@@ -190,11 +205,11 @@
         });
       }
       body.crops.forEach(function (c) { grid.appendChild(tile(c)); });
-      if (body.next_offset !== null && body.next_offset !== undefined) {
-        more.appendChild(button(doc, BTN, "Show more", "more", function () { load(body.next_offset); }));
+      if (body.next) {
+        more.appendChild(button(doc, BTN, "Show more", "more", function () { load(body.next); }));
       }
     }
-    load(0);
+    load(null);
     return root;
   }
 
@@ -222,18 +237,18 @@
       open = !open;
       b.setAttribute("aria-expanded", open ? "true" : "false");
       list.textContent = "";
-      if (open) load("", 0);
+      if (open) load("", null);
     });
     b.setAttribute("aria-expanded", "false");
     host.appendChild(b);
     host.appendChild(list);
 
-    async function load(camera, offset) {
+    async function load(camera, next) {
       let body;
       try {
-        body = await getJson(fetchFn, BASE + "/unnamed?offset=" + offset + (camera ? "&camera=" + encodeURIComponent(camera) : ""));
+        body = await getJson(fetchFn, BASE + "/unnamed?camera=" + encodeURIComponent(camera) + after(next));
       } catch (_e) { list.textContent = "Could not load them."; return; }
-      if (!offset) {
+      if (!next) {
         list.textContent = "";
         const select = el(doc, "select", "bg-gray-900 text-gray-100 text-xs rounded px-1 py-1 border border-gray-700");
         select.setAttribute("aria-label", "Camera");
@@ -243,7 +258,7 @@
           select.appendChild(opt);
         });
         select.value = camera;
-        select.addEventListener("change", function () { load(select.value, 0); });
+        select.addEventListener("change", function () { load(select.value, null); });
         list.appendChild(select);
         if (!body.people.length) list.appendChild(el(doc, "p", "text-[11px] text-gray-500", "Nobody without a name is saved."));
       }
@@ -257,8 +272,8 @@
         card.appendChild(toggle(doc, fetchFn, { scope: "individual", id: p.individual_id, what: "this person" }));
         list.appendChild(card);
       });
-      if (body.next_offset !== null && body.next_offset !== undefined) {
-        const m = button(doc, BTN, "Show more", "more-unnamed", function () { m.remove(); load(camera, body.next_offset); });
+      if (body.next) {
+        const m = button(doc, BTN, "Show more", "more-unnamed", function () { m.remove(); load(camera, body.next); });
         list.appendChild(m);
       }
     }

@@ -123,7 +123,10 @@ def delete_picture_files(req: VisionPictureFilesDeleteV1, *, thumb_dir: Optional
         if root is None or not root.is_dir():
             return VisionPictureFilesDeleteResultV1(ok=False, error="thumb_folder_unavailable")
         deleted, gone, failed = delete_thumbs(root, req.refs)
-    if req.face_frames and (face_frames_dir or "").strip():
+    if req.face_frames:
+        if not (face_frames_dir or "").strip():
+            return VisionPictureFilesDeleteResultV1(ok=False, error="face_frames_folder_unavailable",
+                                                    deleted=deleted, already_gone=gone)
         root = Path(face_frames_dir)
         if not root.is_dir():
             # The store creates it on the first save, so with the parent there it means "none saved yet".

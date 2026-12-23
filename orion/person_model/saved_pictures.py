@@ -5,7 +5,8 @@ orion-sql-writer deletes with it. If the two disagreed, the confirm step would l
 
 - crop: that one row of vision_crop_observation.
 - individual: every crop in the camera's group, plus crops from before crops recorded their group
-  (``individual_id`` NULL) that one of its visits points at.
+  (``individual_id`` NULL) that can only be theirs. Old crops that could be someone else's stay, and are
+  counted (``unmatched``) so nobody is told that everything is gone.
 - person: every group linked to the person (person_link, names merged into them included), plus every
   crop with a live "this is them" example (vision_person_exemplar) wherever it was sorted.
   Orion's guesses ("probably X") are not included: they are guesses. Things that belong to a person
@@ -25,14 +26,41 @@ _INDIVIDUALS = {
         f"AND l.person_id IN ({_PERSON_IDS})"),
 }
 
+# Crops from before crops recorded their group (2026-10-16), matched to the group they were sorted into:
+# a visit points at the crop (its last crop, or the picture it shows), or theirs is the ONLY visit of that
+# kind on that camera at that moment (every crop with a body vector was counted into some visit). One row
+# per crop. A moment when two people were there stays unmatched: see unmatched_sql.
+_DURING = "s.stream_id = c.stream_id AND c.observed_at BETWEEN s.started_at AND s.ended_at"
+_LOOSE = (
+    "SELECT DISTINCT ON (c.crop_id) c.crop_id, s.individual_id FROM vision_crop_observation c "
+    "JOIN vision_individual_sighting s ON s.stream_id = c.stream_id "
+    "AND c.observed_at BETWEEN s.started_at - interval '1 minute' AND s.ended_at + interval '1 minute' "
+    "JOIN vision_individual i ON i.individual_id = s.individual_id AND i.kind = c.label "
+    "WHERE c.individual_id IS NULL AND @WHERE@ AND (s.evidence_ref = 'crop:' || c.crop_id "
+    "OR s.thumb_ref = c.thumb_ref OR s.face_thumb_ref = c.face_thumb_ref OR (c.embedding IS NOT NULL "
+    "AND c.observed_at BETWEEN s.started_at AND s.ended_at AND NOT EXISTS (SELECT 1 FROM vision_individual_sighting o "
+    "JOIN vision_individual oi ON oi.individual_id = o.individual_id AND oi.kind = c.label "
+    "WHERE o.stream_id = c.stream_id AND o.individual_id <> s.individual_id "
+    "AND c.observed_at BETWEEN o.started_at AND o.ended_at))) "
+    "ORDER BY c.crop_id, (s.evidence_ref IS NOT DISTINCT FROM 'crop:' || c.crop_id) DESC, s.started_at DESC")
+
+
+def loose_crops_sql(where: str) -> str:
+    """Rows: crop_id, individual_id. ``where`` is SQL over ``c`` (the crop) and ``s`` (the visit)."""
+    return _LOOSE.replace("@WHERE@", where)
+
+
 _OF_INDIVIDUALS = (
     "SELECT c.crop_id FROM vision_crop_observation c WHERE c.individual_id IN (@INDIVIDUALS@) "
-    "UNION SELECT c.crop_id FROM vision_crop_observation c WHERE c.individual_id IS NULL AND ("
-    + " OR ".join(
-        f"c.{col} IN (SELECT {ref} FROM vision_individual_sighting s WHERE s.individual_id IN (@INDIVIDUALS@))"
-        for col, ref in (("crop_id", "substr(s.evidence_ref, 6)"), ("thumb_ref", "s.thumb_ref"),
-                         ("face_thumb_ref", "s.face_thumb_ref")))
-    + ")")
+    "UNION SELECT l.crop_id FROM (" + loose_crops_sql("s.individual_id IN (@INDIVIDUALS@)") + ") l")
+
+# Old crops of the same kind taken while they were there, which cannot be told apart from someone else's.
+_UNMATCHED = (
+    "SELECT count(DISTINCT c.crop_id) FROM vision_crop_observation c "
+    f"JOIN vision_individual_sighting s ON {_DURING} "
+    "JOIN vision_individual i ON i.individual_id = s.individual_id AND i.kind = c.label "
+    "WHERE c.individual_id IS NULL AND (c.thumb_ref IS NOT NULL OR c.embedding IS NOT NULL OR c.face_embedding IS NOT NULL) "
+    "AND s.individual_id IN (@INDIVIDUALS@) AND c.crop_id NOT IN (@CROPS@)")
 
 _CROPS = {
     "crop": "SELECT c.crop_id FROM vision_crop_observation c WHERE c.crop_id = @ID@",
@@ -42,7 +70,10 @@ _CROPS = {
         + " UNION SELECT c.crop_id FROM vision_person_exemplar e "
         "JOIN vision_crop_observation c ON c.crop_id = e.crop_id "
         "JOIN person p ON lower(btrim(p.display_name)) = lower(btrim(e.person_label)) AND p.role <> 'animal' "
-        "WHERE e.polarity = 1 AND e.revoked_at IS NULL AND @ID@ IN (p.person_id, p.merged_into)"),
+        "WHERE e.polarity = 1 AND e.revoked_at IS NULL AND @ID@ IN (p.person_id, p.merged_into) "
+        # The example knows a name, not a person: two people with one name would lose each other's pictures.
+        "AND NOT EXISTS (SELECT 1 FROM person q WHERE lower(btrim(q.display_name)) = lower(btrim(p.display_name)) "
+        "AND q.role <> 'animal' AND coalesce(q.merged_into, q.person_id) <> coalesce(p.merged_into, p.person_id))"),
 }
 
 
@@ -56,8 +87,14 @@ def crops_sql(scope: str, param: str) -> str:
     return _CROPS[scope].replace("@INDIVIDUALS@", _INDIVIDUALS[scope]).replace("@ID@", param)
 
 
+def unmatched_sql(scope: str, param: str) -> str:
+    """One number: old crops that stay because they cannot be matched to one person."""
+    return (_UNMATCHED.replace("@CROPS@", _CROPS[scope]).replace("@INDIVIDUALS@", _INDIVIDUALS[scope])
+            .replace("@ID@", param))
+
+
 def counts_sql(scope: str, param: str) -> str:
-    """One row: crops, pictures (different image files), face_vectors, individuals."""
+    """One row: crops, pictures (different image files), face_vectors, individuals, unmatched."""
     return (
         f"WITH ind AS ({individuals_sql(scope, param)}), crop AS (SELECT c.* FROM vision_crop_observation c "
         f"WHERE c.crop_id IN ({crops_sql(scope, param)})), refs AS ("
@@ -67,4 +104,5 @@ def counts_sql(scope: str, param: str) -> str:
         "SELECT (SELECT count(*) FROM crop) AS crops, "
         "(SELECT count(*) FROM refs WHERE r IS NOT NULL) AS pictures, "
         "(SELECT count(*) FROM crop WHERE face_embedding IS NOT NULL) AS face_vectors, "
-        "(SELECT count(*) FROM ind) AS individuals")
+        "(SELECT count(*) FROM ind) AS individuals, "
+        f"({unmatched_sql(scope, param)}) AS unmatched")

@@ -50,7 +50,9 @@ Scope = Literal["crop", "individual", "person"]
 _LIST_SQL = {scope: (
     "SELECT c.crop_id, c.stream_id, c.observed_at, c.thumb_ref, c.face_thumb_ref, "
     "c.face_embedding IS NOT NULL AS face_vector FROM vision_crop_observation c "
-    f"WHERE c.crop_id IN ({crops_sql(scope, '$1::text')}) ORDER BY c.observed_at DESC, c.crop_id LIMIT $2 OFFSET $3")
+    f"WHERE c.crop_id IN ({crops_sql(scope, '$1::text')}) "
+    "AND ($3::timestamptz IS NULL OR (c.observed_at, c.crop_id) < ($3, $4::text)) "
+    "ORDER BY c.observed_at DESC, c.crop_id DESC LIMIT $2")
     for scope in ("individual", "person")}
 _COUNT_SQL = {scope: counts_sql(scope, "$1::text") for scope in ("crop", "individual", "person")}
 
@@ -68,14 +70,15 @@ ORDER BY lower(i.label), i.individual_id
 
 _UNNAMED_SQL = """
 SELECT i.individual_id, i.stream_id, i.last_seen_at, i.sighting_count,
-       s.ref AS image_ref, count(*) OVER () AS total
+       s.ref AS image_ref
 FROM vision_individual i
 LEFT JOIN LATERAL (
   SELECT coalesce(s.face_thumb_ref, s.thumb_ref) AS ref FROM vision_individual_sighting s
   WHERE s.individual_id = i.individual_id AND (s.face_thumb_ref IS NOT NULL OR s.thumb_ref IS NOT NULL)
   ORDER BY (s.face_thumb_ref IS NOT NULL) DESC, s.ended_at DESC LIMIT 1) s ON true
 WHERE i.kind = 'person' AND coalesce(btrim(i.label), '') = '' AND ($1::text IS NULL OR i.stream_id = $1)
-ORDER BY i.last_seen_at DESC, i.individual_id LIMIT $2 OFFSET $3
+  AND ($3::timestamptz IS NULL OR (i.last_seen_at, i.individual_id) < ($3, $4::text))
+ORDER BY i.last_seen_at DESC, i.individual_id DESC LIMIT $2
 """
 _UNNAMED_CAMERAS_SQL = """
 SELECT stream_id, count(*) AS people FROM vision_individual
@@ -95,21 +98,27 @@ def _iso(value: Any) -> Optional[str]:
 
 
 def _counts(row: Any) -> dict[str, int]:
-    return {k: int(row[k]) for k in ("crops", "pictures", "face_vectors", "individuals")}
+    return {k: int(row[k]) for k in ("crops", "pictures", "face_vectors", "individuals", "unmatched")}
+
+
+def _next(rows: Any, at: str, key: str) -> Optional[dict[str, Any]]:
+    """Where the next page starts: after the last one shown, not at a number (deleting would shift it)."""
+    return {"at": _iso(rows[-1][at]), "id": rows[-1][key]} if len(rows) == PAGE else None
 
 
 @router.get("")
 async def saved_pictures(request: Request, scope: Literal["individual", "person"], id: str = Query(max_length=300),
-                         offset: int = Query(0, ge=0, le=1_000_000)) -> dict[str, Any]:
+                         after_at: Optional[datetime] = None,
+                         after_id: str = Query("", max_length=300)) -> dict[str, Any]:
     pool = ask_routes._pool(request)
     try:
         async with pool.acquire() as conn:
             counts = _counts(await conn.fetchrow(_COUNT_SQL[scope], id))
-            rows = await conn.fetch(_LIST_SQL[scope], id, PAGE, offset)
-            belongings = await conn.fetch(_BELONGINGS_SQL, id) if scope == "person" and not offset else []
+            rows = await conn.fetch(_LIST_SQL[scope], id, PAGE, after_at, after_id)
+            belongings = await conn.fetch(_BELONGINGS_SQL, id) if scope == "person" and after_at is None else []
     except Exception as exc:
         ask_routes._raise_store_http(exc)
-    return {"ok": True, "counts": counts, "next_offset": offset + PAGE if offset + PAGE < counts["crops"] else None,
+    return {"ok": True, "counts": counts, "next": _next(rows, "observed_at", "crop_id"),
             "crops": [{"crop_id": r["crop_id"], "camera": r["stream_id"], "at": _iso(r["observed_at"]),
                        "image_ref": r["thumb_ref"] or r["face_thumb_ref"], "face_vector": r["face_vector"]}
                       for r in rows],
@@ -130,17 +139,17 @@ async def count(request: Request, scope: Scope, id: str = Query(max_length=300))
 
 @router.get("/unnamed")
 async def unnamed(request: Request, camera: Optional[str] = Query(None, max_length=200),
-                  offset: int = Query(0, ge=0, le=1_000_000)) -> dict[str, Any]:
+                  after_at: Optional[datetime] = None,
+                  after_id: str = Query("", max_length=300)) -> dict[str, Any]:
     pool = ask_routes._pool(request)
     try:
         async with pool.acquire() as conn:
             cameras = await conn.fetch(_UNNAMED_CAMERAS_SQL)
-            rows = await conn.fetch(_UNNAMED_SQL, camera or None, PAGE, offset)
+            rows = await conn.fetch(_UNNAMED_SQL, camera or None, PAGE, after_at, after_id)
     except Exception as exc:
         ask_routes._raise_store_http(exc)
-    total = int(rows[0]["total"]) if rows else 0
     return {"ok": True, "cameras": [{"camera": r["stream_id"], "people": int(r["people"])} for r in cameras],
-            "next_offset": offset + PAGE if offset + PAGE < total else None,
+            "next": _next(rows, "last_seen_at", "individual_id"),
             "people": [{"individual_id": r["individual_id"], "camera": r["stream_id"], "visits": int(r["sighting_count"]),
                         "last_seen_at": _iso(r["last_seen_at"]), "image_ref": r["image_ref"]} for r in rows]}
 

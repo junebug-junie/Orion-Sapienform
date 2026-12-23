@@ -55,10 +55,10 @@ def test_look_confirm_delete() -> None:
         elif url.startswith("/api/saved-pictures/count"):
             js = {"ok": True, "counts": {"crops": 1, "pictures": 2, "face_vectors": 1, "individuals": 0} if "scope=crop" in url else counts}
         elif url.startswith("/api/saved-pictures/unnamed"):
-            js = {"ok": True, "cameras": [{"camera": "carbon", "people": 1}], "next_offset": None,
+            js = {"ok": True, "cameras": [{"camera": "carbon", "people": 1}], "next": None,
                   "people": [{"individual_id": "u1", "camera": "carbon", "visits": 2, "last_seen_at": None, "image_ref": None}]}
         elif url.startswith("/api/saved-pictures?"):
-            js = {"ok": True, "counts": counts, "crops": crops, "next_offset": None,
+            js = {"ok": True, "counts": counts, "crops": crops, "next": None,
                   "belongings": [{"individual_id": "bike", "kind": "bicycle", "label": evil, "camera": "cam0"}] if "scope=person" in url else []}
         if js is None:
             return route.fulfill(status=404, body="")

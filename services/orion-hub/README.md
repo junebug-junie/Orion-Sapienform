@@ -5119,7 +5119,7 @@ One card per person (`#peopleCard`, under "Orion is asking"; `static/js/people.j
 
 **Saved pictures, and deleting them (issue #5753).** Each person's card has "Saved pictures"; "Pictures of people without a name" at the top of the card lists everyone the cameras saved and nobody named, by camera (`static/js/saved-pictures.js`, `scripts/saved_pictures_routes.py`). Delete one picture, or everything of that person. A confirm step reads the count again (picture files and face vectors) and says it cannot be undone.
 
-- `GET /api/saved-pictures?scope=person|individual&id=`, `GET /api/saved-pictures/count?scope=crop|individual|person&id=`, `GET /api/saved-pictures/unnamed?camera=`.
+- `GET /api/saved-pictures?scope=person|individual&id=`, `GET /api/saved-pictures/count?scope=crop|individual|person&id=`, `GET /api/saved-pictures/unnamed?camera=`. The next page starts after the last one shown (`after_at`, `after_id` from `next`), so deleting does not make it skip any. Picture routes send `Cache-Control: no-store`: a deleted picture must not stay in the browser.
 - `POST /api/saved-pictures/delete` `{scope, id}` (Hub's own page only: `X-Requested-With: orion-hub`). Hub cannot delete anything itself: it asks orion-sql-writer on `orion:vision:saved_pictures:delete`, which has orion-vision-host remove the files and then deletes the rows. `ok: true` only after both. 503 `saved_pictures_delete_not_running`, 504 `saved_pictures_delete_no_answer_yet` after `HUB_SAVED_PICTURES_DELETE_TIMEOUT_SEC` (it may still finish). What "deleted" covers: `services/orion-sql-writer/README.md`, "Deleting saved pictures".
 - Tests: `tests/test_saved_pictures_routes.py` (real Postgres), `tests/test_saved_pictures_browser_smoke.py` (Chromium, 360 px).
 

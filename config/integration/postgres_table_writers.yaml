@@ -1818,6 +1818,9 @@ services:
     - name: public.chat_message
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/chat_message.py
+    - name: public.chat_reply_refusal
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/models/chat_reply_refusal.py
     - name: public.chat_response_feedback
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/chat_response_feedback.py

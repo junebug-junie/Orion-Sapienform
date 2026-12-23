@@ -10,6 +10,7 @@ from .chat_gpt_import_run import ChatGptImportRunSQL
 from .chat_gpt_conversation import ChatGptConversationSQL
 from .chat_gpt_derived_example import ChatGptDerivedExampleSQL
 from .chat_message import ChatMessageSQL
+from .chat_reply_refusal import ChatReplyRefusalSQL
 from .chat_response_feedback import ChatResponseFeedbackSQL
 from .dreams import Dream
 from .biometrics_telemetry import BiometricsTelemetry
@@ -143,6 +144,7 @@ __all__ = [
     "ChatGptConversationSQL",
     "ChatGptDerivedExampleSQL",
     "ChatMessageSQL",
+    "ChatReplyRefusalSQL",
     "ChatResponseFeedbackSQL",
     "Dream",
     "BiometricsTelemetry",

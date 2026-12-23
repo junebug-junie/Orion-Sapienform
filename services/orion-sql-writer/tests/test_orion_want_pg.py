@@ -45,7 +45,7 @@ def test_the_real_ddl_stamps_each_row_and_one_change_settles_a_race():
             c.exec_driver_sql(MIGRATION.read_text(encoding="utf-8"))  # twice: changes nothing
             # The two tables dig's reads join (only the columns they read).
             c.exec_driver_sql("CREATE TABLE chat_history_log (correlation_id text, session_id text, "
-                              "created_at timestamp, prompt text, response text)")
+                              "created_at timestamp, prompt text, response text, reply_turn_id text)")
             c.exec_driver_sql("CREATE TABLE harness_turn_trace (correlation_id text, workflow text, created_at timestamp)")
 
         spoke = _ev(action="spoke", words="a quiet hour", status="active", at=T)

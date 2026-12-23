@@ -270,3 +270,16 @@ async def test_a_cut_turn_with_no_one_to_tell_is_logged():
 
 def test_docker_kills_a_stuck_governor_within_30_seconds():
     assert "    stop_grace_period: 30s\n" in (SERVICE / "docker-compose.yml").read_text()
+
+
+@pytest.mark.asyncio
+async def test_the_stored_run_names_the_chat_message_it_answered(monkeypatch):
+    """Issue #5655: a durable attempt has its own id, so a failed one could not be found from the message."""
+    request = bus_listener.HarnessRunRequestV1.model_construct(correlation_id="attempt-2", chat_correlation_id="m1")
+    for given, want in ((request, "m1"), (None, None)):
+        bus = _Bus()
+        run = bus_listener.HarnessRunV1(correlation_id="attempt-2", final_text="", finalize_ran=False, step_count=0,
+                                        compliance_verdict="failed", grounding_status="governor_restart_cut")
+        await bus_listener._reply_and_artifact(bus, run, reply_to="reply:1", corr="attempt-2", causality=[], request=given)
+        [sent] = bus.replies("reply:1")
+        assert (sent["correlation_id"], sent["chat_correlation_id"]) == ("attempt-2", want)

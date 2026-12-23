@@ -897,6 +897,19 @@ async def test_a_partly_failed_promise_batch_is_not_marked_done_and_reopens_unde
 
 
 @pytest.mark.asyncio
+async def test_a_later_attempt_opens_its_own_promises_and_a_resend_of_the_same_one_does_not(monkeypatch):
+    """The saved reply can be a later attempt's. Its promises must open although an earlier attempt's did."""
+    publish = AsyncMock(return_value={"published": 1, "failed": 0})
+    monkeypatch.setattr("orion.hub.promise_ledger.publish_promise_acts", publish)
+    bus, chat_corr = _FakeBus(redis=_FakeRedis()), str(uuid4())
+    for attempt in ("t1", "t2", "t2"):
+        await turn_orchestrator._publish_promise_acts(
+            bus, correlation_id=chat_corr, turn_id=attempt, durable=True, reflection=object(),
+            promise_view=SimpleNamespace(offers=[], open_promises=[]), **_ACT_KW)
+    assert [c.kwargs["turn_id"] for c in publish.await_args_list] == ["t1", "t2"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("effect", ["say", "promise"])
 async def test_an_act_is_marked_done_only_after_it_is_published(monkeypatch, effect):
     """Hub killed mid-publish (nothing runs to give a claim back): the re-sent turn must still open the act.
@@ -1008,15 +1021,16 @@ async def test_a_failed_submit_says_whether_live_chat_may_answer(case, bus_up, p
 @pytest.mark.asyncio
 @pytest.mark.parametrize("durable", [True, False])
 async def test_every_saved_event_names_the_run_that_wrote_it(monkeypatch, durable):
-    """orion-sql-writer decides from these two fields. Live chat sends neither."""
+    """orion-sql-writer decides from the run and the attempt, and stores which turn the text came from (issue #5655).
+    Live chat sends none of the three."""
     import scripts.chat_history as chat_history_mod
 
     monkeypatch.setattr(chat_history_mod.settings, "PUBLISH_CHAT_HISTORY_LOG", True)
     bus, chat_corr, run = _FlakyBus(redis=_FakeRedis(), error=None), str(uuid4()), _make_run("The logs are clean.")
     extra = {"persist_correlation_id": chat_corr, "persist_attempt": 3} if durable else {}
     await turn_orchestrator._publish_unified_turn_chat_history(
-        bus=bus, correlation_id=chat_corr, session_id="sess-1", user_message="Check?",
+        bus=bus, correlation_id="attempt-3" if durable else chat_corr, session_id="sess-1", user_message="Check?",
         response_text=run.final_text, payload={"mode": "orion"}, run=run, source_label="test", **extra)
     sent = [e.payload for e in bus.sent if e.kind in ("chat.history.message.v1", "chat.history")]
-    want = (chat_turn_run_id(chat_corr), 3) if durable else (None, None)
-    assert len(sent) == 3 and {(p.reply_run_id, p.reply_attempt) for p in sent} == {want}
+    want = (chat_turn_run_id(chat_corr), 3, "attempt-3") if durable else (None, None, None)
+    assert len(sent) == 3 and {(p.reply_run_id, p.reply_attempt, p.reply_turn_id) for p in sent} == {want}

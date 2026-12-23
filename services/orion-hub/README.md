@@ -631,6 +631,21 @@ durable run or live chat. Only Hub writes it (`orion/hub/chat_turn_path.py`).
 - **The save** is a second wall, in orion-sql-writer (see its README). It does not cover the other listeners on the
   two chat channels; the refusal at Hub does.
 
+**A message with no reply says why (issue #5699).** Once a minute `scripts/unanswered_chat.py` looks for claimed
+messages nothing will answer: the run ended 10 minutes ago and no reply is saved, no run was ever registered, or the
+run is an hour past its own deadline and has not ended. The message goes to live chat, so a late turn is refused, and `chat_turn_path` gets
+`unanswered_at` and `unanswered_reason` (`never_started`, `run_not_registered`, `run_failed: <error>`,
+`run_cancelled`, `run_completed`, `run_overdue`). Her words are kept in `message` at the claim. A notice that keeps
+failing shows as `unanswered_at` set, `told_at` empty and still no saved reply.
+Juniper gets a notice in the attention panel with her own words, and `told_at` is set once it was sent. A failed notice
+is sent again on the next pass. Hub does not answer by itself. Log line: `chat_message_unanswered`.
+
+**Attempts (issue #5655).** Each attempt of a durable turn has its own id. `harness_turn_trace.chat_correlation_id` holds
+the message id, so `WHERE chat_correlation_id = '<message id>'` finds every attempt. `chat_history_log.reply_turn_id` names
+the attempt whose text was saved. Both are empty for live chat, whose turn id is the message id. A promise is stored
+under its attempt. One made in a reply that was not saved is not shown as open, and closes `void:reply_not_saved`.
+Table changes: `services/orion-sql-db/manual_migration_chat_turn_path_v2.sql`.
+
 Ordinary live chat never touches the table. Submit a message once: a failed claim lets live chat answer, and Hub
 can not know about an earlier submit. Table: `services/orion-sql-db/manual_migration_chat_turn_path_v1.sql`.
 

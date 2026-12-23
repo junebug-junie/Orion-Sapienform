@@ -183,7 +183,7 @@ SELECT row_to_json(t) FROM (
   SELECT h.event_id, h.want_id, h.action, h.words, h.because, h.status, h.at, o.first_at, o.origin_corr,
          (SELECT count(*) FROM orion_want_event x WHERE x.want_id = h.want_id) AS n_events,
          (SELECT count(*) FROM tips x WHERE x.want_id = h.want_id) AS n_heads,
-         EXISTS (SELECT 1 FROM chat_history_log c WHERE o.origin_corr <> '' AND c.correlation_id = o.origin_corr)
+         EXISTS (SELECT 1 FROM chat_history_log c WHERE o.origin_corr <> '' AND (c.correlation_id = o.origin_corr OR c.reply_turn_id = o.origin_corr))
            AS origin_chat,
          (SELECT t.workflow FROM harness_turn_trace t WHERE o.origin_corr <> '' AND t.correlation_id = o.origin_corr
            ORDER BY t.created_at DESC LIMIT 1) AS origin_workflow
@@ -235,8 +235,8 @@ def show_sql(want_id: str) -> str:
          e.also_supersedes, e.stored_at, c.session_id, c.created_at AS chat_at, left(c.prompt, 4000) AS prompt, left(c.response, 4000) AS response,
          h.workflow, h.created_at AS trace_at
     FROM orion_want_event e
-    LEFT JOIN LATERAL (SELECT session_id, created_at, prompt, response FROM chat_history_log
-                        WHERE e.turn_corr <> '' AND correlation_id = e.turn_corr
+    LEFT JOIN LATERAL (SELECT session_id, created_at, prompt, response FROM chat_history_log c
+                        WHERE e.turn_corr <> '' AND (c.correlation_id = e.turn_corr OR c.reply_turn_id = e.turn_corr)
                         ORDER BY created_at DESC LIMIT 1) c ON true
     LEFT JOIN LATERAL (SELECT workflow, created_at FROM harness_turn_trace
                         WHERE e.turn_corr <> '' AND correlation_id = e.turn_corr

@@ -17,8 +17,8 @@ MODELS = REPO / "services/orion-sql-writer/app/models/energy.py"
 MIGRATIONS = [REPO / f"services/orion-sql-db/manual_migration_prediction_bill_forecast_{n}.sql" for n in ("v1", "regrades_v1")]
 MODEL_TABLES = ("energy_bill_actual", "energy_reconcile", "energy_stakes_snapshot")
 METER_ID = {"usage_point_id"}
-CLOSED = {"energy_bill_actual": METER_ID | {"source_file", "statement_artifact_id"}}
-OPEN_COUNTS = {"energy_bill_actual": 15, "energy_reconcile": 22, "energy_stakes_snapshot": 16, "prediction_bill_forecast": 31}
+CLOSED = {"energy_bill_actual": METER_ID | {"source_file", "statement_artifact_id"}, "prediction_bill_forecast": set()}
+OPEN_COUNTS = {"energy_bill_actual": 15, "energy_reconcile": 22, "energy_stakes_snapshot": 16, "prediction_bill_forecast": 32}
 PG = os.getenv("ORION_TEST_PG_URI", "")
 
 
@@ -56,6 +56,18 @@ def test_orion_reads_every_column_but_those_that_could_identify_juniper():
     cur.execute("SET ROLE orion_readonly")
     cur.execute(re.search(r"SELECT c\.relname.*?ORDER BY 1", header, re.S).group(0))
     assert {name: opened for name, opened, _ in cur.fetchall()} == OPEN_COUNTS
+    # A real read, not only a privilege: the granted columns come back by name, and SELECT * is refused.
+    for table in tables:
+        names = ", ".join(sorted(columns(table, True)))
+        cur.execute(f"SELECT {names} FROM {table} LIMIT 5")
+        if CLOSED.get(table, METER_ID):
+            with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+                cur.execute(f"SELECT * FROM {table} LIMIT 5")
+    # Orion's self-monitor report reads the graded guesses with this SQL (orion/self_monitor/collect.py).
+    from orion.self_monitor.collect import SOURCES
+    for name, sql, _ in SOURCES:
+        if name.startswith("prediction_bill_forecast_"):
+            cur.execute(sql.replace(":since", "now()"))
     cur.execute("RESET ROLE")
     for table in tables:
         assert columns(table, False) == CLOSED.get(table, METER_ID), table

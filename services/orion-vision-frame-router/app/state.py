@@ -24,6 +24,9 @@ class CameraState(BaseModel):
     # Last primary task this router marked detect_tiles (policy.apply_tiled_detect);
     # its own clock so tiled frames are spaced by tiled_detect.min_seconds_between.
     last_tiled_detect_ts: float | None = None
+    # Last primary task that asked for crops (policy.apply_crop_spacing); its own
+    # clock, so crops can be rarer than looks.
+    last_crops_ts: float | None = None
     inflight: set[str] = Field(default_factory=set)
     last_skip_reason: str | None = None
 

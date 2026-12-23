@@ -37,6 +37,10 @@ services:
       - RETINA_PERCEPT_TIMEOUT_SEC=${RETINA_PERCEPT_TIMEOUT_SEC:-10.0}
       - FRAME_RETENTION_SECONDS=${FRAME_RETENTION_SECONDS:-300}
       - JPEG_QUALITY=${JPEG_QUALITY:-90}
+      # Webcam only (eye_state.py). The folder is mounted, not the file: a
+      # single-file mount would never see the switch flip.
+      - RETINA_PAUSE_FILE=/var/lib/orion-camera-switch/paused
+      - RETINA_COVERED_MAX_BRIGHTNESS=${RETINA_COVERED_MAX_BRIGHTNESS:-16}
       - HEALTH_INTERVAL_SECONDS=${HEALTH_INTERVAL_SECONDS:-10.0}
       # Publisher watchdog: degraded health, then exit-for-restart (main.py).
       - RETINA_PUBLISH_STALL_SECONDS=${RETINA_PUBLISH_STALL_SECONDS:-120.0}
@@ -85,6 +89,7 @@ services:
       - /mnt/telemetry/vision/intake:/mnt/telemetry/vision/intake
       # RTSP last-session time, survives container recreate (deploys).
       - /mnt/telemetry/vision/retina_state:/var/lib/orion-vision-retina
+      - ${RETINA_PAUSE_HOST_DIR:-/mnt/telemetry/vision/camera_switch}:/var/lib/orion-camera-switch:ro
       # PulseAudio/PipeWire socket passthrough for clip_capture.py's audio
       # capture. UNVERIFIED path -- if this host directory doesn't exist,
       # Docker silently creates an empty one rather than failing startup, so

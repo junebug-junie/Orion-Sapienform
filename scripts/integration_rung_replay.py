@@ -23,7 +23,7 @@ import sys
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict, replace
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -289,8 +289,6 @@ def main() -> int:
                 turns=turns, waits=waits, waited_ms=ms, wait_owner=owner,
                 can_fall_silent=tuple(checks[n].longest_silence_h >= 1 for n in names),
             )
-            # Outreach is below the line a part needs, so it may not loosen what a pass has to be able to see.
-            world = replace(world, sight_limit=ic.second_spread(world.models[:len(ir.PARTS)]))
             worlds[version, h] = (world, mine)
             c = ic.run_controls(world, pool_runner(world, args.workers), runs=args.runs)
             c["simulated_parts"] = {n: {"spread": round(m.spread, 3), "stay": round(m.stay, 3)} for n, m in zip(names, world.models)}

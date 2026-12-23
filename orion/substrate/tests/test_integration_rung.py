@@ -381,7 +381,11 @@ def test_the_full_list_has_every_pair_and_every_part_that_can_fall_silent(world)
         asked.extend(spec for spec, _ in jobs)
         return [{p: (p == "1_raw", 0.0) for p in (*spec[2], *(["the_two_alone"] if spec[0] == "pair" else []))} for spec, _ in jobs]
 
-    out = ic.run_controls(replace(world, can_fall_silent=(True, True, True, False), sight_limit=0.5), run, runs=1)
+    out = ic.run_controls(replace(world, can_fall_silent=(True, True, True, False)), run, runs=1)
+    five = replace(world, names=(*NAMES, ir.OUTREACH), models=(*world.models, replace(world.models[0], spread=1.3)))
+    quick = lambda jobs: [{p: (True, 0.0) for p in (*spec[2], "the_two_alone")} for spec, _ in jobs]  # noqa: E731
+    with_outreach = ic.run_controls(five, quick, runs=1)
+    assert with_outreach["strongest_driver_the_parts_leave_room_for"] == 0.75 and with_outreach["a_pass_must_see_a_link_of"] == 0.5
     assert {s[1] for s in asked if s[0] == "outage_some"} == {("prime",), ("inquiry",), ("imagining",), ("prime", "imagining")}
     assert len({frozenset(s[1][:2]) for s in asked if s[0] == "pair"}) == 6 and len(out["8_pairs"]) == 36 == len(out["pairs_whose_cause_never_shows"])
     assert {s[1][:2] for s in asked if s[0] == "pair" and s[1][3] == "one_after_another"} >= {("prime", "seeing"), ("seeing", "prime")}

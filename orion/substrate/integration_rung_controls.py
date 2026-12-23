@@ -147,7 +147,6 @@ class World:
     waited_ms: np.ndarray
     wait_owner: np.ndarray  # part name, or "everything else"
     can_fall_silent: tuple[bool, ...] | None = None  # a part that wrote in every hour had no outage; None: any can
-    sight_limit: float | None = None  # the strongest link a pass may need and still count; None: this world's second_spread
 
     def queue(self, mine: bool) -> tuple[np.ndarray, np.ndarray]:
         use = np.ones(len(self.waits), dtype=bool) if mine else ~np.isin(self.wait_owner, self.names)
@@ -305,8 +304,9 @@ def run_controls(world: World, run: Runner, *, runs: int = RUNS) -> dict:
     specs += [(k, s, CORE + (ir.SLOW,)) for k in CHANGES for s in CHANGE_SIZES]
     flat = run([(spec, seed) for spec in specs for seed in range(runs)])
     chunks = {(spec[0], spec[1]): flat[i * runs:(i + 1) * runs] for i, spec in enumerate(specs)}
+    # Outreach is below the line a part needs, so it may not loosen what a pass has to be able to see.
     out = judge({k: _rates(v) for k, v in chunks.items()}, runs, limit,
-                second_spread(world.models) if world.sight_limit is None else world.sight_limit)
+                second_spread([m for n, m in zip(world.names, world.models) if n != ir.OUTREACH]))
     out["2_one_system"]["link_worded_as_a_shared_cause"] = {str(s): _put_down_to_a_cause(chunks["one_system", s]) for s in STRENGTHS}
     return out
 

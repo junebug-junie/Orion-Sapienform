@@ -71,7 +71,14 @@ def send_time_report(sent: list[tuple[datetime, datetime]], origins: list[dateti
     settled = [r for r in live_rows if r.get("happened") is not None and r["origin"] in happened]
     by_true = [{**r, "happened": happened[r["origin"]]} for r in settled]
     moved = [(s, m) for s, m in sent if s != m]
+    hub, hub_since = inputs[2], inputs[3]
+    until = origins[-1] + R.WINDOW
+    recent = until - timedelta(days=R.SILENT_TRACKER_DAYS) - R.SILENT_TRACKER_LOOK
+    silent = lambda ts: {k: v for k, v in R.count_silent_tracker_hours(  # noqa: E731 -- the integrity count, same span as live
+        [t for t in ts if t >= recent], [t for t in hub if t >= recent], until=until, hub_since=hub_since).items()
+        if k in ("status", "silent_hours", "message_hours", "silent_rate")}
     return {
+        "silent_tracker": {"stored_times": silent([m for _, m in sent]), "send_times": silent(true_times)},
         "messages": len(sent), "with_send_time": len(moved),
         "moved_to_another_hour": sum(1 for s, m in moved if R.hour_floor(s) != R.hour_floor(m)),
         "saved_after_settle": sum(1 for s, m in moved if m > R.hour_floor(s) + R.WINDOW + R.SETTLE_GRACE),

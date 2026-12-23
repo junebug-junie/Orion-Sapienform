@@ -65,7 +65,7 @@ Live, before (2026-12-23): 1,221 failed guard requests in the 15 minutes to 19:4
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: `guard_embed_failed` in `/health` and in the refresh log now also counts options still waiting to be read. The log line `personality_values_guard_embed_failed`, one per text, is replaced by `personality_values_guard_fill`, one per fill. Nothing in the repo reads the old line.
+- Behavior changed: `guard_embed_failed` in `/health` and in the refresh log now also counts options still waiting to be read. It starts high after a restart and falls. Nothing outside the service reads it. `/health` gains `care_text_cached` and `care_text_new`, bids whose text was already read, and not. The log line `personality_values_guard_embed_failed`, one per text, is replaced by `personality_values_guard_fill`, one per fill. Nothing in the repo reads the old line.
 - Compatibility notes: none
 
 ## Env/config changes
@@ -84,7 +84,7 @@ git diff --check                                        clean
 
 The 297 skipped tests were not looked into.
 
-Merged with PR #5837 (at 0dce6d98a) in a temporary worktree: no conflict, 1615 passed, 297 skipped.
+Merged with PR #5837 (at 00e3cc63a) and PR #5845 (at a6926be43) in a temporary worktree, with the new counters: no conflict, 1618 passed, 297 skipped.
 
 With the old reader put back, 7 tests fail, among them the slow-embedder and dead-embedder ones. With the old wiring in `main.py`, the wiring test fails. Removing each of these turned its own test red: the stop, the failed-last order, the most-shown-first order, the cancel on close, the kept cap, the shared request.
 
@@ -125,6 +125,7 @@ Live check, then close issue #5829:
 
 - `/health` shows a personality `snapshot_at` within about a minute of the start.
 - `personality_values_guard_fill` reports no more failures than a few per refresh, and `guard_embed_failed` falls from refresh to refresh.
+- `care_text_cached` and `care_text_new` after a day: how many bids the cache can help.
 - `caps_kept` turns false: within a few minutes at normal speed, about an hour if the embedder is as slow as on 2026-12-23.
 
 ## Risks / concerns
@@ -133,7 +134,7 @@ Live check, then close issue #5829:
 - Concern: a deploy on a quiet day does not show the slow case live. Only tests with a fake slow embedder do.
 - Mitigation: the refresh and fill log lines show it the next time the embedder is slow.
 - Severity: low
-- Concern: on a slow day the first bid on a new text still gets care 0; only a later bid on that text has the vector. 55 of 1,375 care-arm bids on 2026-12-23 failed this way, against 5 to 21 a day on the six days before.
+- Concern: on a slow day the first bid on a new text still gets care 0; only a later bid on that text has the vector. Of the bids that carried a text, 55 of 183 failed this way on 2026-12-23 (30%), against 4% to 13% on the six days before. How often texts repeat was never recorded, so whether the cache helps bids is UNVERIFIED; `care_text_cached` and `care_text_new` in `/health` will show it after the deploy.
 - Mitigation: none here. The cause is the embedder's speed, issue #5830.
 - Severity: low
 - Concern: the fill keeps one request at vector-host for an hour or more after a restart, so a bid's text can wait behind one guard text.

@@ -19,7 +19,7 @@ COCKPIT_COLS = (
 )
 HARNESS_COLS = (
     "correlation_id", "created_at", "updated_at", "run_artifact", "verdict_molecule", "outcome_molecule",
-    "closure", "workflow",
+    "closure", "workflow", "chat_correlation_id",
 )
 STRIPPED = {
     "cockpit_turn_sighting": ("summary", "raw"),

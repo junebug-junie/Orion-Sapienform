@@ -125,7 +125,7 @@ def test_the_hub_view_sql_reads_open_promises_and_the_previous_replys_offers(ses
                                             offers_from_made, view_from_rows)
 
     session.execute(text("CREATE TABLE harness_turn_trace (correlation_id TEXT PRIMARY KEY, "
-                         "created_at TIMESTAMP DEFAULT now(), run_artifact JSONB)"))
+                         "created_at TIMESTAMP DEFAULT now(), run_artifact JSONB, chat_correlation_id TEXT)"))
     now = datetime.now(timezone.utc)
     done = "a later reply gives Juniper the digested deep read"
     made = [{"quote": "I'll pull the deep read back once it lands.", "offer": False, "doer": "orion",
@@ -367,3 +367,44 @@ def test_settle_class_read_errors_fall_back_and_are_counted():
     t = datetime.now(timezone.utc)
     assert al._condition_met(Broken(), "act_x", opened_at=t, horizon_at=t, correlation_id="c", unread=unread) is True
     assert unread == {"item": 1, "condition": 1}
+
+
+def test_a_promise_in_a_reply_that_was_never_saved_is_not_shown_and_closes_void(session):
+    """Issue #5699. A durable message ran twice and the second attempt's text is the saved reply. Juniper never saw the
+    first one's promise: it is not an open promise, and at its horizon it is censored, not broken."""
+    from orion.grammar.promise_acts import PROMISE_SIGNAL, VOID_NOT_SAVED_NOTE, promise_void_kind
+    from orion.grammar.promise_view import OPEN_PROMISES_SQL
+
+    _trace_table(session)
+    now = datetime.now(timezone.utc)
+    for turn in ("t-lost", "t-kept"):
+        session.execute(text("INSERT INTO harness_turn_trace (correlation_id, chat_correlation_id, created_at, updated_at) "
+                             "VALUES (:t, 'm1', now(), now())"), {"t": turn})
+    session.execute(text("INSERT INTO chat_history_log (id, correlation_id, response, reply_turn_id, created_at) "
+                         "VALUES ('m1', 'm1', 'the saved reply', 't-kept', :at)"), {"at": (now - timedelta(hours=80)).replace(tzinfo=None)})
+    fresh = {t: _open(session, promise_ref(t, 0), now - timedelta(hours=1)).act_id for t in ("t-lost", "t-kept")}
+    shown = [r["act_id"] for r in session.execute(text(OPEN_PROMISES_SQL), {
+        "actor": PROMISE_ACTOR, "signal": PROMISE_SIGNAL, "n": 10}).mappings()]
+    assert shown == [fresh["t-kept"]]
+
+    old = {t: _open(session, promise_ref(t, 1), now - timedelta(hours=79)).act_id for t in ("t-lost", "t-kept")}
+    _chat(session, at=now - timedelta(hours=70), corr="c-later")
+    session.commit()
+    resolve_due_acts(session, now=now, commit=session.commit)
+    lost, kept = _row(session, old["t-lost"]), _row(session, old["t-kept"])
+    assert lost["outcome_note"] == VOID_NOT_SAVED_NOTE and promise_void_kind(lost["outcome_note"]) == "reply_not_saved"
+    assert promise_close_kind(kept["outcome_source"], kept["outcome_note"]) == "expired"
+
+
+def test_a_durable_turns_promise_names_the_attempt_and_its_reply_act_the_message():
+    from orion.grammar.acts import stable_act_id
+    from orion.schemas.harness_finalize import PromiseV1
+
+    promise = PromiseV1(quote="I will read it tonight.", force="commits", done_when="the read is in this chat")
+    [event] = plan_promise_events(correlation_id="m1", turn_id="t2", session_id="s1",
+                                  reflection=_reflection(promises_made=[promise])).events
+    assert event.act.test_before == promise_ref("t2", 0)
+    assert event.act.parent_act_id == stable_act_id("hub.chat_reply", "say", "m1")
+    [event] = plan_promise_events(correlation_id="m2", session_id="s1", prior_offers=[(promise_ref("t2", 0), "I can.")],
+                                  offers_reply="m1", reflection=_reflection(offers_accepted=["I can."])).events
+    assert event.act.parent_act_id == stable_act_id("hub.chat_reply", "say", "m1")

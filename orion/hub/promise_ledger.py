@@ -62,6 +62,8 @@ async def publish_promise_acts(
     reflection: Optional[FinalizeReflectionV1],
     prior_offers: Sequence[tuple[str, str]] = (),
     open_promises: Sequence[tuple[str, str]] = (),
+    turn_id: Optional[str] = None,
+    offers_reply: Optional[str] = None,
 ) -> dict[str, int]:
     """Publish the turn's promise act events. Best-effort: the reply is already delivered.
 
@@ -71,7 +73,8 @@ async def publish_promise_acts(
     from orion.grammar.publish import publish_grammar_event
 
     plan = plan_promise_events(correlation_id=correlation_id, session_id=session_id, reflection=reflection,
-                               prior_offers=prior_offers, open_promises=open_promises)
+                               prior_offers=prior_offers, open_promises=open_promises,
+                               turn_id=turn_id, offers_reply=offers_reply)
     published = failed = 0
     for event in plan.events:
         try:

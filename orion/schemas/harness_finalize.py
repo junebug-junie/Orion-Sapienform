@@ -402,6 +402,9 @@ class HarnessRunRequestV1(BaseModel):
     # failures can be split by kind (#3255). None from an older Hub build means unknown. This
     # model ignores unknown keys, so an older governor drops it silently.
     workflow: str | None = None
+    # The chat message this durable attempt answers (issue #5655); its own correlation_id changes with every attempt.
+    # Copied onto HarnessRunV1 like ``workflow``. None for live chat, whose turn id is the message id.
+    chat_correlation_id: str | None = None
     # A curiosity run that took a focus (orion/curiosity/focus.py): the governor puts the focus and
     # the focus_disposition instruction in the system prompt, where CLI compaction cannot reach it
     # (orion/harness/task_anchor.py::build_focus_anchor). None for every other turn. This model
@@ -545,6 +548,9 @@ class HarnessRunV1(BaseModel):
     # None on records from a Hub or governor that predates the field: absent means unknown.
     # No consumer validates this model with extra="forbid", so old readers drop the key.
     workflow: str | None = None
+    # HarnessRunRequestV1.chat_correlation_id, copied by the governor in the same place. Stored in
+    # harness_turn_trace.chat_correlation_id, so one query from the message id finds every attempt.
+    chat_correlation_id: str | None = None
     # Turn-end review Stop hook (orion/fcc/turn_end_review_hook.py, issue #4769): this turn's decision
     # lines joined by correlation id (arm, Kev verdict, block, outcome). None when the hook did not run
     # for the turn (mode off, a refused request, or a governor that predates the hook). Free JSON:

@@ -191,7 +191,8 @@ def _load_harness_turn_trace(correlation_id: str) -> dict[str, Any] | None:
                         SELECT correlation_id, created_at, updated_at,
                                run_artifact, verdict_molecule, outcome_molecule, closure
                         FROM harness_turn_trace
-                        WHERE correlation_id = :correlation_id
+                        WHERE correlation_id = coalesce(
+                            (SELECT reply_turn_id FROM chat_history_log WHERE id = :correlation_id), :correlation_id)
                         """
                     ),
                     {"correlation_id": correlation_id},

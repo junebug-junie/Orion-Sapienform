@@ -7,7 +7,11 @@ Hub is the only writer of ``chat_turn_path``. Three steps, each one atomic state
   refused when a reply this run did not write was saved meanwhile.
 * ``take_over_for_live`` when a submit gave no receipt. Granted only while no durable turn has begun.
 
-The last two race on one row, so exactly one wins. Ordinary live chat never touches this table: a message
+A claimed message can still end with no reply: its run died, or it was never registered (issue #5699). Hub sweeps for
+those: ``mark_unanswered`` gives the message to live, so a late turn is refused, and stores why; ``unanswered_to_tell``
+and ``mark_told`` are how Juniper hears of it.
+
+``begin_durable_turn`` and ``take_over_for_live`` race on one row, so exactly one wins. Ordinary live chat never touches this table: a message
 with no row can not be answered by a durable run at all. So a live reply still being written is invisible here:
 the caller picks one path before it starts either. Database errors propagate; the caller decides.
 """
@@ -21,6 +25,10 @@ from orion.schemas.chat_turn_run import chat_turn_run_id
 # Under the 7 days the "reply already saved" key lives in Redis (chat_turn_idempotency.DEFAULT_TTL_SEC), so a
 # run can not rewrite an old reply after that key is gone.
 DURABLE_CLAIM_MAX_AGE_SEC = 6 * 24 * 3600
+
+# How long after its run ended (or after the claim, when no run was ever registered) a message counts as unanswered.
+# Longer than a submit's own retries (about 65 s) and than orion-sql-writer needs to save a reply Hub published.
+UNANSWERED_GRACE_SEC = 600
 
 REFUSED_UNKNOWN = "chat_message_unknown"
 REFUSED_LIVE = "chat_message_given_to_live"
@@ -57,6 +65,37 @@ UPDATE chat_turn_path SET path = 'live', taken_live_at = now()
 WHERE chat_correlation_id = $1::text AND path = 'durable' AND first_turn_at IS NULL
 RETURNING 1
 """
+# No reply in either chat table: AI Town rows live in their own.
+_NO_REPLY = """NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = p.chat_correlation_id AND coalesce(h.response, '') <> '')
+  AND NOT EXISTS (SELECT 1 FROM aitown_chat_history_log a
+                  WHERE a.id = p.chat_correlation_id AND coalesce(a.response, '') <> '')"""
+# A run that has not ended is alive, however old: it may still answer. The row lock makes a turn that begins at the same
+# moment wait, then find the message given to live.
+_MARK_UNANSWERED_SQL = f"""
+UPDATE chat_turn_path p
+SET path = 'live', taken_live_at = now(), unanswered_at = now(),
+    unanswered_reason = CASE WHEN found.terminal IS NULL THEN 'never_started'
+                             ELSE left('run_' || found.terminal || coalesce(': ' || found.error, ''), 400) END
+FROM (
+    SELECT c.chat_correlation_id, r.terminal, e.payload -> 'detail' ->> 'error' AS error
+    FROM chat_turn_path c
+    LEFT JOIN durable_admission_runs r ON r.run_id = 'chat-' || c.chat_correlation_id
+    LEFT JOIN durable_resource_events e ON e.entry_id = r.run_id || ':terminal:' || r.terminal
+    WHERE c.path = 'durable'
+      AND CASE WHEN r.run_id IS NULL THEN c.claimed_at < now() - make_interval(secs => $1::double precision)
+               ELSE r.terminal IS NOT NULL AND r.updated_at < now() - make_interval(secs => $1::double precision) END
+) found
+WHERE p.chat_correlation_id = found.chat_correlation_id AND p.path = 'durable' AND {_NO_REPLY}
+RETURNING p.chat_correlation_id, p.unanswered_reason
+"""
+_TO_TELL_SQL = f"""
+SELECT p.chat_correlation_id, p.session_id, p.claimed_at, p.unanswered_reason,
+       r.request -> 'brief' ->> 'message' AS message
+FROM chat_turn_path p LEFT JOIN durable_admission_runs r ON r.run_id = 'chat-' || p.chat_correlation_id
+WHERE p.unanswered_at IS NOT NULL AND p.told_at IS NULL AND {_NO_REPLY}
+ORDER BY p.claimed_at LIMIT 20
+"""
+_TOLD_SQL = "UPDATE chat_turn_path SET told_at = now() WHERE chat_correlation_id = $1::text AND told_at IS NULL"
 
 
 def _why_refused(row: Mapping[str, Any], session_id: str) -> Optional[str]:
@@ -93,3 +132,20 @@ async def take_over_for_live(pool: Any, *, chat_correlation_id: str) -> bool:
     """True for the one caller that may now answer in live chat; the durable run is refused from here on."""
     async with pool.acquire() as conn:
         return bool(await conn.fetchval(_TAKE_OVER_SQL, chat_correlation_id))
+
+
+async def mark_unanswered(pool: Any, *, grace_sec: float = UNANSWERED_GRACE_SEC) -> list[dict[str, Any]]:
+    """Give every message nothing will answer to live, with the reason. Returns the messages marked by this call."""
+    async with pool.acquire() as conn:
+        return [dict(row) for row in await conn.fetch(_MARK_UNANSWERED_SQL, float(grace_sec))]
+
+
+async def unanswered_to_tell(pool: Any) -> list[dict[str, Any]]:
+    """Unanswered messages Juniper was not told about yet. One that got a reply after all is left out."""
+    async with pool.acquire() as conn:
+        return [dict(row) for row in await conn.fetch(_TO_TELL_SQL)]
+
+
+async def mark_told(pool: Any, *, chat_correlation_id: str) -> None:
+    async with pool.acquire() as conn:
+        await conn.execute(_TOLD_SQL, chat_correlation_id)

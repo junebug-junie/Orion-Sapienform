@@ -96,13 +96,26 @@ EXPIRED_NOTE = "no keep within horizon (juniper wrote, no reply delivered it)"
 # The resolver's settle-class voids (#3595). Each starts with VOID_NOTE_PREFIX: censored, never graded.
 VOID_NOT_DUE_NOTE = "void:not_due condition never met within horizon (censored, not graded)"
 VOID_NOT_CHAT_NOTE = "void:not_chat delivered by a run or outside chat, no chat keep seen (censored, not graded)"
+# The reply that made the promise was refused or replaced, so nobody was told it (issue #5699).
+VOID_NOT_SAVED_NOTE = "void:reply_not_saved the reply that made it was never the saved reply (censored, not graded)"
 VOID_ABSENCE_NOTE = "void:absence_unchecked abstention, no breach check exists yet (censored, not graded)"
 # void kind -> note; "no_juniper_turn" is the v1 void (VOID_NOTE).
-VOID_KINDS: tuple[str, ...] = ("no_juniper_turn", "not_due", "not_chat", "absence_unchecked")
+VOID_KINDS: tuple[str, ...] = ("no_juniper_turn", "not_due", "not_chat", "absence_unchecked", "reply_not_saved")
 EVIDENCE_REPLY = "reply"
 # A promise repeated word for word opens no second act only when it is at least this long: a short
 # generic line ("I'll check back tomorrow.") said again on a new topic is a new promise.
 REPEAT_MIN_CHARS = 40
+
+
+def unsaved_reply_sql(turn_id_expr: str) -> str:
+    """SQL condition: this turn was one attempt at a chat message, and another attempt's (or live chat's) text is the
+    saved reply. False for live chat and for a message whose reply is not saved yet."""
+    return (
+        "EXISTS (SELECT 1 FROM harness_turn_trace ut JOIN chat_history_log uc ON uc.id = ut.chat_correlation_id "
+        f"WHERE ut.correlation_id = {turn_id_expr} AND coalesce(uc.response, '') <> '' "
+        "AND uc.reply_turn_id IS DISTINCT FROM ut.correlation_id)"
+    )
+
 
 _REF = re.compile(r"^harness_turn_trace:(?P<corr>[^#\s]{1,200})#promises_made\[(?P<i>\d{1,3})\]$")
 
@@ -196,6 +209,8 @@ def plan_promise_events(
     prior_offers: Sequence[tuple[str, str]] = (),
     open_promises: Sequence[tuple[str, str]] = (),
     at: Optional[datetime] = None,
+    turn_id: Optional[str] = None,
+    offers_reply: Optional[str] = None,
 ) -> PromiseLedgerPlan:
     """The act events for one delivered Juniper turn. ``reflection`` is the gated reflection on the
     run artifact (checked against the text Juniper saw). ``prior_offers``: (ref, quote) of the
@@ -204,7 +219,9 @@ def plan_promise_events(
     (after quote normalization, and at least ``REPEAT_MIN_CHARS`` long, so a short generic line like
     "I'll check back tomorrow." on a new topic still counts as a new promise) is the open promise
     said again, not a second promise, so it opens no act (``repeats_open`` holds the matched act
-    ids). A reworded repeat is not caught here."""
+    ids). A reworded repeat is not caught here. ``turn_id``: the turn whose record holds the promises, when it is not
+    ``correlation_id`` (one attempt of a durable chat turn, issue #5655). ``offers_reply``: the message id of the reply
+    that made ``prior_offers``, for the same reason."""
     plan = PromiseLedgerPlan()
     if reflection is None:
         return plan
@@ -225,7 +242,7 @@ def plan_promise_events(
         if repeated is not None:
             plan.repeats_open.append(repeated)
             continue
-        act = build_promise_act(promise_ref(corr, i), parent_act_id=reply_act)
+        act = build_promise_act(promise_ref(turn_id or corr, i), parent_act_id=reply_act)
         plan.events.append(act_opened_event(act, source_service="orion-hub", source_component="promise_ledger.open",
                                             correlation_id=corr, session_id=session_id, at=at))
         plan.opened.append(act.act_id)
@@ -236,7 +253,7 @@ def plan_promise_events(
         if parsed is None:
             plan.accepted_unmatched += 1
             continue
-        act = build_promise_act(ref, parent_act_id=stable_act_id(REPLY_ACTOR, "say", parsed[0]))
+        act = build_promise_act(ref, parent_act_id=stable_act_id(REPLY_ACTOR, "say", offers_reply or parsed[0]))
         if act.act_id in plan.opened_offers:
             continue
         plan.events.append(act_opened_event(act, source_service="orion-hub",
@@ -324,8 +341,8 @@ __all__ = [
     "EVIDENCE_REPLY", "EXPIRED_NOTE", "KEPT_NOTE_PREFIX", "OFFER_ACCEPT_TTL_SEC", "PROMISE_ACTOR", "PROMISE_BASIS",
     "PROMISE_HORIZON_SEC", "PROMISE_OBJECT_REF", "PROMISE_SIGNAL", "PROMISE_VERB", "PromiseLedgerPlan",
     "REPEAT_MIN_CHARS", "SHADOW_ACT_SIGNALS", "SHADOW_ACT_SIGNALS_SQL", "VOID_ABSENCE_NOTE", "VOID_KINDS",
-    "VOID_NOTE", "VOID_NOTE_PREFIX", "VOID_NOT_CHAT_NOTE", "VOID_NOT_DUE_NOTE", "build_promise_act",
+    "VOID_NOTE", "VOID_NOTE_PREFIX", "VOID_NOT_CHAT_NOTE", "VOID_NOT_DUE_NOTE", "VOID_NOT_SAVED_NOTE", "build_promise_act",
     "horizon_void_note", "is_firm_ledger_promise", "is_shadow_signal", "is_void_note", "kept_evidence_kind",
     "parse_promise_ref", "plan_promise_events", "promise_act_id", "promise_close_kind", "promise_condition",
-    "promise_ref", "promise_void_kind", "settle_class",
+    "promise_ref", "promise_void_kind", "settle_class", "unsaved_reply_sql",
 ]

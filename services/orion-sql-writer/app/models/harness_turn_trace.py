@@ -34,6 +34,10 @@ class HarnessTurnTraceSQL(Base):
     # Hub or governor predates the field. Lets failures (run_artifact->>'stop_reason') be split by
     # kind (#3255). Column added by manual_migration_harness_turn_trace_workflow_v1.sql.
     workflow = Column(String, nullable=True)
+    # The chat message a durable attempt answered (HarnessRunV1.chat_correlation_id, issue #5655), so one query from
+    # the message id finds every attempt. NULL for live chat, whose turn id is the message id. Filled from the run
+    # artifact only, like ``workflow``.
+    chat_correlation_id = Column(String, nullable=True)
 
     # HarnessRunV1: draft_text, substrate_appraisal, reflection, verdict_molecule_id,
     # finalize_ran/changed, quick_lane_skipped_5b, step_count, exit_code,

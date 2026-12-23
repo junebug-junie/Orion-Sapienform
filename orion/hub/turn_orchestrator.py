@@ -1910,6 +1910,7 @@ async def _execute_unified_turn_body(
         mode=mode_tag,
         utterance_origin=utterance_origin,
         workflow=turn_workflow_label(payload, reading_only=reading_only, utterance_origin=utterance_origin),
+        chat_correlation_id=persist_correlation_id,
         situation_prompt_fragment=situation_prompt_fragment,
         prime_block=prime_block.text if prime_block is not None else None,
         draft_preview=bool(draft_preview),
@@ -2294,7 +2295,8 @@ async def _publish_unified_turn_chat_history(
     # still received the instruction as this turn's user_message.
     clock_line = turn_origin == "car_clock"
     reply_writer: dict[str, Any] = (
-        {"reply_run_id": chat_turn_run_id(persist_id), "reply_attempt": persist_attempt}
+        {"reply_run_id": chat_turn_run_id(persist_id), "reply_attempt": persist_attempt,
+         "reply_turn_id": correlation_id}
         if persist_correlation_id else {}
     )
     persisted_user_message = user_message if stored_user_message is None else stored_user_message
@@ -2405,6 +2407,7 @@ async def _publish_unified_turn_chat_history(
             reflection=run.reflection,
             promise_view=promise_view,
             durable=bool(persist_correlation_id),
+            turn_id=correlation_id,
         ), name=f"promise-acts-{persist_id}")
         _PROMISE_ACT_TASKS.add(task)
         task.add_done_callback(_PROMISE_ACT_TASKS.discard)
@@ -2565,6 +2568,7 @@ async def _publish_promise_acts(
     reflection: Any,
     promise_view: Any = None,
     durable: bool = False,
+    turn_id: str | None = None,
 ) -> dict[str, int] | None:
     """Intention ledger D2 (shadow until #3531): the promise acts of the reply Juniper just got.
 
@@ -2576,6 +2580,7 @@ async def _publish_promise_acts(
     promise the judge marked kept with a delivering quote (orion/hub/promise_ledger.py). Best-effort,
     never raises. Runs as a background task, so the reply never waits on it. Gated by
     HUB_PROMISE_LEDGER_ENABLED and HUB_ACT_LEDGER_ENABLED. ``durable``: as in ``_publish_reply_say_act``.
+    ``turn_id``: the attempt that made the promises, when it is not the message id; its turn record holds the quotes.
     """
     from scripts.settings import settings as hub_settings
 
@@ -2615,7 +2620,8 @@ async def _publish_promise_acts(
         # quote always maps to the ref the judge saw.
         counts = await publish_promise_acts(bus, correlation_id=str(correlation_id), session_id=session_id,
                                             reflection=reflection, prior_offers=list(promise_view.offers),
-                                            open_promises=[(p.id, p.quote) for p in promise_view.open_promises])
+                                            open_promises=[(p.id, p.quote) for p in promise_view.open_promises],
+                                            turn_id=turn_id, offers_reply=getattr(promise_view, "offers_reply", None))
         if durable and not counts.get("failed"):
             await claim_chat_turn_effect(bus, effect=EFFECT_PROMISE_ACTS, chat_correlation_id=correlation_id)
         return counts

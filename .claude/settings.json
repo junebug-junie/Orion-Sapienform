@@ -37,6 +37,11 @@
           },
           {
             "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/session_start_letter_inputs.py\"",
+            "timeout": 25
+          },
+          {
+            "type": "command",
             "command": "sh \"$CLAUDE_PROJECT_DIR/scripts/install_gh_shim.sh\" --session-start",
             "timeout": 10
           },

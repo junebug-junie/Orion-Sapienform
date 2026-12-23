@@ -53,3 +53,12 @@ keys:
       save does not write this string.
     written_by: post_lived, record_orion_rank, chore delivery
     ttl: none
+
+  - key: orion:chores:letter:progress
+    owner_module: services/orion-hub/scripts/letter_chore_desk.py
+    purpose: >
+      One fix from a written daily letter: the letter dates offered, refused
+      and taken, and each letter's state, pull request, reason and the now
+      that was shown to its turn. Losing it can offer a letter a second time.
+    written_by: LetterChoreDesk (letter/lived, the order, the delivery)
+    ttl: none

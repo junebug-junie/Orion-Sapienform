@@ -19,7 +19,7 @@ COCKPIT_COLS = (
 )
 HARNESS_COLS = (
     "correlation_id", "created_at", "updated_at", "run_artifact", "verdict_molecule", "outcome_molecule",
-    "closure", "workflow",
+    "closure", "workflow", "chat_correlation_id",
 )
 STRIPPED = {
     "cockpit_turn_sighting": ("summary", "raw"),
@@ -295,7 +295,7 @@ def test_a_later_add_column_must_be_on_the_view():
         for table, col in added.findall(path.read_text(errors="ignore")):
             if table in found:
                 found[table].add(col)
-    assert found["harness_turn_trace"] == {"workflow"}
-    assert "workflow" in _cols(_view("harness_turn_trace"))
+    assert found["harness_turn_trace"] == {"workflow", "chat_correlation_id"}
+    assert found["harness_turn_trace"] <= set(_cols(_view("harness_turn_trace")))
     for col in found["cockpit_turn_sighting"]:
         assert col in _cols(_view("cockpit_turn_sighting"))

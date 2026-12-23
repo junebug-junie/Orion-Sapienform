@@ -59,6 +59,7 @@ from scripts.host_reach_census_routes import page_router as host_reach_page_rout
 from scripts.body_economy_routes import router as body_economy_router
 from scripts.body_move_routes import router as body_move_router
 from scripts.paint_routes import make_paint_notice_loop, router as paint_router
+from scripts.unanswered_chat import UnansweredChatLoop
 from scripts.personality_routes import page_router as personality_page_router, router as personality_router
 from orion.hub.runtime_activity import get_runtime_activity
 import scripts.api_routes as api_routes_runtime
@@ -99,6 +100,7 @@ from scripts.curiosity_introspect_listener import CuriosityIntrospectListener
 from scripts.orion_day_introspect_listener import SEARCH_COLLECTION as ORION_DAY_SEARCH_COLLECTION, OrionDayIntrospectListener
 from scripts.node_history_introspect_listener import NodeHistoryIntrospectListener
 from scripts.power_attribution_introspect_listener import PowerAttributionIntrospectListener
+from scripts.daydream_pictures_introspect_listener import DaydreamPicturesIntrospectListener
 from scripts.orion_day_correction_listener import OrionDayCorrectionListener
 from scripts.curiosity_focus_listener import CuriosityFocusListener
 from scripts.curiosity_focus_refusal_listener import CuriosityFocusRefusalListener
@@ -115,7 +117,9 @@ from scripts.curiosity_finding_register import judge_finding as _door_judge_find
 from scripts.orion_day_mailer import OrionDayMailer
 from scripts.orion_day_built import BuiltDayReader
 from scripts.orion_day_order import ORION_SELF_DIR, DurableRunsClient, OrionDayOrderDesk, build_orion_day_order_router
+from scripts.cortex_kickoff import CortexKickoff
 from scripts.intention_order import IntentionDesk, build_intention_router
+from scripts.letter_chore_desk import LetterChoreDesk
 from scripts.endogenous_outreach import EndogenousOutreach
 from orion.physiology.attention_pacing import JUNIPER_DAILY_CAP
 import scripts.tension_outreach_trigger as tension_outreach_trigger
@@ -395,6 +399,7 @@ curiosity_introspect_listener = None
 orion_day_introspect_listener = None
 node_history_introspect_listener = None
 power_attribution_introspect_listener = None
+daydream_pictures_introspect_listener = None
 orion_day_correction_listener = None
 curiosity_focus_listener = None
 curiosity_focus_refusal_listener = None
@@ -412,6 +417,7 @@ self_monitor_question_minter: Optional[SelfMonitorQuestionMinter] = None
 self_question_door: Optional[SelfQuestionDoor] = None
 orion_day_mailer: Optional[OrionDayMailer] = None
 paint_notice_loop = None
+unanswered_chat_loop = None
 room_claude_relay: Optional[RoomClaudeRelay] = None
 consult_loop: Optional[ConsultLoop] = None
 session_roundup_loop: Optional[SessionRoundupLoop] = None
@@ -518,7 +524,7 @@ async def startup_event():
     Initializes all shared services at application startup.
     OrionBus + Clients + UI template.
     """
-    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, bus, rpc_bus, cortex_client, tts_client, html_content, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, room_claude_relay, consult_loop, session_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, presence_state, presence_context_store, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
+    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, daydream_pictures_introspect_listener, bus, rpc_bus, cortex_client, tts_client, html_content, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, unanswered_chat_loop, room_claude_relay, consult_loop, session_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, presence_state, presence_context_store, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
 
     # ------------------------------------------------------------
     # Bus-native SystemHealthV1 heartbeat (pilot-5 rollout, see
@@ -1013,6 +1019,14 @@ async def startup_event():
                 source_ref=world_pulse_read_pipeline._source_ref,
             )
             await power_attribution_introspect_listener.start(bus)
+            # orion-introspect `daydream_pictures` tool: find an old daydream picture, open it for the
+            # turn that asks, and show it under that turn's reply (issue #5432).
+            daydream_pictures_introspect_listener = DaydreamPicturesIntrospectListener(
+                pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+                source_ref=world_pulse_read_pipeline._source_ref,
+                image_dir=settings.REVERIE_VISUAL_STORAGE_DIR,
+            )
+            await daydream_pictures_introspect_listener.start(bus)
 
             world_pulse_read_stage2 = WorldPulseReadStage2Pipeline(
                 resonance={"graph_url": settings.FALKORDB_URI, "lane": settings.HUB_READING_RESONANCE_LANE,
@@ -2148,6 +2162,18 @@ async def startup_event():
     except Exception:  # noqa: BLE001
         logger.exception("paint_notice_loop_start_failed")
 
+    # A chat message handed to a durable run that ended with no reply: Juniper is told (issue #5699).
+    try:
+        pool = getattr(app.state, "memory_pg_pool", None)
+        if pool is not None:
+            unanswered_chat_loop = UnansweredChatLoop(
+                pool, NotifyClient(settings.NOTIFY_BASE_URL, settings.NOTIFY_API_TOKEN or None))
+            await unanswered_chat_loop.start()
+        else:
+            logger.warning("unanswered_chat_loop_skipped reason=no_pool")
+    except Exception:  # noqa: BLE001
+        logger.exception("unanswered_chat_loop_start_failed")
+
     if pool_ok:
         logger.info("memory_store_banner=connected")
     elif not dsn_configured:
@@ -2160,7 +2186,7 @@ async def startup_event():
 
 @app.on_event("shutdown")
 async def shutdown_event() -> None:
-    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, bus, rpc_bus, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, room_claude_relay, consult_loop, session_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
+    global reading_turn_listener, reading_listener, retro_leisure_self_start, curiosity_introspect_listener, orion_day_introspect_listener, orion_day_correction_listener, curiosity_focus_listener, curiosity_focus_refusal_listener, node_history_introspect_listener, power_attribution_introspect_listener, daydream_pictures_introspect_listener, bus, rpc_bus, biometrics_cache, notification_cache, endogenous_outreach, collapse_mirror_chat_reply_handler, curiosity_investigation, world_pulse_read_pipeline, world_pulse_read_stage2, reading_finding_outreach, office_reach_out, retro_commentary, reading_event_wants, curiosity_event_wants, self_monitor_question_minter, self_question_door, orion_day_mailer, paint_notice_loop, unanswered_chat_loop, room_claude_relay, consult_loop, session_roundup_loop, harness_step_relay, signals_inspect_cache, cognition_trace_cache, embodiment_outcome_cache, substrate_autonomy_task, substrate_review_task, substrate_topic_foundry_scheduler_task, substrate_concept_seed_task, affect_ambient_loop_task, heartbeat_chassis, runtime_activity_feeds
     if heartbeat_chassis is not None:
         try:
             await heartbeat_chassis.stop()
@@ -2248,6 +2274,9 @@ async def shutdown_event() -> None:
     if power_attribution_introspect_listener is not None:
         await power_attribution_introspect_listener.stop()
         power_attribution_introspect_listener = None
+    if daydream_pictures_introspect_listener is not None:
+        await daydream_pictures_introspect_listener.stop()
+        daydream_pictures_introspect_listener = None
     if orion_day_correction_listener is not None:
         await orion_day_correction_listener.stop()
         orion_day_correction_listener = None
@@ -2326,6 +2355,9 @@ async def shutdown_event() -> None:
         except Exception:  # noqa: BLE001
             logger.warning("paint_notice_loop_stop_failed", exc_info=True)
         paint_notice_loop = None
+    if unanswered_chat_loop is not None:
+        await unanswered_chat_loop.stop()
+        unanswered_chat_loop = None
     if collapse_mirror_chat_reply_handler is not None:
         try:
             await collapse_mirror_chat_reply_handler.stop()
@@ -2441,6 +2473,11 @@ app.include_router(build_orion_day_order_router(lambda: orion_day_order_desk))
 # Intentions Prime takes on (choice-as-EFE Step -1): Prime's carry orders and their delivery into the chat thread
 # (scripts/intention_order.py). The only path that submits an intention.carry run; Prime's
 # PRIME_INTENTION_TAKE_ON_ENABLED is the kill switch (no order is ever sent while it is off).
+letter_chore_desk = app.state.letter_chore_desk = LetterChoreDesk(
+    pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
+    redis_provider=lambda: bus.redis if bus is not None and getattr(bus, "enabled", False) else None,
+    durable_runs_url=settings.HUB_CURIOSITY_DURABLE_RUNS_URL,
+)
 intention_desk = IntentionDesk(
     pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
     durable=DurableRunsClient(settings.HUB_CURIOSITY_DURABLE_RUNS_URL),
@@ -2449,6 +2486,14 @@ intention_desk = IntentionDesk(
     # Read at call time: startup assigns the module global later.
     chore_redis_provider=lambda: bus.redis if bus is not None and getattr(bus, "enabled", False) else None,
     notify_provider=lambda: NotifyClient(settings.NOTIFY_BASE_URL, settings.NOTIFY_API_TOKEN or None),
+    letter_desk=letter_chore_desk,
+    cortex_kickoff=CortexKickoff(
+        bus_provider=lambda: bus,
+        source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION, node=settings.NODE_NAME),
+        request_channel=settings.CORTEX_ORCH_REQUEST_CHANNEL,
+        result_prefix=settings.CORTEX_ORCH_RESULT_PREFIX,
+        session_id="orion_intention",  # orion/schemas/intention.py INTENTION_SESSION_ID
+    ),
 )
 app.include_router(build_intention_router(lambda: intention_desk))
 app.include_router(motion_story_router)

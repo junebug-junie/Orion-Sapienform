@@ -48,7 +48,7 @@ The kit keeps growing. This is every command by what it is for; `help` has the d
 | Body: what Orion is made of | `body`, `capacities`, `capacity`, `portrait`, `name-organs`, `name` |
 | Cost and power | `body-economy` |
 | Senses | `look`, `watch`, `paint` |
-| Memory and past days | `know`, `days`, `organs`, `dream-day`, `reminisce`, `arc`, `act`, `sky`, `gpt` |
+| Memory and past days | `know`, `days`, `organs`, `dream-day`, `day-letter`, `reminisce`, `arc`, `act`, `sky`, `gpt` |
 | Attention and wants | `attention`, `want`, `wants` |
 | What Orion's processes are doing now | `mind-now`, `thread` |
 | Code as it was | `open`, `close`, `list`, `inventory`, `compare`, `history` |

@@ -11,6 +11,7 @@ import pytest
 from orion.exploration import rules
 from orion.exploration.rules import DOMAINS, Start, db_time_left, draw_mode, due_domains, held_down, pick_start, why_refused
 from orion.schemas.exploration import ExplorationRequestV1, ExplorationWorkV1
+from orion.schemas.presence import PrimePresenceV1
 
 NOW = datetime(2026, 12, 20, 12, tzinfo=timezone.utc)
 RESTING = {"context_led": 0.4, "coverage": 0.4, "wandering": 0.2}
@@ -128,3 +129,19 @@ def test_the_hidden_fields_are_left_out_only_while_the_comparison_runs():
     row = {"work_id": "w", "mode": "coverage"}
     assert rules.public_work(row, ("mode",), hide=True) == {"work_id": "w"}
     assert rules.public_work(row, ("mode",), hide=False) == row
+
+
+@pytest.mark.parametrize("saved, why", [
+    ({"body": "idle"}, None), ({"body": "engaged"}, None), ({"body": "idle", "activation": "gathering"}, None),
+    ({"body": "idle", "activation": "wake"}, "prime: wake"),
+    ({"body": "strained"}, "prime: body strained"), ({"body": "strained", "activation": "gathering"}, "prime: body strained"),
+    ({"body": "unknown"}, "prime: body unknown"), ({"body": None}, "prime: body blank"), ({"body": ""}, "prime: body blank"),
+    ({"body": "feverish"}, "prime: body feverish"),
+    ({"body": "idle", "presence": "off"}, "prime: off"), ({"body": "idle", "as_of": NOW - timedelta(seconds=46)}, "prime: off")])
+def test_a_model_may_choose_at_rest_or_gathering_with_a_calm_body_and_never_otherwise(saved, why):
+    state = PrimePresenceV1(**{"since": NOW - DAY, "as_of": NOW, "tick_sec": 15, "epoch": "e", **saved})
+    assert rules.pick_refusal(state, NOW) == why
+
+
+def test_with_no_saved_state_no_model_may_choose():
+    assert rules.pick_refusal(None, NOW) == "prime: off"

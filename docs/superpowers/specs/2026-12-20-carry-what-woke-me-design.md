@@ -128,8 +128,8 @@ Where it is stored (review round 1, Q8). Not in `orion_day_letter`. That table h
 `carry_forward_md` is the letter's own threads section, written on every row (83 of 83 on 2026-12-22). Its
 `carry_forward_offered_at`, `carry_forward_offered_run_id` and `carry_forward_expires_at` belong to the retired
 curiosity carry-forward offer and are written NULL (`services/orion-durable-runs/app/orion_day_graph.py:31`). Kill
-means kill: C2 does not revive them. C2 adds one small table, `orion_letter_input` (correlation id, source, ref, reply
-text, stored at, used by letter date). The word "carry" stays out of it, so the table has one "carry" concept, the
+means kill: C2 does not revive them. C2 adds one small table, `orion_letter_input` (correlation id, source, ref, about ref,
+reply text, stored at, used by letter date; the about ref names the win, added in Orion's review of the build). The word "carry" stays out of it, so the table has one "carry" concept, the
 letter's threads.
 
 Who reads and writes it (review round 2, Q2). Two services, each with its own role, checked live 2026-12-22:

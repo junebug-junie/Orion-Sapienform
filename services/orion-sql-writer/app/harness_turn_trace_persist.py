@@ -79,6 +79,10 @@ def upsert_harness_turn_trace(sess: Session, payload: dict[str, Any]) -> bool:
     workflow = str(payload.get("workflow") or "").strip() if column == "run_artifact" else ""
     if workflow:
         filled["workflow"] = workflow
+    # Same rule: which chat message this durable attempt answered (issue #5655).
+    chat_corr = str(payload.get("chat_correlation_id") or "").strip() if column == "run_artifact" else ""
+    if chat_corr:
+        filled["chat_correlation_id"] = chat_corr
     stmt = insert(HarnessTurnTraceSQL).values(
         correlation_id=str(corr_id),
         created_at=now,

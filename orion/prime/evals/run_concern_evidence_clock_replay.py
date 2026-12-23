@@ -52,6 +52,7 @@ from typing import Any
 from orion.prime import handback as hb
 from orion.prime.acts import settle_concern
 from orion.prime.day_letter import thread_concern_id, thread_concerns
+from orion.prime.evals.slot_limit import slot_limit
 from orion.prime.state import PrimeConcernV1, PrimeSnapshotV1, PrimeStateV1, observe, touch_concern
 from orion.prime.thought import PrimeAnswerV1, apply_answer
 
@@ -72,6 +73,7 @@ class Run:
     log: list[str] = field(default_factory=list)
 
 
+@slot_limit()
 def replay(fx: dict[str, Any], *, evidence_clock: bool) -> Run:
     events: list[tuple[datetime, int, str, dict]] = []
     # Order inside one instant: settle, thought, promise, letter (a settle at 09:12:13 precedes the thought at :14).

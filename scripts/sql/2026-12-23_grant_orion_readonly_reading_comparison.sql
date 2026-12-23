@@ -3,8 +3,7 @@
 -- BEFORE the next orion-hub deploy:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-23_grant_orion_readonly_reading_comparison.sql
 -- Then: python3 scripts/check_orion_readonly_blind_live.py
--- After that, add this file to GRANT_FILES in that script. Adding it before the apply makes the next deploy fail with
--- grant_missing.
+-- Applied live on 2026-12-23 and checked forward in that script's GRANT_FILES (issue #5752).
 --
 -- One row is one finished reading whose comparison was asked for; completed_at is empty until it is judged. Times, counts, fixed labels and Orion's own belief ids. No words: public.reading_resonance
 -- stays closed, because request_json and result_json hold the kept article text, the excerpts and the judgment's words.

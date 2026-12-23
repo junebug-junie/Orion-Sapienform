@@ -156,6 +156,34 @@ def _attach_record(row: Row) -> dict[str, str] | None:
     return {"sha256": sha, "state": state}
 
 
+MAX_SHOWN_PICTURES = 4
+
+
+def _shown_to_juniper(row: Row) -> list[dict[str, str]]:
+    """The hashes of Orion's own paintings this message carried to Juniper (``client_meta.attachments``).
+
+    Only ``origin: "daydream"`` with a 64-hex sha counts, in order, once each, at most
+    ``MAX_SHOWN_PICTURES``. Juniper's own uploads carry no such origin and never appear. The
+    caption stays out: a chat_turn is text-free. The row says the message carried the picture. It
+    does not say that her browser drew it, or that she looked.
+    """
+    raw = _json(row.get("attachments"))
+    out: list[dict[str, str]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict) or item.get("origin") != "daydream":
+            continue
+        sha = item.get("sha256")
+        sha = sha.strip().lower() if isinstance(sha, str) else ""
+        if not re.fullmatch(r"[0-9a-f]{64}", sha):
+            _log.warning("chat_turn shown picture dropped: sha256 is not 64 hex row=%s", row.get("id"))
+            continue
+        if {"sha256": sha} not in out:
+            out.append({"sha256": sha})
+    if len(out) > MAX_SHOWN_PICTURES:
+        _log.warning("chat_turn shown pictures cut from %d to %d row=%s", len(out), MAX_SHOWN_PICTURES, row.get("id"))
+    return out[:MAX_SHOWN_PICTURES]
+
+
 def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """chat_history_log. Time: created_at (naive UTC). No text copied.
 
@@ -167,6 +195,12 @@ def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     When the row carries ``attach``, the payload gains ``{"sha256", "state"}`` only. The
     caption stays out. A row with no attach (every row before daydream outreach) keeps
     the payload it has today.
+
+    ``shown_to_juniper`` is ``[{"sha256"}]``: the paintings this message carried to her. ``attach``
+    is the other fact, whether *Orion* was shown the picture on that turn. A row with no
+    ``shown_to_juniper`` means NOT RECORDED, never "she got no picture": Hub has
+    written ``client_meta.attachments`` since PR #5725 went live (2026-12-23 03:19Z). Her page drew no
+    daydream picture before that, so there is nothing to back-fill.
     """
     session = row.get("session_id") or None
     speaker = _speaker(row)
@@ -174,6 +208,9 @@ def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     attach = _attach_record(row)
     if attach is not None:
         payload["attach"] = attach
+    shown = _shown_to_juniper(row)
+    if shown:
+        payload["shown_to_juniper"] = shown
     return _event(
         kind="chat_turn", table="chat_history_log", ref=row.get("id"), at=row.get("created_at"),
         tz_name=tz_name, correlation_id=row.get("correlation_id") or None,
@@ -1034,6 +1071,28 @@ def chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
             **{key: body[key] for key in ("merged_at", "noticed_at", "concern_id") if body.get(key)},
             **({"seated": body["seated"]} if isinstance(body.get("seated"), bool) else {}),
         },
+    )
+
+
+def letter_chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """temporal_self_event rows Hub wrote for one moment of a fix picked from a daily letter (experience only).
+
+    The stored id is rebuilt from the payload, so a re-read conflicts with the row already there. A row that cannot
+    be read is logged by its id shape, never by its text.
+    """
+    from orion.chores import letter_chore as lc
+
+    event_id = str(row.get("event_id") or "")
+    body = _json(row.get("payload_json"))
+    body = body if isinstance(body, dict) else {}
+    verdict, day = body.get("verdict"), lc.letter_day(lc.event_ref(str(body.get("day") or "")))
+    if verdict not in lc.VERDICTS or day is None or event_id != lc.event_id(day, verdict):
+        _log.warning("letter_chore_row_dropped event_id=%s verdict=%s", event_id[:80], str(verdict)[:40])
+        return None
+    return _event(
+        kind="letter_chore", table="hub", ref=event_id[len(lc.EVENT_PREFIX):], at=row.get("occurred_at"), tz_name=tz_name,
+        subject_ref=lc.SUBJECT_REF, verdict=verdict, label=lc.label(verdict, day),
+        payload=lc.payload(day=day, verdict=verdict, facts=body),
     )
 
 
@@ -2444,6 +2503,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "rest_transition": rest_transition,
     "exploration_finding": exploration_finding,
     "chore": chore,
+    "letter_chore": letter_chore,
     "feeling_transition": feeling_transition,
 }
 
@@ -2460,7 +2520,7 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "personality_choice", "goal_episode", "project_step", "rhythm_measure",
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                    "replica_thought", "body_change_review", "rest_transition",
-                                   "exploration_finding", "chore", "feeling_transition"})
+                                   "exploration_finding", "chore", "letter_chore", "feeling_transition"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",

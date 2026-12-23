@@ -4,7 +4,7 @@ Readers never decide anything and never redact or cap (the broker does both, for
 A reader that cannot read raises ``ReaderUnavailable`` with a short reason: the broker then answers
 "Not available: <reason>", never stale or partial data shown as current.
 
-* ``prime_now``: ``orion/prime/block.py`` ``fetch_prime_block`` (one Redis read, 600 characters).
+* ``prime_now``: ``orion/prime/block.py`` ``fetch_prime_block`` (one Redis read, at most BLOCK_CAP characters).
 * ``body_economy``: ``python -P -m orion.dig --dig claude-tools body-economy ...`` as an argument list
   (no shell). Arguments arrive already validated by ``BodyEconomyArguments`` (closed sets only).
 * ``consults``: ``dig consult [<id>]``; ``arc``: ``dig arc <id>`` or ``dig act <id>``. Same runner. Ids

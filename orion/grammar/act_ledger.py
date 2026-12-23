@@ -79,12 +79,14 @@ from orion.grammar.promise_acts import (
     EXPIRED_NOTE as PROMISE_EXPIRED_NOTE,
     PROMISE_SIGNAL,
     VOID_NOTE as PROMISE_VOID_NOTE,
+    VOID_NOT_SAVED_NOTE as PROMISE_NOT_SAVED_NOTE,
     horizon_void_note,
     is_shadow_signal,
     is_void_note,
     parse_promise_ref,
     promise_condition,
     promise_void_kind,
+    unsaved_reply_sql,
 )
 from orion.grammar.output_used import (
     ANY_OPEN_OUTPUT_USED_SQL,
@@ -1106,7 +1108,7 @@ _CONDITION_MET_SQL = text(
     )
     SELECT 1 FROM harness_turn_trace t
      WHERE t.correlation_id IN (SELECT correlation_id FROM window_turns)
-       AND t.correlation_id <> coalesce(:correlation_id, '')
+       AND coalesce(t.chat_correlation_id, t.correlation_id) <> coalesce(:correlation_id, '')
        AND jsonb_typeof(t.run_artifact -> 'reflection' -> 'promise_conditions_met') = 'array'
        AND (t.run_artifact -> 'reflection' -> 'promise_conditions_met') ? :act_id
      LIMIT 1
@@ -1138,6 +1140,30 @@ def _promise_item(conn: Any, test_before: str | None, unread: dict[str, int] | N
         except ValueError:
             return None
     return raw if isinstance(raw, dict) else None
+
+
+_REPLY_NOT_SAVED_SQL = text(f"SELECT {unsaved_reply_sql(':c')}")
+
+
+def _reply_not_saved(conn: Any, test_before: str | None, unread: dict[str, int] | None = None) -> bool:
+    """Whether the reply that made this promise was refused or replaced, so Juniper was never told it (issue #5699).
+    A read error reads as saved: the v1 rule."""
+    parsed = parse_promise_ref(str(test_before or ""))
+    if parsed is None:
+        return False
+    nested = conn.begin_nested() if hasattr(conn, "begin_nested") else None
+    try:
+        hit = conn.execute(_REPLY_NOT_SAVED_SQL, {"c": parsed[0]}).scalar()
+        if nested is not None:
+            nested.commit()
+        return hit is True
+    except Exception:  # noqa: BLE001
+        if nested is not None:
+            nested.rollback()
+        logger.warning("promise_reply_unread ref=%s", test_before)
+        if unread is not None:
+            unread["reply"] = unread.get("reply", 0) + 1
+        return False
 
 
 def _condition_met(conn: Any, act_id: str, *, opened_at: datetime, horizon_at: datetime,
@@ -1193,6 +1219,9 @@ class ResolveSummary:
     closed_promises_not_due: int = 0
     closed_promises_not_chat: int = 0
     closed_promises_absence_unchecked: int = 0
+    # The reply that made it was never the saved one (issue #5699). Also of closed_promises_void.
+    closed_promises_reply_not_saved: int = 0
+    promise_reply_unread: int = 0
     # Read errors on the settle-class path (each falls back: an unread item -> the v1 rule, an unread
     # condition scan -> "met", i.e. graded). Counted so a silent fallback shows in the resolver's summary.
     promise_item_unread: int = 0
@@ -1565,7 +1594,8 @@ def resolve_due_acts(
                 met = promise_condition(item) is None or _condition_met(
                     conn, act.act_id, opened_at=opened_at, horizon_at=horizon_at,
                     correlation_id=row["correlation_id"], unread=unread)
-                class_void = horizon_void_note(item, condition_met=met)
+                class_void = (PROMISE_NOT_SAVED_NOTE if _reply_not_saved(conn, row.get("test_before"), unread)
+                              else horizon_void_note(item, condition_met=met))
                 if class_void is not None:
                     outcome = ActOutcomeV1(value=0.0, observed_at=horizon_at, source="expired", note=class_void)
                     if _one_close(conn, commit, None, act, outcome, f"resolver:{act.act_id}"):
@@ -1604,6 +1634,8 @@ def resolve_due_acts(
                           closed_promises_not_due=void_kinds.get("not_due", 0),
                           closed_promises_not_chat=void_kinds.get("not_chat", 0),
                           closed_promises_absence_unchecked=void_kinds.get("absence_unchecked", 0),
+                          closed_promises_reply_not_saved=void_kinds.get("reply_not_saved", 0),
+                          promise_reply_unread=unread.get("reply", 0),
                           promise_item_unread=unread.get("item", 0),
                           promise_condition_unread=unread.get("condition", 0),
                           closed_output_used=used_counts["used"],

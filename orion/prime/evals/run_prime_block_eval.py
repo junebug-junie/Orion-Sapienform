@@ -6,7 +6,7 @@ concerns re-opened (real concern words, real arc ids), and checks:
 
 * grounded: every concern id and arc id in the block is in the state; the last-thought ref is the
   state's own thought count or an open move's thought id;
-* bounded: <= 600 chars, every ref intact, every body line ends with a ref;
+* bounded: <= BLOCK_CAP chars, every ref intact, every body line ends with a ref;
 * honest gaps: the same state ticked 11 min ago renders only "has not ticked since"; no state renders absent;
 * tending (personality rev 4): two tending lines fit the quiet block with their disposition refs; on the busy
   block they are the lines dropped first (every other ref the busy block shows is still shown);

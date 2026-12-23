@@ -97,6 +97,7 @@ from app.orion_day_graph import (
     slim_brief as orion_day_slim_brief,
 )
 from app.orion_day_store import persist_letter as persist_orion_day_letter
+from app.orion_day_store import read_letter_inputs as read_orion_letter_inputs
 from orion.orion_day.letter_turn import MAX_THREADS as ORION_DAY_MAX_THREADS
 from app.reading_graph import build_reading_graph, finish_detail as reading_finish_detail
 from app.reverie_visual_graph import (
@@ -376,9 +377,10 @@ class AdmissionRuntime:
             # Bound lazily (like reading's run_turn): resolved on the runner at call time.
             ORION_DAY_WORKFLOW: build_orion_day_graph(OrionDayDeps(
                 run_turn=lambda request: runner._run_turn(request),
-                persist_letter=lambda row: persist_orion_day_letter(self.pool, row),
+                persist_letter=lambda row, input_ids: persist_orion_day_letter(self.pool, row, input_ids),
                 publish_journal=lambda entry: runner._publish_journal(entry),
                 load_brief=self._orion_day_brief,
+                read_letter_inputs=lambda window_end: read_orion_letter_inputs(self.pool, window_end),
             ), admission_deps, runner._checkpointer),
             # Dream carry-through (2026-10-10). Late-bound: text/finish steps go to orion-dream through
             # the runner; image hops are child reverie.visual runs submitted to this same runtime.

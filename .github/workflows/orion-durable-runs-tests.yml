@@ -86,6 +86,10 @@ on:
       - "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql"   # applied for real in test_experience_graph_postgres.py
       - "scripts/replay_working_context.py"
       - "orion/self_monitor/**"
+      - "orion/self_state/**"   # app/operational_self.py builds with orion/self_state/operational.py
+      - "orion/schemas/operational_self.py"
+      - "services/orion-sql-db/manual_migration_embodied_body_v1.sql"   # test_operational_self.py builds its tables from these
+      - "services/orion-sql-writer/app/models/biometrics_summary.py"
       - "orion/schemas/self_monitor.py"
       - "orion/prediction/**"
       - "services/orion-sql-db/manual_migration_self_monitor_history_v1.sql"
@@ -137,6 +141,7 @@ on:
       - "orion/cognition/verbs/orion_day_*.yaml"
       - "orion/cognition/prompts/orion_day_*.j2"
       - "services/orion-sql-db/manual_migration_orion_day_letter_v1.sql"
+      - "services/orion-sql-db/manual_migration_orion_letter_input_v1.sql"   # tests/test_orion_day_postgres.py applies it
       - "orion/schemas/resource_admission.py"
       - "orion/durable_runs/**"
       - "services/orion-sql-db/manual_migration_gpu_pool_stage5_drop_legacy_tables.sql"
@@ -248,6 +253,7 @@ on:
       - "orion/cognition/verbs/orion_day_*.yaml"
       - "orion/cognition/prompts/orion_day_*.j2"
       - "services/orion-sql-db/manual_migration_orion_day_letter_v1.sql"
+      - "services/orion-sql-db/manual_migration_orion_letter_input_v1.sql"   # tests/test_orion_day_postgres.py applies it
       - "orion/schemas/resource_admission.py"
       - "orion/durable_runs/**"
       - "services/orion-sql-db/manual_migration_gpu_pool_stage5_drop_legacy_tables.sql"
@@ -306,6 +312,10 @@ on:
       - "scripts/sql/2026-12-15_grant_orion_readonly_rhythm.sql"   # applied for real in test_experience_graph_postgres.py
       - "scripts/replay_working_context.py"
       - "orion/self_monitor/**"
+      - "orion/self_state/**"   # app/operational_self.py builds with orion/self_state/operational.py
+      - "orion/schemas/operational_self.py"
+      - "services/orion-sql-db/manual_migration_embodied_body_v1.sql"   # test_operational_self.py builds its tables from these
+      - "services/orion-sql-writer/app/models/biometrics_summary.py"
       - "orion/schemas/self_monitor.py"
       - "orion/prediction/**"
       - "services/orion-sql-db/manual_migration_self_monitor_history_v1.sql"

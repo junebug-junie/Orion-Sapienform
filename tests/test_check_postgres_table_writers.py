@@ -329,6 +329,21 @@ def test_a_select_only_writer_entry_fails_rule_9(tmp_path: Path) -> None:
     assert any("must be [SELECT]" in f for f in _eval(root, reg).failures)
 
 
+def test_update_columns_needs_update_and_real_column_names(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    reg = _base_registry()
+    entry = reg["services"]["orion-fixture"]["tables"][0]
+    entry["privileges"] = ["INSERT", "UPDATE", "SELECT"]
+    entry["update_columns"] = ["used_at"]
+    assert _eval(root, reg).failures == []
+    for bad in ([], "used_at", ["Used At"], [""], [1]):
+        entry["update_columns"] = bad
+        assert any("update_columns must be" in f for f in _eval(root, reg).failures), bad
+    entry["update_columns"] = ["used_at"]
+    entry["privileges"] = ["INSERT", "SELECT"]
+    assert any("hold no UPDATE" in f for f in _eval(root, reg).failures)
+
+
 def test_any_postgres_dsn_needs_a_registry_entry_and_a_current_role(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     gov = root / "services" / "orion-reader"

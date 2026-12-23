@@ -167,6 +167,22 @@ def test_presence_transitions_read_from_the_s1_table_and_fold_into_company_arcs(
     with_db(scenario_fn)
 
 
+def test_a_letter_fix_hub_stored_is_read_by_its_own_query():
+    async def scenario_fn(pool):
+        async with pool.connection() as conn:
+            for kind, event_id, body in (
+                    ("letter_chore", "letter_chore:2026-10-09:refused", {"day": "2026-10-09", "verdict": "refused"}),
+                    ("letter_chore", "letter_chore:2026-10-09:won", {"day": "2026-10-09", "verdict": "won"})):  # not a verdict
+                await conn.execute(
+                    "INSERT INTO temporal_self_event (event_id, source_kind, source_table, source_ref, occurred_at, day_id, "
+                    "label, payload_json) VALUES (%s, %s, 'hub', %s, %s, '2026-10-10', 'x', %s)",
+                    (event_id, kind, event_id, T0, json.dumps(body)))
+        _, events = await SourceReader(pool, TZ).read(T0, T0 + timedelta(minutes=1), ticks=False, kinds=["letter_chore"])
+        assert [(e.event_id, e.verdict) for e in events if e is not None] == [("letter_chore:2026-10-09:refused", "refused")]
+
+    with_db(scenario_fn)
+
+
 def test_cabinet_text_timestamps_with_either_separator_are_read():
     async def scenario_fn(pool):
         async with pool.connection() as conn:

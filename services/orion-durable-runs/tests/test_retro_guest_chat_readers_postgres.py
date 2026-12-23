@@ -153,3 +153,50 @@ def test_the_chronicle_copies_attach_sha_and_state_and_drops_the_caption():
         assert "sea" not in str(event.payload)
 
     _scenario(check)
+
+
+def test_the_chronicle_and_the_day_export_carry_the_painting_sent_to_juniper():
+    """Issue #5736. Both queries on one row: the live read reaches the adapter, and the export's own SQL
+    keeps only origin and hash, in order, for Orion's paintings."""
+    import json
+
+    a, b = "ab" * 32, "cd" * 32
+    (q,) = [q for q in QUERIES if q.kind == "chat_turn"]
+    export = (REPO_ROOT / "orion/temporal_self/evals/export_fixture_day.sql").read_text()
+    begin = export.index("SELECT jsonb_build_object('k','chat_turn'")
+    export = export[begin:export.index(";", begin)]
+    window = {":start": T0.isoformat(), ":end": (T0 + timedelta(hours=2)).isoformat()}
+    for name, value in window.items():
+        export = export.replace(f"({name})", f"('{value}')")
+
+    def check(conn, schema):
+        for ref, meta in (
+            ("sent-1", {"unsolicited": True, "attachments": [
+                {"origin": "daydream", "sha256": b.upper(), "caption": "the sea at dusk"},
+                {"sha256": "ef" * 32, "filename": "me.png"},
+                {"origin": "daydream", "sha256": "the sea at dusk"},
+                {"origin": "daydream", "sha256": a, "caption": "a harbour"}]}),
+            ("upload-1", {"attachments": [{"sha256": "ef" * 32, "filename": "me.png"}]}),
+            ("odd-1", {"attachments": {"origin": "daydream", "sha256": a}}),
+        ):
+            conn.execute("INSERT INTO chat_history_log VALUES (%s, %s, %s, %s, %s, %s, 'reply', %s)",
+                         (ref, "c-" + ref, SESSION, "hub_orion", T0.replace(tzinfo=None), "", Jsonb(meta)))
+
+        async def read():
+            async with await psycopg.AsyncConnection.connect(
+                    DSN, autocommit=True, row_factory=dict_row, options=f"-c search_path={schema}") as aconn:
+                cur = await aconn.execute(q.sql, {"lo": T0, "hi": T0 + timedelta(hours=2)})
+                return list(await cur.fetchall())
+
+        events = {r["id"]: ADAPTERS["chat_turn"](r, "America/Denver") for r in asyncio.run(read())}
+        assert events["sent-1"].payload["shown_to_juniper"] == [{"sha256": b}, {"sha256": a}]
+        assert [k for k, e in events.items() if "shown_to_juniper" in e.payload] == ["sent-1"]
+
+        with psycopg.ClientCursor(conn) as cur:
+            exported = {r[0]["id"]: r[0] for r in cur.execute(export).fetchall()}
+        assert exported["sent-1"]["attachments"] == [
+            {"origin": "daydream", "sha256": b}, {"origin": "daydream", "sha256": a}]
+        assert [k for k, r in exported.items() if "attachments" in r] == ["sent-1"]
+        assert "sea" not in json.dumps(exported) and "me.png" not in json.dumps(exported)
+
+    _scenario(check)

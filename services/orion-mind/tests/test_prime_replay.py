@@ -104,7 +104,10 @@ def test_recorded_tick_sequences_replay_identically():
     Re-recorded 2026-12-20 (issue #5158, Stage D agenda wake visibility and prompt contract):
     with step 3's active move list and "One kind of move you have:" mapped back to the old text,
     every part of every scenario equals the previous golden (checked by script; 1 part changed,
-    0 after mapping: regulate_and_settle.llm_calls)."""
+    0 after mapping: regulate_and_settle.llm_calls).
+    Re-recorded 2026-12-23 (Prime has 7 slots): with "at most 7 concerns" mapped back to 3 and the close notes'
+    "held=<n> waiting=<m>" part removed, every part of every scenario equals the previous golden (checked by script;
+    40 parts changed, 0 after mapping)."""
     proc = subprocess.run([sys.executable, "-W", "ignore", str(HERE / "prime_replay_scenarios.py")],
                           capture_output=True, text=True, timeout=120, check=False)
     assert proc.returncode == 0, proc.stderr[-2000:]

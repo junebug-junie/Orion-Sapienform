@@ -177,6 +177,9 @@ def _capped_grounding_capsule_for_upstream(
             for p in pages
             if isinstance(p, dict)
         ]
+    # How Orion was running at that moment (evolving self, Patch 6) is a passing reading. A journal entry
+    # keeps which snapshot the turn saw (``provenance.operational_self``), never its lines.
+    capped.pop("operational_self", None)
     return capped
 
 

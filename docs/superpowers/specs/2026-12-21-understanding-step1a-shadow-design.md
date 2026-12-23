@@ -131,8 +131,8 @@ LangGraph nodes (checkpointed after every step so a mid-run kill resumes cleanly
 
 ## Non-goals
 
-- **No Prime reads** (`PrimeStateV1` and Prime's prompt stay untouched — Step 1b waits for `2026-12-b` to close).
-- **No `temporal_self_event` writes and no `experience_use` writes** (so Prime's hunger and `2026-12-b` surprises are never altered during shadow).
+- **No Prime reads** (`PrimeStateV1` and Prime's prompt stay untouched — Step 1b waits for `2026-12-c` to close).
+- **No `temporal_self_event` writes and no `experience_use` writes** (so Prime's hunger and `2026-12-c` surprises are never altered during shadow).
 - **No Intent / chat head start** (Step 2).
 - **No live expectation opening/settlement** (Step 3; `expectation_ids` stays `[]`).
 - **No Feeling joins** (Step 6 / Feeling Patch 2).
@@ -145,7 +145,7 @@ LangGraph nodes (checkpointed after every step so a mid-run kill resumes cleanly
    - **Readable evidence:** a run whose every citation is unreadable stores no version and one `no_valid_claims` miss with `unreadable_evidence` counted. Tests use a blank-label row of every allowed kind, a carried claim whose memory was invalidated, and assert that no prompt contains a `curiosity_run` arm. A blank label on one of the 19 label-dependent kinds fills `label_lost_by_kind`, and a numbers-only `curiosity_run` cannot be cited. Live: `SELECT count(*) FROM understanding_claim c, jsonb_array_elements(c.citations_json) x WHERE btrim(coalesce(x->>'label','')) = ''` returns 0.
 3. **Grader negative-pair isolation, independence, and non-vacuous coverage:** Unit test verifies grading creates zero new/modified `understanding_version` or `understanding_claim` rows; `judge_model_id == producer_model_id` records `same_model_skipped`; live SQL join of `understanding_grader_check` to `understanding_claim` citations on `(claim_id, event_id)` returns **0 rows**; a unit test shows no wrong pair shares an id or an arc with a cited event, sits within 24 h of one, or uses repeated text; a unit test shows a hard pair has the cited kind and lies 24 to 48 h away; a test shows the grader's call resolves to class `understanding_judge` and is admitted as `system`; live grader coverage meets `>= 90%` versions graded within 24 h AND `>= 20` easy and `>= 20` hard negative pairs in rolling 7 days, reported apart (otherwise gate reports `"underpowered"`).
 4. **Durability / kill-resume proof (issue #5335):** Automated test kills `mind.understanding` mid-run between `synthesize` and `verify_and_persist`, resumes on a fresh driver, produces **exactly one** `understanding_version` row, and emits a `DurableRunStateV1` with `resumed_from_node="verify_and_persist"`; then repeated once on the live service with Juniper's yes.
-5. **Shadow isolation (`2026-12-b`):** `scripts/check_attention_test_reads.py --base origin/main` passes with zero diff to Prime's 49 named reads; zero rows written to `temporal_self_event` or `experience_use`.
+5. **Shadow isolation (`2026-12-c`):** `scripts/check_attention_test_reads.py --base origin/main` passes with zero diff to Prime's named reads; zero rows written to `temporal_self_event` or `experience_use`.
 6. **Live shadow criteria & 14-day promotion review:** Versions form with no chat turn running; after 24 h without a turn a version `< 24 h` old exists if an eligible thought won; same event with different Prime concerns produces different claims; `orion_readonly` reads all five tables cleanly and `scripts/check_orion_readonly_blind_live.py` passes. At deploy, a tracked `verify-live` + `needs-juniper` GitHub issue is opened where **Juniper and Orion** review the 14-day SQL evidence (including per-kind supply, refusal rates, and grader pass rate) before any Step 1b PR opens.
    - **The review names every allowed kind that never fed a version.** Each of the 35 kinds gets one state: `cited`, `gathered_not_cited`, `seen_not_gathered`, `unreadable` or `never_seen`. Each kind that was not cited gets a ticket or a written reason before Step 1b opens. About ten kinds have 15 rows or fewer in 30 days, so some will honestly read `never_seen`.
    - **Step 1b's refusal threshold may not rest on one kind.** The review shows the refusal rate per kind, and the pooled rate again with each kind left out. If leaving one kind out changes the threshold, that kind is fixed or excluded first. `prediction_surprise` is the known risk: all 16,716 rows in 30 days are one series, the cabinet temperature, forecast at 0% to 5% and never crossed (issue #3987).
@@ -163,6 +163,7 @@ The pure rules and the benchmark differ from the text above in these ways. Where
 
 - `exploration_finding` is allowed but never readable for now. All 223 of its labels in 14 days were ids and joining words. So four kinds have content `none`: `dream_cycle`, `consolidation_window_close`, `visual_run` and `exploration_finding`.
 - The lost-label alert covers 21 kinds, not 19: `day_letter` and `exploration_finding` are added.
+- 16 kinds are excluded, not 15: `letter_chore` (PR #5802) was added after the design. New kinds start excluded, and it had no live row yet.
 - A chat turn whose message and reply hold no letter is unreadable.
 - An event with a hole in its words ("room presence None -> absent", 3 rows in 14 days) is unreadable. A label with words in it does not make up for a missing field.
 - **Two clocks, on purpose.** The window is by arrival (`ingested_at`), so an event stored late is still seen once. What may be cited is by when it happened (`occurred_at`, 180 days). An event too old to cite takes no seat.

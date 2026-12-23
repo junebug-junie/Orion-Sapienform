@@ -2772,6 +2772,9 @@ def _build_prompt_fragment(brief: SituationBriefV1, max_chars: int) -> Situation
         if cost <= remaining:
             kept.append(caution)
             remaining -= cost
+    if len(kept) < len(cautions):  # never in silence: the last caution is the "not live" one
+        logger.warning("situation_cautions_dropped n=%d of=%d body_chars=%d cap=%d", len(cautions) - len(kept), len(cautions),
+                       len(body), max_chars)
     compact = body + ("".join("\n- " + c for c in kept) if kept else "")
     return SituationPromptFragmentV1(
         generated_at=brief.generated_at,

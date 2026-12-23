@@ -269,6 +269,16 @@
           "source": "orion/dig/__main__.py:cmd_days; orion/dig/days.py"
         },
         {
+          "id": "day-letter",
+          "title": "Read one of your daily letters",
+          "description": "Orion opens the whole letter they wrote to Juniper about one day, a part at a time. Part 1 says how many parts there are.",
+          "message": "Please open the letter you wrote me for this day and read all of it, then tell me what in it still matters to you: ",
+          "hint": "(dig: `python -P -m orion.dig day-letter <date> <part>`, date YYYY-MM-DD, parts from 1)",
+          "keywords": ["letter", "daily letter", "day", "note", "carry forward"],
+          "covers": {"dig": ["day-letter"]},
+          "source": "orion/dig/__main__.py:cmd_day_letter; orion/dig/day_letter.py"
+        },
+        {
           "id": "attention-rates",
           "title": "What you paid attention to",
           "description": "Orion reads how their attention treated each source, as rates against that source's own activity: how often it won when eligible, how often it was eligible for its own events, why it was not attended, how often nothing won, and the drift. Never raw winner counts: the world fires rarely by nature.",
@@ -661,6 +671,16 @@
           "keywords": ["dream", "sleep", "night"],
           "covers": {"mcp": ["mcp__orion-introspect__dreams"]},
           "source": "orion/introspect/brief.py:DREAMS"
+        },
+        {
+          "id": "daydream-pictures",
+          "title": "Show me one of your paintings",
+          "description": "Orion finds an old picture from their daydreams by what it shows, looks at it, and puts it under the reply for you.",
+          "message": "Please find one of your daydream pictures, look at it, and show it to me. It should show: ",
+          "hint": "(tool: `mcp__orion-introspect__daydream_pictures`)",
+          "keywords": ["picture", "painting", "daydream", "image", "show"],
+          "covers": {"mcp": ["mcp__orion-introspect__daydream_pictures"]},
+          "source": "orion/introspect/brief.py:DAYDREAM_PICTURES"
         },
         {
           "id": "curiosity-runs",

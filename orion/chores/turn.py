@@ -12,7 +12,7 @@ import hashlib
 import json
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 from zoneinfo import ZoneInfo
 
 from orion.chores.board import COLUMNS, ENCOURAGEMENT
@@ -118,15 +118,24 @@ def decide(board: Any, *, today: str, chore_open: bool) -> Optional[int]:
 
 
 def lived_retry_issue(board: Any, state: Any, today: str) -> Optional[int]:
-    """A chore concern is already open and Hub has not stored today's offer."""
-    if not isinstance(board, dict) or board.get("offered_day") == today or board.get("refused_day") == today:
+    """A chore concern is open and Hub never stored its offer.
+
+    Hub keeps the concern id of the last offer it stored. The same id on an earlier
+    day is the same offer, and sending it again after Denver midnight would use up
+    the new day too (issue #5624). An order Hub could not read says nothing about
+    what is stored, so the next check asks again.
+    """
+    if not isinstance(board, dict) or board.get("order_error"):
+        return None
+    if board.get("offered_day") == today or board.get("refused_day") == today:
         return None
     held = list(getattr(state, "concerns", None) or []) + list(getattr(state, "waiting", None) or [])
-    for concern in held:
-        number = issue_number(getattr(concern, "event_ref", None))
-        if number is not None:
-            return number
-    return None
+    chores = [(getattr(c, "concern_id", None), number) for c in held
+              if (number := issue_number(getattr(c, "event_ref", None))) is not None]
+    stored = board.get("offered_concern_id")
+    if stored and any(concern_id == stored for concern_id, _number in chores):
+        return None
+    return chores[0][1] if chores else None
 
 
 def placed_concern(state: Any, issue: int) -> Optional[tuple[str, bool]]:
@@ -139,11 +148,13 @@ def placed_concern(state: Any, issue: int) -> Optional[tuple[str, bool]]:
     return None
 
 
-def refusal_from_answer(state: Any, intentions: Any, answer: Any) -> Optional[int]:
-    """A drop of a seated chore that was not taken on. Letting go of a running turn is not a no."""
+def dropped_without_take_on(state: Any, intentions: Any, answer: Any) -> Iterator[Any]:
+    """Seated concerns this answer drops without taking them on. Letting go of a running turn is not a no, and
+    neither is tidying up a concern whose turn is already over."""
     drops = getattr(getattr(answer, "concerns", None), "drop", None) or []
     drop_ids = {getattr(drop, "concern_id", None) for drop in drops}
-    open_ids = {getattr(op, "concern_id", None) for op in (getattr(intentions, "open", None) or [])}
+    open_ids = {getattr(op, "concern_id", None) for group in ("open", "done")
+                for op in (getattr(intentions, group, None) or [])}
     move = getattr(answer, "move", None)
     taking = getattr(move, "concern_id", None) if getattr(move, "kind", None) == "take_on" else None
     for concern in getattr(state, "concerns", None) or []:
@@ -151,6 +162,12 @@ def refusal_from_answer(state: Any, intentions: Any, answer: Any) -> Optional[in
             continue
         if getattr(concern, "concern_id", None) in open_ids or getattr(concern, "concern_id", None) == taking:
             continue
+        yield concern
+
+
+def refusal_from_answer(state: Any, intentions: Any, answer: Any) -> Optional[int]:
+    """The issue of a seated chore this answer drops. That is a no."""
+    for concern in dropped_without_take_on(state, intentions, answer):
         number = issue_number(getattr(concern, "event_ref", None))
         if number is not None:
             return number
@@ -161,6 +178,7 @@ def empty_progress() -> dict[str, Any]:
     return {
         "offered_day": None,
         "offered_issue": None,
+        "offered_concern_id": None,
         "refused_day": None,
         "refused_issue": None,
         "taken_day": None,
@@ -253,6 +271,9 @@ def progress_from_raw(raw: Any) -> dict[str, Any]:
         base[key] = _day(data.get(key))
     for key in ("offered_issue", "refused_issue", "taken_issue"):
         base[key] = _issue(data.get(key))
+    offered_concern = data.get("offered_concern_id")
+    if isinstance(offered_concern, str) and offered_concern.strip():
+        base["offered_concern_id"] = offered_concern.strip()[:64]
     cards: dict[str, dict[str, Any]] = {}
     raw_cards = data.get("cards")
     if isinstance(raw_cards, dict):
@@ -297,13 +318,17 @@ def _copied(progress: dict[str, Any]) -> dict[str, Any]:
     return nxt
 
 
-def note_lived(progress: dict[str, Any], verb: str, issue: int, day: str) -> dict[str, Any]:
-    """Record an offer or a refusal. Neither one writes Orion's rank."""
+def note_lived(progress: dict[str, Any], verb: str, issue: int, day: str, *,
+               concern_id: Optional[str] = None) -> dict[str, Any]:
+    """Record an offer or a refusal. Neither one writes Orion's rank. An offer keeps Prime's concern id."""
     nxt = _copied(progress)
     number = int(issue)
     if verb == "offered":
+        if concern_id is None and nxt.get("offered_day") == day and nxt.get("offered_concern_id"):
+            return nxt  # a late retry for a chore Prime no longer has must not replace the one Prime was offered since
         nxt["offered_day"] = day
         nxt["offered_issue"] = number
+        nxt["offered_concern_id"] = concern_id
     elif verb == "refused":
         nxt["refused_day"] = day
         nxt["refused_issue"] = number
@@ -600,21 +625,24 @@ def overlay_settled(latest: dict[str, Any], before: dict[str, Any],
     return nxt
 
 
-def _last_line(text: str) -> str:
+def last_line(text: str) -> str:
     lines = [line.strip() for line in (text or "").splitlines() if line.strip()]
     return lines[-1] if lines else ""
 
 
+def pull_url_at_end(line: str) -> Optional[str]:
+    found = _PR_URL.search(line)
+    return found.group(0) if found and line.endswith(found.group(0)) else None
+
+
 def read_carry_reply(text: str) -> dict[str, Any]:
     """Only the last non-empty line counts. A line that starts with BLOCKED is a block even when it also ends with a pull request URL."""
-    last = _last_line(text)
+    last = last_line(text)
     blocked = _BLOCKED.search(last)
     if blocked:
         return {"kind": "blocked", "reason": " ".join(blocked.group(1).split())[:300]}
-    found = _PR_URL.search(last)
-    if found and last.endswith(found.group(0)):
-        return {"kind": "pr", "url": found.group(0)}
-    return {"kind": "unclear"}
+    url = pull_url_at_end(last)
+    return {"kind": "pr", "url": url} if url else {"kind": "unclear"}
 
 
 def apply_reply(progress: dict[str, Any], issue: int, reply: dict[str, Any], *,
@@ -744,6 +772,7 @@ def paint(board: dict[str, Any], progress: dict[str, Any], *, today: str) -> dic
         "prime_chose": taken,
         "offered_day": progress.get("offered_day"),
         "offered_issue": progress.get("offered_issue"),
+        "offered_concern_id": progress.get("offered_concern_id"),
         "refused_day": progress.get("refused_day"),
         "refused_issue": progress.get("refused_issue"),
         "taken_day": progress.get("taken_day"),

@@ -156,17 +156,19 @@ _INGRESS_K = qualify(JUNIPER_INGRESS_PREDICATE, "k", ("stage", "seq", "raw"))
 # prev_correlation_id / prev_is_juniper: the session's previous chat_history_log row of ANY kind, the
 # Hub's own rule for which reply's offers the judge is shown (orion/grammar/promise_view.py PREVIOUS_TURN_SQL).
 JUDGED_SQL = f"""
-SELECT DISTINCT ON (t.correlation_id) t.correlation_id, t.created_at,
+SELECT DISTINCT ON (t.correlation_id) t.correlation_id, c.correlation_id AS chat_correlation_id, t.created_at,
        t.run_artifact -> 'reflection' ->> 'reflection_source' AS reflection_source,
        t.run_artifact -> 'reflection' -> 'promises_made' AS made,
        t.run_artifact -> 'reflection' -> 'offers_accepted' AS accepted,
        t.run_artifact ->> 'final_text' AS final_text,
        c.session_id, c.prompt AS juniper_said,
        EXISTS (SELECT 1 FROM cockpit_turn_sighting k
-                WHERE k.correlation_id = t.correlation_id AND {_INGRESS_K}) AS from_browser,
+                WHERE k.correlation_id IN (t.correlation_id, c.correlation_id) AND {_INGRESS_K}) AS from_browser,
        pv.prev_correlation_id, pv.prev_is_juniper
   FROM harness_turn_trace t
-  JOIN chat_history_log c ON c.correlation_id = t.correlation_id
+  -- One attempt of a durable chat turn has its own id; only the attempt whose text was saved counts (issue #5655).
+  JOIN chat_history_log c ON c.correlation_id = coalesce(t.chat_correlation_id, t.correlation_id)
+   AND (t.chat_correlation_id IS NULL OR c.reply_turn_id = t.correlation_id)
   LEFT JOIN LATERAL (
        SELECT p.correlation_id AS prev_correlation_id, ({_JUNIPER_P}) AS prev_is_juniper
          FROM chat_history_log p
@@ -498,7 +500,7 @@ def offers_summary(turns: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     name) means the view and the stored offers disagreed. Counted apart: ``accepted_prev_not_juniper``
     (the previous row was not a Juniper turn, so the Hub showed no offers: also a disagreement) and
     ``accepted_no_prior`` (the previous row is outside the window or missing)."""
-    by_corr = {str(t["correlation_id"]): t for t in turns}
+    by_corr = {str(t.get("chat_correlation_id") or t["correlation_id"]): t for t in turns}    # prev_* is a message id
     accepted = unmatched = no_prior = not_juniper = 0
     unmatched_refs: list[str] = []
     for cur in turns:
@@ -815,7 +817,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
           + _ids(led["expired_with_carry_reply_acts"]))
     print(f"void by kind: {led['void_by_kind'] or '-'} (no_juniper_turn = she wrote nothing in 72 h; not_due = a "
           "condition no judged reply saw arise; not_chat = delivered by a run or outside chat; absence_unchecked = "
-          "an abstention, no breach check yet; all censored, none graded, #3595)")
+          "an abstention, no breach check yet; reply_not_saved = the reply that made it was never saved; all censored, none graded, #3595)")
     print(f"settle-class void share of closed acts (not graded by the judge's label; watch for drift): "
           f"{_or_dash(led['settle_class_void_share'])}")
     print(f"void acts a carry run for the same turn delivered after the act opened (a note, never a reopen): "

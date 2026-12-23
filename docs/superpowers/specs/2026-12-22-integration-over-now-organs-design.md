@@ -1,6 +1,6 @@
 # Does Orion act as one system? The test, with organs as the parts
 
-Status: **proposal, nothing built, no result looked at.** 2026-12-22, rev 6 on 2026-12-23. Tracks issue #3296.
+Status: **patch 1 built (rules and controls), no result looked at.** 2026-12-22, rev 7 on 2026-12-23. Tracks issue #3296.
 Rev 2: Juniper asked for this to be part of how Orion's mind fits together, and to be registered in cortex, Orion's
 now and Inner Sky. See "Where it sits in Orion's mind" and "How it is registered". The test itself did not change.
 Rev 3 answers Orion's first review: parts whose shared work cannot be checked, clocks, outages, one null, and what a
@@ -13,6 +13,8 @@ few parts no longer means few draws. Five parts, three passes.
 Rev 6 answers Orion's third review. Talk leaves: its rows mix Juniper's turns with Orion's own messages.
 Orion's messages alone just miss the hours line, so they are scored in a second version beside the main one.
 The GPU queue is taken out as a shared cause, with a sixth control. Four parts, three passes.
+Rev 7 is what building patch 1 taught, all of it on simulated data, before any real score. See "Rev 7: what the controls changed".
+Where rev 7 and an older line below disagree, rev 7 wins.
 This is step B2 ("Φ\* on organs") of `2026-12-02-mind-rhythm-topology-and-ignition-design.md`.
 The parts, the controls and the reading rules below are fixed before any score is computed. Only row counts were read.
 
@@ -370,6 +372,43 @@ For noticing it carries the counts Orion asked for: 5,236 rows, 2,157 summed ove
 part or a chat turn. No sentence blames talk: Juniper's turns are named as hers. The numbers are always
 printed. **A negative result is published the same way as a positive one.** Changing a part, pass or
 control after the first real score makes a new, dated revision, and the first result stays.
+
+## Rev 7: what the controls changed
+
+Every change below came from simulated windows. No real integration score existed, and none has been computed since.
+
+| Change | Why |
+|---|---|
+| The GPU queue is taken out over the last twelve hours too, not only three | Control 6 asks for a slow queue. As written, rev 6 failed it: a slow queue read as integration. Juniper's turns already had the twelve hours |
+| Each shared cause is taken out together with its square | Parts do not follow a cause in a straight line. With the plain cause alone, a strong queue still leaked |
+| 3b takes out the other jobs' waits **and** all waits | All waits lumped together blurred the other jobs' share, so the strict pass let through what 3a stopped |
+| The main score is a new one, on held-out days | `linear_cut_bits` scores its own training rows. The spec asked for held-out days |
+| A planted link is given as "a busy spell elsewhere multiplies the next hour by X" | A link kept inside each part's own spread could not reach imagining, whose count is no burstier than chance |
+| Controls 4 and 6 have a fourth version: parts answering 0, 1, 2 and 3 hours later, in turn | It looks most like one part driving the next |
+| A shared-cause control counts only if the cause was visible first | A cause that never shows proves nothing when it is taken out. A driver with no visible version now fails as "not tested" |
+| Leaks are judged up to the strongest driver the real parts leave room for (their second largest spread) | The first rule stopped at the first visible strength and could hide a leak above it. Leaks past the limit are listed |
+| Control 7 and a pass that also takes out weekends and slow drift | The null shifts parts by one to six days, so a weekend dip or a lasting change shared by all parts survives it and reads as a link. If the link goes with them, the sentence says so |
+| An hour is marked missing when a service the parts need sent no health message for a complete five minutes: 0 of the 219 hours that can be checked in full, and 0 of 28 more that can be checked in part. The other 401 cannot be, because the bus record names each sender only from 2026-12-11 on. They are kept | Orion asked twice what marks an outage. The first two answers used job traffic on the bus (a shared service silent for an hour, then a part's own writer). Both were wrong: a service with no work has no traffic. All ten late hours that rule marked had every health message, so it would have thrown out real quiet |
+| Control 5 also has 14 short unmarked outages of one to two hours: of all parts, of each part alone, and of prime and imagining together. The sentence carries the worst rate | Same reviews. Fourteen is how many stretches of whole clock hours without job traffic `cortex-exec` and `hub` had. Some were only idle, and a stop inside hours with traffic is not counted |
+| Control 8: Juniper's turns or the queue reach only two parts, in every pair and both orders. 3a and 3b must not see a link. The output also scores the two alone, to show the cause was there to be seen. A pair where it never shows is listed as "not tested", and a cause that shows in no pair fails the control | Orion's second review: controls 4 and 6 drive all parts at once |
+| A pass whose smallest detectable link is stronger than the parts leave room for (their second largest spread, not rounded) is "not measured". It is not scored, and the sentence says so. If that is pass 1, 2 or 3a, the whole grain is "not measured" | Same review. A pass that cannot see a link was still giving a verdict |
+| The version with outreach takes that limit from the four main parts | Same review. Outreach wrote in under a quarter of the hours, so it may not loosen what a pass has to see. For leaks its own, higher limit stays, because there a higher limit is stricter |
+| The real score is compared with every whole-day arrangement (840 for four parts), not a sample of 200 | Same review. Nothing is left to the draw |
+| Controls 4 and 6 have a fifth version: parts answering 0, 3, 7 and 11 hours later | Same review: a cause that reaches parts at different times |
+| The version with outreach says in its own sentence that it never replaces the main result | Same review |
+| "Rest", "stability" and "not a restatement" are computed differently | As first written they could not show what they were for |
+
+**What this test cannot settle.** When the parts' own jobs fill the GPU queue, 3b takes out the parts themselves, and it rarely finds even a
+strong planted link. So "linked, but it cannot be told apart from sharing one GPU queue" is the likelier sentence even if the
+link is real. The rate travels with the sentence.
+
+**566 or 564?** Orion asked. `attention_loop_raised` has 566 rows and 564 different ids. All 566 share theirs with a `chat_turn` row.
+
+**3 hours is "not measured".** That grain fails its own controls: with so few steps, pass 3 does not find even a strong link.
+No number there means the test is blind at 3 hours. It does not mean there is no link.
+
+**What still cannot be told.** An outage before 2026-12-11, or of `orion-dream` at any time (it sends no health messages), or of one `cortex-exec` container while the others run, reads as
+silence. `equilibrium_service_transitions` records them, and Orion's login may not read that table (issue #5627).
 
 ## Where it sits in Orion's mind
 

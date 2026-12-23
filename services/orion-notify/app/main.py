@@ -571,13 +571,18 @@ async def list_chat_messages(
     status: Optional[str] = None,
     session_id: Optional[str] = None,
     tag: Optional[str] = None,
+    before: Optional[str] = None,
+    before_id: Optional[str] = None,
     x_orion_notify_token: Optional[str] = Header(default=None, alias="X-Orion-Notify-Token"),
 ) -> List[ChatMessageState]:
     _check_token(x_orion_notify_token)
-    return await _proxy_get(
-        "/chat/messages",
-        params={"limit": limit, "status": status, "session_id": session_id, "tag": tag},
-    )
+    params = {"limit": limit, "status": status, "session_id": session_id, "tag": tag}
+    # Sent only when set: httpx writes None as `before=`, which sql-writer refuses as a bad date.
+    if before:
+        params["before"] = before
+    if before_id:
+        params["before_id"] = before_id
+    return await _proxy_get("/chat/messages", params=params)
 
 
 @app.get("/notifications")

@@ -71,6 +71,14 @@ def _attach_pair(attach: Any) -> dict[str, str] | None:
     return {"sha256": sha, "state": state}
 
 
+def _shown_list(items: Any) -> list[dict[str, str]]:
+    """Daydream hashes only. A caption, any other key, and any other origin stay out."""
+    return [{"origin": "daydream", "sha256": i["sha256"].lower()}
+            for i in (items if isinstance(items, list) else [])
+            if isinstance(i, dict) and i.get("origin") == "daydream" and isinstance(i.get("sha256"), str)
+            and _ATTACH_SHA.fullmatch(i["sha256"].lower())]
+
+
 HERE = Path(__file__).resolve().parent
 SOURCE_DDL = HERE / "fixtures" / "temporal_self_source_tables.sql"
 REPO = HERE.parents[2]
@@ -162,6 +170,9 @@ def table_rows(rows: dict[str, list[dict]]) -> dict[str, list[dict]]:
         attach = _attach_pair(r.get("attach"))
         if attach is not None:
             meta["attach"] = attach
+        shown = _shown_list(r.get("attachments"))
+        if shown:
+            meta["attachments"] = shown
         out["chat_history_log"].append({
             "id": r["id"], "correlation_id": r.get("correlation_id"), "session_id": r.get("session_id"),
             "source": r.get("source"), "created_at": r["created_at"], "prompt": "x" if r.get("has_prompt") else "",

@@ -102,6 +102,16 @@ orion-sql-writer office sessions on Postgres    10 passed
 orion-hub office_reach_out                      55 passed (at 54884a642)
 ```
 
+After Orion's second review (2026-12-23):
+
+```text
+orion/temporal_self + orion/vision + orion/orion_day   817 passed
+orion-vision-frame-router                              136 passed
+orion-vision-retina test_eye_state                     13 passed
+orion-sql-writer asks, vision, office, rhythm          613 passed, 182 skipped
+orion-sql-writer office sessions on Postgres           10 passed
+```
+
 ## Evals run
 
 ```text
@@ -155,7 +165,7 @@ Not built. Nothing deployed.
   - Evidence: `test_each_openers_own_sql_leaves_out_people_at_the_laptop`; removing any one of the four filters fails it
 - Finding (Orion, second review): with the laptop on the office desk, one sit-down has two open stretches, and "here since" jumped to whichever camera saw her last.
   - Fix: the stretch that began first speaks. The two visit rows stay, one per camera; the guide has a query that lists overlaps.
-  - Evidence: `test_one_sit_down_seen_by_two_cameras_keeps_its_first_start`
+  - Evidence: `test_one_sit_down_seen_by_two_cameras_keeps_its_first_start`, and `test_midnight_does_not_hand_the_since_to_the_other_camera` (found by the code review of this fix)
 - Finding (Orion, second review): the "no cards from the laptop" rule read a missing or misspelled file as "no quiet cameras".
   - Fix: a missing file, an unknown key or a value that is not true/false is an error. Then no camera opens a card, and the log says so. The quiet cameras are logged at start.
   - Evidence: `test_no_camera_opens_a_card_when_the_quiet_list_cannot_be_read`, `test_a_quiet_camera_flag_that_cannot_be_read_is_an_error_not_an_empty_list`

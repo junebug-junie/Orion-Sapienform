@@ -108,7 +108,13 @@ psql -h localhost -p 55432 -U postgres -d conjourney -c "SELECT stream_id, count
 
 At the first start, before leaving it running:
 
-1. Other cameras: the query above, an hour after the start. Before the laptop it read about 68 for `cam0`, and
+1. Other cameras, once it has run for an hour. This gives rows per 10 minutes, averaged over the hour:
+
+   ```bash
+   psql -h localhost -p 55432 -U postgres -d conjourney -c "SELECT stream_id, round(count(*) / 6.0, 1) AS per_10_min FROM vision_scene_inventory WHERE observed_at > now() - interval '1 hour' GROUP BY 1;"
+   ```
+
+   Before the laptop it read about 68 for `cam0`, and
    no hour of the week before averaged under 63. If `cam0` averages under 60 for an hour, the laptop is taking its place
    (all cameras share 3 task slots, first come first served, and nothing ranks them). `walkway` reads about 90, but had an
    hour at 62 without the laptop, so it cannot be the trigger. The laptop is the one that should give way: in

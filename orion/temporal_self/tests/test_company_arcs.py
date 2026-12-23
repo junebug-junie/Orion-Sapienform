@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from orion.schemas.temporal_self import STANCE_CUE_MAX_CHARS
 from orion.temporal_self import sources as S
 from orion.temporal_self.arcs import advance_clock, drain_closed_days, fold, initial_state
@@ -304,6 +306,20 @@ def test_one_sit_down_seen_by_two_cameras_keeps_its_first_start():
     # The office camera loses her: the laptop's own stretch speaks, with its own start.
     rows.append(row("absent", at(19), "present"))
     assert "has been in front of the laptop since 09:10" in _cue(rows, at(20)).text
+
+
+@pytest.mark.parametrize("minute", range(6))
+def test_midnight_does_not_hand_the_since_to_the_other_camera(minute):
+    """Both stretches restart at midnight, a tie; arc ids are hashes, so several start minutes are tried."""
+    late = datetime(2026, 10, 10, 5, 40 + minute, tzinfo=timezone.utc)  # 23:4x local
+    past = datetime(2026, 10, 10, 6, 1, tzinfo=timezone.utc)
+    rows = [row("present", late, "absent"), row("present", late + timedelta(minutes=5), "absent", stream="carbon")]
+    assert "has been here since before midnight" in _cue(rows, past).text
+    for stream in ("carbon", "cam0"):
+        rows += [row("recent", past, "present", stream=stream),
+                 row("present", past + timedelta(seconds=20), "recent", stream=stream)]
+        past += timedelta(minutes=1)
+        assert "has been here since before midnight" in _cue(rows, past).text, stream
 
 
 def test_the_laptop_is_never_called_here():

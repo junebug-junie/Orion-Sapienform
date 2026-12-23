@@ -43,7 +43,7 @@ After a restart, Orion's preferences count again within about 20 seconds of the 
 
 Requests to the embedder per refresh when it is down: 3, before one for every missing text. On a slow embedder each text is asked for once, before again on every refresh. Both are shown by tests with a fake embedder. The live numbers are still to be measured.
 
-Live, before (2026-12-23): 1,221 failed guard requests in the 15 minutes to 19:40 UTC. 3,705 of 5,576 shown options unread two hours after the restart, and rising no faster than the options themselves. Three single requests to the embedder took 4.8, 3.5 and 3.8 s at 19:40 UTC.
+Live, before (2026-12-23): 1,221 failed guard requests in the 15 minutes to 19:40 UTC. Shown options still unread: 3,714 of 5,459 in the first refresh, 3,705 of 5,576 two hours later. Three single requests to the embedder took 4.8, 3.5 and 3.8 s at 19:40 UTC.
 
 ## Current architecture
 
@@ -113,10 +113,10 @@ Not run. No dependency, Dockerfile or compose change.
 
 ## Restart required
 
-After the merge, orion-durable-runs is rebuilt and restarted. That needs Juniper's yes. From the primary checkout on main:
+Only with Juniper's explicit yes, after the merge, from the primary checkout on main. `orion-durable-runs` stops while it restarts; its running tasks resume from their checkpoints.
 
 ```bash
-docker compose --env-file .env --env-file services/orion-durable-runs/.env -f services/orion-durable-runs/docker-compose.yml up -d --build
+ORION_DEPLOY_ASK="rebuild and restart orion-durable-runs for issue #5829" bash scripts/safe_docker_build.sh orion-durable-runs up -d --build
 ```
 
 Live check, then close issue #5829:

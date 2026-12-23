@@ -87,8 +87,8 @@ def stability(counts: np.ndarray, causes: np.ndarray, grid: ir.Grid, names: Sequ
 
 
 def joint_silence(counts: np.ndarray, names: Sequence[str], grid: ir.Grid) -> dict:
-    """Longest stretch with no row from any part but seeing. An unnoticed shared outage reads as integration, and
-    nothing recorded says when one part's writer was down, so a long one here would be a reason for doubt."""
+    """Longest stretch with no row from any part but seeing. An unnoticed shared outage reads as integration,
+    and the bus record misses short ones, so a long stretch here would be a reason for doubt."""
     use = [i for i, n in enumerate(names) if n != "seeing"]
     best = run = 0
     for v in np.nansum(counts[:, use], axis=1):
@@ -221,16 +221,17 @@ def score_real(out: dict, worlds: Mapping, down: np.ndarray, to_grid: Callable, 
                 continue
             world, rows = worlds[version, h]
             missing = np.repeat(to_grid(down, world.grid)[:, None], len(world.names), axis=1)
+            blind = controls.get("passes_not_measured", {})  # a blind pass is not scored, so it cannot give a verdict
             scores = ir.run_passes(rows, world.names, world.grid, world.causes, missing=missing, seed=seed,
-                                   n_null=ir.EVERY_SHIFT)
+                                   n_null=ir.EVERY_SHIFT, passes=tuple(p for p in ir.PASSES if p not in blind))
             out["real_window_scored"] = True
-            rec["scores"][f"{h}h"] = {k: s.to_dict() for k, s in scores.items()}
+            rec["scores"][f"{h}h"] = {k: s.to_dict() for k, s in scores.items()} | {k: {"not_measured": why} for k, why in blind.items()}
             if h == main_hours:
                 rec["scored_dates"] = scored_dates(world.grid)
                 rec["result"] = ir.sentence(
                     scores, copies=rec["pass_2"], detectable=ic.detectable_text(controls),
                     strict_finds=controls["2_one_system"]["strict_pass_finds_it_when_own_jobs_fill_the_queue"],
-                    outage_reads=controls["5_outage"]["short_unmarked"][ir.HEADLINE]["above"], noticing=noticing,
+                    outage_reads=ic.outage_reads(controls), noticing=noticing,
                     second="" if version == "main" else SECOND)
                 todo.append((version, rec, world, rows, missing, scores[ir.HEADLINE]))
     # Only the main version ever gives the sentence.

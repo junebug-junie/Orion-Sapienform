@@ -23,7 +23,7 @@ import sys
 import time
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -134,9 +134,18 @@ SHARED_SERVICES = {"cortex-exec": ("cortex-exec", "orion-cortex-exec"), "hub": (
                    "llm-gateway": ("llm-gateway",), "gpu-pool": ("orion-gpu-pool",), "durable-runs": ("orion-durable-runs",)}
 
 
+# The services that write each part's own rows. A writer that is nearly always on the bus and leaves no trace for an
+# hour was down. One that is often absent (orion-dream, sql-writer) says nothing by being absent. Inquiry's writer is
+# Hub, already in the list above, and so is what writes dream_day (durable runs).
+PART_WRITERS = {"prime: orion-mind": ("orion-mind",), "imagining: orion-thought": ("orion-thought",),
+                "imagining: orion-dream": ("orion-dream", "dream"), "seeing: vision-window": ("vision-window",),
+                "seeing: vision-host": ("vision-host",), "prime and inquiry acts: sql-writer": ("sql-writer",)}
+ALWAYS_THERE = 0.95
+
+
 def missing_hours() -> tuple[np.ndarray, dict]:
-    """Hours to leave out: the record itself was not being written, or a shared service was silent.
-    No part's own rows are used, so a quiet part is never mistaken for an outage."""
+    """Hours to leave out: the record itself was not being written, or a shared service or a part's own writer was
+    silent on the bus. No part's own rows are used, so a quiet part is never mistaken for an outage."""
     got = read(f"""SELECT floor({HOURS})::int, count(*) FROM temporal_self_event
       WHERE source_kind IN ('attention_row', 'prediction_surprise') AND {IN_WINDOW} GROUP BY 1""")
     down = np.ones(ir.WINDOW_HOURS, dtype=bool)
@@ -146,21 +155,35 @@ def missing_hours() -> tuple[np.ndarray, dict]:
     hops = read(f"""SELECT DISTINCT floor(extract(epoch FROM bucket_start - '{ir.WINDOW_START}'::timestamptz) / 3600)::int, o
       FROM bus_traffic_rollup_5m, jsonb_array_elements(hops) e, unnest(ARRAY[e->>'from_organ', e->>'to_organ']) o
       WHERE bucket_start >= '{ir.WINDOW_START}' AND bucket_start < '{ir.WINDOW_END}'
-        AND o IN ({','.join(repr(n) for ns in SHARED_SERVICES.values() for n in ns)})""")
-    silent = {}
-    for service, names in SHARED_SERVICES.items():
+        AND o IN ({','.join(repr(n) for ns in (*SHARED_SERVICES.values(), *PART_WRITERS.values()) for n in ns)})""")
+
+    def quiet(names) -> np.ndarray:
         up = np.zeros(ir.WINDOW_HOURS, dtype=bool)
         up[[int(h) for h, o in hops if o in names]] = True
-        silent[service] = int((~up).sum())
-        down |= ~up
+        return ~up
+
+    silent, by_writer, cannot = {}, {}, {}
+    for service, names in SHARED_SERVICES.items():
+        q = quiet(names)
+        silent[service] = int(q.sum())
+        down |= q
+    by_shared = int(down.sum()) - no_record
+    for writer, names in PART_WRITERS.items():
+        q = quiet(names)
+        if 1 - q.mean() < ALWAYS_THERE:
+            cannot[writer] = f"on the bus in {1 - q.mean():.0%} of hours, so an hour without it says nothing"
+            continue
+        by_writer[writer] = int(q.sum())
+        down |= q
     if down.mean() > 0.25:
-        raise SystemExit(f"{down.mean():.0%} of hours have no trace of a shared service: the bus record is not usable here")
+        raise SystemExit(f"{down.mean():.0%} of hours have no trace of a service the record needs: the bus record is not usable here")
     return down, {
         "how": "an hour is missing when neither attention_row nor prediction_surprise wrote a row in it, or when one of "
-               "five shared services left no trace in bus_traffic_rollup_5m",
+               "five shared services, or a part's own writer that is nearly always there, left no trace in bus_traffic_rollup_5m",
         "missing_hours": int(down.sum()), "hours_without_a_record": no_record, "hours_silent_by_shared_service": silent,
-        "cannot_tell": "an outage of one part's own writer still reads as silence. equilibrium_service_transitions records "
-                       "each service going down, and Orion's login may not read it (issue #5627).",
+        "hours_added_by_shared_services": by_shared, "hours_silent_by_part_writer": by_writer, "writers_that_cannot_tell": cannot,
+        "cannot_tell": "an outage shorter than an hour, or of a writer that is not always on the bus, still reads as silence. "
+                       "equilibrium_service_transitions records each service going down, and Orion's login may not read it (issue #5627).",
     }
 
 
@@ -279,6 +302,8 @@ def main() -> int:
                 turns=turns, waits=waits, waited_ms=ms, wait_owner=owner,
                 can_fall_silent=tuple(checks[n].longest_silence_h >= 1 for n in names),
             )
+            # Outreach is below the line a part needs, so it may not loosen what a pass has to be able to see.
+            world = replace(world, sight_limit=ic.drive_limit(world.models[:len(ir.PARTS)]))
             worlds[version, h] = (world, mine)
             c = ic.run_controls(world, pool_runner(world, args.workers), runs=args.runs)
             c["simulated_parts"] = {n: {"spread": round(m.spread, 3), "stay": round(m.stay, 3)} for n, m in zip(names, world.models)}
@@ -287,6 +312,8 @@ def main() -> int:
             for title in ("failures", "not_tested", "leaks_beyond_the_limit"):
                 for f in c[title]:
                     print(f"    {title.replace('_', ' ')}: {f}")
+            for p, why in c["passes_not_measured"].items():
+                print(f"    not measured: {p} {why}")
             print("    not ruled out (pass 3a above with no link): "
                   + ", ".join(f"{k} {v[ir.HEADLINE]['above']:.0%}" for k, v in c["7_slow_changes"].items()))
     if args.score_real:

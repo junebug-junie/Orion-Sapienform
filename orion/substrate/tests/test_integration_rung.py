@@ -65,7 +65,7 @@ def rate(world, spec, which, runs=12, n_null=60) -> float:
 
 def test_parts_are_frozen():
     """Changing a part, a left-out kind or the window needs a dated revision of the spec, named here with the new hash."""
-    assert (ir.SPEC_REVISION, ir.parts_hash()) == ("2026-12-22-integration-over-now-organs-design rev 7", "5c91173916e4e33c")
+    assert (ir.SPEC_REVISION, ir.parts_hash()) == ("2026-12-22-integration-over-now-organs-design rev 7", "ff07097a9df6559c")
 
 
 def test_parts_and_left_out_do_not_overlap_and_cover_the_window():
@@ -333,11 +333,60 @@ def test_an_hour_without_a_shared_service_is_missing(monkeypatch):
             if not (h == 7 and n == "cortex-exec")]
     monkeypatch.setattr(rp, "read", lambda q: hops if "hops" in q else [[str(h), "1"] for h in range(648) if h != 9])
     down, rec = rp.missing_hours()
-    assert np.flatnonzero(down).tolist() == [7, 9]
+    assert np.flatnonzero(down).tolist() == [7, 9] and rec["hours_silent_by_part_writer"] == {}  # writers never seen cannot tell
     assert rec["hours_silent_by_shared_service"]["cortex-exec"] == 1 and rec["hours_without_a_record"] == 1
     monkeypatch.setattr(rp, "read", lambda q: [] if "hops" in q else [[str(h), "1"] for h in range(648)])
     with pytest.raises(SystemExit):
         rp.missing_hours()
+
+
+def test_an_hour_without_a_parts_own_writer_is_missing_only_if_it_is_nearly_always_there(monkeypatch):
+    rp = script("integration_rung_replay")
+    always = [n for ns in rp.SHARED_SERVICES.values() for n in ns] + ["vision-window", "vision-host", "orion-thought"]
+    hops = [[str(h), n] for h in range(648) for n in always] + [[str(h), "orion-mind"] for h in range(648) if h not in (75, 76)]
+    hops += [[str(h), "orion-dream"] for h in range(0, 648, 3)]
+    monkeypatch.setattr(rp, "read", lambda q: hops if "hops" in q else [[str(h), "1"] for h in range(648)])
+    down, rec = rp.missing_hours()
+    assert np.flatnonzero(down).tolist() == [75, 76]
+    assert rec["hours_silent_by_part_writer"]["prime: orion-mind"] == 2
+    assert "imagining: orion-dream" in rec["writers_that_cannot_tell"] and "imagining: orion-dream" not in rec["hours_silent_by_part_writer"]
+
+
+def test_every_part_has_a_writer_the_bus_can_show():
+    rp = script("integration_rung_replay")
+    told = " ".join(rp.PART_WRITERS)
+    assert all(p in told for p in ("prime", "imagining", "seeing", "inquiry")) and "hub" in rp.SHARED_SERVICES
+
+
+def test_one_part_or_two_can_fall_silent_alone(world, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(ic.ir, "run_passes", lambda rows, *a, **k: seen.update(c=rows) or {})
+    monkeypatch.setattr(ic, "simulate", lambda models, g, rng: np.ones((g.n, len(models))))
+    for who in (("inquiry",), ic.SILENT_TOGETHER):
+        ic.one_run(world, ("outage_some", who, ()), 0)
+        assert [bool((seen["c"][:, i] == 0).any()) for i in range(4)] == [n in who for n in NAMES]
+
+
+def test_control_8_drives_two_parts_and_no_other(world, monkeypatch):
+    seen = {}
+    monkeypatch.setattr(ic.ir, "run_passes", lambda rows, *a, **k: {})
+    monkeypatch.setattr(ic, "simulate", lambda models, g, rng, drive: seen.update(d=drive) or np.ones(drive.shape))
+    for cause in ("juniper", "queue_others"):
+        ic.one_run(world, ("pair", ("prime", "seeing", cause, "one_after_another", 0.5), ()), 0)
+        assert (seen["d"].std(0) > 0.2).tolist() == [True, False, False, True]
+
+
+def test_the_full_list_has_every_pair_and_every_part_that_can_fall_silent(world):
+    asked = []
+
+    def run(jobs):
+        asked.extend(spec for spec, _ in jobs)
+        return [{p: (p == "1_raw", 0.0) for p in spec[2]} for spec, _ in jobs]
+
+    out = ic.run_controls(replace(world, can_fall_silent=(True, True, True, False), sight_limit=0.5), run, runs=1)
+    assert {s[1] for s in asked if s[0] == "outage_some"} == {("prime",), ("inquiry",), ("imagining",), ("prime", "imagining")}
+    assert len({s[1][:2] for s in asked if s[0] == "pair"}) == 6 and len(out["8_pairs"]) == 24
+    assert {s[1][4] for s in asked if s[0] == "pair"} == {ic.drive_limit(world.models)}
 
 
 def test_the_real_score_uses_every_arrangement_once():
@@ -353,20 +402,37 @@ def test_control_6_the_queue_needs_pass_3(world):
     assert max(rate(world, spec, ir.HEADLINE), rate(world, spec, ir.STRICT)) <= 0.1
 
 
-def judged(*, leak=None, blind=False, hidden=(), outage=0.0, limit=0.5) -> dict:
+def judged(*, leak=None, blind=False, hidden=(), outage=0.0, limit=0.5, sight=None, weak=(), pair=0.0) -> dict:
     """judge() on made-up rates. ``leak`` is (kind, drive, pass) that stays above."""
     rate_ = lambda x: {"above": x, "median_bits": 0.0}  # noqa: E731
     res = {(k, None): {p: rate_(0.0) for p in ic.LINKED} for k in ("independent", "outage", "outage_unmarked", "outage_short")}
     res["outage", None]["1_raw"] = rate_(outage)
     res |= {(k, s): {p: rate_(0.0 if blind else 1.0) for p in ic.LINKED} for k in ("one_system", "one_system_own_queue") for s in (0.4, 0.8)}
     res["one_system_own_queue", 0.4][ir.STRICT] = rate_(0.2)
+    for p in weak:
+        res["one_system", 0.4][p] = rate_(0.5)  # seen at 0.8 only
+    res["pair", ("prime", "seeing", "juniper", "same_hour", limit)] = {"2_copies": rate_(0.0), ir.HEADLINE: rate_(pair), ir.STRICT: rate_(0.0)}
+    res["outage_some", ("prime",)] = {p: rate_(0.04) for p in ic.CORE}
     res |= {(k, None): {"1_raw": rate_(1.0), "2_copies": rate_(0.0)} for k in ("copies", "copies_no_ids")}
     for k in ("juniper", "queue_others", "queue_all"):
         for h in ic.HOWS:
             for d in (0.25, 0.5, 1.5):
                 res[k, (h, d)] = {"2_copies": rate_(0.0 if k in hidden else 1.0)} | {
                     p: rate_(1.0 if leak == (k, d, p) else 0.0) for p in (ir.HEADLINE, ir.STRICT)}
-    return ic.judge(res, 100, limit)
+    return ic.judge(res, 100, limit, sight)
+
+
+def test_a_pass_that_needs_too_strong_a_link_is_not_measured():
+    j = judged(weak=(ir.SLOW, ir.STRICT))
+    assert j["passed"] and set(j["passes_not_measured"]) == {ir.SLOW, ir.STRICT}
+    assert not judged(weak=(ir.SLOW,), limit=1.0)["passes_not_measured"]
+    assert set(judged(weak=(ir.SLOW,), limit=1.0, sight=0.5)["passes_not_measured"]) == {ir.SLOW}  # outreach may not loosen it
+    assert any(ir.HEADLINE in f for f in judged(weak=(ir.HEADLINE,))["failures"])  # no headline, no result
+
+
+def test_judge_fails_on_a_pair_leak_and_carries_the_worst_outage_rate():
+    assert any("8 pair prime+seeing" in f for f in judged(pair=0.3)["failures"])
+    assert ic.outage_reads(judged()) == 0.04
 
 
 def test_judge_passes_a_clean_run_and_carries_what_the_strict_pass_finds():
@@ -487,6 +553,17 @@ def test_the_sentence_says_what_is_not_ruled_out():
     beside = ir.sentence(both, second="Second version.")["sentence"]
     assert beside.startswith("Second version. ") and "printed beside it" not in beside
     assert "home but neither seen nor writing" in ir.sentence(both)["sentence"]
+
+
+def test_a_pass_that_was_not_measured_gives_no_verdict():
+    up = scores(**{"1": True, "2": True, "3a": True, "3b": True})
+    no_slow = ir.sentence({k: v for k, v in up.items() if k != ir.SLOW})["sentence"]
+    assert "was not measured" in no_slow and "not ruled out" in no_slow and "is not seen once weekends" not in no_slow
+    no_strict = ir.sentence({k: v for k, v in up.items() if k != ir.STRICT}, strict_finds=0.2)
+    assert no_strict["verdict"] == "above_but_queue" and "with all waits taken out, not measured" in no_strict["sentence"]
+    assert "in only 20%" not in no_strict["sentence"]
+    gone = scores(**{"1": True, "2": True})
+    assert "which one was not measured" in ir.sentence({k: v for k, v in gone.items() if k != "queue_only"})["sentence"]
 
 
 # --- Checks beside the score --------------------------------------------------------------------
@@ -611,7 +688,7 @@ def test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass(worl
 
     def record(passed):
         seen = {ir.HEADLINE: {"strength": 0.4, "bits_per_step": 0.03}}
-        c = {"passed": passed, "failures": [] if passed else ["4 juniper: leaks"],
+        c = {"passed": passed, "failures": [] if passed else ["4 juniper: leaks"], "passes_not_measured": {ir.SLOW: "is blind"},
              "2_one_system": {"one_system": {"what_this_test_can_see": seen}, "strict_pass_finds_it_when_own_jobs_fill_the_queue": 0.2},
              "5_outage": {"short_unmarked": {ir.HEADLINE: {"above": 0.03}}}}
         record_failed = {"passed": False}
@@ -645,6 +722,7 @@ def test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass(worl
     assert main["scored_dates"].startswith("2026-11-25 to 2026-12-16 (21 days")
     assert not [k for k, v in main["checks_beside_the_score"].items() if "error" in v]
     assert out["real_window_scored"] and set(main["scores"]["1.0h"]) == set(ir.PASSES)
+    assert main["scores"]["1.0h"][ir.SLOW] == {"not_measured": "is blind"}
     assert main["scores"]["3.0h"] == {"not_measured": "its own controls failed"}
     assert main["scores"]["0.5h"] == {"not_measured": "its controls did not run"}
     assert set(main["checks_beside_the_score"]) == {"known_hand_offs", "cites", "arcs", "rest", "stability", "not_a_restatement", "joint_silence"}
@@ -699,7 +777,7 @@ def test_a_controls_run_never_looks_at_how_the_real_parts_line_up(tmp_path, monk
 
     def read(sql):
         if "bus_traffic_rollup_5m" in sql:
-            return [[str(h), n] for h in range(ir.WINDOW_HOURS) for ns in rp.SHARED_SERVICES.values() for n in ns]
+            return [[str(h), n] for h in range(ir.WINDOW_HOURS) for ns in (*rp.SHARED_SERVICES.values(), *rp.PART_WRITERS.values()) for n in ns]
         if "floor(" in sql:
             return [[str(h), "5"] for h in range(ir.WINDOW_HOURS)]
         if "FROM retro_sitting" in sql:

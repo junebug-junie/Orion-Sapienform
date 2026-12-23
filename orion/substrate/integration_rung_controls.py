@@ -1,4 +1,4 @@
-"""The six controls for the integration test. They run before any real score, and one failure stops it.
+"""The controls for the integration test. They run before any real score, and one failure stops it.
 
 Spec: docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md (rev 7), "Controls, run first".
 
@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
+from itertools import combinations
 from typing import Callable, Mapping, Sequence
 
 import numpy as np
@@ -39,6 +40,10 @@ SHORT_OUTAGES = 14
 CORE = ("1_raw", "2_copies", ir.HEADLINE, ir.STRICT)
 SHARED = ("2_copies", ir.HEADLINE, ir.STRICT)
 LINKED = CORE + ("juniper_only", "queue_only", ir.SLOW)
+# Without these a grain has no result to give. The other passes can be "not measured" on their own.
+MUST_SEE = ("1_raw", "2_copies", ir.HEADLINE)
+# The parts whose writers (orion-mind, orion-thought) were silent on the bus in the same hours, four times.
+SILENT_TOGETHER = ("prime", "imagining")
 CHANGES = ("weekend", "level_change")
 CHANGE_SIZES = (0.5, 0.8)
 
@@ -140,6 +145,7 @@ class World:
     waited_ms: np.ndarray
     wait_owner: np.ndarray  # part name, or "everything else"
     can_fall_silent: tuple[bool, ...] | None = None  # a part that wrote in every hour had no outage; None: any can
+    sight_limit: float | None = None  # the strongest link a pass may need and still count; None: this world's drive_limit
 
     def queue(self, mine: bool) -> tuple[np.ndarray, np.ndarray]:
         use = np.ones(len(self.waits), dtype=bool) if mine else ~np.isin(self.wait_owner, self.names)
@@ -147,6 +153,7 @@ class World:
 
 
 HOWS = ("same_hour", "two_hours_later", "over_twelve_hours", "one_after_another", "hours_apart")
+PAIR_HOWS = ("same_hour", "one_after_another")  # control 8: the cause reaches two parts only, together or an hour apart
 
 
 def response(times: np.ndarray, grid: ir.Grid, how: str, n: int, weights: np.ndarray | None = None) -> np.ndarray:
@@ -209,12 +216,20 @@ def one_run(world: World, spec: tuple, seed: int, n_null: int = ir.N_NULL) -> di
         down = _outages(g, rng)
         counts[down] = 0
         missing = np.repeat(down[:, None], len(names), axis=1) if kind == "outage" else None
-    elif kind == "outage_short":
+    elif kind == "pair":
+        a, b, cause, how, size = arg
+        at, ms = (world.turns, None) if cause == "juniper" else world.queue(mine=False)
+        two = response(at, g, how, 2) if ms is None else (response(at, g, how, 2) + response(at, g, how, 2, ms)) / 2
+        drive = np.zeros((g.n, len(names)))
+        drive[:, [names.index(a), names.index(b)]] = size * two
+        counts = simulate(world.models, g, rng, drive=drive)
+    elif kind in ("outage_short", "outage_some"):
         counts = simulate(world.models, g, rng)
         down = np.zeros(g.n, dtype=bool)
         for a in rng.integers(0, g.n, SHORT_OUTAGES):
             down[a:a + int(rng.integers(1, 3) / min(g.hours, 1.0))] = True
-        counts[np.ix_(down, np.ones(len(names), bool) if world.can_fall_silent is None else np.array(world.can_fall_silent))] = 0
+        quiet = _silenceable(world) if kind == "outage_short" else arg
+        counts[np.ix_(down, np.isin(names, quiet))] = 0
     else:
         raise ValueError(kind)
     if kind == "one_system_own_queue":
@@ -224,6 +239,11 @@ def one_run(world: World, spec: tuple, seed: int, n_null: int = ir.N_NULL) -> di
         rows = with_copies(to_rows(counts, names, g, rng), names, g, rng, keep_ids=kind == "copies")
     scores = ir.run_passes(rows, names, g, causes, missing=missing, n_null=n_null, seed=seed, passes=passes)
     return {k: (s.above, s.size) for k, s in scores.items()}
+
+
+def _silenceable(world: World) -> tuple[str, ...]:
+    can = world.can_fall_silent or (True,) * len(world.names)
+    return tuple(n for n, c in zip(world.names, can) if c)
 
 
 def hash_text(s: str) -> int:
@@ -272,10 +292,15 @@ def run_controls(world: World, run: Runner, *, runs: int = RUNS) -> dict:
     specs += [("copies", None, ("1_raw", "2_copies")), ("copies_no_ids", None, ("1_raw", "2_copies"))]
     specs += [(k, (h, d), SHARED) for k in ("juniper", "queue_others", "queue_all") for h in HOWS for d in DRIVES]
     specs += [("outage", None, CORE), ("outage_unmarked", None, CORE), ("outage_short", None, CORE)]
+    quiet = [(n,) for n in _silenceable(world)] + ([SILENT_TOGETHER] if set(SILENT_TOGETHER) <= set(_silenceable(world)) else [])
+    specs += [("outage_some", q, CORE) for q in quiet]
+    limit = drive_limit(world.models)
+    specs += [("pair", (a, b, cause, how, limit), SHARED) for a, b in combinations(world.names, 2)
+              for cause in ("juniper", "queue_others") for how in PAIR_HOWS]
     specs += [(k, s, CORE + (ir.SLOW,)) for k in CHANGES for s in CHANGE_SIZES]
     flat = run([(spec, seed) for spec in specs for seed in range(runs)])
     chunks = {(spec[0], spec[1]): flat[i * runs:(i + 1) * runs] for i, spec in enumerate(specs)}
-    out = judge({k: _rates(v) for k, v in chunks.items()}, runs, drive_limit(world.models))
+    out = judge({k: _rates(v) for k, v in chunks.items()}, runs, limit, world.sight_limit)
     out["2_one_system"]["link_worded_as_a_shared_cause"] = {str(s): _put_down_to_a_cause(chunks["one_system", s]) for s in STRENGTHS}
     return out
 
@@ -291,7 +316,10 @@ def drive_limit(models: Sequence[PartModel]) -> float:
     return next((d for d in DRIVES if d >= second), DRIVES[-1])
 
 
-def judge(res: Mapping[tuple, dict], runs: int, limit: float) -> dict:
+def judge(res: Mapping[tuple, dict], runs: int, limit: float, sight: float | None = None) -> dict:
+    """``limit``: leaks count up to this driver, so a higher one is stricter. ``sight``: a pass that needs a stronger
+    link than this to see anything is not measured, so a higher one is looser."""
+    sight = limit if sight is None else sight
     fails: list[str] = []
 
     def loud(rates: Mapping[str, dict], which: Sequence[str]) -> list[str]:
@@ -302,7 +330,7 @@ def judge(res: Mapping[tuple, dict], runs: int, limit: float) -> dict:
         fails.extend(f"{name}: {w}" for w in loud(rates, which))
 
     out: dict = {"runs_each": runs, "max_false": MAX_FALSE, "min_seen": MIN_SEEN, "min_tested": MIN_TESTED,
-                 "strongest_driver_the_parts_leave_room_for": limit}
+                 "strongest_driver_the_parts_leave_room_for": limit, "a_pass_must_see_a_link_of": sight}
     out["1_independent"] = res["independent", None]
     quiet("1 independent", res["independent", None], LINKED)
 
@@ -320,6 +348,13 @@ def judge(res: Mapping[tuple, dict], runs: int, limit: float) -> dict:
     one["strict_pass_finds_it_when_own_jobs_fill_the_queue"] = (
         res["one_system_own_queue", at["strength"]][ir.STRICT]["above"] if at else None)
     out["2_one_system"] = one
+    seen = one["one_system"]["what_this_test_can_see"]
+    out["passes_not_measured"] = {
+        p: "sees no link at any strength tried" if v is None else
+        f"needs a link of strength {v['strength']}, and the parts leave room for {sight}"
+        for p, v in seen.items() if v is None or v["strength"] > sight}
+    fails += [f"2 one system: {p} {out['passes_not_measured'][p]}" for p in MUST_SEE
+              if p in out["passes_not_measured"] and seen[p] is not None]
 
     c = res["copies", None]
     out["3_copies"] = {"with_ids": c, "ids_missing": res["copies_no_ids", None]}
@@ -349,16 +384,30 @@ def judge(res: Mapping[tuple, dict], runs: int, limit: float) -> dict:
         if not tested:
             fails.append(f"{label[0]} {kind}: not tested, the cause never shows in any version")
     out["5_outage"] = {"marked": res["outage", None], "unmarked": res["outage_unmarked", None],
-                       "short_unmarked": res["outage_short", None]}
+                       "short_unmarked": res["outage_short", None],
+                       "short_unmarked_some_parts": {"+".join(a): v for (k, a), v in res.items() if k == "outage_some"}}
+    out["8_pairs"] = {f"{a[0]}+{a[1]}:{a[2]}:{a[3]}": v for (k, a), v in res.items() if k == "pair"}
+    for k, v in out["8_pairs"].items():
+        quiet(f"8 pair {k}", v, (ir.HEADLINE, ir.STRICT))
     quiet("5 outage", res["outage", None], CORE)
     # Not a gate: pass 3 does not claim to stop these. The rates travel with the result.
     out["7_slow_changes"] = {f"{k}:{s}": res[k, s] for k in CHANGES for s in CHANGE_SIZES if (k, s) in res}
-    judged = [(rates[p]["above"], f"{k} at {d}, {p}") for label in ("4_juniper", "6_queue") for k, v in out[label].items()
-              for d, rates in v["by_drive"].items() if float(d) <= v["judged_up_to"]
-              for p in ((ir.STRICT,) if k.startswith("queue_all") else (ir.HEADLINE, ir.STRICT))]
-    out["worst_judged_leak"] = dict(zip(("above", "where"), max(judged)))
+    def worst(top: float | None) -> dict:
+        got = [(rates[p]["above"], f"{k} at {d}, {p}") for label in ("4_juniper", "6_queue") for k, v in out[label].items()
+               for d, rates in v["by_drive"].items() if float(d) <= (v["judged_up_to"] if top is None else top)
+               for p in ((ir.STRICT,) if k.startswith("queue_all") else (ir.HEADLINE, ir.STRICT))]
+        return dict(zip(("above", "where"), max(got)))
+
+    out["worst_judged_leak"] = worst(None)
+    out["worst_leak_up_to_the_main_limit"] = worst(sight)  # the same drivers in both versions, to read side by side
     out["failures"], out["passed"] = fails, not fails
     return out
+
+
+def outage_reads(controls: Mapping) -> float:
+    """The worst rate at which short unmarked outages read as a link: all parts at once, one part, or two."""
+    o = controls["5_outage"]
+    return max(v[ir.HEADLINE]["above"] for v in (o["short_unmarked"], *o.get("short_unmarked_some_parts", {}).values()))
 
 
 def detectable_text(controls: Mapping) -> str:

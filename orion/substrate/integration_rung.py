@@ -43,7 +43,10 @@ DEPARTURES = (
     "a pass that also takes out weekends and slow drift is printed, and named in the sentence when the link goes with it",
     "controls 4 and 6 have two more versions, parts answering one after another and hours apart; control 7 is new (weekend, level change)",
     "an hour in which one of five shared services left no trace on the bus is marked missing",
-    "control 5 also has short unmarked outages, as long as that record leaves room for, and the sentence carries their rate",
+    "so is an hour in which a part's own writer left none, where that writer leaves one in at least 95% of hours",
+    "control 5 also has short unmarked outages, as long as that record leaves room for, of all parts, one part and two, and the sentence carries the worst rate",
+    "control 8 is new: a shared cause that reaches two parts only",
+    "a pass that cannot see a link of the size the parts leave room for is not measured, and is not scored",
     "the real score is compared with every whole-day arrangement, not a sample of 200",
 )
 WINDOW_START = "2026-11-25T00:00:00+00:00"
@@ -617,6 +620,8 @@ def cause_of_loss(scores: Mapping[str, Score]) -> str:
     """What took the link away, read from the passes that take out one thing at a time."""
     if not scores["2_copies"].above:
         return "jobs written down twice"
+    if "juniper_only" not in scores or "queue_only" not in scores:
+        return "a shared cause (which one was not measured)"
     j, q = not scores["juniper_only"].above, not scores["queue_only"].above
     if j and q:
         return "either Juniper's turns or other jobs on the GPU queue"
@@ -633,16 +638,17 @@ def sentence(
     noticing: str = "", second: str = "",
 ) -> dict:
     """The one sentence the spec's table allows, chosen by code, with everything that must travel with it.
+    A pass missing from ``scores`` was not measured, because its own controls showed it is blind.
 
     ``strict_finds``: how often 3b still finds a planted link of the detectable strength when the parts' own
     jobs fill the queue (control 2). ``outage_reads``: how often short unmarked outages read as a link (control 5).
     ``second``: set for the version with outreach only, and says why it is not the main result."""
     if refused or not scores:
         return {"verdict": "could_not_measure", "sentence": "Could not measure.", "why": refused or "nothing was scored"}
-    a, b, raw = scores[HEADLINE], scores[STRICT], scores["1_raw"]
+    a, b, raw = scores[HEADLINE], scores.get(STRICT), scores["1_raw"]
     names = ", ".join(a.names)
-    num = lambda s: f"{s.size:.4f} bits per step at the weakest cut ({s.label()}), P(real) {s.p_real:.3f}"  # noqa: E731
-    if a.above and b.above:
+    num = lambda s: "not measured" if s is None else f"{s.size:.4f} bits per step at the weakest cut ({s.label()}), P(real) {s.p_real:.3f}"  # noqa: E731
+    if a.above and b is not None and b.above:
         verdict = "above"
         text = (f"These organs ({names}) carry predictive links that shared jobs, Juniper's turns and the GPU queue do not "
                 f"explain: {num(a)}; with all waits taken out, {num(b)}.")
@@ -657,14 +663,18 @@ def sentence(
     else:
         verdict = "none_seen"
         text = f"No integration seen, down to the strength this test can detect ({detectable or 'not known'}): {num(a)}."
-    if a.above:
+    if a.above and b is not None:
         text += " When the parts' own jobs fill the queue, " + (
             "how often taking all waits out still finds a real link is not known." if strict_finds is None else
             f"taking all waits out finds a real link of that size in only {strict_finds:.0%} of simulated runs.")
+    if a.above:
         text += " Short outages nobody marked " + (
             "were not tested." if outage_reads is None else
             f"read as a link in {outage_reads:.0%} of simulated runs with no link.")
-    if a.above and SLOW in scores and not scores[SLOW].above:
+    if a.above and SLOW not in scores:
+        text += (" Taking weekends and slow drift out too was not measured, because that pass cannot see a link of the size "
+                 "these parts leave room for. A weekly rhythm or a lasting change that all of them share is not ruled out.")
+    elif a.above and not scores[SLOW].above:
         text += (" The link is not seen once weekends and slow drift are taken out too, so a weekly rhythm or a lasting "
                  "change that all of them share is not ruled out.")
     c = copies or {"shared_job_ids": 0, "rows_removed": 0}

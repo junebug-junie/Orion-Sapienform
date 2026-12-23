@@ -306,7 +306,8 @@ The hub proxies acknowledgements to `orion-notify`:
 Hub proxies receipts to `orion-notify`:
 
 - `POST /api/chat/message/{message_id}/receipt`
-- `GET /api/chat/messages?status=unread|seen`
+- `GET /api/chat/messages?status=unread|seen|open&tag=<tag>&limit=<n>`, newest first. `before` + `before_id` (the last row's
+  `created_at` and `message_id`) give the next older page. The tray loads 100 at a time and says `100+` while more remain.
 
 Presence endpoint (for notify presence checks):
 
@@ -1139,7 +1140,7 @@ Delivery — three rails, all pre-existing:
 
 **Reload caveat:** rail 2 makes the outreach durable *as data* only. Hub's
 frontend has no conversation-restore fetch at all — the only history-shaped
-endpoint, `/api/chat/messages`, has zero callers in `app.js` — so a reload does
+endpoint, `/api/chat/messages`, feeds only the notification tray — so a reload does
 not bring the bubble back. Rail 3 (the notification list) is what a returning
 browser actually sees. Giving the UI a real restore path is separate work.
 

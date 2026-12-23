@@ -12,7 +12,10 @@ just page load:
   4. Dismiss saves a `dismissed` receipt; the badge hides at zero.
   5. After a reload, dismissed messages stay gone even though Hub's in-memory
      cache still holds their live in-app events.
-  6. Reply on a daydream message draws its picture from the reverie route, and a
+  6. With more open messages than one page, the badge says "100+", "Show older" reaches the
+     rest once each, and an older open message that is still in Hub's cache is not hidden. A failed
+     page says so and can be tried again. A server that ignores the cursor cannot loop the tray.
+  7. Reply on a daydream message draws its picture from the reverie route, and a
      click opens it full size.
 
 Run (needs the `playwright` Python package and a Chromium for it):
@@ -30,6 +33,7 @@ import json
 import mimetypes
 import sys
 from pathlib import Path
+from urllib.parse import parse_qsl
 
 HUB = Path(__file__).resolve().parents[1]
 
@@ -83,6 +87,24 @@ NOTIFICATIONS = [
 ]
 
 
+# 150 more open messages, newest first; each pair shares one created_at.
+MANY = [
+    {"message_id": f"many-{999 - i}", "session_id": SESSION, "correlation_id": f"many-corr-{i}",
+     "title": "Orion reached out", "preview_text": f"Open message {i}", "full_text": f"Open message {i}",
+     "created_at": f"2026-10-{20 - i // 48:02d}T{23 - (i // 2) % 24:02d}:30:00.123456",
+     "tags": ["endogenous_outreach"], "status": "seen"}
+    for i in range(150)
+]
+
+
+def message_page(rows: list, query: dict) -> list:
+    """The cursor as orion-sql-writer reads it."""
+    before, before_id = query.get("before"), query.get("before_id", "")
+    if before:
+        rows = [m for m in rows if (m["created_at"], m["message_id"]) < (before, before_id)]
+    return rows[:int(query.get("limit", 50))]
+
+
 def render_index() -> str:
     html = (HUB / "templates" / "index.html").read_text(encoding="utf-8")
     subs = {
@@ -108,6 +130,7 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
     receipts: list = []
     failures: list = []
     index_html = render_index()
+    many = {"on": False, "fail_older": False, "ignore_cursor": False}
 
     def check(cond: bool, label: str) -> None:
         print(("PASS " if cond else "FAIL ") + label)
@@ -131,10 +154,18 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
                 return route.fulfill(status=200, body=file.read_bytes(), content_type=ctype)
             return route.fulfill(status=404, body="")
         if path_only == "/api/notifications":
-            return route.fulfill(status=200, body=json.dumps(NOTIFICATIONS), content_type="application/json")
+            # Hub's cache still holds the live event of one message that sits on page two.
+            old = {**MANY[120], "event_kind": "orion.chat.message", "notification_type": "endogenous_outreach"}
+            return route.fulfill(status=200, body=json.dumps(NOTIFICATIONS + ([old] if many["on"] else [])),
+                                 content_type="application/json")
         if path_only == "/api/chat/messages":
-            open_rows = [m for m in MESSAGES if m["message_id"] not in {r["id"] for r in receipts if r["type"] == "dismissed"}]
-            return route.fulfill(status=200, body=json.dumps(open_rows), content_type="application/json")
+            query = dict(parse_qsl(path.partition("?")[2]))
+            if many["fail_older"] and "before" in query:
+                return route.fulfill(status=502, body="{}", content_type="application/json")
+            if many["ignore_cursor"]:
+                query.pop("before", None)
+            open_rows = [m for m in MESSAGES + (MANY if many["on"] else []) if m["message_id"] not in {r["id"] for r in receipts if r["type"] == "dismissed"}]
+            return route.fulfill(status=200, body=json.dumps(message_page(open_rows, query)), content_type="application/json")
         if path_only.startswith("/api/chat/message/") and path_only.endswith("/receipt"):
             body = json.loads(request.post_data or "{}")
             receipts.append({"id": path_only.split("/")[4], "type": body.get("receipt_type"), "session": body.get("session_id")})
@@ -219,6 +250,38 @@ def run(screenshot: str | None, chat_screenshot: str | None = None) -> int:
         check(page.locator("#notificationList .om-orion-msg").count() == 0,
               "after reload, dismissed messages stay gone")
         check(not page.locator("#orionMessagesBadge").is_visible(), "after reload, badge still hidden")
+
+        # More open messages than one page holds.
+        def reload_many() -> None:
+            page.reload()
+            page.wait_for_selector("#notificationList .om-orion-older", timeout=20000)
+
+        def shown_ids() -> list:
+            return page.eval_on_selector_all("#notificationList .om-orion-msg", "els => els.map(e => e.dataset.messageId)")
+
+        many["on"] = True
+        reload_many()
+        badge = page.locator("#orionMessagesBadge")
+        check(badge.inner_text().strip() == "Orion 101+", f"a full page is not the whole count ({badge.inner_text()!r})")
+        check(MANY[120]["message_id"] in shown_ids(), "an older open message in Hub's cache is not hidden")
+        many["fail_older"] = True
+        page.locator("#notificationList .om-orion-older").click()
+        page.wait_for_function("() => (document.querySelector('.om-orion-older') || {}).textContent"
+                               " === 'Could not load older messages from Orion. Try again'", timeout=5000)
+        check(badge.inner_text().strip() == "Orion 101+" and page.locator(".om-orion-older").is_enabled(),
+              "a failed page keeps the list and can be tried again")
+        many["fail_older"] = False
+        page.locator("#notificationList .om-orion-older").click()
+        page.wait_for_function("() => !document.querySelector('#notificationList .om-orion-older')", timeout=5000)
+        check(shown_ids() == [m["message_id"] for m in MANY], "Show older reached every open message once, in order")
+        check(badge.inner_text().strip() == "Orion 150", "the badge drops the + at the true count")
+        many["ignore_cursor"] = True
+        reload_many()
+        page.locator("#notificationList .om-orion-older").click()
+        page.wait_for_selector("#notificationList .om-orion-older-stuck", timeout=5000)
+        check(badge.inner_text().strip() == "Orion 101+" and page.locator("#notificationList .om-orion-older").count() == 0,
+              "a server that ignores the cursor stops the paging and keeps the +")
+        many.update(on=False, ignore_cursor=False)
 
         # The live path: the frame Hub pushes when Orion speaks first, with no reload and no tray.
         check(page.locator("#conversation .om-orion-picture").count() == 0, "no picture in the chat before the live message")

@@ -1,8 +1,8 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException
-from sqlalchemy import or_
+from sqlalchemy import and_, or_
 
 from app.db import get_session, remove_session
 from app.models.notify_models import (
@@ -209,13 +209,37 @@ def _not_dismissed_clauses(db):
     ]
 
 
+def _older_than(before: datetime, before_id: Optional[str]):
+    """Rows after the cursor row in (created_at, message_id) order, newest first.
+
+    Two messages can share one created_at. With `before_id` the message id breaks
+    the tie, so a page boundary between them loses neither. Without it, rows at
+    exactly `before` are left out.
+    """
+    if before.tzinfo is not None:  # the column is naive UTC
+        before = before.astimezone(timezone.utc).replace(tzinfo=None)
+    older = NotificationRequestDB.created_at < before
+    if not before_id:
+        return older
+    return or_(
+        older,
+        and_(NotificationRequestDB.created_at == before, NotificationRequestDB.message_id < before_id),
+    )
+
+
 @router.get("/chat/messages")
 async def list_chat_messages(
     limit: int = 50,
     status: Optional[str] = None,
     session_id: Optional[str] = None,
     tag: Optional[str] = None,
+    before: Optional[datetime] = None,
+    before_id: Optional[str] = None,
 ):
+    """Newest first. For the next (older) page, send the last row's created_at as
+    `before` and its message_id as `before_id`."""
+    if before_id and before is None:
+        raise HTTPException(status_code=422, detail="before_id_needs_before")
     db = get_session()
     try:
         query = db.query(NotificationRequestDB).filter(NotificationRequestDB.message_id.isnot(None))
@@ -226,6 +250,9 @@ async def list_chat_messages(
         if tag:
             # tags is a JSONB array; @> keeps rows whose array holds this tag.
             query = query.filter(NotificationRequestDB.tags.contains([tag]))
+
+        if before is not None:
+            query = query.filter(_older_than(before, before_id))
 
         if status == "open":
             query = query.filter(*_not_dismissed_clauses(db))
@@ -251,7 +278,11 @@ async def list_chat_messages(
                 )
             )
 
-        rows = query.order_by(NotificationRequestDB.created_at.desc()).limit(limit).all()
+        rows = (
+            query.order_by(NotificationRequestDB.created_at.desc(), NotificationRequestDB.message_id.desc())
+            .limit(limit)
+            .all()
+        )
 
         if not rows:
             return []

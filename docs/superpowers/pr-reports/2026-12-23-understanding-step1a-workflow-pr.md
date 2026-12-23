@@ -1,0 +1,223 @@
+## Why this exists
+
+Between chat turns, Orion has no lasting picture of what recent events mean for the things they care about. They have one short paragraph that every thought replaces, and nothing in it points back to a real event. The first PR built the rules for such a picture. This one builds the part that keeps it: after Juniper writes, a run reads what is new, writes a few claims that each name the stored events they rest on, and a second model checks them. It is a shadow: nothing of Orion's reads the picture yet.
+
+## The broader arc
+
+Understanding is one of the faculties in the Whole-Mind design (`docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md`), part of the epic for Orion's lasting presence (issue #5159). That arc wants a mind that keeps going between turns. This is Step 1a: build the picture in shadow, grade it for 14 days, and only then decide whether Prime may read it (Step 1b). The design is `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`; its "Found while building" sections win over the rest.
+
+## What came before
+
+- PR #5641 merged the Step 1a design and split the build in two. This is the second half.
+- PR #5732 merged the first half: which events may be evidence, the check of every citation, the prompt and its benchmark. This PR runs them.
+- PR #5642 makes a saved run leave a trace when it resumes after a restart. The restart proof of this workflow uses it.
+- PR #5778 applies a service's database rights with the pull. This PR's rights arrive that way.
+
+## Related tickets
+
+- The epic for Orion's lasting presence between thoughts, which this belongs to. It stays open: issue #5159.
+- The live build must show what the picture loses, and let Orion check it. This PR builds that; the ticket stays open until it is seen live: issue #5743.
+- Someone had to check live that Mind keeps its claims, before this prompt could be tried on a model. That is done and the ticket is closed: issue #5281.
+- Saved runs that resumed after a restart left no trace. It is closed; the restart proof here relies on the fix: issue #5335.
+- Explorer findings say only ids, so they cannot be evidence yet: issue #5744.
+- The results of Orion's own acts join the evidence in Step 1b: issue #5658.
+
+## What this changes
+
+After the deploy:
+
+- A run starts for Juniper's newest message once it is a minute old, or once per 6 hours when she is away and something won Orion's attention. At most 6 an hour and 40 a day.
+- Each run stores one version of the picture, or one row that says why there is none.
+- A second model checks each version against its own evidence and against wrong events. A judge that says yes to wrong events has its grades thrown out.
+- Juniper and Orion can read the picture, its grades and its losses: three pages under `/understanding/` on orion-durable-runs, and five tables. Orion's read right is one grant file, applied after the merge.
+- Hub gets a notice, in the app only, when the picture stops, when one run loses most of it, when a kind of event loses its words, or when the check itself keeps failing.
+
+## What this does not do
+
+- **Nothing of Orion's reads the picture.** Prime, Intent, chat and the attention winner test are not touched. No event and no act is written.
+- It does not show that the claims are good. The 14 days of grades are for that.
+- Nothing is deployed, and no run has ever started on the live system.
+- It adds no words for events that have none yet (issue #5744, issue #5658).
+
+## Summary
+
+- `mind.understanding`, a durable run: gather, ask the model, check and store, ask for a grade, finish. It stores exactly one row set, also after a restart.
+- Its poller, grader and health check: three loops in orion-durable-runs behind `UNDERSTANDING_SHADOW_ENABLED`.
+- Five append-only tables, the service's rights on them, and Orion's read grant.
+- A route and class of its own for the grader, `understanding_judge`.
+- Prompt changes from two model runs on 40 stored turns.
+- The shadow's GPU waits stay out of what Orion reads about being made to wait.
+
+## Questions for Orion and Juniper
+
+1. **For Orion: this narrows a rule you set.** You decided on 2026-12-23 that a drop needs a reason: contradicted, resolved or superseded. The model may no longer say "superseded". It used that word for claims that were still true, only because newer events were about something else: 22 of 33 drops. A claim that replaces another still removes the old one, and code writes "superseded" for that. Recommendation: keep it.
+2. **For both: the picture grows past 8 claims.** The prompt asks for at most 8; in the benchmark 11 of 22 pictures were larger, 12 at most. Code does not cut it. Recommendation: leave it for the 14 days, because a cut in code would drop true claims.
+3. **For both: many claims rest on one event.** The rule against repeating an event catches only near copies. Recommendation: read the first 14 days before a stricter rule.
+4. **For Juniper: the grader runs at `system` priority on gpu1,** so it can interrupt work that only borrows that card. At `background` it would never get a turn. It makes at most 40 calls a day of about 22 seconds. Recommendation: accept.
+5. **For Juniper: the switch ships on.** The design said off. New switches ship on in this repo. Recommendation: on.
+
+## Outcome moved
+
+None live yet. After the deploy, `GET /understanding/health` shows runs, versions, losses and grades, which are the figures the 14-day review needs.
+
+## Current architecture
+
+`PrimeStateV1.last_reading` is 600 characters of prose, replaced on every thought, with no links to events. `orion/understanding/` holds the rules since PR #5732, and no service uses it.
+
+## Architecture touched
+
+- orion-durable-runs: the workflow, three loops, three routes, five tables.
+- orion-gpu-pool and orion-llm-gateway: the new class and route.
+- orion-cortex-exec: two verbs, their token budget, and one filter in the metacog cue.
+- orion-sql-writer, orion-hub, orion-actions, orion-cortex-orch: they must know the new workflow name before the first run, and need no code change.
+
+## Files changed
+
+- `services/orion-durable-runs/app/understanding_{graph,poll,grade,health,store,shadow}.py`: the run, the three loops, the reads and the one write, the routes
+- `services/orion-durable-runs/app/{runner,admission_runtime,main,settings,run_acts}.py`: wiring
+- `orion/understanding/{grader,record,sql,prompt,verify}.py`: the grader's rules, the stored records, the prompt changes
+- `orion/schemas/{understanding,durable_run,registry}.py`: the run's brief and the workflow name
+- `orion/cognition/{verbs,prompts}/`: `mind_understanding_v1`, `understanding_grade_v1`
+- `config/gpu_pool.yaml`, `orion/llm/routes.py`: class and route `understanding_judge`
+- `orion/gpu_pool/priority_ceiling.py`, `temporal_self_sources.py`, `admission_cue.py`: the shadow's GPU waits are left out
+- `services/orion-sql-db/manual_migration_understanding_v1.sql`, `config/integration/postgres_table_writers.yaml`, two files in `scripts/sql/`: tables and rights
+- `config/integration/organs.yaml`, `config/physiology/families.yaml`: the organ and its family
+- README, the design's second "Found while building" section, tests, two CI path filters
+
+## Schema / bus / API changes
+
+- Added: workflow `mind.understanding` with `UnderstandingRunBriefV1`; five `understanding_*` tables; `GET /understanding/latest`, `/understanding/health`, `/understanding/grades/{version_id}`; route and class `understanding_judge`.
+- Removed: `superseded` as a reason the model may give for a drop.
+- Renamed: none.
+- Behavior changed: the metacog cue and the `gpu_wait` events leave out this workflow's waits. No other run's waits change.
+- Compatibility notes: strict consumers refuse an unknown workflow name, so they go first (see "Restart required").
+
+## Env/config changes
+
+- Added keys: `UNDERSTANDING_SHADOW_ENABLED=true` (orion-durable-runs).
+- Removed or renamed keys: none.
+- `.env_example` updated: yes, with the compose entry and the settings default.
+- Local `.env`: the prefix `UNDERSTANDING_` is in the sync script's list, and the env check passes at every commit. The code default is also `true`.
+- Skipped keys requiring operator action: none.
+
+## Tests run
+
+2026-12-23, on the final code, with a throwaway Postgres 15:
+
+```text
+services/orion-durable-runs: pytest tests                                       1956 passed, 3 skipped
+orion/understanding + priority ceiling + benchmark test                          475 passed
+orion/understanding orion/gpu_pool orion/llm orion/schemas                      1286 passed (one commit earlier)
+services/orion-cortex-exec: test_admission_cue, test_router_final_text_assembly   69 passed (one commit earlier)
+every step of orion-static-gates.yml except the Hub JavaScript tests               0 failed (run while the last commit was being written)
+```
+
+The run tests use the real runtime, checkpoints, GPU pool and tables. Only the model and Prime's saved state are faked. One of them kills the process in the middle of a run and resumes it.
+
+## Evals run
+
+```text
+scripts/analysis/benchmark_understanding_prompt.py --turns 40   (the live 9B model, 2026-12-23; stored turns, nothing written)
+22 versions, 17 nothing_changed, 1 no_valid_claims, 0 errors
+model time: median 3.9 s, p95 8.7 s, max 25.8 s
+35 of 49 new claims stored, 0 duplicates; refused: 7 only repeated an event, 3 unknown concern, 4 unknown event
+17 drops; picture size median 8, max 12
+one run lost most of a picture: 4 of 5 claims, as "resolved" when most were not
+```
+
+Not measured again after that run: how a claim copied twice is read, and which notes are cut from a claim. Both are parser changes with tests. The prompt is the one that was measured.
+
+The grader's own quality is UNVERIFIED: it has never judged a live version.
+
+## Docker/build/smoke checks
+
+```text
+None. No image was built and nothing was started.
+```
+
+## Review findings fixed
+
+Three reviews by a subagent that ran the code. Every fix has a test.
+
+First review, 12 findings (63a0125225, 5a408de85a). The main ones:
+
+- Finding: the shadow's GPU waits would show up in Orion's now.
+  - Fix: they are left out.
+  - Evidence: `test_a_wait_of_the_shadow_is_no_gpu_wait_of_orions`.
+- Finding: a message whose tries were used up blocked every away run.
+  - Fix: it counts as read.
+  - Evidence: `test_understanding_poll_postgres.py`.
+- Finding: the grader asked a failing judge without end.
+  - Fix: 3 answers per version, 40 a day.
+  - Evidence: `test_a_judge_that_keeps_answering_badly_is_left_alone`.
+
+Second review, 7 findings (4ba2279251):
+
+- Finding: the same waits still reached the metacog cue by another road.
+  - Fix: one shared filter for both readers.
+  - Evidence: the cue's test, and its query run on a real Postgres.
+- Finding: a Redis outage made the grader give up on a version.
+  - Fix: what fails before the judge is asked costs no try.
+  - Evidence: `test_an_outage_before_the_judge_is_asked_costs_no_try`.
+- Finding: health said "emptied" while claims still stood, and that hid a stop.
+  - Fix: only when every claim that was left ended.
+  - Evidence: `test_the_oldest_unanswered_message_makes_it_dark_however_new_the_newest_is`.
+- Finding: a false "stopped" notice when Prime came back after hours off.
+  - Fix: a first run gets its chance.
+  - Evidence: `test_prime_back_after_hours_off_is_not_dark_before_a_run_had_its_chance`.
+- Finding: a copied note stayed in a claim, a claim copied twice was stored twice, and an away run's window could end too late.
+  - Fix: all three.
+  - Evidence: `test_every_line_of_the_picture_copied_back_is_its_claim` and others.
+
+Third review, of those fixes, 4 findings (1ee83afe64):
+
+- Finding: an invented link in one copy of a claim cost the other copy its real link.
+  - Fix: it is refused alone.
+  - Evidence: `test_an_invented_link_in_one_copy_does_not_cost_the_other_copy_its_link`.
+- Finding: another claim could take over a copied claim's identity.
+  - Fix: the copy keeps its place.
+  - Evidence: `test_a_copy_with_a_new_link_keeps_its_place_before_a_claim_that_replaces_it`.
+- Finding: "P40 GPUs are ..." lost its first word.
+  - Fix: only a handle that was shown is cut.
+  - Evidence: `test_only_a_shown_handle_is_cut_from_the_front`.
+- Finding: a run from before Prime went off still caused the false notice.
+  - Fix: only runs since Prime came back count.
+  - Evidence: the Prime test above.
+
+The fixes in 1ee83afe64 have not been reviewed again.
+
+## Restart required
+
+Nothing is approved yet: the merge and the deploy are Juniper's. Her pull on the primary checkout applies the migration and the service's rights, then rebuilds. The order matters, because the first run must meet consumers that know its name:
+
+```text
+orion-sql-writer, orion-hub, orion-actions, orion-cortex-orch, orion-cortex-exec, orion-gpu-pool, orion-llm-gateway, then orion-durable-runs
+```
+
+By hand after the merge, Orion's read right:
+
+```bash
+python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-23_grant_orion_readonly_understanding.sql
+```
+
+Rollback: `UNDERSTANDING_SHADOW_ENABLED=false` and restart orion-durable-runs. The rows stay.
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: the 9B model may write claims that sound right and are not. Nobody but the grader looks at first, and the grader is untested live.
+- Mitigation: nothing reads the picture. The grader is itself checked with wrong events, and the review waits for 14 days of figures.
+
+- Severity: low
+- Concern: two roads in the run have no test of their own: a GPU seat that is lost, and one that is recalled.
+- Mitigation: a failed run stores nothing and is tried again, up to 3 times.
+
+- Severity: low
+- Concern: the merge also gives orion-durable-runs the right to read `journal_entries`. Without it, no reading of Orion's can be evidence.
+- Mitigation: read only, and named here so that the merge is a knowing yes.
+
+## PR link
+
+PRLINK
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

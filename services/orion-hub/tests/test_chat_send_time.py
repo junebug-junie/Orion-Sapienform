@@ -160,3 +160,49 @@ def test_the_older_http_lane_saves_the_time_the_request_came_in(monkeypatch):
     request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={})
     asyncio.run(api.api_chat(request, {"mode": "brain", "messages": [{"role": "user", "content": "hey"}]}, "s", None))
     assert start <= _user_time(published) < start + timedelta(seconds=_SLOW_SEC)
+
+
+@pytest.mark.usefixtures("pre_turn_appraisal_off")
+def test_the_http_unified_lane_passes_the_time_the_request_came_in(monkeypatch):
+    # app.js posts here when the socket is down, and a reply to a curiosity note comes this way too. The history
+    # reads before the turn are slow here, so the turn's own start would be too late.
+    import scripts.api_routes as api
+    import scripts.main as hub_main
+    from orion.hub import turn_orchestrator
+
+    monkeypatch.setattr(api.settings, "ORION_UNIFIED_TURN_ENABLED", True, raising=False)
+    monkeypatch.setattr(api.settings, "ORION_HARNESS_GOVERNOR_ENABLED", True, raising=False)
+    monkeypatch.setattr(hub_main, "bus", MagicMock(enabled=True, publish=AsyncMock()))
+    monkeypatch.setattr(hub_main, "cortex_client", object())
+    for name in ("harness_step_relay", "rpc_bus", "tts_client"):
+        monkeypatch.setattr(hub_main, name, None, raising=False)
+
+    async def _slow(*_a, user_messages, **_k):
+        await asyncio.sleep(_SLOW_SEC)
+        return user_messages
+
+    async def _slow_session(*_a, **_k):
+        await asyncio.sleep(_SLOW_SEC)
+        return "s"
+
+    monkeypatch.setattr(api, "_augment_thin_history_from_persisted", _slow)
+    monkeypatch.setattr(api, "ensure_session", _slow_session)
+    turn = AsyncMock(return_value=[{"type": "final", "correlation_id": _CORR, "llm_response": "hi", "finalize_ran": True}])
+    monkeypatch.setattr(turn_orchestrator, "execute_unified_turn", turn)
+    payload = {"mode": "orion", "messages": [{"role": "user", "content": "hey"}]}
+    request = SimpleNamespace(client=SimpleNamespace(host="127.0.0.1"), headers={})
+
+    start = datetime.now(timezone.utc)
+    asyncio.run(api.api_chat(request, payload, "s", None))
+    asyncio.run(api.handle_chat_request(object(), payload, "s", no_write=True))    # the curiosity reply's way in
+    first, second = (datetime.fromisoformat(c.kwargs["user_sent_at"]) for c in turn.await_args_list)
+    assert start <= first < start + timedelta(seconds=_SLOW_SEC)
+    assert start + timedelta(seconds=2 * _SLOW_SEC) <= second < datetime.now(timezone.utc) - timedelta(seconds=_SLOW_SEC * 0.9)
+
+
+@pytest.mark.usefixtures("pre_turn_appraisal_off")
+@pytest.mark.parametrize("sent, warned", [(None, True), ("2026-12-23T01:02:03+00:00", False)])
+@pytest.mark.asyncio
+async def test_her_message_without_a_send_time_is_logged(caplog, sent, warned):
+    await _saved_rows(user_sent_at=sent)
+    assert ("unified_turn_send_time_missing" in caplog.text) is warned

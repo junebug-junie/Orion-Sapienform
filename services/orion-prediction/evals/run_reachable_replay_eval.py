@@ -15,6 +15,8 @@ its stored time and its turn's first step. This replays the same hours twice, on
 times, and regrades the forecasts the service really stored against both outcomes. It writes nothing. In the
 send-time arm a message is seen by a forecast only once its row was saved, which is what the live service can see.
 Both arms use the same cold hours: no message sent in the 3 h before, by the send times.
+Set --until at least 6 h back: the service settles an hour 300 min after it ends, and a reply still running has no row,
+so newer hours are missing from the stored rows and can read as silent in the replay.
 Limits: a message with no known first step keeps its stored time and counts as saved then; before the fix a
 message that waited for its lane reads as sent when its turn started.
 Exit 0 always: the verdict is a report, not a gate (cold is expected to have no skill yet).
@@ -35,12 +37,14 @@ from app import reachable as R  # noqa: E402
 from app.store import JUNIPER_MESSAGE_SQL, PostgresStore  # noqa: E402
 
 # Save this as the --send-times file: scripts/orion_sql_read.py "<SEND_TIMES_SQL>" > FILE
-# l.created_at is when the row was saved (the database's now()), before and after the fix. It is never the send time,
+# One entry per turn, at its first save: a turn that was tried again has more than one row.
+# created_at is when the row was saved (the database's now()), before and after the fix. It is never the send time,
 # so rows saved after the fix are in the file too, and their save time is what hides them from earlier forecasts.
 SEND_TIMES_SQL = (
-    "SELECT json_agg(json_build_array(l.correlation_id, l.created_at, c.t)) FROM chat_history_log l JOIN (SELECT correlation_id, "
-    "min(ts) AS t FROM cockpit_turn_sighting GROUP BY 1) c ON c.correlation_id = l.correlation_id "
-    "WHERE coalesce(l.prompt, '') <> '' AND c.t < l.created_at")
+    "SELECT json_agg(json_build_array(l.correlation_id, l.saved_at, c.t) ORDER BY l.saved_at, l.correlation_id) FROM "
+    "(SELECT correlation_id, min(created_at) AS saved_at FROM chat_history_log WHERE coalesce(prompt, '') <> '' GROUP BY 1) l "
+    "JOIN (SELECT correlation_id, min(ts) AS t FROM cockpit_turn_sighting GROUP BY 1) c ON c.correlation_id = l.correlation_id "
+    "WHERE c.t < l.saved_at")
 
 
 def send_times(msgs: list[tuple[datetime, str]], turns: dict[str, tuple[datetime, datetime]]

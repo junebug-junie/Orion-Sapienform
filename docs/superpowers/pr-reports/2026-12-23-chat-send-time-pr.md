@@ -27,7 +27,7 @@ It does not rewrite old messages or stored forecasts. Her row is still saved onl
 ## Summary
 
 - `LaneMessage.received_at` is set when the message comes off the socket and goes through `run_unified_turn(user_sent_at=...)` to the user row only.
-- A caller that passes none gets the start of the turn. The older HTTP lane passes its request time.
+- Both HTTP lanes pass their request time. A caller that passes none gets the start of the turn; when the message is Juniper's, the log says `unified_turn_send_time_missing`.
 - `SETTLE_GRACE` 10 → 300 min. An hour is settled once, and the row now lands late but dated early. At 10 min those hours would be graded silent for good. Hub lets one reply run 149 min, and a message can first wait behind another turn on its lane; 300 covers about two such replies.
 - `run_reachable_replay_eval.py --send-times` grades old and corrected times side by side, on rows saved before or after this fix.
 
@@ -85,6 +85,20 @@ The code review skill was not available to the reviewing subagent, so it reviewe
   - Fix: it matches by turn id and works on both.
   - Evidence: `test_send_time_replay_reads_a_row_saved_after_the_fix`.
 - Finding: a retried durable chat turn takes the retry's start. Not live. Filed as issue #5805.
+
+## Orion's second review
+
+- Finding: `/api/chat` in Orion mode, used when the browser's socket is down, still took the turn's start.
+  - Fix: it passes the request's time. A reply to a curiosity note goes the same way and is covered too.
+  - Evidence: `test_the_http_unified_lane_passes_the_time_the_request_came_in`.
+- Finding: a missing send time was silent.
+  - Fix: a warning in the Hub log.
+  - Evidence: `test_her_message_without_a_send_time_is_logged`.
+- Finding: the send-times query did not say which row wins when a turn has several.
+  - Fix: one entry per turn, at its first save, in a fixed order. Live over all history: 634 entries, 634 turns.
+- Checked on `chat_message` itself, before the fix: 460 of 461 user rows in 60 days are stamped within 1 second of the reply that follows. That share should fall after the deploy.
+
+Each new code path was broken on purpose (4 breaks): each one is caught.
 
 ## Restart required
 

@@ -1301,7 +1301,10 @@ async def _execute_unified_turn_body(
     user row's time; the reply row keeps the time the reply ended (issue #5797).
     None means the start of this call.
     """
-    user_sent_at = user_sent_at or datetime.now(timezone.utc).isoformat()
+    if user_sent_at is None:
+        user_sent_at = datetime.now(timezone.utc).isoformat()
+        if utterance_origin == "juniper":
+            logger.warning("unified_turn_send_time_missing corr=%s: her row gets the turn's start (issue #5797)", correlation_id)
     from scripts.settings import settings as hub_settings
 
     cfg = settings or hub_settings

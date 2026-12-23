@@ -114,18 +114,20 @@ def test_against_the_real_table() -> None:
             values = _gate().READING_VALUES_SQL
             cur.execute(values)
             assert cur.fetchone() == ("ok",)
+            prose = "I am kind to people who ask me things. " * 5
             for column, path, value in (("decision", "{check,decision}", "a whole sentence"),
                                         ("rejected_for", "{check,reasons}", ["because it said so"]),
                                         ("rejected_for", "{check,reasons}", "because it said so"),
                                         ("bears_on_prior", "{judgment,bears_on_prior}", "it troubles me"),
                                         ("cited_by_kind", "{judgment,citations}", [{"ref_kind": "my own words", "ref_id": "x"}]),
-                                        ("cited_prior_ids", "{judgment,citations}", [{"ref_kind": "self_prior", "ref_id": "I am kind"}]),
-                                        ("strained_prior_id", "{judgment,strained_prior_id}", "I am kind")):
+                                        ("cited_prior_ids", "{judgment,citations}", [{"ref_kind": "self_prior", "ref_id": prose}]),
+                                        ("strained_prior_id", "{judgment,strained_prior_id}", prose),
+                                        (None, "{judgment,citations}", [{"ref_kind": "self_prior", "ref_id": "self:quiet hours"}])):
                 cur.execute("SAVEPOINT words")
                 cur.execute("UPDATE public.reading_resonance SET result_json = jsonb_set(result_json::jsonb, %s, %s::jsonb) "
                             "WHERE seed_id = '1'", (path, json.dumps(value)))
                 cur.execute(values)
-                assert cur.fetchone() == (f"values: {column}",)
+                assert cur.fetchone() == (f"values: {column}" if column else "ok",)
                 cur.execute(pin)
                 assert cur.fetchone() == ("ok",)
                 cur.execute("ROLLBACK TO SAVEPOINT words")

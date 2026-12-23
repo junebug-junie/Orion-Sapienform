@@ -410,7 +410,7 @@ READING_VIEW_SQL = (f"SELECT CASE WHEN md5(pg_get_viewdef('{READING_VIEW}'::regc
                     "|| ', Postgres ' || split_part(current_setting('server_version'), ' ', 1) END")
 # The hash says how the view is written, not what is in it. If the table starts to carry words in a label's place, the
 # view's text does not move (Orion's review of PR #5799, round 3). So the values are checked too: labels are from these
-# lists, ids have no spaces. No Postgres version changes this answer. A test compares the lists with
+# lists, ids are short. No Postgres version changes this answer. A test compares the lists with
 # orion/schemas/reading_resonance.py. Only the column's name is reported, never a value.
 READING_KINDS = ("self_prior", "lived_question", "lived_answer", "atlas_concept", "crystallization", "curiosity_finding",
                  "dream", "open_thread")
@@ -419,6 +419,9 @@ READING_RELATIONS = ("supports", "strains")
 READING_REJECTIONS = ("citation_not_in_packet", "quote_not_in_read", "empty_connection", "prompt_echo",
                       "relation_ref_kind_mismatch", "strained_prior_not_cited", "summary_sentence_count", "unparseable")
 _ID_SHAPE = r"^\S{1,200}$"
+# Orion names their own beliefs, and one live id has a space (longest of 1,990: 94 characters, 2026-12-23). So a belief id
+# is checked for length only.
+_PRIOR_ID_SHAPE = r"^[^\n]{1,160}$"
 
 
 def _sql_list(values: tuple[str, ...]) -> str:
@@ -441,8 +444,8 @@ _READING_BAD = (
                                       f"x IS NULL OR x NOT IN {_sql_list(READING_REJECTIONS)}")),
     ("cited_by_kind", _json_values_bad("cited_by_kind", "object", "jsonb_object_keys", f"x NOT IN {_sql_list(READING_KINDS)}")),
     ("bears_on_prior", f"bears_on_prior NOT IN {_sql_list(READING_RELATIONS)}"),
-    ("strained_prior_id", f"strained_prior_id !~ '{_ID_SHAPE}'"),
-    ("cited_prior_ids", _json_values_bad("cited_prior_ids", "array", "jsonb_array_elements_text", f"x IS NULL OR x !~ '{_ID_SHAPE}'")),
+    ("strained_prior_id", f"strained_prior_id !~ '{_PRIOR_ID_SHAPE}'"),
+    ("cited_prior_ids", _json_values_bad("cited_prior_ids", "array", "jsonb_array_elements_text", f"x IS NULL OR x !~ '{_PRIOR_ID_SHAPE}'")),
 )
 READING_VALUES_SQL = ("SELECT coalesce('values: ' || nullif(concat_ws(', ', "
                       + ", ".join(f"CASE WHEN bool_or({bad}) THEN '{column}' END" for column, bad in _READING_BAD)

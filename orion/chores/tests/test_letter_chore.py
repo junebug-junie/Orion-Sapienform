@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
@@ -160,10 +161,10 @@ def test_a_run_with_no_order_time_cannot_claim_a_pull_request():
     assert lc.pull_not_from_run(pull(), ordered_at=None)
 
 
-def test_orions_github_user_is_the_one_field_notes_know():
-    from orion.body_atlas.field_notes import ORION_GITHUB_LOGIN
+def test_orions_github_user_is_the_one_their_turns_are_started_with():
+    from orion.fcc import claude_spawn
 
-    assert lc.ORION_GITHUB_LOGIN == ORION_GITHUB_LOGIN
+    assert f"GitHub user ``{lc.ORION_GITHUB_LOGIN}``" in Path(claude_spawn.__file__).read_text()
 
 
 def test_the_notes_are_told_apart_by_their_first_words():

@@ -67,7 +67,7 @@ Prime's authority follows the October doc: observe, propose, coordinate. Prime m
 
 ### Workers: galaxies with short context
 
-A worker gets a hard context budget: **hand off after 4 to 7 prompts, or when context passes 60%, whichever comes first.** One prompt can mean 40 tool calls, so the context trigger matters as much as the count. (The 60% rule is superseded by issue #5229: the limit is now 160,000 tokens.)
+A worker gets a hard context budget: **hand off after 4 to 7 prompts, or when context passes 60%, whichever comes first.** One prompt can mean 40 tool calls, so the context trigger matters as much as the count. (The 60% rule is superseded by issue #5229: the limit is now a token count, 250,000 since 2026-12-22.)
 
 Handoff, in order:
 
@@ -255,7 +255,7 @@ A session's kind is read from its own edits so far, with no word lists:
 | build | It edited code or config, and design does not hold | 7 |
 | unknown | No edits yet | 5 |
 
-A session hands off at its prompt budget or when context passes 60%, whichever comes first. Context use is the last assistant message's `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`, divided by the window: 1,000,000 when the model id ends in `[1m]` or the session already went past 200,000 tokens, else 200,000 (`DEV_UNIVERSE_CONTEXT_WINDOW` overrides). The second rule is needed because transcripts never carry `[1m]` in the model id (checked 2026-12-09), yet many turns run past 200,000 tokens, which only the 1M window allows. The window is an assumption; the token sum is measured. (The 60% rule is superseded by issue #5229: the limit is now 160,000 tokens.)
+A session hands off at its prompt budget or when context passes 60%, whichever comes first. Context use is the last assistant message's `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`, divided by the window: 1,000,000 when the model id ends in `[1m]` or the session already went past 200,000 tokens, else 200,000 (`DEV_UNIVERSE_CONTEXT_WINDOW` overrides). The second rule is needed because transcripts never carry `[1m]` in the model id (checked 2026-12-09), yet many turns run past 200,000 tokens, which only the 1M window allows. The window is an assumption; the token sum is measured. (The 60% rule is superseded by issue #5229: the limit is now a token count, 250,000 since 2026-12-22.)
 
 The hook nudges only a session in a managed cc-* tmux: `TMUX` is set and its socket's file name matches `^cc-[A-Za-z0-9_-]+$`. Those are Juniper's wrapped interactive sessions, Resume, and the successors and Prime seat the control plane starts. A bare terminal, a script, or `claude -p` under any other tmux is counted but never nudged. It also nudges only when `GET /health` on the control plane answers within 0.3 s, since the handoff it asks for needs the control plane. Once the context trigger fires for a session it stays fired (read from the highest context count in its transcript), even after a compaction. The hook applies to interactive sessions only. It also skips headless runs (`claude -p`) and any session with `ORION_DEV_UNIVERSE_HANDOFF=0`. The Prime seat is not skipped: the control plane starts it with `ORION_DEV_UNIVERSE_SEAT=prime`, and the hook gives it kind `prime`, budget 10 prompts. The whole feature turns off with the file `~/.orion/dev-universe/handoff.off`. It ships on. After the first nudge the hook repeats it at most every second prompt, so a session in the middle of a hard step is reminded, not nagged.
 

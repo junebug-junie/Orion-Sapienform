@@ -112,11 +112,11 @@ def test_trigger_at_prompt_budget_and_context(tmp_path):
     ev = budget.evaluate(scan, seat="prime", env={})
     assert ev["kind"] == "prime" and not ev["over"]
     # incremental: only new lines are read
-    _write(t, [_assistant(tokens=160_000)])
+    _write(t, [_assistant(tokens=250_000)])
     scan2 = budget.scan_transcript(t, scan)
     assert scan2["prompts"] == 3 and scan2["offset"] > scan["offset"]
     ev = budget.evaluate(scan2, seat="prime", env={})
-    assert ev["over"] and "context" in ev["reason"] and ev["context_share"] == 0.8
+    assert ev["over"] and "context" in ev["reason"] and ev["context_share"] == 0.25
 
 
 def test_build_budget_is_seven(tmp_path):
@@ -230,9 +230,10 @@ def test_hook_is_silent_when_the_control_plane_does_not_answer(tmp_path):
 
 def test_context_limit_is_a_token_count_below_compaction(tmp_path):
     """Issue #5229: at 60% of a guessed window the limit jumped from 120,000 to 600,000 once a
-    session passed 200,000, and Claude Code compacts before that (lowest seen: 200,242)."""
-    assert budget.CONTEXT_LIMIT_TOKENS < 200_242
-    for tokens, over in ((159_000, False), (160_000, True), (210_000, True), (367_562, True)):
+    session passed 200,000, and a working session compacts before that (lowest seen: 362,864).
+    9 in 10 sessions handed off within 66,500 tokens of the limit, so it leaves that much room."""
+    assert budget.CONTEXT_LIMIT_TOKENS + 66_500 < 362_864
+    for tokens, over in ((160_000, False), (249_000, False), (250_000, True), (367_562, True)):
         t = tmp_path / f"{tokens}.jsonl"
         _write(t, [_user("one"), _assistant(tokens=tokens)])
         ev = budget.evaluate(budget.scan_transcript(t), env={})
@@ -244,12 +245,12 @@ def test_hook_keeps_the_context_trigger_fired_across_a_compaction(tmp_path):
     payload = {"session_id": "latch", "transcript_path": str(t)}
     with _health_server() as url:
         env = _env(tmp_path / "state", url)
-        _write(t, [_user("one"), _assistant(tokens=170_000)])
-        assert "context at 170,002 tokens" in _run_hook(payload, env)[1]  # prompt 2 of 5: over on context
+        _write(t, [_user("one"), _assistant(tokens=260_000)])
+        assert "context at 260,002 tokens" in _run_hook(payload, env)[1]  # prompt 2 of 5: over on context
         _write(t, [_user("two"), _assistant(tokens=50_000)])
         assert _run_hook(payload, env)[1] == ""  # prompt 3: the every-second-prompt rule
         _write(t, [_user("three"), _assistant(tokens=51_000)])
-        assert "context passed 160,000 tokens earlier (now 51,002)" in _run_hook(payload, env)[1]
+        assert "context passed 250,000 tokens earlier (now 51,002)" in _run_hook(payload, env)[1]
 
 
 # ----- issue #5229: a session that works for hours between prompts -----
@@ -259,24 +260,24 @@ def _tool(t, sid="solo", **extra):
 
 
 def test_long_run_with_no_typing_is_told_before_its_first_compaction(tmp_path):
-    """The shape of session c73b8038: one typed prompt, then tool calls until it compacted at 202,617+."""
+    """The shape of session c73b8038: one typed prompt, then tool calls until it compacted at 367,562."""
     t = tmp_path / "s.jsonl"
     _write(t, [_user("build it")])
     told = []
     with _health_server() as url:
         env = _env(tmp_path / "state", url)
-        for tokens in range(60_000, 202_000, 5_000):
+        for tokens in range(60_000, 367_000, 5_000):
             _write(t, [_assistant(tokens=tokens, edits=[f"{WT}/orion/a.py"])])
             out = _run_hook(_tool(t), env)[1]
             if out:
                 note = json.loads(out)["hookSpecificOutput"]
                 assert note["hookEventName"] == "PostToolUse" and "handoff submit" in note["additionalContext"]
                 told.append(tokens)
-        assert told == [160_000, 180_000, 200_000]  # once, then each 20,000 tokens
+        assert told == [250_000, 270_000, 290_000, 310_000, 330_000, 350_000]  # once, then each 20,000 tokens
         _write(t, [_assistant(tokens=40_000)])  # compacted anyway: the note may be gone, so say it again
         assert "earlier" in _run_hook(_tool(t), env)[1]
         (tmp_path / "state" / "budget" / "solo.handed_off").write_text("sp-1")
-        _write(t, [_assistant(tokens=190_000)])
+        _write(t, [_assistant(tokens=280_000)])
         assert _run_hook(_tool(t), env)[1] == ""  # its handoff went through
 
 
@@ -292,9 +293,9 @@ def test_tool_calls_never_fire_the_prompt_budget(tmp_path):
 
 
 def test_a_latch_from_the_old_limit_does_not_fire(tmp_path):
-    """State files written before issue #5229 hold a latch that fired at 120,000 tokens."""
+    """State files hold a latch that fired at an older limit (120,000, then 160,000 tokens)."""
     t = tmp_path / "s.jsonl"
-    _write(t, [_user("one"), _assistant(tokens=125_000)])
+    _write(t, [_user("one"), _assistant(tokens=200_000)])
     with _health_server() as url:
         env = _env(tmp_path / "state", url)
         _run_hook(_tool(t), env)
@@ -302,13 +303,13 @@ def test_a_latch_from_the_old_limit_does_not_fire(tmp_path):
         path.write_text(json.dumps({**json.loads(path.read_text()), "context_latched": True}))
         assert _run_hook(_tool(t), env)[1] == ""
         assert json.loads(path.read_text())["context_latched"] is False
-        _write(t, [_assistant(tokens=165_000)])
-        assert "context at 165,002" in _run_hook(_tool(t), env)[1]
+        _write(t, [_assistant(tokens=255_000)])
+        assert "context at 255,002" in _run_hook(_tool(t), env)[1]
 
 
 def test_a_large_tool_response_is_still_checked(tmp_path):
     t = tmp_path / "s.jsonl"
-    _write(t, [_user("one"), _assistant(tokens=170_000)])
+    _write(t, [_user("one"), _assistant(tokens=260_000)])
     with _health_server() as url:
         env = _env(tmp_path / "state", url)
         assert _run_hook(_tool(t, tool_response="x" * 2_000_000), env)[1] != ""
@@ -324,7 +325,7 @@ def _hook_module():
 def test_a_payload_over_the_read_limit_leaves_one_line(tmp_path, monkeypatch):
     """Orion review of PR #5238: the check is skipped, and that must not be silent."""
     t = tmp_path / "s.jsonl"
-    _write(t, [_user("one"), _assistant(tokens=170_000)])
+    _write(t, [_user("one"), _assistant(tokens=260_000)])
     hook = _hook_module()
     monkeypatch.setattr(hook, "STDIN_LIMIT", 5_000)
     env = _env(tmp_path / "state", _dead_url())
@@ -396,7 +397,7 @@ def test_replies_with_all_zero_counts_are_not_a_blind_check(tmp_path):
 
 def test_no_work_for_orions_turns_or_for_a_tool_call_that_can_never_be_told(tmp_path):
     t = tmp_path / "s.jsonl"
-    _write(t, [_user("one"), _assistant(tokens=170_000)])
+    _write(t, [_user("one"), _assistant(tokens=260_000)])
     with _health_server() as url:
         env = _env(tmp_path / "state", url)
         assert _run_hook(_tool(t), {**env, "ORION_FCC_SUBPROCESS": "1"})[1] == ""
@@ -407,28 +408,28 @@ def test_no_work_for_orions_turns_or_for_a_tool_call_that_can_never_be_told(tmp_
 def test_a_lost_state_file_does_not_cancel_the_trigger(tmp_path):
     """Orion review of PR #5238: the transcript keeps its lines from before a compaction."""
     t = tmp_path / "s.jsonl"
-    _write(t, [_user("one"), _assistant(tokens=170_000), _assistant(tokens=40_000)])
+    _write(t, [_user("one"), _assistant(tokens=260_000), _assistant(tokens=40_000)])
     with _health_server() as url:
         env = _env(tmp_path / "state", url)
-        assert "context passed 160,000 tokens earlier (now 40,002)" in _run_hook(_tool(t), env)[1]
+        assert "context passed 250,000 tokens earlier (now 40,002)" in _run_hook(_tool(t), env)[1]
         (tmp_path / "state" / "budget" / "solo.json").unlink()
         assert "earlier" in _run_hook(_tool(t), env)[1]
 
 
 def test_a_shrunk_transcript_keeps_the_highest_context_seen(tmp_path):
     t = tmp_path / "s.jsonl"
-    _write(t, [_user("one"), _user("two"), _assistant(tokens=170_000)])
+    _write(t, [_user("one"), _user("two"), _assistant(tokens=260_000)])
     scan = budget.scan_transcript(t)
     t.write_text("")
     _write(t, [_user("one"), _assistant(tokens=40_000)])
     again = budget.scan_transcript(t, scan)
-    assert (again["prompts"], again["context_tokens"], again["max_context_tokens"]) == (1, 40_002, 170_002)
+    assert (again["prompts"], again["context_tokens"], again["max_context_tokens"]) == (1, 40_002, 260_002)
     assert budget.evaluate(again, env={})["context_latched"] is True
 
 
 def test_a_subagents_tool_call_is_not_told_to_hand_off(tmp_path):
     t = tmp_path / "s.jsonl"
-    _write(t, [_user("one"), _assistant(tokens=170_000)])
+    _write(t, [_user("one"), _assistant(tokens=260_000)])
     with _health_server() as url:
         env = _env(tmp_path / "state", url)
         assert _run_hook(_tool(t, agent_id="a1", agent_type="Explore"), env)[1] == ""
@@ -437,7 +438,7 @@ def test_a_subagents_tool_call_is_not_told_to_hand_off(tmp_path):
 
 def test_parallel_tool_calls_give_one_note(tmp_path):
     t = tmp_path / "s.jsonl"
-    _write(t, [_user("one"), _assistant(tokens=170_000)])
+    _write(t, [_user("one"), _assistant(tokens=260_000)])
     with _health_server() as url:
         env = {**_env(tmp_path / "state", url), "PATH": "/usr/bin:/bin"}
         ps = [subprocess.Popen([sys.executable, str(HOOK)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -453,7 +454,7 @@ def test_parallel_tool_calls_give_one_note(tmp_path):
 
 def test_a_tool_call_that_finds_the_lock_held_leaves_at_once(tmp_path):
     t = tmp_path / "s.jsonl"
-    _write(t, [_user("one"), _assistant(tokens=170_000)])
+    _write(t, [_user("one"), _assistant(tokens=260_000)])
     with _health_server() as url:
         env = _env(tmp_path / "state", url)
         folder = tmp_path / "state" / "budget"

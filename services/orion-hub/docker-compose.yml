@@ -108,6 +108,9 @@ services:
       # this the store lives in the container layer and every upload is lost on
       # restart, which would dangle every AttachmentRefV1 already sitting in a turn.
       - ${HUB_CHAT_ATTACHMENT_DIR:-/mnt/orion-chat-attachments}:${HUB_CHAT_ATTACHMENT_DIR:-/mnt/orion-chat-attachments}
+      # Power bills added on the Orion Energy tab (scripts/energy_bill_routes.py): Hub drops one JSON
+      # file per bill here and orion-energy picks it up. Only its bill inbox, not the rest of its data.
+      - ${HUB_ENERGY_BILL_INBOX_HOST:-/mnt/storage-warm/orion-energy/bills/inbox}:/var/lib/orion/energy-bill-inbox
       # Reverie tab (read-only): orion-thought's visual chain writes real
       # generated images here (orion.reverie.visual_storage). Same absolute
       # path in/out (network_mode: host, no path translation needed), :ro

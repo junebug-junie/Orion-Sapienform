@@ -405,6 +405,9 @@ This is Orion's only money bet; the self-monitor grades it (`forecast.energy.bil
   scheduled read).
 - **Why not past bills' errors**: only one completed bill period (09-18 -> 10-19) has meter data; the
   feed has a hole 08-07 -> 09-17. One period cannot give a range. The bills will grade this one.
+- **Corrected bill**: each tick compares every graded guess with the current bill and grades it again when they
+  differ (log `bill_bets_regraded`). `settled_at` keeps the first grading time; `regrades` keeps each replaced grade
+  and when. The newest copy of a bill wins; on equal stamps, the later end date.
 - **Settle**: the bill whose start is within 10 days of the bet's period start (the ledger's read-snap
   rule). kWh vs `kwh_billed`; $ vs `current_charges - taxes` (`reconcile._utility_pretax`). A bill with
   no tax line settles kWh only.

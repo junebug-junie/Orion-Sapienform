@@ -227,7 +227,8 @@ try{
   await page.type('#chatInput','where am I?');
   await new Promise(r=>setTimeout(r,400));
   log=await fixture();
-  const moved=log.retro.slice(opsBefore).filter(r=>r.op==='input' && r.mask!==0);
+  // Counted from the neutral input on, like the check above: a last held repeat can land just before it.
+  const moved=log.retro.slice(opsBefore+firstNeutral).filter(r=>r.op==='input' && r.mask!==0);
   assert.deepEqual(moved,[],'typing in the chat moved the character');
   assert.equal(await page.evaluate(()=>document.activeElement?.id),'chatInput');
   // Send: the stub /ws receives the contract frame; a guest is on a page-local session.

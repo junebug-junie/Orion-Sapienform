@@ -277,6 +277,22 @@ def test_hub_keeps_the_offers_concern_id_so_prime_does_not_repeat_it_the_next_da
     assert client.get("/api/chores").json()["offered_concern_id"] == held.concern_id
 
 
+def test_with_two_chores_in_state_the_stored_one_is_found_in_either_place():
+    """Orion's review of PR #5775. Prime never makes two, but if a state ever holds two, the stored id may be the second's."""
+    first = turn.concern_for(4, "Older", TODAY, set(), NOW)
+    second = turn.concern_for(10, "Newer", TODAY, set(), NOW)
+    both = SimpleNamespace(concerns=[first], waiting=[second])
+    only = {4: SimpleNamespace(concerns=[first], waiting=[]), 10: SimpleNamespace(concerns=[second], waiting=[])}
+    for stored in (first, second):
+        board = {"offered_day": TODAY, "offered_concern_id": stored.concern_id}
+        assert turn.lived_retry_issue(board, both, "2026-12-19") is None
+    # The first one leaves: the second's own offer is stored, so nothing is sent.
+    board = {"offered_day": TODAY, "offered_concern_id": second.concern_id}
+    assert turn.lived_retry_issue(board, only[10], "2026-12-19") is None
+    # The stored one leaves: the other was never seen stored, so it is sent.
+    assert turn.lived_retry_issue(board, only[4], "2026-12-19") == 4
+
+
 def test_a_late_retry_for_a_chore_that_left_keeps_the_newer_offers_id():
     """Second review of PR #5775: the retry carries no id, and used to wipe the id of the chore Prime holds."""
     seen = []

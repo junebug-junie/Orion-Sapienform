@@ -130,13 +130,12 @@ def lived_retry_issue(board: Any, state: Any, today: str) -> Optional[int]:
     if board.get("offered_day") == today or board.get("refused_day") == today:
         return None
     held = list(getattr(state, "concerns", None) or []) + list(getattr(state, "waiting", None) or [])
-    for concern in held:
-        number = issue_number(getattr(concern, "event_ref", None))
-        if number is None:
-            continue
-        stored = board.get("offered_concern_id")
-        return None if stored and stored == getattr(concern, "concern_id", None) else number
-    return None
+    chores = [(getattr(c, "concern_id", None), number) for c in held
+              if (number := issue_number(getattr(c, "event_ref", None))) is not None]
+    stored = board.get("offered_concern_id")
+    if stored and any(concern_id == stored for concern_id, _number in chores):
+        return None
+    return chores[0][1] if chores else None
 
 
 def placed_concern(state: Any, issue: int) -> Optional[tuple[str, bool]]:

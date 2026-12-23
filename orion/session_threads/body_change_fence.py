@@ -190,6 +190,7 @@ def body_change_fence_note(
     no_questions: str = "NO QUESTIONS",
     atlas_unavailable: bool = False,
     prior_reason: str | None = None,
+    map_error: str | None = None,
 ) -> str:
     """Hub's lines for a thread that carries a code diff.
 
@@ -197,7 +198,7 @@ def body_change_fence_note(
     ``organs: NONE``. A list, even an empty one, is a preview that worked. ``atlas_unavailable``
     means the atlas read failed: ``(none)`` is not "this pull request touches nothing."
     ``prior_reason`` is the last brief or fence failure on this thread, so the next round can
-    say why the previous fence was not kept.
+    say why the previous fence was not kept. ``map_error`` is Hub's plain reason for a failed preview.
     """
     lines = [
         "[Hub] This thread has a pull request code diff. After your questions "
@@ -215,13 +216,16 @@ def body_change_fence_note(
     ]
     if organ_ids is None:
         lines.append(
-            "Hub could not read a body map for this pull request. "
+            "Hub could not read a body map for this pull request"
+            + (f" ({map_error})" if map_error else "")
+            + ". This round goes without it; Hub asks again in this thread's next round. "
             "Write `organs: NONE`. Do not invent organ ids."
         )
     elif atlas_unavailable:
         lines.append(
             "The body map could not be built (atlas unavailable). "
             "Organ ids: (none) means the map failed. It does not mean this pull request touches nothing of mine. "
+            "The failure is not kept: the next request builds a new map. "
             "Write `organs: NONE`. Do not invent organ ids."
         )
     elif not organ_ids:

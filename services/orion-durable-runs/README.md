@@ -551,7 +551,8 @@ thread, freezes all of them.
 
 - **Body map** (`GET /body-map-preview/<pr>` and the review-brief writer): `orion/dig/body_map.py` rebuilds the live
   atlas in a spawned child process, about 75-120 s and up to 2 GB, then the child exits. One rebuild at a time; later
-  callers wait for it and get the same answer. Kept 10 minutes. A child that dies, or passes 200 s and is killed, reads
+  callers wait for it and get the same answer, on four threads of their own (`app/body_map_pool.py`), so a backlog of
+  briefs cannot fill the shared thread pool. Kept 30 minutes from when it is ready. A child that dies, or passes 200 s and is killed, reads
   as `atlas_unavailable`. There is no fallback to a thread. Hub waits up to 240 s per round-up for its maps, and 30 s
   when Juniper asked for the review in chat, because her reply waits on it.
 - **Self-monitor**: `build_state` runs in a thread. **Relief learner**: rows are decoded 200 at a time.

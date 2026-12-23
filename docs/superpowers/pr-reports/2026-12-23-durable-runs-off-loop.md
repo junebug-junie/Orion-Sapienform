@@ -24,7 +24,8 @@ The service should keep answering while the slow jobs run. Orion should get the 
 ## What this does not do
 
 - It is not live. The numbers below come from the built code run beside an idle loop on live data, read only. The running service is unproven until the check after deploy.
-- If Juniper asks for a review and no map is ready, that review goes without it. The next round has it.
+- If Juniper asks for a review and no map is ready, that review goes without it. A round in the next half hour has it.
+- A body map can now be up to half an hour old. It was 10 minutes.
 - A round that meets a cold map holds Hub's round-up lock for 1.5 to 2 minutes, 4 at most. An ask from Juniper in that window waits for it.
 - It does not explain one freeze of about 1 second that an earlier sample blamed on loading personality data. A new log line is there to catch it.
 
@@ -35,6 +36,9 @@ The service should keep answering while the slow jobs run. Orion should get the 
 - The relief learner's rows are decoded 200 at a time.
 - Hub waits up to 240 s per round for its maps, all pull requests together. It was 90 s for each.
 - Each freeze over 1 s is logged with its garbage-collection and CPU share.
+- A map is kept 30 minutes from when it is ready, so the next rounds can use it.
+- Jobs that wait for a map use four threads of their own.
+- Orion's prompt says why a map is missing.
 
 Design page: `docs/superpowers/specs/2026-12-23-durable-runs-off-loop-design.md`
 
@@ -67,11 +71,10 @@ None.
 ## Tests run
 
 ```text
-orion/dig/tests/test_body_map_child.py + test_body_map_paths.py: 16 passed
+Body map, organ-id ledger and body-atlas tests: 385 passed in 13.89s
 orion/self_monitor: 207 passed
-orion-durable-runs, whole tests folder (run by the reviewer on the first build): 1602 passed, 297 skipped
-orion-durable-runs, loop and preview tests on the final code: 19 passed
-orion-hub, round-up + review-ask + client tests: 152 passed, 91 skipped (Postgres half, run in CI)
+orion-durable-runs, whole tests folder, final code: 1605 passed, 297 skipped
+orion-hub, round-up, review-ask, client and thread tests: 289 passed, 91 skipped (Postgres half, run in CI)
 Old main.py and relief_store.py with the new tests: both loop tests fail, as they should
 ```
 
@@ -99,6 +102,21 @@ None. Nothing Orion says or chooses changes, only when the work runs.
   - Fix: added.
   - Evidence: `test_a_real_atlas_comes_back_whole`
 
+From Orion's review:
+
+- Finding: a map expired before the next round, so "the next round has it" was wrong.
+  - Fix: kept 30 minutes from when it is ready. The claim is corrected.
+  - Evidence: `test_a_slow_rebuild_keeps_its_whole_time_in_the_cache`
+- Finding: a rebuild killed while writing the organ-id ledger could cost the next line too, and nobody would see it.
+  - Fix: the next write starts on a new line, and the count of unreadable lines is logged. The live ledger has 3,600 lines and none unreadable.
+  - Evidence: `test_a_write_killed_part_way_costs_one_line_and_is_said`, `test_the_child_writes_the_organ_id_ledger`
+- Finding: every failure looked the same to Orion.
+  - Fix: the prompt gives the reason and says the next round asks again.
+  - Evidence: `test_her_chat_ask_does_not_wait_for_a_cold_body_map`
+- Finding: enough waiting briefs could take all 32 shared threads.
+  - Fix: four threads of their own.
+  - Evidence: `test_a_backlog_waiting_for_a_body_map_leaves_the_shared_threads_free`
+
 ## Restart required
 
 ```text
@@ -106,6 +124,10 @@ orion-durable-runs and orion-hub, with Juniper's yes.
 ```
 
 ## Risks / concerns
+
+- Severity: medium
+- Concern: 200 s is not proven on the live host. One rebuild took 75 s here at a load average near 190. If a real one passes 200 s, every map fails.
+- Mitigation: `body_map_rebuild_done sec=` shows the real time after deploy, and it is a live check in the design.
 
 - Severity: low
 - Concern: the child uses up to about 2 GB for 75 to 120 seconds.

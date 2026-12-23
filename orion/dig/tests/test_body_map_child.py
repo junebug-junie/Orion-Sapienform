@@ -41,6 +41,15 @@ def _real_builder_on_a_small_body():
     return bm._try_atlas()
 
 
+def _real_ledger_path():
+    """``_try_atlas`` with the real id ledger, under the caller's ORION_FCC home."""
+    import orion.dig.__main__ as dig
+    from orion.body_atlas.tests.test_organ_ids import _atlas
+
+    dig._build_live_atlas = _atlas
+    return bm._try_atlas()
+
+
 def _no_child_left() -> bool:
     return not [p for p in multiprocessing.active_children() if p.name == "body-map-rebuild"]
 
@@ -82,6 +91,26 @@ def test_a_real_atlas_comes_back_whole():
     atlas = bm._atlas_in_child(_real_builder_on_a_small_body)
     assert isinstance(atlas, BodyAtlasV1)
     assert atlas.parts and atlas.organs
+
+
+def test_the_child_writes_the_organ_id_ledger(monkeypatch, tmp_path):
+    import orion.dig.__main__ as dig
+    from orion.body_atlas import organ_ids
+
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    ledger = dig.organ_ids_path()
+    assert tmp_path in ledger.parents and not ledger.exists()
+    atlas = bm._atlas_in_child(_real_ledger_path)
+    records, skipped = organ_ids.load(ledger)
+    assert skipped == 0
+    assert {r.organ_id for r in records} == {o.organ_id for o in atlas.organs if len(o.members) > 1} != set()
+
+
+def test_a_slow_rebuild_keeps_its_whole_time_in_the_cache(monkeypatch):
+    """Counted from when the map is ready, not from when the rebuild began."""
+    monkeypatch.setattr(bm, "_atlas_in_child", lambda: time.sleep(0.4) or object())
+    bm._cached_live_atlas()
+    assert time.monotonic() - bm._atlas_cache[0] < 0.3
 
 
 def test_callers_that_waited_together_share_one_importer_scan(monkeypatch, tmp_path):

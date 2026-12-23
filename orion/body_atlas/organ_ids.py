@@ -26,6 +26,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import logging
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -34,6 +35,7 @@ from orion.body_atlas.model import BodyAtlasV1
 from orion.body_atlas.names import CARRY_MIN_OVERLAP
 
 LEDGER_FILE = "organ_ids.jsonl"
+log = logging.getLogger("orion.body_atlas.organ_ids")
 
 
 class OrganIdV1(BaseModel):
@@ -130,11 +132,19 @@ def assign(atlas: BodyAtlasV1, records: list[OrganIdV1]) -> tuple[BodyAtlasV1, l
 
 
 def append(path: Path, records: list[OrganIdV1]) -> None:
+    """Add lines at the end. A writer killed part way (the body-map rebuild is killed at a limit) can
+    leave half a line with no newline, and a line added to that would be lost with it. So a broken
+    end is closed first: the half line stays one unreadable line, and every later one is whole."""
     if not records:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write("".join(r.model_dump_json() + "\n" for r in records))
+    data = "".join(r.model_dump_json() + "\n" for r in records).encode()
+    with path.open("a+b") as fh:
+        if fh.seek(0, 2):
+            fh.seek(-1, 2)
+            if fh.read(1) != b"\n":
+                data = b"\n" + data
+        fh.write(data)
 
 
 def carry(atlas: BodyAtlasV1, path: Path) -> BodyAtlasV1:
@@ -150,7 +160,10 @@ def carry(atlas: BodyAtlasV1, path: Path) -> BodyAtlasV1:
         return assign(atlas, load(path)[0])[0]
     with lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        out, new = assign(atlas, load(path)[0])
+        records, skipped = load(path)
+        if skipped:
+            log.warning("organ_id_ledger_lines_unreadable count=%s path=%s", skipped, path)
+        out, new = assign(atlas, records)
         try:
             append(path, new)
         except OSError:

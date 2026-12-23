@@ -20,9 +20,13 @@ log = logging.getLogger("orion.dig.body_map")
 
 _UNSET = object()
 # One round-up asks for a map per pull request. The live atlas read is the slow part
-# (52s on 2026-12-09, about 115s on 2026-12-23). Keep a successful read for ten minutes so
-# the next pull request in that round-up does not pay it again. A failure is not cached.
-_ATLAS_TTL_SEC = 600.0
+# (52s on 2026-12-09, about 115s on 2026-12-23). Keep a successful read for half an
+# hour, counted from when it is ready, so the next pull requests do not pay it again. Rounds came
+# 11 to 12 minutes apart on 2026-12-23, so ten minutes expired between them (Orion, PR #5837 r1 Q1).
+# A failure is not cached.
+_ATLAS_TTL_SEC = 1800.0
+# The importer scan reads the deployed code, which a pull changes at once, and costs 7 to 9s.
+_IMPORTER_TTL_SEC = 600.0
 _atlas_cache: tuple[float, Any] | None = None
 # A rebuild that takes longer than this is killed, and reads as "atlas unavailable". Below Hub's
 # 240s wait for the whole answer, so Hub hears "unavailable" and does not give up on a good map.
@@ -149,7 +153,7 @@ def _atlas_in_child(build: Callable[[], Any] = _try_atlas, *, limit_sec: float |
 
 
 def _cached_live_atlas() -> Any:
-    """The live atlas, reused for ten minutes after a successful read.
+    """The live atlas, reused for ``_ATLAS_TTL_SEC`` after a successful read.
 
     One rebuild at a time. A caller that arrives while one runs waits for it and gets the same
     answer, a failure included. The next caller after a failure starts a new one.
@@ -173,7 +177,7 @@ def _cached_live_atlas() -> Any:
     finally:
         with _rebuild_lock:
             if mine.atlas is not None:
-                _atlas_cache = (now, mine.atlas)
+                _atlas_cache = (time.monotonic(), mine.atlas)
             _rebuild = None
         mine.done.set()
     return mine.atlas
@@ -190,7 +194,7 @@ def _cached_importers(root: Path, shared: set[str]) -> dict:
     key = (str(root), tuple(sorted(shared)))
     with _importer_lock:
         now = time.monotonic()
-        expired = [k for k, (ts, _found) in _importer_cache.items() if now - ts >= _ATLAS_TTL_SEC]
+        expired = [k for k, (ts, _found) in _importer_cache.items() if now - ts >= _IMPORTER_TTL_SEC]
         for k in expired:
             _importer_cache.pop(k, None)
         hit = _importer_cache.get(key)

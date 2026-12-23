@@ -122,11 +122,16 @@ MIN_PROMPT_CHARS = 8000
 # How long Juniper's chat ask waits to read a round's run before it trusts the round as it is (PR #4817 r1 Q9).
 RUN_READ_FOR_ASK_SEC = 5.0
 # How long one round waits for body maps, all its threads together (the round holds the loop's lock meanwhile). A cold
-# map takes 75-120 s to build and is then kept ten minutes, so the first thread pays and the rest are quick.
+# map takes 75-120 s to build and is then kept half an hour, so the first thread pays and the rest are quick.
 BODY_MAP_WAIT_SEC = 240.0
 # The same for Juniper's chat ask: her reply waits on it. A cold map is not ready in time and that review goes without
-# it, but durable-runs keeps building, so the next round has it.
+# it, but durable-runs keeps building, and a round in the next half hour has it.
 BODY_MAP_WAIT_FOR_ASK_SEC = 30.0
+# Why a thread has no body map, in the words Orion's prompt carries (Orion, PR #5837 r1 Q4).
+MAP_NOT_READY = "it was still being built when Hub's wait ran out"
+MAP_UNREACHABLE = "durable-runs, which builds it, did not answer"
+MAP_LOOKUP_FAILED = "the lookup failed in durable-runs"
+MAP_NO_FILES = "GitHub's file list for it came back empty"
 BUDGET_RESTORE_SEC = 86400.0
 UNPARSED_REASON = "orion_reply_unparsed"
 CUT_SHORT_REASON = "orion_turn_cut_short"
@@ -1987,24 +1992,31 @@ class SessionRoundupLoop:
             if not thread.get("pr_number") or not core.turns_have_code_diff(turns):
                 out.append((thread, new, earlier))
                 continue
-            organs, atlas_down, prior = await self._ensure_brief_preview(pool, roundup_id, thread, deadline=deadline)
+            why: List[str] = []
+            organs, atlas_down, prior = await self._ensure_brief_preview(
+                pool, roundup_id, thread, deadline=deadline, why=why)
             out.append(({
                 **thread,
+                "body_change_map_error": why[0] if why else None,
                 "body_change_organs": organs,
                 "body_change_atlas_unavailable": atlas_down,
                 "body_change_prior_reason": prior,
             }, new, earlier))
         return out
 
-    async def _fetch_body_map_preview(self, pr_number: int, *, deadline: float) -> Optional[Dict[str, Any]]:
-        """The preview payload, or None when it failed or ``deadline`` (loop time) passed. None is not an empty map."""
+    async def _fetch_body_map_preview(self, pr_number: int, *, deadline: float,
+                                      why: List[str]) -> Optional[Dict[str, Any]]:
+        """The preview payload, or None when it failed or ``deadline`` (loop time) passed. None is not an empty map.
+        On None, ``why`` gets the reason in plain words."""
         fn = getattr(self._durable, "body_map_preview", None)
         if fn is None:
             logger.warning("session_roundup_body_map_preview_failed pr=%s err=no_client", pr_number)
+            why.append(MAP_UNREACHABLE)
             return None
         left = deadline - asyncio.get_running_loop().time()
         if left <= 0:
             logger.warning("session_roundup_body_map_preview_failed pr=%s err=round_wait_used_up", pr_number)
+            why.append(MAP_NOT_READY)
             return None
         try:
             data = await asyncio.wait_for(fn(int(pr_number)), timeout=left)
@@ -2013,15 +2025,18 @@ class SessionRoundupLoop:
                 "session_roundup_body_map_preview_failed pr=%s err=%s detail=%s",
                 pr_number, type(exc).__name__, core.one_line(str(exc), 200),
             )
+            waited_out = isinstance(exc, asyncio.TimeoutError) or str(exc).startswith("ReadTimeout")
+            why.append(MAP_NOT_READY if waited_out else MAP_UNREACHABLE)
             return None
         if not isinstance(data, dict) or data.get("error"):
             err = data.get("error") if isinstance(data, dict) else "bad_payload"
             logger.warning("session_roundup_body_map_preview_failed pr=%s err=%s", pr_number, core.one_line(err, 200))
+            why.append(MAP_LOOKUP_FAILED)
             return None
         return data
 
     async def _ensure_brief_preview(
-        self, pool, roundup_id: str, thread: Dict[str, Any], *, deadline: float,
+        self, pool, roundup_id: str, thread: Dict[str, Any], *, deadline: float, why: List[str],
     ) -> Tuple[Optional[List[str]], bool, Optional[str]]:
         """``(organ ids or None, atlas_unavailable, prior failure reason)``.
 
@@ -2046,7 +2061,7 @@ class SessionRoundupLoop:
             organs = row.get("prompt_organ_ids")
             shown = list(organs) if isinstance(organs, list) else None
             return shown, bool(row.get("atlas_unavailable")), prior
-        preview = await self._fetch_body_map_preview(pr, deadline=deadline)
+        preview = await self._fetch_body_map_preview(pr, deadline=deadline, why=why)
         if preview is None:
             organs = None
             body_map: Any = []
@@ -2071,6 +2086,7 @@ class SessionRoundupLoop:
                 organs = None
                 body_map = []
                 atlas_down = False
+                why.append(MAP_NO_FILES)
         try:
             await upsert_review_brief_pending(
                 pool, turn_id=_new_id(), pr_number=pr, thread_id=tid, roundup_id=roundup_id,

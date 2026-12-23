@@ -1,6 +1,6 @@
 # Keep slow work off the durable-runs main loop
 
-Status: BUILT on this branch for issue #5219, not live. All five parts are in pull request #5837. Changed while building: the service does not kill a running child when it stops (part 1), a rebuild is killed at 200 s and not 300 (part 1), and Hub's wait is per round, with a short one for Juniper's own ask (part 4).
+Status: BUILT on this branch for issue #5219, not live. All five parts are in pull request #5837. Changed while building: the service does not kill a running child when it stops (part 1), a rebuild is killed at 200 s and not 300 (part 1), and Hub's wait is per round, with a short one for Juniper's own ask (part 4). After Orion's review: a map is kept 30 minutes, the callers wait on threads of their own, a half-written ledger line is contained and logged (part 1), and the prompt says why a map is missing (part 4).
 
 ## Arsonist summary
 
@@ -64,10 +64,11 @@ No schema, bus channel, table or env key changes. `GET /body-map-preview/{pr}` k
 **1. The body map is rebuilt in a child process.**
 - A cache miss starts one spawned child, with garbage collection off. The child builds the map, returns it, and exits, so its 2 GB goes back to the host.
 - One rebuild at a time. A second caller waits for the one that is running and gets the same answer, including a failure.
-- The 10-minute cache stays in the parent. A failure is still not cached.
+- The cache stays in the parent, for 30 minutes from when the map is ready. It was 10 minutes from when the rebuild began, which left about 8, and rounds came 11 to 12 minutes apart. So a map can be up to half an hour old, plus its build. A failure is still not cached.
+- Callers wait on four threads of their own, not the 32 the whole service shares. 33 briefs were written in one minute on 2026-12-09; that many waiting at once would have stopped every other job in the service that needs a thread.
 - A rebuild that passes 200 s is killed. That is below Hub's wait, so Hub hears "unavailable" and does not walk away from a map that was about to arrive. A killed or crashed child reads as "map unavailable", which callers already handle and tell Orion. It does not fall back to a thread: that would bring the freeze back.
 - The service does **not** kill a running child when it stops. The first version of this page said it would. That would give the brief writer a "map unavailable" answer in the middle of a shutdown, and it would save that brief for good. Left alone, the container's end takes the child with it, and the brief's run resumes after boot with a real map. That is what happens to a rebuild today.
-- The organ-id ledger is still written, now by the child, under the file lock it already uses.
+- The organ-id ledger is still written, now by the child, under the file lock it already uses. The write is not atomic, so a kill can leave half a line. The reader skips it, the next write starts on a new line, and `organ_id_ledger_lines_unreadable` is logged with the count.
 
 **2. `build_state` runs in a thread.** One line. It is a pure function of rows already read.
 
@@ -77,7 +78,9 @@ No schema, bus channel, table or env key changes. `GET /body-map-preview/{pr}` k
 
 The cost: the round holds Hub's round-up lock while it waits. A round that meets a cold map starts 1.5 to 2 minutes later than a warm one, 4 at most, and no finished round is applied meanwhile. If Juniper asks for a review in chat at that moment, her reply waits for the lock too.
 
-When Juniper herself asks for a review in chat, her reply waits on the same step, so that round waits 30 s at most (it was 90). If the map is cold, that review goes without it. The rebuild carries on, so the next round has it.
+When Juniper herself asks for a review in chat, her reply waits on the same step, so that round waits 30 s at most (it was 90). If the map is cold, that review goes without it. The rebuild carries on, so a round in the next half hour has it.
+
+When a map is missing, Orion's prompt says why in plain words (still being built, durable-runs did not answer, the lookup failed, no file list) and that the next round asks again.
 
 **5. The service logs its own freezes.** When the loop is held for over 1 s, it writes one line, `event_loop_stalled`, with how long, how much of that was garbage collection, and how much CPU the loop's own thread and the whole process used. The last investigation needed a sampler attached at the right minute and missed the main cause. The line cannot name the function. It gives the time, and says whether to look for a memory cause, a calculation on the loop, or a blocking call.
 
@@ -118,6 +121,9 @@ About 10 files. PR #5762 also edits the service README, so expect a small merge 
 1. `GET /health` four times a second for 30 minutes, with at least one body-map rebuild inside it: no answer over 1 s. This closes issue #5219.
 2. A round-up that meets a cold map gets it: `organs=` shows a number, not `failed`.
 3. No two `body_map_atlas_cache miss` lines that each start a rebuild within one rebuild's length.
+4. `body_map_rebuild_done sec=` stays well under 200 on the live host, and no `body_map_rebuild_killed`. If real rebuilds come near 200, the limit and Hub's wait both have to rise.
+5. A round whose map came from an earlier round's rebuild: a `hit` more than 10 minutes after the last `body_map_rebuild_done`.
+6. `organ_ids.jsonl` gets a line from the child after a rebuild that saw an organ change, and no unreadable lines.
 
 If check 1 fails, `event_loop_stalled` gives the times to look at, and the issue stays open.
 

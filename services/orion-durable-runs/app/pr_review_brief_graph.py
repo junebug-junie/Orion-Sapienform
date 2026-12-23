@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, TypedDict
 
+from app.body_map_pool import in_body_map_pool
 from orion.schemas.pr_review_brief_run import PrReviewBriefRunBriefV1
 
 logger = logging.getLogger("orion-durable-runs.pr_review_brief")
@@ -190,7 +191,7 @@ async def write_brief(state: dict, deps: ReviewBriefDeps) -> dict:
             # Not claims_refused. An empty list never becomes "Orion's cite was wrong."
             return await _fail_loaded(deps, brief.turn_id, "prompt_files_empty")
     try:
-        write_map = await asyncio.to_thread(deps.map_paths, files)
+        write_map = await in_body_map_pool(deps.map_paths, files)
     except Exception as exc:
         return await _fail_loaded(deps, brief.turn_id, f"body_map_failed: {type(exc).__name__}: {exc}")
     # A shown list keeps the prompt-time atlas flag. A missing list is not an atlas

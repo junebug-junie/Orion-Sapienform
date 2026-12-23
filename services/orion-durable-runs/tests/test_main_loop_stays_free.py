@@ -7,6 +7,7 @@ import gc
 import logging
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -55,6 +56,32 @@ async def test_the_self_monitor_fold_leaves_the_loop_free(monkeypatch):
     pause, state = await _longest_pause(collect("now"))
     assert state == ("state", {"rows": 1}, "now")
     assert pause < 0.5
+
+
+@pytest.mark.asyncio
+async def test_a_backlog_waiting_for_a_body_map_leaves_the_shared_threads_free():
+    """33 briefs were written in one minute on 2026-12-09; the shared pool has 32 threads."""
+    from app.body_map_pool import in_body_map_pool
+
+    ready = threading.Event()
+    waiting = [asyncio.create_task(in_body_map_pool(ready.wait, 20)) for _ in range(40)]
+    await asyncio.sleep(0.05)
+    try:
+        assert await asyncio.wait_for(asyncio.to_thread(lambda: "ran"), timeout=5) == "ran"
+    finally:
+        ready.set()
+    assert await asyncio.gather(*waiting) == [True] * 40
+
+
+def test_both_map_callers_use_their_own_threads():
+    """The route and the brief writer: neither may go back to the shared pool."""
+    import inspect
+
+    from app import pr_review_brief_graph
+
+    assert "in_body_map_pool(deps.map_paths" in inspect.getsource(pr_review_brief_graph)
+    main_text = (Path(loop_stall.__file__).parent / "main.py").read_text(encoding="utf-8")
+    assert "in_body_map_pool(\n        preview_pr" in main_text
 
 
 class _Cursor:

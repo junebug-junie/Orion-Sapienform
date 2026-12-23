@@ -82,7 +82,7 @@ def test_a_failed_atlas_read_is_not_reused(tmp_path, monkeypatch):
     assert first.atlas_unavailable is True and second.atlas_unavailable is True
 
 
-def test_a_cached_atlas_is_reread_after_ten_minutes(tmp_path, monkeypatch):
+def test_a_cached_atlas_is_reread_after_its_time(tmp_path, monkeypatch):
     import time
 
     import orion.dig.body_map as bm
@@ -98,7 +98,7 @@ def test_a_cached_atlas_is_reread_after_ten_minutes(tmp_path, monkeypatch):
         return _Atlas()
 
     monkeypatch.setattr(bm, "_atlas_in_child", once)
-    monkeypatch.setattr(bm, "_atlas_cache", (time.monotonic() - 601, _Atlas()))
+    monkeypatch.setattr(bm, "_atlas_cache", (time.monotonic() - bm._ATLAS_TTL_SEC - 1, _Atlas()))
     mapped = map_changed_paths(["services/orion-hub/app/main.py"], root=tmp_path, importers={})
     assert calls["n"] == 1
     assert mapped.atlas_unavailable is False

@@ -22,10 +22,10 @@ import logging
 import os
 import re
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from orion.consult import ticket as words
+from orion.privacy.public_text import load_hashes as load_personal_hashes
 
 logger = logging.getLogger("orion-hub.consult.ticket")
 
@@ -194,16 +194,6 @@ def _issue_number(url: str) -> int:
     if not found:
         raise TicketError("the saved ticket link is not an issue")
     return int(found.group(1))
-
-
-def load_personal_hashes() -> set[str]:
-    import orion
-    from orion.privacy.personal_terms import DENYLIST_REL, load_denylist
-
-    hashes, _ = load_denylist(Path(orion.__path__[0]).resolve().parent / DENYLIST_REL)
-    if not hashes:
-        raise ValueError("the personal-terms list is empty")
-    return hashes
 
 
 # --- filing ------------------------------------------------------------------------------------

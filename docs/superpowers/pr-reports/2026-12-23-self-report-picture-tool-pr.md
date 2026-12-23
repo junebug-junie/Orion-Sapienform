@@ -34,8 +34,8 @@ Making Orion's allowed tools fit what they were asked, instead of one label deci
 
 ## Summary
 
-- `orion/harness/reading_receipts.py`: the introspect set for the self-report door is now every tool in `INTROSPECT_TOOL_NAMES` minus `record_correction` and `queue_curiosity_focus`. The list names what is closed.
-- `orion/introspect/brief.py`: `INTROSPECT_TOOL_NAMES`, held equal to the server's own tool list by a test.
+- `orion/introspect/brief.py`: every introspect tool is listed as one that reads or one that writes. A test holds the two lists to the server's own, so a new tool must be placed. One in neither list stays shut.
+- `orion/harness/reading_receipts.py`: the self-report door opens the read list.
 - `orion/fcc/self_report_tool_hook.py`: Read may open files under `$ORION_DIG_HOME/attachments`.
 - `orion/harness/operator_brief.py`: the turn's instructions say both.
 - `orion/dig/__main__.py`: `cmd_paint` hands `capped()` lines, not one string.
@@ -59,6 +59,13 @@ Live, 2026-12-23, harness governor log: turns `3cd24bed` (18:39Z) and `1df644ec`
 - Finding: the hook's docstring named an out-of-date list of open tools.
   - Fix: it now says every introspect tool except the two writes, plus a path-limited Read.
   - Evidence: `131136c617`.
+
+- Finding (Orion, round 1): a new tool that writes would have opened by default.
+  - Fix: the read and write lists above. The door opens only the read list.
+  - Evidence: `test_the_door_opens_every_introspect_tool_except_the_two_writes`.
+- Finding (Orion, round 1): nothing tied the picture folder's default to the door's.
+  - Fix: a test that uses both defaults.
+  - Evidence: `test_the_default_staging_folder_is_one_the_door_opens`.
 
 ## Deploy
 

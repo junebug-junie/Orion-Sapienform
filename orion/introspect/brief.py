@@ -15,11 +15,15 @@ POWER_ATTRIBUTION = mcp_tool(ORION_INTROSPECT, "power_attribution")
 DAYDREAM_PICTURES = mcp_tool(ORION_INTROSPECT, "daydream_pictures")
 _READING_STATUS = mcp_tool(ORION_READING, "reading_status")
 
-# Every tool the server offers. A test holds this equal to IntrospectTools.tool_specs().
-INTROSPECT_TOOL_NAMES = (
-    READING_RESULTS, DREAMS, CURIOSITY, ORION_DAY, RECORD_CORRECTION,
-    QUEUE_CURIOSITY_FOCUS, NODE_HISTORY, POWER_ATTRIBUTION, DAYDREAM_PICTURES,
+# Every tool the server offers is in exactly one of these two. A test holds them to
+# IntrospectTools.tool_specs(), so a new tool's author has to say which one it is.
+# READ opens on a self-report turn. A tool that is in neither stays shut there.
+INTROSPECT_READ_TOOLS = (
+    READING_RESULTS, DREAMS, CURIOSITY, ORION_DAY, NODE_HISTORY, POWER_ATTRIBUTION,
+    DAYDREAM_PICTURES,  # show_juniper puts a picture under this reply; it changes no record of Orion's
 )
+# WRITE changes Orion's record or queues a run.
+INTROSPECT_WRITE_TOOLS = (RECORD_CORRECTION, QUEUE_CURIOSITY_FOCUS)
 
 
 def introspect_brief_lines(binding: IntrospectToolBindingV1) -> list[str]:

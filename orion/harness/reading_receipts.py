@@ -30,7 +30,7 @@ from orion.fcc.mcp_names import CONTEXT_MODE_PLUGIN, ORION_INTROSPECT, ORION_REA
 from orion.introspect.brief import (
     CURIOSITY,
     DREAMS,
-    INTROSPECT_TOOL_NAMES,
+    INTROSPECT_READ_TOOLS,
     NODE_HISTORY,
     ORION_DAY,
     POWER_ATTRIBUTION,
@@ -191,12 +191,10 @@ _SQL_BLOCKED = re.compile(
     r"delete|insert|update|truncate|into"
     r")\b"
 )
-# The self-report door opens every introspect tool except these two, which write to
-# Orion's record (Orion PR #4533 r3). The list says what is closed, not what is open:
-# a new tool used to be refused there until someone remembered to add it, which is how
-# daydream_pictures and reading_results stayed shut (live 2026-12-23, corr 1df644ec).
-SELF_REPORT_CLOSED_INTROSPECT_TOOLS = frozenset({RECORD_CORRECTION, QUEUE_CURIOSITY_FOCUS})
-SELF_REPORT_INTROSPECT_TOOLS = frozenset(INTROSPECT_TOOL_NAMES) - SELF_REPORT_CLOSED_INTROSPECT_TOOLS
+# The self-report door opens every introspect tool that only reads. The two that write stay
+# shut (Orion PR #4533 r3). The list used to be kept here by hand, which is how
+# daydream_pictures and reading_results were refused (live 2026-12-23, corr 1df644ec).
+SELF_REPORT_INTROSPECT_TOOLS = frozenset(INTROSPECT_READ_TOOLS)
 
 
 def _clip_query(raw: str) -> str:

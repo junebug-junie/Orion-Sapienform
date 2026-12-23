@@ -40,7 +40,8 @@ from orion.harness.reading_receipts import (
 )
 from orion.introspect.brief import (
     DAYDREAM_PICTURES,
-    INTROSPECT_TOOL_NAMES,
+    INTROSPECT_READ_TOOLS,
+    INTROSPECT_WRITE_TOOLS,
     QUEUE_CURIOSITY_FOCUS,
     READING_RESULTS,
     RECORD_CORRECTION,
@@ -202,7 +203,8 @@ def test_the_door_opens_every_introspect_tool_except_the_two_writes() -> None:
     from orion.introspect.tools import IntrospectTools
 
     offered = {f"mcp__orion-introspect__{spec.name}" for spec in IntrospectTools(None, None).tool_specs()}
-    assert set(INTROSPECT_TOOL_NAMES) == offered  # a tool added to the server cannot be left out here
+    # A tool added to the server fails here until its author lists it as one that reads or one that writes.
+    assert sorted([*INTROSPECT_READ_TOOLS, *INTROSPECT_WRITE_TOOLS]) == sorted(offered)
     refused = {name for name in offered if decide({"tool_name": name, "tool_input": {}}) is not None}
     assert refused == {RECORD_CORRECTION, QUEUE_CURIOSITY_FOCUS}
     assert {DAYDREAM_PICTURES, READING_RESULTS} <= set(self_report_allowed_tools())
@@ -223,6 +225,15 @@ def test_a_picture_the_tool_opened_can_be_read_through_the_door(
     )
     assert staged is not None and Path(staged.path).is_file()
     assert decide({"tool_name": "Read", "tool_input": {"file_path": staged.path}}) is None
+
+
+def test_the_default_staging_folder_is_one_the_door_opens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The picture tool's folder and the door's folder are set by two env keys in two modules."""
+    from orion.harness.attachment_staging import staging_dir_for
+
+    monkeypatch.delenv("ORION_DIG_HOME", raising=False)
+    monkeypatch.delenv("HARNESS_ATTACHMENT_SANDBOX_ROOT", raising=False)
+    assert self_report_read_allowed(str(staging_dir_for("1df644ec") / "a.png")) is True
 
 
 def test_self_report_hook_allows_psql_and_refuses_rg_and_firecrawl() -> None:

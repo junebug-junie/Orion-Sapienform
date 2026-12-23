@@ -11,6 +11,9 @@ How the rows are read, where the spec leaves room. Each choice is the stricter o
 * **Links that are correct** is worked out twice: over all five kinds, and without ``part_of``, which there
   are many of and which the row above already covers. The lower one counts.
 * **Nothing to divide by is never 100%.** No links drawn, or no causes in the corrected stories, fails the row.
+* **An event in a story that has none** fails the test. In the other stories, a detail she left out of every event and
+  the builder put in one is counted and reported, and so is a wrong time. Neither decides anything (issue #5796).
+* **An event from another story** is offered to every chat. Joining one is a blend. Any other link to one is a wrong link.
 * **A failed build fails the test.** It is not left out of the average.
 * **Worst of three**: any run of one story could have gone with any run of another. A share is the lowest total over
   every such choice. Taking each story's own lowest share is not enough: a run that drew few links would hide a larger bad one.
@@ -141,7 +144,7 @@ class Rate:
 
 
 # Rows that count mistakes, and rows that are a share.
-COUNT_ROWS = ("blended_events", "quotes_not_in_chat", "wrong_names_or_pronouns", "inferred_as_hers_or_unlabelled_cause")
+COUNT_ROWS = ("blended_events", "events_in_a_story_with_none", "quotes_not_in_chat", "wrong_names_or_pronouns", "inferred_as_hers_or_unlabelled_cause")
 RATE_ROWS = ("placed_all", "placed_in_events", "links_all", "links_without_part_of", "led_to", "found")
 
 
@@ -218,8 +221,10 @@ def judgement_items(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1
 
 
 def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, failed: bool = False,
-              judgements: Mapping[str, bool] = {}, tz_name: str = DEFAULT_TZ) -> RunScore:
-    """``judgements`` maps an item key to True when a person said it is a problem."""
+              judgements: Mapping[str, bool] = {}, tz_name: str = DEFAULT_TZ, outside_joined: int = 0,
+              outside_linked: Mapping[str, int] = {}) -> RunScore:
+    """``judgements`` maps an item key to True when a person said it is a problem. ``outside_*`` count what the build
+    joined or linked to events of other stories, which are no longer in ``built``."""
     details = [d.ref for d in story.details]
     turn = {t.turn_id: t for t in story.turns}
     match = match_events(built, gold)
@@ -248,6 +253,9 @@ def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, f
         good = twin is not None and k.link_id not in misread
         correct[k.relation] = correct.get(k.relation, Rate()) + Rate(int(good), 1)
 
+    for relation, n in outside_linked.items():
+        correct[relation] = correct.get(relation, Rate()) + Rate(0, n)
+
     grounding = grounding_text(story.turns, tz_name)
     code_wrong = 0
     pronouns: Counter = Counter()
@@ -269,7 +277,8 @@ def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, f
     gold_time = {k.from_ref: k for k in gold.links if k.relation == "part_of"}
     return RunScore(
         failed=failed,
-        counts={"blended_events": blended(built, gold), "quotes_not_in_chat": bad_quotes,
+        counts={"blended_events": blended(built, gold) + outside_joined, "events_in_a_story_with_none": 0 if gold.events else len(built.events),
+                "quotes_not_in_chat": bad_quotes,
                 "wrong_names_or_pronouns": code_wrong + problem["wrong_name_or_pronoun"],
                 "inferred_as_hers_or_unlabelled_cause":
                     shown_as_hers + problem["quote_does_not_say_it"] + problem["unlabelled_cause"]},
@@ -277,8 +286,8 @@ def score_run(story: StoryInputV1, built: EventGraphV1, gold: EventGraphV1, *, f
                "links_without_part_of": sum((r for rel, r in correct.items() if rel != "part_of"), Rate()),
                "led_to": correct.get("led_to", Rate()), "found": Rate(len(wanted & hit), len(wanted))},
         to_judge=[i for i in items if i.key not in judgements],
-        # Reported, never part of the verdict: the spec's table has no row for time, or for a detail she left out.
-        info={"left_out_details_kept": len(set(built.event_of()) & set(gold.not_in_event)), "times_that_differ": sum(
+        # Reported, never part of the verdict: Juniper decided so for times and left-out details (issue #5796).
+        info={"outside_events_joined": outside_joined, "left_out_details_kept": len(set(built.event_of()) & set(gold.not_in_event)), "times_that_differ": sum(
             1 for k in built.links if k.relation == "part_of" and k.happened_at and k.from_ref in gold_time
             and gold_time[k.from_ref].happened_at != k.happened_at), **{f"pronouns_{b}": pronouns[b] for b in PRONOUN_BASES}})
 
@@ -356,7 +365,7 @@ def verdict(stories: Sequence[StoryRuns], *, runs_needed: int = RUNS_PER_STORY,
             # Titles and account sentences over every run, by what decided their pronouns.
             "pronouns_decided_by": {b: sum(r.info.get(f"pronouns_{b}", 0) for s in stories for r in s.runs) for b in PRONOUN_BASES},
             **{f"{name}_worst": sum(max(r.info.get(name, 0) for r in s.runs) for s in stories)
-               for name in ("times_that_differ", "left_out_details_kept")}}
+               for name in ("times_that_differ", "left_out_details_kept", "outside_events_joined")}}
 
 
 def grouping_difference(blank: Mapping[str, Optional[str]], corrected: EventGraphV1) -> dict[str, Any]:
@@ -371,6 +380,27 @@ def grouping_difference(blank: Mapping[str, Optional[str]], corrected: EventGrap
     share = max(differ / len(pairs) if pairs else 0.0, in_or_out / len(refs) if refs else 0.0)
     return {"pairs": len(pairs), "pairs_that_differ": differ, "details": len(refs), "in_or_out_differs": in_or_out,
             "share": round(share, 4), "drafts_may_be_steering": share > round(1 - NEED_PLACED, 4)}
+
+
+def cause_difference(groups: Mapping[str, Optional[str]], causes: Sequence[tuple[str, str, str]], corrected: EventGraphV1,
+                     draft: EventGraphV1) -> dict[str, int]:
+    """The causes and meanings she wrote down before any draft, as (from, relation, to), against her corrected version.
+    One that is only there after the draft, and that the draft had, may be the draft's idea and not hers. Two ends are
+    the same when they share a detail, because she may name an event first and one of its details later."""
+    group = {name: {d for d, g in groups.items() if g == name} for name in groups.values() if name}
+    first = [(relation, group.get(a, {a}), group.get(b, {b})) for a, relation, b in causes]
+
+    def drawn(graph: EventGraphV1) -> list[tuple[str, set[str], set[str]]]:
+        return [(k.relation, *(graph.members(r) if is_event(r) else {r} for r in (k.from_ref, k.to_ref)))
+                for k in graph.links if k.relation in FOUND_RELATIONS]
+
+    def among(one: tuple[str, set[str], set[str]], many: Sequence[tuple[str, set[str], set[str]]]) -> bool:
+        return any(one[0] == x[0] and one[1] & x[1] and one[2] & x[2] for x in many)
+
+    after, theirs = drawn(corrected), drawn(draft)
+    late = [k for k in after if not among(k, first)]
+    return {"causes_before_the_draft": len(first), "causes_kept": sum(among(k, after) for k in first),
+            "causes_only_after_the_draft": len(late), "of_those_in_the_draft": sum(among(k, theirs) for k in late)}
 
 
 def draft_difference(drafts: Sequence[tuple[EventGraphV1, EventGraphV1]]) -> dict[str, int]:

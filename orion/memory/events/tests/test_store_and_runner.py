@@ -257,7 +257,7 @@ def test_the_stop_rule(tmp_path, builder):
     for part in ("held_out", "tuning"):
         with pytest.raises(Refused, match="failed twice"):
             runner.run(inputs, gold, part, Recorded())
-    assert lock_problems(inputs, gold) == ["The builder failed twice, so this design ends here."]
+    assert lock_problems(inputs, gold) == ["The builder failed twice, so this design ends here, and no table is created."]
 
 
 def test_new_held_out_stories_are_really_new(tmp_path, builder):
@@ -267,7 +267,7 @@ def test_new_held_out_stories_are_really_new(tmp_path, builder):
     runner.run(inputs, gold, "held_out", Recorded(BAD))
     add_held_out(inputs, gold, "-new")
     inputs.save(FERRY.model_copy(update={"story_id": "ferry-new"}))    # the failed story under a new name
-    assert "A story uses a conversation from the held-out stories of the failed test." in lock_problems(inputs, gold)
+    assert "A story uses a conversation from the held-out stories of an earlier test." in lock_problems(inputs, gold)
 
 
 def test_a_run_the_pool_stopped_carries_on_without_asking_again(tmp_path, builder):
@@ -813,30 +813,85 @@ def test_the_database_error_is_not_passed_on_and_a_line_separator_is_read(monkey
     assert host_fetch()("SELECT 1")[0]["prompt"].split() == ["one", "two"]
 
 
-def test_an_open_choice_stops_the_step_that_waits_for_it(tmp_path, monkeypatch):
-    inputs, gold = ready(tmp_path / "g", locked=False)
-    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"first_draft": (), "lock": ("1, a test choice",), "held_out": ()})
-    assert lock_problems(inputs, gold) == ["Your choice 1, a test choice, is still open (issue #5796)."]
-    with pytest.raises(Refused, match="choice 1"):
-        lock(inputs, gold)
-    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"first_draft": (), "lock": (), "held_out": ("4, another",)})
-    lock(inputs, gold)
-    runner.run(inputs, gold, "tuning", Recorded())   # tuning does not wait for it
-    with pytest.raises(Refused, match="choice 4"):
-        runner.run(inputs, gold, "held_out", Recorded())
-    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"first_draft": (), "lock": ("1, opened after the lock",), "held_out": ()})
-    with pytest.raises(Refused, match="choice 1"):
+# --- Juniper's choices of 2026-12-23 (issue #5796) ------------------------------------------------------------------------
+
+
+@pytest.mark.tuning_first
+def test_events_from_other_stories_are_offered_and_refusing_them_passes(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    tuning = Recorded()
+    tuned = runner.run(inputs, gold, "tuning", tuning)
+    assert tuned["outside_events_offered"] > 0 and tuned["outside_events_joined_worst"] == 0   # it shows in tuning first
+    model = Recorded()
+    r = runner.run(inputs, gold, "held_out", model)
+    ferry = next(p for p in model.prompts if "stuck open. Slept" in p)
+    assert ferry.count("\n- e") == 3 and "tuning-" not in ferry
+    kiln = [p for p in model.prompts if "Kiln news" in p][0]
+    assert kiln.count("\n- e") == 4                                    # its own event is still there
+    done = judge_all(inputs, gold, r["run_id"])
+    assert done["verdict"] == "PASS" and done["outside_events_joined_worst"] == 0 and done["outside_events_offered"] == 3 * 3 * 8
+    report = runner.public_report(gold, "held_out")
+    assert report["outside_events_offered"] == 72 and "memory_event:" not in json.dumps(report) and "memory_episode:" not in json.dumps(report)
+
+
+@pytest.mark.tuning_first
+def test_joining_an_event_from_another_story_fails_the_test(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    runner.run(inputs, gold, "tuning", Recorded())
+    joins = json.dumps(answer([{"key": "e1", "title": "Juniper missed the ferry", "details": ["d1", "d2", "d3"], "account": []}],
+                              [{"key": "k1", "from": "d2", "relation": "led_to", "to": "d1", "basis": "juniper_words",
+                                "quote": "because the swing bridge was stuck open", "turn": "t1"}]))
+    r = runner.run(inputs, gold, "held_out", Recorded({"ferry": joins}))
+    rows = {x["check"]: x for x in r["rows"]}
+    assert r["verdict"] == "FAIL" and rows["blended_events"]["got"] == 1 and r["outside_events_joined_worst"] == 1
+    assert [x["check"] for x in r["rows"] if not x["ok"]] == ["blended_events"]   # the rest of the story is scored as it is
+
+
+@pytest.mark.tuning_first
+def test_a_cause_drawn_to_an_event_from_another_story_is_a_wrong_link(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    runner.run(inputs, gold, "tuning", Recorded())
+    right = json.loads(json.dumps(Recorded().answers["ferry"]))
+    right["links"].append({"key": "k9", "from": "d3", "relation": "led_to", "to": "e1", "basis": "orion_reading"})
+    r = runner.run(inputs, gold, "held_out", Recorded({"ferry": json.dumps(right)}))
+    rows = {x["check"]: x for x in r["rows"]}
+    assert rows["blended_events"]["got"] == 0 and r["shares"]["led_to"] == {"good": 1, "of": 2} and not rows["led_to_correct"]["ok"]
+
+
+@pytest.mark.tuning_first
+def test_a_held_out_run_needs_events_to_offer(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    nothing = {c.conversation_id: answer(none=[f"d{i}" for i, _ in enumerate(c.details, start=1)]) for s in STORIES.values() for c in s.conversations}
+    runner.run(inputs, gold, "tuning", Recorded(nothing))
+    with pytest.raises(Refused, match="no event from the tuning stories"):
         runner.run(inputs, gold, "held_out", Recorded())
     assert not [x for x in gold.ledger() if x["what"] == "started" and x["part"] == "held_out"]
 
 
-def test_no_draft_of_a_group_first_story_while_her_choice_about_it_is_open(tmp_path, monkeypatch):
-    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"first_draft": ("3, a test choice",), "lock": (), "held_out": ()})
-    inputs, gold = chosen(tmp_path, group_first=True)
-    gold.save_blank("ferry", {x.ref: None for x in FERRY.details})
-    assert runner.draft_waiting(gold) == ([], ["ferry"])
-    with pytest.raises(Refused, match="choice 3"):
-        runner.draft_story(inputs, gold, "ferry", Recorded(model=DRAFTER))
-    assert "Your choice 3, a test choice, is still open (issue #5796)." in lock_problems(inputs, gold)
-    gold.save_plan(StoryPlan(story_id="ferry", part="held_out", kind="cause_stated"))
-    assert runner.draft_waiting(gold) == (["ferry"], [])   # the other stories do not wait for it
+def test_a_builder_changed_after_a_pass_needs_six_new_stories(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    judge_all(inputs, gold, runner.run(inputs, gold, "held_out", Recorded())["run_id"])
+    builder("v2")
+    with pytest.raises(Refused, match="A changed one needs six new ones"):
+        runner.run(inputs, gold, "held_out", Recorded())
+    add_held_out(inputs, gold, "-new")
+    lock(inputs, gold)
+    builder("v1")
+    with pytest.raises(Refused, match="already passed"):
+        runner.run(inputs, gold, "held_out", Recorded())
+    builder("v2")
+    assert runner.run(inputs, gold, "held_out", Recorded(BAD))["verdict"] == "FAIL"
+    add_held_out(inputs, gold, "-newer")
+    lock(inputs, gold)                                                 # one failure since the pass: one more try
+    builder("v3")
+    assert runner.run(inputs, gold, "held_out", Recorded(BAD))["verdict"] == "FAIL"
+    builder("v4")
+    with pytest.raises(Refused, match="Put back the builder that passed"):
+        runner.run(inputs, gold, "held_out", Recorded())
+    assert lock_problems(inputs, gold) == ["The changed builder failed twice, so the change ends here. Put back the builder that passed."]
+
+
+def test_causes_she_wrote_before_the_draft_are_in_the_result(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    done = runner.run(inputs, gold, "held_out", Recorded())["her_first_grouping_against_her_corrections"]
+    assert [x["causes_before_the_draft"] for x in done] == [0, 0] and all("of_those_in_the_draft" in x for x in done)

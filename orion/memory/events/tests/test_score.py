@@ -7,7 +7,7 @@ import pytest
 from orion.memory.events.build import build_story
 from orion.memory.events.checks import link_id_for
 from orion.memory.events.score import (
-    COUNT_ROWS, Rate, StoryRuns, baseline_graph, draft_difference, grouping_difference, judgement_items, match_events, placement, score_run, verdict)
+    COUNT_ROWS, Rate, StoryRuns, baseline_graph, cause_difference, draft_difference, grouping_difference, judgement_items, match_events, placement, score_run, verdict)
 from orion.memory.events.tests.stories import FERRY, GOLD, JUNIPER, KILN, PUNCTURES, QUAY, REHEARSAL, SATURDAY, STORIES, WENDELL, Recorded, d, ev, graph, link
 from orion.schemas.memory_event import EventGraphV1, EventLinkV1
 
@@ -292,3 +292,22 @@ def test_what_she_changed_in_the_drafts_is_counted():
     no_event = graph({}, none=["missed", "bridge", "slept"])
     for draft, gold in ((GOLD["ferry"], no_event), (no_event, GOLD["ferry"])):
         assert draft_difference([(draft, gold)])["details_moved"] == 3
+
+
+def test_an_event_made_in_a_story_with_none_fails_it():
+    invented = graph({"talk": ("Juniper talked about tabs", ["tabs"])}, none=["names"])
+    r = score_run(STORIES["code"], invented, GOLD["code"])
+    assert r.counts["events_in_a_story_with_none"] == 1 and r.info["left_out_details_kept"] == 1
+    kept = graph({"kiln": ("The kiln broke", ["kiln-died", "batch-ruined", "batch-meant", "rewired", "shelf"])})
+    r = score_run(STORIES["kiln"], kept, GOLD["kiln"])            # she has an event there: only reported
+    assert r.counts["events_in_a_story_with_none"] == 0 and r.info["left_out_details_kept"] == 1
+
+
+def test_her_causes_from_before_the_draft_are_compared_with_after():
+    groups = {d("missed"): "Event A", d("bridge"): "Event A", d("slept"): "Event B"}
+    corrected = graph({"ferry": ("Juniper missed the ferry", ["missed", "bridge"]), "night": ("A cold night", ["slept"])}, [
+        link(d("bridge"), "led_to", d("missed")), link(ev("ferry"), "led_to", ev("night"))])
+    draft = graph({"ferry": ("Juniper missed the ferry", ["missed", "bridge", "slept"])}, [link(d("missed"), "led_to", d("slept"))])
+    first = [(d("bridge"), "led_to", "Event A"), (d("slept"), "meant", "Event A")]
+    assert cause_difference(groups, first, corrected, draft) == {
+        "causes_before_the_draft": 2, "causes_kept": 1, "causes_only_after_the_draft": 1, "of_those_in_the_draft": 1}

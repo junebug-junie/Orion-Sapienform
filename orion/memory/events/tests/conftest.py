@@ -1,10 +1,10 @@
-"""Most of these tests start at the held-out run. The rule that tuning comes first is switched off for them, and
-tested for real by the ones marked ``tuning_first`` and by ``evals/story_page_browser.py``. Juniper's open choices are
-taken as answered, so that a test does not change when she answers one."""
+"""Most of these tests start at the held-out run. The rule that tuning comes first is switched off for them, and so
+are the events from the tuning stories. Both are tested for real by the ones marked ``tuning_first`` and by
+``evals/story_page_browser.py``."""
 
 import pytest
 
-from orion.memory.events import store
+from orion.memory.events import runner, store
 
 
 def pytest_configure(config):
@@ -12,11 +12,7 @@ def pytest_configure(config):
 
 
 @pytest.fixture(autouse=True)
-def choices_answered(monkeypatch):
-    monkeypatch.setattr(store, "OPEN_CHOICES", {step: () for step in store.OPEN_CHOICES})
-
-
-@pytest.fixture(autouse=True)
 def tuned_already(request, monkeypatch):
     if request.node.get_closest_marker("tuning_first") is None:
-        monkeypatch.setattr(store, "tuned_cleanly", lambda ledger, sha: True)
+        monkeypatch.setattr(store, "clean_tuning_run", lambda ledger, sha: "switched off")
+        monkeypatch.setattr(runner, "other_stories", lambda inputs, gold, tuning_run: [])

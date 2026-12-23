@@ -278,8 +278,16 @@ def test_the_first_grouping_page_shows_no_draft_and_saves_once(tmp_path, web):
     assert b.ask("POST", "/story/saturday", {"do": "right"})[0] == 409
     assert b.ask("POST", "/story/saturday", {"do": "blank", "place0": "Event A"})[0] == 400
     form = {"do": "blank", "place0": "Event A", "place1": "Event A", "place2": "Event B", "place3": "none"}
+    line = {"c0_from": d("leak"), "c0_relation": "led_to", "c0_to": "Event A"}
+    for wrong in ({}, {**line, "no_causes": "1"}, {**line, "c0_to": ""}, {**line, "c0_to": "Event C"}, {**line, "c0_to": d("leak")},
+                  {**line, "c0_relation": "involved"}, {"c0_from": "Event A", "c0_relation": "meant", "c0_to": d("leak")}):
+        status, text = b.ask("POST", "/story/saturday", {**form, **wrong})
+        assert status == 400 and gold.blank("saturday") is None
+        assert Form(text).values["place2"] == ["Event B"] and Form(text).values["c0_from"] == [wrong.get("c0_from", "")]
+    form.update(line)
     assert b.ask("POST", "/story/saturday", form)[0] == 303
     assert gold.blank("saturday").groups == {d("verse"): "Event A", d("nobody"): "Event A", d("leak"): "Event B", d("buckets"): None}
+    assert [(c.from_end, c.relation, c.to_end) for c in gold.blank("saturday").causes] == [(d("leak"), "led_to", "Event A")]
     assert b.ask("POST", "/story/saturday", form)[0] == 409
 
 

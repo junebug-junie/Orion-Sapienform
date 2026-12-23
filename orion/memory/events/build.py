@@ -11,17 +11,21 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
-from typing import Callable, Literal, Optional
+from typing import Callable, Iterable, Literal, Optional, Sequence
 
 from orion.memory.events import checks, prompt
-from orion.memory.events.checks import VOTES, Checked, agree, check_answer, finish
+from orion.memory.events.checks import VOTES, Checked, agree, check_answer, event_id_for, finish
 from orion.memory.events.prompt import BuildInput, Candidate, parse_answer, render_prompt
 from orion.schemas import memory_event as contracts
 from orion.schemas.memory_event import (
     MAX_CANDIDATES,
     EventGraphV1,
+    MemoryEventV1,
     StoryConversationV1,
+    StoryDetailV1,
     StoryInputV1,
+    StoryThingV1,
+    StoryTurnV1,
 )
 
 # The distiller's temperature for the first answer. The two that must agree with it are asked warmer:
@@ -36,6 +40,7 @@ CALL_OPTIONS = {"response_format": {"type": "json_object"}, "chat_template_kwarg
 MAX_ATTEMPTS = 3                          # per answer, as the live step will have
 CANDIDATE_RECENT = timedelta(hours=72)
 CANDIDATE_WINDOW = timedelta(days=30)
+OUTSIDE_OFFERED = 3                       # events from other stories offered to each chat, in the test only
 
 
 @dataclass(frozen=True)
@@ -62,6 +67,9 @@ class ConversationBuild:
     models: list[str] = field(default_factory=list)
     longest_prompt: int = 0    # tokens
     longest_answer: int = 0    # tokens, of the answers that were not cut
+    outside_offered: int = 0   # events from other stories it was shown
+    outside_joined: int = 0    # and how many of those it put something of this chat into
+    outside_linked: Counter = field(default_factory=Counter)   # other links to them, by relation
 
 
 @dataclass
@@ -149,7 +157,6 @@ def candidates_for(conversation: StoryConversationV1, graph: EventGraphV1, story
     source = {d.ref: c for c in story.conversations for d in c.details}
     now = conversation.started_at
     mine = {r for d in conversation.details for r in d.things} - everywhere
-    parents = graph.parent_of()
     found = []
     for event in graph.events:
         members = sorted(graph.members(event.event_id), key=list(detail).index)
@@ -157,35 +164,99 @@ def candidates_for(conversation: StoryConversationV1, graph: EventGraphV1, story
             continue
         chats = {source[m].conversation_id: source[m] for m in members}
         last = max(t.created_at for c in chats.values() for t in c.turns)
-        shares = bool(mine & ({r for m in members for r in detail[m].things} - everywhere))
+        shares = bool(mine & _things(members, detail))
         if now - last <= CANDIDATE_RECENT or (shares and now - last <= CANDIDATE_WINDOW):
             found.append((last, event, members, chats))
     found.sort(key=lambda f: (f[0], f[1].event_id), reverse=True)
     found = found[:MAX_CANDIDATES]
-    shown = ({e.event_id for _, e, _, _ in found} | {m for _, _, ms, _ in found for m in ms} | {t.ref for t in story.things})
+    return _candidates([(event, members, [t for c in chats.values() for t in c.turns]) for _, event, members, chats in found], graph, detail, story.things)
+
+
+def _things(members: Iterable[str], detail: dict[str, StoryDetailV1]) -> set[str]:
+    return {r for m in members for r in detail[m].things}
+
+
+def _candidates(found: Sequence[tuple[MemoryEventV1, list[str], list[StoryTurnV1]]], graph: EventGraphV1,
+                detail: dict[str, StoryDetailV1], things: Sequence[StoryThingV1]) -> tuple[Candidate, ...]:
+    """What the builder is shown of these events of one graph."""
+    parents = graph.parent_of()
+    shown = {e.event_id for e, _, _ in found} | {m for _, ms, _ in found for m in ms} | {t.ref for t in things}
     # A link to something that is not shown cannot be used, and neither can a sentence that rests on it.
     links = [k for k in graph.links if k.relation != "part_of" and {k.from_ref, k.to_ref} <= shown]
     usable = {k.link_id for k in links}
     out = []
-    for _, event, members, chats in found:
+    for event, members, turns in found:
         account = [s for s in event.account if set(s.links) <= usable]
         about = {event.event_id, *members}
         cited = {x for s in account for x in s.links}
         out.append(Candidate(
             event=event.model_copy(update={"account": account}), details=tuple(detail[m] for m in members),
             links=tuple(k for k in links if k.link_id in cited or about & {k.from_ref, k.to_ref}),
-            turns=tuple(t for c in chats.values() for t in c.turns), has_parent=event.event_id in parents))
+            turns=tuple(turns), has_parent=event.event_id in parents))
     return tuple(out)
 
 
-def build_story(story: StoryInputV1, ask: Ask, *, votes: int = VOTES) -> StoryBuild:
-    """A story in time order. Each conversation may continue the events built from the earlier ones."""
+Outside = Sequence[tuple[StoryInputV1, EventGraphV1]]   # other stories, as the same builder built them
+
+
+def outside_candidates(conversation: StoryConversationV1, story: StoryInputV1, others: Outside, room: int) -> tuple[Candidate, ...]:
+    """Events of other stories, which this chat never continues. Live, the builder is offered events of other
+    chats too, and has to refuse the wrong ones. Those about someone or somewhere this chat is about come
+    first, because they are the easiest to join by mistake."""
+    everywhere = {t.ref for t in story.things if t.role in ("juniper", "orion")}
+    mine = {r for d in conversation.details for r in d.things} - everywhere
+    here = {d.ref for d in story.details}
+    found = []
+    for other, graph in others:
+        detail = {d.ref: d for d in other.details}
+        for event in graph.events:
+            members = sorted(graph.members(event.event_id), key=list(detail).index)
+            if members and not here & set(members):
+                order = hashlib.sha256(f"{conversation.conversation_id}|{event.event_id}".encode("utf-8")).hexdigest()
+                found.append((not mine & _things(members, detail), order, event, members, other, graph, detail))
+    found.sort(key=lambda f: f[:2])
+    return tuple(c for _, _, event, members, other, graph, detail in found[:max(0, min(OUTSIDE_OFFERED, room))]
+                 for c in _candidates([(event, members, [t for x in other.conversations if {d.ref for d in x.details} & set(members) for t in x.turns])],
+                                      graph, detail, story.things))
+
+
+def set_outside_apart(built: ConversationBuild, conversation: StoryConversationV1, outside: Sequence[Candidate]) -> None:
+    """Count what was joined or linked to events of other stories, and take those events out of the graph, so
+    that it can be scored against this story alone. What was joined to one stays together, as an event of its own."""
+    graph, theirs = built.graph, {c.event.event_id for c in outside}
+    foreign = theirs | {d.ref for c in outside for d in c.details}
+    shown = {k.link_id for c in outside for k in c.links}
+    statement = {d.ref: d.statement for d in conversation.details}
+    joined = [e for e in sorted(theirs) if graph.members(e)]
+    new_id = {e: event_id_for(conversation.conversation_id, graph.members(e), "outside") for e in joined}
+    built.outside_offered, built.outside_joined = len(outside), len(joined)
+    links = []
+    for k in graph.links:
+        ends = {end: new_id.get(getattr(k, end), getattr(k, end)) for end in ("from_ref", "to_ref")}
+        if k.link_id in shown:
+            continue
+        if foreign & set(ends.values()):
+            built.outside_linked[k.relation] += 1
+        else:
+            links.append(k.model_copy(update=ends))
+    kept = {k.link_id for k in links}
+    events = [e.model_copy(update={"account": [s for s in e.account if set(s.links) <= kept]}) for e in graph.events if e.event_id not in theirs]
+    events += [MemoryEventV1(event_id=new_id[e], title=statement[min(graph.members(e), key=list(statement).index)]) for e in joined]
+    built.graph = EventGraphV1(events=events, links=links, not_in_event=graph.not_in_event)
+
+
+def build_story(story: StoryInputV1, ask: Ask, *, votes: int = VOTES, others: Outside = ()) -> StoryBuild:
+    """A story in time order. Each conversation may continue the events built from the earlier ones. ``others`` are
+    stories whose events it is offered too, and must not join."""
     graph = EventGraphV1()
     builds = []
     for conversation in story.conversations:
+        own = candidates_for(conversation, graph, story)
+        outside = outside_candidates(conversation, story, others, MAX_CANDIDATES - len(own))
         built = build_conversation(
-            BuildInput(conversation=conversation, things=tuple(story.things),
-                       candidates=candidates_for(conversation, graph, story)), ask, votes=votes)
+            BuildInput(conversation=conversation, things=tuple(story.things), candidates=(*outside, *own)), ask, votes=votes)
+        if outside:
+            set_outside_apart(built, conversation, outside)
         builds.append(built)
         if built.outcome != "failed":
             graph = merge(graph, built.graph)

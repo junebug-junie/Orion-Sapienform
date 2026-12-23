@@ -13,13 +13,13 @@ import json
 import uuid
 from collections import Counter
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 from orion.memory.events.build import BUILDER_LANE, BUILDER_MODEL, BUILDER_PROFILE, CALL_OPTIONS, MAX_TOKENS, Ask, Reply, build_story, builder_sha, prompt_sha
 from orion.memory.events.prompt import prompt_version
 from orion.memory.events.score import (
-    RUNS_PER_STORY, StoryRuns, draft_difference, grouping_difference, judgement_items, score_run, scorer_sha, verdict)
-from orion.memory.events.store import N_HELD_OUT, N_TUNING, Draft, GoldStore, InputStore, Part, Refused, held_out_outcomes, now, permission, refuse_if_changed, write_private, still_open
+    RUNS_PER_STORY, StoryRuns, cause_difference, draft_difference, grouping_difference, judgement_items, score_run, scorer_sha, verdict)
+from orion.memory.events.store import N_HELD_OUT, N_TUNING, Draft, GoldStore, InputStore, Part, Refused, held_out_outcomes, now, permission, refuse_if_changed, write_private
 from orion.schemas.memory_event import EventGraphV1
 
 BUILDER_FAMILY = "qwen3.8-flash-next"        # no quant of it may draft
@@ -111,12 +111,12 @@ def _only(ask: Ask, allowed: Callable[[str], bool], why: str) -> Ask:
 
 
 def draft_waiting(gold: GoldStore) -> tuple[list[str], list[str]]:
-    """(stories to draft now, stories that wait for her own first grouping or for her choice about it)."""
+    """(stories to draft now, stories that wait for her own first grouping)."""
     ready, waiting = [], []
     for plan in gold.plans():
         if gold.draft(plan.story_id) or gold.gold(plan.story_id) or gold.is_locked(plan.story_id):
             continue
-        (waiting if plan.group_first and (gold.blank(plan.story_id) is None or still_open("first_draft")) else ready).append(plan.story_id)
+        (waiting if plan.group_first and gold.blank(plan.story_id) is None else ready).append(plan.story_id)
     return ready, waiting
 
 
@@ -145,33 +145,52 @@ def run(inputs: InputStore, gold: GoldStore, part: Part, ask: Ask, *, seat: Opti
     allowed = permission(inputs, gold, part, sha)
     ids = list(allowed["held_out"]) if part == "held_out" else list(allowed["tuning"])
     run_id = allowed["resume"]
+    # Before anything is recorded: a run that is refused here never started. One carried on keeps the events it began with.
+    tuning_run = _started(gold, run_id)["tuning_run"] if run_id else allowed.get("tuning_run")
+    outside = other_stories(inputs, gold, tuning_run) if part == "held_out" else None
     if run_id is None:
         run_id = f"{part}-{now():%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:6]}"
         gold.record("started", run_id=run_id, part=part, set_id=allowed["set_id"], builder_sha=sha,
-                    scorer_sha=scorer_sha(), prompt_sha=prompt_sha(), prompt_version=prompt_version(), stories=ids)
+                    scorer_sha=scorer_sha(), prompt_sha=prompt_sha(), prompt_version=prompt_version(), stories=ids,
+                    tuning_run=tuning_run)
     ask = _only(ask, is_builder_model, "the builder is the distiller's model, and this was another one")
     for story_id in ids:
         story = inputs.load(story_id)
+        # A tuning story is offered the events of the tuning stories before it, so a wrong join shows here first.
+        others = built_stories(inputs, gold, run_id, ids[:ids.index(story_id)]) if outside is None else outside
         for n in range(1, RUNS_PER_STORY + 1):
             path = gold.run_path(run_id, story_id, n)
             if path.exists():
                 continue
-            built = build_story(story, ask)
+            built = build_story(story, ask, others=others)
             write_private(path, json.dumps({   # saved before anything is scored
                 "graph": built.graph.model_dump(mode="json"), "failed": built.failed, "seat": seat,
                 "conversations": [{"conversation_id": c.conversation_id, "outcome": c.outcome, "dropped": dict(c.dropped),
                                    "raw": c.raw, "models": c.models, "longest_prompt": c.longest_prompt,
-                                   "longest_answer": c.longest_answer} for c in built.conversations]}, indent=1))
+                                   "longest_answer": c.longest_answer, "outside_offered": c.outside_offered,
+                                   "outside_joined": c.outside_joined, "outside_linked": dict(c.outside_linked)} for c in built.conversations]}, indent=1))
             say(f"{story_id} run {n} of {RUNS_PER_STORY}: {'failed' if built.failed else 'done'}")
     result = score_saved(inputs, gold, run_id)
     gold.record("finished", run_id=run_id, scorer_sha=scorer_sha(), **{k: result[k] for k in TOTALS})
     return result
 
 
+def built_stories(inputs: InputStore, gold: GoldStore, run_id: str, ids: Sequence[str]) -> list[tuple[Any, EventGraphV1]]:
+    """Stories with the events this builder made of them the first time. Never Juniper's version."""
+    return [(inputs.load(i), EventGraphV1.model_validate(json.loads(gold.run_path(run_id, i, 1).read_text(encoding="utf-8"))["graph"])) for i in ids]
+
+
+def other_stories(inputs: InputStore, gold: GoldStore, tuning_run: str) -> list[tuple[Any, EventGraphV1]]:
+    found = built_stories(inputs, gold, tuning_run, _started(gold, tuning_run)["stories"])
+    if not any(graph.events for _, graph in found):
+        raise Refused("The builder made no event from the tuning stories, so there is nothing from another story to offer it.")
+    return found
+
+
 # What the record keeps of a result, and all that ``public_report`` gives away: counts, shares and model names.
 TOTALS = ("verdict", "models", "seats", "rows", "shares", "by_story", "stories", "runs_each", "judgements", "pronouns_decided_by",
           "answers_cut_off", "longest_prompt_tokens", "longest_answer_tokens", "answer_limit_tokens", "drafted_by",
-          "times_that_differ_worst", "left_out_details_kept_worst", "her_first_grouping_against_her_corrections",
+          "outside_events_offered", "outside_events_joined_worst", "times_that_differ_worst", "left_out_details_kept_worst", "her_first_grouping_against_her_corrections",
           "drafts_against_her_corrections", "scorer_changed_since_the_run_began")
 
 
@@ -224,7 +243,7 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
         refuse_if_changed(inputs, gold, next(e for e in gold.ledger() if e["what"] == "locked" and e["set_id"] == start["set_id"]))
     judgements = gold.judgements()
     stories, dropped, outcomes, models, steering, drafts, asked = [], Counter(), Counter(), set(), [], [], {}
-    seats, drafted_by, longest = set(), set(), Counter()
+    seats, drafted_by, longest, offered = set(), set(), Counter(), 0
     for story_id in start["stories"]:
         story, corrected = inputs.load(story_id), gold.gold(story_id)
         if corrected is None or not corrected.right:
@@ -232,7 +251,11 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
         runs = []
         for saved in _saved(gold, run_id, story_id):
             built = EventGraphV1.model_validate(saved["graph"])
-            runs.append(score_run(story, built, corrected.graph, failed=saved["failed"], judgements=judgements))
+            chats = saved["conversations"]
+            offered += sum(c["outside_offered"] for c in chats)
+            runs.append(score_run(story, built, corrected.graph, failed=saved["failed"], judgements=judgements,
+                                  outside_joined=sum(c["outside_joined"] for c in chats),
+                                  outside_linked=sum((Counter(c["outside_linked"]) for c in chats), Counter())))
             asked.update({i.key: i.kind for i in judgement_items(story, built, corrected.graph)})
             seats.add(" / ".join(str(v) for v in saved["seat"].values()) if saved["seat"] else "not recorded")
             for c in saved["conversations"]:
@@ -246,13 +269,15 @@ def score_saved(inputs: InputStore, gold: GoldStore, run_id: str) -> dict[str, A
             drafts.append((draft.graph, corrected.graph))
             drafted_by.add(_model_name(draft.model))
         if blank is not None:   # with no draft there was nothing to steer her, and a small difference proves nothing
-            steering.append({"measured": True, **grouping_difference(blank.groups, corrected.graph)} if draft else {"measured": False})
+            steering.append({"measured": True, **grouping_difference(blank.groups, corrected.graph), **cause_difference(
+                blank.groups, [(c.from_end, c.relation, c.to_end) for c in blank.causes], corrected.graph, draft.graph)} if draft else {"measured": False})
     return {"run_id": run_id, "part": start["part"], "prompt_version": start["prompt_version"], "prompt_sha": start["prompt_sha"],
             "models": sorted(models) or ["no answer said which model gave it"], **verdict(stories, stories_needed=N_HELD_OUT if start["part"] == "held_out" else N_TUNING),
             "judgements": {"questions": len(asked), "answered": sum(k in judgements for k in asked),
                            "said_wrong": dict(sorted(Counter(kind for k, kind in asked.items() if judgements.get(k)).items()))},
             "seats": sorted(seats), "drafted_by": sorted(drafted_by), "answer_limit_tokens": MAX_TOKENS,
             "longest_prompt_tokens": longest["prompt"] or None, "longest_answer_tokens": longest["answer"] or None,
+            "outside_events_offered": offered,   # over every chat and run
             "answers_cut_off": dropped[f"unreadable:{CUT_OFF}"],
             "scorer_changed_since_the_run_began": start["scorer_sha"] != scorer_sha(), "conversations": dict(outcomes), "dropped_by_checks": dict(sorted(dropped.items())),
             "her_first_grouping_against_her_corrections": steering,

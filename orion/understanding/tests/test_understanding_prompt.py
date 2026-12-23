@@ -261,6 +261,30 @@ def test_two_copies_with_different_new_events_are_one_claim_with_both():
     assert [(c.carried_from_claim_id, c.event_ids) for c in got.candidates] == [("uc_1", ("ev-a", "ev-b", "ev-c"))]
 
 
+def test_an_invented_link_in_one_copy_does_not_cost_the_other_copy_its_link():
+    shown = build_prompt([shown_event(e) for e in ("ev-a", "ev-b")], as_of=NOW, previous=[old_claim("uc_1", "ev-a")], standing={},
+                         concerns=[Concern("k1", "is the fan late?")])
+    good = {"text": TEXT, "evidence": ["E2"], "concern": "C1"}
+    for bad, reason in (({"evidence": ["E99"]}, "unresolved_ref"), ({"evidence": "E1-E3"}, "bad_handle"), ({"concern": "C9"}, "unknown_concern")):
+        for order in ([good, {**good, **bad}], [{**good, **bad}, good]):
+            got = verify(parse_reply(json.dumps({"claims": order}), shown).candidates, version_id="v", events=rows_for("ev-a", "ev-b"), bodies={},
+                         concern_ids=["k1"], previous=[old_claim("uc_1", "ev-a")], as_of=NOW)
+            assert [(c.concern_id, [x.event_id for x in c.citations]) for c in got.claims] == [("k1", ["ev-a", "ev-b"])]
+            assert got.refused_claims_by_reason == {reason: 1}
+
+
+def test_a_copy_with_a_new_link_keeps_its_place_before_a_claim_that_replaces_it():
+    got = parse({"claims": [{"text": TEXT, "evidence": ["E1", "E2"], "concern": "C1"}, {**ITEM, "replaces": "P1"}]})
+    assert [c.text for c in got.candidates] == [TEXT, NEW]
+
+
+@pytest.mark.parametrize("text, stored", [
+    ("P40 GPUs are what Juniper asked me about.", "P40 GPUs are what Juniper asked me about."), ("P1 is still open for me.", "P1 is still open for me."),
+    ("P1 - the fan is late.", "the fan is late."), ("P1) The fan is late.", "The fan is late."), ("P1, The fan is late.", "The fan is late.")])
+def test_only_a_shown_handle_is_cut_from_the_front(text, stored):
+    assert parse({"claims": [{**ITEM, "text": text}]}).candidates[0].text == stored
+
+
 def test_two_copies_with_two_new_concerns_keep_the_first_and_count_the_other():
     shown = build_prompt([shown_event("ev-a")], as_of=NOW, previous=[old_claim("uc_1", "ev-a")], standing={},
                          concerns=[Concern("k1", "is the fan late?"), Concern("k2", "is the room hot?")])

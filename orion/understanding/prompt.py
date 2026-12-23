@@ -157,7 +157,7 @@ _AROUND_A_HANDLE = "[](){}<>\"'`."
 # What ``picture_line`` puts before a claim, when the model copies it into the text: "[from E1, E2; about C1]", and "P1" before
 # such a note or before the sentence itself.
 _HANDLE_NOTE = re.compile(rf"\s*[(\[](?:from |about )?[ECP]\d+(?:(?:[\s,;]|and|from|about)+[ECP]\d+)*(?:[\s,;]+{LET_GO})?[)\]]")
-_LEADING_HANDLE = re.compile(r"^\s*P\d+(?:\s*[:.]\s*|\s+)(?=[(\[\"'A-Z])")
+_LEADING_HANDLE = re.compile(r"^\s*(P\d+)(?:\s*[-–:.,)]\s*|\s+(?=[(\[\"'A-Z]))")
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)
 
 
@@ -271,8 +271,13 @@ def _same_text(text: str) -> str:
     return " ".join(text.split()).casefold()
 
 
-def _claim_text(value: Any) -> str:
-    return _HANDLE_NOTE.sub("", _LEADING_HANDLE.sub("", value)).strip() if isinstance(value, str) else ""
+def _claim_text(value: Any, shown: PromptInputs) -> str:
+    if not isinstance(value, str):
+        return ""
+    lead = _LEADING_HANDLE.match(value)
+    if lead and lead[1] in shown.previous:  # any other P and number is a word of the sentence: "P40 GPUs are ..."
+        value = value[lead.end():]
+    return _HANDLE_NOTE.sub("", value).strip()
 
 
 def _copy_of(item: CandidateClaim, olds: Sequence[UnderstandingClaimV1], shown: PromptInputs) -> Optional[CandidateClaim]:
@@ -318,7 +323,7 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
 
     fresh: list[CandidateClaim] = []
     copies: list[UnderstandingClaimV1] = []
-    linked: dict[str, CandidateClaim] = {}  # a shown claim's id -> that claim with the new links of all its copies
+    linked: dict[str, int] = {}  # a shown claim's id -> the place in ``fresh`` of that claim with the new links of its copies
     unread = copied = 0
     for item in written:
         if not isinstance(item, dict):
@@ -330,7 +335,7 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
         olds, missed = _claims(item.get("replaces"), shown)
         unread += missed
         claim = CandidateClaim(
-            text=_claim_text(item.get("text")),
+            text=_claim_text(item.get("text"), shown),
             event_ids=tuple(shown.events.get(h, (NOT_SHOWN if _HANDLE.fullmatch(h) else NOT_A_HANDLE) + h) for h in _handles(item.get("evidence"))),
             concern_id=None if concern is None else shown.concerns.get(concern, NOT_SHOWN + concern),
             carried_from_claim_id=olds[0].claim_id if olds else None,
@@ -341,14 +346,18 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
             if copy == as_candidate(old):
                 copies.append(old)
                 continue
-            if (first := linked.get(old.claim_id)) is not None:  # copied twice: one claim, with the links of both
+            clean = not any(i.startswith((NOT_SHOWN, NOT_A_HANDLE)) for i in (*copy.event_ids, copy.concern_id or ""))
+            if clean and old.claim_id in linked:  # copied twice: one claim, with the links of both. An invented link is refused alone
+                first = fresh[linked[old.claim_id]]
                 new = list(dict.fromkeys(c.concern_id for c in (first, copy) if c.concern_id not in (None, old.concern_id)))
                 unread += len(new) > 1  # one claim holds one concern
-                copy = replace(copy, event_ids=tuple(dict.fromkeys((*first.event_ids, *copy.event_ids))),
+                fresh[linked[old.claim_id]] = replace(copy, event_ids=tuple(dict.fromkeys((*first.event_ids, *copy.event_ids))),
                                concern_id=new[0] if new else copy.concern_id,
                                also_replaces=tuple(dict.fromkeys((*first.also_replaces, *copy.also_replaces))))
-            linked[old.claim_id] = copy
-            continue
+                continue
+            if clean:
+                linked[old.claim_id] = len(fresh)
+            claim = copy
         fresh.append(claim)
     said = root.get("dropped")
     drops: dict[str, ModelDrop] = {}
@@ -365,12 +374,10 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
             if first is None or (first.reason not in MODEL_DROP_REASONS and reason in MODEL_DROP_REASONS):
                 drops[claim.claim_id] = ModelDrop(claim.claim_id, reason, detail if isinstance(detail, str) else None)
 
-    for claim_id, copy in linked.items():
-        if claim_id in drops and drops[claim_id].reason in MODEL_DROP_REASONS:
-            # The drop wins over the copy, as over a "keep". What the copy was to replace then stands.
-            copies += [c for c in shown.previous.values() if c.claim_id in copy.also_replaces]
-        else:
-            fresh.append(copy)
+    # The drop wins over such a copy, as over a "keep". What the copy was to replace then stands.
+    lost = {place for claim_id, place in linked.items() if claim_id in drops and drops[claim_id].reason in MODEL_DROP_REASONS}
+    copies += [c for c in shown.previous.values() if any(c.claim_id in fresh[place].also_replaces for place in lost)]
+    fresh = [c for place, c in enumerate(fresh) if place not in lost]
 
     keep, missed = _claims(root.get("keep"), shown)
     unread += missed

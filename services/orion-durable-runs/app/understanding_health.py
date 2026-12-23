@@ -88,10 +88,11 @@ RUNS_SQL = """
 SELECT min(created_at) AS first_at, count(*) FILTER (WHERE terminal IS NOT NULL) AS finished
 FROM durable_admission_runs WHERE run_id LIKE %(like)s
 """
-# The runs started since the oldest unanswered trigger.
+# The runs started since the oldest unanswered trigger. ``back``: when Prime came back, if later; a run from before that says
+# nothing about what came while Prime was off.
 TRIES_SQL = """
 SELECT coalesce(bool_or(terminal IS NULL AND created_at > %(young)s), false) AS flying,
-       coalesce(bool_or(terminal IS NOT NULL), false) AS ended
+       coalesce(bool_or(terminal IS NOT NULL AND created_at > %(back)s), false) AS ended
 FROM durable_admission_runs WHERE run_id LIKE %(like)s AND created_at > %(since)s
 """
 GRADES_SQL = """
@@ -222,7 +223,7 @@ def lane_status(*, now: datetime, version_at: Optional[datetime], unchanged_at: 
     """``version_at``: the newest version not thrown out. ``emptied_at``: the newest run that ended the last
     claims with a reason. One that found no claim and had none to end is no answer: a broken prompt does that every time.
     ``trigger_at``: when the oldest message or winner since then could have started a run, or None. The oldest, because
-    the newest is always fresh while Juniper keeps writing. ``first_try``: no run for it has ended yet, and one is on its way or
+    the newest is always fresh while Juniper keeps writing. ``first_try``: no run has ended since it came, or since Prime came back, and one is on its way or
     Prime came back a moment ago. After hours with Prime off the oldest message is old before any run could start.
 
     The design also lists "capped". That cannot happen on its own: a cap needs runs in the last 24 h, so the lane either has a
@@ -282,6 +283,8 @@ class UnderstandingHealth:
         """``days``: how far back the counts go (14 for the review). The status and the grader's 7 days do not change with it."""
         now = self.now()
         since, day = {"since": now - timedelta(days=days)}, {"since": now - DAY}
+        presence = parse_presence(await asyncio.wait_for(self.redis_getter().get(PRIME_PRESENCE_KEY), timeout=2.0))
+        back = max((e.at for e in presence.recent if e.reason in BACK_ON), default=None) if presence else None
         async with self.pool.connection() as conn:
             records = await _all(conn, RECORDS_SQL, since)
             cited = {r["kind"]: int(r["n"]) for r in await _all(conn, CITED_SQL, since)}
@@ -292,7 +295,8 @@ class UnderstandingHealth:
             [turn] = await _all(conn, OLDEST_TURN_SQL, {"since": right_at})
             [win] = await _all(conn, OLDEST_WINNER_SQL, {"since": right_at})
             triggers = [t for t in (turn["at"], win["at"] and win["at"] + AWAY_AFTER) if t and t <= now]
-            [tries] = await _all(conn, TRIES_SQL, {"like": RUNS_LIKE, "since": min(triggers, default=now), "young": now - DEADLINE})
+            [tries] = await _all(conn, TRIES_SQL, {
+                "like": RUNS_LIKE, "since": (oldest := min(triggers, default=now)), "back": max(oldest, back or oldest), "young": now - DEADLINE})
             lost = {r["source_kind"]: int(r["n"]) for r in await _all(conn, LABEL_LOST_SQL, {**day, "kinds": sorted(LABEL_DEPENDENT_KINDS)})}
             versions = await _all(conn, GRADES_SQL, {"since": now - GRADE_WINDOW})
             checks = await _all(conn, CHECKS_SQL, {"since": now - GRADE_WINDOW})
@@ -301,11 +305,9 @@ class UnderstandingHealth:
             let_go = {r["head"]: r["since"] for r in await _all(conn, RELEASED_SINCE_SQL, {"ids": [c.claim_id for c in released]})}
             [memories] = await _all(conn, INVALIDATED_SQL)
             transitions = await _all(conn, PRESENCE_ROWS_SQL, since)
-        raw = await asyncio.wait_for(self.redis_getter().get(PRIME_PRESENCE_KEY), timeout=2.0)
         changes = [picture_change(r) for r in records if r["outcome"] not in ("capped", "skipped_presence_off")]
         versions_ms = [float(r["elapsed_ms"]) for r in records if r["elapsed_ms"]]  # 0: the model was not asked
-        presence = parse_presence(raw)
-        just_back = presence is not None and any(e.reason in BACK_ON and now - e.at <= BACK_ON_GRACE for e in presence.recent)
+        just_back = back is not None and now - back <= BACK_ON_GRACE
         reasons = Counter(evidence_text(r).reason for r in transitions)
         return {
             "at": now.isoformat(), "days": days,

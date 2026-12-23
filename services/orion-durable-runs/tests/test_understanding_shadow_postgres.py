@@ -155,7 +155,8 @@ def test_prime_back_after_hours_off_is_not_dark_before_a_run_had_its_chance():
         assert await status(20) == "dark", "that run is past its deadline"
         await run_row("mind-understanding-y", None, t - MINUTE)
         await run_row("mind-understanding-z", "failed", t - 30 * MINUTE)
-        assert await status(2) == await status(20) == "dark", "a run was tried and gave no picture"
+        assert await status(2) == await status(20) == "waiting", "that one ended before Prime was off"
+        assert await status(40) == "dark", "a run was tried since and gave no picture"
     go(scenario)
 
 

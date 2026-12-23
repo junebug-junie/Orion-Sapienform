@@ -1,0 +1,82 @@
+## Why this exists
+
+If Hub ever stops marking the messages Orion starts, nobody would notice. The forecast of when Juniper is reachable would then count those hours as her coming on her own, and the number meant for timing outreach would go wrong without an error.
+
+## The broader arc
+
+The reachable forecast, which outreach timing is meant to use later (`docs/superpowers/specs/2026-11-10-juniper-reachable-forecast-design.md`, `docs/superpowers/specs/2026-12-06-reachable-outreach-confound-design.md`). This alarm has to exist before the first timer ships.
+
+## What came before
+
+PR #4539 added the clean number, which leaves out hours Orion's own messages touched and depends on this mark. Orion's second review of it asked for this alarm.
+
+## Related tickets
+
+- Tell someone when Hub stops marking Orion's outreach, before anything times outreach on it: issue #5765. It stays open until the alarm has run live.
+- Chat messages carry the reply's end time, so the forecast learns the wrong hours: issue #5797. A separate fix for the same forecast.
+
+## What this changes
+
+Juniper gets one notice when a message Orion sent her has no "Orion started this" mark in the saved chat, or is not saved at all. At most one a day, also across Hub restarts. If the check itself fails for 24 hours, she gets one notice about that.
+
+## What this does not do
+
+- It cannot see a message whose send was never recorded: carry replies (`record_in_thread`) and the consult brief.
+- It cannot see a mark lost only on `chat_message`, which Hub may not read. orion-sql-writer writes both tables from one envelope.
+- It does not know when orion-notify accepts a notice and then loses it.
+- It does not repair a lost mark.
+
+## Summary
+
+- `outreach_mark_alarm.py` checks every 5 minutes that each `sent` row of the last 3 days, older than 10 minutes, has a chat row with `client_meta.unsolicited = true`.
+- It starts from the send record, so a stretch where Orion chose to be quiet raises nothing.
+- `EndogenousOutreach.start()` starts it even with the outreach tick off, because readings, curiosity and the office door send through the same object.
+- What she was already told is read from `notify_requests`, so a restart does not repeat it.
+
+## Outcome moved
+
+A lost mark went from silent to a notice within about 15 minutes. Live baseline, read-only, 60 days to 2026-12-23: 703 sends, 0 without a mark.
+
+## Tests run
+
+```text
+the workflow's three files, in its order, on a throwaway Postgres 16: 19 passed (12 are this alarm's)
+```
+
+12 deliberate breaks of the alarm (a loop that dies, a stop that does not stop, a window shorter than the quiet time, a wrong notify argument and others): each one is caught.
+
+## Evals run
+
+None. The alarm has no rate or threshold to tune: one miss is already a fault.
+
+## Env/config changes
+
+None. No schema, channel or grant change: `orion_hub` can already read `notify_requests` (checked live).
+
+## Review findings fixed
+
+The code review skill was not available to the reviewing subagent, so it reviewed by hand and with mutations. No blockers.
+
+- Finding: "at most one a day" was false across restarts, because it was kept only in memory.
+  - Fix: it reads the saved notices.
+  - Evidence: `test_a_restart_does_not_tell_her_again`.
+- Finding: several behaviours had no test, such as the loop surviving an error.
+  - Fix: seven new tests, and the fake notify client has the real one's signature.
+  - Evidence: the 12 breaks above.
+- Finding: a check that stays broken was only in the log.
+  - Fix: one notice after 24 hours. A restart starts the 24 hours again.
+  - Evidence: `test_a_check_that_stays_broken_is_told_once`.
+- Finding: one lost message was worded as a broken mark.
+  - Fix: its own wording.
+  - Evidence: `test_one_lost_message_is_not_told_as_a_broken_mark`.
+- Finding: orion-notify can accept a notice and lose it.
+  - Not fixed. Sending again until the notice is saved would repeat it every pass while orion-sql-writer is down, which is also when messages go unsaved.
+
+## Restart required
+
+orion-hub. Needs Juniper's yes. NOT DEPLOYED.
+
+## Risks / concerns
+
+- Low: with chat history publishing switched off, every send is reported as unsaved. That is true, and the forecast is blind then too.
+- Owed after the deploy: the log shows the loop running, and no notice arrives while every send has its mark. UNVERIFIED until then.

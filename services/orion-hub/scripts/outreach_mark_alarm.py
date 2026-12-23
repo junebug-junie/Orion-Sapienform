@@ -18,7 +18,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
 
 logger = logging.getLogger("orion-hub.outreach_mark_alarm")
 
@@ -26,6 +26,7 @@ POLL_SEC = 300.0
 SETTLE = timedelta(minutes=10)     # longest send-to-row time in 60 days was 2 s; this also covers a sql-writer restart
 WINDOW = timedelta(days=3)         # longer than QUIET, so a miss found while quiet is still told afterwards
 QUIET = timedelta(hours=24)        # after a notice: a broken mark misses every message, and one a day is enough
+BLIND = timedelta(hours=24)        # the check failing this long is told once; a restart starts the count again
 
 # Marked is read the way the forecast reads it (orion-prediction store.ORION_OUTREACH_SQL).
 UNMARKED_SENDS_SQL = """
@@ -41,8 +42,23 @@ ORDER BY s.decided_at
 """
 
 
-def fetch_unmarked_sends(now: datetime) -> Optional[List[Dict[str, Any]]]:
-    """Sends in the window with no marked row. None = could not check, which is never "all fine"."""
+# What Juniper was already told, so a Hub restart does not tell her again. created_at is UTC without a zone.
+TOLD_SQL = """
+SELECT n.created_at AT TIME ZONE 'UTC' AS told_at, coalesce(n.context->'correlation_ids', '[]'::jsonb) AS correlation_ids
+FROM notify_requests n
+WHERE n.source_service = 'orion-hub' AND n.context->>'reason' = 'outreach_mark_missing'
+  AND n.created_at >= CAST(:since AS timestamptz) AT TIME ZONE 'UTC'
+"""
+
+
+class Found(NamedTuple):
+    rows: List[Dict[str, Any]]                  # sends with no marked row, oldest first
+    told: Set[str] = frozenset()                # correlation ids in the notices already saved
+    told_at: Optional[datetime] = None          # the newest of those notices
+
+
+def fetch_unmarked_sends(now: datetime) -> Optional[Found]:
+    """None = the send record is switched off, so there is nothing to check. Raises when it could not check."""
     from scripts.endogenous_outreach_decisions import decision_log_enabled
     from scripts.pg_engine import get_engine
 
@@ -50,59 +66,89 @@ def fetch_unmarked_sends(now: datetime) -> Optional[List[Dict[str, Any]]]:
         return None
     engine = get_engine()
     if engine is None:
-        return None
+        raise RuntimeError("no database")
     from sqlalchemy import text
 
     with engine.connect() as conn:
         rows = conn.execute(text(UNMARKED_SENDS_SQL), {"since": now - WINDOW, "until": now - SETTLE}).mappings().all()
-    return [dict(r) for r in rows]
+        notices = conn.execute(text(TOLD_SQL), {"since": now - WINDOW}).mappings().all() if rows else []
+    return Found([dict(r) for r in rows], {str(c) for n in notices for c in n["correlation_ids"]},
+                 max((n["told_at"] for n in notices), default=None))
 
 
 def notice_text(rows: List[Dict[str, Any]]) -> str:
     n, unsaved = len(rows), sum(1 for r in rows if not r["has_row"])
+    first = rows[0]
+    at = f"{first['decided_at'].astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC"
+    which = f"{first['source']}, {first['correlation_id']}"
+    if n == 1:
+        what = "is not in the saved chat history" if unsaved else "was saved without the mark that says Orion started it"
+        return (f"A message Orion sent you at {at} {what} ({which}). The forecast of when you are reachable counts that "
+                f"hour as you coming on your own.")
     what = []
     if n - unsaved:
         what.append(f"{n - unsaved} saved without the mark that says Orion started it")
     if unsaved:
-        what.append(f"{unsaved} not saved in the chat history at all")
-    first = rows[0]
-    return (f"Orion's messages to you are losing their mark: {' and '.join(what)}, since "
-            f"{first['decided_at'].astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC. The forecast of when you are reachable now counts "
-            f"those hours as you coming on your own. Do not time outreach on it until this is fixed. "
-            f"First one: {first['source']}, {first['correlation_id']}.")
+        what.append(f"{unsaved} not in the saved chat history at all")
+    return (f"{n} messages Orion sent you lost their mark: {' and '.join(what)}. The forecast of when you are reachable "
+            f"counts those hours as you coming on your own. Do not time outreach on it until this is fixed. "
+            f"The first was at {at} ({which}).")
 
 
 class OutreachMarkAlarm:
     def __init__(self, notify: Any, *, poll_sec: float = POLL_SEC,
-                 fetch: Callable[[datetime], Optional[List[Dict[str, Any]]]] = fetch_unmarked_sends) -> None:
+                 fetch: Callable[[datetime], Optional[Found]] = fetch_unmarked_sends) -> None:
         self._notify, self._poll_sec, self._fetch = notify, poll_sec, fetch
-        # In memory: a restart can tell her about the same misses once more.
+        # Kept beside the saved notices: when orion-sql-writer is down neither the message nor the notice about it is
+        # saved, and the saved notices alone would let this repeat every pass.
         self._told: Set[str] = set()
         self._told_at: Optional[datetime] = None
+        self._blind_since: Optional[datetime] = None
+        self._blind_told = self._off_logged = False
         self._task: Optional[asyncio.Task] = None
+
+    async def _tell(self, message: str, reason: str, **context: Any) -> bool:
+        sent = await asyncio.to_thread(self._notify.attention_request, message, severity="warning",
+                                       context={"source_service": "orion-hub", "reason": reason, **context})
+        if not sent.ok:
+            logger.warning("outreach_mark_notice_failed reason=%s detail=%s", reason, sent.detail)
+        return bool(sent.ok)    # when it failed, the next pass tries again
+
+    async def _could_not_check(self, now: datetime) -> None:
+        logger.warning("outreach_mark_check_failed", exc_info=True)
+        self._blind_since = self._blind_since or now
+        if not self._blind_told and now - self._blind_since >= BLIND:
+            self._blind_told = await self._tell(
+                f"Hub has not been able to check since {self._blind_since.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC that "
+                f"Orion's messages to you keep the mark that says Orion started them. The reason is in the Hub log "
+                f"(outreach_mark_check_failed).", "outreach_mark_check_blind")
 
     async def run_once(self, now: Optional[datetime] = None) -> int:
         """One pass. Returns how many missing marks Juniper was told about."""
         now = now or datetime.now(timezone.utc)
-        rows = await asyncio.to_thread(self._fetch, now)
-        if rows is None:
-            logger.warning("outreach_mark_check_unavailable reason=no_decision_log_or_database")
+        try:
+            found = await asyncio.to_thread(self._fetch, now)
+        except Exception:  # noqa: BLE001 -- told after BLIND; the next pass tries again
+            await self._could_not_check(now)
             return 0
-        new = [r for r in rows if str(r["correlation_id"]) not in self._told]
+        self._blind_since, self._blind_told = None, False
+        if found is None:
+            if not self._off_logged:
+                logger.warning("outreach_mark_alarm_off reason=decision_log_switched_off")
+                self._off_logged = True
+            return 0
+        new = [r for r in found.rows if str(r["correlation_id"]) not in self._told | found.told]
         if not new:
             return 0
         logger.warning("outreach_mark_missing n=%d first_corr=%s first_source=%s", len(new),
                        new[0]["correlation_id"], new[0]["source"])
-        if self._told_at is not None and now - self._told_at < QUIET:
+        last = max((t for t in (self._told_at, found.told_at) if t is not None), default=None)
+        if last is not None and now - last < QUIET:
             return 0
-        sent = await asyncio.to_thread(
-            self._notify.attention_request, notice_text(new), severity="warning",
-            context={"source_service": "orion-hub", "reason": "outreach_mark_missing",
-                     "correlation_ids": [str(r["correlation_id"]) for r in new][:20]})
-        if not sent.ok:
-            logger.warning("outreach_mark_notice_failed detail=%s", sent.detail)    # the next pass tries again
+        ids = [str(r["correlation_id"]) for r in new]
+        if not await self._tell(notice_text(new), "outreach_mark_missing", correlation_ids=ids):
             return 0
-        self._told.update(str(r["correlation_id"]) for r in new)
+        self._told.update(ids)
         self._told_at = now
         return len(new)
 
@@ -111,7 +157,7 @@ class OutreachMarkAlarm:
             try:
                 await self.run_once()
             except Exception:  # noqa: BLE001 -- the next pass tries again
-                logger.warning("outreach_mark_check_failed", exc_info=True)
+                logger.warning("outreach_mark_pass_failed", exc_info=True)
             await asyncio.sleep(self._poll_sec)
 
     def start(self) -> None:

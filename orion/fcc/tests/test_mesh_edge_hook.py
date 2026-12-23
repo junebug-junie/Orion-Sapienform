@@ -757,7 +757,7 @@ def test_gh_real_is_checked_like_gh():
 def test_read_only_error_path_fails_closed_when_the_payload_cannot_be_read(monkeypatch):
     def broken(_p):
         raise RuntimeError("payload exploded")
-    monkeypatch.setattr(hook, "_command", broken)
+    monkeypatch.setattr(hook, "_commands", broken)
     payload = {"tool_name": "Bash", "tool_input": {"command": "gh workflow run x"}}
     assert hook._error_path_message(payload, RuntimeError("x"), gh_read_only=True) is not None
     assert hook._error_path_message({"tool_name": "Bash", "tool_input": {"command": "ls"}}, RuntimeError("x"),

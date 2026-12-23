@@ -27,7 +27,8 @@ from typing import Any, Collection, Dict, Iterable, List, Optional, Sequence, Te
 MARKER = "[orion-private-names]"
 GIT_TIMEOUT_SEC = 120.0
 PROSE = (".md", ".txt", ".rst")
-TEXT = PROSE + (".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".html", ".xml", ".log", ".py", ".js", ".ts", ".sh", ".sql")
+TEXT = PROSE + (".csv", ".tsv", ".json", ".jsonl", ".yaml", ".yml", ".toml", ".html", ".xml", ".log", ".py", ".js", ".ts", ".sh", ".sql", ".adoc",
+                ".ipynb", ".ini", ".cfg", ".conf", ".css")
 _HUNK = re.compile(r"@@ -\S+ \+\d+(?:,(\d+))? @@")
 
 
@@ -82,10 +83,12 @@ def _path(name: str) -> str:
 
 
 def _readable(line: str, path: str) -> str:
-    """The line as text: UTF-16 loses its NUL bytes, any other NUL parts two words. "" for a line of a picture or other
+    """The line as text: both without its NUL bytes (UTF-16) and with a space for each (find -print0). "" for a line of a picture or other
     data, where letters turn up by chance; never for a file whose name says it is text."""
-    text = line.replace("\0", "" if line.count("\0") * 3 > len(line) else " ").lstrip(_LOST + "\N{ZERO WIDTH NO-BREAK SPACE}")
-    if path.lower().endswith(TEXT):
+    if "\0" in line:
+        line = line.replace("\0", "") + " " + line.replace("\0", " ")
+    text = line.lstrip(_LOST + "\N{ZERO WIDTH NO-BREAK SPACE}")
+    if path.lower().endswith(TEXT) or "." not in path.rsplit("/", 1)[-1]:
         return text
     junk = sum(ch == _LOST or (ch < " " and ch not in "\t\r\f\x1b") for ch in text)
     return text if junk * 10 <= len(text) else ""

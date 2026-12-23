@@ -32,7 +32,8 @@ _WHOSE = re.compile(r"^(?:Juniper|Orion)['’]s\s+(?:[a-z]\w*\s+)*")   # "Junipe
 _JOINERS = re.compile(r"(?:and|y|e|de|da|do|dos|du|di|del|della|der|den|la|le|van|von|bin|al|ter|#?\d+|[^\w]+)$")
 # A card's "The Mailman", "Dr Quillon" or "Person 3" must not hide every "The", "Dr" and "Person". Juniper and Orion are
 # the public names of this project.
-_NOT_NAMES = frozenset({"juniper", "orion", "person", "visitor", "stranger", "guest", "neighbor", "unknown", "the",
+_NOT_NAMES = frozenset({"juniper", "orion", "person", "visitor", "stranger", "guest", "neighbor", "unknown", "kid", "child",
+                        "boy", "girl", "man", "woman", "worker", "the",
                         "mrs", "mr", "ms", "dr", "st", "de", "la", "le", "it", "my", "mom", "dad"})
 _JSON_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|([nrt]))")
 

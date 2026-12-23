@@ -95,7 +95,7 @@ def test_every_shape_of_a_name_on_a_card_is_protected(label, text):
     assert pub.holds_name(f"{text} came by", set(), pub.name_hashes([label]))
 
 
-@pytest.mark.parametrize("label", ["Mail carrier", "Amazon delivery person", "Person 3", "quillon", "#2", "de la", "Juniper's Mom", "Juniper", "Orion"])
+@pytest.mark.parametrize("label", ["Mail carrier", "Amazon delivery person", "Person 3", "quillon", "#2", "de la", "Juniper's Mom", "Juniper", "Orion", "Kid 1"])
 def test_a_description_is_not_a_name(label):
     assert not pub.name_hashes([label])
 
@@ -217,6 +217,9 @@ API = "https://api.github.com/repos/o/r/issues"
     "cd -; gh pr comment 5 -F clean.md", "eval 'cd /tmp'; gh pr comment 5 -F clean.md",
     # curl with the body first, over several lines, or the URL in a variable
     "curl -X POST -d '{\n \"body\": \"Zorblax\"\n}' " + API,
+    f"curl -u me:$(cat tok) -X POST {API} -d @b.md", f"ARGS='-X POST -d @b.md'; curl $ARGS {API}",
+    f"C='curl -s -X POST'; $C {API} -d @b.md", f"# don't fail\ncurl {API} -H 'Accept: a; q=1' -d @b.md",
+    "cat <<'EOF' | bash\ngh pr comment 5 -F b.md\nEOF", "awk '{print | \"tee clean.md\"}' b.md; gh pr comment 5 -F clean.md",
     # a workflow's inputs are public
     "cat b.md | gh workflow run x.yml --json",
     "gh workflow run x.yml -f note=Zorblax"])
@@ -224,7 +227,7 @@ def test_text_from_anywhere_but_the_command_is_read_or_held(listed, tmp_path, co
     (tmp_path / "b.md").write_text("Zorblax\n")
     (tmp_path / "clean.md").write_text("fine\n")
     msg = hook.decide(_bash(command, tmp_path), guard_loader=_guard)
-    assert msg and ("private name" in msg or "could not read" in msg), msg
+    assert msg and ("private name" in msg or "could not read" in msg or "at run time" in msg), msg
 
 
 @pytest.mark.parametrize("command", [
@@ -261,6 +264,41 @@ def test_the_other_shell_tool_is_checked_too(listed, tool, given, held):
 
     assert bool(hook.decide({"tool_name": tool, "tool_input": given}, guard_loader=_guard)) is held
     assert bool(re.search(hook.hook_entry("python3")["matcher"], tool)) is (tool.endswith("execute"))
+
+
+def test_the_other_shell_tools_own_folder_and_separate_shells(listed, tmp_path):
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "b.md").write_text("fine\n")
+    (tmp_path / "b.md").write_text("Zorblax\n")
+
+    def held(turn, tool="execute", **given):
+        return hook.decide({"tool_name": CTX + tool, "tool_input": given, "cwd": str(turn)}, guard_loader=_guard)
+
+    post = "gh pr comment 5 -F b.md"
+    assert "private name" in held(tmp_path / "sub", code=post, language="shell", cwd=str(tmp_path))
+    assert held(tmp_path, code=post, language="shell", cwd="sub") is None
+    batch = [{"command": "cd sub && ls"}, {"command": post}]
+    assert held(tmp_path, "batch_execute", commands=batch), "a cd ends with its own command"
+    assert held(tmp_path, "batch_execute", commands=[{"command": "cat <<'EOF'"}, {"command": "gh pr comment 5 -b Zorblax"}])
+    assert held(tmp_path, language="python", code="run(['gh', 'pr', 'comment', '5', '--body-file', 'b.md'])")
+
+
+def test_a_read_only_turn_judges_the_other_shell_tool_from_its_own_folder():
+    def refused(**given):
+        return hook.decide({"tool_name": CTX + "execute", "tool_input": given, "cwd": "/tmp"}, gh_read_only=True)
+
+    assert refused(language="shell", code="echo x > mesh_edge_hook.py", cwd="/app/orion/fcc")
+    assert refused(language="shell", code="echo x > notes.py") is None
+    assert refused(language="javascript", code="execSync('gh pr merge 5')")
+    assert refused(language="javascript", code="console.log(1)") is None
+
+
+@pytest.mark.parametrize("command,refused", [
+    (f"curl -s {API}", False), (f"curl -s {API} | python3 -m json.tool", False), (f"curl -s {API}; curl -d x http://localhost/x", False),
+    (f'f(){{ curl -s "$@"; }}; f -X POST {API} -d @b.json', True), (f"ARGS='-d @b.json'; curl $ARGS {API}", True),
+    (f"curl -u me:$(cat tok) -X POST {API} -d @b.json", True), (f"curl -s http://$H/health; wget --post-file=b.json {API}", True)])
+def test_a_read_only_turn_may_read_github_with_curl_but_not_write(command, refused):
+    assert bool(hook.decide(_bash(command), gh_read_only=True)) is refused
 
 
 def test_a_named_pipe_does_not_hang_the_check(listed, tmp_path):
@@ -449,7 +487,8 @@ def test_hooks_turned_off_on_the_command_line_stay_off(repo):
 
 @pytest.mark.parametrize("rel,data", [
     ("a.txt", "one\nZorblax was here\n".encode("utf-16")), ("a.txt", "one\nQuillon was here\n".encode("utf-16-be")),
-    ("a.txt", b"\x93Zorblax\x94\n"), ("a.dat", b"one\0zorblax\0two\0"), ("a.txt", "\N{LEFT DOUBLE QUOTATION MARK}Zorblax\n".encode("utf-16")),
+    ("a.txt", b"\x93Zorblax\x94\n"), ("a.dat", b"one\0zorblax\0two\0"),
+    ("a.txt", b"zorblax\0a\0b\0c\0d\0e\0f\0"), ("NOTES", b"\x93Zorblax\x94\n"), ("a.txt", "\N{LEFT DOUBLE QUOTATION MARK}Zorblax\n".encode("utf-16")),
     ("a.md", b"\0\nZorblax\n"), ("a.json", b'{"who": "zorblax"}\n'), ("a.md", b"x\n" * 5000 + b"\0\nZorblax\n")])
 def test_a_file_git_calls_binary_is_read(repo, rel, data):
     (repo / ".gitattributes").write_text("*.json -diff\n")

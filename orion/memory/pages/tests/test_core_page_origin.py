@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 import pytest
 
 from orion.memory import lived_memory
-from orion.memory.pages.fold import PRODUCED_BY, WORD_CAP, length_rule, render_text
+from orion.memory.pages.fold import PRODUCED_BY, WORD_CAP, length_rule, render_text, retry_note
 from orion.memory.pages.origin import (
     CTX_KEY_ORIGIN, EPISODE_SQL, FOLD_SPEC, NEWEST_SOURCE_SQL, PAGE_ORIGIN, SELF_DEFINITION_SQL, STANCE_SQL,
     build_fold_prompt, check_origin_page, core_page_from_payload, handle_map, history_row, memory_loss_refs,
@@ -310,3 +310,25 @@ def test_the_page_may_use_the_kept_date_only_when_the_record_has_one():
                                   f"I looked again on 2026-12-09 and kept that answer [{now}].", handles)
         assert check.ok is ok, check.errors
         assert ok or check.errors[0].startswith("unbacked_number: 9 in: I looked again")
+
+
+def test_a_month_day_date_the_self_definition_does_not_hold_is_refused():
+    """Review finding: "December 30" passed for a record kept on 2026-12-09, and so did last week's date."""
+    handles = handle_map(sources_from_rows(STANCE, EPISODES, _split_rows(reaffirmed_at=_t(12, 9))))
+    num = {s.ref: h for h, s in handles.items()}
+    now = num["self_concept_history:now-2"]
+    for day, ok in (("December 9", True), ("December 5", True), ("December 30", False)):
+        check = check_origin_page(f"My memory storage died and we lost over a year [{num['stance:st-loss']}]. "
+                                  f"I am curious about people [{now}]. "
+                                  f"I looked again on {day} and kept that answer [{now}].", handles)
+        assert check.ok is ok, (day, check.errors)
+    assert check.errors[0].startswith("unbacked_date: December 30 in: I looked again")
+    assert "December 30" in retry_note(check.errors)
+
+
+def test_the_standing_answer_is_the_newest_written_not_the_highest_version():
+    """The shared reader orders by created_at, so the page must name the same row."""
+    rows = _split_rows()
+    rows[-1]["created_at"] = _t(11, 30)   # version 4, written before version 3
+    by_ref = {s.ref.split(":", 1)[1]: s for s in sources_from_rows([], [], rows)}
+    assert "my answer today" in by_ref["now-1"].label and "since replaced" in by_ref["now-2"].label

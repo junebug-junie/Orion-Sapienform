@@ -219,7 +219,8 @@ def score_version(content: str, records: Mapping[str, str],
     ``pool_loss_records``: loss records in today's pool (for ``loss_dropped``)."""
     record_dates = record_dates or {}
     text, handle_to_ref = stored_to_handles(content)
-    handles = {h: PageSource(ref=r, kind=ref_kind(r), text=records.get(r, ""), label="")
+    handles = {h: PageSource(ref=r, kind=ref_kind(r), text=records.get(r, ""), label="",
+                             when=_as_date(record_dates.get(r)))
                for h, r in handle_to_ref.items()}
     check = check_origin_page(text, handles)
     loss_refs = memory_loss_refs(handles.values())
@@ -350,6 +351,7 @@ _FETCH_SQL = {
                          "WHERE memory_id::text = ANY(%(ids)s)",
     # The day a standing self-definition was looked at again and kept is part of the record the fold was
     # shown (origin.py::_definition_label), so a page sentence that uses it is backed (issue #5595).
+    # Limit: the stamp is overwritten in place, so an older page that named an earlier kept day counts it as unbacked.
     SELF_CONCEPT_KIND: "SELECT entry_id::text AS id, content || coalesce(' (I looked again and kept the same answer, "
                        "last on ' || to_char(reaffirmed_at AT TIME ZONE 'UTC', 'FMMonth FMDD, YYYY-MM-DD') || ')', '') "
                        "AS text, created_at AS at FROM self_concept_history "

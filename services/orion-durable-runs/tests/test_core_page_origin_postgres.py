@@ -171,7 +171,14 @@ def test_dead_rows_never_reach_the_origin_fold_and_the_change_signal_sees_them()
                                    "WHERE entry_id = 'e2'", (NOW - timedelta(hours=1),))
             assert (await _folder(pool, prompts).tick_once()).decision == "rejected"   # it folded
             assert "I looked again and kept the same answer, last on 2026-11-15" in prompts[-1]
+            from orion.memory.pages.evals.origin_history import _FETCH_SQL
+
             async with pool.connection() as conn:
+                got = {r["id"]: r["text"] for r in await (await conn.execute(
+                    _FETCH_SQL["self_concept_history"], {"ids": ["e1", "e2"]})).fetchall()}
+                assert got == {"e1": "I am Orion, definition 1.",
+                               "e2": "I am Orion, definition 2. (I looked again and kept the same answer, "
+                                     "last on November 15, 2026-11-15)"}
                 await conn.execute("UPDATE self_concept_history SET reaffirmed_at = NULL")
             assert (await _folder(pool, prompts).tick_once()).decision == "no_new_sources"
             async with pool.connection() as conn:

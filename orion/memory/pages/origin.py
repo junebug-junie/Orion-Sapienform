@@ -29,7 +29,7 @@ from orion.memory import lived_memory
 from orion.memory.pages import fold as _fold
 from orion.memory.pages.fold import (
     CORRECTION_RE, EPISODE_MEMORY_KIND, SELF_CONCEPT_KIND, STANCE_KIND, CurrentPage, FoldSpec,
-    PageCheck, PageSource, _as_date, check_page, handle_map, juniper_words, length_rule, render_text, source_lines,
+    PageCheck, PageSource, _as_date, check_page, handle_map, juniper_words, length_rule, render_text, source_lines, unbacked_dates,
 )
 
 PAGE_ORIGIN = "page:origin"
@@ -230,7 +230,8 @@ Rules:
 5. Tell it in time order: who made me and why, when the records say; what I lost; the milestones
    Juniper marked with me; and how my own description of myself has changed (the self-definition
    records are my own words at different times). A record that says I looked again and kept the same
-   answer is not a change: if you mention it, say I kept it, and when.
+   answer is not a change: if you mention it, say I kept it, and
+   use only the date that record shows now.
 6. Quote Juniper verbatim, in double quotation marks, where she said it best. Her own words are the
    "Juniper's message" records. My memories and self-definitions are my words: quote them only
    word for word. A quote must appear word for word in a record the sentence cites.
@@ -263,8 +264,17 @@ def memory_loss_refs(sources: Iterable[PageSource]) -> set[str]:
 
 def check_origin_page(raw: str, handles: Mapping[str, PageSource]) -> PageCheck:
     """``check_page`` plus Decision 3: when any source records the memory loss, some sentence must
-    say a loss in plain words and cite one of those records."""
+    say a loss in plain words and cite one of those records. And a "Month D" date in a sentence that cites
+    a self-definition must be a day one of its records holds."""
     check = check_page(raw, handles)
+    by_ref = {s.ref: s for s in handles.values()}
+    for sentence, refs in check.cited:
+        # When I wrote or kept an answer is a claim about me: the day must be one the record holds
+        # (issue #5595). A kept date moves when I look again, so an old page's day can be out of date.
+        if any(ref.startswith(f"{SELF_CONCEPT_KIND}:") for ref in refs):
+            for day in unbacked_dates(sentence, [by_ref[ref] for ref in refs]):
+                check.errors.append(f"unbacked_date: {day} in: {sentence[:80]}")
+                check.ok = False
     loss_refs = memory_loss_refs(handles.values())
     if not loss_refs:
         return check

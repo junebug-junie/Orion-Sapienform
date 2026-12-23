@@ -279,6 +279,16 @@ def unbacked_numbers(sentence: str, cited_texts: Sequence[str]) -> list[str]:
     return [n for n in sentence_numbers(sentence) if n not in pool]
 
 
+def unbacked_dates(sentence: str, sources: Sequence[PageSource]) -> list[str]:
+    """The sentence's "Month D" dates that no cited record holds: not its day, not its second day
+    (``also_when``), not written the same way in its text. ``unbacked_numbers`` leaves these dates out."""
+    days = {(d.month, d.day) for s in sources for d in (s.when, s.also_when) if d}
+    texts = " ".join(s.text for s in sources)
+    days |= {(_MONTHS.index(m.group(1).lower()) + 1, int(m.group(2))) for m in DATE_MENTION.finditer(texts)}
+    return [f"{m.group(1)} {m.group(2)}" for m in DATE_MENTION.finditer(sentence)
+            if (_MONTHS.index(m.group(1).lower()) + 1, int(m.group(2))) not in days]
+
+
 def _clean(text: str) -> str:
     text = re.sub(r"[ \t]+([.,;:!?])", r"\1", text)
     text = re.sub(r"[ \t]{2,}", " ", text)
@@ -459,7 +469,7 @@ def length_rule() -> str:
 
 
 _OVER_CAP = re.compile(r"^over_cap: (\d+) words > (\d+)$")
-_UNBACKED_NUMBER = re.compile(r"^unbacked_number: (\S+) in: ")
+_UNBACKED_NUMBER = re.compile(r"^unbacked_(?:number|date): ((?:[A-Z][a-z]+ )?\S+) in: ")
 
 
 def retry_note(errors: Sequence[str], sentence_count: int = 0) -> str | None:
@@ -467,7 +477,7 @@ def retry_note(errors: Sequence[str], sentence_count: int = 0) -> str | None:
 
     - over cap: says the word count and asks for a shorter page, with a sentence budget scaled from
       the last page (its sentences x TARGET_WORDS / its words), never above TARGET_SENTENCES;
-    - unbacked numbers (#3776): names the numbers and asks to cite the record that holds each one or
+    - unbacked numbers (#3776) and dates (issue #5595): names the numbers and asks to cite the record that holds each one or
       leave it out.
     Other errors get no note."""
     notes: list[str] = []

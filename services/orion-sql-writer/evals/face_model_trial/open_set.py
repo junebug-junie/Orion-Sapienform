@@ -28,6 +28,8 @@ Input: a bundle directory from export.py + embed.py. Offline: no database, no ne
     python3 evals/face_model_trial/open_set.py <export.py --live bundle> --live [--face-px LO HI] [--json out.json]
 
 --live answers with real strangers: groups in no album. Everything is per camera, each with that camera's own bar.
+Each clue is scored twice: on every crop it can read, and on the crops all three can read ("same crops"). Only the second
+compares the clues. "unread" counts the crops each clue could not read.
 One group is one stranger, however often it came by. Pairs the clusterer had grouped are left out ("hard"). A mix-up between two album people is "wrong", never a stranger.
 "lookalikes" hides each album person in turn from the finished albums, so a familiar face stays in the count.
 Before a bar is used, Juniper sees the best-scoring unnamed groups (--top). The ones she names join the
@@ -305,21 +307,32 @@ def run_live(a: argparse.Namespace) -> int:
         with np.load(saved) as s:
             gap = norm_gap(norm, s["qual"])
     band = tuple(a.face_px) if a.face_px else None
-    out = {clue: {str(r): live_report(meta, x, r, band, a.top) for r in STRANGER_RATES} for clue, x in clues.items()}
+    readable = {clue: np.isfinite(x[:, 0]) for clue, x in clues.items()}
+    shared = np.logical_and.reduce(list(readable.values()))
+    unread = {cam: {"crops": len(ix), **{clue: int((~ok[ix]).sum()) for clue, ok in readable.items()}}
+              for cam in sorted({str(m["cam"]) for m in meta})
+              for ix in [[i for i, m in enumerate(meta) if str(m["cam"]) == cam]]}
+
+    def score(vectors: Dict[str, np.ndarray]) -> dict:
+        return {clue: {str(r): live_report(meta, x, r, band, a.top) for r in STRANGER_RATES} for clue, x in vectors.items()}
+
+    out = score(clues)
+    same = score({clue: np.where(shared[:, None], x, np.nan) for clue, x in clues.items()})
+    print(f"crops each clue could not read: {unread}")
     print(f"face size band {band or 'all'}; quality length, full frame against saved copy: {gap or 'not measured'}")
-    for clue, by_rate in out.items():
-        for rate, cams in by_rate.items():
-            for cam, c in cams.items():
-                print(f"{clue} bar at {rate} {cam}: right {c['right']}/{c['known_visits']} wrong {c['wrong']}; real strangers named "
-                      f"{c['strangers_named']}/{c['strangers']}; lookalikes named {c['lookalikes_named']}/{c['lookalike_visits']}; "
-                      f"bar {'none' if c['bar'] is None else round(c['bar'], 3)}")
+    for title, part in (("same crops", same), ("all it can read", out)):
+        for clue, rate, cam, c in ((q, r, cam, c) for q, by in part.items() for r, cams in by.items() for cam, c in cams.items()):
+            print(f"[{title}] {clue} bar at {rate} {cam}: right {c['right']}/{c['known_visits']} wrong {c['wrong']}; real strangers named "
+                  f"{c['strangers_named']}/{c['strangers']}; lookalikes named {c['lookalikes_named']}/{c['lookalike_visits']}; "
+                  f"bar {'none' if c['bar'] is None else round(c['bar'], 3)}")
     for cam, c in out["adaface"][str(STRANGER_RATES[1])].items():
         print(f"{cam}: best-scoring unnamed groups for Juniper: {[(t['group'], t['score']) for t in c['top_unnamed']]}")
     if a.json:
         # Counts only: group ids stay on the screen.
-        slim = {clue: {r: {cam: {k: v for k, v in c.items() if k != "top_unnamed"} for cam, c in cams.items()}
-                       for r, cams in by_rate.items()} for clue, by_rate in out.items()}
-        a.json.write_text(json.dumps({"live": True, "face_px": band, "norm_gap": gap, "clues": slim}, indent=1))
+        slim, slim_same = ({clue: {r: {cam: {k: v for k, v in c.items() if k != "top_unnamed"} for cam, c in cams.items()}
+                                   for r, cams in by_rate.items()} for clue, by_rate in part.items()} for part in (out, same))
+        a.json.write_text(json.dumps({"live": True, "face_px": band, "norm_gap": gap, "unread": unread, "clues": slim,
+                                      "clues_same_crops": slim_same}, indent=1))
     return 0
 
 

@@ -556,6 +556,10 @@ reads it, and no name comes from it. Design: `docs/superpowers/specs/2026-12-23-
   vectors or lengths from two ids are never compared.
 - **Measured on the Tesla P4 (2026-12-23, busy machine), not on the T10 it will run on:** 254 MB weights, 346 MB peak, 386 MB reserved
   at 8 faces. One person crop took 79 ms (350 px tall) to 160 ms (900 px). Time on the T10 is UNVERIFIED until the deploy.
+- **Memory gate:** the host refuses every task when free memory plus its own idle cache falls under
+  `VISION_VRAM_RESERVE_MB` + `VISION_VRAM_HARD_FLOOR_MB` (2,000 MB). So AdaFace does not load unless 400 MB is left above that, and
+  `/health` then says "not enough graphics memory". It tries again after 10 minutes. It does not unload if another program on the card grows later.
+  Check after a deploy: `gpu_hard_floor_refusals_total` on `/health` stays at 0.
 - **Deploy last:** migration (`manual_migration_vision_adaface_v1.sql`) -> orion-sql-writer -> orion-vision-window ->
   orion-vision-host. A new writer without the migration fails every crop insert. An older writer refuses crops that carry the new fields.
 - Test: `tests/test_adaface_shadow.py` (the real-weights test needs the built image).

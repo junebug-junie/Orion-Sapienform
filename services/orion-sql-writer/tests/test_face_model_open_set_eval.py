@@ -191,7 +191,9 @@ def _row(crop, group, label=None):
 def test_live_strangers_are_only_groups_no_label_speaks_about() -> None:
     rows = [_row("a", "g-album", "Ann"), _row("b", "g-album", "Ann"), _row("c", "g-refused"), _row("d", "g-refused"),
             _row("e", "g-two-names"), _row("f", "g-stranger"), _row("g", None), _row("h", "g-label-only", "Bea")]
-    kept = _load("export").live_rows(rows, {"a": "Ann"}, {"a", "c", "e"})
+    # The refused picture of g-old-no has no face, so it is not among the rows. Its group still is not a stranger.
+    rows.append(_row("i", "g-old-no"))
+    kept = _load("export").live_rows(rows, {"a": "Ann"}, {"g-album", "g-refused", "g-two-names", "g-old-no"})
     # b lost its name but its group is Ann's. c was refused, d is the same visitor. g joined no group.
     assert [r[0] for r in kept] == ["a", "f"]
 
@@ -263,7 +265,9 @@ def test_live_refuses_a_trial_bundle(tmp_path, monkeypatch, capsys) -> None:
 def test_live_json_holds_counts_and_no_group_ids(tmp_path, monkeypatch, capsys) -> None:
     meta, x = _live(ALBUM + [(-1, "group-77", "d1", "door", (0, 0, 1))])
     (tmp_path / "meta.json").write_text(json.dumps({"meta": meta, "live": True}))
-    np.savez(tmp_path / "vec.npz", face=x, body=x)
+    face = x.copy()
+    face[0] = np.nan                                                         # a face only AdaFace could read
+    np.savez(tmp_path / "vec.npz", face=face, body=x)
     np.savez(tmp_path / "ada.npz", emb=x, qual=np.full(len(x), 20.0))
     np.savez(tmp_path / "ada_saved.npz", emb=x, qual=np.full(len(x), 18.0))
     out = tmp_path / "out.json"
@@ -272,3 +276,7 @@ def test_live_json_holds_counts_and_no_group_ids(tmp_path, monkeypatch, capsys) 
     assert "group-77" in capsys.readouterr().out and "group-77" not in out.read_text() and "ann1" not in out.read_text()
     got = json.loads(out.read_text())
     assert got["norm_gap"]["live_minus_saved_median"] == 2.0 and got["clues"]["adaface"]["0.05"]["door"]["strangers"] == 1
+    assert got["unread"] == {"door": {"crops": 5, "facenet": 1, "adaface": 0, "body": 0}}
+    known = lambda part, clue: got[part][clue]["0.05"]["door"]["known_visits"]  # noqa: E731
+    assert known("clues", "adaface") == 4 and known("clues", "facenet") == 2
+    assert known("clues_same_crops", "adaface") == known("clues_same_crops", "facenet") == 2   # compared on the same visits

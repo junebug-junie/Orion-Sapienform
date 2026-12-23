@@ -108,6 +108,7 @@ class ShadowModel:
     switch: str           # the env key that turns it off
     keeps: str            # what a person crop still has when this model cannot load
     default_loader: Callable[[Path, str], Any]
+    needs_mb: int = 0     # refuse to load when less than this is left above the host's memory gate (0: do not ask)
 
     def __init__(
         self,
@@ -116,7 +117,9 @@ class ShadowModel:
         weights_path: str,
         loader: Optional[Callable[[Path, str], Any]] = None,
         clock: Callable[[], float] = time.monotonic,
+        spare_mb: Optional[Callable[[str], Optional[int]]] = None,
     ) -> None:
+        self._spare_mb = spare_mb
         self.enabled = bool(enabled)
         self.weights_path = Path(weights_path or self.default_path)
         self._loader = loader or self.default_loader
@@ -143,6 +146,9 @@ class ShadowModel:
                 return None
             before = _cuda_allocated_mb(device)
             try:
+                spare = self._spare_mb(device) if self._spare_mb and self.needs_mb else None
+                if spare is not None and spare < self.needs_mb:
+                    raise RuntimeError(f"not enough graphics memory: {spare} MB above the host's gate, needs {self.needs_mb}")
                 m = self._loader(self.weights_path, device)
             except Exception as exc:
                 self._failed_at[device] = self._clock()

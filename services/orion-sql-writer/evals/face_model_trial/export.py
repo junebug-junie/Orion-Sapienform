@@ -7,9 +7,9 @@ stored as numbers, not names.
 
     DSN=postgresql://... python3 evals/face_model_trial/export.py <bundle dir> [--live]
 
---live: the crops the camera host itself gave an AdaFace vector, named or not. Then the strangers are real: groups
-in no album. ada.npz is written here too, from the database. A group is left out when it has a label, or holds an
-album picture, or holds only pictures that lost their name (refused, or under two names).
+--live: crops with a face vector of either model, named or not, since the camera host's first AdaFace vector. Then the
+strangers are real: groups in no album. ada.npz is written here too, from the database. A group is left out when it has a
+label, or when any label speaks about any of its pictures, old or new, with or without a face.
 
 Run it on athena, from services/orion-sql-writer: it needs the vision host's picture folder. Use the
 orion_sql_writer role, which can read every table below; the transaction is read only. orion_readonly cannot run
@@ -37,12 +37,18 @@ QUERY = text("SELECT crop_id, stream_id, observed_at, individual_id, face_thumb_
              "FROM vision_crop_observation WHERE crop_id = ANY(:ids)")
 
 # One recipe at a time: vectors and lengths from two model ids are never compared. The newest one is used.
+# A face only one model found stays in, so neither model's misses are hidden.
 LIVE_MODEL = text("SELECT adaface_model_id FROM vision_crop_observation WHERE adaface_embedding IS NOT NULL "
                   "ORDER BY observed_at DESC LIMIT 1")
+TOUCHED_GROUPS = text("SELECT DISTINCT individual_id FROM vision_crop_observation "
+                      "WHERE crop_id = ANY(:ids) AND individual_id IS NOT NULL")
 LIVE_QUERY = text("SELECT c.crop_id, c.stream_id, c.observed_at, c.individual_id, c.face_thumb_ref, c.embedding, c.face_embedding, "
-                  "c.adaface_embedding, c.adaface_norm, c.adaface_face_px, i.label "
+                  "CASE WHEN c.adaface_model_id = :model THEN c.adaface_embedding END, "
+                  "CASE WHEN c.adaface_model_id = :model THEN c.adaface_norm END, "
+                  "CASE WHEN c.adaface_model_id = :model THEN c.adaface_face_px END, i.label "
                   "FROM vision_crop_observation c LEFT JOIN vision_individual i USING (individual_id) "
-                  "WHERE c.adaface_embedding IS NOT NULL AND c.adaface_model_id = :model")
+                  "WHERE (c.face_embedding IS NOT NULL OR (c.adaface_embedding IS NOT NULL AND c.adaface_model_id = :model)) "
+                  "AND c.observed_at >= (SELECT min(observed_at) FROM vision_crop_observation WHERE adaface_model_id = :model)")
 
 # desired_exemplars leaves out the answers to "Is this X?" cards (confirm_no and friends), which live only here.
 CARD_ANSWERS = text("SELECT person_label, crop_id, polarity FROM vision_person_exemplar "
@@ -81,10 +87,10 @@ def face_file(ref, files: dict):
     return files.get(ref.split(":")[-1]) if ref else None
 
 
-def live_rows(rows: list, person: dict, touched: set) -> list:
+def live_rows(rows: list, person: dict, touched_groups: set) -> list:
     """Album pictures, plus groups that are in no album and carry no label: the real strangers.
-    ``touched``: every picture any label speaks about, so a refused picture does not become a stranger."""
-    known_groups = {r[3] for r in rows if r[3] and (r[0] in touched or r[10])}
+    ``touched_groups``: groups holding any picture a label speaks about, so a refused visitor is not a stranger."""
+    known_groups = touched_groups | {r[3] for r in rows if r[3] and r[10]}
     return [r for r in rows if r[0] in person or (r[3] and r[3] not in known_groups)]
 
 
@@ -110,7 +116,10 @@ def main() -> int:
         if live:
             model = conn.execute(LIVE_MODEL).scalar()
             print(f"live vectors from {model}")
-            rows = live_rows(conn.execute(LIVE_QUERY, {"model": model}).fetchall(), person, {r["crop_id"] for r in said})
+            asked = sorted({r["crop_id"] for r in said})
+            touched = {g for i in range(0, len(asked), 1000)
+                       for (g,) in conn.execute(TOUCHED_GROUPS, {"ids": asked[i:i + 1000]})}
+            rows = live_rows(conn.execute(LIVE_QUERY, {"model": model}).fetchall(), person, touched)
         ids = [] if live else list(person)
         for i in range(0, len(ids), 1000):
             rows += conn.execute(QUERY, {"ids": ids[i:i + 1000]}).fetchall()
@@ -122,6 +131,7 @@ def main() -> int:
              "fref": bool(r[4]), "fthumb": face_file(r[4], files),
              **({"px": r[9]} if live else {})} for r in rows]
     np.savez(out / "vec.npz", **{k: _stack(rows, c) for k, c in COLUMNS.items()})
+    (out / "ada_saved.npz").unlink(missing_ok=True)   # embed.py made it for the rows of an earlier export
     if live:
         np.savez(out / "ada.npz", emb=_stack(rows, 7), qual=np.array([r[8] if r[8] is not None else np.nan for r in rows], np.float32))
     (out / "meta.json").write_text(json.dumps({"meta": meta, "live": live}))

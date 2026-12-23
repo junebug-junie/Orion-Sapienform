@@ -33,6 +33,7 @@ from .crop_embeddings import (
 )
 from .detections import cap_by_score, drop_undersized, nms
 from .gdino import detect_images
+from .gpu import spare_above_gate_mb
 from .tiling import (
     merge_tiled_detections,
     tile_layout,
@@ -280,6 +281,8 @@ class VisionRunner:
         self.adaface = AdafaceShadow(
             enabled=bool(getattr(settings, "VISION_ADAFACE_ENABLED", True)),
             weights_path=str(getattr(settings, "VISION_ADAFACE_DIR", "") or ""),
+            spare_mb=lambda device: spare_above_gate_mb(
+                device, settings.VISION_VRAM_RESERVE_MB, settings.VISION_VRAM_HARD_FLOOR_MB),
         )
 
     def _is_enabled(self, name: str) -> bool:

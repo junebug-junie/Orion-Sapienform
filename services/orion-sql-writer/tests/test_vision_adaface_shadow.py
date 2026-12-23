@@ -85,9 +85,16 @@ def test_an_older_camera_host_writes_nulls() -> None:
 
 
 def test_nothing_live_reads_the_new_columns() -> None:
-    """Silent: only the writer names them. A reader is step 2, and it starts by changing this test."""
-    readers = [p.name for p in (SERVICE / "app").rglob("*.py") if "adaface" in p.read_text().lower()]
-    assert readers == ["vision_crop_persist.py"]
+    """Silent: only the path that carries them names them, in any service. A reader is step 2, and it starts by changing this test."""
+    host = {f"services/orion-vision-host/app/{n}.py" for n in
+            ("adaface_shadow", "artifacts", "crop_embeddings", "main", "osnet_shadow", "runner", "settings")}
+    carriers = host | {"orion/schemas/vision.py", "services/orion-vision-window/app/crops.py",
+                       "services/orion-vision-window/app/main.py", "services/orion-sql-writer/app/vision_crop_persist.py"}
+    roots = [REPO / "orion", *(REPO / "services").glob("*/app"), *(REPO / "services").glob("*/scripts"),
+             *(REPO / "services").glob("*/static"), *(REPO / "services").glob("*/templates")]
+    named = {str(p.relative_to(REPO)) for root in roots for p in root.rglob("*")
+             if p.suffix in (".py", ".js", ".html") and p.is_file() and "adaface" in p.read_text(errors="ignore").lower()}
+    assert named == carriers
 
 
 def test_from_the_camera_hosts_object_to_the_row() -> None:
@@ -236,19 +243,21 @@ def test_live_export_and_score_on_real_rows(pg, tmp_path, monkeypatch, capsys) -
     # Each person is two groups, one per day: a pair the live grouping already joined is not scored.
     people = {"alder": ("Alder", (1.0, 0.0)), "alder2": ("Alder", (1.0, 0.1)), "cora": ("Cora", (0.0, 1.0)), "cora2": ("Cora", (0.1, 1.0))}
     strangers = {"s1": (0.0, 0.1, 1.0), "s2": (0.2, 0.0, 1.0), "s3": (0.0, 0.0, 1.0)}
-    refused = {"no": (1.0, 0.0, 0.1)}                                        # Juniper said this one is not Alder
+    refused = {"no": (1.0, 0.0, 0.1), "old-no": (1.0, 0.1, 0.1)}              # Juniper said neither is Alder
     with pg.begin() as conn:
         for group, label in [*((g, n) for g, (n, _) in people.items()), *((g, None) for g in (*strangers, *refused))]:
             conn.execute(text("INSERT INTO vision_individual (individual_id, stream_id, kind, centroid, first_seen_at, last_seen_at, "
                               "label) VALUES (:g, 'walkway', 'person', '{1}', :t, :t, :l)"), {"g": group, "t": NOW, "l": label})
         conn.execute(text("INSERT INTO vision_person_exemplar (exemplar_id, person_label, crop_id, polarity, source) "
-                          "VALUES ('e', 'Alder', 'obs-no-0:0', -1, 'confirm_no')"))
+                          "VALUES ('e', 'Alder', 'obs-no-0:0', -1, 'confirm_no'), ('f', 'Alder', 'obs-back:0', -1, 'confirm_no')"))
     faces = {g: v for g, (_, v) in people.items()} | strangers | refused
     for day in range(2):
         for group, face in faces.items():
             _write(pg, _obs([_crop(face=face, face_embedding=_vec(*face), face_score=0.99)], oid=f"obs-{group}-{day}",
                             t=NOW - timedelta(days=day)), group)
-    _write(pg, _obs([_crop(face=None)], oid="obs-no-face"), "s1")            # not an AdaFace row: left out
+    _write(pg, _obs([_crop(face=None)], oid="obs-no-face"), "s1")            # no face at all: left out
+    _write(pg, _obs([_crop(face=None)], oid="obs-back", t=NOW - timedelta(days=9)), "old-no")   # the "no" was about their back
+    _write(pg, _obs([_crop(face=None, face_embedding=_vec(0.0, 0.0, 1.0), face_score=0.99)], oid="obs-only-old"), "s3")
     _write(pg, _obs([_crop(adaface_model_id="older-recipe")], oid="obs-old", t=NOW - timedelta(days=9)), "s1")
 
     pictures, bundle = tmp_path / "thumbs", tmp_path / "bundle"
@@ -257,17 +266,21 @@ def test_live_export_and_score_on_real_rows(pg, tmp_path, monkeypatch, capsys) -
     monkeypatch.setattr(export, "THUMBS", pictures)
     monkeypatch.setenv("DSN", PG)
     monkeypatch.setattr(sys, "argv", ["export.py", str(bundle), "--live"])
-    assert export.main() == 0
+    bundle.mkdir()
+    np.savez(bundle / "ada_saved.npz", qual=np.zeros(3))                     # from an earlier export of other rows
+    assert export.main() == 0 and not (bundle / "ada_saved.npz").exists()
     meta = json.loads((bundle / "meta.json").read_text())
     assert meta["live"] is True and f"live vectors from {MODEL}" in capsys.readouterr().out
     assert sorted((m["p"], m["ind"]) for m in meta["meta"]) == sorted(
-        [(0, "alder"), (0, "alder2"), (1, "cora"), (1, "cora2"), (-1, "s1"), (-1, "s2"), (-1, "s3")] * 2)
-    assert "Alder" not in json.dumps(meta) and {m["px"] for m in meta["meta"]} == {33.0}
+        [(0, "alder"), (0, "alder2"), (1, "cora"), (1, "cora2"), (-1, "s1"), (-1, "s2"), (-1, "s3")] * 2 + [(-1, "s3")])
+    assert "Alder" not in json.dumps(meta) and {m["px"] for m in meta["meta"]} == {33.0, None}
 
     out = tmp_path / "live.json"
     monkeypatch.setattr(sys, "argv", ["open_set.py", str(bundle), "--live", "--json", str(out)])
     assert score.main() == 0
-    c = json.loads(out.read_text())["clues"]["adaface"]["0.05"]["walkway"]
+    got = json.loads(out.read_text())
+    assert got["unread"]["walkway"] == {"crops": 15, "facenet": 0, "adaface": 1, "body": 0}   # a face only facenet found
+    c = got["clues"]["adaface"]["0.05"]["walkway"]
     assert (c["strangers"], c["known_visits"], c["right"], c["wrong"]) == (3, 8, 8, 0)
     assert 0.1 < c["bar"] < 0.3 and not any(g in out.read_text() for g in ('"s1"', '"s2"', '"s3"'))
 

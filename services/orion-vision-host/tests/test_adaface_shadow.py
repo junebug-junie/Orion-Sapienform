@@ -126,6 +126,31 @@ def test_load_failure_is_named_and_retried_only_after_the_window() -> None:
     assert sh.face_fn("cuda:0") is None and len(calls) == 2
 
 
+@pytest.mark.parametrize("spare, loads", [(399, False), (400, True), (None, True)])
+def test_it_does_not_load_when_that_would_stop_every_detection(spare, loads) -> None:
+    calls = []
+    sh = ada.AdafaceShadow(enabled=True, weights_path="/x", loader=lambda p, d: calls.append(d) or object(),
+                           spare_mb=lambda device: spare)
+    assert sh.warm("cuda:0") is loads and bool(calls) is loads
+    assert loads or ("399 MB above the host's gate" in sh.last_error and sh.status()["state"] == "failed")
+
+
+def test_spare_memory_counts_the_same_things_as_the_gate(monkeypatch) -> None:
+    from app import gpu
+
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setattr(gpu.GpuInspector, "list_gpus", lambda self: [gpu.GpuInfo(0, "T10", 16000, 2147, 13853)])
+    monkeypatch.setattr(gpu, "own_reusable_cache_mb", lambda i: 512)
+    assert gpu.spare_above_gate_mb("cuda:0", 1200, 800) == 659
+    assert gpu.spare_above_gate_mb("cuda:1", 1200, 800) is None and gpu.spare_above_gate_mb("cpu", 1200, 800) is None
+
+
+def test_the_running_host_asks_before_it_loads(vision_profiles, monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(runner_mod, "spare_above_gate_mb", lambda device, reserve, floor: 1)
+    r = VisionRunner(profiles=vision_profiles, enabled_names=["embed_image"], cache_dir=str(tmp_path))
+    assert r.adaface.face_fn("cuda:0") is None and "not enough graphics memory" in r.adaface.last_error
+
+
 def test_health_names_an_adaface_load_failure() -> None:
     from app.main import model_degraded_reasons
 

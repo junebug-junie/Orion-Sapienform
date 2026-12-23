@@ -431,7 +431,8 @@ camera, with its own checks and its own silence.
 - graphics memory and time per picture are measured before and after. The vision host runs on the Tesla T10. Measured so far, on the
   spare Tesla P4: 386 MB reserved at 8 faces, 79 to 160 ms for one person. The T10 had 2,147 MB free on 2026-12-23. Its time is
   read from the `[VISION_TASK]` lines before and after the deploy. If detection slows by more than 10%, averaged over all pictures, it moves.
-  Pictures with one person may slow by more, and that number is reported beside it
+  Pictures with one person may slow by more, and that number is reported beside it. AdaFace does not load when that would leave the host
+  under its own memory gate, because the gate stops every detection
 - before the PR is ready, export, embed and score are run again with the committed scripts, and this page's tables are replaced. The
   export uses the `orion_sql_writer` role in a read-only transaction, so Juniper says yes to that run first. It still reads the saved copies,
   because the full-size frames behind old pictures are not kept

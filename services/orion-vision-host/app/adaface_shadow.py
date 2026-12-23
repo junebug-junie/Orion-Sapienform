@@ -17,7 +17,8 @@ Weights and network code: huggingface.co/minchul/cvlface_adaface_ir101_webface12
 at image build. Both files are hash-checked by the Dockerfile and again here, because the network code is executed.
 Terms: non-commercial research. Not in git.
 
-Failure is contained exactly as for OSNet (ShadowModel): it costs this vector and nothing else.
+Failure is contained exactly as for OSNet (ShadowModel): it costs this vector and nothing else. It also does not load
+when that would leave the host under its own memory gate (app/gpu.py), which would stop every detection.
 """
 
 from __future__ import annotations
@@ -151,6 +152,7 @@ class AdafaceShadow(ShadowModel):
     switch = "VISION_ADAFACE_ENABLED"
     keeps = "person crops keep their other vectors and get no AdaFace vector"
     default_loader = staticmethod(load_adaface)
+    needs_mb = 400   # measured on the P4 2026-12-23: 254 MB of weights, 386 MB reserved at 8 faces
 
     def face_fn(self, device: str) -> Optional[Callable[[List[Image.Image]], List[Optional[AdafaceHit]]]]:
         """The ``adaface_fn`` for attach_crop_embeddings, or None (disabled / not loadable now)."""

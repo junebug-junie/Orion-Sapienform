@@ -14,10 +14,12 @@ The bundle holds face vectors and picture paths of real people. Keep it on the h
 
 Works once the camera host has stored AdaFace vectors. Meant for 14 days after the deploy.
 
-1. `export.py <bundle> --live`: every crop with a live AdaFace vector. Strangers are groups in no album and with no label.
+1. `export.py <bundle> --live`: every crop with a face vector of either model since the first AdaFace one. Strangers are groups with no
+   label where no label speaks about any of their pictures.
 2. `embed.py <bundle> <adaface dir>`: optional. Writes `ada_saved.npz`, the same faces from their saved 160-pixel copies, so the
    score can print the gap in quality length between the two.
-3. `open_set.py <bundle> --live [--face-px LO HI] [--top N] [--json out.json]`: per camera, each with its own bar. It also lists the
+3. `open_set.py <bundle> --live [--face-px LO HI] [--top N] [--json out.json]`: per camera, each with its own bar. To compare the
+   clues, read the "same crops" lines: every clue saw the same pictures there. "All it can read" and the unread counts show coverage. It also lists the
    best-scoring unnamed groups. Juniper looks at those before any bar is used. The ones she names join the albums: export
    again and keep both outputs. The JSON holds counts only, no group ids.
 

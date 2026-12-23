@@ -170,6 +170,8 @@ Orion's second review (3 questions, 2026-12-23):
   - Fix: the limit is 9000, which holds a full block and a brief at Hub's own cap of 7,200. Only what Hub appends after the brief can be cut, and a cut is logged as `finalize_situation_notes_cut`.
   - Evidence: `test_a_full_prime_block_and_the_longest_brief_keep_the_last_caution`.
 
+A subagent reviewed these fixes and found no bug in what ships, and two ways the census could look better than the truth. Both are fixed: a thought whose now read failed counts as not confirmed, and the room is stored when Prime's block could not be shown.
+
 The live checks after the deploy are issue #5812.
 
 After these fixes, with main merged in: 1702 passed over Prime, harness, Claude tools, temporal self, situational and census; orion-mind 663 passed; orion-durable-runs (2 files) 20 passed; integration and schemas 148 passed. Six more deliberate breaks were all caught. The golden replay did not change.

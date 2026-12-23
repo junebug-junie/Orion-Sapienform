@@ -17,7 +17,8 @@ writes it), unless --split gives another moment.
 * turns that did not show Orion every concern Prime held: only after (harness_turn_trace, prime_block_dropped_concerns).
   A turn with no count (no Prime block, a stale one, or an older Hub or governor) is left out, never read as zero.
 * whether what Prime holds reached the now it read: only after. Each thought's note says ``now_refs=<sent>/<used>``; fewer
-  used than sent, or "none" (an older orion-durable-runs, or the refs were lost), is counted as not confirmed.
+  used than sent, "none" (an older orion-durable-runs, or the refs were lost), or no such note (the read failed) is
+  counted as not confirmed.
 * the room Claude's asks left for Prime's block in the consent frame: only after (the consent act's note, ``block room=``).
 
 If the wide Prime displaces as much as before, or is full as often, the extra slots only moved the queue.
@@ -41,7 +42,7 @@ from orion.prime.state import CONCERN_OUTCOME_DISPLACED_PREFIX, MAX_CONCERNS  # 
 SLOTS_BEFORE = 3
 NOTE_RE = re.compile(r"\bheld=(\d+) waiting=(\d+)\b")
 NOW_REFS_RE = re.compile(r"\bnow_refs=(\d+)/(\d+|none)\b")
-CONSENT_RE = re.compile(r"\bblock room=(\d+) dropped=(\d+) concerns=(\d+) cut=(\d+)\b")
+CONSENT_RE = re.compile(r"\bblock room=(\d+) (?:dropped=\d+ concerns=(\d+) cut=\d+|\w+)")
 
 SPLIT_SQL = """
 SELECT min(opened_at) AS at FROM grammar_acts
@@ -80,17 +81,18 @@ WHERE actor = 'prime' AND object_ref LIKE 'claude_tools:consent:%%' AND opened_a
 
 
 def now_refs(notes: Sequence[str]) -> dict[str, int]:
-    """Thoughts that sent refs of held concerns with their now read, and how many of those the now used in full."""
-    got = [m for n in notes if (m := NOW_REFS_RE.search(n or ""))]
-    return {"thoughts": len(got), "confirmed": sum(m[1] == m[2] for m in got)}
+    """Finished thoughts that held a concern, and in how many the now used every ref sent. A failed now read leaves no
+    ``now_refs`` in the note: that thought counts too, as not confirmed."""
+    got = [NOW_REFS_RE.search(n) for n in notes if (held := read_note(n)) and held[0]]
+    return {"thoughts": len(got), "confirmed": sum(bool(m) and m[1] == m[2] for m in got)}
 
 
 def consent_room(notes: Sequence[str]) -> dict[str, Any]:
     """The characters each of Claude's asks left for Prime's block, and how many asks left a concern out."""
-    got = [[int(x) for x in m.groups()] for n in notes if (m := CONSENT_RE.search(n or ""))]
-    rooms = [g[0] for g in got]
-    return {"asks": len(notes), "with_a_block": len(got), "room_least": min(rooms, default=None),
-            "room_median": median(rooms) if rooms else None, "left_a_concern_out": sum(g[2] > 0 for g in got)}
+    got = [m for n in notes if (m := CONSENT_RE.search(n or ""))]
+    rooms, left_out = [int(m[1]) for m in got], [int(m[2]) for m in got if m[2] is not None]
+    return {"asks": len(notes), "with_a_block": len(left_out), "room_least": min(rooms, default=None),
+            "room_median": median(rooms) if rooms else None, "left_a_concern_out": sum(n > 0 for n in left_out)}
 
 
 def read_note(note: str) -> Optional[tuple[int, int]]:

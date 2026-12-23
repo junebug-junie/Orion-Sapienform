@@ -233,6 +233,15 @@ jobs:
         env:
           GPU_POOL_TEST_POSTGRES_URI: postgresql://postgres:gpu-pool-test@127.0.0.1:5432/gpu_pool_test
         run: cd services/orion-gpu-pool && python -m pytest tests -q -p no:cacheprovider
+      # Its own venv: it pins other numpy, fastapi and pydantic versions than the pool. The service's
+      # pins without torch and spaCy (fat wheels): the code runs without them, the tests embed nothing.
+      - name: Topic foundry's whole test folder (#4762), with its background route (#4217)
+        run: |
+          python -m venv /tmp/topic
+          grep -vE '^(sentence-transformers|spacy|bertopic)' services/orion-topic-foundry/requirements.txt > /tmp/topic-requirements.txt
+          /tmp/topic/bin/python -m pip install -r /tmp/topic-requirements.txt pandas plotly tqdm pytest pytest-asyncio
+          /tmp/topic/bin/python -m pip install --no-deps "$(grep '^bertopic' services/orion-topic-foundry/requirements.txt)"
+          cd services/orion-topic-foundry && PYTHONPATH="$GITHUB_WORKSPACE:." /tmp/topic/bin/python -m pytest tests -q -p no:cacheprovider
       - name: vLLM launch, discovery middleware and announcement (CPU only)
         run: |
           python -m pip install -r services/orion-vllm-host/requirements.txt
@@ -277,14 +286,6 @@ jobs:
         run: python services/orion-gpu-pool/evals/run_controller_stale_eval.py
       - name: Value-ordered background hold queue eval (attention patch 3 replay D, fixture)
         run: python services/orion-gpu-pool/evals/value_queue_replay.py
-      # Last, because it re-pins numpy, fastapi and pydantic. The service's own pins without torch and
-      # spaCy: bertopic and topic_engine work without them, and the tests use no embedding model.
-      - name: Topic foundry's whole test folder (#4762), with its background route (#4217)
-        run: |
-          grep -vE '^(sentence-transformers|spacy|bertopic)' services/orion-topic-foundry/requirements.txt > "$RUNNER_TEMP/topic.txt"
-          python -m pip install -r "$RUNNER_TEMP/topic.txt" pandas plotly tqdm pytest-asyncio
-          python -m pip install --no-deps "$(grep '^bertopic' services/orion-topic-foundry/requirements.txt)"
-          cd services/orion-topic-foundry && PYTHONPATH="$GITHUB_WORKSPACE:." python -m pytest tests -q -p no:cacheprovider
 
   consumers:
     name: gpu-pool stage 4.4 — callers carry the lease ref (gateway attach is in durable-runs' gateway job)

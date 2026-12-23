@@ -400,8 +400,10 @@ def _load_subjects(conn, now: datetime, cfg: RhythmConfig) -> List[Subject]:
     from sqlalchemy import text
 
     from app.vision_individuals import individual_display_label
+    from orion.vision.zones import load_no_rhythm_streams
 
     since = now - timedelta(days=cfg.history_days)
+    no_rhythm = load_no_rhythm_streams()
     subjects: List[Subject] = []
     inds = conn.execute(text(
         # Stationary fixtures (a prop that never moves) are not a rhythm.
@@ -409,6 +411,8 @@ def _load_subjects(conn, now: datetime, cfg: RhythmConfig) -> List[Subject]:
         "WHERE sighting_count >= :n AND NOT stationary"),
         {"n": cfg.min_occurrences}).fetchall()
     for iid, stream_id, kind, label in inds:
+        if stream_id in no_rhythm:
+            continue
         occ = [r[0] for r in conn.execute(text(
             "SELECT started_at FROM vision_individual_sighting WHERE individual_id=:i AND started_at >= :since "
             "AND NOT stationary ORDER BY started_at"), {"i": iid, "since": since}).fetchall()]

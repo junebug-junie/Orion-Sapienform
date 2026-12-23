@@ -46,7 +46,7 @@ def test_routes_are_mounted_on_the_hub_app() -> None:
 
 def test_template_mounts_the_card_after_people_and_loads_the_script() -> None:
     html = (HUB_ROOT / "templates" / "index.html").read_text()
-    assert html.index('id="peopleCard"') < html.index('id="memoryPagesCard"') < html.index('id="ekgDrawer"')
+    assert html.index('id="ekgDrawer"') < html.index('id="peopleCard"') < html.index('id="memoryPagesCard"')
     for node_id in ("memoryPagesStatus", "memoryPagesTabs", "memoryPagesVersions", "memoryPagesDetail"):
         assert f'id="{node_id}"' in html
     assert '<script src="/static/js/memory-pages.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>' in html

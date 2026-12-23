@@ -5,6 +5,7 @@ Fake Postgres, Redis, bus and durable-runs. The desk, the routes, the contracts 
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
 import sys
 from datetime import date, datetime, timedelta, timezone
@@ -409,7 +410,8 @@ def test_githubs_answer_about_the_named_pull_request(monkeypatch, answer, found)
         return answer
 
     monkeypatch.setenv("ORION_GITHUB_TOKEN", "t")
-    monkeypatch.setattr(chore_routes, "fetch_pull", fetch)
+    # The module the desk will import at call time: another test file may have loaded a second copy since.
+    monkeypatch.setattr(importlib.import_module("scripts.chore_routes"), "fetch_pull", fetch)
     assert go(fetch_named_pull(URL)) == found
 
 
@@ -422,7 +424,8 @@ def test_an_unread_pull_request_is_never_taken_for_a_missing_one(monkeypatch, to
 
     monkeypatch.setenv("ORION_GITHUB_TOKEN", token)
     monkeypatch.delenv("GH_TOKEN", raising=False)
-    monkeypatch.setattr(chore_routes, "fetch_pull", fetch)
+    # The module the desk will import at call time: another test file may have loaded a second copy since.
+    monkeypatch.setattr(importlib.import_module("scripts.chore_routes"), "fetch_pull", fetch)
     with pytest.raises(LetterChoreUnavailable):
         go(fetch_named_pull(URL))
 

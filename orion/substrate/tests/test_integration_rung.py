@@ -65,7 +65,7 @@ def rate(world, spec, which, runs=12, n_null=60) -> float:
 
 def test_parts_are_frozen():
     """Changing a part, a left-out kind or the window needs a dated revision of the spec, named here with the new hash."""
-    assert (ir.SPEC_REVISION, ir.parts_hash()) == ("2026-12-22-integration-over-now-organs-design rev 7", "802a477ceed9b333")
+    assert (ir.SPEC_REVISION, ir.parts_hash()) == ("2026-12-22-integration-over-now-organs-design rev 7", "5c91173916e4e33c")
 
 
 def test_parts_and_left_out_do_not_overlap_and_cover_the_window():

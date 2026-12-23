@@ -34,7 +34,7 @@ STRENGTHS = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8, 1.0, 1.25, 1.5)
 DRIVES = (0.25, 0.5, 0.75, 1.0, 1.5)  # same scale, for a common driver
 OUTAGE_SHARE = 0.10
 # What the bus record leaves room for in this window: 14 silences of one to two hours, none longer, in the
-# services every part goes through (cortex-exec 8, hub 6; bus_traffic_rollup_5m, counted 2026-12-23).
+# five shared services (cortex-exec 8, hub 6; bus_traffic_rollup_5m, counted 2026-12-23).
 SHORT_OUTAGES = 14
 CORE = ("1_raw", "2_copies", ir.HEADLINE, ir.STRICT)
 SHARED = ("2_copies", ir.HEADLINE, ir.STRICT)

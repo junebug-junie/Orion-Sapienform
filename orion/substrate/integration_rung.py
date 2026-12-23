@@ -42,7 +42,7 @@ DEPARTURES = (
     "3b takes out the other jobs' waits and all waits as separate causes",
     "a pass that also takes out weekends and slow drift is printed, and named in the sentence when the link goes with it",
     "controls 4 and 6 have two more versions, parts answering one after another and hours apart; control 7 is new (weekend, level change)",
-    "an hour in which a service every part goes through left no trace on the bus is marked missing",
+    "an hour in which one of five shared services left no trace on the bus is marked missing",
     "control 5 also has short unmarked outages, as long as that record leaves room for, and the sentence carries their rate",
     "the real score is compared with every whole-day arrangement, not a sample of 200",
 )

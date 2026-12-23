@@ -129,13 +129,13 @@ def load_sittings() -> tuple[np.ndarray, np.ndarray]:
     return np.array([float(a) for a, _ in got]), np.array([float(b) for _, b in got])
 
 
-# Every part goes through these. If one of them left no trace on the bus for an hour, no part's silence counts.
+# Services more than one part leans on. If one left no trace on the bus for an hour, silence in that hour says nothing.
 SHARED_SERVICES = {"cortex-exec": ("cortex-exec", "orion-cortex-exec"), "hub": ("hub", "orion-hub"),
                    "llm-gateway": ("llm-gateway",), "gpu-pool": ("orion-gpu-pool",), "durable-runs": ("orion-durable-runs",)}
 
 
 def missing_hours() -> tuple[np.ndarray, dict]:
-    """Hours to leave out: the record itself was not being written, or a service every part goes through was silent.
+    """Hours to leave out: the record itself was not being written, or a shared service was silent.
     No part's own rows are used, so a quiet part is never mistaken for an outage."""
     got = read(f"""SELECT floor({HOURS})::int, count(*) FROM temporal_self_event
       WHERE source_kind IN ('attention_row', 'prediction_surprise') AND {IN_WINDOW} GROUP BY 1""")
@@ -156,8 +156,8 @@ def missing_hours() -> tuple[np.ndarray, dict]:
     if down.mean() > 0.25:
         raise SystemExit(f"{down.mean():.0%} of hours have no trace of a shared service: the bus record is not usable here")
     return down, {
-        "how": "an hour is missing when neither attention_row nor prediction_surprise wrote a row in it, or when a service "
-               "every part goes through left no trace in bus_traffic_rollup_5m",
+        "how": "an hour is missing when neither attention_row nor prediction_surprise wrote a row in it, or when one of "
+               "five shared services left no trace in bus_traffic_rollup_5m",
         "missing_hours": int(down.sum()), "hours_without_a_record": no_record, "hours_silent_by_shared_service": silent,
         "cannot_tell": "an outage of one part's own writer still reads as silence. equilibrium_service_transitions records "
                        "each service going down, and Orion's login may not read it (issue #5627).",

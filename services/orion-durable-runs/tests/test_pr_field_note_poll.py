@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import urllib.error
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -50,7 +51,7 @@ class FakeGitHub:
         self.calls = 0
         self.log: list[str] = []
 
-    def merged_since(self, since):
+    def merged_since(self, since, until=None):
         self.calls += 1
         self.log.append(f"search:{since.isoformat()}")
         if self.fail:
@@ -103,8 +104,12 @@ class FakePool:
                 if "max(created_at)" in sql:
                     ts = [r["created_at"] for r in pool.rows]
                     return Cur([{"last": max(ts) if ts else None}])
-                if "count(*)" in sql:   # in flight: no time filter
-                    return Cur([{"n": sum(1 for r in pool.rows if r["terminal"] is None)}])
+                if "count(*)" in sql:   # in flight: the module's own SQL, run on these rows
+                    db = sqlite3.connect(":memory:")
+                    db.execute("CREATE TABLE durable_admission_runs (run_id, terminal, control)")
+                    db.executemany("INSERT INTO durable_admission_runs VALUES (?, ?, ?)",
+                                   [(r["run_id"], r["terminal"], r.get("control")) for r in pool.rows])
+                    return Cur([{"n": db.execute(sql.replace("%s", "?"), params).fetchone()[0]}])
                 since = params[1]
                 return Cur([r for r in pool.rows if r["created_at"] >= since])
 
@@ -207,7 +212,31 @@ def test_a_failed_pr_gets_one_later_run_then_stops(tmp_path):
     assert r.submitted == ["pr-field-note-3105-a2"] and "files:3105" not in gh.log
     pool.rows[-1].update(terminal="failed", updated_at=old)
     assert MAX_RUNS_PER_PR == 2
-    assert run(p.poll_once()).submitted == []
+    r = run(p.poll_once())
+    assert r.submitted == []
+    # Issue #3843: the stop is reported, with the PR's number, in the tick log and /health.
+    assert r.gave_up == [3105] and p.health()["gave_up"] == [3105]
+
+
+def test_a_pr_with_a_run_left_or_a_live_run_has_not_given_up(tmp_path):
+    just_now = NOW - timedelta(minutes=5)
+    rows = [{"run_id": "pr-field-note-3105", "terminal": "failed", "created_at": just_now, "updated_at": just_now},
+            {"run_id": "pr-field-note-3106", "terminal": None, "created_at": just_now, "updated_at": just_now}]
+    p, *_ = poller(tmp_path, [item(3105), item(3106)], rows=rows)
+    r = run(p.poll_once())
+    assert r.gave_up == [] and r.paused == []
+
+
+def test_a_paused_run_does_not_block_the_other_notes(tmp_path):
+    # Issue #3845: a paused run stays non-terminal with no deadline, so every later PR waited behind it for good.
+    old = NOW - timedelta(hours=30)
+    rows = [{"run_id": "pr-field-note-3105", "terminal": None, "control": "paused", "created_at": old, "updated_at": old}]
+    p, submit, _, pool = poller(tmp_path, [item(3105, hours_ago=2), item(3106)], rows=rows)
+    r = run(p.poll_once())
+    assert r.submitted == ["pr-field-note-3106"] and r.waiting_turn == 0
+    assert r.paused == [3105]   # said, not skipped in silence
+    pool.rows[:] = [{**rows[0], "control": None}]   # resumed: in flight again
+    assert run(p.poll_once()).waiting_turn == 1
 
 
 @pytest.mark.parametrize("attempts, expected", [
@@ -265,6 +294,46 @@ def test_gap_warning_names_only_merges_that_fell_out_of_the_lookback(tmp_path):
     assert run(p2.poll_once()).gap_warning is None
 
 
+EARLY = datetime(2026, 10, 1, tzinfo=timezone.utc)
+
+
+def test_a_busy_backlog_that_pushes_a_pr_out_of_the_lookback_is_reported(tmp_path):
+    # Issue #3844: notes go one at a time; the warning was silent whenever any newer run existed.
+    recent = NOW - timedelta(hours=1)
+    rows = [
+        {"run_id": "pr-field-note-3000", "terminal": None, "created_at": recent, "updated_at": recent},
+        *({"run_id": f"pr-field-note-{n}", "terminal": t, "control": c, "created_at": NOW - timedelta(hours=90),
+           "updated_at": NOW - timedelta(hours=80)} for n, t, c in [
+            (2901, "failed", None), (2902, "completed", None), (2903, None, None), (2904, None, "paused"),
+            (2905, "failed", None)]),
+        {"run_id": "pr-field-note-2905-a2", "terminal": "failed", "created_at": NOW - timedelta(hours=79),
+         "updated_at": NOW - timedelta(hours=75)},
+    ]
+    merged = [item(3000, hours_ago=2), *(item(n, hours_ago=96) for n in range(2900, 2906)),
+              item(2800, hours_ago=24 * 7)]
+    p, submit, _, _ = poller(tmp_path, merged, rows=rows, field_note_not_before=EARLY)
+    r = run(p.poll_once())
+    # 2900: no run. 2901: one failed run, never retried this late. 2902 and 2903 may still have a note.
+    assert "#2900 #2901;" in r.gap_warning and r.gap_warning.startswith("2 merged")
+    assert r.gave_up == [2905] and r.paused == [2904]
+    assert submit.requests == []
+
+
+def test_a_failed_look_past_the_lookback_does_not_cost_the_tick_its_notes(tmp_path):
+    p, submit, gh, _ = poller(tmp_path, [item(3105)], field_note_not_before=EARLY)
+    whole = gh.merged_since
+
+    def merged_since(since, until=None):
+        if until is not None:
+            raise GitHubUnavailable("http_502: GET /search")
+        return whole(since)
+
+    gh.merged_since = merged_since
+    r = run(p.poll_once())
+    assert r.submitted == ["pr-field-note-3105"] and r.error is None
+    assert "http_502" in r.gap_warning
+
+
 def test_manual_since_replaces_the_floor(tmp_path):
     p, submit, gh, _ = poller(tmp_path, [item(3105, hours_ago=100)])
     since = NOW - timedelta(hours=120)
@@ -302,6 +371,9 @@ def test_github_client_pages_the_search_and_keeps_only_merged():
     gh = GitHubPublic("o/r", opener=opener)
     out = gh.merged_since(NOW)
     assert len(out) == 100 and gh.calls == 2 and "is%3Amerged" in seen[0]
+    assert "merged%3A%3E%3D2026-11-05T12%3A00%3A00Z" in seen[0]
+    gh.merged_since(NOW - timedelta(days=2), NOW)
+    assert "merged%3A2026-11-03T12%3A00%3A00Z..2026-11-05T12%3A00%3A00Z" in seen[2]
 
 
 def test_github_client_maps_a_rate_limit_to_unavailable():

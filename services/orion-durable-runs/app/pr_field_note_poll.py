@@ -13,6 +13,9 @@ GitHub's public API"). Every PR_FIELD_NOTES_POLL_SEC (900 s):
    two more calls fetch its merge sha and commit authors). Any other PR gets one ``pr.field_note`` run.
 4. A PR whose runs all FAILED gets one more run after RETRY_AFTER_SEC (MAX_RUNS_PER_PR in all), inside
    the lookback: a note past its 24 h window is overdue, not dropped (spec "Body economy").
+5. A PR that will get no note says so in the tick log and /health: ``gave_up`` (every run spent, #3843),
+   ``gap_warning`` (it aged out of the lookback, also behind a busy backlog, #3844), ``paused`` (an operator
+   paused its run; the other PRs go on, #3845).
 
 Bounded: at most MAX_IN_FLIGHT note runs at once (the spec's "one at a time"), at most
 MAX_DETAIL_CALLS GitHub detail calls per tick (60/h is the unauthenticated core limit; 4 ticks/h x 10
@@ -57,12 +60,16 @@ DEADLINE_HOURS = 20.0
 LANE = "agent"
 
 RUNS_SQL = """
-SELECT run_id, terminal, created_at, updated_at FROM durable_admission_runs
+SELECT run_id, terminal, control, created_at, updated_at FROM durable_admission_runs
 WHERE run_id LIKE %s AND created_at >= %s
 """
 LAST_RUN_SQL = "SELECT max(created_at) AS last FROM durable_admission_runs WHERE run_id LIKE %s"
 # No time filter: a run submitted before this poll's window (a manual since= poll) still counts.
-IN_FLIGHT_SQL = "SELECT count(*) AS n FROM durable_admission_runs WHERE run_id LIKE %s AND terminal IS NULL"
+# A paused run does not: it holds no GPU and never meets its deadline, so it would block every later note (#3845).
+IN_FLIGHT_SQL = """
+SELECT count(*) AS n FROM durable_admission_runs
+WHERE run_id LIKE %s AND terminal IS NULL AND (control IS NULL OR control <> 'paused')
+"""
 
 
 class GitHubUnavailable(RuntimeError):
@@ -102,9 +109,10 @@ class GitHubPublic:
         except ValueError as exc:
             raise GitHubUnavailable(f"bad JSON: GET {path}: {exc}"[:300], tick_wide=False) from exc
 
-    def merged_since(self, since: datetime) -> list[dict[str, Any]]:
-        """``[{number, title, body, merged_at}]`` for PRs merged at or after ``since``."""
-        q = f"repo:{self.repo} is:pr is:merged merged:>={since.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}"
+    def merged_since(self, since: datetime, until: datetime | None = None) -> list[dict[str, Any]]:
+        """``[{number, title, body, merged_at}]`` for PRs merged at or after ``since`` (and up to ``until``)."""
+        start, end = (t and t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") for t in (since, until))
+        q = f"repo:{self.repo} is:pr is:merged merged:" + (f"{start}..{end}" if end else f">={start}")
         out: list[dict[str, Any]] = []
         for page in range(1, SEARCH_MAX_PAGES + 1):
             data = self._get(f"/search/issues?q={urllib.parse.quote(q)}&per_page={SEARCH_PER_PAGE}&page={page}")
@@ -170,6 +178,11 @@ def gh_shape(item: dict[str, Any], files: list[dict[str, Any]], pull: dict[str, 
     return out
 
 
+def gave_up(attempts: list[dict[str, Any]], *, max_runs: int = MAX_RUNS_PER_PR) -> bool:
+    """Every run this PR may have has ended without completing: ``next_run_id`` never gives it another."""
+    return len(attempts) >= max_runs and all(a.get("terminal") not in (None, "completed") for a in attempts)
+
+
 def next_run_id(pr_number: int, attempts: list[dict[str, Any]], *, now: datetime,
                 max_runs: int = MAX_RUNS_PER_PR, retry_after_sec: float = RETRY_AFTER_SEC) -> str | None:
     """The run to submit for a PR with no ledger record, or None. Same rule as the episode-distill
@@ -220,6 +233,8 @@ class PollResult:
     waiting_turn: int = 0          # classified, a run is due, but MAX_IN_FLIGHT is in use
     skipped_budget: int = 0        # not classified this tick (detail-call budget spent)
     github_calls: int = 0
+    gave_up: list[int] = field(default_factory=list)   # no record, every run failed: no note will come (#3843)
+    paused: list[int] = field(default_factory=list)    # its run is paused by an operator: waits for a resume
     gap_warning: str | None = None
     error: str | None = None
     pr_errors: dict[int, str] = field(default_factory=dict)   # one PR's trouble never blocks the rest
@@ -257,12 +272,15 @@ class FieldNotePoller:
                 out.setdefault(n, []).append(dict(row))
         return out
 
-    async def _gap_warning(self, now: datetime, recorded: dict[int, Any]) -> str | None:
-        """Spec: an outage longer than the lookback loses merges; say so (a manual since= poll fixes it).
+    async def _gap_warning(self, now: datetime, recorded: dict[int, Any], result: PollResult) -> str | None:
+        """Spec: a merge that ages out of the lookback with no note is lost; say so (a manual since= poll
+        fixes it).
 
-        Only a REAL gap: when nothing has happened for longer than the lookback (no run, no record), one
-        more search looks at the stretch the lookback no longer covers, and a warning names the merges in
-        it that have neither a record nor a run. A quiet stretch with no merges warns about nothing."""
+        One more search looks at the stretch just before the lookback, and a warning names the merges in it
+        that have no record and no run that could still write one. It looks one lookback further back, or to
+        the last sign of life when that is older (an outage). It runs on every tick, not only after a silence:
+        notes go one at a time, so a busy backlog pushes merges out while newer runs exist (#3844). A stretch
+        with no merges warns about nothing."""
         lookback = timedelta(hours=float(self.settings.field_note_lookback_hours))
         edge = now - lookback
         not_before = self.settings.field_note_not_before
@@ -274,18 +292,33 @@ class FieldNotePoller:
         last_record = await asyncio.to_thread(self.ledger.last_written_at)
         stamps = [t for t in (last_run, datetime.fromisoformat(last_record) if last_record else None) if t]
         last = max(stamps) if stamps else not_before
-        if now - last <= lookback:
-            return None
-        start = max(last, not_before)
-        older = [m for m in await asyncio.to_thread(self.github.merged_since, start)
-                 if datetime.fromisoformat(m["merged_at"].replace("Z", "+00:00")) < edge]
+        start = max(min(last, edge - lookback), not_before)
+        older = [m for m in await asyncio.to_thread(self.github.merged_since, start, edge)
+                 if start <= datetime.fromisoformat(m["merged_at"].replace("Z", "+00:00")) < edge]
         runs = await self._runs(start)
-        missed = sorted(m["number"] for m in older if m["number"] not in recorded and m["number"] not in runs)
+        missed = []
+        for n in sorted(m["number"] for m in older if m["number"] not in recorded):
+            attempts = runs.get(n, [])
+            # A failed run is not a note, and nothing retries it outside the lookback.
+            if not self._stopped(n, attempts, result) and all(
+                    a.get("terminal") not in (None, "completed") for a in attempts):
+                missed.append(n)
         if not missed:
             return None
-        return (f"{len(missed)} merged PR(s) fell out of the {lookback} lookback with no record or run: "
+        return (f"{len(missed)} merged PR(s) fell out of the {lookback} lookback with no note: "
                 + " ".join(f"#{n}" for n in missed[:20])
                 + f"; POST /pr-field-notes/poll?since={start.isoformat()}")
+
+    @staticmethod
+    def _stopped(n: int, attempts: list[dict[str, Any]], result: PollResult) -> bool:
+        """Name a PR that no poll can move on: every run spent, or its run paused by an operator."""
+        if gave_up(attempts):
+            result.gave_up.append(n)
+        elif any(a.get("terminal") is None and a.get("control") == "paused" for a in attempts):
+            result.paused.append(n)
+        else:
+            return False
+        return True
 
     async def poll_once(self, *, since: datetime | None = None) -> PollResult:
         async with self._lock:
@@ -308,7 +341,10 @@ class FieldNotePoller:
             result.merged_seen = len(merged)
             recorded = await asyncio.to_thread(self.ledger.live_records)
             if since is None:
-                result.gap_warning = await self._gap_warning(now, recorded)
+                try:
+                    result.gap_warning = await self._gap_warning(now, recorded, result)
+                except GitHubUnavailable as exc:   # this look must not cost the tick its notes
+                    result.gap_warning = f"could not look for merges past the lookback: {exc}"
                 if result.gap_warning:
                     logger.warning("field_note_poll_gap_possible %s", result.gap_warning)
             runs = await self._runs(floor)
@@ -349,6 +385,7 @@ class FieldNotePoller:
         n = item["number"]
         run_id = next_run_id(n, attempts, now=now)
         if run_id is None:
+            self._stopped(n, attempts, result)
             return
         if not attempts:
             if n not in self.classified:

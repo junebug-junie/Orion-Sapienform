@@ -504,10 +504,11 @@ runs the automatic half.
   `python3 services/orion-durable-runs/scripts/pr_field_note_cost.py`. An act the ledger could not
   attribute (`wh_by_host: null`) reads as UNREAD for that run; it does not fail the report.
 - **Surfaces.** `/health` -> `field_note_poll` (the last tick). `POST /pr-field-notes/poll` runs one tick
-  now. `?since=<iso>` re-polls a longer window after an outage over the lookback. When nothing has run
-  for longer than the lookback, a tick searches the stretch the lookback lost and logs
-  `field_note_poll_gap_possible` naming the merges with no record and no run (it never backfills them
-  itself). A `since` before `PR_FIELD_NOTES_NOT_BEFORE` is refused.
+  now. `?since=<iso>` re-polls a longer window after an outage over the lookback. Every tick also
+  searches the stretch just before the lookback and logs `field_note_poll_gap_possible` naming the merges
+  that aged out with no note (it never backfills them itself). The tick log and `/health` also name
+  `gave_up` (both runs failed: no note will come) and `paused` (an operator paused the run; it no longer
+  holds up the other PRs). A `since` before `PR_FIELD_NOTES_NOT_BEFORE` is refused.
   `GET /runs/<id>` shows `pr_field_note` (pr, outcome, note id) and `harness_steps`.
 - **Deploy order:** `pr.field_note` is an additive `DurableWorkflowV1` value. Deploy orion-sql-writer,
   orion-hub, orion-actions and orion-cortex-orch before orion-durable-runs.

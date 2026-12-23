@@ -1,0 +1,134 @@
+"""Read conversations and their memories for the test stories. Read only, and no model.
+
+``fetch`` runs one SELECT and gives back rows. On the host that is ``docker exec`` psql as ``orion_readonly``
+in a read-only transaction (``ReadOnlyPsql``). Text goes from the database into the private pool file and is
+never printed.
+"""
+
+from __future__ import annotations
+
+import json
+from typing import Any, Callable, Iterable
+
+from orion.memory.episode.distill import is_workflow_command_reply
+from orion.memory.episode.validate import MIN_NAME_CHARS, _contains_word, fold_text, referent_name
+from orion.memory.events.store import Pool
+from orion.schemas.memory_event import (
+    DETAIL_PREFIX,
+    THING_PREFIX,
+    StoryConversationV1,
+    StoryDetailV1,
+    StoryThingV1,
+    StoryTurnV1,
+)
+
+Fetch = Callable[[str], list[dict[str, Any]]]
+# What makes two conversations "share a person or place" (spec section 3). An ``event:`` key is a hint too.
+SHARED_KINDS = ("person", "place", "animal", "event")
+
+# Closed chats with Juniper herself (no outside room), with the memories still in use. Days and counts are
+# integers this module formats itself.
+CONVERSATIONS_SQL = """
+SELECT e.episode_id,
+       (SELECT json_agg(json_build_object('memory_id', m.memory_id, 'statement', m.statement, 'voice', m.voice,
+               'keys', (SELECT coalesce(json_agg(DISTINCT r.referent_key), '[]'::json)
+                        FROM episode_memory_referent r WHERE r.memory_id = m.memory_id))
+               ORDER BY m.created_at, m.memory_id)
+        FROM episode_memory m WHERE m.episode_id = e.episode_id AND m.status = 'active') AS details,
+       (SELECT json_agg(t ORDER BY t.created_at, t.turn_id)
+        FROM (SELECT DISTINCT ON (h.correlation_id) h.correlation_id AS turn_id, coalesce(h.prompt, '') AS prompt,
+                     coalesce(h.response, '') AS response, h.created_at AT TIME ZONE 'UTC' AS created_at
+              FROM chat_history_log h
+              WHERE h.correlation_id IN (SELECT x->>'correlation_id' FROM jsonb_array_elements(e.turns) x)
+              ORDER BY h.correlation_id, h.created_at) t) AS turns
+FROM memory_episode_shadow e
+WHERE e.status = 'closed' AND e.episode_status = 'closed' AND e.source_platform IS NULL
+  AND e.started_at > now() - make_interval(days => {days})
+  AND (SELECT count(*) FROM episode_memory m WHERE m.episode_id = e.episode_id AND m.status = 'active') >= {min_details}
+ORDER BY e.started_at
+"""
+PEOPLE_SQL = """
+SELECT p.person_id, p.display_name, p.role, p.merged_into,
+       (SELECT f.value_text FROM person_fact f
+        WHERE f.person_id = p.person_id AND f.category = 'pronouns' AND f.removed_at IS NULL
+        ORDER BY f.created_at DESC LIMIT 1) AS pronouns
+FROM person p WHERE p.status = 'active' ORDER BY p.person_id
+"""
+
+
+def host_fetch() -> Fetch:
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    psql = ReadOnlyPsql()
+
+    def fetch(sql: str) -> list[dict[str, Any]]:
+        out, code = psql.run(f"SELECT coalesce(json_agg(q), '[]'::json) FROM ({sql.strip()}) q", ["-At"])
+        if code != 0:
+            # psql's message can hold a value from a row, so only the fact is passed on.
+            raise RuntimeError(f"the database read failed (psql exit {code})")
+        return json.loads(out)
+
+    return fetch
+
+
+def _pronouns(value: Any) -> str | None:
+    """A stated set ("she/her"), or None. A longer sentence is not a set, and guessing is not allowed."""
+    from orion.person_model.person import _FORMS, normalize_pronouns
+
+    found = normalize_pronouns(value)
+    return next((key for key, forms in _FORMS.items() if found in (key, forms.subject)), None)
+
+
+def people_from_rows(rows: Iterable[dict[str, Any]]) -> list[StoryThingV1]:
+    """The people page. A merged name is an alias of the person kept."""
+    rows = list(rows)
+    also: dict[str, list[str]] = {}
+    for r in rows:
+        if r.get("merged_into"):
+            also.setdefault(r["merged_into"], []).append(r["display_name"])
+    return [StoryThingV1(
+        ref=THING_PREFIX + r["person_id"], name=r["display_name"], aliases=also.get(r["person_id"], []),
+        kind="animal" if r["role"] == "animal" else "person",
+        role={"interlocutor": "juniper", "self": "orion"}.get(r["role"], "other"), pronouns=_pronouns(r.get("pronouns")))
+        for r in rows if not r.get("merged_into")]
+
+
+def pool_from_rows(rows: Iterable[dict[str, Any]], people: list[StoryThingV1]) -> Pool:
+    by_name = {fold_text(n): p for p in people for n in (p.name, *p.aliases)}
+    pool = Pool()
+    for r in rows:
+        if not r.get("turns") or not r.get("details"):
+            continue
+        things = {p.ref: p for p in people if p.role in ("juniper", "orion")}
+        details = []
+        for d in r["details"]:
+            shared = []
+            for key in d["keys"]:
+                kind, name = key.partition(":")[0], referent_name(key)
+                if not name:
+                    continue
+                thing = by_name.get(name) if kind in ("person", "animal") else None
+                if thing is None:
+                    thing = StoryThingV1(ref=THING_PREFIX + key, name=key.partition(":")[2].replace("-", " "), kind=kind)
+                if kind != "event":   # an old event label is a hint, not a thing to link to
+                    things.setdefault(thing.ref, thing)
+                if kind in SHARED_KINDS:
+                    shared.append(thing.ref)
+            details.append(StoryDetailV1(ref=DETAIL_PREFIX + str(d["memory_id"]), statement=d["statement"],
+                                         voice=d["voice"], things=list(dict.fromkeys(shared))))
+        turns = [StoryTurnV1(turn_id=t["turn_id"], prompt=t["prompt"], response=t["response"], created_at=t["created_at"],
+                             is_command=is_workflow_command_reply(t["response"])) for t in r["turns"]]
+        said = fold_text("\n".join(x for t in turns for x in (t.prompt, t.response)))
+        for p in people:   # someone named in the chat whom no memory is linked to
+            if any(len(fold_text(n)) >= MIN_NAME_CHARS and _contains_word(said, fold_text(n)) for n in (p.name, *p.aliases)):
+                things.setdefault(p.ref, p)
+        pool.conversations.append(StoryConversationV1(conversation_id=r["episode_id"], turns=turns, details=details))
+        pool.things[r["episode_id"]] = list(things.values())
+    return pool
+
+
+def load_pool(fetch: Fetch, *, days: int, min_details: int) -> Pool:
+    people = people_from_rows(fetch(PEOPLE_SQL))
+    if sum(1 for p in people if p.role == "juniper") != 1:
+        raise RuntimeError("the people page does not name Juniper exactly once")
+    return pool_from_rows(fetch(CONVERSATIONS_SQL.format(days=int(days), min_details=int(min_details))), people)

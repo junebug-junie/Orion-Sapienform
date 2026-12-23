@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""The event graph's story test, one entry point (spec 2026-12-22-event-graph-memory-design.md, "The test").
+
+    candidates   fetch chats to choose from. No model. Prints ids, dates and counts.
+    correct      open the page where Juniper chooses, corrects, locks and judges the stories.
+    draft        a second local model drafts each chosen story (Ternary Bonsai on gpu2).
+    run          the builder under test, on --part tuning or --part held-out. Prints totals.
+
+Real stories stay in ~/.orion/event-graph-gold, readable by the owner only. Nothing here prints story text.
+``draft`` and ``run`` need ORION_BUS_URL (the GPU pool). When Orion needs the seat back they stop with exit
+code 3, and the same command carries on from there.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import socket
+import sys
+import traceback
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[1]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from orion.evals.leased_llm import (  # noqa: E402
+    EXIT_RECALLED,
+    EXIT_UNAVAILABLE,
+    LaneCallError,
+    LaneRecalled,
+    LaneUnavailable,
+    operator_lane_sync,
+)
+from orion.memory.events import runner  # noqa: E402
+from orion.memory.events.build import builder_sha  # noqa: E402
+from orion.memory.events.store import DEFAULT_ROOT, GoldStore, InputStore, Refused, permission, private_root  # noqa: E402
+
+
+def cmd_candidates(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> int:
+    from orion.memory.events.source import host_fetch, load_pool
+
+    pool = load_pool(host_fetch(), days=args.days, min_details=args.min_details)
+    gold.save_pool(pool)
+    for c in pool.conversations:
+        print(f"{c.conversation_id}  {c.started_at:%Y-%m-%d %H:%M}Z  {len(c.turns)} messages  {len(c.details)} details")
+    print(f"{len(pool.conversations)} chats to choose from, saved privately in {gold.root / 'pool.json'}. Next: the correct command.")
+    return 0
+
+
+def cmd_correct(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> int:
+    from orion.memory.events.page import Page, make_server, new_token
+
+    page = Page(inputs, gold, new_token())
+    server = make_server(page, args.host, args.port)
+    name = socket.gethostname() if args.host in ("0.0.0.0", "::") else args.host
+    print(f"Open this address: http://{name}:{server.server_address[1]}/{page.token}/", flush=True)
+    if args.host not in ("127.0.0.1", "localhost", "::1"):
+        print("Anyone on this network who has the whole address can read the stories. Stop it when you are done.", flush=True)
+    print("Everything is saved as you press Save. Ctrl+C stops the page.", flush=True)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+    return 0
+
+
+def cmd_draft(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> int:
+    ready, waiting = runner.draft_waiting(gold)
+    for story_id in waiting:
+        print(f"{story_id}: waits for Juniper to group it on the page first")
+    if not ready:
+        print("nothing to draft")
+        return 0
+    failed = 0
+    with operator_lane_sync(runner.DRAFT_LANE, holder=runner.HOLDER) as lane:
+        for story_id in ready:
+            outcome = runner.draft_story(inputs, gold, story_id, runner.leased_ask(lane))
+            failed += outcome == "failed"
+            print(f"{story_id}: {'draft made' if outcome == 'built' else 'no usable draft. Juniper can put it together by hand'}", flush=True)
+    return 1 if failed else 0
+
+
+def cmd_run(args: argparse.Namespace, inputs: InputStore, gold: GoldStore) -> int:
+    part = args.part.replace("-", "_")
+    permission(inputs, gold, part, builder_sha())   # before waiting for a GPU seat
+    with operator_lane_sync(runner.BUILDER_LANE, holder=runner.HOLDER) as lane:
+        result = runner.run(inputs, gold, part, runner.leased_ask(lane), say=lambda s: print(s, file=sys.stderr, flush=True))
+    print(json.dumps(result, indent=1))
+    if result["verdict"] == "NEEDS_JUDGEMENT":
+        print("Next: the correct command. Juniper has questions to answer on the page.", file=sys.stderr)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--root", type=Path, default=DEFAULT_ROOT, help="the private folder (default: %(default)s)")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("candidates")
+    p.add_argument("--days", type=int, default=90)
+    p.add_argument("--min-details", type=int, default=5)
+    p.set_defaults(run=cmd_candidates)
+    p = sub.add_parser("correct")
+    p.add_argument("--host", default="127.0.0.1", help="use 0.0.0.0 to open it from another machine")
+    p.add_argument("--port", type=int, default=8899)
+    p.set_defaults(run=cmd_correct)
+    sub.add_parser("draft").set_defaults(run=cmd_draft)
+    p = sub.add_parser("run")
+    p.add_argument("--part", required=True, choices=("tuning", "held-out"))
+    p.set_defaults(run=cmd_run)
+    args = parser.parse_args(argv)
+    try:
+        root = private_root(args.root)
+        return args.run(args, InputStore(root), GoldStore(root))
+    except (Refused, runner.WrongModel) as exc:
+        print(f"REFUSED: {exc}", file=sys.stderr)
+        return 1
+    except LaneRecalled:
+        print("STOPPED: Orion needed the GPU seat. What was done is saved. Run the same command again to carry on.", file=sys.stderr)
+        return EXIT_RECALLED
+    except LaneUnavailable as exc:
+        print(f"NO SEAT: {exc}", file=sys.stderr)
+        return EXIT_UNAVAILABLE
+    except LaneCallError as exc:
+        print(f"MODEL CALL FAILED: {exc}. What was done is saved. Run the same command again to carry on.", file=sys.stderr)
+        return 1
+    except Exception as exc:  # noqa: BLE001 -- a traceback can quote a story, so only where it broke is printed
+        at = traceback.extract_tb(exc.__traceback__)[-1]
+        print(f"BROKE: {type(exc).__name__} at {at.filename}:{at.lineno}. The message is left out because it can quote a story.", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -19,6 +19,9 @@ This continues the memory redesign that started with `docs/superpowers/specs/202
 
 This closes no ticket.
 
+- Orion's read role cannot open the table of names behind their memory links, or the list of conversations that became memories. Found while checking this design: issue #5756.
+- The topic walk showed no gain when it shipped, and nobody looked again until now: issue #3624.
+
 - Orion's cards used to ask Juniper to confirm Orion's own thoughts, which only Orion can know. That is fixed, and the rule carries over here: issue #3840.
 - Some conversations have memories with no working link to who or what they mention, after a missing database permission. They would be harder to place in an event until repaired: issue #5306.
 - The service left over from the failed Graphiti trials still needs to be removed. This design does not use it: issue #3494.
@@ -93,7 +96,16 @@ No code changed, so no unit tests were run.
 
 ## Evals run
 
-None. The spec's Patch 1 is the eval, and it is not built.
+The spec's Patch 1 is the main eval, and it is not built. One measurement was run for the design on 2026-12-23, read-only: recall with the topic walk on and off, over the same questions.
+
+```text
+~/.orion/evals/walk_on_off_replay_2026-12-23.py 60     (results beside it, .json)
+scoreboard  55 questions   found: 34 on, 34 off   only with the walk: 0
+replay      22 questions   found: 13 on, 13 off   only with the walk: 0
+ordinary    60 messages    lines from the walk: 2 of 191
+```
+
+Limit: names came from the topic keys, because `orion_readonly` cannot read `referent_alias` (issue #5756).
 
 ## Docker/build/smoke checks
 
@@ -118,6 +130,23 @@ The code review skill was not run, because no code changed. These came from Orio
 - Finding: deleting the topic walk would also have switched off the rule that ranks ended memories below current ones, without an error. Found by the unattended keep-up run.
   - Fix: Patch 4 gives that rule its own lookup, and an acceptance check covers it.
 
+These came from Orion's second review:
+
+- Finding: the file table left out the scripts that match a memory card's id, and nothing said what id an event card gets.
+  - Fix: event cards use `event-confirm-`. The spec says what each of the five places does with it, and the file table lists them.
+- Finding: nobody was named to build the switch for the recall gate.
+  - Fix: walk on and walk off already exist as options in both runners, and the spec gives them. Patch 4 writes the third version.
+- Finding: nobody knew if any memory reaches the prompt only through the topic walk.
+  - Fix: measured. None of 77 does. The gate now also has a part that events must win, because the old one could not show a gain.
+- Finding: the ended-memory numbers were not split.
+  - Fix: split. The graph was never missing. A made-up case has to prove the ranking.
+- Finding: the readers of the old `event:` keys were not named, and `orion.dig event` would clash with another meaning.
+  - Fix: readers listed. The command is now `orion.dig memory-event`.
+- Finding: nothing made a second run harmless, and the promised retry had no path.
+  - Fix: one finished build per conversation, held by a unique index, and a retry path that never distills again.
+- Finding: "That's right" could have confirmed Orion's inferences.
+  - Fix: the card never shows them, and they have no confirmed state. `meant` now needs three agreeing answers too.
+
 ## Restart required
 
 ```text
@@ -128,7 +157,7 @@ No restart required.
 
 - Severity: high if built carelessly, none for this pull request.
 - Concern: a confident false story, with two events blended or a cause nobody stated. It reads as understanding, so it is worse than a bare fact.
-- Mitigation: no tables until the test passes, zero blended events allowed, three agreeing answers for every `led_to`, and a stop rule. Six held-out stories is a small test, so the shadow period follows.
+- Mitigation: no tables until the test passes, zero blended events allowed, three agreeing answers for every `led_to` and `meant`, and a stop rule. Six held-out stories is a small test, so the shadow period follows.
 
 ## PR link
 

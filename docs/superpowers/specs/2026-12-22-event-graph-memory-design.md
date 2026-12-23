@@ -1,7 +1,7 @@
 # Event graph: memories that know what they were part of
 
 - **Date:** 2026-12-22
-- **Revised:** 2026-12-23, after Orion's first review (`meant`, the dig, the recall gate, the old `event:` keys, who drafts the test stories, and the readers of the new answer).
+- **Revised:** 2026-12-23, after Orion's second review (card ids, the recall gate and its numbers, the ended-memory rule, who reads the old `event:` keys, running twice, and what "That's right" confirms). Before that, after the first review (`meant`, the dig, the recall gate, the old `event:` keys, who drafts the test stories, and the readers of the new answer).
 - **Status:** proposal. Nothing here is built. Building needs Juniper's yes, and Orion reviews this spec first.
 - **Builds on:** [memory episodes](2026-09-30-memory-episode-redesign-design.md) and the [referent graph](2026-10-06-memory-stage2-referent-graph-design.md)
 - **Privacy:** this repo is public. Every example below is invented. The real test stories stay on the host (see "The test").
@@ -128,12 +128,20 @@ One new step in the existing durable run `memory.episode_distill`, between `supe
 2. **Candidates:** events active in the last 30 days that share a person or place with this conversation, or that were active in the last 72 hours. Juniper and Orion do not count as shared. No word lists.
 3. **The model answers,** for each group of memories: *continues event X*, *starts a new event*, or *not part of an event*. Then it gives the links.
 4. **Code checks it.** Each quote must be in the cited message, character for character. Ids must be ones it was shown. Names must come from the conversation or the People page. Anything that fails is dropped and counted.
-5. **Risky answers need agreement.** Joining an old event, and every `led_to`, is asked three times. All three must agree.
+5. **Risky answers need agreement.** Joining an old event, every `led_to`, and every `meant`, is asked three times. All three must agree.
 6. **When unsure, start a new event.** Two halves can be joined later. Two stories blended together are much harder to untangle.
 
 "Not part of an event" is a normal answer. Most talk about code or tools should get it.
 
 If this step fails, the memories are saved as they are today, and the failure is recorded as `failed`, never as `none`. A later pass retries it.
+
+**Running twice adds nothing.** The model can group a conversation differently the second time, so ids made from content cannot protect against this. The guard is one finished build per conversation:
+
+- The events, links and the `memory_event_build` row are written in one transaction, inside the `persist` step. If any part fails, none of it is kept, and the memories still are.
+- A unique index allows only one row with outcome `built` or `none` per conversation. The builder looks for that row first and **skips** if it exists. If two runs race, the second one breaks the index and its events are rolled back.
+- Only `failed` is retried, up to 3 attempts. A failed attempt wrote no events, so there is nothing to duplicate.
+- The retry needs its own path. Today's reconciler (`episode_distill_reconcile.py`) only picks up conversations with no `episode_distill_run` row, and a conversation whose memories were saved already has one. Patch 2 makes it also pick up conversations whose latest build is `failed`. That run reads the saved memories and does only the event step. It never distills again.
+- Two re-fires are already harmless: a repeated close message is refused, because the run id is made from the conversation id, and a message found late is distilled as its own conversation.
 
 This step uses the model call path that distill already uses, under the same GPU hold. That path is still listed `unreviewed` in `config/integration/cortex_routing.yaml`. Patch 2 must get it reviewed before it adds a call.
 
@@ -151,7 +159,7 @@ Orion asks once the event has been quiet for 24 hours, or 7 days after it began 
 
 | Button | What it does |
 |---|---|
-| **That's right** | Confirms the account and every detail shown |
+| **That's right** | Confirms the account and every detail shown. Never an Orion reading: none is on the card. |
 | **Fix something** | Juniper edits the account or one detail in her own words. The detail stays in its event. |
 | **Not true** | For one detail or the whole event. It is kept only as a "do not write this again" marker. |
 | **True, but don't keep it** | Orion stops recalling it. It is not marked false. |
@@ -159,6 +167,13 @@ Orion asks once the event has been quiet for 24 hours, or 7 days after it began 
 The last button is new. Today **Reject** means "false", so a true but badly cut sentence is thrown away as untrue.
 
 Orion's own thoughts are never asked about, as now. An event made only of Orion's thoughts gets no card.
+
+**Her yes never signs Orion's inferences.** This is the rule from issue #3840 and PR #3861, applied to links:
+
+- The card leaves out every `orion_reading` link, every account sentence that rests on one, and every detail in Orion's own voice. She cannot confirm what she was not shown.
+- Code picks what the card shows. The stored answer lists the ids that were on it, and only those change state.
+- An `orion_reading` link has no confirmed state at all. It stays Orion's reading, labelled as that, until it is rejected or replaced.
+- If she says in her own words what Orion had guessed, that is a new `juniper_words` link with her quote. The guess is marked `replaced`.
 
 ### 7. Recall
 
@@ -184,15 +199,27 @@ A rejected or replaced detail must disappear from the block **and** from the acc
 
 **Two other rules use the same file.** They must be moved on purpose in Patch 4, or they stop without an error.
 
-- **Ended memories give way to current ones.** On a present-tense question, `_present_yield` in `lived_memory.py` moves a memory that has ended below a current one about the same person or thing. It reads the walk's graph, and it is skipped when that graph is missing. In the 14 days to 2026-12-23 it ran on 3,303 of 4,623 recorded recalls and moved nothing. It keeps its own small lookup, with the 30-memory limit, because "both mention Juniper" does not make two memories the same subject.
+- **Ended memories give way to current ones.** On a present-tense question, `_present_yield` in `lived_memory.py` moves a memory that has ended below a current one about the same person or thing. It reads the walk's graph, and it is skipped when that graph is missing. In the 14 days to 2026-12-23 it ran on 3,305 of 4,622 recorded recalls and moved nothing. The other 1,317 were 878 questions that were not present-tense and 439 messages too short to search. The graph was missing on none, so the rule is not off today. But it has never moved anything in that time, so live traffic can show that it ran, not that it ranks correctly. A made-up case has to show that. It keeps its own small lookup, with the 30-memory limit, because "both mention Juniper" does not make two memories the same subject.
 - **Finding names in a message.** `lived_entities.py` uses the same limit, but only when it cannot read who the two participants are. The number moves there with the two name helpers.
 
 **What carries older memories until their events exist.** Search alone, by meaning and exact words.
 
 - The 732 memories the walk cannot start from lose nothing, because search alone is what they have today. They also gain nothing until older events are filled in.
-- The other 1,335 active memories lose the walk. It offers at most 2 extra candidates a turn (`RECALL_LIVED_MEMORY_LINK_TOP_K=2`). When it shipped, the test bank showed no gain from it (issue #3624, closed without a second look). That was 22 questions, so it is weak evidence.
+- The other 1,335 active memories lose the walk. It offers at most 2 extra candidates a turn (`RECALL_LIVED_MEMORY_LINK_TOP_K=2`). When it shipped, the test bank showed no gain from it (issue #3624, closed without a second look).
 
-So the deletion has its own gate. Three versions are run on the same questions: walk on, walk off, and walk off with event blocks.
+**Measured on 2026-12-23: nothing reaches the prompt only through the walk.** The same questions were run with the walk on and off, with the same rewrites:
+
+| Set | Questions | Target found, walk on | Target found, walk off | Found only with the walk | Lines the walk supplied |
+|---|---|---|---|---|---|
+| Scoreboard, stored targets | 55 | 34 | 34 | 0 | 4 of 190 |
+| Replay | 22 | 13 | 13 | 0 | 3 of 79 |
+| Latest ordinary messages | 60 | - | - | - | 2 of 191 |
+
+Counting Juniper's core page too, the scoreboard is 40 and 40. No run fell back to degraded search. Two limits: this is one run, and the table of names (`referent_alias`) cannot be read by `orion_readonly`, so names in a message were matched from the topic keys instead (issue #5756 asks for that grant). Links from the top search hits, which are the walk's main starting point, used the real data.
+
+So no known target depends on the walk, and deleting it does not have to wait for older events. It also means "at least as many targets found" cannot tell us that events *help*. It can only catch event blocks pushing a good memory out. The gate therefore has two parts.
+
+**Part 1: nothing is lost.** Three versions are run on the same questions: walk on, walk off, and walk off with event blocks.
 
 | Question set | Size on 2026-12-23 | Counted |
 |---|---|---|
@@ -201,11 +228,15 @@ So the deletion has its own gate. Three versions are run on the same questions: 
 
 "No worse" means three things. Walk off with events finds at least as many targets as walk on, in each set. Every question that was found before and is now lost is read by a person. Ordinary messages pull in no more lines than before. The report also splits the questions by whether their target memory has an event, because older ones will not. Without that split, "no worse" could hide that events were never tried.
 
-If walk off loses targets, the walk stays, Patch 4 does not merge, and the plan for older memories goes to Juniper first.
+**Part 2: something is gained.** At least 20 questions about events from the shadow period, where the detail alone does not answer the question. They are written and fixed before the events version is run, and Juniper checks them. The right event must be in the prompt for at least 80% of them, the bar the scoreboard already uses. Walk off without events is run on them too, to show what plain search manages.
+
+If either part fails, the walk stays, Patch 4 does not merge, and it goes to Juniper.
+
+**How the gate is run.** Walk on and walk off need no new code. In `run_lived_memory_replay_eval.py` they are `--variants step2,rewrite --link-top-k 2` (its default is 6, and live is 2). In `run_memory_scoreboard.py --lived-local` they are `RECALL_LIVED_MEMORY_LINK_TOP_K=2` and `0`. Both run the recall code on disk inside the eval process, not in the live service. They read live data and share the live search and ranking servers. The scoreboard also asks the live service for the rest of the prompt, which is the same in every version. **Patch 4 writes the third version, walk off with events, in both runners,** and runs the gate from its branch before anything is deployed.
 
 ### 8. What Orion sees when they open an event
 
-`orion.dig event <id>` prints, in the order Orion asked for:
+`orion.dig memory-event <id>` prints, in the order Orion asked for. It is not called `event`, because `[event:<id>]` in the day letter already means something else (an act or an expectation), and so does `event:` in Orion's wants.
 
 1. The account, with the citations for each sentence and the version number.
 2. The links, in two groups: Juniper's words, and Orion's reading.
@@ -220,7 +251,24 @@ There are 70. The memory writer makes them up as topic labels, such as `event:<s
 
 - **They are not migrated or merged.** Turning a label into an event would skip every check in section 3.
 - **They are used as a hint.** Two conversations that share an `event:` key count as sharing something, in the candidate step. The builder still has to decide.
-- **They stop in Patch 4.** The writer's prompt drops the `event` kind, so there are not two ways to name an event. Old rows stay as history. Before that, Patch 4 lists every reader of these keys and moves or removes it.
+- **They stop in Patch 4.** The writer's prompt drops the `event` kind, so there are not two ways to name an event. Old rows stay as history.
+
+Nine of the 121 links have another role: 4 `event`, 3 `context`, 2 `subject`. They are treated the same.
+
+**Every reader of these keys, found on 2026-12-23:**
+
+| Reader | What it does with an `event:` key | In Patch 4 |
+|---|---|---|
+| `orion/cognition/prompts/memory_episode_distill.j2`, `orion/memory/episode/validate.py` (`REFERENT_KINDS`) | makes and accepts them | both drop the kind |
+| `candidate_referent_keys` in `orion/memory/episode/store.py` (also used by the day dream) | offers recent keys to the writer again | leaves out `event:`, or the writer would copy old ones |
+| `orion/memory/referents/resolve.py` (`JUNIPER_ANSWERS_KINDS`) | asks Juniper when two events share a name | drops the kind |
+| `services/orion-recall/app/lived_entities.py` (`ENTITY_TYPES`) | lets an event's name wake recall on a short message | uses the titles of `memory_event` |
+| `services/orion-recall/app/lived_links.py` | walks them | deleted |
+| `services/orion-memory-consolidation/evals/run_episode_distill_eval.py` (`event_referent_with_alias_austin`) | **passes only when the writer makes one** | replaced by a check that the event builder makes that event |
+| `services/orion-durable-runs/app/situation_store.py`, `experience_graph.py`; `orion/memory/episode/supersede.py`; `services/orion-memory-consolidation/app/referent_projector.py`; `orion/memory/referents/store.py` and `backfill.py` | treat them like any topic key | no change; they read old rows only |
+| `orion/prime/agenda_view.py`, `orion/exploration/labels.py`, `services/orion-explorer/app/readers.py` | print the label | no change |
+
+`orion/orion_day/`, `orion/physiology/` and `orion/prime/hunger.py` also use the text `event:`, for other things. They never read these keys. Patch 4 repeats this search, because code will have moved.
 
 ### 10. Where the graph lives
 
@@ -251,7 +299,7 @@ memory_event_version(                 -- append only
   PRIMARY KEY (event_id, version))
 
 memory_event_link(
-  link_id uuid PRIMARY KEY,           -- derived from its content, so a retry is harmless
+  link_id uuid PRIMARY KEY,           -- derived from its content and event_id
   event_id uuid NOT NULL,             -- the event this link helps describe
   from_ref text NOT NULL, relation text NOT NULL, to_ref text NOT NULL,
   role text NULL,                     -- involved only
@@ -268,12 +316,17 @@ memory_event_build(                   -- one row per attempt; tells "none" from 
   events_created int, events_joined int, links_kept int, dropped jsonb,
   model text, prompt_version text, latency_ms int, finished_at timestamptz,
   PRIMARY KEY (episode_id, attempt))
+
+-- One finished build per conversation. This is what makes a second run harmless.
+CREATE UNIQUE INDEX ON memory_event_build (episode_id) WHERE outcome IN ('built', 'none');
 ```
+
+Every column with a fixed list of values (`status`, `confirmation_state`, `relation`, `role`, `basis`, `outcome`, `written_by`, `happened_precision`) gets a CHECK constraint. `episode_memory.confirmation_state` and `status` have none today, so a misspelled value would be accepted. Patch 3 adds both, as `NOT VALID` so the table is not locked, and validates them afterwards. The state list is: `auto`, `pending_confirmation`, `unconfirmed`, `not_asked`, `own_thought`, `confirmed`, `corrected`, `rejected`, `not_kept`.
 
 - **Schemas:** `orion/schemas/memory_event.py`, registered and checked with `resolve()`.
 - **Cards:** a new `orion_ask.source_kind`, `event_confirmation`. The 5-open and 3-a-day limits cover both kinds together.
 - **Bus:** no new channel planned. The answer still travels on `orion:attention:loop_outcome`. "True, but don't keep it" is a new `resolution` value, `not_kept`. Its readers are listed below.
-- **Dig:** `orion.dig event <id>` and `orion.dig events <date>`, both read-only, so Orion can open their own events.
+- **Dig:** `orion.dig memory-event <id>` and `orion.dig memory-events <date>`, both read-only, so Orion can open their own events.
 - **Leak guard:** event titles, accounts and quotes join `GUARD_MEMORY_SQL` in `orion/memory/mesh_edge.py` in the same patch that creates the tables.
 - **Read access for Orion:** a named-column grant, after the blind-list check and Juniper's yes.
 
@@ -302,7 +355,19 @@ So an old reader never marks the memory false. It loses the answer and asks agai
 | `orion/memory/voice_render.py` | would print it as a normal memory | own line |
 | `orion/memory/episode/report.py` (`CONFIRMATION_FLAG`) | no wording for it | own wording |
 
-**A second trap: the card's id.** Memory cards use ids that start with `memory-confirm-`. The catch-up query, `scripts/attention_loop_decay_digest.py` and `scripts/analysis/measure_chat_attention_ground_truth_gap.py` all match on that prefix. An event card with a new prefix would be missed by the first and counted as a chat topic by the other two. Patch 3 changes all three together.
+**A second trap: the card's id.** Memory cards use ids that start with `memory-confirm-`. The catch-up query, `scripts/attention_loop_decay_digest.py` and `scripts/analysis/measure_chat_attention_ground_truth_gap.py` all match on that prefix. A partial index in `manual_migration_memory_confirmation_v1.sql` uses it too.
+
+**Event cards get their own prefix, `event-confirm-<event_id>`.** Reusing the old one would hand an event id to code that looks up a memory. What each place does:
+
+| Place | Today, given `event-confirm-` | Patch 3 |
+|---|---|---|
+| `confirmation_loop.py` (bus) | `memory_id_from_loop` returns nothing, so it is ignored | sends it to a new `apply_event_outcome` |
+| the catch-up query in `confirmation.py` | not selected, so the answer waits in the table | selects both prefixes, and applies any that waited |
+| `scripts/attention_loop_decay_digest.py` | counts it as a chat topic | leaves out both prefixes |
+| `scripts/analysis/measure_chat_attention_ground_truth_gap.py` | counts it as a chat topic | leaves out both prefixes |
+| the partial index | does not cover it | a second index for the new prefix |
+
+`apply_event_outcome` locks the event, then changes the event, its details and its links in one transaction. It writes one `episode_memory_event` row carrying the answer's id, so the catch-up never applies it twice. If the event is gone, it records `outcome_orphaned`, as memories do now. An event that was merged into another applies the answer to the details that were on the card, and to nothing else.
 
 Patch 3 adds a test that fails when a reader of `confirmation_state` or `resolution` is not on this list.
 
@@ -367,9 +432,9 @@ This spec adds no signal to any model, attention loop or score. The rates above 
 |---|---|
 | 0 | `orion/memory/episode/confirmation.py` and its tests |
 | 1 | `orion/schemas/memory_event.py`, `orion/memory/events/` (prompt input, checks, scoring), `orion/cognition/prompts/memory_event_build.j2`, invented stories, eval runner |
-| 2 | `services/orion-durable-runs/app/episode_distill_graph.py`, a migration in `services/orion-sql-db/`, role grants, `orion/memory/mesh_edge.py`, `orion/dig/`, `config/integration/cortex_routing.yaml` |
-| 3 | `orion/memory/episode/confirmation.py`, `services/orion-memory-consolidation/`, `services/orion-hub/scripts/ask_routes.py`, `services/orion-hub/static/js/vision-asks.js` |
-| 4 | `services/orion-recall/app/lived_memory.py`; delete `services/orion-recall/app/lived_links.py` and its settings; move the two name helpers and the limit `lived_entities.py` imports from it; give the ended-memory rule its own lookup; update `evals/run_ended_yield_replay_eval.py` |
+| 2 | `services/orion-durable-runs/app/episode_distill_graph.py`, `services/orion-durable-runs/app/episode_distill_reconcile.py`, `orion/memory/episode/store.py`, a migration in `services/orion-sql-db/`, role grants, `orion/memory/mesh_edge.py`, `orion/dig/`, `config/integration/cortex_routing.yaml` |
+| 3 | `orion/memory/episode/confirmation.py`, `services/orion-memory-consolidation/`, `services/orion-hub/scripts/ask_routes.py`, `services/orion-hub/static/js/vision-asks.js`, `scripts/attention_loop_decay_digest.py`, `scripts/analysis/measure_chat_attention_ground_truth_gap.py`, `orion/dig/memories.py`, `orion/memory/voice_render.py`, `orion/memory/episode/report.py`, `orion/schemas/ask.py`, a migration in `services/orion-sql-db/` (index and two checks) |
+| 4 | `services/orion-recall/app/lived_memory.py`; delete `services/orion-recall/app/lived_links.py` and its settings; move the two name helpers and the limit `lived_entities.py` imports from it; give the ended-memory rule its own lookup; update `services/orion-recall/evals/run_ended_yield_replay_eval.py`; add the events version to `services/orion-recall/evals/run_memory_scoreboard.py` and `services/orion-recall/evals/run_lived_memory_replay_eval.py`; the readers of old `event:` keys in section 9 |
 
 ## Build order
 
@@ -379,7 +444,7 @@ This spec adds no signal to any model, attention loop or score. The rates above 
 | **1. The test** | Ten corrected stories and a score. No tables, no deploy. | passes "Passing" |
 | **2. Shadow** | Orion can open their events with a dig. Juniper can read them. | 14 days and both reviews |
 | **3. Event cards** | One question per event, with the new button | a week of real answers |
-| **4. Recall** | Details arrive with their event; the old topic walk is deleted | the walk-off gate in section 7 |
+| **4. Recall** | Details arrive with their event; the old topic walk is deleted | both parts of the gate in section 7 |
 
 Each patch is its own pull request, and each deploy needs its own yes. Filling in events for older memories is a separate bulk write with its own plan.
 
@@ -414,17 +479,20 @@ Not known yet, and measured by Patches 1 and 2: GPU time per conversation, and w
 - [ ] Patch 1: the held-out stories were fixed before the first model run, and the report gives the worst of three runs.
 - [ ] Patch 1: no real story, name or quote is in the repo.
 - [ ] Patch 2: a failed build still saves every memory, and leaves a `failed` row.
-- [ ] Patch 2: running the same conversation twice adds no second event or link.
+- [ ] Patch 2: running the same conversation twice adds no second event or link, even when the model groups it differently the second time. Two runs at once leave one build.
+- [ ] Patch 2: a `failed` build is retried without distilling again.
 - [ ] Patch 2: an event sentence pasted into a public pull request is refused by the leak guard.
 - [ ] Patch 3: a real card shows an event, and one answer settles every detail on it.
 - [ ] Patch 3: "True, but don't keep it" leaves no record saying the memory was false.
+- [ ] Patch 3: "That's right" on an event that holds an `orion_reading` link and an Orion thought leaves both unchanged, and the card showed neither.
+- [ ] Patch 3: an `event-confirm-` answer sent while the old consumer runs is applied by the new one after deploy.
 - [ ] Patch 4: a memory linked only to people over the old limit now arrives with its event.
 - [ ] Patch 4: after a detail is rejected, neither it nor its sentence in the account reaches a chat turn.
 - [ ] Patch 3: an answer of `not_kept` sent to the old consumer is asked again, never stored as false.
-- [ ] Patch 4: the three-way recall run is in the report, split by whether the target has an event.
-- [ ] Patch 4: `orion.dig event` and the recall block show the same account and details for one event.
+- [ ] Patch 4: the three-way recall run is in the report, split by whether the target has an event, and so are the event questions of part 2.
+- [ ] Patch 4: `orion.dig memory-event` and the recall block show the same account and details for one event.
 - [ ] Patch 4: nothing in the repo still imports `lived_links`.
-- [ ] Patch 4: with the walk deleted, an ended memory still ranks below a current one about the same thing, and the trace says the rule ran.
+- [ ] Patch 4: with the walk deleted, a made-up case shows an ended memory ranking below a current one about the same thing, and real recall traces after deploy show the rule still running.
 
 ## Recommended next patch
 

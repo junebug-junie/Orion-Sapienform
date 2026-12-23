@@ -98,6 +98,7 @@ def test_an_answer_that_does_not_parse_is_a_failed_thought(parsed):
     assert answer is None and err
 
 
+@pytest.mark.usefixtures("three_slots")
 def test_apply_edits_concerns_and_never_trusts_an_id_the_frame_did_not_show():
     c1 = PrimeConcernV1(concern_id="c1", text="keep", opened_at=T0, last_evidence_at=T0)
     c2 = PrimeConcernV1(concern_id="c2", text="drop me", opened_at=T0, last_evidence_at=T0)

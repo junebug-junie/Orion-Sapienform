@@ -444,11 +444,16 @@ class HarnessRunRequestV1(BaseModel):
             "Prime's present (living Prime design Part 1): concerns held now, last thought and its "
             "move, open asks/regulate signals, body read, each line cited. Rendered by code in "
             "orion-hub BEFORE this request is built (orion/prime/block.py::fetch_prime_block, capped "
-            "at 600 chars) and placed verbatim after the situation fragment "
+            "at BLOCK_CAP chars) and placed verbatim after the situation fragment "
             "(orion/harness/prefix.py). None when HUB_PRIME_BLOCK_ENABLED is off; an older governor "
             "ignores the key (this model ignores unknown keys), so deploy the governor first."
         ),
     )
+    # What Prime's block could not show in this turn: lines dropped, how many of those were concerns, and concerns shown with
+    # their words cut short. The governor copies them onto HarnessRunV1. None: no block, or Prime was stale or absent.
+    prime_block_dropped_lines: int | None = None
+    prime_block_dropped_concerns: int | None = None
+    prime_block_cut_concerns: int | None = None
     recent_turns: list[TurnWindowMessageV1] = Field(
         default_factory=list,
         max_length=HARNESS_RECENT_TURNS_MAX,
@@ -542,6 +547,11 @@ class HarnessRunV1(BaseModel):
     # None on records from a Hub or governor that predates the field: absent means unknown.
     # No consumer validates this model with extra="forbid", so old readers drop the key.
     workflow: str | None = None
+    # HarnessRunRequestV1's fields of the same names, copied by the governor (bus_listener._reply_and_artifact).
+    # None also on records from a Hub or governor that predates them: absent means unknown, never zero.
+    prime_block_dropped_lines: int | None = None
+    prime_block_dropped_concerns: int | None = None
+    prime_block_cut_concerns: int | None = None
     # Turn-end review Stop hook (orion/fcc/turn_end_review_hook.py, issue #4769): this turn's decision
     # lines joined by correlation id (arm, Kev verdict, block, outcome). None when the hook did not run
     # for the turn (mode off, a refused request, or a governor that predates the hook). Free JSON:

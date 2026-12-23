@@ -1054,6 +1054,9 @@ async def _reply_and_artifact(
     # copied onto the artifact so sql-writer can store it beside the stop reason (#3255).
     if workflow and run.workflow is None:
         run.workflow = workflow
+    for name in ("prime_block_dropped_lines", "prime_block_dropped_concerns", "prime_block_cut_concerns"):
+        if getattr(run, name) is None:
+            setattr(run, name, getattr(request, name, None))
     # Epic 1: a scoped turn is visible later by correlation_id. Unscoped turns
     # leave the keys null, which is also what an older governor stored.
     if request is not None and run.self_report_tool_scope is None:

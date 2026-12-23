@@ -1,5 +1,5 @@
 {
-  "test_id": "2026-12-b",
+  "test_id": "2026-12-d",
   "open": true,
   "known_changes": {
     "2026-12-a": [
@@ -15,6 +15,7 @@
     "EVENTS WORTH EFFORT",
     "GAME SITTING",
     "HOW YOUR CONCERNS HAVE ENDED",
+    "MAX_CONCERNS=7",
     "ORGAN REPLIES",
     "ORGANS YOU CAN SIGNAL",
     "PRIME_EVENT_WANTS_LIMIT=8",

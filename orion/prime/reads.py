@@ -5,7 +5,7 @@ different Primes. So orion-mind stores this list with every thought (``PrimeThou
 orion-durable-runs stops the test when the list differs from the one it started with.
 
 The list holds the headers of the frame's sections, the moves Prime can make, the switches that change Prime without adding a
-section, and the few numbers that set how often Prime thinks. It is built from
+section, how many concerns Prime can hold, and the few numbers that set how often Prime thinks. It is built from
 the switches, plus the sections this thought was really shown. A section that shows only sometimes (a game sitting, the now) is
 therefore listed always while its switch is on, so an ordinary quiet hour is not a change. The words inside a section, and the
 wording of the prompt, are NOT compared. Neither is the model behind a route: the test's report
@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from orion.prime.state import PrimeStateV1
+from orion.prime.state import MAX_CONCERNS, PrimeStateV1
 from orion.prime.thought import MOVE_KINDS, FrameInputs, frame_sections
 
 # name in the list -> the setting. These change what wakes Prime, or what the prompt says, without a section of their own.
@@ -137,6 +137,7 @@ def prime_reads(settings: Any, state: PrimeStateV1, shown: Sequence[str] = ()) -
     names.update(name for name, switch in SWITCHES.items() if _on(settings, switch))
     names.update(f"move: {kind}" for kind in MOVE_KINDS)
     names.update(f"{name}={_amount(settings, name)}" for name in AMOUNTS)
+    names.add(f"MAX_CONCERNS={MAX_CONCERNS}")
     names.add(f"route: {_text(settings, 'PRIME_LLM_ROUTE') or 'unset'}")
     names.add(f"route when starved: {_text(settings, 'PRIME_STARVED_LLM_ROUTE') or 'unset'}")
     return sorted(names)

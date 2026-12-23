@@ -236,7 +236,7 @@ If something changed, the refractory interval has passed and no Juniper turn is 
 economy (family `prime`, Tier 1, lane `chat`) and **obeys the answer**: funded thinks, and so does a `capacity_reserved` deferral with a positive net (the lane is full
 but the thought is worth its price; it queues at the GPU pool). Any other deferral, or no answer, waits.
 A thought is one model call on route `prime` (circe chat lane 0 at pool priority `system`; Juniper's call always
-starts first). Prime answers with how it reads things now, edits to its at most 3 concerns, and at most one move.
+starts first). Prime answers with how it reads things now, edits to its at most 7 concerns, and at most one move.
 
 **Waiting for the model (2026-11-03).** A try may wait `PRIME_SEAT_WAIT_SEC` (600) for a GPU pool seat, and then
 generate for `PRIME_LLM_TIMEOUT_SEC` (60). The two are separate numbers (llm-gateway option
@@ -418,9 +418,9 @@ docs/superpowers/specs/2026-11-17-prime-concerns-decided-by-attention-design.md 
 ### Prime's concern contest (2026-11-24, #3574 patch 2, #3656)
 
 `PRIME_CONCERN_CONTEST_ENABLED` (default true) and `PRIME_CONCERN_CONTEST_MARGIN` (default 0.1). Prime still holds
-at most 3 concerns, but nothing is lost for lack of room any more:
+at most 7 concerns (3 until 2026-12-23), but nothing is lost for lack of room any more:
 
-- A letter thread, a dream concern, or a concern Prime names while all 3 slots are full goes to a waiting list
+- A letter thread, a dream concern, or a concern Prime names while every slot is full goes to a waiting list
   (`waiting` in `orion:prime:state`, at most 10). It takes a free slot on the next tick (a letter at most 2).
 - The contest runs on Prime's tick (`orion/prime/slots.py`, rules in `orion/attention/concern_contest.py`). A
   waiting concern takes the slot of a held one only when nothing touched the held one for half its life (12 h) and
@@ -560,7 +560,7 @@ is retired, so off means no letters). Pure parts: `orion/prime/day_letter.py`; I
    `GET {PRIME_DURABLE_RUNS_URL}/temporal-self/day/<date>` answers 200 once the temporal chronicle drained it --
    and whether Hub has a letter for it (`GET {PRIME_HUB_URL}/api/orion-day/letters/<date>`). Closed with no
    letter: Prime holds it as its own end-of-day concern (`PrimeDayLetterOpenV1`), tracked apart from the
-   3-slot concern list so a full list never crowds out the letter.
+   concern list so a full list never crowds out the letter.
 2. **No bid (tier 0).** Juniper, 2026-11-12: "It needs to happen each day." The letter is not priced, never
    deferred by the market and not asked of the self-monitor gate. (Live 11-11: a tier-2 bid was deferred 10 h,
    then one failed run ended the day.)

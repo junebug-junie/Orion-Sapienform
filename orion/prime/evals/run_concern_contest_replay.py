@@ -64,7 +64,8 @@ from orion.prime import handback as hb
 from orion.prime import slots
 from orion.prime.acts import settle_concern
 from orion.prime.day_letter import thread_concern_id, thread_concerns
-from orion.prime.state import (MAX_CONCERNS, PrimeConcernV1, PrimeNominationV1, PrimeSnapshotV1,
+from orion.prime.evals.slot_limit import HISTORICAL_SLOTS, slot_limit
+from orion.prime.state import (PrimeConcernV1, PrimeNominationV1, PrimeSnapshotV1,
                                PrimeStateV1, close_concern, concern_ttl, is_promise_concern, observe, touch_concern)
 
 FIXTURE = Path(__file__).resolve().parent / "fixtures" / "concern_contest_live_2026-11-17_24.json"
@@ -114,6 +115,7 @@ def _signals(p: dict[str, Any]) -> list[hb.TurnSignalV1]:
                             verdict="completed", promise_indices=[0], promise_quotes=["(replay)"])]
 
 
+@slot_limit()
 def replay(fx: dict[str, Any], *, contest: bool) -> Run:
     events: list[tuple[datetime, int, str, dict]] = []
     for s in fx["settles"]:
@@ -242,7 +244,7 @@ def replay(fx: dict[str, Any], *, contest: bool) -> Run:
                                          evidence_salience=ev.get("salience"))
                 if contest:
                     state, seated = slots.seat_or_wait(state, concern, at)
-                elif len(state.concerns) < MAX_CONCERNS:
+                elif len(state.concerns) < HISTORICAL_SLOTS:
                     state = state.model_copy(update={"concerns": [*state.concerns, concern]})
                     seated = True
                 else:

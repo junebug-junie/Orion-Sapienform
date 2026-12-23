@@ -2774,7 +2774,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         stretch_use = await self._close_stretch(stretch_cites, thought_id)
         if stretch_cites:
             use = f"{use}, stretch {stretch_use}" if now_cites else f"stretch {stretch_use}"
-        note = summary_note(applied, now_use=None if use == "none" else use) + (f"; {threads_note}" if threads_note else "")
+        note = summary_note(applied, now_use=None if use == "none" else use,
+                            slots=(len(self.state.concerns), len(self.state.waiting))) + (f"; {threads_note}" if threads_note else "")
         if self._hunger_on():
             # Guard 1: shown needs and nothing changed (no move sent, no concern added or dropped) -> halve them.
             acted = applied.move is not None or bool(applied.added) or bool(applied.dropped)

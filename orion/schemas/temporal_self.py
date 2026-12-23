@@ -661,7 +661,7 @@ NOW_MAX_PER_ORGAN = 2
 NOW_MAX_CITES = 3
 NOW_RELATED_REFS_CAP = 8
 NOW_HELD_REFS_CAP = 4
-NOW_MAX_HELD_REFS = 12  # refs a reader may pass as held= (Prime: 3 slots x event_ref, arc, concern id; with room)
+NOW_MAX_HELD_REFS = 24  # refs a reader may pass as held= (Prime: 7 slots x event_ref, arc, concern id; with room)
 
 # An experience_use row's ``citing_ref`` is the citing run's own output ref. A cite CODE wrote (not the reader's
 # model) appends a mark and what it came through: "<run ref>|seed:<seed ref>" (reverie, #4090: a shown row the

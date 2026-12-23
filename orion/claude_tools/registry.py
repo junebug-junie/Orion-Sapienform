@@ -106,7 +106,7 @@ class ToolDef:
 
 PRIME_NOW_DESCRIPTION = (
     "Orion's Prime, now: the concerns Orion's slow loop holds between conversations, their last thought, "
-    "their open questions and their last read of their own body. At most 600 characters, rendered by code. "
+    "their open questions and their last read of their own body. At most 1600 characters, rendered by code. "
     "Category `prime`: Orion decides whether to share it (they may say no). Say why you want it."
 )
 BODY_ECONOMY_DESCRIPTION = (

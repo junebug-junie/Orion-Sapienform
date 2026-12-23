@@ -2448,6 +2448,28 @@ Needs `manual_migration_model_call_budget_v3.sql`, `manual_migration_model_call_
 
 Each rest and wake is copied into `temporal_self_event` as `rest_transition`. A job whose deadline passes during a rest still ends `workflow_deadline`. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.
 
+## Understanding shadow (Step 1a)
+
+One run at a time writes what recent events mean for Orion, as claims that each cite stored events (`mind.understanding`, issue #5159). Design: `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`; its "Found while building" sections win. **Shadow: nothing of Orion's reads it.** No `temporal_self_event` or `experience_use` row is written, and Prime's prompt is untouched.
+
+| Loop | Every | What it does |
+|---|---|---|
+| `app/understanding_poll.py` | 60 s | Starts a run for Juniper's newest message since the last run read the world. When the last look is over 6 h old and a thought won Orion's attention since, it starts one for that part of the day. At most 6 runs an hour and 40 a day. Prime off or a cap reached: one `understanding_miss` row, no run. A failed run is tried 3 times, 20 min apart. |
+| `app/understanding_grade.py` | after each run, and on a timer | A second model checks each version on route `understanding_judge` (priority `system`, gpu1), against its own evidence and against wrong events. Not while a turn of Juniper's runs. |
+| `app/understanding_health.py` | 10 min | Counts from the stored rows and tells Hub, in the app only and once each: no picture for 24 h, one run that lost most of the picture, a kind of event that lost its words. |
+
+The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> finish` (`app/understanding_graph.py`) and stores exactly one version or one miss, also after a restart. It waits for its seat as `background` on `metacog_background`.
+
+**Tables** (append-only, this service is the only writer): `understanding_version`, `understanding_claim`, `understanding_miss`, `understanding_version_grade`, `understanding_grader_check`. The picture is the newest version's claims without those a later miss names in `dropped_claims`. Orion's read grant is applied by hand after the pull: `scripts/sql/2026-12-23_grant_orion_readonly_understanding.sql`.
+
+**Blind:** an attention winner's id never appears in a trigger, a log or `/understanding/health`. `attention_win_offer` is closed to Orion while its test runs, and Orion reads all three. An away trigger is `away:<start of the 6 hours>`.
+
+**Routes** (503 when the switch is off): `GET /understanding/latest` (the picture, how old, its grade; 404 when there is none), `GET /understanding/health?days=14` (all figures, for up to 60 days back), `GET /understanding/grades/{version_id}` (every pair the judge saw, in today's words).
+
+**Status** in `/understanding/health`: `ok`, `unchanged` (it looked and the picture still held), `quiet` (nothing happened that would start a run), `presence_off`, `starting` (first 24 h), `dark` (something did happen and no picture came).
+
+**Switch and rollback:** `UNDERSTANDING_SHADOW_ENABLED=false` and restart stops all three loops. The rows stay.
+
 ## Feeling shadow node (Patch 1)
 
 Design: `docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md` (Patch 1). Runs as the `feeling` node inside the existing `temporal_self.update` thread (`ingest -> regulate -> physiology -> immune -> self_monitor -> feeling -> chronicle -> done`) on the ~120 s + Juniper chat-turn cadence. No new microservice, no LLM calls, no GPU holds.

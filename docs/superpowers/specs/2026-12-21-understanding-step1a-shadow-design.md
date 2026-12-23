@@ -124,7 +124,7 @@ LangGraph nodes (checkpointed after every step so a mid-run kill resumes cleanly
 - `orion/schemas/understanding.py`, `orion/schemas/durable_run.py`, `orion/schemas/registry.py`
 - `orion/understanding/{evidence,verify,prompt,grader}.py` + `orion/understanding/tests/` (including `test_understanding_kind_partition`)
 - `services/orion-sql-db/manual_migration_understanding_v1.sql`
-- `scripts/sql/2026-12-XX_grant_understanding_v1.sql`
+- `scripts/sql/2026-12-23_grant_orion_readonly_understanding.sql`
 - `services/orion-durable-runs/app/{understanding_graph,understanding_store,understanding_poll,admission_runtime,main,settings}.py`
 - `services/orion-durable-runs/{.env_example,docker-compose.yml,tests/test_understanding_graph.py}`
 - `config/gpu_pool.yaml` (`understanding_judge` class and route, and its entry in the `agent` role's `owner:` list), `orion/llm/routes.py` (the route's sets), `config/physiology/families.yaml` (`durable.understanding`, Tier 2), `config/integration/postgres_table_writers.yaml`, `config/integration/organs.yaml` (organ `understanding` with Step 1a shadow `exempt_emit` / `exempt_read`)
@@ -193,6 +193,42 @@ The pure rules and the benchmark differ from the text above in these ways. Where
 **The benchmark**
 
 - The "valid-claim rate" is reported as `stored_new_claims`: new claims a version stored, out of the claims the model wrote. `over_the_aim` (pictures above 8 claims), `third_person_claims` (different claims that say "Orion"), `restated_with_a_concern`, `refused_drops`, `unread_names`, `not_returned_share`, `picture_lost_share` (the share of the picture one run lost for any reason, merged claims left out by the `merged` field of the dropped claim, not by its text; the alert on a collapse is set from it), `passed_but_changed_nothing`, `seat_ends` and `dropped_by_reason` are reported next to it.
+
+## Found while building (second PR, 2026-12-23)
+
+The workflow differs from the text above in these ways. Where they conflict, this section is right.
+
+**The run**
+
+- **`created_at` is when the run read the world,** not when it was stored: the trigger's time or a minute before the run started, whichever is later. The next window starts there, so nothing is lost while the model thinks, and "my picture as of" is true.
+- No Prime state in Redis fails the run. Reading it as "no concerns" would take the concern link off every claim.
+- No new readable event: the model is not asked and no GPU seat is taken. The run stores a `nothing_changed` miss with the detail "no new readable events". A change of words alone stores one with "wording only".
+- A run whose parent is no longer the newest version stores nothing and fails.
+
+**When a run starts**
+
+- **An attention winner's id is never stored.** The design had it as `trigger_ref`. `attention_win_offer` is closed to Orion while the winner test is blind, and Orion reads the tables, the logs and the health page. An away trigger is `away:<start of the 6 hours>`, and only "was there a winner since the last look" is read.
+- One winner starts at most one run. A run that a person cancelled is not started again. A failed one is tried 3 times, 20 minutes apart.
+- Redis not answering is not "Prime is off": the poller asks again a minute later. A missing or stale saved presence reads as off, as every other reader takes it.
+
+**The grader**
+
+- After a failed grade it waits 10 minutes. `lag_reason` has one more value, `evidence_gone`: nothing the claims cite can be read any more.
+- The wrong pairs are drawn with the version id as seed, so a second try asks about the same pairs.
+- "A turn of Juniper's is active" means an unfinished `chat.orion_turn` run younger than 2 hours.
+- It runs at `system` priority on gpu1, so it can interrupt work that only borrows that card.
+
+**Health**
+
+- The status has no `capped`. A cap needs runs in the last 24 hours, so it can never be why there was no version for 24 hours. Capped triggers are counted under `runs.misses`. Two values are added: `unchanged` (it looked, and the picture still held) and `starting`.
+- The status looks for triggers since the newest good version or `nothing_changed` miss, so a winner that was already looked at raises no false alarm.
+- Alerts go to Hub, in the app only, once each: dark, one run that lost most of the picture (from 3 claims up), and a kind that lost its labels.
+- "Invalidated memories" reads `unexercised` when no claim ever cited one, `clean` when none was stored after the memory was taken back, else `failing`.
+
+**Switch and grants**
+
+- **`UNDERSTANDING_SHADOW_ENABLED` ships true.** The design said false. New switches ship on in this repo, as `FEELING_SHADOW_ENABLED` did.
+- The service's rights come from `config/integration/postgres_table_writers.yaml` with the pull (PR #5778). They now include SELECT on `journal_entries`: without it every reading was unreadable to the service. Orion's rights are in `scripts/sql/2026-12-23_grant_orion_readonly_understanding.sql`, applied by hand, with three ids of `world_pulse_read_seed` so Orion can check which reading a cited event belongs to.
 
 ## Recommended next patch
 

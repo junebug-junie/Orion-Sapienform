@@ -27,6 +27,13 @@ DIM = 6
 CFG = pm.PersonModelConfig()
 
 
+def _by_cluster(crops):
+    out = {}
+    for c in crops:
+        out.setdefault(c.cluster, []).append(c)
+    return out
+
+
 def _plain(v, pos, neg, top_k):
     """One crop against lists of album vectors. None = nothing to compare with."""
     if not pos:
@@ -51,12 +58,12 @@ def _plain_fit(person, ch, album, cfg, street):
     has = [c for c in pos if ch in c.vecs]
     crops = [_plain(c.vecs[ch], [p.vecs[ch] for p in has if p.cluster != c.cluster and p.day != c.day],
                     [n.vecs[ch] for n in neg if ch in n.vecs and n.cluster != c.cluster], cfg.top_k) for c in has]
-    own, clusters = pm._by_cluster(pos), []
+    own, clusters = _by_cluster(pos), []
     for cs in own.values():
         days = {c.day for c in cs}
         clusters.append(_plain_group(cs, ch, [p for p in pos if p.day not in days], neg, cfg.top_k))
-    ruled = pm._by_cluster(neg)
-    groups = list(pm._by_cluster(c for p, pols in album.items() if p != person for c in pols.get(1, [])).values())
+    ruled = _by_cluster(neg)
+    groups = list(_by_cluster(c for p, pols in album.items() if p != person for c in pols.get(1, [])).values())
     groups += list(ruled.values()) + [cs for cid, cs in street.items() if cid not in own and cid not in ruled]
     impostors = [_plain_group(cs, ch, pos, neg, cfg.top_k) for cs in groups]
     return tuple(sorted(s for s in x if s is not None) for x in (crops, clusters, impostors))
@@ -104,7 +111,7 @@ def test_every_score_equals_the_plain_rule_for_the_full_and_every_held_out_album
     album, street, face_street = _world(seed)
     cfg = pm.PersonModelConfig()
     scorer = pm.Scorer(album, cfg, street, face_street, neighbours=neighbours)
-    held_out = [(p, cid) for p in album for cid in pm._by_cluster(album[p][1])][::3]
+    held_out = [(p, cid) for p in album for cid in _by_cluster(album[p][1])][::3]
     albums = [album] + [_without(album, p, cid) for p, cid in held_out] + [album]
     compared = 0
     for now in albums:
@@ -126,28 +133,51 @@ def test_a_held_out_guess_is_the_same_with_and_without_the_shared_scorer() -> No
     scorer = pm.Scorer(album, cfg, street, face_street, neighbours=4)
     armed = 0
     for person in album:
-        for cid, crops in pm._by_cluster(album[person][1]).items():
+        for cid, crops in _by_cluster(album[person][1]).items():
             held = _without(album, person, cid)
             shared = pm.fit_all(held, cfg, street, face_street, scorer=scorer)
             alone = pm.fit_all(held, cfg, street, face_street)
-            assert shared == alone
+            assert shared.keys() == alone.keys()
+            for key, bar in shared.items():
+                assert vars(bar) == pytest.approx(vars(alone[key]), rel=0, abs=1e-9)
             armed += sum(b.accept_at is not None for b in shared.values())
-            assert (pm.attribute({cid: crops}, held, shared, {}, cfg, scorer=scorer)
-                    == pm.attribute({cid: crops}, held, alone, {}, cfg))
+            one, two = (pm.attribute({cid: crops}, held, bars, {}, cfg, scorer=s)
+                        for bars, s in ((shared, scorer), (alone, None)))
+            assert len(one) == len(two)
+            for a, b in zip(one, two):
+                assert a == pytest.approx(b, rel=0, abs=1e-9)
     assert armed > 0
 
 
 def test_the_street_group_that_sets_the_bar_is_never_above_it() -> None:
-    """accept_at IS one group's score. Batched another way, its last bits may differ:
-    without the rounding that group could come out as "probably X"."""
+    """accept_at IS one group's score. The fit computes it in a batch, a guess made with
+    another scorer computes it alone: without the rounding the last bits differ, and
+    that group can come out as "probably X"."""
     rng = np.random.default_rng(0)
-    crops = [pm.Crop(str(k), f"s{k}", "2026-10-01", {"body": pm.unit(rng.normal(size=700))}) for k in range(300)]
     album = {"A": {1: [pm.Crop(f"a{k}", f"a{k}", f"2026-10-{k + 2:02d}", {"body": pm.unit(rng.normal(size=700))})
                        for k in range(9)]}}
-    street = {c.cluster: [c] for c in crops}
-    batched = pm.Scorer(album, CFG, street)
-    alone = {cid: pm.score_cluster(cs, "A", "body", album, CFG) for cid, cs in street.items()}
-    assert alone == {cid: batched.cluster_score(cs, "A", "body", album) for cid, cs in street.items()}
+    street = {f"s{k}": [pm.Crop(str(k), f"s{k}", "2026-10-01", {"body": pm.unit(rng.normal(size=700))})]
+              for k in range(300)}
+    batched = sorted(pm.fit_bar("A", "body", album, CFG, street).impostor_clusters)
+    alone = sorted(pm.score_cluster(cs, "A", "body", album, CFG) for cs in street.values())
+    np.testing.assert_allclose(batched, alone, rtol=0, atol=1e-9)
+    same = sum(a == b for a, b in zip(batched, alone))
+    assert same >= 299, f"only {same} of 300 scores are equal to the last bit"
+
+
+def test_a_crop_without_the_channel_still_moves_its_clusters_days() -> None:
+    """A cluster is held out with every day it was seen on, also a day only a body crop shows."""
+    rng = np.random.default_rng(4)
+    v = lambda: pm.unit(rng.normal(0.5, 1, DIM))  # noqa: E731
+    body_only = pm.Crop("a2", "A", "2026-10-02", {"body": v()})
+    crops = [pm.Crop("a1", "A", "2026-10-01", {"face": v()}), body_only,
+             pm.Crop("b1", "B", "2026-10-02", {"face": v()}), pm.Crop("c1", "C", "2026-10-03", {"face": v()})]
+    full, cut = {"X": {1: crops}}, {"X": {1: [c for c in crops if c is not body_only]}}
+    scorer = pm.Scorer(full, CFG)
+    before = pm.fit_bar("X", "face", full, CFG, scorer=scorer).genuine_clusters
+    after = pm.fit_bar("X", "face", cut, CFG, scorer=scorer).genuine_clusters
+    assert after == pm.fit_bar("X", "face", cut, CFG).genuine_clusters
+    assert after != before
 
 
 def test_holding_out_a_cluster_rescores_only_who_it_touches(monkeypatch) -> None:

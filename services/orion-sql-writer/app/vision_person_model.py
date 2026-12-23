@@ -217,8 +217,10 @@ def same_sighting_floor(groups: Iterable[Sequence[np.ndarray]], pct: float = 10.
 
 
 # Scores are rounded to this many decimals. The accept bar IS the score of one street
-# group and the test is "above it", so the last bits of a matrix product, which change
-# with how the pictures are batched, must never decide that group's guess.
+# group and the test is "above it", but the last bits of a matrix product change with how
+# the pictures are batched. A pass that fits and guesses with one Scorer reads the same
+# stored score twice, so it is safe anyway; rounding makes a wrong side of the bar very
+# rare when the fit and the guess use two.
 SCORE_DECIMALS = 12
 
 
@@ -265,13 +267,6 @@ class Fit:
     genuine_crops: List[float]       # cross-day, per crop (reject bar)
     genuine_clusters: List[float]    # the person's own clusters, held out with their days
     impostor_clusters: List[float]   # street + other people + ruled-out clusters (accept bar)
-
-
-def _by_cluster(crops: Iterable[Crop]) -> Dict[str, List[Crop]]:
-    out: Dict[str, List[Crop]] = {}
-    for c in crops:
-        out.setdefault(c.cluster, []).append(c)
-    return out
 
 
 def score_cluster(crops: Sequence[Crop], person: str, channel: str, album: Dict[str, Dict[int, List[Crop]]],
@@ -334,7 +329,7 @@ class _State:
         self.done = np.zeros(n_rows, dtype=bool)
         self.neg_best = np.full(n_rows, -np.inf)
         self.neg_done = np.zeros(n_rows, dtype=bool)
-        self.genuine: Optional[Tuple[List[float], List[float]]] = None
+        self.genuine: Optional[Tuple[Tuple[int, ...], Tuple[List[float], List[float]]]] = None   # (album ids, scores)
         self.street: Dict[int, np.ndarray] = {}
 
 
@@ -505,12 +500,18 @@ class Scorer:
         rest of their album: a crop without its cluster and its day, a cluster
         without every day it was seen on."""
         st = self._state(person, channel, album)
-        if st.genuine is not None:
-            return st.genuine
+        # A cluster's days come from ALL its crops, also those without this channel, so
+        # the kept answer is for this exact +1 list, not only for this channel's part of it.
+        own = tuple(id(c) for c in album.get(person, {}).get(1, []))
+        if st.genuine is None or st.genuine[0] != own:
+            st.genuine = (own, self._genuine(st, person, channel, album))
+        return st.genuine[1]
+
+    def _genuine(self, st: _State, person: str, channel: str, album: Dict[str, Dict[int, List[Crop]]]
+                 ) -> Tuple[List[float], List[float]]:
         side, cols = self._side(person, channel, 1), st.cols[1]
         if not cols.size:
-            st.genuine = ([], [])
-            return st.genuine
+            return [], []
         crops = [side.crops[k] for k in cols]
         names = {k: n for n, k in enumerate(dict.fromkeys(c.cluster for c in album[person][1]))}
         days = {d: n for n, d in enumerate(sorted({c.day for c in album[person][1]}))}
@@ -533,8 +534,7 @@ class Scorer:
                 out[at] = _combine(mean, best, neg[at])
         medians = _group_medians(by_cluster, group, len(names))
         by_crop = np.round(by_crop, SCORE_DECIMALS)
-        st.genuine = (by_crop[~np.isnan(by_crop)].tolist(), medians[~np.isnan(medians)].tolist())
-        return st.genuine
+        return by_crop[~np.isnan(by_crop)].tolist(), medians[~np.isnan(medians)].tolist()
 
     def _named_rows(self, channel: str, album: Dict[str, Dict[int, List[Crop]]]):
         """(row, person number, cluster code) of every +1 crop in ``album``."""

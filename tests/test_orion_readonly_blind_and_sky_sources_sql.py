@@ -347,6 +347,18 @@ def test_gate_fails_on_each_kind_of_problem(capsys):
         assert f"failed reason={kind}" in capsys.readouterr().out, kind
 
 
+def test_the_two_hourly_line_names_a_changed_reading_view_even_when_it_is_not_first(capsys):
+    """Orion's review of PR #5799, round 2: the runner keeps only this line, so the kind must be in it."""
+    g, rel = _gate(), _all_granted()
+    seen = f"definition: md5 {'0' * 32}, Postgres 15.19"
+    for extra, start in (({}, "failed reason=reading_view problems=1 kinds=reading_view first=the live "
+                              f"orion_scope.reading_comparison is not what its grant file says ({seen}) columns="),
+                         ({"choices": "option fields"}, "failed reason=choice_view problems=2 kinds=choice_view,reading_view first=")):
+        read, run = _fake([], readable=sorted(rel), reading=seen, **extra)
+        assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1
+        assert capsys.readouterr().out.startswith(start)
+
+
 def test_the_column_report_tells_a_label_clean_run_from_a_green_one(capsys):
     """Orion's review of PR #5230, round 2: a run that fails on a grant alone must still say no label was readable."""
     g = _gate()

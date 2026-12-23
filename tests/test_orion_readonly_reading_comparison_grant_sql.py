@@ -103,7 +103,9 @@ def test_against_the_real_table() -> None:
             cur.execute("SELECT decision FROM orion_scope.reading_comparison WHERE seed_id = '1'")
             assert cur.fetchone() == ("SECRET",)
             cur.execute(pin)
-            assert cur.fetchone() == ("definition",)
+            seen = cur.fetchone()[0]
+            assert re.fullmatch(r"definition: md5 [0-9a-f]{32}, Postgres [\d.]+", seen), seen
+            assert _gate().READING_VIEW_MD5 not in seen
     finally:
         conn.rollback()
         conn.close()

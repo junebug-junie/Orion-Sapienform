@@ -31,6 +31,7 @@ It changes no access and no view. It does not touch the Hub's own access, which 
 - Added `scripts/sql/2026-12-23_grant_orion_readonly_reading_comparison.sql` to `GRANT_FILES` in `scripts/check_orion_readonly_blind_live.py`.
 - Added it to the test that removes each relation in turn and expects `grant_missing`. The test had dates in its name; it is now `test_applied_grant_files_are_checked_forward`.
 - Added a `reading_view` finding: the live view's whole definition is compared by hash with the one its file makes (Orion's review, round 1). A test on a real Postgres rebuilds the view with the same column names but the judgment's words in one of them, and the check catches it.
+- That finding prints the hash and Postgres version it saw, and a test holds the exact two-hourly line (Orion's review, round 2).
 - The SQL file's header comment now says it is applied. No SQL statement changed.
 
 ## Outcome moved
@@ -66,6 +67,8 @@ python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_blind_and_
 66 passed (with BLIND_ARM_GUARD_TEST_POSTGRES_URI set to a throwaway Postgres 15)
 ```
 
+After round 2, with the same throwaway Postgres 15: 58 passed across the five test files that use the changed code. Changing only the pinned hash made `test_against_the_real_table` fail, as it should.
+
 ## Evals run
 
 None apply. This is a fixed database access check.
@@ -79,6 +82,9 @@ exit 0
 After the definition check was added:
 ok columns=213 rows_read=230743 hidden=65 uncovered=4 retried=2 assessed=3
 exit 0
+After round 2:
+ok columns=213 rows_read=231382 hidden=65 uncovered=4 retried=0 assessed=3
+exit 0
 ```
 
 ## Review findings fixed
@@ -91,5 +97,6 @@ No restart required.
 
 ## Risks / concerns
 
-- Severity: Low. The hash depends on how Postgres prints a view. Live and CI both run version 15. After a major upgrade the check would report `reading_view` until the hash is taken again.
+- Severity: Low. The hash depends on how Postgres prints a view. Live and CI both run version 15. After a major upgrade the check may report `reading_view` until the hash is taken again, from the test's own build on the new version and never from the live view.
+- Severity: Medium, not new. A finding is only a log line. The next Claude session is told after two same failures in a row; Juniper is never told directly (issue #4919, issue #5177).
 - Severity: Low. The post-pull check runs the copy on main, so nothing changes until this is merged and pulled.

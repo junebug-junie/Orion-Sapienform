@@ -399,12 +399,15 @@ NAMING_VIEW_SQL = (
 )
 # How Orion's readings are compared with their beliefs (issue #5752). The columns under it hold article text and a
 # judgment's words, and a same-named column could be rebuilt to show them, so the whole definition is pinned (Orion's
-# review of PR #5799). A test builds the view from its grant file and compares: change the file, then this hash. A new
-# major Postgres version can print the same view another way; the hash is then taken again.
+# review of PR #5799). A test builds the view from its grant file and compares, so this hash cannot change without that file
+# or the Postgres version changing. Take it from that test's build, never from the live view: if the live view still
+# differs from the file built on the same version, the view changed, not the printing. The finding names the hash and
+# version it saw.
 READING_VIEW = "orion_scope.reading_comparison"
 READING_VIEW_MD5 = "2d38f3e4d3d0f50e3e414b4a4c51434c"
 READING_VIEW_SQL = (f"SELECT CASE WHEN md5(pg_get_viewdef('{READING_VIEW}'::regclass, true)) = '{READING_VIEW_MD5}' "
-                    "THEN 'ok' ELSE 'definition' END")
+                    f"THEN 'ok' ELSE 'definition: md5 ' || md5(pg_get_viewdef('{READING_VIEW}'::regclass, true)) "
+                    "|| ', Postgres ' || split_part(current_setting('server_version'), ' ', 1) END")
 # Marks hidden until a stored closing time (issue #5155): (relation never readable, the view that opens, its window).
 # One entry per table and column, so a harmless column of the same name elsewhere is not caught.
 BLIND_WINDOWS = (("public.experience_shown_shuffle.shuffled", "orion_scope.experience_shown_shuffle", "now_shuffle"),)

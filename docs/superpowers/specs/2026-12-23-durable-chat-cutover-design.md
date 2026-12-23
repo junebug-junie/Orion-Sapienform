@@ -97,3 +97,46 @@ Not built yet. Facts first, each checked in the code.
 ### Stage E
 
 Pictures of an earlier attempt on the saved reply; voice, mood and stamp tests; README, `.env_example`, PR report.
+
+### Stage D in detail (from reading the page and the handler, 2026-12-23; replaces the three Stage D lines above)
+
+Facts: `orionSessionId` is shared by every tab of the browser. A page names a running turn by `client_turn_id`; Hub's message id reaches it
+in `turn_started`. After a Hub restart nothing in Hub knows `client_turn_id`, so a resumed turn is matched by message id.
+
+Hub:
+
+1. `session_hello` takes `open_turns`: the message ids this page still waits for. The answer is
+   `{"kind": "turns_resumed", "turns": [{correlation_id, message, sent_at, mode}]}`, always sent, also when empty. `connection_ready` gets
+   `turns_resumed_frames: true`, so a newer page knows an older Hub will not answer.
+2. Which messages: those in this process (`_MESSAGES`; keep the brief on `ChatMessage`) and those in `chat_turn_path` joined to
+   `durable_admission_runs.request -> 'brief'`: path durable, this session, not closed, claimed in the last 24 h, and either named in
+   `open_turns`, or (not shown, not told, not unanswered, and no open page has it). The second half serves a refreshed page. A named one is
+   offered also when it is recorded as shown: a dead socket can take a frame.
+3. "No open page has it" needs pages that know whether they are open: `ChatMessage.pages` holds objects with a send and an `open`, not bare functions.
+4. Each one goes on its lane through `lanes.submit(..., resume=brief)`, a field of `LaneMessage` that client JSON can not set. The lane sets
+   `active_turn` and `message.correlation_id`, adds her line to this socket's history with `sent_at`, waits, speaks (the Redis claim keeps it
+   to once) and adds the reply. No new mood capture.
+5. `rejoin` in `durable_chat_delivery.py` is `answer_durably` without the submit. It looks at the saved reply and the run at once, not after
+   `RUN_POLL_SEC`. If an attempt already sent its final to an older page (`message.final`, or an ANSWERED outcome while the entry lives), the
+   new page is sent that final: `mark_shown` with the same turn id says yes again.
+
+Page:
+
+6. On close and before the hello on open: running socket turns that have a message id are marked as reconnecting (clock chip says so), the
+   others are lost as today. On `turns_resumed`: turns in the list go on; a listed one the page does not have gets her line and a new turn; a
+   reconnecting turn not in the list is lost. A Hub without the flag: all are lost, as today.
+7. `turn_retry`: take the failed attempt's draft off the page (`OrionDraftRevision` keeps one draft per message id, so attempt 2's draft would be
+   ignored), and say "Attempt 1 gave no reply (reason). Trying again: attempt 2 of 3."
+8. Cockpit records, Mind runs and organ signals are stored under the ATTEMPT's id. The page asks for them with `correlation_id`, which is now the
+   message id. Use `attempt_correlation_id` when a frame has it: `openCockpitForTurn`, `cockpitHudOpenForCorrelation` for `cockpit_hop` and
+   `cockpit_timeline_complete`, and the message's own Cockpit, Mind and signals buttons. Feedback and the memory graph keep the message id,
+   because the saved chat row has that id. Check each reader of `meta.correlationId` in `app.js`.
+9. Tests: `turn-tracker.test.js` and `draft-revision.test.js` (the Python wrapper pins the number of cases), and the socket side in
+   `tests/test_durable_chat_delivery.py`.
+
+### Checked on 2026-12-23 by reading
+
+- A held chat turn names the route `agent`, but the gateway runs every call on the hold's own card. An Orion turn asks for the chat lane, so it gets the
+  chat model. The governor runs held turns outside its queue lock.
+- The warm Claude process is keyed on that route name and the window. The first durable turn after a governor start misses it (about 4 s, as the first
+  turn after a start does today) and the process is then rebuilt for held turns. A live turn in between (the car) misses once each way.

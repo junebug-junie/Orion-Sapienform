@@ -1,7 +1,7 @@
 """Tell Juniper when a message Orion sent her has no "Orion started this" mark in the saved chat (issue #5765).
 
-The reachable forecast's clean number (``p_no_outreach``, orion-prediction ``app/reachable.py``) leaves out the hours
-Orion's own messages touched. It knows them only by ``client_meta.unsolicited = true`` on the saved row. If the mark
+The reachable forecast's clean number (orion-prediction ``app/reachable.py``) leaves out the hours Orion's own messages
+touched. This module does not read that forecast; it guards the mark the forecast depends on. It knows them only by ``client_meta.unsolicited = true`` on the saved row. If the mark
 stops, those hours look like Juniper came on her own, and the number goes wrong without an error.
 
 A long time with no marked row proves nothing: Orion may have chosen to be quiet (longest real gap 5.6 days). So this

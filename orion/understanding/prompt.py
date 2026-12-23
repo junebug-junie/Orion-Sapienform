@@ -276,7 +276,8 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
             fresh.append(CandidateClaim(""))
             continue
         concern, *more = _handles(item.get("concern")) or [None]
-        unread += sum(bool(_HANDLE.fullmatch(h)) for h in more)  # a claim holds one concern: the others are lost
+        # A claim holds one concern, so the others are lost: "C2", or an object. An event or a word after it is not one.
+        unread += sum(bool(re.fullmatch(r"C\d+|\{.*\}", h, re.S)) for h in more)
         olds, missed = _claims(item.get("replaces"), shown)
         unread += missed
         fresh.append(CandidateClaim(

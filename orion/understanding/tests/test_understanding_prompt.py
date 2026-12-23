@@ -162,7 +162,8 @@ def test_a_later_drop_with_a_reason_beats_an_earlier_one_without():
 
 
 @pytest.mark.parametrize("concern, unread", [
-    ("C1", 0), (["C1", "c1"], 0), ("C1 the late fan", 0), (None, 0), ("C1, C2", 1), (["C1", "C2", "C3"], 2)])
+    ("C1", 0), (["C1", "c1"], 0), ("C1 the late fan", 0), (None, 0), ("C1, C2", 1), (["C1", "C2", "C3"], 2),
+    ("C1 (E1)", 0), ("C1 from E1, E2", 0), (["C1", {"id": "C2"}], 1)])
 def test_a_second_concern_on_one_claim_is_counted(concern, unread):
     got = parse({"claims": [{**ITEM, "concern": concern}]})
     assert (got.candidates[0].concern_id, got.unread) == (None if concern is None else "k1", unread)

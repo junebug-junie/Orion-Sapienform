@@ -267,7 +267,7 @@ After the fourth review, 2026-12-23:
 
 - Finding: a claim that names two concerns ("C1, C2") kept the first and lost the second without a count.
   - Fix: the first is still kept, and each lost one counts in `unread` (`unread_names` in the benchmark).
-  - Evidence: `test_a_second_concern_on_one_claim_is_counted`. 254 tests pass in the repo's own environment.
+  - Evidence: `test_a_second_concern_on_one_claim_is_counted`. A subagent review of that change found two miscounts (an event named after the concern was counted, a second concern written as an object was not); both are fixed. 257 tests pass in the repo's own environment.
 
 ## Restart required
 

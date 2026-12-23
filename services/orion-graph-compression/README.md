@@ -186,7 +186,7 @@ The Dockerfile builds from the repo root context so the shared `orion/` package 
 PYTHONPATH=services/orion-graph-compression:. pytest services/orion-graph-compression/tests/ -v
 ```
 
-25 tests covering: schema round-trips, Postgres store operations, federator SPARQL generation, Leiden clustering, region builder stable IDs, Fuseki SPARQL UPDATE generation, grammar substrate hook emission, and worker degraded-mode behaviour.
+Covers: schema round-trips, Postgres store operations, federator SPARQL generation, Leiden clustering, region builder stable IDs, Fuseki SPARQL UPDATE generation, grammar substrate hook emission, and worker degraded-mode behaviour.
 
 ## Postgres Tables
 

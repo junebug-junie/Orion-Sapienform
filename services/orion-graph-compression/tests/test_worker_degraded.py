@@ -76,7 +76,7 @@ def test_a_region_is_written_with_the_structural_line_and_no_bus_request():
     assert region.summary == "[structural] episodic community cluster: 3 nodes. Sample: A, B, C."
     assert region.summary_kind == "structural"
     assert store.upsert_artifact.call_args.kwargs["summary_kind"] == "structural"
-    bus.rpc_request.assert_not_called()
+    assert bus.mock_calls == []
 
 
 def test_substrate_scope_labels_clusters_hotspot_not_contradiction():

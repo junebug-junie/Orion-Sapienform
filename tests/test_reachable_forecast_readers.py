@@ -90,7 +90,7 @@ def timer_problems(root: Path, readers: dict[str, str], timers: dict[str, str]) 
         text = (root / f).read_text(encoding="utf-8")
         if CLEAN.search(text):
             out.append(f"{f} names the clean number: list it in TIMERS")
-        elif f not in DESCRIBES and SENDS.search(text):
+        elif f not in DESCRIBES and not f.endswith(".env_example") and SENDS.search(text):  # settings send nothing
             out.append(f"{f} names the forecast and the outreach sender: list it in TIMERS")
     return out + [f"{f}: {t!r} has no hold-out test that names it" for f, t in timers.items()
                   if not _proves_hold_out(root, f, t)]
@@ -138,6 +138,7 @@ def test_the_hold_out_check_catches_a_timer_without_one(tmp_path):
     files = {"helper.py": "p = outreach_timing_p(row)", "query.sql": "SELECT p_no_outreach FROM t",
              "services/orion-prediction/app/send.py": "outreach_timing_p(row)", "grader.py": "SELECT p FROM t",
              "sender.py": "EndogenousOutreach().send(row['p'])",
+             "services/hub/.env_example": "# endogenous_outreach\nURL=http://orion-prediction:8132/reachable",
              "test_hold.py": "import helper\ndef test_helper_hold_out_is_random(): ...",
              "test_empty.py": "", "test_other.py": "import other\ndef test_holdout(): ...",
              "test_talk.py": "import helper  # hold-out\ndef test_send(): ...", "README.md": ""}
@@ -146,7 +147,7 @@ def test_the_hold_out_check_catches_a_timer_without_one(tmp_path):
         (tmp_path / name).write_text(text)
     check = lambda readers, timers: [p.split()[0].rstrip(":") for p in timer_problems(tmp_path, readers, timers)]  # noqa: E731
     names = ["helper.py", "query.sql", "services/orion-prediction/app/send.py", "sender.py"]
-    assert check(dict.fromkeys([*names, "grader.py"], "a reason"), {}) == names
+    assert check(dict.fromkeys([*names, "grader.py", "services/hub/.env_example"], "a reason"), {}) == names
     assert check({}, {"helper.py": "test_hold.py"}) == []
     for not_proof in ("test_gone.py", "README.md", "helper.py", "test_empty.py", "test_other.py", "test_talk.py"):
         assert check({}, {"helper.py": not_proof}) == ["helper.py"], not_proof

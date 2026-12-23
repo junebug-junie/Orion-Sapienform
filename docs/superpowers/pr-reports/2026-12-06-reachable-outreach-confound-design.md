@@ -164,6 +164,10 @@ Live rows, the live grade and the migration: UNVERIFIED until deploy.
   - Fix: the hold-out's test must say so in a test's name and name the timer, and a file that names both the forecast and the outreach sender counts as a timer; `grade.missing_hours`; the alarm is issue #5765, not built here. The gate still cannot judge whether a hold-out test is good.
   - Evidence: `test_the_hold_out_check_catches_a_timer_without_one`, `test_grade_counts_the_hours_that_have_no_row`
 
+- Finding (review of that commit): the text said a running outage shows as an old `current.origin`, but `current` is empty once the last row is two hours old. And a settings template that names the outreach sender could never pass the timer check.
+  - Fix: the wording, in the code and the spec; `.env_example` files are exempt from the sender rule (the timer's own code is still checked).
+  - Evidence: `test_the_hold_out_check_catches_a_timer_without_one`
+
 ## Restart required
 
 Juniper's yes first. One pull on the primary checkout does it: the deploy applies migration v3, then rebuilds and restarts orion-prediction. Every forecast family pauses for about a minute. The pull also deploys anything else merged since the last one, and any service whose image holds `orion/` if the planner picks it for the new shared file; name those in the ask.

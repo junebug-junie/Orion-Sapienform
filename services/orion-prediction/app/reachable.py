@@ -712,7 +712,8 @@ def calibration(rows: Sequence[dict], key: str = "p") -> list[dict]:
 
 def missing_hours(origins: Sequence[datetime]) -> list[datetime]:
     """Hours between the first and last of ``origins`` with no row: the loop was down for all of ISSUE_SLACK. No row
-    can say so itself. An outage still running is after the last row; ``current.origin`` shows that one."""
+    can say so itself. An outage still running is after the last row: ``current`` goes empty at two hours, and its
+    hours are counted here once the first row after it settles."""
     have = set(origins)
     if not have:
         return []

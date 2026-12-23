@@ -170,8 +170,9 @@ Descriptive. No bar.
   this deploys, because the session filter is gone.
 
 `grade.missing_hours` (beside this block) counts hours with no row at all, and names the last one. It tells
-"no forecast was made" from "a forecast was made and refused". An outage still running shows as an old
-`current.origin` instead.
+"no forecast was made" from "a forecast was made and refused". An outage still running shows
+as an old `current.origin`, then as an empty `current` once the last row is two hours old. Its hours are counted
+once the first row after it settles.
 
 Nothing renders these on a page and nothing alerts on them. They are in the JSON of `GET /reachable`
 only. The alarm for a stamp that stops is a ticket (see "Not built").

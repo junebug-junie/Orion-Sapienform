@@ -47,6 +47,24 @@ pairs out is unfair to those two. Keeping them in is unfair to AdaFace. So both 
 With a tighter bar (1%), AdaFace names 40 of 102 or 49 of 109 right, 1 wrong, and 1 stranger. Facenet names 10 or 25, none
 wrong, and no stranger.
 
+**By camera.** Printed by `open_set.py`. The bar is one pooled bar. The first number leaves grouped pairs out, the second keeps them.
+
+| Camera | Clue and bar | Named right | Named wrong | Strangers given a name |
+|---|---|---|---|---|
+| Walkway | facenet, 5% | 9 / 18 of 37 | 1 / 1 | 4 of 38 |
+| Walkway | AdaFace, 5% | 26 / 26 of 37 | 1 / 1 | **7 of 38** (3 people) |
+| Walkway | AdaFace, 1% | 16 / 20 of 37 | 1 / 1 | 1 of 38 |
+| Doorbell | facenet, 5% | 7 of 52 / 17 of 59 | 0 / 0 | 1 of 64 |
+| Doorbell | AdaFace, 5% | 33 of 52 / 42 of 59 | 0 / 0 | 1 of 64 |
+| Doorbell | AdaFace, 1% | 16 of 52 / 20 of 59 | 0 / 0 | 0 of 64 |
+| Office | facenet, 5% | 3 / 6 of 13 | 1 / 1 | 1 of 14 |
+| Office | AdaFace, 5% | 9 / 9 of 13 | 0 / 0 | 1 of 14 |
+| Office | AdaFace, 1% | 8 / 9 of 13 | 0 / 0 | 0 of 14 |
+
+**The pooled number hid a bad camera.** At the 5% bar AdaFace names 18% of walkway strangers, and 7 of its 9 errors of that kind are there.
+So one pooled bar must never be used on the walkway. At the 1% bar AdaFace still names more people right than facenet does at 5%, and names
+no more strangers, on every camera. The counts per camera are small. In the office 13 of the 14 visits are one person.
+
 **Where the visits went.** Printed by `open_set.py`. A labelled visit is one person, one group, one day.
 
 | Camera | Labelled | No face found by today's filter | Face found, no picture saved | AdaFace could not read it | Usable |
@@ -57,6 +75,9 @@ wrong, and no stranger.
 
 "No picture saved" is mostly by design: the host keeps at most one face picture per camera every 10 seconds. Step 1 embeds the
 face before that limit, so it does not lose these.
+
+No labelled group holds pictures from two cameras (0 of 386), because the live grouping runs one camera at a time (`_one_stream` in
+`vision_individuals.py`). A person's album does span cameras.
 
 **The walkway has gone quiet.** Labelled visits there had a face 55 times in October and November and never in December
 (149 visits). The faces came from people passing close. Since late November nine in ten labelled people are under about 330 pixels
@@ -180,6 +201,8 @@ Rules:
 - **LR is capped by the data.** If n different people were tested and none matched falsely, the clue may claim at most
   about n/3 to 1 (the 95% limit for zero in n). n counts distinct people, not groups, since one person can be split into
   several groups. n is pooled over cameras and face sizes. A band is split off only when it has enough people of its own.
+- **Pooling sets the cap, never the bar.** Strangers named are counted at each camera with that camera's own unnamed visits. A camera above
+  the target gets its own tighter bar, or stays silent. A pooled total never clears a camera.
 
 **What the cap means in practice.** The naming bar is 90%.
 
@@ -267,6 +290,12 @@ None of these blocks step 1.
 
 - `adaface_embedding` (512 numbers), `adaface_model_id`, `adaface_norm`
 - `adaface_face_px`, `adaface_face_prob`
+
+`adaface_norm` is one exact number: the length of the sum of two outputs, for the straightened 112-pixel face and its mirror image, before
+scaling to length 1. The face is cut from the full-size frame. The trial's `qual` is the same sum, but measured on the saved 160-pixel copy.
+So the two are not the same number, and **no quality band or bar is ever taken from the trial.** They are fitted only on live rows with the same
+`adaface_model_id`. That id names the weights and the recipe (points, mirror sum, full-size frame), so a changed recipe gets a new id.
+One function does the straightening and the sum, and both the host and `embed.py` call it.
 
 `vision_crop_observation` gets the same five columns (`ADD COLUMN IF NOT EXISTS`). The no-embed-zone strip in
 `vision_crop_persist.py` covers them too.
@@ -393,11 +422,22 @@ camera, with its own checks and its own silence.
 - graphics memory and time per picture are measured before and after. The vision host runs on the Tesla P4, which was 96%
   busy with 2.7 of 7.7 GB used on 2026-12-23. If detection slows by more than 10%, it moves
 - before the PR is ready, export, embed and score are run again with the committed scripts, and this page's tables are replaced. The
-  export uses the `orion_sql_writer` role in a read-only transaction, so Juniper says yes to that run first. If AdaFace no longer beats
-  the current face model on both counts, step 1 stops there
+  export uses the `orion_sql_writer` role in a read-only transaction, so Juniper says yes to that run first. It still reads the saved copies,
+  because the full-size frames behind old pictures are not kept
+- **The stop rule, pooled, for both ways of counting pairs:** AdaFace at the 1% bar names more people right than facenet at the 5% bar, and names
+  no more strangers and no more wrong people. If not, step 1 stops. It is pooled because one model is stored for every camera and storing says nothing to Orion. The
+  same comparison is printed for each camera. A camera where it fails is named on this page and starts with AdaFace barred from speaking
+- the re-run's counts, per camera and per clue, are committed beside the trial as `results/<date>.json`, so Orion needs no grant to read them
+- where a live picture also has a saved copy, both lengths are measured and the gap is reported, with the number of pairs
 - after 14 days, `open_set.py` runs on live rows with real unnamed visits as the strangers, per camera and face size. "Unnamed" is not
   "unknown": a group nobody named can still be someone in an album. So the best-scoring unnamed groups are shown to Juniper first,
   and any she recognizes leave the stranger pool before a bar is set
+- **taking them out loosens the bar**, because they are the highest scores. So in the same pass they enter the album of the person she names, and
+  the bar is fitted against that fuller album. Three counts are reported side by side, per camera, each with its n and its bar: before her answers, after
+  them, and after them with each known person hidden in turn as in the trial. The third keeps the lookalikes in. Section 5 still sets the bar. If the third count
+  is above the target on a camera, that camera stays silent
+- a group she recognizes that had scored highest for someone else is counted as a wrong name, never dropped
+- that run writes one `vision_person_model_eval` row, after Juniper's yes. Its `metrics` holds counts by camera and clue, not only totals
 
 **The belief may speak to Orion when**
 

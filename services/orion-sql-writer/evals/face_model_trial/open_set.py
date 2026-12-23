@@ -47,22 +47,30 @@ class Visits(NamedTuple):
     day: np.ndarray               # local date
     vecs: Dict[str, np.ndarray]   # clue -> (visits, dim), unit length
     no_adaface: int = 0           # visits facenet and body could score and AdaFace could not
+    cam: Optional[np.ndarray] = None   # str; cameras of the visit, joined with + if there were several
 
 
 class Known(NamedTuple):
     score: float
     right: bool
     person: int
+    cam: str = ""
+    same_cam: bool = False        # the album visit it matched came from the same camera
 
 
 class Stranger(NamedTuple):
     score: float
     person: int
+    cam: str = ""
 
 
 def _mean_unit(x: np.ndarray) -> np.ndarray:
     m = x.mean(0)
     return m / np.linalg.norm(m)
+
+
+def _cameras(meta: Sequence[dict], ix: Sequence[int]) -> str:
+    return "+".join(sorted({str(meta[i].get("cam", "")) for i in ix}))
 
 
 def build_visits(meta: Sequence[dict], facenet: np.ndarray, adaface: np.ndarray, body: np.ndarray) -> Visits:
@@ -71,7 +79,7 @@ def build_visits(meta: Sequence[dict], facenet: np.ndarray, adaface: np.ndarray,
     groups: Dict[Tuple[int, Optional[str], str], List[int]] = defaultdict(list)
     for i, m in enumerate(meta):
         groups[(m["p"], m["ind"], m["day"])].append(i)
-    person, cluster, day = [], [], []
+    person, cluster, day, cam = [], [], [], []
     vecs: Dict[str, List[np.ndarray]] = {c: [] for c in CLUES}
     no_adaface = 0
     for n, ((p, ind, d), ix) in enumerate(groups.items()):
@@ -84,10 +92,11 @@ def build_visits(meta: Sequence[dict], facenet: np.ndarray, adaface: np.ndarray,
         person.append(p)
         cluster.append(ind or f"none:{n}")
         day.append(d)
+        cam.append(_cameras(meta, ix))
         for clue, x, idx in (("facenet", facenet, faces), ("adaface", adaface, faces), ("body", body, bodies)):
             vecs[clue].append(_mean_unit(x[idx]))
     return Visits(np.array(person), np.array(cluster), np.array(day), {c: np.array(v) for c, v in vecs.items()},
-                  no_adaface)
+                  no_adaface, np.array(cam))
 
 
 def losses(meta: Sequence[dict], facenet: np.ndarray, adaface: np.ndarray, body: np.ndarray) -> Dict[str, Dict[str, int]]:
@@ -109,7 +118,7 @@ def losses(meta: Sequence[dict], facenet: np.ndarray, adaface: np.ndarray, body:
             why = "no body vector"
         else:
             why = "usable"
-        row = out["+".join(sorted({str(meta[i]["cam"]) for i in ix}))]
+        row = out[_cameras(meta, ix)]
         row["labelled"] += 1
         row[why] += 1
     return {cam: dict(row) for cam, row in out.items()}
@@ -124,6 +133,7 @@ def true_pairs(v: Visits) -> Dict[str, int]:
 def scores(v: Visits, clue: str, grouped: bool = False) -> Tuple[List[Known], List[Stranger]]:
     x = v.vecs[clue]
     sim = x @ x.T
+    cam = v.cam if v.cam is not None else np.full(len(x), "")
     known: List[Known] = []
     strangers: List[Stranger] = []
     for i in range(len(x)):
@@ -134,10 +144,11 @@ def scores(v: Visits, clue: str, grouped: bool = False) -> Tuple[List[Known], Li
         me = int(v.person[i])
         others = [s for p, s in best.items() if p != me]
         if others:
-            strangers.append(Stranger(max(others), me))
+            strangers.append(Stranger(max(others), me, str(cam[i])))
         if me in best:
             top = max(best, key=best.__getitem__)
-            known.append(Known(best[top], top == me, me))
+            match = int(np.argmax(np.where(allowed & (v.person == top), sim[i], -np.inf)))
+            known.append(Known(best[top], top == me, me, str(cam[i]), bool(cam[match] == cam[i])))
     return known, strangers
 
 
@@ -156,16 +167,27 @@ def tally(known: Sequence[Known], strangers: Sequence[Stranger], rate: float, cr
         for p in {k.person for k in known} | {s.person for s in strangers}:
             bars[p] = bar_at([s.score for s in strangers if s.person != p], rate)
     named = [s for s in strangers if s.score > bars[s.person]]
+    said = [k for k in known if k.score > bars[k.person]]
     per_person = Counter(s.person for s in strangers)
     hit = Counter(s.person for s in named)
     return {
         "known_visits": len(known),
-        "right": sum(k.right and k.score > bars[k.person] for k in known),
-        "wrong": sum((not k.right) and k.score > bars[k.person] for k in known),
+        "right": sum(k.right for k in said),
+        "wrong": sum(not k.right for k in said),
         "stranger_visits": len(strangers),
         "strangers_named": len(named),
         "strangers_named_per_person_mean": round(float(np.mean([hit[p] / n for p, n in per_person.items()])), 3),
         "people_named_as_stranger": len(hit),
+        # one pooled bar, counted at each camera: a pooled total can hide a bad camera
+        "by_camera": {cam: {
+            "known_visits": sum(k.cam == cam for k in known),
+            "right": sum(k.right for k in said if k.cam == cam),
+            "right_matched_on_same_camera": sum(k.right and k.same_cam for k in said if k.cam == cam),
+            "wrong": sum(not k.right for k in said if k.cam == cam),
+            "stranger_visits": sum(s.cam == cam for s in strangers),
+            "strangers_named": sum(s.cam == cam for s in named),
+            "people_named_as_stranger": len({s.person for s in named if s.cam == cam}),
+        } for cam in sorted({x.cam for x in (*known, *strangers)})},
     }
 
 
@@ -247,6 +269,11 @@ def main() -> int:
                 print(f"  {mode:9s} bar at {rate}: right {t['right']}/{t['known_visits']} wrong {t['wrong']}; strangers named "
                       f"{t['strangers_named']}/{t['stranger_visits']} ({t['people_named_as_stranger']} people, "
                       f"per-person mean {t['strangers_named_per_person_mean']})")
+                if mode == "crossfit":
+                    for cam, b in t["by_camera"].items():
+                        print(f"      {cam}: right {b['right']}/{b['known_visits']} ({b['right_matched_on_same_camera']} matched on the same "
+                              f"camera) wrong {b['wrong']}; strangers named {b['strangers_named']}/{b['stranger_visits']} "
+                              f"({b['people_named_as_stranger']} people)")
     if a.json:
         a.json.write_text(json.dumps({"losses": lost, "weighted": a.weighted, "reports": both}, indent=1))
     return 0

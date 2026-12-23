@@ -24,5 +24,11 @@ Bar set to let 5% of strangers through, each person scored with a bar set withou
 | AdaFace | 68 of 102 | 77 of 109 | 9 of 116 |
 | Body vector (SigLIP) | 12 of 102 | 27 of 109 | 5 of 116 |
 
+**The total hides the walkway.** 7 of AdaFace's 9 named strangers are there, out of 38 (18%). The doorbell has 1 of 64 and the office 1 of 14.
+With the bar at 1%, AdaFace names 40 of 102 or 49 of 109, and 1 stranger. Every count per camera and clue, with no names, is in
+[results/2026-12-23.json](results/2026-12-23.json).
+
+`qual` in `ada.npz` is measured on the saved 160-pixel copies. The live column will use the full-size frame, so no quality band carries over.
+
 Four people hold 91 of the 116 visits. The strangers are named people hidden in turn, not real passers-by. This bundle was
 exported before `export.py` learned to drop pictures Juniper had refused.

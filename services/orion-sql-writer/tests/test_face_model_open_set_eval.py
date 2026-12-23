@@ -143,6 +143,28 @@ def test_weighting_by_length_changes_only_adaface(tmp_path) -> None:
     assert np.allclose(heavy.vecs["facenet"], plain.vecs["facenet"])
 
 
+def test_a_bad_camera_shows_in_the_split_and_the_split_adds_up() -> None:
+    """All the strangers named are at one camera. The pooled count alone would not say so."""
+    known = [ev.Known(0.8, True, 0, "door", True), ev.Known(0.8, True, 1, "walk", False), ev.Known(0.8, False, 2, "walk", True)]
+    strangers = ([ev.Stranger(0.1, p, "door") for p in range(8)] + [ev.Stranger(0.1, 7, "walk")]
+                 + [ev.Stranger(0.9, 9, "walk"), ev.Stranger(0.7, 8, "walk")])
+    t = ev.tally(known, strangers, 0.1, crossfit=True)
+    door, walk = t["by_camera"]["door"], t["by_camera"]["walk"]
+    assert door["strangers_named"] == 0 and walk["strangers_named"] == t["strangers_named"] == 2
+    assert (door["right_matched_on_same_camera"], walk["right_matched_on_same_camera"]) == (1, 0)
+    for key in ("known_visits", "right", "wrong", "stranger_visits", "strangers_named"):
+        assert door[key] + walk[key] == t[key]
+
+
+def test_the_camera_follows_the_visit_into_the_score() -> None:
+    meta = [{"p": p, "ind": f"c{n}", "day": f"d{n}", "cam": cam} for n, (p, cam) in enumerate(
+        ((0, "door"), (0, "door"), (0, "walk"), (1, "walk")))]
+    x = np.array([[1.0, 0], [1.0, 0.01], [1.0, 0.5], [0, 1.0]])
+    known, strangers = ev.scores(ev.build_visits(meta, x, x, x), "facenet")
+    assert [(k.cam, k.same_cam) for k in known] == [("door", True), ("door", True), ("walk", False)]
+    assert [s.cam for s in strangers] == ["door", "door", "walk", "walk"]
+
+
 def test_better_clue_wins_end_to_end() -> None:
     rng = np.random.RandomState(0)
     centre = rng.normal(size=(8, 32))

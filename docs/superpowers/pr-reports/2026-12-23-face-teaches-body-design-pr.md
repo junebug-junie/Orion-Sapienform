@@ -49,12 +49,14 @@ With a bar meant to pass 5% of strangers. The live system had already grouped so
 
 "Named wrong" gives both ways of counting. The strangers here are named people hidden in turn, which the live test will not use.
 
+**One camera is much worse than the total says.** 7 of AdaFace's 9 named strangers are at the walkway, out of 38 visits there (18%). The doorbell has 1 of 64. With a tighter bar AdaFace still names more people than today's model on every camera, and no more strangers. So the design never uses one shared bar for all cameras.
+
 Four people hold 91 of the 116 visits, so these numbers are rough.
 
 ## Files changed
 
 - `docs/superpowers/specs/2026-12-23-face-teaches-body-person-learning-design.md`: the design
-- `services/orion-sql-writer/evals/face_model_trial/export.py`, `embed.py`, `open_set.py`, `README.md`: the trial
+- `services/orion-sql-writer/evals/face_model_trial/export.py`, `embed.py`, `open_set.py`, `README.md`, `results/2026-12-23.json` (counts only): the trial
 - `services/orion-sql-writer/tests/test_face_model_open_set_eval.py`: tests for the scoring
 - `docs/superpowers/pr-reports/2026-12-23-face-teaches-body-design-pr.md`: this report
 
@@ -70,7 +72,7 @@ None.
 
 ```text
 PYTHONPATH=.:services/orion-sql-writer python -m pytest -q services/orion-sql-writer/tests/test_face_model_open_set_eval.py
-13 passed
+15 passed
 ```
 
 ## Evals run
@@ -130,6 +132,15 @@ Orion's second review (6 questions):
   - Fix: both are acceptance checks of step 1. If the new face model no longer wins, step 1 stops.
 - Finding: this report left out the "Named wrong" column.
   - Fix: restored.
+
+Orion's third review (3 questions):
+
+- Finding: the scores were pooled over cameras, and the stop rule did not say which it meant.
+  - Fix: `open_set.py` counts every camera, with two new tests. That showed the walkway problem above. The stop rule is now exact.
+- Finding: the trial's face-quality number and the planned live one are measured on different pictures.
+  - Fix: the live number is defined exactly, and no quality band may come from the trial.
+- Finding: removing the people Juniper recognizes from the strangers loosens the bar.
+  - Fix: they enter the album in the same pass, and the counts before, after and with lookalikes kept in are all reported.
 
 ## Restart required
 

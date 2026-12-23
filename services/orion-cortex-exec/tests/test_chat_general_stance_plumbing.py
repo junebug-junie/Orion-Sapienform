@@ -209,6 +209,7 @@ def test_turn_contract_block_absent_when_speech_contract_falsy() -> None:
     rendered = tmpl.render(
         user_message="test",
         message_history="",
+        metadata={},  # cortex-orch's _build_context always sets it
         memory_digest="",
         orion_identity_summary=[],
         juniper_relationship_summary=[],

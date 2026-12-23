@@ -40,7 +40,7 @@ for mod in list(sys.modules):
 importlib.import_module("app.worker")
 importlib.import_module("app.recall_v2")
 importlib.import_module("app.collectors")
-importlib.import_module("app.pipeline")
+importlib.import_module("app.service")
 assert "app.storage.vector_adapter" not in sys.modules
 print("ok")
 """ % str(_REPO)

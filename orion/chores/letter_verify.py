@@ -45,7 +45,7 @@ SEND_AGAIN = timedelta(days=3)
 # A yes or an answer that Hub could not count because of how it was written. The same look, written as the task says, can
 # count, so it is offered once more. What Hub cannot see (other_machine, no_known_service) is the same the next time.
 SLIPS = frozenset({"reply_malformed", "reply_empty", "evidence_none", "evidence_no_receipt", "evidence_not_whole",
-                   "evidence_no_length", "evidence_no_table", "evidence_not_looked_up"})
+                   "evidence_no_length", "evidence_no_table", "evidence_not_looked_up", "evidence_not_stored"})
 QUERY_CAP = 300  # the harness keeps 500 characters of a command (reading_receipts): psql's own, and 5 for each ' in the query
 BEFORE_DEPLOY = ("evidence_before_deploy", "the evidence is older than the containers that run the fix")
 

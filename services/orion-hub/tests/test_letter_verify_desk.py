@@ -864,3 +864,11 @@ def test_a_piped_query_is_tried_once_more_and_the_order_says_why(world):
     assert go(world.intentions().order(order(2))).status == "submitted"
     assert "The last try could not be counted: it said fixed, but the command it named ran" in world.kicked[-1].brief.prompt
     assert verdict(world, FIXED, k=2).detail == "verified fixed: the gate holds"
+
+
+def test_a_badly_written_yes_gets_no_second_try_where_no_yes_can_count(world):
+    running(world)
+    world.touched, world.files = "", ["orion/bus/channels.yaml"]
+    assert verdict(world, "FIXED_CONFIRMED: ok").detail == "unclear: it said fixed, but no service is known to run the files it changed"
+    world.now += 7 * H
+    assert world.last()[1]["cause"] == "no_known_service" and world.status()["verify"] is None

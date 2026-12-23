@@ -98,10 +98,12 @@ orion-hub (merge, offer, order, verdict), orion-mind (offer, no, close), orion-d
 
 ```text
 services/orion-hub/tests, the whole folder (before the second fixes): 6629 passed, 344 skipped, 1 failed (below)
-services/orion-hub (letter check with a real Postgres, letter fix, orders; final code): 249 passed
+services/orion-hub (letter check with a real Postgres, letter fix, orders; final code): 262 passed
 services/orion-mind/tests, the whole folder (before the second fixes, which do not touch it): 700 passed
 orion/chores orion/curiosity orion/prime orion/temporal_self (after Orion's review, before the third): 1901 passed, 31 skipped, 1 failed (below)
-orion/chores, the read receipts and the letter dig (final code): 220 passed
+orion/chores, the read receipts and the letter dig (final code): 238 passed
+services/orion-mind/tests, the whole folder (after the merge with main): 714 passed
+orion/chores orion/prime orion/curiosity orion/temporal_self and two more files (after the merge with main): 2076 passed, 31 skipped
 ```
 
 Two failures, neither in code this changes: `test_energy_bill_routes::test_pdf_fills_fields_and_saves_nothing` fails on this machine and passed in CI for part 2; `test_finding_bet_deny_set::test_every_intention_lane_writer_is_denied` was failing before.
@@ -202,12 +204,16 @@ A subagent reviewed these fixes and the causes, and found no blocking bug. Fixed
 Orion's third review (5 questions), fixed on this branch:
 
 - Finding: one badly written answer ended the check for good, while "not deployed" got up to five tries.
-  - Fix: one more try for such an answer. What Hub cannot see stays final, because it would be the same the next time.
+  - Fix: one more try for such an answer. What Hub cannot see stays final, because it would be the same the next time, and it ends the check at once even when the answer was also badly written.
   - Evidence: `test_a_piped_query_is_tried_once_more_and_the_order_says_why`, `test_an_answer_written_wrong_gets_one_more_try_and_a_second_one_ends_it`, `test_a_slip_never_makes_a_sixth_try_or_one_past_the_fourteen_days`.
 - Finding: the task told Orion to close a belief before Hub had judged the evidence.
   - Fix: that step is gone.
   - Evidence: `test_the_order_leaves_beliefs_alone_and_says_why_the_last_try_did_not_count`.
 - Found while merging: this adds a source Prime can take on, and main now counts those as something Prime reads (`config/attention_win_test.json`). The test id stays `2026-12-d`, which holds only while `2026-12-d` is not live yet. If PR #5769 is deployed without this, this needs a new id, and that restarts the attention winner test: Juniper's call.
+
+A subagent reviewed the merge and these fixes and found no serious bug. Both small findings are fixed: no second try where no yes can count (`test_a_badly_written_yes_gets_no_second_try_where_no_yes_can_count`), and one more try when the named id is not stored, as with a typing error.
+
+Merge order: this PR into part 1's branch, then PR #5769 into main, then one deploy. In any other order the attention winner test restarts twice.
 
 ## Restart required
 

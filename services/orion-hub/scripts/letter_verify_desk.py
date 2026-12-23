@@ -540,7 +540,8 @@ class LetterVerifyDesk:
                 if since is None:
                     kind, cause = "not_deployed", "build_not_running"
                     reason = "it said fixed, but not every service this fix touches runs a build with the merge"
-                elif refusal:  # older than the containers is no answer yet, and a later try can give one
+                elif refusal and not (away and refusal[0] in lv.SLIPS):  # no wording can count where Hub cannot see
+                    # Older than the containers is no answer yet, and a later try can give one.
                     kind = "not_deployed" if refusal == lv.BEFORE_DEPLOY else "verify_unclear"
                     cause, reason = refusal[0], f"it said fixed, but {refusal[1]}"
                 elif away == [lv.SHARED]:

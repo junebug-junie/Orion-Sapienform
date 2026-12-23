@@ -15,11 +15,11 @@ import asyncio
 import json
 import logging
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Mapping, Optional
+from typing import Any, Awaitable, Callable, Mapping, Optional
 
 from orion.chores import letter_chore as lc
 from orion.chores.now_read import close_now, item_id, read_now
-from orion.chores.turn import repo_name
+from orion.chores.turn import pull_coords, repo_name
 from orion.dig.day_letter import whole_letter
 from orion.schemas.intention import INTENTION_CARRY_STEP_KEY, INTENTION_CARRY_TAG, intention_run_id
 from scripts.chore_events import clean_reason, write_letter_chore_event
@@ -66,10 +66,29 @@ def _loads(value: Any) -> Any:
     return json.loads(value) if isinstance(value, (str, bytes)) else value
 
 
+async def fetch_named_pull(url: str) -> Optional[dict[str, Any]]:
+    """GitHub's record of the pull request a reply names. None when GitHub says there is none; raises when unread."""
+    from scripts.chore_routes import _token, fetch_pull
+
+    coords, token = pull_coords(url), _token()
+    if coords is None or not token:
+        raise LetterChoreUnavailable("the pull request is unread: no GitHub token" if coords else "not a pull request link")
+    try:
+        status, body = await fetch_pull(*coords, token)
+    except Exception as exc:  # noqa: BLE001 -- timeout, DNS, reset
+        raise LetterChoreUnavailable(f"the pull request is unread: {type(exc).__name__}") from exc
+    if status == 404:
+        return None
+    if status != 200 or not isinstance(body, dict):
+        raise LetterChoreUnavailable(f"the pull request is unread: http {status}")
+    return body
+
+
 class LetterChoreDesk:
     def __init__(self, *, pool_provider: Callable[[], Any], redis_provider: Callable[[], Any], durable_runs_url: str = "",
                  clock: Optional[Callable[[], datetime]] = None, event_writer: Optional[Callable[..., bool]] = None,
-                 hashes_loader: Optional[Callable[[], set[str]]] = None, http: Any = None) -> None:
+                 hashes_loader: Optional[Callable[[], set[str]]] = None, http: Any = None,
+                 named_pull: Callable[[str], Awaitable[Optional[dict[str, Any]]]] = fetch_named_pull) -> None:
         self._pool_provider = pool_provider
         self._redis_provider = redis_provider
         self._url = durable_runs_url
@@ -77,6 +96,7 @@ class LetterChoreDesk:
         self._event_writer = event_writer
         self._hashes_loader = hashes_loader
         self._http = http
+        self._named_pull = named_pull
         self._lock = asyncio.Lock()
         # Held from reading how a letter stands to storing its end, so two answers cannot both end it.
         self._end_lock = asyncio.Lock()
@@ -247,6 +267,11 @@ class LetterChoreDesk:
         lengths = lc.part_lengths(date.fromisoformat(day), whole_letter(*letter))
         read = lc.parts_read([x for r in rows for x in (_loads(r["receipts"]) or [])], day, lengths)
         verdict = lc.judge(lc.read_reply(text, repo=repo_name()), parts=len(lengths), read=read)
+        if verdict["kind"] == "review":
+            # Unread is asked again later, never guessed: a link alone does not show that this run opened it.
+            not_ours = lc.pull_not_from_run(await self._named_pull(verdict["url"]), ordered_at=ordered_at)
+            if not_ours:
+                verdict = {"kind": "unclear", "reason": not_ours}
         if verdict.get("reason"):
             verdict["reason"] = clean_reason(verdict["reason"], hashes_loader=self._hashes_loader)[: lc.REASON_CAP]
         facts = {"concern_id": req.concern_id, "act_id": card.get("act_id"), "run_id": req.run_id,

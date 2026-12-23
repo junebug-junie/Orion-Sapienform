@@ -17,7 +17,8 @@ import re
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Mapping, Optional
 
-from orion.chores.turn import DEFAULT_REPO, denver_day, dropped_without_take_on, last_line, pull_in_repo, pull_url_at_end
+from orion.chores.turn import (DEFAULT_REPO, denver_day, dropped_without_take_on, last_line, merged_when, pull_in_repo,
+                               pull_url_at_end)
 from orion.dig.day_letter import part_lengths
 from orion.prime.state import CONCERN_TEXT_CAP, PrimeConcernV1
 
@@ -34,6 +35,8 @@ KEEP_DAYS = 30
 CARRY_FORWARD_CAP = 4000
 REASON_CAP = 300
 NOW_ITEMS = 3
+# The GitHub user Orion's turns push and open pull requests as (orion/fcc/claude_spawn.py).
+ORION_GITHUB_LOGIN = "orion-sapienform"
 
 VERDICTS = ("offered", "refused", "taken", "review", "nothing_to_fix", "blocked", "unclear", "never_ran")
 # An answer Hub did not store is sent again this many days after the letter may no longer be offered. A letter offered on
@@ -284,7 +287,7 @@ def carry_instructions(day: str, *, why: str, repo: str, run_id: str, note_md: s
         "brief (.agents/wiki/pull-request-brief.md) and a report file. If the work is partial, open it as a draft.\n"
         "- Never merge. Juniper merges.\n\n"
         "The last line of your reply is exactly one of:\n"
-        f"https://github.com/{repo}/pull/<number>\n"
+        f"https://github.com/{repo}/pull/<number>  (one you opened in this run; Hub checks that)\n"
         "NOTHING_TO_FIX: <reason>\n"
         "BLOCKED: <reason>"
     )
@@ -348,6 +351,23 @@ def read_reply(text: str, *, repo: str = DEFAULT_REPO) -> dict[str, Any]:
     return {"kind": "unclear", "reason": "the reply did not end with a pull request in this repo, NOTHING_TO_FIX or BLOCKED"}
 
 
+def pull_not_from_run(pull: Optional[Mapping[str, Any]], *, ordered_at: Optional[datetime]) -> Optional[str]:
+    """Why GitHub's record of the pull request a reply names is not this run's work. None when it is.
+
+    ``pull`` None means GitHub has no such pull request. Whether the change is a good answer to the letter is for the
+    review on the pull request; this only stops a link to somebody else's, or to an older one, counting as a fix.
+    """
+    if pull is None:
+        return "GitHub has no pull request at the link the reply ended with"
+    user = pull.get("user")
+    if not isinstance(user, Mapping) or user.get("login") != ORION_GITHUB_LOGIN:
+        return "the pull request the reply ended with was not opened by Orion"
+    opened = merged_when(str(pull.get("created_at") or ""))
+    if opened is None or ordered_at is None or opened < ordered_at:
+        return "the pull request the reply ended with was not opened during this run"
+    return None
+
+
 def judge(reply: Mapping[str, Any], *, parts: int, read: list[int]) -> dict[str, Any]:
     """The verdict. "Nothing to fix" is a claim about the whole letter, so it needs every part received whole."""
     if reply.get("kind") == "nothing_to_fix" and (parts < 1 or len(read) < parts):
@@ -389,10 +409,10 @@ def never_ran_reason(events: Iterable[Mapping[str, Any]]) -> Optional[str]:
 
 
 __all__ = [
-    "CARRY_FORWARD_CAP", "CHECK_SEC", "DELIVERED", "EVENT_PREFIX", "HORIZON_SEC", "NOW_ITEMS", "PREFIX", "PROGRESS_KEY",
+    "CARRY_FORWARD_CAP", "CHECK_SEC", "DELIVERED", "EVENT_PREFIX", "HORIZON_SEC", "NOW_ITEMS", "ORION_GITHUB_LOGIN", "PREFIX", "PROGRESS_KEY",
     "ROUTE", "SOURCE", "SUBJECT_REF", "TIMEOUT_SEC", "VERDICTS", "card_of", "carry_instructions", "cited",
     "close_from_detail", "concern_for", "concern_id_for", "decide", "delivery_detail", "dig_command", "dump_progress",
     "empty_progress", "event_id", "event_ref", "in_offer_window", "judge", "label", "letter_day", "letter_is_open",
     "never_ran_reason", "note", "now_block", "offer_window", "part_lengths", "parts_read", "payload", "placed",
-    "progress_from_raw", "read_reply", "refusal_from_answer", "unstored_offer", "worth_storing",
+    "progress_from_raw", "pull_not_from_run", "read_reply", "refusal_from_answer", "unstored_offer", "worth_storing",
 ]

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock
 
@@ -955,3 +956,49 @@ def test_result_chars_is_left_out_when_the_turn_did_not_receive_the_output(how):
 def test_result_chars_is_left_out_when_the_output_may_not_be_the_digs_own(command):
     rows = _internal_rows(command, body="x" * 5000)
     assert rows and all(r.result_chars is None and "result_chars" not in r.model_dump(mode="json") for r in rows)
+
+
+# --- a sub-agent's reads are not the turn's own ---
+
+SUB_AGENT_STEPS = Path(__file__).parent / "fixtures" / "sub_agent_real_steps_2026-12-23.jsonl"
+
+
+def _real_sub_agent_steps(*, marked: bool = True):
+    """Claude Code 2.1.357's own stream (captured 2026-12-23, the version the governor runs): the turn starts a
+    sub-agent, then each runs one Bash command. Only the two commands are swapped for a part of a letter."""
+    part = {"echo own-ran": 1, "echo sub-agent-ran": 2}
+    for line in SUB_AGENT_STEPS.read_text().splitlines():
+        raw = json.loads(line)
+        for block in raw["message"]["content"]:
+            command = (block.get("input") or {}).get("command")
+            if command:
+                block["input"]["command"] = f"python -P -m orion.dig day-letter 2026-12-19 {part[command]}"
+        if not marked:
+            raw.pop("parent_tool_use_id")
+        yield {"type": raw["type"], "raw": raw}
+
+
+def _received(steps):
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    for step in steps:
+        tracker.observe(step)
+    return {row.url.split()[-1]: row.result_chars for row in tracker.source_fetches()}
+
+
+def test_a_real_sub_agents_call_is_marked_and_does_not_count_as_the_turns_own():
+    steps = list(_real_sub_agent_steps())
+    assert [bool(s["raw"]["parent_tool_use_id"]) for s in steps] == [False] * 4 + [True] * 4
+    assert _received(steps)["2"] is None
+
+
+def test_without_claude_codes_mark_no_call_after_a_sub_agent_starts_counts():
+    """If Claude Code stops marking a sub-agent's messages, its reads must not turn into the turn's own."""
+    assert _received(_real_sub_agent_steps(marked=False)) == {"1": None, "2": None}
+
+
+def test_the_turns_own_reads_count_before_a_sub_agent_and_again_once_the_mark_is_seen():
+    dig = "python -P -m orion.dig day-letter 2026-12-19 "
+    before = [_bash_use("b", dig + "3"), _tool_result("b", "before")]
+    after = [_bash_use("a", dig + "4"), _tool_result("a", "after")]
+    got = _received([*before, *_real_sub_agent_steps(), *after])
+    assert (got["3"], got["2"], got["4"]) == (len("before"), None, len("after"))

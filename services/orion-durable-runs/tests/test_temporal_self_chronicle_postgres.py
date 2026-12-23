@@ -129,6 +129,25 @@ def test_source_sql_reads_exactly_what_the_adapters_read():
     with_db(scenario_fn)
 
 
+def test_a_concern_raised_in_chat_is_stored_with_its_words():
+    """Issue #5705: the query left ``description`` out, so every stored concern had an empty name."""
+    async def scenario_fn(pool):
+        w = World(T0)
+        w.add("attention_loop_raised", {"trace_id": "tr-1", "loop_id": "open-loop-x", "scope": "chat", "correlation_id": "turn-1",
+                                        "created_at": T0 + timedelta(minutes=2), "description": "whether the ferry runs on Sunday",
+                                        "chat_turn": True})
+        w.add("attention_loop_raised", {"trace_id": "tr-2", "loop_id": "open-loop-y", "scope": "chat", "correlation_id": "turn-1",
+                                        "created_at": T0 + timedelta(minutes=3), "description": "fan speed",
+                                        "target_type": "concept", "chat_turn": True})
+        await run_pg(pool, w, T0 + timedelta(hours=1))
+        async with pool.connection() as conn:
+            rows = await (await conn.execute("SELECT arc_json FROM temporal_self_arc WHERE kind = 'concern'")).fetchall()
+        assert {a["subject_ref"]: a["subject_label"] for a in (canon(r["arc_json"]) for r in rows)} == {
+            "open-loop-x": "whether the ferry runs on Sunday", "open-loop-y": ""}
+
+    with_db(scenario_fn)
+
+
 def test_presence_transitions_read_from_the_s1_table_and_fold_into_company_arcs():
     async def scenario_fn(pool):
         w = scenario()

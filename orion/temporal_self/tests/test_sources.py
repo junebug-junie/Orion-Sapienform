@@ -39,6 +39,15 @@ def test_concern_raise_requires_a_real_chat_turn():
     e = S.attention_loop_raised({**row, "chat_turn": True})
     assert e.subject_ref == "l" and e.privacy_class == "juniper_chat"
     assert S.attention_loop_raised({**row, "chat_turn": True, "scope": "reverie"}) is None
+    assert e.label == "her words"
+
+
+@pytest.mark.parametrize("target_type,in_prompt,label", [
+    ("activity", False, "fan speed"), ("concept", True, "fan speed"), ("concept", False, ""), ("anomaly", None, "")])
+def test_a_loop_from_orions_insides_is_not_named_as_her_words(target_type, in_prompt, label):
+    e = S.attention_loop_raised({"trace_id": "t", "loop_id": "l", "scope": "chat", "created_at": T, "chat_turn": True,
+                                 "description": "fan speed", "target_type": target_type, "words_in_prompt": in_prompt})
+    assert e.label == label and e.subject_ref == "l"
 
 
 def test_chat_turn_copies_no_text():

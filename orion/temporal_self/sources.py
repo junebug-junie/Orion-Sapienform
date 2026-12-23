@@ -418,6 +418,10 @@ def attention_row(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
     )
 
 
+# The types orion/substrate/attention gives loops from the concept store and the broadcast, besides the chat's own.
+INTERNAL_LOOP_TYPES = frozenset({"concept", "relation", "anomaly"})
+
+
 def attention_loop_raised(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """attention_salience_trace, scope='chat', and only when its correlation_id resolves to a
     real chat turn (``row['chat_turn']``: the driver's EXISTS against chat_history_log).
@@ -426,13 +430,18 @@ def attention_loop_raised(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEv
     across all 24 hours, and only 6 resolved to a chat turn. The rest are the scorer
     re-emitting on its own cadence; counting them would make concern dwell measure the
     scorer, not Juniper raising the loop. Subject: loop_id. The label is cut from
-    Juniper's turn text, so it is marked juniper_chat (outward boundary only)."""
+    Juniper's turn text, so it is marked juniper_chat (outward boundary only).
+
+    A chat turn can also select a loop from Orion's own insides: one sensor name from their concept store was 1,061 of
+    about 1,190 chat raises in 60 days (2026-12-23). The trace does not say where a loop came from, so a type those
+    detectors use keeps its words only when Juniper's message holds them; otherwise it stays an id."""
     if row.get("scope") != "chat" or not row.get("loop_id") or not row.get("chat_turn"):
         return None
+    hers = row.get("target_type") not in INTERNAL_LOOP_TYPES or row.get("words_in_prompt")
     return _event(
         kind="attention_loop_raised", table="attention_salience_trace", ref=row.get("trace_id"),
         at=row.get("created_at"), tz_name=tz_name, subject_ref=str(row["loop_id"]),
-        correlation_id=row.get("correlation_id") or None, label=clip(row.get("description")),
+        correlation_id=row.get("correlation_id") or None, label=clip(row.get("description")) if hers else "",
         privacy_class="juniper_chat",
     )
 

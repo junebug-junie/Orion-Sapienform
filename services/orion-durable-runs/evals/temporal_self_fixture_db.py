@@ -213,7 +213,7 @@ def table_rows(rows: dict[str, list[dict]]) -> dict[str, list[dict]]:
     for r in rows.get("attention_row", []):
         out["substrate_attention_schema"].append(dict(r, created_at=r.get("generated_at")))
     for r in rows.get("attention_loop_raised", []):
-        out["attention_salience_trace"].append({k: r.get(k) for k in ("trace_id", "loop_id", "scope", "correlation_id", "created_at")})
+        out["attention_salience_trace"].append({k: r.get(k) for k in ("trace_id", "loop_id", "scope", "correlation_id", "created_at", "description", "target_type")})
         if r.get("chat_turn") and r.get("correlation_id") not in chat_corr:
             chat_corr.add(r.get("correlation_id"))
             out["chat_history_log"].append({"id": f"fixture-stub-{r['trace_id']}", "correlation_id": r["correlation_id"],

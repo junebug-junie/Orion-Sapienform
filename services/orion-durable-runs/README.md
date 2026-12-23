@@ -49,6 +49,12 @@ Since issue #5219 the sweep (every `DURABLE_RUNS_RESUME_SWEEP_SEC`) lists only e
 checkpoint id in SQL, and reads a checkpoint only when that id moved since the last sweep. The full listing
 froze the whole service for about 19 s each time.
 
+After a deploy, read two `durable_run_sweep_window` lines: `took_s` (90 to 144 before issue #5219), `list_ms` (the
+id query on the live table), `threads`, and `moved` (checkpoints read). `moved` stays above 0 while `temporal_self`
+writes; at 0 for an hour the sweep's memory is wrong. To see the query's plan, run `EXPLAIN (ANALYZE, BUFFERS)` on
+`NEWEST_CHECKPOINTS_SQL` as a role that may read `checkpoints` (`orion_durable_runs`; `orion_readonly` may not).
+`GET /runs/unfinished` lists only what this sweep drives, not admitted runs, and answers 503 when it cannot say.
+
 `app/checkpoint_prune.py` keeps, per `(thread_id, checkpoint_ns)`: the newest checkpoint, its
 pending writes, and the blob each channel's newest version points at. It deletes older checkpoints,
 their writes, and superseded channel versions. Nothing at or above the newest is touched, so a
@@ -748,8 +754,9 @@ Contract: `orion/schemas/orion_day.py`. Graph (`app/orion_day_graph.py`):
   `threads` (at most 5), which Prime reads to open concerns.
 - Deploy order: orion-hub, then orion-durable-runs, then orion-mind (cortex-exec any time after
   durable-runs: nothing calls the retired verbs). An in-flight run checkpointed at the old
-  `write_note` / `write_carry_forward` nodes cannot resume on this graph: check `GET /runs/unfinished`
-  for `orion_day.letter` first.
+  `write_note` / `write_carry_forward` nodes cannot resume on this graph: check first that no letter is running. `GET /runs/unfinished`
+  never lists a letter (it is an admitted run); this does, and `orion_readonly` may run it: `SELECT run_id FROM
+  durable_admission_runs WHERE terminal IS NULL AND run_id LIKE 'orion-day-%'`.
 
 `DurableRunner` can drive more than one compiled graph, keyed by
 `DurableRunRequestV1.workflow`. Today only `"curiosity.investigate"` is registered --

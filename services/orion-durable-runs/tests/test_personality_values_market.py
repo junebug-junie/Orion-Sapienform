@@ -332,6 +332,7 @@ def test_a_refresh_at_live_size_does_not_freeze_the_event_loop():
 
     worst, snap = asyncio.run(longest_stall())
     assert snap.shown_options == 5600 and snap.guard_embed_failed == 0 and snap.shown_matched > 0
+    assert snap.match_checked == 20 and snap.match_differs == 0 and snap.match_ms > 0
     assert worst < 2.0, f"the refresh held the event loop for {worst:.1f} s"
 
 

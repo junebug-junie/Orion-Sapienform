@@ -235,11 +235,13 @@ def sweep_window(before: dict | None, after: dict | None, took_s: float,
 
 # Each thread's newest checkpoint, ids only. The saver's own `alist(None)` returns EVERY checkpoint of every
 # thread with its blobs and writes, and decodes them on the event loop: live 2026-12-22, 125k rows, a 19 s
-# freeze of the whole service every ~4 min (issue #5219). Same order as `alist`: highest checkpoint_id wins.
+# freeze of the whole service every ~4 min (issue #5219). Grouped in the primary key's own order, so Postgres
+# walks that index once and sorts nothing. A thread with more than one namespace gets one row for each; the
+# highest checkpoint_id wins, as in `alist`.
 NEWEST_CHECKPOINTS_SQL = """
-SELECT DISTINCT ON (thread_id) thread_id, checkpoint_ns, checkpoint_id
+SELECT thread_id, checkpoint_ns, max(checkpoint_id) AS checkpoint_id
   FROM checkpoints
- ORDER BY thread_id, checkpoint_id DESC
+ GROUP BY thread_id, checkpoint_ns
 """
 
 
@@ -318,6 +320,11 @@ class DurableRunner:
         # and app/checkpoint_prune.py only deletes. Code that UPDATEs a checkpoint in place would break the sweep.
         self._sweep_heads: dict[str, _SweepHead] = {}
         self._sweep_lock = asyncio.Lock()
+        # What the last listing saw, for durable_run_sweep_window: `moved` is checkpoints read, `finished_cached`
+        # and `not_ours` are threads skipped from memory. `moved` at 0 for long while runs are being written means
+        # the memory is wrong, not that all is quiet (Orion, PR #5757 r2 Q5). Empty: the listing failed.
+        self._sweep_stats: dict[str, int] = {}
+        self.last_sweep: dict[str, int] = {}
         self._active: dict[str, asyncio.Task[None]] = {}
         # thread_id -> node the resume picked up at; consumed by the first
         # state event after a resume so `resumed_from_node` is stamped once.
@@ -1057,9 +1064,14 @@ class DurableRunner:
         if pool is not None:
             async with pool.connection() as conn:
                 rows = await (await conn.execute(NEWEST_CHECKPOINTS_SQL)).fetchall()
-            return {str(r["thread_id"]): (str(r["checkpoint_ns"]), str(r["checkpoint_id"])) for r in rows}
+            newest: dict[str, tuple[str, str]] = {}
+            for r in rows:
+                thread_id, ns, checkpoint_id = str(r["thread_id"]), str(r["checkpoint_ns"]), str(r["checkpoint_id"])
+                if thread_id not in newest or checkpoint_id > newest[thread_id][1]:
+                    newest[thread_id] = (ns, checkpoint_id)
+            return newest
         # A saver with no database (LangGraph's in-memory one): its listing is newest first.
-        newest: dict[str, tuple[str, str]] = {}
+        newest = {}
         async for cp in saver.alist(None):
             cfg = (cp.config or {}).get("configurable") or {}
             thread_id = str(cfg.get("thread_id") or "")
@@ -1082,7 +1094,11 @@ class DurableRunner:
         # asyncio.Lock, and a saver call made inside an open `alist` deadlocked the runner at boot (live,
         # 2026-09-07 01:16Z). The listing and the checkpoint reads use the sweep's own saver (see __init__);
         # `aget_state` is the graph's own call on the shared saver, one short read at a time.
+        stats = self._sweep_stats = {"threads": 0, "moved": 0, "finished_cached": 0, "not_ours": 0, "unfinished": 0}
+        started = time.monotonic()
         newest = await self._newest_checkpoints()
+        stats["list_ms"] = round((time.monotonic() - started) * 1000)
+        stats["threads"] = len(newest)
         for gone in self._sweep_heads.keys() - newest.keys():   # pruned since the last call
             self._sweep_heads.pop(gone, None)
         out: list[tuple[str, str, datetime | None, str]] = []
@@ -1094,7 +1110,12 @@ class DurableRunner:
                 if cp is None:
                     continue   # pruned between the listing and this read
                 head = self._sweep_heads[thread_id] = _read_head(ns, checkpoint_id, cp.checkpoint or {})
-            if not head.workflow or head.finished:
+                stats["moved"] += 1
+            if not head.workflow:
+                stats["not_ours"] += 1
+                continue
+            if head.finished:
+                stats["finished_cached"] += 1
                 continue
             spec = self._spec_for(head.workflow)
             if spec is None:
@@ -1103,18 +1124,24 @@ class DurableRunner:
                 continue
             snap = await spec.graph.aget_state(self._config(thread_id))
             if not snap or not snap.next:
-                # Kept against the LISTED id: if the thread moved meanwhile, its new id is read next time.
+                # Kept against the LISTED id: if the thread moved meanwhile, its new id is read next time. Pending
+                # writes that land on this same id later cannot bring a next node back: LangGraph works out the next
+                # nodes from the checkpoint alone, and a write only takes its own node off that list.
                 head.finished = True
                 continue
             if snap.values.get("admission"):
                 continue  # admission runtime owns these graph interrupts
             out.append((thread_id, str(snap.next[0]), head.ts, head.workflow))
+        stats["unfinished"] = len(out)
         return out
 
     async def resume_unfinished(self) -> dict[str, int]:
         counts = {"resumed": 0, "abandoned": 0, "active": 0}
         now = datetime.now(timezone.utc)
-        for thread_id, next_node, ts, workflow in await self.unfinished_threads():
+        self.last_sweep = {}
+        threads = await self.unfinished_threads()
+        self.last_sweep = dict(self._sweep_stats)   # this sweep's own; a later GET /runs/unfinished starts new ones
+        for thread_id, next_node, ts, workflow in threads:
             if thread_id in self._active:
                 counts["active"] += 1
                 continue
@@ -1170,8 +1197,8 @@ class DurableRunner:
             except Exception:  # noqa: BLE001
                 logger.exception("durable_run_sweep_failed")
             after = self._pool_snapshot()
-            logger.info("durable_run_sweep_window %s", sweep_window(before, after, time.monotonic() - started,
-                                                                    previous_end))
+            logger.info("durable_run_sweep_window %s", {
+                **sweep_window(before, after, time.monotonic() - started, previous_end), **self.last_sweep})
             previous_end = after
 
     def _pool_snapshot(self) -> dict | None:

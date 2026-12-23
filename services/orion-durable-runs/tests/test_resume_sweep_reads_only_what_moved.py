@@ -70,9 +70,12 @@ async def _check_sweeps(runner, reads, world) -> None:
     reads.clear()
     assert await runner.unfinished_threads() == first      # still reported from what is remembered
     assert reads == []                                     # and nothing that stood still is read again
+    seen = {k: v for k, v in runner._sweep_stats.items() if k != "list_ms"}
+    assert seen == {"threads": 2, "moved": 0, "finished_cached": 1, "not_ours": 0, "unfinished": 1}
 
     counts = await runner.resume_unfinished()
     await asyncio.gather(*runner._active.values(), return_exceptions=True)
+    assert runner.last_sweep["unfinished"] == 1 and runner.last_sweep["list_ms"] >= 0
     assert counts["resumed"] == 1 and world.calls.count("turn:1") == 2   # one turn per run, none re-issued
     reads.clear()
     assert await runner.unfinished_threads() == []         # it moved to its end, and the sweep saw that
@@ -120,6 +123,28 @@ def test_finished_belongs_to_the_checkpoint_not_the_thread(monkeypatch) -> None:
         assert a == b and [t for t, *_ in a] == ["run-stuck"]
         # Two callers at once: one checkpoint read for the move, then one aget_state each.
         assert len(reads) == 3
+
+    asyncio.run(scenario())
+
+
+def test_late_writes_on_a_finished_checkpoint_do_not_bring_it_back(monkeypatch) -> None:
+    """Orion, PR #5757 r2 Q1: `aput_writes` adds to an id that already exists, so the sweep never re-reads it. That is
+    safe because such a write cannot give the thread a next node: a fresh read of the graph says the same."""
+    async def scenario():
+        saver, world = InMemorySaver(), _World()
+        runner = _runner(monkeypatch, saver, world)
+        await _run(runner, "run-done")
+        assert await runner.unfinished_threads() == []
+        (ns, checkpoint_id), = (await runner._newest_checkpoints()).values()
+        cfg = {"configurable": {"thread_id": "run-done", "checkpoint_ns": ns, "checkpoint_id": checkpoint_id}}
+        spec = runner._spec_for("curiosity.investigate")
+        # A late worker's node writes, and writes under LangGraph's own "no task" id (what a Command leaves).
+        for task_id in ("late-worker", "00000000-0000-0000-0000-000000000000"):
+            await saver.aput_writes(cfg, [("status", "running"), (f"branch:to:{spec.nodes[0]}", None)], task_id)
+        assert (await runner._newest_checkpoints())["run-done"][1] == checkpoint_id
+        assert len((await saver.aget_tuple(cfg)).pending_writes) >= 4
+        assert (await spec.graph.aget_state(runner._config("run-done"))).next == ()     # nothing remembered here
+        assert await runner.unfinished_threads() == []
 
     asyncio.run(scenario())
 

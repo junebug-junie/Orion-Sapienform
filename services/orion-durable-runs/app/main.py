@@ -883,7 +883,7 @@ async def lifespan(app: FastAPI):
         if _settings.resume_on_boot:
             try:
                 counts = await runner.resume_unfinished()
-                logger.info("durable_runs_resume_on_boot %s", counts)
+                logger.info("durable_runs_resume_on_boot %s sweep=%s", counts, runner.last_sweep)
             except Exception:  # noqa: BLE001
                 logger.exception("durable_runs_resume_on_boot_failed")
         _stop.clear()
@@ -2486,11 +2486,22 @@ async def personality_arms(days: int = PERSONALITY_ARM_WINDOW_DAYS):
     return {"days": days, **body}
 
 
+# Longest a caller waits for GET /runs/unfinished. Only a cold first read (the boot sweep failed or is switched off)
+# takes longer; what it has read is kept, so asking again gets further.
+UNFINISHED_WAIT_SEC = 10.0
+
+
 @app.get("/runs/unfinished")
 async def unfinished() -> dict[str, Any]:
+    """Unfinished threads the resume sweep drives. NOT admitted runs (letters, readings, admitted curiosity runs):
+    those are in ``durable_admission_runs``. An error here means "cannot say", never "nothing is running"."""
     if runner is None:
-        return {"threads": []}
-    threads = await runner.unfinished_threads()
+        raise HTTPException(503, "the runner is not started: this does not say whether anything is unfinished")
+    try:
+        threads = await asyncio.wait_for(runner.unfinished_threads(), UNFINISHED_WAIT_SEC)
+    except asyncio.TimeoutError:
+        raise HTTPException(503, "still reading checkpoints: this does not say whether anything is unfinished; "
+                                 "try again") from None
     return {
         "threads": [
             {"thread_id": t, "next_node": n, "checkpoint_ts": ts.isoformat() if ts else None, "workflow": w}

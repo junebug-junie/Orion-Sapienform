@@ -22,11 +22,12 @@ No broader arc found. Searched `docs/superpowers/specs/` for the resume sweep an
 
 Orion's long tasks, GPU requests and status pages should stop pausing together for 8 to 19 seconds. Not verified on the running system: this is not deployed.
 
-`GET /runs/unfinished` now answers during a sweep instead of returning an error (503).
+`GET /runs/unfinished` now answers during a sweep. Before, it was refused nearly always: 40 of 40 tries over 13 minutes on 2026-12-23. It still answers 503 when it cannot say: a wait over 10 s, or a runner that did not start. It lists only runs the sweep drives. A daily letter is not one of them, before or after this change.
 
 ## What this does not do
 
 - It does not explain the shorter pauses of 1.2 to 2.9 seconds also seen in the live measurement. They may share a cause with the long ones, or not.
+- It does not fix a run lost when the service dies between saving a step's results and its next checkpoint (issue #5801). The old sweep has the same gap.
 - It does not shorten any caller's or service's time limit.
 - It does not change which tasks are resumed, or what the personality guard decides.
 
@@ -36,7 +37,9 @@ Orion's long tasks, GPU requests and status pages should stop pausing together f
 - What a sweep learned is kept in memory per checkpoint id. A restart starts it empty.
 - One sweep runs at a time. A second caller waits and reuses what the first one read.
 - The personality guard compares all shown options with all tendencies in one matrix product (`match_uncapped`) instead of a Python loop.
-- The 503 on `GET /runs/unfinished` and its `sweep_listing` flag are gone.
+- `GET /runs/unfinished` waits up to 10 s instead of refusing during a sweep. The `sweep_listing` flag is gone.
+- `durable_run_sweep_window` also logs `threads`, `moved`, `finished_cached`, `not_ours`, `unfinished` and `list_ms`.
+- `personality_values_refresh` also logs `match_ms`, and `match_differs` for the newest 20 options matched a second time the old way.
 
 ## Outcome moved
 
@@ -58,6 +61,8 @@ A harder table, asked for by Orion: 14,281 tasks and 125k checkpoints, with 1,45
 
 The newest-id query named the same checkpoint as the old listing for all 14,281 tasks. It took 0.29 s, from the primary key index alone.
 
+After Orion's round 2 the query groups in the index's own order and sorts nothing: 0.13 s in Postgres. The same test on a busier machine: first sweep 43.6 s (longest stall 0.42 s), later sweeps 0.4 to 0.5 s (longest stall 0.09 s). The old listing took 63.7 s in that run.
+
 ## Current architecture
 
 Every 120 s `DurableRunner.unfinished_threads` listed every checkpoint of every thread with its blobs and writes, decoded them on the event loop, and kept the newest per thread. `PersonalityValues._guard` scored about 5,600 options against 18 tendencies in Python on the same loop.
@@ -76,7 +81,7 @@ Every 120 s `DurableRunner.unfinished_threads` listed every checkpoint of every 
 
 ## Schema / bus / API changes
 
-- Removed: the 503 answer of `GET /runs/unfinished` during a sweep. No caller in the repo depended on it.
+- Behavior changed: `GET /runs/unfinished` answers during a sweep; 503 after a 10 s wait, and 503 instead of an empty list when the runner is not started. No code in the repo calls it.
 - No schema, bus channel or table change.
 
 ## Env/config changes
@@ -86,7 +91,7 @@ None.
 ## Tests run
 
 ```text
-services/orion-durable-runs: pytest tests, with a throwaway Postgres 15 -> 1850 passed, 3 skipped
+services/orion-durable-runs: pytest tests, with a throwaway Postgres 15 -> 1852 passed, 3 skipped
 On the old code the tests for the sweep and for the freeze fail; the guard test fails on an 8.9 s stall.
 Three deliberate breaks of the new code (wrong saver, "finished" kept per thread, no lock) each fail a test.
 ```
@@ -134,7 +139,7 @@ ORION_DEPLOY_ASK="rebuild and restart orion-durable-runs for issue #5219" bash s
 
 - Severity: medium
 - Concern: the newest-id query has not run on the live table, because the read-only login cannot see it. On two synthetic copies it took 0.29 and 0.36 s.
-- Mitigation: `durable_run_sweep_window took_s` shows it on the first sweeps. It was 92 to 141 s before.
+- Mitigation: `list_ms` and `took_s` on `durable_run_sweep_window` show it on the first sweeps. It was 92 to 141 s before.
 - Severity: low
 - Concern: the first sweep after a restart reads one checkpoint for each of about 14k tasks, and the service waits for it before it answers.
 - Mitigation: the old code waited too, about 78 s on the last live start. The synthetic first sweep was more than three times faster.

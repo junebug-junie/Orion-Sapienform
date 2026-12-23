@@ -113,6 +113,36 @@ def test_on_one_shared_saver_the_same_read_waits_for_the_sweep(monkeypatch) -> N
     asyncio.run(scenario())
 
 
+def test_runs_unfinished_says_it_cannot_say_instead_of_waiting_or_answering_empty(monkeypatch) -> None:
+    """Orion, PR #5757 r2 Q4: that read decides whether a restart is safe. A cold sweep that outlasts the limit, or a
+    runner that never started, is a 503, never an empty list."""
+    from fastapi import HTTPException
+
+    import app.main as main_mod
+
+    async def scenario():
+        main = _LockedSaver()
+        await _seed(main, ["run-a"])
+        gate = asyncio.Event()
+        runner = _runner(monkeypatch, main, _LockedSaver(storage_from=main, gate=gate))
+        monkeypatch.setattr(main_mod, "runner", runner)
+        monkeypatch.setattr(main_mod, "UNFINISHED_WAIT_SEC", 0.05)
+        sweep = asyncio.create_task(runner.unfinished_threads())
+        await asyncio.sleep(0)
+        with pytest.raises(HTTPException) as err:
+            await main_mod.unfinished()
+        assert err.value.status_code == 503 and not sweep.done()      # the sweep itself goes on
+        gate.set()
+        await asyncio.wait_for(sweep, timeout=5.0)
+        assert await main_mod.unfinished() == {"threads": []}
+        monkeypatch.setattr(main_mod, "runner", None)
+        with pytest.raises(HTTPException) as err:
+            await main_mod.unfinished()
+        assert err.value.status_code == 503
+
+    asyncio.run(scenario())
+
+
 def test_health_carries_this_process_boot() -> None:
     """Orion, PR #4268 r3 Q2: /health names the process boot, so Hub can log restart-or-not on each durable_back."""
     import app.main as main_mod

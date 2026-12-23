@@ -1,0 +1,81 @@
+const test = require('node:test');
+const assert = require('node:assert');
+
+const { createTurnTracker } = require('./turn-tracker.js');
+
+function tracker() {
+  const clock = { t: 1000 };
+  return { clock, turns: createTurnTracker({ now: () => clock.t }) };
+}
+
+test('two turns keep their own start, name and end', () => {
+  const { clock, turns } = tracker();
+  const chat = turns.start();
+  clock.t = 4000;
+  const deep = turns.start();
+  assert.notStrictEqual(chat.id, deep.id);
+  turns.name({ clientTurnId: deep.id, correlationId: 'corr-deep' });
+  turns.name({ clientTurnId: chat.id, correlationId: 'corr-chat' });
+  clock.t = 9000;
+  turns.finish(turns.find({ clientTurnId: chat.id }));
+  clock.t = 60000;
+  assert.strictEqual(turns.elapsedMs(chat), 8000);
+  assert.strictEqual(turns.elapsedMs(deep), 56000);
+  assert.deepStrictEqual(turns.running().map((t) => t.correlationId), ['corr-deep']);
+});
+
+test('a finished turn is found by neither id and cannot finish twice', () => {
+  const { turns } = tracker();
+  const turn = turns.start();
+  turns.name({ clientTurnId: turn.id, correlationId: 'c1' });
+  assert.strictEqual(turns.finish(turn), turn);
+  assert.strictEqual(turns.finish(turn), null);
+  assert.strictEqual(turns.find({ clientTurnId: turn.id }), null);
+  assert.strictEqual(turns.find({ correlationId: 'c1' }), null);
+});
+
+test('a step frame names the only unnamed turn', () => {
+  const { turns } = tracker();
+  const turn = turns.start();
+  assert.strictEqual(turns.name({ correlationId: 'c1' }), turn);
+  // The next step of the same turn finds it again instead of renaming another.
+  const later = turns.start();
+  assert.strictEqual(turns.name({ correlationId: 'c1' }), turn);
+  assert.strictEqual(later.correlationId, null);
+});
+
+test('a step frame with two unnamed turns names neither', () => {
+  const { turns } = tracker();
+  const a = turns.start();
+  const b = turns.start();
+  assert.strictEqual(turns.name({ correlationId: 'c1' }), null);
+  assert.deepStrictEqual([a.correlationId, b.correlationId], [null, null]);
+});
+
+test('a name for a message this page did not send touches nothing', () => {
+  const { turns } = tracker();
+  const mine = turns.start();
+  assert.strictEqual(turns.name({ clientTurnId: 'someone-else', correlationId: 'c9' }), null);
+  assert.strictEqual(mine.correlationId, null);
+});
+
+test('an http turn is never named by a socket frame and is not a socket turn', () => {
+  const { turns } = tracker();
+  const http = turns.start({ owner: 'http' });
+  assert.strictEqual(turns.name({ correlationId: 'c1' }), null);
+  assert.deepStrictEqual(turns.running('ws'), []);
+  assert.deepStrictEqual(turns.running(), [http]);
+});
+
+test('the top Cockpit opens the newest turn that has a name', () => {
+  const { turns } = tracker();
+  assert.strictEqual(turns.newestNamed(), null);
+  const a = turns.start();
+  const b = turns.start();
+  turns.start();
+  turns.name({ clientTurnId: a.id, correlationId: 'ca' });
+  turns.name({ clientTurnId: b.id, correlationId: 'cb' });
+  assert.strictEqual(turns.newestNamed(), b);
+  turns.finish(b);
+  assert.strictEqual(turns.newestNamed(), a);
+});

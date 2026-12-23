@@ -1,118 +1,132 @@
-"""General 'stop chat' command: a per-connection active-turn registry in
-websocket_handler.py, and the /api/chat/turn/cancel endpoint that uses it.
-
-The WS receive loop blocks awaiting the in-flight turn between
-websocket.receive_text() calls, so a same-connection "stop" message would sit
-unread until the turn already finished. This registry is the side channel that
-lets an HTTP request find and cancel a connection's in-flight turn instead.
+"""Stop: the per-connection registry of running turns in websocket_handler.py, and the
+/api/chat/turn/cancel endpoint that uses it.
 
 Keyed by connection_id, not session_id: session_id is persisted client-side in
 localStorage and shared across every browser tab on the same origin, so keying
-on it would let a stop click in one tab cancel another tab's turn. Each
-registry entry is the connection's own `active_turn` dict, registered once by
-reference — mutating it in place (as the WS loop already does) is
-automatically visible to a lookup, with no separate register/clear calls to
-keep in sync.
+on it would let a stop click in one tab cancel another tab's turn. Each entry is
+the connection's ConnectionLanes (scripts/turn_lanes.py). Stop with an id ends
+that one turn; without an id it ends all of them, because a page from before
+lanes cannot say which. test_turn_lanes.py drives the same thing through a socket.
 """
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import pytest
 
 
-@pytest.mark.asyncio
-async def test_cancel_active_turn_for_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def stop(monkeypatch: pytest.MonkeyPatch):
+    """Registers "conn-1" with one running turn per given lane; returns (stop function, cancelled list, closed frames)."""
     import scripts.websocket_handler as wh
+    from scripts.turn_lanes import ConnectionLanes
 
     cancelled: list[tuple[str, str, str]] = []
+    closed: list[dict] = []
+    ends: dict[str, asyncio.Event] = {}
 
     async def fake_cancel(*, bus: Any, correlation_id: str, kind: str, reason: str = "client_disconnect") -> None:
         cancelled.append((correlation_id, kind, reason))
+        ends[correlation_id].set()
 
     monkeypatch.setattr(wh, "cancel_in_flight_turn", fake_cancel)
     wh._ACTIVE_TURNS_BY_CONNECTION.clear()
 
-    active_turn = {"correlation_id": "corr-1", "kind": "orion"}
-    wh._ACTIVE_TURNS_BY_CONNECTION["conn-1"] = active_turn
+    async def run_lane(lane):
+        async for message in lanes.messages(lane):
+            corr = f"corr-{message.client_turn_id}"
+            ends[corr] = asyncio.Event()
+            message.correlation_id = corr
+            if message.can_stop:
+                lane.active_turn.update(correlation_id=corr, kind=message.data["mode"])
+            await ends[corr].wait()
 
-    result = await wh.cancel_active_turn_for_connection("conn-1", bus=object(), reason="user_stop")
+    async def send(frame):
+        closed.append(frame)
 
-    assert result == "corr-1"
-    assert cancelled == [("corr-1", "orion", "user_stop")]
+    async def on_crash(lane, exc):
+        raise exc
+
+    lanes = ConnectionLanes(run_lane=run_lane, send=send, on_crash=on_crash, on_idle=lambda: None)
+    wh._ACTIVE_TURNS_BY_CONNECTION["conn-1"] = lanes
+
+    async def _stop(connection_id: str = "conn-1", **ids):
+        return await wh.cancel_turns_for_connection(connection_id, bus=object(), **ids)
+
+    yield lanes, _stop, cancelled, closed
+    wh._ACTIVE_TURNS_BY_CONNECTION.clear()
+
+
+async def _settle() -> None:
+    for _ in range(10):
+        await asyncio.sleep(0)
 
 
 @pytest.mark.asyncio
-async def test_cancel_active_turn_for_unknown_connection_is_noop(monkeypatch: pytest.MonkeyPatch) -> None:
-    import scripts.websocket_handler as wh
+@pytest.mark.parametrize("ids", [{"client_turn_id": "a"}, {"correlation_id": "corr-a"}])
+async def test_stop_with_an_id_ends_that_turn_only(stop, ids) -> None:
+    lanes, _stop, cancelled, closed = stop
+    lanes.submit("chat", {"client_turn_id": "a", "mode": "orion"})
+    lanes.submit("agent", {"client_turn_id": "b", "mode": "agent"})
+    await _settle()
 
-    cancelled: list[str] = []
+    stopped = await _stop(**ids)
+    await _settle()
 
-    async def fake_cancel(*, bus: Any, correlation_id: str, kind: str, reason: str = "client_disconnect") -> None:
-        cancelled.append(correlation_id)
+    assert [m.client_turn_id for m in stopped] == ["a"]
+    assert cancelled == [("corr-a", "orion", "user_stop")]
+    assert closed == [{"kind": "turn_closed", "client_turn_id": "a", "correlation_id": "corr-a", "stopped": True}]
+    assert lanes.any_turn.get("correlation_id") == "corr-b"
+    lanes.cancel()
 
-    monkeypatch.setattr(wh, "cancel_in_flight_turn", fake_cancel)
-    wh._ACTIVE_TURNS_BY_CONNECTION.clear()
 
-    result = await wh.cancel_active_turn_for_connection("no-such-connection", bus=object())
+@pytest.mark.asyncio
+async def test_stop_without_an_id_ends_every_turn(stop) -> None:
+    lanes, _stop, cancelled, _closed = stop
+    lanes.submit("chat", {"client_turn_id": "a", "mode": "orion"})
+    lanes.submit("agent", {"client_turn_id": "b", "mode": "agent"})
+    await _settle()
+    await _stop()
+    assert sorted(cancelled) == [("corr-a", "orion", "user_stop"), ("corr-b", "agent", "user_stop")]
+    lanes.cancel()
 
-    assert result is None
+
+@pytest.mark.asyncio
+async def test_a_message_still_waiting_is_taken_back_and_never_starts(stop) -> None:
+    lanes, _stop, cancelled, closed = stop
+    lanes.submit("chat", {"client_turn_id": "a", "mode": "orion"})
+    lanes.submit("chat", {"client_turn_id": "b", "mode": "orion"})
+    await _settle()
+
+    stopped = await _stop(client_turn_id="b")
+    assert [m.client_turn_id for m in stopped] == ["b"]
     assert cancelled == []
+    assert closed == [{"kind": "turn_closed", "client_turn_id": "b", "correlation_id": None, "stopped": True}]
+
+    await _stop(client_turn_id="a")
+    await _settle()
+    assert lanes.idle and lanes.lanes["chat"].current is None
+    assert [f["client_turn_id"] for f in closed] == ["b", "a"]
+    lanes.cancel()
 
 
 @pytest.mark.asyncio
-async def test_cancel_active_turn_for_connection_with_no_turn_in_flight_is_noop(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A connection is registered at setup even before any turn starts (correlation_id
-    is None until a turn actually begins) — cancel must no-op, not crash or cancel a
-    turn that isn't real.
-    """
-    import scripts.websocket_handler as wh
-
-    cancelled: list[str] = []
-
-    async def fake_cancel(*, bus: Any, correlation_id: str, kind: str, reason: str = "client_disconnect") -> None:
-        cancelled.append(correlation_id)
-
-    monkeypatch.setattr(wh, "cancel_in_flight_turn", fake_cancel)
-    wh._ACTIVE_TURNS_BY_CONNECTION.clear()
-    wh._ACTIVE_TURNS_BY_CONNECTION["conn-2"] = {"correlation_id": None, "kind": None}
-
-    result = await wh.cancel_active_turn_for_connection("conn-2", bus=object())
-
-    assert result is None
-    assert cancelled == []
+async def test_a_running_turn_hub_cannot_end_is_not_reported_as_stopped(stop) -> None:
+    lanes, _stop, cancelled, closed = stop
+    lanes.submit("chat", {"client_turn_id": "quick", "mode": "quick"}, can_stop=False)
+    await _settle()
+    assert await _stop() == []
+    assert cancelled == [] and closed == []
+    lanes.cancel()
 
 
 @pytest.mark.asyncio
-async def test_cancel_active_turn_reflects_live_mutation_no_manual_sync(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The registry stores the active_turn dict by reference: mutating it directly
-    (as the WS loop's turn sites do) must be visible without any separate
-    register/clear call — this is the whole point of not keeping two structures
-    in sync by hand.
-    """
-    import scripts.websocket_handler as wh
-
-    cancelled: list[str] = []
-
-    async def fake_cancel(*, bus: Any, correlation_id: str, kind: str, reason: str = "client_disconnect") -> None:
-        cancelled.append(correlation_id)
-
-    monkeypatch.setattr(wh, "cancel_in_flight_turn", fake_cancel)
-    wh._ACTIVE_TURNS_BY_CONNECTION.clear()
-
-    active_turn = {"correlation_id": None, "kind": None}
-    wh._ACTIVE_TURNS_BY_CONNECTION["conn-3"] = active_turn
-
-    # Simulate a turn starting: mutate in place, exactly as the WS loop does.
-    active_turn["correlation_id"] = "corr-3"
-    active_turn["kind"] = "agent"
-
-    result = await wh.cancel_active_turn_for_connection("conn-3", bus=object())
-
-    assert result == "corr-3"
-    assert cancelled == ["corr-3"]
+@pytest.mark.parametrize("connection_id", ["no-such-connection", "conn-1"])
+async def test_stop_with_nothing_running_is_a_noop(stop, connection_id) -> None:
+    _lanes, _stop, cancelled, closed = stop
+    assert await _stop(connection_id) == []
+    assert cancelled == [] and closed == []
 
 
 @pytest.mark.asyncio
@@ -143,6 +157,7 @@ async def test_api_chat_turn_cancel_returns_cancelled_correlation_id(monkeypatch
     import scripts.api_routes as api_routes
     import scripts.main as hub_main
     import scripts.websocket_handler as wh
+    from scripts.turn_lanes import LaneMessage
 
     class _FakeBus:
         enabled = True
@@ -150,12 +165,19 @@ async def test_api_chat_turn_cancel_returns_cancelled_correlation_id(monkeypatch
     monkeypatch.setattr(hub_main, "bus", _FakeBus())
     monkeypatch.setattr(hub_main, "rpc_bus", None)
 
-    async def fake_cancel_active_turn_for_connection(connection_id: str, *, bus: Any, reason: str = "user_stop"):
-        assert connection_id == "conn-4"
-        return "corr-4"
+    asked: list[tuple] = []
 
-    monkeypatch.setattr(wh, "cancel_active_turn_for_connection", fake_cancel_active_turn_for_connection)
+    async def fake_cancel_turns(connection_id: str, *, bus: Any, correlation_id=None, client_turn_id=None, reason=""):
+        asked.append((connection_id, correlation_id, client_turn_id))
+        return [LaneMessage(data={}, correlation_id="corr-4")] if client_turn_id != "gone" else []
 
-    result = await api_routes.api_chat_turn_cancel(api_routes.ChatTurnCancelRequest(connection_id="conn-4"))
+    monkeypatch.setattr(wh, "cancel_turns_for_connection", fake_cancel_turns)
 
-    assert result == {"cancelled": True, "correlation_id": "corr-4"}
+    ask = api_routes.ChatTurnCancelRequest
+    one = await api_routes.api_chat_turn_cancel(ask(connection_id="conn-4", client_turn_id="t1"))
+    old_page = await api_routes.api_chat_turn_cancel(ask(connection_id="conn-4"))
+    nothing = await api_routes.api_chat_turn_cancel(ask(connection_id="conn-4", client_turn_id="gone"))
+
+    assert one == old_page == {"cancelled": True, "correlation_id": "corr-4", "stopped": 1}
+    assert nothing == {"cancelled": False, "correlation_id": None, "stopped": 0}
+    assert asked == [("conn-4", None, "t1"), ("conn-4", None, None), ("conn-4", None, "gone")]

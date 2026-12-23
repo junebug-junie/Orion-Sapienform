@@ -1,5 +1,6 @@
 # Workflow: the office reach-out (services/orion-hub/scripts/office_reach_out.py) against a real
 # Postgres: the "already told" claim column survives a Hub restart, and a refused delivery releases it.
+# Also the tray's picture lookup (scripts/chat_pictures.py), which is SQL over chat_history_log.
 # The hub full-suite job has no database, so these tests skip there; here they must not skip.
 
 name: orion-hub-office-reach-out-pg
@@ -11,6 +12,8 @@ on:
       - "services/orion-hub/scripts/endogenous_outreach.py"
       - "services/orion-hub/scripts/endogenous_outreach_decisions.py"
       - "services/orion-hub/tests/test_office_reach_out_pg.py"
+      - "services/orion-hub/scripts/chat_pictures.py"
+      - "services/orion-hub/tests/test_chat_pictures_pg.py"
       - "services/orion-sql-db/manual_migration_vision_office_session*.sql"
       - "services/orion-sql-db/manual_migration_endogenous_outreach_decisions_v1.sql"
       - ".github/workflows/orion-hub-office-reach-out-pg.yml"
@@ -21,6 +24,8 @@ on:
       - "services/orion-hub/scripts/endogenous_outreach.py"
       - "services/orion-hub/scripts/endogenous_outreach_decisions.py"
       - "services/orion-hub/tests/test_office_reach_out_pg.py"
+      - "services/orion-hub/scripts/chat_pictures.py"
+      - "services/orion-hub/tests/test_chat_pictures_pg.py"
       - "services/orion-sql-db/manual_migration_vision_office_session*.sql"
       - "services/orion-sql-db/manual_migration_endogenous_outreach_decisions_v1.sql"
       - ".github/workflows/orion-hub-office-reach-out-pg.yml"
@@ -84,5 +89,5 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
         run: |
           set -o pipefail
-          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_office_reach_out_pg.py | tee /tmp/office_pg.out
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_office_reach_out_pg.py tests/test_chat_pictures_pg.py | tee /tmp/office_pg.out
           if grep -q "SKIPPED" /tmp/office_pg.out; then echo "office reach-out Postgres tests skipped" >&2; exit 1; fi

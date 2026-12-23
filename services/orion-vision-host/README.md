@@ -561,6 +561,9 @@ reads it, and no name comes from it. Design: `docs/superpowers/specs/2026-12-23-
   `VISION_VRAM_RESERVE_MB` + `VISION_VRAM_HARD_FLOOR_MB` (2,000 MB). So AdaFace does not load unless 400 MB is left above that, and
   `/health` then says "not enough graphics memory". It tries again after 10 minutes. A card it cannot read counts as no room.
   If the card fills up later, the scheduler makes AdaFace give its memory back before it refuses a task (`releases` on `/health`).
+  Drill on a real card, without touching the live host: `services/orion-sql-writer/evals/face_model_trial/release_drill.py`. Passed on the P4 on 2026-12-23
+  (977 MB left with the model loaded, 1,231 MB after it let go, the task ran).
+- **A crashed pass** writes `failed:<model id>`, so "off", "failed" and "looked, no face" are three different rows.
 - **Cost on `/health`:** `models.adaface_shadow` has `runs`, `run_ms_mean`, `run_ms_max` and `spare_mb_at_load`. At most 8 crops per
   picture (`crop_embedding_max_per_frame`). One finder pass per person crop, then one batch for all faces and one for their mirror images.
 - **Check after a deploy:** `models.adaface_shadow.state` is `loaded`, and `gpu_hard_floor_refusals_total` stays at 0.

@@ -50,7 +50,8 @@ LIVE_QUERY = text("SELECT c.crop_id, c.stream_id, c.observed_at, c.individual_id
 # The clock and the yield: per camera and day, person crops since the model's first look, how many it looked at, faces found.
 COVERAGE = text("SELECT stream_id, CAST((observed_at AT TIME ZONE :tz)::date AS text), count(*), count(*) FILTER (WHERE adaface_model_id = :model), "
                 "count(*) FILTER (WHERE adaface_model_id = :model AND adaface_embedding IS NOT NULL), "
-                "count(*) FILTER (WHERE adaface_model_id = :model AND face_embedding IS NOT NULL) "
+                "count(*) FILTER (WHERE adaface_model_id = :model AND face_embedding IS NOT NULL), "
+                "count(*) FILTER (WHERE adaface_model_id = 'failed:' || :model), count(*) FILTER (WHERE adaface_model_id IS NULL) "
                 "FROM vision_crop_observation WHERE label = 'person' "
                 "AND observed_at >= (SELECT min(observed_at) FROM vision_crop_observation WHERE adaface_model_id = :model) "
                 "GROUP BY 1, 2 ORDER BY 1, 2")
@@ -92,6 +93,19 @@ def face_file(ref, files: dict):
     return files.get(ref.split(":")[-1]) if ref else None
 
 
+CLOCK_DAYS, CLOCK_LOOKED = 14, 0.9
+
+
+def clock(coverage: list) -> dict:
+    """Per camera: days that count (AdaFace looked at 90% of the person crops) of the 14 needed. A day with no person
+    crop has no row and does not count. The run ends 28 calendar days after the first look, ready or not (README)."""
+    days: dict = {}
+    for c in coverage:
+        days.setdefault(c["cam"], 0)
+        days[c["cam"]] += c["looked"] >= CLOCK_LOOKED * c["person_crops"]
+    return {cam: {"counted_days": n, "ready": n >= CLOCK_DAYS} for cam, n in sorted(days.items())}
+
+
 def live_rows(rows: list, person: dict, touched_groups: set) -> list:
     """Album pictures, plus groups that are in no album and carry no label: the real strangers.
     ``touched_groups``: groups holding any picture a label speaks about, so a refused visitor is not a stranger."""
@@ -125,10 +139,11 @@ def main() -> int:
             asked = sorted({r["crop_id"] for r in said})
             touched = {g for i in range(0, len(asked), 1000)
                        for (g,) in conn.execute(TOUCHED_GROUPS, {"ids": asked[i:i + 1000]})}
-            coverage = [dict(zip(("cam", "day", "person_crops", "looked", "adaface_faces", "facenet_faces"), r))
+            coverage = [dict(zip(("cam", "day", "person_crops", "looked", "adaface_faces", "facenet_faces", "failed", "off"), r))
                         for r in conn.execute(COVERAGE, {"model": model, "tz": pm.PersonModelConfig().local_tz})]
             for c in coverage:
                 print("coverage", c)
+            print("clock", clock(coverage))
             rows = live_rows(conn.execute(LIVE_QUERY, {"model": model}).fetchall(), person, touched)
         ids = [] if live else list(person)
         for i in range(0, len(ids), 1000):

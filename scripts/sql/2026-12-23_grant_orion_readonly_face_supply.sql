@@ -9,7 +9,7 @@
 -- Named columns, so a column added later stays closed. SELECT * is refused: name the columns.
 --   face_score        the face model running now (facenet) found a face, and how sure it was. NULL means it stored no face vector:
 --                     the two are set together (1,013 of 1,013 person rows on 2026-12-23)
---   adaface_model_id  the silent newer model (AdaFace) looked at this crop. NULL means it was off. Never compare norms across two ids
+--   adaface_model_id  the silent newer model (AdaFace) looked at this crop. 'failed:...' means it tried and crashed. NULL: it was off. Never compare norms across two ids
 --                     A face was found when adaface_norm is set. Faces found / crops looked at is the yield
 --   adaface_norm      length of that vector before scaling. AdaFace ties it to picture quality
 --   adaface_face_px   short side of the face in frame pixels.  adaface_face_prob: how sure the face finder was

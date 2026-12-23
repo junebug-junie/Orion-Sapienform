@@ -86,6 +86,11 @@ def test_looked_and_found_no_face_keeps_the_model_id_alone() -> None:
     assert [row[k] for k in FIELDS] == [None, MODEL, None, None, None]
 
 
+def test_a_failed_look_is_stored_as_failed() -> None:
+    (row,) = vcp.build_crop_rows(_obs([_crop(face=None, adaface_model_id=f"failed:{MODEL}")]), [WALK])
+    assert [row[k] for k in FIELDS] == [None, f"failed:{MODEL}", None, None, None]
+
+
 def test_an_older_camera_host_writes_nulls() -> None:
     (row,) = vcp.build_crop_rows(_obs([_crop(face=None)]), [WALK])
     assert [row[k] for k in FIELDS] == [None] * 5 and row["embedding"] is not None
@@ -253,7 +258,8 @@ def test_live_export_and_score_on_real_rows(pg, tmp_path, monkeypatch, capsys) -
     _write(pg, _obs([_crop(face=None)], oid="obs-back", t=NOW - timedelta(days=9)), "old-no")   # the "no" was about their back
     seen = {"face_embedding": _vec(0.0, 0.0, 1.0), "face_score": 0.99}
     _write(pg, _obs([_crop(face=None, adaface_model_id=MODEL, **seen)], oid="obs-only-old"), "s3")
-    _write(pg, _obs([_crop(face=None, **seen)], oid="obs-model-off"), "s3")   # AdaFace was off: fair to neither, left out
+    _write(pg, _obs([_crop(face=None, **seen)], oid="obs-model-off"), "s3")
+    _write(pg, _obs([_crop(face=None, adaface_model_id=f"failed:{MODEL}")], oid="obs-crashed"), "s3")   # AdaFace was off: fair to neither, left out
     _write(pg, _obs([_crop(adaface_model_id="older-recipe")], oid="obs-old", t=NOW - timedelta(days=9)), "s1")
 
     pictures, bundle = tmp_path / "thumbs", tmp_path / "bundle"
@@ -275,8 +281,9 @@ def test_live_export_and_score_on_real_rows(pg, tmp_path, monkeypatch, capsys) -
     monkeypatch.setattr(sys, "argv", ["open_set.py", str(bundle), "--live", "--json", str(out)])
     assert score.main() == 0
     got = json.loads(out.read_text())
-    assert [(c["person_crops"], c["looked"], c["adaface_faces"], c["facenet_faces"]) for c in got["coverage"]] == [
-        (9, 9, 9, 9), (12, 10, 9, 10)]
+    keys = ("person_crops", "looked", "adaface_faces", "facenet_faces", "failed", "off")
+    assert [tuple(c[k] for k in keys) for c in got["coverage"]] == [(9, 9, 9, 9, 0, 0), (13, 10, 9, 10, 1, 2)]
+    assert export.clock(got["coverage"]) == {"walkway": {"counted_days": 1, "ready": False}}   # 10 of 13 is under 90%
     assert got["unread"]["walkway"] == {"crops": 15, "facenet": 0, "adaface": 1, "body": 0}   # a face only facenet found
     c = got["clues"]["adaface"]["0.05"]["walkway"]
     assert (c["strangers"], c["known_visits"], c["right"], c["wrong"]) == (3, 8, 8, 0)

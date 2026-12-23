@@ -108,7 +108,8 @@ def test_failure_or_wrong_count_drops_only_adaface(faces) -> None:
     objs = _objs()
     stats = _run(objs, faces, face_fn=lambda crops: [([1.0, 0.0], 0.99, None)] * len(crops))
     assert stats["adaface_error"] == 1 and stats["embedded"] == 3 and stats["faces"] == 2
-    assert all(o[k] is None for o in objs for k in ADAFACE_KEYS)
+    assert [o["adaface_model_id"] for o in objs] == [f"failed:{ada.MODEL_ID}", None, f"failed:{ada.MODEL_ID}"]
+    assert all(o[k] is None for o in objs for k in ADAFACE_KEYS if k != "adaface_model_id")
     assert all(o["embedding"] is not None for o in objs)
     assert objs[0]["osnet_embedding"] is not None and objs[0]["face_embedding"] is not None
 

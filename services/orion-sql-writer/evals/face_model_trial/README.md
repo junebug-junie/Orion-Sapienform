@@ -13,7 +13,14 @@ The bundle holds face vectors and picture paths of real people. Keep it on the h
 ## On live rows, with real strangers
 
 Works once the camera host has stored AdaFace vectors. **The clock:** a day counts for a camera when AdaFace looked at at least 90% of its
-person crops that day (the "coverage" lines). Score after 14 counted days.
+person crops that day. `export.py --live` prints the days per camera ("clock"), and in "coverage" the crops looked at, failed and skipped because it was off.
+Score a camera after 14 counted days.
+
+**Who and when:** nothing runs this by itself. The coding session that deploys it runs the export once a week and posts the clock on the pull request.
+
+**How it ends:** 28 calendar days after the first look, whatever the clock says. Then the result is posted per camera: "has a bar", or "too few strangers"
+with the count. If no camera has a bar, step 1 ends as "not enough data". The rows stay, no name is ever spoken from them, and step 2 does not start on
+these numbers. Running longer is then a new decision for Juniper, not an automatic extension.
 
 **What to expect, measured before the deploy** (2026-12-23, person boxes of the last 7 days, the looser finder on their saved 160-pixel copies):
 

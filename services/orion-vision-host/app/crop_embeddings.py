@@ -102,6 +102,7 @@ FaceHit = Tuple[Sequence[float], float, Image.Image]
 FaceFn = Callable[[List[Image.Image]], List[Optional[FaceHit]]]
 DEFAULT_CROP_FACE_LABELS = ("person",)
 OSNET_LABELS = frozenset({"person"})
+ADAFACE_FAILED = "failed:"   # prefix of adaface_model_id on a crop whose AdaFace pass raised
 ADAFACE_KEYS = ("adaface_embedding", "adaface_model_id", "adaface_norm", "adaface_face_px", "adaface_face_prob")
 # The vectors ride the bus inline. They are never written to the detection JSON on disk.
 VECTOR_KEYS = ("embedding", "face_embedding", "osnet_embedding", "adaface_embedding")
@@ -462,7 +463,7 @@ def _attach_adaface(
 ) -> None:
     """Shadow AdaFace vector (app/adaface_shadow.AdafaceHit) on embedded crops of a face label.
     ``adaface_model_id`` is set on every crop the model looked at, face or not, so "no face" and "the model was off"
-    are different rows. A failure drops every AdaFace field of this frame and nothing else."""
+    are different rows. A failure costs the vectors of this frame and nothing else. Its crops carry "failed:<model id>"."""
     rows = [row for row, i in enumerate(embedded) if _norm_label(objects[i].get("label")) in labels]
     for i in embedded:
         objects[i].update(dict.fromkeys(ADAFACE_KEYS))
@@ -475,6 +476,8 @@ def _attach_adaface(
     except Exception as exc:
         logger.warning(f"[CROP] AdaFace shadow vector failed, other vectors kept: {exc}")
         stats["adaface_error"] = 1
+        for row in rows:                 # tried and failed: not "no face", and not "the model was off"
+            objects[embedded[row]]["adaface_model_id"] = f"{ADAFACE_FAILED}{model_id}"
         return
     for row, hit in zip(rows, hits):
         objects[embedded[row]]["adaface_model_id"] = model_id

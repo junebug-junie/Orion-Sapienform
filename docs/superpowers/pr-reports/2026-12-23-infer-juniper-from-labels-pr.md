@@ -52,7 +52,7 @@ The first one holds a tension for Juniper to decide on.
    A name given earlier in the visit does not silence a live "this face is unmatched"; only the visit's own faces do, and only
    when they fit on the full bar. A verdict that is only held over a dip is still said, but Orion may ask.
 8. **After somebody leaves**, chat says "Someone stepped out of view 1 minute ago. In the minutes before: ...". It does not say who left.
-9. **The kept row is careful.** If the newest faces were clearly not hers at any minute of a visit, the whole visit says "(probably)", not
+9. **The kept row is careful.** If the newest faces were clearly not hers at any minute of a visit (3 faces are enough), the whole visit says "(probably)", not
    "(from the face)", even when the average fits (`who.face_misfit_seen`).
 10. **A wrong name can be traced.** Each chat turn's stored brief keeps which visit row, and which minute of it, the words came from
    (`perception_who_row`). A brief that says who is there is rebuilt after 60 s, not 300 s.
@@ -191,6 +191,7 @@ shared files. Nothing in them changes behavior.
 - Nobody is paged when the visit row stops being rewritten. The brief's stored diagnostics say `perception_who: writer_silent`, with a log
   warning, once somebody has been in view for 5 minutes without a fresh row. Until the sql-writer is deployed (last), that warning is expected.
 - The bars belong to today's face model. If the visit check is ever switched to the AdaFace vectors of PR #5835, run the eval again and set new bars first.
+- Three poor pictures of Juniper can also turn a whole visit of hers into "(probably)". That errs to the careful side; how often is not measured.
 - Switching the face check off needs a code change or `VISION_OFFICE_SESSIONS_ENABLED=false`, which stops the visits too.
 - The day cue's text is not stamped with its visit row; only the Room line is.
 - The words still change now and then (14 times in about 190 minutes on the one long laptop visit).

@@ -55,7 +55,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
-from app.visit_faces import FITS, HOLD_FOR, MISFIT, MISFIT_BELOW, NEWEST, UNSURE, FaceRead
+from app.visit_faces import FITS, HOLD_FOR, MISFIT, MISFIT_BELOW, MISFIT_LEAD, NEWEST, UNSURE, FaceRead
 from orion.vision.room_visit import BASIS_WORDS, LOOK
 
 logger = logging.getLogger("sql-writer.vision_office_sessions")
@@ -668,7 +668,7 @@ def _reading(read: FaceRead) -> dict:
         return None if x is None else round(x, 3)
 
     return {"verdict": read.verdict, "faces": read.faces, "last_at": read.last_at, "score": r3(read.score),
-            "lead": r3(read.lead), "newest": r3(read.newest), "album": read.album}
+            "lead": r3(read.lead), "newest": r3(read.newest), "newest_lead": r3(read.newest_lead), "album": read.album}
 
 
 def _stored_who(prev: Optional[Mapping[str, Any]]) -> dict:
@@ -745,8 +745,10 @@ def compute_session(conn, span: Span, now: datetime, cfg: OfficeSessionsConfig,
     if span.ended_at is None:
         here = who_now(conn, span, now, prior, tz, known, cache, prev)
         verdict = (here.get("face") or {}).get("verdict")
-        newest = (here.get("face") or {}).get("newest")
-        not_them = not_them or verdict == MISFIT or (newest is not None and newest < MISFIT_BELOW)
+        # Three newest faces are enough here, eight for a misfit: this only ever makes the kept row less sure.
+        newest, lead = ((here.get("face") or {}).get(k) for k in ("newest", "newest_lead"))
+        not_them = (not_them or verdict == MISFIT or (newest is not None and newest < MISFIT_BELOW)
+                    or (lead is not None and lead < -MISFIT_LEAD))
         if verdict is not None and (not changes or changes[-1].get("verdict") != verdict):
             changes.append({"at": now, **{k: here["face"][k] for k in ("verdict", "score", "lead", "newest")}})
     face = read.verdict if read else UNSURE

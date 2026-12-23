@@ -82,6 +82,7 @@ class FaceRead:
     last_at: Optional[datetime] = None
     album: int = 0                   # labelled faces of that person it was compared with
     newest: Optional[float] = None   # score of the newest minutes alone (only read for "now")
+    newest_lead: Optional[float] = None   # and how far those lead the best other person
     full: bool = False               # "fits" on the full bar, not held (only read for "now")
 
 
@@ -150,7 +151,7 @@ def read_now(faces: Sequence[Crop], newest: Sequence[Crop], person: str, album: 
         score, lead = scores(newest, person, album)
     if verdict == FITS and (score is None or score < NEWEST_AT or lead is None or lead <= NEWEST_LEAD):
         verdict = UNSURE
-    return replace(read, verdict=verdict, newest=score, full=full and verdict == FITS)
+    return replace(read, verdict=verdict, newest=score, newest_lead=lead, full=full and verdict == FITS)
 
 
 # --------------------------------------------------------------------------- database

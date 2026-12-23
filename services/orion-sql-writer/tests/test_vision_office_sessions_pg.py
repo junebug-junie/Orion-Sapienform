@@ -518,6 +518,28 @@ def test_her_name_does_not_cover_the_next_person_in_the_chair(pg) -> None:
 
 
 @needs_pg
+def test_a_lookalike_in_the_chair_at_the_end_is_not_kept_as_her_visit(pg, monkeypatch) -> None:
+    """The newest faces score 0.48 for her, but somebody else in the album matches them far better."""
+    from app import visit_faces as vf
+
+    with pg.begin() as conn:
+        juniper_visit(conn)
+        two_albums(conn)
+        for i in range(10):
+            crop(conn, f"a{i}", 20 + i * 5, face(0))
+        for i in range(5):
+            crop(conn, f"b{i}", 200 + i * 5, face(1))
+    real = vf.scores
+    monkeypatch.setattr(vf, "scores", lambda faces, *a, **k: (0.48, -0.30) if all(c.crop_id[0] == "b" for c in faces)
+                        else real(faces, *a, **k))
+    run(pg, at(230))
+    assert sessions(pg)[0]["who"]["now"]["face"]["newest_lead"] == -0.3
+    run(pg, at(5000))
+    (row,) = sessions(pg)
+    assert row["status"] == "closed" and row["who"]["face"]["verdict"] == "fits" and row["who_text"] == "Juniper (probably)"
+
+
+@needs_pg
 def test_each_change_of_the_face_verdict_is_kept_and_the_closed_row_has_no_now(pg) -> None:
     with pg.begin() as conn:
         juniper_visit(conn)

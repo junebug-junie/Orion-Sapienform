@@ -30,6 +30,7 @@ from orion.dev_universe.control.log import state_dir
 
 COMMIT_SECONDS = 900.0  # a commit's hooks can run this long after the command was written
 MAX_WRONG_SHARE = 0.05
+MIN_NAMED_SHARE = 0.7  # below this it asks so often that it is no use (0.85 on 2026-12-24)
 MISC_PRS = 8  # a session that touched more PRs than this is listed as a possible misc window
 
 
@@ -121,9 +122,11 @@ def main() -> int:
             print(f"PR {pr}: right, and its session touched {len(by[named[0]]['prs'])} PRs")
     judged = sum(count[k] for k in ("sends, right", "sends, to an earlier committer", "sends, WRONG"))
     share = touches / max(touches + copies, 1)
-    checks = {"wrong_share_ok": judged > 0 and count["sends, WRONG"] / judged <= MAX_WRONG_SHARE,
+    named_share = sum(n for k, n in count.items() if k != "asks") / max(len(prs), 1)
+    checks = {"named_share_ok": named_share >= MIN_NAMED_SHARE,
+              "wrong_share_ok": judged > 0 and count["sends, WRONG"] / judged <= MAX_WRONG_SHARE,
               "touch_share_ok": share > 0 and server.links_ok(s["sessions"])}
-    print(json.dumps({"prs": len(prs), "counts": count, "link_touches": touches, "link_copies": copies,
+    print(json.dumps({"prs": len(prs), "counts": count, "named_share": round(named_share, 2), "link_touches": touches, "link_copies": copies,
                       "touch_share": round(share, 3), "checks": checks}, indent=1))
     return 0 if all(checks.values()) else 1
 

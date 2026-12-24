@@ -67,8 +67,10 @@ UNBOUND_LOOKBACK_SECONDS = 600.0
 MAX_MESSAGE_CHARS = 4000
 # The same words from the same sender to the same session within this time are sent once.
 REPEAT_SECONDS = 600.0
-# Link rows that count as a touch: 0.104 of 12,872 on 2026-12-24. Over any newest 100 of them, never above 0.257.
+# Link rows that count as a touch: about 0.104 of all, and never above 0.257 of any newest 100 (2026-12-24).
 MAX_TOUCH_SHARE, LINKS_JUDGED = 0.4, 100
+# Different hours in which a session last worked, all after the newest link row. In three weeks never above 2.
+HOURS_WITHOUT_LINKS = 4
 # States in which typed text goes to the input box. "waiting" means a dialog is open.
 TYPE_OK = frozenset({"idle", "busy", "shell"})
 # Flags that never wake Prime. A parked tangent waits in the digest: it was 421 of the first 487 flags, and
@@ -447,7 +449,8 @@ class Refused(Exception):
 
 def links_ok(sessions: list[dict]) -> bool:
     """Most of the newest link rows are Claude Code's own copies. When few are, its transcript format changed
-    (snapshot.py). Only the newest are judged: over the whole map, old rows hide a change for more than a day."""
+    (snapshot.py). Only the newest are judged: over the whole map, old rows hide a change for more than a day.
+    Too few rows, or none while sessions went on working, is not calm either: then nobody can tell."""
     hours: dict[str, list[int]] = {}
     for s in sessions:
         for hour, (touches, copies) in (s.get("pr_link_hours") or {}).items():
@@ -457,8 +460,10 @@ def links_ok(sessions: list[dict]) -> bool:
     for hour in sorted(hours, reverse=True):
         touches, rows = touches + hours[hour][0], rows + sum(hours[hour])
         if rows >= LINKS_JUDGED:
-            return touches <= MAX_TOUCH_SHARE * rows
-    return True  # too few to judge
+            break
+    newest = max(hours, default="")
+    since = {at[:13] for s in sessions if (at := str(s.get("last_work_at") or ""))[:13] > newest}
+    return rows >= LINKS_JUDGED and touches <= MAX_TOUCH_SHARE * rows and len(since) < HOURS_WITHOUT_LINKS
 
 
 def _delivery(tmux: str | None, unclear: str | None) -> dict:
@@ -1174,6 +1179,8 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
                 return web.json_response({"error": f"the Prime token is refused for {cls}"}, status=403)
             if actor != "prime":
                 return web.json_response({"error": "the Prime token acts only as actor prime"}, status=403)
+        elif actor == "prime":  # a "[from prime]" line can carry her deploy yes, so only the seat's token types one
+            return web.json_response({"error": "actor prime needs the Prime seat's own token"}, status=403)
         need = required(body) if callable(required) else required
         if CLASS_RANK[cls] < CLASS_RANK[need]:
             return web.json_response({"error": f"this needs authority_class {need}, got {cls}"}, status=403)

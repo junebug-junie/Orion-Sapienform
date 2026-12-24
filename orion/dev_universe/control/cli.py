@@ -202,8 +202,9 @@ def find_session(client: Client, state: Path, query: str, own: str | None = None
     seat = client.call("GET", "/prime")  # Prime is told by name only; its pane counts, because /clear renames it
     skip = {s["session_id"] for s in sessions if seat.get("running") and s.get("tmux") == seat.get("tmux")}
     got = find_mod.find(sessions, query, titles, frozenset(skip | {seat.get("session_id") or ""}), own)
-    if not got["unsure"] and view.get("map_links_ok") is False:
-        got["unsure"] = "Claude Code writes PR links in a new way, so who touched a PR last cannot be trusted"
+    if not got["unsure"] and view.get("map_links_ok") is not True:  # a control plane with old code sends no answer
+        got["unsure"] = ("who touched a PR last cannot be trusted: Claude Code may write PR links in a new way, or the "
+                         "map or control plane runs old code (orion/dev_universe/systemd/install.sh --check)")
     if not fresh and not got["unsure"]:
         got["unsure"] = (f"the map was built at {view.get('map_built_at') or 'an unknown time'} and no new one came, "
                          "so a newer owner may be missing (is orion-dev-universe running?)")

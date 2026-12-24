@@ -128,7 +128,8 @@ def test_exact_addresses_short_pr_numbers_and_the_caller():
 class FakeClient:
     def __init__(self, sessions, live_status="ok", prime=None, built=None, answer=None):
         built = built or datetime.now(timezone.utc).isoformat()
-        self.view = {"live_status": live_status, "sessions": sessions, "map_built_at": built}
+        self.view = {"live_status": live_status, "sessions": sessions, "map_built_at": built,
+                     "map_links_ok": True}
         self.prime, self.posts, self.answer = prime or {}, [], answer or {"delivered": True}
 
     def call(self, method, path, body=None):
@@ -219,7 +220,10 @@ def test_an_old_map_is_rebuilt_through_the_poke_file_first(tmp_path):
     assert cli.refresh_map(tmp_path) is False
 
 
-def test_when_links_are_written_in_a_new_way_the_owner_is_not_trusted(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("answer", [{"map_links_ok": False}, {}])  # {}: a control plane from before this change
+def test_when_links_may_be_written_in_a_new_way_the_owner_is_not_trusted(tmp_path, monkeypatch, capsys, answer):
     c = FakeClient(CHAIN)
-    c.view["map_links_ok"] = False
+    del c.view["map_links_ok"]
+    c.view.update(answer)
     assert _tell(tmp_path, monkeypatch, c, "5769")[0] == 1 and "new way" in capsys.readouterr().err
+    assert c.posts == []

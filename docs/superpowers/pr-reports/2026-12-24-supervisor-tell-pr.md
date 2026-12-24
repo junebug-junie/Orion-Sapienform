@@ -75,7 +75,9 @@ None.
 
 ```text
 pytest orion/dev_universe/tests orion/dev_economics/tests
-474 passed
+479 passed
+pytest tests/scripts/test_deploy_permission_gate.py
+194 passed
 ```
 
 ## Evals run
@@ -132,7 +134,7 @@ Four review rounds by a subagent (10, 11, 3 and 4 findings). All are fixed. The 
 
 CI also found an older fault in the terminal wrapper, not made by this change. Its resume lock was `mkdir`, and the `mkdir` in Ubuntu 26.04 (uutils 0.10.0) let two processes both win in 157 of 1,500 tries. GNU `mkdir` on athena: 0 of 1,500, so nothing here was hit. The bash lock: 0 of 1,500 on both. Evidence: `test_overlapping_resume_claim_starts_claude_once`, which now fails with the old lock every time.
 
-Orion's first review (13 points) also changed the code: an accuracy check against GitHub, helper windows, a map refresh before each search, a repeat guard that survives a restart, a 700-character limit, and the full text in the log.
+Orion's second review (10 points) also changed the code: only the Prime seat's own token can type a "[from prime]" line, the link check no longer calls silence or an old control plane fine, and the accuracy check fails when `tell` asks too often. Orion's first review (13 points) also changed the code: an accuracy check against GitHub, helper windows, a map refresh before each search, a repeat guard that survives a restart, a 700-character limit, and the full text in the log.
 
 ## Restart required
 
@@ -153,9 +155,12 @@ Then the first Prime seat: `scripts/universe --actor juniper prime start`.
 - Mitigation: an unknown screen reads as "no box", and nothing is typed.
 - Severity: medium
 - Concern: the rule for a passed-on deploy yes is written, not enforced. The log shows what was typed, not that Juniper said it.
-- Mitigation: a session must find the command id in the log and put it, with her words, in `ORION_DEPLOY_ASK`.
+- Mitigation: a session must find the command id in the log and put it, with her words, in `ORION_DEPLOY_ASK`. The deploy gate still asks her yes or no in that window. Every local session runs as the same user and could read the seat's token, so the token stops mistakes and not lies.
 - Severity: low
 - Concern: who touched a pull request last is read from Claude Code's transcript rows, and that format can change.
-- Mitigation: when more than 0.4 of the newest 100 link rows count as a touch (0.104 overall today), `tell` asks instead of sending.
+- Mitigation: when more than 0.4 of the newest 100 link rows count as a touch (0.104 overall today), or link rows stop, `tell` asks instead of sending.
+- Severity: low
+- Concern: a window that once linked a pull request keeps `tell` asking about it until that window is closed (9 of 60 ask today, 6 of them because several sessions are named).
+- Mitigation: Juniper picks the session by its exact name. The eval fails when fewer than 70% get one name.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -17,7 +17,8 @@ from typing import Any
 MAX_SHOWN = 8
 # A session that hands off still writes a closing message, and may link its PR in it.
 WRAP_UP_SECONDS = 600.0
-# Another session that touched the PR this close to the last touch may own it too.
+# A session that handed off and touched the PR again this close to its successor's touch may own it too.
+# Sessions outside the last one's handoff chain are named at any distance.
 RIVAL_SECONDS = 7200.0
 _PR_RE = re.compile(r"(?:\b(?:pr|pull request)\s*#?|#)\s*(\d+)", re.I)
 

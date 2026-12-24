@@ -464,6 +464,8 @@ class PrimeGate:
 
     async def _cancel(self, row: Mapping[str, Any]) -> tuple[str, str]:
         run = None
+        if row["kind"] == CURIOSITY_NOW:
+            row = await self.run_now.with_run(row)
         if row["run_id"] and await self._durable.cancel(row["run_id"]):
             run = await self._durable.get_run(row["run_id"])
         if run is not None and str(run.get("status") or "") in gate.TERMINAL - {"cancelled"}:
@@ -485,6 +487,7 @@ class PrimeGate:
             await self._quietly("check", self._cancel(dict(row)) if row["stop_asked_at"] is not None else self._check(row))
         for row in again:
             await self._quietly("stop", self._durable.cancel(row["run_id"]))
+        await self._quietly("stop", self.run_now.cancel_stopped())
         await self._quietly("settle", self._settle_emails())
         await self.send_due()
 

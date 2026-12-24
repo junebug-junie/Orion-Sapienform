@@ -44,8 +44,16 @@ USED_SQL = f"""
 SELECT count(*) FROM prime_gate_event WHERE kind = '{CURIOSITY_NOW}' AND gate_id <> $2
    AND (started_at >= $1 OR (started_at IS NULL AND run_id IS NOT NULL AND ended_at IS NULL))
 """
+TAKEN_BY_SQL = "SELECT offered_run_id FROM curiosity_focus_request WHERE focus_id = $1"
+# A stop that came before Hub had written down which run it started: the question knows the run.
+STOPPED_UNRECORDED_SQL = f"""
+SELECT e.gate_id, f.offered_run_id AS run_id, f.offered_at < $1 AS settled
+  FROM prime_gate_event e JOIN curiosity_focus_request f USING (focus_id)
+ WHERE e.kind = '{CURIOSITY_NOW}' AND e.state = 'stopped' AND e.run_id IS NULL AND f.offered_run_id IS NOT NULL
+"""
+RUN_ID_SQL = "UPDATE prime_gate_event SET run_id = $2 WHERE gate_id = $1 AND run_id IS NULL"
 WAIT_SQL = """
-UPDATE prime_gate_event SET state = 'waiting', reason = $2, run_id = NULL
+UPDATE prime_gate_event SET state = 'waiting', reason = $2, run_id = NULL, deadline_at = decided_at + $3::interval
  WHERE gate_id = $1 AND ended_at IS NULL AND started_at IS NULL RETURNING *
 """
 # Also on a row that ended while curiosity was being asked (a stop): its run must be known to be cancelled.
@@ -100,7 +108,7 @@ class RunNow:
             made = await conn.execute(
                 INSERT_SQL, req.gate_id, req.actor, req.thought_id, req.concern_id, req.act_id, CURIOSITY_NOW, req.beside_move, "waiting",
                 NOT_ASKED_YET, why, text or None, subject or None, gate.clean(req.concern_name) or None, None, req.event_ref, None,
-                now + run_now.WAIT_FOR, req.at, None, None)
+                req.at + run_now.WAIT_FOR, req.at, None, None)
             if str(made).endswith(" 1"):
                 await conn.execute(QUESTION_SQL, req.gate_id, focus_id_for(question, why, ORIGIN_SELF, chat_correlation_id(req.thought_id)),
                                    question, json.dumps([r.model_dump() for r in asked.refs]))
@@ -119,7 +127,9 @@ class RunNow:
                                f"Orion let it go: {why}", None, None, None, None, None, None, None, None, req.at, None, now)
             row = await conn.fetchrow(LOCK_SQL, req.gate_id)
             if row["ended_at"] is None:
-                if req.gate_id in self._busy or row["run_id"] is not None or row["started_at"] is not None:
+                if (req.gate_id in self._busy or row["run_id"] is not None or row["started_at"] is not None
+                        or await conn.fetchval(TAKEN_BY_SQL, row["focus_id"])):
+                    self.kick(req.gate_id)
                     return "starting", len(row["to_juniper"] or "")
                 row = await self.gate._close(conn, row, gate.End("stopped", f"Orion let it go: {why}"), now) or row
         return str(row["state"]), len(row["to_juniper"] or "")
@@ -187,7 +197,7 @@ class RunNow:
         from scripts.prime_gate import EMAIL_SQL
 
         async with self.gate._pool().acquire() as conn, conn.transaction():
-            kept = await conn.fetchrow(WAIT_SQL, row["gate_id"], hold)
+            kept = await conn.fetchrow(WAIT_SQL, row["gate_id"], hold, run_now.WAIT_FOR)
             if kept is not None and kept["stop_asked_at"] is None:
                 await conn.execute(EMAIL_SQL, row["gate_id"], "waiting", "pending", now, None)
         self.gate._later("send", self.gate.send_due())
@@ -208,12 +218,31 @@ class RunNow:
         if accepted:  # it may have ended while nobody listened
             self.gate._later("check", self.gate.check_run(run_id))
 
+    async def with_run(self, row: Mapping[str, Any]) -> dict[str, Any]:
+        """The row, with the run its question was given when Hub had no time to write that down."""
+        row = dict(row)
+        if row["run_id"] is None and row.get("focus_id") is not None:
+            async with self.gate._pool().acquire() as conn:
+                row["run_id"] = await conn.fetchval(TAKEN_BY_SQL, row["focus_id"])
+                if row["run_id"]:
+                    await conn.execute(RUN_ID_SQL, row["gate_id"], row["run_id"])
+        return row
+
+    async def cancel_stopped(self) -> None:
+        """Runs whose act was stopped before the run was on its record. Asked again until the run is known, or surely never came."""
+        async with self.gate._pool().acquire() as conn:
+            rows = await conn.fetch(STOPPED_UNRECORDED_SQL, self.gate._clock() - UNREGISTERED_AFTER)
+        for row in rows:
+            if await self.gate._durable.cancel(row["run_id"]) or row["settled"]:
+                async with self.gate._pool().acquire() as conn:
+                    await conn.execute(RUN_ID_SQL, row["gate_id"], row["run_id"])
+
     # --- its end -------------------------------------------------------------------------------------------------------
 
     async def end_of(self, row: Mapping[str, Any], run: Optional[Mapping[str, Any]], now: datetime, *,
                      detail: Optional[Mapping[str, Any]] = None) -> tuple[Optional[gate.End], dict[str, Any]]:
         """(the end or None, the run in the shape the Docker door's reader takes). ``detail``: from the end that was just announced."""
-        rest = ""
+        rest: Optional[str] = ""
         async with self.gate._pool().acquire() as conn:
             record = None
             if run and detail and (detail.get("finding_text") or detail.get("error")):
@@ -223,10 +252,11 @@ class RunNow:
                 record = {"status": found["status"], "detail": _json(found["detail"]) or {}} if found is not None else None
             said = (record or {}).get("detail") or {}
             text = str(said.get("finding_text") or "")
-            if len(text) >= run_now.KEPT_REPLY_CHARS and said.get("journal_entry_id"):
-                body = str(await conn.fetchval(JOURNAL_SQL, str(said["journal_entry_id"])) or "")
-                at = body.find(text)
-                rest = body[at + len(text):] if at >= 0 else ""
+            if len(text) >= run_now.KEPT_REPLY_CHARS:
+                # The journal strips what it stores, and its entry can come after the run's end.
+                head, body = text.strip(), str(await conn.fetchval(JOURNAL_SQL, str(said.get("journal_entry_id"))) or "")
+                at = body.find(head)
+                rest = body[at + len(head):] if at >= 0 else None
         end = run_now.end_of_run(run, record, rest, now=now, deadline_at=row["deadline_at"])
         return end, {"harness_steps": {INTENTION_CARRY_STEP_KEY: {"turn_correlation_id": said.get("turn_correlation_id")}}}
 

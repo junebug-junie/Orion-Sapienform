@@ -476,6 +476,87 @@ async def test_a_stop_while_curiosity_is_being_asked_reaches_the_run(n, monkeypa
         assert n.durable.cancelled == [] and row["state"] == "starting"
 
 
+async def _started_and_not_written_down(n, monkeypatch):
+    """Hub died, or its database did, between the hand-over and the record."""
+    async def dies(*a, **kw):
+        raise ConnectionError("gone")
+
+    with monkeypatch.context() as m:
+        m.setattr(n.gate.run_now, "_started", dies)
+        await n.wants()
+    [run_id] = n.sent_runs
+    n.durable.runs[run_id] = {"run_id": run_id, "status": "running"}
+    assert (await n.row("act_000001"))["run_id"] is None
+    return run_id
+
+
+async def test_a_stop_reaches_a_run_that_is_not_on_the_record(n, monkeypatch):
+    run_id = await _started_and_not_written_down(n, monkeypatch)
+    n.durable.away = True
+    await n.gate.stop("act_000001")
+    n.durable.away = False
+    await n.sweeps()
+    assert n.durable.cancelled[0] == run_id and (await n.row("act_000001"))["state"] == "stopped" and len(n.sent_runs) == 1
+
+
+async def test_a_stop_before_a_crash_reaches_the_run_the_crash_left(n, monkeypatch):
+    at, real = asyncio.Event(), n.loop.tick
+
+    async def tick(**kw):
+        await n.gate.stop("act_000001")
+        out = await real(**kw)
+        at.set()
+        await asyncio.sleep(3600)
+        return out
+
+    monkeypatch.setattr(n.loop, "tick", tick)
+    await n.wants(settle=False)
+    await at.wait()
+    for task in list(n.gate._background):
+        task.cancel()
+    await asyncio.gather(*list(n.gate._background), return_exceptions=True)
+    [run_id] = n.sent_runs
+    row = await n.row("act_000001")
+    assert row["state"] == "stopped" and row["run_id"] is None and n.durable.cancelled == []
+    n.new()
+    await n.sweeps()          # the run has not reached orion-durable-runs yet, and then it has
+    n.durable.runs[run_id] = {"run_id": run_id, "status": "running"}
+    n.now += timedelta(hours=2)   # longer than a stop with a known run is repeated
+    await n.sweeps()
+    assert run_id in n.durable.cancelled and n.durable.runs[run_id]["status"] == "cancelled"
+
+
+async def test_a_run_that_is_not_on_the_record_is_not_taken_back(n, monkeypatch):
+    run_id = await _started_and_not_written_down(n, monkeypatch)
+    assert (await n.takes_back()).state == "starting"
+    row = await n.row("act_000001")
+    assert row["run_id"] == run_id and row["started_at"] and row["ended_at"] is None
+
+
+async def test_the_wait_is_two_days_from_the_thought_whatever_happens_between(n):
+    n.now -= timedelta(hours=5)
+    at = n.now
+    n.now += timedelta(hours=5)   # Hub had no room for five hours
+    n.loop._bus.raise_on_rpc = True
+    await n.wants(at=at)
+    await n.lost_for(11)
+    HOLDS["rest_drive_cooldown"](n.loop)
+    await n.sweeps()
+    row = await n.row("act_000001")
+    assert row["state"] == "waiting" and row["deadline_at"] == at + timedelta(hours=48)
+
+
+async def test_a_long_reply_waits_for_its_journal_entry(n):
+    await n.wants()
+    head = "\n" + "x" * (now_rules.KEPT_REPLY_CHARS - 1)
+    await n.finishes(n.sent_runs[0], head, journal_entry_id="j1")
+    assert (await n.row("act_000001"))["ended_at"] is None
+    async with n.pool.acquire() as conn:
+        await conn.execute("INSERT INTO journal_entries VALUES ('j1', $1, 'curiosity:x')", f"I was curious.\n{head.strip()} more\nNEEDS_JUNIPER: a cable")
+    await n.sweeps()
+    assert (await n.row("act_000001"))["ask"] == "a cable"
+
+
 async def test_a_waiting_one_can_be_taken_back_and_a_late_ask_finds_that_out(n):
     HOLDS["rest_drive_cooldown"](n.loop)
     await n.wants()

@@ -56,21 +56,22 @@ def hold_words(hold: str) -> str:
     return _HOLDS.get(hold, f"curiosity holds it ({hold})")
 
 
-def end_of_run(run: Optional[Mapping[str, Any]], record: Optional[Mapping[str, Any]], rest: str, *, now: datetime,
+def end_of_run(run: Optional[Mapping[str, Any]], record: Optional[Mapping[str, Any]], rest: Optional[str], *, now: datetime,
                deadline_at: Optional[datetime]) -> Optional[gate.End]:
     """How the run ended, or None while that is not known. ``run``: GET /runs/<id>, None when orion-durable-runs knows none.
     ``record``: {status, detail} of its last recorded end, None when there is none yet. ``rest``: what the journal has of the reply past
-    KEPT_REPLY_CHARS. Its result needs no delivery: a finished curiosity run is in the next daily letter by itself."""
+    KEPT_REPLY_CHARS, None when that is not there. Its result needs no delivery: a finished curiosity run is in the next daily letter by itself."""
     detail = (record or {}).get("detail") or {}
     status = str((run or record or {}).get("status") or "")
     if status != "completed":
         return gate.end_of_run(None, {"status": status, "error": detail.get("error")} if status else None, now=now, deadline_at=deadline_at)
-    text = gate.clean(detail.get("finding_text"))
-    if not text:
+    kept = str(detail.get("finding_text") or "")
+    text, cut = gate.clean(kept), len(kept) >= KEPT_REPLY_CHARS
+    if not text or (cut and rest is None):
         # The run is over and its record is still on its way. Never told as a failure.
         late = deadline_at is not None and now >= deadline_at + gate.LOST_AFTER
-        return gate.End("done", "the run finished; Hub has no copy of its reply") if late else None
-    if len(text) >= KEPT_REPLY_CHARS:
+        return gate.End("done", "the run finished; Hub has no whole copy of its reply") if late else None
+    if cut:
         ask = next((a for line in reversed(rest.splitlines()) if (a := gate.needs_juniper(line))), None)
     else:
         ask = gate.needs_juniper(text)
@@ -147,8 +148,9 @@ class RunNowView:
 NORMAL_WAY = 'the normal way (no "now")'
 
 
-def frame_lines(view: RunNowView, *, questions: Mapping[str, str], other_open: bool) -> list[str]:
-    """What is left today, and why a run is not open when it is not. ``questions``: focus id -> the open question's words."""
+def frame_lines(view: RunNowView, *, questions: Mapping[str, str], other_open: bool, slot_free: bool = True) -> list[str]:
+    """What is left today, and why a run is not open when it is not. ``questions``: focus id -> the open question's words.
+    ``slot_free``: a question sent the normal way would be taken; else nothing here says that it would."""
     info, left = view.info, 0
     if view.closed:
         out = [f"A run of its own now is not open: {view.closed}."]
@@ -157,7 +159,8 @@ def frame_lines(view: RunNowView, *, questions: Mapping[str, str], other_open: b
         out = [f'Runs you can start now ("now": true): {left} of {info.per_day} left today (Denver day).']
     for focus_id, why in view.waiting.items():
         out.append(f"Your question {questions.get(focus_id, '')!r} waits for a run of its own: {why}. It starts by itself when that is over, "
-                   f"within {WAIT_FOR.total_seconds() / 3600:.0f} hours of when you asked. You can still queue a question {NORMAL_WAY}; that takes its place.")
+                   f"within {WAIT_FOR.total_seconds() / 3600:.0f} hours of when you asked."
+                   + (f" You can still queue a question {NORMAL_WAY}; that takes its place." if slot_free else ""))
     if view.closed:
         return out
     if other_open:
@@ -165,7 +168,7 @@ def frame_lines(view: RunNowView, *, questions: Mapping[str, str], other_open: b
     elif not view.waiting:
         wait = f"{info.started_today} of {info.per_day} are used today, so it starts tomorrow" if not left else info.hold
         if wait:
-            out.append(f"One you ask for now would wait: {wait}. The question can still be queued {NORMAL_WAY}.")
+            out.append(f"One you ask for now would wait: {wait}." + (f" The question can still be queued {NORMAL_WAY}." if slot_free else ""))
     return out
 
 
@@ -175,8 +178,8 @@ A curiosity_focus question can have a run of its own now, instead of waiting for
 What it costs: one of the {gate.CURIOSITY_NOW_PER_DAY} such runs you have in a day, a whole curiosity run on the GPU, which also counts as one of curiosity's own runs for
 the day and restarts its pause, and an email to Juniper that it is starting, with your "why". It skips only that pause and that
 daily count. Your body still decides: when you are tired, in a conversation, or the machine rests, the run waits and CURIOSITY says
-for what. A question that already waits for the next regular run keeps its place. Some are held back at random, like any question.
-Leave "now" out when the next regular run is soon enough."""
+for what. A question that already waits for the next regular run keeps its place. Some are held back at random, like any question,
+and words you wrote to Juniper still go: tell her what you want to know, not that a run has started. Leave "now" out when the next regular run is soon enough."""
 
 
 __all__ = ["FAILED_STATES", "KEPT_REPLY_CHARS", "PROMPT", "PrimeRunNowAskV1", "PrimeRunNowStateV1", "RunNowView", "STATE_KEY", "WAIT_FOR",

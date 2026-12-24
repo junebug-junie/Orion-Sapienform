@@ -4433,6 +4433,8 @@ database away or orion-notify down, every take-on works as before.
   receipt stays at `starting`, counts, and is started again only when curiosity itself has freed the question. A question that waits in the
   slot is not touched. The stop button works on it. `GET /api/prime/gate/curiosity` says what would hold one now and what became of the
   last ones. A good end sends nothing: a finished curiosity run is in the next daily letter anyway.
+- **Rolling Hub back** past `prime_gate_run_now.py`: the older sweep reads a finished curiosity run as "no reply" and emails that. End the open rows
+  first: `UPDATE prime_gate_event SET state = 'stopped', reason = 'Hub was rolled back', ended_at = now() WHERE kind = 'curiosity_now' AND ended_at IS NULL`.
 - **One read from the thought to what the run did:** `prime_gate_event e LEFT JOIN curiosity_focus_request f USING (focus_id)` gives the
   thought (`e.thought_id`), the question (`f.question`), the run (`e.run_id`) and its end (`f.disposition`). Orion can read both tables.
 - **Settings:** `HUB_PRIME_GATE_ENABLED` (the record) and `HUB_PRIME_GATE_EMAIL_ENABLED` (the emails), both true.

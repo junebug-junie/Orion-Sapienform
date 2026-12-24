@@ -3368,8 +3368,10 @@ class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
                 # The organ refused it: no run was shown it. Still the treated arm (intention to treat).
                 settled = Settlement(False, refusal_words(refused))
             asked = self._run_now_ask(nom.focus_id)
-            if settled is None and asked is not None:  # never in the waiting slot, so it cannot have left it
-                settled = self._run_now_settled(asked)
+            if asked is not None:  # never in the waiting slot: it cannot have left it, and Hub says when it stops waiting
+                if run_taking(nom.focus_id, runs) is None:
+                    settled = None
+                settled = settled or self._run_now_settled(asked)
                 nom = nom.model_copy(update={"run_id": nom.run_id or asked.run_id})
             elif settled is None and nom.arm == "treated":
                 gone = treated_focus_gone(nom.focus_id, curiosity)

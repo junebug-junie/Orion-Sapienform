@@ -181,6 +181,26 @@ def test_an_ask_that_came_to_nothing_settles_its_question_with_hubs_reason(state
     assert any(act in str(p) and "came to nothing" in str(p) for p in rt.bus.published)
 
 
+def test_the_frame_never_offers_the_normal_way_while_a_question_waits_in_the_slot():
+    rt = now_world({"reading": "x"}, focus=JUNIPERS, info={"enabled": True, "per_day": 2, "started_today": 0, "hold": "Orion is tired", "asks": []})
+    tick(rt)
+    assert "would wait: Orion is tired" in frame(rt) and "can still be queued" not in frame(rt)
+    rt = now_world(focus=JUNIPERS)
+    tick(rt)
+    hub_says(rt, "waiting", "Orion is tired")
+    think(rt, T0 + timedelta(minutes=60), {"reading": "x"})
+    assert "waits for a run of its own" in frame(rt) and "still queue" not in frame(rt)
+
+
+@pytest.mark.parametrize("state, open_after", [("waiting", 1), ("starting", 1), ("did_not_work", 0)])
+def test_prime_does_not_give_an_ask_up_while_hub_may_still_start_it(state, open_after):
+    rt = now_world()
+    tick(rt)
+    hub_says(rt, state, "Orion is tired")
+    think(rt, T0 + timedelta(hours=50), {"reading": "x"})
+    assert len(rt.state.open_nominations) == open_after
+
+
 def test_a_question_the_normal_way_takes_the_place_of_a_waiting_one():
     rt = now_world()
     tick(rt)

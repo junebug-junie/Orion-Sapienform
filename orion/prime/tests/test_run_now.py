@@ -46,6 +46,8 @@ def test_a_long_reply_is_judged_by_the_part_the_record_does_not_hold():
     long = "x" * (run_now.KEPT_REPLY_CHARS - 20) + "\nNEEDS_JUNIPER: half a"
     assert end({"status": "completed"}, done(long), rest=" line\nand more").state == "done"
     assert end({"status": "completed"}, done(long), rest=" line\nNEEDS_JUNIPER: a cable").ask == "a cable"
+    assert end({"status": "completed"}, done(long), rest=None) is None
+    assert end({"status": "completed"}, done(long), rest=None, now=DUE + timedelta(hours=2)).state == "done"
 
 
 def test_what_the_run_record_keeps_is_the_length_this_module_thinks():

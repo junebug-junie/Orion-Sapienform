@@ -748,7 +748,8 @@ def _curiosity_lines(inputs: FrameInputs, state: Optional[PrimeStateV1] = None) 
     view, nominations = inputs.run_now, state.open_nominations if state is not None else []
     # One that only waits for its own run is not in the way: the next question takes its place.
     other_open = any(view is None or n.focus_id not in view.waiting for n in nominations)
-    now_lines = [] if view is None else run_now_lines(view, questions={n.focus_id: n.question for n in nominations}, other_open=other_open)
+    now_lines = [] if view is None else run_now_lines(view, questions={n.focus_id: n.question for n in nominations}, other_open=other_open,
+                                                      slot_free=blocked is None)
     if other_open:
         blocked = "a question of yours is still open"
     if blocked is None:
@@ -1472,7 +1473,8 @@ def apply_answer(
             refusal = "one of my questions to curiosity is still open"
         elif move.wants_now:
             if run_now_closed:
-                refusal = f"a curiosity run now is not open: {run_now_closed}. The question can still be queued {NORMAL_WAY}"
+                refusal = f"a curiosity run now is not open: {run_now_closed}" + (
+                    f". The question can still be queued {NORMAL_WAY}" if focus_pending is False else "")
         elif focus_pending is None:
             refusal = focus_unread or "could not read whether curiosity already has a focus waiting"
         elif focus_pending:

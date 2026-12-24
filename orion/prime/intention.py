@@ -20,11 +20,11 @@ open its concern is kept alive (``keep_taken_on``): Orion settled the whether; t
 Adding a source: one adapter module in orion/prime/intention_sources/ (``PREFIX``, ``SOURCE``, ``HORIZON_SEC``,
 ``horizon_from``, ``fetch``, ``adapt``; optionally ``order_horizon(ordered_at)``, when the run's deadline counts from the order, and
 ``take_on_refusal(concern)``, a pure check Prime runs before the
-act opens, for a concern the adapter already knows Hub will refuse) and one entry in ``ADAPTERS``. ``letter_chore`` has no
-``fetch``: Hub reads its row, because Prime imports these modules and has no right to read letters. Prime, the order route, the workflow and the
+act opens, for a concern the adapter already knows Hub will refuse) and one entry in ``ADAPTERS``. ``letter_chore`` and
+``letter_verify`` have no ``fetch``: Hub reads their rows, because Prime imports these modules and has no right to read letters. Prime, the order route, the workflow and the
 family do not change (acceptance S-1.9). A source whose ROUTE is new also needs that route's delivery in Hub
 (``chat_thread``, ``notes_only`` for a project step or a choosing turn, ``chore_pr`` for a chore, ``letter_chore_pr`` for a
-fix from a daily letter, ``next_letter`` for an attention win). A chore does not
+fix from a daily letter, ``letter_verify_chat`` for its live check, ``next_letter`` for an attention win). A chore does not
 define ``order_horizon``: Hub refuses an order within two hours of ``horizon_at``, so the two-hour budget is
 ``TIMEOUT_SEC`` on the order and the horizon stays about a day ahead. ``turn_timeout_sec`` sends that budget.
 
@@ -48,7 +48,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from orion.grammar.acts import build_act
 from orion.grammar.output_used_families import act_signal_for
 from orion.prime.acts import ACTOR
-from orion.prime.intention_sources import attention_win, chore, letter_chore, project_choice, project_step, turn_promise
+from orion.prime.intention_sources import (attention_win, chore, letter_chore, letter_verify, project_choice, project_step,
+                                           turn_promise)
 from orion.prime.state import PrimeConcernV1, PrimeStateV1, close_concern, note_change
 from orion.schemas.grammar import ActV1
 from orion.schemas.intention import IntentionRoute, IntentionSource
@@ -60,6 +61,7 @@ ADAPTERS: dict[str, ModuleType] = {
     project_step.PREFIX: project_step,  # Swing B slice 2: notes_only step in the project folder
     chore.PREFIX: chore,  # one GitHub issue, route chore_pr; the two hours are TIMEOUT_SEC, not the horizon
     letter_chore.PREFIX: letter_chore,  # one fix from a written daily letter, route letter_chore_pr
+    letter_verify.PREFIX: letter_verify,  # the live check of that fix once merged, route letter_verify_chat
     attention_win.PREFIX: attention_win,  # what won Orion's attention, route next_letter; one open at a time
 }
 
@@ -88,6 +90,8 @@ MAKE_BASIS = (
     "A fix from a daily letter is 1 when the reply names a pull request in this repo (note 'pull request ...') or says "
     "nothing needs fixing after a turn that received every part of the letter (note 'nothing to fix: ...'); blocked "
     "('blocked: ...'), unclear ('unclear: ...') and a run that never got a GPU ('never ran: ...') are 0. "
+    "A live check of that fix is 1 when its reply is in the chat and says it works, with evidence Hub looked up "
+    "('verified fixed: ...'), or says it does not ('still broken: ...'); 'not deployed ...' and unclear are 0. "
     "horizon = that deadline + 3600 s"
 )
 

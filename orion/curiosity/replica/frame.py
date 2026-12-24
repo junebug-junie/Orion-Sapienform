@@ -54,7 +54,7 @@ STANCE_RULES = """- What a stance does. It answers Prime, Orion's slow between-c
   "support": you agree; nothing changes. "challenge": you disagree, but it still happens; Prime is shown your
   reason. "refuse": a question Prime queued is NOT shown to the run; a signal from Prime stops charging
   curiosity's bids from the next bid on. Every challenge and refusal must carry a one-sentence reason.
-- You can only refuse what PRIME did. A focus Juniper asked for, or one Orion chose in a conversation, can be
+- You can only refuse what PRIME did, or a question Hub queued from a live check Prime took on. A focus Juniper asked for, or one Orion chose in a conversation, can be
   challenged but never refused.
 - You answer each act of Prime's once, at most <PER_DAY> times a day, with at least <REFRACTORY_MIN> minutes between answers. Some
   challenges and refusals are held back at random (recorded, not applied), so Orion can tell whether they help.
@@ -243,6 +243,9 @@ def _focus_lines(inp: ReplicaFrameInputs) -> list[str]:
         who = "Juniper asked for this"
     elif f.from_prime:
         who = "Prime queued this"
+    elif f.from_letter_check:
+        who = ("Hub queued this after a live check Prime took on confirmed a fix; you can "
+               + ("refuse it like Prime's own" if f.check_act_id else "challenge it, not refuse it"))
     else:
         who = "Orion chose this in a conversation with Juniper"
     return [f"PENDING FOCUS ({who}; the run is shown it first): {_one_line(f.question, 400)!r}"]

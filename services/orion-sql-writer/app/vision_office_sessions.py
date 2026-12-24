@@ -55,7 +55,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
-from app.visit_faces import FITS, HOLD_FOR, MISFIT, MISFIT_BELOW, MISFIT_LEAD, NEWEST, UNSURE, FaceRead
+from app.visit_faces import FITS, HOLD_FOR, MISFIT, NEWEST, UNSURE, FaceRead, clearly_not
 from orion.vision.room_visit import BASIS_WORDS, LOOK
 
 logger = logging.getLogger("sql-writer.vision_office_sessions")
@@ -682,18 +682,20 @@ def _stored_who(prev: Optional[Mapping[str, Any]]) -> dict:
 
 
 def still_here(records: Sequence[Record], sightings: Mapping[str, Sequence[Tuple]], now: datetime,
-               *, misfit: bool) -> List[Record]:
+               *, misfit: bool, usual: Optional[str]) -> List[Record]:
     """The records without a name whose person seems to have left: somebody else was sighted NEWEST later, or the
-    faces are not theirs and they were not seen in the last NEWEST. A bare name carries no hedge, so it must be
-    about whoever sits there now."""
+    faces are not theirs and they were not seen in the last NEWEST. The faces are only ever compared with ``usual``
+    (the camera's usual person), so they say nothing against anybody else's name. A bare name carries no hedge,
+    so it must be about whoever sits there now."""
     ends = {iid: max(s[2] for s in rows) for iid, rows in sightings.items() if rows}
     newest = max(ends.values(), default=now)
 
     def left(r: Record) -> bool:
         if not ((r.label and r.label.strip()) or (r.guess and r.band == "accept")):
             return False
-        at = ends.get(r.individual_id)
-        return at is None or newest - at > NEWEST or (misfit and now - at > NEWEST)
+        at, name = ends.get(r.individual_id), (r.label or "").strip() or (r.guess or "").strip()
+        not_theirs = misfit and usual is not None and name.casefold() == usual.strip().casefold()
+        return at is None or newest - at > NEWEST or (not_theirs and now - at > NEWEST)
 
     return [r for r in records if not left(r)]
 
@@ -714,7 +716,9 @@ def who_now(conn, span: Span, now: datetime, prior: Mapping[str, float], tz: Zon
     records, props, sightings = _records(conn, span.stream_id, lo, now)
     peak, _ = _peak(conn, span.stream_id, lo, now)
     read = face_of_visit(conn, span.stream_id, lo, now, prior, tz, cache, now=True, held=held)
-    records = still_here(records, sightings, now, misfit=read is not None and read.verdict == MISFIT)
+    # Three newest faces are enough to take a bare name back. The office has never had the eight a misfit needs.
+    records = still_here(records, sightings, now, usual=_dominant(prior or {}, PRIOR_DOMINANCE),
+                         misfit=read is not None and clearly_not(read.verdict, read.newest, read.newest_lead))
     who = who_of_session(records, peak_people=peak, props=props, prior=prior, dominance=PRIOR_DOMINANCE,
                          known_names=known, face=read.verdict if read else UNSURE)
     out = {k: who[k] for k in ("text", "unknown", "unknown_reason", "peak_people", "prior_dominant")}
@@ -741,20 +745,19 @@ def compute_session(conn, span: Span, now: datetime, cfg: OfficeSessionsConfig,
     read = face_of_visit(conn, span.stream_id, lo, hi, prior, tz, cache)
     changes = list(_stored_who(prev).get("face_changes") or [])
     not_them = bool(_stored_who(prev).get("face_misfit_seen"))
+    fit_seen = bool(_stored_who(prev).get("face_fit_seen"))
     here = None
     if span.ended_at is None:
         here = who_now(conn, span, now, prior, tz, known, cache, prev)
-        verdict = (here.get("face") or {}).get("verdict")
-        # Three newest faces are enough here, eight for a misfit: this only ever makes the kept row less sure.
-        newest, lead = ((here.get("face") or {}).get(k) for k in ("newest", "newest_lead"))
-        not_them = (not_them or verdict == MISFIT or (newest is not None and newest < MISFIT_BELOW)
-                    or (lead is not None and lead < -MISFIT_LEAD))
+        verdict, newest, lead = ((here.get("face") or {}).get(k) for k in ("verdict", "newest", "newest_lead"))
+        not_them = not_them or clearly_not(verdict, newest, lead)
+        fit_seen = fit_seen or verdict == FITS
         if verdict is not None and (not changes or changes[-1].get("verdict") != verdict):
-            changes.append({"at": now, **{k: here["face"][k] for k in ("verdict", "score", "lead", "newest")}})
+            changes.append({"at": now, **{k: here["face"][k] for k in ("verdict", "score", "lead", "newest", "newest_lead")}})
     face = read.verdict if read else UNSURE
-    if face == FITS and not_them:
+    if face == FITS and (not_them or not fit_seen):
         # The closed row is what the day keeps. Minutes that were clearly somebody else's are in this average
-        # too, so it may not make the whole visit hers.
+        # too, so it may not make the whole visit hers. Nor may it say more than any minute of the visit did.
         face = UNSURE
     who = who_of_session(records, peak_people=peak, props=props, prior=prior, dominance=PRIOR_DOMINANCE,
                          known_names=known, face=face)
@@ -764,6 +767,8 @@ def compute_session(conn, span: Span, now: datetime, cfg: OfficeSessionsConfig,
         who["now"] = here
     if not_them:
         who["face_misfit_seen"] = True
+    if fit_seen:   # its own flag: face_changes keeps only the last FACE_CHANGES_CAP
+        who["face_fit_seen"] = True
     if changes:
         who["face_changes"] = changes[-FACE_CHANGES_CAP:]
     place = PLACE_WORDS.get(span.stream_id, f"view of {span.stream_id}")

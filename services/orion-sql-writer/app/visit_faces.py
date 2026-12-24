@@ -105,6 +105,14 @@ def judge(score: Optional[float], lead: Optional[float], faces: int, *, fits_at:
     return UNSURE
 
 
+def clearly_not(verdict: Optional[str], newest: Optional[float], newest_lead: Optional[float]) -> bool:
+    """The newest faces are clearly somebody else's. Three are enough here, where a ``misfit`` needs eight: this
+    only ever takes a claim back (a bare name, a kept "(from the face)"). It never says "someone I don't know"
+    and never opens a card."""
+    return (verdict == MISFIT or (newest is not None and newest < MISFIT_BELOW)
+            or (newest_lead is not None and newest_lead < -MISFIT_LEAD))
+
+
 def pooled(faces: Sequence[Crop]) -> List[Crop]:
     """The visit's faces as ONE face: the mean of their vectors. A blurred or turned face moves it a little;
     on held-out days this told people apart better than scoring each face and taking the median."""

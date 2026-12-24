@@ -52,6 +52,15 @@ def test_a_visit_says_which_row_it_came_from_and_whether_the_face_was_only_held(
     assert not current_visits([row()], NOW)["carbon"].held
 
 
+def test_a_visit_carries_how_near_a_tie_the_face_was():
+    w = who(("Juniper", "face"))
+    w["now"]["face"] = {"verdict": "fits", "score": 0.612, "lead": 0.004, "newest": 0.603, "newest_lead": None, "held": False}
+    assert current_visits([row(w=w)], NOW)["carbon"].reading == "fits score=0.612 lead=0.004 newest=0.603"
+    w["now"]["face"].update(lead=0.0, held=True)       # a lead of exactly zero is a number, not a missing one
+    assert current_visits([row(w=w)], NOW)["carbon"].reading == "fits score=0.612 lead=0.0 newest=0.603 held"
+    assert current_visits([row()], NOW)["carbon"].reading == ""
+
+
 def test_a_row_without_now_says_nothing():
     whole = {k: v for k, v in who(("Juniper", "face")).items() if k != "now"}
     assert who_words(whole) == ("", None, False) and current_visits([row(w=whole)], NOW) == {}

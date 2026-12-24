@@ -1784,6 +1784,8 @@ async def _resolve_presence_and_identity_ask(
             who = visit.basis or "unknown_person"
             # Hub keeps each turn's brief (cockpit_turn_sighting): which row, of which minute, the words came from.
             diagnostics.provider_status["perception_who_row"] = visit.ref
+            if visit.reading:   # and how near a tie it was: the row itself is rewritten a minute later
+                diagnostics.provider_status["perception_who_face"] = visit.reading
         elif visits is None:
             who = "unread"
         elif float(presence.get("since_sec") or 0.0) > VISIT_FRESH.total_seconds():

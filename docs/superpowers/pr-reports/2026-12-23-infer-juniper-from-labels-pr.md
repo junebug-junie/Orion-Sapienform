@@ -54,8 +54,11 @@ The first one holds a tension for Juniper to decide on.
 8. **After somebody leaves**, chat says "Someone stepped out of view 1 minute ago. In the minutes before: ...". It does not say who left.
 9. **The kept row is careful.** If the newest faces were clearly not hers at any minute of a visit (3 faces are enough), the whole visit says "(probably)", not
    "(from the face)", even when the average fits (`who.face_misfit_seen`).
+   It also needs at least one minute that said "(from the face)" while the visit was open (`who.face_fit_seen`): the kept row never says more
+   than chat did. The same three newest faces take back a bare "Juniper" from a name given earlier, so this works at the office too.
 10. **A wrong name can be traced.** Each chat turn's stored brief keeps which visit row, and which minute of it, the words came from
-   (`perception_who_row`). A brief that says who is there is rebuilt after 60 s, not 300 s.
+   (`perception_who_row`), and the numbers of that minute (`perception_who_face`, e.g. `fits score=0.612 lead=0.004 ...`), so a near-tie
+   can be told from a clean fit later. A brief that says who is there is rebuilt after 60 s, not 300 s.
 
 ## What this does not do
 
@@ -146,6 +149,8 @@ Run on athena, with a throwaway Postgres 16:
 - Gates: all `scripts/check_*.py` calls found in the workflows pass, and `check_personal_terms.py` finds nothing.
 - After Orion's second review, run again on the merged branch: `orion/situational`, `orion/vision`, `orion/temporal_self` 962 passed, 19 skipped;
   sql-writer visit faces and office sessions 56 passed, 19 skipped (the Postgres ones, which CI runs); Hub 288; cortex-exec 56; durable-runs 5.
+- After Orion's third review, on the branch merged with main again: `orion/vision`, `orion/temporal_self` and the Room line tests 654 passed;
+  sql-writer visit faces and office sessions 62 passed, 24 skipped (the Postgres ones, four of them new; CI runs them).
 - Not run: the full Hub, durable-runs and sql-writer suites (athena is overloaded; CI runs them).
 
 ## Review
@@ -168,6 +173,10 @@ Code review skill (low) plus a read of the whole diff. Found and fixed:
 - Orion's second review (7 questions) found four more, all fixed and tested: "Juniper and someone I don't know stepped out of view" when nobody
   checked who left; a held verdict silenced a live "this face is unmatched"; the kept row could say "(from the face)" for a visit somebody else was
   part of; and a cached brief could repeat "In view now" for 5 more minutes.
+- Orion's third review (3 questions, one in two parts) found two more, both fixed and tested: a visit chat called "(probably)" at every minute could
+  close as "(from the face)" on its average; and at the office no face could take back a bare name, because that needed 8 faces. It also asked for
+  near-ties to be visible afterwards: each chat turn now keeps the lead. A code review of these fixes found one more: faces that are not hers could
+  take back somebody else's name and put "Juniper (probably)" there. They now only take back hers. Tested.
 - cortex-exec's login could not read the visit rows. Written down in the registry, the role file and a grant file.
 
 ## Restart
@@ -193,7 +202,10 @@ shared files. Nothing in them changes behavior.
 - The bars belong to today's face model. If the visit check is ever switched to the AdaFace vectors of PR #5835, run the eval again and set new bars first.
 - Three poor pictures of Juniper can also turn a whole visit of hers into "(probably)". That errs to the careful side; how often is not measured.
 - Switching the face check off needs a code change or `VISION_OFFICE_SESSIONS_ENABLED=false`, which stops the visits too.
-- The day cue's text is not stamped with its visit row; only the Room line is.
+- The day cue's text is not stamped with its visit row; only the Room line is. The live words are added while the day frame is served and are
+  not stored in the day record, so the letter and the day pages cannot copy them from there. The stance may still repeat them in its own words.
+- "(from the face)" needs a lead above zero, not a margin. A margin of 0.05 cost more of her own recognitions (laptop blocks 6 of 6 to 4 of 6,
+  other days 5 of 11 to 1 of 11) and removed none of the wrong names seen (1 of 40 stayed 1 of 40).
 - The words still change now and then (14 times in about 190 minutes on the one long laptop visit).
 - A wrong "(from the face)" for someone who looks like her, at her own camera. Said with its ground, not taken back later (issue #5788).
 - Cost, measured on athena: 0.4 to 0.9 s of database work per open visit per minute, bounded at 40 faces and 200 album faces per person. Passes were at most 65 s apart in the 4 hours before; the row expires at 5 minutes.

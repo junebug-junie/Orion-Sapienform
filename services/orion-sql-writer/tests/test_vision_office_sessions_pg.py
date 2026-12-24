@@ -518,6 +518,52 @@ def test_her_name_does_not_cover_the_next_person_in_the_chair(pg) -> None:
 
 
 @needs_pg
+def test_three_faces_are_enough_to_take_a_bare_name_back(pg) -> None:
+    """The office has never had the eight faces a misfit needs. A few of somebody else's still end "Juniper"."""
+    with pg.begin() as conn:
+        presence(conn, [("absent", None, -600), ("present", "absent", 0), ("present", "present", 600)])
+        two_albums(conn)
+        record(conn, "r1", [(20, 100)], label="Juniper", guess=None)
+        for i in range(4):
+            crop(conn, f"v{i}", 460 + i * 20, face(1))
+    run(pg, at(560))
+    now = sessions(pg)[0]["who"]["now"]
+    assert now["face"]["verdict"] == "unsure" and now["text"] == "Juniper (probably)"
+
+
+@needs_pg
+def test_faces_that_are_not_hers_do_not_take_somebody_elses_name_and_say_juniper(pg) -> None:
+    with pg.begin() as conn:
+        presence(conn, [("absent", None, -600), ("present", "absent", 0), ("present", "present", 600)])
+        two_albums(conn)
+        record(conn, "r1", [(20, 400)], label="Sibling", guess=None)
+        for i in range(4):
+            crop(conn, f"v{i}", 460 + i * 20, face(1))
+    run(pg, at(560))
+    assert sessions(pg)[0]["who"]["now"]["text"] == "Sibling"
+
+
+@needs_pg
+@pytest.mark.parametrize("live, kept", [("fits", "Juniper (from the face)"), ("unsure", "Juniper (probably)")])
+def test_the_kept_row_never_says_more_than_a_minute_of_the_visit_did(pg, monkeypatch, live, kept) -> None:
+    """Every minute said "(probably)", but the whole visit's average fits: the closed row says "(probably)" too."""
+    from app import visit_faces as vf
+
+    with pg.begin() as conn:
+        juniper_visit(conn)
+        two_albums(conn)
+        for i in range(10):
+            crop(conn, f"v{i}", 20 + i * 5, face(0))
+    if live == "unsure":
+        monkeypatch.setattr(vf, "read_now", lambda *_a, **_k: vf.FaceRead(vf.UNSURE, 10, 0.58, -0.02, newest=0.5, newest_lead=-0.05))
+    run(pg, at(120))
+    run(pg, at(5000))
+    (row,) = sessions(pg)
+    assert row["status"] == "closed" and row["who"]["face"]["verdict"] == "fits" and "face_misfit_seen" not in row["who"]
+    assert row["who_text"] == kept and row["who"].get("face_fit_seen", False) is (live == "fits")
+
+
+@needs_pg
 def test_a_lookalike_in_the_chair_at_the_end_is_not_kept_as_her_visit(pg, monkeypatch) -> None:
     """The newest faces score 0.48 for her, but somebody else in the album matches them far better."""
     from app import visit_faces as vf

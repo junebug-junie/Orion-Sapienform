@@ -104,16 +104,26 @@ def test_a_verdict_is_held_over_a_small_dip_only(monkeypatch, score, lead, held,
     assert r.verdict == want and r.full == (want == vf.FITS and score >= vf.FITS_AT and lead > 0)
 
 
+@pytest.mark.parametrize("verdict, newest, lead, want", [
+    (vf.MISFIT, None, None, True), (vf.UNSURE, 0.39, 0.0, True), (vf.UNSURE, 0.48, -0.16, True),
+    (vf.UNSURE, 0.41, -0.14, False), (vf.UNSURE, None, None, False), (None, None, None, False)])
+def test_three_newest_faces_can_take_a_claim_back(verdict, newest, lead, want):
+    assert vf.clearly_not(verdict, newest, lead) is want
+
+
 def test_a_name_leaves_with_its_person():
     now = datetime(2026, 12, 23, 20, 0, tzinfo=timezone.utc)
     hers, other = Record("r1", label="Juniper"), Record("r2")
     seen_at = lambda **ago: {k: [("s", now - timedelta(minutes=30), now - timedelta(minutes=m))] for k, m in ago.items()}
-    assert still_here([hers, other], seen_at(r1=1, r2=0), now, misfit=True) == [hers, other]
-    assert still_here([hers, other], seen_at(r1=9, r2=0), now, misfit=False) == [other]
-    assert still_here([hers], seen_at(r1=9), now, misfit=False) == [hers]        # nobody else came
-    assert still_here([hers], seen_at(r1=9), now, misfit=True) == []
+    assert still_here([hers, other], seen_at(r1=1, r2=0), now, misfit=True, usual="Juniper") == [hers, other]
+    assert still_here([hers, other], seen_at(r1=9, r2=0), now, misfit=False, usual="Juniper") == [other]
+    assert still_here([hers], seen_at(r1=9), now, misfit=False, usual="Juniper") == [hers]        # nobody else came
+    assert still_here([hers], seen_at(r1=9), now, misfit=True, usual="Juniper") == []
+    # The faces were only compared with hers: they say nothing against somebody else's name.
+    sibling = Record("r4", label="Sibling")
+    assert still_here([sibling], seen_at(r4=9), now, misfit=True, usual="juniper") == [sibling]
     matched = Record("r3", guess="Juniper", band="accept")
-    assert still_here([matched, other], seen_at(r3=9, r2=0), now, misfit=False) == [other]
+    assert still_here([matched, other], seen_at(r3=9, r2=0), now, misfit=False, usual="Juniper") == [other]
 
 
 # ---------------------------------------------------------------- what "who" says

@@ -50,6 +50,8 @@ class RoomVisit:
     held: bool = False       # "face" carried over a small dip: said, but no ground to skip a question
     ref: str = ""            # the row and the minute the words came from: "<session_id>@<updated_at>"
 
+    reading: str = ""        # the face numbers behind the words, so a near-tie can be told from a clean fit
+
     @property
     def seen(self) -> bool:
         return self.basis in SEEN_BASES
@@ -106,6 +108,15 @@ def who_words(who: Any) -> tuple[str, Optional[str], bool]:
     return text, basis, (basis is not None) + others + max(0, unknown) > 1
 
 
+def face_reading(face: Any) -> str:
+    """"fits score=0.612 lead=0.004 newest=0.603 newest_lead=0.002 held" from a row's ``now.face``; "" without one.
+    The row is rewritten every minute, so a chat turn keeps this with its words."""
+    if not isinstance(face, Mapping) or not face.get("verdict"):
+        return ""
+    numbers = [f"{k}={face[k]}" for k in ("score", "lead", "newest", "newest_lead") if face.get(k) is not None]
+    return " ".join([str(face["verdict"]), *numbers, *(["held"] if face.get("held") else [])])
+
+
 def current_visits(rows: Iterable[Mapping[str, Any]], now: datetime) -> dict[str, RoomVisit]:
     """stream -> the visit going on there now. A row the writer stopped refreshing is left out."""
     out: dict[str, RoomVisit] = {}
@@ -118,7 +129,7 @@ def current_visits(rows: Iterable[Mapping[str, Any]], now: datetime) -> dict[str
             face = _now_part(r.get("who")).get("face")
             held = isinstance(face, Mapping) and bool(face.get("held"))
             out[stream] = RoomVisit(stream, _aware(r.get("started_at")), words, basis, several, held,
-                                    f"{r.get('session_id') or ''}@{updated.isoformat(timespec='seconds')}")
+                                    f"{r.get('session_id') or ''}@{updated.isoformat(timespec='seconds')}", face_reading(face))
     return out
 
 

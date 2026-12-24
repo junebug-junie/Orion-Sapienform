@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -201,4 +202,10 @@ def test_diagnostics_tell_an_unread_row_from_no_visit(monkeypatch, caplog):
         asyncio.run(_resolve_presence_and_identity_ask(cfg, diag, allow_identity_ask=False))
         assert diag.provider_status["perception_who"] == want
         assert diag.provider_status.get("perception_who_row") == (visits["carbon"].ref if visits else None)
+        assert "perception_who_face" not in diag.provider_status      # this row has no face reading
+    read = {"carbon": replace(visit()["carbon"], reading="fits score=0.61 lead=0.004")}
+    monkeypatch.setattr(situation_mod, "fetch_room_visits", lambda: read)
+    diag = SimpleNamespace(provider_status={}, provider_errors={})
+    asyncio.run(_resolve_presence_and_identity_ask(cfg, diag, allow_identity_ask=False))
+    assert diag.provider_status["perception_who_face"] == "fits score=0.61 lead=0.004"
     assert sum("writer_silent" in r.message for r in caplog.records) == 1

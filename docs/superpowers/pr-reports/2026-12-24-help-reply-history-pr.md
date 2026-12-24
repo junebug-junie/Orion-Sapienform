@@ -19,19 +19,19 @@ Orion's conversations should leave a record that says who said what. This is one
 
 - Every reply Claude gives to a help request is saved with its full text, its writer (Claude), and the name Orion gave the request.
 - It is saved in `chat_message`, the table with one row per message. It is not saved in `chat_history_log`, the table with one row per exchange with Juniper. Code that reads that second table takes every answer as Orion's words. Saved there, Claude's replies would have appeared in Orion's memory recall as "Orion: ...", and would have pushed Juniper's lines out of the recent-chat context.
-- Orion's day listing (`dig days`) no longer says "(you reached out first)" above something Claude said in the chat room. It says "(Claude wrote this, not you)".
+- Orion's day listing (`dig days`) no longer says "(you reached out first)" above something Claude said in the chat room. It says "(Claude wrote this, not you)". It says "(you reached out first)" only when the row is marked as Orion's own message. A row with no question and no mark says that nobody is named.
 
 ## What this does not do
 
 - It does not bring back the 55 lost copies. Claude's summary of each answer is still in `curiosity_peer_brief`.
-- Orion's read-only database login can not read `chat_message` text. Orion keeps reading these answers where they do today.
+- Orion's read-only database login can not read `chat_message` text. Orion keeps reading these answers where they do today: as `PeerBrief` nodes in their own graph (60 answered ones there now, each with its text). The brief leaves out any draft of Orion's self-definition that Claude wrote. The raw reply does not, so this PR does not open the raw text to Orion.
 - When Juniper asks Claude something in the chat room, that reply is stored as before. Recall still labels those older replies "Orion:". See Risks.
 - Not verified on the running system. It needs a deploy and one new help request.
 
 ## Summary
 
 - `room_claude_relay._publish_history`: a reply from room `curiosity-contractor-peer` gets a uuid5 made from its request id. The help id goes to `client_meta.room_claude.help_id`.
-- `orion-sql-writer`: `_is_help_reply` skips the `chat_history_log` write for that room. The `chat_message` write is unchanged.
+- `is_help_reply` in `orion/schemas/room_claude.py` is the one rule. Hub's test runs it on the message Hub really builds, and `orion-sql-writer` uses it to skip the `chat_history_log` write. The `chat_message` write is unchanged.
 - `CONTRACTOR_PEER_ROOM_ID` in `orion/schemas/room_claude.py` is the one copy of the room id.
 - `orion/dig/days.py` reads the writer's name from `client_meta.external_responder`.
 
@@ -69,7 +69,8 @@ None.
 - orion-sql-writer `test_one_reply_per_message_pg.py` on a throwaway Postgres 15: 62 passed. With the rule removed, the new test fails.
 - orion-sql-writer whole suite without a database: 1596 passed, 520 skipped.
 - orion-sql-writer whole suite with every test on one shared database: 2 failed, 234 errors. Main's writer code gives the same 2 failures and errors in the same files. CI gives these tests separate databases.
-- orion-curiosity-peer: 81 passed. `dig days`: 12 passed.
+- With one key renamed in the message Hub builds, the new help-reply test fails.
+- orion-curiosity-peer: 81 passed. All `orion/dig` tests pass.
 - The new `dig days` query was run read-only on the live database for 2026-12-15. It named Claude as the writer of the one room reply that day.
 
 ## Evals run
@@ -86,11 +87,11 @@ The first version saved the replies as chat turns and guarded two readers. A rev
 
 ## Restart required
 
-orion-sql-writer first, then orion-hub. An older sql-writer would store these replies as chat turns. orion-curiosity-peer needs no restart.
+orion-sql-writer first, then orion-hub. The deploy script already does this order (`start_before` in `scripts/service_rebuild_paths.yaml`), and holds Hub back when the writer fails. orion-curiosity-peer needs no restart.
 
 ## Risks / concerns
 
-- If orion-hub restarts first, any help reply in between is stored as a chat turn. There are about two help requests a day.
+- If someone deploys orion-hub by hand before orion-sql-writer, any help reply in between is stored as a chat turn. This finds them: `SELECT id FROM chat_history_log WHERE client_meta->'external_room'->>'room_id' = 'curiosity-contractor-peer'`. It finds 0 today.
 - Found, not fixed here: recall labels the 30 stored chat-room replies from Claude as "Orion:" (`services/orion-recall/app/chat_source_tagging.py`, `render_labeled_chat_text`). Since 2026-11-05, 522 `reflect.v1` recalls picked at least one of them; in the last 14 days, 74 did. That changes what Orion is shown from memory, so it needs its own yes. Noted on issue #4805.
 - Live proof owed after the deploy: the next help request logs no `room_claude_relay_history_failed`, one `chat_message` row holds its `help_id`, and no `chat_history_log` row names the room.
 

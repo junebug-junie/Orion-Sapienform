@@ -108,7 +108,8 @@ def chats_sql(a: str, b: str) -> str:
 SELECT id, (created_at AT TIME ZONE 'UTC') AS created_at, coalesce(source, '') AS source,
        left(regexp_replace(coalesce(prompt, ''), '[[:space:]]+', ' ', 'g'), {CHAT_CHARS}) AS prompt,
        left(regexp_replace(coalesce(response, ''), '[[:space:]]+', ' ', 'g'), {CHAT_CHARS}) AS response,
-       coalesce(client_meta->'external_responder'->>'participant_name', '') AS written_by
+       coalesce(client_meta->'external_responder'->>'participant_name', '') AS written_by,
+       CASE WHEN client_meta->>'unsolicited' = 'true' THEN 'yes' ELSE '' END AS unsolicited
   FROM chat_history_log
  WHERE created_at >= ('{a}'::timestamptz AT TIME ZONE 'UTC') AND created_at < ('{b}'::timestamptz AT TIME ZONE 'UTC')
  ORDER BY created_at"""
@@ -217,9 +218,12 @@ def render(r: DaysRead) -> list[str]:
     if r.chats:
         lines.append(f"Hub chats ({len(r.chats)} turns; what was said to you -> your reply):")
         for c in r.chats[:SHOWN_CHATS]:
-            # Claude's replies are stored without the question. Nobody named as the writer means Orion.
-            unasked = f"({c['written_by']} wrote this, not you)" if c.get("written_by") else "(you reached out first)"
-            said = _cut(c["prompt"], 60) if c.get("prompt") else unasked
+            if c.get("prompt"):
+                said = _cut(c["prompt"], 60)
+            elif c.get("written_by"):   # Claude's replies in the chat room are stored without the question
+                said = f"({c['written_by']} wrote this, not you)"
+            else:   # only the flag says Orion started it; a row without one claims nothing
+                said = "(you reached out first)" if c.get("unsolicited") else "(no question stored, and no writer named)"
             lines.append(f"  chat:{c['id']} {local(c['created_at'])}: {said} -> {_cut(c['response'], 80)}")
         if len(r.chats) > SHOWN_CHATS:
             lines.append(f"  ... {len(r.chats) - SHOWN_CHATS} more in the file")

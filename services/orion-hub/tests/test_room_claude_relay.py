@@ -13,7 +13,9 @@ import pathlib
 import pytest
 
 from scripts.room_claude_relay import ROOM_CLAUDE_KIND, RoomClaudeRelay
-from orion.schemas.room_claude import CONTRACTOR_PEER_ROOM_ID, ExternalRoomResponderV1, RoomClaudeUtteranceV1
+from orion.schemas.room_claude import (
+    CONTRACTOR_PEER_ROOM_ID, ExternalRoomResponderV1, RoomClaudeUtteranceV1, is_help_reply,
+)
 
 
 class FakeBus:
@@ -463,7 +465,9 @@ async def test_a_help_reply_is_stored_when_orion_named_the_request_in_free_text(
     assert env.payload.content == "a real room reply"
     assert env.payload.client_meta["room_claude"]["help_id"] == "self-now-effector-hunt"
     assert env.payload.client_meta["external_responder"]["participant_name"] == "Claude"
-    assert env.payload.client_meta["external_room"]["room_id"] == CONTRACTOR_PEER_ROOM_ID
+    # The rule orion-sql-writer uses, on the message Hub really builds: a renamed key fails here, not live.
+    stored = env.model_dump(mode="json")["payload"]["client_meta"]
+    assert is_help_reply(stored) is True
 
 
 @pytest.mark.asyncio
@@ -491,3 +495,4 @@ async def test_a_reply_in_the_chat_room_keeps_its_own_id(monkeypatch):
     await _relay()._handle_utterance({"payload": _utterance(correlation_id=corr).model_dump(mode="json")})
     assert str(published[0].correlation_id) == corr
     assert "help_id" not in published[0].payload.client_meta["room_claude"]
+    assert is_help_reply(published[0].model_dump(mode="json")["payload"]["client_meta"]) is False

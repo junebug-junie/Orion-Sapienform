@@ -243,7 +243,7 @@ from orion.schemas.telemetry.cognition_trace import CognitionTracePayload
 from orion.schemas.thought import ThoughtEventV1
 from orion.schemas.cockpit_sighting import CockpitHopV1
 from orion.schemas.chat_history import ChatHistoryMessageV1
-from orion.schemas.room_claude import CONTRACTOR_PEER_ROOM_ID
+from orion.schemas.room_claude import is_help_reply
 from orion.schemas.chat_response_feedback import ChatResponseFeedbackV1
 from orion.schemas.chat_gpt_log import (
     ChatGptConversationV1,
@@ -1698,14 +1698,6 @@ def _drop_replaced_thought(sess: Any, model_cls: type, row_id: Any) -> None:
     sess.execute(update(model_cls).where(model_cls.id == row_id).values(thought_process=None))
 
 
-def _is_help_reply(client_meta: Any) -> bool:
-    """Claude's reply to one of Orion's own help requests (issue #5685). It is kept as a chat_message row, which names
-    its writer, and never as a chat_history_log row. Readers of chat_history_log take ``prompt`` as Juniper and
-    ``response`` as Orion, so recall, the timeline and the topic model would read Claude's words as Orion's."""
-    room = client_meta.get("external_room") if isinstance(client_meta, dict) else None
-    return isinstance(room, dict) and room.get("room_id") == CONTRACTOR_PEER_ROOM_ID
-
-
 def _message_reply_refused(sess: Any, data: Mapping[str, Any], content: Any) -> bool:
     """``_reply_verdict`` again, right before the reply's chat_message row is merged, in the merge's own transaction.
 
@@ -2238,8 +2230,10 @@ def _write_row(sql_model_cls, data: dict) -> bool | None:
                 content = filtered_data.get("content")
                 memory_status = data.get("memory_status")
                 memory_tier = data.get("memory_tier")
+                # Claude's reply to Orion's help request stays a chat_message row, which names its writer. Readers of
+                # chat_history_log take `response` as Orion's words (issue #5685).
                 if (corr_id and role in ("user", "assistant") and isinstance(content, str) and content.strip()
-                        and not _is_help_reply(client_meta)):
+                        and not is_help_reply(client_meta)):
                     accepted = _ensure_chat_history_from_message(
                         correlation_id=str(corr_id),
                         session_id=str(session_id) if session_id else None,

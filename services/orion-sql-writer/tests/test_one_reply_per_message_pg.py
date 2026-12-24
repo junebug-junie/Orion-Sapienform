@@ -308,6 +308,7 @@ async def test_a_refusal_is_counted_as_a_choice_not_to_write_and_not_as_a_duplic
 
 def test_claudes_reply_to_a_help_request_is_kept_as_a_message_and_never_as_a_chat_turn(chat):
     """Issue #5685. chat_history_log readers take ``response`` as Orion's words; these are Claude's."""
+    from orion.schemas.room_claude import CONTRACTOR_PEER_ROOM_ID
     from sqlalchemy import text
 
     def room_reply(message_id, corr, room_id):
@@ -318,7 +319,7 @@ def test_claudes_reply_to_a_help_request_is_kept_as_a_message_and_never_as_a_cha
                 "external_responder": {"participant_id": "claude", "participant_name": "Claude"},
                 "room_claude": {"request_id": "room-claude-req-1", "help_id": "self-now-effector-hunt"}}})
 
-    assert room_reply("utt-help", "help-1", chat.worker.CONTRACTOR_PEER_ROOM_ID) is True
+    assert room_reply("utt-help", "help-1", CONTRACTOR_PEER_ROOM_ID) is True
     assert room_reply("utt-room", "room-1", "hub-direct") is True    # Juniper asked Claude in the chat: unchanged
     with chat.engine.connect() as conn:
         turns = conn.execute(text("SELECT id FROM chat_history_log")).scalars().all()

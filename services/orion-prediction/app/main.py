@@ -31,6 +31,7 @@ from app.action_bets import ActionBets, ConflictError, WorldModelShadow
 from app.turn_self_bets import TurnSelfBets
 from app.answer_checks import AnswerChecks
 from app.finding_bets import FindingBets
+from app.mind_expectations import SETTLE_SEC, TABLES as EXPECTATION_TABLES, MindExpectations
 from app.reachable import Reachable
 from app.scouts.schedule import Scouts
 from app.street_rhythm import StreetRhythmLive
@@ -53,6 +54,9 @@ from app.settings import get_settings
 from app.store import PostgresStore
 from orion.energy.tariff import load_tariff
 from orion.rest_mode.state import RESTABLE_HOSTS
+from orion.schemas.expecting import (
+    ExpectationMenuRequestV1, ExpectationMenuV1, ExpectationPlacedV1, ExpectationPlaceRequestV1,
+)
 from orion.schemas.prediction import ActionBetPlaceV1, ActionBetQuoteRequestV1, ActionBetQuoteV1, ActionBetSettleV1, ActionBetV1
 
 _settings = get_settings()
@@ -83,6 +87,8 @@ street_rhythm: StreetRhythmLive | None = None   # app/street_rhythm.py, read-onl
 _last_street_rhythm: dict[str, Any] = {"at": None, "ok": None, "error": None}
 scouts: Scouts | None = None   # organ sentinels (app/scouts/, issue #5157)
 _last_scout: dict[str, Any] = {"at": None, "ok": None, "error": None, "presence": None, "last_look": None}
+mind_expectations: MindExpectations | None = None   # only while UNDERSTANDING_EXPECTING_ENABLED (off by default)
+_last_expecting: dict[str, Any] = {"at": None, "ok": None, "error": None}
 _presence_moved = asyncio.Event()
 _last_settle: dict[str, Any] = {"at": None, "ok": None, "error": None}
 runner: ExperimentRunner | None = None
@@ -276,6 +282,20 @@ async def _reachable_forever() -> None:
             pass
 
 
+async def _mind_expectations_forever() -> None:
+    while not _stop.is_set():
+        try:
+            await asyncio.to_thread(mind_expectations.settle_due)
+            _last_expecting.update(at=datetime.now(timezone.utc), ok=True, error=None)
+        except Exception as exc:  # noqa: BLE001 -- one bad pass must not stop the loop
+            _last_expecting.update(at=datetime.now(timezone.utc), ok=False, error=f"{type(exc).__name__}: {exc}"[:300])
+            logger.exception("mind_expectations_settle_failed")
+        try:
+            await asyncio.wait_for(_stop.wait(), timeout=SETTLE_SEC)
+        except asyncio.TimeoutError:
+            pass
+
+
 async def _scouts_forever() -> None:
     """Organ sentinels: about once a minute, and at once when Prime's presence moves, make at most one look. Presence is read from
     its stored state each time, and the message only says to look now. Nothing readable there counts as off."""
@@ -366,7 +386,7 @@ async def _tick_forever() -> None:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global street_rhythm, scouts
+    global street_rhythm, scouts, mind_expectations
     global finding_bets, answer_checks
     global experiment_queue, _queue_error
     global engine, effects, action_bets, turn_self_bets, reachable, act_chain, bill_forecast, family_a, effect_table, runner, town_hold, _runner_redis, _store, _bus, _rest
@@ -459,6 +479,14 @@ async def lifespan(app: FastAPI):
         except Exception as exc:  # noqa: BLE001
             _last_scout.update(at=datetime.now(timezone.utc), ok=False, error=f"not started: {type(exc).__name__}: {exc}"[:300])
             logger.error("scouts_not_started %s: %s", type(exc).__name__, exc)
+    if _settings.understanding_expecting_enabled:
+        # A missing table stops Expecting only (logged, in /health), never the forecasts.
+        try:
+            await asyncio.to_thread(_store.check_schema, EXPECTATION_TABLES)
+            mind_expectations = MindExpectations(_store)
+        except Exception as exc:  # noqa: BLE001
+            _last_expecting.update(at=datetime.now(timezone.utc), ok=False, error=f"not started: {type(exc).__name__}: {exc}"[:300])
+            logger.error("mind_expectations_not_started %s: %s", type(exc).__name__, exc)
     logger.info("prediction_ready enabled=%s publish=%s targets=%s", _settings.enabled, _settings.publish_enabled,
                 [s.series_id for s in registry.targets()])
     if _settings.experiment_runner_enabled:
@@ -515,6 +543,8 @@ async def lifespan(app: FastAPI):
     if scouts is not None:
         # extend, not "+=": assigning to the name makes it local to this function, and every start then fails
         _tasks.extend([asyncio.create_task(_scouts_forever()), asyncio.create_task(_presence_listen_forever())])
+    if mind_expectations is not None:
+        _tasks.append(asyncio.create_task(_mind_expectations_forever()))
     if _settings.street_rhythm_events_enabled:
         street_rhythm = StreetRhythmLive(_store)
         _tasks.append(asyncio.create_task(_street_rhythm_forever()))
@@ -622,6 +652,9 @@ async def health() -> dict[str, Any]:
             "family_a": {"enabled": _settings.family_a_enabled, **_jsonable(_last_family_a),
                          **(family_a.health() if family_a else {})},
             "scouts": {"enabled": _settings.scouts_enabled, "regions_unread": scouts.kinds_error if scouts else None, **_jsonable(_last_scout)},
+            **({"mind_expectations": {"enabled": True, **_jsonable(_last_expecting),
+                                      "last_pass": _jsonable(mind_expectations.last_pass if mind_expectations else {})}}
+               if _settings.understanding_expecting_enabled else {}),
             "street_rhythm": {"enabled": _settings.street_rhythm_events_enabled, **_jsonable(_last_street_rhythm),
                               "counts": dict(street_rhythm.counts) if street_rhythm else {},
                               "last_pass": street_rhythm.last if street_rhythm else {}},
@@ -631,6 +664,40 @@ async def health() -> dict[str, Any]:
             "town_hold": ({"running": town_hold.running(), "schedule": town_hold.schedule,
                            "night": town_hold.night.public() if town_hold.night else None}
                           if town_hold else {"enabled": False})}
+
+
+# --- Expecting (mind design step 3): asked by orion-durable-runs after a run stored a picture ----------------
+async def _expecting(call: str, *args: Any) -> Any:
+    if mind_expectations is None:
+        raise HTTPException(503, "Expecting is off (UNDERSTANDING_EXPECTING_ENABLED)" if not _settings.understanding_expecting_enabled
+                            else _last_expecting["error"] or "starting")
+    try:
+        return await asyncio.to_thread(getattr(mind_expectations, call), *args)
+    except psycopg.Error as exc:
+        raise HTTPException(503, f"the store is unavailable: {type(exc).__name__}") from exc
+
+
+@app.post("/mind-expectations/menu")
+async def mind_expectations_menu(body: ExpectationMenuRequestV1) -> ExpectationMenuV1:
+    """At most 8 things code can check, each with how often it usually happens."""
+    return await _expecting("menu", body)
+
+
+@app.post("/mind-expectations/place")
+async def mind_expectations_place(body: ExpectationPlaceRequestV1) -> ExpectationPlacedV1:
+    """Keep at most 3 guesses, each beside the same model's guess without the picture. A second call for a run changes nothing."""
+    return await _expecting("place", body)
+
+
+@app.get("/mind-expectations")
+async def get_mind_expectations(days: int = Query(28, ge=1, le=365)) -> dict[str, Any]:
+    """How the guesses did: against the usual rate, against the same model without the picture, and against always saying "more"."""
+    return _jsonable(await _expecting("report", days))
+
+
+@app.get("/mind-expectations/{version_id}")
+async def get_mind_expectations_of(version_id: str) -> dict[str, Any]:
+    return {"version_id": version_id, "expectations": _jsonable(await _expecting("of_version", version_id))}
 
 
 def _scouts_ready() -> Scouts:

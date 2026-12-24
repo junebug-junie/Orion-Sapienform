@@ -29,7 +29,7 @@ UNDERSTANDING_RUN_PREFIX = "mind-understanding-"
 UNDERSTANDING_NODES: tuple[str, ...] = ("gather", "resource_request", "resource_wait", "synthesize", "verify_and_persist",
                                         "schedule_grade", "finish")
 
-UnderstandingTriggerKind = Literal["chat_turn", "away_winner"]
+UnderstandingTriggerKind = Literal["chat_turn", "away_winner", "expectation_miss"]  # the last only while UNDERSTANDING_MISS_ANSWERS_ENABLED
 UnderstandingGradeStatus = Literal["not_checked_yet", "graded", "never_checked", "thrown_out"]
 UnderstandingDropReason = Literal["evidence_expired", "evidence_unreadable", "superseded", "contradicted", "resolved",
                                   "not_returned"]  # the model left the claim out, or named it in no way code can read
@@ -46,6 +46,7 @@ UnderstandingRefusalReason = Literal[
     "restatement_only",
     "unreadable_evidence",
     "duplicate_claim",
+    "not_linked",  # it replaces a claim about something else (only while UNDERSTANDING_MISS_ANSWERS_ENABLED)
 ]
 
 
@@ -60,7 +61,7 @@ class UnderstandingRunBriefV1(_Forbid):
 
     understanding: Literal["mind.understanding"]
     trigger_kind: UnderstandingTriggerKind
-    trigger_ref: str = Field(min_length=1, max_length=300)  # a temporal_self_event id, or away:<start of the 6 hours>; never a winner's id (blind)
+    trigger_ref: str = Field(min_length=1, max_length=300)  # a temporal_self_event id, away:<start of the 6 hours>, or expectation_miss:<guess id>; never a winner's id (blind)
     trigger_at: AwareDatetime  # when the trigger was stored: the poller's cursor
     llm_route: Literal["metacog_background"] = "metacog_background"
     timeout_sec: float = Field(gt=0)
@@ -124,7 +125,8 @@ class UnderstandingVersionV1(_RunCounts):
     route: str = Field(min_length=1)
     elapsed_ms: float = Field(ge=0.0)
     claims: list[UnderstandingClaimV1] = Field(min_length=1)
-    expectation_ids: list[str] = Field(default_factory=list)  # empty until Step 3
+    # Never stored: a version is immutable and its guesses come after it. Filled when a version is read, like grade_status, while Expecting is on.
+    expectation_ids: list[str] = Field(default_factory=list)
     grade_status: UnderstandingGradeStatus = "not_checked_yet"
 
 

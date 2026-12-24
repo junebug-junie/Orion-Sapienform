@@ -6,6 +6,7 @@ Every POLL_SEC, one decision:
 2. A message of Juniper's was stored since the last run read the world, and over WINDOW_SETTLE ago: a run for the newest one. Ten in a row are one run.
 3. The world was last read over AWAY_AFTER ago, and a thought won Orion's attention since: one run for this part of the day.
    A message whose tries are used up counts as read here, or it would block every away run until the next message.
+   With UNDERSTANDING_MISS_ANSWERS_ENABLED (off by default), when neither is there: a guess of a standing claim missed badly, once per guess.
 4. Prime is off, or a cap is reached: no run, and one ``understanding_miss`` row per trigger says so.
 
 "The last run read the world" is ``created_at`` of the newest version or miss (orion/understanding/record.py). A failed run
@@ -147,8 +148,9 @@ async def choose(conn: Any, *, now: datetime) -> tuple[Optional[Trigger], Option
 
 class UnderstandingPoller:
     def __init__(self, pool: Any, redis_getter: Callable[[], Any], submit: Callable[[DurableRunRequestV1], Awaitable[Any]], *,
-                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
-        self.pool, self.redis_getter, self.submit, self.now = pool, redis_getter, submit, now
+                 now: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 big_miss: Optional[Callable[[], Awaitable[Optional[tuple[str, datetime]]]]] = None) -> None:
+        self.pool, self.redis_getter, self.submit, self.now, self.big_miss = pool, redis_getter, submit, now, big_miss
         self.last: Optional[Tick] = None
         self.last_error: Optional[str] = None
 
@@ -163,6 +165,11 @@ class UnderstandingPoller:
             if flying := await _all(conn, IN_FLIGHT_SQL, {"like": RUNS_LIKE}):
                 return end("in_flight", run_id=flying[0]["run_id"])
             trigger, run_id, why_not = await choose(conn, now=now)
+            if self.big_miss is not None and run_id is None and why_not in ("nothing_new", *USED_UP) and (missed := await self.big_miss()):
+                miss = Trigger("expectation_miss", f"expectation_miss:{missed[0]}", missed[1])
+                planned, why = await plan(conn, miss, now=now)
+                if why not in USED_UP:
+                    trigger, run_id, why_not = miss, planned, why
             [started] = await _all(conn, STARTED_SQL, {"like": RUNS_LIKE, "hour": now - timedelta(hours=1), "day": now - timedelta(days=1)})
         if trigger is None or run_id is None:
             return end(why_not, trigger)

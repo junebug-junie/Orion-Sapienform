@@ -104,6 +104,12 @@ class Settings(BaseSettings):
     # saved for 3 ticks) starts no look. false = no loop and no routes' data; every other forecast is unaffected.
     scouts_enabled: bool = Field(True, alias="SCOUTS_ENABLED")
 
+    # Expecting (app/mind_expectations.py; mind design step 3). READ THIS BEFORE TURNING IT ON: the replay of 2026-12-24 said NO. On 147 past
+    # moments, guesses made with Orion's standing picture did not beat the usual rate (PR #5885). It was built switched off. true: this service
+    # answers orion-durable-runs with a menu, keeps the guesses placed there, and settles them every 5 minutes from stored rows. The same key
+    # must be true in orion-durable-runs. Apply manual_migration_mind_expectation_v1.sql and its grants first. A missing table stops this only.
+    understanding_expecting_enabled: bool = Field(False, alias="UNDERSTANDING_EXPECTING_ENABLED")
+
     # --- weather covariates (shared Open-Meteo client, orion/weather/openmeteo.py) ---
     weather_enabled: bool = Field(True, alias="PREDICTION_WEATHER_ENABLED")
     weather_refresh_sec: float = Field(3600.0, ge=300, alias="PREDICTION_WEATHER_REFRESH_SEC")

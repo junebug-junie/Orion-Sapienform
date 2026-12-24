@@ -10,6 +10,8 @@ import json
 from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 
+from orion.expecting.returns import miss_sections
+from orion.schemas.expecting import ReturnedClaimV1, UnderstandingMissAnswerV1
 from orion.schemas.understanding import (
     UnderstandingCitationV1, UnderstandingClaimV1, UnderstandingMissV1, UnderstandingRunBriefV1, UnderstandingVersionV1,
 )
@@ -51,6 +53,10 @@ MISS_COLUMNS = tuple(UnderstandingMissV1.model_fields)
 INSERT_VERSION_SQL = _insert("understanding_version", VERSION_COLUMNS, "version_id")
 INSERT_CLAIM_SQL = _insert("understanding_claim", _CLAIM_COLUMNS, "claim_id")
 INSERT_MISS_SQL = _insert("understanding_miss", MISS_COLUMNS, "miss_id")
+INSERT_ANSWER_SQL = _insert("understanding_miss_answer", UnderstandingMissAnswerV1.model_fields, "answer_id")  # app/understanding_expect.py
+
+Misses = Callable[[Sequence[UnderstandingClaimV1]], Awaitable[list[ReturnedClaimV1]]]
+Situation = Callable[[datetime, datetime], Awaitable[list[str]]]
 
 
 class ParentMoved(RuntimeError):
@@ -118,8 +124,10 @@ def prime_view(raw: Any) -> tuple[list[Concern], list[str], str]:
 
 
 async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brief: UnderstandingRunBriefV1, run_id: str, *,
-                     now: datetime) -> dict[str, Any]:
-    """Everything the run needs, as plain data for its checkpoint."""
+                     now: datetime, misses: Optional[Misses] = None, situation: Optional[Situation] = None) -> dict[str, Any]:
+    """Everything the run needs, as plain data for its checkpoint. ``misses`` (UNDERSTANDING_MISS_ANSWERS_ENABLED): the claims that come
+    back because their guesses went wrong. ``situation`` (UNDERSTANDING_REPLY_OUTCOMES_ENABLED): what came of the replies since. Both None:
+    the prompt and this answer are what they always were."""
     from orion.integration.organs import load_organs
 
     concerns, held, prime_ref = prime_view(await asyncio.wait_for(redis_get(PRIME_STATE_KEY), timeout=5.0))
@@ -134,13 +142,26 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         rows = await _all(conn, WINDOW_EVENTS_SQL, {"since": since, "as_of": as_of, "kinds": sorted(ALLOWED_KINDS)})
         bodies = await read_bodies(conn, rows)
         cited, cited_bodies = await read_events(conn, sorted({x.event_id for c in previous for x in c.citations}))
+    returned = await misses(previous) if misses is not None else []
+    lines = await situation(since, as_of) if situation is not None else []
 
     def build() -> dict[str, Any]:
         got = gather(rows, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held,
                      arc_subjects=subjects)
-        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous,
-                             standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
+        miss_ids: dict[str, str] = {}
+
+        def more(claims: Mapping[str, UnderstandingClaimV1]) -> tuple[str, str]:
+            rules, section, ids = miss_sections(returned, claims)
+            miss_ids.update(ids)
+            return rules, section
+
+        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous, situation=lines,
+                             standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of),
+                             more=more if returned else None)
         return {
+            **({"linked_only": True} if misses is not None else {}),
+            **({"misses": {"ids": miss_ids, "returned": [r.model_dump(mode="json") for r in returned], "read_at": now.isoformat()}}
+               if miss_ids else {}),
             "as_of": as_of.isoformat(), "since": since.isoformat(),
             "parent_version_id": parent["version_id"] if parent else None,
             "parent_model_id": parent["model_id"] if parent else None, "prime_state_ref": prime_ref,
@@ -176,9 +197,10 @@ async def stored_outcome(conn: Any, run_id: str) -> Optional[dict[str, Any]]:
     return {"outcome": miss[0]["outcome"], "miss_id": miss_id, "detail": miss[0]["detail"]} if miss else None
 
 
-async def persist(pool: Any, run_id: str, record: UnderstandingRecord) -> dict[str, Any]:
-    """The run's one version (with its claims) or one miss, in one transaction. A second call stores nothing and returns
-    what the first stored, even when the evidence reads differently by then."""
+async def persist(pool: Any, run_id: str, record: UnderstandingRecord,
+                  answers: Sequence[UnderstandingMissAnswerV1] = ()) -> dict[str, Any]:
+    """The run's one version (with its claims) or one miss, in one transaction, with its answers to the misses it was shown. A second
+    call stores nothing and returns what the first stored, even when the evidence reads differently by then."""
     from psycopg.types.json import Jsonb
 
     async with pool.connection() as conn:
@@ -199,6 +221,8 @@ async def persist(pool: Any, run_id: str, record: UnderstandingRecord) -> dict[s
                     row["citations_json"] = Jsonb([c.model_dump(mode="json") for c in claim.citations])
                     await conn.execute(INSERT_CLAIM_SQL, {**{c: row.get(c) for c in _CLAIM_COLUMNS},
                                                           "version_id": record.version_id, "created_at": record.created_at})
+            for answer in answers:
+                await conn.execute(INSERT_ANSWER_SQL, answer.model_dump())
             return await stored_outcome(conn, run_id) or {}
 
 

@@ -580,12 +580,32 @@ class AdmissionRuntime:
             async with self.pool.connection() as conn:
                 return await store.read_events(conn, ids)
 
+        # Expecting and reply outcomes (mind design steps 3 and 4), both off by default. Off: both stay None, and nothing below changes.
+        settings = self.settings
+        self.understanding_expect = self.understanding_replies = None
+        if getattr(settings, "understanding_expecting_enabled", False):
+            from app.understanding_expect import PredictionClient, UnderstandingExpect
+
+            self.understanding_expect = UnderstandingExpect(
+                lambda: self.pool, lambda key: runner._bus.redis.get(key), PredictionClient(settings.physiology_prediction_url),
+                guesses_on=True, answers_on=bool(getattr(settings, "understanding_miss_answers_enabled", False)), now=self.now)
+        if getattr(settings, "understanding_reply_outcomes_enabled", False):
+            from app.understanding_replies import UnderstandingReplies
+
+            self.understanding_replies = UnderstandingReplies(self.pool, now=self.now)
+
+        def extra() -> dict[str, Any]:
+            part, replies = self.understanding_expect, self.understanding_replies
+            return {**({"misses": part.due} if part is not None and part.answers_on else {}),
+                    **({"situation": replies.lines} if replies is not None else {})}
+
         return UnderstandingDeps(
+            expect=lambda: self.understanding_expect,
             gather=lambda brief, run_id: store.gather_run(
-                self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now()),
+                self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now(), **extra()),
             ask=lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
             read_events=read_events,
-            persist=lambda run_id, record: store.persist(self.pool, run_id, record),
+            persist=lambda run_id, record, *answers: store.persist(self.pool, run_id, record, *answers),
             wake_grader=lambda: getattr(self, "understanding_wake", lambda: None)())
 
     def _dream_day_deps(self, runner) -> DreamDayDeps:

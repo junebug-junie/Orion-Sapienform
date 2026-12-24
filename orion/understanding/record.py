@@ -75,12 +75,15 @@ def build_record(
     model_id: Optional[str],
     elapsed_ms: float,
     counts: Mapping[str, Any],
+    linked_only: bool = False,
+    settled_by: Mapping[str, Sequence[str]] = {},
 ) -> UnderstandingRecord:
     """``concerns``: the ones Prime holds, id -> words. ``as_of`` is when the run read the world. It is stored as ``created_at``: the next run's window starts there, so
     an event that arrived while the model was thinking is never lost, and "my picture as of" is true."""
     version_id = version_id_for(run_id)
     outcome, verified, _, _ = judge_reply(parsed, version_id=version_id, events=events, bodies=bodies,
-                                          concern_ids=set(concerns), previous=tuple(previous), as_of=as_of)
+                                          concern_ids=set(concerns), previous=tuple(previous), as_of=as_of,
+                                          linked_only=linked_only, settled_by=settled_by)
     common = dict(
         created_at=as_of, trigger_kind=brief.trigger_kind, trigger_ref=brief.trigger_ref,
         dropped_claims=list(verified.dropped),

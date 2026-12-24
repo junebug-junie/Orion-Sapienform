@@ -114,6 +114,17 @@ def _links(claim: UnderstandingClaimV1) -> tuple[frozenset[str], Optional[str], 
     return frozenset(c.event_id for c in claim.citations), claim.concern_id, claim.open_thread_ref
 
 
+def linked(new: UnderstandingClaimV1, old: UnderstandingClaimV1, *, events: Mapping[str, Mapping[str, Any]],
+           settled_by: Collection[str] = ()) -> bool:
+    """Whether a new claim is about what an earlier one was about: a shared event, the event that settled its guess, or an event of the same
+    kind about the same subject. Two replacements on another subject passed on 2026-12-24, and the judge rejected both."""
+    def about(ids: Collection[str]) -> set[tuple[str, str]]:
+        return {(str(events[i]["source_kind"]), str(events[i]["subject_ref"])) for i in ids if i in events and events[i].get("subject_ref")}
+
+    mine, theirs = {c.event_id for c in new.citations}, {c.event_id for c in old.citations}
+    return bool(mine & (theirs | set(settled_by)) or about(mine) & about(theirs))
+
+
 def _standing(event_id: str, *, events: Mapping[str, Mapping[str, Any]], bodies: Mapping[str, Mapping[str, Any]],
               as_of: datetime, once_cited: Collection[str]) -> tuple[Optional[str], Optional[str]]:
     """(what is wrong with this citation or None, its evidence text as it reads now)."""
@@ -156,12 +167,17 @@ def verify(
     previous: Sequence[UnderstandingClaimV1] = (),
     model_drops: Sequence[ModelDrop] = (),
     as_of: datetime,
+    linked_only: bool = False,
+    settled_by: Mapping[str, Collection[str]] = {},
 ) -> Verified:
     """``candidates`` None: the model said nothing changed. The previous claims are then checked again, so one whose
     evidence is gone still leaves the picture.
 
     ``events``: the rows that exist now for every id cited by a candidate or a previous claim, by event_id. The caller
-    reads them again by id; the list the model was shown is not proof. ``bodies``: event_id -> body row (evidence.py)."""
+    reads them again by id; the list the model was shown is not proof. ``bodies``: event_id -> body row (evidence.py).
+
+    ``linked_only`` (Expecting, Patch 2): a claim may only replace one it is linked to (``linked``). A replacement on another subject is
+    refused as ``not_linked``, and the earlier claim stands. ``settled_by``: claim id -> the events that settled what it made Orion expect."""
     if candidates is None:
         candidates = [as_candidate(c) for c in previous]
         if not candidates:
@@ -299,6 +315,9 @@ def verify(
         got = check(cand)
         if isinstance(got, str):
             refused[got] += 1
+            spare += olds
+        elif linked_only and not all(linked(got, old, events=events, settled_by=settled_by.get(old.claim_id, ())) for old in olds):
+            refused["not_linked"] += 1
             spare += olds
         elif olds:
             rewrites.append((olds, got))

@@ -18,7 +18,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Callable, Mapping, Optional, Sequence
 
 from orion.core.llm_json import parse_json_object
 from orion.schemas.understanding import CLAIM_TEXT_MAX, UnderstandingClaimV1
@@ -102,12 +102,16 @@ def build_prompt(
     previous: Sequence[UnderstandingClaimV1] = (),
     standing: Optional[Mapping[str, str]] = None,
     situation: Sequence[str] = (),
+    more: Optional[Callable[[Mapping[str, UnderstandingClaimV1]], tuple[str, str]]] = None,
 ) -> PromptInputs:
     """``standing``: event_id -> today's words of the events the previous claims cite (``verify.standing_text``). An older
     event that is not in it is not shown, and neither is a claim with no event left to show: ``verify`` then drops that
     claim for its lost evidence. Required with ``previous``, so a caller that forgets it cannot hide the picture.
 
-    ``situation``: lines about where things stand now. They are context and have no handle, so nothing can cite them."""
+    ``situation``: lines about where things stand now. They are context and have no handle, so nothing can cite them.
+
+    ``more``: from the claims as shown, (rules, a section) that go into the prompt as well: the claims whose guesses went wrong
+    (orion/expecting/returns.py). None, or two empty strings, leaves the prompt as it is, byte for byte."""
     if previous and standing is None:
         raise ValueError("build_prompt needs standing (verify.standing_text) to show the previous claims")
     standing = standing or {}
@@ -134,7 +138,9 @@ def build_prompt(
             f"; {LET_GO}" if claim.concern_id or claim.released_concern_id else "")
         return f"{handle} [from {links}{about}] {claim.claim_text}"  # before the text, or the model copies it into a claim
 
-    parts = [_INTRO + _RULES + (_WITH_A_PICTURE if claims else _NO_PICTURE), f"It is {as_of:%Y-%m-%d %H:%M} UTC."]
+    more_rules, more_section = more(claims) if more is not None else ("", "")
+    parts = [_INTRO + _RULES + (_WITH_A_PICTURE if claims else _NO_PICTURE) + (f"\n{more_rules}" if more_rules else ""),
+             f"It is {as_of:%Y-%m-%d %H:%M} UTC."]
     for title, lines in (
         ("How things stand now (context only, not evidence)", list(situation)),
         ("Concerns Orion holds", [f"{concern_of[c.concern_id]} {' '.join(c.text.split())}" for c in concerns]),
@@ -143,6 +149,8 @@ def build_prompt(
         ("New events", [f"{handle_of[e.event_id]} ({_age(e.occurred_at, as_of)}) {e.text}" for e in events]),
     ):
         parts.append(f"{title}:\n" + ("\n".join(lines) if lines else "none"))
+    if more_section:
+        parts.append(more_section)
     return PromptInputs(prompt="\n\n".join(parts), events={h: i for i, h in handle_of.items()},
                         concerns={h: i for i, h in concern_of.items()}, previous=claims)
 
@@ -408,6 +416,13 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
     if not kept and not fresh and not drops and (shown.previous or written or "claims" not in root):
         raise UnderstandingReplyError("the reply keeps, writes and drops nothing, and does not say nothing changed")
     return ParsedReply(candidates=(*kept, *fresh), drops=tuple(drops.values()), unread=unread, copied=copied)
+
+
+# For what a reply answers besides the picture itself (orion/expecting/returns.py): the same reading, so the two cannot disagree.
+answer_of = _answer
+ANSWER_KEYS = _ANSWER_KEYS
+handles_of = _handles
+same_text = _same_text
 
 
 def judge_reply(parsed: ParsedReply, **checks: Any) -> tuple[str, Verified, int, dict[str, int]]:

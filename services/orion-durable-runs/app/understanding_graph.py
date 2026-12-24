@@ -8,20 +8,27 @@ gather -> resource_request -> resource_wait -> synthesize -> verify_and_persist 
   is not asked, and the earlier claims are only checked again.
 * ``verify_and_persist`` lets the hold go, reads every cited event again, and stores one version or one miss. A kill before
   or inside it stores exactly one (app/understanding_store.py ``persist``).
+* ``expect`` (only while UNDERSTANDING_EXPECTING_ENABLED, off by default; app/understanding_expect.py): between ``schedule_grade`` and
+  ``finish``, the same model says what the new picture makes more or less likely. The hold is then kept until ``finish``.
 * A model that keeps failing, or a reply nobody can read, ends as a ``model_error`` miss. The run then completes.
 """
 from __future__ import annotations
 
 import logging
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Awaitable, Callable, TypedDict
+from typing import Any, Awaitable, Callable, Optional, TypedDict
 
 from app.admitted_graph import (
     AdmissionDeps, HoldLost, HoldRecalled, RunControlPending, WorkflowDeadline, listener_wait, replay_if_requeued,
     resource_nodes, taken_back,
 )
+from app.pool_hold import is_hold_ref
+from app.understanding_expect import GUESS_TIMEOUT_SEC, UnderstandingExpect
+from orion.expecting.returns import judge_answers, read_with_answers
+from orion.schemas.expecting import ReturnedClaimV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.understanding import UnderstandingClaimV1, UnderstandingRunBriefV1
 from orion.understanding.prompt import PromptInputs
@@ -41,6 +48,7 @@ class UnderstandingDeps:
     read_events: Callable[[list[str]], Awaitable[tuple[dict[str, Any], dict[str, Any]]]]
     persist: Callable[[str, UnderstandingRecord], Awaitable[dict[str, Any]]]
     wake_grader: Callable[[], None] = lambda: None
+    expect: Callable[[], Optional[UnderstandingExpect]] = lambda: None  # None: Expecting is switched off
 
 
 class UnderstandingState(TypedDict, total=False):
@@ -62,6 +70,7 @@ class UnderstandingState(TypedDict, total=False):
     gathered: dict[str, Any]
     reply: dict[str, Any] | None    # {"asked", "text", "model", "elapsed_ms", "role", "error"}
     result: dict[str, Any] | None   # what was stored
+    expecting: dict[str, Any] | None   # only while Expecting is on: how many guesses were placed, or why none
 
 
 def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
@@ -72,7 +81,9 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
             "outcome": result.get("outcome"), "version_id": result.get("version_id"), "miss_id": result.get("miss_id"),
             "claims": result.get("claims"), "unread_names": result.get("unread_names"),
             "events_shown": gathered.get("events_shown"), "elapsed_ms": reply.get("elapsed_ms"),
-            "model": reply.get("model"), "gpu_role": reply.get("role")}
+            "model": reply.get("model"), "gpu_role": reply.get("role"),
+            **({"expecting": state["expecting"]} if state.get("expecting") else {}),
+            **({"miss_answers": result["miss_answers"]} if result.get("miss_answers") else {})}
 
 
 def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps, checkpointer: Any):
@@ -80,10 +91,19 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
 
     resource_request, resource_wait, after_wait = resource_nodes(admission)
 
+    def guessing() -> Optional[UnderstandingExpect]:
+        part = deps.expect()
+        return part if part is not None and part.guesses_on else None
+
+    def after_grade(state: UnderstandingState) -> str:
+        """A picture whose claims were only checked again has no seat, and makes no new guess."""
+        stored = (state.get("result") or {}).get("version_id")
+        return "expect" if stored and is_hold_ref(state.get("lease")) and guessing() is not None else "finish"
+
     async def gather(state: UnderstandingState) -> dict:
         got = await deps.gather(UnderstandingRunBriefV1.model_validate(state["brief"]), state["run_id"])
         return {"gathered": got, "status": "running",
-                **({} if got["events_shown"] else {"reply": {"asked": False, "elapsed_ms": 0.0}})}
+                **({} if got["events_shown"] or got.get("misses") else {"reply": {"asked": False, "elapsed_ms": 0.0}})}
 
     async def synthesize(state: UnderstandingState) -> dict:
         brief = UnderstandingRunBriefV1.model_validate(state["brief"])
@@ -129,7 +149,8 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
                 await admission.guard(dict(state))
             except WorkflowDeadline:
                 pass
-        released = await admission.release(dict(state), "completed")
+        # Expecting asks its two questions under this same hold, and ``finish`` gives it back.
+        released = {} if guessing() is not None else await admission.release(dict(state), "completed")
         brief = UnderstandingRunBriefV1.model_validate(state["brief"])
         got, reply = state["gathered"], state["reply"]
         as_of = datetime.fromisoformat(got["as_of"])
@@ -137,11 +158,18 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
         by_id = {c.claim_id: c for c in previous}
         shown = PromptInputs(prompt=got["shown"]["prompt"], events=got["shown"]["events"], concerns=got["shown"]["concerns"],
                              previous={h: by_id[i] for h, i in got["shown"]["previous"].items()})
+        misses = got.get("misses")
+        returned = [ReturnedClaimV1.model_validate(r) for r in misses["returned"]] if misses else []
+        said: dict[str, Any] = {}
+        answers = []
         unread = 0
         try:
             if reply.get("error"):
                 raise UnderstandingReplyError(reply["error"])
-            parsed = read_reply(reply["text"] if reply["asked"] else None, shown)
+            if misses and reply["asked"]:
+                parsed, said = read_with_answers(reply["text"], shown, misses["ids"])
+            else:
+                parsed = read_reply(reply["text"] if reply["asked"] else None, shown)
         except UnderstandingReplyError as exc:
             record: UnderstandingRecord = error_miss(state["run_id"], brief, as_of=as_of, detail=str(exc), counts=got["counts"])
         else:
@@ -153,17 +181,44 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
                 concerns=got["concerns"], events=events, bodies=bodies,
                 # Not asked: the claims left are the parent's, so its model wrote them.
                 model_id=reply.get("model") if reply["asked"] else got.get("parent_model_id"),
-                elapsed_ms=reply["elapsed_ms"], counts=got["counts"])
-        stored = await deps.persist(state["run_id"], record)
+                elapsed_ms=reply["elapsed_ms"], counts=got["counts"],
+                linked_only=bool(got.get("linked_only")), settled_by={r.claim_id: r.seen_refs for r in returned})
+            if misses and reply["asked"]:
+                answers = judge_answers(state["run_id"], record, returned, misses["ids"], said, previous,
+                                        datetime.fromisoformat(misses["read_at"]))
+        stored = await (deps.persist(state["run_id"], record, answers) if answers else deps.persist(state["run_id"], record))
         logger.info("understanding_run_stored run=%s outcome=%s claims=%s", state["run_id"], stored.get("outcome"),
                     stored.get("claims"))
-        return {**released, "status": "running", "result": {**stored, "unread_names": unread}}
+        return {**released, "status": "running", "result": {
+            **stored, "unread_names": unread, **({"miss_answers": dict(Counter(a.answer for a in answers))} if answers else {})}}
 
     async def schedule_grade(state: UnderstandingState) -> dict:
         """Wakes the grader's own loop. A lost wake only costs one of its rounds: it looks for ungraded versions itself."""
         if (state.get("result") or {}).get("version_id"):
             deps.wake_grader()
         return {"status": "running"}
+
+    async def expect(state: UnderstandingState) -> dict:
+        """The picture is stored already, so nothing here may fail the run or wait for another seat."""
+        part = guessing()
+        if part is None:  # switched off while this run was on its way
+            return {"status": "running"}
+        brief = UnderstandingRunBriefV1.model_validate(state["brief"])
+
+        async def operation(held: dict[str, Any]) -> dict[str, Any]:
+            lease = GpuLeaseRefV1.model_validate({k: held["lease"][k] for k in ("lease_id", "generation", "role", "holder")})
+            return {"expecting": await part.guess(state["run_id"], state["result"]["version_id"], lambda prompt: deps.ask(
+                UNDERSTANDING_VERB, {"understanding_prompt": prompt}, brief.llm_route, gpu_lease=lease, timeout_sec=GUESS_TIMEOUT_SEC / 2,
+                user_text="Say what is more or less likely than usual."))}
+
+        try:
+            got = (await admission.execute({**state, "node_timeout_sec": GUESS_TIMEOUT_SEC}, operation))["expecting"]
+        except RunControlPending:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- a guess is worth no second try: the next picture makes its own
+            got = {"placed": 0, "why": f"{type(exc).__name__}: {exc}"[:300]}
+        part.note(state["run_id"], got)
+        return {"status": "running", "expecting": got}
 
     async def finish(state: UnderstandingState) -> dict:
         return {**await admission.release(dict(state), "completed"), "status": "completed"}
@@ -176,7 +231,7 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
 
     g = StateGraph(UnderstandingState)
     for name, node in {"gather": gather, "resource_request": resource_request, "resource_wait": resource_wait,
-                       "synthesize": synthesize, "verify_and_persist": verify_and_persist, "schedule_grade": schedule_grade,
+                       "synthesize": synthesize, "verify_and_persist": verify_and_persist, "schedule_grade": schedule_grade, "expect": expect,
                        "finish": finish, "failed": failed}.items():
         g.add_node(name, node)
     g.add_edge(START, "gather")
@@ -188,7 +243,8 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
                             {"granted": "synthesize", "request": "resource_request", "failed": "failed"})
     g.add_conditional_edges("synthesize", after_synthesize, ["resource_request", "failed", "verify_and_persist"])
     g.add_edge("verify_and_persist", "schedule_grade")
-    g.add_edge("schedule_grade", "finish")
+    g.add_conditional_edges("schedule_grade", after_grade, ["expect", "finish"])
+    g.add_edge("expect", "finish")
     g.add_edge("finish", END)
     g.add_edge("failed", END)
     return g.compile(checkpointer=checkpointer)

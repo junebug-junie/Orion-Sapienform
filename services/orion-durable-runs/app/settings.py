@@ -424,6 +424,19 @@ class Settings(BaseSettings):
     # cited claims, each version checked by a second model. Nothing reads it yet. false + restart: no run, no grade, no alert,
     # and GET /understanding/* answers 503. The stored rows stay.
     understanding_shadow_enabled: bool = Field(True, alias="UNDERSTANDING_SHADOW_ENABLED")
+    # Expecting (mind design step 3; app/understanding_expect.py and orion-prediction's app/mind_expectations.py). READ THIS BEFORE TURNING IT ON:
+    # the replay of 2026-12-24 said NO. On 147 past moments, guesses made with the picture did not beat the usual rate, and not reliably the same
+    # model without the picture (PR #5885). It was built switched off. true: after each new picture the 9B is asked twice what is more or less
+    # likely than usual, and at most 3 guesses are placed and settled. The picture does not change. The same key must be true in
+    # orion-prediction, and manual_migration_mind_expectation_v1.sql must be applied.
+    understanding_expecting_enabled: bool = Field(False, alias="UNDERSTANDING_EXPECTING_ENABLED")
+    # A claim whose guesses went wrong comes back to the next run, which must answer: changed, dropped, the link was wrong, or bad luck. It
+    # changes the picture's prompt, so it waits for the shadow's review (about 2027-01-07). Does nothing without the switch above, and the
+    # same "no" holds for it.
+    understanding_miss_answers_enabled: bool = Field(False, alias="UNDERSTANDING_MISS_ANSWERS_ENABLED")
+    # Mind design step 4 (app/understanding_replies.py): each closed chat reply's act, the picture that stood, and whether Juniper wrote
+    # again, against how often she does at that time of day. The next picture is shown one line of it as context. "expired" is no miss.
+    understanding_reply_outcomes_enabled: bool = Field(False, alias="UNDERSTANDING_REPLY_OUTCOMES_ENABLED")
     # Hecate project sessions (spec 2026-12-16 section 5, part 3): periodic loop checking wake,
     # readiness, cabinet/closet heat, 150/180-min deadlines, and closing lease checks.
     hecate_project_sessions_enabled: bool = Field(True, alias="ORION_HECATE_PROJECT_SESSIONS_ENABLED")

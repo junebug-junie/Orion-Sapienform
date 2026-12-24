@@ -16,7 +16,7 @@ import threading
 import uuid
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Mapping, Optional, Sequence
 from urllib.parse import parse_qs, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -25,7 +25,7 @@ from pydantic import ValidationError
 from orion.memory.episode.validate import DEFAULT_TZ
 from orion.memory.events import runner
 from orion.memory.events.checks import her_words, link_id_for, quote_in_turn
-from orion.memory.events.store import KINDS, GoldStore, InputStore, Refused, StoryPlan, lock, lock_problems, unanswered
+from orion.memory.events.store import FIRST_CAUSES, KINDS, FirstCause, GoldStore, InputStore, Refused, StoryPlan, held_out_outcomes, lock, lock_problems, unanswered
 from orion.schemas.memory_event import (
     EVENT_PREFIX,
     MAX_ACCOUNT_SENTENCES,
@@ -52,6 +52,9 @@ KIND_WORDS = {
 PART_WORDS = {"held_out": "Hold it back for the real test", "tuning": "Use it for tuning"}
 RELATION_WORDS = {"led_to": "led to", "involved": "was involved in", "at": "happened at", "meant": "says what this meant:"}
 ROLE_WORDS = {"did": "did something", "received": "it was done to or for them", "affected": "was affected", "present": "was there"}
+FIRST_WORDS = {"led_to": RELATION_WORDS["led_to"], "meant": RELATION_WORDS["meant"]}
+GROUPS = tuple(f"Event {n}" for n in "ABCDEFGH")
+NO_CAUSES = "I looked, and I see no cause and no meaning in this chat"
 BASIS_WORDS = {"juniper_words": "I said so, in these words", "orion_reading": "I did not say so, but it is right"}
 QUESTION_WORDS = {
     "quote_does_not_say_it": "My words do not say this",
@@ -61,7 +64,8 @@ QUESTION_WORDS = {
 NOTHING_WRONG = "I read this, and nothing in it is wrong"
 ROW_WORDS = {
     "builds_that_failed": "Builds that failed",
-    "blended_events": "Two different events mixed into one",
+    "blended_events": "Two different events mixed into one, or a cause or meaning drawn to another story",
+    "events_in_a_story_with_none": "Events made in a story where nothing happened",
     "quotes_not_in_chat": "Quotes that are not in the chat",
     "wrong_names_or_pronouns": "Wrong names or pronouns",
     "inferred_as_hers_or_unlabelled_cause": "Guesses shown as your words, or reasons nobody gave",
@@ -363,13 +367,33 @@ class Page:
             body.append(f'<div class="card bad"><a href="{self.base}/judge">The builder has answered. Some of it needs your eye</a></div>')
         problems = lock_problems(self.inputs, self.gold)
         body.append("<h2>Lock the stories</h2>")
+        if (runs := held_out_outcomes(ledger)) and runs[-1]["verdict"] == "PASS":
+            body.append("<p>The builder passed. Six new stories are only needed if it is changed.</p>")
         body.append(f"<p>Before they can be locked:</p>{listed(problems)}" if problems else
-                    f'<form method="post" action="{self.base}/lock"><p>Everything is ready. After this the six held-out stories cannot be changed.</p>'
+                    f'<form method="post" action="{self.base}/lock"><p>Everything is ready. After this the six held-out stories cannot be changed. '
+                    'Check first that no tuning story is about the same event as a held-out one. The builder is shown events from the tuning stories, and joining one counts as a mistake. The same goes for two tuning stories.</p>'
+                    f'{self._could_be_the_same()}'
                     '<button class="main">Lock them</button></form>')
         results = [x for x in ledger if x["what"] in ("finished", "judged")]
         if results:
             body.append("<h2>Last result</h2>" + self._result(results[-1]))
         return self._frame("Event stories", "".join(body))
+
+    def _could_be_the_same(self) -> str:
+        """Tuning stories next to every story that is offered their events, when both are about the same person or place."""
+        about, plans = {}, [p for p in self.gold.plans() if not self.gold.is_locked(p.story_id)]
+        for p in plans:
+            story = self.inputs.load(p.story_id)
+            used = {r for d in story.details for r in d.things}
+            about[p.story_id] = {t.ref: t.name for t in story.things if t.ref in used and t.role not in ("juniper", "orion")}
+        pairs = []
+        for i, a in enumerate(plans):
+            for b in plans[i + 1:]:
+                if "tuning" in (a.part, b.part) and (both := about[a.story_id].keys() & about[b.story_id].keys()):
+                    pairs.append(f"{a.story_id} and {b.story_id}: {', '.join(sorted(about[a.story_id][r] for r in both))}")
+        if not pairs:
+            return "<p>No two of them share a person or a place. They could still be about the same event.</p>"
+        return f"<p>Look at these first. They share a person or a place:</p>{listed(pairs)}"
 
     def _result(self, r: dict[str, Any]) -> str:
         def show(v: Any) -> str:
@@ -447,16 +471,48 @@ class Page:
     def _whole_chat(self, story: StoryInputV1) -> str:
         return "<details open><summary>Read the chat</summary>" + "".join(self._chat(c) for c in story.conversations) + "</details>"
 
-    def _blank(self, story: StoryInputV1, problem: str = "", chosen: Sequence[str] = ()) -> str:
-        groups = [("", "Choose"), ("none", "Not part of anything that happened"), *((f"Event {n}", f"Event {n}") for n in "ABCDEFGH")]
+    def _blank(self, story: StoryInputV1, problem: str = "", form: Mapping[str, list[str]] = {}) -> str:
+        def was(name: str) -> str:
+            return (form.get(name) or [""])[0]
+
+        groups = [("", "Choose"), ("none", "Not part of anything that happened"), *((g, g) for g in GROUPS)]
+        ends = [("", "Choose"), *((g, g) for g in GROUPS), *((d.ref, f"Detail {i}: {short(d.statement, 70)}") for i, d in enumerate(story.details, start=1))]
         rows = "".join(f'<div class="card"><p>{i + 1}. {e(d.statement)}</p>'
-                       f'<select name="place{i}" aria-label="Group for detail {i + 1}">{options(groups, chosen[i] if chosen else None)}</select></div>'
+                       f'<select name="place{i}" aria-label="Group for detail {i + 1}">{options(groups, was(f"place{i}"))}</select></div>'
                        for i, d in enumerate(story.details))
+        causes = "".join(f'<div class="card"><select name="c{i}_from" aria-label="Cause {i + 1}, from">{options(ends, was(f"c{i}_from"))}</select>'
+                         f'<select name="c{i}_relation" aria-label="Cause {i + 1}, how they relate">{options(FIRST_WORDS.items(), was(f"c{i}_relation"))}</select>'
+                         f'<select name="c{i}_to" aria-label="Cause {i + 1}, to">{options(ends, was(f"c{i}_to"))}</select></div>' for i in range(FIRST_CAUSES))
         return self._frame(f"Group {story.story_id} yourself", self._back() + (f'<div class="card bad">{e(problem)}</div>' if problem else "")
                            + "<p>Give the details that belong to the same event the same letter. No draft of this story has been made. "
-                             "This shows whether the drafts change how you group things.</p>" + self._whole_chat(story)
-                           + f'<form method="post">{rows}<button class="main" name="do" value="blank">Save my grouping</button>'
-                             '<button name="do" value="remove">Take this story out</button></form>')
+                             "This shows whether the drafts change how you group things, and which causes you see.</p>" + self._whole_chat(story)
+                           + f'<form method="post">{rows}<h2>What caused what, and what meant something</h2>'
+                             "<p>Write down each cause or meaning you see in the chat, up to six. An event goes by its letter. Leave the rest empty.</p>"
+                             f'{causes}{tick("no_causes", "1", NO_CAUSES, bool(was("no_causes")))}'
+                             '<div><button class="main" name="do" value="blank">Save my grouping</button>'
+                             '<button name="do" value="remove">Take this story out</button></div></form>')
+
+    def _first_look(self, story: StoryInputV1, form: dict[str, list[str]]) -> tuple[dict[str, Optional[str]], list[FirstCause], str]:
+        """(her groups, her causes, what is still missing in plain words)."""
+        def one(name: str) -> str:
+            return (form.get(name) or [""])[0]
+
+        places = [one(f"place{i}") for i in range(len(story.details))]
+        if not set(places) <= {"none", *GROUPS}:
+            return {}, [], "Choose something for every detail. Nothing is saved yet, and what you chose is still here."
+        details, causes = {d.ref for d in story.details}, []
+        for i in range(FIRST_CAUSES):
+            a, relation, b = one(f"c{i}_from"), one(f"c{i}_relation"), one(f"c{i}_to")
+            if not a and not b:
+                continue
+            if not {a, b} <= details | set(places) - {"none"} or a == b or relation not in FIRST_WORDS:
+                return {}, [], f"Line {i + 1} of the causes needs two different ends. An event letter has to be one you gave to a detail."
+            if relation == "meant" and a not in details:
+                return {}, [], f"Line {i + 1} of the causes: {LINK_HELP['meant'][0].lower()}{LINK_HELP['meant'][1:]}"
+            causes.append(FirstCause(from_end=a, relation=relation, to_end=b))
+        if bool(causes) == bool(one("no_causes")):   # an empty list she passed over is no answer
+            return {}, [], f'Write down the causes and meanings you see, or tick "{NO_CAUSES}". One of the two, not both.'
+        return {d.ref: None if p == "none" else p for d, p in zip(story.details, places)}, causes, ""
 
     def _editor(self, story: StoryInputV1, state: dict[str, Any], problems: list[str], *, unsaved: bool = False,
                 plan: Optional[StoryPlan] = None) -> str:
@@ -552,10 +608,10 @@ class Page:
             self.gold.remove(story_id)
             return 303, self.base + "/"
         if do == "blank":
-            places = [(form.get(f"place{i}") or [""])[0] for i in range(len(story.details))]
-            if "" in places:
-                return 400, self._blank(story, "Choose something for every detail. Nothing is saved yet, and what you chose is still here.", places)
-            self.gold.save_blank(story_id, {d.ref: None if p == "none" else p for d, p in zip(story.details, places)})
+            groups, causes, problem = self._first_look(story, form)
+            if problem:
+                return 400, self._blank(story, problem, form)
+            self.gold.save_blank(story_id, groups, causes)
             return 303, self.base + "/"
         if plan and plan.group_first and self.gold.blank(story_id) is None:
             raise Refused("Group this story yourself first.")

@@ -9,6 +9,7 @@ from datetime import timedelta
 import pytest
 
 from orion.prime import gate, run_now
+from orion.prime.acts import INVESTIGATE_LINE
 from orion.schemas.prime_gate import PrimeGateRequestV1
 from test_prime_attention_win_loop import think
 from test_prime_gate_loop import WORDS, Hub, asking, tick
@@ -52,7 +53,7 @@ def now_world(answer=None, *, holdback=0.0, info=None, focus=None):
         if RUNS in url:
             return {"available": True, "runs": rt.runs, "schedule": {"pending_focus": {"available": True, "focus": rt.waiting_focus}}}
         return plain(url, *a, **k)
-    rt.get_json = read
+    rt.get_json = rt.get_json_long = read
     rt.llm.answer = NOW_MOVE if answer is None else answer
     return rt
 
@@ -181,6 +182,66 @@ def test_an_ask_that_came_to_nothing_settles_its_question_with_hubs_reason(state
     assert any(act in str(p) and "came to nothing" in str(p) for p in rt.bus.published)
 
 
+def finished(rt, run_id, minutes=70):
+    [nom] = rt.state.open_nominations
+    rt.runs = [{"run_id": run_id, "line": INVESTIGATE_LINE, "status": "completed", "started_at": (T0 + timedelta(minutes=minutes)).isoformat(),
+                "outcome_kind": "finished", "journal_entry_id": "j", "focus": {"focus_id": nom.focus_id, "disposition": "explored", "status": "ran"}}]
+    return nom
+
+
+def test_a_question_is_settled_by_the_run_that_ran_and_not_by_one_that_was_lost():
+    rt = now_world()
+    tick(rt)
+    hub_says(rt, "starting", "no receipt", "105710571057")
+    rt.llm.answer = {"reading": "x"}
+    tick(rt, 60)
+    assert rt.state.open_nominations[0].run_id == "105710571057"
+    hub_says(rt, "starting", "accepted", "4ea14ea14ea1")
+    asyncio.run(rt._maybe_settle(T0 + timedelta(minutes=100)))
+    assert rt.state.open_nominations[0].run_id == "4ea14ea14ea1"
+    nom = finished(rt, "4ea14ea14ea1")
+    asyncio.run(rt._maybe_settle(T0 + timedelta(minutes=140)))
+    assert rt.state.open_nominations == [] and rt.run_now.asks == []
+    said = rt.state.model_dump_json()
+    assert "curiosity_run:4ea14ea14ea1" in said and "105710571057" not in said
+    assert any(nom.act_id in str(p) and "came to nothing" not in str(p) for p in rt.bus.published)
+
+
+def test_the_run_that_ran_is_named_also_when_hubs_list_can_not_be_read():
+    rt = now_world()
+    tick(rt)
+    hub_says(rt, "starting", "no receipt", "105710571057")
+    rt.llm.answer = {"reading": "x"}
+    tick(rt, 60)
+    rt.info = OSError("timed out")
+    finished(rt, "4ea14ea14ea1")
+    asyncio.run(rt._maybe_settle(T0 + timedelta(minutes=140)))
+    assert "curiosity_run:4ea14ea14ea1" in rt.state.model_dump_json()
+
+
+def test_an_ask_this_side_forgot_is_not_settled_as_gone():
+    rt = now_world()
+    tick(rt)
+    hub_says(rt, "waiting", "Orion is tired")
+    rt.run_now = run_now.PrimeRunNowStateV1()
+    for m in (60, 120, 180):
+        asyncio.run(rt._maybe_settle(T0 + timedelta(minutes=m)))
+    assert len(rt.state.open_nominations) == 1 and rt.run_now.asks[0].state == "waiting"
+
+
+def test_the_frame_is_the_same_for_a_question_that_runs_and_one_that_was_held_back():
+    frames = []
+    for holdback in (0.0, 1.0):
+        rt = now_world(holdback=holdback)
+        tick(rt)
+        if holdback == 0.0:
+            hub_says(rt, "starting", "accepted", "4ea14ea14ea1")
+            rt.info["started_today"] = 1
+        think(rt, T0 + timedelta(minutes=60), {"reading": "x"})
+        frames.append(frame(rt))
+    assert frames[0] == frames[1] and "left today" not in frames[0]
+
+
 def test_the_frame_never_offers_the_normal_way_while_a_question_waits_in_the_slot():
     rt = now_world({"reading": "x"}, focus=JUNIPERS, info={"enabled": True, "per_day": 2, "started_today": 0, "hold": "Orion is tired", "asks": []})
     tick(rt)
@@ -209,20 +270,62 @@ def test_a_question_the_normal_way_takes_the_place_of_a_waiting_one():
     think(rt, T0 + timedelta(minutes=200), MOVE)
     ended = [r for r in rt.hub.asked if r.what == "ended"]
     assert [(r.gate_id, r.let_go) for r in ended] == [(first.act_id, True)] and len(rt.bus.rpcs) == 1
-    assert len(starts(rt)) == 1
+    assert len(starts(rt)) == 1 and ended[0].reason == "I asked another question instead"
 
 
-@pytest.mark.parametrize("case", ["running", "silent"])
-def test_it_does_not_when_the_run_is_starting_or_hub_does_not_answer(case):
+def test_a_question_that_is_held_back_leaves_the_waiting_one_where_it_is():
     rt = now_world()
     tick(rt)
     hub_says(rt, "waiting", "Orion is tired")
-    if case == "running":
-        rt.hub.ended = "starting"
+    rt.s.PRIME_HOLDBACK_FRACTION = 1.0
+    think(rt, T0 + timedelta(minutes=200), MOVE)
+    assert [r.what for r in rt.hub.asked] == ["start"] and rt.bus.rpcs == []
+    assert [n.arm for n in rt.state.open_nominations] == ["treated", "control"] and rt.run_now.asks[0].waits
+
+
+REFUSED = "one of my questions to curiosity is still open: "
+
+
+@pytest.mark.parametrize("holdback", [0.0, 1.0])
+@pytest.mark.parametrize("case, why", [
+    ("slot", "my waiting question keeps its place: another question took the next run"),
+    ("starting", REFUSED + "its run is starting"), ("trying", REFUSED + "Hub is trying to start it right now"),
+    ("unread", "Hub did not say whether my waiting question could be taken back")])
+def test_what_changed_while_the_model_thought_refuses_both_arms_alike_and_takes_nothing_back(case, why, holdback, monkeypatch):
+    rt = now_world()
+    tick(rt)
+    hub_says(rt, "waiting", "Orion is tired")
+    rt.s.PRIME_HOLDBACK_FRACTION = holdback
+    real = rt._conclude
+
+    async def later(*a, **k):
+        if case == "slot":
+            rt.waiting_focus = JUNIPERS
+        elif case == "unread":
+            rt.info = OSError("timed out")
+        else:
+            hub_says(rt, "starting" if case == "starting" else "waiting", "x", "4ea14ea14ea1")
+        return await real(*a, **k)
+
+    monkeypatch.setattr(rt, "_conclude", later)
+    think(rt, T0 + timedelta(minutes=200), MOVE)
+    assert [r.what for r in rt.hub.asked if r.what == "ended"] == [] and rt.bus.rpcs == [] and len(rt.state.open_nominations) == 1
+    assert why in rt.state.model_dump_json()
+
+
+@pytest.mark.parametrize("ended, why", [("starting", "its run is starting"), ("waiting", "Hub is trying to start it right now"),
+                                        (None, "Hub did not say whether")])
+def test_it_does_not_when_hub_can_not_let_the_waiting_one_go(ended, why):
+    rt = now_world()
+    tick(rt)
+    hub_says(rt, "waiting", "Orion is tired")
+    if ended:
+        rt.hub.ended = ended
     else:
         rt.hub.gate = "unavailable"
     think(rt, T0 + timedelta(minutes=200), MOVE)
-    assert rt.bus.rpcs == [] and len(rt.state.open_nominations) == 1
+    assert rt.bus.rpcs == [] and len(rt.state.open_nominations) == 1 and why in rt.state.model_dump_json()
+    assert rt.run_now.asks[0].reason == "Orion is tired" and rt.run_now.asks[0].waits is (ended != "starting")
 
 
 def test_what_this_side_forgot_is_taken_up_again_from_hubs_list():

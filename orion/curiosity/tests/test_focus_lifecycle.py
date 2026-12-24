@@ -734,20 +734,20 @@ def test_a_kickoff_lost_on_the_way_frees_its_question_and_a_registered_one_never
         else:
             async with pool.acquire() as conn:
                 await conn.execute("INSERT INTO durable_admission_runs (run_id, request) VALUES ($1, '{}')", RUN_B)
-        assert await cf.free_unregistered(pool, lost.focus_id) is False  # it may still be on its way
+        assert await cf.free_unregistered(pool, lost.focus_id) == []  # it may still be on its way
         await later(11)
-        assert await cf.free_unregistered(pool, kept.focus_id) is False
-        assert await cf.free_unregistered(pool, lost.focus_id) is True
+        assert await cf.free_unregistered(pool, kept.focus_id) == []
+        assert len(await cf.free_unregistered(pool, lost.focus_id)) == 1
         assert (await cf.carry_focus(pool, _carried("lost"), run_id="c3c3c3c3c3c3")).offered_run_id == "c3c3c3c3c3c3"
         # A turn that ended was shown it, whatever the registry says.
         await cf.stamp_focus_outcome(pool, run_id="c3c3c3c3c3c3", turn_ok=False, disposition=None, disposition_raw=None)
         await later(11)
-        assert await cf.free_unregistered(pool, lost.focus_id) is False
+        assert await cf.free_unregistered(pool, lost.focus_id) == []
         # A question from the slot is not this function's to free.
         await q(pool, "from the slot")
         slot = await cf.take_focus(pool, run_id="d4d4d4d4d4d4")
         await later(11)
-        assert await cf.free_unregistered(pool, slot.focus_id) is False
+        assert await cf.free_unregistered(pool, slot.focus_id) == []
 
     run(backend, scenario)
 
@@ -760,7 +760,7 @@ def test_the_sweep_frees_every_lost_question_and_nothing_else(backend):
                 await conn.execute(REGISTRY.read_text())
         lost = await cf.carry_focus(pool, _carried("lost"), run_id=RUN_A)
         kept = await cf.carry_focus(pool, _carried("kept"), run_id=RUN_B)
-        assert await cf.free_unregistered(pool) is False  # both may still be on their way
+        assert await cf.free_unregistered(pool) == []  # both may still be on their way
         if backend == "fake":
             pool.table.registered_runs.add(RUN_B)
             pool.table.now += timedelta(minutes=11)
@@ -769,11 +769,11 @@ def test_the_sweep_frees_every_lost_question_and_nothing_else(backend):
                 await conn.execute("INSERT INTO durable_admission_runs (run_id, request) VALUES ($1, '{}')", RUN_B)
                 await conn.execute("UPDATE curiosity_focus_request SET created_at = created_at - interval '11 min', "
                                    "expires_at = expires_at - interval '11 min', offered_at = offered_at - interval '11 min'")
-        assert await cf.free_unregistered(pool) is True
+        assert len(await cf.free_unregistered(pool)) == 1
         rows = {str(r.focus_id): r for r in (await cf.read_recent(pool, since=None, limit=5))[0]}
         assert rows[str(lost.focus_id)].status == cf.EXPIRED and rows[str(kept.focus_id)].status == cf.TAKEN
         assert "never started" in cf.focus_story(rows[str(lost.focus_id)])
-        assert await cf.free_unregistered(pool) is False
+        assert await cf.free_unregistered(pool) == []
 
     run(backend, scenario)
 

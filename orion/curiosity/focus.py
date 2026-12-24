@@ -177,14 +177,19 @@ RETURNING {_COLS}, 'taken' AS effective_status
 # before sending it), so nobody was shown it. ``turn_ok`` NULL = no turn end was ever stamped. The wait covers a
 # kickoff still on its way: Hub gives cortex 20 s to answer.
 UNREGISTERED_AFTER = timedelta(minutes=10)
+# Returns the day of each lost run, for the count it took. FOR UPDATE: two callers never both free one.
 FREE_UNREGISTERED_SQL = """
+WITH lost AS (
+  SELECT f.focus_id, f.offered_at FROM curiosity_focus_request f
+   WHERE ($1::uuid IS NULL OR f.focus_id = $1) AND f.expires_at <= f.offered_at
+     AND f.status IN ('taken', 'failed') AND f.turn_ok IS NULL
+     AND f.offered_at < now() - make_interval(secs => $2::double precision)
+     AND NOT EXISTS (SELECT 1 FROM durable_admission_runs r WHERE r.run_id = f.offered_run_id)
+     FOR UPDATE)
 UPDATE curiosity_focus_request f
    SET status = 'expired', status_at = now(), offered_at = NULL, offered_run_id = NULL, outcome_stamped_at = NULL
- WHERE ($1::uuid IS NULL OR f.focus_id = $1) AND f.expires_at <= f.offered_at
-   AND f.status IN ('taken', 'failed') AND f.turn_ok IS NULL
-   AND f.offered_at < now() - make_interval(secs => $2::double precision)
-   AND NOT EXISTS (SELECT 1 FROM durable_admission_runs r WHERE r.run_id = f.offered_run_id)
-RETURNING f.focus_id
+  FROM lost WHERE f.focus_id = lost.focus_id
+RETURNING lost.offered_at
 """
 
 # Only a row whose outcome was never stamped: once the turn ended, that run saw it. If Orion
@@ -454,17 +459,17 @@ def never_waited(focus: FocusRow) -> bool:
     return was_carried(focus) and focus.expires_at == focus.created_at
 
 
-async def free_unregistered(pool: Any, focus_id: Optional[str] = None) -> bool:
+async def free_unregistered(pool: Any, focus_id: Optional[str] = None) -> list[datetime]:
     """Free a carried question whose run was never registered: it can be asked again, and its record says the run
     never started. No ``focus_id``: every such question. Only for a Hub that registers its runs (durable
-    admission). False when there is none, or on any doubt. Never raises."""
+    admission). Returns when each lost run was sent; empty when there is none, or on any doubt. Never raises."""
     try:
         async with pool.acquire() as conn:
             rows = await conn.fetch(FREE_UNREGISTERED_SQL, UUID(focus_id) if focus_id else None, UNREGISTERED_AFTER.total_seconds())
     except Exception as exc:  # noqa: BLE001
         logger.warning("curiosity_focus_free_unregistered_failed focus_id=%s err=%s", focus_id, exc)
-        return False
-    return bool(rows)
+        return []
+    return [row["offered_at"] for row in rows]
 
 
 def was_carried(focus: FocusRow) -> bool:

@@ -1004,6 +1004,7 @@ class _CarriedRun:
 
     question: CarriedQuestion
     run_id: Optional[str] = None
+    claimed: Optional[Callable[[str], Awaitable[None]]] = None
     focus: Optional[FocusRow] = None
     claim_tried: bool = False
     # The budget was stamped, with the cooldown stamp it replaced: given back if no run comes of it.
@@ -2352,15 +2353,18 @@ class CuriosityInvestigation:
                 carried.focus = await carry_focus(pool, carried.question, run_id=str(carried.run_id))
             except FocusAlreadyAsked as exc:
                 # A kickoff lost on the way must not lose the question. Only admitted runs are registered.
-                if not self.durable_admission_enabled or not await free_unregistered(pool, exc.focus.focus_id):
+                if not self.durable_admission_enabled or not (lost := await free_unregistered(pool, exc.focus.focus_id)):
                     raise
+                await self._give_back_lost(lost)
                 logger.warning("curiosity_carried_question_freed lost_run=%s", exc.focus.offered_run_id)
                 carried.focus = await carry_focus(pool, carried.question, run_id=str(carried.run_id))
+            if carried.claimed is not None:
+                await carried.claimed(str(carried.run_id))
         except FocusAlreadyAsked as exc:
             logger.info("curiosity_carried_question_refused run=%s detail=%s", carried.run_id, exc)
             carried.earlier_run_id = exc.focus.offered_run_id
             return CARRY_ALREADY_ASKED_REASON
-        except Exception as exc:  # noqa: BLE001 -- held, never run without its question
+        except Exception as exc:  # noqa: BLE001 -- held, never run without its question or its caller's record
             logger.warning("curiosity_carried_question_write_failed run=%s err=%s", carried.run_id, exc)
             return CARRY_NOT_RECORDED_REASON
         return None
@@ -2781,6 +2785,18 @@ class CuriosityInvestigation:
         except Exception:  # noqa: BLE001
             logger.warning("curiosity_state_refund_failed", exc_info=True)
 
+    async def _give_back_lost(self, sent_at: list[datetime]) -> None:
+        """The daily slot of each carried run that never reached orion-durable-runs: nothing ran for it. On the day it
+        was counted, and once, because each lost run is freed once. Its cooldown stamp stays."""
+        redis = getattr(self._bus, "redis", None)
+        for at in sent_at if redis is not None else ():
+            try:
+                key = self._daily_key(at)
+                if int(await redis.get(key) or 0) > 0:
+                    await redis.decr(key)
+            except Exception:  # noqa: BLE001
+                logger.warning("curiosity_lost_run_refund_failed", exc_info=True)
+
     async def _record_investigation(
         self, now: datetime, run_id: str, line: str = LINE_INVESTIGATE
     ) -> bool:
@@ -2983,10 +2999,12 @@ class CuriosityInvestigation:
     async def tick(self, *, force: bool = False) -> Optional[str]: ...
 
     @overload
-    async def tick(self, *, carry: CarriedQuestion, skip: frozenset = frozenset()) -> CarriedRunResult: ...
+    async def tick(self, *, carry: CarriedQuestion, skip: frozenset = frozenset(),
+                   claimed: Optional[Callable[[str], Awaitable[None]]] = None) -> CarriedRunResult: ...
 
     async def tick(
         self, *, force: bool = False, skip: frozenset = frozenset(), carry: Optional[CarriedQuestion] = None,
+        claimed: Optional[Callable[[str], Awaitable[None]]] = None,
     ) -> Optional[str] | CarriedRunResult:
         """One decision. Returns the block reason, or None if it investigated.
 
@@ -2996,7 +3014,8 @@ class CuriosityInvestigation:
         every health gate still hold it. The pending focus is neither shown nor taken nor offered
         to the planner; it waits for the next regular run. The run stamps the cooldown and the
         daily count like any other. A hold spends nothing, so the same question can be asked again.
-        Without `kickoff_via_cortex` this waits for the whole turn.
+        Without `kickoff_via_cortex` this waits for the whole turn. `claimed` is told the run's id once
+        the question is written as taken by it, before the run leaves Hub; if it fails, the run is held.
 
         `force` SKIPS THE SCHEDULING GATE AND NOTHING ELSE -- cooldown, daily
         cap, and the waking window. Those exist to bound cost and to keep Orion
@@ -3013,14 +3032,14 @@ class CuriosityInvestigation:
         to notice a run that left no trace.
         """
         if carry is None:
-            if skip:
+            if skip or claimed is not None:
                 raise ValueError("skip is only for a run that carries its question")
             return await self._tick(force=force)
         if force:
             raise ValueError("force is the operator's; a carried question uses skip")
         if not_pacing := frozenset(skip) - PACING_ONLY_REASONS:
             raise ValueError(f"a carried question cannot skip {sorted(not_pacing)}")
-        run = _CarriedRun(question=carry)
+        run = _CarriedRun(question=carry, claimed=claimed)
         try:
             reason = await self._tick(skip=frozenset(skip), carried=run)
         except Exception:
@@ -3096,7 +3115,8 @@ class CuriosityInvestigation:
 
         # A question whose own run never reached durable-runs must not read as asked for good (Orion, PR #5872).
         if not asked_for and self.durable_admission_enabled and (pool := self._pool_provider()) is not None:
-            if await free_unregistered(pool):
+            if lost := await free_unregistered(pool):
+                await self._give_back_lost(lost)
                 logger.warning("curiosity_carried_question_freed by=tick")
 
         # Every line below needs Orion's model host. While it is powered down on purpose a started run would only sit in

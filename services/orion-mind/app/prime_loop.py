@@ -3093,7 +3093,9 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                 applied.move, applied.refs = None, []
                 applied.move_refusal = gate_refusal
         if isinstance(applied.move, CuriosityFocusMoveV1) and not applied.move.wants_now:
-            why = await self._take_back_waiting(thought_id, now)
+            why = await self._waiting_blocks(inputs)
+            if why is None and self._question_arm(applied.move, thought_id)[1] == "treated":  # one held back takes no place
+                why = await self._take_back_waiting(thought_id, now)
             if why:
                 applied.move, applied.refs, applied.move_refusal = None, [], why
         if isinstance(applied.move, (CommissionLookMoveV1, SteerMoveV1)):
@@ -3175,11 +3177,15 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                 out.append((ref, res.error or f"{ref.kind} {ref.id}"))
         return out
 
+    def _question_arm(self, move: Any, thought_id: str) -> tuple[str, str]:
+        """(the question's id, its holdback arm). The arm is drawn from the id, so it is the same each time it is asked."""
+        focus_id = prime_focus_id(question=move.question, why=move.why, thought_id=thought_id)
+        return focus_id, draw_arm(focus_id, float(self.s.PRIME_HOLDBACK_FRACTION))
+
     async def _nominate(self, move: Any, *, thought_id: str, thought_act_id: str, now: datetime,
                         refs: Optional[list[RefV1]] = None, words: Any = None) -> bool:
         """Whether ``words`` went with it: only a run asked for now carries them, on its own record."""
-        focus_id = prime_focus_id(question=move.question, why=move.why, thought_id=thought_id)
-        arm = draw_arm(focus_id, float(self.s.PRIME_HOLDBACK_FRACTION))
+        focus_id, arm = self._question_arm(move, thought_id)
         act = nomination_act(focus_id=focus_id, arm=arm, thought_act_id=thought_act_id, concern_id=move.concern_id)
         await self._open(act, NOMINATION_COMPONENT)
         nom = PrimeNominationV1(act_id=act.act_id, thought_id=thought_id, focus_id=focus_id, question=move.question,
@@ -3380,10 +3386,9 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         if not isinstance(runs, list):
             logger.info("prime_settle_skipped err=%s", err or "no runs list")
             return
-        if self.run_now.asks:
-            await self._read_run_now()
         replies = None
         if any(n.arm == "treated" for n in self.state.open_nominations):
+            await self._read_run_now()  # also when this side forgot its asks: Hub's list brings them back
             replies, _ = await self._read_organ_replies()
         keep: list[PrimeNominationV1] = []
         for nom in self.state.open_nominations:
@@ -3397,10 +3402,11 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                 settled = Settlement(False, refusal_words(refused))
             asked = self._run_now_ask(nom.focus_id)
             if asked is not None:  # never in the waiting slot: it cannot have left it, and Hub says when it stops waiting
-                if run_taking(nom.focus_id, runs) is None:
+                taken = run_taking(nom.focus_id, runs)
+                if taken is None:
                     settled = None
                 settled = settled or self._run_now_settled(asked)
-                nom = nom.model_copy(update={"run_id": nom.run_id or asked.run_id})
+                nom = nom.model_copy(update={"run_id": asked.run_id or taken})  # what Hub says now: an earlier run can be lost
             elif settled is None and nom.arm == "treated":
                 gone = treated_focus_gone(nom.focus_id, curiosity)
                 nom = nom.model_copy(update={"gone_reads": nom.gone_reads + 1 if gone else 0})
@@ -3436,7 +3442,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                                           "held_back" if nom.arm != "treated" else "refused" if refused is not None
                                           or nom.queued is False else "answered" if settled.produced else "no_outcome"),
                                       # Only a treated question started a run; a control's run is the comparison's.
-                                      ref=f"curiosity_run:{nom.run_id or settled.run_id}" if nom.arm == "treated" and (
-                                          nom.run_id or settled.run_id) else f"act:{act.act_id}")
+                                      ref=f"curiosity_run:{settled.run_id or nom.run_id}" if nom.arm == "treated" and (
+                                          settled.run_id or nom.run_id) else f"act:{act.act_id}")
         self.state = self.state.model_copy(update={"open_nominations": keep})
         await self._drop_settled_asks()

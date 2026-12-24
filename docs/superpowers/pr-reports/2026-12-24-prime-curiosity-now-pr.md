@@ -32,7 +32,7 @@ The design is `docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md`
 
 - It does not raise the budget, and it does not let Orion skip tiredness or any other hold of the body.
 - It does not change the scheduled runs or the operator's buttons.
-- It does not end the comparison for questions. One in five is still held back at random and is not sent, and no email or record says so.
+- It does not end the comparison for questions. One in five is still held back at random and is not sent, and no email says so. While a question of Prime's is open the frame leaves out how many runs are left, because that count showed which one was held back. Prime can still tell in one case: a question that waits for its run says so in the frame, and one that was held back does not.
 - The frame cannot warn about the power hold in advance, because asking for it writes a record. The question then waits, and the reason is told.
 - **UNVERIFIED on the running system.** Nothing here is deployed.
 
@@ -57,23 +57,25 @@ Hub's gate, its email and pages, one read added to the curiosity loop, Prime's p
 How it stays one run:
 
 - The question's row is the lock. Curiosity writes it as taken by its run before the run leaves Hub. Every try looks there first, so a run that Hub started and did not manage to record is found, not repeated.
+- The run's id is on the gate's record before the run leaves Hub, so a run cancelled elsewhere is found and not started again.
+- However many runs get lost, the ask ends 48 hours after the thought. Each lost run gives curiosity's daily slot back.
 - A run with no receipt stays at `starting`, counts, and is told as "may already be on its way". It is started again only when curiosity has freed the question, ten minutes after a run that never registered.
 - The stop looks at the question too, so it also reaches a run that is not on the record yet.
-- A question sent the normal way takes a waiting one's place, only after Hub has said that no run has it.
+- A question sent the normal way takes a waiting one's place, only when the queue was just read as free and Hub has said that no run has it and none is being started. A question held back at random takes no place.
 
 ## Files changed
 
 - `orion/prime/run_now.py`: the rules, the words for each hold, the frame lines, the prompt
-- `services/orion-hub/scripts/prime_gate_run_now.py`: Hub's side. Small hooks in `prime_gate.py`, `prime_gate_email.py`, `prime_gate_routes.py`, `main.py`
-- `services/orion-hub/scripts/curiosity_investigation.py`: `_scheduling_inputs` split out, `carried_hold_now` added
+- `services/orion-hub/scripts/prime_gate_run_now.py`: Hub's side. Changes in `prime_gate.py`, `prime_gate_email.py`, `prime_gate_routes.py`, `main.py`
+- `services/orion-hub/scripts/curiosity_investigation.py`: `_scheduling_inputs` split out, `carried_hold_now` added, a lost run's daily slot given back, the run's id told to the gate before it leaves Hub
 - `services/orion-mind/app/prime_run_now_side.py`: Prime's side. Hooks in `prime_loop.py`
 - `orion/prime/thought.py`, `orion/curiosity/focus.py`, `orion/orion_day/whole_self.py`: the move, the kickoff line for a need, the letter's words for a refusal
-- `services/orion-sql-db/manual_migration_prime_gate_run_now_v1.sql`
+- `services/orion-sql-db/manual_migration_prime_gate_v2_run_now.sql`
 - `config/physiology/contract.yaml`, two workflows, two READMEs, tests
 
 ## Schema / bus / API changes
 
-- Added: `PrimeGateRequestV1.curiosity`, `PrimeGateQuestionV1`, `PrimeGateCuriosityV1`, `PrimeGateRunNowAskV1`; the route `GET /api/prime/gate/curiosity`; three columns and one index on `prime_gate_event`; Redis key `orion:prime:gate:run_now`
+- Added: `PrimeGateRequestV1.curiosity`, `PrimeGateQuestionV1`, `PrimeGateCuriosityV1`, `PrimeGateRunNowAskV1`; the route `GET /api/prime/gate/curiosity`; three columns on `prime_gate_event`; Redis key `orion:prime:gate:run_now`
 - Removed: none
 - Renamed: none
 - Behavior changed: `POST /api/prime/gate` starts a run for kind `curiosity_now`
@@ -136,12 +138,35 @@ One subagent review of the diff. It found no way to a second run for one ask, an
 - Finding: an older Hub would email "no reply" for a finished run.
   - Fix: a rollback step in Hub's README.
 
+A second, independent review of this pull request found ten faults. All are fixed, each with a test that fails without the fix.
+
+- Finding: the pull refused this patch's migration once the first patch's table was live, and its name sorted before the file that makes the table.
+  - Fix: the index is gone and the file is `manual_migration_prime_gate_v2_run_now.sql`. Evidence: `test_primes_gate_files_land_in_one_pull_and_on_a_table_already_live`, the real pull script on Postgres, both cases.
+- Finding: a start that kept getting lost was tried for ever, and each try used one of curiosity's daily runs.
+  - Fix: it ends as lost 48 hours after the thought, and the slot goes back on the day it was counted. Evidence: `test_a_run_that_keeps_getting_lost_ends_after_two_days_and_costs_no_daily_run`, `test_the_regular_tick_gives_a_lost_runs_day_back_once`.
+- Finding: after a lost start Juniper heard neither that it waits nor that it really starts.
+  - Fix: both go, once each. Evidence: `test_after_a_lost_run_she_hears_that_it_waits_and_then_that_it_starts_and_each_once`, and four tests beside it.
+- Finding: a need on the 8000-character cut was lost.
+  - Fix: the last kept line is read together with the rest. Evidence: `test_a_long_reply_is_judged_by_the_part_the_record_does_not_hold`, with the cut at every place in the line.
+- Finding: a settled question pointed at the lost run.
+  - Fix: at the run that ran. Evidence: `test_a_question_is_settled_by_the_run_that_ran_and_not_by_one_that_was_lost`.
+- Finding: the frame showed which question was held back.
+  - Fix: no count while a question is open. Evidence: `test_the_frame_is_the_same_for_a_question_that_runs_and_one_that_was_held_back`.
+- Finding: Prime could settle a question as gone when it had lost its own note of the ask.
+  - Fix: Hub's list is read whenever a question that was sent is open. Evidence: `test_an_ask_this_side_forgot_is_not_settled_as_gone`.
+- Finding: Prime was told "its run is starting" while Hub was only trying.
+  - Fix: "Hub is trying to start it right now". Evidence: `test_it_does_not_when_hub_can_not_let_the_waiting_one_go`.
+- Finding: taking a waiting question back could lose both.
+  - Fix: a held-back question takes no place, and the ask and the queue are read again first, for both arms alike. Evidence: `test_a_question_that_is_held_back_leaves_the_waiting_one_where_it_is`, `test_what_changed_while_the_model_thought_refuses_both_arms_alike_and_takes_nothing_back`.
+- Finding: a run cancelled elsewhere could be started again.
+  - Fix: its id is on the record before it leaves Hub. Evidence: `test_a_run_cancelled_elsewhere_before_its_record_is_not_started_again`.
+
 ## Restart required
 
 In this order. The pull applies the migration.
 
 ```text
-1. manual_migration_prime_gate_v1.sql, then manual_migration_prime_gate_run_now_v1.sql
+1. manual_migration_prime_gate_v1.sql, then manual_migration_prime_gate_v2_run_now.sql
 2. orion-hub
 3. orion-mind
 ```
@@ -154,10 +179,12 @@ The gate's own patch also needs orion-durable-runs restarted (see its report). T
 - Severity: low. A run that starts now uses one of curiosity's 7 daily runs and restarts its pause. The prompt says so.
 - Severity: low. A run that was accepted and then stopped before it reached the GPU counts for the day.
 - Severity: low. Rolling Hub back with a run open needs one statement first (Hub's README).
+- Severity: low. After Hub has let the waiting question go, the new one can still be lost if Hub stops answering in that same moment, or if another question takes the free place first. The place is read again just before, so the gap is under a few seconds.
+- Severity: low. When a waiting or starting email goes a second time, the record keeps the time of the second one only, so the first is missing from that day's email count.
 - To check live after the deploy: the first `curiosity_now` row with its one email, one wait with its reason, and the join on that row.
 
 ## PR link
 
-Not opened yet.
+PR #5890, a draft.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

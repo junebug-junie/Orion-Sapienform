@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -335,3 +336,14 @@ def test_every_line_of_the_picture_copied_back_is_its_claim():
 @pytest.mark.parametrize("note", ["(from E1)", "[from E1, E2; about C1]", "(E1 and E2)", "[E1]"])
 def test_a_note_of_handles_is_cut_from_a_claim(note):
     assert parse({"claims": [{**ITEM, "text": f"The fan is late {note}, so the run waits for me too."}]}).candidates[0].text == NEW
+
+
+def test_with_expecting_off_the_prompt_is_byte_for_byte_what_it_was():
+    """The hashes were made by the prompt.py of 2026-12-24, before UNDERSTANDING_MISS_ANSWERS_ENABLED and _REPLY_OUTCOMES_ENABLED existed. A
+    deliberate change of the prompt changes them; a switch that is off may not."""
+    plain = dict(as_of=NOW, concerns=[Concern("k1", "is the fan\nlate?")], previous=[old_claim("uc_1", "ev-a", concern="k1"), old_claim("uc_2", "ev-old")],
+                 standing={"ev-old": "an older\nthought, as it reads today"})
+    without = build_prompt([shown_event("ev-a")], **plain).prompt
+    assert hashlib.sha256(SHOWN.prompt.encode()).hexdigest() == "393457c3190f2674302bf6b08106af9d88082a5441d9f43ffd00da574311a15e"
+    assert hashlib.sha256(without.encode()).hexdigest() == "46af8267fa822b2629601b3626c14207c453780b678490eaf81964b507d2adc2"
+    assert build_prompt([shown_event("ev-a")], **plain, situation=[], more=lambda claims: ("", "")).prompt == without

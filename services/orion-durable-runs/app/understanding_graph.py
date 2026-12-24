@@ -96,9 +96,7 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
         return part if part is not None and part.guesses_on else None
 
     def after_grade(state: UnderstandingState) -> str:
-        """A picture whose claims were only checked again has no seat, and makes no new guess."""
-        stored = (state.get("result") or {}).get("version_id")
-        return "expect" if stored and is_hold_ref(state.get("lease")) and guessing() is not None else "finish"
+        return "expect" if (state.get("result") or {}).get("version_id") and guessing() is not None else "finish"
 
     async def gather(state: UnderstandingState) -> dict:
         got = await deps.gather(UnderstandingRunBriefV1.model_validate(state["brief"]), state["run_id"])
@@ -203,6 +201,11 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
         part = guessing()
         if part is None:  # switched off while this run was on its way
             return {"status": "running"}
+        if not is_hold_ref(state.get("lease")):
+            # Its claims were only checked again, or the worker restarted and gave the seat back. Waiting for another would hold up the next picture.
+            got = {"placed": 0, "why": "the run has no seat"}
+            part.note(state["run_id"], got)
+            return {"status": "running", "expecting": got}
         brief = UnderstandingRunBriefV1.model_validate(state["brief"])
 
         async def operation(held: dict[str, Any]) -> dict[str, Any]:

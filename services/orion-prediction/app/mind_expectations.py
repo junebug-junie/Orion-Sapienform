@@ -344,8 +344,8 @@ def _tests(pairs: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     for g in groups:
         day = g[0]["placed_at"].astimezone(ZoneInfo(BASE_RATE_TZ)).date().isoformat()
         for arm, of in word_of.items():
-            # weight is minus the loss, up to the usual rate's own loss, which every arm shares
-            loss[arm][day].append(-sum(weight(p["usual"], stated_chance(p["usual"], of(p)), p["happened"]) for p in g) / len(g))
+            # The surprise, never below zero: the paired test takes the size of each number, so a signed one (minus the weight) breaks it.
+            loss[arm][day].append(sum(surprise(stated_chance(p["usual"], of(p)), p["happened"]) for p in g) / len(g))
     out: dict[str, Any] = {"counted": len(groups)}
     if len(loss["with"]) >= 2:
         out |= {"picture_against_no_picture": _day_test(loss["with"], loss["without"]),

@@ -177,7 +177,8 @@ def verify(
     reads them again by id; the list the model was shown is not proof. ``bodies``: event_id -> body row (evidence.py).
 
     ``linked_only`` (Expecting, Patch 2): a claim may only replace one it is linked to (``linked``). A replacement on another subject is
-    refused as ``not_linked``, and the earlier claim stands. ``settled_by``: claim id -> the events that settled what it made Orion expect."""
+    refused as ``not_linked``, and the earlier claim stands. ``settled_by``: claim id -> the events that settled what it made Orion expect. New words for such a claim
+    are a change also on the same evidence: what came true is what is new."""
     if candidates is None:
         candidates = [as_candidate(c) for c in previous]
         if not candidates:
@@ -374,6 +375,7 @@ def verify(
         proven_gone = tuple(drop for drop, proven in map(gone, previous) if proven)
         return Verified("no_valid_claims", dropped=proven_gone, **counts)
     if previous and len(kept) == len(previous) == len(carried) and not ended & carried and all(
-            _links(c) == _links(before[c.carried_from_claim_id]) for c in kept):
+            _links(c) == _links(before[c.carried_from_claim_id]) for c in kept) and not any(
+            c.carried_from_claim_id in settled_by and c.claim_text != before[c.carried_from_claim_id].claim_text for c in kept):
         return Verified("nothing_changed", **counts)
     return Verified("version", tuple(kept), tuple(gone(old)[0] for old in previous if old.claim_id not in carried), **counts)

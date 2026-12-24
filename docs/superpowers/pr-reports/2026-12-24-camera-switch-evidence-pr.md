@@ -1,6 +1,6 @@
 ## Why this exists
 
-When Juniper turns the laptop camera off, Orion gets a note about it, but Orion's standing picture of what is going on was not allowed to point to that note. So a claim such as "the laptop camera is off because Juniper switched it off" would have been refused. The rule is in `orion/understanding/evidence.py`.
+When Juniper turns the laptop camera off, Orion gets a note about it, but Orion's standing picture of what is going on was not allowed to point to that note. So a claim such as "the laptop camera was turned off with the button in Hub, so I will not see the desk for now" would have been refused. The rule is in `orion/understanding/evidence.py`.
 
 ## The broader arc
 
@@ -24,14 +24,15 @@ Orion's standing picture can cite "The laptop camera was turned off with Juniper
 
 - It does not change the button, the note, the chat line about the cameras, or Prime's catch-up.
 - It does not make Orion cite the note. It only stops such a citation from being refused.
+- The note does not say who pressed the button or why. Hub has no login, so it cannot know. A claim about a person or a reason needs another event, such as something Juniper said in chat.
 - It does not change the older sibling `letter_chore`, which stays excluded.
 - It is not live until `orion-durable-runs` is redeployed.
 
 ## Summary
 
-- `camera_switch` moves from the excluded kinds to the allowed kinds, 36 allowed and 17 excluded.
+- `camera_switch` moves from the excluded kinds to the allowed kinds.
 - A camera note must name the camera and the state, or it is unreadable and supports nothing.
-- One new test uses the shape of the live row, for off and on.
+- One test reads the note in the words Hub's own writer makes. Another pins how many places camera presses can take.
 
 ## Outcome moved
 
@@ -49,7 +50,8 @@ Every kind of stored event is allowed or excluded by name. New kinds start exclu
 
 - `orion/understanding/evidence.py`: the rule, and the exclusion removed
 - `orion/understanding/tests/test_understanding_evidence.py`: the new test and the two counts
-- `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`: one line in the section on differences from the design
+- `orion/understanding/tests/test_understanding_gather.py`: camera presses take one place, and the newest press has it
+- `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`: the section on differences from the design no longer repeats the counts, and gives the written reason for this kind
 
 ## Schema / bus / API changes
 
@@ -66,8 +68,8 @@ None.
 ## Tests run
 
 ```text
-orion/understanding/tests + scripts/analysis/tests/test_benchmark_understanding_prompt.py: 317 passed
-the same tests with the old evidence.py: 3 failed, 313 passed (the count, and the new test for off and on)
+orion/understanding/tests + scripts/analysis/tests/test_benchmark_understanding_prompt.py: 320 passed
+the first commit's tests with the old evidence.py: 3 failed, 313 passed (the count, and the new test for off and on)
 services/orion-durable-runs/tests/test_understanding_*.py: 36 passed, 58 skipped
 tests/test_integration_measure_shadow.py: 5 passed
 ```
@@ -83,6 +85,13 @@ ok   camera_switch [template] readable 3/3
 
 The three rows are real presses on 2026-12-24: off at 11:18:59Z, on at 11:26:07Z, off at 11:26:09Z.
 
+A replay of the real window from 09:19 to 11:48Z on 2026-12-24, which holds all three presses (read only, no model call):
+
+```text
+before: camera places = presence_transition 10:32:21, vision_percept 11:40:51
+after:  camera places = camera_switch off 11:26:09, presence_transition 10:32:21
+```
+
 ## Docker/build/smoke checks
 
 Not run. No image, dependency or setting changes.
@@ -94,6 +103,17 @@ The review ran by hand in a subagent, because the code review skill was not avai
 - Finding: no defect in the change. One older line in the spec still said 16 kinds are excluded.
   - Fix: it now says 17 and names `integration_measure`.
   - Evidence: `EXCLUDED_KINDS` has 17 members, pinned by `test_understanding_kind_partition`.
+
+Orion's review, round 1:
+
+- Finding: the text here said Juniper switched the camera off. The note cannot prove who pressed.
+  - Fix: the text is corrected, and the rule in `evidence.py` says it.
+- Finding: the test wrote the words by hand.
+  - Fix: it now calls the writer's `label` function.
+- Finding: one press can take the place of the last camera frame.
+  - Fix: confirmed by the replay above, pinned by a test, and listed under risks. Kept, because a rare event goes before a frequent one for every kind.
+- Finding: the spec kept repeating a count that went stale.
+  - Fix: it names the test that pins the counts instead.
 
 The 58 skipped tests need Postgres, so those paths were checked by reading. No real Understanding run has cited the note yet: UNVERIFIED until the deploy.
 
@@ -107,11 +127,17 @@ scripts/rebuild_services_from_git_diff.sh
 
 The service that needs it is `orion-durable-runs`.
 
+Proof after the deploy, at the next press that happens anyway: the next row in `understanding_version` has `camera_switch` in `gathered_by_kind`. The full proof is a claim whose `citations_json` holds a `camera_switch:` id. The three rows of 2026-12-24 are already behind the window and cannot serve.
+
 ## Risks / concerns
 
 - Severity: low
-- Concern: camera notes now compete with the other camera events for that organ's places in a window (at most 2 per organ). Several quick presses could take a place from a street or room event.
-- Mitigation: presses are rare, three so far, and the ranking is the one every kind uses.
+- Concern: a window has at most 2 places for camera events, and a press takes one of them. In the replay it took the place of the last camera frame.
+- Mitigation: only the newest press gets a place while another kind of camera event is there. Presses are rare, and the ranking is the one every kind uses.
+
+- Severity: low
+- Concern: the note says the camera was turned off at that time, not that it stayed off. The laptop's own switch can turn it on again without a note, and frame events in Orion's record do not name their camera.
+- Mitigation: how the camera stands now comes from the camera line in Orion's brief, not from this note.
 
 - Severity: low
 - Concern: PR #5876 changes the same count line in the test. Whichever merges second gets a one-line conflict or a wrong count.

@@ -68,7 +68,9 @@ EVIDENCE_RULES: dict[str, EvidenceRule] = {
     "vision_percept": EvidenceRule("template", ("entities",)),
     "presence_transition": EvidenceRule("template", ("from_state", "to_state")),
     "room_arrival": EvidenceRule("template", ("stream_id",)),
-    "camera_switch": EvidenceRule("template", ("stream_id", "state")),  # Hub's button; allowed once a live row was read (2026-12-24)
+    # Hub's button. The words are the stored label. It names the button, never who pressed or why. Nothing here compares the
+    # label with the state: Hub's write_camera_switch_event is the only writer and makes both from one argument.
+    "camera_switch": EvidenceRule("template", ("stream_id", "state")),
     "street_event": _LABEL,
     "office_session": _LABEL,
     "retro_play": _LABEL,

@@ -12,6 +12,7 @@ from orion.schemas.understanding import UnderstandingCitationV1, UnderstandingCl
 from orion.understanding.evidence import (
     ALLOWED_KINDS, EVIDENCE_RULES, EXCLUDED_KINDS, LABEL_DEPENDENT_KINDS, evidence_text, label_lost_by_kind,
 )
+from orion.vision import camera_switch
 
 AT = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
 
@@ -73,13 +74,14 @@ def test_a_template_kind_needs_every_one_of_its_fields(event):
     assert evidence_text(event).reason == "fields_missing"
 
 
-@pytest.mark.parametrize("state", ["off", "on"])
-def test_the_camera_note_reads_as_hub_stores_it(state):
-    """The shape of the first live row, camera_switch:carbon:off:20261224T111859."""
-    label = f"The laptop camera was turned {state} with Juniper's button in Hub"
-    got = evidence_text(ev("camera_switch", label=label, verdict=state, state=state, stream_id="carbon"))
+@pytest.mark.parametrize("state", camera_switch.STATES)
+@pytest.mark.parametrize("stream_id", [camera_switch.LAPTOP_STREAM_ID, "another"])
+def test_the_camera_note_reads_as_hub_stores_it(stream_id, state):
+    """The words come from the writer's own function. Hub's test_camera_switch_routes.py pins them word for word."""
+    label = camera_switch.label(stream_id, state)
+    got = evidence_text(ev("camera_switch", label=label, verdict=state, state=state, stream_id=stream_id))
     assert (got.readable, got.text) == (True, f"camera switch: {label}")
-    for hole in ({"state": state}, {"stream_id": "carbon"}):
+    for hole in ({"state": state}, {"stream_id": stream_id}):
         assert evidence_text(ev("camera_switch", label=label, verdict=state, **hole)).reason == "fields_missing"
 
 

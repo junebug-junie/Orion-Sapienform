@@ -5,6 +5,7 @@ Read-only SELECTs, run by orion-hub's responder in a READ ONLY transaction. Four
 * ``reverie_visual_chain``: painted from a waking daydream (kind ``daydream``).
 * ``dreams.fragments``: painted inside a dream (kind ``dream``). A dream picture writes no chain row on purpose,
   so that it does not count as a waking painting. It is listed once its dream has ended, with the dream's time.
+  That column has no zone. It is UTC because orion-dream stamps UTC and the database runs in UTC.
 * ``orion_paint_notice``: painted because Orion asked with `dig paint` (kind ``asked``). It has a chain row too;
   the ask wins, because it says why the picture exists.
 * ``chat_history_log.client_meta``: an image file from Orion's folder that they put on a reply (kind ``file``).

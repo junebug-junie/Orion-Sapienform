@@ -218,7 +218,8 @@ DAYDREAM_PICTURES_DESCRIPTION = (
     "from your own folder under your reply: one you drew or cropped with code, a camera look you saved, a plot. "
     "PNG, JPEG, WebP or GIF, up to 8 MB. Hub keeps a copy, so she can still see it after your folder is swept. "
     "To look at such a file yourself, just use Read. One turn can open or show at most 4 pictures in all. "
-    "items=[] means no picture matched; other words may find it. A tool error that says not opened, not "
+    "items=[] means no listed picture matched; other words may find it. A picture from a dream that has not ended, or "
+    "that never finished, is not listed, so a miss does not prove that no such picture exists. A tool error that says not opened, not "
     "found or not searched tells you why; any other tool error means the answer is unknown, never that "
     "the picture does not exist."
 )

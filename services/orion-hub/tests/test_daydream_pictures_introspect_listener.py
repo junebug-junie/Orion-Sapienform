@@ -608,7 +608,10 @@ def test_a_file_from_orions_folder_is_shown_and_kept(house) -> None:
 
     async def use_tool(call):
         out = await call(path=str(drawing), show_juniper=True)
-        assert out["items"][0]["extra"]["shown_to_juniper"] is True
+        [item] = out["items"]
+        assert item["extra"]["shown_to_juniper"] is True
+        assert "will be under your reply" in item["text"] and item["epistemic_status"] == "unsettled"  # not saved yet
+        assert sorted(p.name for p in house.sandbox.rglob("*")) == ["orbit.png", "scratch"], "Hub writes nothing there"
         drawing.unlink()  # Orion's folder is swept; her page draws the kept copy
         # Another day: the now line prints this id, and the tool finds the kept copy by it.
         house.rows.append({"sha": sha, "caption": "orbit.png", "created_at": WHEN, "made": "file",

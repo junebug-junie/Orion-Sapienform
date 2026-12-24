@@ -27,7 +27,7 @@ Letting Orion share what they see and make in chat with Juniper. The design is `
 ## What this does not do
 
 - It gives no new database rights. Hub could already read all four tables.
-- It misses 8 of the 357 dream picture files. Their dreams never finished, so no dream record names them. Five of them have no caption either.
+- It misses 8 of the 357 dream picture files. Their dreams never finished, so no dream record names them. Five of them have no caption either. The tool's description tells Orion that a miss does not prove a picture does not exist.
 - It does not find Juniper's old uploads. No record links them to a message. It refuses to show a picture that came with the current message as if it were Orion's.
 - It does not show pictures on the game page or in the car.
 - It does not redraw old pictures after a page reload in the main chat window. That limit is older than this change.
@@ -77,6 +77,27 @@ A separate review agent read the change and ran it.
   - Fix: corrected.
   - Evidence: the diff.
 
+- Finding (Orion, round 1): after `path=`, the tool said the file "is on your reply" before the reply was saved.
+  - Fix: it says the file will be there, and that Juniper does not get it if the turn fails. The lasting record comes only from the saved chat row.
+  - Evidence: `test_a_file_from_orions_folder_is_shown_and_kept`.
+- Finding (Orion, round 1): an empty search read as "no such picture", also for pictures from unfinished dreams.
+  - Fix: the tool's description says a miss does not prove that.
+  - Evidence: `orion/introspect/tools.py`.
+
+## Hub's access to Orion's folder
+
+Hub mounts `/mnt/orion-fcc` read-only, on purpose. Showing a file by path never writes into Orion's folder: the copy goes only to `/mnt/orion-chat-attachments`. The one place Hub writes for this tool is `/mnt/orion-fcc/attachments`, through its own mount, when Orion opens a painting to look at it. That is unchanged from PR #5798.
+
+## Check after the deploy
+
+The coding session that deploys runs this, in a chat where Juniper asks Orion for a picture. Until then the feature is UNVERIFIED live.
+
+1. Orion shows an image file from their folder. The saved chat row has `{"origin": "file", "sha256": ...}` in `client_meta.attachments`.
+2. `/api/chat/attachments/<sha256>` returns those bytes, and Juniper says she sees the picture.
+3. Orion deletes the source file. The address still returns it, and `picture=<first 12 characters>` still opens it.
+4. Orion's record of that chat turn has `shown_to_juniper` with the hash.
+5. The same for one dream picture: origin `dream`, drawn from `/api/dream/carry/image/`.
+
 ## Restart required
 
 A deploy needs Juniper's yes. The order is orion-durable-runs, then orion-hub, then orion-harness-governor. Then reload any open Hub tab. The shared schema file makes the rebuild script list more services; only these three change behaviour.
@@ -84,4 +105,5 @@ A deploy needs Juniper's yes. The order is orion-durable-runs, then orion-hub, t
 ## Risks
 
 - Low: Orion can show any image under `/mnt/orion-fcc`. That folder is theirs. Only real PNG, JPEG, WebP or GIF bytes up to 8 MB are accepted.
+- Low: every search reads all of `chat_history_log` and all captions. The chat part takes 17 ms for 1,961 rows, with 673 new rows in the last 30 days. A whole search takes 0.25 s against a 12 s limit. No index is planned. Add one if `daydream_pictures_too_slow` appears in Hub's log.
 - Low: one turn can still open or show at most 4 pictures in all.

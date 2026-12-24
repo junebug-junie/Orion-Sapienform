@@ -175,8 +175,8 @@ class DaydreamPicturesIntrospectListener:
             raise Refused("not opened: the turn ended first")
         turn.show(daydream_picture(sha, file.name, origin="file"))
         return IntrospectItemV1(
-            id=f"file_picture:{sha}", occurred_at=modified, kind="file_picture", epistemic_status="record",
-            text=f"{file.name} is on your reply to Juniper", extra={"path": str(file), "shown_to_juniper": True})
+            id=f"file_picture:{sha}", occurred_at=modified, kind="file_picture", epistemic_status="unsettled",
+            text=f"{file.name} will be under your reply to Juniper. If this turn fails, she does not get it", extra={"path": str(file), "shown_to_juniper": True})
 
     async def _open(self, prefix: str, show: bool, binding: IntrospectToolBindingV1, deadline: float) -> Any:
         turn = self._turn(binding, show=show)

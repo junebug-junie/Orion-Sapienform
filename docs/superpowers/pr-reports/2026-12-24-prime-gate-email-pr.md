@@ -86,11 +86,11 @@ All with the repo's .venv.
 - Hub's whole test folder, as CI runs it: 6986 passed, 491 skipped, 1 failed. The failure (`test_energy_bill_routes.py::test_pdf_fills_fields_and_saves_nothing`) is on the base commit too.
 - The gate against a real Postgres 18: 68 passed, 0 skipped. CI uses Postgres 16.
 - orion-mind: 789 passed.
-- `orion/prime`, `physiology`, `chores`, `notify`, `mindloop`, `orion_day`: 1847 passed, 1 failed. The failure (`test_prime_handback.py::test_live_12_08_the_chat_promise_takes_a_dead_promises_slot_in_the_hand_back`) is on the base commit too: it expects 7 concerns and its fixture has 3.
+- `orion/prime`, `physiology`, `chores`, `notify`, `mindloop`, `orion_day`: 1848 passed in the worktree. In a scratch clone `test_prime_handback.py::test_live_12_08_the_chat_promise_takes_a_dead_promises_slot_in_the_hand_back` fails, with the base commit's code as well, so watch it in CI.
 - orion-durable-runs: 1759 passed, 365 skipped. orion-notify: 73 passed.
 - Repo contract tests: 2588 passed, 61 skipped, 5 failed. Four fail on the base commit too. The fifth (`test_pe_cameras_scene_change.py`) passes on its own and fails only in this mix of files.
 - On the base commit's code the new and changed tests fail: 37 in orion-mind, 50 in `orion/prime` and `physiology`, 7 for the mail client, 1 in the order desk. The Postgres and route tests cannot load there, because the gate does not exist.
-- 54 deliberate breaks, one for each rule: every one turns at least one test red. Two were missed at first and got tests of their own.
+- 52 deliberate breaks, one for each rule: every one turns at least one test red. Two were missed at first and got tests of their own.
 
 ## Evals run
 

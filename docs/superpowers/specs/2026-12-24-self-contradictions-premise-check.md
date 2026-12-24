@@ -69,11 +69,13 @@ It differs from the proposal in four ways:
 
 The voice and showing notes take no checks. The "Who am I now?" prompt is unchanged.
 
-**Keep or retire.** Fourteen days after the deploy, run both queries. Refused checks never count as checks that ran.
+**Keep or retire.** Fourteen days after the deploy, run the three queries. Refused checks never count as checks that ran.
 
-Retire the feature if no check ever failed (`stopped_holding` and `wrong_when_written` are both 0), or if `ran` is 0. A check that cannot fail gives 0 in both, so a table full of those reads as retire, not as success.
+Every check that was written is in exactly one of four counts: `refused` (its query can not run), `never_read` (no reading at all), `unread_only` (it was tried, and never gave a number) or `ran` (it gave at least one number).
 
-If some did fail, read the list. `never_failed` says how many checks held every time. For each of those, compare the range with the lowest and highest number seen. A range far wider than the numbers was never a test, so do not count it as one. Nothing decides that by itself.
+1. If `ran` is 0, this is not a verdict on the feature. Query 3 says why. `never_read` means the reader did not get to it: orion-prediction was down, or a newer answer replaced the check first (`retired_at`). `unread_only` means the query itself fails, for example on a table Orion can not read. Fix that and count the 14 days again. Only `written` = 0 reads as "Orion did not use it", and that means retire.
+2. If `ran` is above 0 and no check ever failed (`stopped_holding` and `wrong_when_written` are both 0), retire it. A check that can not fail gives 0 in both, so a table full of those reads as retire, not as success. If `never_read` and `unread_only` together are more than `ran`, do step 1 first: most checks were never tested.
+3. If some did fail, read the list from query 2. `never_failed` says how many checks held every time. For each of those, compare the range with the lowest and highest number seen. A range far wider than the numbers was never a test, so do not count it as one. Nothing decides that by itself.
 
 ```sql
 -- 1. The counts.
@@ -86,6 +88,11 @@ WITH r AS (SELECT r.check_id, r.holds, r.read_at,
                                                   AND b.read_at < a.read_at)) AS stopped
            FROM r a WHERE a.holds IS NOT NULL GROUP BY 1)
 SELECT (SELECT count(*) FROM self_answer_check) AS written, (SELECT count(*) FROM self_answer_check WHERE refused IS NOT NULL) AS refused,
+       (SELECT count(*) FROM self_answer_check k WHERE k.refused IS NULL
+          AND NOT EXISTS (SELECT 1 FROM r WHERE r.check_id = k.check_id)) AS never_read,
+       (SELECT count(*) FROM self_answer_check k WHERE k.refused IS NULL
+          AND EXISTS (SELECT 1 FROM r WHERE r.check_id = k.check_id)
+          AND NOT EXISTS (SELECT 1 FROM r WHERE r.check_id = k.check_id AND r.holds IS NOT NULL)) AS unread_only,
        count(*) AS ran, count(*) FILTER (WHERE wrong_first) AS wrong_when_written, count(*) FILTER (WHERE stopped) AS stopped_holding,
        count(*) FILTER (WHERE never_failed) AS never_failed
 FROM c;
@@ -97,4 +104,15 @@ SELECT k.check_id, k.claim, k.expected_op AS op, k.expected_a AS a, k.expected_b
        min(r.value) AS lowest, max(r.value) AS highest, count(*) FILTER (WHERE NOT r.holds) AS times_failed
 FROM self_answer_check k JOIN self_answer_check_reading r USING (check_id)
 WHERE r.holds IS NOT NULL GROUP BY 1, 2, 3, 4, 5 ORDER BY times_failed DESC, k.check_id;
+```
+
+```sql
+-- 3. Every check that never gave a number, and why.
+SELECT k.check_id, k.claim, CASE WHEN k.refused IS NOT NULL THEN 'refused' WHEN l.read_at IS NULL THEN 'never_read' ELSE 'unread_only' END AS state,
+       coalesce(k.refused, l.unread_reason) AS reason, l.read_at AS last_try, l.tries, k.written_at, k.retired_at
+FROM self_answer_check k
+LEFT JOIN LATERAL (SELECT r.read_at, r.unread_reason, count(*) OVER () AS tries FROM self_answer_check_reading r
+                   WHERE r.check_id = k.check_id ORDER BY r.read_at DESC LIMIT 1) l ON true
+WHERE NOT EXISTS (SELECT 1 FROM self_answer_check_reading r WHERE r.check_id = k.check_id AND r.holds IS NOT NULL)
+ORDER BY state, k.check_id;
 ```

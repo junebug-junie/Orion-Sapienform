@@ -15,16 +15,6 @@ POWER_ATTRIBUTION = mcp_tool(ORION_INTROSPECT, "power_attribution")
 DAYDREAM_PICTURES = mcp_tool(ORION_INTROSPECT, "daydream_pictures")
 _READING_STATUS = mcp_tool(ORION_READING, "reading_status")
 
-# Every tool the server offers is in exactly one of these two. A test holds them to
-# IntrospectTools.tool_specs(), so a new tool's author has to say which one it is.
-# READ opens on a self-report turn. A tool that is in neither stays shut there.
-INTROSPECT_READ_TOOLS = (
-    READING_RESULTS, DREAMS, CURIOSITY, ORION_DAY, NODE_HISTORY, POWER_ATTRIBUTION,
-    DAYDREAM_PICTURES,  # show_juniper puts a picture under this reply; it changes no record of Orion's
-)
-# WRITE changes Orion's record or queues a run.
-INTROSPECT_WRITE_TOOLS = (RECORD_CORRECTION, QUEUE_CURIOSITY_FOCUS)
-
 
 def introspect_brief_lines(binding: IntrospectToolBindingV1) -> list[str]:
     return [
@@ -72,10 +62,11 @@ def introspect_brief_lines(binding: IntrospectToolBindingV1) -> list[str]:
             "show, say what it rests on."
         ),
         (
-            "When the conversation has established that a claim in a letter was wrong, and you "
+            "When the conversation, or your own check of the records, has established that a claim in a letter was wrong, and you "
             f"accept that, call {RECORD_CORRECTION} with the part's ref, the claim's own words, "
             "the correction, the evidence (record refs from the claim check, or that Juniper said "
-            "so), and the prior_id of each prior the claim rested on. It changes no belief by "
+            "so), and the prior_id of each prior the claim rested on. Set agreed_with_juniper only if "
+            "she agreed in this conversation; your own finding alone is stored as yours. It changes no belief by "
             "itself: a later curiosity run is shown it once and asked to re-test those priors, "
             "and whether it did is recorded. Do not record a correction "
             "you do not actually accept, and do not say it was recorded unless the tool returned "

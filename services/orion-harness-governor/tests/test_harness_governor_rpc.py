@@ -1031,11 +1031,10 @@ async def test_run_artifact_carries_the_requests_workflow_label() -> None:
 
 
 @pytest.mark.asyncio
-async def test_run_artifact_stamps_self_report_scope() -> None:
-    """A scoped chat stamps the door on the published artifact. Another workflow does not."""
+async def test_run_artifact_stamps_what_the_prime_block_left_out() -> None:
+    """What Prime's block left out reaches the stored turn record; 0 stays 0, never "unknown"."""
     from app import bus_listener
 
-    from orion.fcc.self_report_tool_hook import self_report_allowed_tools
     from orion.schemas.thought import StanceHarnessSliceV1
 
     thought = make_thought(
@@ -1062,20 +1061,7 @@ async def test_run_artifact_stamps_self_report_scope() -> None:
     )
     bus = AsyncMock()
     run = await bus_listener.handle_harness_run_request(bus, req, reply_to="orion:harness:run:result:c-scope")
-    # What Prime's block left out reaches the stored turn record; 0 stays 0, never "unknown".
     assert (run.prime_block_dropped_lines, run.prime_block_dropped_concerns, run.prime_block_cut_concerns) == (3, 2, 0)
-    assert run.self_report_tool_scope is True
-    assert run.self_report_allowed_tool_count == len(self_report_allowed_tools())
-    artifacts = [call.args[1] for call in bus.publish.await_args_list
-                 if call.args[0] == bus_listener.settings.channel_harness_run_artifact]
-    assert artifacts[0].payload["self_report_tool_scope"] is True
-    assert artifacts[0].payload["self_report_allowed_tool_count"] == len(self_report_allowed_tools())
-
-    quiet = req.model_copy(update={"workflow": "orion_day_letter", "utterance_origin": "orion"})
-    bus = AsyncMock()
-    run = await bus_listener.handle_harness_run_request(bus, quiet, reply_to="orion:harness:run:result:c-scope")
-    assert run.self_report_tool_scope is None
-    assert run.self_report_allowed_tool_count is None
 
 
 @pytest.mark.asyncio

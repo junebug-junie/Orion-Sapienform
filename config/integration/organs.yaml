@@ -260,9 +260,11 @@ organs:
     workflows: [intention.carry]
     # attention_win (carry what woke me): something that won Orion's attention, taken on. Hub reads the offered win, and
     # the reply waits in orion_letter_input for the next daily letter.
-    intention_sources: [turn_promise, attention_win]
+    # own_choice: any concern no other adapter claims (a letter thread, a dream's concern, a funded event, one Prime wrote).
+    # Hub reads no source for it: the turn gets the concern's words and its ref, and looks the rest up itself.
+    intention_sources: [turn_promise, attention_win, own_choice]
     reads_now: null
-    exempt_read: "a carry turn reads its own source only: the promise's thread, or the one attention win it was taken on for (intention design; design call, #3457)"
+    exempt_read: "a carry turn reads its own source only: the promise's thread, the one attention win, or the one concern it was taken on for (intention design; design call, #3457)"
   day_letter:
     # Stance arc cites (patch 7d): the day letter turn. When their stance cites a day arc, the experiences behind it
     # count as day_letter's use (shown rows reader_organ=day_letter, run ref thought_decision:<corr>).
@@ -329,9 +331,13 @@ organs:
     # Layer A1 close (#4503): one experience per daily measure pass, so the now shows that the
     # clocks were counted and what rate, spread, and phase each one had. No magnitude: salience
     # NULL. The pass is a census reducer. It does not choose from other organs' experiences.
-    temporal_sources: [rhythm_measure]
+    # integration_measure (issue #3296): how linked Orion's organs were over 27 days, one row a week. No magnitude either:
+    # nothing may rank this number. Shadow until the open attention winner test ends: kept out of GET /temporal-self/now,
+    # Prime's catch-up and the explorers, in lockstep (tests/test_integration_measure_shadow.py).
+    temporal_sources: [rhythm_measure, integration_measure]
+    workflows: [integration.measure]
     reads_now: null
-    exempt_read: "the daily pass counts clock rows; it does not choose from other organs' experiences, so a cite would be fake. Measure rows already exist (46 clocks as of 2026-12-06); the wait is now-reader rebuilds that know TemporalSourceKind.rhythm_measure (#4503, Orion r2 on PR #4528)"
+    exempt_read: "the daily pass counts clock rows, and the weekly integration measure counts rows per hour; neither chooses from other organs' experiences, so a cite would be fake. Measure rows already exist (46 clocks as of 2026-12-06); the wait is now-reader rebuilds that know TemporalSourceKind.rhythm_measure (#4503, Orion r2 on PR #4528)"
   physical_body:
     # Hermes car / orion-body-runtime (embodiment architecture v2 §16 / §21 Phase 1).
     # Distinct from organ `body` (cabinet reflex: body_binding, gpu_wait, arousal_transition).
@@ -367,7 +373,9 @@ organs:
     # A fix picked from a written daily letter (orion/chores/letter_chore.py) is this organ's too: kind letter_chore,
     # and its own family, because its run bids in the open market (tier 2). Hub reads the now into that turn's prompt
     # and closes it with the experiences the reply cites.
-    intention_sources: [chore, letter_chore]
+    # Its live check once merged (orion/chores/letter_verify.py) is source letter_verify, in Prime's own family durable.intention.
+    # Its rows are kind letter_chore too, so there is no letter_verify under temporal_sources: no row has that kind.
+    intention_sources: [chore, letter_chore, letter_verify]
     temporal_sources: [chore, letter_chore]
     families: [durable.letter_chore]
     reads_now: orion/chores/now_read.py
@@ -381,6 +389,16 @@ organs:
     temporal_sources: [feeling_transition]
     reads_now: null
     exempt_read: "Patch 1 shadow runtime: deterministic interoceptive/appraisal reducer over physiology_state, grammar_acts, chat_history_log, and temporal_self_event; does not read GET /temporal-self/now or alter live cognition until Patch 2 (after attention winner test 2026-12-c and issue #5625)"
+  understanding:
+    # Understanding Step 1a (docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md): one durable run
+    # after Juniper's turns, or every 6 h when she is away, writes what recent events mean for Orion as cited claims.
+    # Shadow: nothing of Orion's reads it yet.
+    temporal_sources: []
+    exempt_emit: "Step 1a shadow: versions, claims and misses go to their own tables (understanding_version, understanding_claim, understanding_miss). A temporal_self_event row would reach Prime's hunger and the now while the attention winner test runs, so it waits for Step 1b (issue #5159)"
+    families: [durable.understanding]
+    workflows: [mind.understanding]
+    reads_now: null
+    exempt_read: "Step 1a shadow: it does rank other organs' events, with build_now, the now's own ranking, but it writes no experience_shown or experience_use row, because a use row settles an open act as used and would change what Prime sees. What it cited is in understanding_claim.citations_json (issue #5743)"
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:
@@ -404,6 +422,10 @@ exempt_channels:
   "orion:prime:presence": "measurement, not experience: whether Prime is present and how active (issue #5156), one row per change in prime_presence_event. The thoughts themselves are Prime's experience and are already prime_thought rows. Writing presence too would tell each thought twice"
   "orion:introspect:daydream_pictures:request": "a question, not a new experience: Orion asks to find, open or show a picture the painting organ already made and recorded (issue #5432). It writes no organ row. What came of it is the chat turn, which is chat's own experience and keeps the picture's hash when she was shown it"
   "orion:temporal_self:surprise": "transport, not a new experience: the ids of Temporal Self rows that were just stored, so Prime reads them sooner (issue #5156)"
+  "orion:vision:saved_pictures:delete": "Juniper's delete request for saved pictures (issue #5753), and the expiry's files. It removes rows and files and makes no experience; no organ reads it to decide."
+  "orion:vision:saved_pictures:delete:reply:*": "reply to the delete request above: counts for the page she is looking at. Not an experience."
+  "orion:vision:picture_files:delete": "orion-sql-writer asking orion-vision-host to unlink files (issue #5753). Plumbing between the two owners. Not an experience."
+  "orion:vision:picture_files:delete:reply:*": "reply to the file request above: which files are gone. Not an experience."
   "orion:dig:project": "lifecycle mirror of dig project open/close (orion_project via sql-writer). Experience is the closed step (orion_project_step, organ projects), not this channel."
   "orion:dig:project_idea": "lifecycle mirror of the idea shelf (orion_project_idea via sql-writer, issue #5273). An idea has no folder and holds no slot. Experience is the closed step, not this channel."
   "orion:dig:project_choice": "lifecycle mirror of one choosing turn (orion_project_choice via sql-writer, issue #5273). The record is the answer. Experience is the closed step, not this channel."

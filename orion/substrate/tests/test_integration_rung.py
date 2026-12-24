@@ -572,6 +572,10 @@ def test_the_sentence_says_what_is_not_ruled_out():
     assert "is not known" in ir.sentence(both)["sentence"]
     assert "read as a link in 7% of simulated runs" in ir.sentence(both, outage_reads=0.07)["sentence"]
     assert "outage" not in ir.sentence(scores(), outage_reads=0.07)["sentence"]
+    assert " 20 checks for a shared cause say nothing" in ir.sentence(both, untested=20)["sentence"]
+    assert " 0 checks for a shared cause say nothing" in ir.sentence(both, untested=0)["sentence"]
+    assert "shared cause say nothing is not known" in ir.sentence(both)["sentence"]
+    assert "checks for a shared cause" not in ir.sentence(scores(), untested=20)["sentence"]
     assert "Noticing: 5,236 rows" in ir.sentence(both, noticing=ir.noticing_text(5236, 2157, 32))["sentence"]
     beside = ir.sentence(both, second="Second version.")["sentence"]
     assert beside.startswith("Second version. ") and "printed beside it" not in beside
@@ -742,6 +746,7 @@ def test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass(worl
     real.score_real(out, *args, seed=1, network_nulls=2, save=lambda: saved.append("checks_beside_the_score" in out["versions"]["main"]))
     main = out["versions"]["main"]
     assert "Noticing: 5,000 rows, 2,000 summed over whole routes, 32 sharing" in out["sentence"]["sentence"]
+    assert "The version with outreach was not run." in out["sentence"]["sentence"]
     assert main["scores"]["1.0h"]["1_raw"]["distinct_null_draws"] == 840
     assert saved == [False, True]  # the score is on disk before any side check runs
     assert main["scores"]["1.0h"]["1_raw"]["scored_pairs"] == 497 - 11  # ten missing hours touch eleven pairs
@@ -755,6 +760,12 @@ def test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass(worl
     assert set(main["checks_beside_the_score"]) == {"known_hand_offs", "cites", "arcs", "rest", "stability", "not_a_restatement", "joint_silence"}
     assert out["comparison_arm"]["complete_hours"] == 648 and main["network"]["decides"] is False
     assert "e^" not in out["sentence"]["sentence"] and "multiplies" in out["sentence"]["sentence"]
+    refused = record(True)
+    refused["versions"]["with_outreach"] = {"refused": "outreach dropped: too rare"}
+    monkeypatch.setattr(real, "side_checks", lambda *a, **k: {})
+    real.score_real(refused, *args, seed=1, network_nulls=2)
+    said = refused["sentence"]["sentence"]
+    assert "The version with outreach could not be measured." in said and "printed beside it" not in said
 
 
 def test_a_broken_side_check_does_not_take_the_score_with_it():
@@ -854,3 +865,75 @@ def test_a_controls_run_never_looks_at_how_the_real_parts_line_up(tmp_path, monk
     assert "result" not in out["versions"]["main"] and "scores" not in out["versions"]["main"]
     assert out["reach"] == {"gpu_wait": {"rows": 9, "same_id_rows": 3, "same_id_distinct": 2}}
     assert out["census"]["gpu_wait"]["part"] is None and out["changed_from_rev_6"] == list(ir.DEPARTURES)
+
+
+@pytest.mark.parametrize("hours,n_causes", [(3.0, 3), (1.0, 40)])  # the second is the size of the real window's main score
+def test_the_fast_sums_and_fits_equal_the_plain_ones(monkeypatch, hours, n_causes):
+    """The quick road is for complete data only. Both roads must give the same numbers, or the controls and the real score part ways."""
+    rng = np.random.default_rng(7)
+    grid = ir.window_grid(hours)
+    y = rng.poisson(2.0, (grid.n, 4)).astype(float)
+    causes = np.column_stack([rng.normal(size=(grid.n, n_causes)), np.zeros(grid.n)])  # the last never happens: no weight, not a wild one
+    prep = ir.prepare(y, grid, causes=causes)
+    X = np.concatenate([np.eye(grid.per_day)[np.arange(grid.n) % grid.per_day], causes], axis=1)
+    L = prep.resid.shape[3]
+    for o, f in ((0, 0), (3, 2), (6, prep.resid.shape[2] - 1)):
+        a = o * grid.per_day
+        plain = ir.take_out(np.log1p(y[a:a + L]), X[a:a + L], prep.fold != f).T
+        np.testing.assert_allclose(prep.resid[:, o, f], plain, atol=1e-10)
+    shifts = np.concatenate([np.zeros((1, 4), dtype=int), ir.draw_shifts(4, 30, rng)])
+    for f in range(prep.resid.shape[2]):
+        for fast, plain in zip(ir._sums_complete(prep, shifts, f), ir._sums(prep, shifts, f)):
+            np.testing.assert_allclose(fast, plain, atol=1e-8)
+    parts = [((0,), (1, 2, 3)), ((0, 1), (2, 3)), ((0,), (1,), (2,), (3,))]
+    fast = ir.cut_costs(prep, shifts, parts)[0]
+    monkeypatch.setattr(ir, "_sums_complete", ir._sums)
+    np.testing.assert_allclose(fast, ir.cut_costs(prep, shifts, parts)[0], atol=1e-10)
+
+
+def test_a_missing_step_takes_the_plain_road(monkeypatch):
+    grid = ir.window_grid(3.0)
+    y = np.random.default_rng(8).poisson(2.0, (grid.n, 4)).astype(float)
+    y[20, 1] = np.nan
+    monkeypatch.setattr(ir, "_sums_complete", lambda *a: pytest.fail("a missing step must not be looked up as if it were there"))
+    ir.score(ir.prepare(y, grid), ("a", "b", "c", "d"), n_null=20, rng=np.random.default_rng(1))
+
+
+def test_fits_are_not_reused_for_other_causes_or_other_held_out_blocks():
+    """Same shapes, other numbers: a cache that ignored either would hand one pass the fit of another."""
+    rng = np.random.default_rng(9)
+    grid = ir.window_grid(3.0)
+    y = rng.poisson(2.0, (grid.n, 4)).astype(float)
+    rare = np.zeros(grid.n)
+    rare[1] = 1e-11  # all but absent: the cut-off must give it no weight
+    for causes, block in ((rng.normal(size=(grid.n, 2)), 3), (rng.normal(size=(grid.n, 2)), 3), (rng.normal(size=(grid.n, 2)), 2),
+                          (np.column_stack([rng.normal(size=grid.n), rare]), 3)):
+        for days in {block, 3}:
+            prep = ir.prepare(y, grid, causes=causes, block_days=days)
+            X = np.concatenate([np.eye(grid.per_day)[np.arange(grid.n) % grid.per_day], causes], axis=1)
+            L = prep.resid.shape[3]
+            for f in (0, prep.resid.shape[2] - 1):
+                np.testing.assert_allclose(prep.resid[:, 0, f], ir.take_out(np.log1p(y[:L]), X[:L], prep.fold != f).T, atol=1e-8)
+
+
+@pytest.mark.parametrize("bad", [-1, 7])
+def test_a_shift_the_data_does_not_hold_is_refused(bad):
+    grid = ir.window_grid(3.0)
+    prep = ir.prepare(np.random.default_rng(1).poisson(2.0, (grid.n, 4)).astype(float), grid)
+    with pytest.raises(ValueError, match="shift outside"):
+        ir.cut_costs(prep, np.array([[0, 1, bad, 3]]), [((0,), (1, 2, 3))])
+
+
+def test_a_link_among_some_parts_reads_as_none_and_the_sentence_says_so():
+    """Two parts that copy each other closely, two that stand alone: no integration of all four, and the pair alone shows it."""
+    rng, grid = np.random.default_rng(3), ir.window_grid(1.0)
+    a = rng.poisson(3.0, grid.n).astype(float)
+    b = np.r_[0.0, a[:-1]] + rng.poisson(0.3, grid.n)
+    a[2:] += b[1:-1] * (rng.random(grid.n - 2) < 0.5)
+    y = np.column_stack([a, b, rng.poisson(3.0, (grid.n, 2))])
+    score = lambda c, names: ir.score(ir.prepare(c, grid), names, n_null=60, rng=np.random.default_rng(1))  # noqa: E731
+    assert score(y[:, :2], ("a", "b")).above
+    four = score(y, ("a", "b", "c", "d"))
+    assert not four.above and "null_lowest_cut_raw" in four.to_dict()
+    said = ir.sentence({"1_raw": four, ir.HEADLINE: four})
+    assert said["verdict"] == "none_seen" and ir.PARTIAL_LINK_TEXT in said["sentence"]

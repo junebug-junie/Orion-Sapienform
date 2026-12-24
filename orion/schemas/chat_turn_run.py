@@ -22,7 +22,7 @@ from __future__ import annotations
 from typing import Any, Literal, Optional
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 from orion.core.bus.bus_schemas import AttachmentRefV1
 
@@ -54,6 +54,10 @@ class ChatOrionTurnBriefV1(BaseModel):
     # Juniper's Hub session id (used for continuity rehydration and persisted rows).
     session_id: str = Field(min_length=1, max_length=128)
     message: str = Field(min_length=1, max_length=CHAT_ORION_TURN_MESSAGE_MAX_CHARS)
+    # When the message reached Hub, on Hub's clock. Not the moment she pressed send: the page may wait up to 15 s
+    # for its connection first (app.js waitForWebSocketOpen). It never re-sends an old message. Required: a retry runs minutes or hours later, and without this her
+    # saved message would carry the attempt's start (issue #5805).
+    sent_at: AwareDatetime
     mode: Literal["orion", "agent"] = "orion"
     fcc_model_label: Optional[str] = Field(default=None, max_length=200)
     client_meta: Optional[dict[str, Any]] = None

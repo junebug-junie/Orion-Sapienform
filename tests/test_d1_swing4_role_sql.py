@@ -70,7 +70,9 @@ HUB_SEQUENCES = (
     "public.orion_session_turn_seq_seq",
 )
 
-GRANT_RE = re.compile(r"^GRANT ([A-Z, ]+) ON ((?:public|gpu_pool|orion_scope)\.\w+) TO (\w+);$", re.M)
+# The optional column list is a registry update_columns grant (test_d1_swing1_role_sql.py tests its exact lines).
+GRANT_RE = re.compile(r'^GRANT ([A-Z, ]+?)(?: \("[a-z0-9_]+"(?:, "[a-z0-9_]+")*\))? '
+                      r"ON ((?:public|gpu_pool|orion_scope)\.\w+) TO (\w+);$", re.M)
 SEQ_RE = re.compile(r"^GRANT USAGE, SELECT ON SEQUENCE (\S+) TO (\w+);$", re.M)
 
 
@@ -300,3 +302,13 @@ def test_the_ceiling_is_1_and_only_root_env_example_remains() -> None:
     assert files == [".env_example"]
     for service in SERVICES:
         assert f"services/{service}/.env_example" not in files
+
+
+def test_hub_may_update_only_the_return_columns_of_a_finding_bet() -> None:
+    """The clause a run stated is never rewritten: Hub's UPDATE reaches the three returned_* columns, nothing else."""
+    code = _code(render_role_sql(_reg(), "orion-hub"))
+    assert [line for line in code.splitlines() if " ON public.curiosity_finding_bet " in line] == [
+        "GRANT SELECT, INSERT ON public.curiosity_finding_bet TO orion_hub;",
+        "REVOKE UPDATE ON public.curiosity_finding_bet FROM orion_hub;",
+        'GRANT UPDATE ("returned_at", "returned_prior_ids", "returned_run_id") ON public.curiosity_finding_bet TO orion_hub;',
+    ]

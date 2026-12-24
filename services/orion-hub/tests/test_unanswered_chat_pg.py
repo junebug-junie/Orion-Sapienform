@@ -69,7 +69,8 @@ async def _claimed(pool, corr=M1, *, ago=OLD):
 async def _run(pool, terminal, corr=M1, *, ago=OLD, error=None, event=True, deadline=timedelta(hours=1)):
     """The registry row and terminal event durable-runs writes, with the request Hub really submits."""
     brief = ChatOrionTurnBriefV1(chat=CHAT_ORION_TURN_WORKFLOW, chat_correlation_id=corr, session_id="s1",
-                                 message="how was  your day?", timeout_sec=600)
+                                 message="how was  your day?", sent_at=datetime.now(timezone.utc),
+                                 timeout_sec=600)
     request = build_durable_chat_run_request(brief, deadline_at=datetime.now(timezone.utc) + deadline)
     run_id = chat_turn_run_id(corr)
     async with pool.acquire() as conn:

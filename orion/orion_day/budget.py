@@ -123,6 +123,8 @@ def _correction_parts(c: OrionDayCorrectionV1) -> list:
         "I wrote:", _Body(c.claim),
         "What is actually true:", _Body(c.correction),
         f"Evidence: {evidence}.",
+        "I recorded this alone; Juniper has not agreed to it." if c.recorded_alone
+        else "I recorded that Juniper agreed to this, in a chat with her.",
         correction_outcome_text(c),
     ]
 
@@ -229,7 +231,7 @@ def _full_text_blocks(material: OrionDayMaterialV1) -> list[tuple[str, list]]:
                          f"{len(material.dream_hypotheses)} hypotheses offered to me)", dreams))
 
     if material.corrections:
-        sections.append(("## Corrections from conversations with Juniper",
+        sections.append(("## Corrections to my letters",
                          [_correction_parts(c) for c in material.corrections]))
     if material.chat_compactor is not None:
         c = material.chat_compactor

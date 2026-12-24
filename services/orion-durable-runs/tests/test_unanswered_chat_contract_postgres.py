@@ -55,7 +55,8 @@ async def _claimed_run(pool, store, *, deadline=timedelta(hours=1)):
                            "unanswered_reason text, unanswered_at timestamptz, told_at timestamptz)")
     message_id = str(uuid4())
     brief = ChatOrionTurnBriefV1(chat=CHAT_ORION_TURN_WORKFLOW, chat_correlation_id=message_id, session_id="s1",
-                                 message="how was your day?", timeout_sec=600)
+                                 message="how was your day?", sent_at=datetime.now(timezone.utc),
+                                 timeout_sec=600)
     request = build_durable_chat_run_request(brief, deadline_at=datetime.now(timezone.utc) + deadline)
     await store.submit(request.model_dump(mode="json"))
     async with pool.connection() as conn:

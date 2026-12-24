@@ -53,6 +53,7 @@ def test_gather_self_now_merges_corrections_tracks_shown_ids_and_detects_split(t
                 "claim": "I slept all day.",
                 "correction": "I ran three sittings.",
                 "at": _t(18),
+                "agreed": True,
             }]
         if "concept_id = $1" in sql and args and args[0] == "page:origin":
             return [{"entry_id": "page:origin:1", "version": 1, "created_at": _t(1), "content": "Origin text."}]
@@ -179,3 +180,12 @@ def test_newest_self_now_material_at_returns_max_and_tolerates_failures() -> Non
         return [{"ts": None}]
 
     assert asyncio.run(newest_self_now_material_at(all_empty)) is None
+
+
+def test_a_correction_recorded_alone_never_reads_as_agreed() -> None:
+    from orion.curiosity.self_now_gather import _day_correction_record
+
+    row = {"correction_id": "c", "ref": "para 2", "claim": "a", "correction": "b", "at": _t(18)}
+    assert "You recorded that Juniper agreed it was wrong" in _day_correction_record({**row, "agreed": True}).text
+    alone = _day_correction_record({**row, "agreed": False}).text
+    assert "You alone recorded it as wrong" in alone and "Agreed" not in alone

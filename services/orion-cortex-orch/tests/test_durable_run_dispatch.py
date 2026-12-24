@@ -251,6 +251,7 @@ def test_admission_forwards_a_chat_orion_turn_run():
             "chat_correlation_id": chat_corr,
             "session_id": "sess-1",
             "message": "How are you holding up?",
+            "sent_at": "2026-12-22T11:00:00Z",
             "mode": "orion",
             "timeout_sec": 900.0,
         },

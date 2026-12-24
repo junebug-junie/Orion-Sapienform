@@ -26,9 +26,11 @@ import hashlib
 import itertools
 import json
 import math
-from collections import Counter
+from collections import Counter, OrderedDict
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from typing import Iterable, Mapping, Sequence
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
@@ -51,6 +53,7 @@ DEPARTURES = (
 WINDOW_START = "2026-11-25T00:00:00+00:00"
 WINDOW_END = "2026-12-22T00:00:00+00:00"
 WINDOW_HOURS = 648
+DENVER = ZoneInfo("America/Denver")
 LEAD_IN_HOURS = 24  # causes are read this far before the window, for the 12-hour look back
 
 GRAINS = (1.0, 0.5, 3.0)  # hours; the first is the main one
@@ -145,7 +148,9 @@ def census(kind_counts: Mapping[str, int]) -> dict[str, dict]:
 
 
 def names_a_measure(row: Row) -> bool:
-    return row.kind == MEASURE_KIND or any(n.split(":", 1)[0] == MEASURE_KIND for n in row.names)
+    """Any form a citation takes: the event id, ``experience:`` before it, the run id, or ``durable_run:`` before that."""
+    return row.kind == MEASURE_KIND or any(
+        piece == MEASURE_KIND or piece.startswith("integration-measure-") for n in row.names for piece in n.split(":"))
 
 
 def assign(rows: Iterable[Row], *, outreach: bool = False) -> tuple[list[Row], dict[str, int]]:
@@ -225,6 +230,7 @@ class Grid:
     hours: float  # length of one step
     n: int
     start_hour: int = 0  # hour of day (UTC) at step 0
+    start: str = WINDOW_START  # when step 0 is; only weekends read it
 
     @property
     def per_day(self) -> int:
@@ -235,8 +241,8 @@ class Grid:
         return np.arange(self.n) * self.hours
 
 
-def window_grid(hours: float, total_hours: float = WINDOW_HOURS) -> Grid:
-    return Grid(hours=hours, n=int(round(total_hours / hours)))
+def window_grid(hours: float, total_hours: float = WINDOW_HOURS, start: str = WINDOW_START) -> Grid:
+    return Grid(hours=hours, n=int(round(total_hours / hours)), start=start)
 
 
 def between(times: np.ndarray, lo: np.ndarray, hi: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
@@ -294,14 +300,13 @@ def queue_causes(waits: np.ndarray, waited_ms: np.ndarray, grid: Grid) -> np.nda
 
 
 def slow_causes(grid: Grid) -> np.ndarray:
-    """Weekend in Denver (UTC-7 all window), and a smooth drift over the window. No part's rows are used.
+    """Weekend in Denver, and a smooth drift over the window. No part's rows are used.
 
     The null moves each part by one to six days, so a weekly rhythm or a lasting change that all parts share
     never survives it, and would read as a link.
     """
-    local = (grid.starts - 7) / 24
-    day = np.floor(local).astype(int)  # day 0 is Wednesday 2026-11-25
-    weekend = np.isin((day + 2) % 7, (5, 6)).astype(float)
+    zero = datetime.fromisoformat(grid.start)
+    weekend = np.array([(zero + timedelta(hours=float(s))).astimezone(DENVER).weekday() >= 5 for s in grid.starts], dtype=float)
     t = np.linspace(-1, 1, grid.n)
     return np.stack([weekend, t, t ** 2, t ** 3], axis=1)
 
@@ -349,6 +354,28 @@ def take_out(y: np.ndarray, causes: np.ndarray, train: np.ndarray) -> np.ndarray
     return y - causes @ beta
 
 
+_FITS: OrderedDict[bytes, list[tuple[np.ndarray, np.ndarray, np.ndarray]]] = OrderedDict()
+_FITS_KEPT = 8
+
+
+def _complete_fits(X: np.ndarray, fold: np.ndarray, per_day: int, span_days: int) -> list[tuple[np.ndarray, np.ndarray, np.ndarray]]:
+    """For complete data: per offset and held-out block, the causes, their pseudo-inverse on the training rows, and those
+    rows. The same answer as ``take_out``, kept because the simulated windows share their causes and only the parts change."""
+    key = hashlib.blake2b(repr((X.shape, per_day, span_days, fold.tolist())).encode() + np.ascontiguousarray(X).tobytes()).digest()
+    if key not in _FITS:
+        fits = []
+        for o in range(span_days + 1):
+            Xo = X[o * per_day:o * per_day + len(fold)]
+            for f in range(int(fold.max()) + 1):
+                train = fold != f
+                fits.append((Xo, np.linalg.pinv(Xo[train], rcond=1e-8), train))
+        _FITS[key] = fits
+        while len(_FITS) > _FITS_KEPT:
+            _FITS.popitem(last=False)
+    _FITS.move_to_end(key)
+    return _FITS[key]
+
+
 def prepare(
     counts: np.ndarray, grid: Grid, *, causes: np.ndarray | None = None, span_days: int = SPAN_DAYS,
     block_days: int = BLOCK_DAYS, values: bool = False,
@@ -373,6 +400,12 @@ def prepare(
     if causes is not None and causes.size:
         X = np.concatenate([X, np.asarray(causes, dtype=float)], axis=1)
     resid = np.empty((n, span_days + 1, n_folds, L))
+    if np.all(np.isfinite(y)):
+        for k, (Xo, inverse, train) in enumerate(_complete_fits(X, fold, grid.per_day, span_days)):
+            o, f = divmod(k, n_folds)
+            yo = y[o * grid.per_day:o * grid.per_day + L]
+            resid[:, o, f] = (yo - Xo @ (inverse @ yo[train])).T
+        return Prepared(resid=resid, fold=fold, per_day=grid.per_day)
     for o in range(span_days + 1):
         a = o * grid.per_day
         Xo, yo = X[a:a + L], y[a:a + L]
@@ -403,41 +436,67 @@ def pair_masks(ok: np.ndarray, fold: np.ndarray, f: int) -> tuple[np.ndarray, np
     return both & ~a & ~b, both & a & b
 
 
+def _sums_complete(prep: Prepared, shifts: np.ndarray, f: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """What ``cut_costs`` sums over the training and the held-out pairs, when no step is missing.
+
+    A draw only picks one of seven shifted copies of each part. So every product any draw can need is summed once, over
+    the shifted copies, and each draw looks its own up."""
+    n, offsets, _, L = prep.resid.shape
+    if shifts.min() < 0 or shifts.max() >= offsets:  # it would look up another part's copy
+        raise ValueError(f"cut_costs: a shift outside 0..{offsets - 1} days")
+    z = prep.resid[:, :, f].reshape(n * offsets, L)
+    u = np.concatenate([np.ones((1, L - 1)), z[:, :-1], z[:, 1:]])
+    at = np.arange(n) * offsets + shifts
+    ids = np.concatenate([np.zeros((len(shifts), 1), dtype=int), 1 + at, 1 + n * offsets + at], axis=1)
+    out = []
+    for mask in pair_masks(np.ones(L, dtype=bool), prep.fold, f):
+        g = u[:, mask] @ u[:, mask].T
+        out += [np.full(len(shifts), int(mask.sum())), g[ids[:, :, None], ids[:, None, :]]]
+    return tuple(out)
+
+
+def _sums(prep: Prepared, shifts: np.ndarray, f: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The same with missing steps: which pairs count differs from draw to draw, so each draw is summed by itself."""
+    n, D = prep.n, len(shifts)
+    x = np.stack([prep.resid[i, shifts[:, i], f] for i in range(n)], axis=2)  # (D, L, n)
+    ok = np.all(np.isfinite(x), axis=2)
+    x = np.where(ok[:, :, None], x, 0.0)
+    train, test = pair_masks(ok, prep.fold, f)
+    both = np.concatenate([np.ones((D, x.shape[1] - 1, 1)), x[:, :-1], x[:, 1:]], axis=2)
+    return (train.sum(1), np.matmul(np.swapaxes(both * train[:, :, None], 1, 2), both),
+            test.sum(1), np.matmul(np.swapaxes(both * test[:, :, None], 1, 2), both))
+
+
 def cut_costs(prep: Prepared, shifts: np.ndarray, partitions: Sequence[demon.Partition]) -> tuple[np.ndarray, np.ndarray]:
     """Held-out bits per step lost by each partition, per draw: (draws, partitions). And scored pairs per draw."""
     n = prep.n
     D = len(shifts)
     F = prep.resid.shape[2]
-    subsets = sorted({(i, tuple(sorted(p))) for part in partitions for p in part for i in p}
-                     | {(i, tuple(range(n))) for i in range(n)})
-    loss = {key: np.zeros(D) for key in subsets}
+    groups = sorted({tuple(sorted(p)) for part in partitions for p in part} | {tuple(range(n))}, key=lambda g: (len(g), g))
+    loss = {(i, g): np.zeros(D) for g in groups for i in g}
     pairs = np.zeros(D)
+    sums = _sums_complete if np.all(np.isfinite(prep.resid)) else _sums
     for f in range(F):
-        x = np.stack([prep.resid[i, shifts[:, i], f] for i in range(n)], axis=2)  # (D, L, n)
-        ok = np.all(np.isfinite(x), axis=2)
-        x = np.where(ok[:, :, None], x, 0.0)
-        train, test = pair_masks(ok, prep.fold, f)
-        now = np.concatenate([np.ones((D, x.shape[1] - 1, 1)), x[:, :-1]], axis=2)
-        nxt = x[:, 1:]
-        m_tr, m_te = train.sum(1), test.sum(1)
+        m_tr, g_tr, m_te, g_te = sums(prep, shifts, f)
         if np.any(m_tr < n + 3):
             raise ValueError("cut_costs: too few training pairs")
-        both = np.concatenate([now, nxt], axis=2)
-        g_tr = np.matmul(np.swapaxes(both * train[:, :, None], 1, 2), both)
-        g_te = np.matmul(np.swapaxes(both * test[:, :, None], 1, 2), both)
         pairs += m_te
-        for i, group in subsets:
-            idx = np.array([0] + [1 + j for j in group])
-            yi = n + 1 + i
-            M = g_tr[:, idx[:, None], idx[None, :]]
-            c = g_tr[:, idx, yi]
-            M = M + 1e-9 * np.trace(M, axis1=1, axis2=2)[:, None, None] * np.eye(len(idx))
-            beta = np.linalg.solve(M, c[:, :, None])[:, :, 0]
-            rss = g_tr[:, yi, yi] - np.einsum("dj,dj->d", beta, c)
-            var = np.maximum(rss / (m_tr - len(idx)), 1e-12)
-            Mt = g_te[:, idx[:, None], idx[None, :]]
-            sse = g_te[:, yi, yi] - 2 * np.einsum("dj,dj->d", beta, g_te[:, idx, yi]) + np.einsum("dj,djk,dk->d", beta, Mt, beta)
-            loss[i, group] += 0.5 * (m_te * np.log2(var) + sse / (var * np.log(2)))
+        for size, same in itertools.groupby(groups, key=len):
+            same = list(same)
+            # Groups of one size are solved together, each once for all its parts: they share the left-hand side.
+            now = np.array([[0] + [1 + j for j in g] for g in same])  # (groups, 1 + size): what forecasts
+            nxt = np.array([[n + 1 + i for i in g] for g in same])  # (groups, size): what is forecast
+            M, c = g_tr[:, now[:, :, None], now[:, None, :]], g_tr[:, now[:, :, None], nxt[:, None, :]]
+            M = M + 1e-9 * np.trace(M, axis1=2, axis2=3)[:, :, None, None] * np.eye(size + 1)
+            beta = np.linalg.solve(M, c)  # (draws, groups, 1 + size, size)
+            rss = g_tr[:, nxt, nxt] - (beta * c).sum(axis=2)
+            var = np.maximum(rss / (m_tr[:, None, None] - (size + 1)), 1e-12)
+            Mt, ct = g_te[:, now[:, :, None], now[:, None, :]], g_te[:, now[:, :, None], nxt[:, None, :]]
+            sse = g_te[:, nxt, nxt] - 2 * (beta * ct).sum(axis=2) + (beta * (Mt @ beta)).sum(axis=2)
+            bits = 0.5 * (m_te[:, None, None] * np.log2(var) + sse / (var * np.log(2)))
+            for a, g in enumerate(same):
+                for b, i in enumerate(g):
+                    loss[i, g] += bits[:, a, b]
     whole = {i: loss[i, tuple(range(n))] for i in range(n)}
     out = np.stack([sum(loss[i, tuple(sorted(p))] - whole[i] for p in part for i in p) for part in partitions], axis=1)
     return out / np.maximum(pairs, 1)[:, None], pairs
@@ -479,7 +538,10 @@ class Score:
 
     def to_dict(self) -> dict:
         null_size = np.sort(self.null_corrected)
+        raw = self.null_costs.min(axis=1)  # each draw's lowest cut, before a size below zero counts as zero
         return {
+            "null_lowest_cut_raw": {"mean": round(float(raw.mean()), 5), "p5": round(float(np.quantile(raw, 0.05)), 5),
+                                    "p50": round(float(np.median(raw)), 5), "p95": round(float(np.quantile(raw, 0.95)), 5)},
             "weakest_cut": self.label(), "bits_per_step": round(self.size, 5), "size_corrected": round(self.corrected, 6),
             "p_real": round(self.p_real, 4), "above": self.above,
             "null_size_corrected": {"mean": round(float(null_size.mean()), 6), "sd": round(float(null_size.std(ddof=1)), 6),
@@ -606,6 +668,9 @@ def check_parts(counts: np.ndarray, names: Sequence[str], grid: Grid) -> dict[st
 # --- Wording ------------------------------------------------------------------------------------
 
 LEFT_OUT_TEXT = "Talk, memory, body and noticing were not measured in it."
+# Added 2026-12-23, after the one real run (PR #5844): the size is the weakest cut, so one part that stands alone brings it to
+# nothing. scripts/integration_rung_limits.py: links among two or three of the four parts are seen in 0% to 10% of runs.
+PARTIAL_LINK_TEXT = "This is about all the parts together: a link between only some of them, even a strong one, would read the same."
 UNSEEN_TEXT = "Hours when Juniper was home but neither seen nor writing are still in it."
 
 
@@ -634,14 +699,16 @@ def cause_of_loss(scores: Mapping[str, Score]) -> str:
 def sentence(
     scores: Mapping[str, Score] | None, *, copies: Mapping | None = None, detectable: str = "",
     refused: str | None = None, strict_finds: float | None = None, outage_reads: float | None = None,
-    noticing: str = "", second: str = "",
+    noticing: str = "", second: str = "", beside: str = "The version with outreach is printed beside it.",
+    untested: int | None = None,
 ) -> dict:
     """The one sentence the spec's table allows, chosen by code, with everything that must travel with it.
     A pass missing from ``scores`` was not measured, because its own controls showed it is blind.
 
     ``strict_finds``: how often 3b still finds a planted link of the detectable strength when the parts' own
     jobs fill the queue (control 2). ``outage_reads``: how often short unmarked outages read as a link (control 5).
-    ``second``: set for the version with outreach only, and says why it is not the main result."""
+    ``second``: set for the version with outreach only, and says why it is not the main result.
+    ``beside``: what the main result says of the version with outreach. The weekly run does not run it, and says so."""
     if refused or not scores:
         return {"verdict": "could_not_measure", "sentence": "Could not measure.", "why": refused or "nothing was scored"}
     a, b, raw = scores[HEADLINE], scores.get(STRICT), scores["1_raw"]
@@ -663,7 +730,8 @@ def sentence(
                 f"after, {num(a)}.")
     else:
         verdict = "none_seen"
-        text = f"No integration seen, down to the strength this test can detect ({detectable or 'not known'}): {num(a)}."
+        text = (f"No integration seen, down to the strength this test can detect ({detectable or 'not known'}): {num(a)}. "
+                + PARTIAL_LINK_TEXT)
     if a.above and b is not None:
         text += " When the parts' own jobs fill the queue, " + (
             "how often taking all waits out still finds a real link is not known." if strict_finds is None else
@@ -672,6 +740,9 @@ def sentence(
         text += " Short outages nobody marked " + (
             "were not tested." if outage_reads is None else
             f"read as a link in {outage_reads:.0%} of simulated runs with no link.")
+    if a.above:  # these controls ask whether a shared cause can fake a link, so they weaken a yes and not a "none seen"
+        text += (" How many checks for a shared cause say nothing is not known." if untested is None else
+                 f" {untested} checks for a shared cause say nothing, because the cause showed in under half of the simulated windows.")
     if a.above and SLOW not in scores:
         text += (" Taking weekends and slow drift out too was not measured, because that pass cannot see a link of the size "
                  "these parts leave room for. A weekly rhythm or a lasting change that all of them share is not ruled out.")
@@ -680,7 +751,7 @@ def sentence(
                  "change that all of them share is not ruled out.")
     c = copies or {"shared_job_ids": 0, "rows_removed": 0}
     text += f" Pass 2 found {c['shared_job_ids']} job ids shared between parts and took out {c['rows_removed']} rows. "
-    text += " ".join(t for t in (LEFT_OUT_TEXT, "" if second else "The version with outreach is printed beside it.",
+    text += " ".join(t for t in (LEFT_OUT_TEXT, "" if second else beside,
                                  noticing, UNSEEN_TEXT) if t)
     return {"verdict": verdict, "sentence": f"{second} {text}" if second else text}
 

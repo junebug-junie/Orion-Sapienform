@@ -41,6 +41,8 @@ from orion.schemas.durable_run import CuriosityTurnRequestV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.harness_finalize import FinalizeReflectionV1, HarnessRunV1, PromiseV1
 
+SENT_AT = datetime(2026, 12, 22, 11, 0, tzinfo=timezone.utc)
+
 
 class _FakeRedis:
     """Minimal async Redis SET NX EX + DELETE double shared across simulated Hub restarts."""
@@ -168,6 +170,7 @@ async def test_persist_as_chat_is_refused_when_hub_chat_durable_disabled(monkeyp
         require_lookup=False,
         persist_as="chat",
         chat_correlation_id="00000000-0000-4000-8000-000000000001",
+        chat_sent_at=SENT_AT,
     )
     result = await ci._turn_result_for(req, hold_lock=False)
     assert result.ok is False
@@ -215,7 +218,7 @@ async def test_a_chat_turn_without_its_own_live_gpu_hold_never_runs(monkeypatch,
            "another_run": _hold(chat_corr, holder="durable-runs:session-roundup-1")}[hold]
     req = CuriosityTurnRequestV1(
         run_id=chat_turn_run_id(chat_corr), correlation_id="attempt-1", prompt="Hello", timeout_sec=300.0,
-        session_id="sess-1", source_tag=CHAT_ORION_TURN_TAG, persist_as="chat", chat_correlation_id=chat_corr,
+        session_id="sess-1", source_tag=CHAT_ORION_TURN_TAG, persist_as="chat", chat_correlation_id=chat_corr, chat_sent_at=SENT_AT,
         gpu_lease=ref)
     if hold == "none":
         res = await ci._turn_result_for(req, hold_lock=False)
@@ -291,7 +294,7 @@ async def test_a_durable_turn_that_does_not_hold_its_message_never_runs(monkeypa
     monkeypatch.setattr("scripts.curiosity_investigation.validate_hold_ref", AsyncMock())
     req = CuriosityTurnRequestV1(
         run_id=chat_turn_run_id(chat_corr), correlation_id="attempt-1", prompt="Hello", timeout_sec=300.0,
-        session_id="sess-1", source_tag=CHAT_ORION_TURN_TAG, persist_as="chat", chat_correlation_id=chat_corr,
+        session_id="sess-1", source_tag=CHAT_ORION_TURN_TAG, persist_as="chat", chat_correlation_id=chat_corr, chat_sent_at=SENT_AT,
         gpu_lease=_hold(chat_corr))
     assert (await ci._turn_result_for(req, hold_lock=False)).ok is True
     ci._pool_provider = lambda: pool
@@ -309,7 +312,7 @@ async def test_a_forged_turn_never_marks_a_message_as_begun(monkeypatch):
                         AsyncMock(return_value=SimpleNamespace(status="released", reason=None, grant=None)))
     req = CuriosityTurnRequestV1(
         run_id=chat_turn_run_id(chat_corr), correlation_id="attempt-1", prompt="Hello", timeout_sec=300.0,
-        session_id="sess-1", source_tag=CHAT_ORION_TURN_TAG, persist_as="chat", chat_correlation_id=chat_corr,
+        session_id="sess-1", source_tag=CHAT_ORION_TURN_TAG, persist_as="chat", chat_correlation_id=chat_corr, chat_sent_at=SENT_AT,
         gpu_lease=_hold(chat_corr))
     with pytest.raises(ValueError, match="gpu lease rejected"):
         await ci._turn_result_for(req, hold_lock=False)
@@ -360,6 +363,7 @@ async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(mon
         chat_caller_outside_docker=True,
         chat_user_message="Original question",
         chat_retry_remains=True,
+        chat_sent_at=SENT_AT,
         attempt=2,
         gpu_lease=_hold("00000000-0000-4000-8000-000000000002"),
     )
@@ -381,6 +385,8 @@ async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(mon
     assert captured["stored_user_message"] == "Original question"
     assert captured["chat_retry_remains"] is True
     assert captured["persist_attempt"] == 2
+    # Attempt 2 still saves her message at the time she sent it (issue #5805).
+    assert captured["user_sent_at"] == SENT_AT.isoformat()
     assert pool.asked[0][:3] == ("begin", "00000000-0000-4000-8000-000000000002", "sess-juniper")
     assert captured["utterance_origin"] == "juniper"
     assert captured["client_meta"] == {"in_reply_to": "m-1"}
@@ -691,6 +697,7 @@ def test_preferred_lane_and_submit_request_builder():
         chat_correlation_id="00000000-0000-4000-8000-000000000099",
         session_id="sess-1",
         message="hello",
+        sent_at=SENT_AT,
         mode="orion",
         timeout_sec=900.0,
     )
@@ -713,6 +720,7 @@ async def test_submit_durable_chat_turn_retries_on_cortex_orch_restart_with_iden
         chat_correlation_id=chat_corr,
         session_id="sess-1",
         message="Are you still there?",
+        sent_at=SENT_AT,
         timeout_sec=900.0,
     )
     sent_payloads: list[dict[str, Any]] = []
@@ -1010,7 +1018,7 @@ async def test_a_failed_submit_says_whether_live_chat_may_answer(case, bus_up, p
 
     bus = _Silent() if bus_up else None
     brief = ChatOrionTurnBriefV1(chat=CHAT_ORION_TURN_WORKFLOW, chat_correlation_id=str(uuid4()),
-                                 session_id="sess-1", message="hello", timeout_sec=900.0)
+                                 session_id="sess-1", message="hello", sent_at=SENT_AT, timeout_sec=900.0)
     out = await submit_durable_chat_turn(
         bus, pool, brief, source=ServiceRef(name="hub", version="0.4.0", node="athena"),
         deadline_at=datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc), max_attempts=2, retry_delay_sec=0.0)

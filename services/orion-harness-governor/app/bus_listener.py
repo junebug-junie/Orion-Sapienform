@@ -45,7 +45,6 @@ from orion.harness.repair import map_repair_pressure_contract
 from orion.harness.runner import (
     HarnessRunner,
     _record_recall_gate_from_debug,
-    self_report_artifact_fields,
     stance_contract_artifact_fields,
 )
 from orion.harness.session_resume import continuation_record, stored_continuation
@@ -990,7 +989,6 @@ async def _write_turn_end_record(request: Any) -> None:
     from orion.fcc.turn_end_review_hook import (
         REVIEWED_KINDS, build_turn_record, git_dirty_paths, review_mode, write_turn_record,
     )
-    from orion.harness.runner import self_report_scope_applies
 
     if review_mode() == "off":
         return
@@ -1007,9 +1005,8 @@ async def _write_turn_end_record(request: Any) -> None:
             correlation_id=corr, turn_kind=kind,
             juniper_text=str(getattr(request, "user_message", "") or "") if reviewed else "",
             budget_sec=budget, cwd=cwd if reviewed else None, shared_checkout=reviewed, dirty=dirty,
-            # Self-report and reading-only turns cannot call Task (their tool scope refuses it).
-            agent_tool_available=not (bool(getattr(request, "reading_only", False))
-                                      or bool(self_report_scope_applies(request))),
+            # Reading-only turns cannot call Task.
+            agent_tool_available=not bool(getattr(request, "reading_only", False)),
         )
         await asyncio.to_thread(write_turn_record, record)
         logger.info("turn_end_review_record corr=%s kind=%s dirty_at_start=%s", corr, kind,
@@ -1060,13 +1057,6 @@ async def _reply_and_artifact(
     # Which chat message a durable attempt answered (issue #5655), failed and refused attempts included.
     if request is not None and run.chat_correlation_id is None:
         run.chat_correlation_id = getattr(request, "chat_correlation_id", None)
-    # Epic 1: a scoped turn is visible later by correlation_id. Unscoped turns
-    # leave the keys null, which is also what an older governor stored.
-    if request is not None and run.self_report_tool_scope is None:
-        fields = self_report_artifact_fields(request)
-        if fields:
-            run.self_report_tool_scope = True
-            run.self_report_allowed_tool_count = int(fields["self_report_allowed_tool_count"])
     # Epic 3: which stance contract the motor ran under, readable later by
     # correlation_id. The log line is the deploy proof: it exists only on a
     # governor with Epic 3, and invites_emergence=True in it means thought and

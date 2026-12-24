@@ -34,7 +34,6 @@ from orion.harness.fcc_motor import (
     text_tool_call,
 )
 from orion.harness.operator_brief import (
-    applies_self_report_tool_scope,
     invites_emergence_stance,
     is_self_report_stance,
     motor_discipline_name,
@@ -249,11 +248,6 @@ def is_chat_reply_request(request: Any) -> bool:
     return str(getattr(request, "utterance_origin", None) or "").strip().lower() == "juniper"
 
 
-# Hub chat replies are labeled "chat" (turn_workflow_label). None and "" are an
-# older Hub that did not send a label. Anything else is another workflow.
-_SELF_REPORT_CHAT_WORKFLOWS = frozenset({"", "chat"})
-
-
 def is_gh_read_only_request(request: Any) -> bool:
     """True for a session round-up turn.
 
@@ -273,41 +267,10 @@ def is_gh_read_only_request(request: Any) -> bool:
     return workflow == SESSION_ROUNDUP_WORKFLOW or workflow.startswith(SESSION_ROUNDUP_WORKFLOW + ":")
 
 
-def self_report_chat_workflow(request: Any) -> bool:
-    """True when this request is a Hub chat reply, not another workflow.
-
-    ``None`` and ``""`` are an older Hub. ``chat`` is what ``turn_workflow_label``
-    stores for a Juniper turn. ``pr_field_note``, ``orion_day_letter``, consult,
-    and a round-up are not in this set.
-    """
-    raw = getattr(request, "workflow", None)
-    if raw is None:
-        return True
-    return str(raw).strip().lower() in _SELF_REPORT_CHAT_WORKFLOWS
-
-
-def self_report_scope_applies(request: Any) -> bool:
-    """True when this turn's tools should narrow to the self-report door.
-
-    Juniper chat reply, relational stance, the flag, not a round-up, and a
-    chat-shaped workflow. Curiosity, day letter, field notes, consult, retro
-    guests, and round-ups stay on today's tools.
-    """
-    thought = getattr(request, "thought_event", None)
-    if thought is None:
-        return False
-    return (
-        applies_self_report_tool_scope(thought)
-        and is_chat_reply_request(request)
-        and not is_gh_read_only_request(request)
-        and self_report_chat_workflow(request)
-    )
-
-
 def stance_contract_artifact_fields(request: Any) -> dict[str, Any]:
     """Epic 3: the stance contract this turn's motor ran under. Empty without a thought.
 
-    Unlike the Epic 1 keys this is stamped on every turn that has a stance, true
+    Stamped on every turn that has a stance, true
     or false, so a null key means a governor that predates Epic 3."""
     thought = getattr(request, "thought_event", None)
     if thought is None:
@@ -320,22 +283,6 @@ def stance_contract_artifact_fields(request: Any) -> dict[str, Any]:
         "invites_emergence_supplied": getattr(
             getattr(thought, "stance_harness_slice", None), "invites_emergence_supplied", None
         ),
-    }
-
-
-def self_report_artifact_fields(request: Any) -> dict[str, Any]:
-    """Keys to stamp on the run artifact when this turn is scoped.
-
-    Empty when the turn is not scoped. The count is the allowlist length the
-    spawn pre-approves, so a later query can see the door by correlation_id.
-    """
-    if not self_report_scope_applies(request):
-        return {}
-    from orion.fcc.self_report_tool_hook import self_report_allowed_tools
-
-    return {
-        "self_report_tool_scope": True,
-        "self_report_allowed_tool_count": len(self_report_allowed_tools()),
     }
 
 
@@ -396,7 +343,6 @@ async def default_fcc_runner(
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
-    self_report_tool_scope: bool = False,
     workspace: str | None = None,
     **_: Any,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -414,7 +360,6 @@ async def default_fcc_runner(
         resume_key=resume_key,
         task_anchor=task_anchor,
         gh_read_only=gh_read_only,
-        self_report_tool_scope=self_report_tool_scope,
         reading_binding=reading_binding,
         reading_only=reading_only,
         prompt=prompt,
@@ -787,11 +732,6 @@ class HarnessRunner:
                 **({"chat_reply": True} if is_chat_reply_request(request) else {}),
                 # Round-up turns are read-only on GitHub. Passed only when true, as above.
                 **({"gh_read_only": True} if is_gh_read_only_request(request) else {}),
-                # Self-report turns spawn with a narrowed tool list. Passed only
-                # when true, so older custom fcc_runner callables keep working.
-                # Scope is a Juniper chat reply, relational, the flag, not a
-                # round-up, and a chat-shaped workflow.
-                **({"self_report_tool_scope": True} if self_report_scope_applies(request) else {}),
                 # Project-step cwd. Passed only when set, so older custom runners keep working.
                 **({"workspace": fcc_workspace} if fcc_workspace else {}),
                 prompt=prompt,

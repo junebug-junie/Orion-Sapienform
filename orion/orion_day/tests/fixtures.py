@@ -372,10 +372,23 @@ class CorrectionTable:
         self.now += timedelta(seconds=1)
         return self.now
 
+    def stored(self, cid: Any) -> dict | None:
+        """SELECT_CORRECTION_SQL."""
+        return next((dict(r) for r in self.rows if r["correction_id"] == cid), None)
+
     async def fetchval(self, sql: str, *args: Any):
         from orion.orion_day import corrections as oc
 
         self.statements.append(sql)
+        if sql == oc.AGREE_CORRECTION_SQL:
+            cid, chat, evidence, prior_ids = args
+            for r in self.rows:
+                if r["correction_id"] == cid and r["chat_correlation_id"] is None:
+                    r.update(chat_correlation_id=chat, evidence=evidence, prior_ids=list(prior_ids),
+                             created_at=self._tick(), offered_at=None, offered_run_id=None,
+                             priors_retested=None, priors_moved=None, outcome_stamped_at=None)
+                    return cid
+            return None
         assert sql == oc.INSERT_CORRECTION_SQL, sql[:60]
         cid, letter_date, ref, claim, correction, evidence, prior_ids, chat = args
         if any(r["correction_id"] == cid for r in self.rows):
@@ -395,7 +408,7 @@ class CorrectionTable:
         if sql == oc.TAKE_CORRECTIONS_SQL:
             run_id, limit = args
             free = sorted((r for r in self.rows if r["offered_at"] is None),
-                          key=lambda r: (r["created_at"], str(r["correction_id"])))[:limit]
+                          key=lambda r: (r["chat_correlation_id"] is None, r["created_at"], str(r["correction_id"])))[:limit]
             for r in free:
                 r["offered_at"], r["offered_run_id"] = self._tick(), run_id
             return [dict(r) for r in reversed(free)]  # RETURNING has no order

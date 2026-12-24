@@ -309,7 +309,7 @@ def test_temporal_self_event_filters_never_read_arm(repo_root: Path):
     """orion_scope is the audit path. The pass still measures public as postgres."""
     reg = load_clock_registry(repo_root)
     tse = [clock for clock in reg.clocks.values() if clock.source.table == "temporal_self_event"]
-    assert len(tse) == 19
+    assert len(tse) == 20
     for clock in tse:
         sql = clock.source.filter_sql or ""
         assert "arm" not in sql.lower()
@@ -383,7 +383,17 @@ def test_tick_key_is_pending_until_producers_stamp_correlation_id(repo_root: Pat
         else:
             raise AssertionError(f"{clock.id} has no tick_key_status note")
     assert pending == _PENDING_TICK_KEY_KINDS
-    assert stamped == {"prime_thought"}
+    assert stamped == {"prime_thought", "integration_measure"}
+
+
+def test_the_weekly_measure_is_quiet_until_two_rows_exist(repo_root: Path):
+    """Orion, review 3 of PR #5852: no row is skipped, one row has no gap to judge, two rows a week apart are in the band."""
+    from orion.rhythm.bands import band_verdict
+
+    clock = load_clock_registry(repo_root).clocks["orion-durable-runs.integration_measure"]
+    assert clock.configured_from == "const:last_window_end" and clock.configured_sec == 7 * 86400
+    assert band_verdict(clock.band, clock.configured_sec, None, False) is None
+    assert band_verdict(clock.band, clock.configured_sec, 7 * 86400.0, False) is None
 
 
 def test_readonly_grant_covers_measurable_sources(repo_root: Path):

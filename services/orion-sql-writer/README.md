@@ -569,6 +569,48 @@ the individuals loop backs off with a clear error. Replay eval (read-only on liv
 sightings `VISION_SIGHTING_RETENTION_DAYS` (90); unlabeled individuals unseen
 for the sighting retention are deleted, labeled ones stay.
 
+**Deleting saved pictures (issue #5753; `app/vision_saved_delete.py`, `app/vision_saved_delete_loop.py`).**
+Hub's Delete button asks here on `orion:vision:saved_pictures:delete` for one crop, one individual or one person.
+This service takes the individuals and motion locks, works out which files no surviving row uses (files are named
+by their content), and has orion-vision-host remove them (`orion:vision:picture_files:delete`). Only when every
+file is confirmed gone does one transaction change the rows. Any "no" or no answer leaves every row, so the same
+request works again. What goes:
+
+- the `vision_crop_observation` row (body, face and OSNet vectors), its thumbnails, and the camera frames kept
+  within 2 seconds of it (vision-host's `face_frames`, this service's story pictures, whoever's story);
+- its examples in `vision_person_exemplar` (revoked), its share of `centroid` / `face_centroid`, its refs on
+  visits, cards, picture answers, office sessions and stories, and the averages copied into
+  `vision_individual_split` and `vision_individual_reanchor`.
+
+Every delete that gets as far as asking for files leaves one row in `vision_saved_delete_receipt`: who asked (`hub` or
+`expiry`), for what, how many, from which day to which, and `done` or `not_done` with the reason. It is written before any file
+goes and closed with the rows; one left at `started` for hours is a delete that died part way, and pressing Delete again
+finishes it (the expiry retries by itself). It lists no picture and no time of day. Without the table or its rights nothing is deleted.
+
+An unnamed individual with nothing left is removed with its visits, unless an old crop may be theirs. A named one keeps its name and visit dates.
+Crops from before 2026-10-16 name no individual. One goes with an individual only when a visit points at it, or
+nobody else of that kind was on that camera at that moment. The rest stay, are counted (`unmatched` in Hub,
+`older_pictures_not_matched:N` in the reply's `warnings`) and are told to her; Hub lists them per camera to delete one
+at a time. `_prune` keeps the visits (and the unnamed individuals) of a moment that still has such a crop: they are all
+that says whose it is. Not covered: hourly frames (14 days), orion-bus-mirror's raw log (24 hours), Postgres backups, Juniper's own
+enrolled face (`identity_gallery`), and thumbnails of non-person crops whose row was already pruned.
+
+**Expiry for people nobody named.** `VISION_UNNAMED_PERSON_EXPIRY_DAYS=carbon=30` deletes, by the same path,
+person crops older than 30 days on that camera. It counts in whole UTC days, so a picture goes on day 30 or 31. After a
+refusal it waits an hour. Named = a label on the individual, a live `person_link` (the person
+record takes back the link of a group with no label on its next pass, so the label is what lasts), or a live
+`vision_person_exemplar` for the crop that says who it is (not "not X"). An old crop with no individual, taken
+while someone named was there, also stays. On the laptop camera nobody can be named: it opens no cards (`asks: false` in
+`config/vision_zones.yaml`), and every label, link and example starts from a card. So there every person picture goes, Juniper's
+own too. Each pass takes the 200 oldest due pictures, one pass every 5 minutes; when the camera reader holds the lock
+(`busy`) it tries again on the next pass, not an hour later. To see what went and when:
+`SELECT asked_by, target_id, first_day, last_day, crops, status, finished_at FROM vision_saved_delete_receipt ORDER BY started_at DESC`.
+A receipt older than 10 minutes that is not `done`, with no later `done` one for the same `scope` and `target_id`, is a delete
+that died part way: files may be gone, the rows are still there. Press Delete again; the expiry retries by itself.
+A camera not listed keeps its pictures: person learning trains on them
+(Juniper 2026-10-20). `VISION_CROP_RETENTION_KEEP_LABELS` still protects person crops from the 7-day prune; this
+is the one exception. Tests: `tests/test_vision_saved_delete_pg.py`.
+
 **Person learning** (`app/vision_person_model.py`, inside the individuals
 tick at most every `VISION_PERSON_MODEL_INTERVAL_SEC` (600), flag
 `VISION_PERSON_MODEL_ENABLED`, on). Orion learns who people are from Juniper's
@@ -708,7 +750,11 @@ live; `--write` stores a `vision_person_model_eval` row):
 `evals/run_person_recognition_eval.py --live <dsn>` -- leave-one-cluster-out,
 gate = zero wrong accepts; a new model version must beat the last on an exact
 McNemar test (p < 0.05). Nightly from repo root: `POSTGRES_URI=... make eval-person-recognition`
-(host cron 09:23 UTC, log `logs/orion-person-recognition-eval.log`; ~20 min of CPU).
+(host cron 09:23 UTC, log `logs/orion-person-recognition-eval.log`; about 5 minutes of one core.
+It also re-checks its own scores and what every bar is made of; a difference fails the gate). The scores come from `Scorer` in
+`app/vision_person_model.py`: it works in batches and, for each held-out cluster,
+redoes only what that cluster changes. The image and the eval run OpenBLAS on one
+thread; more threads only spin on products this size.
 
 **One record per person** (`app/person_record.py`, 2026-10-22, spec
 `docs/superpowers/specs/2026-10-22-people-one-record-design.md`). Runs inside
@@ -877,7 +923,20 @@ because the laptop travels, and it opens no card about anyone. Each row holds:
   Juniper"s, and never stands in for a head a name or a stranger record already explains. A people count
   only counts when at least 2 windows held it (`CROWDED_MIN_WINDOWS`: one frame with a doubled box is not a
   second person). An unsure score for anyone in the album reads "(maybe)", not "someone I don't know".
-  Known limit: a lone stranger reads "Juniper (probably)" -- the prior, said as a guess.
+  The visit's faces check the guess (`app/visit_faces.py`, 2026-12-23): up to 40 faces spread over the visit
+  are averaged and compared with the person's labelled pictures (`vision_person_exemplar`, read live
+  each pass: a label added or taken back counts within a minute). They fit -> "Juniper (from the face)". They are
+  clearly not hers, and one person is in view -> "someone I don't know". In between, or under 3 faces ->
+  "(probably)" stays. Nobody but the prior's person is ever named this way. The reading is in `who.face`.
+  `who` is about the whole visit (its head count is the most people the visit ever held). While the visit is open,
+  `who.now` is the same reading over the last 10 minutes only: chat reads that and nothing else
+  (`orion/vision/room_visit.py`). There "fits" also needs the newest 2 minutes to look like her, so a chair she left does
+  not keep her name, and a verdict is held over a small dip for at most 5 minutes. A name Juniper gave counts there only
+  until somebody else is seen in that chair. `who.face_changes` keeps each change of that verdict.
+  `who.now.face.held` marks a "fits" that is only held. `who.face_misfit_seen`: at some minute the newest faces were
+  clearly not hers, so the whole visit (and the closed row) says "(probably)", whatever its average.
+  Bars and how sure they are: `evals/run_visit_face_eval.py` (read-only, counts only; `--rooms` replays the last 30 days at the room cameras).
+  Known limit: a lone stranger whose face is not seen well still reads "Juniper (probably)".
 - **timeline**: the stream's `camera_caption` rows (frame time from `frame_ts:`), opener "The person in the image
   is" removed, consecutive repeats folded (`last_at` = the last one). Council `visual_observation` rows are not activity.
 - **label**: "Juniper (probably) in the office: <activities>", at most 300 characters (the Temporal Self arc

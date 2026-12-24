@@ -1345,6 +1345,16 @@ def _finding_bet_section(*, run_id: str, readable_tables: Sequence[str] = ()) ->
         "If the finding predicts nothing you could check, say so instead: "
         'SET t.no_bet = "why there is nothing to bet on". That is allowed and stored.',
         "",
+        "You may also say which belief the bet tests. If a miss would make you look at that "
+        "belief again, name it on the same node, one id or two, each written in full:",
+        "",
+        '    SET t.bet_prior_ids = ["<prior_id>"]',
+        "",
+        "If the bet misses at a stated chance above 50%, a later run may find that belief near the "
+        "top of its list, with the facts of the miss beside it. What it means is yours to decide; "
+        "nothing changes the belief. A belief's line also counts the bets that named it, held and "
+        "missed. Leaving this out is fine, and the bet stands either way.",
+        "",
         "How it is graded. At the deadline, code runs your query once, read-only, as the "
         "role Orion reads with, with a short timeout. No model grades it. Use single quotes "
         "inside the query; no semicolons, no comments, no writes. The bet is VOID when the "
@@ -1380,7 +1390,8 @@ def _prior_finding_bets_section(prior_finding_bets: Sequence = ()) -> list[str]:
     """Settled finding bets near this run (orion-hub scripts/curiosity_finding_bets.py): the continued run's
     own bet and bets of runs whose finding sat nearest the same earlier writing (curiosity_finding_register
     .nearest_ref), else the most recent ones. Each line: the query, the expected value, and what the world said.
-    The earlier stated chance is not shown: it would anchor the new bet's chance (Orion review pt 10)."""
+    The earlier stated chance is not shown: it would anchor the new bet's chance (Orion review pt 10). The one exception
+    is a lost bet shown beside its own belief (orion/curiosity/returned_bets.py), where Orion asked for the chance."""
     bets = list(prior_finding_bets or ())
     if not bets:
         return []
@@ -1626,8 +1637,8 @@ def build_kickoff_prompt(
     (`self_inquiry.OpenLivedQuestion`), already bounded by the caller. Shown on
     a writable graph only, with the `:LivedAnswer` MERGE that revises each.
 
-    ``corrections`` (orion.orion_day.corrections.OfferedCorrection): letter claims Juniper and
-    Orion agreed were wrong, with the priors they rested on. Shown on a writable graph only
+    ``corrections`` (orion.orion_day.corrections.OfferedCorrection): letter claims
+    recorded as wrong (each says whether Juniper agreed or Orion recorded it alone), with the priors they rested on. Shown on a writable graph only
     (the caller claims them only then): the section asks Orion to re-test those priors.
 
     THREE STATES, NOT TWO, and conflating the last two is a real bug this

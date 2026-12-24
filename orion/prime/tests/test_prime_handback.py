@@ -440,17 +440,20 @@ def _dead_promise(cid, corr, *, who="curiosity", evidence_h=1.0):
 
 @pytest.mark.parametrize("who", [*hb.WHO_WORDS, "some_new_kind", None])
 @pytest.mark.parametrize("typed", [True, False])
-def test_never_carried_reads_who_exactly_like_the_take_on(who, typed):
+def test_not_to_juniper_reads_who_exactly_like_the_take_on(who, typed):
     # Orion's review, PR #4770 Q8: the slot rule and the take-on must agree for every kind of turn, an unknown kind,
     # no kind, and a concern saved before turn_who (its kind is read from the text).
     from orion.prime.intention_sources import turn_promise
-    from orion.prime.state import promise_never_carried
+    from orion.prime.state import promise_not_to_juniper
     words = hb.WHO_WORDS.get(who or "", "")
     text = f"{hb.PROMISE_CONCERN_LEAD}{words} (1 promise)" if words else "a promise (no kind in its text)"
     c = PrimeConcernV1(concern_id="aaaaaaaaaaaaaaaa", text=text, event_ref="turn:x", opened_at=T0, last_evidence_at=T0,
                        turn_who=who if typed else None)
-    assert promise_never_carried(c) == (turn_promise.take_on_refusal(c) is not None)
-    assert not promise_never_carried(c.model_copy(update={"event_ref": "project:p"}))
+    assert promise_not_to_juniper(c) == (hb.concern_turn_who(c) not in (turn_promise.THREAD_WHO, None))
+    # Since 2026-12-23 yielding a slot is not the same as "cannot be taken on".
+    assert (turn_promise.take_on_refusal(c) is None) == (who in (turn_promise.THREAD_WHO, *turn_promise.LETTER_WHO, None)
+                                                         or (not typed and who == "some_new_kind"))
+    assert not promise_not_to_juniper(c.model_copy(update={"event_ref": "project:p"}))
 
 
 def test_the_carried_kind_is_the_take_on_adapters_thread_kind():
@@ -491,7 +494,7 @@ def test_live_12_08_the_chat_promise_takes_a_dead_promises_slot_in_the_hand_back
     # may still keep it (Orion's review, PR #4770 Q1).
     assert "3859e80b792dd7af" not in ids and [w.concern_id for w in state.waiting] == ["3859e80b792dd7af"]
     assert not state.concern_record
-    assert any("took the slot of a promise Hub can never carry (3859e80b792dd7af" in c.text and "not closed" in c.text
+    assert any("took the slot of a promise I made outside a chat with Juniper (3859e80b792dd7af" in c.text and "not closed" in c.text
                for c in state.pending_changes)
 
 
@@ -597,7 +600,7 @@ def test_a_chat_promise_saved_before_the_turn_who_field_still_moves_and_goes_fir
     assert rep.moved == [("3859e80b792dd7af", "dddddddddddddddd")] and not rep.displaced
 
 
-# --- issue #4777: a promise Hub can never carry never pushes out Orion's live project ---------------------------------
+# --- issue #4777: a promise I made outside a chat with Juniper never pushes out Orion's live project ---------------------------------
 
 
 def _project(cid="4ae6ca29d94aff9c", *, evidence_h=10.0):

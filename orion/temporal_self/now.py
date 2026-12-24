@@ -309,7 +309,7 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "hub_browse": lambda p: (f"Hub browse ({p['path']})" if p.get("path") else "Hub browse"),
     "chore": lambda p: (f"{p.get('verdict') or 'chore'} issue #{p.get('issue')}"
                         if p.get("issue") is not None else "a chore"),
-    "letter_chore": lambda p: f"{p.get('verdict') or 'moment'} of a fix from the daily letter of {p.get('day') or 'an unknown day'}",
+    "letter_chore": lambda p: f"{str(p.get('verdict') or 'moment').replace('_', ' ')} of a fix from the daily letter of {p.get('day') or 'an unknown day'}",
     "memory_episode": lambda p: f"memory episode ({p.get('purpose') or 'no purpose'})",
     "consolidation_window_close": lambda p: f"memory window closed ({p.get('close_reason')})",
     "chat_turn": lambda p: f"chat turn by {p.get('speaker') or 'unknown'}" + _attach_words(p) + _shown_words(p),
@@ -351,7 +351,9 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
 # winner test 2026-12-c closes and issue #5625 settles provisional Feeling constants). Imported by
 # services/orion-durable-runs/app/main.py and checked in lockstep with catchup.EXCLUDED_KINDS,
 # orion-explorer's SKIP_KINDS, and config/integration/organs.yaml by tests/test_feeling_shadow_isolation.py.
-SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
+# integration_measure (issue #3296): shadow-only while the test in config/attention_win_test.json is open, so the weekly row cannot
+# move Prime's turns inside the test. Its own lockstep test: tests/test_integration_measure_shadow.py.
+SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition", "integration_measure"})
 
 _FEELING_ALLOWED_KINDS = frozenset({"onset", "escalation", "valence_up", "valence_shift", "stagnation", "recovered"})
 _FEELING_BANNED_REGION_WORDS = frozenset({"settled", "energized", "low_energy", "tense", "neutral"})

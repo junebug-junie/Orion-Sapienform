@@ -100,7 +100,7 @@ def test_record_correction_uses_its_channel_with_binding_and_clean_args():
     assert envelope.kind == REQUEST_KIND and reply_channel == f"{RESULT_PREFIX}{envelope.correlation_id}"
     request = IntrospectRequestV1.model_validate(envelope.payload)
     assert request.binding == BINDING
-    assert request.args == {**VALID, "ref": "2026-10-09 ¶3"}
+    assert request.args == {**VALID, "ref": "2026-10-09 ¶3", "agreed_with_juniper": False}
 
 
 def test_bad_args_never_reach_the_bus():
@@ -128,7 +128,7 @@ def test_description_is_honest_that_it_changes_no_belief():
     spec = next(s for s in tools.tool_specs() if s.name == "record_correction")
     text = spec.description
     for phrase in ("edits nothing", "not any belief", "re-test", "must name a part that exists",
-                   "every one must exist", "Only from a conversation with Juniper", "correction_id"):
+                   "every one must exist", "stored as recorded by you alone", "correction_id"):
         assert phrase in text, phrase
 
 

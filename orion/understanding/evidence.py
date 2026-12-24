@@ -96,6 +96,7 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     "letter_chore",
     "dream_hypothesis",  # blind experiment join key: never cited
     "feeling_transition",  # shadow-only until Feeling Patch 2 (issue #5637)
+    "integration_measure",  # shadow-only, and a number nothing may use (issue #3296)
     "reverie_chain", "expectation_verdict",  # retired
 })
 

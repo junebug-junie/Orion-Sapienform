@@ -355,3 +355,38 @@ def test_torch_false_counts_even_when_nvidia_smi_is_missing(monkeypatch):
 
     monkeypatch.setattr(module, "gpu_opens_in_a_new_process", _no_tool)
     assert module._gpu_usable() is False
+
+
+def test_startup_loads_both_models_without_waiting_for_them(monkeypatch):
+    """The voice used to load on the first request: 100 s of one reply on 2026-12-23."""
+    module, _ = _load_main_module(monkeypatch, cuda_available=True)
+    module.settings.tts_use_gpu = False
+    bus_cls, _bus = _fake_bus_cls()
+    monkeypatch.setattr(module, "OrionBusAsync", bus_cls)
+    loaded = []
+    hold = asyncio.Event()
+
+    async def _hang(*a, **k):
+        await asyncio.sleep(3600)
+
+    async def _stt():
+        await hold.wait()
+        loaded.append("stt")
+
+    async def _tts():
+        loaded.append("tts")
+
+    monkeypatch.setattr(module, "listener_worker", _hang)
+    monkeypatch.setattr(module, "stt_listener_worker", _hang)
+    monkeypatch.setattr(module, "warm_stt", _stt)
+    monkeypatch.setattr(module, "warm_tts", _tts)
+
+    async def _run():
+        await asyncio.wait_for(module.startup(), timeout=5)
+        assert loaded == []
+        hold.set()
+        await asyncio.wait_for(module.warm_task, timeout=5)
+        await module.shutdown()
+
+    asyncio.run(_run())
+    assert loaded == ["stt", "tts"]

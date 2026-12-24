@@ -550,4 +550,6 @@ def test_the_chronicle_selects_experiment_results_by_the_shared_list():
     (q,) = [x for x in QUERIES if x.kind == "experiment_result"]
     listed = q.sql.split("details->>'estimator' IN (")[1].split(")")[0]
     assert tuple(x.strip(" '") for x in listed.split(",")) == EXPERIMENT_RESULT_ESTIMATORS
+    # The lost-bets answer is a count, not an experiment: read by its own name under its own claim_kind.
+    assert "claim_kind = 'observational_effect' AND details->>'estimator' = 'returned_bets_answer'" in q.sql
     assert "%(lo)s" in q.sql and "%(hi)s" in q.sql

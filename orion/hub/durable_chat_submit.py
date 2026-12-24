@@ -115,6 +115,8 @@ async def submit_durable_chat_turn(
 
     ``deadline_at`` ends the run even if it never gets a GPU. Take it from the message's own time, never from
     the clock at submit: a re-submit is the same run, and the first submission's deadline stays.
+    ``brief.sent_at`` is the time the message came off the socket (``LaneMessage.received_at``), for the same reason:
+    a re-submit with another value is not the same request and is refused as a conflict (issue #5805).
 
     ``live_may_answer`` in the result is the only permission to fall back to live chat (issue #5683). It is True
     when this call sent nothing, or when nobody confirmed the run and no turn of it had begun (it is refused from

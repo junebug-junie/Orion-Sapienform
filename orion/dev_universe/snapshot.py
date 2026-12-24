@@ -56,7 +56,8 @@ SCHEMA = "orion.dev_universe.snapshot.v1"  # v1: repo counts moved out of prime 
 # and when a SessionRecord field is renamed, because the cache stores records by field
 # name (6: cost_usd became cost_estimate_usd).
 # 7: custom-title and ai-title records are read; Cursor transcripts join the cache.
-PARSER_VERSION = 7
+# 8: pr_touched and last_work_at.
+PARSER_VERSION = 8
 DEFAULT_PROJECTS_ROOT = Path.home() / ".claude" / "projects"
 DEFAULT_PROJECT_GLOB = "*Orion-Sapienform*"
 DEFAULT_STATE_DIR = Path.home() / ".orion" / "dev-universe"
@@ -107,6 +108,15 @@ class SessionRecord:
     worktree_roots: dict[str, str] = field(default_factory=dict)
     files: list[str] = field(default_factory=list)
     prs: list[int] = field(default_factory=list)
+    # PR number (as text, for JSON) -> when this session last linked it, Claude Code's own rewrites left out.
+    pr_touched: dict[str, str] = field(default_factory=dict)
+    # Hour ("2026-12-24T03") -> [link rows counted as a touch, link rows skipped as Claude Code's own copy].
+    # Copies are about nine in ten; if a new Claude Code version writes them elsewhere, the first number jumps
+    # in the newest hours (control/server.py links_ok).
+    pr_link_hours: dict[str, list[int]] = field(default_factory=dict)
+    # The last assistant message a model wrote. Idle compaction, about 55 minutes after real work, does not move
+    # this: its rows are of type system and user. It does move last_at, which counts every row.
+    last_work_at: str | None = None
     issues_filed: list[int] = field(default_factory=list)
     specs: list[str] = field(default_factory=list)
     derived_from: list[dict[str, str]] = field(default_factory=list)
@@ -220,6 +230,11 @@ class WorkEvidence:
                 rec.worktree_roots[rec.workstream] = wt[2]
 
 
+# Claude Code writes a session's current PR link again with its other facts, at almost every turn and at
+# compaction. That copy comes right after one of these rows. A link anywhere else is a real touch.
+_LINK_REWRITE_AFTER = frozenset({"atis-latch", "derived-from"})
+
+
 def parse_session_file(path: Path) -> SessionRecord:
     """One pass over one transcript. Never raises on content; counts bad lines."""
     rec = SessionRecord(id=path.stem, transcript_path=str(path))
@@ -230,6 +245,7 @@ def parse_session_file(path: Path) -> SessionRecord:
     pending_issue_evals: set[str] = set()
 
     prs: dict[int, None] = {}
+    kind = ""
     issues: dict[int, None] = {}
     with path.open("r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -238,6 +254,7 @@ def parse_session_file(path: Path) -> SessionRecord:
                 continue
             # The two big blob records carry no facts this snapshot uses.
             if line.startswith('{"type":"api-request') or line.startswith('{"type": "api-request'):
+                kind = "api-request"
                 continue
             try:
                 obj = json.loads(line)
@@ -247,7 +264,7 @@ def parse_session_file(path: Path) -> SessionRecord:
             if not isinstance(obj, dict):
                 rec.bad_lines += 1
                 continue
-            kind = obj.get("type")
+            before, kind = kind, obj.get("type")
             ts = obj.get("timestamp")
             if isinstance(ts, str):
                 rec.first_at = ts if rec.first_at is None or ts < rec.first_at else rec.first_at
@@ -267,6 +284,13 @@ def parse_session_file(path: Path) -> SessionRecord:
                     continue
                 try:
                     prs[int(obj.get("prNumber"))] = None
+                    if not isinstance(ts, str):
+                        continue
+                    copy = before in _LINK_REWRITE_AFTER
+                    rec.pr_link_hours.setdefault(ts[:13], [0, 0])[copy] += 1
+                    if not copy:
+                        n = str(int(obj["prNumber"]))
+                        rec.pr_touched[n] = max(rec.pr_touched.get(n, ""), ts)
                 except (TypeError, ValueError):
                     pass
             elif kind == "custom-title":
@@ -328,6 +352,8 @@ def parse_session_file(path: Path) -> SessionRecord:
                                         issues[int(n)] = None
             elif kind == "assistant":
                 msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+                if isinstance(ts, str) and msg.get("model") != "<synthetic>":  # a usage-limit notice is not work
+                    rec.last_work_at = max(rec.last_work_at or "", ts)
                 if isinstance(msg.get("model"), str) and not msg["model"].startswith("<"):
                     rec.model = msg["model"]
                 content = msg.get("content")

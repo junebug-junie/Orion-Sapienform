@@ -1,12 +1,13 @@
 """Hub's introspect responder for the `record_correction` tool.
 
-In a conversation about an Orion's Day letter, Orion and Juniper establish that a claim was
-wrong; Orion records the correction. This responder checks it and writes one
+A claim in an Orion's Day letter turns out wrong, in a conversation with Juniper or by Orion's
+own check; Orion records the correction. This responder checks it and writes one
 ``orion_day_correction`` row -- the only write anywhere in the letter-reread design
 (docs/superpowers/specs/2026-10-11-orion-day-letter-reread-design.md, section 4).
 
 Before anything is written:
-* the request is a chat turn (a correction is agreed with Juniper, not made up in a run);
+* it is stored as agreed with Juniper only if Orion says she agreed AND the running turn is a chat
+  message she wrote; anything else is stored as recorded by Orion alone;
 * ``ref`` names a numbered note paragraph or carry item of a stored letter, found with the
   same splitters the email and the `orion_day` tool number with (letter_parts.py);
 * every ``prior_id`` exists in Orion's own graph, read with ``GRAPH.RO_QUERY``
@@ -28,14 +29,19 @@ from datetime import date, datetime, timezone
 from typing import Any, Callable
 
 from orion.core.bus.bus_schemas import BaseEnvelope
+from orion.hub import turn_pictures
 from orion.introspect.redact import safe_exception_detail
 from orion.introspect.transport import RECORD_CORRECTION_REQUEST_CHANNEL, REQUEST_KIND, RESULT_KIND, RESULT_PREFIX
 from orion.orion_day.budget import material_ref_records
 from orion.orion_day.corrections import (
+    AGREE_CORRECTION_SQL,
     INSERT_CORRECTION_SQL,
     MIGRATION,
+    SELECT_CORRECTION_SQL,
     correction_id_for,
     evidence_records,
+    json_list,
+    merge_agreed,
     TRUNCATED,
     read_named_priors_or_reason,
 )
@@ -116,11 +122,15 @@ class OrionDayCorrectionListener:
 
     async def record(self, request: IntrospectRequestV1, args: RecordCorrectionArguments, now: datetime) -> IntrospectResultV1:
         binding = request.binding
-        if binding.invocation_context != "unified_chat":
-            raise RefusedError(
-                "a correction is recorded from a conversation with Juniper; this is a "
-                f"{binding.invocation_context} turn"
-            )
+        in_chat = binding.invocation_context == "unified_chat"
+        turn = turn_pictures.running(binding.parent_trace_id) if in_chat else None
+        agreed = args.agreed_with_juniper and turn is not None and turn.from_juniper
+        if args.agreed_with_juniper:
+            # Orion says she agreed. Why that was or was not stored: a missing turn entry is a Hub gap, not a guest.
+            why = ("not_a_chat_turn" if not in_chat else "no_running_turn_entry" if turn is None
+                   else "she_wrote_the_message" if turn.from_juniper else "someone_else_wrote_the_message")
+            logger.log(logging.WARNING if why == "no_running_turn_entry" else logging.INFO,
+                       "orion_day_correction_agreement trace=%s stored=%s reason=%s", binding.parent_trace_id, agreed, why)
         parsed = parse_ref(args.ref)
         if parsed is None:  # the contract's pattern already holds; kept for a hand-built request
             raise RefusedError(f"ref {args.ref!r} is not a letter part id like '2026-10-09 ¶3' or '2026-10-09 carry 5'")
@@ -156,14 +166,36 @@ class OrionDayCorrectionListener:
                     f"unknown prior_id {', '.join(missing[:5])}: no :Prior with that id in your graph (not found)"
                 )
 
-        chat_corr = binding.parent_trace_id or None
+        # The chat in which Juniper agreed. NULL: Orion recorded it alone, and every reader says so.
+        chat_corr = binding.parent_trace_id if agreed else None
         correction_id = correction_id_for(args.ref, args.claim, args.correction, chat_corr)
         evidence = evidence_records(args.evidence, material_ref_records(letter.material))
+        if not agreed:
+            # The letter, the email and the reread tool read evidence, so the origin travels with the row.
+            where = (f"chat turn {binding.parent_trace_id}" if in_chat
+                     else f"{binding.invocation_context} run {binding.parent_run_id}")
+            evidence.append({
+                "text": f"recorded by Orion alone in {where}; Juniper has not agreed to it",
+                "in_letter_records": False,
+                "recorded_alone": True,
+            })
         async with pool.acquire() as conn:
-            inserted = await conn.fetchval(
-                INSERT_CORRECTION_SQL, correction_id, letter.letter_date, args.ref, args.claim,
-                args.correction, json.dumps(evidence), list(args.prior_ids), chat_corr,
-            )
+            alone_id = correction_id_for(args.ref, args.claim, args.correction, None)
+            alone = await conn.fetchrow(SELECT_CORRECTION_SQL, alone_id) if agreed else None
+            if alone is not None:
+                correction_id, inserted = alone_id, None
+                merged, priors = merge_agreed(alone, evidence, args.prior_ids)
+                # Matches nothing when she had already agreed to it (a retried call).
+                await conn.fetchval(AGREE_CORRECTION_SQL, alone_id, chat_corr, json.dumps(merged), priors)
+            else:
+                inserted = await conn.fetchval(
+                    INSERT_CORRECTION_SQL, correction_id, letter.letter_date, args.ref, args.claim,
+                    args.correction, json.dumps(evidence), list(args.prior_ids), chat_corr,
+                )
+            # The reply says what is stored, which an earlier call with the same words may have decided.
+            stored = await conn.fetchrow(SELECT_CORRECTION_SQL, correction_id)
+        prior_ids = list(stored["prior_ids"] or ())
+        shown_to = stored["offered_run_id"]
         item = IntrospectItemV1(
             id=str(correction_id),
             occurred_at=now,
@@ -178,14 +210,19 @@ class OrionDayCorrectionListener:
                 # Whether the claim's words appear in that part (whitespace and case aside).
                 # False: a paraphrase, so the stored claim is not the letter's own wording.
                 "claim_quoted": _squash(args.claim) in _squash(part.text),
-                "evidence": evidence,
-                "prior_ids": list(args.prior_ids),
-                "chat_correlation_id": chat_corr,
+                "evidence": json_list(stored["evidence"]),
+                "prior_ids": prior_ids,
+                "chat_correlation_id": stored["chat_correlation_id"],
+                "recorded_alone": stored["chat_correlation_id"] is None,
+                **({"agreement_not_stored": "Hub has no record of this turn running, so it could not check who wrote it"
+                    if in_chat and turn is None else "this turn is not a chat message from Juniper"}
+                   if args.agreed_with_juniper and not agreed else {}),
                 "already_recorded": inserted is None,
                 "what_happens_next": (
+                    f"nothing: curiosity run {shown_to} was already shown this" if shown_to else
                     "nothing changes now; a later curiosity run is shown this once and asked to "
                     "re-test the named priors, and whether it did is recorded on this correction"
-                    if args.prior_ids
+                    if prior_ids
                     else "nothing changes now; a later curiosity run and the next letter see it as context"
                 ),
             },

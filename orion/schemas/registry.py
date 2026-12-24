@@ -141,6 +141,7 @@ from orion.schemas.understanding import (
     UNDERSTANDING_MISS_KIND,
     UNDERSTANDING_VERSION_KIND,
     UnderstandingMissV1,
+    UnderstandingRunBriefV1,
     UnderstandingVersionV1,
 )
 from orion.schemas.rest_mode import RestModeStateV1
@@ -627,6 +628,10 @@ from orion.schemas.vision import (
     VisionCropObservationV1,
     PerceptExpectationV1,
     VisionUnresolvedV1,
+    VisionSavedPicturesDeleteV1,
+    VisionSavedPicturesDeleteResultV1,
+    VisionPictureFilesDeleteV1,
+    VisionPictureFilesDeleteResultV1,
     VisionCouncilRequestPayload,
     VisionCouncilResultPayload,
     VisionEdgeActivityPayload,
@@ -935,6 +940,7 @@ from orion.schemas.pr_field_note_run import PrFieldNoteBriefV1
 from orion.schemas.pr_review_brief_run import PrReviewBriefRunBriefV1
 from orion.schemas.reminiscence_run import ReminiscenceRunBriefV1
 from orion.schemas.dream_day import DreamDayAnswerV1, DreamDayBriefV1, DreamDayV1
+from orion.schemas.integration_measure import IntegrationMeasureRunBriefV1, IntegrationMeasureV1
 from orion.schemas.reverie_visual_run import ReverieVisualStepRequestV1, ReverieVisualStepResultV1
 from orion.schemas.orion_day import (
     MissedLetterV1, OrionDayLetterOrderResultV1, OrionDayLetterOrderV1, OrionDayLetterStatusV1,
@@ -1149,6 +1155,10 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "VisionCropObservationV1": VisionCropObservationV1,
     "PerceptExpectationV1": PerceptExpectationV1,
     "VisionUnresolvedV1": VisionUnresolvedV1,
+    "VisionSavedPicturesDeleteV1": VisionSavedPicturesDeleteV1,
+    "VisionSavedPicturesDeleteResultV1": VisionSavedPicturesDeleteResultV1,
+    "VisionPictureFilesDeleteV1": VisionPictureFilesDeleteV1,
+    "VisionPictureFilesDeleteResultV1": VisionPictureFilesDeleteResultV1,
     "OrionAskV1": OrionAskV1,
     "PersonRefV1": PersonRefV1,
     "PersonMentionV1": PersonMentionV1,
@@ -1220,6 +1230,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "DreamDayBriefV1": DreamDayBriefV1,
     "DreamDayAnswerV1": DreamDayAnswerV1,
     "DreamDayV1": DreamDayV1,
+    # The weekly integration measure (issue #3296): the run brief nested in DurableRunRequestV1, and its row.
+    "IntegrationMeasureRunBriefV1": IntegrationMeasureRunBriefV1,
+    "IntegrationMeasureV1": IntegrationMeasureV1,
     "DurableRunReceiptV1": DurableRunReceiptV1,
     "CompactorDigestRunBriefV1": CompactorDigestRunBriefV1,
     "CompactorDigestResultV1": CompactorDigestResultV1,
@@ -1795,6 +1808,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Understanding Step 1a (2026-12-22): shadow standing picture. Stored by orion-durable-runs, no bus channel.
     "UnderstandingVersionV1": UnderstandingVersionV1,
     "UnderstandingMissV1": UnderstandingMissV1,
+    "UnderstandingRunBriefV1": UnderstandingRunBriefV1,
     # Rest mode (2026-12-15): Redis orion:mesh:rest_mode only, read by every alarm; no bus channel.
     "RestModeStateV1": RestModeStateV1,
     # Prime's presence (issue #5156): the event goes on orion:prime:presence; the value and the switch are Redis only.
@@ -2137,6 +2151,22 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "VisionUnresolvedV1": SchemaRegistration(
         model=VisionUnresolvedV1,
         kind="vision.unresolved.v1",
+    ),
+    "VisionSavedPicturesDeleteV1": SchemaRegistration(
+        model=VisionSavedPicturesDeleteV1,
+        kind="vision.saved_pictures.delete.v1",
+    ),
+    "VisionSavedPicturesDeleteResultV1": SchemaRegistration(
+        model=VisionSavedPicturesDeleteResultV1,
+        kind="vision.saved_pictures.delete.result.v1",
+    ),
+    "VisionPictureFilesDeleteV1": SchemaRegistration(
+        model=VisionPictureFilesDeleteV1,
+        kind="vision.picture_files.delete.v1",
+    ),
+    "VisionPictureFilesDeleteResultV1": SchemaRegistration(
+        model=VisionPictureFilesDeleteResultV1,
+        kind="vision.picture_files.delete.result.v1",
     ),
     "OrionAskV1": SchemaRegistration(model=OrionAskV1, kind="orion.ask.v1"),
     "OrionAskAnsweredV1": SchemaRegistration(model=OrionAskAnsweredV1, kind="orion.ask.answered.v1"),
@@ -2625,6 +2655,8 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "DreamDayBriefV1": SchemaRegistration(model=DreamDayBriefV1, kind="dream.day.brief.v1"),
     "DreamDayAnswerV1": SchemaRegistration(model=DreamDayAnswerV1, kind="dream.day.answer.v1"),
     "DreamDayV1": SchemaRegistration(model=DreamDayV1, kind="dream.day.v1"),
+    "IntegrationMeasureRunBriefV1": SchemaRegistration(model=IntegrationMeasureRunBriefV1, kind="integration.measure.brief.v1"),
+    "IntegrationMeasureV1": SchemaRegistration(model=IntegrationMeasureV1, kind="integration.measure.v1"),
     "DockerDoorCallV1": SchemaRegistration(model=DockerDoorCallV1, kind=DOCKER_DOOR_CALL_KIND),
     "DoorFaultV1": SchemaRegistration(model=DoorFaultV1, kind=DOOR_FAULT_KIND),
     "HostReachCensusV1": SchemaRegistration(model=HostReachCensusV1, kind=HOST_REACH_CENSUS_KIND),
@@ -2643,6 +2675,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     # Understanding Step 1a (2026-12-22): shadow standing picture. No bus channel.
     "UnderstandingVersionV1": SchemaRegistration(model=UnderstandingVersionV1, kind=UNDERSTANDING_VERSION_KIND),
     "UnderstandingMissV1": SchemaRegistration(model=UnderstandingMissV1, kind=UNDERSTANDING_MISS_KIND),
+    "UnderstandingRunBriefV1": SchemaRegistration(model=UnderstandingRunBriefV1, kind="mind.understanding.brief.v1"),
 }
 
 

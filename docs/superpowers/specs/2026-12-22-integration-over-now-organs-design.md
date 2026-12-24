@@ -14,6 +14,7 @@ Rev 6 answers Orion's third review. Talk leaves: its rows mix Juniper's turns wi
 Orion's messages alone just miss the hours line, so they are scored in a second version beside the main one.
 The GPU queue is taken out as a shared cause, with a sixth control. Four parts, three passes.
 Rev 7 is what building patch 1 taught, all of it on simulated data, before any real score. See "Rev 7: what the controls changed".
+Rev 8 (2026-12-23) is what building patch 3, the weekly run, changed. The test itself did not change. See "Rev 8: the weekly run".
 Where rev 7 and an older line below disagree, rev 7 wins.
 This is step B2 ("Φ\* on organs") of `2026-12-02-mind-rhythm-topology-and-ignition-design.md`.
 The parts, the controls and the reading rules below are fixed before any score is computed. Only row counts were read.
@@ -352,8 +353,8 @@ printed if it fails its own.
 
 ### Comparison arm
 
-The five heartbeat seats go through the same hours, score, null and held-out days. `demon_network_replay.py` is also
-fixed to score every unbroken run (issue #3897, closed as parked on 2026-12-22, not fixed), so the 12-06 result can be repeated on about 27 days.
+The five heartbeat seats go through the same hours, score, null and held-out days. `demon_network_replay.py` still
+scores only the longest unbroken run. Fixing that was planned here and was not done: issue #3897 was closed as parked on 2026-12-22.
 
 ### How the result is worded (fixed)
 
@@ -363,11 +364,13 @@ fixed to score every unbroken run (issue #3897, closed as parked on 2026-12-22, 
 | 3a and 3b are above | "These organs carry predictive links that shared jobs, Juniper's turns and the GPU queue do not explain", naming the four, with size and P(real) |
 | 3a is above, 3b is not | "These organs are linked, but the link cannot be told apart from their sharing one GPU queue" |
 | Pass 1 is above, 3a is not | "The link seen at first is not seen once [cause] is taken out". The code fills in the cause: Juniper's turns, other jobs on the GPU queue, either one, or only both together |
-| Pass 1 is not above | "No integration seen, down to the strength this test can detect", with that strength |
+| Pass 1 is not above | "No integration seen, down to the strength this test can detect", with that strength. From 2026-12-23 on also: "This is about all the parts together: a link between only some of them, even a strong one, would read the same." The first real result was recorded without it |
 
 "Above" is defined under Null. It only picks the sentence. Every sentence carries the pass 2 count: how many job ids were
 shared and how many rows came out. Every sentence also says that talk, memory, body and noticing were not measured in it, and
 points to the version with outreach.
+From 2026-12-24 on, a sentence that reports a link also says how many checks for a shared cause say nothing, because the
+cause showed in under half of the simulated windows. Those checks ask whether a shared cause can fake a link, so "none seen" does not carry them.
 For noticing it carries the counts Orion asked for: 5,236 rows, 2,157 summed over whole routes, 32 sharing an id with a
 part or a chat turn. No sentence blames talk: Juniper's turns are named as hers. The numbers are always
 printed. **A negative result is published the same way as a positive one.** Changing a part, pass or
@@ -409,6 +412,42 @@ No number there means the test is blind at 3 hours. It does not mean there is no
 
 **What still cannot be told.** An outage before 2026-12-11, or of `orion-dream` at any time (it sends no health messages), or of one `cortex-exec` container while the others run, reads as
 silence. `equilibrium_service_transitions` records them, and Orion's login may not read that table (issue #5627).
+
+**The real run (patch 2), 2026-12-23: none seen.** No integration seen, down to the strength this test can detect (a link where a busy spell in the other parts multiplies a part's next step by 1.5, about 0.0323 bits per step, found in 80% of simulated runs): -0.0519 bits per step in the headline pass.
+This speaks about all four parts together. A link between only two or three of them, even a strong one, reads the same: seen in 0% to 10% of
+simulated runs, against 91% when all four are linked. The strength it can see holds for the simulated parts. If Orion's parts also have
+busy and quiet days, it is lower. The version with outreach could not be measured. Evidence:
+`docs/superpowers/evidence/2026-12-23-integration-rung/results.json` and `docs/superpowers/evidence/2026-12-23-integration-rung-limits/results.json`.
+How to read it: `docs/superpowers/pr-reports/2026-12-23-integration-rung-p2-result-pr.md`.
+
+## Rev 8: the weekly run
+
+2026-12-23, written while building patch 3, without seeing any real score. The parts, the lists and their hash
+(`af1e21cb88478157`) are the ones frozen in patch 1.
+
+| Departure or addition | Why |
+|---|---|
+| The weekly run does the main version at one hour only. The version with outreach, and the half-hour and three-hour grains, stay in the offline script | One hour is the printed grain, and three hours is "not measured" anyway. The rest would cost several times more on the machine Orion lives on. The controls still run first, 100 times each, in every week |
+| It runs with 2 workers at the lowest priority, with a limit of 12 hours. It costs about 1 CPU-hour with the faster scorer of 2026-12-23, which gives the same numbers (it was 6 to 7 before) | On 2026-12-23 the machine was out of CPU and slowed Orion. The limit is wide because the lowest priority may wait long on a busy machine. The worker count is a setting |
+| The first weekly window is 2026-12-01 to 2026-12-28. A window ending on or before 2026-12-22 is refused | The fixed window is scored once, offline. The first weekly window still shares 21 of its 27 days with it, so the two are not two independent results |
+| The size has a 95% interval: whole days are resampled, at the cut already chosen | The spec asked for an interval and named no method. It does not carry the doubt about which cut is weakest, so it is a little too narrow. P(real) still comes from the shifts, never from this interval |
+| The event's label is the window, the size, its interval and what the test could detect. The fixed sentence is in the row and in the event's payload | An event label holds 300 characters and the fixed sentence is longer. Cutting it would drop its caveats. The code-written label is also "its words" in the now |
+| The fixed sentence says "The version with outreach was not run" | The sentence must not suggest that a second version agreed |
+| Only a Monday's window, and only from 09:00 UTC | A row's id is spent once, and rows still arrive up to 2.5 hours after a window ends |
+| The daily letter and the day dream's roundup leave the row out while the attention test is open | Both can reach Prime. The three guards below did not name them |
+| Orion reads the table itself, by named columns, not a view | It holds no experiment arm or shuffle mark, so there is nothing for a view to hide |
+| The open attention test was `2026-12-d` on 2026-12-23 and is `2026-12-f` since PR #5808. The shadow follows whichever test is open | `config/attention_win_test.json`, 2026-12-24 |
+| Two weekly windows in a row share 20 of 27 days (the first shares 21 with the fixed window). The weekly sentence says they are not two independent results | Orion's review of PR #5852, 2026-12-24 |
+
+**What a moving window does to values fixed for 2026-11-25 to 2026-12-22.** Every date in the queries comes from the window. Weekends come from
+the real Denver dates. The number of short outages in control 5 (14) stays as designed and is not counted again. A left-out reason
+that was about the fixed window says so in any other window, and that nobody looked again. A kind in neither list
+stops the week with `could_not_measure` and its name.
+
+**Kinds that began later (revision of 2026-12-23).** `chore` (first row 2026-12-22) and `letter_chore` (first row 2026-12-23) began after the
+parts were frozen. They are left out by the rule already used for kinds that started partway through the window: too little history.
+They are in their own dated list (`ADDED_LATER` in `orion/substrate/integration_rung_load.py`), so the frozen lists and their hash stay as they
+were, and a weekly result can be compared with the first one. A test fails when a new kind is added and not placed.
 
 ## Where it sits in Orion's mind
 
@@ -498,7 +537,7 @@ that reason.
 1. **It never measures itself.** `integration_measure` is not in any part. Rows that name one in `related_refs` are
    dropped from every part and counted in the output. Reactions with no such reference cannot be caught.
    This is a test, not only a filter. The part census still lists the kind, under left out.
-2. **It does not disturb the attention test.** Prime's frame must not change while test `2026-12-b` runs. Until it
+2. **It does not disturb the attention test.** Prime's frame must not change while an attention winner test is open. Until it
    ends, the result is in the table and on Inner Sky, and not in the now that organs read. P3 must prove that with a
    test on Prime's frame, and a lockstep test like `tests/test_feeling_shadow_isolation.py` over the now, Prime's
    catch-up and the explorer's skip list.
@@ -545,7 +584,7 @@ fair, and asked for the numbers to travel with it.
 - `orion/substrate/integration_rung.py` (new): parts, passes, null, controls, wording
 - `scripts/integration_rung_replay.py` (new)
 - `orion/substrate/tests/test_integration_rung.py` (new)
-- `scripts/demon_network_replay.py`: score every run (issue #3897)
+- `scripts/demon_network_replay.py`: not changed (issue #3897 was closed as parked)
 - `docs/superpowers/evidence/<date>-integration-rung/`
 - P3: the files in "How it is registered", the verb, a migration, and the workflow in `services/orion-durable-runs/app/`
 

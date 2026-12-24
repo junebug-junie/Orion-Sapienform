@@ -1519,6 +1519,17 @@ of Juniper-approved crystallizations and concept-induction judgements, what it
 has recently settled, and — if the previous run left one — the note that run
 wrote to itself.
 
+**A lost bet comes back to the belief it tested.** A run may name the one or two beliefs its finding bet tests
+(`t.bet_prior_ids`). Hub links an id only when it equals a live belief's id; otherwise the bet stands and
+`curiosity_finding_bet.prior_link_reason` says why. When such a bet misses at a stated chance above 50%, the belief
+may go on top of the list, in one of the two places article challenges leave empty, with a note of the facts:
+the query, expected, observed, the stated chance, and the belief's confidence before and after the run that placed the
+bet. The note never says what the miss means, and nothing here changes a belief. It goes when the belief is next tested,
+or 7 days after the grade. The first run that showed it is written on the bet's row (`returned_run_id`,
+`returned_at`, `returned_prior_ids`). Every miss gets one turn before any repeats; within that, the biggest surprise goes first. One still waiting after 7 days is counted as never shown. Every listed belief also shows how its bets went ("bets: 3 held, 1 missed"). Code:
+`orion/curiosity/returned_bets.py`, `select_priors`, `scripts/curiosity_finding_bets.py`. Log lines:
+`curiosity_lost_bets_returned`, `curiosity_belief_bets_unreadable`, `curiosity_lost_bets_mark_failed`.
+
 **What Orion can reach inside the turn.** Real credentials against real stores,
 named in the prompt as possible and never as required:
 
@@ -2684,6 +2695,18 @@ docker compose logs -f orion-whisper-tts | grep -E '\[STT\]|Sent STT result'
 ```
 
 Empty-transcript WebSocket errors include `audio_debug` with client and STT metadata. No JS unit harness — verify manually in the browser.
+
+**What she hears around Orion's voice** (`static/js/voice-cues.js`, TTS switch on):
+
+- A soft three-note pulse every 4 seconds from the moment she sends until the voice starts, and again if
+  the voice runs dry mid-reply. Never while Orion speaks or the mic is open.
+- Turning the TTS switch off stops the voice at once, also for replies still on their way.
+- A gentle chime about a second before the first word, and after any silence over 2.5 seconds.
+- A reply does not start until the page works out that the rest will be ready in time. On a slow host that is
+  one longer wait up front instead of a stop between every part.
+
+Hub sends `{"kind": "tts_pending"}` when speech is dispatched, `chunk_chars` (the length of each part) on
+every clip, and `{"kind": "tts_finished"}` when no more clips will come, also after a failure.
 
 ### Runtime activity marquee ("Running right now")
 
@@ -4262,11 +4285,11 @@ order and emails the result. Hub's old letter timer is retired.
   in the brief's `missed_letters` when it has no row and Prime did not list it. Orders for one
   day are serialized. Hub never submits a letter on its own. Kill switch: `HUB_ORION_DAY_ENABLED`.
 - **Intentions Prime takes on** (`scripts/intention_order.py`, choice-as-EFE Step -1, 2026-11-13): when Prime takes
-  a concern on (here: a promise Orion made in chat), it calls two routes. `POST /api/intention/run`
+  a concern on (here: a promise Orion made in a chat with Juniper), it calls two routes. `POST /api/intention/run`
   (`IntentionOrderV1`): the promise adapter (`orion/prime/intention_sources/turn_promise.py`) reads the exact quote
   (`harness_turn_trace`) and the one exchange (`chat_history_log`); Hub submits ONE `intention.carry` durable run with
   the promise's horizon (promise + 72 h) as its admission deadline (`HUB_CURIOSITY_DURABLE_RUNS_URL`). Answers:
-  `submitted`, `exists`, `refused` (no adapter, the adapter refused, no room before the horizon, a 4xx),
+  `submitted`, `exists`, `refused` (the adapter refused, no room before the horizon, a 4xx),
   `unavailable` (transient, incl. a 422 from an older durable-runs). `POST /api/intention/deliver`
   (`IntentionDeliverV1`): one live send into the ORIGINATING thread through outreach (`offer_message(session_id=)`,
   door `intention`, every gate on: quiet hours, the shared daily cap, recent chat, strain, the economy). Held for a
@@ -4283,6 +4306,17 @@ order and emails the result. Hub's old letter timer is retired.
   run's deadline is 24 h from the order, and a re-sent order keeps the first one. There is no chat message and no wait for
   the letter; orion-durable-runs puts the reply in the next daily letter's turn. Before deploying Hub, apply
   `manual_migration_orion_letter_input_v1.sql`, then `scripts/sql/2026-12-22_grant_services_attention_win_carry.sql`.
+- **Any other concern, and a promise made outside a chat with Juniper** (route `next_letter`, 2026-12-23): a concern no
+  adapter claims goes through `orion/prime/intention_sources/own_choice.py`. Hub reads nothing for it: the words come on the
+  order (`concern_text`), and an order without them is refused. For a promise, `turn_promise.py` reads which kind of turn made
+  it from the turn's first `cockpit_turn_sighting` row and its reply from `harness_turn_trace`. Both are delivered as above.
+  Every accepted take-on, on any route, passes `IntentionDesk._accepted` once (log `intention_submitted`). No new grant:
+  `orion_hub` already reads both tables.
+- **An order sent again** (every source, 2026-12-23): Hub asks orion-durable-runs for the run before an adapter may refuse. When
+  it exists the answer is `exists` with the run's own route and first deadline (`GET /runs/<id>`, `carry`), even if the source can
+  no longer be read. When orion-durable-runs is away the answer is `unavailable`, not a refusal. A run is never given a deadline
+  later than the order's `horizon_at`, and never started after its `start_by` (`unavailable`; Prime sends the order again when it
+  still wants it). That is what lets Prime take "no such run" as final after it cancelled one.
 - **The run** (orion-durable-runs) writes the letter as one unified turn (session
   `orion_day_letter`; Hub does not frame it as a curiosity run) and persists the row.
 - **Email** (`scripts/orion_day_mailer.py` decides when; `scripts/orion_day_email.py`,
@@ -4789,8 +4823,8 @@ on `orion:introspect:daydream_pictures:request`
 
 ### Introspect responder: `record_correction`
 
-**What it does.** When a conversation about an Orion's Day letter establishes
-that something Orion wrote was wrong, Orion records the correction with the
+**What it does.** When a conversation with Juniper, or Orion's own check on a
+chat or curiosity turn, establishes that something Orion wrote in an Orion's Day letter was wrong, Orion records the correction with the
 orion-introspect `record_correction` tool, and this responder saves it. It is
 the only write in the letter-reread design, and it changes no belief: Orion's
 priors live in their own graph (`orion_worldview`) and move only through
@@ -4806,7 +4840,6 @@ section 4.
   (`RecordCorrectionArguments`, `extra=forbid`).
 - **Checks before any write** (each failure is `ok=false` and nothing is
   written; the tool reports it as "not recorded"):
-  - the turn is a chat turn (`binding.invocation_context=unified_chat`);
   - the letter exists and has that numbered paragraph or carry item (same
     splitters as the email, `orion/orion_day/letter_parts.py`);
   - every prior id exists in `orion_worldview`, read with `GRAPH.RO_QUERY`
@@ -4816,8 +4849,15 @@ section 4.
   (`services/orion-sql-db/manual_migration_orion_day_correction_v1.sql`).
   `correction_id` is a uuid5 of (ref, claim, correction, chat correlation id),
   so a retried call returns the same id with `already_recorded=true` instead of
-  a second row. `chat_correlation_id` is the chat turn's correlation id
-  (`binding.parent_trace_id`). Each evidence item is stored with
+  a second row. The same words recorded alone in two runs are one row too, and it names
+  the first run. If Juniper agrees later to one recorded alone (same words), that row becomes
+  the agreed one and counts as new: the next letter reports it and one run is offered it again. Other words make a second row. `chat_correlation_id` is the chat turn's correlation id
+  (`binding.parent_trace_id`) when Juniper agreed in it: Orion sent
+  `agreed_with_juniper=true` and the running turn is a chat message she wrote
+  (`orion/hub/turn_pictures.py`). Otherwise it is NULL: Orion recorded it alone.
+  Such a row also gets an evidence item naming the turn or run, with
+  `recorded_alone: true`. Every reader says Juniper did not agree to it, and it cannot count as outside evidence for a changed
+  self-description (`orion/curiosity/self_now_cites.py`). Each evidence item is stored with
   `in_letter_records` = whether it names a record of that letter's day.
 - **Reply.** One `orion_day_correction` item, `record`, id = the
   `correction_id`; `extra` carries the ref, `claim_quoted` (whether the claim's
@@ -4838,7 +4878,7 @@ section 4.
   - The regular curiosity investigate line, on a readable graph, claims up to
     5 unoffered corrections, oldest first, once each (`TAKE ... FOR UPDATE SKIP
     LOCKED`; released if the run is cancelled before Orion saw the prompt) and
-    shows them as "CORRECTIONS FROM CONVERSATIONS WITH JUNIPER" with each named
+    shows them as "CORRECTIONS TO YOUR LETTERS" with each named
     prior's current confidence and times_tested. Kill switch:
     `HUB_CURIOSITY_ORION_DAY_CORRECTIONS_ENABLED` (default `true`).
   - When that run's turn ends, Hub stamps `priors_retested` (named priors the
@@ -4854,7 +4894,7 @@ section 4.
     `curiosity_correction_outcome run=<id> correction_id=<id> named=<n> retested=<ids> moved=<ids|unknown>`.
   - The next Orion's Day letter gathers the day's corrections into its
     material (`corrections`), cites them as `[correction:<id>]` in the
-    writer's digest, and the email shows a "Corrections from conversations"
+    writer's digest, and the email shows a "Corrections to these letters"
     section.
 
 ### Introspect responder: `queue_curiosity_focus`
@@ -5196,6 +5236,7 @@ A board of open GitHub issues, the card above People Orion knows (`#choresCard`,
 - `GET /api/chores`: the 100 most recently updated open issues in `HUB_SESSION_ROUNDUP_GITHUB_REPO` (GitHub's issue API, same token as the pull-request reader; pull requests are left out), plus the two saved orders. The order Prime would see puts Orion's whole ranked list first, not interleaved with Juniper's. `prime_chose` is the issue taken today, or null. `taken_today` is true when that Denver day is today. `not_running` says Prime is offered one open issue a day, a yes gets up to two hours then a draft pull request, and a block sends one email. Card columns come from `orion:chores:board:progress`. A review card with a stored pull request is checked on this read. GitHub `merged_at` moves it to Done and writes one chore row, verdict `done`. A miss, or no answer within 2 seconds, leaves it In review and the next read asks again. A pull request URL in another repo stays In review and is not asked. A closed issue still appears in Done. Prime reads this route every 15 minutes while intention take-on is on (`PRIME_INTENTION_TAKE_ON_ENABLED`) and waits up to 8 seconds, which is the other time a merge is noticed. A submitted chore order writes Orion's Redis string to that one issue. The page still cannot. If GitHub stops answering after the first page, the issues already read stay up and `issues_error` says the list is only part of it. A saved issue number that is not in this window stays stored and is named in `outside_window`. It is not shown as a card. The open modal asks again once a minute. A closed modal does not. If take-on is off and the modal is closed, a merge stays unwritten until one of those reads happens. There is no chore period loop.
 - `PUT /api/chores/order` `{"actor": "juniper", "issue_numbers": [int, ...]}`: replaces Juniper's Redis string `orion:chores:board:juniper` and returns `{saved, juniper_order, orion_order}`. It does not read GitHub again. Any other actor is 422. Orion's list is the separate string `orion:chores:board:orion`, read when something else has written it, never written by this route. A down bus still returns the issues and refuses the save (503).
 - `GET /api/chores/letter/status` and `POST /api/chores/letter/lived` `{"verb": "offered"|"refused"|"never_ran", "day", "concern_id", "seated"}`: one fix from a written daily letter (`scripts/letter_chore_desk.py`). Prime calls both; there is no card. State is the Redis string `orion:chores:letter:progress`; each moment is a `temporal_self_event` row of kind `letter_chore`. The run is started through Cortex (`scripts/cortex_kickoff.py`). At delivery Hub reads the turn's own command receipts (`harness_turn_trace`): "nothing to fix" counts only when every part of the letter (`dig day-letter <date> <part>`) came back whole. A reason is checked for private names before it is stored. No email.
+- **The live check of a merged letter fix** (`scripts/letter_verify_desk.py`, rules in `orion/chores/letter_verify.py`) uses the same two routes. `status` also sees the merge on GitHub (2 s at most, verdict `done`) and answers `"verify"`: the reference of the one check to offer, or null. `lived` takes `verify_offered`, `verify_refused` and `verify_ended`, with that `"ref"` in place of `day`. How a check stands is worked out from its `letter_chore` rows; the Redis card holds only what no row says. The reply goes to Juniper's chat first, and the verdict is stored after that: `verified_fixed` needs a dig or a query this turn ran with output, or a stored id it looked up that is newer than the containers that run the fix, never the check's own record or a letter. Only the id form is dated: for a query or another dig Hub checks that it ran as named, reads a table and gave output, and nothing more. In no form does Hub check that the record shows what the fix changed. Every touched service must run a build from after the pull that brought the merge (a new container is enough for a mounted file or a compose change); otherwise the yes is stored as `not_deployed`. `still_broken` ends it and opens no second pull request. `not_deployed` is offered again after six hours, then waits until the touched services run new images (`git`, `rebuild_affected_services.py --plan` and `docker inspect`, in one background task). An unclear end that came only from how the reply or its evidence was written (`SLIPS`) is offered once more after six hours, and the order says what was wrong; every other unclear end is final. There are five tries at most. The order tells Orion to leave a `:Prior` about the bug alone, because Hub judges the evidence after the reply. After 14 days with no yes it ends as `unverified_expired`. A confirmed fix queues one Curiosity focus that says how the evidence was checked; while another focus holds the slot it is asked again for 48 hours, then dropped (`letter_verify_curiosity_untold`; a dropped one has no `curiosity_focus_request` row for `letter_verify:<pull request>`). A row that ends unclear or never ran stores `payload_json.cause` (`CAUSES` in `orion/chores/letter_chore.py`); a `not_deployed` row has one only when Hub decided it against a yes. When a check that was announced ends with no answer, or its 14 days end, one line in the same chat says so. Limits: Hub sees only this machine's containers, so a yes for a service that neither runs here nor is in this machine's rebuild plan ends as `verify_unclear`. A change only to shared files (`orion/`, `config/`) that the rebuild plan places in no service ends a yes as `verify_unclear` (cause `no_known_service`); a script or a migration counts as running once it is pulled. A pull request that changes only comments in some service lists it, but the deploy does not rebuild it, so that fix reads as not deployed until something else does. Logs: `letter_verify_merged`, `letter_verify_settled`, `letter_verify_rearmed`, `letter_verify_deploy_unread`, `letter_verify_expired`, `letter_verify_curiosity`, `letter_verify_curiosity_slot_taken`, `letter_verify_end_notice`, `letter_verify_end_untold`. Tests: `tests/test_letter_verify_desk.py`, and `tests/test_letter_verify_pg.py` through the real table (needs `ORION_TEST_PG_URI`).
 - `POST /api/chores/lived` `{"verb": "offered"|"refused", "issue": int, "day": "YYYY-MM-DD", "concern_id": str, "seated": bool}`: Prime calls it, the page does not. It writes the chore row. `concern_id` and `seated` are optional, come with an offer, and are kept in the row's payload. `seated` false means the chore was on Prime's waiting list. Unknown fields are refused (422), so Hub is deployed before an `orion-mind` that sends a new one.
 
 Dragging is Juniper's order, and only inside Open. A drag or an arrow moves that Open card among the other Open cards. A card that has left Open keeps its place in the saved list. The drag names the issue on the drop (`dataTransfer.setData`), and the title link is not itself a drag source. When Orion has ranked, the board shows Orion's order in front and her drag is on "Show my order", so she cannot overwrite Orion's places by dragging the board Prime sees. Tests: `tests/test_chore_routes.py`, `tests/test_chore_board.py`, `tests/test_chore_now_read.py`.
@@ -5209,6 +5250,12 @@ One card per person (`#peopleCard`, under "Orion is asking"; `static/js/people.j
 - `POST /api/people/{id}/facts/{fact_id}/remove`: the fact stops counting (`removed_at`, never deleted).
 - `POST /api/people/{id}/same-as` `{into: <person_id>|null}` (2026-10-29): "Same person as..." on a card. Two names of one person (a first name and a full name, a nickname) become one: the name is kept as "Also called" on the person kept (`also_called` in `GET /api/people`), its facts move over, its open question closes (and one about the person kept whose category is now answered), and orion-sql-writer moves its camera links on its next tick. Anyone already joined to it follows. Each "Also called" line has Undo (`{into: null}`): the name is its own person again; facts that moved stay with the person kept. Her own (interlocutor) card is always the one kept. A fact typed on, or an answer arriving for, a joined name lands on the person kept. 422 `same_as_itself` / `into_is_merged` / `into_is_not_a_person` / `interlocutor_is_kept` / `animal_and_person` (an animal joins only another animal), 404 for an unknown person or Orion. Needs `manual_migration_person_merge_v1.sql` (`person.merged_into`).
 - `POST /api/people/{id}/status` `{status: not_a_person|active}`: for a name that is not one person (a delivery company, two people named together). Orion stops asking about it; its open question is dismissed.
+
+**Saved pictures, and deleting them (issue #5753).** Each person's card has "Saved pictures"; "Pictures of people without a name" at the top of the card lists everyone the cameras saved and nobody named, by camera (`static/js/saved-pictures.js`, `scripts/saved_pictures_routes.py`). Delete one picture, or everything of that person. A confirm step reads the count again (picture files and face vectors) and says it cannot be undone.
+
+- `GET /api/saved-pictures?scope=person|individual|unsorted&id=` (`unsorted`, id = a camera: old pictures of people that name nobody), `GET /api/saved-pictures/count?scope=crop|individual|person&id=`, `GET /api/saved-pictures/unnamed?camera=`. The next page starts after the last one shown (`after_at`, `after_id` from `next`), so deleting does not make it skip any. Picture routes send `Cache-Control: no-store`: a deleted picture must not stay in the browser.
+- `POST /api/saved-pictures/delete` `{scope, id}` (Hub's own page only: `X-Requested-With: orion-hub`). Hub cannot delete anything itself: it asks orion-sql-writer on `orion:vision:saved_pictures:delete`, which has orion-vision-host remove the files and then deletes the rows. `ok: true` only after both. 503 `saved_pictures_delete_not_running`, 504 `saved_pictures_delete_no_answer_yet` after `HUB_SAVED_PICTURES_DELETE_TIMEOUT_SEC` (it may still finish). What "deleted" covers: `services/orion-sql-writer/README.md`, "Deleting saved pictures".
+- Tests: `tests/test_saved_pictures_routes.py` (real Postgres), `tests/test_saved_pictures_browser_smoke.py` (Chromium, 360 px).
 
 An "Is this <name>?" card with several pictures (2026-10-23) puts Not sure / <name> / Not <name> under each picture and one Send; the answer carries `pictures: [{image_ref, verdict}]` for every picture (`same` = it is <name>). `answer` must be `yes` exactly when one picture is <name> (422 `answer_does_not_match_pictures`, `every_picture_needs_an_answer`, `no_names_on_is_this_cards`); all "not sure" is a dismissal.
 

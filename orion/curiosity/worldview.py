@@ -59,6 +59,7 @@ from datetime import datetime, timezone
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional, Sequence
 
+from orion.curiosity.returned_bets import BeliefBets
 from orion.curiosity.value import valid_confidence
 
 logger = logging.getLogger("orion.curiosity.worldview")
@@ -186,6 +187,11 @@ class Prior:
     # the offer log so the order experiment can tell the two apart.
     coverage: bool = False
     strain_note: str = ""
+    # Graded bets that named this belief ("3 held, 1 missed"), and the note of a lost one that brought it back
+    # with the run that placed it (orion/curiosity/returned_bets.py).
+    bets: str = ""
+    lost_bet_note: str = ""
+    lost_bet_run_id: str = ""
 
     @property
     def uncertainty(self) -> float:
@@ -238,6 +244,10 @@ class Prior:
         line += f"\n      prior_id: {self.prior_id}"
         if self.strain_note:
             line += "\n      " + self.strain_note
+        if self.lost_bet_note:
+            line += "\n      " + self.lost_bet_note
+        if self.bets:
+            line += f"\n      bets: {self.bets}"
         if self.formed_from:
             # `formed_from`, not "formed from": these labelled lines are now
             # load-bearing, and an earlier run scraped `prior_id: "curation
@@ -450,6 +460,7 @@ class WorldviewSnapshot:
     # read that could differ. Not part of equality or repr.
     prior_rows: tuple = field(default=(), repr=False, compare=False)
     strain_notes: dict = field(default_factory=dict, repr=False, compare=False)
+    belief_bets: BeliefBets = field(default_factory=BeliefBets, repr=False, compare=False)
 
     @property
     def is_unavailable(self) -> bool:
@@ -568,6 +579,10 @@ _CLOSED_WHERE = f"(p.status IN [{', '.join(repr(s) for s in CLOSED_STATUSES)}])"
 # `_as_float` in Python tolerates the same value. So: a bound high enough not
 # to bite, and loud when it is reached.
 LIVE_PRIORS_LIMIT = 2000
+
+# Every live id and no LIMIT: a bet's belief link is checked against this (finding_bet.read_bet), and a cut list
+# would call a real belief unknown.
+LIVE_PRIOR_IDS_CYPHER = f"MATCH (p:{LABEL_PRIOR}) WHERE {_LIVE_WHERE} RETURN DISTINCT p.prior_id AS prior_id"
 
 LIVE_PRIORS_CYPHER = (
     f"MATCH (p:{LABEL_PRIOR}) WHERE {_LIVE_WHERE} "
@@ -1180,6 +1195,7 @@ def select_priors(
     coverage_slots: int = 0,
     head_ids: Sequence[str] = (),
     strained: Optional[dict] = None,
+    bets: Optional[BeliefBets] = None,
 ) -> tuple[list[Prior], list[Prior], int]:
     """Split LIVE priors into (offered, stale, dropped_count).
 
@@ -1238,13 +1254,34 @@ def select_priors(
     # live AND closed reads together -- `read_snapshot` owns the census.
     priors, _ = collapse_duplicate_priors(priors)
 
+    bets = bets or BeliefBets()
+    priors = [replace(p, bets=bets.tally[p.prior_id]) if p.prior_id in bets.tally else p for p in priors]
+
     strain_picks = []
     for p in priors:
         note = (strained or {}).get(p.prior_id)
         if note and (_stamp_ms(p.last_tested_at) or 0) < int(note.strained_at.timestamp() * 1000):
             strain_picks.append(replace(p, strain_note=note.preview()))
     strain_picks.sort(key=lambda p: (-(strained[p.prior_id].strained_at.timestamp()), p.prior_id))
-    strain_picks = strain_picks[:min(2, max(0, sample - max(0, coverage_slots)))]
+    places = min(2, max(0, sample - max(0, coverage_slots)))
+    strain_picks = strain_picks[:places]
+    strain_ids = {p.prior_id for p in strain_picks}
+    # Lost bets take only the places the article challenges leave empty. A miss no run has been shown goes before
+    # one that was, then the biggest surprise first (Orion's rule, PR #5850: one turn each before any repeats). And
+    # they lengthen the list instead of pushing another belief off it: a replica plan's picks would lose their last
+    # place otherwise, on that arm only. A miss is over once the belief was tested after its grade; a belief shows one,
+    # by the same rule.
+    lost = []
+    for p in priors:
+        open_misses = [n for n in bets.lost.get(p.prior_id, ())
+                       if (_stamp_ms(p.last_tested_at) or 0) < int(n.settled_at.timestamp() * 1000)]
+        if open_misses and p.prior_id not in strain_ids:
+            lost.append(max(open_misses, key=lambda n: (not n.shown, n.surprise, n.settled_at)))
+    lost.sort(key=lambda n: (n.shown, -n.surprise, -n.settled_at.timestamp(), n.prior_id))
+    by_prior = {p.prior_id: p for p in priors}
+    lost_picks = [replace(by_prior[n.prior_id], lost_bet_note=n.preview(), lost_bet_run_id=n.bet_run_id)
+                  for n in lost[:places - len(strain_picks)]]
+    strain_picks += lost_picks
     strain_ids = {p.prior_id for p in strain_picks}
     priors = [p for p in priors if p.prior_id not in strain_ids]
     stale = [p for p in priors if stale_after > 0 and p.times_tested >= stale_after]
@@ -1283,7 +1320,8 @@ def select_priors(
         picked_ids = {p.prior_id for p in picks}
         fresh = picks + [p for p in fresh if p.prior_id not in picked_ids]
     fresh = strain_picks + fresh
-    head, tail = fresh[: sample - k], fresh[sample - k :]
+    ordered = sample - k + len(lost_picks)
+    head, tail = fresh[:ordered], fresh[ordered:]
     # Coverage slots: the order above only ever reaches priors near 0.5, so a confident prior with
     # a few tests ranked past the sample is never shown and never re-checked (live 2026-10-16: 72
     # of 119 live self-priors never offered in 140 runs). These slots draw from the rest by the
@@ -1368,6 +1406,7 @@ def read_snapshot(
     expected_nats_for: Optional[Callable[[Prior], float]] = None,
     coverage_slots: int = 0,
     strained: Optional[dict] = None,
+    bets: Optional[BeliefBets] = None,
     read_concepts: bool = True,
 ) -> WorldviewSnapshot:
     """One read of everything the next prompt needs. Never raises.
@@ -1431,6 +1470,7 @@ def read_snapshot(
         expected_nats_for=expected_nats_for,
         coverage_slots=coverage_slots,
         strained=strained,
+        bets=bets,
     )
     if dropped:
         logger.warning(
@@ -1472,6 +1512,7 @@ def read_snapshot(
         concepts=build_concepts(concept_list_rows) if read_concepts else [],
         prior_rows=tuple(prior_rows),
         strain_notes=strained or {},
+        belief_bets=bets or BeliefBets(),
     )
 
 
@@ -1506,6 +1547,7 @@ def with_head(
         coverage_slots=coverage_slots,
         head_ids=head_ids,
         strained=view.strain_notes,
+        bets=view.belief_bets,
     )
     return replace(view, live_priors=offered, stale_priors=stale)
 

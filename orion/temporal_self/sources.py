@@ -26,6 +26,7 @@ import re
 from datetime import date, datetime
 from typing import Any, Callable, Iterable, Mapping
 
+from orion.curiosity.returned_bets import RETURNED_BETS_ESTIMATOR
 from orion.dream.correlation import cycle_correlation_id
 from orion.embodiment.body_motion_table import words_for_speeds
 from orion.regulation.arousal import strain_causes
@@ -418,6 +419,12 @@ def attention_row(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
     )
 
 
+# Types whose chat-raised rows were all read and were all Juniper's topics, mostly reworded (104 rows in 60 days, read
+# 2026-12-23, PR #5842). Any other type, a new one too, needs its phrase in her message. "other" is also what the
+# situation detector writes for the chat frame; none of its labels was in the 104.
+CHAT_LOOP_TYPES = frozenset({"activity", "belief", "other", "person", "place", "plan"})
+
+
 def attention_loop_raised(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """attention_salience_trace, scope='chat', and only when its correlation_id resolves to a
     real chat turn (``row['chat_turn']``: the driver's EXISTS against chat_history_log).
@@ -426,13 +433,18 @@ def attention_loop_raised(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEv
     across all 24 hours, and only 6 resolved to a chat turn. The rest are the scorer
     re-emitting on its own cadence; counting them would make concern dwell measure the
     scorer, not Juniper raising the loop. Subject: loop_id. The label is cut from
-    Juniper's turn text, so it is marked juniper_chat (outward boundary only)."""
+    Juniper's turn text, so it is marked juniper_chat (outward boundary only).
+
+    A chat turn can also select a loop from Orion's own insides: one sensor name from their concept store was 1,061 of
+    about 1,190 chat raises in 60 days (2026-12-23). The trace does not say where a loop came from, so a type outside
+    CHAT_LOOP_TYPES keeps its words only when Juniper's message holds them; otherwise it stays an id."""
     if row.get("scope") != "chat" or not row.get("loop_id") or not row.get("chat_turn"):
         return None
+    hers = row.get("target_type") in CHAT_LOOP_TYPES or row.get("words_in_prompt")
     return _event(
         kind="attention_loop_raised", table="attention_salience_trace", ref=row.get("trace_id"),
         at=row.get("created_at"), tz_name=tz_name, subject_ref=str(row["loop_id"]),
-        correlation_id=row.get("correlation_id") or None, label=clip(row.get("description")),
+        correlation_id=row.get("correlation_id") or None, label=clip(row.get("description")) if hers else "",
         privacy_class="juniper_chat",
     )
 
@@ -1086,7 +1098,8 @@ def letter_chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     body = _json(row.get("payload_json"))
     body = body if isinstance(body, dict) else {}
     verdict, day = body.get("verdict"), lc.letter_day(lc.event_ref(str(body.get("day") or "")))
-    if verdict not in lc.VERDICTS or day is None or event_id != lc.event_id(day, verdict):
+    attempt = body.get("attempt") if type(body.get("attempt")) is int else None
+    if verdict not in lc.VERDICTS + lc.VERIFY_VERDICTS or day is None or event_id != lc.event_id(day, verdict, attempt):
         _log.warning("letter_chore_row_dropped event_id=%s verdict=%s", event_id[:80], str(verdict)[:40])
         return None
     return _event(
@@ -1459,6 +1472,9 @@ def replica_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
 # app/run_cap.py). ``run_cap_answer`` is the one row that ends a series of mornings, with all of them together.
 # services/orion-durable-runs/app/temporal_self_sources.py builds its SQL from this tuple.
 EXPERIMENT_RESULT_ESTIMATORS = ("family_c_pooled_run", "run_cap_switchback", "run_cap_answer")
+# The row that says whether bringing lost bets back to their beliefs did anything (orion-prediction
+# app/returned_bets.py) is RETURNED_BETS_ESTIMATOR. Counted, not randomised, so its claim_kind is
+# 'observational_effect' and it has no effect size.
 
 
 def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
@@ -1474,6 +1490,15 @@ def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV
             details = json.loads(details)
         except ValueError:
             return None
+    if details.get("estimator") == RETURNED_BETS_ESTIMATOR:
+        return _event(
+            kind="experiment_result", table="prediction_effect_estimate", ref=row.get("estimate_id"),
+            at=row.get("created_at"), tz_name=tz_name, subject_ref=None,
+            related_refs=[f"curiosity_run:{r}" for r in (details.get("bet_run_ids") or [])],
+            label=clip(details.get("summary")), verdict=details.get("verdict"),
+            payload={"action": row.get("action"), "series_id": row.get("series_id"),
+                     **{k: details.get(k) for k in ("returned", "missed_retested", "held_read", "held_retested",
+                                                    "never_shown", "p_against_held", "lowered", "raised", "placed", "named", "linked")}})
     if details.get("estimator") not in EXPERIMENT_RESULT_ESTIMATORS:
         return None
     verdict = (details.get("manipulation") or {}).get("verdict")
@@ -1853,6 +1878,33 @@ def _census_count(value: object) -> int | None:
         return int(value)  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return None
+
+
+# What the event's payload leaves out, to stay small: the row keeps them, and source_ref opens the row.
+_MEASURE_ROW_ONLY = {"passes", "left_out_kinds", "rows_by_part", "run_id"}
+
+
+def integration_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One integration_measure row (issue #3296): how linked Orion's organs were over 27 days, or why that could not be
+    measured. The label is the window, the size and what the test could detect; the whole fixed sentence is in the payload.
+    No magnitude (salience NULL) and no arc folds it: nothing may weigh or rank this number.
+
+    A row that breaks its own contract writes no event and says so in the log."""
+    from orion.schemas.integration_measure import IntegrationMeasureV1, measure_label
+
+    try:
+        found = IntegrationMeasureV1.model_validate({k: v for k, v in row.items() if k != "stored_at"})
+    except ValueError as exc:
+        _log.error("integration_measure_row_refused run=%s err=%s", row.get("run_id"), str(exc)[:400])
+        return None
+    stored = as_utc(row.get("stored_at"))
+    return _event(
+        kind="integration_measure", table="integration_measure", ref=found.run_id, at=found.finished_at, tz_name=tz_name,
+        verdict=found.outcome, label=measure_label(found, limit=LABEL_MAX),
+        payload={**found.model_dump(mode="json", exclude=_MEASURE_ROW_ONLY, exclude_none=True),
+                 # Where the shifted copies' own lowest cuts sit, before a size below zero counts as zero (Orion, PR #5844).
+                 **({"null_lowest_cut_raw": floor} if (floor := (found.passes.get(found.pass_name) or {}).get("null_lowest_cut_raw")) else {}),
+                 **({"available_at": stored.isoformat()} if stored else {})})
 
 
 def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
@@ -2505,6 +2557,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "chore": chore,
     "letter_chore": letter_chore,
     "feeling_transition": feeling_transition,
+    "integration_measure": integration_measure,
 }
 
 
@@ -2520,12 +2573,14 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "personality_choice", "goal_episode", "project_step", "rhythm_measure",
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                    "replica_thought", "body_change_review", "rest_transition",
-                                   "exploration_finding", "chore", "letter_chore", "feeling_transition"})
+                                   "exploration_finding", "chore", "letter_chore", "feeling_transition",
+                                   "integration_measure"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
                                     "hub", "prediction_turn_self_bet", "orion_want_event",
-                                    "body_change_review_event", "rest_mode", "exploration_finding", "feeling"})
+                                    "body_change_review_event", "rest_mode", "exploration_finding", "feeling",
+                                    "integration_measure"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

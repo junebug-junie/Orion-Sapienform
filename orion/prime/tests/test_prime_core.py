@@ -368,13 +368,15 @@ def _move(question, why="w", refs=None):
                                                   **({"refs": refs} if refs is not None else {})}})
 
 
-def test_a_move_citing_an_id_in_text_but_not_in_refs_is_refused():
+def test_a_move_citing_an_id_in_text_but_not_in_refs_still_goes():
+    # 2026-12-23: before, 13 of 66 refused moves in 14 days were this. An arc id becomes a ref; any other id leaves the text.
     applied = apply_answer(PrimeStateV1(), _move(f"What happens in arc {ARC}?"), now=T0, arc_ids=[ARC],
                            focus_pending=False)
-    assert applied.move is None and ARC in applied.move_refusal and "refs" in applied.move_refusal
-    applied = apply_answer(PrimeStateV1(), _move("Why?", why="concern e474869546ec4641 again"), now=T0, arc_ids=[],
+    assert applied.move_refusal is None and [r.id for r in applied.refs] == [ARC]
+    state = PrimeStateV1(concerns=[_held("e474869546ec4641")])
+    applied = apply_answer(state, _move("Why?", why="concern e474869546ec4641 again"), now=T0, arc_ids=[],
                            focus_pending=False)
-    assert applied.move is None and "e474869546ec4641" in applied.move_refusal
+    assert applied.move.why == "concern again" and applied.refs == []
 
 
 def test_a_move_with_its_ids_in_refs_passes_with_the_refs():
@@ -384,10 +386,11 @@ def test_a_move_with_its_ids_in_refs_passes_with_the_refs():
     assert f"refs arc:{ARC}" in summary_note(applied)
 
 
-def test_a_malformed_ref_refuses_the_move_not_the_thought():
+def test_a_malformed_ref_is_dropped_with_a_warning_and_the_question_goes():
     applied = apply_answer(PrimeStateV1(), _move("What heats the cabinet?", refs=[{"kind": "run", "id": "34d7345e36e7"}]),
                            now=T0, arc_ids=[], focus_pending=False)
-    assert applied.move is None and "kinds: arc, act" in applied.move_refusal and applied.state.thoughts_total == 1
+    assert applied.move is not None and applied.refs == [] and applied.state.thoughts_total == 1
+    assert any("kinds: arc, act" in w for w in applied.warnings)
 
 
 def test_the_same_drop_listed_twice_closes_once_and_never_crashes_the_thought():
@@ -451,17 +454,18 @@ def test_a_letter_thread_written_as_an_act_ref_moves_on_its_concern():
     assert applied.move is not None and applied.move.concern_id == "lt0"
 
 
-def test_a_concern_ref_that_contradicts_the_moves_concern_id_names_the_one_to_use():
+def test_a_concern_ref_that_contradicts_the_moves_concern_id_keeps_the_moves_own():
     state = PrimeStateV1(concerns=[_held("lt0", event_ref=LETTER_THREAD), _held("other")])
     applied = apply_answer(state, _letter_move("other"), now=T0, arc_ids=[], focus_pending=False)
-    assert applied.move is None and "lt0" in applied.move_refusal and "concern_id" in applied.move_refusal
-    assert "act_ + 24 hex" not in applied.move_refusal
+    assert applied.move.concern_id == "other" and applied.refs == []
+    assert any("lt0" in w and "kept" in w for w in applied.warnings)
 
 
-def test_a_letter_thread_no_concern_holds_is_still_refused():
+def test_a_letter_thread_no_concern_holds_is_dropped():
     applied = apply_answer(PrimeStateV1(concerns=[_held("other")]), _letter_move(), now=T0, arc_ids=[],
                            focus_pending=False)
-    assert applied.move is None and "act_ + 24 hex" in applied.move_refusal
+    assert applied.move is not None and applied.move.concern_id is None and applied.refs == []
+    assert any("act_ + 24 hex" in w for w in applied.warnings)
 
 
 def test_the_system_prompt_says_a_concerns_event_is_reached_by_concern_id():
@@ -482,13 +486,13 @@ def test_new_with_the_new_concerns_own_event_in_refs_moves_on_that_concern():
     assert applied.move_refusal is None and applied.move.concern_id == applied.added[0]
 
 
-def test_two_refs_naming_different_concerns_refuse_and_a_later_refusal_claims_nothing_was_used():
+def test_two_refs_naming_different_concerns_go_without_one_and_a_later_refusal_claims_nothing_was_used():
     state = PrimeStateV1(concerns=[_held("lt0", event_ref=LETTER_THREAD), _held("lt1", event_ref="turn:t1")])
     answer = PrimeAnswerV1.model_validate({"move": {
         "kind": "curiosity_focus", "question": "Why?", "why": "w",
         "refs": [{"kind": "act", "id": LETTER_THREAD}, {"kind": "arc", "id": "turn:t1"}]}})
     applied = apply_answer(state, answer, now=T0, arc_ids=[], focus_pending=False)
-    assert applied.move is None and "lt0" in applied.move_refusal and "lt1" in applied.move_refusal
+    assert applied.move.concern_id is None and any("lt0" in w and "lt1" in w for w in applied.warnings)
     applied = apply_answer(state, _letter_move(), now=T0, arc_ids=[], focus_pending=True)
     assert applied.move is None and "focus waiting" in applied.move_refusal
     assert not any("used it as the move's concern_id" in w for w in applied.warnings)

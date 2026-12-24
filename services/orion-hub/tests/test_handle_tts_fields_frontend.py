@@ -70,7 +70,7 @@ def test_handle_tts_fields_still_queues_audio_and_reports_errors() -> None:
     tts_error as a visible system message."""
     source = _source()
     idx = source.index("function handleTtsFields(d)")
-    body = source[idx : idx + 800]
+    body = source[idx : source.index("function clearAudioWatchdog", idx)]
     assert "audioQueue.push(" in body
     assert "processAudioQueue()" in body
     assert "d.tts_debug" in body

@@ -154,3 +154,36 @@ def test_a_connection_lost_in_the_named_scene_read_still_gives_the_room_percept(
     monkeypatch.setattr(perception_reader, "_named_scene_stmt", lambda: killed)
     got = _read()
     assert got is not None and got["scene_summary"] == "A desk and a chair."
+
+
+def _visits_table(engine):
+    path = Path(__file__).resolve().parents[3] / "services/orion-sql-db/manual_migration_vision_office_session_v1.sql"
+    found = re.search(r"CREATE TABLE IF NOT EXISTS (public\.)?vision_office_session\s*\(.*?\n\);", path.read_text(), re.S)
+    assert found, f"no vision_office_session table in {path}"
+    with engine.begin() as conn:
+        conn.execute(text(found.group(0).replace("public.", "").replace(":", "\\:")))
+
+
+def test_the_open_visit_says_who_and_a_missing_table_says_nothing(engine):
+    assert perception_reader.fetch_room_visits() is None
+    _visits_table(engine)
+    who = {"now": {"people": [{"name": "Juniper", "basis": "face"}], "unknown": 0, "prior_dominant": "juniper"}}
+    with engine.begin() as conn:
+        for sid, stream, ended in (("a", "carbon", None), ("b", "cam0", NOW)):
+            conn.execute(text(
+                "INSERT INTO vision_office_session (session_id, stream_id, status, started_at, last_seen_at, ended_at, who, "
+                "updated_at) VALUES (:i, :s, 'open', :t, :t, :e, CAST(:w AS jsonb), :t)"),
+                {"i": sid, "s": stream, "t": NOW, "e": ended, "w": json.dumps(who)})
+    got = perception_reader.fetch_room_visits()
+    assert list(got) == ["carbon"] and got["carbon"].words == "Juniper (from the face)" and got["carbon"].started_at == NOW
+
+
+def test_the_newest_caption_of_that_camera_only_and_only_a_recent_one(engine):
+    _add(engine, "visual_observation", "A person wearing clothing is observed.", ["person"], minutes_ago=1, stream_id="carbon")
+    _add(engine, "camera_caption", "typing at a desk", [], minutes_ago=4, stream_id="carbon")
+    _add(engine, "camera_caption", "reading", [], minutes_ago=9, stream_id="carbon")
+    _add(engine, "camera_caption", "opening a box", [], minutes_ago=2, stream_id="cam0")
+    got = perception_reader.fetch_newest_caption("carbon", fresh_sec=900)
+    assert got["scene_summary"] == 'Caption of one frame: "typing at a desk"'
+    assert got["observed_at"] == NOW - timedelta(minutes=4)
+    assert perception_reader.fetch_newest_caption("carbon", fresh_sec=60) is None

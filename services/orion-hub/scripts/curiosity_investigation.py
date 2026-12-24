@@ -134,7 +134,9 @@ from .curiosity_finding_register import (
     per_prior_list,
     score_and_record,
 )
-from .curiosity_finding_bets import place_finding_bet, read_prior_bets, read_readable_tables
+from .curiosity_finding_bets import (
+    load_belief_bets, mark_returned, place_finding_bet, read_prior_bets, read_readable_tables,
+)
 from .self_question_door import demote_after_finding
 from .curiosity_offer_decisions import (
     load_prior_test_history,
@@ -1658,12 +1660,14 @@ class CuriosityInvestigation:
                     strained = await load_strains(conn, datetime.now(timezone.utc))
         except Exception:
             logger.warning("curiosity_reading_strain_unavailable", exc_info=True)
+        bets = await load_belief_bets(self._pool_provider(), datetime.now(timezone.utc))
 
         def _read() -> WorldviewSnapshot:
             view = read_snapshot(
                 reader,
                 sample=self.prior_sample,
                 strained=strained,
+                bets=bets,
                 coverage_slots=self.prior_coverage_slots,
                 stale_after=self.stale_prior_tests,
                 rotate_seed=rotate_seed,
@@ -1716,6 +1720,7 @@ class CuriosityInvestigation:
         # Exactly what `build_kickoff_prompt` renders from `material` (it always
         # renders the material section), street captions and day card included.
         material_ids = kickoff_material_ids(material)
+        lost_bets = [p.prior_id for p in view.live_priors if p.lost_bet_note]
         written = await record_offer_decision(
             self._pool_provider(),
             run_id=run_id,
@@ -1731,6 +1736,8 @@ class CuriosityInvestigation:
                 "prior_coverage_slots": self.prior_coverage_slots,
                 "stale_after": self.stale_prior_tests,
                 "graph_unavailable": view.unavailable_reason,
+                # Beliefs a lost bet put on top of the list, outside the order this row records.
+                **({"lost_bet_priors": lost_bets} if lost_bets else {}),
                 **({"reverie_focus": self.reverie_focus_version} if self.reverie_focus_version else {}),
             },
         )
@@ -3097,6 +3104,7 @@ class CuriosityInvestigation:
             material=material,
             model=yield_model,
         )
+        await mark_returned(self._pool_provider(), run_id, view)
         if view.is_unavailable and self.graph_enabled:
             # The ACL assert above succeeded, so this is a query-level failure
             # rather than a missing grant. Reported and NOT fatal: Orion can
@@ -4856,6 +4864,7 @@ class CuriosityInvestigation:
             # Other lived questions read here, overlapping now_task.
             previous_lived = await self._read_previous_lived(picked.question_id, run_id=run_id)
         now_read = await now_task
+        await mark_returned(self._pool_provider(), run_id, view)
         prompt = build_self_inquiry_prompt(
             view=view,
             latest=latest,
@@ -7245,6 +7254,7 @@ class CuriosityInvestigation:
         chat_user_message: str | None = None,
         chat_retry_remains: bool | None = None,
         chat_attempt: int | None = None,
+        chat_sent_at: str | None = None,
         continuity_messages: list[dict[str, Any]] | None = None,
     ) -> Tuple[str, dict]:
         """Real unified-turn generation. Returns ("", debug) on any failure,
@@ -7413,6 +7423,7 @@ class CuriosityInvestigation:
             turn_kwargs["persist_correlation_id"] = chat_correlation_id
             turn_kwargs["chat_retry_remains"] = bool(chat_retry_remains)
             turn_kwargs["persist_attempt"] = chat_attempt
+            turn_kwargs["user_sent_at"] = chat_sent_at
             if chat_user_message is not None:
                 turn_kwargs["stored_user_message"] = chat_user_message
         try:
@@ -8329,6 +8340,7 @@ class CuriosityInvestigation:
                         chat_user_message=request.chat_user_message,
                         chat_retry_remains=request.chat_retry_remains,
                         chat_attempt=request.attempt,
+                        chat_sent_at=request.chat_sent_at.isoformat(),
                         continuity_messages=continuity_messages,
                     )
                 text, debug = await self._generate(

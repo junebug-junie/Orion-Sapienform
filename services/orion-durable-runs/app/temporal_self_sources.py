@@ -39,11 +39,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
-from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql
+from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql, not_a_shadow_run_sql
+from orion.schemas.integration_measure import IntegrationMeasureV1
 from orion.schemas.temporal_self import TemporalSelfEventV1
 from orion.temporal_self.arcs import event_available_at
 from orion.temporal_self.broadcast import BroadcastTickView, tick_from_log_row
 from orion.temporal_self.day import as_utc
+from orion.curiosity.returned_bets import RETURNED_BETS_ESTIMATOR
 from orion.temporal_self.sources import ADAPTERS, EXPERIMENT_RESULT_ESTIMATORS, ROOM_STREAMS, STREET_STORY_KINDS
 
 logger = logging.getLogger(__name__)
@@ -205,6 +207,7 @@ WHERE generated_at >= %(lo)s AND generated_at < %(hi)s
   AND priority = 'background' AND holder NOT LIKE 'http:%%'
   AND (event = 'unavailable' OR (event = 'granted' AND waited_ms >= 500))
   AND """ + not_a_hold_child_sql() + """
+  AND """ + not_a_shadow_run_sql() + """
 """),
     SourceQuery("dream_cycle", """
 SELECT cycle_id, trigger, status, started_at, ended_at, pressure, replay_count, hypothesis_count,
@@ -252,8 +255,10 @@ SELECT entry_id, generated_at, process, correlation_id, attention_reason
 FROM substrate_attention_schema WHERE generated_at >= %(lo)s AND generated_at < %(hi)s
 """),
     SourceQuery("attention_loop_raised", """
-SELECT trace_id, loop_id, scope, correlation_id, created_at,
-  EXISTS (SELECT 1 FROM chat_history_log c WHERE (c.correlation_id = t.correlation_id OR c.reply_turn_id = t.correlation_id)) AS chat_turn
+SELECT trace_id, loop_id, scope, correlation_id, created_at, description, target_type,
+  EXISTS (SELECT 1 FROM chat_history_log c WHERE (c.correlation_id = t.correlation_id OR c.reply_turn_id = t.correlation_id)) AS chat_turn,
+  EXISTS (SELECT 1 FROM chat_history_log c WHERE (c.correlation_id = t.correlation_id OR c.reply_turn_id = t.correlation_id)
+          AND position(lower(t.description) in lower(c.prompt)) > 0) AS words_in_prompt
 FROM attention_salience_trace t
 WHERE scope = 'chat' AND created_at >= %(lo)s AND created_at < %(hi)s
 """),
@@ -334,7 +339,7 @@ WHERE source_kind = 'hub_browse' AND source_table = 'hub'
 """),
     # Chores: the rows Hub wrote (scripts/chore_events.py). Same table as hub_browse, own kind.
     SourceQuery("chore", """
-SELECT event_id, occurred_at, payload_json FROM temporal_self_event
+SELECT event_id, occurred_at, subject_ref, label, payload_json FROM temporal_self_event
 WHERE source_kind = 'chore' AND source_table = 'hub'
   AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),
@@ -489,7 +494,8 @@ WHERE e.scored_at IS NOT NULL AND e.scored_at >= %(lo)s AND e.scored_at < %(hi)s
     SourceQuery("experiment_result", f"""
 SELECT estimate_id, action, series_id, effect, ci_lo, ci_hi, p_value, details, created_at
 FROM prediction_effect_estimate
-WHERE claim_kind = 'experimental_effect' AND details->>'estimator' IN ({", ".join(f"'{e}'" for e in EXPERIMENT_RESULT_ESTIMATORS)})
+WHERE ((claim_kind = 'experimental_effect' AND details->>'estimator' IN ({", ".join(f"'{e}'" for e in EXPERIMENT_RESULT_ESTIMATORS)}))
+       OR (claim_kind = 'observational_effect' AND details->>'estimator' = '{RETURNED_BETS_ESTIMATOR}'))
   AND created_at >= %(lo)s AND created_at < %(hi)s
 """, optional_table="prediction_effect_estimate"),
     # One night's day dream (day-dream spec Patch 2): one dream_day row a Denver day, available at created_at.
@@ -660,6 +666,13 @@ HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0
         ("rhythm_clock_measure", "source_coverage_sec"),
         ("rhythm_clock_measure", "phase_carried_from"),
     )),
+    # The weekly integration measure (issue #3296): one row per run, read by when it was stored and never changed after.
+    # waits_for_grant: this service fills the table under the same grant, so until the grant is there nothing is in it.
+    SourceQuery("integration_measure", f"""
+SELECT {', '.join(IntegrationMeasureV1.model_fields)}, stored_at
+FROM integration_measure
+WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
+""", optional_table="integration_measure", waits_for_grant=True),
     # Swing A (PR #4603): one settled curiosity finding bet, available at settled_at (orion-prediction writes the
     # graded row once, insert-only, so the window is exact). The clause (why, expected) is Hub's
     # curiosity_finding_bet row. optional_table: a database without manual_migration_curiosity_finding_bet_v1.sql

@@ -2039,7 +2039,9 @@ async def _execute_unified_turn_body(
     # While the run is open, Orion's daydream_pictures tool can open an old painting for this turn, and on
     # a saved chat turn of Juniper's it can also put that painting under the reply (issue #5432).
     picture_turn = (
-        turn_pictures.begin(correlation_id, can_show=(
+        turn_pictures.begin(correlation_id, from_juniper=(
+            reading_context == "unified_chat" and utterance_origin == "juniper"
+        ), can_show=(
             reading_context == "unified_chat" and utterance_origin == "juniper"
             and not (payload.get("no_write") or payload.get("x_no_write"))
             and _reply_can_draw_a_picture(payload, turn_origin)

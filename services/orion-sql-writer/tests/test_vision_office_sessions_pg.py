@@ -330,3 +330,281 @@ def test_each_openers_own_sql_leaves_out_people_at_the_laptop(pg, monkeypatch, o
         assert bool(reached) is qualifies, (stream, reached)
     if opener == "_open_face_asks":   # its two queries: "same person?" pairs and "who is this?"
         assert {"|" in ref for ref in reached} == {True, False}, reached
+
+
+# --------------------------------------------------------------------------- the visit's faces (visit_faces.py)
+
+
+def face(axis: int, tilt: float = 0.0) -> str:
+    v = [0.0] * 8
+    v[axis], v[7] = 1.0, tilt
+    return "{" + ",".join(map(str, v)) + "}"
+
+
+def crop(conn, cid: str, sec: float, vec, *, stream: str = "cam0", iid=None, label: str = "person") -> None:
+    from sqlalchemy import text
+
+    conn.execute(text(
+        "INSERT INTO vision_crop_observation (crop_id, observation_id, stream_id, camera_id, artifact_id, observed_at, "
+        "label, score, box_xyxy, embedding_ref, embedding, face_embedding, individual_id) VALUES (:c, :c, :s, :s, :c, :o, "
+        ":l, 0.9, '{0,0,1,1}', :c, '{1,0}', CAST(:f AS real[]), :i)"),
+        {"c": cid, "s": stream, "o": at(sec), "l": label, "f": vec, "i": iid})
+
+
+def label_face(conn, cid: str, person: str, polarity: int = 1, vec=None) -> None:
+    from sqlalchemy import text
+
+    if vec is not None:
+        crop(conn, cid, -40 * 86400, vec, stream="doorbell", iid=f"g-{cid}")
+    conn.execute(text("INSERT INTO vision_person_exemplar (exemplar_id, person_label, crop_id, polarity, source, added_at) "
+                      "VALUES (:e, :p, :c, :pol, 'confirm_yes', :t)"),
+                 {"e": f"{person}-{cid}-{polarity}", "p": person, "c": cid, "pol": polarity, "t": at(-86400)})
+
+
+def two_albums(conn) -> None:
+    for i in range(6):
+        label_face(conn, f"j{i}", "Juniper", vec=face(0))
+        label_face(conn, f"s{i}", "Sibling", vec=face(1))
+
+
+@needs_pg
+def test_the_visits_faces_name_her_and_a_label_taken_back_counts_at_once(pg) -> None:
+    from sqlalchemy import text
+
+    with pg.begin() as conn:
+        juniper_visit(conn)
+        two_albums(conn)
+        for i in range(10):
+            crop(conn, f"v{i}", 20 + i * 5, face(0))
+        crop(conn, "before", -4000, face(1))          # somebody else, before the visit: not its face
+        crop(conn, "laptop", 30, face(1), stream="carbon")
+        crop(conn, "mug", 31, face(1), label="cup")
+    run(pg, at(200))
+    row = sessions(pg)[0]
+    assert row["who_text"] == "Juniper (from the face)" and row["unknown_people"] == 0
+    assert row["label"].startswith("Juniper (from the face) in the office: ")
+    assert row["who"]["face"]["verdict"] == "fits" and row["who"]["face"]["faces"] == 10
+    with pg.begin() as conn:
+        conn.execute(text("UPDATE vision_person_exemplar SET revoked_at = now() WHERE person_label = 'Juniper'"))
+    run(pg, at(260))
+    assert sessions(pg)[0]["who_text"] == "Juniper (probably)"
+    with pg.begin() as conn:
+        conn.execute(text("UPDATE vision_person_exemplar SET revoked_at = NULL"))
+        for i in range(6):
+            label_face(conn, f"j{i}", "juniper", polarity=-1)   # refused, in another casing: a refusal wins
+    run(pg, at(320))
+    assert sessions(pg)[0]["who_text"] == "Juniper (probably)"
+
+
+@needs_pg
+def test_someone_elses_face_at_the_laptop_stops_the_guess_and_opens_no_card(pg) -> None:
+    from dataclasses import replace
+
+    from sqlalchemy import text
+
+    with pg.begin() as conn:
+        juniper_visit(conn)
+        two_albums(conn)
+        for i in range(10):
+            crop(conn, f"v{i}", 20 + i * 5, face(1))
+        for table, col in (("vision_presence_transition", "presence_id"), ("vision_individual", "stream_id"),
+                           ("vision_individual_sighting", "stream_id"), ("vision_events", "stream_id"),
+                           ("vision_scene_inventory", "stream_id")):
+            conn.execute(text(f"UPDATE {table} SET {col} = 'carbon'"))
+        conn.execute(text("UPDATE vision_crop_observation SET stream_id = 'carbon' WHERE crop_id LIKE 'v%'"))
+    with pg.begin() as conn:
+        _, opened = vos.run_office_sessions(conn, at(200), replace(CFG, streams=("carbon",)), ICFG,
+                                            {"carbon": {"Juniper": 0.9}})
+    row = sessions(pg)[0]
+    assert row["who_text"] == "someone I don't know" and "Sibling" not in json.dumps(row["who"])
+    assert row["who"]["unknown_reason"] == "face" or "face" in row["who"]["unknown_reason"]
+    assert opened == [] and asks(pg) == []
+
+
+@needs_pg
+def test_a_long_visit_reads_a_bounded_spread_of_its_faces(pg) -> None:
+    from app import visit_faces as vf
+
+    with pg.begin() as conn:
+        for i in range(500):
+            crop(conn, f"v{i}", i * 10, face(0))
+        faces, last = vf.visit_faces(conn, "cam0", at(-60), at(6000))
+        recent, _ = vf.visit_faces(conn, "cam0", at(4990 - 600), at(4990))
+    assert len(faces) <= vf.MAX_FACES and last == at(4990)
+    nums = sorted(int(c.crop_id[1:]) for c in faces)
+    assert nums[0] < 20 and nums[-1] == 499
+    assert min(int(c.crop_id[1:]) for c in recent) == 499 - 60 and len(recent) <= vf.MAX_FACES
+
+
+@needs_pg
+def test_a_failed_face_read_keeps_the_guess_and_the_visit(pg, monkeypatch) -> None:
+    from app import visit_faces as vf
+
+    monkeypatch.setattr(vf, "VISIT_FACES_SQL", "SELECT nope FROM nowhere")
+    with pg.begin() as conn:
+        juniper_visit(conn)
+    run(pg, at(200))
+    (row,) = sessions(pg)
+    assert row["who_text"] == "Juniper (probably)" and "face" not in row["who"]
+
+
+@needs_pg
+def test_now_is_the_last_ten_minutes_not_the_visits_worst_window(pg) -> None:
+    """Two people an hour ago, one face that is not hers now: now says so, the visit keeps its own count."""
+    with pg.begin() as conn:
+        presence(conn, [("absent", None, -600), ("present", "absent", 0)] +
+                 [("present", "present", s) for s in range(600, 3601, 600)])
+        two_albums(conn)
+        for sec, n in ((60, 2), (66, 2), (3500, 1), (3560, 1)):
+            counts(conn, sec, n)
+        for i in range(10):
+            crop(conn, f"v{i}", 3100 + i * 40, face(1))
+    run(pg, at(3600))
+    who = sessions(pg)[0]["who"]
+    assert who["peak_people"] == 2 and who["text"] == "Juniper (probably) and someone I don't know"
+    assert who["now"]["peak_people"] == 1 and who["now"]["text"] == "someone I don't know"
+    assert who["now"]["face"]["verdict"] == "misfit"
+
+
+@needs_pg
+def test_a_name_covers_now_only_while_that_record_is_seen(pg) -> None:
+    from sqlalchemy import text
+
+    with pg.begin() as conn:
+        presence(conn, [("absent", None, -600), ("present", "absent", 0), ("present", "present", 600),
+                        ("present", "present", 1200)])
+        record(conn, "r1", [(20, 300)], label="Juniper", guess=None)
+    run(pg, at(800))
+    who = sessions(pg)[0]["who"]
+    assert who["now"]["text"] == who["text"] == "Juniper"
+    run(pg, at(1300))
+    who = sessions(pg)[0]["who"]
+    assert who["text"] == "Juniper" and who["now"]["text"] == "Juniper (probably)"
+
+
+@needs_pg
+def test_a_held_verdict_ends_when_the_full_bar_is_not_reached_again(pg, monkeypatch) -> None:
+    """Somebody who looks like her must not keep her name: a dip is held for five minutes, not for hours."""
+    from app import visit_faces as vf
+
+    with pg.begin() as conn:
+        presence(conn, [("absent", None, -600), ("present", "absent", 0), ("present", "present", 600)])
+        two_albums(conn)
+        for i in range(90):
+            crop(conn, f"v{i}", 10 + i * 10, face(0))
+    said, held = {}, {}
+    for sec in range(120, 841, 60):
+        if sec == 240:
+            monkeypatch.setattr(vf, "scores", lambda *_a, **_k: (0.58, -0.05))
+        run(pg, at(sec))
+        now = sessions(pg)[0]["who"]["now"]["face"]
+        said[sec], held[sec] = now["verdict"], now["held"]
+    assert said[180] == "fits" and said[240] == said[480] == "fits"      # full bar last reached at 180
+    assert said[540] == said[600] == said[840] == "unsure"
+    assert not held[180] and held[240] and held[480] and not held[540]   # the row says which "fits" was only held
+
+
+@needs_pg
+def test_her_name_does_not_cover_the_next_person_in_the_chair(pg) -> None:
+    with pg.begin() as conn:
+        presence(conn, [("absent", None, -600), ("present", "absent", 0), ("present", "present", 600)])
+        two_albums(conn)
+        record(conn, "r1", [(20, 100)], label="Juniper", guess=None)
+        for i in range(10):
+            crop(conn, f"v{i}", 300 + i * 25, face(1))
+    run(pg, at(560))
+    who = sessions(pg)[0]["who"]
+    assert who["text"].startswith("Juniper") and who["now"]["text"] == "someone I don't know"
+
+
+@needs_pg
+def test_three_faces_are_enough_to_take_a_bare_name_back(pg) -> None:
+    """The office has never had the eight faces a misfit needs. A few of somebody else's still end "Juniper"."""
+    with pg.begin() as conn:
+        presence(conn, [("absent", None, -600), ("present", "absent", 0), ("present", "present", 600)])
+        two_albums(conn)
+        record(conn, "r1", [(20, 100)], label="Juniper", guess=None)
+        for i in range(4):
+            crop(conn, f"v{i}", 460 + i * 20, face(1))
+    run(pg, at(560))
+    now = sessions(pg)[0]["who"]["now"]
+    assert now["face"]["verdict"] == "unsure" and now["text"] == "Juniper (probably)"
+
+
+@needs_pg
+def test_faces_that_are_not_hers_do_not_take_somebody_elses_name_and_say_juniper(pg) -> None:
+    with pg.begin() as conn:
+        presence(conn, [("absent", None, -600), ("present", "absent", 0), ("present", "present", 600)])
+        two_albums(conn)
+        record(conn, "r1", [(20, 400)], label="Sibling", guess=None)
+        for i in range(4):
+            crop(conn, f"v{i}", 460 + i * 20, face(1))
+    run(pg, at(560))
+    assert sessions(pg)[0]["who"]["now"]["text"] == "Sibling"
+
+
+@needs_pg
+@pytest.mark.parametrize("live, kept", [("fits", "Juniper (from the face)"), ("unsure", "Juniper (probably)")])
+def test_the_kept_row_never_says_more_than_a_minute_of_the_visit_did(pg, monkeypatch, live, kept) -> None:
+    """Every minute said "(probably)", but the whole visit's average fits: the closed row says "(probably)" too."""
+    from app import visit_faces as vf
+
+    with pg.begin() as conn:
+        juniper_visit(conn)
+        two_albums(conn)
+        for i in range(10):
+            crop(conn, f"v{i}", 20 + i * 5, face(0))
+    if live == "unsure":
+        monkeypatch.setattr(vf, "read_now", lambda *_a, **_k: vf.FaceRead(vf.UNSURE, 10, 0.58, -0.02, newest=0.5, newest_lead=-0.05))
+    run(pg, at(120))
+    run(pg, at(5000))
+    (row,) = sessions(pg)
+    assert row["status"] == "closed" and row["who"]["face"]["verdict"] == "fits" and "face_misfit_seen" not in row["who"]
+    assert row["who_text"] == kept and row["who"].get("face_fit_seen", False) is (live == "fits")
+
+
+@needs_pg
+def test_a_lookalike_in_the_chair_at_the_end_is_not_kept_as_her_visit(pg, monkeypatch) -> None:
+    """The newest faces score 0.48 for her, but somebody else in the album matches them far better."""
+    from app import visit_faces as vf
+
+    with pg.begin() as conn:
+        juniper_visit(conn)
+        two_albums(conn)
+        for i in range(10):
+            crop(conn, f"a{i}", 20 + i * 5, face(0))
+        for i in range(5):
+            crop(conn, f"b{i}", 200 + i * 5, face(1))
+    real = vf.scores
+    monkeypatch.setattr(vf, "scores", lambda faces, *a, **k: (0.48, -0.30) if all(c.crop_id[0] == "b" for c in faces)
+                        else real(faces, *a, **k))
+    run(pg, at(230))
+    assert sessions(pg)[0]["who"]["now"]["face"]["newest_lead"] == -0.3
+    run(pg, at(5000))
+    (row,) = sessions(pg)
+    assert row["status"] == "closed" and row["who"]["face"]["verdict"] == "fits" and row["who_text"] == "Juniper (probably)"
+
+
+@needs_pg
+def test_each_change_of_the_face_verdict_is_kept_and_the_closed_row_has_no_now(pg) -> None:
+    with pg.begin() as conn:
+        juniper_visit(conn)
+        two_albums(conn)
+        for i in range(10):
+            crop(conn, f"a{i}", 20 + i * 5, face(0))
+    run(pg, at(60))
+    run(pg, at(120))
+    with pg.begin() as conn:
+        for i in range(5):
+            crop(conn, f"b{i}", 200 + i * 5, face(1))        # somebody else takes the chair
+    run(pg, at(230))
+    who = sessions(pg)[0]["who"]
+    assert [c["verdict"] for c in who["face_changes"]] == ["fits", "unsure"]
+    assert who["now"]["text"] == "Juniper (probably)" and who["now"]["face"]["newest"] < 0.5
+    run(pg, at(5000))
+    (row,) = sessions(pg)
+    assert row["status"] == "closed" and "now" not in row["who"]
+    # Ten of fifteen faces are hers, so the average fits. Somebody else sat there too: the kept row may not say "from the face".
+    assert row["who"]["face"]["verdict"] == "fits" and row["who"]["face_misfit_seen"] is True
+    assert row["who_text"] == "Juniper (probably)"
+    assert [c["verdict"] for c in row["who"]["face_changes"]] == ["fits", "unsure"]

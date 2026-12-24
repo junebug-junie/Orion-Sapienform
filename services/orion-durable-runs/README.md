@@ -595,6 +595,39 @@ run), `app/dream_day_store.py` (reads + the one write), `orion/memory/dream_day.
   `dream_day_persist_wiring_broken`, the service starts, and a new `dream.day` run is refused at submit. A run
   already queued before the restart still runs and fails at its persist step.
 
+### How linked Orion's organs are: weekly clock + `integration.measure` (2026-12-23, issue #3296 patch 3)
+
+Once a week this service measures how much Orion's four organ groups (Prime, inquiry, imagining, seeing) help predict each
+other, once shared work, Juniper's turns and the GPU queue are taken out. Spec:
+`docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md`, "Rev 8". Contract:
+`orion/schemas/integration_measure.py`. No model, no GPU.
+
+- **When** (`app/integration_measure_clock.py`, looks every 900 s). A window ends each Monday 00:00 UTC and is 27 days long. From
+  `INTEGRATION_MEASURE_START_HOUR_UTC`=9 the clock asks cortex for `skills.integration.measure.v1` with that end, once: a run or a row
+  for the window means it does not ask again. Nothing before `INTEGRATION_MEASURE_FIRST_WINDOW_END`=2026-12-28 is measured. The window
+  that ends 2026-12-22 was scored offline and is refused everywhere. `GET /health` -> `integration_measure_tick`.
+- **Run** `integration-measure-<end day>` (`app/integration_measure_graph.py`): `measure -> store -> finish`. `measure` starts one separate
+  process group at the lowest CPU priority (`app/integration_measure_child.py`, nice 19) with `INTEGRATION_MEASURE_WORKERS`=2
+  workers, one thread each. It runs every control 100 times on simulated data, and scores the real rows only if all of them pass. Expect
+  about 1 CPU-hour. `INTEGRATION_MEASURE_TIME_LIMIT_SEC`=43200 ends it. It asks the GPU pool for no place, and it has its own place
+  among the drivers, so it never holds up a background run.
+- **When it breaks.** A failed try waits 10 minutes, then 1, 3 and 6 hours; five failures, or the time limit, become a `could_not_measure` row that says why. A
+  restart measures again from the start and still writes one row (`ON CONFLICT DO NOTHING`). If the row itself cannot be stored, the run
+  fails; that week is not asked for again, and `/health` and the log say so.
+- **A kind nobody has placed** (new since the parts were frozen) makes the week `could_not_measure` and names it. The fix is a dated
+  revision of the lists in `orion/substrate/integration_rung.py`, never a change here.
+- **Trace.** One `integration_measure` row and one `temporal_self_event` of that kind. It shows on Inner Sky. It stays out of the now, Prime's
+  catch-up, the explorers, the daily letter and the day dream's roundup while the attention test in `config/attention_win_test.json` is open. Nothing else reads the number (`tests/test_integration_measure_shadow.py`).
+- **By hand.** Ask cortex for the verb with `{"window_end": "YYYY-MM-DD"}`: a Monday after 2026-12-22, from 09:00 UTC that day
+  (rows still arrive after a window ends, and its run id is spent once). Without a date it takes the latest one. It returns the run id.
+- **A week with no row.** Look for `integration-measure-<end day>` in `durable_admission_runs`. `terminal` is `failed` or `cancelled`: that week
+  is gone. `/health` then says `integration_measure_tick.did` = `week_has_no_row` with the run's error (none for a cancelled run), and the
+  log says it once per start of the service. While the table itself cannot be read, `/health` says `tick_failed` with the database's error instead. If the row was
+  measured but would not store, the log also has `integration_measure_row_would_not_store`, and the row is still in the run's checkpoint. Asking the
+  verb again does not help: same window, same run id, spent. Null: still running. No run at all: it was never asked for (switched off, refused, not deployed or the table was missing). The clock
+  only ever asks for the latest Monday, so a week that stays blocked until the next Monday is not caught up.
+- **Off.** `INTEGRATION_MEASURE_ENABLED=false`, restart. New asks are then refused at submit; a run already in the store still finishes.
+
 ### Daily reminiscence: overnight tick + `reminiscence.episode` (2026-11-07, design Patch 2)
 
 Once a day Orion visits one week of their own past and writes five short hops about it (design
@@ -709,7 +742,9 @@ completes with that labelled text and `cut_short=cut_short_unsaved`, also when t
 waiting, resume failures: `AdmissionRuntime._fail_run`). The Patch 2 delivery must save that text, but only after
 checking that no reply is saved for the chat id: a Hub can save a later reply and die before answering. Deploy order: orion-sql-writer, orion-hub,
 orion-actions, orion-cortex-orch, then this service; the Hub submit (Patch 2) comes last. Hub refuses a chat turn
-without a live GPU hold held by that run. `admission.deadline_at` is required: it is the only thing that ends a chat
+without a live GPU hold held by that run. The brief's `sent_at` (when the message reached Hub, with a time zone) is
+required and goes to Hub on every attempt as `chat_sent_at`, so a retry saves her message at the time she sent it
+(issue #5805). `admission.deadline_at` is required: it is the only thing that ends a chat
 run that is accepted but never gets a GPU. `run.accepted` in `durable_resource_events` carries `workflow` and
 `priority`, so pending runs can be counted by priority without reading `request`.
 
@@ -735,6 +770,8 @@ orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch before this ser
 A carry whose brief source is `letter_chore` (one fix from a daily letter) is its own family, `durable.letter_chore`,
 tier 2 (`background`, prior weight 0.7): it bids behind board chores and promises, and its bid binds too. Its act is 1
 whenever the run completes; the verdict is in Prime's act note and in the `letter_chore` experience row.
+A carry whose brief source is `letter_verify` is the live check of such a fix after its merge (`orion/chores/letter_verify.py`).
+Deploy this service and orion-cortex-orch before orion-hub: an older one refuses the brief.
 
 ### Admitted Orion's Day letter (`orion_day.letter`): Prime's end-of-day turn (2026-11-12)
 
@@ -1781,7 +1818,12 @@ Orion's choices set what Orion values. `app/personality_values.py` (reads) + `or
   embed failure: care exactly 0, reason on the decision.
 - **Holdback.** 20% of want ids (sha256, deterministic) bid with care 0 and the weights WITHOUT (c). Binding.
 - **Runaway guard.** A tendency matched by > 60% of shown options on each of the last 7 days has its care scaled
-  by 0.6/share; logged `personality_values_tendency_capped`. Producers set `care_promoted` with
+  by 0.6/share; logged `personality_values_tendency_capped`. The shown options are embedded by one background fill,
+  one text at a time, most shown first; a refresh waits 20 s for it and judges what is read. While more than 20% of
+  shown options are unread the previous caps stand (`caps_kept`). Caps live in memory, so after a restart nothing is
+  capped until 80% is read. `care_text_cached` and `care_text_new` in the market's `/health` count bids whose text was
+  already read, and not. Below 20% unread, a previous cap stands while the unread options could still decide it.
+  The fill stops after 3 failures in a row until the next refresh (`personality_values_guard_fill`). Producers set `care_promoted` with
   `personality_values.care_promoted_keys(with, without, k)`, reading the "without" score off a decision with
   `personality_values.net_without_care(decision.warnings, decision.net)`.
 - **Trace.** `want_ledger.decision.warnings`: `personality:arm=care|holdback`, `personality:care=<c>:tendency=<id>:cos=<x>`
@@ -2466,6 +2508,30 @@ Needs `manual_migration_model_call_budget_v3.sql`, `manual_migration_model_call_
 ## Rest mode
 
 Each rest and wake is copied into `temporal_self_event` as `rest_transition`. A job whose deadline passes during a rest still ends `workflow_deadline`. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.
+
+## Understanding shadow (Step 1a)
+
+One run at a time writes what recent events mean for Orion, as claims that each cite stored events (`mind.understanding`, issue #5159). Design: `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`; its "Found while building" sections win. **Shadow: nothing of Orion's reads it.** No `temporal_self_event` or `experience_use` row is written, and Prime's prompt is untouched.
+
+| Loop | Every | What it does |
+|---|---|---|
+| `app/understanding_poll.py` | 60 s | Starts a run for Juniper's newest message since the last run read the world, once it is a minute old. When the last look is over 6 h old and a thought won Orion's attention since, it starts one for that part of the day. At most 6 runs an hour and 40 a day. Prime off or a cap reached: one `understanding_miss` row, no run. A failed run, or one whose model failed, is tried 3 times, 20 min apart; after that the message no longer holds up an away run. |
+| `app/understanding_grade.py` | after each run, and on a timer | A second model checks each version on route `understanding_judge` (priority `system`, gpu1), against its own evidence and against wrong events. Not while a call of a turn is live, or a turn's own judge, or for 2 minutes after one (read from `gpu_pool_leases`; a turn is known by its `interactive` call, and its later `agent` calls count too); a judge that comes while a grade waits for its seat or runs waits for that one grade. A useless answer is asked again after 10, then 20 min, 3 answers per version and 40 a day in all. When Redis or the database is away before the judge is asked, the reason is `read_failed` and no try is used. |
+| `app/understanding_health.py` | 10 min | Counts from the stored rows and tells Hub, in the app only and once each: no picture for 24 h, one run that lost most of the picture, a kind of event that lost its words, three failed checks in a row. |
+
+The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> finish` (`app/understanding_graph.py`) and stores exactly one version or one miss, also after a restart. It waits for its seat as `background` on `metacog_background`.
+
+**Tables** (append-only, this service is the only writer): `understanding_version`, `understanding_claim`, `understanding_miss`, `understanding_version_grade`, `understanding_grader_check`. The picture is the newest version's claims without those a later miss names in `dropped_claims`. Orion's read grant is applied by hand after the pull: `scripts/sql/2026-12-23_grant_orion_readonly_understanding.sql`.
+
+**Blind:** an attention winner's id never appears in a trigger, a log or `/understanding/health`. `attention_win_offer` is closed to Orion while its test runs, and Orion reads all three. An away trigger is `away:<start of the 6 hours>`.
+
+**Routes** (503 when the switch is off): `GET /understanding/latest` (the picture, how old, its grade; 404 when there is none), `GET /understanding/health?days=14` (all figures, for up to 60 days back), `GET /understanding/grades/{version_id}` (every pair the judge saw, in today's words).
+
+**Status** in `/understanding/health`: `ok`, `unchanged` (it looked and the picture still held), `emptied` (it looked and ended every claim that was left; ending only some is not this; it lasts until a new version, as long as runs still look), `quiet` (nothing happened that would start a run), `presence_off`, `starting` (first 24 h), `waiting` (something happened under 6 h ago, or longer ago while Prime was off and the first run for it has not ended yet), `dark` (something did happen and no picture came).
+
+**Switch and rollback:** `UNDERSTANDING_SHADOW_ENABLED=false` and restart stops all three loops. A run that is already on its way still finishes. The rows stay.
+
+**What Orion can still notice of it:** its GPU waits are left out of the `gpu_wait` events and of the metacog cue (`not_a_shadow_run_sql`, `orion/gpu_pool/priority_ceiling.py`). The time it holds a card does count in the physiology report, because that measures the cards.
 
 ## Feeling shadow node (Patch 1)
 

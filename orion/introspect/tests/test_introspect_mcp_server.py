@@ -112,3 +112,45 @@ def test_unicode_worst_case_tool_text_stays_under_mcp_cap():
             assert len(payload["items"]) == MAX_ITEMS
 
     asyncio.run(run())
+
+
+def test_a_warm_process_sends_a_correction_for_the_turn_running_now(tmp_path, monkeypatch):
+    """One long-lived tool server, two turns: Hub decides who wrote the message from parent_trace_id, so it must be
+    the current turn's, and with no turn bound nothing is sent."""
+    pytest.importorskip("mcp")
+    from types import SimpleNamespace
+
+    from mcp.shared.memory import create_connected_server_and_client_session
+    from orion.fcc.turn_binding_file import binding_source
+    from orion.harness.fcc_warm_pool import write_slot_bindings
+    from orion.introspect.mcp_server import build_server
+    from orion.introspect.tests.test_introspect_tools import DreamBus
+    from orion.introspect.tests.test_record_correction_tool import VALID, _ok
+    from orion.introspect.tools import IntrospectTools
+    from orion.schemas.introspect import IntrospectToolBindingV1
+    from orion.schemas.reading import ReadingToolBindingV1
+
+    monkeypatch.setenv("HARNESS_FCC_MCP_ENABLED", "true")
+    monkeypatch.setenv("HARNESS_FCC_INTROSPECT_ENABLED", "true")
+    slot = SimpleNamespace(reading_binding_file=tmp_path / "r.json", introspect_binding_file=tmp_path / "i.json")
+    monkeypatch.setenv("ORION_INTROSPECT_BINDING_FILE", str(slot.introspect_binding_file))
+    source = binding_source(IntrospectToolBindingV1, env_key="ORION_INTROSPECT_BINDING",
+                            file_env_key="ORION_INTROSPECT_BINDING_FILE")
+    bus = DreamBus(_ok())
+
+    async def run():
+        async with create_connected_server_and_client_session(
+            build_server(IntrospectTools(bus, None), binding_source=source)
+        ) as client:
+            args = {**VALID, "agreed_with_juniper": True}
+            for corr in ("corr-1", "corr-2"):
+                write_slot_bindings(slot, ReadingToolBindingV1(
+                    invocation_context="unified_chat", parent_run_id=corr, parent_trace_id=corr))
+                assert not (await client.call_tool("record_correction", args)).isError
+            write_slot_bindings(slot, None)
+            assert (await client.call_tool("record_correction", args)).isError
+
+    asyncio.run(run())
+    sent = [envelope.payload for _, envelope, _, _ in bus.sent]
+    assert [p["binding"]["parent_trace_id"] for p in sent] == ["corr-1", "corr-2"]
+    assert all(p["args"]["agreed_with_juniper"] is True for p in sent)

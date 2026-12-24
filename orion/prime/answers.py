@@ -96,11 +96,19 @@ def read_answers(raw: Any, shown: Shown, *, thought_id: str, at: datetime) -> tu
         if len(items) != len(_listed(x.get("item_ids"))):
             problems.append(f"{about} was not carried out: it names a finding that could not be read")
             continue
+        if _listed(x.get("domains")):
+            # A domain list here takes every start outside it out of the draw until a widen, and Prime is not shown the domain of a start:
+            # in the replay of 2026-12-23, 23 of 37 such answers cut a start of their own thread. The steer move narrows by domain.
+            problems.append(f"{about}: domains is not taken on a thread answer, so it was left out; the steer move narrows by domain")
+        prefer, avoid = _refs(x.get("prefer_refs"), shown, problems, about), _refs(x.get("avoid_refs"), shown, problems, about)
+        if both := [r for r in prefer if r in avoid]:
+            # The agenda refuses a whole answer that prefers and avoids one thing. The keep or set_aside itself is still meant.
+            problems.append(f"{about}: {both[0][:80]!r} is in both prefer_refs and avoid_refs, so it was left out of both")
+            prefer, avoid = [r for r in prefer if r not in both], [r for r in avoid if r not in both]
         try:
             out.append(AgendaAnswerV1(
                 action=action, thread_id=thread, with_thread_id=_id(x.get("with_thread_id")), item_ids=items, reason=_text(x.get("reason") or x.get("why")),
-                prefer_refs=_refs(x.get("prefer_refs"), shown, problems, about), avoid_refs=_refs(x.get("avoid_refs"), shown, problems, about),
-                domains=_domains(x.get("domains"), problems, about), at=at, by="prime", thought_id=thought_id))
+                prefer_refs=prefer, avoid_refs=avoid, at=at, by="prime", thought_id=thought_id))
         except ValidationError as exc:
             problems.append(f"{about} was not carried out: {exc.errors()[0]['loc'][0]} could not be read")
     return out, problems

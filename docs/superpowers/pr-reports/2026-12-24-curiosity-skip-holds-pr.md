@@ -158,11 +158,21 @@ ORION_DEPLOY_ASK="orion-hub: restart, chat and Hub pages stop for the restart" s
 
 No migration. Hub goes before the later orion-mind change that calls this.
 
+## Orion's round 3
+
+- The clean-up log names the question, its lost run, when it was sent, who freed it and the count.
+- The duplicate guard for the phrase ignores a run that orion-durable-runs has not touched for 3 hours. On a throwaway Postgres: last touched 2.6 hours ago holds it, 3.1 hours ago does not.
+- Tests after this change: `orion/curiosity` 616 passed on Postgres, the four Hub curiosity files 286 passed.
+
 ## Risks / concerns
 
 - Severity: low
 - Concern: nobody is told when "reflect on yourself" is refused. The chat reply is a fixed text that lists what can hold it, sent before Hub decides. The reason is only in Hub's log.
-- Mitigation: the text does not name a cause, so it is not wrong. Reporting the real answer back is a later change.
+- Mitigation: the text does not name a cause, so it is not wrong. Reporting the real answer back is a later change. The log line names the reason, and for `already_running` the open run's id. The log starts empty when Hub is rebuilt (Orion's round 3).
+
+- Severity: low
+- Concern: a run that durable-runs keeps taking up but can never close (its end can not be written) still holds the phrase, for at most 24 hours.
+- Mitigation: a run that durable-runs has not touched for 3 hours no longer holds it. A turn ends within 8840 seconds. No open row was older than 2 hours on 2026-12-24 13:47Z.
 
 - Severity: low
 - Concern: a question from the waiting slot whose run got lost is not cleared by this change. It reads `failed` after 48 hours, as before. 0 live rows are in that state (Orion's count, 2026-12-24).

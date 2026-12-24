@@ -737,7 +737,7 @@ def test_a_kickoff_lost_on_the_way_frees_its_question_and_a_registered_one_never
         assert await cf.free_unregistered(pool, lost.focus_id) == []  # it may still be on its way
         await later(11)
         assert await cf.free_unregistered(pool, kept.focus_id) == []
-        assert len(await cf.free_unregistered(pool, lost.focus_id)) == 1
+        assert [(x.focus_id, x.run_id) for x in await cf.free_unregistered(pool, lost.focus_id)] == [(str(lost.focus_id), RUN_A)]
         assert (await cf.carry_focus(pool, _carried("lost"), run_id="c3c3c3c3c3c3")).offered_run_id == "c3c3c3c3c3c3"
         # A turn that ended was shown it, whatever the registry says.
         await cf.stamp_focus_outcome(pool, run_id="c3c3c3c3c3c3", turn_ok=False, disposition=None, disposition_raw=None)
@@ -753,7 +753,7 @@ def test_a_kickoff_lost_on_the_way_frees_its_question_and_a_registered_one_never
 
 
 @pytest.mark.parametrize("backend", _backends())
-def test_the_sweep_frees_every_lost_question_and_nothing_else(backend):
+def test_the_sweep_frees_every_lost_question_and_nothing_else(backend, caplog):
     async def scenario(pool):
         if backend == "pg":
             async with pool.acquire() as conn:
@@ -769,7 +769,9 @@ def test_the_sweep_frees_every_lost_question_and_nothing_else(backend):
                 await conn.execute("INSERT INTO durable_admission_runs (run_id, request) VALUES ($1, '{}')", RUN_B)
                 await conn.execute("UPDATE curiosity_focus_request SET created_at = created_at - interval '11 min', "
                                    "expires_at = expires_at - interval '11 min', offered_at = offered_at - interval '11 min'")
-        assert len(await cf.free_unregistered(pool)) == 1
+        assert [(x.focus_id, x.run_id) for x in await cf.free_unregistered(pool)] == [(str(lost.focus_id), RUN_A)]
+        said = [r.getMessage() for r in caplog.records if "curiosity_carried_question_freed" in r.getMessage()]
+        assert len(said) == 1 and all(w in said[0] for w in (f"focus_id={lost.focus_id}", f"lost_run={RUN_A}", "by=tick", "n=1/1"))
         rows = {str(r.focus_id): r for r in (await cf.read_recent(pool, since=None, limit=5))[0]}
         assert rows[str(lost.focus_id)].status == cf.EXPIRED and rows[str(kept.focus_id)].status == cf.TAKEN
         assert "never started" in cf.focus_story(rows[str(lost.focus_id)])

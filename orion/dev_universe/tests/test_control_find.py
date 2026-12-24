@@ -132,8 +132,14 @@ class FakeClient:
         self.view = {"live_status": live_status, "sessions": sessions, "map_built_at": built,
                      "map_links_ok": True}
         self.prime, self.posts, self.answer = prime or {}, [], answer or {"delivered": True}
+        self.asked, self.old_server = [], False
 
     def call(self, method, path, body=None):
+        if path == "/events":
+            if self.old_server:
+                raise cli.CliError("POST /events refused (400): kind must be one of ...")
+            self.asked.append(body)
+            return {}
         if method == "POST":
             self.posts.append((path, body))
             return self.answer
@@ -231,6 +237,16 @@ def test_when_links_may_be_written_in_a_new_way_the_owner_is_not_trusted(tmp_pat
     # Words match PR titles through the links, and the handoff rule reads last_work_at, so they ask too.
     assert _tell(tmp_path, monkeypatch, c, "letter")[0] == 1 and "new way" in capsys.readouterr().err
     assert c.posts == []
+
+
+@pytest.mark.parametrize("old_server", [False, True])
+def test_a_tell_that_asks_is_counted_and_an_old_control_plane_changes_nothing(tmp_path, monkeypatch, capsys, old_server):
+    c = FakeClient([_s("p", ws="letter"), _s("q", ws="letter")])
+    c.old_server = old_server
+    assert _tell(tmp_path, monkeypatch, c, "letter")[0] == 1 and c.posts == []
+    assert "2 live sessions match" in capsys.readouterr().err
+    assert [(b["kind"], b["query"], b["named"]) for b in c.asked] == ([] if old_server else [("tell_asked", "letter", ["p", "q"])])
+    assert _tell(tmp_path, monkeypatch, c, "cc-p")[0] == 0 and len(c.asked) == (0 if old_server else 1)  # a send is no ask
 
 
 def test_words_on_an_old_map_do_not_send_to_a_successor_while_the_first_session_still_works(tmp_path, monkeypatch):

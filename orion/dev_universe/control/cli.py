@@ -239,7 +239,8 @@ def pick_one(client: Client, state: Path, query: str, own: str | None = None) ->
         lines += ["Ask Juniper which one it is. Then repeat with the first name on that line:", _shown(live)]
     if got["ended"]:
         lines.append(_ended(got["ended"]))
-    raise CliError("\n".join(lines))
+    raise CliError("\n".join(lines), body={"asked": {"query": query, "why": lines[0],
+                                                     "named": [s["session_id"] for s in live]}})
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -364,7 +365,15 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
             if len(args.text) > MAX_TELL_CHARS:
                 raise CliError(f"nothing sent: the text has {len(args.text)} characters and the limit is "
                                f"{MAX_TELL_CHARS}. Put the rest in a file and name the file.")
-            to, name = pick_one(client, state, args.who, sid)
+            try:
+                to, name = pick_one(client, state, args.who, sid)
+            except CliError as exc:
+                if exc.body.get("asked"):
+                    try:  # counted only; a control plane with old code refuses it, and the answer stays the same
+                        _post(client, "/events", actor, "observe", kind="tell_asked", session_id=sid, **exc.body["asked"])
+                    except (CliError, ControlDown):
+                        pass
+                raise
             r = _post(client, f"/sessions/{urllib.parse.quote(to)}/message", actor, "coordinate", text=args.text)
             print(f"already typed into {name} in the last ten minutes; not repeated" if r.get("repeat") else
                   f"typed into {name}. Delivered does not mean read." if r.get("delivered") else

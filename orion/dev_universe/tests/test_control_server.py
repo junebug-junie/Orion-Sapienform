@@ -469,6 +469,19 @@ def test_a_trusted_map_that_lost_one_sessions_work_time_still_names_both(tmp_pat
     assert {s["session_id"] for s in S.find_mod.find(view["sessions"], "letter")["live"]} == {A, B}
 
 
+def test_a_tell_that_asked_is_logged(tmp_path):
+    fakes = Fakes(tmp_path)
+
+    async def fn(c):
+        ok = _cmd(actor="prime", cls="observe", cid="cmd-ask-0001", kind="tell_asked", query="letter", why="2 match", named=[A, B])
+        assert (await c.post("/events", json=ok, headers={"X-DU-Token": PRIME})).status == 200
+        bad = {**ok, "command_id": "cmd-ask-0002", "named": "x"}
+        assert (await c.post("/events", json=bad, headers={"X-DU-Token": PRIME})).status == 400
+        ev = await (await c.get("/events", headers={"X-DU-Token": PRIME})).json()
+        assert [(e["kind"], e["query"], e["named"]) for e in ev["events"]] == [("tell_asked", "letter", [A, B])]
+    _run(_control(tmp_path, fakes), fn)
+
+
 def test_only_the_seats_own_token_can_type_a_line_from_prime(tmp_path):
     fakes = Fakes(tmp_path)
 

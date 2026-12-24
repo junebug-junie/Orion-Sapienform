@@ -21,8 +21,7 @@ This only affects coding tools. When the map of sessions cannot be trusted, a se
 ## What this does not do
 
 - It does not change who is chosen when the map is good.
-- It sets no pass mark for searches by words. It measures them for the first time.
-- It does not log a refusal. Only sends are in `log.jsonl`.
+- It sets no limit on how often a search by words may ask. It measures that for the first time.
 - A session that was moved to the background has a new id and no tmux pane. It still cannot be told, and the search says it is unsure.
 
 ## Summary
@@ -31,7 +30,8 @@ This only affects coding tools. When the map of sessions cannot be trusted, a se
 - `find()` returns `exact` in place of `by_pr`: only an exact address skips the check.
 - A live session that handed off but has no work time in the map is named beside its successor, also when the map as a whole is trusted.
 - A refusal now says "Ask Juniper which one it is", not "To send anyway".
-- The accuracy check also searches by the workstream's name.
+- The accuracy check also searches by the workstream's name, and fails when more than 5% of those sends are wrong.
+- A `tell` that sends nothing leaves a `tell_asked` line in `log.jsonl`.
 - The README now says when the stopped-links rule really fires: 4 hours counted from the start of the hour of the newest link.
 
 ## Outcome moved
@@ -44,7 +44,7 @@ A search by words matches the titles of pull requests a session linked, and foll
 
 ## Architecture touched
 
-The command line of the dev-universe control plane. No Orion service, bus channel or database.
+The dev-universe control plane: its command line, and one new event kind in its server. No Orion service, bus channel or database.
 
 ## Files changed
 
@@ -58,7 +58,8 @@ The command line of the dev-universe control plane. No Orion service, bus channe
 
 ## Schema / bus / API changes
 
-- None. `by_pr` was internal, and nothing else read it.
+- Added: `POST /events` takes the kind `tell_asked` (query, why, named).
+- Compatibility notes: a control plane with old code refuses that kind. The command line ignores the refusal, so nothing is counted until the control plane restarts, and nothing else changes. `by_pr` was internal, and nothing else read it.
 
 ## Env/config changes
 
@@ -67,7 +68,7 @@ The command line of the dev-universe control plane. No Orion service, bus channe
 ## Tests run
 
 ```text
-pytest -q orion/dev_universe/tests orion/dev_economics/tests   483 passed
+pytest -q orion/dev_universe/tests orion/dev_economics/tests   486 passed
 With the trust check switched off, 3 tests in test_control_find.py fail, the new one among them.
 ```
 
@@ -75,7 +76,7 @@ With the trust check switched off, 3 tests in test_control_find.py fail, the new
 
 ```text
 python -m orion.dev_universe.evals.run_find_eval   60 pull requests: 50 right, 0 wrong, 10 ask
-                                                  41 workstream names: 23 right, 0 wrong, 15 several, 3 nobody live
+                                                  39 workstream names: 23 right, 0 wrong, 13 several, 3 nobody live
 ```
 
 ## Docker/build/smoke checks
@@ -101,6 +102,12 @@ live workstream names:
 - Finding (Orion): the refusal told the seat how to get around it.
   - Fix: it now says to ask Juniper.
   - Evidence: `orion/dev_universe/control/cli.py`, `pick_one`
+- Finding (Orion): a wrong send by words was printed and still passed.
+  - Fix: the check `words_wrong_share_ok`, with the same 5% limit as for numbers.
+  - Evidence: `orion/dev_universe/evals/run_find_eval.py`
+- Finding (Orion): asks were not counted.
+  - Fix: the `tell_asked` line.
+  - Evidence: `test_a_tell_that_asks_is_counted_and_an_old_control_plane_changes_nothing`, `test_a_tell_that_asked_is_logged`
 - Finding: the README gave the wrong start for the 4-hour rule.
   - Fix: the text.
   - Evidence: `orion/dev_universe/README.md`
@@ -108,7 +115,9 @@ live workstream names:
 ## Restart required
 
 ```text
-No restart required. The command line runs from the primary checkout, so the next pull there is enough.
+The fix needs no restart: the command line runs from the primary checkout, so the next pull there is enough.
+The count of asks starts after orion/dev_universe/systemd/install.sh, which restarts orion-dev-universe and
+orion-dev-universe-control (open map terminals close, Claude sessions keep running). It needs Juniper's yes and can wait.
 ```
 
 ## Risks / concerns
@@ -118,12 +127,12 @@ No restart required. The command line runs from the primary checkout, so the nex
 - Mitigation: that is the intent. An exact session name still works, and the message says why.
 
 - Severity: low
-- Concern: searches by words ask 18 times in 41. If that is a burden, the seat may stop using them.
+- Concern: searches by words ask 16 times in 39. If that is a burden, the seat may stop using them.
 - Mitigation: Juniper's normal line holds a pull request number, which asks 10 times in 60. When it asks, she sees the names.
 
 - Severity: low
-- Concern: nothing in `log.jsonl` pairs a refusal with a later send by exact name.
-- Mitigation: both commands and their output are in the seat's transcript. A log line would need a control-plane change and a restart.
+- Concern: until the control plane restarts, asks are not in `log.jsonl`.
+- Mitigation: they are in the seat's transcript.
 
 ## PR link
 

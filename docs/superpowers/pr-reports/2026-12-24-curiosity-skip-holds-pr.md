@@ -22,6 +22,7 @@ This closes no ticket. I found none for the fault; it is recorded in the design.
 
 - **The chat phrase obeys Orion's body.** At the daily limit it is still held by the time window, tiredness and arousal.
 - **The phrase may also skip "in conversation".** Orion counts as in conversation for 45 minutes after a turn with Juniper, and self-inquiry waits for Orion to be idle. Typing the phrase is such a turn, so without this the phrase would almost never work. Juniper decided it on 2026-12-24. The scheduled self-inquiry still waits for idle.
+- **Typing the phrase again does not start a second run** while the first self-inquiry run is waiting or running. The phrase skips the pause and the daily limit, and Hub's own lock ended as soon as the run was accepted.
 - **Hub can start a run for one given question.** The caller learns whether it started, with the run id, or which hold stopped it.
 - **Orion reads true words about it.** The kickoff, the curiosity tool and the atlas page say the run was asked for this question, not that the question was queued.
 
@@ -97,7 +98,7 @@ None.
 
 ```text
 Hub's full tests folder, from the repo root, no DATABASE_URL (final code):
-  7016 passed, 423 skipped, 1 failed
+  7018 passed, 423 skipped, 1 failed
   The failure is test_energy_bill_routes.py::test_pdf_fills_fields_and_saves_nothing. The local venv lacks a PDF
   package (ModuleNotFoundError). It fails the same way on the base commit.
 services/orion-hub/tests/test_curiosity_carried_question.py: 50 passed
@@ -162,6 +163,10 @@ No migration. Hub goes before the later orion-mind change that calls this.
 - Severity: low
 - Concern: nobody is told when "reflect on yourself" is refused. The chat reply is a fixed text that lists what can hold it, sent before Hub decides. The reason is only in Hub's log.
 - Mitigation: the text does not name a cause, so it is not wrong. Reporting the real answer back is a later change.
+
+- Severity: low
+- Concern: a question from the waiting slot whose run got lost is not cleared by this change. It reads `failed` after 48 hours, as before. 0 live rows are in that state (Orion's count, 2026-12-24).
+- Mitigation: `STALE_SQL` closes it.
 
 - Severity: low
 - Concern: "carried" is read from two saved times (`expires_at` not later than `offered_at`), not from a column of its own.

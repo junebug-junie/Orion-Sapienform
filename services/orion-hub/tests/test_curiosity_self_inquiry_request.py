@@ -27,6 +27,10 @@ class _Loop:
     def __init__(self, reason=None) -> None:
         self.calls: list[bool] = []
         self._reason = reason
+        self.open_run = None
+
+    async def open_self_inquiry_run(self):
+        return self.open_run
 
     async def tick_self_inquiry(self, *, force: bool = False, now=None, force_reasons=None):
         self.calls.append(force)
@@ -59,6 +63,47 @@ def test_the_handler_passes_pacing_and_in_conversation_as_forceable_and_reports_
     assert asyncio.run(handle_self_inquiry_request(bus, loop, _msg(bus, request.model_dump(mode="json")))) == "disabled"
     assert loop.calls == [True]
     assert loop.force_reasons == frozenset({"cooldown", "daily_cap", "arousal_engaged"})
+
+
+def test_the_phrase_typed_again_does_not_start_a_second_run_while_the_first_is_open() -> None:
+    """The phrase skips the cooldown and the daily cap, and Hub's lock ends when durable-runs accepts the run."""
+    bus, loop = _Bus(), _Loop()
+    loop.open_run = "abc123abc123"
+    msg = _msg(bus, CuriositySelfInquiryRequestV1(requested_by="workflow:self_review").model_dump(mode="json"))
+    assert asyncio.run(handle_self_inquiry_request(bus, loop, msg)) == "already_running" and loop.calls == []
+    loop.open_run = None
+    assert asyncio.run(handle_self_inquiry_request(bus, loop, msg)) is None and loop.calls == [True]
+
+
+def test_an_unreadable_run_table_does_not_silence_the_phrase() -> None:
+    from types import SimpleNamespace
+
+    from scripts.curiosity_investigation import CuriosityInvestigation
+
+    class _Pool:
+        def __init__(self, answer):
+            self.answer = answer
+
+        def acquire(self):
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def fetchval(self, sql):
+            assert "'self_inquiry'" in sql and "terminal IS NULL" in sql
+            if isinstance(self.answer, Exception):
+                raise self.answer
+            return self.answer
+
+    def ask(pool):
+        return asyncio.run(CuriosityInvestigation.open_self_inquiry_run(SimpleNamespace(_pool_provider=lambda: pool)))
+
+    assert ask(None) is None and ask(_Pool(RuntimeError("down"))) is None and ask(_Pool(None)) is None
+    assert ask(_Pool("abc123abc123")) == "abc123abc123"
 
 
 def test_the_listener_loop_is_cancelled_with_its_children() -> None:

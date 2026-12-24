@@ -31,6 +31,12 @@ Safe by construction: never deletes a node whose name already survives
 normalization unchanged (real catalog entries, or currently-relevant
 wildcard nodes themselves are always no-ops under normalize_channel_name).
 
+Refuses to delete while any edge into a Channel has no properties. FalkorDB
+crashes on DELETE (and on SET) of such an edge: on 2026-12-24 this script took
+the whole server down that way and every graph lost about two minutes of
+writes. The only repair seen to work is to rebuild the graph without that edge
+and swap the names.
+
 Usage (dry run is the default -- nothing is deleted without --execute):
 
     docker exec orion-athena-recall python3 \
@@ -107,6 +113,15 @@ def _fetch_channel_rows(client: RedisGraphQueryClient, *, page_size: int = 5000)
         after = int(rows[-1]["nid"])
 
 
+def _fetch_damaged_edges(client: RedisGraphQueryClient) -> list[dict]:
+    """Edges into a Channel with no properties. The mirror always writes some,
+    so an empty edge is damaged. Reading keys() is safe; reading a property of
+    one fails the query, and deleting it crashes FalkorDB."""
+    return client.graph_query(
+        "MATCH ()-[e]->(ch:Channel) WHERE size(keys(e)) = 0 RETURN id(e) AS edge_id, ch.channel AS channel"
+    )
+
+
 def _delete_channels(client: RedisGraphQueryClient, channel_names: list[str], *, batch_size: int) -> int:
     deleted = 0
     for i in range(0, len(channel_names), batch_size):
@@ -148,6 +163,15 @@ def main() -> None:
         print("sample candidates (up to 10):")
         for c in candidates[:10]:
             print(f"  {c['channel']!r} -> {c['normalizes_to']!r} (edge_count={c['edge_count']})")
+
+    damaged = _fetch_damaged_edges(client)
+    if damaged:
+        for d in damaged:
+            print(f"DAMAGED edge {d['edge_id']} into {d['channel']!r}: it has no properties")
+        sys.exit(
+            "REFUSED -- nothing deleted. Deleting a damaged edge crashes FalkorDB. "
+            "Rebuild the graph without it and swap the names; try that on a copy first."
+        )
 
     if not args.execute:
         print("\nDRY RUN -- no nodes deleted. Re-run with --execute to actually delete the above candidates.")

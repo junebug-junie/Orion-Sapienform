@@ -89,7 +89,9 @@ would themselves get incorrectly merged into the broader `orion:exec:result:*` b
 exactly backwards -- caught in review). Catalog is loaded once at process startup (static
 for the process lifetime), not re-read per message -- a channel added to `channels.yaml`
 while this service is running won't be normalized (or a channel removed will keep being
-normalized against the stale entry) until the next restart. **Known gap, not fixed here:**
+normalized against the stale entry) until the next restart. Since 2026-12-24 a pull that
+changes `channels.yaml` rebuilds this service (`scripts/service_rebuild_paths.yaml`,
+`orion_data_readers`). **Known gap, not fixed here:**
 this only affects *new* writes — the ~9K already-inflated `Channel` nodes from before this
 fix are not retroactively merged or cleaned up. A one-off migration/cleanup pass is a
 real, separate follow-up, not silently assumed unnecessary.

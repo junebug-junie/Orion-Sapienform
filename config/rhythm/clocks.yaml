@@ -20,6 +20,12 @@
 # (run_id LIKE 'reminiscence-%'), and the pass doubles it for the driver (#5048).
 # Spec: docs/superpowers/specs/2026-12-02-mind-rhythm-topology-and-ignition-design.md
 
+# When a model lane counts as full for Orion's own background work (R33 of the spec above). A lane is a pool role. It is full while a request
+# that could use it has waited lane_full_wait_s, and for 10 minutes after one gave up having waited lane_gave_up_wait_s.
+# Read by orion/exploration/lane_rule.py.
+lane_full_wait_s: 600
+lane_gave_up_wait_s: 250
+
 clocks:
   # --- band 0: reflex, 0.03 s to 15 s ---
 

@@ -121,7 +121,8 @@ def test_a_grade_that_did_not_happen_says_why_once(reply, reason):
         clock[0] += RETRY_AFTER + MINUTE
         await g.look()
         assert len(g.call.calls) == 2
-        assert [r["lag_reason"] for r in await rows(pool, "SELECT * FROM understanding_version_grade")] == [reason]
+        # Every used call is on record, so the day's count survives a restart. A refusal used none.
+        assert [r["lag_reason"] for r in await rows(pool, "SELECT * FROM understanding_version_grade")] == [reason] * (2 if reason == "judge_error" else 1)
         assert await rows(pool, "SELECT * FROM understanding_grader_check") == []
     go(scenario)
 
@@ -147,6 +148,8 @@ def test_the_judge_is_asked_at_most_so_often_a_day(monkeypatch):
         g = grader(pool, Judge(), now=lambda: clock[0])
         assert await g.look() == 1 and await g.look() == 0 and len(g.call.calls) == 1
         assert "day_cap" in {r["lag_reason"] for r in await rows(pool, "SELECT * FROM understanding_version_grade")}
+        restarted = grader(pool, Judge(), now=lambda: clock[0])
+        assert await restarted.look() == 0 and restarted.call.calls == [], "a restart does not start the day again"
         clock[0] += 25 * HOUR
         assert await g.look() == 1
     go(scenario)
@@ -183,6 +186,21 @@ def test_it_waits_while_juniper_waits_for_a_turn():
         judge = Judge()
         assert await grader(pool, judge).look() == 0 and judge.calls == []
         assert [r["lag_reason"] for r in await rows(pool, "SELECT * FROM understanding_version_grade")] == ["turn_active"]
+    go(scenario)
+
+
+@pytest.mark.parametrize("priority,work_class,status,ago,waits", [
+    ("interactive", "chat", "granted", 5, True), ("interactive", "fast", "released", 1, True), ("interactive", "chat", "released", 5, False),
+    ("system", "judge", "queued", 5, True), ("system", "agent", "granted", 1, False), ("interactive", "chat", "granted", 180, False)])
+def test_it_waits_for_the_calls_of_a_turn_and_for_a_turns_own_judge(priority, work_class, status, ago, waits):
+    """Hub starts no durable chat run yet, so the pool's own leases are what shows that a turn is running."""
+    async def scenario(pool):
+        await world(pool)
+        at = now_utc() - ago * MINUTE
+        await rows(pool, "INSERT INTO gpu_pool_leases (lease_id, request_id, holder, work_class, priority, kind, status, created_at, updated_at) "
+                         "VALUES ('l', 'r', 'cortex-exec', %s, %s, 'request', %s, %s, %s) RETURNING lease_id", (work_class, priority, status, at, at))
+        judge = Judge()
+        assert await grader(pool, judge).look() == (0 if waits else 1) and len(judge.calls) == (0 if waits else 1)
     go(scenario)
 
 

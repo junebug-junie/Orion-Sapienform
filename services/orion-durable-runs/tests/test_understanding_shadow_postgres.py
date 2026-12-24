@@ -53,7 +53,7 @@ def test_the_picture_its_grade_and_the_pairs_behind_it():
         cited = await world(pool)
         picture = await latest(pool, now_utc())
         assert picture["grade_status"] == "not_checked_yet" and [c["claim_text"] for c in picture["claims"]] == [CLAIM]
-        assert picture["line"].startswith("my picture as of 20") and not picture["stale_24h"] and 290 < picture["age_sec"] < 400
+        assert picture["line"].startswith("my picture as of 20") and not picture["stale_24h"] and not picture["emptied"] and 290 < picture["age_sec"] < 400
         await grader(pool, Judge("supported")).look()
         assert (await latest(pool, now_utc()))["grade_status"] == "graded"
         shown = await grades(pool, picture["version_id"], now_utc())
@@ -68,7 +68,7 @@ def test_the_picture_its_grade_and_the_pairs_behind_it():
             miss_id="um_1", created_at=now_utc(), trigger_kind="chat_turn", trigger_ref=cited, outcome="nothing_changed", claims_before=1,
             dropped_claims=[UnderstandingDroppedClaimV1(claim_id="c0", reason="resolved")]))
         after = await latest(pool, now_utc())
-        assert after["claims"] == [] and after["last_looked_at"] > after["created_at"]
+        assert after["claims"] == [] and after["emptied"] and after["last_looked_at"] > after["created_at"]
         assert len((await grades(pool, picture["version_id"], now_utc()))["real"]) == 1
     go(graded)
 

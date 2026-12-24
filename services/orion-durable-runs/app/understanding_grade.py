@@ -4,9 +4,10 @@ It never holds up a version, and never changes one: it only adds rows to ``under
 ``understanding_grader_check``. Its call runs outside every run's hold on route ``understanding_judge`` (class of the same name,
 ``system``): a call that carried the run's hold or turn id would be lowered to background and never run.
 
-A version that could not be graded keeps its reason (``lag_reason``); a new row is added only when the reason changes. What fails
+A version that could not be graded keeps its reason (``lag_reason``); a new row is added when the reason changes or a call was used. What fails
 before the judge is asked (Redis or the database is away) is ``read_failed`` and costs no try. An answer that was no use costs a call, so each version gets MAX_ASKS of them, further and further apart, and all versions together
-MAX_CALLS_PER_DAY. Both are counted in memory: a restart starts them again."""
+MAX_CALLS_PER_DAY. Every used call leaves a row, and the day's calls are counted from those, so a restart does not start them again.
+The tries of one version are counted in memory."""
 from __future__ import annotations
 
 import asyncio
@@ -42,6 +43,8 @@ MAX_ASKS = 3
 MAX_CALLS_PER_DAY = 40  # config/gpu_pool.yaml, class understanding_judge
 POOL_FRESH = timedelta(hours=1)
 THROW_OUT_WINDOW = timedelta(days=7)
+TURN_QUIET = timedelta(minutes=2)
+USED_A_CALL = ("judge_error", SAME_MODEL)  # lag reasons that follow a call of the judge
 PER_LOOK = 4
 
 UNGRADED_SQL = """
@@ -53,10 +56,22 @@ ORDER BY v.created_at DESC
 LAST_LAG_SQL = """
 SELECT lag_reason FROM understanding_version_grade WHERE version_id = %(id)s ORDER BY recorded_at DESC LIMIT 1
 """
-# A chat turn Juniper is waiting for. One that has been open for hours is stuck, and must not silence the grader.
+# Someone waits for a turn: a durable chat run (Hub starts none yet, 2026-12-24), a call of a turn Juniper is waiting for, or a
+# turn's own judge, which wants this same seat. Between two calls of a turn no lease is live, so one of the last TURN_QUIET counts
+# too. Older than ``since`` is stuck, and must not silence the grader. A judge that comes while a grade is being written still
+# waits for the rest of that one call.
 TURN_ACTIVE_SQL = """
 SELECT 1 AS yes FROM durable_admission_runs
-WHERE terminal IS NULL AND request->>'workflow' = %(workflow)s AND created_at > %(since)s LIMIT 1
+WHERE terminal IS NULL AND request->>'workflow' = %(workflow)s AND created_at > %(since)s
+UNION ALL
+SELECT 1 FROM gpu_pool_leases
+WHERE (priority = 'interactive' OR work_class = 'judge') AND created_at > %(since)s
+  AND (status IN ('queued', 'backlogged', 'granted', 'recalling', 'retry_wait') OR updated_at > %(quiet)s)
+LIMIT 1
+"""
+CALLS_SQL = """
+SELECT count(*) AS n FROM understanding_version_grade
+WHERE recorded_at > %(since)s AND (grade_status = 'graded' OR lag_reason = ANY(%(used)s))
 """
 POOL_SQL = """
 SELECT event_id, source_kind, occurred_at, label, verdict, related_refs, payload_json, source_table, source_ref,
@@ -138,7 +153,7 @@ class UnderstandingGrader:
         self._wake = asyncio.Event()
         self._not_before: dict[str, datetime] = {}
         self._asked: Counter[str] = Counter()  # answers per version that were no use
-        self._calls: list[datetime] = []  # answers of the last 24 h, useful or not
+        self._calls = 0  # answers of the last 24 h, useful or not, at the last look
         self._judge_asked = False  # did the version under way get as far as its call
         self._events: Optional[tuple[datetime, EventPool]] = None
         self.graded_total = 0
@@ -158,9 +173,12 @@ class UnderstandingGrader:
         due = [v for v in waiting if v["version_id"] not in self._not_before and self._asked[v["version_id"]] < MAX_ASKS]
         for version in due[:PER_LOOK]:
             async with self.pool.connection() as conn:
-                busy = await _all(conn, TURN_ACTIVE_SQL, {"workflow": CHAT_ORION_TURN_WORKFLOW, "since": now - timedelta(hours=2)})
-            self._calls = [t for t in self._calls if now - t < timedelta(days=1)]
-            if busy or len(self._calls) >= MAX_CALLS_PER_DAY:
+                at = self.now()  # a call before this one can have taken minutes
+                busy = await _all(conn, TURN_ACTIVE_SQL, {"workflow": CHAT_ORION_TURN_WORKFLOW, "since": at - timedelta(hours=2),
+                                                          "quiet": at - TURN_QUIET})
+                [used] = await _all(conn, CALLS_SQL, {"since": at - timedelta(days=1), "used": list(USED_A_CALL)})
+            self._calls = int(used["n"])
+            if busy or self._calls >= MAX_CALLS_PER_DAY:
                 for v in due:  # each keeps its reason; none is skipped for the next look
                     await self._lag(v, "turn_active" if busy else "day_cap")
                 break
@@ -170,14 +188,14 @@ class UnderstandingGrader:
             except Exception as exc:  # noqa: BLE001 -- one version that cannot be graded must not stop the others
                 logger.warning("understanding_grade_failed version=%s", version["version_id"], exc_info=True)
                 self.last_error, lag = f"{type(exc).__name__}: {exc}"[:300], "judge_error" if self._judge_asked else "read_failed"
-            if lag is None or lag in ("judge_error", SAME_MODEL):
-                self._calls.append(self.now())
+            if lag is None or lag in USED_A_CALL:
+                self._calls += 1
             if lag is None:
                 done += 1
                 self.graded_total += 1
                 continue
             wait = GONE_RETRY_AFTER if lag == "evidence_gone" else RETRY_AFTER
-            if lag in ("judge_error", SAME_MODEL):
+            if lag in USED_A_CALL:
                 self._asked[version["version_id"]] += 1
                 wait = RETRY_AFTER * 2 ** (self._asked[version["version_id"]] - 1)
             self._not_before[version["version_id"]] = self.now() + wait
@@ -190,7 +208,7 @@ class UnderstandingGrader:
     async def _lag(self, version: Mapping[str, Any], reason: str) -> None:
         async with self.pool.connection() as conn:
             last = await _all(conn, LAST_LAG_SQL, {"id": version["version_id"]})
-            if not last or last[0]["lag_reason"] != reason:
+            if not last or last[0]["lag_reason"] != reason or reason in USED_A_CALL:  # each used call counts for the day
                 await conn.execute(INSERT_GRADE_SQL, grade_row(version, "not_checked_yet", self.now(), lag_reason=reason))
 
     async def _pool(self) -> EventPool:
@@ -299,6 +317,6 @@ class UnderstandingGrader:
 
     def health(self) -> dict[str, Any]:
         return {"last_look": self.last_look, "graded_since_start": self.graded_total, "waiting_to_retry": len(self._not_before),
-                "calls_24h": len(self._calls), "given_up": sum(n >= MAX_ASKS for n in self._asked.values()),
+                "calls_24h": self._calls, "given_up": sum(n >= MAX_ASKS for n in self._asked.values()),
                 "last_error": self.last_error}
 

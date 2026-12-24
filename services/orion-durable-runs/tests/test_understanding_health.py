@@ -28,6 +28,8 @@ def status(**changes):
     ({"unchanged_at": NOW - 26 * H}, "dark"),
     ({"emptied_at": NOW - 2 * H}, "emptied"),
     ({"emptied_at": NOW - 26 * H}, "dark"),
+    ({"version_at": NOW - 5 * H, "emptied_at": NOW - 2 * H}, "emptied"),  # the version is young, and nothing of it is left
+    ({"version_at": NOW - 2 * H, "emptied_at": NOW - 5 * H}, "ok"),
     ({"trigger_at": NOW - H}, "waiting"),
     ({"first_try": True}, "waiting"),
     ({"first_try": True, "presence_off": True}, "presence_off"),

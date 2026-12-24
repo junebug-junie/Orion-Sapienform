@@ -11,6 +11,7 @@ from psycopg.types.json import Jsonb
 
 ROOT = Path(__file__).resolve().parents[3]
 MIGRATION = ROOT / "services/orion-sql-db/manual_migration_understanding_v1.sql"
+POOL_MIGRATION = ROOT / "services/orion-sql-db/manual_migration_gpu_pool_v1.sql"
 READ_TABLES = """
 CREATE TABLE temporal_self_event (event_id text PRIMARY KEY, source_kind text NOT NULL, occurred_at timestamptz NOT NULL,
   ingested_at timestamptz NOT NULL, label text, verdict text, related_refs text[] NOT NULL DEFAULT '{}',
@@ -32,6 +33,7 @@ async def make_tables(pool) -> None:
     async with pool.connection() as conn:
         await conn.execute(READ_TABLES, prepare=False)
         await conn.execute(MIGRATION.read_text(), prepare=False)
+        await conn.execute(POOL_MIGRATION.read_text(), prepare=False)
 
 
 async def add_event(pool, event_id, kind="prime_thought", label=None, *, at, arrived=None, **columns) -> None:

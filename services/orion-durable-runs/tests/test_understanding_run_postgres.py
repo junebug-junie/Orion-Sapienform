@@ -20,6 +20,8 @@ from understanding_world import (
 
 from app import understanding_store as store_mod
 from app.temporal_self_sources import QUERIES
+from app.understanding_poll import run_ids
+from orion.gpu_pool.client import durable_run_holder
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.understanding import UNDERSTANDING_WORKFLOW, UnderstandingRunBriefV1
 
@@ -225,7 +227,10 @@ def test_a_wait_of_the_shadow_is_no_gpu_wait_of_orions():
         async with pool.connection() as conn:
             await conn.execute("CREATE TABLE gpu_pool_events (event_id text, generated_at timestamptz, event text, holder text, priority text, "
                                "work_class text, waited_ms float8, turn_correlation_id text, lease_id text, detail jsonb)")
-            for name, holder in (("mine", "durable-runs:reading-1"), ("shadow", "durable-runs:mind-understanding-1")):
+            # The ids the poller makes, retries included, and the holder its hold asks the pool with (app/pool_hold.py).
+            shadows = [(f"shadow{i}", durable_run_holder(run_id)) for i, run_id in enumerate(run_ids("chat_turn:t1"))]
+            assert len(shadows) == 3
+            for name, holder in (("mine", durable_run_holder("reading-1")), *shadows):
                 await conn.execute("INSERT INTO gpu_pool_events VALUES (%s, now(), 'granted', %s, 'background', 'agent', 9000, NULL, %s, '{}')",
                                    (name, holder, name))
         [query] = [q for q in QUERIES if q.kind == "gpu_wait"]

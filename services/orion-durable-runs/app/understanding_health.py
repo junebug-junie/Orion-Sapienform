@@ -228,12 +228,12 @@ def lane_status(*, now: datetime, version_at: Optional[datetime], unchanged_at: 
 
     The design also lists "capped". That cannot happen on its own: a cap needs runs in the last 24 h, so the lane either has a
     fresh result or those runs all came to nothing, and that is dark. Capped triggers are counted under ``runs``."""
+    if emptied_at and now - emptied_at <= DAY and (version_at is None or emptied_at > version_at):
+        return "emptied"  # it looked, and no claim still held; the version before it is no picture any more
     if version_at and now - version_at <= DAY:
         return "ok"
     if unchanged_at and now - unchanged_at <= DAY:
         return "unchanged"  # it looked, and the picture still held
-    if emptied_at and now - emptied_at <= DAY:
-        return "emptied"  # it looked, and no claim still held
     if trigger_at is None:
         return "quiet"
     if presence_off:

@@ -226,10 +226,11 @@ The workflow differs from the text above in these ways. Where they conflict, thi
 
 **The grader**
 
-- After a useless answer it waits 10, then 20 minutes, and gives up on the version after 3. All versions together get at most 40 answers a day. Both counts live in memory. `lag_reason` has four more values: `evidence_gone` (nothing the claims cite can be read any more), `nobody_listening`, `day_cap` and `read_failed` (Redis or the database failed before the judge was asked, which uses no try).
+- After a useless answer it waits 10, then 20 minutes, and gives up on the version after 3. All versions together get at most 40 answers a day, counted from the stored rows, so a restart does not start the day again. The tries of one version live in memory. `lag_reason` has four more values: `evidence_gone` (nothing the claims cite can be read any more), `nobody_listening`, `day_cap` and `read_failed` (Redis or the database failed before the judge was asked, which uses no try).
 - A judge is trusted or thrown out by its own pairs only, and only the versions it graded are thrown out.
 - The wrong pairs are drawn with the version id as seed, so a second try asks about the same pairs.
-- "A turn of Juniper's is active" means an unfinished `chat.orion_turn` run younger than 2 hours.
+- "A turn is active" means an unfinished `chat.orion_turn` run younger than 2 hours, or in `gpu_pool_leases` an `interactive` call or a `judge` call that is live or ended under 2 minutes ago. Hub starts no `chat.orion_turn` run yet, so that first test alone never fired.
+- It does not stand behind a turn's judge in the queue: same priority, so the older call goes first. A judge that comes while a grade is being written waits for the rest of that call.
 - It runs at `system` priority on gpu1, so it can interrupt work that only borrows that card.
 
 **The shadow's GPU waits**
@@ -238,7 +239,7 @@ The workflow differs from the text above in these ways. Where they conflict, thi
 
 **Health**
 
-- The status has no `capped`. A cap needs runs in the last 24 hours, so it can never be why there was no version for 24 hours. Capped triggers are counted under `runs.misses`. Four values are added: `unchanged` (it looked, and the picture still held), `emptied` (it looked, and every claim that was left ended with a reason), `starting`, and `waiting` (the oldest unanswered trigger is under 6 hours old, or no run has ended since it came, or since Prime came back, and one is on its way or Prime came back within 5 minutes: after hours with Prime off the oldest message is old before any run could start).
+- The status has no `capped`. A cap needs runs in the last 24 hours, so it can never be why there was no version for 24 hours. Capped triggers are counted under `runs.misses`. Four values are added: `unchanged` (it looked, and the picture still held), `emptied` (it looked, and every claim that was left ended with a reason; it wins over a young version, because nothing of that version is left), `starting`, and `waiting` (the oldest unanswered trigger is under 6 hours old, or no run has ended since it came, or since Prime came back, and one is on its way or Prime came back within 5 minutes: after hours with Prime off the oldest message is old before any run could start).
 - The status looks for triggers since the newest good version or `nothing_changed` miss, so a winner that was already looked at raises no false alarm.
 - Alerts go to Hub, in the app only, once each: dark, one run that lost most of the picture (from 3 claims up), a kind that lost its labels, and three failed checks in a row.
 - "Invalidated memories" reads `unexercised` when no claim ever cited one, `clean` when none was stored after the memory was taken back, else `failing`.

@@ -35,6 +35,7 @@ async def latest(pool: Any, now: datetime) -> Optional[dict[str, Any]]:
         [read] = await _all(conn, READ_UP_TO_SQL, {"read_nothing": list(READ_NOTHING)})
     at = version["created_at"]
     return {**version, "claims": [c.model_dump(mode="json") for c in claims],
+            "emptied": not claims,  # every claim of it was dropped since, so this is no picture any more
             "grade_status": grade_status(graded[version["version_id"]], now),
             "line": f"my picture as of {at.astimezone(timezone.utc):%Y-%m-%d %H:%M} UTC", "age_sec": round((now - at).total_seconds(), 1),
             "stale_24h": now - at > DAY, "last_looked_at": max(t for t in (read["version_at"], read["miss_at"]) if t)}

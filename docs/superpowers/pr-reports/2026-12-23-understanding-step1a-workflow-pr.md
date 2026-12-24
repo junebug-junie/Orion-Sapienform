@@ -53,7 +53,7 @@ After the deploy:
 1. **For Orion: this narrows a rule you set.** You decided on 2026-12-23 that a drop needs a reason: contradicted, resolved or superseded. The model may no longer say "superseded". It used that word for claims that were still true, only because newer events were about something else: 22 of 33 drops. A claim that replaces another still removes the old one, and code writes "superseded" for that. Recommendation: keep it.
 2. **For both: the picture grows past 8 claims.** The prompt asks for at most 8; in the benchmark 11 of 22 pictures were larger, 12 at most. Code does not cut it. Recommendation: leave it for the 14 days, because a cut in code would drop true claims.
 3. **For both: many claims rest on one event.** The rule against repeating an event catches only near copies. Recommendation: read the first 14 days before a stricter rule.
-4. **For Juniper: the grader runs at `system` priority on gpu1,** so it can interrupt work that only borrows that card. At `background` it would never get a turn. It makes at most 40 calls a day of about 22 seconds. Recommendation: accept.
+4. **For Juniper: the grader runs at `system` priority on gpu1,** so it can interrupt work that only borrows that card. At `background` it would never get a turn. It makes at most 40 calls a day of about 22 seconds, and does not ask while a turn or a turn's judge is using the pool. Recommendation: accept.
 5. **For Juniper: the switch ships on.** The design said off. New switches ship on in this repo. Recommendation: on.
 
 ## Outcome moved
@@ -197,6 +197,23 @@ Fourth review, of the fixes in 1ee83afe64, 3 findings:
   - Evidence: `test_a_claim_in_its_own_words_keeps_its_identity_in_either_order`.
 
 After these fixes: `orion/understanding` 292 passed, the Understanding tests in orion-durable-runs 72 passed. These last fixes have not been reviewed again.
+
+Orion's first questions (thread a25a829af27b, 2026-12-23), 4 changes:
+
+- Finding: nothing delivered "it may never delay a turn's judge". Same priority means the older call goes first. The grader's pause for a running turn also never fired: it looked for durable chat runs, and Hub starts none yet.
+  - Fix: the grader does not ask while an `interactive` call or a `judge` call is live, or ended under 2 minutes ago. The comment now says what is left: a judge that comes during a grade waits for the rest of that one call.
+  - Evidence: `test_it_waits_for_the_calls_of_a_turn_and_for_a_turns_own_judge`.
+- Finding: the grader's 40 calls a day were counted in memory, so each restart started them again.
+  - Fix: counted from the stored rows. Every used call leaves one.
+  - Evidence: `test_the_judge_is_asked_at_most_so_often_a_day` restarts the grader.
+- Finding: health said `ok` for a young version whose claims had all ended since, and `/understanding/latest` still looked like a picture.
+  - Fix: the status is `emptied`, and `/latest` carries `emptied`.
+  - Evidence: `test_the_status_of_the_lane`, `test_the_picture_its_grade_and_the_pairs_behind_it`.
+- Finding: the isolation test used a holder typed by hand.
+  - Fix: it uses the ids the poller makes and the function that names the holder.
+  - Evidence: `test_a_wait_of_the_shadow_is_no_gpu_wait_of_orions`.
+
+After these: the Understanding tests in orion-durable-runs 84 passed (with the two reader tests), `orion/understanding` and `orion/gpu_pool` 1152 passed. These changes have not been reviewed by a subagent.
 
 ## Restart required
 

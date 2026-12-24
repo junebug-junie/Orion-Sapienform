@@ -94,7 +94,7 @@ def test_an_unreadable_run_table_does_not_silence_the_phrase() -> None:
             return False
 
         async def fetchval(self, sql):
-            assert "'self_inquiry'" in sql and "terminal IS NULL" in sql
+            assert "'self_inquiry'" in sql and "terminal IS NULL" in sql and "updated_at > now() - interval '3 hours'" in sql
             if isinstance(self.answer, Exception):
                 raise self.answer
             return self.answer

@@ -33,7 +33,7 @@ import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Optional, Sequence
+from typing import Any, NamedTuple, Optional, Sequence
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from orion.schemas.curiosity_focus import FOCUS_QUESTION_MAX_CHARS
@@ -177,14 +177,19 @@ RETURNING {_COLS}, 'taken' AS effective_status
 # before sending it), so nobody was shown it. ``turn_ok`` NULL = no turn end was ever stamped. The wait covers a
 # kickoff still on its way: Hub gives cortex 20 s to answer.
 UNREGISTERED_AFTER = timedelta(minutes=10)
+# FOR UPDATE: two callers never both free one. The old values are returned, so the log can name the question and its lost run.
 FREE_UNREGISTERED_SQL = """
+WITH lost AS (
+  SELECT f.focus_id, f.offered_run_id, f.offered_at FROM curiosity_focus_request f
+   WHERE ($1::uuid IS NULL OR f.focus_id = $1) AND f.expires_at <= f.offered_at
+     AND f.status IN ('taken', 'failed') AND f.turn_ok IS NULL
+     AND f.offered_at < now() - make_interval(secs => $2::double precision)
+     AND NOT EXISTS (SELECT 1 FROM durable_admission_runs r WHERE r.run_id = f.offered_run_id)
+     FOR UPDATE)
 UPDATE curiosity_focus_request f
    SET status = 'expired', status_at = now(), offered_at = NULL, offered_run_id = NULL, outcome_stamped_at = NULL
- WHERE ($1::uuid IS NULL OR f.focus_id = $1) AND f.expires_at <= f.offered_at
-   AND f.status IN ('taken', 'failed') AND f.turn_ok IS NULL
-   AND f.offered_at < now() - make_interval(secs => $2::double precision)
-   AND NOT EXISTS (SELECT 1 FROM durable_admission_runs r WHERE r.run_id = f.offered_run_id)
-RETURNING f.focus_id
+  FROM lost WHERE f.focus_id = lost.focus_id
+RETURNING lost.focus_id, lost.offered_run_id, lost.offered_at
 """
 
 # Only a row whose outcome was never stamped: once the turn ended, that run saw it. If Orion
@@ -454,17 +459,30 @@ def never_waited(focus: FocusRow) -> bool:
     return was_carried(focus) and focus.expires_at == focus.created_at
 
 
-async def free_unregistered(pool: Any, focus_id: Optional[str] = None) -> bool:
+class LostRun(NamedTuple):
+    """A carried question that was freed, and the run that never reached orion-durable-runs."""
+
+    focus_id: str
+    run_id: str
+    sent_at: datetime
+
+
+async def free_unregistered(pool: Any, focus_id: Optional[str] = None) -> list[LostRun]:
     """Free a carried question whose run was never registered: it can be asked again, and its record says the run
     never started. No ``focus_id``: every such question. Only for a Hub that registers its runs (durable
-    admission). False when there is none, or on any doubt. Never raises."""
+    admission). Returns what was freed, and logs each; empty when there is none, or on any doubt. Never raises."""
     try:
         async with pool.acquire() as conn:
             rows = await conn.fetch(FREE_UNREGISTERED_SQL, UUID(focus_id) if focus_id else None, UNREGISTERED_AFTER.total_seconds())
     except Exception as exc:  # noqa: BLE001
         logger.warning("curiosity_focus_free_unregistered_failed focus_id=%s err=%s", focus_id, exc)
-        return False
-    return bool(rows)
+        return []
+    lost = [LostRun(str(r["focus_id"]), str(r["offered_run_id"]), r["offered_at"]) for r in rows]
+    for n, one in enumerate(lost, 1):
+        # A run that registers after this line was a late one: its id is here to look for.
+        logger.warning("curiosity_carried_question_freed focus_id=%s lost_run=%s sent_at=%s by=%s n=%d/%d",
+                       one.focus_id, one.run_id, one.sent_at.isoformat(), "asked_again" if focus_id else "tick", n, len(lost))
+    return lost
 
 
 def was_carried(focus: FocusRow) -> bool:

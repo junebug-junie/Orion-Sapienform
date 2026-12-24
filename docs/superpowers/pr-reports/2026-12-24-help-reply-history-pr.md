@@ -93,3 +93,7 @@ orion-sql-writer first, then orion-hub. An older sql-writer would store these re
 - If orion-hub restarts first, any help reply in between is stored as a chat turn. There are about two help requests a day.
 - Found, not fixed here: recall labels the 30 stored chat-room replies from Claude as "Orion:" (`services/orion-recall/app/chat_source_tagging.py`, `render_labeled_chat_text`). In 14 days, 522 `reflect.v1` recalls picked at least one of them. That changes what Orion is shown from memory, so it needs its own yes. Noted on issue #4805.
 - Live proof owed after the deploy: the next help request logs no `room_claude_relay_history_failed`, one `chat_message` row holds its `help_id`, and no `chat_history_log` row names the room.
+
+## PR link
+
+https://github.com/junebug-junie/Orion-Sapienform/pull/5884

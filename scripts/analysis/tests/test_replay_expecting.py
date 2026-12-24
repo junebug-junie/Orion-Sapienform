@@ -106,6 +106,9 @@ def test_the_two_prompts_differ_only_by_the_picture():
     full = rx.guess_prompt(menu, T, T - H, ["I am waiting for a parcel."])
     block = "\n\nWhat I understand about how things stand now:\nP1 I am waiting for a parcel."
     assert full.replace(block, "") == bare and "60 minutes ago" in bare
+    other = rx.guess_prompt(menu, T, T - H, None, word_first=True)
+    assert bare.index('"why": "..."') < bare.index('"word": "..."') and other.index('"word": "..."') < other.index('"why": "..."')
+    assert "<" not in bare + other
 
 
 def test_reading_an_answer():
@@ -113,6 +116,7 @@ def test_reading_an_answer():
                                    {"thing": "X9", "word": "less"}]})
     got, unread = rx.read_guesses(text, 3)
     assert got[1]["word"] == "much more" and list(got) == [1] and unread == 2
+    assert rx.read_guesses('{"guesses": [{"thing": "X2", "word": "as usual"}]}', 3)[0][2]["word"] == "none"
     with pytest.raises(ValueError):
         rx.read_guesses('{"guesses": []}', 3)
 

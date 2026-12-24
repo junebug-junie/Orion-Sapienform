@@ -318,6 +318,27 @@ def graph_inflation_alert(graph: str, channel_nodes: int, catalog_size: int) -> 
     ]
 
 
+def damaged_edge_alert(graph: str, damaged_edges: int) -> list[StabilityAlert]:
+    """An edge with no properties. The bus mirror always writes some, so it is damage: any read
+    of its properties fails the whole query (2026-12-24: Inner Sky lost every service)."""
+    if damaged_edges <= 0:
+        return []
+    return [
+        StabilityAlert(
+            key=f"graph_damaged_edge:{graph}",
+            subject=graph,
+            kind="graph_damaged_edge",
+            severity="error",
+            message=(
+                f"Graph {graph} has {damaged_edges} edge(s) with no properties. Reads that touch one "
+                f"fail, and the Inner Sky shows no services. Do not delete or edit the edge: that "
+                f"crashes FalkorDB 4.18. Rebuild the graph without it and swap the names."
+            ),
+            context={"damaged_edges": damaged_edges},
+        )
+    ]
+
+
 SEVERITY_RANK = {"info": 0, "warning": 1, "error": 2, "critical": 3}
 
 

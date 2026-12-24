@@ -69,6 +69,10 @@ def test_channel_catalog_rebuilds_only_the_graph_writer() -> None:
     payload = _resolve(["orion/bus/channels.yaml"], ROOT, host="athena")
     assert payload["services"] == ["orion-bus-mirror"], payload["reasons"]
     assert "orion/bus/channels.yaml" not in payload["skipped"]
+    # The mirror runs only on athena.
+    other = _resolve(["orion/bus/channels.yaml"], ROOT, host="circe")
+    assert other["services"] == []
+    assert other["host_filtered_out"] == ["orion-bus-mirror"]
 
 
 def test_any_orion_package_fans_out_through_the_import_graph() -> None:

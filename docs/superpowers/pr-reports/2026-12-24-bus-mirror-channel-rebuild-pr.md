@@ -20,6 +20,7 @@ No broader arc found for the deploy rule. I searched `docs/superpowers/specs/` f
 
 - A pull that changes the channel list now rebuilds and restarts the graph writer. New reply channels are folded from their first message after that.
 - The cleanup script refuses to run when an entry it would delete is damaged. Before, it crashed FalkorDB.
+- Mesh-guardian now raises an alert when the graph holds a damaged entry. On 2026-12-24 nothing did, and Juniper found the blank page herself.
 
 ## What this does not do
 
@@ -33,6 +34,7 @@ No broader arc found for the deploy rule. I searched `docs/superpowers/specs/` f
 - `fleet_wide_paths` and its code are removed. The channel list was its only entry.
 - `stale_channel_node_cleanup.py` checks the edges it would delete and refuses if one has no properties.
 - Its usage text now names the mirror's own container. The old text named a container without the script.
+- `orion-mesh-guardian` counts edges with no properties on each stability check and alerts on any.
 
 ## Outcome moved
 
@@ -44,7 +46,7 @@ The writer reads `channels.yaml` once at start, from its own image. The post-pul
 
 ## Architecture touched
 
-The post-pull rebuild planner and one hand-run bus-mirror script. No runtime service code.
+The post-pull rebuild planner, one hand-run bus-mirror script, and one new check in `orion-mesh-guardian`.
 
 ## Files changed
 
@@ -52,7 +54,8 @@ The post-pull rebuild planner and one hand-run bus-mirror script. No runtime ser
 - `scripts/rebuild_affected_services.py`: drops the unused rule
 - `services/orion-bus-mirror/scripts/stale_channel_node_cleanup.py`: the refusal and the usage text
 - `services/orion-bus-mirror/README.md`: both facts
-- the two test files
+- `services/orion-mesh-guardian/app/stability.py`, `app/service.py`: the damaged-edge alert
+- the three test files
 
 ## Schema / bus / API changes
 
@@ -68,13 +71,14 @@ No env keys.
 tests/scripts/test_rebuild_affected_services.py            115 passed
 tests/scripts/test_rebuild_services_from_git_diff.py       101 passed
 services/orion-bus-mirror/tests                            112 passed, 32 skipped (async plugin missing here; run before the review fixes)
-services/.../test_stale_channel_node_cleanup.py              8 passed (after the review fixes)
+services/.../test_stale_channel_node_cleanup.py              9 passed (after the review fixes)
+services/orion-mesh-guardian stability tests + replay eval  33 passed
 With the old service_rebuild_paths.yaml: the 2 catalog tests fail.
 ```
 
 ## Evals run
 
-None. This is a deploy rule and a hand-run script.
+The mesh-guardian incident replay ran with its stability tests (33 passed together). The deploy rule and the script have no eval.
 
 ## Docker/build/smoke checks
 
@@ -82,6 +86,7 @@ None. This is a deploy rule and a hand-run script.
 Planner, channels.yaml only, on athena: orion-bus-mirror
 Cleanup dry run, damaged graph: DAMAGED edge 118016 ... REFUSED -- nothing deleted
 Cleanup dry run, live graph: stale candidates: 0
+Damaged-edge query: damaged graph 1, live graph 0
 ```
 
 The rebuild after a real pull is UNVERIFIED until a pull changes the channel list.
@@ -103,13 +108,16 @@ The rebuild after a real pull is UNVERIFIED until a pull changes the channel lis
 
 ## Restart required
 
-The pull after the merge rebuilds `orion-bus-mirror`, because this changes files in its folder. It needs Juniper's yes.
+The pull after the merge rebuilds `orion-bus-mirror` and `orion-mesh-guardian`, because this changes files in their folders. It needs Juniper's yes.
 
 ## Risks / concerns
 
 - Severity: low
 - Concern: each channel list change now restarts the graph writer. The bus graph misses messages for a few seconds. On 2026-12-24 it was connected 6 seconds after start.
 - Mitigation: none needed. The counts are running totals.
+- Severity: low
+- Concern: `orion-bus-observer` runs an image from 2026-10-07 with the channel list of that day, so its count of undeclared channels can be too high. It belongs to the bus core stack, which a pull must not restart, so it is not listed as a reader.
+- Mitigation: none here. It catches up at its next planned rebuild.
 - Issues opened: issue #5896. Issues closed: none.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

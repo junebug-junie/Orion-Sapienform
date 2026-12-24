@@ -136,3 +136,18 @@ def test_execute_deletes_when_no_edge_is_damaged(monkeypatch: pytest.MonkeyPatch
     _run_execute(monkeypatch, client)
 
     assert client.deleted == client.NAMES
+
+
+def test_a_failed_damage_scan_deletes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    class _ScanTimesOut(_GraphClient):
+        def graph_query(self, cypher: str, params: dict | None = None) -> list[dict]:
+            if "keys(e)" in cypher:
+                raise RuntimeError("Query timed out")
+            return super().graph_query(cypher, params)
+
+    client = _ScanTimesOut({})
+
+    with pytest.raises(RuntimeError, match="timed out"):
+        _run_execute(monkeypatch, client)
+
+    assert client.deleted == []

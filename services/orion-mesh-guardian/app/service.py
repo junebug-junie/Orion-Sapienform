@@ -31,6 +31,7 @@ from .stability import (
     CrashLoopTracker,
     StabilityAlert,
     StoppedContainerTracker,
+    damaged_edge_alert,
     graph_inflation_alert,
     qualify,
     remote_restart_counts,
@@ -535,6 +536,18 @@ class MeshGuardianService:
         except Exception as exc:
             info["graph"] = f"error:{type(exc).__name__}"
             logger.warning("stability graph-inflation check failed: %s", exc)
+        try:
+            result = await self._falkordb.execute_command(
+                "GRAPH.RO_QUERY",
+                self.settings.falkordb_bus_graph,
+                "MATCH ()-[e]->() WHERE size(keys(e)) = 0 RETURN count(e)",
+            )
+            damaged = int(result[1][0][0])
+            alerts += damaged_edge_alert(self.settings.falkordb_bus_graph, damaged)
+            info["damaged_edges"] = damaged
+        except Exception as exc:
+            info["damaged_edges"] = f"error:{type(exc).__name__}"
+            logger.warning("stability damaged-edge check failed: %s", exc)
         return alerts, info
 
 

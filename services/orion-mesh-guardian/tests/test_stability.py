@@ -17,6 +17,7 @@ from app.stability import (
     AlertGate,
     CounterRiseTracker,
     CrashLoopTracker,
+    damaged_edge_alert,
     graph_inflation_alert,
     slow_consumer_alert,
     snapshot_alerts,
@@ -116,6 +117,26 @@ class TestGraphInflation:
         assert graph_inflation_alert("g", 118_112, 0) == []
 
 
+class TestDamagedEdge:
+    def test_healthy_graph_is_quiet(self) -> None:
+        assert damaged_edge_alert("g", 0) == []
+
+    def test_one_damaged_edge_alerts(self) -> None:
+        assert [(a.kind, a.severity) for a in damaged_edge_alert("g", 1)] == [("graph_damaged_edge", "error")]
+
+    def test_the_check_asks_the_graph_and_alerts(self, monkeypatch) -> None:
+        # 78 extra nodes were far under the inflation ratio, so nothing alerted on 2026-12-24.
+        guardian, _ = _guardian(
+            monkeypatch,
+            bus_redis=_FakeRedis(),
+            falkordb=_FakeRedis(persistence={"rdb_last_bgsave_status": "ok"}, graph_count=1, damaged=1),
+            restart_counts={},
+        )
+        alerts, info = asyncio.run(guardian._check_falkordb(T0))
+        assert "graph_damaged_edge" in [a.kind for a in alerts]
+        assert info["damaged_edges"] == 1
+
+
 class TestAlertGate:
     def test_same_key_is_suppressed_until_realert_window(self) -> None:
         gate = AlertGate()
@@ -126,11 +147,12 @@ class TestAlertGate:
 
 
 class _FakeRedis:
-    def __init__(self, *, stats=None, persistence=None, save="3600 1", graph_count=None) -> None:
+    def __init__(self, *, stats=None, persistence=None, save="3600 1", graph_count=None, damaged=0) -> None:
         self._stats = stats or {}
         self._persistence = persistence or {}
         self._save = save
         self._graph_count = graph_count
+        self._damaged = damaged
 
     async def info(self, section: str):
         return self._stats if section == "stats" else self._persistence
@@ -141,6 +163,8 @@ class _FakeRedis:
     async def execute_command(self, *args):
         if self._graph_count is None:
             raise ConnectionError("falkordb down")
+        if "size(keys(e)) = 0" in args[2]:
+            return [["count(e)"], [[self._damaged]], ["stats"]]
         return [["count(c)"], [[self._graph_count]], ["stats"]]
 
     async def aclose(self) -> None:

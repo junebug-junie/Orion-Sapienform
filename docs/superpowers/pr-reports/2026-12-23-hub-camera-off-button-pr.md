@@ -159,7 +159,3 @@ Until these pass, the path from Hub to the laptop stays UNVERIFIED:
 - Severity: low
 - Concern: a restart of Hub, or of the camera program on the laptop, forgets a press whose answer was lost, so that note is lost. The card still shows how the camera stands.
 - Mitigation: the window is seconds in the normal case.
-
-- Severity: low
-- Concern: PR #5838 edits Hub's page and the bus files. A small merge conflict is likely.
-- Mitigation: whichever merges second is rebased by its session.

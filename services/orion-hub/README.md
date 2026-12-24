@@ -1519,6 +1519,17 @@ of Juniper-approved crystallizations and concept-induction judgements, what it
 has recently settled, and — if the previous run left one — the note that run
 wrote to itself.
 
+**A lost bet comes back to the belief it tested.** A run may name the one or two beliefs its finding bet tests
+(`t.bet_prior_ids`). Hub links an id only when it equals a live belief's id; otherwise the bet stands and
+`curiosity_finding_bet.prior_link_reason` says why. When such a bet misses at a stated chance above 50%, the belief
+may go on top of the list, in one of the two places article challenges leave empty, with a note of the facts:
+the query, expected, observed, the stated chance, and the belief's confidence before and after the run that placed the
+bet. The note never says what the miss means, and nothing here changes a belief. It goes when the belief is next tested,
+or 7 days after the grade. The first run that showed it is written on the bet's row (`returned_run_id`,
+`returned_at`, `returned_prior_ids`). Every miss gets one turn before any repeats; within that, the biggest surprise goes first. One still waiting after 7 days is counted as never shown. Every listed belief also shows how its bets went ("bets: 3 held, 1 missed"). Code:
+`orion/curiosity/returned_bets.py`, `select_priors`, `scripts/curiosity_finding_bets.py`. Log lines:
+`curiosity_lost_bets_returned`, `curiosity_belief_bets_unreadable`, `curiosity_lost_bets_mark_failed`.
+
 **What Orion can reach inside the turn.** Real credentials against real stores,
 named in the prompt as possible and never as required:
 
@@ -5245,6 +5256,12 @@ One card per person (`#peopleCard`, under "Orion is asking"; `static/js/people.j
 - `POST /api/people/{id}/facts/{fact_id}/remove`: the fact stops counting (`removed_at`, never deleted).
 - `POST /api/people/{id}/same-as` `{into: <person_id>|null}` (2026-10-29): "Same person as..." on a card. Two names of one person (a first name and a full name, a nickname) become one: the name is kept as "Also called" on the person kept (`also_called` in `GET /api/people`), its facts move over, its open question closes (and one about the person kept whose category is now answered), and orion-sql-writer moves its camera links on its next tick. Anyone already joined to it follows. Each "Also called" line has Undo (`{into: null}`): the name is its own person again; facts that moved stay with the person kept. Her own (interlocutor) card is always the one kept. A fact typed on, or an answer arriving for, a joined name lands on the person kept. 422 `same_as_itself` / `into_is_merged` / `into_is_not_a_person` / `interlocutor_is_kept` / `animal_and_person` (an animal joins only another animal), 404 for an unknown person or Orion. Needs `manual_migration_person_merge_v1.sql` (`person.merged_into`).
 - `POST /api/people/{id}/status` `{status: not_a_person|active}`: for a name that is not one person (a delivery company, two people named together). Orion stops asking about it; its open question is dismissed.
+
+**Saved pictures, and deleting them (issue #5753).** Each person's card has "Saved pictures"; "Pictures of people without a name" at the top of the card lists everyone the cameras saved and nobody named, by camera (`static/js/saved-pictures.js`, `scripts/saved_pictures_routes.py`). Delete one picture, or everything of that person. A confirm step reads the count again (picture files and face vectors) and says it cannot be undone.
+
+- `GET /api/saved-pictures?scope=person|individual|unsorted&id=` (`unsorted`, id = a camera: old pictures of people that name nobody), `GET /api/saved-pictures/count?scope=crop|individual|person&id=`, `GET /api/saved-pictures/unnamed?camera=`. The next page starts after the last one shown (`after_at`, `after_id` from `next`), so deleting does not make it skip any. Picture routes send `Cache-Control: no-store`: a deleted picture must not stay in the browser.
+- `POST /api/saved-pictures/delete` `{scope, id}` (Hub's own page only: `X-Requested-With: orion-hub`). Hub cannot delete anything itself: it asks orion-sql-writer on `orion:vision:saved_pictures:delete`, which has orion-vision-host remove the files and then deletes the rows. `ok: true` only after both. 503 `saved_pictures_delete_not_running`, 504 `saved_pictures_delete_no_answer_yet` after `HUB_SAVED_PICTURES_DELETE_TIMEOUT_SEC` (it may still finish). What "deleted" covers: `services/orion-sql-writer/README.md`, "Deleting saved pictures".
+- Tests: `tests/test_saved_pictures_routes.py` (real Postgres), `tests/test_saved_pictures_browser_smoke.py` (Chromium, 360 px).
 
 An "Is this <name>?" card with several pictures (2026-10-23) puts Not sure / <name> / Not <name> under each picture and one Send; the answer carries `pictures: [{image_ref, verdict}]` for every picture (`same` = it is <name>). `answer` must be `yes` exactly when one picture is <name> (422 `answer_does_not_match_pictures`, `every_picture_needs_an_answer`, `no_names_on_is_this_cards`); all "not sure" is a dismissal.
 

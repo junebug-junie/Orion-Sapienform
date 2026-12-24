@@ -244,7 +244,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--runs", type=int, default=ic.RUNS)
-    ap.add_argument("--workers", type=int, default=16)
+    ap.add_argument("--workers", type=int, default=4, help="the server also runs Orion: more workers slow them down")
     ap.add_argument("--main-only", action="store_true", help="a quick look: main version and main grain only")
     ap.add_argument("--score-real", action="store_true", help="patch 2 only: score the real window if every control passes")
     args = ap.parse_args()

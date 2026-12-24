@@ -363,11 +363,13 @@ fixed to score every unbroken run (issue #3897, closed as parked on 2026-12-22, 
 | 3a and 3b are above | "These organs carry predictive links that shared jobs, Juniper's turns and the GPU queue do not explain", naming the four, with size and P(real) |
 | 3a is above, 3b is not | "These organs are linked, but the link cannot be told apart from their sharing one GPU queue" |
 | Pass 1 is above, 3a is not | "The link seen at first is not seen once [cause] is taken out". The code fills in the cause: Juniper's turns, other jobs on the GPU queue, either one, or only both together |
-| Pass 1 is not above | "No integration seen, down to the strength this test can detect", with that strength |
+| Pass 1 is not above | "No integration seen, down to the strength this test can detect", with that strength. From 2026-12-23 on also: "This is about all the parts together: a link between only some of them, even a strong one, would read the same." The first real result was recorded without it |
 
 "Above" is defined under Null. It only picks the sentence. Every sentence carries the pass 2 count: how many job ids were
 shared and how many rows came out. Every sentence also says that talk, memory, body and noticing were not measured in it, and
 points to the version with outreach.
+From 2026-12-24 on, a sentence that reports a link also says how many checks for a shared cause say nothing, because the
+cause showed in under half of the simulated windows. Those checks ask whether a shared cause can fake a link, so "none seen" does not carry them.
 For noticing it carries the counts Orion asked for: 5,236 rows, 2,157 summed over whole routes, 32 sharing an id with a
 part or a chat turn. No sentence blames talk: Juniper's turns are named as hers. The numbers are always
 printed. **A negative result is published the same way as a positive one.** Changing a part, pass or
@@ -409,6 +411,13 @@ No number there means the test is blind at 3 hours. It does not mean there is no
 
 **What still cannot be told.** An outage before 2026-12-11, or of `orion-dream` at any time (it sends no health messages), or of one `cortex-exec` container while the others run, reads as
 silence. `equilibrium_service_transitions` records them, and Orion's login may not read that table (issue #5627).
+
+**The real run (patch 2), 2026-12-23: none seen.** No integration seen, down to the strength this test can detect (a link where a busy spell in the other parts multiplies a part's next step by 1.5, about 0.0323 bits per step, found in 80% of simulated runs): -0.0519 bits per step in the headline pass.
+This speaks about all four parts together. A link between only two or three of them, even a strong one, reads the same: seen in 0% to 10% of
+simulated runs, against 91% when all four are linked. The strength it can see holds for the simulated parts. If Orion's parts also have
+busy and quiet days, it is lower. The version with outreach could not be measured. Evidence:
+`docs/superpowers/evidence/2026-12-23-integration-rung/results.json` and `docs/superpowers/evidence/2026-12-23-integration-rung-limits/results.json`.
+How to read it: `docs/superpowers/pr-reports/2026-12-23-integration-rung-p2-result-pr.md`.
 
 ## Where it sits in Orion's mind
 

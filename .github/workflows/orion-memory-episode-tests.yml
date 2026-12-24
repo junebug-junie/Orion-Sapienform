@@ -48,8 +48,12 @@ on:
       - "services/orion-sql-writer/app/vision_story_strip.py"
       - "services/orion-hub/tests/test_walkway_stories_js.py"
       - "services/orion-hub/scripts/people_routes.py"
+      - "services/orion-hub/scripts/saved_pictures_routes.py"
+      - "orion/person_model/saved_pictures.py"
       - "services/orion-hub/static/js/people.js"
+      - "services/orion-hub/static/js/saved-pictures.js"
       - "services/orion-hub/tests/test_people_routes.py"
+      - "services/orion-hub/tests/test_saved_pictures_routes.py"
       - "services/orion-sql-db/manual_migration_person_*.sql"
       - "orion/person_model/**"
       - "config/person_model/**"
@@ -95,8 +99,12 @@ on:
       - "services/orion-sql-writer/app/vision_story_strip.py"
       - "services/orion-hub/tests/test_walkway_stories_js.py"
       - "services/orion-hub/scripts/people_routes.py"
+      - "services/orion-hub/scripts/saved_pictures_routes.py"
+      - "orion/person_model/saved_pictures.py"
       - "services/orion-hub/static/js/people.js"
+      - "services/orion-hub/static/js/saved-pictures.js"
       - "services/orion-hub/tests/test_people_routes.py"
+      - "services/orion-hub/tests/test_saved_pictures_routes.py"
       - "services/orion-sql-db/manual_migration_person_*.sql"
       - "orion/person_model/**"
       - "config/person_model/**"
@@ -196,6 +204,7 @@ jobs:
             services/orion-hub/tests/test_motion_story_routes.py \
             services/orion-hub/tests/test_walkway_stories_js.py \
             services/orion-hub/tests/test_people_routes.py \
+            services/orion-hub/tests/test_saved_pictures_routes.py \
             | tee -a pytest.out
           if grep -q "SKIPPED" pytest.out; then
             echo "Postgres-backed memory episode tests skipped -- the service/env wiring is broken" >&2

@@ -525,6 +525,49 @@ channels:
     stability: "experimental"
     since: "2026-09-24"
 
+  # Deleting saved pictures of people (issue #5753). Two owners, two hops:
+  # orion-sql-writer owns the rows, orion-vision-host owns the files. Rows go
+  # only after the files are confirmed gone.
+  - name: "orion:vision:saved_pictures:delete"
+    kind: "request"
+    schema_id: "VisionSavedPicturesDeleteV1"
+    message_kind: "vision.saved_pictures.delete.v1"
+    producer_services: ["orion-hub"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-23"
+    description: "Juniper deletes one saved crop, or everything saved of one individual or person (Hub, People Orion knows). Cannot be undone."
+
+  - name: "orion:vision:saved_pictures:delete:reply:*"
+    kind: "result"
+    schema_id: "VisionSavedPicturesDeleteResultV1"
+    message_kind: "vision.saved_pictures.delete.result.v1"
+    producer_services: ["orion-sql-writer"]
+    consumer_services: ["orion-hub"]
+    stability: "experimental"
+    since: "2026-12-23"
+    description: "Per-request reply: ok only when the files and the rows are confirmed gone, with counts."
+
+  - name: "orion:vision:picture_files:delete"
+    kind: "request"
+    schema_id: "VisionPictureFilesDeleteV1"
+    message_kind: "vision.picture_files.delete.v1"
+    producer_services: ["orion-sql-writer"]
+    consumer_services: ["orion-vision-host"]
+    stability: "experimental"
+    since: "2026-12-23"
+    description: "Unlink these thumbnails and the saved face-check frames in these time spans. sql-writer has already left out files another row uses. Only the vision-host that owns VISION_CROP_THUMB_DIR listens (never the qwen lane)."
+
+  - name: "orion:vision:picture_files:delete:reply:*"
+    kind: "result"
+    schema_id: "VisionPictureFilesDeleteResultV1"
+    message_kind: "vision.picture_files.delete.result.v1"
+    producer_services: ["orion-vision-host"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-23"
+    description: "Per-request reply: ok only when every asked-for file was checked and is not on disk."
+
   # Orion asking Juniper a question that stays open until answered. Asks are
   # opened as orion_ask rows (no bus event: nothing would consume it); the
   # Hub publishes the answer here.

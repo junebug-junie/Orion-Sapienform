@@ -814,6 +814,8 @@
           <h2 class="text-xl font-bold text-white inline">People Orion knows</h2>
           <span id="peopleStatus" class="text-[11px] text-gray-400">Loading…</span>
         </div>
+        <!-- Issue #5753: saved pictures of people nobody named, by camera, with delete. Wired by static/js/saved-pictures.js. -->
+        <div id="unnamedPeople" class="space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
         <div id="peopleList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
       </div>
 <!-- Orion's memory pages (issue #3588): every version of page:juniper, page:origin,
@@ -5197,6 +5199,7 @@
   <script src="/static/js/consult.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-clock.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/session-threads.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/saved-pictures.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/people.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/chores.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/memory-pages.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

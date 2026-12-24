@@ -486,6 +486,13 @@ L2-normalized inline `embedding`; the detect artifact also carries
   2026-10-20; a positive value prunes files not rewritten for that many days).
   `VISION_FACE_FRAMES_RETENTION_DAYS=0` keeps face frames forever the same way. orion-hub mounts the directory read-only and serves one
   thumbnail by hash at `/api/vision/crop-thumbs/<sha256>`. Empty dir disables.
+- **Deleting pictures (issue #5753):** this service writes the thumbnails and the
+  face frames, so it also deletes them. orion-sql-writer asks on
+  `orion:vision:picture_files:delete` (`VisionPictureFilesDeleteV1`: thumbnail refs
+  plus camera time spans for face frames); `app/picture_files.py` unlinks them and
+  replies `ok` only when each one is confirmed not on disk. On only where
+  `VISION_PICTURE_FILES_DELETE_ENABLED=true` (this lane, never the qwen lane).
+  Test: `tests/test_picture_files.py`.
 - Test: `tests/test_crop_embeddings_patio.py`, `tests/test_crop_thumbnails.py`,
   `tests/test_crop_faces.py` (embedder and face models mocked).
 

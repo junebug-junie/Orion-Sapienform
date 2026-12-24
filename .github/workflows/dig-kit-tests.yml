@@ -166,3 +166,4 @@ jobs:
           python -m pip install -r services/orion-cortex-exec/requirements.txt
       - name: Adapter tests
         run: cd services/orion-cortex-exec && PYTHONPATH=../.. python -m pytest -q -p no:cacheprovider tests/test_skill_verbs.py -k physiology
+# trial run, taken back in the next commit

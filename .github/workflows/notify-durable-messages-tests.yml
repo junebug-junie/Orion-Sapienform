@@ -129,3 +129,4 @@ jobs:
             services/orion-hub/tests/test_outreach_durable_notify.py \
             services/orion-hub/tests/test_orion_message_tray_wiring.py \
             services/orion-hub/tests/test_hub_ui_layout_pass.py
+# trial run, taken back in the next commit

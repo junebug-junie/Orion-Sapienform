@@ -88,3 +88,4 @@ jobs:
           /tmp/orion-thought/bin/python -m pip install -r services/orion-thought/requirements.txt pytest pytest-asyncio
           cd services/orion-thought
           PYTHONPATH=${{ github.workspace }}:. /tmp/orion-thought/bin/python -m pytest -q -p no:cacheprovider tests/test_rest_mode.py
+# trial run, taken back in the next commit

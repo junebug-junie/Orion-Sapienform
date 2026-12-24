@@ -37,3 +37,4 @@ jobs:
       - name: Service tests
         working-directory: services/orion-graph-compression
         run: PYTHONPATH=${{ github.workspace }}:. python -m pytest -q -p no:cacheprovider tests
+# trial run, taken back in the next commit

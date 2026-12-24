@@ -38,3 +38,4 @@ jobs:
       - run: node --check services/orion-hub/static/js/graph-workbench.js
       - run: node --check services/orion-hub/static/js/app.js
       - run: node --check services/orion-hub/evals/graph_workbench_browser.cjs
+# trial run, taken back in the next commit

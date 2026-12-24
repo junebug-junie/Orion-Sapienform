@@ -90,3 +90,4 @@ jobs:
           cd services/orion-hub && python -m pytest -q -p no:cacheprovider \
             tests/test_chat_turn_trace_routes.py tests/test_turn_trace_panel_ui.py \
             tests/test_orion_day_temporal_day.py
+# trial run, taken back in the next commit

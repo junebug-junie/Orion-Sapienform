@@ -68,3 +68,4 @@ jobs:
       - name: cortex-orch close row is not drafted
         working-directory: services/orion-cortex-orch
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_metacog_self_signal_episode_prose.py
+# trial run, taken back in the next commit

@@ -69,3 +69,4 @@ jobs:
       - name: reverie lane refusal handling (a refused lane writes no row and does not spend the stretch)
         working-directory: services/orion-thought
         run: PYTHONPATH=${{ github.workspace }}/services/orion-thought:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_reverie_questions.py tests/test_reverie_thin_import_boundary.py
+# trial run, taken back in the next commit

@@ -61,3 +61,4 @@ jobs:
         env:
           OPENBLAS_NUM_THREADS: "1"  # the chains are tiny; BLAS threads only add handoff cost
         run: python -m pytest -q -p no:cacheprovider orion/substrate/tests/test_demon.py orion/substrate/tests/test_demon_network.py orion/substrate/tests/test_whole_body_structure.py
+# trial run, taken back in the next commit

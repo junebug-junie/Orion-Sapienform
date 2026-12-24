@@ -90,3 +90,4 @@ jobs:
           cd services/orion-llamacpp-host && python -m pytest -q -p no:cacheprovider \
             tests/test_probe_slot_bleed.py tests/test_probe_structured_output.py \
             tests/test_qwen35_fast_eval_leased.py tests/test_operator_scripts_leased.py
+# trial run, taken back in the next commit

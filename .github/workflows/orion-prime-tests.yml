@@ -324,3 +324,4 @@ jobs:
             requirements-dev.txt
       - name: An explorer finds something, Prime answers, and the next look goes another way
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_prime_closed_loop_postgres.py
+# trial run, taken back in the next commit

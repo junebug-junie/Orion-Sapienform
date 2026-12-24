@@ -89,3 +89,4 @@ jobs:
           cache-dependency-path: services/orion-thought/requirements.txt
       - name: Open-promises cue (ships off), render and prompt wiring
         run: cd services/orion-thought && python -m pytest -q -p no:cacheprovider tests/test_open_promises_cue.py
+# trial run, taken back in the next commit

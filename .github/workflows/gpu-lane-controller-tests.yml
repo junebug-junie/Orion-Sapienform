@@ -34,3 +34,4 @@ jobs:
             requirements-dev.txt
       - run: python -m pytest services/orion-gpu-lane-controller/tests -q
       - run: python -m pytest services/orion-diffusion-host/tests -q
+# trial run, taken back in the next commit

@@ -86,3 +86,4 @@ jobs:
           orion/autonomy/tests/test_policy_act.py
       - name: Focus history replay eval
         run: python -m pytest -q services/orion-attention-runtime/evals
+# trial run, taken back in the next commit

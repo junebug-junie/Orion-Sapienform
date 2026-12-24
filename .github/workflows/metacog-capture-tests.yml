@@ -73,3 +73,4 @@ jobs:
             tests/test_metacog_two_pass_draft.py \
             tests/test_metacog_trend_cue_prompt_render.py \
             tests/test_metacog_draft_trigger_kind_type_mapping.py
+# trial run, taken back in the next commit

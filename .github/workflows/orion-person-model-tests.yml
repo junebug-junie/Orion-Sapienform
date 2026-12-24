@@ -73,3 +73,4 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: python scripts/run_person_linkage.py --help > /dev/null
+# trial run, taken back in the next commit

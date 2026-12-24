@@ -36,3 +36,4 @@ jobs:
         env:
           PYTHONPATH: .:../..
         run: python -m pytest -q -p no:cacheprovider tests/test_vector_db_footprint.py
+# trial run, taken back in the next commit

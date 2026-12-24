@@ -46,3 +46,4 @@ jobs:
         run: python -m pytest -q orion/embodiment/tests/test_town_sessions.py
       - name: Timer replay (fixture)
         run: python -P services/orion-embodiment/evals/town_self_start_replay.py
+# trial run, taken back in the next commit

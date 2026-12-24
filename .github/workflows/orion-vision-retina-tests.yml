@@ -26,3 +26,4 @@ jobs:
       - run: pip install -r services/orion-vision-retina/requirements.txt pytest pyyaml httpx
       - run: PYTHONPATH=. python -m pytest services/orion-vision-retina/tests -q -p no:cacheprovider
       - run: PYTHONPATH=. python -m pytest tests/test_street_event_bus_catalog.py -q -p no:cacheprovider
+# trial run, taken back in the next commit

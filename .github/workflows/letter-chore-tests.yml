@@ -139,3 +139,4 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_letter_verify_pg.py | tee /tmp/letter_pg.out
           if grep -qi "skipped" /tmp/letter_pg.out; then echo "the letter rows test skipped" >&2; exit 1; fi
+# trial run, taken back in the next commit

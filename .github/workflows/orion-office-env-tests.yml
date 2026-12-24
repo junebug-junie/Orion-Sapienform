@@ -56,3 +56,4 @@ jobs:
           cd services/orion-office-env && PYTHONPATH=../..:. python -m pytest -q -p no:cacheprovider tests evals
       - name: Run bus catalog test
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider tests/test_office_env_bus_catalog.py
+# trial run, taken back in the next commit

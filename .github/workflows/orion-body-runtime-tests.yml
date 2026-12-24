@@ -218,3 +218,4 @@ jobs:
           arduino-cli core install arduino:avr
       - name: Compile orion_body_uno_v2 for the Uno
         run: arduino-cli compile --fqbn arduino:avr:uno firmware/orion-body-uno/orion_body_uno_v2
+# trial run, taken back in the next commit

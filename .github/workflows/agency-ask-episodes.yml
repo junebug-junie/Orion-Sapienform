@@ -55,3 +55,4 @@ jobs:
       - run: PYTHONPATH=services/orion-curiosity-peer:. python services/orion-curiosity-peer/evals/run_contractor_peer_eval.py
       - run: python services/orion-curiosity-peer/evals/run_agency_episode_eval.py
       - run: python orion/autonomy/evals/run_agency_episode_eval.py
+# trial run, taken back in the next commit

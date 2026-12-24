@@ -89,3 +89,4 @@ jobs:
       - name: sql-writer write path
         working-directory: services/orion-sql-writer
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_self_signal_outcome_sql_shape.py
+# trial run, taken back in the next commit

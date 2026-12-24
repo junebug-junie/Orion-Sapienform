@@ -33,3 +33,4 @@ jobs:
         env:
           PYTHONPATH: services/orion-fcc
         run: python -m unittest discover -s services/orion-fcc/tests -v
+# trial run, taken back in the next commit

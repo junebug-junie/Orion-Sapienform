@@ -143,3 +143,4 @@ jobs:
         run: cd services/orion-prediction && PYTHONPATH=../..:. python evals/run_cabinet_replay_eval.py
       - name: "Chat-turn surprise gate eval (real settled chat bets: used kinds beat the base rate held out, calm rests at 0)"
         run: cd services/orion-prediction && PYTHONPATH=../..:. python evals/run_turn_surprise_replay_eval.py --fixture evals/fixtures/turn_self_bets_chat_2026-11-13.json --check
+# trial run, taken back in the next commit

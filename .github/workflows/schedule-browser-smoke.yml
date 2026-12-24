@@ -142,3 +142,4 @@ jobs:
           set -o pipefail
           pytest -q -rs services/orion-hub/tests/test_gpu_pool_panel_browser_smoke.py -k debug_lanes | tee debug_lanes.out
           if grep -q "SKIPPED" debug_lanes.out; then echo "debug lanes smoke skipped -- playwright missing" >&2; exit 1; fi
+# trial run, taken back in the next commit

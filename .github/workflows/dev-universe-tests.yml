@@ -94,3 +94,4 @@ jobs:
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
               fh.write("### Test counts\n\n" + "\n".join(f"- {line}" for line in lines) + "\n")
           PY
+# trial run, taken back in the next commit

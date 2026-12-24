@@ -35,3 +35,4 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-world-pulse
         run: python -m pytest -q services/orion-world-pulse/tests
+# trial run, taken back in the next commit

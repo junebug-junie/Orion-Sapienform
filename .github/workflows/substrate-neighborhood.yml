@@ -250,3 +250,4 @@ jobs:
           tests/test_worker_perception_prediction_error.py
           tests/test_worker_perception_walkway_split.py
           evals/test_camera_surprise_input_eval.py
+# trial run, taken back in the next commit

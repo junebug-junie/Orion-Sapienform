@@ -38,3 +38,4 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-graphiti-adapter
         run: python -m pytest -q services/orion-graphiti-adapter/tests/test_graphiti_trial.py
+# trial run, taken back in the next commit

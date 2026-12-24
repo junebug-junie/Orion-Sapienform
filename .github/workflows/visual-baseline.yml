@@ -83,3 +83,4 @@ jobs:
           PYTHONPATH=services/orion-cortex-exec:. python -m pytest -q services/orion-cortex-exec/tests/test_render_scene_durable_kickoff.py
       - name: Image degradation eval
         run: PYTHONPATH=services/orion-thought:. python -m pytest -q services/orion-thought/evals/test_visual_chain_honesty_eval.py
+# trial run, taken back in the next commit

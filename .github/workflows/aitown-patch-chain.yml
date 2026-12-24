@@ -46,3 +46,4 @@ jobs:
       - run: python -m pytest -q -rs services/orion-ai-town/tests/test_live_turn_roles_patch.py services/orion-ai-town/tests/test_pre_rebuild.py services/orion-ai-town/tests/test_sim_core.py services/orion-ai-town/tests/test_sim_scenes.py services/orion-ai-town/tests/test_predict_join.py services/orion-ai-town/tests/test_overlay_convex_names.py
         env:
           AITOWN_REQUIRE_TOOLS: '1'
+# trial run, taken back in the next commit

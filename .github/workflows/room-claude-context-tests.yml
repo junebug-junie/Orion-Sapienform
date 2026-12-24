@@ -67,3 +67,4 @@ jobs:
             tests/test_room_claude_relay.py \
             tests/test_room_claude_tools_routes.py \
             tests/test_chat_history_rehydrate.py
+# trial run, taken back in the next commit

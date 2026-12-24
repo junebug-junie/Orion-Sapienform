@@ -159,3 +159,4 @@ jobs:
           PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_consult_loop.py
       - name: Shingle threshold eval (made-up paraphrase set)
         run: python orion/memory/evals/run_mesh_edge_shingle_eval.py
+# trial run, taken back in the next commit

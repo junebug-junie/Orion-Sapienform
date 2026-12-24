@@ -78,3 +78,4 @@ jobs:
           services/orion-sql-writer/tests/test_route_map_completeness.py
       - name: Offline history consumers
         run: python -m pytest -q scripts/analysis/tests/test_regulation_measurements.py
+# trial run, taken back in the next commit

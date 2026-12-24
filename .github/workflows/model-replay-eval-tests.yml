@@ -64,3 +64,4 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: python scripts/run_bonsai_replay_eval.py --dry-run --out /tmp/model-replay-dry
+# trial run, taken back in the next commit

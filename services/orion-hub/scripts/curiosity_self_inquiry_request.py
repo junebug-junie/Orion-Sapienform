@@ -50,6 +50,12 @@ async def handle_self_inquiry_request(bus: Any, investigation: Any, msg: dict[st
         request.requested_by,
         request.correlation_id,
     )
+    # The phrase skips the cooldown and the cap, so typing it twice would start two runs of the same kind.
+    open_run = await investigation.open_self_inquiry_run()
+    if open_run is not None:
+        logger.info("self_inquiry_request_handled requested_by=%s corr=%s blocked=already_running open_run=%s",
+                    request.requested_by, request.correlation_id, open_run)
+        return "already_running"
     reason = await investigation.tick_self_inquiry(force=True, force_reasons=CHAT_FORCE_REASONS)
     logger.info(
         "self_inquiry_request_handled requested_by=%s corr=%s blocked=%s",

@@ -50,6 +50,7 @@ Those four scripts only. Why `docs/superpowers/` is safe: the rebuild planner al
 - `services/orion-cortex-exec/tests/test_lived_relevance_evals.py`: writes to `tmp_path`
 - four deploy test files: one or more new tests each
 - `.github/workflows/core-memory-pages-tests.yml`: the left-the-checkout-clean step
+- `.gitignore`: `.claude/settings.local.json`
 - `.agents/wiki/deployments.md`: the rule in words
 
 ## Schema / bus / API changes
@@ -63,7 +64,7 @@ None.
 ## Tests run
 
 ```text
-deploy, migration, sandbox-sync, rebuild-log and wiki tests: 484 passed (476 in the full run, then 8 more cases added in tests/test_deploy_migration_gate.py, whose 62 pass)
+deploy, migration, sandbox-sync, rebuild-log and wiki tests: 484 passed
 services/orion-cortex-exec tests/test_lived_relevance_evals.py: 23 passed, checkout clean afterwards
 Old scripts with the first version of the new tests: 4 failed, as they should
 Old lived-relevance test: passes, and leaves the stub file in the checkout (the incident, reproduced)
@@ -101,6 +102,12 @@ None run. The scripts were run against scratch repositories with a fake docker.
 - Finding (Orion, round 2): nothing would notice when a service starts to read the exempt folder.
   - Fix: a test that fails on a new user of that path, with five reviewed files that only name it.
   - Evidence: `test_the_folder_check_sees_a_reader` shows what it catches.
+- Finding (Orion, round 3): the rebuild script still read a failed `git status` as clean when there was no repository, and its log counted folders, not files.
+  - Fix: a failed `git status` always stops it, and it lists each file (`-uall`).
+  - Evidence: `test_the_log_counts_files_not_folders`; the scratch tests now run in real repositories.
+- Finding (Orion, round 3): `.claude/settings.local.json` shows as a stray file from inside their container.
+  - Fix: the repo's `.gitignore` names it. It never blocked a deploy on athena, where the user's own git config ignores it.
+  - Evidence: the 2026-12-24 08:42Z deploy ran with the file in place.
 
 ## Restart required
 

@@ -429,8 +429,8 @@ fi
 # recorded, so the next run plans these commits again. scripts/check_rebuild_log.py reports it at session start.
 if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
     # New, untracked files under docs/superpowers/ do not count (2026-12-24: one stub evidence file stopped 38
-    # services). They are named here and in the log. An edited tracked doc still stops the run.
-    STATUS=$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null) || { [ ! -e "$REPO_ROOT/.git" ] || STATUS="!! git status failed"; }
+    # services). They are named here and in the log (-uall: each file, not its folder). An edited tracked doc still stops the run.
+    STATUS=$(git -C "$REPO_ROOT" status --porcelain -uall 2>/dev/null) || STATUS="!! git status failed"
     DIRTY=$(printf '%s\n' "$STATUS" | grep -vE '^\?\? "?docs/superpowers/' || true)
     STRAY_DOCS=$(printf '%s\n' "$STATUS" | grep -E '^\?\? "?docs/superpowers/' || true)
     if [ -n "$STRAY_DOCS" ]; then

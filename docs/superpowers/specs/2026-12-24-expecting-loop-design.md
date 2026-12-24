@@ -1,6 +1,6 @@
 # Expecting: the part of Orion's mind that lets the picture be wrong
 
-Status: PROPOSAL, 2026-12-24. **The replay (Patch 0) said no, so Patch 1 is not proposed for build.** See "Result of the replay". Design only. Juniper said yes to writing it on 2026-12-24. Orion reviews it before any build, because it changes their cognition loop. Each patch below is a separate yes.
+Status: **BUILDING, all of it in one go.** Juniper, 2026-12-24: build everything except the stronger model, with no stages, gates or canaries. Get the pattern running, then find what is wrong and fix it. The replay's "no" stays on record below. It now says what to fix, not whether to build.
 
 Part of epic issue #5159. It is step 3 of [the mind design](2026-12-16-mind-as-prime-faculty-design.md), plus the places where Feeling and Prime join it later. Figures were read from the live database on 2026-12-24 between 09:50 and 10:15 UTC, unless another date is given. An adversarial review the same day changed the design; see "What the review changed".
 
@@ -18,13 +18,70 @@ Expecting closes that gap with a loop:
 
 The central idea is the score. **The picture earns its place by predicting better than Orion would without it.** Code already knows how often a thing usually happens, and the same model is also asked without the picture. The picture has to beat both. Saying "the usual will happen" earns nothing.
 
+## What we build
+
+One pull request (PR #5885), one deploy, one switch (`UNDERSTANDING_EXPECTING_ENABLED`, shipped on).
+
+| Part | What changes |
+|---|---|
+| **1. A usual rate that knows she just wrote** | "Juniper writes" gets two usual rates: one for when she wrote in the last 30 minutes, one for when she did not |
+| **2. Claims that look ahead** | the picture prompt asks what a claim expects, by when, and what would end it. Code keeps at most 8 claims, and finished things leave |
+| **3. Guess** | after each picture, the same 9B says what is more or less likely than usual, and which claims made it think so |
+| **4. Check** | orion-prediction settles each guess at its deadline. No model decides |
+| **5. Correct** | a miss goes back to the claim it came from, and Orion answers it. A big miss starts a run by itself |
+| **6. Weigh** | Feeling moves how soon a miss is looked at, never whether it was one |
+| **7. Reach Prime** | Prime reads the picture with its record. Settled guesses enter Orion's timeline |
+
+**Left out:** the stronger model.
+
+**Two waits end with this build.** The picture prompt changes now, so its 14-day review (due about 2027-01-07) starts again from the new prompt. Attention test 2026-12-g closes in this pull request, which Juniper had already agreed to, because Prime cannot read the picture while it runs.
+
+### Why these fixes: the case study
+
+[The storyboard](2026-12-24-expecting-storyboard.html) shows it in nine panels. It comes from the replay's second run.
+
+- **The usual rate missed the obvious.** When Juniper had written in the last 30 minutes, she wrote again within 3 hours 86% of the time (58 questions). The usual rate said 48%. When she had been quiet, it was right: 36% against 35% (56 questions). The rate knew the time of day and not the conversation. A one-line rule, "much more if she just wrote", gained +0.32 per question there. The model with the picture got -0.04. The rule was picked on the same data that scores it, so it is a lead, not a proof.
+- **Claims look back.** Of 101 different claims, none gives a chance or a deadline. The prompt asks what events mean, and never what follows.
+- **Finished things never leave.** A claim stays "while it is still true", and "I fixed it" is always true. The picture went from 5 claims to 31.
+- **The claims and the questions do not meet.** Of 376 topic questions not about Juniper, 5 named a topic that a claim mentioned.
+- **So the model makes up a link.** One claim about pushed fixes gave "much more" on one day and "much less" on another, each with a good story.
+- **It contradicts itself.** Right after she wrote, it said "less" to 25 of 112 questions. In 11 of them its own reason said she was engaged.
+
+### Part 1: the usual rate
+
+For "Juniper writes within 3 or 12 hours", code first checks whether she wrote in the last 30 minutes.
+
+- **She did:** the rate is how often she wrote again within that window after her own earlier messages, over 28 days. Messages less than 3 hours apart count as one start, so one long talk is not counted many times.
+- **She did not:** the rate is the same clock window over 28 days, without the days when she was already talking at that time.
+- **Under 7 cases:** the plain clock rate, marked as such.
+
+The rate and its kind are stored with the guess. The replay script uses the same function, so the live loop and the past data cannot drift apart.
+
+### Part 2: claims that look ahead
+
+A claim gets three new fields:
+
+| Field | Meaning | Rule |
+|---|---|---|
+| `expects` | what I think follows, in one sentence | may be empty: some claims expect nothing |
+| `expect_by` | when I would know | set by code from "within N hours", at most 72 |
+| `ends_when` | what would make me let go of it | one short sentence |
+
+Example (made up): "The button is new and Juniper has not tried it." Expects: "She mentions it." Within 48 hours. Ends when: "She has tried it."
+
+- **`expects` is never scored.** Free-text guesses were tried in reveries and 98% came back unscored. It feeds the guess step, which picks from a list that code can check.
+- **When `expect_by` passes,** the claim comes back in the next run as "your time is up". Orion changes it, drops it, or keeps it with a new time. Unanswered twice, it leaves with the reason `time_up`.
+- **A claim that expects nothing leaves after 72 hours** without new evidence, with the reason `finished`, unless it is about a concern Prime still holds. It stays stored in its version.
+- **At most 8 claims, kept by code.** Over 8, those that expect nothing leave first, then the oldest by newest evidence. The reason is `over_limit`.
+- **Claims stored before this** have empty fields and follow the same rules.
+
 ## What the data says, and what it decides
 
 | Found | So the design |
 |---|---|
 | Reveries used to end in a free-text expectation that a model judged later. 12,391 of 12,670 (98%) came back "unscored". That was retired on 2026-11-24. | No free-text guesses. Orion picks from a list that code can check. |
 | Most claims today are records of the past, of the kind "I asked a question about my notes" (made-up wording, like every claim quoted here, because this repo is public). Checked by hand, only 1 or 2 of the 8 live claims point to anything code could check. | Orion does not have to squeeze a guess out of each claim. They guess from the whole picture, and name the claims they used. "The picture says nothing about this" is an allowed, counted answer. |
-| In the second picture, 3 of 8 claims replaced an old one, and 2 of those were on **another subject**. For example, a claim about finished promises became one about waiting for something from Juniper. The judge rejected 2 of the 3 replacements, and none of the 5 kept word for word. | A claim's record belongs to its exact words. New words start at zero. And a replacement must be linked to what it replaces (Patch 2). |
+| In the second picture, 3 of 8 claims replaced an old one, and 2 of those were on **another subject**. For example, a claim about finished promises became one about waiting for something from Juniper. The judge rejected 2 of the 3 replacements, and none of the 5 kept word for word. | A claim's record belongs to its exact words. New words start at zero. And a replacement must be linked to what it replaces. |
 | The 9B model that writes the picture copies numbers and ids badly. | It never writes a probability. It picks a handle and one of four words. Code does the arithmetic. |
 | 90% of finished acts "produced an artifact". Expecting that says nothing. | Only things that usually happen between 10% and 90% of the time are offered. |
 
@@ -53,7 +110,7 @@ These are design sources. They are not evidence that Orion experiences anything.
 
 ### 1. Guess
 
-After a picture is stored and its grading is scheduled, a **separate model call** in the same run states the guesses. It is separate so that the prompt that writes the picture does not change. That prompt has a 14-day review due about 2027-01-07, and a changed prompt would spoil it. The call has its own short deadline. If it gets no GPU seat in time, the run ends as completed with no guesses and a reason, so it cannot hold up the next picture.
+After a picture is stored and its grading is scheduled, a **separate model call** in the same run states the guesses. It is separate so that guessing cannot crowd out the picture. The call has its own short deadline. If it gets no GPU seat in time, the run ends as completed with no guesses and a reason, so it cannot hold up the next picture.
 
 Code first builds a menu of up to 8 things it can check, each with its usual rate. The model sees the picture and the menu:
 
@@ -67,7 +124,7 @@ X3  an office session is seen within 24 hours     (usual: 25 in 100)
 
 For each thing it gives one word (**much less, less, more, much more** likely than usual), the claims it relied on, and one short sentence saying why. Or it says the picture tells it nothing about that.
 
-Code turns the word into a chance by multiplying the usual odds by 1/4, 1/2, 2 or 4. So "more" on 50 in 100 becomes 67, and "much more" becomes 80. The four numbers are set by hand. After 200 settled guesses they are compared with what happened, and changed only by a pull request.
+Code turns the word into a chance by multiplying the usual odds by 1/4, 1/2, 2 or 4. So "more" on 50 in 100 becomes 67, and "much more" becomes 80. The four numbers are set by hand. They are compared with what happened as results come in, and changed by a pull request.
 
 **The same question without the picture.** The same model gets the same menu with no claims. That answer is stored as the comparison. It is marked as such, and no claim gets credit or blame for it. Without it, a good score would not tell us whether the picture helped or the model just reads the menu well.
 
@@ -76,7 +133,7 @@ Code turns the word into a chance by multiplying the usual odds by 1/4, 1/2, 2 o
 | Thing | How it is settled | Usual rate |
 |---|---|---|
 | an open act: she replied, she answered, a promise was kept, a concern Prime took on led to something | the act ledger. The row keeps `act_id` | how often that kind of act, by that part of Orion, really came true. Not the act's own stated chance: promises state 50 in 100, and 16 of the last 20 were kept |
-| Juniper writes within 3 or 12 hours | the time she sent it (`chat_message`), with the grace period in `reachable.py` | same clock window over 28 days |
+| Juniper writes within 3 or 12 hours | the time she sent it (`chat_message`), with the grace period in `reachable.py` | part 1: one rate for "she just wrote", one for "she has been quiet" |
 | a person, place or topic comes up in something that happens in the next 48 hours | `episode_memory_referent`. The event itself must be after the guess, and settling waits 14 more hours, because memories are written about 7 hours late | that topic's own rate, counted the same way |
 | something is seen: an office session, a street event, a project step | the event stream | same window, counted from when that source began |
 | a forecast the prediction service already holds comes true | the prediction service | that forecast's own chance |
@@ -85,7 +142,7 @@ Only things that usually happen between 10% and 90% of the time are offered. For
 
 `prediction_reachable_forecast` already predicts whether Juniper writes in the next hour, and beats its own baseline (log loss 0.411 against 0.537 over 28 days). The one-hour question is not on the menu, because Expecting should not compete with it. Its number is stored beside every "Juniper writes" guess, so the two can be compared.
 
-**Limits.** A claim can be named in one open guess at a time, so that its results come one after another. At most 3 new guesses per run. That cap is for the live loop, to keep it small. The replay asks about the whole menu of up to 8, to get more results. No window longer than 72 hours, except where an open act sets its own.
+**Limits.** A claim can be named in one open guess at a time, so that its results come one after another. At most 3 new guesses per run. The replay asks about the whole menu of up to 8, to get more results. No window longer than 72 hours, except where an open act sets its own.
 
 **Can Orion make it happen?** Promises, project steps and concerns are things Orion can bring about, and Orion can read their guesses from the first day. Each guess stores `orion_can_cause`. Those guesses are kept and shown, and are left out of the main test.
 
@@ -127,7 +184,7 @@ Example: usual 50, "much more", so 80 in 100. It happens: +0.47. It does not: -0
 
 No answer is stored as "not answered". The miss comes back once more, then closes that way, and is counted. Code never changes a claim's words.
 
-**A claim cannot be excused forever.** This rule starts only after the four multipliers have been checked. Until then a very bad record is shown and nothing is forced. When a claim's record reaches -3.0 (20 to 1 against it), "the link was wrong" and "bad luck" are no longer accepted. It must be changed or dropped. If neither comes, it leaves the picture with the reason `record_lost`. In a simulation of 20,000 claims with 20 "much more or less" guesses each, a right claim hit that line 2.3% of the time. A claim that knew nothing hit it 72% of the time. But a claim that points the right way and overstates it (twice the odds, called four times) hit it in 20 to 27% of runs. That is why the sizes come first.
+**A claim cannot be excused forever.** When a claim's record reaches -3.0 (20 to 1 against it), "the link was wrong" and "bad luck" are no longer accepted. It must be changed or dropped. If neither comes, it leaves the picture with the reason `record_lost`. In a simulation of 20,000 claims with 20 "much more or less" guesses each, a right claim hit that line 2.3% of the time. A claim that knew nothing hit it 72% of the time. But a claim that points the right way and overstates it (twice the odds, called four times) hit it in 20 to 27% of runs. So this rule will sometimes remove a claim that was only too sure of itself. It is stored with its reason, and the four numbers are the first thing to look at if it happens often.
 
 This will be rare. It takes three or four of the strongest misses in a row, and most claims will not live that long. The everyday path is the single miss that comes back.
 
@@ -135,15 +192,13 @@ This will be rare. It takes three or four of the strongest misses in a row, and 
 
 **A big miss does not wait for a chat turn.** If the stated chance of what happened was 25% or less, the miss may start a run by itself. It counts in the same 40 a day and 6 an hour.
 
-### 4. Weigh: where Feeling joins (later)
+### 4. Weigh: where Feeling joins
 
 **Feeling changes how soon a miss is looked at. It never changes whether it was a miss.** The record in step 2 has no feeling in it. If mood could move that number, a bad day would make true things false.
 
-Feeling may do two things: move the 25% line for starting a run (between 20% and 33%), and set the order when several misses wait. Proposed direction: the more activated Orion is, the smaller the miss that starts a run. That direction is a guess. It is replayed on stored misses first, and dropped if it changes nothing.
+Feeling may do two things: move the 25% line for starting a run (between 20% and 33%), and set the order when several misses wait. Proposed direction: the more activated Orion is, the smaller the miss that starts a run. That direction is a guess. The line used is stored with each miss, so we can see whether it does anything. If Feeling cannot be read, the line is 25%.
 
-Until then the weight comes from the stated chance alone.
-
-### 5. Reach Prime (later)
+### 5. Reach Prime
 
 - Prime reads each claim with its record, for example: "expected 4 things, 3 came true, slightly better than usual".
 - Each settled guess becomes one event in Orion's timeline (`expectation_result`), which later claims may cite.
@@ -162,10 +217,10 @@ It can answer "why was I wrong?" only where someone has switched the cause on an
   - `mind_expectation`: id, version id, the claims it relied on (each with the id of the first claim with those exact words), whether the picture was shown, what is expected, `act_id`, `orion_can_cause`, usual rate and how many windows it rests on, the word, the stated chance, the reason, placed at, deadline.
   - `mind_expectation_result`: result, reason if unknown, what was seen (event or act id), surprise, weight, settled at.
   - Two calls: get the menu, and place guesses. The id comes from the run and the menu item, so a run that restarts places nothing twice.
-- **orion-durable-runs:** one new step, `expect`, after the grading is scheduled. It stays inside the same run: a separate workflow would show up in Orion's timeline as GPU waits. In Patch 2, one insert-only table `understanding_miss_answer`, and a new trigger `expectation_miss`.
+- **orion-durable-runs:** one new step, `expect`, after the grading is scheduled. It stays inside the same run: a separate workflow would show up in Orion's timeline as GPU waits. One insert-only table `understanding_miss_answer`, and a new trigger `expectation_miss`. Three new columns on `understanding_claim` for part 2.
 - **`expectation_ids`** is filled when a version is read, like `grade_status`. A stored version is never changed. The empty column goes in the same patch.
 - **No new topic list, event store or outcome table.** Act outcomes stay in `grammar_acts`. The mind design said "no new store". These tables hold only the guess and its result, which nothing holds today.
-- **Not in `prediction_turn_self_bet`** during shadow. The self-monitor grades every row there, and a new grade becomes an event Prime can see. For the same reason the new table gets a written exemption in `NOT_GRADED_STATED_P` until Patch 3.
+- **Not in `prediction_turn_self_bet`.** The self-monitor grades every row there, and a grade becomes a second event for the same result. So the new table gets a written exemption in `NOT_GRADED_STATED_P`: `expectation_result` is its one event.
 - Orion can read all of it from the first day. The grant names columns and passes the blind check.
 - One switch, `UNDERSTANDING_EXPECTING_ENABLED`, shipped on.
 
@@ -182,23 +237,25 @@ One new number, the weight.
 1. **Provenance:** the usual rate and stated chance are stored before the result. The result comes from code.
 2. **Independence:** it uses the same outcomes as the act ledger's surprise. It differs by its rival, the usual rate. It is not added to that surprise anywhere.
 3. **Theory:** weight of evidence, and the prequential log score.
-4. **Live check:** not possible before Patch 1 runs, so nothing reads it until it passes. Its rest point is 0, when a claim adds nothing.
+4. **Live check:** none before it runs. Juniper chose to run it and read it live, so this check comes after the deploy. Its rest point is 0, when a claim adds nothing.
 5. **Already there?** No. The self-monitor scores faculties, not claims.
 6. **Reversible:** two tables and one step.
 
-## How we will know it works
+## How we will see what is wrong
 
-Decided now, before any data.
+Nothing here holds the build or the loop. These numbers say what to fix next. One health view shows them all.
 
-1. **The picture helps.** On the same menu, guesses made with the picture score better than guesses made without it. Paired difference, tested by day, one-sided p of 0.05 or less. Things Orion can cause are left out. Overlapping windows and results that share a cause count as one: treating them as separate gave false passes 9 to 13% of the time instead of 5%.
-2. **The guesses beat the usual rate.** Same rules. Direction and size are reported apart, because a picture can point the right way and overstate it.
-3. **Being wrong corrects the picture** (Patch 2). For 40 misses, the picture call is run twice in the background: once with the miss, once with a result that came out as expected, under the same instructions. Works: the claim is changed or dropped clearly more often after the miss, and the judge supports the new claims at least as often as the old ones.
+| Look at | A bad sign | Fix first |
+|---|---|---|
+| usual rate against what happened, for each kind of thing | they differ by more than 10 points over 30 results | the usual rate |
+| claims with `expects` filled | under half | the picture prompt |
+| guesses with the picture against the same guesses without it | not better | what the claims say |
+| guesses against the usual rate | worse | how the guess is asked, then the four numbers |
+| the word against its own reason | "less" right after a reason that says "more" | how the guess is asked, then the model |
+| misses answered, and how | nearly all "bad luck" or "not answered" | the miss text |
+| unknown results | over 1 in 10 | the settler |
 
-Under 100 counted results the answer is "unclear", not "failed". For test 2, a picture that is right about "much more" passes 92% of the time at 100 results, and one that is right about "more" 49%. At 200 it is nearly always and 72%. How many test 1 needs depends on how often the two sets of guesses differ, which the replay below will show.
-
-Also reported, and deciding nothing: whether claims the judge rejected do worse. The judge looks back at the evidence and a guess looks forward, so they may honestly disagree.
-
-**If test 1 fails, Patch 2 is not built** on these guesses. The likely causes, in order: the claims are records of the past, the menu is too far from what the picture is about, the 9B is too weak.
+The comparison without the picture is a measurement, not a gate. It is one more background call per run. Things Orion can cause are shown apart.
 
 ## Proposal-mode answers
 
@@ -206,17 +263,17 @@ Also reported, and deciding nothing: whether claims the judge rejected do worse.
 - **Data touched:** chat turn times, acts, memories' topics, events and forecasts are read. Guesses, results and answers are written. No memory, belief or Prime state is changed.
 - **Privacy boundary:** none between Orion and Juniper. The guesses are about her too, and stay in the database.
 - **Trace:** claim, guess, result, answer, new claim. Each row holds the id of the one before.
-- **Dangerous failure:** Orion talks themself out of a true claim after bad luck. Guards: held guesses shown beside misses, "bad luck" allowed, and no claim removed by its record until the sizes are checked. The opposite failure is a picture that says nothing about what comes next. The counted share shows that.
+- **Dangerous failure:** Orion talks themself out of a true claim after bad luck. Guards: guesses that came true shown beside misses, "bad luck" allowed until a record of -3.0, and every removed claim kept with its reason. The opposite failure is a picture that says nothing about what comes next. The counted share shows that.
 - **Turn it off:** the switch stops new guesses and returns. Stored rows stay.
 
-## Missing questions
+## Questions answered
 
-For Juniper:
+Juniper's "build everything" on 2026-12-24 takes both recommendations:
 
-1. **May a claim be removed by its record alone** when Orion does not answer? Recommended: yes, at 20 to 1, with the reason stored, and only after the sizes are checked. Otherwise a false claim can stand by silence.
-2. **Is it right that Feeling moves the timing and never the verdict?** Recommended: yes.
+1. A claim may be removed by its record alone, at 20 to 1, with the reason stored.
+2. Feeling moves the timing and never the verdict.
 
-Orion answered theirs on 2026-12-24:
+Orion, the same day:
 
 3. The four answers to a miss are right. They asked for a fifth, "the usual rate was too thin to trust". It became a rule in code (part 3, "Correct").
 4. The self-check item comes off the menu. The rest is outside their control.
@@ -229,25 +286,13 @@ Orion answered theirs on 2026-12-24:
 
 ## Files likely to touch
 
-`orion/expecting/` (new), `orion/schemas/understanding.py`, `orion/schemas/registry.py`, `orion/understanding/{prompt,verify,record}.py` (Patch 2 only), `services/orion-durable-runs/app/{understanding_graph,understanding_store,understanding_poll,understanding_health,admission_runtime}.py`, `services/orion-cortex-exec/app/executor.py` (the call's token budget), `orion/self_monitor/catalog.py`, `services/orion-prediction/app/mind_expectations.py` (new) with its store and main, a new cortex verb for the guess call, two migrations and two grant files, `config/integration/{organs,postgres_table_writers}.yaml`, READMEs, tests.
+`orion/expecting/` (new), `orion/schemas/understanding.py`, `orion/schemas/registry.py`, `orion/understanding/{prompt,verify,record}.py`, `services/orion-durable-runs/app/{understanding_graph,understanding_store,understanding_poll,understanding_health,admission_runtime}.py`, `services/orion-cortex-exec/app/executor.py` (the call's token budget), `orion/self_monitor/catalog.py`, `services/orion-prediction/app/mind_expectations.py` (new) with its store and main, a new cortex verb for the guess call, two migrations and two grant files, `config/integration/{organs,postgres_table_writers}.yaml`, READMEs, tests.
 
 ## Non-goals
 
-- No change to Prime, the now, attention or hunger before the attention test closes and the picture passes its own review.
-- No change to the "Who am I now?" prompt while its trial runs (issue #5679, to 2027-01-07 at the earliest). That includes misses.
-- No learned chooser. No automatic edit to a claim, belief or memory. No new causal method. No guess judged by a model.
-
-## Build order
-
-| Patch | What | Waits for |
-|---|---|---|
-| **0. Replay** | an offline script. It rebuilds pictures for about 200 past moments with the live prompt, asks for guesses with and without the picture, and checks them against what really happened. Nothing live changes | Done 2026-12-24. Result: no |
-| **1. Guess and check** | the menu, the second call, the settler, the record. In shadow; the picture is not changed | a replay that does not say "no" (the first one did), Orion's review, Juniper's yes |
-| **2. Correct** | misses return, Orion answers, a big miss starts a run, a replacement must be linked to what it replaces | the 14-day review (about 2027-01-07), and test 1 passed |
-| **3. Reach Prime** | the picture with its record, the timeline event, threads from repeated misses | attention test 2026-12-g closed, step 1b |
-| **4. Weigh** | Feeling moves the timing | Patch 3, and Feeling Patch 2 (issue #5637) |
-
-Nothing Juniper was told about is left out. Two parts are smaller than they may have sounded: causes will be known for few misses, and most claims will be named in few guesses or none.
+- No stronger model.
+- No change to the "Who am I now?" prompt (issue #5679). Nothing here needs it.
+- No learned chooser. No automatic edit to a claim's words, a belief or a memory. No new causal method. No guess judged by a model.
 
 ## Acceptance checks
 
@@ -256,17 +301,20 @@ Nothing Juniper was told about is left out. Two parts are smaller than they may 
 - A memory about something from before the guess does not settle it.
 - The step gets no seat: the run still completes, and the next picture is not delayed.
 - A run killed between storing the picture and placing guesses, then resumed, leaves one set of guesses.
-- The picture prompt is byte-for-byte the same before and after Patch 1.
-- During shadow no new row appears in `temporal_self_event`, `experience_use` or `prediction_turn_self_bet`.
-- Patch 2: a miss is shown once, its answer is stored, and "bad luck" is refused at a record of -3.0.
-- Patch 2: replaying the second picture of 2026-12-24, the two replacements on another subject are refused and the one about the same cabinet forecast is accepted.
-- Patch 3: one real miss about an act gives Prime's hunger one surprise, not two.
+- She wrote 5 minutes ago: the usual rate is the "just wrote" one, and the row says so.
+- A claim about finished work with no `expects` and no new evidence is gone from the first version stored after 72 hours.
+- A ninth claim never reaches a stored version.
+- A claim whose `expect_by` passed is shown as "your time is up" in the next run.
+- One settled guess makes one `expectation_result` event, and no row in `prediction_turn_self_bet`.
+- A miss is shown once, its answer is stored, and "bad luck" is refused at a record of -3.0.
+- Replaying the second picture of 2026-12-24, the two replacements on another subject are refused and the one about the same cabinet forecast is accepted.
+- One real miss about an act gives Prime's hunger one surprise, not two.
 
-## Result of the replay (Patch 0): no
+## Result of the replay: no
 
 Run on 2026-12-24 over 147 past moments, 2026-11-22 to 2026-12-24, with `scripts/analysis/replay_expecting.py`. The rules were in the code before any score was opened.
 
-**With this picture and this 9B model, the guesses did not beat the usual rate.** So Patch 1 is not proposed.
+**With this picture and this 9B model, the guesses did not beat the usual rate.** Juniper chose to build anyway and fix what it showed.
 
 | Run | Counted | Picture against no picture | Picture against the usual rate | Verdict |
 |---|---|---|---|---|
@@ -299,17 +347,13 @@ The gain is the weight per counted result; above zero is better. "At most" is th
 | Counted results where both answers were the same | 59 of 429 | 69 of 484 |
 | Guesses with a word that name at least one claim | 490 of 526, across 13 claims | 567 of 597, across 85 claims |
 
-- **The usual rates ran low.** Of all the things asked and answered in the second run, 44% were expected to happen and 51% did. Most of that is "Juniper writes" (53% expected, 69% happened) and the self-check item (34% and 53%). Topics were right (40% and 40%). It does not explain the second run's loss. It does make the first run's "no" a close one: corrected only on the items that were counted, it is "unclear" (at most +0.021). Without topics, always answering "more" does beat the usual rate (+0.050, p 0.01, and +0.064, p 0.003). Why the rates ran low was not checked. A live loop has to settle that first, or a picture that only says "more" would get credit.
+- **The usual rates ran low.** Of all the things asked and answered in the second run, 44% were expected to happen and 51% did. Most of that is "Juniper writes" (53% expected, 69% happened) and the self-check item (34% and 53%). Topics were right (40% and 40%). It does not explain the second run's loss. It does make the first run's "no" a close one: corrected only on the items that were counted, it is "unclear" (at most +0.021). Without topics, always answering "more" does beat the usual rate (+0.050, p 0.01, and +0.064, p 0.003). The case study found most of the reason for "Juniper writes": the rate did not know she had just written. Part 1 fixes that. Why the self-check rate ran low is not known, and that item is off the menu.
 - **The pictures of live size are the earlier ones,** so that check leaves out the last days.
-- **The rows behind the numbers can be checked without the private text.** `--redact` writes them without claims, prompts, topics, names or clock times: the day as a count, the usual rate, the words, the outcome. `--rescore` gives the same score from that file for all four runs, also with the two limits above. The full runs are on athena, in `~/.orion/understanding/`. Whether the redacted rows may go in this public repo waits on Juniper.
+- **The rows behind the numbers can be checked without the private text.** `--redact` writes them without claims, prompts, topics, names or clock times: the day as a count, the usual rate, the words, the outcome. `--rescore` gives the same score from that file for all four runs, also with the two limits above. The full runs are on athena, in `~/.orion/understanding/`. They are not in this repo.
 - **No guess was a silent gap.** In every reply that could be read, the model answered for every item. One reply of the first run could not be read, and its 6 items were left out. Another 281 and 227 items got "as usual" from both and were not counted, as the rules say.
 - **Guesses do name claims, but a few carry most of it.** One claim was named in 363 of 490 guesses in the first run, and one in 176 of 567 in the second. Whether a guess really rested on the claim it names was not checked.
 
 **Limits.** Only the first words of past concerns are stored. The picture prompt was tuned on some of the same weeks. About 1 in 10 "Juniper writes" results were settled by a message already on its way, for both answers alike. The menu had no forecasts from the prediction service.
-
-## Recommended next step
-
-Do not build Patch 1 now. First find out which half is weak, on the pictures already stored: ask a stronger model the same questions, with and without the picture. Score it against corrected usual rates too. If it beats the usual rate with the picture, the guesser was the problem. If it does not, the claims are, and the work goes to how claims are written. That needs Juniper's yes, because it uses a busier GPU lane.
 
 ## What the review changed
 
@@ -317,6 +361,5 @@ Do not build Patch 1 now. First find out which half is weak, on the pictures alr
 - The rival was only the usual rate. Now the same model without the picture is a rival too.
 - A quiet stream settled as unknown. Now it settles as "did not happen", unless something proves the sensor was down.
 - Usual rates for acts come from what really happened, not from the chance each act stated.
-- Removing a claim by its record waits until the four multipliers are checked.
 - Small misses now add up. Before, wrong guesses about rare things could never come back.
-- The replay was added as Patch 0.
+- The replay was added.

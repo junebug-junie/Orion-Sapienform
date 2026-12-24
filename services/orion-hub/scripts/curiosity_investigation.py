@@ -280,7 +280,13 @@ from orion.curiosity.self_showing_gather import gather_showing_readout
 from orion.cognition.cortex_payload_extract import cortex_exec_failure_detail, cortex_payload_truncated, looks_like_error_text
 from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
 from orion.schemas.self_concept_history import SelfConceptHistoryV1
-from orion.curiosity.self_now_gather import SELF_NOW_ENTRY_IDS_SQL, first_story_start, gather_self_now, newest_material_at
+from orion.curiosity.self_now_gather import (
+    SELF_NOW_ENTRY_IDS_SQL,
+    first_story_start,
+    gather_self_now,
+    letter_still_to_come,
+    newest_material_at,
+)
 from orion.curiosity.self_now_sitting import LANDED_SQL as SITTING_LANDED_SQL
 from orion.curiosity.self_now_sitting import STORED
 from orion.curiosity.self_now_sitting import (
@@ -4351,7 +4357,7 @@ class CuriosityInvestigation:
         """Record every ``self.now`` sitting's run_id at kickoff (before any refusal or finish).
 
         Used for two guards: (1) excluding refused/unlabeled ``self.now`` graph drafts from
-        ``anatomy.made_of`` priors, and (2) routing a ``self.now`` finish to ``self:definition``
+        ``anatomy.made_of`` priors, and (2) knowing a ``self.now`` run at its finish, so it is closed and never mirrored,
         even if an older ``orion-durable-runs`` dropped ``self_question_id`` and the node omitted
         ``s.question_id``.
         """
@@ -4715,7 +4721,7 @@ class CuriosityInvestigation:
 
     async def _self_now_pool(self, pool: list, *, now: datetime) -> list:
         """The pool, without ``self.now`` when no sitting may be held: switched off, asked under 24 hours ago, no letter
-        written after the letter fix yet, a draft still waiting for its second reading (for its first 7 days), nothing
+        written after the letter fix yet, yesterday's letter still to come (before noon), a draft still waiting for its second reading (for its first 7 days), nothing
         new since the last answer, or any of this could not be read."""
         others = [q for q in pool if not is_self_now_question(q.question_id)]
         sn = next((q for q in pool if is_self_now_question(q.question_id)), None)
@@ -4732,6 +4738,7 @@ class CuriosityInvestigation:
                 last = await conn.fetchval(LAST_ANSWERED_SQL)
                 newest = await newest_material_at(conn.fetch) if last is not None else None
                 first = await first_story_start(conn.fetch) if last is None else None
+                early = await letter_still_to_come(conn.fetchval, now)
         except Exception as exc:  # noqa: BLE001
             logger.warning("curiosity_self_now_eligibility_failed err=%s", exc)
             return others
@@ -4739,6 +4746,8 @@ class CuriosityInvestigation:
             reason = "draft_waits_for_second_reading"
         elif last is None and first is None:
             reason = "no_letter_since_the_letter_fix"
+        elif early:
+            reason = "yesterdays_letter_still_to_come"
         elif not self_now_eligible(sn, now=now, last_version_at=last, newest_material_at=newest):
             reason = "nothing_new"
         else:

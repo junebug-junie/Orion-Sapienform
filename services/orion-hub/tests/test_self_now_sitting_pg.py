@@ -293,6 +293,17 @@ async def test_a_fact_a_record_says_differently_is_told_and_orion_decides(decide
         assert json.loads(row["disagreements"])[0]["note"] == "it froze on Tuesday"  # stays on record either way
 
 
+async def test_the_note_on_a_version_says_what_happened() -> None:
+    async with _database() as db:
+        await _accepted(db)
+        orion = Orion(write="It froze on Monday.", choose="NEW", mark=["RESTS ON: 1\nDISAGREES:\n1: it froze on Tuesday", MARKS],
+                      decide="CHANGE: It froze on Tuesday.")
+        await _sit(db, "second", orion, at=T0 + timedelta(days=2))
+        first, second = await _versions(db)
+        assert second["content"] == "It froze on Tuesday." and "changed its words" in second["change_note"]
+        assert "second reading" in first["change_note"]
+
+
 # --- a run that stops ---------------------------------------------------------------
 
 
@@ -426,17 +437,21 @@ async def test_when_a_sitting_may_be_held() -> None:
             await conn.execute("INSERT INTO orion_day_letter VALUES ($1, $2, $3, 'Whole.')", date(2027, 2, 2), T0 - timedelta(hours=9),
                                T0 - timedelta(days=2))
             assert await g.first_story_start(conn.fetch) == T0 - timedelta(days=2)
+        assert await held(T0) is False  # yesterday's letter is still to come
+        assert await held(T0 + timedelta(hours=7)) is True  # noon has passed: the text names the day as a hole
+        async with db.pool.acquire() as conn:
+            await conn.execute("INSERT INTO orion_day_letter VALUES ($1, $2, $2, 'Whole.')", date(2027, 2, 3), T0 - timedelta(hours=1))
         assert await held(T0) is True
         await _sit(db, "first", Orion(write="Words.", mark=MARKS))
-        assert await held(T0 + timedelta(days=2)) is False  # a draft waits
-        assert await held(T0 + timedelta(days=7, minutes=1)) is True  # and may now be replaced
+        assert await held(T0 + timedelta(days=2, hours=9)) is False  # a draft waits
+        assert await held(T0 + timedelta(days=7, hours=9)) is True  # and may now be replaced
         await _reread(db, "first", Orion(reread="YES"), at=T0 + timedelta(hours=6))
-        assert await held(T0 + timedelta(days=2)) is False  # nothing new since
+        assert await held(T0 + timedelta(days=2, hours=9)) is False  # nothing new since
         async with db.pool.acquire() as conn:
             await conn.execute("INSERT INTO orion_want_event VALUES ('w', 'w', 'spoke', 'a', 'b', $1)", T0 + timedelta(days=1))
-        assert await held(T0 + timedelta(days=2)) is True
+        assert await held(T0 + timedelta(days=2, hours=9)) is True
         loop.self_now_enabled = False
-        assert await held(T0 + timedelta(days=2)) is False
+        assert await held(T0 + timedelta(days=2, hours=9)) is False
 
 
 async def test_the_second_reading_is_sent_when_due_and_put_off_with_its_reason(monkeypatch) -> None:

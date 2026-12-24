@@ -193,5 +193,7 @@ def test_a_who_am_i_now_sitting_is_not_journaled() -> None:
     sitting, other = _World(definition=None), _World(definition=None)
     values = _run(sitting, "self_inquiry", "self.now")
     assert sitting.journal_entries == [] and values.get("journal_entry_id") is None
+    assert finish_detail(values)["finding_text"] == ""  # Hub's status line is nothing Orion found
+    assert finish_detail(_run(_World(definition=None), "self_inquiry", "anatomy.made_of"))["finding_text"] == "I looked."
     _run(other, "self_inquiry", "anatomy.made_of")
     assert len(other.journal_entries) == 1

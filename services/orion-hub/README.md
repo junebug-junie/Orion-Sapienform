@@ -1766,7 +1766,8 @@ they were lived, not lists by store and not counts:
   read, a day with no letter and a thing with no name are said, never guessed. A letter written before
   `LETTER_FIX_LIVE_AT` is a hole. At most 90,000 characters: past that the oldest letters are left out whole and named.
 - **When.** At most once in 24 hours, and only when a letter, a want or a chat is newer than the last answer. The first
-  one needs a letter written after `LETTER_FIX_LIVE_AT`. With letters, wants and chats all empty or unreadable it is not
+  one needs a letter written after `LETTER_FIX_LIVE_AT`. Before noon in Denver it waits for yesterday's letter, or that
+  day would be left out for good. With letters, wants and chats all empty or unreadable it is not
   held. While a first answer waits for its second reading, no new sitting starts for 7 days.
 - **The turns** (`scripts/self_now_sitting_run.py`). A durable `curiosity.investigate` run whose one turn is several calls
   of the cortex verb `self_now_turn`. Each call is one plain message to a verb step, so there are no tools, no recall and no

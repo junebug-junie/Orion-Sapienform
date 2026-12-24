@@ -420,7 +420,8 @@ def finish_detail(state: CuriosityRunState) -> dict[str, Any]:
         "reach_out": bool(outcome.get("reach_out")),
         "reach_out_why": str(outcome.get("reach_out_why") or "")[:1000],
         "continue_line": bool(outcome.get("continue_line")),
-        "finding_text": text[:FINDING_TEXT_CAP],
+        # A "Who am I now?" run's text is Hub's status line, not something Orion found.
+        "finding_text": "" if self_question_id == SELF_NOW_QUESTION_ID else text[:FINDING_TEXT_CAP],
         "journal_entry_id": state.get("journal_entry_id"),
         "attempts": int(state.get("attempt") or 0),
         # Door-A: when finish kept the run's pool hold, Hub composes under it (GpuLeaseRefV1).

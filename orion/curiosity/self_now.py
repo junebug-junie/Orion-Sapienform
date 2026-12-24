@@ -194,13 +194,34 @@ class UnclearReply(ValueError):
 
 def _first_word(reply: str, allowed: Sequence[str]) -> str:
     first = next((ln for ln in str(reply or "").splitlines() if ln.strip()), "")
-    m = re.match(r"[\W_]*([A-Za-z]+)[\W_]*", first)
-    word = m.group(1).upper() if m else ""
-    # "NEW or EARLIER, I cannot say": two of the words on that line is not a choice.
-    named = {w for w in allowed if re.search(rf"\b{w}\b", first.upper())}
-    if word not in allowed or len(named) != 1:
+    m = re.match(r"[\W_]*([A-Za-z]+)(.*)", first)
+    word, rest = (m.group(1).upper(), m.group(2)) if m else ("", "")
+    options = "|".join(allowed)
+    # "NEW. The earlier one reads like a list." is a choice: the word ends there. "NEW or EARLIER", "NEW, EARLIER" and
+    # "NEW and maybe the EARLIER" are not.
+    ended = re.match(rf"[*_\"')\]]*\s*(?:[.:;!—–-]|,(?!\s*(?:{options})\b)|$)", rest, re.IGNORECASE)
+    if word not in allowed or not (ended or not re.search(rf"\b(?:{options})\b", rest, re.IGNORECASE)):
         raise UnclearReply(f"the first line did not say one of {', '.join(allowed)}")
     return word
+
+
+def _numbers(said: str) -> list[int]:
+    """The numbers of a RESTS ON line: a list and ranges, with remarks in brackets left out. Anything else is unclear."""
+    said = re.sub(r"\([^)]*\)", " ", said).strip(" \t\r\n*_.")
+    if re.match(r"none\b", said, re.IGNORECASE) and not re.search(r"\d", said):
+        return []
+    out: list[int] = []
+    for part in re.split(r"[,;\n]|\band\b|(?<=\d)\s+(?=\[?\d)", said):
+        part = part.strip(" \t\r[]*_.&")
+        if not part:
+            continue
+        m = re.fullmatch(r"(\d{1,4})(?:\]?\s*(?:-|–|to)\s*\[?(\d{1,4}))?", part)
+        if m is None:
+            raise UnclearReply("RESTS ON was not a list of numbers")
+        out.extend(range(int(m.group(1)), int(m.group(2) or m.group(1)) + 1))
+    if not out:
+        raise UnclearReply("RESTS ON named no number and did not say NONE")
+    return out
 
 
 def read_choice(reply: str) -> str:
@@ -227,13 +248,10 @@ def read_marks(reply: str, records: Sequence[StoryRecord]) -> tuple[list[str], l
     """(the refs the answer rests on, the disagreements). A number that was never shown is dropped."""
     by_n = {r.n: r for r in records}
     text = str(reply or "")
-    m = re.search(r"RESTS ON\W*(.*?)(?=\n\W*DISAGREES|\Z)", text, re.IGNORECASE | re.DOTALL)
+    m = re.search(r"RESTS ON[*_ \t]*:(.*?)(?=DISAGREES|\Z)", text, re.IGNORECASE | re.DOTALL)
     if m is None:
         raise UnclearReply("no RESTS ON line")
-    said = m.group(1)
-    numbers = [int(n) for n in re.findall(r"\d+", said)]
-    if not numbers and not re.search(r"\bnone\b", said, re.IGNORECASE):
-        raise UnclearReply("RESTS ON named no number and did not say NONE")
+    numbers = _numbers(m.group(1))
     rests = list(dict.fromkeys(by_n[n].ref for n in numbers if n in by_n))
     if numbers and not rests:
         raise UnclearReply("RESTS ON named only numbers that were not shown")

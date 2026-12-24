@@ -58,6 +58,8 @@ _ZONE = ZoneInfo("America/Denver")
 FIRST_NOTE = "First answer of the sitting that is told as a story. Accepted by Orion at a second reading."
 MOVED_NOTE = "Orion wrote this one before seeing the earlier answer, and then chose it."
 
+CHANGED_NOTE = "Orion chose this one over the earlier answer, and then changed its words because a record said a fact differently."
+
 
 def is_sitting_prompt(prompt: Optional[str]) -> bool:
     return prompt in (SITTING_PROMPT, REREAD_PROMPT)
@@ -131,7 +133,7 @@ class SelfNowSittings:
             await self._run(st.HOLD_DRAFT_SQL, run_id, now, now + st.REREAD_AFTER)
             logger.info("self_now_draft_held run=%s due=%s", run_id, (now + st.REREAD_AFTER).isoformat())
         else:
-            entry_id = await self._store(row, note=MOVED_NOTE)
+            entry_id = await self._store(row, note=CHANGED_NOTE if row["decision"] == "change" else MOVED_NOTE)
             await self._finish(run_id, st.STORED, None, entry_id=entry_id)
 
     async def _finish(self, run_id: str, outcome: str, reason: Optional[str], *, entry_id: Optional[str] = None,

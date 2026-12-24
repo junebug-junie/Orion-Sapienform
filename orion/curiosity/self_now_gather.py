@@ -86,6 +86,9 @@ SELECT letter_date, window_start FROM orion_day_letter
 WHERE created_at >= $1 AND length(btrim(coalesce(note_md, ''))) > 0
 ORDER BY letter_date LIMIT 1
 """
+# A letter is written the night after its day. Before noon a missing one is most likely still to come.
+LETTER_EXISTS_SQL = "SELECT EXISTS (SELECT 1 FROM orion_day_letter WHERE letter_date = $1)"
+LETTER_LATE_HOUR = 12
 LETTERS_SQL = """
 SELECT letter_date, created_at, note_md FROM orion_day_letter
 WHERE letter_date >= $1 AND letter_date <= $2 ORDER BY letter_date
@@ -404,6 +407,12 @@ async def first_story_start(fetch: Fetch) -> Optional[datetime]:
     for row in await fetch(FIRST_LETTER_SQL, LETTER_FIX_LIVE_AT):
         return _when(row["window_start"])
     return None
+
+
+async def letter_still_to_come(fetchval: Callable[..., Awaitable[Any]], now: datetime) -> bool:
+    """Yesterday's letter is not written yet and may still be. A sitting held now would leave that day out for good."""
+    local = _local(now)
+    return local.hour < LETTER_LATE_HOUR and not await fetchval(LETTER_EXISTS_SQL, local.date() - timedelta(days=1))
 
 
 async def newest_material_at(fetch: Fetch) -> Optional[datetime]:

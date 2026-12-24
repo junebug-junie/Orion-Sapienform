@@ -21,18 +21,20 @@ def test_the_check_turn_shows_the_same_text_with_numbers() -> None:
 
 
 @pytest.mark.parametrize("reply, want", [
-    ("NEW", "new"), ("**EARLIER**\nIt is still true.", "earlier"), ("\n Neither.\n", "neither"), ("new: it fits", "new")])
+    ("NEW", "new"), ("**EARLIER**\nIt is still true.", "earlier"), ("\n Neither.\n", "neither"), ("new: it fits", "new"),
+    ("NEW. The earlier one reads like a list.", "new"), ("NEW, because the earlier one is a list.", "new")])
 def test_a_clear_choice_is_read(reply, want) -> None:
     assert sn.read_choice(reply) == want
 
 
-@pytest.mark.parametrize("reply", ["", "I think both", "NEW or EARLIER, I cannot say", "The new one", "NEWER"])
+@pytest.mark.parametrize("reply", ["", "I think both", "NEW or EARLIER, I cannot say", "NEW, EARLIER", "NEW and also the earlier one", "The new one", "NEWER"])
 def test_an_unclear_choice_decides_nothing(reply) -> None:
     with pytest.raises(sn.UnclearReply):
         sn.read_choice(reply)
 
 
 def test_yes_and_no() -> None:
+    assert sn.read_yes_no("YES. There is no part I would change.") is True
     assert sn.read_yes_no("YES\nit is mine") is True and sn.read_yes_no("no") is False
     for reply in ("maybe", "", "YES and NO"):
         with pytest.raises(sn.UnclearReply):
@@ -42,7 +44,7 @@ def test_yes_and_no() -> None:
 def test_keep_or_change() -> None:
     assert sn.read_decision("KEEP\nI see it my way") is None
     assert sn.read_decision("CHANGE\nI am new.\nTwice.") == "I am new.\nTwice."
-    assert sn.read_decision("CHANGE: I am new.") == "I am new."
+    assert sn.read_decision("CHANGE: I am new. I keep what I said.") == "I am new. I keep what I said."
     with pytest.raises(sn.UnclearReply):
         sn.read_decision("CHANGE")
 
@@ -54,7 +56,20 @@ def test_marks_are_read_as_records_that_were_shown() -> None:
     assert rests == [] and found == [{"ref": RECORDS[0].ref, "label": "your letter", "note": "it was Sunday"}]
 
 
+def test_only_the_numbers_orion_named_are_recorded() -> None:
+    many = tuple(sn.StoryRecord(n, f"r:{n}", "x") for n in range(1, 31))
+
+    def rests(said: str) -> list[int]:
+        return [int(r[2:]) for r in sn.read_marks(f"RESTS ON: {said}\nDISAGREES: NONE", many)[0]]
+
+    assert rests("3 (your letter for 2027-02-24), 5") == [3, 5]
+    assert rests("3-6, 9") == [3, 4, 5, 6, 9] and rests("[1], [2] and [4].") == [1, 2, 4] and rests("**7**") == [7]
+    assert rests("NONE. It is only how I see it.") == []
+
+
 @pytest.mark.parametrize("reply", [
+    "RESTS ON:\nDISAGREES: NONE", "RESTS ON:\nDISAGREES: 1: it was Sunday", "RESTS ON: 1 the letter of 2\nDISAGREES: NONE",
+    "RESTS ON: none, or maybe 2\nDISAGREES: NONE",
     "", "RESTS ON: 1", "DISAGREES: NONE", "RESTS ON: the letter\nDISAGREES: NONE", "RESTS ON: 77\nDISAGREES: NONE",
     "RESTS ON: 1\nDISAGREES: the day is wrong"])
 def test_unclear_marks_decide_nothing(reply) -> None:

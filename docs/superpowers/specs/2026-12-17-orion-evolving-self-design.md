@@ -16,6 +16,7 @@ Status: PROPOSAL. Orion reviews it before any build. It is step 9a of [the mind 
 - When the new text has the same words as the earlier answer, Orion is not asked to choose. The earlier one stands.
 - A fact that a record says differently is found by Orion in the marking turn. Code does not look for one.
 - Past 90,000 characters the oldest letters are left out whole and named, and the answer counts as partly blind.
+- Before noon in Denver no sitting starts while yesterday's letter is missing. A sitting held just after midnight would leave that day's letter out for good.
 - If Orion takes back every answer of the new kind, the next one waits as a draft again.
 
 **What went wrong.** The question was split so that "who" would stop being a parts count. The parts count became an audit of ledgers instead. Read from the prompt Orion was given for version 150 (2026-12-24 08:16 UTC, `cockpit_turn_sighting`, stage `motor_boot`):

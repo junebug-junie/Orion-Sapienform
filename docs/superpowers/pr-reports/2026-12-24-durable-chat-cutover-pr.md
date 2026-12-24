@@ -77,8 +77,10 @@ Then, live: restart the governor in mid-turn, restart Hub in mid-turn (each need
 ## Risks
 
 - UNVERIFIED live. Nothing here has answered a real message yet.
+- `HUB_CHAT_DURABLE_ENABLED=false` while a message is running: Hub refuses its next attempt (`chat_durable_disabled`), each refusal spends one, the run fails and she is told that no reply was saved. It is not moved to live chat.
+- `sent` to the page means the socket took the reply. There is no receipt from the page that it was drawn.
 - `orion/grammar/reply_base_rate.py` reads the time a reply was saved, not the time she wrote. A retried message makes that later. Told to Orion on PR #5839.
-- A lost reply is sent to the table 6 times in 31 minutes, then once an hour for a day. Each send also reaches the other listeners on the chat channel.
+- A lost reply is sent to the table 6 times in 31 minutes, then once an hour for a day. Each send also reaches the other listeners on the chat channel. Two of them do not recognise a repeat: orion-vector-host (the tissue stimulus) and concept induction.
 
 ## Review findings fixed
 

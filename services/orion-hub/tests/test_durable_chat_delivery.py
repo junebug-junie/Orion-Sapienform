@@ -520,6 +520,18 @@ def test_guests_the_game_page_and_the_car_stay_on_live_chat(monkeypatch, speaker
                                     connection_id="c1", no_write=False, session_id="s1") is applies
 
 
+@pytest.mark.parametrize("served, pool, reason", [(False, object(), "turns_not_served"), (True, None, "no_database")])
+def test_her_message_that_falls_back_to_live_chat_says_so(monkeypatch, caplog, served, pool, reason):
+    import scripts.main as hub_main
+
+    monkeypatch.setattr(hub_main, "curiosity_investigation", SimpleNamespace(chat_turns_served=served), raising=False)
+    monkeypatch.setattr(wh, "_durable_chat_stores", lambda: {"pool": pool, "runs": None})
+    with caplog.at_level("WARNING", logger=wh.logger.name):
+        assert not wh._durable_chat_applies(data={}, bus=object(), speaker="juniper", connection_id="c1", no_write=False,
+                                            session_id="s1")
+    assert f"durable_chat_not_used session=s1 reason={reason}" in caplog.text
+
+
 # --- a run that ends ---------------------------------------------------------
 
 

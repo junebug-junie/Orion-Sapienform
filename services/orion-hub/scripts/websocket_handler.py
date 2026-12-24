@@ -116,13 +116,16 @@ def _durable_chat_applies(*, data: Dict[str, Any], bus: Any, speaker: Optional[s
     import scripts.main
 
     surface = data.get("surface_context")
-    return bool(
-        bus and session_id and not no_write and speaker == "juniper"
-        and not explore_talk.is_car_socket(connection_id)
-        and not (isinstance(surface, dict) and surface.get("surface") == "retro")
-        and getattr(getattr(scripts.main, "curiosity_investigation", None), "chat_turns_served", False) is True
-        and _durable_chat_stores()["pool"] is not None
-    )
+    if not (bus and session_id and not no_write and speaker == "juniper"
+            and not explore_talk.is_car_socket(connection_id)
+            and not (isinstance(surface, dict) and surface.get("surface") == "retro")):
+        return False
+    served = getattr(getattr(scripts.main, "curiosity_investigation", None), "chat_turns_served", False) is True
+    if served and _durable_chat_stores()["pool"] is not None:
+        return True
+    # Her own message, on the path a restart kills. Without this line only a missing reply_run_id would show it.
+    logger.warning("durable_chat_not_used session=%s reason=%s", session_id, "no_database" if served else "turns_not_served")
+    return False
 
 
 async def cancel_turns_for_connection(

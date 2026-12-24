@@ -988,6 +988,7 @@ async def test_the_days_two_counts_and_the_view_agree_and_the_day_is_denvers(w):
         for role in ("orion_readonly",):
             await conn.execute(f"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN CREATE ROLE {role}; END IF; END $$")
         for _ in range(2):
+            await conn.execute((REPO / "services/orion-sql-db/manual_migration_prime_gate_v2_run_now.sql").read_text())
             await conn.execute((REPO / "scripts/sql/2026-12-24_grant_orion_readonly_prime_gate.sql").read_text())
     await w.take_on(words={"text": "x"})
     await w.ask(to_juniper={"text": "alone"})

@@ -90,7 +90,8 @@ def record_page(rec: dict[str, Any]) -> HTMLResponse:
     out.append("</dl>")
     if rec["ended_at"] is None and rec["kind"] != "tell_juniper":
         note = "The stop is saved. Hub is still trying to reach the run." if rec["stop_asked_at"] else "This cancels its run. Nothing new starts for it."
-        out.append(f'<p><button id="stop" data-url="{escape(f"/api/prime/gate/{rec["gate_id"]}/stop", quote=True)}">Stop this</button> '
+        stop_url = f"/api/prime/gate/{rec['gate_id']}/stop"      # Hub's image is Python 3.10: no quote of the same kind inside an f-string
+        out.append(f'<p><button id="stop" data-url="{escape(stop_url, quote=True)}">Stop this</button> '
                    f'<span id="said" role="status">{note}</span></p><script>{_STOP_JS}</script>')
     out.append("<h2>Emails</h2><ul>" + ("".join(_email_line(e) for e in rec["emails"]) or "<li>none</li>") + "</ul>")
     out.append('<p><a href="/prime/gate">All of Orion\'s acts</a> &middot; <a href="/">Chat</a></p>')

@@ -3,7 +3,7 @@
 -- Also makes the view prime_gate_daily, which counts both for each Denver day. It is here and not in the migration
 -- because the pull's automatic apply does not take views. orion-hub does not read it, so no deploy waits for this file.
 -- Not a migration. Not applied by merging this file. Apply AFTER
--- services/orion-sql-db/manual_migration_prime_gate_v1.sql, once this file is the copy on origin/main:
+-- services/orion-sql-db/manual_migration_prime_gate_v1.sql and manual_migration_prime_gate_v2_run_now.sql, once this file is the copy on origin/main:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion_readonly_prime_gate.sql
 -- Then: python3 scripts/check_orion_readonly_blind_live.py
 -- Checked against orion/dream/introspect_sql.py and orion/sky_trail/blind.py: no column holds an experiment arm. The view
@@ -70,8 +70,8 @@ CREATE OR REPLACE VIEW public.prime_gate_daily AS
     LEFT JOIN thoughts t USING (day) LEFT JOIN acts a USING (day) LEFT JOIN refused r USING (day)
     LEFT JOIN told m USING (day) LEFT JOIN emails e USING (day) LEFT JOIN chat c USING (day)
     LEFT JOIN undecided u USING (day);
-GRANT SELECT ON public.prime_gate_event TO orion_readonly;
-GRANT SELECT ON public.prime_gate_email TO orion_readonly;
+GRANT SELECT (gate_id, actor, thought_id, concern_id, act_id, kind, beside_move, state, reason, why, to_juniper, subject, concern_name, source, event_ref, run_id, ask, door_fact, delivery, delivery_detail, deadline_at, decided_at, started_at, stop_asked_at, ended_at, focus_id, question, refs) ON public.prime_gate_event TO orion_readonly;
+GRANT SELECT (gate_id, step, status, notification_ids, tries, created_at, next_try_at, claimed_at, sent_at, title, combined, doubt_told_at, detail) ON public.prime_gate_email TO orion_readonly;
 GRANT SELECT ON public.prime_gate_daily TO orion_readonly;
 COMMIT;
 -- Undo: DROP VIEW public.prime_gate_daily; REVOKE ALL ON public.prime_gate_event, public.prime_gate_email FROM orion_readonly;

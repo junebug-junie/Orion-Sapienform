@@ -264,12 +264,17 @@ class IntentionDeliverResultV1(_Model):
     # ``notes_only`` project_step only: the step row's produced (a commit landed). None on a chat delivery,
     # and left off the wire then so an older Prime still reads the result.
     step_produced: Optional[bool] = None
+    # What the run found, in Orion's own words (orion/prime/found.py). Only on ``already_delivered``, and left off the wire when
+    # there is none. An older Prime cannot read an answer with it and asks again until it is deployed: deploy orion-mind first.
+    found: Optional[str] = Field(default=None, max_length=700)
 
     @model_serializer(mode="wrap")
-    def _omit_unset_step_produced(self, handler):
+    def _omit_unset(self, handler):
         data = handler(self)
-        if isinstance(data, dict) and data.get("step_produced") is None:
-            data.pop("step_produced", None)
+        if isinstance(data, dict):
+            for key in ("step_produced", "found"):
+                if data.get(key) is None:
+                    data.pop(key, None)
         return data
 
 

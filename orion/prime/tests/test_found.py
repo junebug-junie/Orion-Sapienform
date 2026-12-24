@@ -1,0 +1,69 @@
+"""What a run found, in one line (orion/prime/found.py), and that every reader gets it."""
+
+from __future__ import annotations
+
+import pytest
+
+from orion.curiosity.self_now_gather import _took_on_record
+from orion.prime import found, gate
+from orion.prime import intention as it
+from orion.temporal_self import sources
+
+
+@pytest.mark.parametrize("text,said", [
+    ("I looked.\nFOUND: the bearing is worn", "the bearing is worn"),
+    ("I looked.\n\n**FOUND:** the bearing is worn.\n\n", "the bearing is worn."),
+    ("x\nFOUND: the bearing\nNEEDS_JUNIPER: a new fan", "the bearing"),
+    ("FOUND: an early line\na\nb\nc\nd", None),              # not the end of the reply
+    ("I found: nothing", None), ("FOUND:", None), ("x\nFOUND: none", None), ("", None),
+    ("a\nFOUND: nothing was lost, the folder is scratch", "nothing was lost, the folder is scratch"),
+    ("FOUND: old\nFOUND: new", "new")])
+def test_only_a_line_at_the_end_is_the_finding(text, said):
+    assert found.found_line(text) == said
+
+
+def test_without_the_line_the_start_of_the_reply_says_that_it_is_only_that():
+    got = found.finding("Verified the turn first. " + "word " * 200)
+    assert got.startswith(found.NO_LINE + "Verified the turn first.") and len(got) < 450 and got.endswith("…")
+    assert found.finding("  \n ") is None
+
+
+def test_the_finding_survives_a_long_note_and_can_be_read_back():
+    note = found.with_found("carried: " + "n" * 600, "the bearing is worn", 500)
+    assert len(note) <= 500 and found.split_found(note)[1] == "the bearing is worn"
+    both = found.with_found("n " * 400, "f " * 400, 500)
+    assert len(both) <= 500 and len(found.split_found(both)[1]) > 250
+    assert found.with_found("carried", None, 500) == "carried" and found.split_found("carried") == ("carried", None)
+
+
+@pytest.mark.parametrize("source,asked", [("own_choice", True), ("turn_promise", True), ("project_choice", True), ("chore", False), ("letter_verify", False)])
+def test_a_run_is_asked_for_it_before_the_line_that_says_a_need(source, asked):
+    prompt = it.carry_prompt("a" * 16, "the task", source=source)
+    assert (found.FOUND_MARK in prompt) is asked
+    if asked:
+        assert prompt.index(found.FOUND_MARK) < prompt.index(gate.NEEDS_MARK)
+
+
+def test_a_reply_with_both_lines_says_both():
+    run = {"status": "completed", "harness_steps": {"carry": {"text": "x\nFOUND: a worn bearing\nNEEDS_JUNIPER: a new fan"}}}
+    end = gate.end_of_run("own_choice", run, now=None, deadline_at=None)
+    assert (end.state, end.ask, end.found) == ("needs_juniper", "a new fan", "a worn bearing")
+    assert gate.run_found("chore", run) is None and gate.run_found("own_choice", {**run, "status": "running"}) is None
+
+
+def test_the_grant_is_read_from_the_runs_own_history():
+    at = "2026-12-24T22:10:42+00:00"
+    assert gate.gpu_at({"history": [{"event": "run.accepted", "generated_at": at}]}) is None and gate.gpu_at(None) is None
+    assert gate.gpu_at({"history": [{"event": gate.GRANT_EVENT, "generated_at": "2026-12-24T22:10:42Z"}]}).isoformat() == at
+
+
+def test_orions_history_and_their_now_say_what_was_found():
+    assert sources.INTENTION_FOUND == found.IN_NOTE
+    note = found.with_found("carried: the reply is stored for my next daily letter (tool calls in that run: 45)", "The folder is scratch.", 500)
+    from datetime import datetime, timezone
+
+    t = datetime(2026, 12, 24, 22, tzinfo=timezone.utc)
+    row = {"act_id": "act_1", "object_ref": "intention:" + "a" * 16, "opened_at": t, "closed_at": t, "outcome_value": 1.0, "outcome_note": note}
+    assert sources.intention_close(row).label == "carried: The folder is scratch."
+    said = _took_on_record({**row, "at": t, "text": "the attachments question", "detail": None}).text
+    assert 'done, the reply was sent. You wrote what you found: "The folder is scratch."' in said

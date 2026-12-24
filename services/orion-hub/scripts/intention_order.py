@@ -111,6 +111,7 @@ from orion.dig.project_plan import (
     stop_block,
 )
 from orion.dig.project_now import read_project_now
+from orion.prime.gate import run_found
 from orion.prime.intention import WAITING_PREFIX, MIN_RUN_ROOM_SEC, OBJECT_PREFIX, adapter_for, carry_prompt
 from orion.prime.intention_sources import letter_chore as letter_adapter
 from orion.prime.intention_sources import letter_verify as check_adapter
@@ -694,6 +695,8 @@ class IntentionDesk:
     async def deliver(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
         async with self._lock_for(req.concern_id):
             result = await self._deliver_locked(req)
+        if result.status == "already_delivered" and result.stored:
+            result = result.model_copy(update={"found": await self._found(req.run_id)})
         gate = self._gate_provider() if self._gate_provider is not None else None
         if gate is not None:
             await gate.delivered(req, result)
@@ -701,6 +704,15 @@ class IntentionDesk:
                     req.concern_id, req.run_id, result.status, result.stored, result.pinged, result.ping_reason,
                     (result.detail or "")[:200])
         return result
+
+    async def _found(self, run_id: str) -> Optional[str]:
+        """What the run found, in Orion's words, for Prime and for their event history. Never costs the delivery."""
+        try:
+            run = await self.durable.get_run(run_id)
+            return run_found(str(((run or {}).get("carry") or {}).get("source") or "") or None, run)
+        except Exception as exc:  # noqa: BLE001 -- the reply is in its place either way
+            logger.warning("intention_found_unread run=%s err=%s: %s", run_id, type(exc).__name__, exc)
+            return None
 
     def _deliver_result(self, req: IntentionDeliverV1, status: str, **kw: Any) -> IntentionDeliverResultV1:
         if "detail" in kw and kw["detail"]:

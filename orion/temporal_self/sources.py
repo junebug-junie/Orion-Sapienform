@@ -1596,6 +1596,8 @@ def reverie_question(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1
 # --- Orion's now, patch 7a (integration design A1, #3429): the last three organs emit. Experience only.
 
 INTENTION_REF_PREFIX = "intention:"
+# orion/prime/found.py IN_NOTE: what the run found, after the act's own note. Restated for the same reason as below.
+INTENTION_FOUND = " | found: "
 # orion/prime/day_letter.py LETTER_EVENT_PREFIX: a thread's Prime concern carries event_ref
 # "orion_day_letter:<day>#thread<i>" (thread_concern_id). Restated, not imported: sources.py stays free of Prime.
 LETTER_THREAD_REF = "orion_day_letter:{day}#thread{i}"
@@ -1604,8 +1606,8 @@ LETTER_THREAD_REF = "orion_day_letter:{day}#thread{i}"
 def intention_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One intention closing: Prime's CLOSED ``make intention:<concern_id>`` act (grammar_acts, orion/schemas/
     intention.py). Time: opened_at .. closed_at (available at closed_at). Verdict: produced (outcome 1, the reply
-    was stored on its route) | not_produced. Label: the act's own outcome note ("carried: ..." or why Hub
-    refused). related_refs: the act, the intention, its trace, and the carry run with its own act when one ran.
+    was stored on its route) | not_produced. Label: what the run found, in Orion's words, when its reply was
+    kept with that; else the act's own outcome note ("carried: ..." or why Hub refused). related_refs: the act, the intention, its trace, and the carry run with its own act when one ran.
     ``surprise_nats``: the act close's own (no magnitude rule: salience NULL)."""
     if row.get("closed_at") is None:
         return None
@@ -1616,7 +1618,8 @@ def intention_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     outcome = _finite(row.get("outcome_value"))
     produced = outcome is not None and outcome >= 1.0
     word = "carried" if produced else "not carried"
-    note = clip(row.get("outcome_note") or "")
+    said, _, found = str(row.get("outcome_note") or "").partition(INTENTION_FOUND)
+    note = clip(f"{word}: {found}" if found.strip() else said)
     refs = [f"act:{row.get('act_id')}", obj]
     trace = str(row.get("trace_id") or "")
     if trace and trace != refs[0]:  # live (to 11-25) an intention act's trace_id is its own "act:<act_id>"

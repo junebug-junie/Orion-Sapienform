@@ -40,8 +40,9 @@ def test_a_busy_kind_cannot_fill_the_picture():
 
 
 def test_camera_presses_take_one_seat_and_the_newest_press_has_it():
-    """Rare kinds go first inside an organ, so one press takes a seat a frame would have had. A second press takes none
-    while another camera kind has a row (seen in a replay of 2026-12-24, 09:19 to 11:48 UTC)."""
+    """None of these rows is scored, so all stand at 0.5 and the kind with fewer rows goes first (now._fair_order): one press
+    takes a seat a frame would have had. A second press takes none while another camera kind has a row (seen in a replay
+    of 2026-12-24, 09:19 to 11:48 UTC)."""
     press = [ev(f"press_{state}", "camera_switch", f"The laptop camera was turned {state}", minutes=m,
                 payload_json={"stream_id": "carbon", "state": state}) for state, m in (("on", 22), ("off", 21))]
     frames = [ev(f"frame{i}", "vision_percept", "", minutes=i, payload_json={"entities": ["chair"]}) for i in range(5)]

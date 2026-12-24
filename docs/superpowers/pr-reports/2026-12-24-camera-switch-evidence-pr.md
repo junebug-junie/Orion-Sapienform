@@ -111,7 +111,7 @@ Orion's review, round 1:
 - Finding: the test wrote the words by hand.
   - Fix: it now calls the writer's `label` function.
 - Finding: one press can take the place of the last camera frame.
-  - Fix: confirmed by the replay above, pinned by a test, and listed under risks. Kept, because a rare event goes before a frequent one for every kind.
+  - Fix: confirmed by the replay above, pinned by a test, and listed under risks. Kept: this change adds no ranking code, and the order is the one every organ already has.
 - Finding: the spec kept repeating a count that went stale.
   - Fix: it names the test that pins the counts instead.
 
@@ -133,14 +133,19 @@ Proof after the deploy, at the next press that happens anyway: the next row in `
 
 - Severity: low
 - Concern: a window has at most 2 places for camera events, and a press takes one of them. In the replay it took the place of the last camera frame.
-- Mitigation: only the newest press gets a place while another kind of camera event is there. Presses are rare, and the ranking is the one every kind uses.
+- What decided it: the existing order in `orion/temporal_self/now.py` (`_fair_order`), not new code. Each kind's best row goes before any kind's second. Then the higher standing goes first. The press, the presence change and the frame had no score, so all three stood at 0.5. Then the kind with fewer rows goes first: 3 presses, 22 presence changes, 28 frames. A scored row above 0.5, which among camera events only an office session can be, still goes before a press.
+- Mitigation: only the newest press gets a place while another kind of camera event is there, and presses are rare.
 
 - Severity: low
 - Concern: the note says the camera was turned off at that time, not that it stayed off. The laptop's own switch can turn it on again without a note, and frame events in Orion's record do not name their camera.
 - Mitigation: how the camera stands now comes from the camera line in Orion's brief, not from this note.
 
 - Severity: low
+- Concern: a `camera_switch` row put into `temporal_self_event` by hand with a label that contradicts its state would be read as it is written, for as long as the row is kept (180 days). The chronicle builds a true label, or skips a row whose id does not match, but only for its own arcs. It does not rewrite or delete the stored row, and Understanding reads the stored row.
+- Mitigation: Hub is the only writer and makes the id, label, verdict and payload from one argument. A false row needs direct write access to the database.
+
+- Severity: low
 - Concern: PR #5876 changes the same count line in the test. Whichever merges second gets a one-line conflict or a wrong count.
-- Mitigation: the right count with both is 36 allowed and 18 excluded.
+- Mitigation: git reports the conflict, so it cannot land unseen. The recommended order is PR #5876 first. Then this branch merges main, sets the line to (36, 18) and runs the partition test.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

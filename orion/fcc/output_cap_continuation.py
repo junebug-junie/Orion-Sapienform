@@ -86,6 +86,8 @@ def is_output_cap_resume_event(event: Any) -> bool:
 RESTART_PREFIX_CHARS = 32
 #: How far into the new piece the head's opening may sit (a lead-in line or fence).
 RESTART_SEARCH_CHARS = 200
+#: A set-aside piece shorter than this is a lead-in ("Let me read the day first."), not half an answer.
+LOST_HEAD_MIN_CHARS = 400
 _FENCE_OPEN = re.compile(r"^\s*```[a-zA-Z]*\s*")
 #: A fence opener line at the very top of a continuation piece (the line break is eaten too).
 #: Requires a language tag: a bare ``` at the top of a continuation is usually the
@@ -141,6 +143,8 @@ class OutputCapStitcher:
         self._head = ""
         #: A head that a CLI compaction came after: joined only to a piece that continues it.
         self._set_aside = ""
+        #: Earlier set-aside heads that nothing continued before the next one was cut.
+        self._dropped: list[str] = []
         self._cur_id: Optional[str] = None
         self._cur_text = ""
         #: How many output-cap continuations this turn stitched (telemetry).
@@ -175,6 +179,8 @@ class OutputCapStitcher:
                 self.continuations += 1
             else:
                 if self._long_answer and self._head.strip() and is_compact_summary_draft(_text_of(_message(raw))):
+                    if self._set_aside:
+                        self._dropped.append(self._set_aside.strip())
                     self._set_aside = self._head
                 self._head = ""
             self._cur_id = None
@@ -191,9 +197,10 @@ class OutputCapStitcher:
         return f"{head} {piece.lstrip()}"
 
     def lost_head(self, draft: str) -> bool:
-        """True when a cut-off first half is in no part of ``draft``, and ``draft`` is not the answer written again."""
-        head = self._set_aside.strip()
-        return len(head) >= 8 and not _is_restart(head, draft)    # a joined draft opens as the head does, too
+        """True when a cut-off first half is in no part of ``draft``, and ``draft`` is not the answer written again: it
+        opens as the half did (so does a joined one), or with a title. A short piece was a lead-in, not half an answer."""
+        return not draft.lstrip().startswith("# ") and any(
+            len(h) >= LOST_HEAD_MIN_CHARS and not _is_restart(h, draft) for h in (*self._dropped, self._set_aside.strip()))
 
     @property
     def head(self) -> str:

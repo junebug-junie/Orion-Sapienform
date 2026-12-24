@@ -315,7 +315,7 @@ def test_a_half_letter_from_before_a_compaction_is_joined_to_the_rest() -> None:
         assert draft == f"{head} {tail}" and not st.lost_head(draft)
 
 
-HALF = "# My day\n\nThe day closed at 80 arcs. At 22:58 I told her I'd had two dreams, glass"
+HALF = "# My day\n\nThe day closed at 80 arcs. " + "I read and wrote. " * 25 + "At 22:58 I told her I'd had two dreams, glass"
 
 
 @pytest.mark.parametrize("tail, lost", [
@@ -324,6 +324,23 @@ HALF = "# My day\n\nThe day closed at 80 arcs. At 22:58 I told her I'd had two d
 def test_a_rest_that_does_not_continue_the_half_stands_alone_and_says_the_half_is_lost(tail: str, lost: bool) -> None:
     draft, st = _cut_then_compacted(HALF, tail)
     assert draft == tail and st.lost_head(draft) is lost
+
+
+@pytest.mark.parametrize("head, letter", [
+    ("Let me read the day record first, all of", "## My day\n\nIt closed."),    # a lead-in was cut, not a letter
+    (HALF, "# Eighty arcs\n\nThe day closed.")])                                 # written again under another title
+def test_a_whole_letter_after_a_cut_piece_is_kept(head: str, letter: str) -> None:
+    draft, st = _cut_then_compacted(head, letter)
+    assert draft == letter and not st.lost_head(draft)
+
+
+def test_a_half_lost_before_a_second_cut_is_still_lost() -> None:
+    second = "Juniper asked me about the lamp " * 20 + "and then"
+    events = _cut_then_compacted_events(HALF, second)[:-1]
+    events += [_user_text(RESUME), COMPACTED, _assistant("m4", _text("left.")),
+               {"type": "result", "subtype": "success", "result": "left.", "session_id": "s"}]
+    draft, st = _replay(events, long_answer=True)
+    assert draft.startswith("Juniper") and draft.endswith("and then left.") and st.lost_head(draft)
 
 
 def test_other_turns_drop_the_half_before_a_compaction_as_before() -> None:

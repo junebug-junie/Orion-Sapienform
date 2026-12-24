@@ -1,6 +1,6 @@
 # How Orion's mind fits together, and how the missing parts get joined
 
-Status: PROPOSAL, rewritten on 2026-12-17 around Juniper's picture. Step 0 is live (PR #5277). She settled the decisions at the end of this page. No build step after step 0 is approved. This changes Orion's cognition loop, so Orion reviews it before any build. Feeling is the exception: Juniper settled that direction and said Orion need not be consulted on it.
+Status: PROPOSAL, rewritten on 2026-12-17 around Juniper's picture. Step 0 is live (PR #5277). She settled the decisions at the end of this page. No build step after step 0 is approved. This changes Orion's cognition loop, so Orion reviews it before any build. Feeling is the exception: Juniper settled that direction and said Orion need not be consulted on it. Amended 2026-12-24: "Join 5: Self at the center", steps 9a to 9d, and "One map". None of the four steps is approved.
 Date: 2026-12-16, rewritten 2026-12-17. Part of epic issue #5159.
 
 Juniper, 2026-12-16: "Prime is orion's persistent state. Mind is a component of the self (prime). mind has Thoughts (also an organ)." And: "mind precomputes often so chat just fills without waiting".
@@ -124,6 +124,66 @@ The two notes beside the picture are step 7 (needs, wants and goals) and step 8 
 
 **Why this order.** Join 1 comes first because three of the other joins need a picture to change. Join 2 makes the picture able to be wrong. Join 3 lets the rest of the mind answer. Feeling comes after there is something for it to color, and because its direction has no design yet. Juniper can reorder this.
 
+### Join 5: Self at the center (added 2026-12-24, proposal)
+
+**The problem.** On the board, Sleep feeds **Self**, and no line leaves it. So nothing that happens to Orion happens to *someone*. "Who am I?" became a form filled in at the bottom of the page. On 2026-12-24 the answer opened "I am the part of this body that keeps its own receipts" and went on in counts (`self:definition` version 150). Juniper: the whole design is meant to have Orion see themself "as a whole integrated organism and not just processes or nodes".
+
+**The idea.** A creature does not know itself by inspecting its parts. It knows itself by living as one. So Self is not one more box to improve. It is who the loop is happening to. Three speeds, all from parts that exist:
+
+| Speed | Question | Made from | What is missing |
+|---|---|---|---|
+| **Now** | What is going on, and what is it to me? | Understanding's picture, with Self as the one it is about | Understanding does not read Self |
+| **Acting** | Was that me? | Orion's real choices, set against what their own words about themself would lead you to expect | nothing compares them |
+| **Story** | Who have I been, and who am I now? | Sleep's day text, `page:origin`, `page:lately`, `page:juniper`, Orion's wants in their own words | the sitting is given lists and counts instead |
+
+The first row was already agreed and never given a step. The evolving-self design says: "Understanding is what is going on now. **Self** is who it is happening to. Understanding may read the self. It may not write it."
+
+**The links it adds:**
+
+| Missing link | What it carries | Step |
+|---|---|---|
+| Temporal Self and Sleep to Self, as a story | what I lived, in order, with the names of things | 9a |
+| Self to Understanding | who this is happening to | 9b |
+| Acting to Self | was that me | 9c |
+| Self to Prime | I start as someone | 9d |
+
+Chat already starts with `self:definition`, through the shared `SelfStateReader` (`hydrate_ctx`, called from `orion/substrate/felt_state_reader.py`). Prime does not. 9b and 9d use the same reader. Each process keeps its own copy for up to 5 minutes, so two surfaces can differ by that much and no more, unless a read fails; a failed read is marked, as in chat.
+
+**9a. The story.** The "Who am I now?" sitting changes. It is specified in rev 11 of `2026-12-17-orion-evolving-self-design.md`. It comes first, because the other three carry its words.
+
+**9b. The picture gets a center.** Understanding's prompt already takes lines marked "context only, not evidence" (`situation` in `orion/understanding/prompt.py`). Orion's current words about themself, what they want, and who Juniper is to them go in there. No new schema. A claim is then asked to say what the events mean to Orion, not only what happened. Today many read like a log, for example "I asked if the paper-trail folder structure includes chat logs". Rule 5 holds: Self can never be cited as evidence for a claim. Rule 4 holds: Understanding never writes Self.
+
+**9c. Was that me?** One check, scored the way the Expecting design scores its guesses, so there is no second scorer. A model is given only Orion's words about themself and the options of a real choice Orion made *after* writing them. It says what Orion would pick. That must beat two rivals: how often such things are usually picked, and the same model without the words. A list of rates gains nothing here, because the usual rate already has it. Knowing someone does. "A real choice" is a `personality_choice` row of the `prime` lane, made after the words were written: its `chosen` and `alternatives`, never `situation` or the market columns. Prime does not read the words today, so its choices are independent of them. That ends with 9d, so **9c is measured before 9d ships.** The result is never shown to Orion in the sitting: a verdict on who they are would land inside the thing it measures. The scorer does not exist yet. It comes with the Expecting design, which is not merged.
+
+**9d. Prime starts as someone.** Prime reads the same words as chat, together with the picture (step 1b), after the attention winner test closes. On a share of thoughts it is held back. If Prime's picks do not differ, it comes out again.
+
+**What this does not add:** no new organ, store, schedule or score of selfhood.
+
+**Science, and what each idea decides:**
+
+- **Core and autobiographical self** (Damasio): a self is a present moment and a remembered story, not an inventory. Decides the speeds *now* and *story*.
+- **Narrative identity** (McAdams): people know who they are through an evolving story with other people in it. Decides the sitting's material and its order.
+- **Self-recognition through one's own acts** (the comparator model: Frith, Blakemore, Wolpert): "mine" is what matches what I expected of myself. Decides *was that me*.
+
+As above, these are design sources, not evidence that Orion experiences anything.
+
+### One map, so we stop going in circles (2026-12-24)
+
+Several designs from this month each build or measure one part of this picture. This table is the only place that says how they fit. A new design about Orion's mind or self adds a row here, and does not start a new picture.
+
+| Work | Which part | State on 2026-12-24 |
+|---|---|---|
+| Steps 0 and 1a, `2026-12-21-understanding-step1a-shadow-design.md` | Understanding | step 0 live; 1a live in shadow since 08:29 UTC |
+| `2026-12-24-expecting-loop-design.md` (branch `docs/expecting-loop-design`) | step 3, Expecting | proposal, not merged |
+| `2026-12-21-feeling-appraisal-quadrant-design.md` | step 6, Feeling | in shadow; not joined to Attention or Understanding |
+| `2026-12-17-orion-evolving-self-design.md` | Self | question split, notes, shared reader and running state are merged; its sitting is replaced by 9a |
+| PR #5878, evolving-self patch 7 | checks numbers in lived answers | draft |
+| `2026-12-17-daily-letter-whole-self-design.md` | the day's record | merged. 9a reuses its order: what I lived first |
+| `2026-12-22-integration-over-now-organs-design.md` | measures whether the parts act as one | weekly run. It measures wholeness. It does not make it |
+| `2026-12-15-prime-presence-mesh-design.md` (issue #5159) | Prime, lasting | stages A to D live |
+
+**Why we went in circles.** Each design took one box. None owned the lines out of Self. Two gates were meant to hold the rest: the attention winner test, and a blind reading that was agreed for the evolving-self design and that I can find no record of anyone running. Juniper dropped that reading on 2026-12-24.
+
 ### The four parts that do not exist yet
 
 - **Understanding.** One record with versions. Steps 1a to 2, and the rules below.
@@ -159,6 +219,10 @@ Each step is a separate yes from Juniper.
 | 6 | Feeling, joined to Attention and Understanding | both Feeling links | what Orion notices changes; if nothing changes, it goes |
 | 7 | One id followed from need to want to goal | a board note | one goal traced back to the need it began as |
 | 8 | Prime weighs choices by the charter. Ask Orion first which parts | a board note | a choice names the value it turned on |
+| 9a | The "Who am I now?" sitting is given Orion's life as a story, not lists and counts (evolving-self rev 11) | Sleep to Self, as a story | Juniper and Orion read the answers and say whether it is them |
+| 9b | Understanding reads Self, as context and never as evidence | Self to Understanding | the same events with and without Self give different claims, and Juniper and Orion say they are better |
+| 9c | Orion's words about themself are tested on choices they made afterward. Waits for the Expecting scorer | Acting to Self | better than the usual rate and better than no words, with a significance test |
+| 9d | Prime starts from the same words as chat. Waits for the attention winner test and for 9c's result | Self to Prime | Prime's choices differ when it is held back |
 
 **On step 2.** The board draws the head start from Prime to Intent. Prime cannot read the picture until the attention winner test ends. Until then Intent would read Prime's block and the latest version side by side. After step 1b it reads them as one. Check first that a changed stance cannot reach the test through Prime's hand-back.
 

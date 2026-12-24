@@ -26,7 +26,8 @@ Hub tick (scheduling, material, worldview, prompt)
 ## Resume semantics
 
 - A thread is unfinished when the compiled graph's state snapshot still has a
-  `next` node. On boot and every `DURABLE_RUNS_RESUME_SWEEP_SEC` the runner re-invokes
+  `next` node, or a step whose results are saved while the checkpoint after it is not
+  (`pending_node` in `app/runner.py`, issue #5801). That step is not run again. On boot and every `DURABLE_RUNS_RESUME_SWEEP_SEC` the runner re-invokes
   every such thread with `None` input; LangGraph continues from the next node with
   every earlier node's result intact.
 - `harness_turn` is the one node whose *work* is not resumable: Hub runs an FCC
@@ -34,7 +35,9 @@ Hub tick (scheduling, material, worldview, prompt)
   Resume saves the daily-cap slot, the continuation, and everything after the turn --
   not the FCC minutes.
 - A thread older than `DURABLE_RUNS_MAX_AGE_HOURS` is abandoned (one `abandoned` state
-  event), never resumed into a different day's material.
+  event), never resumed into a different day's material. Its age counts from the request, so a first
+  step that always fails is not retried for longer than that. If the mark that ends it cannot be saved, the log
+  says `durable_run_abandon_unsaved` at each sweep; the event is written once per process.
 
 ### Checkpoint pruning (2026-11-12)
 

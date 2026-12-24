@@ -87,8 +87,7 @@ def test_paused_does_not_outlive_the_pause(tmp_path, monkeypatch):
 
     async def go():
         await svc.switch_camera("off")
-        on = await svc.switch_camera("on")
-        assert on.was_paused is True
+        await svc.switch_camera("on")
         svc.source.read = slow_open
         await svc.capture_once()
         (tmp_path / "paused").unlink()
@@ -109,6 +108,18 @@ def test_a_request_that_arrives_late_does_nothing(tmp_path, monkeypatch):
     payload = env.payload if isinstance(env.payload, dict) else env.payload.model_dump()
     assert (payload["ok"], payload["error_code"]) == (False, "expired")
     assert (tmp_path / "paused").exists()
+
+
+def test_every_answer_lists_the_presses_that_were_carried_out(tmp_path, monkeypatch):
+    svc = _service(tmp_path, monkeypatch, BRIGHT)
+    sent = _record_replies(svc)
+    asks = [_ask("off"), _ask("off"), _ask("on", late=-1), _ask("status")]
+    for ask in asks:
+        asyncio.run(svc._handle_switch_request(ask))
+    last = sent[-1][1].payload
+    last = last if isinstance(last, dict) else last.model_dump()
+    assert last["taken"] == {str(asks[0].correlation_id): True, str(asks[1].correlation_id): False}
+    assert last["laptop_time"]
 
 
 def test_a_folder_that_cannot_be_written_is_a_failure_not_an_off(tmp_path, monkeypatch):

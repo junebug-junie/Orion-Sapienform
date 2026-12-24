@@ -5197,7 +5197,8 @@ Hub's own page only. The laptop is asked over the bus, and "off" is shown only a
 one `temporal_self_event` row of kind `camera_switch`: the note to Orion. It starts no chat turn. The chat brief's camera
 line reads the same row (`orion/situational/camera_eyes.py`). A second "off" adds no second note. If the
 laptop's answer was lost, or the note could not be saved, the card says so, and Hub finishes the note on the next state read
-(once a minute while the page is open). A request older than 12 s is refused by the laptop. Tests: `tests/test_camera_switch_routes.py`,
+(once a minute while the page is open). Each laptop answer lists the presses it carried out, so a note is stored only for a press
+that really landed. A laptop that is away is sent nothing. A request older than 12 s is refused by the laptop. Tests: `tests/test_camera_switch_routes.py`,
 `static/js/camera-switch.test.js`, `tests/test_camera_switch_browser_smoke.py`.
 
 ## Chores

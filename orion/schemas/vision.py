@@ -311,6 +311,7 @@ class RetinaCameraSwitchRequestPayload(BaseModel):
     target_stream_id: str = Field(..., min_length=1)
     action: Literal["off", "on", "status"]
     # A laptop that was asleep can receive this long after Hub gave up. Later than this, off and on are refused.
+    # On the laptop's own clock: Hub shifts it by the ``laptop_time`` of a status answer.
     expires_at: datetime
 
 
@@ -323,7 +324,9 @@ class RetinaCameraSwitchResultPayload(BaseModel):
     ok: bool
     stream_id: str
     paused: Optional[bool] = None
-    was_paused: Optional[bool] = None  # how the switch stood before this request
+    laptop_time: datetime
+    # The last off/on requests this camera program carried out: correlation id -> did it change the switch.
+    taken: Dict[str, bool] = Field(default_factory=dict)
     eye_state: Optional[str] = None
     error: Optional[str] = None
     error_code: Optional[str] = None

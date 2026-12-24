@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,17 +30,22 @@ class Laptop:
     def __init__(self):
         self.codec, self.asked = OrionCodec(), []
         self.paused, self.eye, self.away, self.busy_for, self.broken = False, "seeing", False, 0, False
-        self.reply_lost = False
+        self.reply_lost = self.drops_switches = False
+        self.ahead, self.taken = timedelta(0), {}
 
     async def rpc_request(self, channel, env, *, reply_channel, timeout_sec, require_listener):
         assert (channel, env.kind, env.reply_to) == (cs.REQUEST_CHANNEL, cs.REQUEST_KIND, reply_channel)
         assert reply_channel == f"{cs.REPLY_PREFIX}:{env.correlation_id}" and require_listener
         req = RetinaCameraSwitchRequestPayload.model_validate(env.payload)
         self.asked.append(req.action)
-        if self.away:
+        if self.away or (self.drops_switches and req.action != "status"):
             raise TimeoutError
-        out = {"ok": True, "stream_id": req.target_stream_id, "was_paused": self.paused}
-        if self.broken and req.action != "status":
+        now = datetime.now(timezone.utc) + self.ahead
+        out = {"ok": True, "stream_id": req.target_stream_id, "laptop_time": now}
+        was = self.paused
+        if req.action != "status" and now > req.expires_at:
+            out = {**out, "ok": False, "error": "the request arrived too late", "error_code": "expired"}
+        elif self.broken and req.action != "status":
             out = {**out, "ok": False, "error": "read-only", "error_code": "switch_not_writable"}
         elif req.action == "off":
             self.paused = True
@@ -53,10 +59,12 @@ class Laptop:
         elif self.paused and self.busy_for:
             self.busy_for -= 1
             self.eye = self.eye if self.busy_for else "paused"
-        if self.reply_lost:
+        if req.action != "status" and out.get("error_code") in (None, "not_confirmed"):
+            self.taken[str(env.correlation_id)] = was != self.paused
+        if self.reply_lost and req.action != "status":
             raise TimeoutError
         reply = env.derive_child(kind=cs.RESULT_KIND, source=env.source,
-                                 payload={**out, "paused": self.paused, "eye_state": self.eye})
+                                 payload={**out, "paused": self.paused, "eye_state": self.eye, "taken": self.taken})
         return {"data": self.codec.encode(reply)}
 
 
@@ -71,7 +79,7 @@ def world(monkeypatch):
     monkeypatch.setattr(mod, "_last_noted", lambda: w.rows[-1]["verdict"] if w.rows else None)
     monkeypatch.setattr(mod, "write_camera_switch_event", write)
     monkeypatch.setattr(mod, "CLOSING_PAUSE_SEC", 0)
-    monkeypatch.setattr(mod, "_open_press", None)
+    monkeypatch.setattr(mod, "_open", [])
     monkeypatch.setattr(mod, "_one_at_a_time", asyncio.Lock())
     app = FastAPI()
     app.include_router(mod.router)
@@ -125,15 +133,64 @@ def test_a_lost_answer_still_gets_its_note_once_the_laptop_confirms(world):
     assert world.look()["note"] is None and len(world.rows) == 1
 
 
-def test_a_press_the_laptop_never_took_is_forgotten(world, monkeypatch):
-    world.laptop.away = True
+def _icon(world, paused):
+    """She uses the switch on the laptop itself: no note."""
+    world.laptop.paused, world.laptop.eye = paused, "paused" if paused else "seeing"
+
+
+def test_a_press_the_laptop_never_took_is_never_credited(world, monkeypatch):
+    world.laptop.drops_switches = True
     world.press("off")
-    world.laptop.away = False
-    assert world.look()["state"] == "on" and mod._open_press
+    assert mod._open
+    _icon(world, True)
+    assert world.look()["note"] is None and not world.rows
     monkeypatch.setattr(mod, "SWITCH_TIMEOUT_SEC", -1)
     world.look()
-    world.laptop.paused, world.laptop.eye = True, "paused"  # later, with the icon on the laptop
-    assert world.look()["note"] is None and not world.rows
+    assert not mod._open and not world.rows
+
+
+def test_a_press_while_the_laptop_sleeps_is_not_sent_and_adds_no_note_later(world):
+    world.press("off")
+    world.laptop.away = True
+    world.laptop.asked.clear()
+    assert "did not answer" in world.press("off")["error"]
+    assert world.laptop.asked == ["status"]
+    world.laptop.away = False
+    assert (world.look()["state"], len(world.rows)) == ("off", 1)
+
+
+def test_pressing_again_after_a_lost_answer_keeps_the_note_and_its_time(world):
+    world.press("off")
+    _icon(world, False)
+    world.laptop.reply_lost = True
+    world.press("off")
+    first = mod._open[0].at
+    world.laptop.reply_lost = False
+    world.press("off")
+    assert [r["verdict"] for r in world.rows] == ["off", "off"] and not mod._open
+    assert world.rows[1]["event_id"] == cs.event_id("carbon", "off", first)
+
+
+def test_an_unsaved_off_note_survives_pressing_on(world):
+    world.saves = False
+    world.press("off")
+    world.saves = True
+    assert world.press("on")["note"] == "stored"
+    assert [r["verdict"] for r in world.rows] == ["off", "on"] and not mod._open
+
+
+@pytest.mark.parametrize("minutes", [-10, 10])
+def test_a_laptop_clock_that_is_wrong_does_not_break_the_button(world, minutes):
+    world.laptop.ahead = timedelta(minutes=minutes)
+    assert world.press("off")["note"] == "stored"
+    assert world.press("on")["state"] == "on"
+
+
+def test_a_refused_press_is_not_a_recording_and_leaves_no_note(world, monkeypatch):
+    world.press("off")
+    monkeypatch.setattr(mod, "SWITCH_TIMEOUT_SEC", -1)
+    out = world.press("off")
+    assert out["state"] == "off" and "too late" in out["error"] and len(world.rows) == 1 and not mod._open
 
 
 def test_a_short_recording_is_waited_for_and_a_long_one_is_not_called_off(world):

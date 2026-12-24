@@ -394,6 +394,7 @@ on purpose, so `app/eye_state.py` decides whether it can see before anything is 
 
 Hub can flip the same file over the bus: `orion:exec:request:RetinaCameraSwitchService` (`off`, `on` or `status`, for one
 named stream), answered on `orion:retina:camera_switch:reply:<corr_id>`. `off` answers `ok` only after the camera was let go.
+Every answer carries the laptop's time and the last requests it carried out (`taken`); a restart forgets that list.
 Only a webcam with `RETINA_PAUSE_FILE` set listens. Contract: `orion/vision/camera_switch.py`.
 
 A paused or busy camera is not reopened: pause is re-checked every tick and after a clip, and a failed open waits

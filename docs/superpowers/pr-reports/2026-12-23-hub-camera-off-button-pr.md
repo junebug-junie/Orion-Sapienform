@@ -70,9 +70,9 @@ None.
 ## Tests run
 
 ```text
-Hub routes: 10 passed. Hub browser check, 1280 and 360 px (Playwright 1.66.0): 2 passed. Button JS: 3 passed.
+Hub routes: 16 passed. Hub browser check, 1280 and 360 px (Playwright 1.66.0): 2 passed. Button JS: 3 passed.
 All Hub JS tests: 590 passed, 89 skipped (no jsdom here).
-Laptop: test_camera_switch.py and test_eye_state.py: 21 passed.
+Laptop: test_camera_switch.py and test_eye_state.py: 22 passed.
 orion/situational and orion/temporal_self: 853 passed, 17 skipped.
 Chronicle reader on a real Postgres (own container): 24 passed.
 Static CI gates, run locally: 2 failed and were fixed (metric lock, cortex-exec's read permission). The Hub jsdom step cannot run here.
@@ -93,7 +93,7 @@ Not run. No image was built.
   - Fix: `eye_state` leaves `paused` before the camera can open, and Hub never reads a failed answer as "off".
   - Evidence: `test_paused_does_not_outlive_the_pause`.
 - Finding: a lost answer left the camera off with no note and no warning.
-  - Fix: Hub keeps the open press and finishes the note on the next state read.
+  - Fix: Hub keeps the open press. Each laptop answer lists the presses it carried out, and the next state read finishes the note.
   - Evidence: `test_a_lost_answer_still_gets_its_note_once_the_laptop_confirms`.
 - Finding: a request that waited while the laptop slept could turn the camera on later.
   - Fix: each request expires after 12 s.
@@ -102,8 +102,26 @@ Not run. No image was built.
   - Fix: the line says when she turned it off, and "no frames since".
   - Evidence: `test_camera_turned_off.py`.
 - Finding: a second press could store a second note.
-  - Fix: the laptop reports how the switch stood before.
+  - Fix: the laptop reports whether the press changed the switch.
   - Evidence: `test_a_second_off_adds_no_second_note_but_a_real_one_after_the_laptop_icon_does`.
+
+A second review, of those fixes, found five more. All were reproduced, and each is now a test:
+
+- Finding: a press while the laptop slept stored a second note, or was credited hours later when she used the laptop's own switch.
+  - Fix: Hub asks for the state first and sends nothing to a laptop that is away. It credits a press only when the laptop lists it.
+  - Evidence: `test_a_press_while_the_laptop_sleeps_is_not_sent_and_adds_no_note_later`, `test_a_press_the_laptop_never_took_is_never_credited`.
+- Finding: an unsaved "off" note was lost when she pressed "on".
+  - Fix: Hub keeps a short list of open presses, not one.
+  - Evidence: `test_an_unsaved_off_note_survives_pressing_on`.
+- Finding: a laptop clock more than 12 s ahead refused every press.
+  - Fix: the laptop reports its time, and Hub sets the expiry on that clock.
+  - Evidence: `test_a_laptop_clock_that_is_wrong_does_not_break_the_button`.
+- Finding: a refused press was shown as "a recording still holds the camera" and stored a note.
+  - Fix: a press the laptop did not carry out is said as refused, with no note.
+  - Evidence: `test_a_refused_press_is_not_a_recording_and_leaves_no_note`.
+- Finding: pressing again after a lost answer lost the note.
+  - Fix: the first press is finished by its own id, with its own time.
+  - Evidence: `test_pressing_again_after_a_lost_answer_keeps_the_note_and_its_time`.
 
 ## Restart required
 
@@ -112,7 +130,7 @@ Needs Juniper's yes, in this order: orion-thought, orion-mind, orion-prediction,
 ## Risks / concerns
 
 - Severity: low
-- Concern: a Hub restart forgets a press that is still waiting for the laptop's answer, so that note is lost. The card still shows how the camera stands.
+- Concern: a restart of Hub, or of the camera program on the laptop, forgets a press whose answer was lost, so that note is lost. The card still shows how the camera stands.
 - Mitigation: the window is seconds in the normal case.
 
 - Severity: low

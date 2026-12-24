@@ -8,9 +8,10 @@
 recording still holds it, ``on``, or ``unknown`` when the laptop did not answer. ``note`` is ``stored``, ``unchanged``
 (the camera already stood that way and Orion has the note), ``failed``, or null.
 
-A press whose result or note is still open (no answer came, a recording held the camera, the note did not save) is kept in
-``_open_press``. The page asks for the state once a minute, and that read finishes the note when the laptop confirms.
-A Hub restart forgets it.
+Each press is preceded by a status question, so a laptop that is away is never sent one. A press whose result or note is
+still open (its answer was lost, a recording held the camera, the note did not save) is kept in ``_open``. The page asks for
+the state once a minute, and that read finishes the note. Every answer lists the presses the laptop carried out
+(``taken``), so Hub never guesses from the camera's state which press caused it. A Hub restart forgets open presses.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Optional
 
@@ -47,11 +48,15 @@ _one_at_a_time = asyncio.Lock()
 
 @dataclass(frozen=True)
 class OpenPress:
+    id: str  # the request's correlation id: the laptop lists it under ``taken``
     action: str
     at: datetime
+    closing: bool = False  # a recording still held the camera
+    due: bool = False  # confirmed: only its note is still missing
 
 
-_open_press: Optional[OpenPress] = None
+OPEN_KEPT = 8
+_open: list[OpenPress] = []
 
 
 class SwitchBody(BaseModel):
@@ -69,13 +74,14 @@ def _bus() -> Any:
     return bus
 
 
-async def _ask(action: str, timeout_sec: float) -> Optional[RetinaCameraSwitchResultPayload]:
-    """The laptop's answer, or None when none came."""
+async def _ask(action: str, timeout_sec: float, *, press_id: Optional[uuid.UUID] = None,
+               clock_ahead: timedelta = timedelta(0)) -> Optional[RetinaCameraSwitchResultPayload]:
+    """The laptop's answer, or None when none came. ``clock_ahead``: how far the laptop's clock is ahead of Hub's."""
     bus = _bus()
-    corr = uuid.uuid4()
+    corr = press_id or uuid.uuid4()
     reply = f"{cs.REPLY_PREFIX}:{corr}"
-    request = RetinaCameraSwitchRequestPayload(target_stream_id=cs.LAPTOP_STREAM_ID, action=action,
-                                               expires_at=datetime.now(timezone.utc) + timedelta(seconds=timeout_sec))
+    expires_at = datetime.now(timezone.utc) + timedelta(seconds=timeout_sec) + clock_ahead
+    request = RetinaCameraSwitchRequestPayload(target_stream_id=cs.LAPTOP_STREAM_ID, action=action, expires_at=expires_at)
     env = BaseEnvelope(kind=cs.REQUEST_KIND, correlation_id=corr, reply_to=reply, payload=request.model_dump(mode="json"),
                        source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION))
     try:
@@ -95,7 +101,8 @@ def _state(answer: Optional[RetinaCameraSwitchResultPayload]) -> str:
         return "unknown"
     if not answer.paused:
         return "on"
-    return "off" if answer.ok and answer.eye_state == "paused" else "closing"
+    # "paused" is proof on its own: the laptop leaves it before its camera can open. A refused press changes nothing.
+    return "off" if answer.eye_state == "paused" and answer.error_code != "not_confirmed" else "closing"
 
 
 def _view(answer: Optional[RetinaCameraSwitchResultPayload], *, note: Optional[str] = None,
@@ -117,73 +124,102 @@ def _last_noted() -> Optional[str]:
         return None
 
 
-async def _store_note(press: OpenPress) -> str:
-    """Store the note for a confirmed press. On failure the press stays open, and the next state read tries again."""
-    global _open_press
+async def _store_note(press: OpenPress) -> bool:
     stored = await asyncio.to_thread(write_camera_switch_event, stream_id=cs.LAPTOP_STREAM_ID, state=press.action,
                                      occurred_at=press.at)
-    _open_press = None if stored else press
     if stored:
         from orion.situational.context import clear_situation_cache
 
         clear_situation_cache()
-    return "stored" if stored else "failed"
+    return bool(stored)
+
+
+async def _settle(answer: Optional[RetinaCameraSwitchResultPayload]) -> dict[str, str]:
+    """Finish what this answer can finish, oldest press first. Returns press id -> note. Call it under the lock."""
+    state, notes, still_open = _state(answer), {}, []
+    for press in _open:
+        if not press.due:
+            if answer is None:
+                still_open.append(press)
+                continue
+            changed = answer.taken.get(press.id)
+            if changed is None:
+                # Not carried out. It still can be until it expires; after that the laptop refuses it.
+                if datetime.now(timezone.utc) - press.at <= timedelta(seconds=2 * SWITCH_TIMEOUT_SEC):
+                    still_open.append(press)
+                continue
+            if state == "closing" and press.action == "off":
+                still_open.append(replace(press, closing=True))
+                continue
+            if press.closing and state != press.action:
+                continue  # turned on again before the camera ever closed
+            if not changed and (state != press.action or await asyncio.to_thread(_last_noted) == press.action):
+                notes[press.id] = "unchanged"
+                continue
+        if await _store_note(press):
+            notes[press.id] = "stored"
+        else:
+            notes[press.id] = "failed"
+            still_open.append(replace(press, due=True))
+    _open[:] = still_open[-OPEN_KEPT:]
+    return notes
+
+
+def _summary(notes: dict[str, str]) -> Optional[str]:
+    return next((word for word in ("failed", "stored", "unchanged") if word in notes.values()), None)
 
 
 def _note_error(state: str, note: Optional[str]) -> Optional[str]:
-    return (f"The camera is {state}, but the note to Orion was not saved. Hub tries again every minute while this page "
-            "is open.") if note == "failed" else None
+    if note != "failed":
+        return None
+    camera = f"The camera is {state}, but a" if state in cs.STATES else "A"
+    return f"{camera} note to Orion was not saved. Hub tries again every minute while this page is open."
 
 
 @router.get("")
 async def camera_switch_state() -> dict[str, Any]:
-    global _open_press
     answer = await _ask("status", STATUS_TIMEOUT_SEC)
-    state, note = _state(answer), None
-    if _open_press and not _one_at_a_time.locked():
+    note = None
+    if _open and not _one_at_a_time.locked():
         async with _one_at_a_time:
-            press = _open_press
-            if press and state == press.action:
-                note = await _store_note(press)
-            elif press and state in cs.STATES and datetime.now(timezone.utc) - press.at > timedelta(seconds=2 * SWITCH_TIMEOUT_SEC):
-                _open_press = None  # the laptop never took it, and by now it would refuse it
-    return _view(answer, note=note, error=_note_error(state, note))
+            note = _summary(await _settle(answer))
+    return _view(answer, note=note, error=_note_error(_state(answer), note))
 
 
 @router.post("")
 async def camera_switch(body: SwitchBody, request: Request,
                         x_requested_with: str | None = Header(default=None)) -> dict[str, Any]:
-    global _open_press
     # Orion's turn sandbox can reach this Hub and can set any header. This switch is Juniper's.
     if is_docker_network_caller(getattr(request.client, "host", None)):
         raise HTTPException(403, "camera_switch_answers_only_the_hub_page")
     if x_requested_with != CSRF_HEADER_VALUE or "application/json" not in request.headers.get("content-type", ""):
         raise HTTPException(403, "camera_switch_requires_hub_page")
+    no_answer = f"The laptop did not answer. The camera may still be {'on' if body.action == 'off' else 'off'}."
     async with _one_at_a_time:
-        press = OpenPress(body.action, datetime.now(timezone.utc))
-        answer = await _ask(body.action, SWITCH_TIMEOUT_SEC)
+        awake = await _ask("status", STATUS_TIMEOUT_SEC)
+        if awake is None:
+            return _view(None, error=no_answer)  # nothing was sent, so nothing can happen later
+        press_id, now = uuid.uuid4(), datetime.now(timezone.utc)
+        press = OpenPress(str(press_id), body.action, now)
+        _open.append(press)
+        answer = await _ask(body.action, SWITCH_TIMEOUT_SEC, press_id=press_id, clock_ahead=awake.laptop_time - now)
         if answer is None:
-            _open_press = press
-            return _view(None, error=f"The laptop did not answer. The camera may still be {'on' if body.action == 'off' else 'off'}.")
-        changed = answer.was_paused is None or answer.was_paused != (body.action == "off")
-        if answer.error_code == "not_confirmed":
-            for _ in range(CLOSING_ASKS):
-                await asyncio.sleep(CLOSING_PAUSE_SEC)
-                answer = await _ask("status", STATUS_TIMEOUT_SEC) or answer
-                if _state(answer) != "closing":
-                    break
-        state = _state(answer)
-        if state != body.action:
-            logger.warning("camera_switch_unconfirmed action=%s code=%s state=%s", body.action, answer.error_code, state)
-            if state == "closing":
-                _open_press = press
-                return _view(answer, error="A recording still holds the camera. It closes when that ends, and Orion gets "
-                                           "the note then.")
-            _open_press = None
+            return _view(None, error=no_answer)
+        if press.id not in answer.taken:
+            _open.remove(press)
+            logger.warning("camera_switch_refused action=%s code=%s", body.action, answer.error_code)
             return _view(answer, error=f"The laptop did not do it: {answer.error or answer.error_code or 'no reason given'}.")
-        _open_press = None
-        note = "unchanged"
-        if changed or await asyncio.to_thread(_last_noted) != state:
-            note = await _store_note(press)
-    logger.info("camera_switch action=%s changed=%s state=%s note=%s", body.action, changed, state, note)
+        for _ in range(CLOSING_ASKS if answer.error_code == "not_confirmed" else 0):
+            await asyncio.sleep(CLOSING_PAUSE_SEC)
+            answer = await _ask("status", STATUS_TIMEOUT_SEC) or answer
+            if _state(answer) != "closing":
+                break
+        state, notes = _state(answer), await _settle(answer)
+        note = "failed" if "failed" in notes.values() else notes.get(press.id)
+        logger.info("camera_switch action=%s state=%s note=%s", body.action, state, note)
+        if state == "closing":
+            return _view(answer, note=note, error="A recording still holds the camera. It closes when that ends, and "
+                                                  "Orion gets the note then.")
+        if state != body.action:
+            return _view(answer, note=note, error=f"The laptop took it, but the camera is {state} again.")
     return _view(answer, note=note, error=_note_error(state, note))

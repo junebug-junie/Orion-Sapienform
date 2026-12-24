@@ -43,6 +43,7 @@ SELF_LOOK_VALUE_MAX_CHARS = 80
 # How long an "off" from Hub waits for a clip that is still recording to let go
 # of the camera. Below Hub's own wait, so Hub hears "not confirmed", not silence.
 SWITCH_LOCK_WAIT_SEC = 8.0
+SWITCHES_KEPT = 16  # of Hub's presses, so a press whose answer was lost can still be found
 
 
 class RetinaService:
@@ -120,6 +121,7 @@ class RetinaService:
         self._clip_consumer_task: Optional[asyncio.Task] = None
         self._switch_consumer_task: Optional[asyncio.Task] = None
         self._switch_requests: set[asyncio.Task] = set()
+        self._switches_taken: dict[str, bool] = {}  # Hub's press id -> did it change the switch
         # 0.0 means "no prior capture" -- the very first request is never
         # subject to the cooldown. See RETINA_CLIP_MIN_INTERVAL_SEC.
         self._last_clip_capture_ts: float = 0.0
@@ -495,7 +497,7 @@ class RetinaService:
                 logger.warning(f"[RETINA] camera switch {req.action} arrived too late: ignored")
                 result = self._switch_result(ok=False, error="the request arrived too late", error_code="expired")
             else:
-                result = await self.switch_camera(req.action)
+                result = await self.switch_camera(req.action, press_id=str(envelope.correlation_id))
         except Exception as exc:  # noqa: BLE001 -- always answer; silence reads as "the laptop is away"
             logger.error(f"[RETINA] camera switch {req.action} failed: {type(exc).__name__}: {exc}")
             result = self._switch_result(ok=False, error=f"{type(exc).__name__}: {exc}", error_code="unexpected_error")
@@ -506,15 +508,17 @@ class RetinaService:
         )
         await self.bus.publish(envelope.reply_to or f"{camera_switch.REPLY_PREFIX}:{envelope.correlation_id}", reply)
 
-    def _switch_result(self, *, ok: bool, was_paused: bool | None = None, error: str | None = None,
+    def _switch_result(self, *, ok: bool, error: str | None = None,
                        error_code: str | None = None) -> RetinaCameraSwitchResultPayload:
         return RetinaCameraSwitchResultPayload(
             ok=ok, stream_id=self.settings.RETINA_STREAM_ID, paused=self._paused(),
-            was_paused=was_paused, eye_state=self.metrics.eye_state, error=error, error_code=error_code,
+            laptop_time=datetime.now(timezone.utc), taken=dict(self._switches_taken),
+            eye_state=self.metrics.eye_state, error=error, error_code=error_code,
         )
 
-    async def switch_camera(self, action: str) -> RetinaCameraSwitchResultPayload:
-        """Off answers ok only once the device is released, not when the file is written."""
+    async def switch_camera(self, action: str, press_id: str = "") -> RetinaCameraSwitchResultPayload:
+        """Off answers ok only once the device is released, not when the file is written.
+        Every answer lists the presses that were carried out, so a lost answer costs Hub nothing."""
         if action == "status":
             return self._switch_result(ok=True)
         was = self._paused()
@@ -522,14 +526,18 @@ class RetinaService:
             set_paused(self.settings.RETINA_PAUSE_FILE, action == "off")
         except OSError as exc:
             logger.error(f"[RETINA] camera switch file not writable: {exc}")
-            return self._switch_result(ok=False, was_paused=was, error=str(exc), error_code="switch_not_writable")
+            return self._switch_result(ok=False, error=str(exc), error_code="switch_not_writable")
+        if press_id:
+            self._switches_taken[press_id] = was != (action == "off")
+            while len(self._switches_taken) > SWITCHES_KEPT:
+                self._switches_taken.pop(next(iter(self._switches_taken)))
         logger.info(f"[RETINA] camera switched {action} from Hub")
         if action == "on":
-            return self._switch_result(ok=True, was_paused=was)  # the next capture tick opens it
+            return self._switch_result(ok=True)  # the next capture tick opens it
         try:
             await asyncio.wait_for(self._device_lock.acquire(), timeout=SWITCH_LOCK_WAIT_SEC)
         except asyncio.TimeoutError:
-            return self._switch_result(ok=False, was_paused=was, error_code="not_confirmed",
+            return self._switch_result(ok=False, error_code="not_confirmed",
                                        error="a recording still holds the camera; it closes when that ends")
         try:
             await self.source.stop()
@@ -537,7 +545,7 @@ class RetinaService:
             self._set_eye_state(PAUSED)
         finally:
             self._device_lock.release()
-        return self._switch_result(ok=True, was_paused=was)
+        return self._switch_result(ok=True)
 
     @asynccontextmanager
     async def pause_device(self):

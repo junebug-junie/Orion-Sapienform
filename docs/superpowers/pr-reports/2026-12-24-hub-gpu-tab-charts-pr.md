@@ -156,6 +156,6 @@ ORION_DEPLOY_ASK="rebuild orion-hub for the GPU tab" scripts/rebuild_services_fr
 
 ## PR link
 
-<link>
+https://github.com/junebug-junie/Orion-Sapienform/pull/5889
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

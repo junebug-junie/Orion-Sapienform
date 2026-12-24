@@ -42,7 +42,7 @@ With a lived answer, Orion may leave up to three checks. Each has a claim, the q
 
 ## Outcome moved
 
-A number in a lived answer can now be found wrong or out of date without waiting for Orion to measure it again by chance. To judge it, run the query under "Keep or retire" in the spec 14 days after the deploy. If nothing was ever wrong and nothing ever stopped holding, or if Orion left no checks, remove it.
+A number in a lived answer can now be found wrong or out of date without waiting for Orion to measure it again by chance. To judge it, run the three queries under "Keep or retire" in the spec 14 days after the deploy. If checks ran and none was ever wrong or stopped holding, or if Orion left no checks, remove it. If checks were left but none gave a number, find out why first; that is not a verdict.
 
 ## Current architecture
 

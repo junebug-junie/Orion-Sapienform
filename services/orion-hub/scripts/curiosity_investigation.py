@@ -167,6 +167,7 @@ from orion.curiosity.focus import (
     FocusRow,
     carry_focus,
     fail_focus,
+    free_unregistered,
     is_prime_focus,
     read_disposition,
     read_for_runs as read_focus_for_runs,
@@ -962,15 +963,18 @@ def scheduling_block_reason(
 # question it exists for, or ask it a second time.
 CARRY_NOT_RECORDED_REASON = "question_not_recorded"
 CARRY_ALREADY_ASKED_REASON = "question_already_asked"
+# The kickoff could not leave Hub at all (no bus).
+CARRY_NOT_SENT_REASON = "run_not_sent"
 
 
 @dataclass(frozen=True)
 class CarriedRunResult:
     """What became of a run asked for with `tick(carry=...)`.
 
-    `started`: the run was accepted (or, without cortex, its turn is already over). `unconfirmed`:
-    it was handed over and no receipt came back, so it may be running; asking again cannot start a
-    second one. `held`: nothing started and nothing was spent; `hold` names what stopped it."""
+    `started`: the run was accepted (or, without cortex, its turn is already over, well or badly).
+    `unconfirmed`: it was handed over and no receipt came back, so it may be running. Asking again
+    never starts a second one; after ten minutes, if orion-durable-runs has no such run, it starts
+    the first. `held`: nothing started and nothing was spent; `hold` names what stopped it."""
 
     state: Literal["started", "unconfirmed", "held"]
     run_id: Optional[str] = None
@@ -987,7 +991,10 @@ class _CarriedRun:
     run_id: Optional[str] = None
     focus: Optional[FocusRow] = None
     claim_tried: bool = False
-    # From here the run may exist, so its question is never given back.
+    # The budget was stamped, with the cooldown stamp it replaced: given back if no run comes of it.
+    spent: bool = False
+    previous_stamp: Optional[str] = None
+    # From here the run may exist, so `tick` no longer gives back its question or its slot.
     handed_over: bool = False
     unconfirmed: bool = False
     earlier_run_id: Optional[str] = None
@@ -995,7 +1002,7 @@ class _CarriedRun:
     def result(self, reason: Optional[str]) -> CarriedRunResult:
         if self.handed_over:
             return CarriedRunResult("unconfirmed" if self.unconfirmed else "started", run_id=self.run_id)
-        return CarriedRunResult("held", hold=reason, earlier_run_id=self.earlier_run_id)
+        return CarriedRunResult("held", hold=reason or CARRY_NOT_SENT_REASON, earlier_run_id=self.earlier_run_id)
 
 
 def signal_block_reason(inp: SignalGateInputs) -> Optional[str]:
@@ -2324,7 +2331,14 @@ class CuriosityInvestigation:
             return CARRY_NOT_RECORDED_REASON
         carried.claim_tried = True
         try:
-            carried.focus = await carry_focus(pool, carried.question, run_id=str(carried.run_id))
+            try:
+                carried.focus = await carry_focus(pool, carried.question, run_id=str(carried.run_id))
+            except FocusAlreadyAsked as exc:
+                # A kickoff lost on the way must not lose the question. Only admitted runs are registered.
+                if not self.durable_admission_enabled or not await free_unregistered(pool, exc.focus.focus_id):
+                    raise
+                logger.warning("curiosity_carried_question_freed lost_run=%s", exc.focus.offered_run_id)
+                carried.focus = await carry_focus(pool, carried.question, run_id=str(carried.run_id))
         except FocusAlreadyAsked as exc:
             logger.info("curiosity_carried_question_refused run=%s detail=%s", carried.run_id, exc)
             carried.earlier_run_id = exc.focus.offered_run_id
@@ -2976,10 +2990,19 @@ class CuriosityInvestigation:
         run = _CarriedRun(question=carry)
         try:
             reason = await self._tick(skip=frozenset(skip), carried=run)
+        except Exception:
+            if not run.handed_over:
+                raise
+            # The run happened and something after it broke. The caller must still learn its id.
+            logger.exception("curiosity_carried_run_error run=%s", run.run_id)
+            await fail_focus(self._pool_provider(), run_id=run.run_id)  # only if no turn end was stamped
+            reason = None
         finally:
             if run.claim_tried and not run.handed_over:
-                # No run exists for it, so the question can be asked again.
+                # No run exists for it: the question can be asked again, and the day's slot is given back.
                 await release_focus(self._pool_provider(), run_id=run.run_id)
+                if run.spent:
+                    await self._refund_investigation(run.previous_stamp)
         return run.result(reason)
 
     async def _tick(
@@ -3283,6 +3306,8 @@ class CuriosityInvestigation:
         # Captured before the stamp is overwritten, so a cancelled turn can put
         # back the value that was there rather than clearing it.
         previous_stamp = await self._read_cooldown_stamp()
+        if carried is not None:
+            carried.spent, carried.previous_stamp = True, previous_stamp
         await self._record_investigation(now, run_id)
 
         logger.info(
@@ -3384,8 +3409,6 @@ class CuriosityInvestigation:
                 brief_ids=brief_ids_for_consume(peer_briefs),
                 consumer_run_id=run_id,
             )
-        if carried is not None:
-            carried.handed_over = True
         if self.kickoff_via_cortex:
             try:
                 dispatched = await self._dispatch_durable_run(
@@ -3397,6 +3420,7 @@ class CuriosityInvestigation:
                     **({"focus": focus_anchor} if focus_anchor is not None else {}),
                     **({"parent_act_id": parent_act_id} if parent_act_id else {}),
                     **({"operator_forced": True} if operator_forced else {}),
+                    **({"carried": carried} if carried is not None else {}),
                 )
             except asyncio.CancelledError:
                 # Hub going away mid-dispatch (the RPC to cortex-orch can take
@@ -3427,6 +3451,8 @@ class CuriosityInvestigation:
                 "curiosity_durable_dispatch_fell_back run=%s -- running the turn in-process",
                 run_id,
             )
+        if carried is not None:
+            carried.handed_over = True
         turn_began = False
         try:
             if self.kickoff_via_cortex:
@@ -8081,6 +8107,7 @@ class CuriosityInvestigation:
         line: str,
         content_label: str,
         log_prefix: str,
+        carried: Optional[_CarriedRun] = None,
     ) -> bool:
         """Shared envelope-build/RPC/decode/accepted-check for every durable
         dispatch (`_dispatch_durable_run`, `_dispatch_self_sense_eval_durable_run`)
@@ -8114,6 +8141,8 @@ class CuriosityInvestigation:
             reply_to=reply_channel,
             payload=payload,
         )
+        if carried is not None:
+            carried.handed_over = True  # from the next line on, cortex may have it
         try:
             raw = await self._bus.rpc_request(
                 self.cortex_request_channel, envelope, reply_channel=reply_channel, timeout_sec=20.0
@@ -8157,6 +8186,7 @@ class CuriosityInvestigation:
         rendered_prior_run_id: Optional[str] = None,
         self_question_id: Optional[str] = None,
         shown_day_correction_ids: Optional[Sequence[str]] = None,
+        carried: Optional[_CarriedRun] = None,
     ) -> bool:
         """Hand the run to cortex. True only when cortex replied `accepted`."""
         if self._bus is None:
@@ -8188,7 +8218,7 @@ class CuriosityInvestigation:
         )
         return await self._dispatch_via_cortex(
             run_id=run_id, correlation_id=correlation_id, request=request, line=line,
-            content_label="curiosity.investigate", log_prefix="curiosity_durable_dispatched",
+            content_label="curiosity.investigate", log_prefix="curiosity_durable_dispatched", carried=carried,
         )
 
     async def _dispatch_self_sense_eval_durable_run(

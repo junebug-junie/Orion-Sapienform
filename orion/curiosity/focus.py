@@ -173,6 +173,20 @@ ON CONFLICT (focus_id) DO UPDATE
 RETURNING {_COLS}, 'taken' AS effective_status
 """
 
+# A carried question whose run orion-durable-runs never heard of: the kickoff was lost on the way (or Hub died
+# before sending it), so nobody was shown it. ``turn_ok`` NULL = no turn end was ever stamped. The wait covers a
+# kickoff still on its way: Hub gives cortex 20 s to answer.
+UNREGISTERED_AFTER = timedelta(minutes=10)
+FREE_UNREGISTERED_SQL = """
+UPDATE curiosity_focus_request f
+   SET status = 'expired', status_at = now(), offered_at = NULL, offered_run_id = NULL, outcome_stamped_at = NULL
+ WHERE f.focus_id = $1 AND f.expires_at <= f.offered_at
+   AND f.status IN ('taken', 'failed') AND f.turn_ok IS NULL
+   AND f.offered_at < now() - make_interval(secs => $2::double precision)
+   AND NOT EXISTS (SELECT 1 FROM durable_admission_runs r WHERE r.run_id = f.offered_run_id)
+RETURNING f.focus_id
+"""
+
 # Only a row whose outcome was never stamped: once the turn ended, that run saw it. If Orion
 # queued a newer focus meanwhile, the newer decision holds the slot and this one reads replaced.
 # A carried question (no waiting time) never goes to the slot: a stopped run must not come back later.
@@ -385,12 +399,12 @@ async def queue_focus(
 
 @dataclass(frozen=True)
 class CarriedQuestion:
-    """The question a run is started for. The same bounds as a queued focus: nothing is cut silently."""
+    """Prime's question for a run of its own. The same bounds as a queued focus: nothing is cut or dropped
+    silently. Prime thinks alone, so its origin is always "self", and ``correlation_id`` is ``prime:<thought_id>``."""
 
     question: str
     why: str
     correlation_id: str
-    origin: str = ORIGIN_SELF
     refs: tuple[dict[str, str], ...] = ()
 
     def __post_init__(self) -> None:
@@ -400,10 +414,13 @@ class CarriedQuestion:
                 raise ValueError(f"a carried question needs its {name}")
             if len(text) > FOCUS_QUESTION_MAX_CHARS:
                 raise ValueError(f"{name} is over {FOCUS_QUESTION_MAX_CHARS} characters")
-        if not str(self.correlation_id or "").strip():
-            raise ValueError("a carried question names where it came from")
-        if self.origin not in (ORIGIN_SELF, ORIGIN_JUNIPER):
-            raise ValueError(f"origin must be 'self' or 'juniper', not {self.origin!r}")
+        prefix, _, thought_id = str(self.correlation_id or "").partition(":")
+        if f"{prefix}:" != PRIME_CORRELATION_PREFIX or not thought_id.strip():
+            raise ValueError("a carried question names Prime's thought: prime:<thought_id>")
+        from orion.refs import RefV1
+
+        for ref in self.refs:
+            RefV1.model_validate(ref)
 
 
 class FocusAlreadyAsked(FocusRefused):
@@ -418,10 +435,10 @@ async def carry_focus(pool: Any, carried: CarriedQuestion, *, run_id: str) -> Fo
     """Write ``carried`` as taken by ``run_id``, without touching the pending slot. The id is the one
     ``queue_focus`` would give it, so Prime's act can name it beforehand. Raises FocusAlreadyAsked, or the
     database error: the caller must not start the run without its question."""
-    focus_id = focus_id_for(carried.question, carried.why, carried.origin, carried.correlation_id)
+    focus_id = focus_id_for(carried.question, carried.why, ORIGIN_SELF, carried.correlation_id)
     async with pool.acquire() as conn:
         row = await conn.fetchrow(
-            CARRY_SQL, focus_id, carried.question, carried.why, carried.origin, carried.correlation_id,
+            CARRY_SQL, focus_id, carried.question, carried.why, ORIGIN_SELF, carried.correlation_id,
             json.dumps([{"kind": r["kind"], "id": r["id"]} for r in carried.refs]) if carried.refs else None, run_id,
         )
         if row is None:
@@ -430,6 +447,18 @@ async def carry_focus(pool: Any, carried: CarriedQuestion, *, run_id: str) -> Fo
                 raise RuntimeError(f"focus {focus_id} was neither written nor found")
             raise FocusAlreadyAsked(_row(existing))
     return _row(row)
+
+
+async def free_unregistered(pool: Any, focus_id: str) -> bool:
+    """Free a carried question whose run was never registered, so it can be asked again. Only for a Hub that
+    registers its runs (durable admission). False when it is not so, or on any doubt. Never raises."""
+    try:
+        async with pool.acquire() as conn:
+            rows = await conn.fetch(FREE_UNREGISTERED_SQL, UUID(focus_id), UNREGISTERED_AFTER.total_seconds())
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("curiosity_focus_free_unregistered_failed focus_id=%s err=%s", focus_id, exc)
+        return False
+    return bool(rows)
 
 
 def was_carried(focus: FocusRow) -> bool:
@@ -638,6 +667,7 @@ def read_disposition(reader: Any, run_id: str) -> tuple[Optional[str], Optional[
 # --- plain words, shared by the kickoff, the read tool and Hub --------------------------------
 
 FOCUS_HEADER = "THE FOCUS YOU QUEUED FOR THIS RUN"
+CARRIED_HEADER = "THE QUESTION YOU ASKED THIS RUN FOR"
 LETTER_VERIFY_HEADER = "A FOCUS HUB PUT HERE FOR THIS RUN"
 
 
@@ -676,9 +706,11 @@ def is_letter_verify_focus(focus: FocusRow) -> bool:
 def format_focus_section(focus: Optional[FocusRow]) -> list[str]:
     if focus is None:
         return []
+    header = LETTER_VERIFY_HEADER if is_letter_verify_focus(focus) else FOCUS_HEADER
     if focus.origin == ORIGIN_JUNIPER:
         who = "Juniper asked you to look into this next, and you queued it"
-    elif is_prime_focus(focus) and was_carried(focus):
+    elif was_carried(focus):
+        header = CARRIED_HEADER
         who = ("Between conversations, in your own slow thinking (Prime), you asked for this run to start now, "
                "for this question")
     elif is_prime_focus(focus):
@@ -693,7 +725,7 @@ def format_focus_section(focus: Optional[FocusRow]) -> list[str]:
     else:
         who = "In a conversation with Juniper you chose this as what your next curiosity run should look at"
     return [
-        f"{LETTER_VERIFY_HEADER if is_letter_verify_focus(focus) else FOCUS_HEADER} (shown to you once).",
+        f"{header} (shown to you once).",
         f"{who}:",
         "",
         f"    {' '.join(focus.question.split())}",
@@ -737,7 +769,11 @@ def focus_story(focus: FocusRow) -> str:
            else "you wrote it for self-inquiry; the door sent it here" if is_door_focus(focus)
            else "Hub put it here after your live check of a merged fix" if is_letter_verify_focus(focus)
            else "you chose it")
-    parts = [f"{'asked with a run of its own' if was_carried(focus) else 'queued'} {at(focus.created_at)} ({who})"]
+    # A question that waited in the slot, expired, and then got a run of its own was queued AND carried.
+    carried = was_carried(focus)
+    parts = [] if carried and focus.expires_at == focus.created_at else [f"queued {at(focus.created_at)} ({who})"]
+    if carried:
+        parts.append(f"asked with a run of its own {at(focus.offered_at or focus.created_at)} ({who})")
     status = focus.status
     if status == PENDING:
         parts.append(f"waiting for the next regular investigate run (expires {at(focus.expires_at)})")

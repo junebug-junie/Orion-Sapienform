@@ -188,16 +188,17 @@ def test_the_operators_self_sense_eval_still_skips_every_pacing_hold(monkeypatch
 # --- a run that carries its question --------------------------------------------------------------
 
 
-def _carrying_loop(monkeypatch, *, bus=None, queued=0, **over):
+def _carrying_loop(monkeypatch, *, bus=None, **over):
     """The real investigate loop, at its daily cap and inside its cooldown, with the focus table behind it."""
     loop, table, pool = _focus_loop(monkeypatch, **over)
-    real = cf.carry_focus
-    monkeypatch.setitem(type(loop).tick.__globals__, "carry_focus", lambda _pool, *a, **k: real(pool, *a, **k))
+    for name in ("carry_focus", "free_unregistered"):
+        monkeypatch.setitem(type(loop).tick.__globals__, name,
+                            (lambda real: lambda _pool, *a, **k: real(pool, *a, **k))(getattr(cf, name)))
 
-    async def _queued():
-        return queued
+    async def _none_queued():
+        return 0
 
-    loop._queued_investigations = _queued  # type: ignore[assignment]
+    loop._queued_investigations = _none_queued  # type: ignore[assignment]
     if bus is not None:
         loop._bus = bus
     _at_the_cap(loop._bus, loop, LINE_INVESTIGATE, loop.daily_cap)
@@ -383,6 +384,84 @@ def test_a_lost_receipt_is_unconfirmed_and_never_starts_a_second_run(monkeypatch
     assert len(loop._bus.rpc_calls) == 1
 
 
+@pytest.mark.parametrize("registered", [False, True])
+def test_ten_minutes_after_a_lost_receipt_the_question_starts_only_if_no_run_has_it(monkeypatch, registered):
+    loop, table, _pool = _carrying_loop(monkeypatch, bus=_CortexBus(raise_on_rpc=True))
+    loop.kickoff_via_cortex = loop.durable_admission_enabled = True
+    first = _carry(loop)
+    loop._bus.raise_on_rpc = False
+    table.now += timedelta(minutes=11)
+    if registered:
+        table.registered_runs.add(first.run_id)
+        assert _carry(loop).earlier_run_id == first.run_id
+        assert len(loop._bus.rpc_calls) == 1
+    else:
+        again = _carry(loop)
+        assert again.state == "started" and again.run_id != first.run_id
+        assert [r["offered_run_id"] for r in table.rows] == [again.run_id]
+
+
+def test_a_kickoff_that_never_left_hub_is_held_and_gives_everything_back(monkeypatch):
+    """Two ways: the request cannot be built, and there is no bus to send it on."""
+    loop, table, _pool = _carrying_loop(monkeypatch, bus=_CortexBus())
+    loop.kickoff_via_cortex = loop.durable_admission_enabled = True
+    before = _spent(loop)
+
+    def _broken(**kw):
+        raise ValueError("brief")
+
+    real, loop._run_brief = loop._run_brief, _broken
+    with pytest.raises(ValueError):
+        _carry(loop)
+    assert _spent(loop) == before and table.rows[0]["status"] == "expired" and loop._bus.rpc_calls == []
+    loop._run_brief = real
+
+    async def _no_bus(**kw):
+        return False
+
+    dispatch, loop._dispatch_durable_run = loop._dispatch_durable_run, _no_bus
+    out = _carry(loop)
+    assert (out.state, out.hold, out.run_id) == ("held", "run_not_sent", None)
+    assert _spent(loop) == before and table.rows[0]["status"] == "expired"
+    loop._dispatch_durable_run = dispatch
+    assert _carry(loop).state == "started"
+
+
+def test_an_error_after_the_turn_still_tells_the_caller_the_run_id(monkeypatch):
+    loop, table, _pool = _carrying_loop(monkeypatch)
+
+    async def _broken(**kw):
+        raise RuntimeError("journal")
+
+    loop._journal = _broken  # type: ignore[assignment]
+    out = _carry(loop)
+    assert out.state == "started" and out.run_id == table.rows[0]["offered_run_id"]
+    assert table.rows[0]["status"] == "ran"
+
+
+def test_an_error_in_the_turn_ends_the_question_as_failed(monkeypatch):
+    loop, table, _pool = _carrying_loop(monkeypatch)
+
+    async def _broken(*a, **kw):
+        raise RuntimeError("turn")
+
+    loop._generate = _broken  # type: ignore[assignment]
+    assert _carry(loop).state == "started" and table.rows[0]["status"] == "failed"
+
+
+def test_hub_does_not_call_it_queued_or_expiring(monkeypatch):
+    from scripts.curiosity_introspect_listener import focus_extra
+    from scripts.curiosity_routes import _focus_payload
+
+    loop, table, pool = _carrying_loop(monkeypatch)
+    out = _carry(loop)
+    row = asyncio.run(cf.read_for_runs(pool, [out.run_id]))[out.run_id]
+    payload = _focus_payload(row)
+    assert payload["carried"] is True and payload["expires_at"] is None and focus_extra(row)["expires_at"] is None
+    waiting = asyncio.run(cf.queue_focus(pool, question="q", why="w", origin="self", chat_correlation_id="c")).focus
+    assert _focus_payload(waiting)["carried"] is False and focus_extra(waiting)["expires_at"]
+
+
 def test_an_empty_turn_still_started(monkeypatch):
     loop, table, _pool = _carrying_loop(monkeypatch, text="")
     out = _carry(loop)
@@ -423,11 +502,12 @@ def test_a_stop_before_the_run_exists_leaves_the_question_free_and_the_slot_empt
     async def _cancelled(*a, **k):
         raise asyncio.CancelledError()
 
+    before = _spent(loop)
     real, loop._read_personality_cue = loop._read_personality_cue, _cancelled
     with pytest.raises(asyncio.CancelledError):
         _carry(loop)
     [row] = table.rows
-    assert (row["status"], row["offered_run_id"]) == ("expired", None)
+    assert (row["status"], row["offered_run_id"]) == ("expired", None) and _spent(loop) == before
     loop._read_personality_cue = real
     assert _carry(loop).state == "started" and len(table.rows) == 1
 

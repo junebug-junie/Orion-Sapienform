@@ -30,6 +30,7 @@ class FocusTable:
         self.now = now or datetime(2026, 10, 16, 15, 0, tzinfo=timezone.utc)
         self.statements: list[str] = []
         self.fail_with: Exception | None = None
+        self.registered_runs: set[str] = set()  # durable_admission_runs.run_id
 
     # --- connection surface ---------------------------------------------------------------
 
@@ -179,6 +180,17 @@ class FocusTable:
                              outcome_stamped_at=self.now)
                     if graph_read:
                         r.update(disposition=disposition, disposition_raw=raw)
+                    out.append({"focus_id": r["focus_id"]})
+            return out
+        if sql == cf.FREE_UNREGISTERED_SQL:
+            focus_id, wait_sec = args
+            out = []
+            for r in self.rows:
+                if (r["focus_id"] == focus_id and r["status"] in (cf.TAKEN, cf.FAILED) and r["turn_ok"] is None
+                        and r["expires_at"] <= r["offered_at"] < self.now - timedelta(seconds=wait_sec)
+                        and r["offered_run_id"] not in self.registered_runs):
+                    r.update(status=cf.EXPIRED, status_at=self.now, offered_at=None, offered_run_id=None,
+                             outcome_stamped_at=None)
                     out.append({"focus_id": r["focus_id"]})
             return out
         if sql == cf.FAIL_SQL:

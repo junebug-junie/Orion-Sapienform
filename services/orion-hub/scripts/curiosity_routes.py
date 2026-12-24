@@ -265,7 +265,9 @@ def _focus_payload(row: Any) -> dict[str, Any]:
         "origin": row.origin,
         "status": row.status,
         "queued_at": row.created_at.isoformat() if row.created_at else None,
-        "expires_at": row.expires_at.isoformat() if row.expires_at else None,
+        # A carried question never waited, so it had nothing to expire.
+        "carried": curiosity_focus.was_carried(row),
+        "expires_at": row.expires_at.isoformat() if row.expires_at and not curiosity_focus.was_carried(row) else None,
         "taken_by_run": row.offered_run_id,
         "disposition": row.disposition,
         "disposition_words": curiosity_focus.disposition_words(row),

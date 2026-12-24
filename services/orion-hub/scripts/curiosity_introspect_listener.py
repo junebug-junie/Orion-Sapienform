@@ -25,7 +25,9 @@ import httpx
 
 from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.curiosity.atlas import valid_run_id
-from orion.curiosity.focus import FocusRow, focus_story, read_for_runs as read_focus_for_runs, read_recent as read_recent_focus
+from orion.curiosity.focus import (
+    FocusRow, focus_story, read_for_runs as read_focus_for_runs, read_recent as read_recent_focus, was_carried,
+)
 from orion.curiosity.run_story import _line_for, _obj
 from orion.introspect.redact import safe_exception_detail
 from orion.introspect.semantic_index import (
@@ -129,7 +131,7 @@ def focus_extra(focus: FocusRow) -> dict[str, Any]:
         "why": why,
         "why_truncated": why_cut,
         "queued_at": _iso(focus.created_at),
-        "expires_at": _iso(focus.expires_at),
+        "expires_at": None if was_carried(focus) else _iso(focus.expires_at),
         "taken_by_run": focus.offered_run_id,
         "taken_at": _iso(focus.offered_at),
         "turn_ok": focus.turn_ok,

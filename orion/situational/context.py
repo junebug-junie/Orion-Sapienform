@@ -18,7 +18,9 @@ from .juniper_affect_state import read_latest_juniper_affect
 from .perception_reader import (
     coarse_duration,
     fetch_latest_percept,
+    fetch_newest_caption,
     fetch_presence_resolved,
+    fetch_room_visits,
     fetch_street_summary,
     percept_age_seconds,
     presence_fragment,
@@ -49,6 +51,8 @@ from orion.telemetry.cabinet_snapshot_merge import (
     device_label_from_sources,
     load_merged_cabinet_sensors,
 )
+from orion.vision.room_visit import FRESH as VISIT_FRESH
+from orion.vision.room_visit import LOOK, RoomVisit
 from orion.weather import openmeteo
 from orion.schemas.situation import (
     AffectContextV1,
@@ -82,6 +86,7 @@ from orion.schemas.situation import (
 _LOCK = threading.Lock()
 logger = logging.getLogger(__name__)
 
+_WHO_IS_HERE_CACHE_SEC = 60.0
 _SITUATION_CACHE: dict[str, tuple[datetime, SituationBriefV1, SituationPromptFragmentV1]] = {}
 _WEATHER_CACHE: dict[str, tuple[datetime, EnvironmentContextV1]] = {}
 _RUNTIME_CACHE: dict[str, tuple[datetime, RuntimeContextV1]] = {}
@@ -799,6 +804,10 @@ def _cached_percept_outlived_gate(brief: Any, cached_age: float, cfg: SituationS
                 and cam.last_frame_age_seconds + cached_age > cam.live_window_seconds
             ):
                 return True
+        # "In view now: Juniper" is rewritten every minute: a cached one may not outlive that minute.
+        status = getattr(getattr(brief, "diagnostics", None), "provider_status", None) or {}
+        if "perception_who_row" in status and cached_age > _WHO_IS_HERE_CACHE_SEC:
+            return True
         cabinet = brief.cabinet
         if (
             cabinet.sound_available
@@ -1675,6 +1684,9 @@ class _PresenceReading:
     # ANY age, so this is the only thing standing between a frozen row and
     # prose asserting "someone has been in view for 27 minutes" as current.
     row_fresh: bool = False
+    # The visit going on at that camera, with who and on what ground (orion/vision/room_visit.py).
+    # Only set beside a fresh present/recent row.
+    visit: Optional[RoomVisit] = None
 
 
 async def _resolve_presence_and_identity_ask(
@@ -1699,6 +1711,9 @@ async def _resolve_presence_and_identity_ask(
 
     * the read itself failed          -> no ask at all
     * fresh row, identity confirmed   -> stay silent, this is Juniper
+    * the visit's faces fit Juniper's labelled pictures (or an album match, or a name Juniper gave)
+      -> stay silent: the brief already says "Juniper (from the face)". "(probably)" does not count,
+      and only the visit's own faces outweigh a live "this face is unmatched"
     * fresh row, identity_uncertain   -> `"unmatched_face"`
     * fresh row, someone present      -> `"identity_unread"`
     * anything else                   -> `"no_visual_confirmation"`
@@ -1759,8 +1774,29 @@ async def _resolve_presence_and_identity_ask(
     named_subject = bool(fresh and subject and subject not in ("unknown", "none"))
     confirmed = bool(fresh and presence and presence.get("identity_confirmed")) or named_subject
     someone_present = bool(fresh and presence and presence.get("state") == "present")
+    visit = None
+    if fresh and presence and presence.get("state") in ("present", "recent"):
+        visits = await asyncio.to_thread(fetch_room_visits)
+        visit = (visits or {}).get(str(stream_id))
+        # "unread" (no grant, no table), "no_fresh_row" (the visit's first minutes) and "writer_silent" (somebody
+        # has been there longer than a row may be old, so the writer stopped) all leave the line at "Someone".
+        if visit is not None:
+            who = visit.basis or "unknown_person"
+            # Hub keeps each turn's brief (cockpit_turn_sighting): which row, of which minute, the words came from.
+            diagnostics.provider_status["perception_who_row"] = visit.ref
+            if visit.reading:   # and how near a tie it was: the row itself is rewritten a minute later
+                diagnostics.provider_status["perception_who_face"] = visit.reading
+        elif visits is None:
+            who = "unread"
+        elif float(presence.get("since_sec") or 0.0) > VISIT_FRESH.total_seconds():
+            who = "writer_silent"
+            logger.warning("situation_room_visit_writer_silent stream=%s present_sec=%s", stream_id, presence.get("since_sec"))
+        else:
+            who = "no_fresh_row"
+        diagnostics.provider_status["perception_who"] = who
 
-    if confirmed:
+    if confirmed or (someone_present and visit is not None and visit.seen and not visit.several
+                     and ((visit.basis == "face" and not visit.held) or not identity_uncertain)):
         reason = None
     elif identity_uncertain:
         reason = "unmatched_face"
@@ -1807,6 +1843,7 @@ async def _resolve_presence_and_identity_ask(
         # consumer of this boolean reads the same thing it always did.
         identity_uncertain=(identity_ask == "unmatched_face"),
         identity_ask=identity_ask,
+        visit=visit,
     )
 
 
@@ -1996,6 +2033,19 @@ async def _build_room_perception_context(
             presence_identity_ask=reading.identity_ask,
         )
 
+    # Someone is there: what they are doing says more than "A person wearing clothing is observed". A named
+    # scene (grounded, a room question of Orion's own) still goes first.
+    state = (reading.presence or {}).get("state") if reading.row_fresh else None
+    if state in ("present", "recent") and reading.stream_id and not (percept or {}).get("named_scene"):
+        within = float(cfg.perception_max_age_seconds)
+        if reading.visit is not None and reading.visit.started_at is not None:
+            # From the same minutes as the name beside it, and never of whoever was there before this visit.
+            within = min(within, LOOK.total_seconds(),
+                         (datetime.now(timezone.utc) - reading.visit.started_at).total_seconds() + 60.0)
+        percept = await asyncio.to_thread(
+            fetch_newest_caption, reading.stream_id, fresh_sec=within
+        ) or percept
+
     if not percept or not percept.get("scene_summary"):
         diagnostics.provider_status["perception"] = "empty"
         return PerceptionContextV1(
@@ -2054,7 +2104,8 @@ async def _build_room_perception_context(
         presence_state = presence.get("state")
         presence_since_sec = presence.get("since_sec")
         presence_subject = presence.get("subject")
-        fragment = presence_fragment(presence_state, presence_since_sec, subject=presence_subject)
+        fragment = presence_fragment(presence_state, presence_since_sec, subject=presence_subject,
+                                     visit=reading.visit)
         if fragment:
             scene_summary = f"{fragment} {scene_summary}"
             diagnostics.provider_status["perception_presence"] = presence_state or "unknown"

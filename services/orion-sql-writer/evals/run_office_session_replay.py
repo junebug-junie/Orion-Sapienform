@@ -27,7 +27,7 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     from sqlalchemy import create_engine, text
 
-    from app.vision_office_sessions import OfficeSessionsConfig, _transitions, build_spans, compute_session
+    from app.vision_office_sessions import OfficeSessionsConfig, _stored, _transitions, build_spans, compute_session
     from app.vision_person_model import _camera_priors
 
     since = datetime.fromisoformat(a.since.replace("Z", "+00:00"))
@@ -41,8 +41,11 @@ def main(argv: list[str] | None = None) -> int:
         rows = _transitions(conn, a.stream, since, until)
         # "now" = the end of the range, so a visit inside it reads as it would have once settled.
         now = max(until, datetime.now(timezone.utc))
+        # What the live minutes saw is only in the stored row: without it no replayed visit can say "(from the face)".
+        stored = _stored(conn, a.stream, since)
         for span in build_spans(rows):
-            row, records, _sightings, _overlap = compute_session(conn, span, now, cfg, prior)
+            row, records, _sightings, _overlap = compute_session(conn, span, now, cfg, prior,
+                                                                prev=stored.get(span.session_id))
             out.append({
                 "session_id": row["sid"], "started_at": span.started_at.isoformat(),
                 "ended_at": span.ended_at.isoformat() if span.ended_at else None, "end_reason": span.end_reason,

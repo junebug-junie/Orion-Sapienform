@@ -228,6 +228,47 @@ def test_the_scorer_says_when_it_scores_a_cluster_alone() -> None:
     assert scorer.counts["clusters_alone"] == 1
 
 
+def test_a_person_with_no_or_one_visit_gets_no_accept_bar_and_no_error() -> None:
+    """Too little to learn from: empty score lists and an unarmed bar, never a crash."""
+    album, street, face_street = _world(1)
+    one = album["P1"][1][0].cluster
+    album = {**album, "none": {1: []}, "only-not": {-1: album["P2"][1][:2]},
+             "one-visit": {1: [c for c in album["P1"][1] if c.cluster == one]}}
+    for neighbours in (0, 8):
+        scorer = pm.Scorer(album, CFG, street, face_street, neighbours=neighbours)
+        for person in ("none", "only-not", "one-visit"):
+            for ch in pm.CHANNELS:
+                fit = pm.fit_bar(person, ch, album, CFG, face_street if ch == "face" else street, scorer=scorer)
+                assert fit.genuine_crops == [] and fit.genuine_clusters == []
+                assert fit.bar.accept_at is None and fit.bar.reject_below is None
+                assert bool(fit.impostor_clusters) == any(ch in c.vecs for c in album[person].get(1, []))
+
+
+def test_the_street_counts_on_every_channel_with_and_without_a_shared_scorer() -> None:
+    album, street, _ = _world(1)
+    for ch in pm.CHANNELS:
+        named = pm.fit_bar("P4", ch, album, CFG, None).impostor_clusters
+        alone = pm.fit_bar("P4", ch, album, CFG, street).impostor_clusters
+        shared = pm.fit_bar("P4", ch, album, CFG, street, scorer=pm.Scorer(album, CFG, street)).impostor_clusters
+        assert len(alone) == len(shared) > len(named) > 0
+
+
+def test_a_finished_pass_leaves_no_scorer_behind() -> None:
+    import gc
+    import weakref
+
+    album, street, face_street = _world(1)
+    scorer = pm.Scorer(album, CFG, street, face_street)
+    pm.fit_all(album, CFG, street, face_street, scorer=scorer)
+    gone = weakref.ref(scorer)
+    gc.disable()                                    # freed at once, not whenever a collection runs
+    try:
+        del scorer
+        assert gone() is None
+    finally:
+        gc.enable()
+
+
 def test_a_scorer_refuses_crops_and_streets_it_was_not_built_with() -> None:
     album, street, face_street = _world(1)
     scorer = pm.Scorer(album, CFG, street, face_street)

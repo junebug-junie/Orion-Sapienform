@@ -101,6 +101,8 @@ The image builds. Inside it, a large matrix product runs in a process with one t
 
 - From Orion's review: a self-check for every held-out group, timing and counts in the live log line, and the timings above.
 
+- From Orion's second review: tests for a person with no visit or one, for the street counting on every channel, and for a finished pass freeing its scorer. No fault found.
+
 ## Restart required
 
 `orion-sql-writer` must be rebuilt for the live half. The nightly check runs from the primary checkout, so the pull is enough for it.
@@ -108,6 +110,7 @@ The image builds. Inside it, a large matrix product runs in a process with one t
 ## Risks / concerns
 
 - Low: a shared scorer trusts that albums and street lists do not change while it is in use. It is built once per pass, and refuses crops or a street it was not built with.
+- Low: the street grows the pass. With made-up data of the live size, 550, 1,100 and 2,200 street clusters took 14, 22 and 34 s and 320, 403 and 572 MB on one thread. The live street is about 550 unnamed people, newest 20 pictures each; vehicles are not in it.
 - Low: a bar row does not say which code wrote it. Its `fitted_at` against the container's start time does. Every pass deletes and rewrites all bars, so a revert and a rebuild repair them within about ten minutes.
 - Low: the rounding can turn two scores that differed only in the 16th digit into a tie. The check's separation number (AUC) can move by one in its last printed digit.
 

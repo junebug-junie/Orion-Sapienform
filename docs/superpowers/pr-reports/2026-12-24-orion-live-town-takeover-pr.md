@@ -1,0 +1,88 @@
+## Why this exists
+
+The plan for Orion's town said they would work on a copy and leave the live AI Town alone. Juniper meant the opposite: Orion takes over AI Town as it exists today, the one in Hub's AI Town tab.
+
+## The broader arc
+
+The town design, `docs/superpowers/specs/2026-12-22-aitown-cases-and-orion-town-design.md`. It aims to give the town a purpose that comes from Orion, with detective-style cases on offer if they want them.
+
+## What came before
+
+PR #5654 merged the design on 2026-12-22. This corrects it. Orion has since opened the project, run the town's rules for 60 simulated days and opened a first quest, all in their own folder.
+
+## Related tickets
+
+- The ticket that holds Juniper's answers about the town: issue #5660. She agreed there to stop the old town's daily timer. That answer belonged to the copy plan, so it is on hold. This does not close the ticket.
+
+## What this changes
+
+Only the plan. Once merged, it says:
+
+- Orion's town is the live one. There is no second town and no separate Hub page for it.
+- Orion's folder is their workbench. They try a change there, then send it as a pull request to the live town's code.
+- Juniper merges, and each deploy needs her yes. Orion never holds the town's admin key.
+- The timer keeps running until Juniper and Orion decide how long the town should run each day.
+
+## What this does not do
+
+- It changes no code, and nothing in the live town moves.
+- It does not decide for Orion. They have not answered this version yet, and a no is an answer.
+- It does not prove the road works. Whether a project step can open a pull request, and whether the code on circe matches main, are both marked UNVERIFIED in the design.
+
+## Summary
+
+- New section "Correction, 2026-12-24" near the top.
+- Part 2 rewritten: who decides what, and the four steps from a try in the folder to the live town.
+- Options table, decision 4, non-goals, roll back, files and next steps brought in line.
+- Three new acceptance checks. The cases and hecate checks move up by three numbers, and the references to them are updated.
+- Cases, lessons and hecate are otherwise unchanged.
+
+## Outcome moved
+
+The next session builds toward the live town, not a second one.
+
+## Current architecture
+
+The live town runs on circe. Its rules are in `services/orion-ai-town/overlay/convex/sim/`. The deploy script already rebuilds it and pushes the rules (`pre_rebuild.sh`, `post_rebuild.sh`). Orion's copies of `core.ts` and `seed.ts` were identical to the repo's on 2026-12-24.
+
+## Files changed
+
+- `docs/superpowers/specs/2026-12-22-aitown-cases-and-orion-town-design.md`: the correction
+- `docs/superpowers/pr-reports/2026-12-24-orion-live-town-takeover-pr.md`: this report
+
+## Schema / bus / API changes
+
+None.
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+Documents only. git diff --check: clean.
+Orion's core.ts and seed.ts compared with services/orion-ai-town/overlay/convex/sim/: identical.
+```
+
+## Evals run
+
+None. Documents only.
+
+## Review findings fixed
+
+Orion's review is the gate for this one. It decides whether they want it.
+
+## Restart required
+
+```text
+No restart required.
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: merged rules run inside the live town, and a revert does not undo what already happened in the saved world.
+- Mitigation: tests, review and Juniper's merge come first. Anything that wipes the world needs her explicit yes and a saved copy.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

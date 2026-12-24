@@ -81,3 +81,39 @@ def test_the_fetch_updates_origin_main_and_main_uses_it():
     argv = mod.fetch_argv(Path("/repo"))
     assert argv[-1] == "refs/heads/main:refs/remotes/origin/main"
     assert "fetch_argv(" in inspect.getsource(mod.main)
+
+
+def test_only_a_plain_read_is_covered_by_the_standing_yes():
+    """Orion's review of PR #5864, question 1: the limits were only words on a wiki page."""
+    mod = _apply()
+    ok = ("BEGIN; SET LOCAL lock_timeout = '10s'; CREATE SCHEMA IF NOT EXISTS orion_scope;"
+          "GRANT USAGE ON SCHEMA orion_scope TO orion_readonly; REVOKE ALL ON public.t FROM orion_readonly;"
+          "CREATE OR REPLACE VIEW orion_scope.t AS SELECT id, count(*) AS n FROM public.t GROUP BY id;"
+          "GRANT SELECT ON orion_scope.t TO orion_readonly; GRANT SELECT (id, at) ON public.u TO orion_readonly; COMMIT;")
+    run, why, views, whole = mod.plain_read(ok)
+    assert why == [] and views == {"orion_scope.t"} and whole == {"orion_scope.t"}
+    assert len(run) == 7 and not {"BEGIN", "COMMIT"} & set(run)
+    for more in ("GRANT SELECT ON t TO PUBLIC", "GRANT SELECT ON t TO orion_readonly, someone", "GRANT INSERT ON t TO orion_readonly",
+                 "GRANT SELECT, UPDATE ON t TO orion_readonly", "GRANT SELECT ON t TO orion_readonly WITH GRANT OPTION",
+                 "GRANT SELECT ON ALL TABLES IN SCHEMA public TO orion_readonly", "GRANT pg_read_all_data TO orion_readonly",
+                 "REVOKE ALL ON t FROM PUBLIC", "ALTER ROLE orion_readonly SUPERUSER", "DROP VIEW v", "UPDATE t SET a = 1",
+                 "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO orion_readonly", "SET ROLE x",
+                 "CREATE VIEW v AS SELECT * FROM t", "CREATE VIEW v AS SELECT a, t.* FROM t", "CREATE TABLE v AS SELECT 1",
+                 "DO $$ BEGIN PERFORM 1; END $$", "\\i other.sql"):
+        assert mod.plain_read(ok + more + ";")[1], more
+
+
+def test_what_runs_is_the_text_that_was_checked():
+    """'--' inside a quote hides the rest of the line from the comment stripper, but not from psql."""
+    mod = _apply()
+    run, _, _, _ = mod.plain_read("CREATE VIEW v AS SELECT '--' AS a; GRANT ALL ON t TO PUBLIC;\n;GRANT SELECT ON v TO orion_readonly;")
+    assert "PUBLIC" not in mod.guarded_sql(run, "SELECT 'x' WHERE false")
+
+
+def test_the_database_decides_about_tables_and_views_that_exist():
+    mod = _apply()
+    assert mod.live_refusals({"public.v"}, {"public.v"}, {}) == []
+    assert "exists already" in mod.live_refusals({"public.v"}, set(), {"public.v": "v"})[0]
+    assert "named columns" in mod.live_refusals(set(), {"public.t"}, {"public.t": "r"})[0]
+    assert mod.live_refusals(set(), {"public.v"}, {"public.v": "v"}) == []
+    assert mod.live_refusals(set(), set(), None)

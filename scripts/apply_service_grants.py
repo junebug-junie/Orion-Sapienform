@@ -69,7 +69,6 @@ RELATION = re.compile(r"^(public|orion_scope|gpu_pool)\.[a-z_][a-z0-9_]*$")
 COLUMN = re.compile(r"^[a-z_][a-z0-9_]*$")
 SCHEMAS = frozenset({"public", "orion_scope", "gpu_pool"})
 TABLE_PRIVILEGES = frozenset({"SELECT", "INSERT", "UPDATE", "DELETE"})
-READONLY_WINDOW_DAYS = 60
 
 _ROLE_SQL = """
 SELECT r.rolcanlogin, r.rolsuper, r.rolcreaterole, r.rolbypassrls,
@@ -320,10 +319,11 @@ def readonly_expected(files: list[tuple[str, str]]) -> dict[tuple[str, str], str
     return want
 
 
-def readonly_waiting(repo: Path, conn, days: int = READONLY_WINDOW_DAYS) -> dict[str, list[str]]:
-    """Grant files that reached main in the last ``days`` and are not live: file -> what is missing."""
+def readonly_waiting(repo: Path, conn) -> dict[str, list[str]]:
+    """Grant files on main that are not live: file -> what is missing. All of them, however old: one that
+    dropped off this list would stay closed with nobody told (Orion's review of PR #5864)."""
     added = migrate._git(repo, "log", "--first-parent", "--diff-merges=first-parent", "--diff-filter=A",
-                         f"--since={days} days ago", "--name-only", "--format=", "HEAD", "--", "scripts/sql")
+                         "--name-only", "--format=", "HEAD", "--", "scripts/sql")
     if added is None:
         raise RuntimeError("git log failed")
     rels = sorted({ln for ln in added.splitlines() if ln.endswith(".sql") and (repo / ln).is_file()})

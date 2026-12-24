@@ -680,3 +680,36 @@ def test_a_read_through_the_orion_scope_view_is_not_reported_as_waiting(hub, nam
         assert bool(grants.readonly_report(hub.repo, _connect(hub.pg))) is waits
     finally:
         _q(hub.pg, "DROP VIEW IF EXISTS orion_scope.pp_probe_keep" if had else "DROP SCHEMA IF EXISTS orion_scope CASCADE")
+
+
+def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, monkeypatch, capsys):
+    """Orion's review of PR #5864: with a standing yes, the limits have to be in the tool."""
+    import apply_orion_readonly_grant as door
+    pg, log = hub.pg, Path(hub.env["ORION_APPLIED_GRANTS_LOG"])
+    shutil.copy2(REPO_ROOT / "scripts/check_orion_readonly_blind_live.py", hub.repo / "scripts")
+    monkeypatch.setattr(door, "ROOT", hub.repo)
+    monkeypatch.setattr(door, "PSQL", ["psql", "-X", "-h", pg["host"], "-p", str(pg["port"]), "-U", pg["user"], "-d", pg["dbname"], "-v", "ON_ERROR_STOP=1"])
+    monkeypatch.setenv("PGPASSWORD", pg["password"])
+    monkeypatch.setenv("ORION_APPLIED_GRANTS_LOG", str(log))
+    _q(pg, "ALTER TABLE pp_probe_keep ADD COLUMN arm text")
+
+    def apply(sql, *extra):
+        rel = "scripts/sql/9_grant_orion_readonly_pp.sql"
+        (hub.repo / rel).write_text(sql)
+        hub.add("not_a_migration.txt", f"{sql}{extra}")
+        return door.main([str(hub.repo / rel), *extra])
+
+    def reads(col):
+        return _q(pg, f"SELECT has_column_privilege('orion_readonly', 'public.pp_probe_keep', '{col}', 'SELECT')")[0][0]
+
+    assert apply("GRANT SELECT ON public.pp_probe_keep TO orion_readonly;\n") == 1
+    assert "grant named columns" in capsys.readouterr().err and not reads("id")
+    assert apply("BEGIN;\nGRANT SELECT (id, arm) ON public.pp_probe_keep TO orion_readonly;\nCOMMIT;\n") != 0
+    assert not reads("id") and not reads("arm") and not log.exists()  # the whole file was undone
+    assert apply("BEGIN;\nGRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;\nCOMMIT;\n") == 0
+    assert reads("id") and not reads("arm")
+    beyond = f"GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; GRANT SELECT ON public.pp_probe_keep TO {OTHER};\n"
+    assert apply(beyond) == 1 and not _can(pg, OTHER, "pp_probe_keep", "SELECT")
+    assert apply(beyond, "--juniper-said", "yes") == 0 and _can(pg, OTHER, "pp_probe_keep", "SELECT")
+    lines = log.read_text().splitlines()
+    assert len(lines) == 2 and " GRANTED orion_readonly " in lines[0] and lines[1].endswith("juniper_said='yes'")

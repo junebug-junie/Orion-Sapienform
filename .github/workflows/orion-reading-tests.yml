@@ -110,7 +110,7 @@ jobs:
             orion/introspect/tests \
             orion/harness/tests/test_fcc_motor_mcp.py \
             orion/harness/tests/test_reading_receipts.py \
-            orion/harness/tests/test_self_report_tool_scope.py \
+            orion/harness/tests/test_self_report_instruction.py \
             tests/test_world_pulse_read_*.py \
             tests/test_unified_turn_schemas.py \
             tests/test_unified_turn_bus_catalog.py

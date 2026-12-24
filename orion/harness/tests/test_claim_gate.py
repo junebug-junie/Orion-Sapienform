@@ -20,7 +20,7 @@ def test_the_live_incident_reply_is_gated_when_no_tool_returned_an_id():
     assert gate.unverified_ids == ("corr_9_218_reproduce",)
     assert f"correction_id: {UNVERIFIED_MARK}" in gate.text
     assert "corr_9_218_reproduce" not in gate.text.split("[Unverified")[0]
-    assert "Nothing was recorded." in gate.text
+    assert "This turn did not record it." in gate.text
 
 
 def test_an_id_a_tool_really_returned_passes_untouched():

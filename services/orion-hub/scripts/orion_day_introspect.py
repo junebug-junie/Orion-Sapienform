@@ -31,7 +31,7 @@ from orion.orion_day.letter_parts import (
     split_note,
 )
 from orion.schemas.introspect import IntrospectItemV1, clip_json_text
-from orion.schemas.orion_day import OrionDayLetterV1
+from orion.schemas.orion_day import OrionDayCorrectionV1, OrionDayLetterV1
 from orion.temporal_self.citations import check_arc_citations
 
 DAY_EXAMPLES_SHOWN = 2
@@ -247,7 +247,10 @@ def section_item(
     return IntrospectItemV1(
         id=ref, occurred_at=_record_clock(record, _aware(letter.window_end)), kind=RECORD_KIND,
         epistemic_status=status, text=text, truncated=truncated,
-        extra={"letter_date": letter.letter_date.isoformat(), "section": section, "ref": ref},
+        extra={"letter_date": letter.letter_date.isoformat(), "section": section, "ref": ref,
+               # Corrections sit with the conversations, but Orion may have recorded one alone.
+               **({"agreed_with_juniper": not OrionDayCorrectionV1.model_validate(record).recorded_alone}
+                  if ref.startswith("correction:") else {})},
     )
 
 

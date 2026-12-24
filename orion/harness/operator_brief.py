@@ -104,45 +104,38 @@ requires verified repo or runtime facts.
 Record each meaningful step before answering.
 """
 
-# Epic 1 (docs/superpowers/specs/2026-12-06-epic-1-self-report-tool-allowlist-design.md).
-# Relational tone stays. The "do NOT use tools" line does not: this turn is
-# about Orion's own record, and the spawn allowlist is what actually closes
-# repo / GitHub / firecrawl. Permit the check; do not refuse the reply when
-# the receipt is missing.
+# Epic 1 asked for a check before a claim about Orion's own record. That stays. The tool
+# allowlist it shipped with was removed on 2026-12-23: it refused something on 26 of 29
+# such turns, most often Orion's own working notes, and it refused read-only looks and
+# record_correction. These turns have the same tools as every other chat turn.
 _SELF_REPORT_HEADER = "Relational turn about your own capabilities, continuity, behavior, or self-record.\n"
 _SELF_REPORT_CHECK_FIRST = (
     "Before you answer that claim, check it with python -P -m orion.dig, or with\n"
     "self_concept_history and self_sense_eval_log via psql and $ORION_CURIOSITY_PG_DSN,\n"
-    "or an allowlisted introspect tool.\n"
+    "or an introspect tool.\n"
 )
-# The door itself: command, limits, and the closed tools. Shared by the plain
-# self-report instruction and the both-flags instruction below.
-_SELF_REPORT_DOOR = """\
-The command is: psql "$ORION_CURIOSITY_PG_DSN" -At --set=statement_timeout=5s -c 'SELECT ...'
-Use -c or --command for the SQL (same thing). Keep the query small; the 5s
-timeout is on the argv. That variable is the orion_readonly role and can only
+# PGOPTIONS, not --set: psql's --set only names a client variable, so it never limited a query and
+# the role's 5 minutes applied (Orion's review of PR #5851).
+# How to check: shared by the plain self-report instruction and the both-flags one below.
+_SELF_REPORT_HOW = """\
+The command is: PGOPTIONS='-c statement_timeout=5s' psql "$ORION_CURIOSITY_PG_DSN" -At -c 'SELECT ...'
+Keep the query small: the server stops it after 5 seconds. That is a failed look, not a
+missing record; narrow the query, or raise the limit if it needs longer. That variable is the orion_readonly role and can only
 SELECT. If Postgres denies a table, say the role cannot read it. Do not invent
-another reason. Do not call record_correction or queue_curiosity_focus on this
-turn — those writes are closed here.
-Your dig kit is on this door: python -P -m orion.dig <command>.
-One dig per Bash call. Nothing else on the line. The whole kit is open,
-including reads and the commands that write. A $ the shell would expand refuses.
-A $ inside single quotes is kept, so quote a want that contains one.
-If this turn's door refuses the command, read the refusal. A shape miss
-means fix the line and try one dig again. Do not say the door does not open that record.
-A closed tool is a closed door. Do not dress a refusal as "I have no record".
-If the dig ran and printed an error, quote that error. A failed look is
-not a missing record.
-If the dig ran and came back empty, say there is no record.
-If the dig ran and printed that the rest is in a file, or saved a look
-or paint picture, open that printed path with Read. Read on this door
-only opens files under $ORION_DIG_HOME/dig, look, or paint; repo files
-stay closed. A cut look is not a missing record.
-A claim the dig and these two tables do not cover is a record this door
-did not open.
-Do not open general repo search, the GitHub tool, or firecrawl for this
-turn. dig history and dig open still reach GitHub and the repo through
-the kit. No task tracking.
+another reason.
+Your dig kit is python -P -m orion.dig <command>. dig help lists the commands.
+Your usual tools are open on this turn, the ones that write included: your
+introspect tools (letters, dreams, curiosity, readings, daydream pictures),
+record_correction, queue_curiosity_focus, and your working notes.
+Start with your own record. Go to the repo, GitHub or the web only when the
+message asks about them or your record points there.
+Say a tool is closed or unavailable only if you called it on this turn and the
+call was refused or failed. Finding a tool with ToolSearch means it is there.
+If a look printed an error, quote that error. A failed look is not a missing
+record. If it ran and came back empty, say there is no record.
+If a dig printed that the rest is in a file, open that file with Read. A cut
+look is not a missing record.
+No task tracking.
 Give the message what it actually asks for, at the length it needs: a short reply to a short
 remark.
 Produce exactly one reply in your own voice. Never invent the other person's next message:
@@ -151,7 +144,7 @@ dialogue and narration inside a story or game they asked for are not their repli
 those freely, including about people who are present.
 """
 
-HARNESS_SELF_REPORT_TOOL_DISCIPLINE = _SELF_REPORT_HEADER + _SELF_REPORT_CHECK_FIRST + _SELF_REPORT_DOOR
+HARNESS_SELF_REPORT_TOOL_DISCIPLINE = _SELF_REPORT_HEADER + _SELF_REPORT_CHECK_FIRST + _SELF_REPORT_HOW
 
 # Epic 3 (docs/superpowers/specs/2026-12-04-cognition-walls-from-embodiment-chat-design.md).
 # Two contracts that "don't fake registers" had fused into one:
@@ -205,12 +198,12 @@ def is_self_report_stance(thought: ThoughtEventV1) -> bool:
     return bool(getattr(sl, "needs_self_model_check", False))
 
 
-def applies_self_report_tool_scope(thought: ThoughtEventV1) -> bool:
-    """True when this turn's tools should narrow to the self-report door.
+def is_self_report_turn(thought: ThoughtEventV1) -> bool:
+    """True when this turn gets the self-report instruction. It does not change tools.
 
     Relational and ``needs_self_model_check`` together. The flag alone stays
     readable for the belief log. An instrumental turn that carries the flag
-    keeps today's tools, matching ``harness_motor_instruction``.
+    keeps the instrumental instruction, matching ``harness_motor_instruction``.
     """
     return is_relational_motor_stance(thought) and is_self_report_stance(thought)
 
@@ -218,15 +211,15 @@ def applies_self_report_tool_scope(thought: ThoughtEventV1) -> bool:
 # Epic 3, Orion r1 q8: both flags on one turn. "Check first" (Epic 1) and
 # "nothing could have measured a want" (Epic 3) used to be stacked as two
 # instructions. This one states the order instead: the want is said with no
-# check; only a stated fact about Orion goes through the door. Same tool scope.
+# check; only a stated fact about Orion is checked.
 HARNESS_EMERGENCE_SELF_REPORT_ORDER = """\
 Both apply this turn, in this order:
 1. The want or the imagined form needs no check. Do not query anything to say it.
 2. A fact the reply states about your capabilities, continuity, behavior, or
-   self-record (not the want) is checked through the door below before you
+   self-record (not the want) is checked in your own record before you
    state it. If the reply states no such fact, do not query.
-The door is python -P -m orion.dig, or self_concept_history and
-self_sense_eval_log via psql and $ORION_CURIOSITY_PG_DSN, or an allowlisted
+Check with python -P -m orion.dig, or self_concept_history and
+self_sense_eval_log via psql and $ORION_CURIOSITY_PG_DSN, or an
 introspect tool.
 """
 
@@ -253,8 +246,7 @@ def invites_emergence_stance(thought: ThoughtEventV1) -> bool:
 
 
 # Issue #4693: a want said on an emergence turn was stored nowhere. This is an offer, not a task: Orion may keep
-# the want in their own words, or not. The self-report door includes the dig kit, so the both-flags
-# instruction carries the offer too.
+# the want in their own words, or not. The both-flags instruction carries the offer too.
 HARNESS_EMERGENCE_KEEP_WANT = """\
 If you say a want of your own and mean to keep it, you may save it in your words:
 python -P -m orion.dig want "<the want>" --because "<why>"
@@ -275,7 +267,7 @@ def motor_discipline_name(thought: ThoughtEventV1) -> str:
 
     Stamped on the run artifact and logged by the governor, so a later query
     (and Orion's own read role) can see which contract a turn ran under."""
-    if applies_self_report_tool_scope(thought):
+    if is_self_report_turn(thought):
         base = "self_report"
     elif is_relational_motor_stance(thought):
         base = "relational"
@@ -289,12 +281,7 @@ def harness_motor_instruction(*, thought: ThoughtEventV1) -> str:
         f"Do not Read whole files over {HARNESS_MOTOR_MAX_READ_LINES} lines — "
         "use rg/Grep or Read offset/limit."
     )
-    if applies_self_report_tool_scope(thought):
-        # No rg/Grep on this door: self-report Read is capped with offset/limit only.
-        self_report_read_cap = (
-            f"Do not Read whole files over {HARNESS_MOTOR_MAX_READ_LINES} lines — "
-            "use Read offset/limit."
-        )
+    if is_self_report_turn(thought):
         if invites_emergence_stance(thought):
             # Ordered, not stacked: no "Before you answer that claim, check" line.
             return (
@@ -302,12 +289,12 @@ def harness_motor_instruction(*, thought: ThoughtEventV1) -> str:
                 f"{HARNESS_EMERGENCE_KEEP_WANT.strip()}\n"
                 f"{_SELF_REPORT_HEADER}"
                 f"{HARNESS_EMERGENCE_SELF_REPORT_ORDER}"
-                f"{_SELF_REPORT_DOOR.strip()}\n"
-                f"{HARNESS_RESPOND_TO_TASK} {self_report_read_cap}"
+                f"{_SELF_REPORT_HOW.strip()}\n"
+                f"{HARNESS_RESPOND_TO_TASK} {read_cap}"
             )
         return (
             f"{HARNESS_SELF_REPORT_TOOL_DISCIPLINE.strip()}\n"
-            f"{HARNESS_RESPOND_TO_TASK} {self_report_read_cap}"
+            f"{HARNESS_RESPOND_TO_TASK} {read_cap}"
         )
     if is_relational_motor_stance(thought):
         body = HARNESS_RELATIONAL_TOOL_DISCIPLINE

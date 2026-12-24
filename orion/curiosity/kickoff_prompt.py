@@ -1637,8 +1637,8 @@ def build_kickoff_prompt(
     (`self_inquiry.OpenLivedQuestion`), already bounded by the caller. Shown on
     a writable graph only, with the `:LivedAnswer` MERGE that revises each.
 
-    ``corrections`` (orion.orion_day.corrections.OfferedCorrection): letter claims Juniper and
-    Orion agreed were wrong, with the priors they rested on. Shown on a writable graph only
+    ``corrections`` (orion.orion_day.corrections.OfferedCorrection): letter claims
+    recorded as wrong (each says whether Juniper agreed or Orion recorded it alone), with the priors they rested on. Shown on a writable graph only
     (the caller claims them only then): the section asks Orion to re-test those priors.
 
     THREE STATES, NOT TWO, and conflating the last two is a real bug this

@@ -4823,8 +4823,8 @@ on `orion:introspect:daydream_pictures:request`
 
 ### Introspect responder: `record_correction`
 
-**What it does.** When a conversation about an Orion's Day letter establishes
-that something Orion wrote was wrong, Orion records the correction with the
+**What it does.** When a conversation with Juniper, or Orion's own check on a
+chat or curiosity turn, establishes that something Orion wrote in an Orion's Day letter was wrong, Orion records the correction with the
 orion-introspect `record_correction` tool, and this responder saves it. It is
 the only write in the letter-reread design, and it changes no belief: Orion's
 priors live in their own graph (`orion_worldview`) and move only through
@@ -4840,7 +4840,6 @@ section 4.
   (`RecordCorrectionArguments`, `extra=forbid`).
 - **Checks before any write** (each failure is `ok=false` and nothing is
   written; the tool reports it as "not recorded"):
-  - the turn is a chat turn (`binding.invocation_context=unified_chat`);
   - the letter exists and has that numbered paragraph or carry item (same
     splitters as the email, `orion/orion_day/letter_parts.py`);
   - every prior id exists in `orion_worldview`, read with `GRAPH.RO_QUERY`
@@ -4850,8 +4849,15 @@ section 4.
   (`services/orion-sql-db/manual_migration_orion_day_correction_v1.sql`).
   `correction_id` is a uuid5 of (ref, claim, correction, chat correlation id),
   so a retried call returns the same id with `already_recorded=true` instead of
-  a second row. `chat_correlation_id` is the chat turn's correlation id
-  (`binding.parent_trace_id`). Each evidence item is stored with
+  a second row. The same words recorded alone in two runs are one row too, and it names
+  the first run. If Juniper agrees later to one recorded alone (same words), that row becomes
+  the agreed one and counts as new: the next letter reports it and one run is offered it again. Other words make a second row. `chat_correlation_id` is the chat turn's correlation id
+  (`binding.parent_trace_id`) when Juniper agreed in it: Orion sent
+  `agreed_with_juniper=true` and the running turn is a chat message she wrote
+  (`orion/hub/turn_pictures.py`). Otherwise it is NULL: Orion recorded it alone.
+  Such a row also gets an evidence item naming the turn or run, with
+  `recorded_alone: true`. Every reader says Juniper did not agree to it, and it cannot count as outside evidence for a changed
+  self-description (`orion/curiosity/self_now_cites.py`). Each evidence item is stored with
   `in_letter_records` = whether it names a record of that letter's day.
 - **Reply.** One `orion_day_correction` item, `record`, id = the
   `correction_id`; `extra` carries the ref, `claim_quoted` (whether the claim's
@@ -4872,7 +4878,7 @@ section 4.
   - The regular curiosity investigate line, on a readable graph, claims up to
     5 unoffered corrections, oldest first, once each (`TAKE ... FOR UPDATE SKIP
     LOCKED`; released if the run is cancelled before Orion saw the prompt) and
-    shows them as "CORRECTIONS FROM CONVERSATIONS WITH JUNIPER" with each named
+    shows them as "CORRECTIONS TO YOUR LETTERS" with each named
     prior's current confidence and times_tested. Kill switch:
     `HUB_CURIOSITY_ORION_DAY_CORRECTIONS_ENABLED` (default `true`).
   - When that run's turn ends, Hub stamps `priors_retested` (named priors the
@@ -4888,7 +4894,7 @@ section 4.
     `curiosity_correction_outcome run=<id> correction_id=<id> named=<n> retested=<ids> moved=<ids|unknown>`.
   - The next Orion's Day letter gathers the day's corrections into its
     material (`corrections`), cites them as `[correction:<id>]` in the
-    writer's digest, and the email shows a "Corrections from conversations"
+    writer's digest, and the email shows a "Corrections to these letters"
     section.
 
 ### Introspect responder: `queue_curiosity_focus`

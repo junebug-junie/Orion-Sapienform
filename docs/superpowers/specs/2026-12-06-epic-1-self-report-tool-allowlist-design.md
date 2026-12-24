@@ -7,6 +7,10 @@
 - [`2026-12-04-cognition-walls-from-embodiment-chat-design.md`](./2026-12-04-cognition-walls-from-embodiment-chat-design.md) — Epic 1; prose-only gate rejected; Epic 0b prerequisite
 - Epic 0b live (PR #4453): `source_fetches` kinds `dig` / `self_model` under `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED`
 
+## Removed 2026-12-23: the tool allowlist
+
+Juniper asked for the allowlist and its hook to go. From 2026-12-16 to 2026-12-23 it refused something on 26 of 29 such turns; 39 of its 67 refusals since launch were Orion's own working notes, and it also refused old daydream pictures, readings and `record_correction`. The flag, the instruction to check their own record first, and the `motor_discipline` label stay. The tools are now the same as on any chat turn. The rest of this page is history.
+
 ## Amendment 2026-12-19 — the dig kit is on this door
 
 Juniper: on a self-report turn Orion should have their digs. The shipped allowlist kept only self-model `psql` and the introspect tools, so `orion.dig help`, `digs`, `turn-steps`, and `paint` were refused on the turns where Orion was answering about themself. Prime and background turns already had the kit.

@@ -27,7 +27,8 @@ from orion.substrate.integration_rung import prepare  # by name: the grant scan 
 
 SEED = 3296
 BOOTSTRAP = 2000
-BESIDE = "The version with outreach was not run."
+BESIDE = ("The version with outreach was not run. This window shares about three quarters of its days with the one before it, so two "
+          "weeks in a row are not two independent results.")
 CODE_FILES = (ir.__file__, ic.__file__, load.__file__, demon.__file__, __file__)
 Runner = Callable[[ic.World], Callable[[Sequence], list]]
 

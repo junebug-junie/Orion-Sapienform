@@ -234,7 +234,7 @@ TemporalSourceKind = Literal[
     # The weekly integration measure (issue #3296, patch 3; docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md):
     # one row of integration_measure per 27-day window, could_not_measure included. Experience only (no arc folds it), no
     # magnitude: salience NULL. Kept out of GET /temporal-self/now, Prime catch-up and the explorers while attention winner
-    # test 2026-12-d is open.
+    # test (config/attention_win_test.json) is open.
     "integration_measure",
 ]
 

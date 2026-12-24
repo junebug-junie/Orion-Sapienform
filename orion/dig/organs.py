@@ -55,7 +55,7 @@ TOP_PER_ORGAN = 2
 CITED_SHOWN = 3
 HISTORY_DAYS = 14
 QUOTE_CHARS = 160
-# The weekly integration measure stays out of the letter and the day dream while attention test 2026-12-d is open: both can
+# The weekly integration measure stays out of the letter and the day dream while an attention winner test is open: both can
 # reach Prime. Take it off with the other surfaces in tests/test_integration_measure_shadow.py, in one change.
 EXCLUDED_KINDS = frozenset({"integration_measure"})
 NOTIFY_TITLES = 3

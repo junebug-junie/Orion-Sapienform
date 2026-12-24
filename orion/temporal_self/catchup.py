@@ -53,7 +53,7 @@ SENSING_KINDS: frozenset[str] = frozenset({
 })
 # prime_thought is this reader itself. reverie_chain and expectation_verdict are retired. rhythm_measure is a census.
 # feeling_transition is Patch 1 shadow-only (excluded from Prime catch-up until Patch 2 after test 2026-12-c).
-# integration_measure is shadow-only while attention winner test 2026-12-d is open (issue #3296).
+# integration_measure is shadow-only while the test in config/attention_win_test.json is open (issue #3296).
 EXCLUDED_KINDS: frozenset[str] = frozenset({
     "prime_thought", "reverie_chain", "expectation_verdict", "rhythm_measure", "feeling_transition", "integration_measure",
 })

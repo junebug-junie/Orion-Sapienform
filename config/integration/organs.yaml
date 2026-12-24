@@ -330,7 +330,7 @@ organs:
     # clocks were counted and what rate, spread, and phase each one had. No magnitude: salience
     # NULL. The pass is a census reducer. It does not choose from other organs' experiences.
     # integration_measure (issue #3296): how linked Orion's organs were over 27 days, one row a week. No magnitude either:
-    # nothing may rank this number. Shadow until attention winner test 2026-12-d ends: kept out of GET /temporal-self/now,
+    # nothing may rank this number. Shadow until the open attention winner test ends: kept out of GET /temporal-self/now,
     # Prime's catch-up and the explorers, in lockstep (tests/test_integration_measure_shadow.py).
     temporal_sources: [rhythm_measure, integration_measure]
     workflows: [integration.measure]

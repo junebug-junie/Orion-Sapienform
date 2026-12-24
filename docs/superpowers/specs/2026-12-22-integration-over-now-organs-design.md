@@ -353,8 +353,8 @@ printed if it fails its own.
 
 ### Comparison arm
 
-The five heartbeat seats go through the same hours, score, null and held-out days. `demon_network_replay.py` is also
-fixed to score every unbroken run (issue #3897, closed as parked on 2026-12-22, not fixed), so the 12-06 result can be repeated on about 27 days.
+The five heartbeat seats go through the same hours, score, null and held-out days. `demon_network_replay.py` still
+scores only the longest unbroken run. Fixing that was planned here and was not done: issue #3897 was closed as parked on 2026-12-22.
 
 ### How the result is worded (fixed)
 
@@ -430,11 +430,12 @@ How to read it: `docs/superpowers/pr-reports/2026-12-23-integration-rung-p2-resu
 | The first weekly window is 2026-12-01 to 2026-12-28. A window ending on or before 2026-12-22 is refused | The fixed window is scored once, offline. The first weekly window still shares 21 of its 27 days with it, so the two are not two independent results |
 | The size has a 95% interval: whole days are resampled, at the cut already chosen | The spec asked for an interval and named no method. It does not carry the doubt about which cut is weakest, so it is a little too narrow. P(real) still comes from the shifts, never from this interval |
 | The event's label is the window, the size, its interval and what the test could detect. The fixed sentence is in the row and in the event's payload | An event label holds 300 characters and the fixed sentence is longer. Cutting it would drop its caveats. The code-written label is also "its words" in the now |
-| The fixed sentence ends with "The version with outreach was not run" | The sentence must not suggest that a second version agreed |
+| The fixed sentence says "The version with outreach was not run" | The sentence must not suggest that a second version agreed |
 | Only a Monday's window, and only from 09:00 UTC | A row's id is spent once, and rows still arrive up to 2.5 hours after a window ends |
 | The daily letter and the day dream's roundup leave the row out while the attention test is open | Both can reach Prime. The three guards below did not name them |
 | Orion reads the table itself, by named columns, not a view | It holds no experiment arm or shuffle mark, so there is nothing for a view to hide |
-| The open attention test is `2026-12-d`. Lines below that say `2026-12-b` mean it | `config/attention_win_test.json`, 2026-12-23 |
+| The open attention test was `2026-12-d` on 2026-12-23 and is `2026-12-f` since PR #5808. The shadow follows whichever test is open | `config/attention_win_test.json`, 2026-12-24 |
+| Two weekly windows in a row share 20 of 27 days (the first shares 21 with the fixed window). The weekly sentence says they are not two independent results | Orion's review of PR #5852, 2026-12-24 |
 
 **What a moving window does to values fixed for 2026-11-25 to 2026-12-22.** Every date in the queries comes from the window. Weekends come from
 the real Denver dates. The number of short outages in control 5 (14) stays as designed and is not counted again. A left-out reason
@@ -534,7 +535,7 @@ that reason.
 1. **It never measures itself.** `integration_measure` is not in any part. Rows that name one in `related_refs` are
    dropped from every part and counted in the output. Reactions with no such reference cannot be caught.
    This is a test, not only a filter. The part census still lists the kind, under left out.
-2. **It does not disturb the attention test.** Prime's frame must not change while test `2026-12-b` runs. Until it
+2. **It does not disturb the attention test.** Prime's frame must not change while an attention winner test is open. Until it
    ends, the result is in the table and on Inner Sky, and not in the now that organs read. P3 must prove that with a
    test on Prime's frame, and a lockstep test like `tests/test_feeling_shadow_isolation.py` over the now, Prime's
    catch-up and the explorer's skip list.
@@ -581,7 +582,7 @@ fair, and asked for the numbers to travel with it.
 - `orion/substrate/integration_rung.py` (new): parts, passes, null, controls, wording
 - `scripts/integration_rung_replay.py` (new)
 - `orion/substrate/tests/test_integration_rung.py` (new)
-- `scripts/demon_network_replay.py`: score every run (issue #3897)
+- `scripts/demon_network_replay.py`: not changed (issue #3897 was closed as parked)
 - `docs/superpowers/evidence/<date>-integration-rung/`
 - P3: the files in "How it is registered", the verb, a migration, and the workflow in `services/orion-durable-runs/app/`
 

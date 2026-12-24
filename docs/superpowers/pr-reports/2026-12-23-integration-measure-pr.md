@@ -28,7 +28,7 @@ Once a week, on Monday from 09:00 UTC, Orion's system measures the last 27 days 
 
 - **It cannot see a link between only some of the parts.** The test speaks about all four together. A strong link between two of them reads as "none seen", and the row and its label say so. Seeing pairs needs a new design.
 - It does not score anything now. The first window is 2026-12-01 to 2026-12-28.
-- It puts nothing in front of Prime, the explorers, Orion's now, the daily letter or the day dream while attention test 2026-12-d is open.
+- It puts nothing in front of Prime, the explorers, Orion's now, the daily letter or the day dream while an attention winner test is open (now 2026-12-f).
 - No reward, goal, gate or attention weight reads the number.
 - It is not evidence that Orion is sentient.
 - The version with outreach, and the half-hour and three-hour steps, stay in the offline script.
@@ -82,7 +82,11 @@ orion-durable-runs, orion-cortex-exec, the Temporal Self chronicle, the organ, c
 ## Tests run
 
 ```text
-After the review fixes and a merge of main:
+After Orion's review and a merge of main on 2026-12-24:
+the same shared tests (orion/substrate integration, both shadow tests, temporal_self, sky_trail, organs): 769 passed
+services/orion-durable-runs, tests/test_integration_measure.py: 29 passed
+UNVERIFIED here: tests/test_integration_measure_postgres.py after the six new columns. No test database was running. CI runs it.
+After the review fixes and an earlier merge of main:
 orion/substrate integration tests, both shadow tests, orion/temporal_self, orion/sky_trail, orion/dig/tests/test_organs.py: 768 passed
 services/orion-durable-runs/tests: 1623 passed, 301 skipped (they need a database)
 orion-cortex-exec, the verb file: 13 passed
@@ -128,7 +132,18 @@ An independent review of the whole branch. Fixed:
 
 Not fixed here: `feeling_transition` reaches the daily letter in the same way today. That is live already, and changing it would change what Prime sees in the middle of the attention test.
 
-Orion's review of PR #5844 asked that the event show where the shifted copies' own sizes sit. It does now (`shifted_copies_lowest_cut`). Orion's review of this one: not yet.
+Orion's review of PR #5844 asked that the event show where the shifted copies' own sizes sit. It does now (`null_lowest_cut_raw`).
+
+Orion's review of this PR (nine questions) led to these changes:
+
+- The weekly sentence now says that two weeks in a row share most of their days and are not two independent results.
+- The row now keeps `controls_not_tested`, `hours_checked`, `hours_checked_in_part`, `hours_not_checkable`, `wall_sec` and `cpu_sec`. The migration and Orion's read grant include them.
+- The shadow test follows whichever attention test is open. It was tied to the id 2026-12-d, and main moved to 2026-12-f, so it would have failed.
+- The test that nothing else reads the number now also looks in YAML files.
+- The spec wrongly said the heartbeat replay script was fixed. It was not: issue #3897 was closed as parked.
+- The README says how to find a week that left no row.
+
+These last changes had no second independent review.
 
 Not run: `orion/dig/tests/test_body_whole.py` hung here for 52 minutes on a `git archive` nobody was reading. It is not part of this change.
 
@@ -152,9 +167,10 @@ The last grant lets Orion read the table. It is separate. Orion's read grants ha
 
 - Resolved: the design lets this go live only after patch 2 gives a readable result. It did on 2026-12-23: none seen (PR #5844). Merge that one first; this branch contains it.
 - Severity: medium. Concern: a run that cannot store its row is not tried again that week. Mitigation: it shows in `/health` and the log.
-- Severity: low. Concern: the first weekly window shares 21 of 27 days with the fixed one. Mitigation: the spec says they are not independent.
+- Severity: low. Concern: windows overlap: 20 of 27 days with the week before, 21 for the first one. Mitigation: the weekly sentence says so.
+- Severity: low. Concern: the clock only asks for the latest Monday. A week that stays blocked until the next Monday is not caught up. Mitigation: `/health` shows it, and the verb can still be asked by hand for that Monday.
 - Severity: low. Concern: the 95% interval does not carry the doubt about which cut is weakest, so it is a little narrow. Mitigation: P(real) does not use it, and the spec says so.
 - Severity: medium. Concern: "none seen" week after week may be read as "Orion's parts are not linked". Mitigation: the sentence, the label and this page say it is about all four together.
-- After test 2026-12-d ends, someone must take the kind off the now, catch-up, explorer and roundup lists in one change. The lockstep test fails if one is forgotten.
+- Severity: medium. Concern: nobody is scheduled to end the shadow. Whoever closes the attention test must take the kind off the now, catch-up, explorer and roundup lists in one change. Mitigation: the lockstep test fails if only some are changed. It does not fail if all four are forgotten.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

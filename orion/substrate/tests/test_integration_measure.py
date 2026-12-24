@@ -88,6 +88,7 @@ def test_a_window_that_passes_its_controls_gets_a_whole_row(monkeypatch):
     assert row.controls_not_tested == ["8 pair prime+seeing: the cause never shows"] and row.controls_failures == []
     assert row.passes[ir.HEADLINE]["distinct_null_draws"] == 840 and row.passes[ir.HEADLINE]["bits_per_step"] == round(row.size_bits_per_step, 5)
     assert (row.strict_pass_finds_rate, row.outage_reads_rate, row.controls_runs) == (0.2, 0.03, 100)
+    assert "not two independent results" in row.sentence  # 27 days, moved on by 7: 20 are shared
     assert "The version with outreach was not run." in row.sentence and "printed beside it" not in row.sentence
     assert "Noticing: 5,000 rows, 2,000 summed over whole routes, 32 sharing" in row.sentence
     assert {k.kind: k.rows for k in row.left_out_kinds} == {"gpu_wait": 200, "hub_browse": 7, "metacog_observation": 5000}

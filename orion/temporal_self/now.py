@@ -351,7 +351,7 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
 # winner test 2026-12-c closes and issue #5625 settles provisional Feeling constants). Imported by
 # services/orion-durable-runs/app/main.py and checked in lockstep with catchup.EXCLUDED_KINDS,
 # orion-explorer's SKIP_KINDS, and config/integration/organs.yaml by tests/test_feeling_shadow_isolation.py.
-# integration_measure (issue #3296): shadow-only while attention winner test 2026-12-d is open, so the weekly row cannot
+# integration_measure (issue #3296): shadow-only while the test in config/attention_win_test.json is open, so the weekly row cannot
 # move Prime's turns inside the test. Its own lockstep test: tests/test_integration_measure_shadow.py.
 SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition", "integration_measure"})
 

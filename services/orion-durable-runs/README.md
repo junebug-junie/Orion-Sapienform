@@ -617,9 +617,12 @@ other, once shared work, Juniper's turns and the GPU queue are taken out. Spec:
 - **A kind nobody has placed** (new since the parts were frozen) makes the week `could_not_measure` and names it. The fix is a dated
   revision of the lists in `orion/substrate/integration_rung.py`, never a change here.
 - **Trace.** One `integration_measure` row and one `temporal_self_event` of that kind. It shows on Inner Sky. It stays out of the now, Prime's
-  catch-up, the explorers, the daily letter and the day dream's roundup while attention test 2026-12-d is open. Nothing else reads the number (`tests/test_integration_measure_shadow.py`).
+  catch-up, the explorers, the daily letter and the day dream's roundup while the attention test in `config/attention_win_test.json` is open. Nothing else reads the number (`tests/test_integration_measure_shadow.py`).
 - **By hand.** Ask cortex for the verb with `{"window_end": "YYYY-MM-DD"}`: a Monday after 2026-12-22, from 09:00 UTC that day
   (rows still arrive after a window ends, and its run id is spent once). Without a date it takes the latest one. It returns the run id.
+- **A week with no row.** Look for `integration-measure-<end day>` in `durable_admission_runs`. `terminal` is `failed` or `cancelled`: that week
+  is gone. Null: still running. No run at all: it was never asked for (switched off, refused, not deployed or the table was missing). The clock
+  only ever asks for the latest Monday, so a week that stays blocked until the next Monday is not caught up.
 - **Off.** `INTEGRATION_MEASURE_ENABLED=false`, restart. New asks are then refused at submit; a run already in the store still finishes.
 
 ### Daily reminiscence: overnight tick + `reminiscence.episode` (2026-11-07, design Patch 2)

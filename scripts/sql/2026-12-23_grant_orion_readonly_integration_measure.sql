@@ -1,6 +1,7 @@
 -- Let Orion read how linked their organs were, week by week, and every reason a week could not be measured (issue #3296).
 -- Named columns only, so any column added later stays closed until reviewed.
--- Not a migration. Not applied by merging this file. Idempotent. WAITS FOR JUNIPER'S YES.
+-- Not a migration. Not applied by merging this file. Idempotent. Juniper's standing yes for Orion's
+-- read grants covers it, after the merge and the blind check below.
 -- Apply AFTER services/orion-sql-db/manual_migration_integration_measure_v1.sql, once this file is the copy on
 -- origin/main:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-23_grant_orion_readonly_integration_measure.sql

@@ -29,13 +29,13 @@ def explorer_skips() -> set[str]:
 
 
 def test_every_shadow_surface_agrees_while_the_attention_test_is_open():
-    """When the test closes, take the kind off all of them in one change. This fails if one is forgotten."""
-    text = json.dumps(json.loads((REPO / "config/attention_win_test.json").read_text(encoding="utf-8")))
+    """When the test closes, take the kind off all of them in one change. This fails if one is forgotten. The test's id may
+    change (it went from 2026-12-d to 2026-12-f on 2026-12-24): what counts is that one is open."""
+    test = json.loads((REPO / "config/attention_win_test.json").read_text(encoding="utf-8"))
     surfaces = {"the now": KIND in SHADOW_NOW_EXCLUDED_KINDS, "Prime's catch-up": KIND in catchup.EXCLUDED_KINDS, "the explorers": KIND in explorer_skips(),
                 "the letter and the day dream": KIND in roundup.EXCLUDED_KINDS}
     assert len(set(surfaces.values())) == 1, f"out of step: {surfaces}"
-    assert "2026-12-d" in text  # the open test that the comments beside each surface name
-    assert surfaces["the now"], "the attention test 2026-12-d is still the configured one, so the kind stays in shadow"
+    assert surfaces["the now"] or not test["open"], f"attention test {test['test_id']} is open, so the kind stays in shadow"
     rhythm = yaml.safe_load((REPO / "config/integration/organs.yaml").read_text(encoding="utf-8"))["organs"]["rhythm"]
     assert KIND in rhythm["temporal_sources"] and rhythm["exempt_read"] and KIND not in (rhythm.get("salience_magnitude") or {})
 
@@ -115,14 +115,17 @@ MAY_NAME_IT = {
     *(f"services/orion-durable-runs/app/{n}.py" for n in (
         "admission_runtime", "integration_measure_child", "integration_measure_clock", "integration_measure_graph", "integration_measure_store",
         "main", "settings", "temporal_self_sources")),
+    # Lists that name it. None hands the number to anything: the instrument board shows a claim a person wrote by hand.
+    "orion/cognition/verbs/skills.integration.measure.v1.yaml", "orion/sentience_striving_program/instruments.yaml",
+    "config/integration/organs.yaml", "config/integration/postgres_table_writers.yaml", "config/rhythm/clocks.yaml",
 }
 
 
 def names_it(root: Path) -> set[str]:
     words = ("integration_measure", "IntegrationMeasure", "integration.measure")
     out = set()
-    for top in ("orion", "services", "scripts"):
-        for path in (root / top).rglob("*.py"):
+    for top in ("orion", "services", "scripts", "config"):
+        for path in (p for ext in ("*.py", "*.yaml", "*.yml") for p in (root / top).rglob(ext)):
             if "tests" not in path.parts and not path.name.startswith("test_") and any(w in path.read_text(encoding="utf-8", errors="replace") for w in words):
                 out.add(path.relative_to(root).as_posix())
     return out
@@ -132,4 +135,5 @@ def test_nothing_else_reads_the_number(tmp_path):
     assert names_it(REPO) == MAY_NAME_IT
     (tmp_path / "orion/attention").mkdir(parents=True)
     (tmp_path / "orion/attention/weights.py").write_text("w = row['integration_measure']\n")
-    assert names_it(tmp_path) == {"orion/attention/weights.py"}  # and it would be seen
+    (tmp_path / "orion/attention/needs.yaml").write_text("need: {from: integration_measure}\n")
+    assert names_it(tmp_path) == {"orion/attention/weights.py", "orion/attention/needs.yaml"}  # and they would be seen

@@ -30,8 +30,9 @@ CANNOT CHECK, never green.
 
 Organ acts: every actor in ``grammar_acts`` is claimed by an organ's ``acts`` in
 ``config/integration/organs.yaml`` (read from ``--repo``), and every claimed actor has
-filed an act, or has an ``unproven_acts`` entry whose date has not passed. The code
-half is ``scripts/check_integration_seam.py`` rule 7. Warning, never critical.
+filed an act, or has an ``unproven_acts`` entry whose date has not passed. An actor
+that no code builds any more keeps its old rows under its organ's ``retired_acts``.
+The code half is ``scripts/check_integration_seam.py`` rule 7. Warning, never critical.
 
 Alerting (``--notify``): one Hub Pending Attention card per new failing
 rung/container via orion-notify ``/attention/request`` -- the same path
@@ -499,7 +500,8 @@ def notify(report: ll.LadderReport, *, state_file: str, base_url: str, token: Op
         state = _load_state(state_file)
         red = report.red_keys()
         # Forget keys that verifiably recovered, so a recurrence alerts again.
-        notified = carry_notified(list(state.get("notified_keys", [])), report.green_keys())
+        delivered = list(state.get("notified_keys", []))
+        notified = carry_notified(delivered, report.green_keys(delivered))
         new = keys_to_notify(red, notified)
         sent: Optional[bool] = None
         notify_error: Optional[str] = None

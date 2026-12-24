@@ -264,7 +264,7 @@ def test_organ_acts_are_green_when_every_actor_is_owned_and_a_new_one_waits():
     assert not ok.red and ok.waiting == (("vision.room_arrival", "2027-01-31"),)
     assert "waiting: vision.room_arrival (until 2027-01-31)" in ok.summary()
     rep = ll.LadderReport(organ_acts=ok)
-    assert not rep.red and "organ_acts:unowned:prime" in rep.green_keys()
+    assert not rep.red
 
 
 def test_organ_acts_are_red_past_the_date_when_unowned_and_when_the_wait_is_over():
@@ -288,10 +288,32 @@ def test_organ_acts_are_red_past_the_date_when_unowned_and_when_the_wait_is_over
     assert rep.to_dict()["organ_acts"]["live_actors"] == 6
     fixed = copy.deepcopy(_ORGANS)
     fixed["organs"]["rhythm"] = {"acts": ["mystery"]}
-    assert "organ_acts:unowned:mystery" in ll.LadderReport(organ_acts=ll.evaluate_organ_acts(rows, fixed, date(2026, 12, 24))).green_keys()
+    after = ll.LadderReport(organ_acts=ll.evaluate_organ_acts(rows, fixed, date(2026, 12, 24)))
+    # So does a key whose actor has left the list; a key still red, or one of another check, does not.
+    delivered = ["organ_acts:unowned:mystery", "organ_acts:never_seen:gone.actor", "organ_acts:unowned:rhythm.pass", "rung:x"]
+    assert after.green_keys(delivered) == ["organ_acts:never_seen:gone.actor", "organ_acts:unowned:mystery"]
+    assert ll.LadderReport().green_keys(delivered) == []  # the check did not run
     # Something that stops cognition beside it is still critical.
     rep.rungs = [ll.evaluate_rung(ll.RUNGS[0], None, _SEEN)]
     assert rep.severity() == "critical"
+
+
+def test_a_retired_actor_is_quiet_until_it_files_again():
+    organs = copy.deepcopy(_ORGANS)
+    organs["organs"]["camera"]["retired_acts"] = {"vision.old": {"last": date(2026, 12, 24), "why": "renamed"}}
+    today = date(2026, 12, 25)
+    assert not ll.evaluate_organ_acts([*_LIVE, ("vision.old", 665, _SEEN)], organs, today).red
+    again = ll.evaluate_organ_acts([*_LIVE, ("vision.old", 666, _SEEN + timedelta(days=1))], organs, today)
+    assert again.red_keys() == ["organ_acts:retired_seen:vision.old"]
+
+
+def test_notify_forgets_an_organ_act_card_once_its_actor_is_off_the_list(tmp_path):
+    cli = _load_cli()
+    state = tmp_path / "s.json"
+    state.write_text(json.dumps({"notified_keys": ["organ_acts:never_seen:gone.actor", "rung:x"]}))
+    report = ll.LadderReport(organ_acts=ll.evaluate_organ_acts(_LIVE, _ORGANS, date(2026, 12, 24)))
+    esc = cli.notify(report, state_file=str(state), base_url="http://none", token=None, client=SimpleNamespace())
+    assert esc.sent is None and json.loads(state.read_text())["notified_keys"] == ["rung:x"]
 
 
 class _ActsCursor(_AbsenceCursor):

@@ -229,7 +229,7 @@ ORGAN_ACTS_SQL = "SELECT actor, count(*), max(opened_at) FROM grammar_acts GROUP
 
 @dataclass(frozen=True)
 class OrganActProblem:
-    kind: str  # "unowned" | "never_seen" | "now_seen"
+    kind: str  # "unowned" | "never_seen" | "now_seen" | "retired_seen"
     actor: str
     text: str
 
@@ -238,15 +238,11 @@ class OrganActProblem:
         return f"{ORGAN_ACTS_KEY}:{self.kind}:{self.actor}"
 
 
-ORGAN_ACT_PROBLEM_KINDS: tuple[str, ...] = ("unowned", "never_seen", "now_seen")
-
-
 @dataclass(frozen=True)
 class OrganActsResult:
     """grammar_acts' actors against the ``acts`` lists in config/integration/organs.yaml."""
 
     problems: tuple[OrganActProblem, ...] = ()
-    actors: tuple[str, ...] = ()  # every actor judged: live, claimed or listed as unproven
     live: int = 0
     waiting: tuple[tuple[str, str], ...] = ()  # (actor, until): claimed, no row yet, still inside its date
 
@@ -257,19 +253,14 @@ class OrganActsResult:
     def red_keys(self) -> list[str]:
         return [p.key for p in self.problems]
 
-    def green_keys(self) -> list[str]:
-        red = set(self.red_keys())
-        keys = {f"{ORGAN_ACTS_KEY}:{kind}:{a}" for a in self.actors for kind in ORGAN_ACT_PROBLEM_KINDS}
-        return sorted(keys - red)
-
     def summary(self) -> str:
         waiting = f"; no act yet, waiting: {', '.join(f'{a} (until {u})' for a, u in self.waiting)}" if self.waiting else ""
         found = f"{len(self.problems)} problem(s)" if self.red else "each filed under one organ"
         return f"{ORGAN_ACTS_KEY}: {self.live} actors in grammar_acts, {found}{waiting}"
 
 
-def _until(entry: object) -> Optional[date]:
-    value = entry.get("until") if isinstance(entry, Mapping) else None
+def _day(entry: object, key: str) -> Optional[date]:
+    value = entry.get(key) if isinstance(entry, Mapping) else None
     return value if type(value) is date else None
 
 
@@ -280,10 +271,15 @@ def evaluate_organ_acts(rows: Iterable[Sequence], registry: Mapping, today: date
     organ_of = {str(a): str(o) for o, spec in organs.items() for a in (spec or {}).get("acts") or []}
     family_of = {str(f): str(o) for o, spec in organs.items() for f in (spec or {}).get("families") or []}
     unproven = registry.get("unproven_acts") or {}
+    retired = {str(a): e for spec in organs.values() for a, e in ((spec or {}).get("retired_acts") or {}).items()}
     problems: list[OrganActProblem] = []
     waiting: list[tuple[str, str]] = []
     for actor, (n, newest) in sorted(live.items()):
-        if actor not in organ_of:
+        if actor in retired and actor not in organ_of:
+            last = _day(retired[actor], "last")
+            if last is None or (newest is not None and _as_utc(newest).date() > last):
+                problems.append(OrganActProblem("retired_seen", actor, f"{actor}: listed as retired on {last}, and its newest act is {newest}"))
+        elif actor not in organ_of:
             organ = family_of.get(actor)
             spec = (organs.get(organ) or {}) if organ else {}
             hint = f"; it is a family of organ {organ}" if organ else ""
@@ -298,14 +294,13 @@ def evaluate_organ_acts(rows: Iterable[Sequence], registry: Mapping, today: date
     for actor, organ in sorted(organ_of.items()):
         if actor in live:
             continue
-        until = _until(unproven.get(actor))
+        until = _day(unproven.get(actor), "until")
         if until is not None and today <= until:
             waiting.append((actor, until.isoformat()))
             continue
         late = f", and its date to be seen by, {until.isoformat()}, has passed" if until else ""
         problems.append(OrganActProblem("never_seen", actor, f"{actor}: organ {organ} claims it and it has never filed an act{late}"))
-    return OrganActsResult(problems=tuple(problems), actors=tuple(sorted({*live, *organ_of, *map(str, unproven)})),
-                           live=len(live), waiting=tuple(waiting))
+    return OrganActsResult(problems=tuple(problems), live=len(live), waiting=tuple(waiting))
 
 
 def freshness_sql(rung: Rung) -> str:
@@ -665,13 +660,16 @@ class LadderReport:
             keys += self.organ_acts.red_keys()
         return sorted(set(keys))
 
-    def green_keys(self) -> list[str]:
+    def green_keys(self, delivered: Iterable[str] = ()) -> list[str]:
         """Keys whose check actually ran this tick and came back not-red.
 
         A rung whose query errored is absent from ``rungs`` entirely, and a
         container that could not be inspected is ``unknown``/``not_running``;
         neither counts as recovered, so a flaky DB/docker read cannot re-arm a
         card that was already delivered.
+
+        ``delivered``: keys already carded. An organ-act key names an actor, and an actor can leave the
+        organ list, so any delivered one that is not red now has recovered.
         """
         keys = [f"rung:{r.rung}" for r in self.rungs if not r.red]
         # Only "ok" (>= rearm ratio): unknown, quiet (a night proves nothing
@@ -697,7 +695,8 @@ class LadderReport:
         if self.alarm_pe_absence is not None and not self.alarm_pe_absence.red:
             keys.append(ALARM_PE_ABSENCE_KEY)
         if self.organ_acts is not None:
-            keys += self.organ_acts.green_keys()
+            still = set(self.organ_acts.red_keys())
+            keys += [k for k in delivered if k.startswith(f"{ORGAN_ACTS_KEY}:") and k not in still]
         return sorted(keys)
 
     def severity(self) -> str:
@@ -732,7 +731,7 @@ class LadderReport:
             lines.append("A camera's detector has gone blind or silent (frames keep arriving, detections collapsed or stopped vs the same hours on recent days):")
             lines += [f"- {d.summary()}" for d in self.red_detection_rates]
         if self.red_organ_acts:
-            lines.append("What Orion's organs did does not match the organ list (config/integration/organs.yaml, acts and unproven_acts):")
+            lines.append("What Orion's organs did does not match the organ list (config/integration/organs.yaml: acts, unproven_acts, retired_acts):")
             lines += [f"- {p.text}" for p in self.organ_acts.problems]
             lines.append("Fix the list, or find out why the act is never filed. The rule: .agents/wiki/contracts.md, Integration gate.")
         return "\n".join(lines)

@@ -30,10 +30,12 @@
 #   acts                The grammar_acts actors this organ files its own acts under. An actor belongs to one organ. An act
 #                       is something Orion chose to do, with a result that can be checked. Each organ has exactly one of
 #                       acts, exempt_acts and owed_acts (gate rule 7). orion/grammar/act_links.py reads this list to tell
-#                       which organ an act belongs to; nothing else maps an actor to an organ.
+#                       which organ an act belongs to. (orion/grammar/output_used.py finds an act's output kinds through families.)
 #   exempt_acts         Why this organ never acts: it measures, folds or feels, and chooses nothing.
 #   owed_acts           What this organ does that should be an act and is not yet. Only shrinks: CI refuses it on an organ
 #                       that did not already owe acts at the merge base, so a new organ starts with acts or exempt_acts.
+#   retired_acts        actor -> {last: YYYY-MM-DD, why}: an actor this organ used to file acts under. No code builds it
+#                       any more, and its old rows still belong here. last is the last day it can file one.
 #   channels            orion/bus/channels.yaml channels that carry this organ's output. Only channels
 #                       ADDED since the merge base with origin/main are checked (exempt_channels otherwise).
 #

@@ -54,13 +54,13 @@ Register the organ in `config/integration/organs.yaml`. If an organ cannot do on
 - `exempt_acts`: it never chooses anything. It measures, feels or folds. This is the only way out for a new organ.
 - `owed_acts`: it does choose, and files no act yet. This list only shrinks. CI refuses it on an organ that did not already owe acts.
 
-A new act has no row until it is deployed and has run. Give its actor an `unproven_acts` entry (`until` and `why`) in the same change, or the ladder watch raises a card. Remove the entry after the first row.
+A new act has no row until it is deployed and has run. Give its actor an `unproven_acts` entry (`until` and `why`) in the same change, or the ladder watch raises a card. After the first row it raises one again, until you remove the entry. When you delete or rename an act that has rows, move its old actor to the organ's `retired_acts` (`last` and `why`).
 
 A reviewer reads every new exemption.
 
 A new producer of experience is any of: a new family in `config/physiology/families.yaml`, a new `DurableWorkflowV1` value, a new intention source adapter, a new Prime concern source, or a new bus channel that carries an organ's output.
 
-`scripts/check_integration_seam.py` enforces this in CI. `scripts/check_substrate_ladder_liveness.py` checks the acts against the database every 10 minutes and raises one Hub card for each new problem. Do not argue with it in prose; fix the registry or write the exemption.
+`scripts/check_integration_seam.py` enforces this in CI. `scripts/check_substrate_ladder_liveness.py` checks the acts against the database every 10 minutes and raises one Hub card when something new does not match. Do not argue with it in prose; fix the registry or write the exemption.
 
 ## Cortex: organ activity and model calls
 

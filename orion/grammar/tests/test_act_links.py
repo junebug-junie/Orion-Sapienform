@@ -79,6 +79,20 @@ def test_actor_to_organ_maps_every_live_actor_against_organs_yaml():
     assert actor_to_organ("thought.reverie") is None
 
 
+def test_a_retired_actor_keeps_its_organ(monkeypatch):
+    from types import SimpleNamespace
+
+    from orion.grammar import act_links
+
+    raw = {"camera": {"acts": ["vision.ask"], "retired_acts": {"vision.old": {"last": "x", "why": "renamed"}}}}
+    monkeypatch.setattr(act_links, "load_organs", lambda: SimpleNamespace(raw=raw))
+    act_links.default_actor_organ_map.cache_clear()
+    try:
+        assert dict(act_links.default_actor_organ_map()) == {"vision.ask": "camera", "vision.old": "camera"}
+    finally:
+        act_links.default_actor_organ_map.cache_clear()
+
+
 def test_act_link_v1_validation_and_utc_normalization():
     naive = datetime(2026, 12, 20, 6, 0, 0)
     link = ActLinkV1(

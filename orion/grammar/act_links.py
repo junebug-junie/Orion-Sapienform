@@ -70,12 +70,12 @@ def is_valid_act_id(value: Any) -> bool:
 
 @lru_cache(maxsize=1)
 def default_actor_organ_map() -> Mapping[str, str]:
-    """``actor -> organ`` from each organ's ``acts`` in ``config/integration/organs.yaml``, the only such list.
+    """``actor -> organ`` from each organ's ``acts`` (and ``retired_acts``, for old rows) in ``config/integration/organs.yaml``.
     ``scripts/check_integration_seam.py`` rule 7 fails CI when code builds an act for an actor that is not in it."""
     reg = load_organs()
     mapping: dict[str, str] = {}
     for organ, spec in (reg.raw or {}).items():
-        for actor in (spec or {}).get("acts") or []:
+        for actor in (*((spec or {}).get("acts") or []), *((spec or {}).get("retired_acts") or {})):
             mapping[str(actor)] = str(organ)
     return mapping
 

@@ -275,6 +275,18 @@ def test_unproven_acts_need_a_claimed_actor_a_date_and_a_why(real):
     assert sum("needs until" in e for e in errs) == 2
 
 
+def test_a_retired_act_keeps_its_organ_and_must_really_be_gone(real):
+    inp = planted(real, base_registry=copy.deepcopy(real.registry))
+    camera = inp.registry["organs"]["camera"]
+    camera["retired_acts"] = {"vision.old": {"last": date(2026, 12, 1), "why": "renamed"}}
+    assert seam.check(inp) == []
+    assert [e.split(":")[0] for e in seam.new_exemptions(inp)] == ["organs.camera.retired_acts.vision.old"]
+    camera["retired_acts"] = {"vision.ask": {"last": date(2026, 12, 1), "why": "x"}, "vision.old": {"last": "2026-12-01"}}
+    errs = seam.check(inp)
+    assert len(errs) == 2 and "'vision.ask'" in errs[0] and "still claimed" in errs[0]
+    assert "'vision.old'" in errs[1] and "needs last" in errs[1]
+
+
 def test_new_act_exemptions_are_listed_for_the_reviewer(real):
     base = copy.deepcopy(real.registry)
     del base["organs"]["feeling"]["exempt_acts"], base["organs"]["reverie"]["owed_acts"], base["unproven_acts"]["orion.watch_choice"]
@@ -291,7 +303,7 @@ def test_the_scan_follows_names_and_never_drops_a_call_it_cannot_read(tmp_path):
     put("orion/chain.py", "from orion.names import ACTOR as AGAIN\n")
     put("services/svc/app/local.py", "WHO = 'a.service'\n")
     put("services/svc/app/acts.py", """
-from orion.grammar.acts import build_act as b
+from orion.grammar.acts import build_act
 from orion.chain import AGAIN
 import orion.names as N
 from app.local import WHO
@@ -299,7 +311,7 @@ from .local import WHO as REL
 MINE = 'a.constant'
 actor = 'a.shadowed'  # g's parameter hides it
 def f(req, actor, rows):
-    build_act(actor='a.literal'); build_act(actor=MINE); b(actor=AGAIN); acts.build_act(actor=N.ACTOR)
+    build_act(actor='a.literal'); build_act(actor=MINE); build_act(actor=AGAIN); acts.build_act(actor=N.ACTOR)
     ActV1(actor=WHO); ActV1(actor=REL)
     who = 'a.yes' if req else 'a.no'
     build_act(actor=who)
@@ -321,6 +333,29 @@ def g(actor, rows, **kw):
     assert sorted(e for e, _ in got.unresolved) == sorted(
         ["orion/broken.py::<file does not parse>", here + "actor", here + "<no actor=>", here + "f'a.{actor}'",
          here + "missing", here + "r", here + "half"])
+
+
+@pytest.mark.parametrize("name, code, want", [
+    ("a class constant wins inside its class", "A = 'mod'\nclass K:\n    A = 'cls'\n    x = build_act(actor=A)\n", {"cls"}),
+    ("a method does not see it", "A = 'mod'\nclass K:\n    A = 'cls'\n    def m(self):\n        build_act(actor=A)\n", {"mod"}),
+    ("a parameter hides a module", "import orion.names as N\ndef f(N):\n    build_act(actor=N.ACTOR)\n", None),
+    ("a local import hides a constant", "A = 'x'\ndef f():\n    import q as A\n    build_act(actor=A)\n", None),
+    ("a global set elsewhere", "A = 'x'\ndef s():\n    global A\n    A = 'y'\ndef f():\n    build_act(actor=A)\n", None),
+    ("the service's own module first", "from scripts.w import A\nbuild_act(actor=A)\n", {"from.service"}),
+    ("imported under another name", "from orion.grammar.acts import build_act as mk\nmk(actor='x')\n", None),
+    ("assigned", "mk = build_act\nmk(actor='x')\n", None),
+    ("passed on", "partial(build_act, actor='x')\n", None),
+    ("subclassed", "class M(ActV1):\n    pass\nM(actor='x')\n", None),
+    ("a type is not a use", "def f(a: ActV1) -> list[ActV1]:\n    d: dict[str, ActV1] = {}\n    return isinstance(a, ActV1) and [a]\n", set()),
+])
+def test_the_scan_reads_the_right_name_or_says_it_cannot(tmp_path, name, code, want):
+    for rel, text in {"orion/names.py": "ACTOR = 'a'\n", "scripts/w.py": "A = 'from.root'\n",
+                      "services/hub/scripts/w.py": "A = 'from.service'\n", "services/hub/app/x.py": code}.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(text)
+    got = scan(tmp_path)
+    assert set(got.actors) == (want or set()), name
+    assert bool(got.unresolved) is (want is None), (name, got.unresolved)
 
 
 def test_the_registry_parses_for_the_now(real):

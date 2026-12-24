@@ -27,8 +27,9 @@ What it detects (the spec's list, nothing more):
    code builds an act for (AST scan, ``orion/integration/act_actors.py``) is claimed by exactly one organ, every
    claimed actor is built somewhere, and a call whose actor cannot be read from the source fails unless
    ``PASS_THROUGH`` there names it. ``owed_acts`` only shrinks: an organ that did not owe acts at the merge base
-   cannot start to. ``unproven_acts`` (an actor with no live row yet) names a claimed actor, a date and a why; the
-   live half in ``scripts/check_substrate_ladder_liveness.py`` reads it.
+   cannot start to. ``unproven_acts`` (an actor with no live row yet) names a claimed actor, a date and a why;
+   ``retired_acts`` (an organ's old actor: rows, but no code) names a date and a why. The live half in
+   ``scripts/check_substrate_ladder_liveness.py`` reads both.
 
 Also: a registry entry naming a producer (family, workflow, adapter, kind, channel) that does not exist fails.
 
@@ -129,7 +130,7 @@ def gather(root: Path = REPO_ROOT, base_ref: str = "origin/main") -> Inputs:
         old_reg = _git(root, "show", f"{merge_base}:{REGISTRY}")
         base_registry = yaml.safe_load(old_reg) if old_reg else {}
     else:
-        notes.append(f"no merge base with {base_ref}: the new-channel rule (6) did not run")
+        notes.append(f"no merge base with {base_ref}: the new-channel rule (6) and the owed_acts limit (7) did not run")
     return Inputs(registry=registry, families=families, workflows=sorted(get_args(DurableWorkflowV1)),
                   intention_sources=sources, temporal_kinds=sorted(get_args(TemporalSourceKind)),
                   channels_now=channels_now, channels_base=channels_base, act_scan=scan(root), repo_root=root, base_ref=base_ref,
@@ -242,7 +243,7 @@ def _check_acts(inp: Inputs, organs: Mapping[str, Any]) -> list[str]:
                         f"organ's acts in {REGISTRY}.")
     for actor in sorted(set(owners) - set(inp.act_scan.actors)):
         errs.append(f"act actor {actor!r} is claimed by {owners[actor][0]} in {REGISTRY} but no code builds an act for it; "
-                    f"remove it, or build the act.")
+                    f"remove it, or build the act. If it has rows already, move it to that organ's retired_acts.")
     for expr, where in inp.act_scan.unresolved:
         if expr not in PASS_THROUGH:
             errs.append(f"{where}: cannot read which actor this act is filed under ({expr.split('::', 1)[1]}). Pass a "
@@ -256,6 +257,16 @@ def _check_acts(inp: Inputs, organs: Mapping[str, Any]) -> list[str]:
             errs.append(f"unproven_acts.{actor} in {REGISTRY}: no organ claims this actor; remove the entry.")
         if type(entry.get("until")) is not date or not _reason(entry.get("why")):
             errs.append(f"unproven_acts.{actor} in {REGISTRY} needs until: YYYY-MM-DD (unquoted) and a why.")
+    retired = _owners(organs, "retired_acts")
+    for actor, own in retired.items():
+        if len(own) > 1 or actor in owners or actor in inp.act_scan.actors:
+            errs.append(f"retired act actor {actor!r} ({', '.join(own)}) in {REGISTRY} is retired twice, still claimed, or "
+                        f"still built by code.")
+        entry = organs[own[0]]["retired_acts"][actor]
+        entry = entry if isinstance(entry, Mapping) else {}
+        if type(entry.get("last")) is not date or not _reason(entry.get("why")):
+            errs.append(f"retired act actor {actor!r} ({own[0]}) in {REGISTRY} needs last: YYYY-MM-DD (unquoted, the last day "
+                        f"it can file an act) and a why.")
     return errs
 
 
@@ -339,6 +350,8 @@ def new_exemptions(inp: Inputs) -> list[str]:
             for key in ("exempt_emit", "exempt_read", "exempt_acts", "owed_acts"):
                 if (spec or {}).get(key):
                     out[f"organs.{name}.{key}"] = str(spec[key])
+            for actor, entry in ((spec or {}).get("retired_acts") or {}).items():
+                out[f"organs.{name}.retired_acts.{actor}"] = str(entry)
         for actor, entry in ((reg or {}).get("unproven_acts") or {}).items():
             out[f"unproven_acts.{actor}"] = f"until {entry['until']}: {entry['why']}" if isinstance(entry, Mapping) and {"until", "why"} <= set(entry) else str(entry)
         return out
@@ -358,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
     inp = gather(REPO_ROOT, args.base)
     errors = check(inp)
     if args.require_base and inp.channels_base is None:
-        errors.append(f"no merge base with {args.base}: the new-channel rule (6) cannot run. Fetch it "
+        errors.append(f"no merge base with {args.base}: the new-channel rule (6) and the owed_acts limit (7) cannot run. Fetch it "
                       f"(git fetch origin main; CI checks out with fetch-depth: 0).")
     for n in inp.notes:
         print(f"check_integration_seam: note: {n}")

@@ -6,11 +6,12 @@ and ``services/`` (not in tests or evals) and works out the actor's text: a lite
 imported from another module (``from x import ACTOR`` or ``W.CHOICE_ACTOR``), either side of an ``a if c else b``,
 or a local name assigned one of those.
 
-A call whose actor cannot be worked out is returned in ``unresolved``, never skipped: the gate fails on it unless
-``PASS_THROUGH`` says why that call names no actor of its own.
+A call whose actor cannot be worked out is returned in ``unresolved``: the gate fails on it unless ``PASS_THROUGH``
+says why that call names no actor of its own. So is a builder used any way but by calling it under its own name
+(imported under another name, assigned, passed as an argument, subclassed), because such a call could not be found.
 
-Not seen: an act made some other way (``ActV1.model_validate``, ``model_copy(update={"actor": ...})``, a raw SQL
-insert). The live half (``orion/substrate_ladder_liveness.py``, organ acts) sees the row such a call writes.
+Not seen: an act made some other way (``ActV1.model_validate``, ``model_copy(update={"actor": ...})``,
+``dataclasses.replace(family, actor=...)``, a raw SQL insert). The live half (``orion/substrate_ladder_liveness.py``, organ acts) sees the row such a call writes.
 """
 
 from __future__ import annotations
@@ -25,9 +26,10 @@ SKIP_DIRS = frozenset({"tests", "test", "evals", "node_modules", "venv", ".venv"
 #: builder name -> position of the actor when it is not passed as ``actor=`` (None: keyword only).
 BUILDERS: dict[str, Optional[int]] = {"build_act": None, "ActV1": None, "RunActFamily": 1}
 
-#: Calls that hand on an actor someone else named: "<file>::<actor expression>" -> why it names none of its own.
+#: Uses that name no actor of their own: "<file>::<actor expression, or what was handed on>" -> why.
 PASS_THROUGH: dict[str, str] = {
     "orion/grammar/acts.py::actor": "build_act itself: the actor is its caller's, and every caller is scanned",
+    "orion/schemas/registry.py::<ActV1 handed on without a call>": "the schema registry lists the class by name; it builds none",
     "orion/grammar/act_ledger.py::row['actor']": "rebuilds a stored act from its grammar_acts row to close it",
     "services/orion-durable-runs/app/run_acts.py::family.actor":
         "build_run_act: the actor is the RunActFamily's, and every RunActFamily is scanned",
@@ -64,7 +66,7 @@ class _Modules:
         return self._trees[path]
 
     def find(self, module: str, level: int, importer: Path) -> Optional[Path]:
-        """The file of ``module`` as ``importer`` sees it: from the repo root, or from its own service folder."""
+        """The file of ``module`` as ``importer`` sees it: its own service folder first, then the repo root."""
         parts = [p for p in module.split(".") if p]
         if level:
             base = importer.parent
@@ -72,10 +74,9 @@ class _Modules:
                 base = base.parent
             bases = [base]
         else:
-            bases = [self.root]
             rel = importer.relative_to(self.root).parts
-            if rel[0] == "services" and len(rel) > 2:
-                bases.append(self.root / "services" / rel[1])
+            service = [self.root / "services" / rel[1]] if rel[0] == "services" and len(rel) > 2 else []
+            bases = [*service, self.root]
         for base in bases:
             target = base.joinpath(*parts)
             if parts and target.with_suffix(".py").is_file():
@@ -107,6 +108,8 @@ class _Modules:
         for scope in reversed(scopes):
             if _is_parameter(scope, name):
                 return None  # the caller's value
+            if isinstance(scope, ast.Module) and any(isinstance(n, ast.Global) and name in n.names for n in ast.walk(scope)):
+                return None  # some function sets it while running
             found: set[str] = set()
             seen = False
             for node in _own_nodes(scope):
@@ -118,7 +121,7 @@ class _Modules:
                     found |= got
                     seen = True
                 elif _binds_otherwise(node, name):
-                    return None  # a loop target, a ``with ... as``, an unpacking: not a value we can read
+                    return None  # a loop target, an unpacking, a module, a function: not a value we can read
                 elif isinstance(node, ast.ImportFrom):
                     for a in node.names:
                         if (a.asname or a.name) != name:
@@ -136,7 +139,11 @@ class _Modules:
 
     def _imported_module(self, alias: str, path: Path, scopes: list[ast.AST]) -> Optional[Path]:
         for scope in reversed(scopes):
+            if _is_parameter(scope, alias):
+                return None
             for node in _own_nodes(scope):
+                if _assigned(node, alias) is not None:
+                    return None
                 if isinstance(node, ast.Import):
                     for a in node.names:
                         if a.asname == alias or (a.asname is None and a.name == alias):
@@ -178,6 +185,12 @@ def _assigned(node: ast.AST, name: str) -> Optional[ast.expr]:
 
 
 def _binds_otherwise(node: ast.AST, name: str) -> bool:
+    if isinstance(node, (ast.Global, ast.Nonlocal)):
+        return name in node.names
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)):
+        return node.name == name
+    if isinstance(node, ast.Import):
+        return any((a.asname or a.name.split(".")[0]) == name for a in node.names)
     targets: list[ast.AST] = []
     if isinstance(node, ast.Assign):
         targets = [t for t in node.targets if not isinstance(t, ast.Name)]
@@ -189,26 +202,47 @@ def _binds_otherwise(node: ast.AST, name: str) -> bool:
                for t in targets for n in ast.walk(t))
 
 
-def _builder_names(tree: ast.Module) -> dict[str, str]:
-    """Local name -> builder, so ``from orion.grammar.acts import build_act as b`` is still seen."""
-    out = {b: b for b in BUILDERS}
+def _named(node: Optional[ast.AST]) -> Optional[str]:
+    return node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else None
+
+
+def _hidden_uses(tree: ast.Module) -> Iterator[tuple[str, int]]:
+    """(what, line) for a builder handed on under another name, where its later calls could not be found."""
+    in_types = {id(n) for s in ast.walk(tree) if isinstance(s, ast.Subscript) for n in ast.walk(s.slice)}  # dict[str, ActV1]
     for node in ast.walk(tree):
+        if id(node) in in_types:
+            continue
+        handed: list[Optional[ast.AST]] = []
         if isinstance(node, ast.ImportFrom):
-            out.update({a.asname: a.name for a in node.names if a.asname and a.name in BUILDERS})
-    return out
+            for a in node.names:
+                if a.name in BUILDERS and a.asname not in (None, a.name):
+                    yield f"<{a.name} imported as {a.asname}>", node.lineno
+        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.NamedExpr, ast.Return)):
+            handed = [node.value]
+        elif isinstance(node, ast.Call) and _named(node.func) not in ("isinstance", "issubclass"):
+            handed = [*node.args, *(k.value for k in node.keywords)]
+        elif isinstance(node, ast.ClassDef):
+            handed = list(node.bases)
+        elif isinstance(node, (ast.Dict, ast.List, ast.Tuple, ast.Set)):
+            handed = list(node.values if isinstance(node, ast.Dict) else node.elts)
+        elif isinstance(node, ast.IfExp):
+            handed = [node.body, node.orelse]
+        for h in handed:
+            if _named(h) in BUILDERS:
+                yield f"<{_named(h)} handed on without a call>", h.lineno
 
 
 def _calls(tree: ast.Module) -> Iterator[tuple[ast.Call, str, list[ast.AST]]]:
-    names = _builder_names(tree)
-
     def walk(node: ast.AST, scopes: list[ast.AST]) -> Iterator[tuple[ast.Call, str, list[ast.AST]]]:
         for child in ast.iter_child_nodes(node):
             if isinstance(child, ast.Call):
-                f = child.func
-                called = names.get(f.id) if isinstance(f, ast.Name) else (f.attr if isinstance(f, ast.Attribute) else None)
+                called = _named(child.func)
                 if called in BUILDERS:
                     yield child, called, scopes
-            yield from walk(child, [*scopes, child] if isinstance(child, _FUNCS) else scopes)
+            if isinstance(child, _FUNCS):  # a function does not see the names of the class around it
+                yield from walk(child, [*(s for s in scopes if not isinstance(s, ast.ClassDef)), child])
+            else:
+                yield from walk(child, [*scopes, child] if isinstance(child, ast.ClassDef) else scopes)
 
     yield from walk(tree, [tree])
 
@@ -236,6 +270,7 @@ def scan(root: Path) -> ActScan:
         if tree is None:
             out.unresolved.append((f"{rel}::<file does not parse>", rel))
             continue
+        out.unresolved += [(f"{rel}::{what}", f"{rel}:{line}") for what, line in _hidden_uses(tree)]
         for call, builder, scopes in _calls(tree):
             expr = _actor_expr(call, builder)
             where = f"{rel}:{call.lineno}"

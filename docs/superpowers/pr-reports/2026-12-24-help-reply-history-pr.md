@@ -23,7 +23,7 @@ Orion's conversations should leave a record that says who said what. This is one
 
 ## What this does not do
 
-- It does not bring back the 55 lost copies. Orion's summary of each answer is still in `curiosity_peer_brief`.
+- It does not bring back the 55 lost copies. Claude's summary of each answer is still in `curiosity_peer_brief`.
 - Orion's read-only database login can not read `chat_message` text. Orion keeps reading these answers where they do today.
 - When Juniper asks Claude something in the chat room, that reply is stored as before. Recall still labels those older replies "Orion:". See Risks.
 - Not verified on the running system. It needs a deploy and one new help request.
@@ -82,7 +82,7 @@ No image was built. No dependency changed.
 
 ## Review findings fixed
 
-The first version saved the replies as chat turns and guarded two readers. A review subagent found three more live readers that would take them as Orion's words, or lose Juniper's lines to them: recall's timeline, the chat continuity block, and the topic model. This version keeps the rows out of that table instead, so no reader needs a guard.
+The first version saved the replies as chat turns and guarded two readers. A review subagent found three more live readers that would take them as Orion's words, or lose Juniper's lines to them: recall's timeline, the chat continuity block, and the topic model. This version keeps the rows out of that table instead, so no reader needs a guard. The second review sent each kind of message through the real sql-writer twice on a throwaway Postgres: a help reply made one `chat_message` row, no `chat_history_log` row and no memory event.
 
 ## Restart required
 
@@ -91,7 +91,7 @@ orion-sql-writer first, then orion-hub. An older sql-writer would store these re
 ## Risks / concerns
 
 - If orion-hub restarts first, any help reply in between is stored as a chat turn. There are about two help requests a day.
-- Found, not fixed here: recall labels the 30 stored chat-room replies from Claude as "Orion:" (`services/orion-recall/app/chat_source_tagging.py`, `render_labeled_chat_text`). In 14 days, 522 `reflect.v1` recalls picked at least one of them. That changes what Orion is shown from memory, so it needs its own yes. Noted on issue #4805.
+- Found, not fixed here: recall labels the 30 stored chat-room replies from Claude as "Orion:" (`services/orion-recall/app/chat_source_tagging.py`, `render_labeled_chat_text`). Since 2026-11-05, 522 `reflect.v1` recalls picked at least one of them; in the last 14 days, 74 did. That changes what Orion is shown from memory, so it needs its own yes. Noted on issue #4805.
 - Live proof owed after the deploy: the next help request logs no `room_claude_relay_history_failed`, one `chat_message` row holds its `help_id`, and no `chat_history_log` row names the room.
 
 ## PR link

@@ -183,6 +183,9 @@ PR #5872's and PR #5882's answers to Orion (the clean-up log, the narrower guard
 - Severity: medium. A run now takes a turn on the GPU at a time curiosity's own pace would not. Mitigation: 2 a day, every hold of the body, the GPU queue check, and the stop button.
 - Severity: low. A run that starts now uses one of curiosity's 7 daily runs and restarts its pause. The prompt says so.
 - Severity: low. A run that was accepted and then stopped before it reached the GPU counts for the day.
+- Severity: low. There is no switch for this move alone. `PRIME_GATE_ENABLED=false` on orion-mind turns it off together with the record and the messages to Juniper.
+- Severity: low. No check fails when the read grant is not applied after the deploy. Orion would then not be able to read the gate's record. The session that deploys applies it right after the pull.
+- Severity: low. `prime_gate_daily` counts a start when the run was accepted, and does not tell a run with a readable reply from one whose copy never arrived. The row's `reason` does.
 - Severity: low. Rolling Hub back with a run open needs one statement first (Hub's README).
 - Severity: low. After Hub has let the waiting question go, the new one can still be lost if Hub stops answering in that same moment, or if another question takes the free place first. The place is read again just before, so the gap is under a few seconds.
 - Severity: low. When a waiting or starting email goes a second time, the record keeps the time of the second one only, so the first is missing from that day's email count.
@@ -190,6 +193,6 @@ PR #5872's and PR #5882's answers to Orion (the clean-up log, the narrower guard
 
 ## PR link
 
-PR #5890, a draft.
+PR #5890.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

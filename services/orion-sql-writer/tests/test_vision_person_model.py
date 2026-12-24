@@ -540,6 +540,42 @@ def test_cycle_builds_albums_fits_bars_and_guesses(pg) -> None:
 
 
 @needs_pg
+def test_the_live_cycle_applies_the_uniform_veto_and_survives_its_failure(pg, monkeypatch) -> None:
+    """Juniper stands in for a uniform wearer here. The Juniper-like stranger is in street clothes."""
+    from dataclasses import replace
+
+    from sqlalchemy import text
+
+    monkeypatch.setattr(pm, "UNIFORM_MIN_DAYS", 2)
+    monkeypatch.setattr(pm, "UNIFORM_MIN_REFERENCE", 4)
+    monkeypatch.setattr(pm, "uniform_mean",
+                        lambda crops: 0.01 if list(crops)[0].cluster[:2] in ("ju", "p1", "p2") else -0.06)
+
+    def cycle(cfg, minutes):
+        with pg.begin() as conn:
+            s = pm.run_person_model(conn, NOW + timedelta(minutes=minutes), cfg)
+            return s, {r[0]: r[1] for r in conn.execute(text(
+                "SELECT individual_id, person_label FROM vision_person_attribution WHERE revoked_at IS NULL"))}
+
+    with pg.begin() as conn:
+        _world(conn)
+    off, without = cycle(replace(CFG, uniform_veto_enabled=False), 0)
+    assert without["unk-j"] == "Juniper" and off["person_uniform_vetoes"] == 0
+    on, with_it = cycle(CFG, 10)
+    assert "unk-j" not in with_it and "person_uniform_veto_error" not in on
+    assert on["person_uniform_vetoes"] == on["person_uniform_veto_dropped"] == len(without) - len(with_it) > 0
+    assert set(with_it.values()).isdisjoint({"Juniper", "Person1", "Person2"})     # every wearer is ruled out
+    assert all(without[k] == v for k, v in with_it.items())                        # no name ever changes
+
+    def broken(crops):
+        raise RuntimeError("text vectors are stale")
+
+    monkeypatch.setattr(pm, "uniform_mean", broken)
+    s, guesses = cycle(CFG, 20)
+    assert guesses == without and s["person_uniform_veto_error"] == "text vectors are stale"
+
+
+@needs_pg
 def test_a_rename_revokes_and_the_refit_moves(pg) -> None:
     from sqlalchemy import text
 
@@ -1565,6 +1601,117 @@ def test_settings_ship_the_clue_veto_on() -> None:
     assert person_model_config(Settings()).clue_veto_enabled is True
     assert person_model_config(Settings(VISION_PERSON_CLUE_VETO_ENABLED=False)).clue_veto_enabled is False
     assert "\nVISION_PERSON_CLUE_VETO_ENABLED=true\n" in (SERVICE / ".env_example").read_text()
+
+
+# --- uniform veto (design 2026-11-24, "Uniform or street clothes") ------------------------------------
+
+def _days(name: str, values, stream: str = "walkway") -> list:
+    return [(name, stream, f"2026-12-{i % 28 + 1:02d}", v) for i, v in enumerate(values)]
+
+
+# Two drivers and two neighbors, 20 days each: drivers 0.000 to 0.019, neighbors -0.069 to -0.050.
+_UP, _LOW = [i / 1000 for i in range(20)], [-0.069 + i / 1000 for i in range(20)]
+WORLD = _days("driver one", _UP) + _days("driver two", _UP) + _days("neighbor one", _LOW) + _days("neighbor two", _LOW)
+
+
+def test_uniform_against_reads_both_directions() -> None:
+    a = _days("a", _UP)          # a wears a uniform in their album
+    assert pm.uniform_against("A", "walkway", -0.05, WORLD + a) == "no_uniform"
+    assert pm.uniform_against("A", "walkway", 0.01, WORLD + a) is None
+    b = _days("a", _LOW)         # the same person in street clothes
+    assert pm.uniform_against("A", "walkway", 0.01, WORLD + b) == "in_uniform"
+    assert pm.uniform_against("A", "walkway", -0.06, WORLD + b) is None
+
+
+def test_uniform_against_says_nothing_when_there_is_too_little_to_compare() -> None:
+    a = _days("a", _UP)
+    assert pm.uniform_against("A", "walkway", None, WORLD + a) is None                # no readable vector
+    assert pm.uniform_against("A", "", -0.05, WORLD + a) is None                      # camera unknown
+    assert pm.uniform_against("A", "doorbell", -0.05, WORLD + a) is None              # nobody known there
+    assert pm.uniform_against("A", "walkway", -0.05, WORLD) is None                   # no album
+    assert pm.uniform_against("A", "walkway", -0.05, WORLD + a[:4]) is None           # 4 album days
+    only_one = [d for d in WORLD if d[0] != "driver two"]
+    assert pm.uniform_against("A", "walkway", -0.05, only_one + a) is None            # one other wearer
+
+
+def test_uniform_bar_never_cuts_what_is_normal_for_the_person_and_own_days_never_tighten_it() -> None:
+    # 20 own days down to -0.040, half of them low: -0.035 is normal for them, though not for the other drivers.
+    own = _days("a", [-0.040] * 9 + [0.01] * 11)
+    assert pm.uniform_against("A", "walkway", -0.035, WORLD + own) is None
+    assert pm.uniform_against("A", "walkway", -0.050, WORLD + own) == "no_uniform"
+    # The same days, too few of them to be trusted: the others' bar holds.
+    few = _days("a", [-0.040] * 4 + [0.01] * 6)
+    assert pm.uniform_against("A", "walkway", -0.035, WORLD + few) == "no_uniform"
+    # A very steady album does not make its own bar stricter than the others'.
+    steady = _days("a", [0.019] * 20)
+    assert pm.uniform_against("A", "walkway", 0.005, WORLD + steady) is None
+
+
+def _uniform_crop(cid: str, cluster: str, day: str, key: str, stream: str = "walkway") -> pm.Crop:
+    import json
+
+    from orion.vision import uniform_read as ur
+
+    v = pm.unit(json.loads(ur.TEXT_VECTORS_PATH.read_text())[key])
+    return pm.Crop(cid, cluster, day, {"body": v}, stream, ur.UNIFORM_MODEL_ID)
+
+
+def test_uniform_days_counts_a_group_once_a_day_and_leaves_out_things() -> None:
+    album = {"A": {1: [_uniform_crop("1", "g", "2026-12-01", "uniform"), _uniform_crop("2", "g", "2026-12-01", "uniform"),
+                       _uniform_crop("3", "g", "2026-12-02", "uniform")],
+                   -1: [_uniform_crop("4", "h", "2026-12-03", "street_clothes")]},
+             "Yard Skeleton": {1: [_uniform_crop("5", "s", "2026-12-01", "uniform")]}}
+    got = pm.uniform_days(album, frozenset({"yard skeleton"}))
+    assert [d[:3] for d in got] == [("a", "walkway", "2026-12-01"), ("a", "walkway", "2026-12-02")]
+    assert all(d[3] > 0 for d in got)
+
+
+def _on_walkway(clusters: dict) -> dict:
+    return {k: [_dc.replace(c, stream="walkway") for c in cs] for k, cs in clusters.items()}
+
+
+def test_uniform_veto_drops_the_question_and_never_asks_about_the_next_person() -> None:
+    album, bars, cl = _two_people()
+    cl = _on_walkway(cl)
+    (off,) = pm.attribute(cl, album, bars, {}, CFG)
+    assert (off["person_label"], off["band"]) == ("A", "unsure")
+    trace: dict = {}
+    assert pm.attribute(cl, album, bars, {}, CFG, uniforms=({"x": -0.06}, WORLD + _days("a", _UP)),
+                        uniform_trace=trace) == []
+    assert trace == {"x": ("A", "no_uniform")}
+    # Only B, who is not the guess, would be ruled out: nothing changes.
+    assert pm.attribute(cl, album, bars, {}, CFG, uniforms=({"x": -0.06}, WORLD + _days("b", _UP))) == [off]
+    # Nothing to read on this group: nothing changes.
+    assert pm.attribute(cl, album, bars, {}, CFG, uniforms=({}, WORLD + _days("a", _UP))) == [off]
+
+
+def test_uniform_veto_turns_an_accept_into_unsure_with_the_same_name() -> None:
+    album, bars, cl = _two_people()
+    cl, bars = _on_walkway(cl), dict(bars)
+    bars[("A", "body")] = pm.Bar("A", "body", 0.0, None, 19, 19)
+    (on,) = pm.attribute(cl, album, bars, {}, CFG, uniforms=({"x": -0.06}, WORLD + _days("a", _UP)))
+    assert (on["person_label"], on["band"], on["uniform_veto"]) == ("A", "unsure", "no_uniform")
+
+
+def test_uniform_veto_is_off_on_a_camera_with_a_prior() -> None:
+    album, bars, office = _office_world()
+    base = pm.attribute(office, album, bars, {}, CFG, priors=PRIORS)
+    cid, stream = next(iter(office)), pm.cluster_stream(next(iter(office.values())))
+    world = [(n, stream, d, v) for n, _s, d, v in WORLD]
+    everyone = [(p.casefold(), stream, d, v) for p in album for _n, _s, d, v in _days("x", _UP)]
+    name = base[0]["person_label"]
+    assert pm.uniform_against(name, stream, -0.06, world + everyone) == "no_uniform"   # it would speak
+    assert pm.attribute(office, album, bars, {}, CFG, priors=PRIORS,
+                        uniforms=({cid: -0.06}, world + everyone)) == base
+
+
+def test_settings_ship_the_uniform_veto_on() -> None:
+    from app.settings import Settings
+    from app.vision_individuals_loop import person_model_config
+
+    assert person_model_config(Settings()).uniform_veto_enabled is True
+    assert person_model_config(Settings(VISION_PERSON_UNIFORM_VETO_ENABLED=False)).uniform_veto_enabled is False
+    assert "\nVISION_PERSON_UNIFORM_VETO_ENABLED=true\n" in (SERVICE / ".env_example").read_text()
 
 
 @needs_pg

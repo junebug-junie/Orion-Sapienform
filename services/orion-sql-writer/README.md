@@ -716,7 +716,20 @@ so the existing "Is this Juniper?" asks ask the right name, and the office line 
    raises a band. A walk past crossing a minute boundary counts as two passages. Exempt on a camera with a prior. Nothing
    new is stored; log `person_clue_veto individual_id=.. names=name:llr`, cycle
    stats `person_clue_vetoes`, `person_clue_veto_dropped`. Replay against
-   Juniper's "Is this X?" answers: `evals/run_clue_veto_replay_eval.py`.
+   Juniper's "Is this X?" answers: `evals/run_clue_veto_replay_eval.py`
+   (2026-12-24: it drops 0 of 404, so it does nothing today).
+   **Uniform veto** (`VISION_PERSON_UNIFORM_VETO_ENABLED`, on; 2026-12-24, same design page,
+   "Uniform or street clothes"). Each stored SigLIP body vector is compared with "a person wearing a
+   work uniform" and "a person wearing casual clothes" (`orion/vision/uniform_read.py`; no model is
+   loaded). Who wears a uniform is learned: the median of a person's own album days, 5 or more. The
+   guess is chosen as before. Then, for a uniform wearer, a group that reads less like a uniform than
+   95% of the other wearers' days on that camera is evidence against (`no_uniform`). For everybody else, a
+   group that reads more like one than 99% of the others' days is (`in_uniform`). An `unsure` guess is
+   dropped and an `accept` becomes `unsure`. It never names anyone, and cannot tell one uniform from
+   another. Silent with fewer than 2 other people of the same kind or 20 of their days on that camera,
+   and on a camera with a prior. The person's own days can only loosen the bar. Nothing new is stored: log
+   `person_uniform_veto individual_id=.. name=.. why=..`, cycle stats `person_uniform_vetoes`,
+   `person_uniform_veto_dropped`, `person_uniform_veto_error`. Replay: `evals/run_uniform_veto_replay_eval.py`.
 
 4. Asks *"Is this <name>?"* (`source_kind=vision_person_confirm`,
    `source_ref=<individual_id>|<name>`) about the strongest unsure guesses of

@@ -133,6 +133,38 @@ For comparison the stroller clue is ~30:1 against a regular per sighting. So
 clothes and hair are NOT wired into guesses. Re-run the eval as albums grow or the
 season changes; a phrase needs a clear per-person lead before it is considered.
 
+### Uniform or street clothes (2026-12-24): works, shipped as a veto
+
+By 2026-12-24 there were 44 saved reasons. The most common clue nobody had measured was a work uniform:
+"wearing amazon delivery outfit", "this guy is in street clothes and not a uniform".
+
+Read the same way as the age band: each stored SigLIP body vector against "a work uniform" and against
+"street clothes". Unit: one album group on one day.
+
+- **It separates.** Uniform wearers against the other named people: AUC 0.97 on the walkway (190 against 621
+  group-days, 130 of the 190 one person), 0.82 at the doorbell (25 against 439). The clothing phrases above
+  never did that.
+- **It cannot tell one uniform from another.** So the wrong name in the nightly check, a delivery person taken for the
+  mail carrier, is not fixed by this.
+- **Who wears one is learned** from the median of each person's own album days. No list of names or jobs.
+- **Replay on her answered "Is this X?" cards** (`evals/run_uniform_veto_replay_eval.py`, 404 answers, 118 yes and
+  286 no): with every album day it drops 21, all "no". With only album days from before each card it drops 23, all
+  "no". No right guess was lost either way. That is about 1 in 13 of the wrong questions.
+- **The rule was changed twice after seeing replays,** so expect live to be somewhat worse. A rough script without
+  the final guards dropped 32 (31 "no", 1 "yes"). The first version of the shipped code asked for three other
+  uniform wearers. Only two exist besides the person asked about, so that half never spoke. Now two are enough, and what is normal in a
+  person's own album is never held against them.
+- **What it costs in the album:** held against the right person on 1 to 3% of days for people in street clothes, 2 of 34 for one
+  uniform wearer and 3 of 17 for another. The last has too few days on that camera for the guard.
+
+Also measured the same day, with today's albums:
+
+- The stroller and dog veto (patch 3) drops **0 of 404** and fails its own gate. In November it dropped 3 of 222. It does
+  nothing now.
+- Jacket, hair and shorts phrases still give no lead as a set.
+- The same outfit on the same day, between groups the live rule had not already joined: at 1 wrong link in 100 it finds
+  5% of the true ones. Weak. This leaves out the easy pairs, which were joined already.
+
 ### Patch 2 (original plan, SUPERSEDED 2026-11-25): a clue list per person, read from pictures
 
 Kept as history; nothing below was built. Superseded by the measurements above:

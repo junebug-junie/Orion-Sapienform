@@ -64,7 +64,6 @@ Run: python3 scripts/check_orion_readonly_blind_live.py [--line] [--full] [--col
 
 from __future__ import annotations
 
-import ast
 import base64
 import importlib.util
 import re
@@ -133,55 +132,58 @@ APPLY_NOTE = ("The turn-record arm hide is not in the line above. Issue #4958: d
               "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql. That file revokes the public tables.")
 PSQL = ["docker", "exec", "-u", "postgres", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney"]
 
-# Every column known to be blind, readable or not. scripts/apply_orion_readonly_grant.py refuses to open their tables.
-BLIND_COLUMNS_SQL = r"""
+
+
+def _registry():
+    """orion/blind_registry.py: the one list of experiments (issue #5248). By path: the host's python3 lacks pydantic."""
+    spec = importlib.util.spec_from_file_location("orion_blind_registry", ROOT / "orion" / "blind_registry.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+REGISTRY = _registry()
+
+
+def _blind_columns_sql() -> str:
+    pairs = " OR ".join(
+        f"(c.table_name = '{t}' AND c.column_name IN ({', '.join(repr(c) for c, on_views in sorted(cols.items()) if on_views)}))"
+        for t, cols in sorted(REGISTRY.closed_columns().items()) if any(cols.values()))
+    return f"""
 SELECT c.table_schema || '.' || c.table_name || '.' || c.column_name
   FROM (SELECT n.nspname::text AS table_schema, r.relname::text AS table_name, a.attname::text AS column_name
           FROM pg_attribute a JOIN pg_class r ON r.oid = a.attrelid JOIN pg_namespace n ON n.oid = r.relnamespace
          WHERE r.relkind IN ('r', 'p', 'v', 'm', 'f') AND a.attnum > 0 AND NOT a.attisdropped
            AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema') c
- WHERE (c.column_name IN ('arm', 'arm_propensities', 'value_arm_propensity', 'cycle_json')
-        OR (c.table_name = 'dream_hypothesis' AND c.column_name IN ('ref_a', 'ref_b'))
-        OR (c.table_name = 'dream_day' AND c.column_name = 'material')
-        OR (c.table_name = 'substrate_world_action_episodes' AND c.column_name = 'settlement_state')
-        OR (c.table_name = 'prediction_experiment' AND c.column_name = 'design'))
+ WHERE (c.column_name IN ({', '.join(repr(n) for n in REGISTRY.BLIND_ANYWHERE)}) OR {pairs})
 """
-def _assigned(path: str, name: str) -> ast.expr:
-    """The value a module gives a name. Read, not imported: these packages need pydantic, which the host's python3 lacks."""
-    for node in ast.parse((ROOT / path).read_text(encoding="utf-8")).body:
-        targets = [node.target] if isinstance(node, ast.AnnAssign) else node.targets if isinstance(node, ast.Assign) else []
-        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
-            return node.value
-    raise LookupError(f"{name} is not in {path}")
+
+
+# Every column known to be blind, readable or not. scripts/apply_orion_readonly_grant.py refuses to open their tables.
+BLIND_COLUMNS_SQL = _blind_columns_sql()
 
 
 def dossier_names() -> dict[str, set[str]]:
-    """BLIND_COLUMNS in orion/sky_trail/blind.py, table -> names. 'payload_json.arm' is a key inside payload_json."""
-    dream = set(ast.literal_eval(_assigned("orion/dream/introspect_sql.py", "BLIND_FORBIDDEN_COLUMNS")))
-    out: dict[str, set[str]] = {}
-    value = _assigned("orion/sky_trail/blind.py", "BLIND_COLUMNS")
-    for key, call in zip(value.keys, value.values):
-        given = call.args[0]
-        cols = dream if isinstance(given, ast.Name) and given.id == "DREAM_BLIND" else ast.literal_eval(given)
-        out[key.value] = set(cols)
-    return out
+    """Table -> names a dossier must not print. 'payload_json.arm' is a key inside payload_json."""
+    return REGISTRY.hidden_names()
 
 
 def dossier_blind() -> dict[str, set[str]]:
-    """The same, as columns: payload_json for payload_json.arm."""
-    return {t: {c.split(".")[0] for c in cols} for t, cols in dossier_names().items()}
+    """Table -> columns that hold an arm, those a view shows in part included: payload_json for payload_json.arm."""
+    return {t: set(cols) for t, cols in REGISTRY.closed_columns().items()}
 
 
 # A dossier name a view shows today, waiting on a decision. Counted as known_open on the line, not failed: a check
 # that is always red hides the next leak.
-KNOWN_OPEN = {"orion_scope.substrate_action_outcomes.frame_dispatch_count": "issue #4039"}
+KNOWN_OPEN: dict[str, str] = {}
 
 
 def dossier_sql() -> str:
-    """Columns only the dossier's list names, where orion_readonly can select them. On public tables every name counts.
-    On an orion_scope view of the same name a key inside JSON does not: the view strips it, and the sweep reads it."""
-    listed = ", ".join(f"('{t}', '{c.split('.')[0]}', {'false' if '.' in c else 'true'})"
-                       for t, cols in sorted(dossier_names().items()) for c in sorted(cols))
+    """The listed columns orion_readonly can select. On public tables every one counts. On an orion_scope view of the same
+    name, a column the view may show in part does not: the sweep and the window checks read those."""
+    listed = ", ".join(f"('{t}', '{c}', {'true' if on_views else 'false'})"
+                       for t, cols in sorted(REGISTRY.closed_columns().items()) for c, on_views in sorted(cols.items()))
     return f"""
 SELECT n.nspname || '.' || k.relname || '.' || a.attname
   FROM (VALUES {listed}) AS v(t, c, whole)
@@ -190,6 +192,27 @@ SELECT n.nspname || '.' || k.relname || '.' || a.attname
   JOIN pg_attribute a ON a.attrelid = k.oid AND a.attname = v.c AND a.attnum > 0 AND NOT a.attisdropped
  WHERE has_column_privilege('orion_readonly', k.oid, a.attnum, 'SELECT')
 """
+
+
+# The columns of each table orion_readonly can select whole (issue #5869). Such a grant also covers columns added later, so a
+# live column that is not in this file is one nobody has looked at. One line per table: "table: column column ...".
+OPEN_COLUMNS_FILE = ROOT / "config" / "orion_readonly_open_columns.txt"
+OPEN_COLUMNS_SQL = """
+SELECT c.relname || '.' || a.attname  -- #open_whole
+  FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+ WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'f', 'm')
+   AND has_table_privilege('orion_readonly', c.oid, 'SELECT')
+ ORDER BY 1
+"""
+
+
+def open_columns_on_file() -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for line in OPEN_COLUMNS_FILE.read_text(encoding="utf-8").splitlines():
+        table, colon, columns = line.partition(":")
+        if colon and not line.startswith("#"):
+            out[table.strip()] = set(columns.split())
+    return out
 
 
 ARM_COLUMNS_SQL = BLIND_COLUMNS_SQL + r"""
@@ -649,7 +672,7 @@ KEY_RE_STORED_JSON = (r'(?<!\\)"(?:(?:\s|\\[nrtf])*[{\[](?:[^"\\]|\\.)*\\")?((?:
                       r'\s*(\\*"[^"\\]*\\*"|.)')
 # Problems that mean a label was readable, or that the check cannot say. The rest are about grants.
 LABEL_KINDS = frozenset({"arm_column", "arm_key", "table_reopened", "view_unstripped", "fallback_text", "fallback_view",
-                         "blind_mark", "unswept"})
+                         "blind_mark", "unswept", "new_column"})
 SECTION_TIMEOUT_S = 25
 HEAVY_TIMEOUT_S = 75
 FULL_SECTION_TIMEOUT_S = 7200
@@ -918,6 +941,10 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
         stats.update(columns=len(cols), rows=rows_read, detail=detail, hidden=hidden, uncovered=uncovered,
                      retried=retried, assessed=assessed, known_open=[c for c in blind if c in KNOWN_OPEN])
     out += [("arm_key", f"orion_readonly can read an arm key: {f}") for f in found]
+    looked_at = open_columns_on_file()
+    out += [("new_column", f"orion_readonly can read public.{c} and nobody has said it is not blind. "
+                           f"Add it to {OPEN_COLUMNS_FILE.relative_to(ROOT)}, or close the table")
+            for c in read(OPEN_COLUMNS_SQL) if c.split(".", 1)[1] not in looked_at.get(c.split(".", 1)[0], ())]
     if read(DEFAULT_ACL_SQL) != ["0"]:
         out.append(("default_grant", "a default privilege grants every new public table to orion_readonly"))
     readable = set(read(READABLE_SQL))

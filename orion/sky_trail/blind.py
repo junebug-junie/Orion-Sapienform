@@ -5,8 +5,8 @@ pasted into chat. Applied to ``row`` and ``facts`` on every hop, the generic one
 hid something lists it in ``gaps``, so the omission is visible.
 
 * substrate_action_outcomes: ``arm`` (a randomized holdback), and ``frame_dispatch_count``, which recovers the
-  arm (0 on all 17 holdback rows, 1 on all 14 dispatched self_regulate rows). Until #4039 is decided.
-* dream_hypothesis / dream_cycle: the dream experiment's own list, ``orion.dream.introspect_sql.BLIND_FORBIDDEN_COLUMNS``
+  arm (0 on every held-back row). Juniper, 2026-12-02: Orion stays blind to it (issue #4039).
+* dream_hypothesis / dream_cycle: the dream experiment's own columns, ``orion.blind_registry.DREAM_COLUMNS``
   (``arm``, ``ref_a``, ``ref_b``, ``cycle_json``; cycle_json holds the arm of every replay pair). A hypothesis not yet
   offered to Orion is hidden whole (``row_hidden``): curiosity shows each one once, arm hidden, and only then.
   orion_readonly cannot read these tables (2026-12-02, #4085).
@@ -22,22 +22,10 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Optional
 
-from orion.dream.introspect_sql import BLIND_FORBIDDEN_COLUMNS as DREAM_BLIND
+from orion.blind_registry import hidden_names
 
-BLIND_COLUMNS: dict[str, frozenset[str]] = {
-    "substrate_action_outcomes": frozenset({"arm", "frame_dispatch_count"}),
-    "dream_hypothesis": frozenset(DREAM_BLIND),
-    "dream_cycle": frozenset(DREAM_BLIND),
-    "temporal_self_event": frozenset({"payload_json.arm"}),
-    "personality_evidence": frozenset({"meta.arm"}),
-    "attention_loop_outcome": frozenset({"features_at_close.arm"}),
-    "dream_day": frozenset({"material"}),
-    "personality_choice": frozenset({"situation", "chosen_market_rank"}),
-    "prediction_intervention": frozenset({"arm"}),
-    "attention_win_offer": frozenset({"arm", "counted", "why_not", "proof", "offered_at", "last_bid_at", "market_outcome",
-                                      "market_reason"}),  # the last four are empty for a held-back win
-    "substrate_world_action_episodes": frozenset({"arm", "settlement_state"}),
-}
+#: From the one list of experiments (issue #5248). Do not add a name here: add it there.
+BLIND_COLUMNS: dict[str, frozenset[str]] = {t: frozenset(names) for t, names in hidden_names().items()}
 HIDDEN_GAP = "hidden: experiment blind ({cols} on {table})"
 
 

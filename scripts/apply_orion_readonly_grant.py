@@ -270,9 +270,9 @@ def sealed_sql(whole_before: list[int]) -> str:
     """One text, or NULL: the listed blind columns orion_readonly can select under their own name, and each table the
     file opened whole. A whole-table grant also opens every column added later, which nobody has looked at."""
     gate = _live_check()
-    known = ", ".join(f"'{c}'" for c in gate.KNOWN_OPEN)      # readable before this file, waiting on a decision
+    known = ", ".join(f"'{c}'" for c in gate.KNOWN_OPEN)      # readable before this file, waiting on a decision; may be none
     return f"""SELECT string_agg(DISTINCT col, ', ') FROM (
-  SELECT col FROM ({gate.ARM_COLUMNS_SQL}) AS arms(col) WHERE col NOT IN ({known})
+  SELECT col FROM ({gate.ARM_COLUMNS_SQL}) AS arms(col) WHERE col <> ALL (ARRAY[{known}]::text[])
   UNION SELECT w.rel || ' as a whole table (name the columns instead)' FROM ({_WHOLE_SQL}) w
    WHERE w.oid <> ALL (ARRAY[{", ".join(map(str, whole_before))}]::oid[])) AS found(col)"""
 

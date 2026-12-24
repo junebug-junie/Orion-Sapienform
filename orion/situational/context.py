@@ -1787,6 +1787,8 @@ async def _resolve_presence_and_identity_ask(
             diagnostics.provider_status["perception_who_row"] = visit.ref
             if visit.reading:   # and how near a tie it was: the row itself is rewritten a minute later
                 diagnostics.provider_status["perception_who_face"] = visit.reading
+            if visit.face_fit:
+                diagnostics.provider_status["perception_face_fit"] = visit.face_fit
         elif visits is None:
             who = "unread"
         elif float(presence.get("since_sec") or 0.0) > VISIT_FRESH.total_seconds():
@@ -1832,7 +1834,10 @@ async def _resolve_presence_and_identity_ask(
         # atomic call (review finding, 2026-08-26: a separate check-then-set
         # let two concurrent cortex-exec replicas both read "not in cooldown"
         # and both ask).
-        if await try_claim_identity_ask(key_scope, reason=reason, ttl_seconds=ttl):
+        # A near-tie can flip between the two per-camera reasons from one turn to the next, and each has its own
+        # slot. It always takes the unmatched-face one, or the same "is that you?" could come twice in one pause.
+        slot = "unmatched_face" if someone_present and visit is not None and visit.near_tie else reason
+        if await try_claim_identity_ask(key_scope, reason=slot, ttl_seconds=ttl):
             identity_ask = reason
 
     # Kept with the turn (cockpit_turn_sighting), so which reason drove an ask can be counted afterwards.
@@ -2746,7 +2751,9 @@ def _build_prompt_fragment(brief: SituationBriefV1, max_chars: int) -> Situation
             # The Room line says "Juniper (from the face)". The two texts below would deny that same line.
             ask_caution = (
                 "The face in view fits Juniper's pictures, but it does not settle who is there: somebody else you know "
-                "may fit nearly as well, the look may be a few minutes old, or more than one person is there. If it "
+                "may fit nearly as well, the look may be a few minutes old, or more than one person is there. "
+                + ("The separate live face check did not recognize the person as Juniper. " if ask == "unmatched_face" else "")
+                + "If it "
                 "feels natural in this turn, ask ONE brief, warm clarifying question -- e.g. \"I think that's you, "
                 "Juniper -- is it?\" This has not been asked recently, so it is safe to ask now; do not repeat it "
                 "again this conversation once asked."

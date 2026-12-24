@@ -88,9 +88,24 @@ def test_a_camera_has_a_daily_share(tmp_path, monkeypatch) -> None:
     for i in range(4):
         assert _run(store, where=where, shade=i * 50, left=200.0 * i)[0]["thumb_ref"]        # the small copy goes on
     assert len(_full(tmp_path)) == 2
+    slot = ThumbRateLimiter(1000.0, clock=lambda: now[0])       # and through the slot: a wobbling box cannot flood the small ones
+    got = [_run(store, where=where, limiter=slot, shade=90 + i, left=100.0 * i)[0]["thumb_ref"] for i in range(5)]
+    assert [bool(r) for r in got] == [True, False, False, False, False]
     now[0] = 86400.0
     _run(store, where=where, shade=240, left=850.0)
     assert len(_full(tmp_path)) == 3
+
+
+def test_each_full_size_picture_leaves_one_log_line_and_a_failed_one_none(tmp_path, monkeypatch) -> None:
+    lines, where = [], Whereabouts()
+    monkeypatch.setattr(ce.logger, "info", lines.append)
+
+    def boom(_crop, _ref):
+        raise OSError("disk full")
+
+    for full_fn, left in ((None, 0.0), (boom, 200.0), (None, 400.0)):
+        _run(ThumbStore(tmp_path), full_fn=full_fn, where=where, left=left, shade=int(left / 4))
+    assert [ln.split(" of at most")[0] for ln in lines] == [f"[CROP] walkway: full-size person crop {n}" for n in (1, 2)]
 
 
 def test_other_cameras_keep_only_the_small_copy(tmp_path) -> None:

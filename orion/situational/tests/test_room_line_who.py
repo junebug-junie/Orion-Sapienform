@@ -20,7 +20,8 @@ CAPTION = "The person in the image is wearing glasses and a jacket."
 
 
 def visit(words="Juniper (from the face)", basis="face", several=False, held=False, near_tie=False):
-    return {"carbon": RoomVisit("carbon", None, words, basis, several, held, "carbon-1@2026-12-23T19:00:00+00:00", near_tie)}
+    return {"carbon": RoomVisit("carbon", None, words, basis, several, held, "carbon-1@2026-12-23T19:00:00+00:00",
+                                ("near_tie" if near_tie else "clear") if basis == "face" else "")}
 
 
 @pytest.fixture
@@ -85,21 +86,23 @@ def test_a_held_face_is_said_but_does_not_silence_an_unmatched_face_now(room):
 
 
 def test_a_near_tie_is_said_but_never_silences_the_question(room):
-    for uncertain, reason in ((True, "unmatched_face"), (False, "identity_unread")):
+    for uncertain in (True, False):          # one slot for both, or a flip between them asks twice in one pause
         line, text, asked = room(visits=visit(near_tie=True), uncertain=uncertain)
-        assert "In view now: Juniper (from the face)." in line and asked == [reason]
+        assert "In view now: Juniper (from the face)." in line and asked == ["unmatched_face"]
+        assert ("live face check did not recognize" in text) is uncertain
         assert "does not settle who is there" in text            # and never "no confirmed identity read" beside that line
         assert "you have no confirmed" not in text and "not a name match" not in text
     assert "not a name match" in room(visits=visit("Juniper (probably)", "prior"))[1]
 
 
 def test_the_turn_keeps_which_reason_asked(room, monkeypatch):
-    kept = []
+    kept, fits = [], []
     real = situation_mod._resolve_presence_and_identity_ask
 
     async def spy(cfg, diagnostics, **kw):
         out = await real(cfg, diagnostics, **kw)
         kept.append(diagnostics.provider_status["perception_identity_ask"])
+        fits.append(diagnostics.provider_status.get("perception_face_fit"))
         return out
 
     monkeypatch.setattr(situation_mod, "_resolve_presence_and_identity_ask", spy)
@@ -112,7 +115,9 @@ def test_the_turn_keeps_which_reason_asked(room, monkeypatch):
 
     monkeypatch.setattr(situation_mod, "try_claim_identity_ask", cooling)
     room(visits=visit(near_tie=True))
-    assert kept == ["none", "unmatched_face:asked", "identity_unread:asked", "unmatched_face:held_back"]
+    room(visits=visit("Juniper (probably)", "prior"))
+    assert kept == ["none", "unmatched_face:asked", "identity_unread:asked", "unmatched_face:held_back", "unmatched_face:held_back"]
+    assert fits == ["clear", "near_tie", "near_tie", "near_tie", None]
 
 
 def test_after_they_left_nobody_is_said_to_be_the_one_who_left(room):

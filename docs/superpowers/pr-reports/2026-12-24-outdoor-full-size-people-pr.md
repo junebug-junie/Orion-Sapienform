@@ -89,10 +89,10 @@ Before: one 160-pixel picture per camera and label every 10 seconds, only on the
 
 ```text
 pytest orion/vision/tests/test_room_visit.py orion/situational/tests services/orion-cortex-exec/tests/test_situation_perception_context.py
-  422 passed, 19 skipped, 1 failed: test_age_boundary_is_inclusive_of_the_threshold. The test takes its clock when the file is
-  loaded, so it fails whenever the run takes a second to reach it. Shown on origin/main: a 2-second wait before the tests fails it there too.
+  424 passed, 19 skipped. test_age_boundary_is_inclusive_of_the_threshold failed on main whenever a run took a second to reach it,
+  because it took its clock when the file was loaded. It now takes it at the read.
 orion-vision-host tests, inside its own image, without network
-  453 passed, 1 skipped, 6 failed. The same 6 fail on origin/main in the same image (one needs huggingface.co, five are in
+  450 passed, 5 skipped, 6 failed. The same 6 fail on origin/main in the same image (one needs huggingface.co, five are in
   test_run_identity_face.py).
 pytest tests/test_adaface_is_silent.py services/orion-sql-writer/tests -k "face or adaface or visit"
   134 passed, 31 skipped
@@ -130,7 +130,22 @@ docker compose config renders VISION_FULL_CROP_STREAMS. No image was built, noth
   - Fix: counted, also at one fixed bar, and run again. The gate is not fully met, and the design says so.
 - Finding: some texts were out of date.
   - Fix: docstring, `.env_example`, README and design.
-- Not fixed, accepted: a visit's picture is now more often the last one. And if the message about a picture is lost, its files stay with no row, as the small ones already do.
+- Finding (Orion, round 2): after a deploy nobody could count near-ties, and a missing number looked like one.
+  - Fix: each turn stores `perception_face_fit`: clear, near_tie or unmeasured. The design has a query that counts asks per sitting.
+  - Evidence: `test_the_turn_keeps_which_reason_asked`, `test_a_face_that_barely_leads_is_a_near_tie`
+- Finding (from Orion's round 2): a near-tie could flip between two reasons, each with its own 20-minute pause, and so ask twice in one.
+  - Fix: a near-tie always uses the same pause.
+  - Evidence: `test_a_near_tie_is_said_but_never_silences_the_question`
+- Finding (Orion, round 2): the daily cap did not hold back small pictures of a person whose box wobbles.
+  - Fix: after the cap, small pictures go through the 10-second limit again. Only pictures really written count.
+  - Evidence: `test_a_camera_has_a_daily_share`
+- Finding (Orion, round 2): a day with no writes looked the same as a quiet day.
+  - Fix: one log line per full-size picture, with the count so far.
+  - Evidence: `test_each_full_size_picture_leaves_one_log_line_and_a_failed_one_none`
+- Finding (Orion, round 2): when the live face check did not recognize her, Orion was told only that the face fits.
+  - Fix: the text says both.
+  - Evidence: `test_a_near_tie_is_said_but_never_silences_the_question`
+- Not fixed, accepted: the daily count starts again after a restart. There is no button to delete everything from one stretch of time. A visit's picture is now more often the last one. And if the message about a picture is lost, its files stay with no row, as the small ones already do.
 
 ## Restart required
 
@@ -145,7 +160,7 @@ By the rebuild plan: orion-vision-host, orion-cortex-exec, orion-sql-writer, ori
 ## Risks / concerns
 
 - Severity: low
-- Concern: more files on disk. About 40 full-size pictures a day per camera at the traffic of the last 14 days. The cap allows about 300 MB a day.
+- Concern: more files on disk. About 40 full-size pictures a day per camera at the traffic of the last 14 days, 125 on the busiest day. The cap allows about 300 MB a day.
 - Mitigation: the still-person rule, the cap, and `VISION_FULL_CROP_STREAMS=` turns it off.
 - Severity: medium
 - Concern: full-size pictures of visitors and children are kept until Juniper deletes them.

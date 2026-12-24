@@ -96,7 +96,12 @@ As in the method page, plus:
    reference leads to the big one. Deleting or pruning the small one removes both.
    - **Somebody who stays put** (box overlap 0.8 or more) gets one picture per 10 seconds, as before, and full size only for the first 5
      minutes. A Halloween skeleton once read as a person all night. Without this rule it would have filled the disk.
-   - **A cap:** 5,000 full-size pictures per camera and day, with one warning in the log.
+   - **A box wobbles.** Replayed over every stored outdoor person box (20,738 looks since 2026-10-15): of two looks in a row that
+     overlap at least by half, 36% at the doorbell and 23% at the walkway overlap less than 0.8. So somebody standing often counts as
+     moved. A looser rule (0.6) saves little: 2,614 instead of 3,255 full-size pictures on the worst day (2026-10-15, 4,778 looks).
+   - **A cap:** 5,000 full-size pictures per camera and day, with one warning in the log. After it, small pictures go through the
+     10-second limit again. The count is in memory, so a restart starts it again.
+   - **One log line per full-size picture,** with the count so far. Orion can read it through the Docker door.
 2. **A clear lead before a face may silence the question.** The words stay. A face takes away the question "is that you?" only when
    Juniper's face leads the next person by 0.05 or more, and leads in the newest 2 to 5 minutes too. A name Juniper gave, an album match
    and the live face check work as before. Replay of the whole rule over 13 laptop visits (823 minutes, 2026-12-24 12:05Z):
@@ -104,7 +109,10 @@ As in the method page, plus:
    minute and the 20-minute pause between asks, that is 41 asks, against 31 today. **On real chat turns the effect is larger:** of the 17
    that night whose face said Juniper, 4 stay silent. The other 13 may ask, and the 20-minute pause lets about 4 of them through in 70
    minutes. That was a night with a second labelled person there.
-   When Orion does ask, the text says the face fits Juniper but does not settle it, so it no longer denies the Room line.
+   A near-tie always uses one pause per camera, whichever reason it falls under. Each turn stores `perception_face_fit`: `clear`,
+   `near_tie`, or `unmeasured` when a number is missing.
+   When Orion does ask, the text says the face fits Juniper but does not settle it, so it no longer denies the Room line. When the live face
+   check did not recognize her, the text says that too.
 3. **The trial script** for enlarging small faces.
 
 ## The next pull requests
@@ -153,7 +161,8 @@ Nothing here. Cameras seeing people is always-on perception. When Orion asks som
 
 Full-size pictures of people passing the house, visitors and children too, stay on athena beside the small ones, under the same
 rules: kept until Juniper deletes them, or for `VISION_CROP_THUMB_RETENTION_DAYS`. No zone that forbids pictures gets one. The Hub does
-not serve them. In the last 14 days that would have been about 40 pictures a day per camera. A busy day is more, up to the cap.
+not serve them. In the last 14 days that would have been about 40 pictures a day per camera, counting every look and
+not only the ones that got a small picture. The busiest of those days had 125. A figure that stands there all day can bring thousands.
 
 One gap, as with the small pictures today: if the message about a picture is lost, its files stay and no row leads to them, so the
 Hub cannot delete them.
@@ -167,7 +176,8 @@ Hub cannot delete them.
 ## Acceptance checks
 
 - After the deploy, a person passes the walkway or doorbell. `<thumb dir>/full` holds a file with the name of that row's `thumb_ref`, and
-  its size equals the row's box.
+  its size equals the row's box. Anybody who can read the container's log sees the line `[CROP] walkway: full-size person crop N`.
+  Person rows in `vision_crop_observation` for that camera and no such line means the writing is broken, not that the day was quiet.
 - Juniper deletes one outdoor picture in the Hub, and both files are gone.
 - **The question, counted.** Fixed before the deploy. Window: from the deploy until 30 chat turns with a face reading on at least 3
   different days, or 14 days, whichever is first. Each turn now stores `perception_identity_ask` (reason, and asked or held back) beside
@@ -183,7 +193,18 @@ Hub cannot delete them.
   ```
 
   Good: no turn is `none` with a lead under 0.05, unless the live face check had confirmed Juniper. Too much: more than 2 asks in one
-  sitting with Juniper alone there. Then the pause for this case gets longer.
+  sitting with Juniper alone there. Then the pause for this case gets longer. A sitting is one visit row. The coding session that
+  follows this design runs both queries at the end of the window. Nothing alarms by itself:
+
+  ```sql
+  SELECT sitting, face_fit, count(DISTINCT correlation_id) AS asked FROM (
+    SELECT correlation_id,
+           (regexp_match(raw::text || summary::text, 'perception_who_row[\\": ]+([A-Za-z0-9_-]+)@'))[1] AS sitting,
+           (regexp_match(raw::text || summary::text, 'perception_face_fit[\\": ]+([a-z_]+)'))[1] AS face_fit,
+           (regexp_match(raw::text || summary::text, 'perception_identity_ask[\\": ]+([a-z_:]+)'))[1] AS ask
+    FROM cockpit_turn_sighting WHERE created_at >= :deployed_at) t
+  WHERE ask LIKE '%:asked' AND sitting IS NOT NULL GROUP BY 1, 2 ORDER BY 3 DESC;
+  ```
 
 ## Recommended next patch
 

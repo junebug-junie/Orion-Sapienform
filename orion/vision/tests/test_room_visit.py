@@ -61,15 +61,17 @@ def test_a_visit_carries_how_near_a_tie_the_face_was():
     assert current_visits([row()], NOW)["carbon"].reading == ""
 
 
-@pytest.mark.parametrize("lead, newest, near", [
-    (0.005, 0.1, True), (0.048, 0.1, True), (0.05, 0.1, False), (0.2, 0.01, False), (None, 0.1, True),
-    (0.08, -0.06, True), (0.08, 0.0, True), (0.08, None, True)])       # the newest faces fit somebody else better
-def test_a_face_that_barely_leads_is_a_near_tie(lead, newest, near):
+@pytest.mark.parametrize("lead, newest, fit", [
+    (0.005, 0.1, "near_tie"), (0.048, 0.1, "near_tie"), (0.05, 0.1, "clear"), (0.2, 0.01, "clear"), (None, 0.1, "unmeasured"),
+    (0.08, -0.06, "near_tie"), (0.08, 0.0, "near_tie"), (0.08, None, "unmeasured")])       # the newest faces fit somebody else better
+def test_a_face_that_barely_leads_is_a_near_tie(lead, newest, fit):
     w = who(("Juniper", "face"))
     w["now"]["face"] = {"verdict": "fits", "score": 0.67, "lead": lead, "newest_lead": newest}
-    assert current_visits([row(w=w)], NOW)["carbon"].near_tie is near
+    got = current_visits([row(w=w)], NOW)["carbon"]
+    assert got.face_fit == fit and got.near_tie is (fit != "clear")
     w["now"]["people"][0]["basis"] = "named"          # a name Juniper gave does not lean on the face
-    assert current_visits([row(w=w)], NOW)["carbon"].near_tie is False
+    got = current_visits([row(w=w)], NOW)["carbon"]
+    assert got.near_tie is False and got.face_fit == ""
 
 
 def test_a_row_without_now_says_nothing():

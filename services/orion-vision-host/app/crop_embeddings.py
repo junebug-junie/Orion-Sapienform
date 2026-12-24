@@ -183,15 +183,22 @@ class Whereabouts:
             return 0.0
 
     def under_daily_cap(self, stream_id: str) -> bool:
-        """Counts one full-size picture. False, with one warning a day, once the camera had its share."""
+        """False once the camera had its share: no more full-size pictures, and small ones only through the slot."""
+        day = int(self._clock() // 86400)
+        with self._lock:
+            kept_day, n = self._kept.get(stream_id, (day, 0))
+        return kept_day != day or n < FULL_CROPS_PER_DAY
+
+    def count_full(self, stream_id: str) -> int:
+        """Counts one full-size picture that was written, and returns how many this day (24 hours from the start)."""
         day = int(self._clock() // 86400)
         with self._lock:
             kept_day, n = self._kept.get(stream_id, (day, 0))
             n = n + 1 if kept_day == day else 1
             self._kept[stream_id] = (day, n)
-        if n == FULL_CROPS_PER_DAY + 1:
-            logger.warning(f"[CROP] {stream_id}: {FULL_CROPS_PER_DAY} full-size person crops, no more for up to 24 hours")
-        return n <= FULL_CROPS_PER_DAY
+        if n == FULL_CROPS_PER_DAY:
+            logger.warning(f"[CROP] {stream_id}: {n} full-size person crops, no more for up to 24 hours")
+        return n
 
 
 def thumb_slot_key(stream_id: str, label: Any) -> str:
@@ -493,7 +500,8 @@ def attach_crop_embeddings(
         obj = objects[i]
         full = keep_full and _norm_label(obj.get("label")) == FULL_CROP_LABEL
         still = whereabouts.still_for(stream_id, obj["box_xyxy"]) if full and whereabouts is not None else 0.0
-        passing = full and still == 0.0      # new or moved: neither the tier nor the slot holds this picture back
+        room = whereabouts is None or whereabouts.under_daily_cap(stream_id)
+        passing = full and room and still == 0.0      # new or moved: neither the tier nor the slot holds it back
         obj["embedding"] = [float(x) for x in vecs[row].tolist()]
         obj["embedding_ref"] = _crop_ref(frame_key, obj["box_xyxy"], model_id, embed_profile)
         obj["embedding_model_id"] = body_model_id
@@ -509,10 +517,13 @@ def attach_crop_embeddings(
                 logger.warning(f"[CROP] thumbnail write failed: {exc}")
             if obj["thumb_ref"]:
                 stats["thumbs"] += 1
-                if full and still < STILL_FULL_SEC and (whereabouts is None or whereabouts.under_daily_cap(stream_id)):
+                if full and room and still < STILL_FULL_SEC:
                     try:
                         full_crop_fn(crops[row], obj["thumb_ref"])
                         stats["full_crops"] = stats.get("full_crops", 0) + 1
+                        if whereabouts is not None:   # one line each, about 40 a day: a quiet day and a dead writer differ
+                            logger.info(f"[CROP] {stream_id}: full-size person crop {whereabouts.count_full(stream_id)} "
+                                        f"of at most {FULL_CROPS_PER_DAY}, {crops[row].width}x{crops[row].height}")
                     except Exception as exc:
                         logger.warning(f"[CROP] full-size crop write failed: {exc}")
 

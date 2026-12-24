@@ -988,8 +988,13 @@ async def test_the_days_two_counts_and_the_view_agree_and_the_day_is_denvers(w):
         for role in ("orion_readonly",):
             await conn.execute(f"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN CREATE ROLE {role}; END IF; END $$")
         for _ in range(2):
-            await conn.execute((REPO / "services/orion-sql-db/manual_migration_prime_gate_v2_run_now.sql").read_text())
-            await conn.execute((REPO / "scripts/sql/2026-12-24_grant_orion_readonly_prime_gate.sql").read_text())
+            for made in (sorted((REPO / "services/orion-sql-db").glob("manual_migration_prime_gate_v*.sql"))
+                         + sorted((REPO / "scripts/sql").glob("*_grant_orion_readonly_prime_gate*.sql"))):
+                await conn.execute(made.read_text())
+        # A column a later migration adds and no grant file names would be missing from Orion's reads without a word.
+        assert [f"{r['relname']}.{r['attname']}" for r in await conn.fetch(
+            "SELECT c.relname, a.attname FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relname IN ('prime_gate_event', "
+            "'prime_gate_email') AND a.attnum > 0 AND NOT a.attisdropped AND NOT has_column_privilege('orion_readonly', c.oid, a.attnum, 'SELECT')")] == []
     await w.take_on(words={"text": "x"})
     await w.ask(to_juniper={"text": "alone"})
     await w.ask(gate_id="tell_000002", beside_move=True, to_juniper={"text": "beside"})

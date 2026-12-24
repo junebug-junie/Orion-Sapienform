@@ -33,7 +33,18 @@ It opens no column that the old file would not have opened. Nothing is applied b
 ## Tests
 
 - The gate's tests on Postgres: 167 passed. `orion/prime/tests/test_prime_gate.py` passes.
-- The grant script's own checks accept the file against the live database (read only). Nothing was applied.
+- The grant script's own checks accept the file against the live database (read only, 2026-12-24 23:18Z). Nothing was applied:
+
+  ```text
+  statements accepted: 5
+  problems in the text: []
+  views: ['public.prime_gate_daily']
+  granted (True = whole relation): {'public.prime_gate_event': False, 'public.prime_gate_email': False, 'public.prime_gate_daily': True}
+  live kinds: {'public.prime_gate_email': 'r', 'public.prime_gate_event': 'r'}
+  live refusals: []
+  ```
+
+- New in the Postgres test: every column of the two tables, after every migration, is named by a grant file. A new one that is not fails CI.
 
 ## Schema, bus and settings
 
@@ -41,7 +52,7 @@ None.
 
 ## Risks
 
-- Severity: low. A column added to these tables later is hidden from Orion until this file names it.
+- Severity: low. A column added to these tables later is hidden from Orion until a grant file names it. The Postgres test now fails when that happens.
 
 ## To do after the merge
 

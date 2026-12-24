@@ -16,6 +16,9 @@
 -- time ran out; the refused move itself is in moves_refused. Both leave out a concern Orion had asked curiosity about, because its row
 -- would show whether the question was held back. GET /decisions on orion-mind counts those too.
 -- acts_started counts an act on the day it started.
+-- The view runs with its owner's rights (no security_invoker), so reading it needs only the grant on the view, and a column added to it is
+-- readable at once. The two tables are granted by column: a new column is not readable until a grant file names it. A test in
+-- services/orion-hub/tests/test_prime_gate_pg.py fails when a migration adds one that no grant file names.
 -- Idempotent.
 BEGIN;
 SET LOCAL lock_timeout = '10s';

@@ -11,7 +11,7 @@ EPIC: Orion's persistent presence and mesh cognition, issue #5159. That epic bui
 - PR #4028 designed the click on a sky light that explains it from stored rows. This design reuses that click to start a replay.
 - PR #4942 designed the Mind Atlas tabs and the stored path of one correlation id. Replay reads that path.
 - PR #5329 designed the mind as parts around Prime. The boxes here are those parts.
-- PR #? designed the Expecting loop, whose replay said no. It is the storyboard's example of a drill-in, shown as a proposal.
+- PR #5885, still a draft, designed the Expecting loop, whose replay said no. It is the storyboard's example of a drill-in, shown as a proposal.
 
 ## Related tickets
 

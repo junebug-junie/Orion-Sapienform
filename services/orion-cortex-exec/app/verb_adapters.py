@@ -1167,6 +1167,58 @@ class CommissionLookVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
                                error={"message": f"{result['status']}:{result['reason']}"}), []
 
 
+@verb("skills.integration.measure.v1")
+class IntegrationMeasureVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Starts one integration.measure run in orion-durable-runs through cortex-orch's durable front door, and returns its id. No model call.
+
+    The answer says the run is registered, or why not. It never says how the measurement went: that comes later."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.schemas.durable_run import DurableRunRequestV1
+        from orion.schemas.integration_measure import (
+            INTEGRATION_MEASURE_SKILL, INTEGRATION_MEASURE_WORKFLOW, IntegrationMeasureRunBriefV1, last_window_end, run_id_for,
+        )
+        from orion.schemas.resource_admission import ResourceRequirementV1
+
+        from .durable_kickoff import receipt_mismatch, submit_durable_run
+
+        def said(status: str, reason: str | None = None, **found: Any) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+            ok = status == "accepted"
+            (logger.info if ok else logger.warning)("integration_measure_verb status=%s run=%s reason=%s", status, found.get("run_id"), reason)
+            return _skill_result_output(skill_name=INTEGRATION_MEASURE_SKILL, result={"status": status, "reason": reason, **found},
+                                        ok=ok, status="success" if ok else status, error=None if ok else {"message": f"{status}:{reason}"}), []
+
+        args, latest = _skill_args(payload), last_window_end(datetime.now(timezone.utc))
+        if set(args) - {"window_end"}:
+            return said("refused", "bad_arguments: it takes window_end and nothing else")
+        try:
+            brief = IntegrationMeasureRunBriefV1(integration_measure=INTEGRATION_MEASURE_WORKFLOW, window_end=args.get("window_end") or latest)
+        except ValueError as exc:
+            return said("refused", f"bad_arguments: {str(exc)[:300]}")
+        found = {"run_id": run_id_for(brief.window_end), "window_end": brief.window_end.isoformat()}
+        if brief.window_end > latest:
+            return said("refused", "the window is not over, or its last rows are still arriving", **found)
+        bus = ctx.meta.get("bus")
+        if bus is None:
+            return said("unavailable", "missing_bus", **found)
+        # Everything but requested_at follows from the window, so the same window asked for twice is the same request to the run store.
+        # The front door requires a lane name (pr.review_brief sends the same one). The run asks the GPU pool for nothing.
+        request = DurableRunRequestV1(
+            run_id=found["run_id"], workflow=INTEGRATION_MEASURE_WORKFLOW, correlation_id=found["run_id"], brief=brief,
+            admission=ResourceRequirementV1(resource="llm.route.agent", preferred_lane="agent", priority="background"))
+        reply = await submit_durable_run(
+            bus=bus, source=_actions_source(ctx.meta.get("source")), request=request,
+            request_channel=orch_paths.CORTEX_ORCH_REQUEST_CHANNEL,
+            reply_channel=f"orion:cortex:result:integration-measure-kickoff:{found['run_id']}:{uuid4().hex[:8]}",
+            envelope_correlation_id=orch_paths._as_envelope_correlation_id(found["run_id"]),
+            session_id="integration-measure", user_message=INTEGRATION_MEASURE_WORKFLOW)
+        mismatch = receipt_mismatch(reply, request)
+        return said("unavailable", mismatch, **found) if mismatch is not None else said("accepted", **found)
+
+
 @verb("skills.biometrics.raw_recent.v1")
 class BiometricsRawRecentVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
     input_model = PlanExecutionRequest

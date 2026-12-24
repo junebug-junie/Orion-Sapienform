@@ -437,3 +437,20 @@ def test_run_reads_the_coordination_log_from_its_state_dir(tmp_path, monkeypatch
     out = snap.run(cursor_root=None, cursor_chats=None, root=tmp_path / "projects", state_dir=state, github=False, live={})
     assert out["sources"]["coordination_log"]["events"] == 1
     assert [b["id"] for b in out["bodies"] if b["kind"] == "tangent"] == ["tangent:t-aaaaaa"]
+
+
+def test_a_pr_link_that_claude_code_writes_again_is_not_a_touch(tmp_path):
+    def link(at):
+        return {"type": "pr-link", "prNumber": 5808, "prRepository": "junebug-junie/Orion-Sapienform", "timestamp": at}
+    path = tmp_path / "s1.jsonl"
+    rows = [link("2026-12-23T10:49:57.100Z"),
+            {"type": "assistant", "timestamp": "2026-12-23T10:50:02.000Z", "message": {"content": []}},
+            {"type": "system", "subtype": "compact_boundary", "timestamp": "2026-12-23T11:44:30.500Z"},
+            {"type": "assistant", "timestamp": "2026-12-23T11:44:30.600Z", "message": {"model": "<synthetic>", "content": []}},
+            {"type": "derived-from", "sessions": []}, link("2026-12-23T11:44:30.700Z"),
+            {"type": "mode"}, {"type": "atis-latch"}, link("2026-12-23T11:50:00.000Z")]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    rec = snap.parse_session_file(path)
+    assert rec.pr_touched == {"5808": "2026-12-23T10:49:57.100Z"}
+    assert rec.pr_link_hours == {"2026-12-23T10": [1, 0], "2026-12-23T11": [0, 2]}
+    assert rec.last_work_at == "2026-12-23T10:50:02.000Z" and rec.last_at == "2026-12-23T11:50:00.000Z"

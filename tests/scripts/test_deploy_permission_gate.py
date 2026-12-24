@@ -269,6 +269,20 @@ def test_with_the_reason_juniper_is_asked_and_never_auto_allowed(live, command):
     assert "Restarts Hub, chat is down about a minute." in reason
 
 
+def test_her_yes_passed_on_by_the_claude_prime_seat_still_asks_her(live):
+    """The value .agents/wiki/juniper.md asks for: the command id and her quoted words. It opens the question, no more."""
+    ask = """ORION_DEPLOY_ASK='command 3f9a1c0b7d: Juniper says: "yes, deploy orion-hub"'"""
+    decision, reason = _hook(live, f"{ask} docker restart orion-athena-hub")
+    assert decision == "ask" and 'Juniper says: "yes, deploy orion-hub"' in reason
+
+
+def test_the_dev_universe_installer_is_read_as_a_restart(live):
+    script = ROOT / "orion" / "dev_universe" / "systemd" / "install.sh"
+    decision, reason = _hook(live, str(script))
+    assert decision == "deny" and "orion-dev-universe-control.service" in reason
+    assert _hook(live, f"{script} --check") == (None, "")
+
+
 @pytest.mark.parametrize("command", [
     "ORION_DEPLOY_ASK=1 git pull",                       # says nothing
     'ORION_DEPLOY_ASK="please approve thisdeploy" git pull',     # three words answer nothing

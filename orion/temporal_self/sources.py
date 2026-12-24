@@ -1897,6 +1897,33 @@ def _census_count(value: object) -> int | None:
         return None
 
 
+# What the event's payload leaves out, to stay small: the row keeps them, and source_ref opens the row.
+_MEASURE_ROW_ONLY = {"passes", "left_out_kinds", "rows_by_part", "run_id"}
+
+
+def integration_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One integration_measure row (issue #3296): how linked Orion's organs were over 27 days, or why that could not be
+    measured. The label is the window, the size and what the test could detect; the whole fixed sentence is in the payload.
+    No magnitude (salience NULL) and no arc folds it: nothing may weigh or rank this number.
+
+    A row that breaks its own contract writes no event and says so in the log."""
+    from orion.schemas.integration_measure import IntegrationMeasureV1, measure_label
+
+    try:
+        found = IntegrationMeasureV1.model_validate({k: v for k, v in row.items() if k != "stored_at"})
+    except ValueError as exc:
+        _log.error("integration_measure_row_refused run=%s err=%s", row.get("run_id"), str(exc)[:400])
+        return None
+    stored = as_utc(row.get("stored_at"))
+    return _event(
+        kind="integration_measure", table="integration_measure", ref=found.run_id, at=found.finished_at, tz_name=tz_name,
+        verdict=found.outcome, label=measure_label(found, limit=LABEL_MAX),
+        payload={**found.model_dump(mode="json", exclude=_MEASURE_ROW_ONLY, exclude_none=True),
+                 # Where the shifted copies' own lowest cuts sit, before a size below zero counts as zero (Orion, PR #5844).
+                 **({"null_lowest_cut_raw": floor} if (floor := (found.passes.get(found.pass_name) or {}).get("null_lowest_cut_raw")) else {}),
+                 **({"available_at": stored.isoformat()} if stored else {})})
+
+
 def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One daily clock census (Layer A1, #4503).
 
@@ -2548,6 +2575,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "letter_chore": letter_chore,
     "camera_switch": camera_switch,
     "feeling_transition": feeling_transition,
+    "integration_measure": integration_measure,
 }
 
 
@@ -2564,12 +2592,13 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                    "replica_thought", "body_change_review", "rest_transition",
                                    "exploration_finding", "chore", "letter_chore", "feeling_transition",
-                                   "camera_switch"})
+                                   "camera_switch", "integration_measure"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
                                     "hub", "prediction_turn_self_bet", "orion_want_event",
-                                    "body_change_review_event", "rest_mode", "exploration_finding", "feeling"})
+                                    "body_change_review_event", "rest_mode", "exploration_finding", "feeling",
+                                    "integration_measure"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

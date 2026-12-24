@@ -440,7 +440,9 @@ def test_overlapping_resume_claim_starts_claude_once(tmp_path):
     )
     (bin_dir / "tmux").write_text('#!/bin/sh\necho "tmux $*" >> "$LOG"\nexit 0\n')
     (bin_dir / "claude").write_text('#!/bin/sh\nprintf "claude %s\\n" "$*" >> "$LOG"\nexit 0\n')
-    for tool in ("sed", "tmux", "claude"):
+    # The uutils mkdir of Ubuntu 26.04 can succeed in two processes at once, so it must not be the lock.
+    (bin_dir / "mkdir").write_text('#!/bin/sh\nexec /usr/bin/mkdir -p "$@"\n')
+    for tool in ("sed", "tmux", "claude", "mkdir"):
         (bin_dir / tool).chmod(0o755)
     env = {
         "PATH": f"{bin_dir}:/usr/bin:/bin",

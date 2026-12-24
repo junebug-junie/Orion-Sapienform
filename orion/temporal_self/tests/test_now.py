@@ -69,7 +69,7 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                        "replica_thought", "body_change_review", "rest_transition",
                                        "exploration_finding", "chore", "letter_chore", "feeling_transition",
-                                       "camera_switch"}
+                                       "camera_switch", "integration_measure"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -132,6 +132,14 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
                     "payload_json": {"stream_id": "carbon", "state": "off"}}
         if kind == "feeling_transition":
             return feeling_row
+        if kind == "integration_measure":  # a whole row: its adapter refuses a half-filled one
+            from datetime import date
+
+            from orion.schemas.integration_measure import window_bounds
+
+            start, end = window_bounds(date(2026, 12, 28))
+            return {"run_id": "integration-measure-20261228", "window_start": start, "window_end": end, "finished_at": end, "outcome": "could_not_measure", "sentence": "Could not measure: made up.",
+                    "why": "made up", "spec_revision": "r", "parts_hash": "h", "code_revision": "c"}
         return base
 
     tables = {S.ADAPTERS[k](_row(k)).source_table for k in S.EXPERIENCE_ONLY_KINDS}

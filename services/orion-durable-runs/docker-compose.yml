@@ -8,6 +8,7 @@ services:
       context: ../..
       dockerfile: services/orion-durable-runs/Dockerfile
     container_name: ${PROJECT}-durable-runs
+    init: true  # clears up the worker processes of an integration measure that was stopped
     restart: unless-stopped
     networks:
       - app-net
@@ -242,6 +243,11 @@ services:
       - DREAM_DAY_ROUTE=${DREAM_DAY_ROUTE:-memory_distill}
       - DREAM_DAY_TURN_TIMEOUT_SEC=${DREAM_DAY_TURN_TIMEOUT_SEC:-1200}
       - DREAM_DAY_GROUNDING_GATE_ENABLED=${DREAM_DAY_GROUNDING_GATE_ENABLED:-true}
+      - INTEGRATION_MEASURE_ENABLED=${INTEGRATION_MEASURE_ENABLED:-true}
+      - INTEGRATION_MEASURE_START_HOUR_UTC=${INTEGRATION_MEASURE_START_HOUR_UTC:-9}
+      - INTEGRATION_MEASURE_WORKERS=${INTEGRATION_MEASURE_WORKERS:-2}
+      - INTEGRATION_MEASURE_TIME_LIMIT_SEC=${INTEGRATION_MEASURE_TIME_LIMIT_SEC:-43200}
+      - INTEGRATION_MEASURE_FIRST_WINDOW_END=${INTEGRATION_MEASURE_FIRST_WINDOW_END:-2026-12-28}
       - ORION_CORE_PAGES_ENABLED=${ORION_CORE_PAGES_ENABLED:-true}
       - CORE_PAGE_FOLD_PAGES=${CORE_PAGE_FOLD_PAGES:-juniper,origin,lately}
       - CORE_PAGE_FOLD_ROUTE=${CORE_PAGE_FOLD_ROUTE:-memory_distill}

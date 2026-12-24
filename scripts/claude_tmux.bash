@@ -56,8 +56,9 @@ __orion_cc_write_without_resume() {
 
 # r writes ended/<name>.resume and closes that tmux server.
 # Whichever shell was blocked in `claude` or `claude-reopen` calls this when
-# tmux returns. Both can wake up. mkdir is the lock so only one shell resumes;
-# inside it, mv claims .resume and/or the txt row. Resume is requested when
+# tmux returns. Both can wake up. A lock file that bash creates itself (set -C) lets
+# only one shell resume. mkdir is no lock: the uutils mkdir in Ubuntu 26.04 lets two win.
+# While it is held, mv claims .resume and/or the txt row. Resume is requested when
 # .resume exists or the txt row says resume=1. Return 1, and do not start
 # Claude, when resume was not requested, the session id is missing, or this
 # shell lost the lock. Before Claude starts, the ended row is put back without
@@ -66,21 +67,21 @@ __orion_cc_write_without_resume() {
 # .briefed is removed once this shell claims the resume, so a later death of
 # this name is not treated as the brief pane.
 __orion_cc_consume_resume() {
-  local name="$1" file resume_file sid cwd claim_txt claim_resume lockdir rc resume_line
+  local name="$1" file resume_file sid cwd claim_txt claim_resume lock rc resume_line
   unset __orion_cc_did_resume
   file="$__orion_cc_ended_dir/$name.txt"
   resume_file="$__orion_cc_ended_dir/$name.resume"
   claim_txt="$file.claim.$$"
   claim_resume="$resume_file.claim.$$"
-  lockdir="$__orion_cc_ended_dir/$name.claim"
-  if ! mkdir "$lockdir" 2>/dev/null; then
+  lock="$__orion_cc_ended_dir/$name.claim"
+  if ! (set -C; : > "$lock") 2>/dev/null; then
     return 1
   fi
   resume_line=$(sed -n 's/^resume=//p' "$file" 2>/dev/null | head -1)
   sid=$(sed -n 's/^session=//p' "$file" 2>/dev/null | head -1)
   cwd=$(sed -n 's/^cwd=//p' "$file" 2>/dev/null | head -1)
   if { [ ! -f "$resume_file" ] && [ "$resume_line" != 1 ]; } || [ -z "$sid" ]; then
-    rmdir "$lockdir" 2>/dev/null || true
+    rm -f "$lock"
     return 1
   fi
   if [ -f "$resume_file" ]; then
@@ -98,7 +99,7 @@ __orion_cc_consume_resume() {
     __orion_cc_write_without_resume "$file" "$file"
   fi
   rm -f "$claim_txt" "$claim_resume" "$resume_file" "$__orion_cc_ended_dir/$name.briefed"
-  rmdir "$lockdir" 2>/dev/null || true
+  rm -f "$lock"
   (
     cd "${cwd:-$PWD}" 2>/dev/null || true
     claude --resume "$sid"

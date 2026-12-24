@@ -86,7 +86,7 @@ Prime's tick, frame, prompt and answer. Hub's gate and its email. The day record
 - Added keys: `PRIME_CONCERN_DECIDE_ENABLED`, `PRIME_CONCERN_DECIDE_HOURS` (orion-mind)
 - Removed keys: none
 - `.env_example` updated: yes
-- local `.env` synced: **no.** This session was told not to write a `.env`. The compose file and the code default both to on and 2, so nothing breaks without them. Run `python scripts/sync_local_env_from_example.py` at the deploy.
+- local `.env` synced: yes, both keys added to orion-mind's with the sync script (backed up first). They do nothing until orion-mind is rebuilt.
 - The attention test stays `2026-12-h`, with a note of this known change.
 
 ## Tests run
@@ -186,6 +186,6 @@ To prove it live: one `concern_undecided` wake, one thought that decides on two 
 
 ## PR link
 
-Not opened. Juniper is asked first.
+Draft, on top of PR #5890. Merge order: PR #5872, PR #5882, PR #5890, then this one. Until those are merged, this pull request shows their changes too.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

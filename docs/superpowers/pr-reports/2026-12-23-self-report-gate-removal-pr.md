@@ -71,7 +71,7 @@ About 57 files. Most are one-line text changes, tests or deletions. The ones to 
 - Added: `RecordCorrectionArguments.agreed_with_juniper` (default false).
 - Removed: `HarnessRunV1.self_report_tool_scope` and `self_report_allowed_tool_count`. Stored rows that still carry them load fine.
 - Behavior changed: `orion_day_correction.chat_correlation_id` is NULL unless Juniper agreed in that chat. All 17 rows stored so far have one, so none changes meaning.
-- Compatibility: **deploy Hub before the governor.** A new governor always sends the new argument, and an old Hub refuses it and writes nothing.
+- Compatibility: a new governor always sends the new argument, and an old Hub refuses it, says so, and writes nothing. So between the two restarts `record_correction` does not work. Nothing else depends on the order: `HarnessRunV1` ignores fields it does not know, so a new Hub reads an old governor's record.
 - No migration. Channel names are unchanged.
 
 ## Env/config changes
@@ -146,14 +146,15 @@ Not run. Nothing was built or deployed.
 
 ## Restart required
 
-Hub first, then the governor. From the primary checkout on main, after Juniper's yes:
+One pull on the primary checkout, after Juniper's yes. The pull rebuilds the services itself:
 
 ```bash
-scripts/safe_docker_build.sh orion-hub up -d --build
-scripts/safe_docker_build.sh orion-harness-governor up -d --build
+git pull --ff-only
 ```
 
-`orion-durable-runs` does not need a rebuild. It imports only the ref helpers from `orion/orion_day/budget.py`, and those did not change.
+- It starts the governor before Hub (`start_before` in `scripts/service_rebuild_paths.yaml`, there for another change). An earlier version of this report asked for Hub first; a pull does not do that. The cost is small: until Hub is up, `record_correction` is refused with an error and writes nothing. Orion last used it on 2026-11-18. If Hub's build fails, that lasts until Hub is deployed.
+- For this change alone the planner lists 22 services on athena, because many import a changed shared file. Only the governor and Hub change what they do. Other merged work in the same pull adds to the list, so read the plan again on the day.
+- Restarting the governor or Hub cuts off a chat reply or agent turn in flight.
 
 ## Risks / concerns
 

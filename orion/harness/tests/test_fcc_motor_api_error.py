@@ -18,8 +18,9 @@ REFUSED = ("API Error: 503 GPU pool could not place route 'agent': {}. This is a
            "in a moment. If it persists, check your inference gateway (llm-gateway:8210).")
 
 
-async def _last(monkeypatch: pytest.MonkeyPatch, text: str, *, exit_code: int = 1, before: tuple = ()) -> dict[str, Any]:
-    lines = [*before, {"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": text}]}},
+async def _last(monkeypatch: pytest.MonkeyPatch, text: str, *, exit_code: int = 1, before: tuple = (),
+                model: str = "<synthetic>") -> dict[str, Any]:
+    lines = [*before, {"type": "assistant", "message": {"model": model, "content": [{"type": "text", "text": text}]}},
              {"type": "result", "subtype": "success", "is_error": exit_code != 0, "result": text}]
     _patch_spawn(monkeypatch, _FakeProc([json.dumps(line) for line in lines], returncode=exit_code))
     return [event async for event in motor.run_fcc_turn(
@@ -47,6 +48,19 @@ async def test_a_refused_turn_says_whether_a_model_answered_before(monkeypatch, 
     assert event["error_code"] == "gpu_pool_unavailable" and event["metadata"]["fcc_served_model"] == served
 
 
+@pytest.mark.asyncio
+async def test_a_subagents_text_after_the_failed_call_does_not_make_it_orions_words(monkeypatch):
+    lines = [{"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": REFUSED}]}},
+             {"type": "assistant", "parent_tool_use_id": "t1",
+              "message": {"model": "qwen", "content": [{"type": "text", "text": "Found it."}]}},
+             {"type": "result", "subtype": "success", "is_error": True, "result": REFUSED}]
+    _patch_spawn(monkeypatch, _FakeProc([json.dumps(line) for line in lines], returncode=1))
+    event = [event async for event in motor.run_fcc_turn(
+        prompt="hi", correlation_id="corr-api-error", workspace="/tmp", fcc_server_url="http://127.0.0.1:8082",
+        auth_token="tok", claude_bin="claude", timeout_sec=5.0)][-1]
+    assert event["error_code"] == "gpu_pool_unavailable" and not event.get("llm_response")
+
+
 @pytest.mark.parametrize("text", ["API Error: 500 Internal server error", REFUSED.format("min_ctx_exceeds_class:32768")])
 @pytest.mark.asyncio
 async def test_another_failed_call_is_a_failure_that_waiting_does_not_cure(monkeypatch, text):
@@ -57,8 +71,11 @@ async def test_another_failed_call_is_a_failure_that_waiting_does_not_cure(monke
 @pytest.mark.parametrize("text, exit_code, kind", [
     ("The reply said API Error: 503 GPU pool could not place route 'agent'.", 0, "final"),
     ("The reply said API Error: 503 GPU pool could not place route 'agent'.", 1, "error"),
-    ("API Error: 500 is what the log shows.", 0, "final")])
+    ("API Error: 500 is what the log shows.", 0, "final"),
+    ("API Error: 500 is what the log shows.", 1, "error"),
+    (REFUSED.format("shed:cabinet_hot") + " That line is what I would check first.", 0, "final"),
+    (REFUSED.format("shed:cabinet_hot") + " That line is what I would check first.", 1, "error")])
 @pytest.mark.asyncio
 async def test_what_orion_writes_about_an_error_is_kept(monkeypatch, text, exit_code, kind):
-    event = await _last(monkeypatch, text, exit_code=exit_code)
+    event = await _last(monkeypatch, text, exit_code=exit_code, model="qwen")
     assert event["type"] == kind and event["llm_response"] == text

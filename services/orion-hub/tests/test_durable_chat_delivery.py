@@ -550,10 +550,13 @@ def test_a_failed_run_shows_the_last_error_once_and_says_she_was_told(durable):
 
 @pytest.mark.parametrize("case, error", [
     ("failed", "deadline_exceeded"), ("cancelled", "durable_run_cancelled"), ("missing", "durable_run_never_registered"),
-    ("unreachable", "durable_runs_unreachable: down"), ("refused", "durable_chat_refused: chat_message_other_session")])
+    ("unreachable", "durable_runs_unreachable: down"), ("refused", "durable_chat_refused: chat_message_other_session"),
+    ("switched_off", "Durable chat was switched off while this message was running. No reply was saved. Please send it again.")])
 def test_a_message_no_attempt_reached_still_ends_with_a_visible_error(durable, monkeypatch, case, error):
     async def scenario(page, world):
-        world.run = {"failed": {"status": "failed", "error": "deadline_exceeded"}, "cancelled": {"status": "cancelled"},
+        world.run = {"failed": {"status": "failed", "error": "deadline_exceeded"},
+                     "switched_off": {"status": "failed", "error": "deterministic: HarnessTurnRefused: chat_durable_disabled"},
+                     "cancelled": {"status": "cancelled"},
                      "unreachable": ConnectionError("down")}.get(case)
         if case == "missing":
             monkeypatch.setattr(delivery, "RUN_MISSING_SEC", 0.05)

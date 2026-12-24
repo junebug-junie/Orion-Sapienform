@@ -21,7 +21,7 @@ from app.models.grammar_trace import (  # noqa: F401 -- registers the grammar ta
     GrammarEventSQL,
     GrammarTraceSQL,
 )
-from orion.grammar.act_ledger import EXPIRY_GRACE_SEC, resolve_due_acts
+from orion.grammar.act_ledger import _JUNIPER_CHAT_IN_WINDOW_SQL, EXPIRY_GRACE_SEC, resolve_due_acts
 from orion.grammar.acts import PRODUCER_NOTE_MAX, act_closed_event, act_opened_event, build_act
 from orion.grammar.ledger import apply_grammar_trace_batch
 
@@ -350,7 +350,7 @@ def _ingress(session, *, at, corr, juniper=True, message=None, sent=None):
     if juniper:
         raw["surface_context"] = {"surface": "hub_desktop", "input_modality": "typed"}
     if message:    # a durable chat attempt: its hop names the message and when she sent it (issue #5669)
-        raw |= {"chat_correlation_id": message, "sent_at": sent.isoformat()}
+        raw |= {"chat_correlation_id": message, "sent_at": sent if isinstance(sent, str) else sent.isoformat()}
     session.execute(text(
         "INSERT INTO cockpit_turn_sighting (correlation_id, seq, ts, stage, visor_line, status, summary, raw, "
         "producer, created_at) VALUES (:c, 0, :ts, 'ingress', 'ingress', 'ok', CAST('{}' AS jsonb), "
@@ -399,6 +399,19 @@ def test_errored_juniper_turn_still_counts_as_her_answering(session):
     summary = resolve_due_acts(session, now=now)
     assert summary.closed_replied == 1
     assert _row(session, act.act_id)["outcome_value"] == 1.0
+
+
+@pytest.mark.parametrize("bad", ["", "yesterday", "2026-13-01T00:00:00+00:00", "2026-02-30T00:00:00+00:00",
+                                 "2026-12-24T00:00:00+99:99", "1766550000.5"])
+def test_one_hop_with_an_unreadable_send_time_does_not_stop_the_due_acts(session, bad):
+    # Orion's question on PR #5857: the cast threw for the whole statement, so no due act closed.
+    now = datetime.now(timezone.utc)
+    t0 = now - timedelta(minutes=20)
+    act = _say_act("c-bad", horizon=300.0)
+    _open_say(session, act, "c-bad", t0)
+    _ingress(session, at=t0 + timedelta(seconds=60), corr="attempt-1", message="m-bad", sent=bad)
+    assert resolve_due_acts(session, now=now).closed_replied == 1
+    assert session.execute(_JUNIPER_CHAT_IN_WINDOW_SQL, {"opened": t0, "horizon": now}).one()[0] is True
 
 
 def test_no_juniper_turn_reads_zero(session):

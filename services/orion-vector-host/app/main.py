@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import OrderedDict
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -160,6 +161,25 @@ async def _publish_semantic_upsert(
         logger.warning("OrionTissue feed failed doc_id=%s error=%s", doc_id, exc)
 
 
+# Hub sends a chat row again while it is missing from the chat table (orion/hub/chat_turn_path.py replies_to_save).
+# The tissue takes each text of a message once. A restart forgets this.
+_FED_MAX = 2000
+_fed: "OrderedDict[tuple[str, str], None]" = OrderedDict()
+
+
+def _already_fed(doc_id: str, text: str) -> bool:
+    if (doc_id, text) in _fed:
+        logger.info("chat_repeat_not_fed doc_id=%s", doc_id)
+        return True
+    return False
+
+
+def _mark_fed(doc_id: str, text: str) -> None:
+    _fed[(doc_id, text)] = None
+    while len(_fed) > _FED_MAX:
+        _fed.popitem(last=False)
+
+
 async def _handle_chat_history(env: BaseEnvelope) -> None:
     """Feed OrionTissue from real chat-message embeddings only.
 
@@ -200,6 +220,8 @@ async def _handle_chat_history(env: BaseEnvelope) -> None:
 
     doc_id = message.message_id or str(env.correlation_id)
 
+    if _already_fed(doc_id, text):
+        return
     try:
         embedding, _embedding_model, _embedding_dim = await embedder.embed(text)
     except Exception as exc:
@@ -208,6 +230,7 @@ async def _handle_chat_history(env: BaseEnvelope) -> None:
 
     try:
         await feed_tissue(embedding)
+        _mark_fed(doc_id, text)
     except Exception as exc:
         logger.warning("OrionTissue feed failed doc_id=%s error=%s", doc_id, exc)
 
@@ -301,6 +324,8 @@ async def _handle_chat_turn(env: BaseEnvelope) -> None:
     if not (turn.prompt or turn.response):
         return
 
+    if _already_fed(doc_id, text):
+        return
     try:
         embedding, _embedding_model, _embedding_dim = await embedder.embed(text)
     except Exception as exc:
@@ -309,6 +334,7 @@ async def _handle_chat_turn(env: BaseEnvelope) -> None:
 
     try:
         await feed_tissue(embedding)
+        _mark_fed(doc_id, text)
     except Exception as exc:
         logger.warning("OrionTissue feed failed doc_id=%s error=%s", doc_id, exc)
 

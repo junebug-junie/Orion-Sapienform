@@ -537,6 +537,8 @@ async def _fail(message: ChatMessage, pool: Any, error: str) -> None:
     async with message.deciding:
         if message.over:
             return
+        if "chat_durable_disabled" in error:
+            error = "Durable chat was switched off while this message was running. No reply was saved. Please send it again."
         frame = message.error or {"type": "turn_error", "phase": "durable", "correlation_id": message.chat_id,
                                   "finalize_ran": False, "error": error[:400]}
         logger.warning("durable_chat_message_failed corr=%s error=%s", message.chat_id, error[:400])

@@ -86,13 +86,12 @@ class HarnessStepFailed(RuntimeError):
 # errors). Hub writes the rest when it refuses a durable chat turn before running it.
 TURN_NOT_RUN_ERRORS = frozenset({
     "no_bus", "rpc:RpcNoListener", "rpc:RpcPublishedToNobody",
-    "chat_durable_disabled",
     CHAT_PATH_UNREADABLE,
 })
-# Hub's refusals that no retry can change (issue #5683): the message is not this run's to answer, or it is closed
-# (she pressed Stop, or Orion chose not to answer).
+# Hub's refusals that no retry can change (issue #5683): the message is not this run's to answer, it is closed
+# (she pressed Stop, or Orion chose not to answer), or durable chat was switched off.
 TURN_REFUSED_FOR_GOOD = frozenset({REFUSED_UNKNOWN, REFUSED_LIVE, REFUSED_SESSION, REFUSED_EXPIRED, REFUSED_CLOSED,
-                                    REFUSED_NO_RUN})
+                                    REFUSED_NO_RUN, "chat_durable_disabled"})
 
 
 class HarnessTurnNotRun(HarnessStepFailed):

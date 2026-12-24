@@ -1054,7 +1054,18 @@ def apply_act_events(conn: Any, events: list[GrammarEventV1]) -> int:
 # primary-key probe on the in-window hops only, so the wide raw jsonb of every
 # hop in the table is never detoasted (live: 7.6 s with the raw test inline,
 # 0.18 s like this, cockpit_turn_sighting at 40k rows / 1.7 GB).
-_SENT_AT = "coalesce((i.raw->>'sent_at')::timestamptz AT TIME ZONE current_setting('TimeZone'), i.ts)"
+#
+# One hop whose sent_at is not an ISO time would throw for the whole statement, so for every due act: such a hop
+# counts from its own start.
+_ISO_TIME = (r"^[1-9]\d{3}-((0[13578]|1[02])-(0[1-9]|[12]\d|3[01])|(0[469]|11)-(0[1-9]|[12]\d|30)|02-(0[1-9]|[12]\d))"
+             r"T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?(Z|[+-](0\d|1[0-4]):[0-5]\d)$")
+
+
+def _sent_at_sql(raw: str) -> str:
+    return f"CASE WHEN {raw}->>'sent_at' ~ '{_ISO_TIME}' THEN ({raw}->>'sent_at')::timestamptz END"
+
+
+_SENT_AT = f"coalesce(({_sent_at_sql('i.raw')}) AT TIME ZONE current_setting('TimeZone'), i.ts)"
 _JUNIPER_REPLY_SQL = text(
     f"""
     WITH bounds AS (
@@ -1414,7 +1425,7 @@ _JUNIPER_CHAT_IN_WINDOW_SQL = text(
         SELECT 1 FROM cockpit_turn_sighting
          WHERE {JUNIPER_INGRESS_PREDICATE}
            AND ts > CAST(:opened AS timestamptz)
-           AND coalesce((raw->>'sent_at')::timestamptz, CAST(ts AS timestamptz)) > CAST(:opened AS timestamptz)
+           AND coalesce({_sent_at_sql('raw')}, CAST(ts AS timestamptz)) > CAST(:opened AS timestamptz)
            AND ts <= CAST(:horizon AS timestamptz)
       ) AS in_window,
       EXISTS (

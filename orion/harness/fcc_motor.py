@@ -2113,6 +2113,8 @@ async def _drive_fcc_turn(
     # Null until a result event. False when that event omits is_error.
     result_is_error: Optional[bool] = None
     served_model: Optional[str] = None
+    # Who wrote the last assistant text: True = the CLI itself ("<synthetic>"), False = a model, None = no such text.
+    cli_wrote_last: Optional[bool] = None
 
     def _stamp_continuation(meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Attach requested-vs-reported session ids. Empty unless this drive has a resume key.
@@ -2451,6 +2453,8 @@ async def _drive_fcc_turn(
                 seen_model = _served_model_from_assistant(parsed)
                 if seen_model:
                     served_model = seen_model
+                if text and not parsed.get("parent_tool_use_id"):    # a subagent's text is not this turn's answer
+                    cli_wrote_last = (parsed.get("message") or {}).get("model") == "<synthetic>"
 
         exit_code = await io.wait()
     except FileNotFoundError:
@@ -2553,7 +2557,9 @@ async def _drive_fcc_turn(
         )
         accumulated = resolved or ""
 
-    if cancel_reason is None and is_api_error_reply(accumulated) and not is_context_overflow_text(accumulated):
+    # A model's own words can open with an error line that Orion quotes. Only the CLI's own line is a failed call.
+    if (cancel_reason is None and cli_wrote_last is not False and is_api_error_reply(accumulated)
+            and not is_context_overflow_text(accumulated)):
         from orion.hub.chat_turn_path import refused_for_no_gpu
 
         no_gpu = refused_for_no_gpu(accumulated)

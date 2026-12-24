@@ -71,16 +71,23 @@ NOT DEPLOYED. Needs Juniper's yes.
 1. `services/orion-sql-db/manual_migration_chat_turn_path_v3.sql`, then read access to `chat_turn_path` for four services. The pull applies both by itself. By hand if it did not: `scripts/sql/2026-12-23_grant_services_chat_turn_path_shown.sql`.
 2. orion-thought must be new before Hub, because it marks a failed stance (`stance_failed`). orion-sql-writer, orion-thought, orion-mind, orion-harness-governor, orion-cortex-orch, orion-durable-runs.
 3. orion-hub last. Until orion-cortex-orch and orion-durable-runs are new, a refused submit falls back to live chat.
+4. orion-vector-host and orion-spark-concept-induction, in any order: they only learn to skip a repeated reply.
 
-Then, live: restart the governor in mid-turn, restart Hub in mid-turn (each needs her yes), and measure 20 turns. More than 2 seconds added to the first step at the median means `HUB_CHAT_DURABLE_ENABLED=false`.
+Then, live, in this order. A coding session runs it.
+
+1. Juniper's next ordinary message is the first one. The session follows it from the `chat_turn_path` row to the saved reply. If it does not end in one saved reply, roll back.
+2. Then restart the governor in mid-turn, and Hub in mid-turn. Each needs her yes.
+3. Over 20 turns: the wait the durable path adds, from the send time to `chat_turn_path.first_turn_at`. Over 2 seconds at the median means roll back. The time to the first step is read too, but alone it can not show 2 seconds: on live chat, before the switch, it was 34 to 127 seconds, median 66 (14 messages, 2026-12-23 18:28Z to 2026-12-24 05:27Z).
+
+**Roll back:** set `HUB_CHAT_DURABLE_ENABLED=false` in `services/orion-hub/.env` on the primary checkout, then recreate Hub: `scripts/safe_docker_build.sh orion-hub up -d --no-deps hub-app`. That is a Hub restart, so it needs her yes (`ORION_DEPLOY_ASK`) and cuts a turn that is running.
 
 ## Risks
 
 - UNVERIFIED live. Nothing here has answered a real message yet.
-- `HUB_CHAT_DURABLE_ENABLED=false` while a message is running: Hub refuses its next attempt (`chat_durable_disabled`), each refusal spends one, the run fails and she is told that no reply was saved. It is not moved to live chat.
+- `HUB_CHAT_DURABLE_ENABLED=false` while a message is running: Hub refuses its next attempt (`chat_durable_disabled`), the run ends there and is not moved to live chat. An open page says to send it again; without one, the notice comes after about 10 minutes. If an earlier attempt left an unfinished reply, she gets that instead.
 - `sent` to the page means the socket took the reply. There is no receipt from the page that it was drawn.
 - `orion/grammar/reply_base_rate.py` reads the time a reply was saved, not the time she wrote. A retried message makes that later. Told to Orion on PR #5839.
-- A lost reply is sent to the table 6 times in 31 minutes, then once an hour for a day. Each send also reaches the other listeners on the chat channel. Two of them do not recognise a repeat: orion-vector-host (the tissue stimulus) and concept induction.
+- A lost reply is sent to the table 6 times in 31 minutes, then once an hour for a day. Each send also reaches the other listeners on the chat channel. orion-vector-host (the tissue stimulus) skips a text it already took for that message, until it restarts. Concept induction skips it while the first copy is in its 6-hour window, so in a day of failed saves it can take it a few times.
 
 ## Review findings fixed
 
@@ -104,6 +111,18 @@ Three reviews by a subagent before this, and one of the last fix commit.
 - Finding (CI): orion-mind and orion-durable-runs read `chat_turn_path` when Prime takes a promise on, but had no right to.
   - Fix: the grant is in the registry, both role files and the grant file.
   - Evidence: `tests/test_sql_grant_scan.py`.
+- Finding (Orion): switching durable chat off left a running message to spend its attempts on refusals.
+  - Fix: the refusal is final, so the run ends at its next attempt and the page says so in plain words.
+  - Evidence: `test_a_turn_that_never_reached_hub_raises_the_not_run_class`.
+- Finding (Orion): one ingress hop with an unreadable `sent_at` stopped every due act from closing.
+  - Fix: such a hop counts from its own start.
+  - Evidence: `test_one_hop_with_an_unreadable_send_time_does_not_stop_the_due_acts`.
+- Finding (Orion): a reply of Orion's own that opens with a quoted API error was taken for a failed model call.
+  - Fix: only a line that Claude Code itself wrote (`<synthetic>`) counts.
+  - Evidence: `test_what_orion_writes_about_an_error_is_kept`.
+- Finding (Orion): a lost reply sent again reached the tissue and concept induction again.
+  - Fix: both skip a text they already took for that message.
+  - Evidence: `test_a_chat_row_sent_again_feeds_the_tissue_once`, `test_chat_turn_cooldown_suppression_records_decision`.
 - Not fixed, low: the trace and the page line named under "What this does not do".
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

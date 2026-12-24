@@ -21,14 +21,22 @@ What it detects (the spec's list, nothing more):
    and comments never count (AST, ``ast.Expr`` strings skipped). An organ may not hold both a claim and its
    exemption (``temporal_sources`` + ``exempt_emit``, ``reads_now`` + ``exempt_read``);
 6. every channel ADDED to ``orion/bus/channels.yaml`` since the merge base with ``origin/main`` is named by
-   one organ's ``channels`` or by ``exempt_channels`` with a reason (existing channels are not re-litigated).
+   one organ's ``channels`` or by ``exempt_channels`` with a reason (existing channels are not re-litigated);
+7. every organ has exactly one of ``acts`` (the ``grammar_acts`` actors it files its own acts under), ``exempt_acts``
+   (it will never act) or ``owed_acts`` (it should, and does not yet), the last two with a reason. Every actor the
+   code builds an act for (AST scan, ``orion/integration/act_actors.py``) is claimed by exactly one organ, every
+   claimed actor is built somewhere, and a call whose actor cannot be read from the source fails unless
+   ``PASS_THROUGH`` there names it. ``owed_acts`` only shrinks: an organ that did not owe acts at the merge base
+   cannot start to. ``unproven_acts`` (an actor with no live row yet) names a claimed actor, a date and a why; the
+   live half in ``scripts/check_substrate_ladder_liveness.py`` reads it.
 
 Also: a registry entry naming a producer (family, workflow, adapter, kind, channel) that does not exist fails.
 
 Not seen (stated plainly): a producer that writes a new table with no family, workflow, adapter or channel
 (``scripts/report_integration_coverage.py`` shows its kind as unregistered once it lands in
 ``temporal_self_event``), and a new Prime concern source (CLAUDE.md names it, but concern sources are
-``_read_*`` methods in services/orion-mind/app/prime_loop.py, not modules a check can enumerate).
+``_read_*`` methods in services/orion-mind/app/prime_loop.py, not modules a check can enumerate). Rule 7 checks that an organ
+acts under its own name, not that it names what caused the act (issue #5590).
 
 Run from the repo root:
 
@@ -44,6 +52,7 @@ import ast
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional
 
@@ -53,6 +62,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from orion.integration.act_actors import PASS_THROUGH, ActScan, scan  # noqa: E402
+
 REGISTRY = "config/integration/organs.yaml"
 FAMILIES = "config/physiology/families.yaml"
 CHANNELS = "orion/bus/channels.yaml"
@@ -60,6 +71,7 @@ INTENTION_SOURCES = "orion/prime/intention_sources"
 NOW_MODULE = "orion.temporal_self.now"
 NOW_ROUTE = "/temporal-self/now"
 USE_ROUTE = "/temporal-self/now/use"
+ACT_KEYS = ("acts", "exempt_acts", "owed_acts")
 FIX = f"Fix: register it under an organ in {REGISTRY}, or add an exemption with a reason there."
 
 
@@ -74,6 +86,7 @@ class Inputs:
     temporal_kinds: list[str]
     channels_now: list[str]
     channels_base: Optional[list[str]]  # None: no merge base (the channel rule reports it cannot run)
+    act_scan: ActScan  # the actors the code builds acts for
     repo_root: Path = REPO_ROOT
     base_ref: str = "origin/main"
     base_registry: Optional[Mapping[str, Any]] = None  # for listing NEW exemptions (reviewer read)
@@ -119,7 +132,7 @@ def gather(root: Path = REPO_ROOT, base_ref: str = "origin/main") -> Inputs:
         notes.append(f"no merge base with {base_ref}: the new-channel rule (6) did not run")
     return Inputs(registry=registry, families=families, workflows=sorted(get_args(DurableWorkflowV1)),
                   intention_sources=sources, temporal_kinds=sorted(get_args(TemporalSourceKind)),
-                  channels_now=channels_now, channels_base=channels_base, repo_root=root, base_ref=base_ref,
+                  channels_now=channels_now, channels_base=channels_base, act_scan=scan(root), repo_root=root, base_ref=base_ref,
                   base_registry=base_registry, notes=notes)
 
 
@@ -194,6 +207,58 @@ def _unknown(kind: str, owners: Mapping[str, list[str]], exempt: Mapping[str, An
     return [f"{kind} {s!r} is named in {REGISTRY} but does not exist; remove it." for s in stale]
 
 
+def _check_acts(inp: Inputs, organs: Mapping[str, Any]) -> list[str]:
+    """Rule 7: each organ acts under its own name, says why it never will, or owes it."""
+    errs: list[str] = []
+    for name, spec in organs.items():
+        spec = spec or {}
+        have = [k for k in ACT_KEYS if k in spec]
+        if len(have) != 1:
+            errs.append(f"organ {name!r} has {' and '.join(have) or 'none of ' + ', '.join(ACT_KEYS)} in {REGISTRY}; it "
+                        f"needs exactly one: acts (the actors it files grammar_acts under), exempt_acts (why it never "
+                        f"acts) or owed_acts (what it does that is not an act yet).")
+        elif have[0] != "acts":
+            if not _reason(spec[have[0]]):
+                errs.append(f"organ {name!r}: {have[0]} in {REGISTRY} has no reason; it always says why.")
+        elif not (isinstance(spec["acts"], list) and spec["acts"] and all(_reason(a) for a in spec["acts"])):
+            errs.append(f"organ {name!r}: acts in {REGISTRY} must be a list of at least one actor name.")
+    if errs:
+        return errs  # the ownership checks below read these fields
+    # The ratchet. A base registry from before rule 7 has none of the fields: nothing to compare.
+    base = (inp.base_registry or {}).get("organs") or {}
+    if any(k in (spec or {}) for spec in base.values() for k in ACT_KEYS):
+        for name, spec in organs.items():
+            if "owed_acts" in (spec or {}) and "owed_acts" not in (base.get(name) or {}):
+                errs.append(f"organ {name!r} owes acts now and did not at the merge base with {inp.base_ref}: owed_acts "
+                            f"only shrinks. Build its act (orion/grammar/acts.py build_act) in this change, or write "
+                            f"exempt_acts if it will never choose to do anything.")
+    owners = _owners(organs, "acts")
+    for actor, sites in sorted(inp.act_scan.actors.items()):
+        own = owners.get(actor, [])
+        if len(own) > 1:
+            errs.append(f"act actor {actor!r} is claimed by {len(own)} organs ({', '.join(own)}) in {REGISTRY}; one organ each.")
+        elif not own:
+            errs.append(f"act actor {actor!r} (built at {', '.join(sites)}) belongs to no organ. Fix: add it to its "
+                        f"organ's acts in {REGISTRY}.")
+    for actor in sorted(set(owners) - set(inp.act_scan.actors)):
+        errs.append(f"act actor {actor!r} is claimed by {owners[actor][0]} in {REGISTRY} but no code builds an act for it; "
+                    f"remove it, or build the act.")
+    for expr, where in inp.act_scan.unresolved:
+        if expr not in PASS_THROUGH:
+            errs.append(f"{where}: cannot read which actor this act is filed under ({expr.split('::', 1)[1]}). Pass a "
+                        f"literal or a module constant, or add {expr!r} to PASS_THROUGH in orion/integration/act_actors.py "
+                        f"with a reason.")
+    for expr in sorted(set(PASS_THROUGH) - {e for e, _ in inp.act_scan.unresolved}):
+        errs.append(f"PASS_THROUGH in orion/integration/act_actors.py names {expr!r}, which no call uses; remove it.")
+    for actor, entry in ((inp.registry or {}).get("unproven_acts") or {}).items():
+        entry = entry if isinstance(entry, Mapping) else {}
+        if actor not in owners:
+            errs.append(f"unproven_acts.{actor} in {REGISTRY}: no organ claims this actor; remove the entry.")
+        if type(entry.get("until")) is not date or not _reason(entry.get("why")):
+            errs.append(f"unproven_acts.{actor} in {REGISTRY} needs until: YYYY-MM-DD (unquoted) and a why.")
+    return errs
+
+
 def check(inp: Inputs) -> list[str]:
     reg = inp.registry or {}
     organs: Mapping[str, Any] = reg.get("organs") or {}
@@ -258,6 +323,8 @@ def check(inp: Inputs) -> list[str]:
                            f"added to {CHANNELS} since the merge base with {inp.base_ref}")
     # Stale channel entries are checked against every current channel, base or not.
     errors += _unknown("channel", _owners(organs, "channels"), reg.get("exempt_channels") or {}, inp.channels_now)
+    # 7. acts
+    errors += _check_acts(inp, organs)
     return errors
 
 
@@ -269,9 +336,11 @@ def new_exemptions(inp: Inputs) -> list[str]:
             for item, why in ((reg or {}).get(key) or {}).items():
                 out[f"{key}.{item}"] = str(why)
         for name, spec in ((reg or {}).get("organs") or {}).items():
-            for key in ("exempt_emit", "exempt_read"):
+            for key in ("exempt_emit", "exempt_read", "exempt_acts", "owed_acts"):
                 if (spec or {}).get(key):
                     out[f"organs.{name}.{key}"] = str(spec[key])
+        for actor, entry in ((reg or {}).get("unproven_acts") or {}).items():
+            out[f"unproven_acts.{actor}"] = f"until {entry['until']}: {entry['why']}" if isinstance(entry, Mapping) and {"until", "why"} <= set(entry) else str(entry)
         return out
 
     if inp.base_registry is None:
@@ -307,7 +376,10 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     organs = (inp.registry.get("organs") or {})
     print(f"check_integration_seam: OK ({len(organs)} organs; {len(inp.families)} families, {len(inp.workflows)} "
-          f"workflows, {len(inp.intention_sources)} intention adapters, {len(inp.temporal_kinds)} source kinds covered)")
+          f"workflows, {len(inp.intention_sources)} intention adapters, {len(inp.temporal_kinds)} source kinds covered; "
+          f"{sum('acts' in (s or {}) for s in organs.values())} organs act under {len(inp.act_scan.actors)} actors, "
+          f"{sum('owed_acts' in (s or {}) for s in organs.values())} owe acts, "
+          f"{sum('exempt_acts' in (s or {}) for s in organs.values())} never act)")
     return 0
 
 

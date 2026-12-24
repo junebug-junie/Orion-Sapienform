@@ -64,6 +64,8 @@ def test_actor_to_organ_maps_every_live_actor_against_organs_yaml():
         "orion.look": "camera",
         "orion-body-runtime": "physical_body",
         "orion.look_check": "camera",
+        "durable.letter_chore": "chores",
+        "vision.room_arrival": "camera",  # no organ owned it before the acts list
     }
     for actor, expected_organ in live_actors.items():
         got = actor_to_organ(actor)
@@ -73,6 +75,8 @@ def test_actor_to_organ_maps_every_live_actor_against_organs_yaml():
     # Unknown actors fail closed (return None)
     assert actor_to_organ("mystery.actor") is None
     assert actor_to_organ("") is None
+    # A family that files no act of its own is not an actor.
+    assert actor_to_organ("thought.reverie") is None
 
 
 def test_act_link_v1_validation_and_utc_normalization():

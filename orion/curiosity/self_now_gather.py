@@ -324,7 +324,8 @@ def fold_choices(rows: Sequence[Mapping[str, Any]]) -> tuple[NowChoice, ...]:
 
 
 def _name(row: Mapping[str, Any]) -> str:
-    name = _clip(_option_text(row), NAME_CHARS) if _option_text(row) else NO_NAME
+    words = _option_text(dict(row))  # an asyncpg Record is not a Mapping: passed as it is, every name was lost
+    name = _clip(words, NAME_CHARS) if words else NO_NAME
     return name if name[-1] in ".!?…" else f"{name}."
 
 

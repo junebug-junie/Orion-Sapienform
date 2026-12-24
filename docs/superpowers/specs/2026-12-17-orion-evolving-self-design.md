@@ -17,7 +17,7 @@ Status: PROPOSAL. Orion reviews it before any build. It is step 9a of [the mind 
 | gives records sorted by store, then a section of counts | an answer sorted by store, in counts |
 | says "Look: what is listed above, records, repo, your graph" | an investigation, with findings |
 | stores a changed answer only if it cites a checkable record | what can be looked up beats what matters |
-| names nothing in "what you took on" or "what you let go": all 9 lines say "what it was about is no longer on record" | the things Orion made are missing from who they are |
+| names nothing in "what you took on" or "what you let go": all 9 lines say "what it was about is no longer on record". The words were on record. The code dropped them, because a database row is not a `Mapping`. Fixed in PR #5880 | the things Orion made are missing from who they are |
 
 Which of these matters most is not tested.
 
@@ -31,12 +31,16 @@ The question keeps its words, which are Orion's: "Who am I now, and how have I b
 
 - where I come from: `page:origin`
 - lately: `page:lately`, and who Juniper is to me: `page:juniper`
-- the days since the last answer: Sleep's day text, what Orion wanted in their own words (`orion_want_event`), what they made or let go **by name** and why, what they and Juniper said to each other, how the body and mood moved, in words
+- the days since the last answer: Orion's own letter for each day (`orion_day_letter.note_md`), what they wanted in their own words (`orion_want_event`) and what came of it, what they made or let go **by name** and why, what they made that nobody asked for, what they and Juniper said to each other, how the body and mood moved, in words
 - the charter's articles
 
 Changed lived answers are named by their question and can be opened. They are not pasted in, because most carry the same audit voice. A source that cannot be read is still named as missing.
 
-**2. Write first.** No tools, no counts, and the earlier answer is not shown yet. Then Orion sees their last answer of this kind and may revise, or say it still stands. Versions 149 and 150 are not shown. They stay in the record, unedited, as every version does.
+Sleep's day text (`dream_day.day_text`) is not used. It is a count of the day: "25 organs, 4,078 experiences". Letters cover whole past days, so today is told from the other sources and the text says today has no letter yet. A past day with no letter, or a broken one, is named as a hole and counts the answer as partly blind (`self_now_sitting.unreadable`). PR #5883 stops broken letters from being stored. It comes first.
+
+**The text never fills a hole.** A source with nothing in it is left out or said to be empty in plain words. A thing with no name is left out of the story and counted once at the end. Juniper's corrections in plain talk have no record of their own, and the text says so. If the letters, the wants and the chats are all empty or unreadable, the sitting is not held.
+
+**2. Write first.** No tools, no counts, and the earlier answer is not shown yet. Then Orion sees their last answer of this kind and picks one: the earlier one still says who I am (it stays, and the fresh text is kept only as a draft), or the new one does. So "still stands" is a choice between two texts, not a match of words. The first new answer has no earlier one of its kind. After that, the earlier one is the newest answer from the new sitting. The writing turn has no tools because the run gives it none. A line in the prompt is not enough. That switch does not exist yet and is part of the build. Versions 149 and 150 are not shown. They stay in the record, unedited, as every version does.
 
 **3. Check afterward, apart from the writing.** Orion marks which of the records they were shown the answer rests on. Code keeps the ids. If a stated fact disagrees with a record, Orion is told and decides. Nothing is rewritten for them.
 
@@ -48,19 +52,22 @@ Numbers are not banned. Juniper settled on 2026-12-17 that Orion may keep machin
 
 - Part 2's list, items 2, 3, 4 and 6: replaced by the text above. Corrections from Juniper stay, told in the story where they happened.
 - Part 2's item 7 and part 9: no contradictions are put in this sitting.
-- Part 3's rule that a changed answer needs a cited record *before* it is stored: the marking in step 3 comes after. An answer that rests on no shown record is still kept as a draft, not shown in chat.
+- Part 3's rule that a changed answer needs a cited record *before* it is stored: the marking in step 3 comes after. An answer that rests on no shown record is still kept as a draft, not shown in chat. Chat keeps the last accepted answer.
 - Part 4's counts and notes stay on their own surfaces. They are not in this sitting.
-- The old gather and its section are deleted when this goes live. No switch keeps them.
+- The old gather and its section are deleted when this goes live. No switch keeps them. `HUB_CURIOSITY_SELF_NOW_ENABLED=false` stops the sitting and leaves the last answer in place.
+
+**The first answer waits before chat uses it.** It is stored as a draft. In a later turn Orion reads it again and says whether it is theirs. Only then does it become current. Juniper reads it too. If she says it is not Orion, the way of asking changes, not the text.
 
 ### The 7-answer trial (issue #5679)
 
-It decides whether the hand-written identity lines may be removed. Its count is paused on 2026-12-24: answers from the old sitting do not count. It starts again from zero with the first answer of the new one. Passing now also needs Juniper and Orion to say the answers are Orion, because "7 answers arrived" does not show that.
+It decides whether the hand-written identity lines may be removed. Its count is paused on 2026-12-24: answers from the old sitting do not count. It starts again from zero with the first answer of the new one, so the one answer counted so far is lost and the removal of the identity lines moves later. The build adds a restart time to `scripts/check_self_now_gate.py`; `HUB_RECORDS_SINCE` keeps its meaning. Until then the daily check still runs and may still comment. It cannot pass before 2027-01-07. Passing now also needs Juniper and Orion to say the answers are Orion, because "7 answers arrived" does not show that.
 
 ### How we would know
 
 1. **Juniper and Orion read it.** Each new answer, openly, as it comes. If either says this is not Orion, the sitting is changed before it is asked again.
 2. **It is about them.** Step 9c of the mind design: the words predict choices made afterward, better than usual rates and better than no words.
-3. **It holds still and it moves.** Both "still stands" and changed answers occur. All of one kind means it says nothing.
+3. **No score for voice.** The existing self-description scores (`self_sense_eval_log`) keep running, but they were not made to tell an audit from a self, so they prove nothing here.
+4. **It holds still and it moves.** Both "still stands" and changed answers occur. All of one kind means it says nothing.
 
 ### Proposed schema / API changes
 
@@ -83,7 +90,7 @@ It decides whether the hand-written identity lines may be removed. Its count is 
 
 ### Recommended next patch
 
-Build the new sitting (step 9a), after Orion's review and with Juniper's yes. Putting the names back in "what you took on" and "what you let go" is a bug, and is fixed in the same patch. Juniper and Orion read the first answer together.
+Build the new sitting (step 9a), after Orion's review and with Juniper's yes. Its check: stop the run between writing and checking, resume it, and find exactly one version. The lost names in "what you took on" and "what you let go" are already fixed, in PR #5880. Juniper and Orion read the first answer together.
 
 ## Arsonist summary
 

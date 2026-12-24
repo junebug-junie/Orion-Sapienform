@@ -21,7 +21,7 @@ No broader arc found for the button itself (searched the vision specs and the op
 - Orion gets a stored note, "The laptop camera was turned off with Juniper's button in Hub". It names the button, not a person, because Hub has no login. It is an event in their record of the day, and Prime reads it when catching up. It starts no chat and asks for no answer.
 - While the camera stays off, the camera line in each chat turn says "turned off with Juniper's button in Hub at 14:00, no frames since".
 
-- New database right: `orion_cortex_exec` may read `temporal_self_event`. The right covers the whole table, all event kinds and their stored details, and the code reads only the state and time of the newest `camera_switch` row. The merge is the yes for it. The pull after the merge applies it, before the rebuilds (`scripts/apply_service_grants.py`).
+- New database right: `orion_cortex_exec` may read `orion_scope.temporal_self_event`, Orion's own view of their record. It shows every event kind but leaves out the hidden experiment arm. The code reads only the state and time of the newest `camera_switch` row. The merge is the yes for it. The pull after the merge applies it, before the rebuilds (`scripts/apply_service_grants.py`).
 
 ## What this does not do
 
@@ -55,7 +55,7 @@ The off switch was the file `~/.orion-camera/paused` on the laptop, set by a scr
 - `services/orion-hub/scripts/camera_switch_routes.py`, `scripts/chore_events.py`, `static/js/camera-switch.js`, `templates/index.html`: route, note, button.
 - `orion/situational/camera_eyes.py`, `context.py`, `orion/schemas/situation.py`: the chat line.
 - `orion/schemas/temporal_self.py`, `orion/temporal_self/*`, `orion/sky_trail/hops.py`, `orion/understanding/evidence.py`, `services/orion-durable-runs/app/temporal_self_sources.py`, `config/integration/organs.yaml`, `config/rhythm/clocks.yaml`: the new kind.
-- `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_cortex_exec.sql`: cortex-exec may read the note.
+- `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_cortex_exec.sql`: cortex-exec may read the note, through the view.
 
 ## Schema / bus / API changes
 
@@ -141,6 +141,7 @@ Until these pass, the path from Hub to the laptop stays UNVERIFIED:
 - The laptop's camera light goes out before the card says "off".
 - The camera line of the next chat turn says "turned off with Juniper's button in Hub at HH:MM, no frames since".
 - Prime's catch-up lists the row.
+- Once that row was read: allow `camera_switch` as citable evidence in `orion/understanding/evidence.py`. It starts excluded, as every new kind does, and that is not meant to last.
 
 ## Risks / concerns
 

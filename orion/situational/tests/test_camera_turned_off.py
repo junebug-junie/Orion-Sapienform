@@ -15,13 +15,14 @@ NOW = datetime(2026, 12, 23, 21, 30, tzinfo=timezone.utc)  # 14:30 in Denver
 def _line(*, notes=(), last_frame: timedelta, table: bool = True) -> str:
     eng = create_engine("sqlite://")
     with eng.begin() as c:
+        c.execute(text("ATTACH DATABASE ':memory:' AS orion_scope"))
         c.execute(text("CREATE TABLE vision_scene_inventory (stream_id TEXT, observed_at TIMESTAMP)"))
         c.execute(text("INSERT INTO vision_scene_inventory VALUES ('carbon', :t)"), {"t": NOW - last_frame})
         if table:
-            c.execute(text("CREATE TABLE temporal_self_event (source_kind TEXT, source_table TEXT, subject_ref TEXT, "
+            c.execute(text("CREATE TABLE orion_scope.temporal_self_event (source_kind TEXT, source_table TEXT, subject_ref TEXT, "
                            "verdict TEXT, occurred_at TIMESTAMP)"))
             for state, age in notes:
-                c.execute(text("INSERT INTO temporal_self_event VALUES ('camera_switch', 'hub', 'camera:carbon', :v, :t)"),
+                c.execute(text("INSERT INTO orion_scope.temporal_self_event VALUES ('camera_switch', 'hub', 'camera:carbon', :v, :t)"),
                           {"v": state, "t": NOW - age})
     eyes = fetch_camera_eyes(["carbon"], engine=eng, now=NOW)
     return senses_line(build_senses(eyes, now=NOW, tz=ZoneInfo("America/Denver"), live_max_age_seconds=900))

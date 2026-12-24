@@ -71,8 +71,10 @@ $$;
 SELECT set_config('orion_d1.pw', '', true) = '' AS pw_cleared;
 
 GRANT CONNECT ON DATABASE conjourney TO orion_cortex_exec;
+GRANT USAGE ON SCHEMA orion_scope TO orion_cortex_exec;
 GRANT USAGE ON SCHEMA public TO orion_cortex_exec;
 
+GRANT SELECT ON orion_scope.temporal_self_event TO orion_cortex_exec;
 GRANT SELECT ON public.action_outcomes TO orion_cortex_exec;
 GRANT SELECT, INSERT ON public.attention_salience_trace TO orion_cortex_exec;
 GRANT SELECT ON public.calibration_profile_audit TO orion_cortex_exec;
@@ -97,7 +99,6 @@ GRANT SELECT ON public.substrate_episode_summaries TO orion_cortex_exec;
 GRANT SELECT ON public.substrate_execution_trajectory_projection TO orion_cortex_exec;
 GRANT SELECT ON public.substrate_field_state TO orion_cortex_exec;
 GRANT SELECT ON public.substrate_transport_bus_projection TO orion_cortex_exec;
-GRANT SELECT ON public.temporal_self_event TO orion_cortex_exec;
 GRANT SELECT ON public.vision_events TO orion_cortex_exec;
 GRANT SELECT ON public.vision_individual TO orion_cortex_exec;
 GRANT SELECT ON public.vision_individual_sighting TO orion_cortex_exec;
@@ -114,7 +115,7 @@ GRANT SELECT ON public.vision_unresolved TO orion_cortex_exec;
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
---   REVOKE ALL ON public.action_outcomes, public.attention_salience_trace, public.calibration_profile_audit, public.calibration_profiles, public.chat_history_log, public.endogenous_runtime_audit, public.endogenous_runtime_records, public.gpu_pool_events, public.journal_entries, public.office_env_sample, public.orion_ask, public.orion_biometrics_induction, public.orion_biometrics_summary, public.reverie_question, public.self_concept_history, public.substrate_active_node_pressure_projection, public.substrate_attention_broadcast_projection, public.substrate_attention_schema, public.substrate_embodied_presence, public.substrate_endogenous_curiosity_candidates, public.substrate_episode_summaries, public.substrate_execution_trajectory_projection, public.substrate_field_state, public.substrate_transport_bus_projection, public.temporal_self_event, public.vision_events, public.vision_individual, public.vision_individual_sighting, public.vision_individuals_cursor, public.vision_motion_story, public.vision_motion_story_verdict, public.vision_office_session, public.vision_percept_expectation, public.vision_person_attribution, public.vision_rollup, public.vision_scene_inventory, public.vision_unresolved FROM orion_cortex_exec;
---   REVOKE USAGE ON SCHEMA public FROM orion_cortex_exec;
+--   REVOKE ALL ON orion_scope.temporal_self_event, public.action_outcomes, public.attention_salience_trace, public.calibration_profile_audit, public.calibration_profiles, public.chat_history_log, public.endogenous_runtime_audit, public.endogenous_runtime_records, public.gpu_pool_events, public.journal_entries, public.office_env_sample, public.orion_ask, public.orion_biometrics_induction, public.orion_biometrics_summary, public.reverie_question, public.self_concept_history, public.substrate_active_node_pressure_projection, public.substrate_attention_broadcast_projection, public.substrate_attention_schema, public.substrate_embodied_presence, public.substrate_endogenous_curiosity_candidates, public.substrate_episode_summaries, public.substrate_execution_trajectory_projection, public.substrate_field_state, public.substrate_transport_bus_projection, public.vision_events, public.vision_individual, public.vision_individual_sighting, public.vision_individuals_cursor, public.vision_motion_story, public.vision_motion_story_verdict, public.vision_office_session, public.vision_percept_expectation, public.vision_person_attribution, public.vision_rollup, public.vision_scene_inventory, public.vision_unresolved FROM orion_cortex_exec;
+--   REVOKE USAGE ON SCHEMA orion_scope, public FROM orion_cortex_exec;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_cortex_exec;
 --   DROP ROLE orion_cortex_exec;

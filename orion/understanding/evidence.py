@@ -94,7 +94,8 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     # A new kind starts excluded. It had no live row when it was added (PR #5802), so nobody has read what it renders.
     # To allow it: EvidenceRule("template", ("verdict", "day")), like its sibling "chore".
     "letter_chore",
-    "camera_switch",  # the same: no live row yet (2026-12-23)
+    # The same, and not meant to last: allow it as EvidenceRule("template", ("stream_id", "state")) once a live row was read.
+    "camera_switch",
     "dream_hypothesis",  # blind experiment join key: never cited
     "feeling_transition",  # shadow-only until Feeling Patch 2 (issue #5637)
     "reverie_chain", "expectation_verdict",  # retired

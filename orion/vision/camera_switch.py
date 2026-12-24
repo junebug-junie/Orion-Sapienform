@@ -56,11 +56,14 @@ def state_of(body: Any) -> Optional[tuple[str, str]]:
 
 
 def last_switch(conn: Any, stream_id: str) -> Optional[tuple[str, datetime]]:
-    """(state, when) of the newest stored note about this camera. None when there is none. A failed read raises."""
+    """(state, when) of the newest stored note about this camera. None when there is none. A failed read raises.
+
+    Read through Orion's own view of their record, which leaves out the blinded experiment arm. So orion-cortex-exec, which
+    builds prompts, needs no right on the table itself."""
     from sqlalchemy import text
 
     row = conn.execute(text(  # walks idx_temporal_self_event_kind_time
-        "SELECT verdict, occurred_at FROM temporal_self_event WHERE source_kind = 'camera_switch' "
+        "SELECT verdict, occurred_at FROM orion_scope.temporal_self_event WHERE source_kind = 'camera_switch' "
         "AND source_table = 'hub' AND subject_ref = :subject ORDER BY occurred_at DESC LIMIT 1"),
         {"subject": subject_ref(stream_id)}).first()
     if row is None or row[0] not in STATES:

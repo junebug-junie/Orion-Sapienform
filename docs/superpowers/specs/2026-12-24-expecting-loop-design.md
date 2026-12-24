@@ -34,7 +34,7 @@ One pull request (PR #5885), one deploy, one switch (`UNDERSTANDING_EXPECTING_EN
 
 **Left out:** the stronger model.
 
-**Two waits end with this build.** The picture prompt changes now, so its 14-day review (due about 2027-01-07) starts again from the new prompt. Attention test 2026-12-g closes in this pull request, which Juniper had already agreed to, because Prime cannot read the picture while it runs.
+**Two waits end with this build.** The picture prompt changes now, so its 14-day review (due about 2027-01-07) starts again from the new prompt. The attention test closes in this pull request, because Prime cannot read the picture while it runs. Juniper agreed to close it when it was 2026-12-g. It was restarted as 2026-12-h on 2026-12-24.
 
 ### Why these fixes: the case study
 

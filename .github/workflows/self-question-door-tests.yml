@@ -28,9 +28,16 @@ on:
       - "services/orion-hub/tests/test_curiosity_finding_bets.py"
       - "services/orion-hub/tests/test_curiosity_lost_bets_pg.py"
       - "services/orion-sql-db/manual_migration_curiosity_finding_bet_*.sql"
-      - "orion/curiosity/self_now_gather.py"
-      - "orion/curiosity/self_now_sitting.py"
-      - "orion/curiosity/tests/test_self_now_gather.py"
+      # The "Who am I now?" sitting, and taking an answer back.
+      - "orion/curiosity/self_now*.py"
+      - "orion/curiosity/tests/*self_now*.py"
+      - "orion/self_state/**"
+      - "services/orion-hub/scripts/self_now_sitting_run.py"
+      - "services/orion-hub/scripts/self_answer_withdrawal_listener.py"
+      - "services/orion-hub/tests/test_self_answer_withdrawal_listener.py"
+      - "orion/introspect/**"
+      - "services/orion-sql-db/manual_migration_self_now_story_v1.sql"
+      - "scripts/sql/2026-12-24_grant_orion_readonly_self_now_story.sql"
       - "scripts/check_self_now_gate.py"
       - "tests/test_check_self_now_gate.py"
       - "scripts/post_self_now_gate_changes.py"
@@ -87,7 +94,9 @@ jobs:
             orion/curiosity/tests/test_register.py tests/test_self_question_door_backfill.py \
             tests/test_self_question_door_report.py tests/test_check_self_now_gate.py \
             tests/test_post_self_now_gate_changes.py \
-            orion/curiosity/tests/test_self_now_gather.py \
+            orion/curiosity/tests/test_self_now_gather.py orion/curiosity/tests/test_self_now.py \
+            orion/curiosity/tests/test_self_now_readers.py orion/self_state/tests/test_withdrawn_rule.py \
+            orion/introspect/tests/test_withdraw_self_answer_tool.py \
             orion/curiosity/tests/test_returned_bets.py orion/curiosity/tests/test_finding_bet.py \
             orion/curiosity/tests/test_finding_bet_deny_set.py \
             tests/test_orion_readonly_curiosity_finding_bet_grant_sql.py
@@ -97,6 +106,8 @@ jobs:
             tests/test_self_question_door_pg.py \
             tests/test_self_now_sitting.py \
             tests/test_self_now_sitting_pg.py \
+            tests/test_self_now_charter_path.py \
+            tests/test_self_answer_withdrawal_listener.py \
             tests/test_self_monitor_questions.py \
             tests/test_curiosity_self_question_persistence.py \
             tests/test_curiosity_finding_register.py \

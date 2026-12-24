@@ -21,7 +21,7 @@ def _load(name):
 
 
 mod, gate = _load("post_self_now_gate_changes"), _load("check_self_now_gate")
-START = gate.HUB_RECORDS_SINCE
+START = gate.NEW_KIND_SINCE
 
 
 def _trial(days, rows=(), **meta):
@@ -31,7 +31,7 @@ def _trial(days, rows=(), **meta):
 
 def _row(day, outcome):
     return {"run_id": f"r{day}", "started_at": (START + timedelta(days=day)).isoformat(), "outcome": outcome,
-            "unreadable": {}, "outcome_reason": None, "landed": True}
+            "unreadable": {}, "outcome_reason": None, "landed": True, "new_kind": True}
 
 
 class Issue:
@@ -163,8 +163,10 @@ def test_every_kind_fits_the_mark():
     asked = (START + timedelta(days=8)).isoformat()
     trial = _trial(9, [same, gone], hub_can_write=False, last_asked_at=asked)
     assert len(trial["problem_kinds"]) == len(trial["problems"]) == 5
+    draft = {**_row(1, None), "draft_state": "waiting", "finished_at": START.isoformat()}
+    kinds = trial["problem_kinds"] + _trial(9, [draft])["problem_kinds"]
     in_source = re.findall(r'problems\["(.*?)"\] = ', (ROOT / "scripts" / "check_self_now_gate.py").read_text())
-    assert sorted(in_source) == sorted(trial["problem_kinds"])  # a new kind must be added to this test
+    assert sorted(in_source) == sorted(kinds)  # a new kind must be added to this test
     assert all(re.fullmatch(r"\w+", kind) for kind in in_source)
     text = mod.comment_text(trial, set(), "2026-12-23")
     assert set(mod.MARK.fullmatch(text).group(1).split(",")) == set(trial["problem_kinds"])

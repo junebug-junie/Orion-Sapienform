@@ -10,7 +10,7 @@ Live numbers: read-only, 30 days to 2026-12-24 10:11Z. Queries: `docs/superpower
 - **Very little gets noticed.** Of about 8,640 acts, about 2,020 were shown to a part that could choose, and 164 were picked.
 - **The first draft's best number was wrong in meaning.** Chat replies looked four times more picked than an equal draw. Those rows are the turns Juniper started. The reader sees "chat turn by juniper", not Orion's reply.
 - **The live grade is weak too.** Of 19 paintings graded "used" in 30 days, 2 were picked directly. The other 17 got credit because something cited a stretch of time that contained them.
-- **No test running today can answer it either.** 20% of Prime's questions are held back at random, but Prime has got only 42 questions through since October 30, and none since December 16. See "The held-back test is too small".
+- **No test running today can answer it either.** 20% of Prime's questions are held back at random, but Prime has got only 42 questions through since October 30. See "The held-back test is too small".
 
 ## The question
 
@@ -28,6 +28,7 @@ After Orion does something, how can Orion, and later a chooser, tell whether it 
 | `experience_shown`, `experience_use` | what a part was offered, and what it cited | live |
 | `act_links` (PR #5689) | which act led to which | live. All 30 `caused` links start at Prime |
 | `juniper_replied`, `juniper_answered`, `promise_kept` | did a person answer, was a promise kept | live |
+| `prime_gate_event` (PR #5882, PR #5890, PR #5892) | which thought led to which act and run, and how it ended | live since 2026-12-24 about 21:33Z. The best new source for "what did it lead to", for Prime's acts. Orion cannot read it until PR #5901 is merged and applied |
 | Random holdback on Prime's questions and signals (`orion/prime/acts.py`) | what happens without it | live, blind |
 
 **Does `act_links` already give most of what is wanted?** It is the closest record of consequence, but not yet. Every `caused` link starts at Prime, and those stay hidden from Orion until Prime's blind test ends. It also cannot tell "ignored" from "never shown".
@@ -67,7 +68,9 @@ Added 2026-12-24 after Juniper asked for more depth. The version before this poi
 
 - **Size.** 42 questions in eight weeks, so about 8 held back. With 50, only a difference of about 49 points would show. With 400, about 17 points. At about 6 questions a week, 400 takes over a year.
 - **What it grades.** Whether the next curiosity run wrote something. That is "did a run produce", not "did it matter".
-- **It has stopped filling.** From 2026-12-17 to 2026-12-24 Prime tried 18 questions and none got through. 6 pointed at a kind of id that cannot be opened, 5 wrote an id inside the question, 5 met a question already waiting, and 2 could not read the queue. From 2026-11-24, 19 of 122 tries got through. Why the last week is all refusals, and not most, is not known.
+- **It had stopped filling, and that is already fixed.** From 2026-12-17 to 2026-12-23 Prime tried 18 questions and none got through. All 18 came before PR #5845 went live (2026-12-24, about 08:30Z). That change sends a question without its bad reference (11 of the 18), tells Prime before it thinks when the slot is full (5), and reads the queue a second time (2). PR #5890, live since about 21:33Z, also lets Prime start up to 2 curiosity runs a day without the queue.
+- **After the fixes:** from 08:07Z to 22:17Z on 2026-12-24, 14 thoughts, no refused move, and no question tried. So the fixes are live, but no question has tested them yet.
+- **It may fill faster now.** A run started now uses the same held-back draw. The grade is still "did a run write something", so more questions do not change the answer to this design's question.
 
 The arms were not read. These are counts of questions and refusals only.
 

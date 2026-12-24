@@ -111,6 +111,16 @@
 
   // The text Ask Orion puts in the chat box for one dossier (spec section 6). It is a snapshot, so the
   // first line carries the date it was read. opts.time / opts.date format epoch seconds (local by default).
+  // The page colours a thing from its last poll; the card reads it fresh. When the trouble has passed in between,
+  // this says why it was drawn that way. null = nothing to add (not drawn as trouble, or the card explains it).
+  function drawnWhy(drawn, severity, time) {
+    if (!drawn || severity === 'red' || severity === 'amber') return null;
+    if (drawn.kind === 'link') {
+      return 'Drawn amber: the hop at ' + time(drawn.last) + ' was ' + Number(drawn.z).toFixed(1) + ' times this link\'s normal spread slower than its average.'
+        + ' The newest hop is no longer slow.';
+    }
+    return 'Drawn red: it had gone an hour without a message.';
+  }
   function formatSkyBlock(d, opts) {
     var o = opts || {}, fmtTime = o.time || defaultTime, fmtDate = o.date || defaultDate;
     var st = d.status || {}, sev = st.severity || 'unknown';
@@ -175,7 +185,7 @@
     insertSorted: insertSorted, countRates: countRates, countDeltas: countDeltas, binCounts: binCounts, isLive: isLive,
     POCKET_KEY: POCKET_KEY, POCKET_MAX: POCKET_MAX, POCKET_TTL_SEC: POCKET_TTL_SEC,
     pocketAdd: pocketAdd, pocketPrune: pocketPrune, pocketRemove: pocketRemove, pocketSerialize: pocketSerialize, pocketParse: pocketParse,
-    formatSkyBlock: formatSkyBlock, segmentDistance: segmentDistance, polylineDistance: polylineDistance, nearestWithin: nearestWithin,
+    drawnWhy: drawnWhy, formatSkyBlock: formatSkyBlock, segmentDistance: segmentDistance, polylineDistance: polylineDistance, nearestWithin: nearestWithin,
   };
   global.OrionInnerSkyCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

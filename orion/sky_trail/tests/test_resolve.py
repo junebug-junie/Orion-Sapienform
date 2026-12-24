@@ -590,9 +590,35 @@ def test_a_claim_that_did_not_hold_says_what_was_expected():
         full = {"id": 7, "signal_id": "juniper_replied", "target_id": "hub.chat_reply", "predicted_delta": 0.61, **row}
         return _go("experience:action_outcome:7", FakeDb([("WHERE event_id = :id", rows(ev)), pk("id", "bigint"),
                    ("FROM orion_scope.substrate_action_outcomes", rows(full))])).status.detail
-    said = "Expected juniper_replied on hub.chat_reply; it did not happen"
-    assert card(dispatch_kind="act:say") == said + ". The act ledger had given it a 61% chance."
-    assert card(dispatch_kind="self_regulate") == said + "."  # its prediction is not a probability
+    assert card(dispatch_kind="act:say") == ("Expected juniper_replied on hub.chat_reply; it did not happen. "
+                                             "The act ledger had given it a 61% chance.")
+    # live 159965: heat was meant to fall and rose; "it did not happen" would read as if Orion wanted the heat
+    heat = {"dispatch_kind": "self_regulate", "signal_id": "heat", "target_id": "gpu", "direction": "decrease"}
+    assert card(**heat, baseline=0.541, observed_after=0.565) == "Expected heat on gpu to go down; it went from 0.541 to 0.565."
+    assert card(**heat) == "Expected heat on gpu to go down; it did not."
+
+
+def test_a_refused_question_says_why_it_was_refused_not_why_it_was_asked():
+    ev, _ = _metacog(None, event_id="reverie_question:q1", source_kind="reverie_question", source_table="reverie_question",
+                     source_ref="q1", verdict="refused")
+    row = {"id": "q1", "why": "the dig showed x", "refused_reason": "too_long", "refused_detail": "274 chars"}
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("id"), ("FROM public.reverie_question", rows(row))])
+    assert _go("experience:reverie_question:q1", db).status.detail == "too_long: 274 chars"
+
+
+def test_a_deferred_painting_finds_its_row_by_attempt_id():
+    ev, _ = _metacog(None, event_id="visual_deferral:a1", source_kind="visual_deferral", source_ref="a1",
+                     source_table="reverie_visual_attempt", verdict="abandoned")
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("dispatch_id"),
+                 ('FROM public.reverie_visual_attempt WHERE "attempt_id"', rows({"dispatch_id": "d", "attempt_id": "a1"}))])
+    assert _go("experience:visual_deferral:a1", db).row.key == "attempt_id=a1"
+
+
+def test_an_organ_whose_reason_could_not_be_read_says_so():
+    db = _organ_db([_v(1, "critical")])
+    db.rules = [(n, denied("orion_metacog")) if "orion_metacog" in n else (n, f) for n, f in db.rules]
+    d = _go("organ:metacognition", db)
+    assert "no read grant on orion_metacog" in d.status.detail and "no read grant on orion_metacog" in d.gaps
 
 
 def _organ_db(verdict_rows):

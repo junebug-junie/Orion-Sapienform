@@ -123,6 +123,9 @@ def _hub_only(table: str, db: SkyDb) -> list[str]:
     return [HUB_ONLY_GAP.format(table=table)] if got and got[0].get("ro") is False else []
 
 
+REF_COLUMN = {"reverie_visual_attempt": "attempt_id"}
+
+
 def source_row(table: str, ref: str, db: SkyDb) -> tuple[Optional[SkyRowV1], list[str]]:
     """The row an experience came from, by the table's one-column primary key, clipped and blind-filtered."""
     if not is_ident(table):
@@ -147,6 +150,8 @@ def source_row(table: str, ref: str, db: SkyDb) -> tuple[Optional[SkyRowV1], lis
     if len(keys) > 1:
         return None, [f"{table} has a {len(keys)}-column key; source_ref alone cannot find its row"]
     col, typ = str(keys[0]["col"]), str(keys[0]["typ"])
+    if table in REF_COLUMN:  # its experiences name the row by another id than the primary key
+        col, typ = REF_COLUMN[table], "text"
     if not is_ident(col) or not _TYPE_RE.fullmatch(typ):
         return None, [f"{table} key {col!r} of type {typ!r} is not one this resolver can query"]
     try:
@@ -251,15 +256,32 @@ def action_outcome_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
     if ev.get("verdict") != "claim_upheld=false" or out.row is None:
         return out
     row = out.row.fields
-    words = f"Expected {row.get('signal_id') or 'an unnamed signal'} on {row.get('target_id') or 'an unnamed target'}; it did not happen"
-    try:
-        chance = float(row.get("predicted_delta"))
-    except (TypeError, ValueError):
-        chance = -1.0
-    # Only an act row's prediction is a probability; a self_regulate row predicts a change in its own units.
-    if str(row.get("dispatch_kind") or "").startswith("act:") and 0.0 <= chance <= 1.0:
-        words += f". The act ledger had given it a {chance:.0%} chance"
+    what = f"{row.get('signal_id') or 'an unnamed signal'} on {row.get('target_id') or 'an unnamed target'}"
+
+    def num(name: str) -> Optional[float]:
+        return float(row[name]) if _is_number(row.get(name)) else None
+
+    if str(row.get("dispatch_kind") or "").startswith("act:"):
+        words = f"Expected {what}; it did not happen"
+        chance = num("predicted_delta")
+        if chance is not None and 0.0 <= chance <= 1.0:
+            words += f". The act ledger had given it a {chance:.0%} chance"
+    else:  # a self_regulate row expects a reading to move, so its direction is the claim
+        way = {"increase": "to go up", "decrease": "to go down", "no_change": "to stay the same"}.get(
+            str(row.get("direction") or ""), "to change as predicted")
+        before, after = num("baseline"), num("observed_after")
+        words = f"Expected {what} {way}; " + (f"it went from {before:.3g} to {after:.3g}"
+                                               if before is not None and after is not None else "it did not")
     out.detail = _clip_detail(words + ".")
+    return out
+
+
+def reverie_question_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """Its ``why`` is why the question was asked. A refused one opens with why it was refused."""
+    out = generic_hop(ev, db)
+    if ev.get("verdict") == "refused" and out.row is not None:
+        said = [str(out.row.fields.get(k) or "").strip() for k in ("refused_reason", "refused_detail")]
+        out.detail = _clip_detail(": ".join(s for s in said if s)) or None
     return out
 
 
@@ -633,6 +655,7 @@ HOPS: dict[str, Hop] = {
     "body_change_review_event": body_change_review_hop,
     "orion_metacog": metacog_hop,
     "substrate_action_outcomes": action_outcome_hop,
+    "reverie_question": reverie_question_hop,
 }
 
 _SNAPSHOT = "built from a live state snapshot (no stored source row); same-correlation and arc hops cover it"

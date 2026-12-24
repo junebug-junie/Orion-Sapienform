@@ -376,17 +376,17 @@ function pick(x, y) {
   if (i >= 0) return { ref: `organ:${organs[i].name}`, title: nice(organs[i].name) };
   const svcs = [...services.values()];
   i = core.nearestWithin(svcs.map((s) => { const p = toScreen(s.pos); return { x: p.x, y: p.y, hidden: p.z >= 1 }; }), m, 12);
-  if (i >= 0) return { ref: `service:${svcs[i].id}`, title: svcs[i].id };
+  if (i >= 0) return { ref: `service:${svcs[i].id}`, title: svcs[i].id, drawn: svcs[i].lost ? { kind: 'service', sev: 'red' } : null };
   let best = null, bd = 6;
   for (const l of links) { const d = core.polylineDistance(m, l.curve.map(toScreen)); if (d < bd) { bd = d; best = l; } }
-  if (best) return { ref: `link:${best.a}->${best.b}`, title: `${best.a} → ${best.b}` };
+  if (best) return { ref: `link:${best.a}->${best.b}`, title: `${best.a} → ${best.b}`, drawn: best.slow ? { kind: 'link', sev: 'amber', z: best.z, last: best.last } : null };
   return null;
 }
 let downAt = null;
 canvas.addEventListener('pointerdown', (ev) => { downAt = { x: ev.clientX, y: ev.clientY }; });
 canvas.addEventListener('pointerup', (ev) => { // a click, not the end of an orbit drag
   if (!downAt || Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y) > 5) { downAt = null; return; }
-  downAt = null; const hit = pick(ev.clientX, ev.clientY); if (hit) openCard(hit.ref, hit.title);
+  downAt = null; const hit = pick(ev.clientX, ev.clientY); if (hit) openCard(hit.ref, hit.title, hit.drawn);
 });
 
 const card = document.getElementById('card'), cardTitle = document.getElementById('cardTitle'), cardRefEl = document.getElementById('cardRef');
@@ -396,7 +396,7 @@ const framed = window.parent !== window;
 let cardRef = null, cardDossier = null, cardSeq = 0;
 const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = String(text); return n; };
 function markPicked() { for (const li of feedList.querySelectorAll('li[data-ref]')) li.classList.toggle('picked', li.dataset.ref === cardRef); }
-async function openCard(ref, title) {
+async function openCard(ref, title, drawn) {
   const seq = ++cardSeq; cardRef = ref; cardDossier = null; markPicked();
   card.hidden = false; cardTitle.textContent = title || ref; cardRefEl.textContent = ref; cardNote.textContent = '';
   cardBody.replaceChildren(el('div', 'plain', 'Reading the trail…'));
@@ -412,15 +412,17 @@ async function openCard(ref, title) {
       return;
     }
     const d = await res.json(); if (seq !== cardSeq) return;
-    cardDossier = d; renderCard(d);
+    cardDossier = d; renderCard(d, drawn);
   } catch (err) { if (seq === cardSeq) cardBody.replaceChildren(el('div', 'plain', `Could not reach the Hub: ${err.message}`)); }
 }
-function renderCard(d) {
+function renderCard(d, drawn) {
   cardTitle.textContent = d.title || d.ref; cardRefEl.textContent = d.ref;
   const st = d.status || {}, sev = st.severity || 'unknown', parts = [];
   const status = el('div', `status sev-${sev}`, `${sev}${st.rule ? ` · rule: ${st.rule}` : ''}${typeof d.at === 'number' ? ` · ${hhmm(d.at)}` : ''}`);
   // Red and amber lead with the row's own reason: that is the "what failed and why" answer.
   if ((sev === 'red' || sev === 'amber') && st.detail) parts.push(el('div', `detail sev-${sev}`, st.detail));
+  const was = core.drawnWhy(drawn, sev, hhmm);
+  if (was) parts.push(el('div', `detail sev-${drawn.sev}`, was));
   parts.push(status);
   if (d.plain) parts.push(el('div', 'plain', d.plain));
   if (sev !== 'red' && sev !== 'amber' && st.detail) parts.push(el('div', 'plain', st.detail));

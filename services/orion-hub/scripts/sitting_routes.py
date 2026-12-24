@@ -1,0 +1,372 @@
+"""The sitting: Juniper checks past camera visits in one go, and says whether Orion had the right person.
+
+Contract: docs/superpowers/specs/2026-12-24-recognize-anyone-build-contract.md. Page: templates/sitting.html,
+static/js/sitting.js, linked from "People Orion knows".
+
+- ``GET  /sitting``: the page.
+- ``GET  /api/sitting``: an unfinished sitting's progress, or how many visits a new one would hold. Writes nothing.
+- ``POST /api/sitting/start``: resumes the unfinished sitting, or picks a new one. All its cards.
+- ``POST /api/sitting/checks/{check_id}/answer``: right | wrong (with who it was) | unsure.
+- ``POST /api/sitting/checks/{check_id}/undo``: back to unanswered. Any correction it wrote is withdrawn.
+- ``GET  /api/sitting/{sitting_id}/result``: per camera, how it went and whether it passed (orion/vision/belief_gate.py).
+  Only for a finished sitting: a running count would tell her what kind of card she just answered.
+
+**What is picked.** Up to 60 visits a clue named (``vision_visit_belief``), at most 10 per person, taken from the cameras in
+turn. Plus up to 50 plain random visits named by today's rule: a body look alone at or above 0.90 put the visit in a group that
+already had a name. How we know it was the body: the visit's first picture had no usable face, and the lane for "somebody who was
+here a moment ago" cannot open a new visit. Visits from before she named the group, and pictures she already judged, are left out.
+
+**Blind.** The page never learns which of the two a card is. Card order is the random check_id.
+
+**A name she types** that is not in the list stays on her check row. It is not sent back to a page, not logged, and not in the
+correction Orion reads: that one then says only that the name was wrong.
+"""
+
+from __future__ import annotations
+
+import logging
+import random
+import uuid
+from collections import Counter
+from datetime import datetime
+from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, Field
+
+from orion.vision.belief_gate import CHECKS_SQL, gate
+
+from scripts import ask_routes
+
+try:
+    from asyncpg.exceptions import InsufficientPrivilegeError as _NoAccess
+except ImportError:  # pragma: no cover - optional in minimal dev envs
+    _NoAccess = None  # type: ignore[misc, assignment]
+
+logger = logging.getLogger("orion-hub.sitting")
+
+router = APIRouter(tags=["sitting"])
+
+BELIEFS, PER_PERSON, BODY_JOINS = 60, 10, 50
+FACES, PICTURES = 4, 6      # on one card: face pictures first, then the whole person
+BODY_JOIN = "body_join"
+PEOPLE_KINDS = ["person", "man", "woman", "child", "kid"]
+LOCAL_TZ = ZoneInfo("America/Denver")
+CAMERAS = {"doorbell": "Front door", "walkway": "Walkway", "cam0": "Office", "carbon": "Laptop"}
+CLUES = {"face": "Face", "face_enlarged": "Small face, enlarged", BODY_JOIN: "Body only"}
+
+_HAS_PICTURE = "coalesce(c.face_thumb_ref, c.thumb_ref) LIKE 'thumb:%'"
+
+_BELIEFS_SQL = f"""
+SELECT b.belief_id AS id, b.stream_id, b.person_label FROM vision_visit_belief b
+WHERE b.answer_kind = 'known' AND b.revoked_at IS NULL
+  AND NOT EXISTS (SELECT 1 FROM vision_belief_check k WHERE k.belief_id = b.belief_id)
+  AND EXISTS (SELECT 1 FROM unnest(b.crop_ids) AS u(crop_id) JOIN vision_crop_observation c USING (crop_id) WHERE {_HAS_PICTURE})
+"""
+
+# One row per visit of a named group, with its pictures. See "What is picked" above.
+_JOINED = f"""
+SELECT s.sighting_id AS id, s.individual_id, s.stream_id, btrim(i.label) AS person_label, s.started_at,
+       array_agg(c.crop_id ORDER BY c.observed_at, c.crop_id) AS crop_ids
+FROM vision_individual_sighting s
+JOIN vision_individual i ON i.individual_id = s.individual_id
+JOIN vision_crop_observation c ON c.individual_id = s.individual_id AND c.stream_id = s.stream_id
+                              AND c.observed_at BETWEEN s.started_at AND s.ended_at
+WHERE i.kind = ANY($1::text[]) AND btrim(i.label) <> '' AND s.started_at > i.labeled_at
+  AND NOT s.stationary AND NOT s.zone_no_embed
+  AND NOT EXISTS (SELECT 1 FROM vision_belief_check k WHERE k.source = 'body_join' AND k.individual_id = s.individual_id
+                  AND k.crop_ids && ARRAY(SELECT x.crop_id FROM vision_crop_observation x WHERE x.individual_id = s.individual_id
+                                          AND x.observed_at BETWEEN s.started_at AND s.ended_at))
+GROUP BY s.sighting_id, s.individual_id, s.stream_id, s.started_at, s.ended_at, i.label
+HAVING (array_agg(c.face_embedding IS NULL ORDER BY c.observed_at, c.crop_id))[1] AND bool_or({_HAS_PICTURE})
+  AND NOT EXISTS (SELECT 1 FROM vision_ask_picture_verdict v WHERE v.verdict IN ('same', 'different')
+                  AND v.crop_id = ANY(array_agg(c.crop_id)))
+"""
+
+_INSERT_BELIEFS = """
+INSERT INTO vision_belief_check (check_id, sitting_id, source, belief_id, stream_id, clue, said_label, was_told, crop_ids,
+                                 model_version, seen_at, picked_at)
+SELECT p.check_id, $3, 'belief', b.belief_id, b.stream_id, b.top_clue, b.person_label, NOT b.shadow, b.crop_ids,
+       b.model_version, b.started_at, now()
+FROM unnest($1::text[], $2::text[]) AS p(belief_id, check_id) JOIN vision_visit_belief b USING (belief_id)
+WHERE b.answer_kind = 'known'
+"""
+
+_INSERT_JOINED = f"""
+INSERT INTO vision_belief_check (check_id, sitting_id, source, individual_id, stream_id, clue, said_label, was_told, crop_ids,
+                                 seen_at, picked_at)
+SELECT p.check_id, $4, 'body_join', j.individual_id, j.stream_id, 'body_join', j.person_label, true, j.crop_ids, j.started_at, now()
+FROM unnest($2::text[], $3::text[]) AS p(id, check_id) JOIN ({_JOINED}) j USING (id)
+"""
+
+_OPEN_SQL = """
+SELECT sitting_id FROM vision_belief_check GROUP BY sitting_id HAVING bool_or(verdict IS NULL)
+ORDER BY max(picked_at) DESC LIMIT 1
+"""
+_PROGRESS_SQL = """
+SELECT count(*) AS total, count(verdict) AS answered,
+       (array_agg(check_id ORDER BY answered_at DESC, check_id) FILTER (WHERE verdict IS NOT NULL))[1] AS last_answered
+FROM vision_belief_check WHERE sitting_id = $1
+"""
+_CARDS_SQL = """
+SELECT check_id, stream_id, said_label, seen_at, verdict IS NOT NULL AS answered FROM vision_belief_check
+WHERE sitting_id = $1 ORDER BY check_id
+"""
+# Pictures of each card, spread evenly over the visit: neighbours in time look the same.
+_PICTURES_SQL = """
+WITH shown AS (
+  SELECT k.check_id, x.kind, x.ref, min(c.observed_at) AS at
+  FROM vision_belief_check k CROSS JOIN LATERAL unnest(k.crop_ids) AS u(crop_id)
+  JOIN vision_crop_observation c USING (crop_id)
+  CROSS JOIN LATERAL (VALUES (0, c.face_thumb_ref), (1, c.thumb_ref)) AS x(kind, ref)
+  WHERE k.sitting_id = $1 AND x.ref LIKE 'thumb:%' GROUP BY 1, 2, 3
+), numbered AS (
+  SELECT *, row_number() OVER (PARTITION BY check_id, kind ORDER BY at, ref) - 1 AS n,
+         count(*) OVER (PARTITION BY check_id, kind) AS total, CASE kind WHEN 0 THEN $2::int ELSE $3::int END AS want
+  FROM shown
+)
+SELECT check_id, ref FROM numbered WHERE n = 0 OR n * want / total <> (n - 1) * want / total ORDER BY check_id, kind, at, ref
+"""
+_KNOWN_PEOPLE_SQL = """
+SELECT person_id, display_name AS name FROM person
+WHERE status = 'active' AND merged_into IS NULL AND role NOT IN ('self', 'animal') ORDER BY lower(display_name), person_id
+"""
+# Whom a name in her list means, also through "same person as".
+_PERSON_OF_NAME_SQL = """
+SELECT coalesce(merged_into, person_id) FROM person
+WHERE lower(btrim(display_name)) = lower(btrim($1)) AND role NOT IN ('self', 'animal')
+"""
+
+
+class Who(BaseModel):
+    kind: Literal["known", "other", "stranger"]
+    person_id: str = Field(default="", max_length=200)
+    name: str = Field(default="", max_length=ask_routes.MAX_ANSWER_CHARS)
+
+
+class AnswerBody(BaseModel):
+    verdict: Literal["right", "wrong", "unsure"]
+    who: Optional[Who] = None
+
+
+def pick_beliefs(rows: Iterable[Mapping[str, Any]], rng: random.Random) -> list[str]:
+    """Ids: random, at most PER_PERSON of one person, one camera after the other so a busy one does not fill the sitting."""
+    rows = list(rows)
+    rng.shuffle(rows)
+    queues: dict[str, list] = {}
+    for r in rows:
+        queues.setdefault(r["stream_id"], []).append(r)
+    people: Counter = Counter()
+    out: list[str] = []
+    while queues and len(out) < BELIEFS:
+        for camera in list(queues):
+            while queues[camera]:
+                r = queues[camera].pop()
+                who = r["person_label"].strip().casefold()
+                if people[who] < PER_PERSON:
+                    people[who] += 1
+                    out.append(r["id"])
+                    break
+            else:
+                del queues[camera]
+            if len(out) == BELIEFS:
+                break
+    return out
+
+
+def pick_joined(rows: Sequence[Mapping[str, Any]], rng: random.Random) -> list[str]:
+    """Ids: plain random, so the share that is wrong is the share of today's rule."""
+    return [r["id"] for r in rng.sample(list(rows), min(BODY_JOINS, len(rows)))]
+
+
+def _fail(exc: BaseException) -> None:
+    if _NoAccess is not None and isinstance(exc, _NoAccess):
+        logger.warning("sitting_no_access error=%s", exc)
+        raise HTTPException(status_code=503, detail="sitting_no_access") from exc
+    ask_routes._raise_store_http(exc)
+
+
+def _when(at: datetime) -> str:
+    local = at.astimezone(LOCAL_TZ)
+    return f"{local:%A} {local.day} {local:%B}, {local.hour % 12 or 12}:{local:%M %p}"
+
+
+async def _pick(conn: Any) -> tuple[list[str], list[str]]:
+    rng = random.SystemRandom()
+    return (pick_beliefs(await conn.fetch(_BELIEFS_SQL), rng),
+            pick_joined(await conn.fetch(f"SELECT id FROM ({_JOINED}) j", PEOPLE_KINDS), rng))
+
+
+async def _progress(conn: Any, sitting_id: str) -> dict[str, Any]:
+    r = await conn.fetchrow(_PROGRESS_SQL, sitting_id)
+    return {"sitting_id": sitting_id, "total": r["total"], "answered": r["answered"], "last_answered": r["last_answered"]}
+
+
+@router.get("/sitting")
+async def sitting_page() -> HTMLResponse:
+    from .main import TEMPLATES_DIR, build_hub_ui_asset_version
+
+    template = (TEMPLATES_DIR / "sitting.html").read_text(encoding="utf-8")
+    return HTMLResponse(template.replace("{{HUB_UI_ASSET_VERSION}}", build_hub_ui_asset_version()),
+                        headers={"Cache-Control": "no-store"})
+
+
+@router.get("/api/sitting")
+async def sitting_state(request: Request) -> dict[str, Any]:
+    pool = ask_routes._pool(request)
+    try:
+        async with pool.acquire() as conn:
+            current = await conn.fetchval(_OPEN_SQL)
+            if current:
+                return {"ok": True, "open": await _progress(conn, current)}
+            beliefs, joined = await _pick(conn)
+            last = await conn.fetchval("SELECT sitting_id FROM vision_belief_check ORDER BY picked_at DESC LIMIT 1")
+    except Exception as exc:
+        _fail(exc)
+    return {"ok": True, "open": None, "ready": len(beliefs) + len(joined), "named_visits": len(beliefs), "goal": BELIEFS,
+            "last_sitting": last}
+
+
+@router.post("/api/sitting/start")
+async def start_sitting(request: Request) -> dict[str, Any]:
+    pool = ask_routes._pool(request)
+    try:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                # Two tabs, or a double tap: the second one waits and finds the first one's sitting.
+                await conn.execute("SELECT pg_advisory_xact_lock(hashtext('vision_belief_sitting'))")
+                sitting_id = await conn.fetchval(_OPEN_SQL)
+                if sitting_id is None:
+                    beliefs, joined = await _pick(conn)
+                    if not beliefs and not joined:
+                        raise HTTPException(status_code=409, detail="nothing_to_check")
+                    sitting_id = uuid.uuid4().hex
+                    ids = lambda picked: [uuid.uuid4().hex for _ in picked]  # noqa: E731
+                    await conn.execute(_INSERT_BELIEFS, beliefs, ids(beliefs), sitting_id)
+                    await conn.execute(_INSERT_JOINED, PEOPLE_KINDS, joined, ids(joined), sitting_id)
+                    logger.info("sitting_started sitting_id=%s beliefs=%d body_joins=%d", sitting_id, len(beliefs), len(joined))
+            pictures: dict[str, list[str]] = {}
+            for r in await conn.fetch(_PICTURES_SQL, sitting_id, FACES, PICTURES):
+                refs = pictures.setdefault(r["check_id"], [])
+                if r["ref"] not in refs and len(refs) < PICTURES:
+                    refs.append(r["ref"])
+            cards = [{"check_id": r["check_id"], "camera": camera_words(r["stream_id"]), "when": _when(r["seen_at"]),
+                      "name": r["said_label"], "pictures": pictures.get(r["check_id"], []), "answered": r["answered"]}
+                     for r in await conn.fetch(_CARDS_SQL, sitting_id)]
+            people = [dict(r) for r in await conn.fetch(_KNOWN_PEOPLE_SQL)]
+            progress = await _progress(conn, sitting_id)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _fail(exc)
+    return {"ok": True, **progress, "cards": cards, "people": people}
+
+
+def camera_words(stream_id: str) -> str:
+    return CAMERAS.get(stream_id, stream_id)
+
+
+async def _who_it_was(conn: Any, said: str, who: Optional[Who]) -> tuple[Optional[str], Optional[str]]:
+    """(her answer, what Orion may read of it). A typed name is the first and not the second."""
+    if who is None:
+        raise HTTPException(status_code=422, detail="who_missing")
+    if who.kind == "stranger":
+        return None, None
+    known = {r["person_id"]: r["name"] for r in await conn.fetch(_KNOWN_PEOPLE_SQL)}
+    said_ids = {r[0] for r in await conn.fetch(_PERSON_OF_NAME_SQL, said)}
+    person_id = who.person_id
+    typed = ""
+    if who.kind == "other":
+        typed = ask_routes.clean_name(who.name)
+        if not typed:
+            raise HTTPException(status_code=422, detail="name_empty")
+        # She typed somebody who is in the list after all.
+        ids = {r[0] for r in await conn.fetch(_PERSON_OF_NAME_SQL, typed)} & set(known)
+        person_id = ids.pop() if len(ids) == 1 else ""
+    elif person_id not in known:
+        raise HTTPException(status_code=422, detail="person_not_known")
+    if person_id in said_ids or (typed or known[person_id]).casefold() == said.strip().casefold():
+        raise HTTPException(status_code=422, detail="that_is_who_orion_said")
+    return (known[person_id], known[person_id]) if person_id else (typed, None)
+
+
+async def _save(request: Request, check_id: str, body: Optional[AnswerBody]) -> dict[str, Any]:
+    """Her answer on one card, or None to take it back. The same answer twice changes nothing."""
+    pool = ask_routes._pool(request)
+    try:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                k = await conn.fetchrow("SELECT sitting_id, said_label, verdict, true_label FROM vision_belief_check "
+                                        "WHERE check_id = $1 FOR UPDATE", check_id)
+                if k is None:
+                    raise HTTPException(status_code=404, detail="check_not_found")
+                verdict, label, told = (body.verdict if body else None), None, None
+                if verdict == "right":
+                    label = k["said_label"]
+                elif verdict == "wrong":
+                    label, told = await _who_it_was(conn, k["said_label"], body.who)
+                if (verdict, label) != (k["verdict"], k["true_label"]):
+                    await conn.execute(
+                        "UPDATE vision_belief_check SET verdict = $2::text, true_label = $3, "
+                        "answered_at = CASE WHEN $2::text IS NULL THEN NULL ELSE now() END WHERE check_id = $1",
+                        check_id, verdict, label)
+                    await conn.execute("UPDATE vision_name_correction SET withdrawn_at = now() "
+                                       "WHERE check_id = $1 AND withdrawn_at IS NULL", check_id)
+                    if verdict == "wrong":
+                        await conn.execute(
+                            "INSERT INTO vision_name_correction (correction_id, check_id, stream_id, said_label, true_label, "
+                            "was_told, seen_at, corrected_at) SELECT $2, check_id, stream_id, said_label, $3, was_told, seen_at, now() "
+                            "FROM vision_belief_check WHERE check_id = $1", check_id, uuid.uuid4().hex, told)
+                progress = await _progress(conn, k["sitting_id"])
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _fail(exc)
+    logger.info("sitting_answer check_id=%s verdict=%s answered=%d total=%d", check_id, verdict, progress["answered"], progress["total"])
+    return {"ok": True, **progress}
+
+
+@router.post("/api/sitting/checks/{check_id}/answer")
+async def answer_check(request: Request, check_id: str, body: AnswerBody) -> dict[str, Any]:
+    return await _save(request, check_id, body)
+
+
+@router.post("/api/sitting/checks/{check_id}/undo")
+async def undo_check(request: Request, check_id: str) -> dict[str, Any]:
+    return await _save(request, check_id, None)
+
+
+@router.get("/api/sitting/{sitting_id}/result")
+async def sitting_result(request: Request, sitting_id: str) -> dict[str, Any]:
+    pool = ask_routes._pool(request)
+    try:
+        async with pool.acquire() as conn:
+            progress = await _progress(conn, sitting_id)
+            if not progress["total"]:
+                raise HTTPException(status_code=404, detail="sitting_not_found")
+            if progress["answered"] < progress["total"]:
+                raise HTTPException(status_code=409, detail="sitting_not_finished")
+            mine = await conn.fetch("SELECT source, clue, stream_id, verdict FROM vision_belief_check WHERE sitting_id = $1", sitting_id)
+            model = await conn.fetchval("SELECT model_version FROM vision_visit_belief ORDER BY decided_at DESC LIMIT 1")
+            # The rows orion-sql-writer asks the same gate about: every sitting, the running model only.
+            gates = gate([dict(r) for r in await conn.fetch(CHECKS_SQL.replace(":model", "$1"), model)])
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _fail(exc)
+    counts: dict[tuple[str, str], Counter] = {}
+    for r in mine:
+        counts.setdefault((r["clue"], r["stream_id"]), Counter())[r["verdict"]] += 1
+
+    def row(clue: str, camera: str) -> dict[str, Any]:
+        c, g = counts.get((clue, camera), Counter()), gates.get((clue, camera))
+        out = {"camera": camera_words(camera), "clue": CLUES.get(clue, clue), "right": c["right"], "wrong": c["wrong"], "unsure": c["unsure"]}
+        if clue != BODY_JOIN:
+            out.update(passed=bool(g and g.passed), why=g.why if g else "no yes or no yet")
+        return out
+
+    new = sorted({k for k in counts if k[0] != BODY_JOIN} | set(gates))
+    return {"ok": True, **progress, "cameras": [row(*k) for k in new],
+            "today": [row(*k) for k in sorted(counts) if k[0] == BODY_JOIN]}

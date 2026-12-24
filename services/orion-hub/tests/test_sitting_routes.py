@@ -1,0 +1,463 @@
+"""The sitting (scripts/sitting_routes.py): what is picked, that the page stays blind, answers, corrections, the result.
+
+Pure checks first, then the REAL routes against a throwaway Postgres with the real migrations (set
+ORION_MEMORY_EPISODE_TEST_DATABASE_URL, the admin DSN of a throwaway server; each test creates and drops its own
+database). Synthetic rows only.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import random
+import re
+import shutil
+import subprocess
+import sys
+import uuid
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+HUB_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = HUB_ROOT.parents[1]
+for p in (str(REPO_ROOT), str(HUB_ROOT)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from scripts import sitting_routes as sr  # noqa: E402
+
+ADMIN_DSN = os.environ.get("ORION_MEMORY_EPISODE_TEST_DATABASE_URL")
+SQL = REPO_ROOT / "services" / "orion-sql-db"
+MIGRATIONS = [SQL / f"manual_migration_{f}.sql" for f in (
+    "walkway_camera_v1", "walkway_privacy_v2", "vision_confirm_asks_v1", "vision_ask_names_v1", "person_record_v1",
+    "person_merge_v1", "vision_visit_belief_v1")]
+needs_pg = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
+T0 = datetime(2026, 12, 20, 4, 12, tzinfo=timezone.utc)      # 9:12 PM on the 19th in Denver
+
+
+def thumb(n: int) -> str:
+    return f"thumb:{n:064x}"
+
+
+# --- pure ----------------------------------------------------------------------------------------------
+
+def test_the_page_and_routes_are_on_the_hub_and_linked_from_people() -> None:
+    main = (HUB_ROOT / "scripts" / "main.py").read_text()
+    assert "from scripts.sitting_routes import router as sitting_router" in main and "app.include_router(sitting_router)" in main
+    index = (HUB_ROOT / "templates" / "index.html").read_text()
+    assert index.index('id="peopleCard"') < index.index('id="sittingLink" href="/sitting"') < index.index('id="peopleList"')
+    page = (HUB_ROOT / "templates" / "sitting.html").read_text()
+    assert 'src="/static/js/sitting.js?v={{HUB_UI_ASSET_VERSION}}"' in page and (HUB_ROOT / "static/js/sitting.js").is_file()
+
+
+def _rows(camera: str, person: str, n: int) -> list[dict]:
+    return [{"id": f"{camera}/{person}/{i}", "stream_id": camera, "person_label": person} for i in range(n)]
+
+
+def test_beliefs_are_capped_per_person_and_taken_from_the_cameras_in_turn() -> None:
+    rows = _rows("carbon", "Ana", 500) + _rows("carbon", "ana ", 500) + [
+        r for i in range(8) for r in _rows("carbon", f"P{i}", 40)] + _rows("walkway", "Bo", 5) + _rows("walkway", "Cy", 9)
+    got = sr.pick_beliefs(rows, random.Random(1))
+    assert len(got) == len(set(got)) == 60
+    people = Counter(g.split("/")[1].strip().lower() for g in got)
+    assert max(people.values()) == 10                                # one spelling or the other: one person
+    assert Counter(g.split("/")[0] for g in got) == {"carbon": 46, "walkway": 14}   # the small camera gives all it has
+    assert sr.pick_beliefs(rows, random.Random(2)) != got
+
+
+def test_a_short_supply_gives_what_there_is() -> None:
+    assert len(sr.pick_beliefs(_rows("walkway", "Ana", 30) + _rows("doorbell", "Bo", 3), random.Random(1))) == 13
+    assert sr.pick_beliefs([], random.Random(1)) == []
+    assert len(sr.pick_joined(_rows("walkway", "Ana", 7), random.Random(1))) == 7
+    assert len(sr.pick_joined(_rows("walkway", "Ana", 90), random.Random(1))) == 50
+
+
+def test_the_time_is_denver_time() -> None:
+    assert sr._when(T0) == "Saturday 19 December, 9:12 PM"
+    assert sr._when(datetime(2026, 7, 1, 6, 5, tzinfo=timezone.utc)) == "Wednesday 1 July, 12:05 AM"
+
+
+def test_sitting_js_cases_pass_under_node() -> None:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH -- sitting.test.js was NOT executed")
+    got = subprocess.run([node, "--test", "--test-reporter=tap", str(HUB_ROOT / "static/js/sitting.test.js")],
+                         capture_output=True, text=True, timeout=60)
+    assert got.returncode == 0 and "# fail 0" in got.stdout and "# pass 6" in got.stdout, got.stdout + got.stderr
+
+
+# --- real Postgres -------------------------------------------------------------------------------------
+
+def _run(body, migrations=MIGRATIONS):
+    async def _go():
+        import asyncpg
+        import httpx
+        from fastapi import FastAPI
+
+        name = f"sitting_{uuid.uuid4().hex[:10]}"
+        admin = await asyncpg.connect(ADMIN_DSN)
+        await admin.execute(f'CREATE DATABASE "{name}"')
+        pool = await asyncpg.create_pool(dsn=ADMIN_DSN.rsplit("/", 1)[0] + f"/{name}", min_size=1, max_size=4)
+        try:
+            for f in migrations:
+                await pool.execute(f.read_text())
+            # manual_migration_vision_split_v1.sql, without its CONCURRENTLY index
+            await pool.execute("ALTER TABLE vision_crop_observation ADD COLUMN IF NOT EXISTS individual_id TEXT")
+            app = FastAPI()
+            app.include_router(sr.router)
+            app.state.memory_pg_pool = pool
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://hub") as client:
+                await body(pool, client)
+        finally:
+            await pool.close()
+            await admin.execute(f'DROP DATABASE IF EXISTS "{name}" WITH (FORCE)')
+            await admin.close()
+
+    asyncio.run(_go())
+
+
+_N = iter(range(1, 10 ** 6))
+
+
+async def _crop(pool, *, at, stream="walkway", face=True, picture=True, individual=None) -> str:
+    n = next(_N)
+    await pool.execute(
+        "INSERT INTO vision_crop_observation (crop_id, observation_id, stream_id, observed_at, label, score, box_xyxy, thumb_ref, "
+        "face_thumb_ref, face_embedding, individual_id) VALUES ($1, $1, $2, $3, 'person', 0.9, '{0,0,1,1}', $4, $5, $6, $7)",
+        f"crop{n}", stream, at, thumb(n * 2) if picture else None, thumb(n * 2 + 1) if picture and face else None,
+        [1.0, 0.0] if face else None, individual)
+    return f"crop{n}"
+
+
+async def _belief(pool, person, *, at=T0, stream="walkway", kind="known", shadow=True, revoked=None, crops=None, clue="face",
+                  model="m1") -> str:
+    crops = crops if crops is not None else [await _crop(pool, at=at, stream=stream)]
+    bid = f"v{next(_N)}#0"
+    await pool.execute(
+        "INSERT INTO vision_visit_belief (belief_id, visit_id, visit_kind, stream_id, crop_ids, answer_kind, person_label, top_clue, "
+        "model_version, shadow, started_at, ended_at, decided_at, revoked_at) VALUES ($1, $1, 'story', $2, $3, $4, $5, $6, $7, $8, "
+        "$9, $9, $9, $10)", bid, stream, crops, kind, person, clue, model, shadow, at, revoked)
+    return bid
+
+
+async def _named_group(pool, iid, name, *, stream="walkway", kind="person") -> None:
+    await pool.execute(
+        "INSERT INTO vision_individual (individual_id, stream_id, kind, centroid, first_seen_at, last_seen_at, label, labeled_at) "
+        "VALUES ($1, $2, $3, '{1,0}', $4, $4, $5, $4)", iid, stream, kind, T0, name)
+
+
+async def _sighting(pool, iid, *, at, faces=(False,), stream="walkway", **flags) -> list[str]:
+    crops = [await _crop(pool, at=at + timedelta(seconds=i), face=f, individual=iid, stream=stream) for i, f in enumerate(faces)]
+    await pool.execute(
+        "INSERT INTO vision_individual_sighting (sighting_id, individual_id, stream_id, started_at, ended_at, stationary, zone_no_embed) "
+        "VALUES ($1, $2, $3, $4, $5, $6, $7)", f"s{next(_N)}", iid, stream, at, at + timedelta(seconds=len(faces)),
+        flags.get("stationary", False), flags.get("zone_no_embed", False))
+    return crops
+
+
+async def _people(pool) -> None:
+    await pool.execute("INSERT INTO person (person_id, display_name, role, status, merged_into) VALUES "
+                       "('p-ana', 'Ana', 'other', 'active', NULL), ('p-bo', 'Bo', 'other', 'active', NULL), "
+                       "('p-annie', 'Annie', 'other', 'active', 'p-ana'), ('p-van', 'Parcel van', 'other', 'not_a_person', NULL), "
+                       "('p-dog', 'Rex', 'animal', 'active', NULL), ('p-orion', 'Orion', 'self', 'active', NULL)")
+
+
+async def _start(client) -> dict:
+    r = await client.post("/api/sitting/start")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+@needs_pg
+def test_only_named_unchecked_visits_with_a_picture_are_picked() -> None:
+    async def body(pool, client):
+        good = await _belief(pool, "Ana")
+        await _belief(pool, "Ana", kind="unclear", clue=None)
+        await _belief(pool, "Ana", revoked=T0)
+        await _belief(pool, "Ana", crops=[await _crop(pool, at=T0, picture=False)])
+        await _belief(pool, "Ana", crops=["deleted"])
+        state = (await client.get("/api/sitting")).json()
+        assert state == {"ok": True, "open": None, "ready": 1, "named_visits": 1, "goal": 60, "last_sitting": None}
+        assert await pool.fetchval("SELECT count(*) FROM vision_belief_check") == 0       # looking writes nothing
+        got = await _start(client)
+        row = dict(await pool.fetchrow("SELECT * FROM vision_belief_check"))
+        assert (row["belief_id"], row["source"], row["clue"], row["said_label"], row["was_told"], row["model_version"], row["seen_at"],
+                row["verdict"]) == (good, "belief", "face", "Ana", False, "m1", T0, None)
+        assert row["crop_ids"] == await pool.fetchval("SELECT crop_ids FROM vision_visit_belief WHERE belief_id = $1", good)
+        # Checked once is checked for good.
+        await client.post(f"/api/sitting/checks/{got['cards'][0]['check_id']}/answer", json={"verdict": "right"})
+        r = await client.post("/api/sitting/start")
+        assert (r.status_code, r.json()["detail"]) == (409, "nothing_to_check")
+
+    _run(body)
+
+
+@needs_pg
+def test_todays_rule_gives_only_visits_a_body_look_named() -> None:
+    async def body(pool, client):
+        await _named_group(pool, "g-ana", "Ana")
+        await _named_group(pool, "g-dog", "Rex", kind="dog")
+        await _named_group(pool, "g-none", None)
+        hour = timedelta(hours=1)
+        joined = await _sighting(pool, "g-ana", at=T0 + hour, faces=(False, True))      # opened by the body, a face came later
+        await _sighting(pool, "g-ana", at=T0 - hour)                                    # before she named the group
+        await _sighting(pool, "g-ana", at=T0 + 2 * hour, faces=(True, False))           # opened by the face
+        await _sighting(pool, "g-ana", at=T0 + 3 * hour, stationary=True)
+        await _sighting(pool, "g-ana", at=T0 + 4 * hour, zone_no_embed=True)
+        judged = await _sighting(pool, "g-ana", at=T0 + 5 * hour)
+        await pool.execute("INSERT INTO vision_ask_picture_verdict (ask_id, image_ref, picture_index, individual_id, verdict, crop_id, "
+                           "answered_at) VALUES ('a', 'x', 0, 'g-ana', 'same', $1, $2)", judged[0], T0)
+        await _sighting(pool, "g-dog", at=T0 + hour)
+        await _sighting(pool, "g-none", at=T0 + hour)
+        got = await _start(client)
+        row = dict(await pool.fetchrow("SELECT * FROM vision_belief_check"))
+        assert got["total"] == 1
+        assert (row["source"], row["individual_id"], row["belief_id"], row["clue"], row["said_label"], row["was_told"], row["crop_ids"],
+                row["model_version"]) == ("body_join", "g-ana", None, "body_join", "Ana", True, joined, None)
+        await client.post(f"/api/sitting/checks/{row['check_id']}/answer", json={"verdict": "right"})
+        # The same visit is not offered again, not even after a late picture moved its start.
+        await _crop(pool, at=T0 + hour - timedelta(seconds=5), face=False, individual="g-ana")
+        await pool.execute("UPDATE vision_individual_sighting SET started_at = $1 WHERE started_at = $2",
+                           T0 + hour - timedelta(seconds=5), T0 + hour)
+        assert (await client.get("/api/sitting")).json()["ready"] == 0
+
+    _run(body)
+
+
+@needs_pg
+def test_the_page_cannot_tell_the_two_kinds_of_card_apart() -> None:
+    async def body(pool, client):
+        await _people(pool)
+        for i in range(6):
+            await _belief(pool, "Ana", at=T0 + timedelta(minutes=i))
+        await _named_group(pool, "g-bo", "Bo")
+        for i in range(1, 7):
+            await _sighting(pool, "g-bo", at=T0 + timedelta(hours=i))
+        got = await _start(client)
+        assert got["total"] == 12
+        assert {frozenset(c) for c in got["cards"]} == {frozenset(("check_id", "camera", "when", "name", "pictures", "answered"))}
+        text = json.dumps(got)
+        for tell in ("body", "belief", "source", "clue", "shadow", "told", "model", "individual", "g-bo", "stream"):
+            assert tell not in text, tell
+        assert all(re.fullmatch(r"[0-9a-f]{32}", c["check_id"]) for c in got["cards"])
+        # The order she sees mixes the two (12 random ids: sorted apart once in 462 runs per side).
+        order = [c["name"] for c in got["cards"]]
+        assert [c["check_id"] for c in got["cards"]] == sorted(c["check_id"] for c in got["cards"])
+        assert sorted(order) == ["Ana"] * 6 + ["Bo"] * 6
+        assert got["people"] == [{"person_id": "p-ana", "name": "Ana"}, {"person_id": "p-bo", "name": "Bo"}]
+        # An answer tells nothing either, and neither does the result before the end.
+        r = (await client.post(f"/api/sitting/checks/{got['cards'][0]['check_id']}/answer", json={"verdict": "right"})).json()
+        assert set(r) == {"ok", "sitting_id", "total", "answered", "last_answered"}
+        r = await client.get(f"/api/sitting/{got['sitting_id']}/result")
+        assert (r.status_code, r.json()["detail"]) == (409, "sitting_not_finished")
+
+    _run(body)
+
+
+@needs_pg
+def test_pictures_are_faces_first_and_spread_over_the_visit() -> None:
+    async def body(pool, client):
+        faces = [await _crop(pool, at=T0 + timedelta(minutes=i)) for i in range(20)]
+        bodies = [await _crop(pool, at=T0 + timedelta(minutes=i), face=False) for i in range(20)]
+        await _belief(pool, "Ana", crops=faces)
+        await _belief(pool, "Bo", crops=bodies)
+        cards = {c["name"]: c["pictures"] for c in (await _start(client))["cards"]}
+        refs = {r["crop_id"]: r for r in await pool.fetch("SELECT crop_id, thumb_ref, face_thumb_ref FROM vision_crop_observation")}
+        assert cards["Ana"][:4] == [refs[faces[i]]["face_thumb_ref"] for i in (0, 5, 10, 15)]
+        assert len(cards["Ana"]) == 6 and set(cards["Ana"][4:]) <= {refs[c]["thumb_ref"] for c in faces}
+        assert cards["Bo"] == [refs[bodies[i]]["thumb_ref"] for i in (0, 4, 7, 10, 14, 17)]
+
+    _run(body)
+
+
+@needs_pg
+def test_a_sitting_is_resumed_and_a_double_tap_makes_only_one() -> None:
+    async def body(pool, client):
+        for i in range(4):
+            await _belief(pool, "Ana", at=T0 + timedelta(minutes=i))
+        await asyncio.gather(*(pool.fetchval("SELECT pg_sleep(0.05)") for _ in range(4)))      # four open connections: a real race
+        a, *others = await asyncio.gather(*(client.post("/api/sitting/start") for _ in range(4)))
+        assert {r.json()["sitting_id"] for r in others} == {a.json()["sitting_id"]}
+        assert await pool.fetchval("SELECT count(*) FROM vision_belief_check") == 4
+        first = a.json()["cards"][0]["check_id"]
+        await client.post(f"/api/sitting/checks/{first}/answer", json={"verdict": "unsure"})
+        await _belief(pool, "Bo")                                             # new visits wait for the next sitting
+        state = (await client.get("/api/sitting")).json()["open"]
+        assert state == {"sitting_id": a.json()["sitting_id"], "total": 4, "answered": 1, "last_answered": first}
+        again = await _start(client)
+        assert [c["check_id"] for c in again["cards"]] == [c["check_id"] for c in a.json()["cards"]]
+        assert [c["answered"] for c in again["cards"]] == [True, False, False, False]
+
+    _run(body)
+
+
+@needs_pg
+def test_answers_corrections_and_undo() -> None:
+    async def body(pool, client):
+        await _people(pool)
+        await _belief(pool, "Ana", shadow=False)
+        cid = (await _start(client))["cards"][0]["check_id"]
+
+        async def answer(verdict, **who):
+            return await client.post(f"/api/sitting/checks/{cid}/answer", json={"verdict": verdict, "who": who or None})
+
+        async def check():
+            return tuple(await pool.fetchrow("SELECT verdict, true_label, answered_at IS NOT NULL FROM vision_belief_check"))
+
+        async def corrections(live=True):
+            return [tuple(r) for r in await pool.fetch("SELECT check_id, said_label, true_label, was_told, seen_at, stream_id FROM "
+                                                       "vision_name_correction WHERE (withdrawn_at IS NULL) = $1", live)]
+
+        assert (await answer("right")).json()["answered"] == 1
+        assert await check() == ("right", "Ana", True) and await corrections() == []
+
+        assert (await answer("wrong", kind="known", person_id="p-bo")).status_code == 200
+        at = await pool.fetchval("SELECT answered_at FROM vision_belief_check")
+        assert await check() == ("wrong", "Bo", True)
+        assert await corrections() == [(cid, "Ana", "Bo", True, T0, "walkway")]
+        await answer("wrong", kind="known", person_id="p-bo")                # the same answer twice
+        assert await corrections() == [(cid, "Ana", "Bo", True, T0, "walkway")] and await corrections(False) == []
+        assert await pool.fetchval("SELECT answered_at FROM vision_belief_check") == at
+
+        await answer("wrong", kind="stranger")
+        assert await check() == ("wrong", None, True)
+        assert [c[2] for c in await corrections()] == [None] and [c[2] for c in await corrections(False)] == ["Bo"]
+
+        await answer("right")                                                # changed her mind
+        assert await corrections() == [] and len(await corrections(False)) == 2
+
+        await answer("wrong", kind="known", person_id="p-bo")
+        assert (await client.post(f"/api/sitting/checks/{cid}/undo")).json()["answered"] == 0
+        assert await check() == (None, None, False) and await corrections() == []
+        assert (await client.post(f"/api/sitting/checks/{cid}/undo")).status_code == 200     # twice: nothing more happens
+        assert await answer("unsure") and await check() == ("unsure", None, True) and await corrections() == []
+
+    _run(body)
+
+
+@needs_pg
+def test_a_typed_name_stays_on_her_answer_only(caplog) -> None:
+    async def body(pool, client):
+        await _people(pool)
+        await _belief(pool, "Ana", shadow=False)
+        cid = (await _start(client))["cards"][0]["check_id"]
+        r = await client.post(f"/api/sitting/checks/{cid}/answer",
+                              json={"verdict": "wrong", "who": {"kind": "other", "name": "  Zelda   Quux "}})
+        assert r.status_code == 200
+        assert await pool.fetchval("SELECT true_label FROM vision_belief_check") == "Zelda Quux"
+        assert await pool.fetchval("SELECT true_label FROM vision_name_correction") is None
+        result = await client.get(f"/api/sitting/{r.json()['sitting_id']}/result")
+        await client.post(f"/api/sitting/checks/{cid}/undo")
+        await client.post(f"/api/sitting/checks/{cid}/answer", json={"verdict": "wrong", "who": {"kind": "other", "name": "Zelda Quux"}})
+        await _belief(pool, "Bo")
+        for text in (r.text, result.text, (await client.get("/api/sitting")).text, (await client.post("/api/sitting/start")).text,
+                     caplog.text):
+            assert "Zelda" not in text
+        # Typing somebody who is in the list is the same as picking them.
+        await client.post(f"/api/sitting/checks/{cid}/answer", json={"verdict": "wrong", "who": {"kind": "other", "name": "bo"}})
+        assert await pool.fetchval("SELECT true_label FROM vision_name_correction WHERE withdrawn_at IS NULL") == "Bo"
+
+    caplog.set_level("INFO")
+    _run(body)
+
+
+@needs_pg
+def test_an_answer_that_makes_no_sense_is_refused_and_changes_nothing() -> None:
+    async def body(pool, client):
+        await _people(pool)
+        await _belief(pool, "Annie")                                         # another name of Ana
+        cid = (await _start(client))["cards"][0]["check_id"]
+        for who, detail in ((None, "who_missing"), ({"kind": "known", "person_id": "p-ana"}, "that_is_who_orion_said"),
+                            ({"kind": "other", "name": "annie"}, "that_is_who_orion_said"),
+                            ({"kind": "other", "name": "  "}, "name_empty"), ({"kind": "other", "name": "x" * 121}, "name_too_long"),
+                            ({"kind": "known", "person_id": "p-van"}, "person_not_known"),
+                            ({"kind": "known", "person_id": "p-dog"}, "person_not_known")):
+            r = await client.post(f"/api/sitting/checks/{cid}/answer", json={"verdict": "wrong", "who": who})
+            assert (r.status_code, r.json()["detail"]) == (422, detail)
+        assert (await client.post("/api/sitting/checks/nope/answer", json={"verdict": "right"})).status_code == 404
+        assert await pool.fetchval("SELECT count(verdict) FROM vision_belief_check") == 0
+        assert await pool.fetchval("SELECT count(*) FROM vision_name_correction") == 0
+
+    _run(body)
+
+
+@needs_pg
+def test_the_result_counts_this_sitting_and_asks_the_real_gate_about_all_of_them() -> None:
+    async def body(pool, client):
+        # 40 visits checked right before, 20 of each camera, over 8 people; and 25 of an old model that must not count.
+        for i in range(40):
+            await pool.execute(
+                "INSERT INTO vision_belief_check (check_id, sitting_id, source, stream_id, clue, said_label, was_told, model_version, "
+                "seen_at, picked_at, verdict, answered_at) VALUES ($1, 'old', 'belief', $2, 'face', $3, false, 'm1', $4, $4, 'right', $4)",
+                f"old{i}", ("walkway", "doorbell")[i % 2], f"P{i % 8}", T0)
+            if i < 25:
+                await pool.execute(
+                    "INSERT INTO vision_belief_check (check_id, sitting_id, source, stream_id, clue, said_label, was_told, model_version, "
+                    "seen_at, picked_at, verdict, answered_at) VALUES ($1, 'older', 'belief', 'walkway', 'face', 'X', false, 'm0', $2, $2, "
+                    "'wrong', $2)", f"older{i}", T0)
+        for i in range(24):
+            await _belief(pool, f"Q{i}", stream="walkway" if i < 21 else "cam0", at=T0 + timedelta(minutes=i))
+        await _named_group(pool, "g-bo", "Bo")
+        await _sighting(pool, "g-bo", at=T0 + timedelta(hours=1))
+        s = await _start(client)
+        kinds = {r["check_id"]: (r["source"], r["stream_id"]) for r in await pool.fetch(
+            "SELECT check_id, source, stream_id FROM vision_belief_check WHERE sitting_id = $1", s["sitting_id"])}
+        assert len(kinds) == 25
+        for cid, (source, stream) in kinds.items():
+            verdict = "wrong" if source == "body_join" else "unsure" if stream == "cam0" else "right"
+            await client.post(f"/api/sitting/checks/{cid}/answer", json={"verdict": verdict, "who": {"kind": "stranger"}})
+        got = (await client.get(f"/api/sitting/{s['sitting_id']}/result")).json()
+        by = {c["camera"]: c for c in got["cameras"]}
+        assert set(by) == {"Walkway", "Front door", "Office"}
+        assert (by["Walkway"]["right"], by["Walkway"]["wrong"], by["Walkway"]["passed"]) == (21, 0, True)
+        assert (by["Front door"]["right"], by["Front door"]["passed"]) == (0, True)
+        assert by["Office"] == {"camera": "Office", "clue": "Face", "right": 0, "wrong": 0, "unsure": 3, "passed": False,
+                                "why": "no yes or no yet"}
+        assert got["today"] == [{"camera": "Walkway", "clue": "Body only", "right": 0, "wrong": 1, "unsure": 0}]
+        assert (await client.get("/api/sitting")).json()["last_sitting"] == s["sitting_id"]
+        assert (await client.get("/api/sitting/nope/result")).status_code == 404
+
+    _run(body)
+
+
+@needs_pg
+def test_missing_tables_are_said_not_a_crash() -> None:
+    async def body(pool, client):
+        for r in (await client.get("/api/sitting"), await client.post("/api/sitting/start"),
+                  await client.post("/api/sitting/checks/x/answer", json={"verdict": "right"}), await client.get("/api/sitting/x/result")):
+            assert (r.status_code, r.json()["detail"]) == (503, "ask_schema_missing")
+
+    _run(body, migrations=MIGRATIONS[:-1])
+
+
+@needs_pg
+def test_a_missing_grant_is_said_not_a_crash() -> None:
+    async def body(pool, client):
+        role = f"r_{uuid.uuid4().hex[:8]}"
+        await pool.execute(f"CREATE ROLE {role}")
+        try:
+            real = pool.acquire
+            class As:                                    # noqa: E306 -- every connection the routes get is that role
+                def __init__(self):
+                    self.ctx = real()
+
+                async def __aenter__(self):
+                    self.conn = await self.ctx.__aenter__()
+                    await self.conn.execute(f"SET ROLE {role}")
+                    return self.conn
+
+                async def __aexit__(self, *a):
+                    await self.conn.execute("RESET ROLE")
+                    return await self.ctx.__aexit__(*a)
+
+            client._transport.app.state.memory_pg_pool = type("P", (), {"acquire": staticmethod(As)})()
+            r = await client.get("/api/sitting")
+            assert (r.status_code, r.json()["detail"]) == (503, "sitting_no_access")
+        finally:
+            await pool.execute(f"DROP ROLE {role}")
+
+    _run(body)

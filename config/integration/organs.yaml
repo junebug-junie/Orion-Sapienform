@@ -286,9 +286,11 @@ organs:
     # Live, every Prime choice is a prime/infer act, so a fold repeats that act's prime_thought ~10-20 min later. Kept
     # on purpose (spec A1: one per choice point; the fold, and the leaning it joined, is the new fact). Both carry the
     # same act:<act_id> ref, so a reader can tell them apart from the same thought.
-    temporal_sources: [personality_choice]
+    # choice_sitting (issue #5348): one experience per sitting in which Orion chose what to read next, what to test or
+    # what to tell Juniper (personality_choice, the three other lanes), read before any fold. No magnitude: salience NULL.
+    temporal_sources: [personality_choice, choice_sitting]
     reads_now: null
-    exempt_read: "choices are made by Prime; the personality loop folds them and reads no other organ (design call, #3457)"
+    exempt_read: "choices are made by Prime, reading, curiosity and outreach; the personality loop folds them and reads no other organ (design call, #3457)"
   field_goals:
     # Act consequence bets Patch 2 (#3953): goal_episode is one goal episode (a run of Orion wanting one field
     # target, orion-sql-writer field_goal_episode) that got its verdict from the acts that served it

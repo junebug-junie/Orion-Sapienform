@@ -324,6 +324,8 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "personality_choice": lambda p: ("Prime declined every option" if p.get("declined_all")
                                      else f"Prime chose one of {p['alternatives']} options"
                                      if isinstance(p.get("alternatives"), int) else "Prime made a choice"),
+    "choice_sitting": lambda p: (f"declined every option in one {p.get('lane') or 'unnamed'} sitting" if p.get("declined_all")
+                                 else f"chose {p.get('picked') or 'something'} in one {p.get('lane') or 'unnamed'} sitting"),
     # Swing B slice 2: used only when a stored project step carries no label of its own.
     "project_step": lambda p: f"project {p['project_id']} step" if p.get("project_id") else "a project step",
     # Body car Phase 4: used only when a stored row carries no label of its own. Never "moved" without a witness.
@@ -355,6 +357,16 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
 # integration_measure (issue #3296): shadow-only while the test in config/attention_win_test.json is open, so the weekly row cannot
 # move Prime's turns inside the test. Its own lockstep test: tests/test_integration_measure_shadow.py.
 SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition", "integration_measure"})
+
+# Kinds one reader is not shown yet; every other reader of the now sees them. choice_sitting (issue #5348, about 25 a day):
+#   prime      while the attention winner test (config/attention_win_test.json) is open. The same hold is in catchup.EXCLUDED_KINDS and
+#              orion-explorer's SKIP_KINDS. tests/test_choice_sitting_hold.py fails when the test closes and the hold is still here.
+#   curiosity  while the 14-day "Who am I now?" trial (issue #5679) runs: that sitting's prompt shows curiosity's now.
+HELD_FROM_READERS: dict[str, frozenset[str]] = {
+    "prime": frozenset({"choice_sitting"}),
+    "curiosity": frozenset({"choice_sitting"}),
+}
+
 
 _FEELING_ALLOWED_KINDS = frozenset({"onset", "escalation", "valence_up", "valence_shift", "stagnation", "recovered"})
 _FEELING_BANNED_REGION_WORDS = frozenset({"settled", "energized", "low_energy", "tense", "neutral"})

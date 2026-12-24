@@ -581,8 +581,14 @@ def _no_choice_event_gap(lane: str, at: Optional[float], ctx: _Ctx, gaps: list[s
     """Why no experience names this choice. Four causes, so one sentence must not stand for all of them."""
     none = "no stored experience names this choice"
     if lane != "prime":
-        return f"{none} (only prime choices become experiences today, and this one is {lane})"
-    if at is not None and at < CHOICE_EVENTS_BEGAN:
+        first = soft_query(ctx.db, "SELECT extract(epoch FROM min(occurred_at)) AS sitting_first FROM "
+                                   f"{rel('temporal_self_event')} WHERE source_kind = 'choice_sitting'", {}, gaps)
+        began = _epoch(first[0].get("sitting_first")) if first else None
+        if began is None:
+            return f"{none}: no {lane} sitting has become an experience yet"
+        if at is not None and at < began:
+            return f"{none}: {lane} sittings only began to become experiences at {clock(began)}, after this one"
+    elif at is not None and at < CHOICE_EVENTS_BEGAN:
         return f"{none}: choices only began to become experiences at {clock(CHOICE_EVENTS_BEGAN)}, after this one"
     if at is not None and ctx.read_at - at < CHOICE_EVENT_LAG_SEC:
         return f"{none} yet: that usually takes up to half an hour after the choice"
@@ -635,8 +641,9 @@ def _resolve_personality_choice(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     shown = options + ([chosen] if isinstance(chosen, Mapping) else [])
     facts += [SkyFactV1(name="option", value=f"{clip_value(_choice_words(o), 300)}  [key {o.get('key') or 'missing'}]", source=source)
               for o in sorted(shown, key=lambda o: str(o.get("key") or ""))]
-    events = soft_query(ctx.db, f"SELECT event_id FROM {rel('temporal_self_event')} WHERE source_kind = 'personality_choice' "
-                                "AND payload_json->>'choice_id' = :id ORDER BY occurred_at "
+    events = soft_query(ctx.db, f"SELECT event_id FROM {rel('temporal_self_event')} WHERE (source_kind = 'personality_choice' "
+                                "AND payload_json->>'choice_id' = :id) OR (source_kind = 'choice_sitting' "
+                                "AND payload_json->'choice_ids' @> to_jsonb(CAST(:id AS text))) ORDER BY occurred_at "
                                 f"LIMIT {MAX_CHOICE_EVENTS + 1}", {"id": ref.id}, gaps)
     if len(events) > MAX_CHOICE_EVENTS:
         events = events[:MAX_CHOICE_EVENTS]

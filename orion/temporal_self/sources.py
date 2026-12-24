@@ -23,7 +23,7 @@ import json
 import logging
 import math
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Any, Callable, Iterable, Mapping
 
 from orion.curiosity.returned_bets import RETURNED_BETS_ESTIMATOR
@@ -1700,6 +1700,57 @@ def personality_choice(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     )
 
 
+# lane -> (what the options were, one, many). Prime's lane is personality_choice, above.
+SITTING_OPTIONS = {"reading": ("link to read next", "links to read next"),
+                   "curiosity": ("claim to test", "claims to test"),
+                   "outreach": ("thing to tell Juniper", "things to tell Juniper")}
+SITTING_PICKS_NAMED = 3  # picks whose words go in the label
+SITTING_PICKS_KEPT = 7   # picks whose words go in the payload; every choice id is kept
+SITTING_GRACE = timedelta(minutes=10)  # a sitting with fewer rows than it said it had is read this long after its last row
+
+
+def choice_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One sitting in which Orion chose what to read next, what to test, or what to tell Juniper (issue #5348): every
+    ``personality_choice`` row of one decision, as one experience. A sitting is one reading, one curiosity run, or one
+    composed message (temporal_self_sources.CHOICE_SITTING_KEY). Time: when Orion chose. Available: when the last of
+    its rows was stored; a sitting missing a row it announced waits SITTING_GRACE. Verdict: chose | declined_all.
+    Never carries ``situation`` or a market rank (orion/sky_trail/blind.py), nor the options' stored order."""
+    lane, sitting = str(row.get("lane") or ""), row.get("sitting")
+    last = as_utc(row.get("last_row_at"))
+    if lane not in SITTING_OPTIONS or not sitting or last is None:
+        return None
+    declined = row.get("declined_all") is True
+    picks = [] if declined else [p for p in (_json(row.get("picks")) or []) if isinstance(p, Mapping)]
+    ids = [str(p["choice_id"]) for p in (_json(row.get("picks")) or []) if isinstance(p, Mapping) and p.get("choice_id")]
+    said, stored = row.get("picks_expected"), len(ids)
+    n = max(said if isinstance(said, int) else 0, stored)
+    left = row.get("turned_down") if isinstance(row.get("turned_down"), int) else 0
+    one, many = SITTING_OPTIONS[lane]
+    words = [w for p in picks if (w := clip(p.get("text"), 80))]
+    if declined:
+        label = f"declined all {left} {many}" if left != 1 else f"declined the one {one}"
+    else:
+        rest = n - len(words[:SITTING_PICKS_NAMED])
+        label = f"chose {n} {one if n == 1 else many}, passed on {left}"
+        if words:
+            label += ": " + "; ".join(words[:SITTING_PICKS_NAMED]) + (f"; and {rest} more" if rest > 0 else "")
+    key = str(sitting).split(":", 1)[1] if ":" in str(sitting) else ""
+    source = {"reading": f"world_pulse_read_seed:{key}", "curiosity": f"curiosity_run:{key}"}.get(lane)
+    if lane == "outreach" and row.get("act_id"):
+        source = f"act:{row['act_id']}"
+    return _event(
+        kind="choice_sitting", table="personality_choice", ref=sitting, at=row.get("occurred_at"), tz_name=tz_name,
+        subject_ref=None, correlation_id=row.get("correlation_id") or None,
+        related_refs=([source] if source else []) + [f"personality_choice:{i}" for i in ids[:SITTING_PICKS_KEPT]],
+        label=clip(label), verdict="declined_all" if declined else "chose",
+        # An outreach option can quote Juniper.
+        privacy_class="juniper_chat" if lane == "outreach" else "orion_internal",
+        payload={"lane": lane, "declined_all": declined, "picked": 0 if declined else n, "turned_down": left,
+                 "picks": words[:SITTING_PICKS_KEPT], "choice_ids": ids,
+                 "available_at": (last if stored >= n else last + SITTING_GRACE).isoformat()},
+    )
+
+
 GOAL_VERDICT_WORDS = {"completed": "an act of mine landed", "failed": "none of my acts landed",
                       "void": "no verdict, Juniper is rarely there at that hour"}
 
@@ -2576,6 +2627,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "camera_switch": camera_switch,
     "feeling_transition": feeling_transition,
     "integration_measure": integration_measure,
+    "choice_sitting": choice_sitting,
 }
 
 
@@ -2592,13 +2644,13 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                    "replica_thought", "body_change_review", "rest_transition",
                                    "exploration_finding", "chore", "letter_chore", "feeling_transition",
-                                   "camera_switch", "integration_measure"})
+                                   "camera_switch", "integration_measure", "choice_sitting"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",
                                     "hub", "prediction_turn_self_bet", "orion_want_event",
                                     "body_change_review_event", "rest_mode", "exploration_finding", "feeling",
-                                    "integration_measure"})
+                                    "integration_measure", "personality_choice"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

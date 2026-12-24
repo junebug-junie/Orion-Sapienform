@@ -711,6 +711,7 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
     def reads(rel):
         return _q(pg, f"SELECT coalesce(has_any_column_privilege('orion_readonly', to_regclass('public.{rel}'), 'SELECT'), false)")[0][0]
 
+    had_event = _q(pg, "SELECT to_regclass('public.temporal_self_event')")[0][0]
     try:
         assert apply("GRANT SELECT ON public.pp_probe_keep TO orion_readonly;\n") == 1
         assert "grant named columns" in capfd.readouterr().err
@@ -722,6 +723,12 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
             assert apply(sql) != 0, body
             assert "holds blind data: public.pp_probe_a.arm" in capfd.readouterr().err, body
             assert _q(pg, "SELECT to_regclass('public.pp_probe_v') IS NULL")[0][0], body
+        # On the dossier's list only, and a table in a schema nobody listed.
+        _q(pg, "CREATE TABLE IF NOT EXISTS temporal_self_event (event_id int, payload_json json); CREATE SCHEMA pp_other; CREATE TABLE pp_other.t (id int)")
+        assert apply("GRANT SELECT (event_id) ON public.temporal_self_event TO orion_readonly;\n") != 0
+        assert "holds blind data: public.temporal_self_event" in capfd.readouterr().err
+        assert apply("CREATE VIEW public.pp_probe_v AS SELECT id FROM pp_other.t; GRANT SELECT ON public.pp_probe_v TO orion_readonly;\n") != 0
+        assert "outside public and orion_scope: pp_other.t" in capfd.readouterr().err
         assert not reads("pp_probe_keep") and not reads("pp_probe_a") and not log.exists()
 
         good = ("BEGIN;\nCREATE VIEW public.pp_probe_v AS SELECT id FROM public.pp_probe_keep;\n"
@@ -736,4 +743,6 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
         lines = log.read_text().splitlines()
         assert len(lines) == 2 and " GRANTED orion_readonly " in lines[0] and lines[1].endswith("juniper_said='yes'")
     finally:
-        _q(pg, "DROP VIEW IF EXISTS pp_probe_v, pp_probe_old")
+        _q(pg, "DROP VIEW IF EXISTS pp_probe_v, pp_probe_old; DROP SCHEMA IF EXISTS pp_other CASCADE")
+        if not had_event:
+            _q(pg, "DROP TABLE IF EXISTS temporal_self_event")

@@ -104,6 +104,8 @@ def test_only_a_plain_read_is_covered_by_the_standing_yes():
                  # found by the review of the first version
                  "GRANT SELECT ON pg_authid TO orion_readonly", "GRANT SELECT ON pg_catalog.pg_shadow TO orion_readonly",
                  "GRANT SELECT (rolpassword) ON pg_authid TO orion_readonly", 'GRANT SELECT ON public."Mixed" TO orion_readonly',
+                 "GRANT SELECT ON public.wÉ TO orion_readonly", "GRANT SELECT (id) ON public.t TO orıon_readonly",
+                 "/* /* x */ GRANT SELECT (id) ON public.p TO orion_readonly; -- */",
                  view + "SELECT * FROM public.t", view + "SELECT a, t.* FROM public.t", view + "SELECT (x).* FROM public.t x",
                  view + "SELECT x . * FROM public.t x", view + "SELECT ALL * FROM public.t",
                  view + "SELECT DISTINCT ON (id) * FROM public.t", view + "WITH z AS (SELECT 1) TABLE public.t",
@@ -128,3 +130,18 @@ def test_the_database_decides_about_tables_and_views_that_exist():
     assert "does not exist" in mod.live_refusals(set(), {"public.t": False}, {})[0]
     assert mod.live_refusals(set(), {"public.v": True, "public.t": False}, {"public.v": "v", "public.t": "r"}) == []
     assert mod.live_refusals(set(), {}, None)
+
+
+def test_a_revoke_counts_as_narrowing_only_when_a_grant_follows_it():
+    mod = _apply()
+    grant, revoke = "GRANT SELECT (id) ON public.c TO orion_readonly;", "REVOKE ALL ON public.c FROM orion_readonly;"
+    assert mod.granted_after_revoke(revoke + grant) == {"public.c"} and mod.granted_after_revoke(grant + revoke) == set()
+
+
+def test_both_blind_lists_count():
+    """Four tables are only on the dossier's list, and the first version of the check opened them."""
+    from orion.sky_trail.blind import BLIND_COLUMNS
+    sql = _apply()._blind_columns_sql()
+    for table in BLIND_COLUMNS:
+        assert f"'public.{table}." in sql, table
+    assert len(BLIND_COLUMNS) > 5 and "arm_propensities" in sql

@@ -59,7 +59,7 @@ Juniper gave a standing yes on 2026-12-23: a coding session applies merged read 
 - opens something that a note or a `REVOKE` keeps closed;
 - does more than let `orion_readonly` read. A new view with named columns, made only for this read, is fine. Replacing a view that exists, a whole-table grant, a write right, a grant to another login, or any other statement is not.
 
-The apply script refuses the third kind by itself. It also refuses anything that reads a table with a blind column it knows by name, directly or through a view. It does not see a blind column under a new name (issue #5248), or a note that keeps something closed, so read the file. With Juniper's yes to a refused file, add `--juniper-said "<her words>"`.
+The apply script refuses the third kind by itself. It also refuses anything that reads a table on the first three lists in step 2, directly or through a view, even an `orion_scope` view that hides the blind part. It does not see a blind column under a new name (issue #5248), or a note that keeps something closed, so read the file. With Juniper's yes to a refused file, add `--juniper-said "<her words>"`.
 
 The standing yes covers nothing else: no other database write, migration, merge or deploy. An unattended session does not use it.
 

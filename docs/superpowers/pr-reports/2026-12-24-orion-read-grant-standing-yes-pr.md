@@ -13,17 +13,24 @@ No broader arc found. I searched the issue list and the wiki for grants to `orio
 ## Related tickets
 
 - Nothing checks that merged read grants for Orion are live. This does not add that check, so the ticket stays open: issue #4040.
+- A new blind experiment can store its assignment under a name the checks do not know: issue #5248.
+- 157 tables are open whole to Orion's login, so a column added later is readable at once: issue #5869.
+- Orion cannot read which grants were applied, or when: issue #5870.
 - A whole-table grant once showed Orion the hidden arms of the dream experiment, which is why the checks stay: issue #4914.
 
 ## What this changes
 
 - A coding session applies a merged read grant for Orion without asking Juniper, after the blind checks, and tells her afterwards.
 - It still asks first when a file touches a blind experiment, opens something kept closed, or does more than let Orion read.
-- The list a pull prints no longer says each file needs her yes.
+- The list a pull prints no longer says each file needs her yes, and no longer drops a file after 60 days.
+- The apply script enforces the limits. It refuses a file that does more than a plain read, and one that reads a table with known blind data, also through a view.
 
 ## What this does not do
 
 - It grants nothing by itself. The pull still never applies these files.
+- It cannot see a blind column whose name is on no list (issue #5248), or a note that keeps something closed. A session still has to read the file.
+- It does not change the 157 tables that are already open whole to Orion's login (issue #5869).
+- Orion still cannot read which grants were applied (issue #5870).
 - It covers no other database write, migration, merge or deploy.
 - An unattended session does not use it.
 - `services/orion-explorer/README.md` still says "With her yes" for its own older grant. It is left alone here.
@@ -32,7 +39,8 @@ No broader arc found. I searched the issue list and the wiki for grants to `orio
 
 - `access.md`: the standing yes, its limits, and a longer list of places to check for blind data.
 - `rules.md`: one sentence pointing at it.
-- `deployments.md`, `apply_service_grants.py`, `rebuild_services_from_git_diff.sh`: the old rule replaced.
+- `apply_orion_readonly_grant.py`: enforces the limits, runs only the text it checked in one transaction, and logs each applied file to `~/.orion/applied_grants.log`. With her yes to a refused file: `--juniper-said "<her words>"`.
+- `deployments.md`, `apply_service_grants.py`, `rebuild_services_from_git_diff.sh`: the old rule replaced, and the 60-day window removed.
 
 **For Juniper to check:** her words were "yes, always on the read logins for orion" and "ALWAYS without asking me (unless they involve blind arms)". Three limits are additions, not her words: ask when a note keeps something closed, ask when a file replaces an existing view or does more than grant reading, and unattended sessions do not use it.
 
@@ -46,14 +54,17 @@ A pull applies service grants. It only lists merged `orion_readonly` files; a se
 
 ## Architecture touched
 
-Rules, wiki, one printed line and one comment. No service code.
+Rules, wiki, and the scripts a session or a pull runs for grants. No service code.
 
 ## Files changed
 
 - `.agents/rules.md`, `.agents/wiki/access.md`, `.agents/wiki/deployments.md`: the rule
-- `scripts/apply_service_grants.py`: the printed line
+- `scripts/apply_orion_readonly_grant.py`: the limits
+- `scripts/check_orion_readonly_blind_live.py`: the list of blind columns split out, so the apply script can use it. Its own query is unchanged.
+- `.github/workflows/post-pull-migrations.yml`: also runs when that list changes
+- `scripts/apply_service_grants.py`: the printed line, no time window
 - `scripts/rebuild_services_from_git_diff.sh`: a comment
-- `tests/test_post_pull_apply_migrations_postgres.py`: checks the new line
+- `tests/test_apply_orion_readonly_grant.py`, `tests/test_post_pull_apply_migrations_postgres.py`: the limits and each bypass found, the last ones on real Postgres
 
 ## Schema / bus / API changes
 
@@ -66,16 +77,16 @@ None.
 ## Tests run
 
 ```text
-tests/test_agents_wiki.py + the tests that use the grant report, first run: 140 passed, 1 failed
-  (the test that pinned the old sentence; updated)
-tests/test_post_pull_apply_migrations_postgres.py -k orion_readonly, after the update: passed (real Postgres)
-tests/test_agents_wiki.py + tests/test_no_personal_terms.py, after the review fixes: 21 passed
-bash -n scripts/rebuild_services_from_git_diff.sh: ok
+tests/test_post_pull_apply_migrations_postgres.py (real Postgres, throwaway): 33 passed
+tests/test_apply_orion_readonly_grant.py, test_apply_service_grants.py, test_agents_wiki.py, test_no_personal_terms.py,
+  test_orion_readonly_blind_and_sky_sources_sql.py, test_orion_readonly_embodied_witness_reason_counts_grant_sql.py:
+  102 passed, 3 skipped
+The new apply script has not applied a real grant on the live database yet: none was waiting. UNVERIFIED there.
 ```
 
 ## Evals run
 
-None. This changes rules and one printed line.
+No eval harness fits. Instead I ran the new rules, read-only, over the 94 grant files in `scripts/sql`: of the 13 added since 2026-12-22, 11 pass. The other two grant a whole table, or grant to `orion_hub` too.
 
 ## Docker/build/smoke checks
 
@@ -97,6 +108,22 @@ None needed.
 - Finding: nothing said what to do when the check afterwards fails.
   - Fix: tell Juniper at once; a revoke needs her yes.
 
+Orion's first review (thread 4f996b581a12) asked for the limits to be in the tool. A code reviewer then tried twice to get past it:
+
+- Finding: a view could rename a blind column, or return the whole row.
+  - Fix: the check goes by table, through every view, before COMMIT.
+  - Evidence: four such views are refused and undone on real Postgres.
+- Finding: `pg_authid` (password hashes), quoted names and non-ASCII names were not looked up.
+  - Fix: only plain ASCII names in `public` and `orion_scope`; an unknown name fails.
+- Finding: tables that only `orion/sky_trail/blind.py` lists, such as `temporal_self_event`, could be opened.
+  - Fix: both lists count, and a test fails if they drift apart.
+- Finding: `*` in several spellings, a comment that swallowed a statement, a REVOKE after its GRANT, and a view on another schema.
+  - Fix: each is refused, or read as psql reads it.
+- Finding: removing the 60-day window had no test.
+  - Fix: a grant file dated 2025 is still reported.
+
+The second round's fixes were not reviewed a third time.
+
 ## Restart required
 
 ```text
@@ -106,5 +133,5 @@ No restart required.
 ## Risks / concerns
 
 - Severity: medium
-- Concern: a session could misjudge a file and show Orion blind data, which cannot be undone. The apply script does not check for it.
-- Mitigation: five places to check, "ask when unsure", and the live check afterwards.
+- Concern: a session could misjudge a file and show Orion blind data, which cannot be undone. The apply script stops the known ones only.
+- Mitigation: the script's own check before COMMIT, five places to read, "ask when unsure", and the live check every 2 hours.

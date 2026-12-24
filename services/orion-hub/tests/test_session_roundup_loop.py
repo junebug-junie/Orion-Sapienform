@@ -3124,3 +3124,16 @@ def test_a_review_is_posted_without_the_sentence_that_holds_juniper_chat_words()
     ok = srl.GitHubCommenter("o/r", token_provider=lambda: "tok", guard_loader=lambda: guard, hashes_loader=lambda: set())
     asyncio.run(ok._checked(receipt, "a\nIt was the drive\nto Quillville.\nb\nc\nd"))      # a cut over a line break
     assert receipt == {"lines_left_out": 2}
+
+
+def test_the_chat_check_still_finds_her_words_in_a_review_ask():
+    """REVIEW_ASKS_SQL reads the note by its wording. New wording there must fail here, not leave her words unguarded."""
+    import re
+
+    from orion.memory.mesh_edge import REVIEW_ASKS_SQL
+
+    note = srl.SessionRoundupLoop._review_ask_body(SimpleNamespace(_clock=lambda: datetime.now(timezone.utc)),
+                                                   5, "juniper", "c-1", "review it, she typed")
+    start, words = re.findall(r"strpos\(body, '([^']*)'\)", REVIEW_ASKS_SQL)
+    pattern = re.search(r"from '([^']*)'\)", REVIEW_ASKS_SQL).group(1)
+    assert note.startswith(start) and words in note and re.search(pattern, note).group(1) == "review it, she typed"

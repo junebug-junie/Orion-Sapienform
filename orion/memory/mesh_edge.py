@@ -44,7 +44,7 @@ import os
 import re
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, List, Optional, Sequence
 
 logger = logging.getLogger(__name__)
@@ -470,17 +470,17 @@ def load_guard(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -> 
 
 
 def with_this_turn(guard: MeshEdgeGuard) -> MeshEdgeGuard:
-    """``guard`` plus the message this turn answers, which the chat log does not hold yet. For the hooks that run inside
-    Orion's turn; Hub's posts come from turns Juniper did not type in."""
+    """A copy of ``guard`` (load_guard keeps the original) with the message this turn answers, which the chat log does not
+    hold yet. For the hooks that run inside Orion's turn; Hub's posts come from turns Juniper did not type in."""
     from orion.fcc.turn_end_review_hook import heard_this_turn
 
     heard = heard_this_turn()
     if heard is None:
-        guard.chat_unread = guard.chat_unread or "the message this turn answers could not be read"
+        return replace(guard, chat_unread=guard.chat_unread or "the message this turn answers could not be read")
     elif heard and guard.chat is not None:
         now = chat_guard([heard], ())
-        guard.chat.phrases.update(now.phrases)
-        guard.chat.shingles.update(now.shingles)
+        return replace(guard, chat=replace(guard.chat, phrases={**guard.chat.phrases, **now.phrases},
+                                           shingles={**guard.chat.shingles, **now.shingles}))
     return guard
 
 

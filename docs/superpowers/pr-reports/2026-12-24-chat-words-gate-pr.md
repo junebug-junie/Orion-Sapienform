@@ -58,6 +58,8 @@ Words from chat in a GitHub write: before, public. After, left out or refused. S
 
 A review in a subagent found ten things. Fixed: the current message was not checked; "review PR ..." requests were not checked; one failed read held Hub's posts for five minutes; a locked table could stop email (now two seconds for a lock, eight for a query); the count of lines left out; the page's label; an issue title that was cut away whole; branch and file names; weak tests. Left: 18 old prompts that are not hers are guarded too, which can only hold a write wrongly.
 
+Orion's first review: `with_this_turn` now returns a copy, so a kept guard never learns one turn's message, and a test fails if the wording of a review request changes. Of the 18 prose files above, 17 are PR reports from coding sessions and one is a spec.
+
 ## Restart required
 
 `orion-hub` and `orion-harness-governor` need a rebuild. Nothing is live until Juniper merges and says yes to a deploy.
@@ -65,6 +67,7 @@ A review in a subagent found ten things. Fixed: the current message was not chec
 ## Risks
 
 - **A wrong hold.** Technical text that Juniper also pasted in chat can be held. Design files that repeat a request she typed are the likely case. Orion can reword it; in a Hub post one sentence is missing on GitHub, and the session still reads the whole text on the thread.
-- **The grant comes first.** Without the new read, Hub posts nothing on GitHub and says `chat_words_unavailable` in the turn's receipt. The pull applies grants before it rebuilds.
+- **The grant comes first.** Without the new read, Hub posts nothing on GitHub and says `chat_words_unavailable` in the turn's receipt. The pull applies grants before it rebuilds, and the deploy gate refuses to rebuild Hub while a listed right is missing, so the old Hub would keep running.
+- **Old chats elsewhere.** The guard reads Hub chat from 2026-07-24 on, where both chat tables begin. Her imported ChatGPT history is not read.
 - **A consult filed during the same turn.** Hub sees that turn's topics but not yet its message.
 - **UNVERIFIED live:** the first real hold.

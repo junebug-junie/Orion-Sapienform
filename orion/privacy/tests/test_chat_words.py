@@ -108,6 +108,16 @@ def test_the_message_orion_is_answering_counts_before_the_chat_log_has_it(turn):
     assert hook.decide(_bash("gh pr comment 5 --body 'The cap is right.'"), guard_loader=guard) is None
 
 
+def test_the_kept_guard_does_not_learn_one_turns_message(turn, tmp_path):
+    kept = guard()
+    hers = "about how my brother lost the boat keys on Sunday"
+    turn("please file an issue " + hers)
+    assert mesh_edge.with_this_turn(kept).public_hits(hers) and not kept.public_hits(hers)
+    for record in tmp_path.glob("state/turn_end_review/*.json"):
+        record.unlink()
+    assert mesh_edge.with_this_turn(kept).chat_unread and not kept.chat_unread
+
+
 def test_a_turn_whose_message_cannot_be_read_holds_the_write(turn):
     turn(None)
     assert "could not be read" in hook.decide(_bash("gh pr comment 5 --body fine"), guard_loader=guard)

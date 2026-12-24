@@ -175,21 +175,26 @@ def _changed_something(segments: Sequence[str]) -> bool:
 
 
 def _did_words(segments: Sequence[str], texts: Mapping[str, str], became: Callable[[str], str], made: set[str]) -> str | None:
+    """One thought can take on several things beside its one move: each is said, in the note's order."""
+    said: list[str] = []
     for seg in segments:
         m = re.match(r"move (curiosity_focus|take_on|commission_look|steer)\b(.*)", seg, re.DOTALL)
-        if m:
-            kind, rest = m.group(1), m.group(2).strip()
-            if kind == "take_on":
-                cid = rest.split(" ", 1)[0].rstrip(":")
-                what = f'"{texts[cid]}"{became(cid)}' if texts.get(cid) else "something I was holding"
-                return f"I took on {what}." if cid in made else f"I chose to take on {what}, but no record of this day shows it started."
-            return {"curiosity_focus": "I asked my curiosity a question.", "commission_look": "I asked for a closer look.",
-                    "steer": "I changed a look under way."}[kind]
-        if seg.startswith("move refused: curiosity already has a focus") or seg.startswith("move refused: one of my questions"):
-            return None  # only a queue that was full
-        if seg.startswith("move refused:"):
-            return refused_words(seg)
-    return None
+        if m and m.group(1) == "take_on":
+            cid = m.group(2).strip().split(" ", 1)[0].rstrip(":")
+            what = f'"{texts[cid]}"{became(cid)}' if texts.get(cid) else "something I was holding"
+            said.append(f"I took on {what}." if cid in made else f"I chose to take on {what}, but no record of this day shows it started.")
+        elif m:
+            said.append({"curiosity_focus": "I asked my curiosity a question.", "commission_look": "I asked for a closer look.",
+                         "steer": "I changed a look under way."}[m.group(1)])
+        elif seg.startswith("move refused:"):
+            if not seg.startswith(("move refused: curiosity already has a focus", "move refused: one of my questions")):  # only a queue that was full
+                refused = refused_words(seg)
+                said.extend([refused] if refused else [])
+        else:
+            continue
+        if not (m and m.group(1) == "take_on"):
+            break   # the one move; what follows it are its words
+    return " ".join(said) or None
 
 
 def _closing_words(note: str, held: str | None) -> str | None:

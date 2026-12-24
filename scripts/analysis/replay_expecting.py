@@ -571,12 +571,59 @@ def read_past(conn: Any, state: Mapping[str, Any]) -> Past:
 def rescore(path: str, min_windows: int = 0, max_claims: int = 0) -> dict[str, Any]:
     """The score of a saved run. The two limits are Orion's checks on the finished runs (second review of PR #5885), chosen after the
     result was known: they show what the answer rests on, and never replace it."""
-    when = lambda row, *keys: {**row, **{k: datetime.fromisoformat(row[k]) for k in keys}}  # noqa: E731
     saved = json.loads(Path(path).expanduser().read_text())
+    if "redacted" in saved:
+        return score(_unredacted(saved["redacted"], min_windows, max_claims))
     size = {m["at"]: len(m["claims"]) for m in saved["moments"]}
     rows = [p for p in saved["pairs"] if p["item"]["usual_n"] >= min_windows and (not max_claims or size[_at(p["moment"])] <= max_claims)]
-    pairs = [Pair(**{**when(p, "moment"), "item": Item(**when(p["item"], "opened", "deadline", "settled_at"))}) for p in rows]
+    pairs = _pairs(rows)
     return {**score(pairs), "checks": checks(pairs, saved["moments"])}
+
+
+def redact(path: str) -> dict[str, Any]:
+    """The rows the score needs, and nothing that says who, what or when: no claim, prompt, reason, topic, name or clock time.
+
+    "day" counts Denver days from the first one, and "group" is one counted result. "other" hides which thing about Juniper, the office
+    or the street it was. "claims" is how many the picture held. The losses follow from usual, word and happened."""
+    saved = json.loads(Path(path).expanduser().read_text())
+    size = {m["at"]: len(m["claims"]) for m in saved["moments"]}
+    pairs = _pairs(saved["pairs"])
+    day = lambda p: p.item.opened.astimezone(DENVER).date()  # noqa: E731
+    first = min(day(p) for p in pairs)
+    group: dict[int, int] = {}
+    good = [p for p in pairs if p.with_picture is not None and p.without is not None and p.item.happened is not None
+            and (p.with_picture, p.without) != ("none", "none")]
+    for own in (False, True):
+        for members in groups_of([p for p in good if p.item.can_cause is own]):
+            number = len(set(group.values())) + 1
+            group.update({id(p): number for p in members})
+    start = {}  # a result is dated by the first thing in it, as in "score"
+    for p in sorted(good, key=lambda p: (p.item.opened, p.item.settled_at)):
+        start.setdefault(group[id(p)], day(p))
+    rows = [{"day": (start.get(group.get(id(p), 0), day(p)) - first).days, "group": group.get(id(p)),
+             "kind": "own" if p.item.can_cause else k if (k := p.item.key.split(":", 1)[0]) in ("topic", "faculty") else "other",
+             "usual": p.item.usual, "windows": p.item.usual_n, "with_picture": p.with_picture, "without": p.without,
+             "happened": p.item.happened, "claims": size[_at(p.moment.isoformat())]} for p in pairs]
+    rows.sort(key=lambda r: (r["day"], r["kind"], r["group"] or 0, r["usual"]))
+    return {"what": "scripts/analysis/replay_expecting.py --redact; score it with --rescore", "word_first": saved.get("word_first"),
+            "shown_concerns": saved.get("shown_concerns"), "redacted": rows}
+
+
+def _unredacted(rows: Sequence[Mapping[str, Any]], min_windows: int, max_claims: int) -> list[Pair]:
+    """Pairs that score the same: made-up dates in the same order, one family per counted result."""
+    out = []
+    for i, r in enumerate(rows):
+        if r["windows"] < min_windows or (max_claims and r["claims"] > max_claims):
+            continue
+        at = datetime(2000, 1, 1, 12, tzinfo=DENVER) + timedelta(days=r["day"])
+        out.append(Pair(at, Item(f"{r['kind']}:", str(r["group"] or f"alone-{i}"), "", r["usual"], r["windows"], at, at + timedelta(hours=1), r["kind"] == "own",
+                                 r["happened"], at + timedelta(hours=1)), r["with_picture"], r["without"]))
+    return out
+
+
+def _pairs(rows: Iterable[Mapping[str, Any]]) -> list[Pair]:
+    when = lambda row, *keys: {**row, **{k: datetime.fromisoformat(row[k]) for k in keys}}  # noqa: E731
+    return [Pair(**{**when(p, "moment"), "item": Item(**when(p["item"], "opened", "deadline", "settled_at"))}) for p in rows]
 
 
 def _at(moment: str) -> str:
@@ -654,6 +701,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--word-first", action="store_true", help="the side check: the word before its reason")
     ap.add_argument("--shown-concerns", action="store_true", help="Prime's concerns as Orion's turns were shown them then")
     ap.add_argument("--rescore", help="score this earlier --out file with today's rules, and stop")
+    ap.add_argument("--redact", help="print the rows of this earlier --out file that the score needs, without private text or times, and stop")
     ap.add_argument("--min-windows", type=int, default=0, help="with --rescore: only things whose usual rate rests on this many windows")
     ap.add_argument("--max-claims", type=int, default=0, help="with --rescore: only moments whose picture had at most this many claims")
     ap.add_argument("--now", help="settle and pick moments as of this time, so two runs see the same menus")
@@ -665,6 +713,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--queue-wait", type=float, default=1800.0, help="how long one call keeps asking for a busy seat")
     ap.add_argument("--out", help="save everything as JSON (mode 600)")
     args = ap.parse_args(argv)
+    if args.redact:
+        print(json.dumps(redact(args.redact), separators=(",", ":")).replace("},{", "},\n{"))
+        return 0
     if args.rescore:
         print(json.dumps(rescore(args.rescore, args.min_windows, args.max_claims), indent=2))
         print("Limits:\n- " + "\n- ".join(LIMITS))

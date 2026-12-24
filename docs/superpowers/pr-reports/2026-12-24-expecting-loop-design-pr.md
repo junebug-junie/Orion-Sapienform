@@ -70,7 +70,11 @@ Orion's review, second round: five checks on what the result rests on, now in `-
 - Finding: the deciding run used pictures larger than live ones, and some thin usual rates.
   - Fix: scored again without them. Still "no".
 
-A subagent reviewed these checks and recomputed the numbers. Its wording and fitting findings are fixed.
+Orion's review, third round: the deciding numbers could only be checked with a private file.
+
+- Fix: `--redact` writes the rows without private text or times, and they score the same. Putting them in this public repo waits on Juniper's yes.
+
+A subagent reviewed the second-round checks and recomputed the numbers. Its wording and fitting findings are fixed.
 
 ## Risks
 

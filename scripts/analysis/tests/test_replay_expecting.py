@@ -180,6 +180,23 @@ def test_a_saved_run_scores_the_same_again(tmp_path):
     assert got == rx.score(pairs)
 
 
+def test_a_redacted_run_scores_the_same_and_says_nothing_private(tmp_path):
+    pairs = _world(True) + [rx.Pair(T + 2 * H, item("topic:person:Zebulon", family="k0", opened=T + 2 * H, happened=False), "more", "less", ["P1"], "Zebulon said so"),
+                            rx.Pair(T, item("promise", can_cause=True), "less", "more"), rx.Pair(T, item("z"), None, "more")]
+    pairs[0] = rx.replace(pairs[0], item=rx.replace(pairs[0].item, key="faculty:sleepy"))
+    moments = [{"at": at, "claims": ["Zebulon came by"], "menu": [], "answers": {}} for at in sorted({p.moment for p in pairs})]
+    private, public = tmp_path / "run.json", tmp_path / "redacted.json"
+    private.write_text(json.dumps({"pairs": [rx.asdict(p) for p in pairs], "moments": moments}, default=str))
+    public.write_text(json.dumps(rx.redact(str(private))))
+    whole = rx.score(pairs)
+    got = rx.rescore(str(public))
+    whole.pop("by_kind"), got.pop("by_kind")  # the kinds are hidden on purpose
+    assert got == whole
+    text = public.read_text()
+    assert not any(word in text for word in ("Zebulon", "sleepy", "promise", "2026", "P1"))
+    assert set(rx.redact(str(private))["redacted"][0]) == {"day", "group", "kind", "usual", "windows", "with_picture", "without", "happened", "claims"}
+
+
 def test_the_checks_count_what_was_left_out_named_and_too_thin(tmp_path):
     thin = rx.replace(item("b"), usual_n=7)
     later = T + 5 * D

@@ -1,0 +1,192 @@
+"""One belief per person per visit (app/vision_belief.py). The last tests need ORION_TEST_PG_URI, a throwaway Postgres, with
+walkway_camera_v1 ... vision_office_session_v1 (see test_vision_office_sessions_pg.py), vision_adaface_v1, vision_motion_v1 and
+vision_visit_belief_v1 applied."""
+from __future__ import annotations
+
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import numpy as np
+import pytest
+
+SERVICE = Path(__file__).resolve().parents[1]
+for p in (str(SERVICE.parents[1]), str(SERVICE)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from app import vision_belief as vb  # noqa: E402
+
+T0 = datetime(2026, 12, 24, 20, 0, tzinfo=timezone.utc)
+TZ = ZoneInfo("America/Denver")
+DIM = 512
+
+
+def who(n: int) -> np.ndarray:
+    v = np.zeros(DIM, np.float32)
+    v[n] = 1.0
+    return v
+
+
+def look(person: int, k: int, near: float = 0.8, **kw) -> vb.Face:
+    """A face of that person: this close to their centre, and unlike every other look of theirs in the rest."""
+    v = near * who(person) + np.sqrt(1 - near ** 2) * who(100 + 40 * person + k % 40)
+    return vb.Face(kw.pop("crop", f"c{person}-{k}"), kw.pop("at", T0 + timedelta(seconds=10 * k)), vb.unit(v), kw.pop("px", 90.0),
+                   kw.pop("prob", 0.99), kw.pop("recipe", "5pt-flipsum-fullframe-v1"))
+
+
+def album(*people: int) -> vb.Album:
+    return vb.Album({f"p{n}": [look(n, k + 20, crop=f"album{n}-{k}") for k in range(5)] for n in people})
+
+
+def test_two_people_in_one_room_visit_are_two_beliefs():
+    faces = [look(1, k) for k in range(12)] + [look(2, k, at=T0 + timedelta(seconds=10 * k + 5)) for k in range(4)]
+    groups = vb.split_people(faces)
+    assert [len(g) for g in groups] == [12, 4]
+    said = [vb.decide(g, album(1, 2, 3)) for g in groups]
+    assert [(b.answer, b.person, b.clue) for b in said] == [("known", "p1", "face"), ("known", "p2", "face")]
+
+
+def test_two_faces_in_one_frame_are_never_one_person_however_alike():
+    faces = [look(1, 1, near=0.99, crop="a"), look(1, 2, near=0.99, crop="b", at=T0 + timedelta(seconds=10))]
+    assert len(vb.split_people(faces)) == 2
+    assert len(vb.split_people([faces[0], look(1, 2, near=0.99, crop="b", at=T0 + timedelta(seconds=99))])) == 1
+
+
+def test_a_near_tie_and_a_weak_match_get_no_name():
+    tie = vb.Face("x", T0, vb.unit(who(1) + who(2)), 90.0, 0.99)
+    assert vb.decide([tie], album(1, 2)).answer == "unclear"
+    weak = vb.Face("y", T0, vb.unit(0.45 * who(1) + 0.89 * who(9)), 90.0, 0.99)
+    b = vb.decide([weak], album(1, 2))
+    assert b.answer == "unclear" and b.person is None and b.scores["nearest"] == "p1"
+
+
+def test_no_face_is_unclear_and_somebody_unknown_is_new_then_familiar():
+    assert vb.decide([], album(1)).answer == "unclear"
+    stranger = [look(7, 1)]
+    assert vb.decide(stranger, album(1, 2)).answer == "new"
+    seen = [("2026-12-20", look(7, 3).vec)]
+    assert vb.decide(stranger, album(1, 2), seen, "2026-12-24").answer == "familiar"
+    assert vb.decide(stranger, album(1, 2), seen, "2026-12-20").answer == "new", "the same day is one visit in two parts"
+
+
+def test_a_refused_picture_that_is_closer_takes_the_name_away():
+    al = album(1)
+    al.refused["p1"] = [look(1, 1, crop="refused")]
+    assert vb.decide([look(1, 1)], al).answer == "unclear"
+
+
+def test_the_visits_own_pictures_do_not_vouch_for_it():
+    mine = [look(1, k, crop=f"m{k}") for k in range(3)]
+    assert vb.score_people(mine, vb.Album({"p1": mine})) == []
+
+
+def test_only_enlarged_faces_make_the_enlarged_clue():
+    small = [look(1, k, recipe="5pt-flipsum-fullframe-headx3-v1") for k in range(2)]
+    assert vb.decide(small, album(1)).clue == "face_enlarged"
+    assert vb.decide(small + [look(1, 5)], album(1)).clue == "face"
+
+
+def test_a_small_saved_copy_and_a_doubtful_face_are_not_used():
+    assert not vb.usable(look(1, 1, px=40.0, recipe="5pt-flipsum-savedcopy-v1"))
+    assert vb.usable(look(1, 1, px=20.0)) and not vb.usable(look(1, 1, prob=0.7))
+
+
+# ---------------------------------------------------------------- against a real Postgres
+
+PG = os.getenv("ORION_TEST_PG_URI", "")
+needs_pg = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
+MODEL = "adaface_ir101_webface12m:5pt-flipsum-fullframe-v1:2ea535a43877"
+
+
+@pytest.fixture()
+def conn():
+    from sqlalchemy import create_engine, text
+
+    engine = create_engine(PG)
+    with engine.begin() as c:
+        c.execute(text("TRUNCATE vision_visit_belief, vision_belief_check, vision_crop_observation, vision_person_exemplar, "
+                       "vision_motion_story, vision_office_session CASCADE"))
+        yield c
+    engine.dispose()
+
+
+def crop(conn, f: vb.Face, stream="walkway") -> str:
+    from sqlalchemy import text
+
+    conn.execute(text("INSERT INTO vision_crop_observation (crop_id, observation_id, stream_id, observed_at, label, score, box_xyxy, adaface_embedding, "
+                      "adaface_model_id, adaface_norm, adaface_face_px, adaface_face_prob) VALUES (:i, :i, :s, :t, 'person', 0.9, "
+                      "ARRAY[0,0,100,300]::real[], :v, :m, 40, :px, :pr)"),
+                 {"i": f.crop_id, "s": stream, "t": f.at, "v": [float(x) for x in f.vec], "m": MODEL, "px": f.px, "pr": f.prob})
+    return f.crop_id
+
+
+def label(conn, person: int) -> None:
+    from sqlalchemy import text
+
+    for k in range(4):
+        cid = crop(conn, look(person, 20 + k, crop=f"album{person}-{k}", at=T0 - timedelta(days=30, minutes=k)))
+        conn.execute(text("INSERT INTO vision_person_exemplar (exemplar_id, person_label, crop_id, polarity, source, added_at) "
+                          "VALUES (:e, :p, :c, 1, 'label', :t)"), {"e": f"e{cid}", "p": f"p{person}", "c": cid, "t": T0})
+
+
+def story(conn, sid: str, crops, start=T0) -> None:
+    from sqlalchemy import text
+
+    conn.execute(text("INSERT INTO vision_motion_story (story_id, stream_id, kind, started_at, ended_at, detection_count, used_detections, "
+                      "edge_clipped_count, speed_class, published, clean, crop_ids, rules_version) VALUES (:i, 'walkway', 'person', :s, :e, 3, 3, 0, "
+                      "'walking', true, true, :c, 1)"), {"i": sid, "s": start, "e": start + timedelta(seconds=30), "c": crops})
+
+
+def rows(conn):
+    from sqlalchemy import text
+
+    return {r.belief_id: r for r in conn.execute(text("SELECT * FROM vision_visit_belief WHERE revoked_at IS NULL"))}
+
+
+@needs_pg
+def test_a_pass_gets_one_silent_belief_and_is_not_decided_forever(conn):
+    label(conn, 1), label(conn, 2)
+    story(conn, "s1", [crop(conn, look(1, k)) for k in range(2)])
+    out = vb.run_beliefs(conn, T0 + timedelta(minutes=5), TZ)
+    b = rows(conn)["s1#0"]
+    assert out["beliefs_known"] == 1 and (b.answer_kind, b.person_label, b.top_clue, b.shadow) == ("known", "p1", "face", True)
+    vb.run_beliefs(conn, T0 + timedelta(minutes=40), TZ)
+    assert vb.run_beliefs(conn, T0 + timedelta(minutes=41), TZ) == {"beliefs_visits": 0}
+
+
+@needs_pg
+def test_a_passed_camera_speaks_and_a_checked_belief_never_changes(conn):
+    from sqlalchemy import text
+
+    label(conn, 1), label(conn, 2)
+    story(conn, "s1", [crop(conn, look(1, 1))])
+    vb.run_beliefs(conn, T0 + timedelta(minutes=1), TZ)
+    ins = text("INSERT INTO vision_belief_check (check_id, sitting_id, source, belief_id, stream_id, clue, said_label, was_told, model_version, "
+               "seen_at, picked_at, verdict, answered_at) VALUES (:i, 'sit', 'belief', :b, 'walkway', 'face', :p, false, :m, now(), now(), 'right', now())")
+    for n in range(60):
+        conn.execute(ins, {"i": f"k{n}", "b": "s1#0" if n == 0 else f"old{n}", "p": f"p{n % 8}", "m": vb.MODEL_VERSION})
+    story(conn, "s2", [crop(conn, look(2, 1))], start=T0 + timedelta(minutes=2))
+    out = vb.run_beliefs(conn, T0 + timedelta(minutes=5), TZ)
+    got = rows(conn)
+    assert out["beliefs_may_speak"] == ["face/walkway"]
+    assert got["s2#0"].shadow is False
+    assert got["s1#0"].shadow is True, "she checked that row: it stays as she saw it"
+
+
+@needs_pg
+def test_a_room_visit_holds_two_people_and_a_shrunk_one_is_revoked(conn):
+    from sqlalchemy import text
+
+    label(conn, 1), label(conn, 2)
+    for f in [look(1, k) for k in range(6)] + [look(2, k, at=T0 + timedelta(seconds=10 * k + 5)) for k in range(4)]:
+        crop(conn, f, stream="carbon")
+    conn.execute(text("INSERT INTO vision_office_session (session_id, stream_id, status, started_at, last_seen_at) "
+                      "VALUES ('r1', 'carbon', 'open', :s, :e)"), {"s": T0 - timedelta(minutes=1), "e": T0 + timedelta(minutes=5)})
+    vb.run_beliefs(conn, T0 + timedelta(minutes=6), TZ)
+    assert {b.person_label for b in rows(conn).values()} == {"p1", "p2"}
+    conn.execute(text("DELETE FROM vision_crop_observation WHERE crop_id LIKE 'c2-%'"))
+    vb.run_beliefs(conn, T0 + timedelta(minutes=7), TZ)
+    assert {b.person_label for b in rows(conn).values()} == {"p1"}

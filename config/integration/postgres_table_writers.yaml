@@ -220,12 +220,14 @@ services:
     - public.vision_individuals_cursor
     - public.vision_motion_story
     - public.vision_motion_story_verdict
+    - public.vision_name_correction
     - public.vision_office_session
     - public.vision_percept_expectation
     - public.vision_person_attribution
     - public.vision_rollup
     - public.vision_scene_inventory
     - public.vision_unresolved
+    - public.vision_visit_belief
     tables:
     - name: public.attention_salience_trace
       privileges: [INSERT, SELECT]
@@ -401,10 +403,12 @@ services:
     - public.vision_handoff_street_outbox
     - public.vision_motion_story
     - public.vision_motion_story_verdict
+    - public.vision_name_correction
     - public.vision_office_session
     - public.vision_percept_expectation
     - public.vision_presence_transition
     - public.vision_scene_inventory
+    - public.vision_visit_belief
     - public.want_ledger
     - public.world_pulse_read_seed
     - public.world_pulse_run
@@ -1083,6 +1087,7 @@ services:
     - public.vision_rollup
     - public.vision_scene_inventory
     - public.vision_unresolved
+    - public.vision_visit_belief
     - public.want_ledger
     - public.whole_body_structure_hourly
     - public.world_pulse_article
@@ -1518,6 +1523,9 @@ services:
       privileges: [INSERT, DELETE, SELECT]
       ref: orion/substrate/mutation_control_surface.py
       boot_ddl: true
+    - name: public.vision_belief_check
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/sitting_routes.py
     - name: public.vision_motion_story_part_verdict
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-hub/scripts/motion_story_routes.py
@@ -1537,6 +1545,9 @@ services:
       - service: orion-sql-writer
         privileges: [DELETE, SELECT]
         ref: services/orion-sql-writer/app/vision_motion_loop.py
+    - name: public.vision_name_correction
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/sitting_routes.py
     - name: public.world_pulse_read_seed
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/world_pulse_read/queue.py
@@ -1786,6 +1797,7 @@ services:
     - public.substrate_attention_broadcast_log
     - public.temporal_self_arc
     - public.temporal_self_event
+    - public.vision_belief_check
     - public.vision_motion_story_verdict
     - public.vision_presence_transition
     - public.world_pulse_read_seed
@@ -2305,6 +2317,9 @@ services:
     - name: public.vision_unresolved
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/vision_walkway.py
+    - name: public.vision_visit_belief
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/vision_belief.py
     - name: public.want_ledger
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/want_ledger.py

@@ -23,7 +23,8 @@ PRIME_GATE_TODAY_PATH = "/api/prime/gate/today"
 # Whether a curiosity run can start now, and what became of the ones Prime asked for. An older Hub answers 404: nothing is offered.
 PRIME_GATE_CURIOSITY_PATH = "/api/prime/gate/curiosity"
 
-GateState = Literal["waiting", "starting", "needs_juniper", "refused", "done", "did_not_work", "lost", "stopped"]
+GateState = Literal["waiting", "starting", "needs_juniper", "refused", "done", "did_not_work", "lost", "stopped",
+                    "undecided", "promise_left"]
 GateStep = Literal["starting", "waiting", "needs_juniper", "did_not_work", "message"]
 TAKE_ON, CURIOSITY_NOW, TELL_JUNIPER = "take_on", "curiosity_now", "tell_juniper"
 # Not acts: a promise to Juniper that left what Orion holds (one email), and a concern that left with no decision (a row, no email).

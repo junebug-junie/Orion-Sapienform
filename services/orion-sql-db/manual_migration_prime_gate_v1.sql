@@ -13,6 +13,8 @@
 --   ask            what Orion's reply says it needs from Juniper (its NEEDS_JUNIPER line).
 --   door_fact      what the Docker door refused in that run, from the door's own record. NULL: nothing, or not read.
 --   delivery       what became of the finished run's reply, as Hub's deliver route answered Prime. NULL: not delivered, or not recorded.
+--   state          'undecided' (time ran out, which is not Orion's no) and 'promise_left' (a promise Orion let go of, which is not a failed run)
+--                  are written by the 2-hour rule (docs/superpowers/pr-reports/2026-12-24-prime-two-hour-rule-pr.md). Nothing writes them before it.
 --   stop_asked_at  when Juniper pressed "stop this". Nothing starts for this act after that.
 -- prime_gate_email: one row for each email, one for each act and step.
 --   notification_ids  one for each try; the last is the newest try's.
@@ -31,7 +33,8 @@ CREATE TABLE IF NOT EXISTS prime_gate_event (
     act_id text,
     kind text NOT NULL,
     beside_move boolean NOT NULL DEFAULT false,
-    state text NOT NULL CHECK (state IN ('waiting', 'starting', 'needs_juniper', 'refused', 'done', 'did_not_work', 'lost', 'stopped')),
+    state text NOT NULL CHECK (state IN ('waiting', 'starting', 'needs_juniper', 'refused', 'done', 'did_not_work', 'lost', 'stopped',
+                                          'undecided', 'promise_left')),
     reason text,
     why text,
     to_juniper text,

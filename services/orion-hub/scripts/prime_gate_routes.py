@@ -31,7 +31,8 @@ from scripts.rest_mode_routes import CSRF_HEADER_VALUE
 logger = logging.getLogger("orion-hub.prime_gate")
 
 STATE_WORDS = {"waiting": "waiting", "starting": "started, or trying to start", "needs_juniper": "ended, and needs Juniper", "refused": "refused",
-               "done": "done", "did_not_work": "did not work", "lost": "lost", "stopped": "stopped"}
+               "done": "done", "did_not_work": "did not work", "lost": "lost", "stopped": "stopped",
+               "undecided": "left undecided when its time ran out, which is not a no", "promise_left": "left what Orion holds, and was not kept"}
 UNCONFIRMED_WORDS = "ran to its end and may have worked: its reply was not confirmed as saved"
 EMAIL_WORDS = {"pending": "waiting to be sent", "sending": "being sent", "sent": "sent", "skipped": "not sent: orion-notify's rules, or gate emails are off",
                "unknown": "not known: orion-notify gave no clear answer", "expired": "never sent: tried for 24 hours",
@@ -115,7 +116,7 @@ def list_page(acts: list[dict[str, Any]], bad: list[dict[str, Any]]) -> HTMLResp
            "<h2>What Orion did</h2><ul>"]
     for a in acts:
         what = a["subject"] or a["concern_name"] or str(a["kind"]).replace("_", " ")
-        reason = f" <q>{escape(a['reason'])}</q>" if a["reason"] and a["state"] in ("waiting", "refused", "did_not_work", "lost", "stopped") else ""
+        reason = f" <q>{escape(a['reason'])}</q>" if a["reason"] and a["state"] in ("waiting", "refused", "did_not_work", "lost", "stopped", "undecided", "promise_left") else ""
         out.append(f'<li><a href="/prime/gate/{escape(a["gate_id"], quote=True)}">{escape(str(what))}</a><br>{escape(_at(a["decided_at"]))}: '
                    f"{escape(_state_words(a))}{reason}</li>")
     return _page("Orion's acts", "".join(out) + ("</ul>" if acts else "<li>none yet</li></ul>"))

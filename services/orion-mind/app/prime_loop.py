@@ -289,6 +289,7 @@ from orion.schemas.curiosity_replica import REPLIES_KEY, CuriosityReplicaReplies
 from orion.schemas.grammar import ActV1
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
 from orion.schemas.physiology_want import FundedEventWantsV1
+from orion.schemas.prime_gate import PrimeGateWordsV1
 from orion.schemas.temporal_self import TemporalCatchupV1, TemporalHungerInputsV1
 from orion.schemas.introspect import (
     IntrospectRequestV1,
@@ -330,6 +331,7 @@ from orion.schemas.presence import (
 from orion.self_monitor.gate import GateDecision
 
 from .prime_agenda import AgendaSide
+from .prime_gate_side import GateSide
 
 logger = logging.getLogger("orion-mind.prime")
 
@@ -529,7 +531,7 @@ def _with_outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
     return state.model_copy(update={"recent_outcomes": [*state.recent_outcomes, text][-MAX_RECENT_OUTCOMES:]})
 
 
-class PrimeRuntime(AgendaSide, MindLoopRuntime):
+class PrimeRuntime(GateSide, AgendaSide, MindLoopRuntime):
     identity = PRIME_IDENTITY
     state_model = PrimeStateV1
     # The parts ``_thought_close_note`` joins: the note's 500, " | ", ``shown_episodes:``, and last the wake as data
@@ -579,6 +581,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         self._dream_day_checked_at: Optional[datetime] = None
         # Intentions (Step -1): its own record, saved under it.INTENTIONS_KEY. concern_id -> last look.
         self.intentions = it.PrimeIntentionsStateV1()
+        self._init_gate_side()
         self._intention_checked_at: dict[str, datetime] = {}
         # One look at the chore board per CHECK_SEC. A lived POST that failed is tried again without that wait.
         # The list keeps an unstored offer and an unstored refusal. One slot would let the no drop the offer.
@@ -1057,6 +1060,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                     self.intentions = it.PrimeIntentionsStateV1.model_validate_json(raw)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("prime_intentions_load_failed err=%s (starting empty)", str(exc)[:200])
+        if self._gate_on():
+            await self._load_told()
         if not self._handback_on():
             return
         try:
@@ -1091,10 +1096,9 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             except Exception as exc:  # noqa: BLE001
                 logger.warning("prime_dream_day_save_failed err=%s", type(exc).__name__)
         if self._intentions_on():
-            try:
-                await self.bus.redis.set(it.INTENTIONS_KEY, self.intentions.model_dump_json())
-            except Exception as exc:  # noqa: BLE001
-                logger.warning("prime_intentions_save_failed err=%s", type(exc).__name__)
+            await self._save_intentions()
+        if self._gate_on():
+            await self._save_told()
         try:
             await self.bus.redis.set(PRIME_CONCERNS_KEY, concerns_view(self.state, now=self.clock()).model_dump_json())
         except Exception as exc:  # noqa: BLE001
@@ -1104,6 +1108,12 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 await self.bus.redis.set(PRIME_STRETCH_KEY, self._stretch_view.model_dump_json())
             except Exception as exc:  # noqa: BLE001
                 logger.warning("prime_stretch_view_publish_failed err=%s", type(exc).__name__)
+
+    async def _save_intentions(self) -> None:
+        try:
+            await self.bus.redis.set(it.INTENTIONS_KEY, self.intentions.model_dump_json())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_intentions_save_failed err=%s", type(exc).__name__)
 
     # --- loop hooks (orion/mindloop/runtime.py) ----------------------------------------------
     def _log_started(self) -> None:
@@ -1135,6 +1145,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             await self._dream_day_upkeep(now)
         if self._intentions_on():
             await self._intention_upkeep(now)
+        if self._gate_on():
+            await self._gate_upkeep(now)
         if dig_project.enabled():
             await self._open_project_concerns(now)
         if self._intentions_on():
@@ -1786,15 +1798,16 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             return it.parse_not_before(move.not_before, now, it.latest_for(concern, now))[1]
         return check
 
-    async def _take_on(self, move: TakeOnMoveV1, *, thought_id: str, now: datetime) -> None:
+    async def _take_on(self, move: TakeOnMoveV1, *, thought_id: str, now: datetime, words: Optional[PrimeGateWordsV1] = None) -> bool:
+        """False: nothing was taken on."""
         concern: Optional[PrimeConcernV1] = next(
             (c for c in self.state.concerns if c.concern_id == move.concern_id), None)
         if concern is None:  # checked in apply_answer; a gate wait cannot change it
-            return
-        await self._open_taken_on(concern, move.why, thought_id, move.not_before, now)
+            return False
+        return await self._open_taken_on(concern, move.why, thought_id, move.not_before, now, words)
 
     async def _open_taken_on(self, concern: PrimeConcernV1, why: str, thought_id: str,
-                             not_before_raw: Any, now: datetime) -> bool:
+                             not_before_raw: Any, now: datetime, words: Optional[PrimeGateWordsV1] = None) -> bool:
         """Open the act and the intention, then order when it is due. False when the act was not recorded."""
         adapter = it.adapter_for(concern.event_ref)
         if adapter.SOURCE == "project_choice" and self.intentions.counts_as_open("project_choice", now):
@@ -1822,6 +1835,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         when = f"not before {not_before.strftime('%Y-%m-%d %H:%MZ')}" if not_before else "now"
         self._tell(f"I took on concern {concern.concern_id} (act {act.act_id}); it runs {when}")
         op = it.find_open(self.intentions, concern.concern_id)
+        if self._gate_on():
+            await self._gate_taken_on(op, words, now)
         if it.order_due(op, now):
             self._intention_checked_at[op.concern_id] = now
             await self._order_intention(op, now)
@@ -2136,6 +2151,12 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         return max(op.horizon_at, count(now))
 
     async def _order_intention(self, op: it.PrimeIntentionOpenV1, now: datetime) -> None:
+        waits_for = it.general_wait(self.intentions, op, now)
+        if waits_for is not None and not self._gate_on():
+            # Nothing to tell Hub: the order goes once this one may start.
+            self.intentions = it.update_open(self.intentions, op.model_copy(update={
+                "order_status": "unavailable", "order_detail": f"{it.WAITING_PREFIX}{waits_for}"[:500]}))
+            return
         order = IntentionOrderV1(concern_id=op.concern_id, event_ref=op.event_ref, run_id=op.run_id,
                                  correlation_id=op.correlation_id, prime_act_id=op.act_id, why=op.why or "taken on",
                                  timeout_sec=it.turn_timeout_sec(
@@ -2143,7 +2164,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                                                                  INTENTION_TURN_TIMEOUT_SEC))),
                                  horizon_at=self._latest_deadline(op),
                                  start_by=self.clock() + timedelta(seconds=ORDER_START_SEC),
-                                 concern_text=self._concern_words(op))
+                                 concern_text=self._concern_words(op),
+                                 gate=self._notice(op, waits_for) if self._gate_on() else None)
         data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}{INTENTION_ORDER_PATH}",
                                      order.model_dump(mode="json", exclude_none=True))
         result: Optional[IntentionOrderResultV1] = None
@@ -2152,6 +2174,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 result = IntentionOrderResultV1.model_validate(data)
             except Exception as exc:  # noqa: BLE001
                 err = f"unreadable answer: {str(exc)[:120]}"
+        if result is not None and self._gate_on():
+            await self._gate_ordered(op, result, now)
         if result is None or result.status == "unavailable":
             detail = (err if result is None else (result.detail or "unavailable")) or "unavailable"
             self.intentions = it.update_open(self.intentions, op.model_copy(update={
@@ -2366,6 +2390,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                                produced: bool, note: str, pinged: Optional[bool] = None, letter_told: bool = False) -> None:
         """Close the make act (kept open and retried next check if the publish fails), then record the end.
         ``letter_told``: Hub already knows how this letter fix ended."""
+        if self._gate_on() and not produced and op.pending_close is None and op.run_status not in it.TERMINAL:
+            await self._gate_ended(op, outcome, note.removeprefix(INTENTION_OUTCOME_LET_GO_PREFIX).strip(), now)
         is_letter = op.source in letter_chore.SOURCES
         ended, asked = None, False
         if is_letter and not letter_told and op.pending_close is None:
@@ -2428,8 +2454,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                                                            and self._learning is None else None))
         # The move check depends on the cheap pending-focus read (#3366). Curiosity's runs arrive through the now
         # (integration patch 3): the frame no longer reads Hub's curiosity dashboard. Both reads run at once.
-        (focus_pending, focus_unread), orion_now = await asyncio.gather(
-            self._read_pending_focus(inputs), self._read_now())
+        (focus_pending, focus_unread), orion_now, inputs.told_juniper = await asyncio.gather(
+            self._read_pending_focus(inputs), self._read_now(), self._read_told())
         inputs.orion_now, inputs.now = orion_now, now
         inputs.stretch_on = self._stretch_on()
         if inputs.stretch_on:
@@ -2472,7 +2498,8 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                                                     contest=self._contest_on(),
                                                     stretch=bool(episode_ids(inputs.stretch)),
                                                     processes=processes_shown is not None,
-                                                    accept_threads=self._shows_region(processes_shown)), frame)
+                                                    accept_threads=self._shows_region(processes_shown),
+                                                    to_juniper=self._gate_on()), frame)
         if reply.kind == "model":
             need = self._thought_need  # its ref is cut at REF_CAP, so the listed refs are too: the two must compare equal
             self._thought_attention = {
@@ -3028,7 +3055,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 applied.move, applied.refs, applied.move_refusal = drop_unopened(
                     applied.move, applied.refs, [ref for ref, _ in unopened])
                 if applied.move_refusal:
-                    applied.move, applied.refs = None, []
+                    applied.move, applied.refs, applied.move_malformed = None, [], True
         if applied.move is not None:
             gate_refusal = await self._move_refusal(applied.move, thought_id=thought_id)
             if gate_refusal:
@@ -3040,13 +3067,21 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
                 applied.move, applied.move_refusal = None, why
         if applied.move_refusal:
             self.state = _with_outcome_line(self.state, f"my move was not sent: {applied.move_refusal}")
+        took_on, not_sent = False, applied.move_refusal
         if isinstance(applied.move, RegulateMoveV1):
             await self._regulate(applied.move, thought_id=thought_id, thought_act_id=act.act_id, now=now)
         elif isinstance(applied.move, TakeOnMoveV1):
-            await self._take_on(applied.move, thought_id=thought_id, now=now)
+            took_on = await self._take_on(applied.move, thought_id=thought_id, now=now, words=answer.to_juniper)
+            not_sent = None if took_on else "the take-on was not recorded, so nothing was ordered"
         elif isinstance(applied.move, CuriosityFocusMoveV1):
             await self._nominate(applied.move, thought_id=thought_id, thought_act_id=act.act_id, now=now,
                                  refs=applied.refs)
+            asked = self.state.open_nominations[-1]
+            not_sent = f"Hub did not take the question: {asked.queue_error or 'no reason given'}" if asked.queued is False else None
+        if self._gate_on():
+            await self._gate_answer(words=answer.to_juniper, took_on=took_on, moved=applied.move is not None and not_sent is None,
+                                    refused_move=answer.move if not_sent and not applied.move_malformed else None, reason=not_sent,
+                                    thought_id=thought_id, act=act, now=now)
         # What the thought used from the now (never fails the thought); the server's verdict goes on the act note.
         now_cites, stretch_cites = split_cites(applied.experience_cites, now_ids, stretch_ids)
         use = await self._record_now_use(shown_id=reply.context.get("now_shown_id"), cites=now_cites,

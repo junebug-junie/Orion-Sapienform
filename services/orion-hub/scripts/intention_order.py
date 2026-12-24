@@ -369,6 +369,7 @@ def _contract_words(exc: ValueError) -> str:
     return "; ".join(f"{'.'.join(map(str, e.get('loc') or ())) or '-'}: {e.get('type')}" for e in errors())[:300]
 
 
+# How the answer to an order that only waits begins (orion/prime/intention.py reads it: no run can have started).
 TOO_LATE = "the order waited too long in Hub, so no run was started: send it again"
 
 
@@ -381,7 +382,10 @@ class IntentionDesk:
                  notify_provider: Callable[[], Any] | None = None,
                  chore_event_writer: Callable[..., bool] | None = None,
                  session_starter: Callable[..., Any] | None = None,
-                 letter_desk: Any = None, cortex_kickoff: Callable[..., Any] | None = None) -> None:
+                 letter_desk: Any = None, cortex_kickoff: Callable[..., Any] | None = None,
+                 gate_provider: Callable[[], Any] | None = None) -> None:
+        # scripts/prime_gate.py: the record and the email of every take-on. None: neither, and every order goes as before.
+        self._gate_provider = gate_provider
         self._letter_desk = letter_desk
         self._cortex_kickoff = cortex_kickoff
         self._pool_provider = pool_provider
@@ -413,11 +417,32 @@ class IntentionDesk:
     # --- order -------------------------------------------------------------------------------------------------
 
     async def order(self, order: IntentionOrderV1) -> IntentionOrderResultV1:
+        gate = self._gate_provider() if self._gate_provider is not None else None
+        # Prime's own record says that another general take-on may still be running: it waits, and Prime sends it again.
+        waits = order.gate.waits_for if order.gate is not None else None
         async with self._lock_for(order.concern_id):
-            result = await self._order_locked(order)
+            if gate is not None and await gate.stopped(order):
+                result = self._result(order, "refused", detail="Juniper stopped it")
+            elif waits:
+                result = self._result(order, "unavailable", detail=f"{WAITING_PREFIX}{waits}")
+            else:
+                result = await self._order_locked(order)
+            if gate is not None:
+                # After the answer, on every path that has one: ``_accepted`` alone would miss a run whose first answer was
+                # lost, an act that waits, and one that was refused. It never raises and never changes the answer.
+                told = await gate.record_take_on(order, result, waiting=self._held(waits, result))
+                if order.gate is not None:
+                    result = result.model_copy(update={"gate": told})
         logger.info("intention_order concern=%s run=%s act=%s status=%s detail=%s", order.concern_id, result.run_id,
                     order.prime_act_id, result.status, (result.detail or "")[:200])
         return result
+
+    @staticmethod
+    def _held(waits: Optional[str], result: IntentionOrderResultV1) -> Optional[str]:
+        """What a held order waits for, or None: another take-on, or hecate (its week's budget, its heat, its waking up)."""
+        if waits or result.status != "unavailable":
+            return waits
+        return result.detail if result.source == "project_step" and "hecate" in (result.detail or "") else None
 
     def _result(self, order: IntentionOrderV1, status: str, *, detail: Optional[str] = None,
                 src: Optional[IntentionSourceV1] = None) -> IntentionOrderResultV1:
@@ -600,7 +625,7 @@ class IntentionDesk:
     def _accepted(self, order: IntentionOrderV1, src: IntentionSourceV1, *, via: str) -> IntentionOrderResultV1:
         """The ONE place a take-on is accepted: its run was just started, on either path. Called once per run by the order
         that started it; a re-sent order answers ``exists`` and does not pass here. So when the answer to the starting
-        call was lost, the run lives and this never ran for it."""
+        call was lost, the run lives and this never ran for it. The gate therefore records in ``order``, which sees every answer."""
         logger.info("intention_submitted run=%s corr=%s source=%s horizon=%s route=%s via=%s", order.run_id,
                     order.correlation_id, src.source, src.horizon_at.isoformat(), src.route, via)
         return self._result(order, "submitted", src=src)
@@ -665,6 +690,9 @@ class IntentionDesk:
     async def deliver(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
         async with self._lock_for(req.concern_id):
             result = await self._deliver_locked(req)
+        gate = self._gate_provider() if self._gate_provider is not None else None
+        if gate is not None:
+            gate.delivered(req, result)
         logger.info("intention_deliver concern=%s run=%s status=%s stored=%s pinged=%s ping_reason=%s detail=%s",
                     req.concern_id, req.run_id, result.status, result.stored, result.pinged, result.ping_reason,
                     (result.detail or "")[:200])
@@ -1393,7 +1421,7 @@ class IntentionDesk:
 def with_project_context(order: IntentionOrderV1, src: IntentionSourceV1, lived: Optional[dict], *,
                          plan: tuple[str, str], behind: bool, review: str) -> IntentionSourceV1:
     """The step's prompt plus the plan and, when due, the review. The plan takes only the room the rest leaves."""
-    rest = len(carry_prompt(order.concern_id, f"{src.prompt}{already_lived_block(lived)}{review}"))
+    rest = len(carry_prompt(order.concern_id, f"{src.prompt}{already_lived_block(lived)}{review}", source=src.source))
     return src.model_copy(update={
         "prompt": f"{src.prompt}{plan_block(*plan, behind=behind, room=PROMPT_ROOM - rest)}{review}"})
 
@@ -1416,7 +1444,7 @@ def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,
         brief=IntentionCarryBriefV1(
             intention="intention.carry", concern_id=order.concern_id, source=src.source,
             prime_act_id=order.prime_act_id,
-            prompt=carry_prompt(order.concern_id, f"{src.prompt}{already_lived_block(lived)}"),
+            prompt=carry_prompt(order.concern_id, f"{src.prompt}{already_lived_block(lived)}", source=src.source),
             route=src.route,
             route_target=src.route_target, quote_ref=src.quote_ref, horizon_at=src.horizon_at,
             retrieval_query=src.retrieval_query, timeout_sec=order.timeout_sec, promised_at=src.promised_at,

@@ -1271,6 +1271,11 @@ class Settings(BaseSettings):
     HUB_ORION_DAY_EMAIL_RETRY_SEC: float = Field(default=1800.0, gt=0, alias="HUB_ORION_DAY_EMAIL_RETRY_SEC")
     # Notify call timeout: the request carries inline images.
     HUB_ORION_DAY_NOTIFY_TIMEOUT_SEC: float = Field(default=60.0, gt=0, alias="HUB_ORION_DAY_NOTIFY_TIMEOUT_SEC")
+    # The gate every act of Prime's passes (scripts/prime_gate.py): one record and one email to Juniper as Prime starts, waits, fails,
+    # needs her or writes to her. Off = neither, and every act goes as before. Needs manual_migration_prime_gate_v1.sql.
+    HUB_PRIME_GATE_ENABLED: bool = Field(default=True, alias="HUB_PRIME_GATE_ENABLED")
+    # The emails only: the records are still written.
+    HUB_PRIME_GATE_EMAIL_ENABLED: bool = Field(default=True, alias="HUB_PRIME_GATE_EMAIL_ENABLED")
     # Visual reveries attached inline (most salient chains first), read from
     # REVERIE_VISUAL_STORAGE_DIR and transcoded to JPEG <=1024px under this cap each.
     HUB_ORION_DAY_MAX_IMAGES: int = Field(default=6, ge=0, alias="HUB_ORION_DAY_MAX_IMAGES")

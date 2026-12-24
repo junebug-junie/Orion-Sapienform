@@ -217,6 +217,10 @@ class Settings(BaseSettings):
     # the chat a promise to Juniper was made in, or waits for the next daily letter. false = no move, no frame section, no
     # order, nothing watched (runs already ordered finish or expire). Shipped ON.
     PRIME_INTENTION_TAKE_ON_ENABLED: bool = Field(default=True, alias="PRIME_INTENTION_TAKE_ON_ENABLED")
+    # Juniper is told as Prime acts (app/prime_gate_side.py; docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md): a take-on's
+    # order carries Prime's words for the email, Prime may write to her with or without a move, and Hub hears of refused moves.
+    # false = none of that, and take-ons go as before. Deploy orion-hub first: an older Hub refuses the order's new key. Shipped ON.
+    PRIME_GATE_ENABLED: bool = Field(default=True, alias="PRIME_GATE_ENABLED")
     # One fix from a written daily letter (orion/chores/letter_chore.py): Prime is offered each letter once, and may say
     # no. Needs the take-on switch above. false = no new offer; one already taken on still finishes. Shipped ON.
     PRIME_LETTER_CHORE_ENABLED: bool = Field(default=True, alias="PRIME_LETTER_CHORE_ENABLED")

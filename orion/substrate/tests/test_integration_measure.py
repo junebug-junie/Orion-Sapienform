@@ -5,6 +5,7 @@ Made-up rows only. The controls are stood in for by a record that passed or fail
 from __future__ import annotations
 
 import copy
+import dataclasses
 from datetime import date, datetime, timezone
 
 import numpy as np
@@ -94,6 +95,15 @@ def test_a_window_that_passes_its_controls_gets_a_whole_row(monkeypatch):
     assert {k.kind: k.rows for k in row.left_out_kinds} == {"gpu_wait": 200, "hub_browse": 7, "metacog_observation": 5000}
     label = measure_label(row)
     assert len(label) <= 300 and "2026-12-01 to 2026-12-28" in label and f"{row.size_bits_per_step:.4f}" in label and "by 1.5" in label
+
+
+def test_a_week_that_reports_a_link_says_how_many_shared_cause_checks_say_nothing(monkeypatch):
+    """Orion, review 3 of PR #5852: the row listed them and the sentence said the number was not known."""
+    real, linked = ir.run_passes, lambda s: dataclasses.replace(s, size=0.05, p_real=0.999)
+    monkeypatch.setattr(ir, "run_passes", lambda *a, **k: {name: linked(s) for name, s in real(*a, **k).items()})
+    row = as_row(run(Db(), monkeypatch))
+    assert row.outcome == "above" and len(row.controls_not_tested) == 1
+    assert " 1 checks for a shared cause say nothing" in row.sentence and "is not known" not in row.sentence
 
 
 def test_the_interval_is_about_the_printed_size():

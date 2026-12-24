@@ -4,11 +4,12 @@
 # Prefer temporal_self_event plus temporal_source_kind when that kind exists.
 # A temporal_self_event source names tick_key correlation_id or source_ref (#4501).
 # Rows that share that id are one tick. Live rows stamp correlation_id only for
-# prime_thought. The other 18 clocks keep the key and say
+# prime_thought. integration_measure uses source_ref (its run id), which is
+# always set. The other 18 clocks keep the key and say
 # tick_key_status: pending_producer in notes. Collapse waits until those
 # producers stamp correlation_id. The registry side of #4501 is this file.
 # The producer stamps are a follow-up.
-# The 19 temporal_self_event clocks filter on source_kind only. None read
+# The 20 temporal_self_event clocks filter on source_kind only. None read
 # payload_json->>'arm'. orion_readonly audits those rows through
 # orion_scope.temporal_self_event (the arm is stripped). The measure pass
 # still reads public.temporal_self_event as the postgres writer.
@@ -719,7 +720,7 @@ clocks:
     organ: rhythm
     band: 5
     configured_sec: 604800
-    configured_from: const:INTEGRATION_MEASURE_START_HOUR_UTC
+    configured_from: const:last_window_end
     source:
       table: temporal_self_event
       time_column: occurred_at
@@ -727,10 +728,13 @@ clocks:
       temporal_source_kind: integration_measure
       filter_sql: "source_kind = 'integration_measure'"
     notes: >
+      tick_key_status: stamped. source_ref is the run id and every row has one, so two rows of one run would be one tick.
       The weekly integration measure (issue #3296). The poll in
       services/orion-durable-runs/app/integration_measure_clock.py runs every
       900 s and asks for one run a week, from INTEGRATION_MEASURE_START_HOUR_UTC=9
-      on Monday. source_ref is the run id, one per week.
+      on Monday. The week itself is not a setting: last_window_end in
+      orion/schemas/integration_measure.py picks the latest Monday.
+      source_ref is the run id, one per week.
 
   orion-durable-runs.personality_half_life:
     organ: personality

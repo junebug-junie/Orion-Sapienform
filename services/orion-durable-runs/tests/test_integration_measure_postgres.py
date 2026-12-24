@@ -126,3 +126,23 @@ def test_the_chronicle_reads_the_stored_row_and_waits_quietly_before_the_table_e
         [event] = await read()
         assert event.source_ref == run_id_for(END) and event.occurred_at == FINISHED and "2026-12-01 to 2026-12-28" in event.label
     with_db(go)
+
+
+def test_the_clock_reads_the_error_a_spent_week_ended_with():
+    async def go(pool):
+        from psycopg.types.json import Jsonb
+
+        from app.integration_measure_clock import RUN_SQL
+
+        run_id = run_id_for(END)
+        async with pool.connection() as conn:
+            await conn.execute("CREATE TABLE durable_admission_runs (run_id text PRIMARY KEY, terminal text)")
+            await conn.execute("CREATE TABLE durable_resource_events (entry_id text PRIMARY KEY, payload jsonb)")
+            assert await (await conn.execute(RUN_SQL, (run_id,))).fetchone() is None
+            await conn.execute("INSERT INTO durable_admission_runs VALUES (%s, NULL)", (run_id,))
+            assert await (await conn.execute(RUN_SQL, (run_id,))).fetchone() == {"terminal": None, "error": None}
+            await conn.execute("UPDATE durable_admission_runs SET terminal = 'failed'")
+            await conn.execute("INSERT INTO durable_resource_events VALUES (%s, %s)",
+                               (f"{run_id}:terminal:failed", Jsonb({"detail": {"error": "would not store"}})))
+            assert await (await conn.execute(RUN_SQL, (run_id,))).fetchone() == {"terminal": "failed", "error": "would not store"}
+    with_db(go)

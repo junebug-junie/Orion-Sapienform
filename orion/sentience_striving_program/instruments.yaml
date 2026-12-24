@@ -746,16 +746,18 @@ instruments:
       One row a week over 27 days: prime, inquiry, imagining and seeing, main version, one-hour grain. The controls run
       first in every week, and nothing real is scored unless they pass. A structural measurement: it is not evidence of
       sentience, and nothing acts on it. The first window ends 2026-12-28, so no weekly row exists before then.
-      A week in which a kind nobody has placed has rows says could_not_measure and names the kind.
-    last_reviewed: 2026-12-23
+      A week in which a kind nobody has placed has rows says could_not_measure and names the kind. Weekly windows overlap:
+      two in a row share 20 of 27 days, so four weekly rows are not four independent results.
+    last_reviewed: 2026-12-24
     claims:
       - id: integration_measure_has_a_weekly_row
         question: >-
           Is there a row stored in the last 8 days, whatever it says? Needs the table, its grants and the first
           Monday after deploy.
-        kind: manual
-        recorded: "no row yet: the table is not live on 2026-12-23"
-        recorded_at: 2026-12-23
+        sql: >-
+          SELECT EXISTS (SELECT 1 FROM integration_measure WHERE stored_at > now() - interval '8 days')
+        recorded: true
+        recorded_at: 2026-12-24
         note: >-
-          SELECT run_id, outcome, why, size_bits_per_step, p_real FROM integration_measure ORDER BY window_end DESC LIMIT 1.
-          Make this an SQL claim once the first row exists.
+          Recorded as what should be true, not as what was seen: on 2026-12-24 there was no table and no row. It reads ERROR until the
+          table is live, DRIFTED until the first row, and DRIFTED again whenever a week leaves none. Nobody has to re-date it.

@@ -214,10 +214,11 @@ def test_a_result_that_breaks_the_contract_never_becomes_a_row_with_a_number():
     assert len(tries) == 5 and row.outcome == "could_not_measure" and "a measured row needs its size" in row.why
 
 
-def test_a_row_that_could_not_be_stored_is_stored_later_without_measuring_again():
+def test_a_row_that_could_not_be_stored_is_stored_later_without_measuring_again(caplog):
     saver, table = InMemorySaver(), Table(down=1)
     with pytest.raises(RuntimeError, match="database is away"):
         lifecycle([FOUND], table, saver)
+    assert "integration_measure_row_would_not_store run=integration-measure-20261228 outcome=none_seen" in caplog.text
     out, _, tries, _, _ = lifecycle([FOUND], table, saver, state=False)  # the driver resumes from the checkpoint
     assert out["status"] == "completed" and tries == [] and len(table.rows) == 1
 
@@ -381,12 +382,27 @@ def test_the_clock_asks_cortex_once_for_the_due_window():
     order = CortexClientRequest.model_validate(payload)
     assert said["did"] == "asked" and order.verb == INTEGRATION_MEASURE_SKILL
     assert order.context.metadata["skill_args"] == {"window_end": "2026-12-28"} and order.recall.enabled is False
-    for pool, did in ((Pool(run={"terminal": None}), "asked_before"), (Pool(run={"terminal": "failed"}), "asked_before"), (Pool(row={"found": 1}), "measured")):
+    for pool, did in ((Pool(run={"terminal": None, "error": None}), "asked_before"), (Pool(row={"found": 1}), "measured"),
+                      (Pool(run={"terminal": "completed", "error": None}, row={"found": 1}), "measured")):
         said, asked = tick(pool)
         assert said["did"] == did and asked == []
     said, asked = tick(Pool(), now=NOW - timedelta(days=5))
     assert said["did"] == "waiting_for_the_first_window" and said["first_window_end"] == "2026-12-28" and asked == []
     assert tick(Pool(), answer={"ok": False, "status": "fail", "error": "x"})[0]["did"] == "refused"
+
+
+def test_a_week_that_is_over_and_left_no_row_is_named_with_its_error_and_logged_once(caplog):
+    """Orion, review 3 of PR #5852: a row that would not store showed only as asked_before."""
+    async def ask(_):
+        raise AssertionError("a spent week is not asked for again")
+
+    c = clock.IntegrationMeasureClock(settings=SimpleNamespace(integration_measure_first_window_end=END, integration_measure_start_hour_utc=9),
+                                      pool=Pool(run={"terminal": "failed", "error": "InsufficientPrivilege: no"}), ask=ask, now=lambda: NOW)
+    with caplog.at_level("ERROR"):
+        asyncio.run(c.tick_once())
+        said = asyncio.run(c.tick_once())
+    assert (said["did"], said["run"], said["error"]) == ("week_has_no_row", "failed", "InsufficientPrivilege: no") and c.health() == said
+    assert [r.message for r in caplog.records].count("integration_measure_week_has_no_row run=integration-measure-20261228 terminal=failed error=InsufficientPrivilege: no") == 1
 
 
 def test_a_failed_tick_shows_in_health_and_the_clock_goes_on():

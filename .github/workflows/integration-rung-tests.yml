@@ -20,6 +20,9 @@ on:
       - "services/orion-explorer/app/readers.py"
       - "config/attention_win_test.json"
       - "config/integration/organs.yaml"
+      - "config/rhythm/clocks.yaml"
+      - "orion/rhythm/*.py"
+      - "orion/rhythm/tests/test_registry.py"
       - "orion/schemas/temporal_self.py"
       - "scripts/integration_rung_*.py"
       - "scripts/demon_network_replay.py"
@@ -42,6 +45,9 @@ on:
       - "services/orion-explorer/app/readers.py"
       - "config/attention_win_test.json"
       - "config/integration/organs.yaml"
+      - "config/rhythm/clocks.yaml"
+      - "orion/rhythm/*.py"
+      - "orion/rhythm/tests/test_registry.py"
       - "orion/schemas/temporal_self.py"
       - "scripts/integration_rung_*.py"
       - "scripts/demon_network_replay.py"
@@ -76,3 +82,5 @@ jobs:
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/substrate/tests/test_integration_rung.py orion/substrate/tests/test_integration_rung_load.py orion/substrate/tests/test_integration_measure.py
       - name: The weekly measure stays out of Orion's now, and nothing else reads it
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider tests/test_integration_measure_shadow.py
+      - name: The census list of clocks keeps its own rules
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/rhythm/tests/test_registry.py

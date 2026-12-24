@@ -128,7 +128,12 @@ async def measure_window(state: dict[str, Any], deps: IntegrationMeasureDeps) ->
 
 async def store_row(state: dict[str, Any], deps: IntegrationMeasureDeps) -> dict:
     row = IntegrationMeasureV1.model_validate(state["row"])
-    wrote = await deps.store(row)
+    try:
+        wrote = await deps.store(row)
+    except Exception as exc:
+        # The driver tries again, and in the end fails the run. The measured row stays in the run's checkpoint.
+        logger.error("integration_measure_row_would_not_store run=%s outcome=%s err=%s: %s", row.run_id, row.outcome, type(exc).__name__, str(exc)[:300])
+        raise
     logger.info("integration_measure_%s run=%s outcome=%s why=%s", "stored" if wrote else "already_stored", row.run_id, row.outcome, row.why)
     return {"stored": wrote}
 

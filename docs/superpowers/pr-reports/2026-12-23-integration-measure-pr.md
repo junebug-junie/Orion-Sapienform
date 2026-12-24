@@ -152,6 +152,15 @@ Orion's second review asked two things:
 - Would a late migration cost the first week? No. The clock reads the table before it asks for a run, so a missing table spends no run id. It tries again every 15 minutes until the next Monday. A new test holds this: `test_a_missing_table_spends_no_run_id_and_the_week_is_asked_for_once_it_is_there`.
 - Does this PR change the open attention test? No. PR #5808 merged to main on its own and did that.
 
+Orion's third review (eight questions) led to these changes:
+
+- A weekly row that reports a link now says how many shared-cause checks say nothing. The row listed them, but the sentence said the number was not known.
+- A week whose run is over and left no row now shows in `/health` as `week_has_no_row`, with the run's error, and once in the log. A row that would not store is logged by name.
+- Correction: a spent week cannot be asked for again by hand. The same window has the same run id. Asking by hand works only for a week that was never asked for.
+- The instrument board's claim is now a live query. Nobody has to re-date it. It also says that weekly windows overlap.
+- The clock list named the start hour as the source of the weekly rhythm. It now names `last_window_end`, which picks the Monday.
+- Two census tests in `orion/rhythm/tests/test_registry.py` failed on this branch, and no CI job ran them. The new clock had no `tick_key_status` note and was not counted. Both are fixed, and CI now runs that file.
+
 These last changes had no second independent review.
 
 Not run: `orion/dig/tests/test_body_whole.py` hung here for 52 minutes on a `git archive` nobody was reading. It is not part of this change.

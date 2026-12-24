@@ -19,7 +19,9 @@ from orion.schemas.integration_measure import INTEGRATION_MEASURE_SKILL, last_wi
 logger = logging.getLogger("orion-durable-runs.integration_measure_clock")
 
 POLL_SEC = 900.0
-RUN_SQL = "SELECT terminal FROM durable_admission_runs WHERE run_id = %s"
+# The error is the one the run ended with, from its last event.
+RUN_SQL = ("SELECT r.terminal, e.payload->'detail'->>'error' AS error FROM durable_admission_runs r "
+           "LEFT JOIN durable_resource_events e ON e.entry_id = r.run_id || ':terminal:' || r.terminal WHERE r.run_id = %s")
 
 
 def due_window_end(now: datetime, *, start_hour_utc: int, first: date) -> date | None:
@@ -45,6 +47,7 @@ class IntegrationMeasureClock:
                  now: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self.settings, self.pool, self.ask, self.now = settings, pool, ask, now
         self.last: dict[str, Any] | None = None
+        self.told: str | None = None  # the lost week already in the log, so it is said once and not every poll
 
     async def tick_once(self) -> dict[str, Any]:
         from app.integration_measure_store import has_measure
@@ -59,11 +62,16 @@ class IntegrationMeasureClock:
         run_id = run_id_for(end)
         async with self.pool.connection() as conn:
             run = await (await conn.execute(RUN_SQL, (run_id,))).fetchone()
-        if run is not None:
-            # A failed run is not asked for again: its id is spent. It shows here and in the run list.
-            self.last = {**said, "run_id": run_id, "did": "asked_before", "run": run["terminal"] or "running"}
-        elif await has_measure(self.pool, run_id):
+        if await has_measure(self.pool, run_id):
             self.last = {**said, "run_id": run_id, "did": "measured"}
+        elif run is not None and run["terminal"] is None:
+            self.last = {**said, "run_id": run_id, "did": "asked_before", "run": "running"}
+        elif run is not None:
+            # The run is over and left no row: its id is spent, so it is not asked for again, by this clock or by hand.
+            self.last = {**said, "run_id": run_id, "did": "week_has_no_row", "run": run["terminal"], "error": run["error"]}
+            if self.told != run_id:
+                self.told = run_id
+                logger.error("integration_measure_week_has_no_row run=%s terminal=%s error=%s", run_id, run["terminal"], run["error"])
         else:
             answer = await self.ask(ask_request(end))
             self.last = {**said, "run_id": run_id, "did": "asked" if answer.get("ok") else "refused",

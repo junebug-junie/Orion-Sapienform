@@ -127,6 +127,7 @@ def measure(read: load.Reader, window_end: date, *, runner: Runner, runs: int = 
     scores = ir.run_passes(mine, names, grid, causes, missing=missing, seed=seed, n_null=ir.EVERY_SHIFT,
                            passes=tuple(p for p in ir.PASSES if p not in blind))
     said = ir.sentence(scores, copies=copies, detectable=found["detectable"], strict_finds=strict_finds, beside=BESIDE,
+                       untested=len(found["controls_not_tested"]),
                        outage_reads=found["outage_reads_rate"], noticing=ir.noticing_text(noticed, whole_routes, same_id))
     main, strict = scores[ir.HEADLINE], scores.get(ir.STRICT)
     counts = np.where(missing, np.nan, ir.counts_for(ir.HEADLINE, mine, names, grid))

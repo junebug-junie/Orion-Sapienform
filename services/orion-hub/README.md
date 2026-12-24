@@ -1586,6 +1586,15 @@ or 7 days after the grade. The first run that showed it is written on the bet's 
 `orion/curiosity/returned_bets.py`, `select_priors`, `scripts/curiosity_finding_bets.py`. Log lines:
 `curiosity_lost_bets_returned`, `curiosity_belief_bets_unreadable`, `curiosity_lost_bets_mark_failed`.
 
+**Checks on a lived answer.** With a lived answer, a self-inquiry run may leave up to three checks: a claim, the query
+behind it, and what the number must be for the claim to stay true (`check1_claim`, `check1_query`, `check1_holds` on the
+`:LivedAnswer`). Hub stores them in `self_answer_check` once the answer is mirrored; a newer answer to the same question
+retires them. orion-prediction runs each one within about a minute and then once a day. The next time the question comes
+up, the prompt says which hold, which never did, which stopped, and which could not be read. No model judges them and
+nothing edits an answer. The voice and showing notes and "Who am I now?" take none. Code:
+`orion/curiosity/answer_check.py`, `scripts/curiosity_answer_checks.py`. Log lines: `curiosity_answer_checks`,
+`curiosity_answer_checks_unread`, `curiosity_answer_checks_failed`, `curiosity_answer_checks_unreadable`.
+
 **What Orion can reach inside the turn.** Real credentials against real stores,
 named in the prompt as possible and never as required:
 

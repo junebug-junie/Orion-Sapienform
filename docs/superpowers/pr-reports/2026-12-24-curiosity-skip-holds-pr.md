@@ -98,7 +98,7 @@ None.
 
 ```text
 Hub's full tests folder, from the repo root, no DATABASE_URL (final code):
-  7016 passed, 423 skipped, 1 failed
+  7018 passed, 423 skipped, 1 failed
   The failure is test_energy_bill_routes.py::test_pdf_fills_fields_and_saves_nothing. The local venv lacks a PDF
   package (ModuleNotFoundError). It fails the same way on the base commit.
 services/orion-hub/tests/test_curiosity_carried_question.py: 50 passed

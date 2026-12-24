@@ -2,6 +2,7 @@
 
 **Date:** 2026-12-24
 **Status:** design, for Juniper's yes. Nothing here is built, and nothing is skipped until she says so.
+**Newer first use:** `2026-12-24-dice-daydreams-design.md`. Changing what Orion is given to think with costs less than skipping a painting, so it goes first. The skipping below waits for Orion's own answer.
 **Arc:** issue #3291 (causal geometry), its last layer: causes.
 **Live numbers** were read on 2026-12-24.
 

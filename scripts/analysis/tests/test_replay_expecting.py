@@ -1,0 +1,162 @@
+"""The rules of the Expecting replay: what may be offered, how it is settled, and what counts."""
+from __future__ import annotations
+
+import json
+import math
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import replay_expecting as rx  # noqa: E402
+
+T = datetime(2026, 12, 10, 18, 0, tzinfo=timezone.utc)
+H = timedelta(hours=1)
+D = timedelta(days=1)
+
+
+def item(key="k", family=None, usual=0.5, happened=True, opened=T, hours=3.0, can_cause=False) -> rx.Item:
+    return rx.Item(key, family or key, "words", usual, 28, opened, opened + hours * H, can_cause, happened, opened + hours * H)
+
+
+def past(**kw) -> rx.Past:
+    base = dict(messages=[], streams={}, streams_began=T - 40 * D, faculties={}, topics={}, acts=[], act_words={})
+    return rx.Past(**{**base, **kw})
+
+
+def act(signal="promise_kept", actor="hub.promise", opened=T - H, horizon=72.0, closed=None, value=None, act_id="a") -> dict:
+    return {"act_id": act_id, "signal_id": signal, "actor": actor, "object_ref": "", "test_before": "", "opened_at": opened,
+            "horizon_at": opened + horizon * H, "closed_at": closed, "outcome_value": value}
+
+
+def test_the_word_moves_the_usual_odds():
+    assert rx.stated(0.5, "more") == pytest.approx(2 / 3)
+    assert rx.stated(0.5, "much more") == pytest.approx(0.8)
+    assert rx.weight(0.5, "much more", True) == pytest.approx(0.47, abs=0.005)
+    assert rx.weight(0.5, "much more", False) == pytest.approx(-0.916, abs=0.005)
+    assert rx.weight(0.3, "none", True) == 0
+
+
+def test_moments_are_spread_and_quiet_hours_make_one():
+    turns = [T, T + 0.2 * H, T + 3.5 * H, T + 20 * H]
+    got = rx.pick_moments(turns, T, T + 24 * H)
+    assert got[:2] == [("turn", T), ("turn", T + 3.5 * H)]
+    assert ("away", T + 9.5 * H) in got
+    assert all(b - a >= rx.MOMENT_GAP for (_, a), (_, b) in zip(got, got[1:]))
+    assert all(b - a <= rx.AWAY_AFTER for (_, a), (_, b) in zip(got, got[1:]))
+
+
+def test_a_usual_rate_uses_nothing_from_after_the_moment():
+    future = [(T + 2 * H, T + 2 * H)]
+    assert rx.daily_rate(future, at=T, length=24 * H, began=T - 40 * D)[0] == pytest.approx(0.5 / 29)
+    # Happened before, stored after the wait: the outcome would not count it either.
+    late = [(T - 3 * D + H, T - H)]
+    assert rx.daily_rate(late, at=T, length=24 * H, began=T - 40 * D)[0] == pytest.approx(0.5 / 29)
+    assert rx.daily_rate([], at=T, length=24 * H, began=T - 5 * D) is None
+
+
+def test_an_act_rate_counts_only_acts_as_old_as_this_one_with_their_horizon_over():
+    old = [act(opened=T - k * D, closed=T - k * D + 30 * H, value=1.0) for k in range(5, 13)]
+    quick = [act(opened=T - k * D, closed=T - k * D + H, value=1.0) for k in range(5, 13)]
+    lost = [act(opened=T - k * D, closed=T - k * D + 72 * H, value=0.0) for k in range(5, 13)]
+    running = [act(opened=T - 2 * D, closed=T - D, value=1.0)]
+    now = act(opened=T - 10 * H)
+    rate, n = rx.act_rate([*old, *quick, *lost, *running], now, T)
+    assert (n, round(rate, 2)) == (16, 0.5)
+
+
+def test_an_act_is_not_offered_before_its_horizon_is_over_even_when_it_already_closed():
+    history = [act(opened=T - k * D, closed=T - k * D + 72 * H, value=float(k % 2)) for k in range(4, 24)]
+    now = act(opened=T - H, closed=T + H, value=1.0, act_id="open")
+    p = past(acts=[*reversed(history), now], act_words={"open": "to send the drawing"})
+    assert rx.build_menu(p, T, T + 10 * H, {}) == []
+    menu = rx.build_menu(p, T, T + 100 * H, {})
+    assert [(i.family, i.can_cause, i.happened) for i in menu] == [("promise", True, True)]
+
+
+def test_a_quiet_stream_did_not_happen_and_is_not_offered_again_while_open():
+    seen = [(T - k * D + H, T - k * D + H) for k in range(2, 28, 2)]
+    p = past(streams={"street_event": seen})
+    running: dict = {}
+    (first,) = rx.build_menu(p, T, T + 9 * D, running)
+    assert first.happened is False and first.settled_at == T + 24 * H
+    assert rx.build_menu(p, T + 3 * H, T + 9 * D, running) == []
+    assert len(rx.build_menu(p, T + 25 * H, T + 9 * D, running)) == 1
+
+
+def test_a_memory_about_something_older_does_not_settle_a_topic():
+    base = [(T - k * D + H, T - k * D + 2 * H) for k in range(4, 28, 4)]
+    before = (T - H, T + H)  # happened before the guess, stored after it
+    menu = rx.build_menu(past(topics={"place:garden": [*base, before]}), T, T + 9 * D, {})
+    assert [i.happened for i in menu] == [False]
+    menu = rx.build_menu(past(topics={"place:garden": [*base, (T + H, T + 8 * H)]}), T, T + 9 * D, {})
+    assert [i.happened for i in menu] == [True]
+
+
+def test_only_things_that_are_neither_rare_nor_sure_are_offered():
+    always = [(T - k * D + H, T - k * D + H) for k in range(1, 30)]
+    assert rx.build_menu(past(streams={"street_event": always}), T, T + 9 * D, {}) == []
+
+
+def test_the_two_prompts_differ_only_by_the_picture():
+    menu = [item()]
+    bare = rx.guess_prompt(menu, T, T - H, None)
+    full = rx.guess_prompt(menu, T, T - H, ["I am waiting for a parcel."])
+    block = "\n\nWhat I understand about how things stand now:\nP1 I am waiting for a parcel."
+    assert full.replace(block, "") == bare and "60 minutes ago" in bare
+
+
+def test_reading_an_answer():
+    text = json.dumps({"guesses": [{"thing": "X1", "word": "much_more", "claims": ["P1"], "why": "w"}, {"thing": "X2", "word": "maybe"},
+                                   {"thing": "X9", "word": "less"}]})
+    got, unread = rx.read_guesses(text, 3)
+    assert got[1]["word"] == "much more" and list(got) == [1] and unread == 2
+    with pytest.raises(ValueError):
+        rx.read_guesses('{"guesses": []}', 3)
+
+
+def test_overlapping_windows_of_one_family_count_once():
+    pairs = [rx.Pair(T, item("a", "f", opened=T, hours=12), "more", "none"),
+             rx.Pair(T, item("b", "f", opened=T + 3 * H), "more", "none"),
+             rx.Pair(T, item("a", "f", opened=T + 12 * H), "more", "none"),
+             rx.Pair(T, item("c", "g", opened=T), "more", "none")]
+    assert sorted(len(g) for g in rx.groups_of(pairs)) == [1, 1, 2]
+
+
+def _world(right: bool, days: int = 40, per_day: int = 4) -> list[rx.Pair]:
+    import random
+    rng = random.Random(3)
+    out = []
+    for d in range(days):
+        for k in range(per_day):
+            y = rng.random() < 0.5
+            word = ("more" if y else "less") if right and rng.random() < 0.8 else rng.choice(["more", "less"])
+            out.append(rx.Pair(T, item(f"k{k}", happened=y, opened=T + d * D), word, rng.choice(["more", "less", "none"])))
+    return out
+
+
+def test_the_verdict_sees_a_picture_that_knows_and_one_that_does_not():
+    assert rx.score(_world(True))["verdict"].startswith("yes")
+    assert rx.score(_world(False))["verdict"].startswith("no")
+    assert rx.score(_world(True, days=10))["verdict"].startswith("unclear")
+
+
+def test_a_failed_call_and_an_unknown_result_never_count():
+    pairs = [rx.Pair(T, item(), None, "more"), rx.Pair(T, item(happened=None), "more", "more"), rx.Pair(T, item(), "none", "none")]
+    got = rx.score(pairs)
+    assert (got["a_call_failed"], got["unknown"], got["both_said_none"], got["results"]) == (1, 1, 1, 0)
+
+
+def test_things_orion_can_cause_stay_out_of_the_main_test():
+    got = rx.score([rx.Pair(T, item(can_cause=True), "more", "none"), rx.Pair(T, item("z"), "less", "none")])
+    assert got["main"]["counted"] == 1 and got["things_orion_can_cause"]["counted"] == 1
+
+
+def test_the_picture_after_a_run_that_stored_nothing_is_the_one_before_it():
+    claim = lambda i: {"claim_id": i, "claim_text": i.upper()}  # noqa: E731
+    runs = [{"outcome": "version", "picture": [claim("a"), claim("b")], "dropped": []},
+            {"outcome": "no_valid_claims", "picture": [], "dropped": [{"claim_id": "a"}]},
+            {"outcome": "call_failed", "picture": [], "dropped": []}]
+    assert rx.pictures(runs) == [["A", "B"], ["B"], ["B"]]

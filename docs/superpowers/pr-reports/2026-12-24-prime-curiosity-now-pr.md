@@ -87,7 +87,7 @@ How it stays one run:
 - Removed keys: none
 - `.env_example` updated: not needed
 - local `.env` synced: not needed
-- The attention test id is not moved. No section, move kind or switch was added, and `scripts/check_attention_test_reads.py` passes.
+- This change does not move the attention test id. PR #5882, which this branch contains, moves it from 2026-12-g to 2026-12-h and adds the section "WHAT YOU TOLD JUNIPER TODAY". So if this pull request is merged first, both land with it. `scripts/check_attention_test_reads.py` passes.
 
 ## Tests run
 
@@ -189,7 +189,15 @@ PR #5872's and PR #5882's answers to Orion (the clean-up log, the narrower guard
 - Severity: low. Rolling Hub back with a run open needs one statement first (Hub's README).
 - Severity: low. After Hub has let the waiting question go, the new one can still be lost if Hub stops answering in that same moment, or if another question takes the free place first. The place is read again just before, so the gap is under a few seconds.
 - Severity: low. When a waiting or starting email goes a second time, the record keeps the time of the second one only, so the first is missing from that day's email count.
-- To check live after the deploy: the first `curiosity_now` row with its one email, one wait with its reason, and the join on that row.
+- Severity: low. An ask for a run now is in the act ledger and in the gate's record, and is not a `temporal_self_event`. Juniper was asked whether to build that lane next.
+
+## To check live after the deploy
+
+1. Right after the grant is applied, as `orion_readonly`: `SELECT count(*)` from `prime_gate_event`, `prime_gate_email` and `prime_gate_daily`. All three must answer. The numbers are written on the pull request.
+2. The first `curiosity_now` row: one run with its `run_id`, one email with the status `sent`, and one row from the join.
+3. The stored act of that run: `durable.curiosity_investigate`, `object_ref` `durable_run:<run id>`, with `parent_act_id` equal to the row's `gate_id`. No stored row has shown this link yet. The last run that took a question of Prime's was on 2026-12-16, before the link was built.
+4. The journal entry of that run exists, and its text begins with the text that orion-durable-runs kept.
+5. The first wait, with its reason in words.
 
 ## PR link
 

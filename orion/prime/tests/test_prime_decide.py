@@ -45,7 +45,7 @@ def question(cid, arm="treated", queued=True) -> PrimeNominationV1:
 
 def shown(ds, state, minutes, ids=None, tried=()):
     ids = ids if ids is not None else [c.concern_id for c in state.concerns]
-    return d.mark_thought(ds, state, asked=ids, tried=tried, thought_id="thought1", frame_at=at(minutes))
+    return d.mark_thought(ds, state, asked=ids, tried={cid: "it was refused" for cid in tried}, thought_id="thought1", frame_at=at(minutes))
 
 
 def saved(state, ds=None, st=NONE, minutes=0.0):
@@ -215,12 +215,16 @@ def test_a_promise_that_never_got_a_place_is_told_too():
 def test_a_promise_that_was_kept_or_is_still_being_carried_is_not_told():
     c = promise()
     state = PrimeStateV1(concerns=[c])
-    answered = PrimeStateV1(concerns=[c.model_copy(update={"graded": "settled"})])
-    assert d.reconcile(saved(answered), PrimeStateV1(), NONE, at(90))[0].owed == []
-    assert d.reconcile(saved(state), gone(state, c, end="settled", note="settled: answered"), NONE, at(90))[0].owed == []
+    for note, told in (("settled: answered in chat with Juniper turn t1", 0), ("settled: answered in curiosity run turn t1", 1),
+                       ("settled: question act a1: treated run r1 finding", 1)):
+        ds = d.reconcile(saved(state), gone(state, c, end="settled", note=note), NONE, at(90))[0]
+        assert len(ds.owed) == told and all("curiosity record" in q.reason and "treated" not in q.reason for q in ds.owed)
     st = taken(NONE, c)
-    ds, rep = d.reconcile(saved(state, st=st), PrimeStateV1(), st, at(90))   # detached: its reply still reaches her
-    assert ds.owed == [] and rep.left[0].outcome == "taken_on"
+    ds, rep = d.reconcile(saved(state, st=st), PrimeStateV1(), st, at(90))   # its run can still answer her: said when that is over
+    assert ds.owed == [] and rep.left == []
+    for outcome, told in (("carried", 0), ("let_go", 1), ("not_carried", 1)):
+        after = d.reconcile(ds, PrimeStateV1(), it.finish(st, st.open[0], outcome=outcome, note="n", now=at(95)), at(96))
+        assert len(after[0].owed) == told and after[1].left[0].outcome == "taken_on"
     for outcome, told in (("carried", 0), ("not_carried", 1), ("let_go", 1)):
         done = it.finish(st, st.open[0], outcome=outcome, note="n", now=at(80))
         ds, rep = d.reconcile(saved(state, st=st), gone(state, c, end="dropped", note="dropped unresolved: over"), done, at(90))
@@ -243,6 +247,8 @@ def test_the_day_says_what_share_was_carried_and_how_long_a_decision_took():
         PrimeStateV1(), concerns[2], end="dropped", now=at(60), note="dropped unresolved: no").concern_record)
     ds, _ = d.reconcile(ds, state, st, at(60))
     ds, _ = d.reconcile(ds, state.model_copy(update={"concerns": []}), st, at(61))
+    assert "a" in ds.held                                   # its work is not over, so how it left is not known yet
+    ds, _ = d.reconcile(ds, state.model_copy(update={"concerns": []}), it.finish(st, st.open[0], outcome="carried", note="n", now=at(62)), at(62))
     facts = d.day_facts(ds.days["2026-12-24"])
     assert {k: facts[k] for k in ("left", "taken_on", "asked", "let_go", "other", "answered", "carried_share", "median_min")} == {
         "left": 5, "taken_on": 1, "asked": 1, "let_go": 1, "other": 1, "answered": 1, "carried_share": 0.5, "median_min": 30.0}
@@ -306,3 +312,64 @@ def test_the_prompt_gives_three_equal_decisions_a_no_and_a_later():
 def test_with_the_rule_off_the_prompt_is_as_it_was():
     plain = system_prompt(None, **KW)
     assert '("not yet")' in plain and "HOW LONG YOU HOLD THINGS" not in plain and '"take_on": []' not in plain
+
+
+def test_a_choice_that_was_refused_is_not_written_down_as_no_decision():
+    c = promise()
+    state = PrimeStateV1(concerns=[c])
+    ds = shown(shown(saved(state), state, 61, tried=["p1"]), state, 66, tried=["p1"])
+    after, ds, [out] = d.sweep(state, ds, NONE, RULE, at(120))
+    [rec] = after.concern_record
+    assert rec.note == "faded: held 2 hours and what I chose for it was refused" and "it was refused" in after.recent_outcomes[-1]
+    assert "0 faded" in track_record(after) and "1 whose time ran out because what I chose for them was refused" in track_record(after)
+    ds, rep = d.reconcile(ds, after, NONE, at(120))
+    assert rep.left[0].outcome == "could_not" and "Orion decided on it" in ds.owed[0].reason and "did not" not in ds.owed[0].reason
+    silent = shown(shown(saved(state), state, 61, tried=["p1"]), state, 66)      # the second thought said nothing about it
+    assert d.sweep(state, silent, NONE, RULE, at(120))[0].concern_record[0].note.endswith("with no decision")
+
+
+def test_the_two_hour_wait_after_a_run_with_no_reply_stops_the_clock_and_a_days_wait_does_not():
+    a, b = held("c1", event_ref="dream_day:2026-12-23#new0"), held("c2", event_ref="dream_day:2026-12-23#new0")
+    state = PrimeStateV1(concerns=[a, b])
+    for outcome, stands in (("not_carried", True), ("let_go", False)):
+        st = taken(NONE, a)
+        st = it.finish(st, st.open[0], outcome=outcome, note="n", now=at(30))
+        assert d.stopped(a, state, st, at(60)) is None                   # it had its one run: nothing to wait for
+        assert (d.stopped(b, state, st, at(60)) is not None) is stands and d.stopped(b, state, st, at(151)) is None
+
+
+def test_the_old_day_does_not_end_what_no_thought_was_told_about():
+    state = PrimeStateV1(concerns=[held()])
+    late = at(25 * 60)
+    assert observe(state, PrimeSnapshotV1(), late, keep=d.not_shown(state, saved(state), RULE)).concerns == state.concerns
+    ds = shown(saved(state), state, 40)
+    assert d.not_shown(state, ds, RULE) == set() and d.outlasts_the_day(state, (), can_tell=False) == {"c1"}
+    after = d.sweep(observe(state, PrimeSnapshotV1(), late, keep=["c1"]), ds, NONE, RULE, late)[0]
+    assert after.concern_record[-1].note.endswith("with no decision")            # its own words, not "nothing renewed it"
+    waiting_for_her = PrimeStateV1(concerns=[promise()])
+    assert d.outlasts_the_day(waiting_for_her, (), can_tell=False) == set() and d.outlasts_the_day(waiting_for_her, ["p1"], can_tell=False) == {"p1"}
+
+
+def test_work_that_ended_and_then_ran_out_of_time_is_counted_beside_the_carried_share():
+    c = held()
+    state = PrimeStateV1(concerns=[c])
+    st = taken(NONE, c)
+    ds = saved(state, st=st)
+    ds = d.reconcile(ds, state, it.finish(st, st.open[0], outcome="not_carried", note="n", now=at(5)), at(5))[0]
+    after, ds, _ = d.sweep(state, shown(ds, state, 40), NONE, RULE, at(130))
+    facts = d.day_facts(next(iter(d.reconcile(ds, after, NONE, at(130))[0].days.values())))
+    assert facts["taken_on"] == 1 and facts["carried_then_ran_out"] == 1
+
+
+def test_every_take_on_of_one_thought_fits_in_the_note_before_its_cut():
+    from orion.prime.thought import Applied, TakeOnMoveV1, summary_note, woke_note
+
+    def take(n):
+        return TakeOnMoveV1(kind="take_on", concern_id=f"{n:016x}", why="w" * 200, not_before="2026-12-25T07:00:00+00:00")
+
+    applied = Applied(PrimeStateV1(), [], [], [], [], take(9), None, [], [], [], False)
+    applied.also_taken = [take(n) for n in range(6)]
+    note = (woke_note(["x" * 300]) + " | " + summary_note(applied, slots=(7, 3), now_refs=(7, 3)))[:500]
+    assert all(f"| move take_on {n:016x}: ''" in note for n in (*range(6), 9))
+    applied.also_taken = [take(1)]
+    assert f"move take_on {1:016x} not before 2026-12-25T07:00:00+00:00: 'www" in summary_note(applied)

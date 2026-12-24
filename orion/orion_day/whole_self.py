@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo
 from orion.grammar.acts import RESTING_VOID_NOTE
 from orion.orion_day.budget import _REF_RE, _water_fill_cap, body_review_words
 from orion.prime.readings import PrimeHeldV1, PrimeReadingV1
-from orion.prime.state import UNDECIDED_END
+from orion.prime.state import COULD_NOT_END, UNDECIDED_END
 from orion.prime.wake import split_wake
 from orion.schemas.orion_day import (
     BuiltDayV1, OrionDayMaterialV1, PrimeDayV1, PrimeEventDayV1, PrimeThoughtDayV1, ReminiscenceDayV1,
@@ -205,6 +205,8 @@ def _closing_words(note: str, held: str | None) -> str | None:
         return f"I set {what} aside to make room for something else."
     if note.startswith("faded:") and note.endswith(UNDECIDED_END):
         return f"I held {what} and did not decide on it in time."
+    if note.startswith("faded:") and note.endswith(COULD_NOT_END):
+        return f"I decided about {what}, and what I chose was refused until its time ran out."
     if note.startswith("faded:"):
         return f"I let {what} fade: nothing renewed it for a day."
     if note.startswith("settled: answered in"):

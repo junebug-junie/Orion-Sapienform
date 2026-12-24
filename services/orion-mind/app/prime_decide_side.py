@@ -9,7 +9,7 @@ leaves on a later tick; Hub finds a second one by its id. PRIME_CONCERN_DECIDE_E
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from orion.prime import decide, gate
@@ -21,6 +21,9 @@ from .prime_gate_side import GATE_RETRY_SEC
 
 logger = logging.getLogger("orion.mind.prime_decide")
 
+FAILS_BEFORE_REST = 2
+REST = timedelta(minutes=30)
+
 
 class DecideSide:
     """Mixed into PrimeRuntime before GateSide."""
@@ -29,7 +32,10 @@ class DecideSide:
         self.decisions = decide.PrimeDecideStateV1()
         self._decide_sent_at: Optional[datetime] = None
         self._decide_asked: frozenset[str] = frozenset()   # what this thought's frame said to decide on
-        self._decide_tried: set[str] = set()               # what this thought decided and could not have
+        self._decide_tried: dict[str, str] = {}            # what this thought decided and could not have, and why
+        self._decide_loaded = True                         # False: the record could not be read, so nothing is written over it
+        self._decide_tries = 0                             # decision wakes in a row that ended with no readable answer
+        self._decide_rest_until: Optional[datetime] = None
 
     def _decide_on(self) -> bool:
         """PRIME_CONCERN_DECIDE_ENABLED. Settings default True (shipped on). It needs the take-on: without one there is no "later"."""
@@ -40,12 +46,23 @@ class DecideSide:
 
     # --- saved ----------------------------------------------------------------------------------------
     async def _load_decisions(self) -> None:
+        """Unsent promise notices are in it, so a failed read is tried again each tick, and until then the record is not written and
+        nothing leaves as undecided. One that is there and can not be understood is put aside under its own key first."""
+        self._decide_loaded = False
         try:
             raw = await self.bus.redis.get(decide.DECIDE_KEY)
-            if raw:
-                self.decisions = decide.PrimeDecideStateV1.model_validate_json(raw)
+            try:
+                self.decisions = decide.PrimeDecideStateV1.model_validate_json(raw) if raw else decide.PrimeDecideStateV1()
+            except ValueError as exc:
+                await self.bus.redis.set(f"{decide.DECIDE_KEY}:unread", raw)
+                self.decisions = decide.PrimeDecideStateV1()
+                logger.error("prime_decide_record_unreadable err=%s (kept under %s:unread, starting empty)", str(exc)[:200], decide.DECIDE_KEY)
+            self._decide_loaded = True
         except Exception as exc:  # noqa: BLE001
-            logger.warning("prime_decide_load_failed err=%s (starting empty)", str(exc)[:200])
+            logger.warning("prime_decide_load_failed err=%s (tried again next tick)", str(exc)[:200])
+            return
+        if self._decide_on():   # what the lists hold now is known before the first tick can end any of it
+            self.decisions, _ = decide.reconcile(self.decisions, self.state, self.intentions, self.clock())
         if not self._decide_on() and self.decisions.held:
             # Nobody compares the lists while the rule is off, so they would say something false when it is on again.
             self.decisions = self.decisions.model_copy(update={"held": {}})
@@ -58,28 +75,47 @@ class DecideSide:
             logger.warning("prime_decide_save_failed err=%s", type(exc).__name__)
 
     async def _save_decisions(self) -> None:
-        """At the start of every save: what left since the last one is counted, and a promise that left is owed its notice."""
+        """At the start of every save: what left since the last one is counted, and a promise that left is owed its notice. With the record
+        unread, the next save after it is read finds what left."""
+        if not self._decide_loaded:
+            return
         self.decisions, rep = decide.reconcile(self.decisions, self.state, self.intentions, self.clock())
         for left in rep.left:
             logger.info("prime_concern_left concern=%s outcome=%s promise_told=%s", left.concern_id, left.outcome, left.promise_told)
         await self._write_decisions({self.identity.state_key: self.state.model_dump_json()})
 
     # --- the tick -------------------------------------------------------------------------------------
+    async def _decide_keeps(self) -> set[str]:
+        """Before the fade: what it must leave on the list, because no thought was told to decide on it yet."""
+        if not self._decide_loaded:
+            await self._load_decisions()
+        return decide.not_shown(self.state, self.decisions, self._decide_rule())
+
     async def _decide_upkeep(self, now: datetime) -> None:
         """Before the contest, so a place that frees is filled on this tick."""
         rule = self._decide_rule()
         self.state = decide.hold(self.state, self.intentions, now)
+        if not self._decide_loaded:
+            return
         self.state = decide.drop_settled(self.state, self.intentions, now)
         self.state, self.decisions, gone = decide.sweep(self.state, self.decisions, self.intentions, rule, now, can_tell=self._gate_on())
-        self.state = decide.ask(self.state, self.decisions, self.intentions, rule, now)
+        if self._decide_rest_until is not None and now < self._decide_rest_until:
+            self.state = self.state.model_copy(update={"pending_changes": [c for c in self.state.pending_changes if c.code != decide.CODE]})
+        else:
+            self.state = decide.ask(self.state, self.decisions, self.intentions, rule, now)
         for c in gone:
             logger.info("prime_concern_undecided concern=%s event_ref=%s", c.concern_id, c.event_ref or "-")
             if self._gate_on():
                 e = self.decisions.held.get(c.concern_id)
-                await self._tell_gate(PrimeGateRequestV1(
+                # Queued for the next pass: one request for each here would hold the tick while Hub is slow.
+                self.told, _ = gate.queue(self.told, PrimeGateRequestV1(
                     gate_id=gate.undecided_id(c.concern_id, c.opened_at), what="refused", kind=UNDECIDED,
                     thought_id=((e.thought_id if e else None) or "unknown")[:200], concern_id=c.concern_id[:64], concern_name=self._concern_name(c.concern_id),
-                    event_ref=c.event_ref, reason=f"Orion was asked to decide on this and did not within {rule.words}. That is not a no.", at=now))
+                    event_ref=c.event_ref, at=now, reason=(
+                        f"Orion decided on this, and what Orion chose was refused until {rule.words} were over: {e.refused_why}. That is not a no." if e and e.refused_why
+                        else f"Orion was asked to decide on this and did not within {rule.words}. That is not a no.")[:1000]))
+        if gone and self._gate_on():
+            await self._save_told()
         await self._send_owed_promises(now)
         self._say_the_day(now)
 
@@ -128,8 +164,14 @@ class DecideSide:
     def _woke_only_to_decide(self) -> bool:
         """Such a thought does not count on the daily limit of 24: the rule asked for it, not a need."""
         changes = self.state.pending_changes
-        return (self._decide_on() and self._thought_need is None and self._thought_thread is None and bool(changes)
+        return bool(self._decide_on() and self._thought_need is None and self._thought_thread is None and bool(changes)
                 and all(c.code == decide.CODE for c in changes))
+
+    def _note_decision_wake(self, started_at: datetime) -> None:
+        """An answer nobody can read leaves the wake standing, and this wake counts on no limit. After two in a row it rests."""
+        self._decide_tries += 1
+        if self._decide_tries >= FAILS_BEFORE_REST:
+            self._decide_rest_until = started_at + REST
 
     def _several_take_ons(self, answer: Optional[PrimeAnswerV1]) -> Optional[PrimeAnswerV1]:
         """The first take-on of the list is the move when there is no other, so it goes the way a single one always went."""
@@ -146,7 +188,7 @@ class DecideSide:
 
     def _readable_decisions(self, answer: PrimeAnswerV1) -> PrimeAnswerV1:
         """A drop with no why is not done, and one of something taken on in the same answer is not a no."""
-        self._decide_tried = set()
+        self._decide_tried = dict(answer.unread_for)
         taking = {m.concern_id for m in (answer.move, *answer.take_on) if isinstance(m, TakeOnMoveV1)}
         open_ids = {c.concern_id for c in self.state.concerns if c.graded is None}
         drops = []
@@ -154,7 +196,7 @@ class DecideSide:
             if d.concern_id in taking and d.concern_id in open_ids:
                 self._tell(f"I took concern {d.concern_id} on and dropped it in one answer; the drop was left out")
             elif d.concern_id in open_ids and not d.why.strip():
-                self._decide_tried.add(d.concern_id)
+                self._decide_tried[d.concern_id] = "Orion let it go and gave no why"
                 self._tell(f"I dropped concern {d.concern_id} with no why, so it is still on my list: a drop needs its why")
             else:
                 drops.append(d)
@@ -177,11 +219,14 @@ class DecideSide:
                     gate_id=gate.refused_id(f"{thought_id}:{m.concern_id}"), what="refused", kind=TAKE_ON, thought_id=thought_id[:200], act_id=act.act_id,
                     concern_id=m.concern_id, concern_name=self._concern_name(m.concern_id), why=m.why, reason=why[:1000], at=now))
 
-    def _note_decisions(self, answer: PrimeAnswerV1, applied: Applied, *, moved: bool, thought_id: str, frame_at: datetime) -> None:
+    def _note_decisions(self, answer: PrimeAnswerV1, applied: Applied, *, moved: bool, not_sent: Optional[str], thought_id: str, frame_at: datetime) -> None:
         """The thought finished: what its frame asked for counts as shown."""
-        tried = self._decide_tried | {cid for cid, _ in applied.also_refused}
+        self._decide_tries, self._decide_rest_until = 0, None
+        tried = {**self._decide_tried, **dict(applied.also_refused)}
         if not moved and isinstance(answer.move, (TakeOnMoveV1, CuriosityFocusMoveV1)) and answer.move.concern_id:
-            tried.add(answer.move.concern_id)
+            tried[answer.move.concern_id] = not_sent or "it was not sent"
+        done = {m.concern_id for m in applied.also_taken} | ({getattr(answer.move, "concern_id", None)} if moved else set())
+        tried = {cid: " ".join(str(why).split())[:600] for cid, why in tried.items() if cid not in done}
         self.decisions = decide.mark_thought(self.decisions, self.state, asked=self._decide_asked, tried=tried, thought_id=thought_id,
                                              frame_at=frame_at)
         if len(applied.dropped) >= decide.MASS_DROP and not applied.also_taken and not (

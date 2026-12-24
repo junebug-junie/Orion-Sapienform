@@ -164,9 +164,11 @@ def test_each_thing_one_thought_took_on_is_said_and_a_thing_left_undecided_is_no
     held = {a: "why the garden sensor went quiet", b: "the lamp"}
     rec = reading(1, "Both.", before=held, after=held)
     text = prime_text([act(1, f"woke: x | concerns +0 -0 kept 2 | move take_on {a}: 'yes' | move take_on {b} not before 18:00: 'later' | move curiosity_focus 'What moved?'"),
-                       act(2, "faded: held 2 hours with no decision", verb="predict", ref=f"prime_concern:{b}", minutes=5)], [rec])
+                       act(2, "faded: held 2 hours with no decision", verb="predict", ref=f"prime_concern:{b}", minutes=5),
+                       act(3, "faded: held 2 hours and what I chose for it was refused", verb="predict", ref=f"prime_concern:{a}", minutes=6)], [rec])
     assert text.count("no record of this day shows it started") == 2 and "I asked my curiosity a question." in text
     assert 'I held "the lamp" and did not decide on it in time.' in text and "fade" not in text
+    assert 'I decided about "why the garden sensor went quiet", and what I chose was refused' in text
 
 
 def test_a_held_back_thoughts_words_reach_no_other_line():

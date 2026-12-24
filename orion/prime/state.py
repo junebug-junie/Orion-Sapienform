@@ -59,7 +59,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
-from typing import Any, Literal, Optional
+from typing import Any, Collection, Literal, Optional
 from uuid import uuid4
 
 from pydantic import (AwareDatetime, BaseModel, ConfigDict, Field, GetJsonSchemaHandler, SerializerFunctionWrapHandler,
@@ -95,6 +95,9 @@ CONCERN_OUTCOME_FADED_PREFIX = "faded:"
 # A concern that left with no decision (orion/prime/decide.py). It is a fade with a reason of its own; ``{}`` is how long it was held.
 UNDECIDED_END = "with no decision"
 UNDECIDED_NOTE = CONCERN_OUTCOME_FADED_PREFIX + " held {} " + UNDECIDED_END
+# Orion did decide in that time, and what they chose was refused.
+COULD_NOT_END = "and what I chose for it was refused"
+COULD_NOT_NOTE = CONCERN_OUTCOME_FADED_PREFIX + " held {} " + COULD_NOT_END
 CONCERN_OUTCOME_PREFIXES: tuple[str, ...] = (
     CONCERN_OUTCOME_SETTLED_PREFIX,
     CONCERN_OUTCOME_DROPPED_PREFIX,
@@ -616,19 +619,21 @@ def track_record(state: PrimeStateV1) -> str:
         return "(no concern has ended yet)"
     n = {k: sum(1 for r in recs if r.end == k) for k in ("settled", "dropped", "faded", "lapsed", "displaced")}
     undecided = sum(1 for r in recs if r.end == "faded" and r.note.endswith(UNDECIDED_END))
+    could_not = sum(1 for r in recs if r.end == "faded" and r.note.endswith(COULD_NOT_END))
     quick = sum(1 for r in recs if r.end == "dropped" and r.closed_at - r.opened_at <= QUICK_DROP)
     return (f"last {len(recs)} concerns: {n['settled']} settled (a question about it got a run that wrote "
             f"something), {n['dropped']} dropped ({quick} of them within an hour of opening), "
-            f"{n['faded'] - undecided} faded (nothing renewed it for a day, or 3 days for a promise), {n['lapsed']} lapsed "
+            f"{n['faded'] - undecided - could_not} faded (nothing renewed it for a day, or 3 days for a promise), {n['lapsed']} lapsed "
             f"(held past the horizon with no "
             f"question about it settling)"
             + (f", {n['displaced']} displaced (a waiting concern or a new promise took its slot)"
                if n["displaced"] else "")
-            + (f", {undecided} left undecided (their time to decide ran out, and that is not a no)" if undecided else ""))
+            + (f", {undecided} left undecided (their time to decide ran out, and that is not a no)" if undecided else "")
+            + (f", {could_not} whose time ran out because what I chose for them was refused" if could_not else ""))
 
 
-def observe(state: PrimeStateV1, snap: PrimeSnapshotV1, now: datetime) -> PrimeStateV1:
-    """One tick: record what moved since the last one. Unknown reads change nothing."""
+def observe(state: PrimeStateV1, snap: PrimeSnapshotV1, now: datetime, *, keep: Collection[str] = ()) -> PrimeStateV1:
+    """One tick: record what moved since the last one. Unknown reads change nothing. ``keep``: held concerns that do not fade yet."""
     if state.last_thought_at is None and not state.pending_changes:
         state = note_change(state, "first wake: I have not thought yet", code="first_wake", ref=None, at=now)
 
@@ -640,7 +645,7 @@ def observe(state: PrimeStateV1, snap: PrimeSnapshotV1, now: datetime) -> PrimeS
     kept: list[PrimeConcernV1] = []
     for concern in state.concerns:
         ttl = concern_ttl(concern)
-        if now - concern.last_evidence_at > ttl:
+        if now - concern.last_evidence_at > ttl and concern.concern_id not in keep:
             words = _ttl_words(ttl)
             state = note_change(state, f"concern faded, nothing renewed it for {words}: {concern.text!r}",
                                 code="concern_faded", ref=f"prime_concern:{concern.concern_id}", at=now)

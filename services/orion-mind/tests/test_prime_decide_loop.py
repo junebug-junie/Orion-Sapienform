@@ -72,7 +72,7 @@ def test_seven_old_things_make_one_wake_and_one_thought_and_what_stays_undecided
     run(rt, 120, 121, 125)
     assert ids(rt) == [] and len(rt.llm.calls) == 1 and rt.state.pending_changes == []
     assert [(r.what, r.kind) for r in rt.hub.asked] == [("refused", "undecided")] * 7 and len({r.gate_id for r in rt.hub.asked}) == 7
-    assert left(rt) == {"left": 7, "undecided": 7, "carried_share": 0.0} or left(rt) == {"left": 7, "undecided": 7}
+    assert left(rt) == {"left": 7, "undecided": 7} and decide.day_facts(rt.decisions.days["2026-10-30"])["carried_share"] == 0.0
 
 
 def test_a_thought_that_a_need_or_another_change_woke_still_counts_on_the_limit():
@@ -269,6 +269,138 @@ def test_a_promise_from_a_chat_takes_its_place_past_the_loop_guard():
     rt.state = rt.state.model_copy(update={"waiting": [chat_promise(B), concern(C, TURN, turn_who="curiosity")]})
     run(rt, 1)
     assert ids(rt) == [A, B] and [w.concern_id for w in rt.state.waiting] == [C]
+
+
+# --- what the review found ----------------------------------------------------------------------------------------------------
+
+
+TAKES = {"reading": "yes", "take_on": [{"concern_id": A, "why": "I said so"}]}
+
+
+def test_a_let_go_whose_act_did_not_close_at_once_is_still_told():
+    rt = rule(chat_promise(), answer=TAKES)
+    run(rt, 60)
+    plain, broken = rt._close, [True]
+
+    async def close(act, component, **kw):
+        return False if broken[0] and component == it.INTENTION_COMPONENT else await plain(act, component, **kw)
+    rt._close = close
+    rt.llm.answer = {"reading": "no", "concerns": {"drop": [{"concern_id": A, "why": "no longer"}]}}
+    rt.state = rt.state.model_copy(update={"pending_changes": [PrimeChangeV1(text="something changed")]})
+    run(rt, 70, 71)
+    assert ids(rt) == [] and rt.intentions.open[0].pending_close and told(rt) == []   # not over, so nothing is said yet
+    broken[0] = False
+    run(rt, 74, 76, 80, 90)
+    assert rt.intentions.open == [] and [r.why for r in told(rt)] == ["no longer"]
+
+
+@pytest.mark.parametrize("answer", [TAKES, {"reading": "yes", "take_on": [{"concern_id": A}]}, {"reading": "yes", "move": {"kind": "take_on", "concern_id": A}}])
+def test_a_yes_that_was_refused_or_unreadable_gets_one_more_try_and_is_not_called_no_decision(answer):
+    rt = rule(chat_promise(), answer=answer)
+
+    async def no(*a, **kw):
+        return "my take-ons are paused"
+    rt._move_refusal = no
+    run(rt, 60, 66, 75, 90, 121, 122, 125)
+    assert len(rt.llm.calls) == 2 and ids(rt) == []
+    said = [r.reason for r in rt.hub.asked if r.kind in ("undecided", "promise")]
+    assert len(said) == 2 and all("what Orion chose was refused" in s and "did not" not in s for s in said)
+    assert left(rt)["could_not"] == 1
+
+
+def test_a_promise_curiosity_looked_into_is_told_and_one_a_chat_answered_is_not():
+    from orion.prime.acts import settle_concern
+
+    for note, n in (("question act x: treated run r1 finding", 1), ("answered in chat with Juniper turn t1", 0)):
+        rt = rule(chat_promise())
+        run(rt, 1)
+        rt.state, _ = settle_concern(rt.state, A, arm="treated", produced=True, now=T0 + timedelta(minutes=2), note=note)
+        run(rt, 3, 5, 6)
+        assert ids(rt) == [] and len(told(rt)) == n and all("curiosity record" in r.reason and "treated" not in r.reason for r in told(rt))
+
+
+def test_a_record_that_could_not_be_read_at_the_start_is_not_written_over():
+    rt = rule(chat_promise(), concern(B, LETTER), answer={"reading": "no", "concerns": {"drop": [{"concern_id": A, "why": "no"}]}})
+    run(rt, 60)
+    before = rt.bus.redis.kv[decide.DECIDE_KEY]
+    again = rule(answer=IDLE, bus=rt.bus)
+    plain, down = rt.bus.redis.get, [True]
+
+    async def get(key):
+        if down[0] and key == decide.DECIDE_KEY:
+            raise ConnectionError("blip")
+        return await plain(key)
+    rt.bus.redis.get = get
+    asyncio.run(again.load())
+    run(again, 61, 62)
+    assert rt.bus.redis.kv[decide.DECIDE_KEY] == before and again.hub.asked == []
+    down[0] = False
+    run(again, 63, 64)
+    assert len(told(again)) == 1 and again.decisions.owed == [] and ids(again) == [B]
+
+
+def test_a_record_nobody_can_understand_is_put_aside():
+    rt = rule(concern(A, LETTER))
+    rt.bus.redis.kv[decide.DECIDE_KEY] = "{not json"
+    asyncio.run(rt.load())
+    assert rt.bus.redis.kv[decide.DECIDE_KEY + ":unread"] == "{not json" and rt._decide_loaded
+
+
+def test_answers_nobody_can_read_do_not_wake_prime_every_five_minutes():
+    rt = rule(concern(A, LETTER))
+    calls = []
+
+    def junk(**kw):
+        calls.append(1)
+        return "not a dict", None, {}
+    ask, rt.llm.request_json = rt.llm.request_json, junk
+    run(rt, *range(60, 60 + 6 * 60, 5))
+    assert ids(rt) == [A] and 6 <= len(calls) <= 14          # about two an hour, and not 72
+    rt.llm.request_json = ask
+    run(rt, *range(420, 460, 5))
+    assert len(rt.llm.calls) == 1 and rt._decide_tries == 0 and ids(rt) == []
+
+
+def test_a_day_with_no_model_ends_nothing_unseen():
+    rt = rule(concern(A, LETTER), chat_promise(B))
+
+    async def none(want):
+        return None
+    rt.bid = none
+    run(rt, *range(0, 60 * 80, 60))
+    assert ids(rt) == [A, B] and rt.hub.asked == []
+    del rt.bid
+    rt.bid = rule().bid
+    run(rt, 60 * 80, 60 * 80 + 5, 60 * 82, 60 * 83)
+    assert ids(rt) == [] and len(told(rt)) == 1
+
+
+def test_a_promise_that_ends_in_the_first_tick_after_the_deploy_is_told():
+    from orion.prime.state import close_concern
+
+    rt = rule(chat_promise())
+    asyncio.run(rt.save())
+    del rt.bus.redis.kv[decide.DECIDE_KEY]
+    again = rule(answer=IDLE, bus=rt.bus)
+    asyncio.run(again.load())
+    c = again.state.concerns[0]
+    again.state = close_concern(again.state, c, end="lapsed", now=T0, note="lapsed").model_copy(update={"concerns": []})
+    run(again, 1, 2)
+    assert len(told(again)) == 1
+
+
+def test_a_slow_hub_is_asked_once_and_not_once_for_each_that_leaves():
+    rt = rule(*(concern(f"{i:016d}", LETTER.replace("thread1", f"thread{i}")) for i in range(7)))
+    run(rt, 60)
+    rt.hub.gate = urllib.error.URLError("away")
+    posts, plain = [], rt._post
+
+    async def post(*a, **kw):
+        posts.append(1)
+        return await plain(*a, **kw)
+    rt._post = post
+    run(rt, 121)
+    assert ids(rt) == [] and len(posts) <= 2 and len(rt.told.pending) == 7
 
 
 # --- off --------------------------------------------------------------------------------------------------------------------

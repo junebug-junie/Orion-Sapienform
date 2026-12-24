@@ -22,7 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from statistics import median
-from typing import Any, Collection, Literal, Optional
+from typing import Any, Collection, Literal, Mapping, Optional
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
@@ -30,7 +30,8 @@ from orion.prime import gate
 from orion.prime import intention as it
 from orion.prime.slots import _outcome_line
 from orion.prime.state import (
-    CARRIED_PROMISE_WHO, CONCERN_OUTCOME_DROPPED_PREFIX, MAX_CONCERNS, UNDECIDED_NOTE, PrimeConcernV1, PrimeStateV1,
+    CARRIED_PROMISE_WHO, CONCERN_OUTCOME_DROPPED_PREFIX, CONCERN_OUTCOME_SETTLED_PREFIX, COULD_NOT_NOTE, MAX_CONCERNS, UNDECIDED_NOTE, WHO_WORDS,
+    PrimeConcernRecordV1, PrimeConcernV1, PrimeStateV1,
     close_concern, concern_turn_who, is_promise_concern, note_change,
 )
 from orion.prime.wake import CHANGE_TEXT_CAP
@@ -44,7 +45,7 @@ MASS_DROP = 4            # a thought that lets go of this many and carries none 
 DREAM_NOTE = "dropped: dream "
 NO_REASON = "no reason given"   # what the close note says when Prime gave none (orion/prime/thought.py apply_answer)
 
-Outcome = Literal["taken_on", "asked", "let_go", "undecided", "answered", "displaced", "other", "left_waiting"]
+Outcome = Literal["taken_on", "asked", "let_go", "undecided", "could_not", "answered", "displaced", "other", "left_waiting"]
 CARRIED: tuple[Outcome, ...] = ("taken_on", "asked")
 
 
@@ -87,6 +88,8 @@ class HeldV1(BaseModel):
     thought_id: Optional[str] = None
     # A decision on it was tried and could not go. Once for each clock, that thought does not count as having been shown it.
     refused_at: Optional[AwareDatetime] = None
+    # Why, when the last thought told to decide on it did decide and that was refused. None: that thought did not decide.
+    refused_why: Optional[str] = None
     decided: Optional[Literal["taken_on", "asked"]] = None
     minutes: Optional[float] = None
     undecided: bool = False
@@ -102,6 +105,8 @@ class DayV1(BaseModel):
     minutes: list[float] = Field(default_factory=list)
     promises_told: int = 0
     mass_drops: int = 0
+    # Counted as carried above, and then left with their time run out: the work ended and nothing more was decided.
+    carried_then_ran_out: int = 0
 
     def share(self) -> Optional[float]:
         """Carried, of the ones Orion held that had to be decided. An answered one needed no decision, and one that never got a
@@ -150,6 +155,10 @@ def stopped(c: PrimeConcernV1, state: PrimeStateV1, st: it.PrimeIntentionsStateV
     other = it.open_same_kind(st, c) or it.stopping_same_kind(st, c, now) or it.same_thing_open(st, c, state.concerns)
     if other is not None:
         return f"held back by what you took on about concern {other.concern_id}, so its clock stands still until that is over"
+    held = it.cooling(st, c, now) if all(d.concern_id != c.concern_id for d in st.done) else None
+    if held is not None and held[1] <= it.RETAKE_FAILED_SEC:   # a day's wait is no reason to hold it a day
+        again = held[0].closed_at + timedelta(seconds=held[1])
+        return f"what you took on about the same thing ended with no reply. You can take this on after {again:%H:%M} UTC, and its clock stands still until then"
     return None
 
 
@@ -173,6 +182,18 @@ def _was_shown(ds: PrimeDecideStateV1, c: PrimeConcernV1, rule: Rule) -> bool:
     """A pause moves the clock and not this mark, so a concern from before the pause is asked about again."""
     e = ds.held.get(c.concern_id)
     return e is not None and e.shown_at is not None and e.shown_at >= clock_start(c) + rule.ask_from
+
+
+def not_shown(state: PrimeStateV1, ds: PrimeDecideStateV1, rule: Rule) -> set[str]:
+    """Held concerns no finished thought was told to decide on in this clock. A source's own end does not end them
+    either: after a long outage that would be a concern that left unseen."""
+    return {c.concern_id for c in state.concerns if not _was_shown(ds, c, rule)}
+
+
+def outlasts_the_day(state: PrimeStateV1, unseen: Collection[str], *, can_tell: bool) -> set[str]:
+    """What the old 1 and 3 days leave alone: the 2 hours end it, with their own words and without a wake. Only a promise that stays
+    because nobody could tell Juniper still ends after its 3 days."""
+    return {c.concern_id for c in state.concerns if can_tell or c.concern_id in unseen or not is_chat_promise(c)}
 
 
 def drop_settled(state: PrimeStateV1, st: it.PrimeIntentionsStateV1, now: datetime) -> PrimeStateV1:
@@ -203,25 +224,28 @@ def sweep(state: PrimeStateV1, ds: PrimeDecideStateV1, st: it.PrimeIntentionsSta
             if now - clock_start(c) >= rule.limit and _was_shown(ds, c, rule) and (can_tell or not is_chat_promise(c))]
     held = dict(ds.held)
     for c in gone:
-        state = close_concern(state, c, end="faded", now=now, note=UNDECIDED_NOTE.format(rule.words))
-        state = _outcome_line(state, f"concern {c.concern_id} left my list undecided after {rule.words}: {c.text[:120]!r}")
+        why = held[c.concern_id].refused_why
+        state = close_concern(state, c, end="faded", now=now, note=(COULD_NOT_NOTE if why else UNDECIDED_NOTE).format(rule.words))
+        state = _outcome_line(state, f"concern {c.concern_id} left my list " + (
+            f"after {rule.words}: what I chose for it was refused ({why[:160]})" if why else f"undecided after {rule.words}") + f": {c.text[:120]!r}")
         held[c.concern_id] = held[c.concern_id].model_copy(update={"undecided": True})
     ids = {c.concern_id for c in gone}
     return (state.model_copy(update={"concerns": [c for c in state.concerns if c.concern_id not in ids]}) if ids else state,
             ds.model_copy(update={"held": held}), gone)
 
 
-def mark_thought(ds: PrimeDecideStateV1, state: PrimeStateV1, *, asked: Collection[str], tried: Collection[str], thought_id: str,
+def mark_thought(ds: PrimeDecideStateV1, state: PrimeStateV1, *, asked: Collection[str], tried: Mapping[str, str], thought_id: str,
                  frame_at: datetime) -> PrimeDecideStateV1:
-    """A thought finished. ``asked``: what its frame said to decide on. ``tried``: what it decided and could not have; that counts as
-    not shown, once for each clock, so Prime gets one more try and the wakes stay bounded."""
+    """A thought finished. ``asked``: what its frame said to decide on. ``tried``: what it decided and could not have, with
+    the reason; that counts as not shown, once for each clock, so Prime gets one more try and the wakes stay bounded."""
     held = dict(ds.held)
     for c in state.concerns:
         if c.concern_id not in asked:
             continue
         e = held.get(c.concern_id) or _entry(c, waiting=False)
         again = c.concern_id in tried and (e.refused_at is None or e.refused_at < clock_start(c))
-        held[c.concern_id] = e.model_copy(update={"refused_at": frame_at} if again else {"shown_at": frame_at, "thought_id": thought_id})
+        held[c.concern_id] = e.model_copy(update={"refused_why": (tried.get(c.concern_id) or None), **(
+            {"refused_at": frame_at} if again else {"shown_at": frame_at, "thought_id": thought_id})})
     return ds.model_copy(update={"held": held})
 
 
@@ -251,6 +275,10 @@ def _why_it_left(e: HeldV1, end: Optional[str], note: str, taken: Optional[str])
     if note.startswith(CONCERN_OUTCOME_DROPPED_PREFIX):
         why = note[len(CONCERN_OUTCOME_DROPPED_PREFIX):].strip()
         return (None if why in ("", NO_REASON) else why), f"Orion let it go.{before}"
+    if e.settled or end == "settled":
+        return None, f"A question of Orion's about it was looked into, and the finding is in the curiosity record. No reply to Juniper is on record.{before}"
+    if e.undecided and e.refused_why:
+        return None, f"Orion decided on it, and what Orion chose was refused until the time ran out: {e.refused_why}.{before}"
     if e.undecided:
         return None, f"Orion was asked to decide on it, and did not in the time there is for that.{before}"
     if end == "displaced":
@@ -260,6 +288,15 @@ def _why_it_left(e: HeldV1, end: Optional[str], note: str, taken: Optional[str])
     if e.waiting:
         return None, "It waited for a place among what Orion holds and never got one."
     return None, f"It is no longer among what Orion holds, and no reason was recorded.{before}"
+
+
+_ANSWERED_HER = f"{CONCERN_OUTCOME_SETTLED_PREFIX} answered in {WHO_WORDS[CARRIED_PROMISE_WHO]} turn"
+
+
+def _kept(rec: Optional[PrimeConcernRecordV1], carried: Optional[str]) -> bool:
+    """Whether a promise made to Juniper was kept: its reply was stored, or a chat with her answered it. A curiosity run that wrote
+    something settles the concern for Prime, and she has not heard of it."""
+    return carried == "carried" or (rec is not None and rec.end == "settled" and rec.note.startswith(_ANSWERED_HER))
 
 
 @dataclass
@@ -293,19 +330,23 @@ def reconcile(ds: PrimeDecideStateV1, state: PrimeStateV1, st: it.PrimeIntention
     for cid, e in ds.held.items():
         if cid in current:
             continue
-        rec, op = ended.get(cid), it.find_open(st, cid)
+        if it.find_open(st, cid) is not None:
+            held[cid] = e    # what was taken on is not over: how it ends says whether a promise was kept
+            continue
+        rec = ended.get(cid)
         end, note = (rec.end, rec.note) if rec is not None else (None, "")
         settled = e.settled or end == "settled"
-        decided = e.decided or ("taken_on" if op is not None or cid in done else None)
+        decided = e.decided or ("taken_on" if cid in done else None)
         outcome: Outcome = (
-            decided if decided else "answered" if settled else UNDECIDED if e.undecided else "let_go" if end == "dropped"
+            decided if decided else "answered" if settled else ("could_not" if e.refused_why else UNDECIDED) if e.undecided else "let_go" if end == "dropped"
             else "displaced" if end == "displaced" else "left_waiting" if e.waiting else "other")
         minutes = e.minutes if e.decided else _minutes(e.opened_at, now) if outcome in ("taken_on", "let_go") else None
         d = days.get(day) or DayV1()
-        told = e.promise and not settled and op is None and done.get(cid) != "carried"   # an open one still answers her itself
+        told = e.promise and not _kept(rec, done.get(cid))
         d = d.model_copy(update={"left": {**d.left, outcome: d.left.get(outcome, 0) + 1},
                                  "minutes": [*d.minutes, *([minutes] if minutes is not None else [])][-500:],
-                                 "promises_told": d.promises_told + told})
+                                 "promises_told": d.promises_told + told,
+                                 "carried_then_ran_out": d.carried_then_ran_out + (e.undecided and outcome in CARRIED)})
         days[day] = d
         if told:
             why, reason = _why_it_left(e, end, note, done.get(cid))
@@ -328,7 +369,7 @@ def day_facts(d: DayV1) -> dict[str, Any]:
     return {"left": sum(d.left.values()), **{k: d.left.get(k, 0) for k in Outcome.__args__},
             "carried_share": round(share, 3) if share is not None else None,
             "median_min": median(mins) if mins else None, "p90_min": mins[min(len(mins) - 1, int(0.9 * len(mins)))] if mins else None,
-            "promises_told": d.promises_told, "mass_drops": d.mass_drops}
+            "promises_told": d.promises_told, "mass_drops": d.mass_drops, "carried_then_ran_out": d.carried_then_ran_out}
 
 
 # --- the frame and the prompt -----------------------------------------------------------------------------------------
@@ -418,5 +459,5 @@ def rule_prompt(rule_words: str, *, tells_juniper: bool) -> str:
 __all__ = [
     "CARRIED", "CODE", "CONTEST_PROMPT", "DECIDE_KEY", "DayV1", "HeldV1", "KEEP_WORDS", "MASS_DROP", "PrimeDecideStateV1", "REPLY_TAKE_ON", "RULE_PROMPT",
     "Report", "Rule", "TAKE_ON_PROMPT", "UNDECIDED", "WAITING_HEAD", "ask", "clock_start", "day_facts", "drop_settled", "due", "frame_lines", "hold",
-    "is_chat_promise", "mark_thought", "note_mass_drop", "reconcile", "rule_prompt", "stopped", "sweep",
+    "is_chat_promise", "mark_thought", "not_shown", "note_mass_drop", "outlasts_the_day", "reconcile", "rule_prompt", "stopped", "sweep",
 ]

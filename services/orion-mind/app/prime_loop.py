@@ -1137,13 +1137,15 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         if self._intentions_on():
             # Before observe(): a concern taken on does not fade while its run is open.
             self.state = it.keep_taken_on(self.state, self.intentions, now)
-        self.state = lapse_concerns(observe(self.state, snap, now), now)
+        unseen = await self._decide_keeps() if self._decide_on() else set()
+        self.state = lapse_concerns(observe(
+            self.state, snap, now, keep=decide.outlasts_the_day(self.state, unseen, can_tell=self._gate_on()) if self._decide_on() else ()), now)
         if self._sitting_wake_on():
             sitting, watch, err = await self._read_sitting()
             self.state = sw.observe_sitting(self.state, sitting, read_ok=err is None, now=now)
             inputs.sitting_line = sw.sitting_frame_line(sitting, watch, now=now, read_error=err)
         if self._intentions_on():
-            self.state = it.age_out(self.state, self.intentions, now)
+            self.state = it.age_out(self.state, self.intentions, now, keep=unseen)
         if self._handback_on():
             self._fold_turns(now)
             self._events_read(TURN_EVENT_PREFIX, now)
@@ -1407,6 +1409,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             # Game company patch 4: each sitting is named by at most 2 thoughts (orion/prime/sitting.py).
             self.state = sw.note_sitting_thought(self.state)
         if self._woke_only_to_decide():
+            self._note_decision_wake(started_at)
             return
         if self._hunger_on() or self._thought_thread is not None:
             # Guards 4 and 5: the thought counts for the budget; its content line is recorded as having fired.
@@ -3119,7 +3122,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         if applied.also_taken and self._thought_attention is not None:
             self._thought_attention["did_something"] = True
         if self._decide_on():
-            self._note_decisions(answer, applied, moved=applied.move is not None and not_sent is None, thought_id=thought_id, frame_at=inputs.now)
+            self._note_decisions(answer, applied, moved=applied.move is not None and not_sent is None, not_sent=not_sent,
+                                 thought_id=thought_id, frame_at=inputs.now)
         # What the thought used from the now (never fails the thought); the server's verdict goes on the act note.
         now_cites, stretch_cites = split_cites(applied.experience_cites, now_ids, stretch_ids)
         use = await self._record_now_use(shown_id=reply.context.get("now_shown_id"), cites=now_cites,

@@ -602,7 +602,7 @@ async def test_a_promise_that_left_is_one_email_with_orions_why_however_often_it
     [mail] = w.notify.got
     assert mail.title.startswith("Orion (a promise): ") and "did not work" not in mail.body_text
     assert "Orion's reason for letting it go:\n> It is not mine to do." in mail.body_text and "> Orion let it go." in mail.body_text
-    assert '> a promise I made in chat: "I will look at the fan"' in mail.body_text and "has not kept this promise" in mail.body_text
+    assert '> a promise I made in chat: "I will look at the fan"' in mail.body_text and "no record says it was kept" in mail.body_text
     assert "Orion gave no reason" not in mail.body_text and not re.search(r"\bI\b", plain(mail))
     row = await w.row("promise_000001")
     assert (row["state"], row["kind"], row["ended_at"], row["deadline_at"]) == ("did_not_work", "promise", T0, None) and len(await w.emails()) == 1

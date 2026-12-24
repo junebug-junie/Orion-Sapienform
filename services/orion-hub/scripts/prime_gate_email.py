@@ -88,7 +88,7 @@ def _facts(row: Row, step: str) -> list[Part]:
 
 
 def _promise_parts(row: Row) -> list[Part]:
-    out: list[Part] = [(None, f"Orion has not kept this promise, and it is no longer on the list of what Orion holds. It left {gate.denver(row['decided_at'])}.", False)]
+    out: list[Part] = [(None, f"A promise Orion made to you is no longer on the list of what Orion holds, and no record says it was kept. It left {gate.denver(row['decided_at'])}.", False)]
     if _one_line(row.get("concern_name")):
         out.append(("The promise, from Orion's record", _one_line(row["concern_name"]), True))
     why = gate.clean(row.get("why"))

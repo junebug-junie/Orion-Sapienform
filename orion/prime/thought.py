@@ -215,6 +215,8 @@ class PrimeAnswerV1(BaseModel):
     # Words for Juniper, beside the move (orion/schemas/prime_gate.py). None: nothing to tell her.
     to_juniper: Optional[PrimeGateWordsV1] = None
     unread: list[str] = Field(default_factory=list)     # the concern entries parse_answer had to leave out
+    # Concerns this answer decided on in a way that could not be read, and why (orion/prime/decide.py: it was not silence).
+    unread_for: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("pick", mode="before")
     @classmethod
@@ -1070,21 +1072,28 @@ def _readable_move(raw: Any) -> tuple[Any, Optional[str]]:
         return None, f"the {raw['kind']} move could not be read ({bad[:100]})"
 
 
-def _readable_take_ons(raw: Any) -> tuple[list[dict[str, Any]], list[str]]:
-    """(the take-ons beside the move, what could not be read). One concern is taken on once."""
+def _concern_of(raw: Any) -> Optional[str]:
+    cid = raw.get("concern_id") if isinstance(raw, dict) else raw
+    return cid.strip()[:64] or None if isinstance(cid, str) else None
+
+
+def _readable_take_ons(raw: Any) -> tuple[list[dict[str, Any]], list[str], dict[str, str]]:
+    """(the take-ons beside the move, what could not be read, the same by concern). One concern is taken on once."""
     if raw is None or raw in ("none", "null", ""):
-        return [], []
+        return [], [], {}
     out: dict[str, dict[str, Any]] = {}
-    problems = []
+    problems, by_concern = [], {}
     for x in raw if isinstance(raw, list) else [raw]:
         try:
             m = TakeOnMoveV1.model_validate({**x, "kind": "take_on"} if isinstance(x, dict) else x)
         except ValidationError as exc:
             bad = ", ".join(sorted({str((e["loc"] or ("it",))[-1]) for e in exc.errors()}))
             problems.append(f"one entry of take_on could not be read ({bad[:60]}): {str(x)[:60]!r}")
+            if _concern_of(x):
+                by_concern[_concern_of(x)] = f"the take-on could not be read ({bad[:60]})"
         else:
             out.setdefault(m.concern_id, m.model_dump())
-    return list(out.values()), problems
+    return list(out.values()), problems, by_concern
 
 
 def parse_answer(parsed: Optional[dict[str, Any]]) -> tuple[Optional[PrimeAnswerV1], Optional[str]]:
@@ -1095,13 +1104,15 @@ def parse_answer(parsed: Optional[dict[str, Any]]) -> tuple[Optional[PrimeAnswer
     concerns, problems = _readable_concerns(parsed.get("concerns"))
     words, words_problems = _readable_words(parsed.get("to_juniper"))
     problems += words_problems
-    take_ons, take_on_problems = _readable_take_ons(parsed.get("take_on"))
+    take_ons, take_on_problems, unread_for = _readable_take_ons(parsed.get("take_on"))
+    if unread and isinstance(parsed.get("move"), dict) and _concern_of(parsed["move"]):
+        unread_for[_concern_of(parsed["move"])] = unread
     problems += take_on_problems
     reading = parsed.get("reading") if isinstance(parsed.get("reading"), str) else ""
     if (unread or problems) and not (reading.strip() or concerns or move or words or take_ons or parsed.get("threads")):
         return None, f"invalid_answer: {'; '.join([*([unread] if unread else []), *problems])[:200]}, and it says nothing else"
     parsed = {**parsed, "reading": reading[:4000], "concerns": concerns, "move": move, "move_unread": unread, "unread": problems, "to_juniper": words,
-              "take_on": take_ons}
+              "take_on": take_ons, "unread_for": unread_for}
     try:
         return PrimeAnswerV1.model_validate(parsed), None
     except ValidationError as exc:
@@ -1567,9 +1578,9 @@ def woke_note(changes: list[str]) -> str:
     return "woke: " + (text if len(text) <= WOKE_NOTE_CAP else text[:WOKE_NOTE_CAP - 3] + "...")
 
 
-def _take_on_note(m: TakeOnMoveV1, words: int) -> str:
-    when = f" not before {m.not_before}" if m.not_before else ""
-    return f"move take_on {m.concern_id}{when}: {m.why[:words]!r}"
+def _take_on_note(m: TakeOnMoveV1, words: int, *, when: bool = True) -> str:
+    later = f" not before {m.not_before}" if m.not_before and when else ""
+    return f"move take_on {m.concern_id}{later}: {m.why[:words]!r}"
 
 
 def summary_note(applied: Applied, *, now_use: Optional[str] = None, slots: Optional[tuple[int, int]] = None,
@@ -1588,12 +1599,14 @@ def summary_note(applied: Applied, *, now_use: Optional[str] = None, slots: Opti
         parts.append(f"{len(applied.experience_unshown)} {label}: "
                      + ", ".join(u[:60] for u in applied.experience_unshown[:2]))
     # Before the move, whose words have no small cap: each is an act a reader of this note looks for (orion/attention/win_report.py).
-    parts.extend(_take_on_note(m, 40) for m in applied.also_taken)
+    # With many the words go, so that every one fits before the cut.
+    many = len(applied.also_taken) > 2
+    parts.extend(_take_on_note(m, 0 if many else 40, when=not many) for m in applied.also_taken)
     if isinstance(applied.move, RegulateMoveV1):
         m = applied.move
         parts.append(f"move regulate {m.direction} {m.family} for {m.hours:g} h: {m.why[:120]!r}")
     elif isinstance(applied.move, TakeOnMoveV1):
-        parts.append(_take_on_note(applied.move, 120))
+        parts.append(_take_on_note(applied.move, 0 if many else 120, when=not many))
     elif isinstance(applied.move, CommissionLookMoveV1):
         parts.append(f"move commission_look from {str(applied.move.start_ref)[:120]}: {str(applied.move.why)[:120]!r}")
     elif isinstance(applied.move, SteerMoveV1):

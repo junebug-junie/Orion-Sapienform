@@ -123,6 +123,19 @@ def test_emergency_stop_verbs_are_forwarded_and_the_pool_reason_comes_back(clien
     assert out.json() == {"ok": False, "reason": "not_actuatable:experiment", "detail": {}}
 
 
+def test_hub_can_end_a_debug_lane_but_never_open_one(client, monkeypatch):
+    for sent in ({"role": "agent"}, {"role": "agent", "accept_loaded": True}):
+        bus = RpcBus({"ok": True, "reason": "closed", "detail": {}})
+        _use_bus(monkeypatch, bus)
+        res = client.post("/api/gpu-pool/control", json={"verb": "debug_close", **sent}, headers=HUB_PAGE)
+        assert res.status_code == 200 and res.json()["reason"] == "closed"
+        [(_, payload, _)] = bus.calls
+        assert payload["verb"] == "debug_close" and payload["actor"] == "hub-operator"
+        assert {k: payload[k] for k in ("role", "accept_loaded") if k in payload} == sent
+    assert client.post("/api/gpu-pool/control", json={"verb": "debug_open", "role": "agent"},
+                       headers=HUB_PAGE).status_code == 422
+
+
 def test_control_rejects_unknown_verbs(client, monkeypatch):
     assert client.post("/api/gpu-pool/control", json={"verb": "rm -rf"}, headers=HUB_PAGE).status_code == 422
 

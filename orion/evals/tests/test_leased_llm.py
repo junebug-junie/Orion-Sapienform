@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -17,6 +19,7 @@ from orion.evals.leased_llm import (
     LaneCallError, LaneRecalled, LaneUnavailable, operator_class, operator_lane, operator_lane_sync,
 )
 from orion.gpu_pool.client import Lease, LeaseUnavailable
+from orion.gpu_pool.debug_lane import acquire_proof, attach_proof
 from orion.llm.resource_lease import GPU_LEASE_HEADER, decode_gpu_lease_header
 from orion.schemas.gpu_pool import GpuLeaseGrantV1
 
@@ -444,3 +447,85 @@ def test_cli_hold_stops_the_command_before_releasing_on_ctrl_c(pool, monkeypatch
                                             "cmd": [sys.executable, "-c", "import time; time.sleep(60)"]})())
     assert procs and procs[0].poll() is not None   # stopped, not orphaned
     assert pool.exits == ["cancelled"]
+
+
+# -- a gated debug lane (orion/gpu_pool/debug_lane.py) ----------------------------------------
+KEY = "k" * 40
+
+
+class _StateBus(_Bus):
+    """A bus whose pool answers a state read with these debug sessions; None = the pool does not answer."""
+
+    def __init__(self, sessions):
+        self.sessions = sessions
+        self.codec = SimpleNamespace(decode=lambda d: SimpleNamespace(ok=True, envelope=SimpleNamespace(payload=d)))
+
+    async def rpc_request(self, channel, env, **kw):
+        if self.sessions is None:
+            raise asyncio.TimeoutError
+        return {"data": {"shed": {"debug_sessions": self.sessions}}}
+
+
+@pytest.fixture
+def keyed(pool, monkeypatch):
+    monkeypatch.setattr(leased_llm, "_debug_key", None)
+    monkeypatch.setenv("GPU_POOL_DEBUG_KEY", KEY)
+
+    def with_sessions(sessions):
+        async def bus(url):
+            return _StateBus(sessions)
+        monkeypatch.setattr(leased_llm, "_connect_bus", bus)
+        return pool
+    return with_sessions
+
+
+def _agent(gw):
+    return operator_lane_sync("agent", holder="operator:t", gateway=GATEWAY, http_transport=httpx.MockTransport(gw))
+
+
+def test_a_seat_in_an_open_debug_lane_carries_proofs_the_pool_accepts_and_never_the_key(keyed):
+    pool, gw = keyed({"agent": {"state": "open", "session_id": "s1"}}), Gateway()
+    with _agent(gw) as lane:
+        assert "GPU_POOL_DEBUG_KEY" not in os.environ, "a program this eval starts would inherit the key"
+        lane.chat({"messages": []})
+        assert lane.summary()["debug_session"] == "s1" and KEY not in repr(lane)
+    asked = pool.asked
+    assert asked["debug"] == ("s1", acquire_proof(KEY, session_id="s1", request_id=asked["request_id"],
+                                                  holder="operator:t", work_class="operator_agent"))
+    ref = decode_gpu_lease_header(gw.requests[0].headers[GPU_LEASE_HEADER])
+    assert ref.debug_proof == attach_proof(KEY, hold_lease_id="hold-1", generation=2)
+    with _agent(gw) as lane:                      # the next task of the same run still has it
+        assert lane.debug_session == "s1"
+
+
+@pytest.mark.parametrize("sessions", [{}, {"agent": {"state": "waiting_for_normal_model", "session_id": "s1"}},
+                                      {"agent-deep": {"state": "open", "session_id": "s1"}}])
+def test_a_key_without_an_open_session_on_that_lane_asks_for_a_normal_seat_and_says_so(keyed, sessions, capsys):
+    pool, gw = keyed(sessions), Gateway()
+    with _agent(gw) as lane:
+        lane.chat({"messages": []})
+    assert "debug" not in pool.asked and "no debug session is open on agent" in capsys.readouterr().err
+    assert decode_gpu_lease_header(gw.requests[0].headers[GPU_LEASE_HEADER]).debug_proof is None
+
+
+def test_a_pool_that_does_not_answer_is_not_read_as_closed(keyed):
+    pool = keyed(None)
+    with pytest.raises(LaneUnavailable, match="did not say"):
+        with _agent(Gateway()):
+            pass
+    assert pool.asked == {}
+
+
+def test_a_short_key_is_no_key_and_without_one_the_pool_state_is_not_read(keyed, monkeypatch, capsys):
+    pool = keyed(None)   # any state read would raise
+    monkeypatch.setenv("GPU_POOL_DEBUG_KEY", "short")
+    with _agent(Gateway()):
+        pass
+    assert "debug" not in pool.asked and "too short" in capsys.readouterr().err
+
+
+def test_a_session_that_closes_mid_run_is_a_recall(keyed):
+    keyed({"agent": {"state": "open", "session_id": "s1"}})
+    with pytest.raises(LaneRecalled):
+        with _agent(Gateway(503, {"error": {"type": "gpu_pool_unavailable", "reason": "debug_closed"}})) as lane:
+            lane.chat({"messages": []})

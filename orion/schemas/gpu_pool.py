@@ -93,7 +93,7 @@ _OMIT_WHEN_UNSET = {
     "GpuLeaseRequestV1": ("debug_session", "debug_proof"),
     "GpuLeaseGrantV1": ("backend",),
     "GpuLeaseRefV1": ("debug_proof",),
-    "GpuPoolControlV1": ("role", "debug"),
+    "GpuPoolControlV1": ("role", "debug", "accept_loaded"),
 }
 
 
@@ -363,7 +363,8 @@ class GpuPoolControlV1(_OmitUnset):
     # actuator (`status`) and adopts what it reports; with no answer it settles from discovery.
     # pause_actuation / resume_actuation (stage 5.7): the one emergency stop for every model load and
     # unload, persisted on gpu_pool_cards. An action already in flight finishes; nothing new starts.
-    # debug_open (needs the key, see `debug`) / debug_close (`role`; no key: it only takes the lane away).
+    # debug_open (needs the key, see `debug`) / debug_close (`role`; no key: it only takes the lane away;
+    # `accept_loaded` on a session that has ended: give the lane back with whatever model is loaded).
     verb: Literal["lend", "unlend", "replay", "cancel", "backfill", "hold", "release", "clear_fault",
                   "pause_actuation", "resume_actuation", "debug_open", "debug_close"]
     card: str | None = None
@@ -373,6 +374,7 @@ class GpuPoolControlV1(_OmitUnset):
     work_class: str | None = None   # verb=hold: an operator hold (e.g. the multi-card experiment seat)
     role: str | None = Field(None, min_length=1, max_length=64)   # verb=debug_close
     debug: GpuPoolDebugOpenV1 | None = None                       # verb=debug_open
+    accept_loaded: bool | None = None                             # verb=debug_close
 
 
 class GpuPoolControlReplyV1(BaseModel):

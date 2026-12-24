@@ -117,6 +117,46 @@ with that reason.
 "Resume" (`resume_actuation`) first asks the actuator what each card holds (enforce), then acts on
 queued demand.
 
+## Debug lanes
+
+A debug lane takes one GPU role out of Orion's work so a test engine can run there. Nothing shared is restarted.
+Orion's own work never lands on it while it is open. Rules and proofs: `orion/gpu_pool/debug_lane.py`. Placement:
+rules G1 to G4 in `orion/gpu_pool/scheduler.py`.
+
+| lane | cards | longest session |
+| --- | --- | --- |
+| `agent` | circe gpu1 | 4 h. Distilling, judging and most agent work wait while it is held |
+| `agent-deep` | hecate, both cards | 12 h. Deep Thinker chat waits |
+
+Run these on athena, in the primary checkout. `P` is `.venv/bin/python scripts/gpu_debug_lane.py`:
+
+| step | command |
+| --- | --- |
+| once: make the key, then recreate the pool's container (a deploy) | `P init-key` |
+| open | `P open agent-deep --minutes 240 --backend lapilli --purpose "Tinfield tasks"` |
+| see what is open | `P status` |
+| run a test on it | `P run agent-deep -- <command>` |
+| end it | `P close agent-deep`, or the button on Hub's GPU panel |
+
+- **It opens only with the key.** The key is `GPU_POOL_DEBUG_KEY` in this service's `.env`. Empty means no lane can open.
+  Every open, every seat and every call carries a proof made from it. The key itself is never sent, stored or logged.
+  Hub can end a session but cannot open one.
+- **Work already there gets up to 10 minutes to finish.** Change the engine only after `P status` shows the lane open and
+  the panel shows no other holder on it. `--backend` names the test engine's kind when it differs from the lane's own.
+- **Tests get in through `orion/evals/leased_llm.py`.** Under `run` it asks for a seat in the open session, and calls go
+  through the gateway as always. The command must use that helper; it takes the key out of its own environment first.
+- **It ends by itself** at its time limit, or after 30 minutes with no seat held (`GPU_POOL_DEBUG_IDLE_SEC`). Time spent
+  loading a test model counts as unused. Your own `open` again extends it, up to the longest session.
+- **Ending it does not bring the normal model back.** You stop the test engine and start the normal one. Until the pool
+  sees the normal model confirmed, the lane takes nobody's work, and after 10 minutes Hub shows a card about it.
+- **If the model was changed on purpose,** accept it: `P close agent-deep --accept-loaded`, or the panel's button.
+- **What this does not stop.** A process with root on athena can read the key, and Hub's container holds the docker socket.
+  A call sent straight to a model server's port goes around the pool. The lane keeps Orion's normal work out and makes
+  every opening visible. It is not a wall against root.
+
+First deploy: `orion-sql-writer` and `orion-llm-gateway` with the pool, before the first lane opens. The writer must
+know the `debug_opened` and `debug_closed` events, and the gateway must read the grant's engine.
+
 ### History: stage 1 observe mode
 
 Stage 1 deployed the pool with nothing depending on it; swap decisions were only published. The

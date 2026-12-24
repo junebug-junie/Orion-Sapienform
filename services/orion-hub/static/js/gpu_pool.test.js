@@ -201,3 +201,15 @@ test("the template carries the emergency-stop mount point", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "..", "templates", "gpu_pool.html"), "utf8");
   assert.ok(html.includes('id="actuationControls"'));
 });
+
+test("debugModel lists open and ended debug lanes, and the page header names them", () => {
+  const state = { mode: "enforce", shed: { debug_sessions: {
+    "agent-deep": { role: "agent-deep", state: "waiting_for_normal_model", actor: "juniper", purpose: "p", closed_by: "pool", close_reason: "time_limit", normal_profile: "deep.thinker.v1" },
+    agent: { role: "agent", state: "open", actor: "juniper", purpose: "q", backend: "lapilli", expires_at: "2026-12-24T22:00:00Z" } } } };
+  const m = gp.debugModel(state);
+  assert.deepEqual(m.map((d) => [d.role, d.open]), [["agent", true], ["agent-deep", false]]);
+  assert.equal(m[1].normalProfile, "deep.thinker.v1");
+  assert.equal(gp.modeLabel(state), "mode: enforce · debug lane: agent, agent-deep");
+  assert.deepEqual(gp.debugModel({ shed: {} }), []);   // a pool from before debug lanes
+  assert.deepEqual(gp.debugModel(null), []);
+});

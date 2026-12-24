@@ -2,11 +2,14 @@
 lane goes back to Orion's work."""
 from __future__ import annotations
 
+import functools
+import importlib.util
 import json
 import re
 import uuid
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
@@ -84,8 +87,8 @@ class World:
         assert r.ok, r.reason
         return r.detail["session_id"]
 
-    async def close(self):
-        return await self.rt.control(GpuPoolControlV1(verb="debug_close", role="agent", actor="hub-operator"))
+    async def close(self, **kw):
+        return await self.rt.control(GpuPoolControlV1(verb="debug_close", role="agent", actor="hub-operator", **kw))
 
     async def seat(self, session, *, key=KEY, work_class="operator_agent"):
         rid = uuid.uuid4().hex
@@ -229,15 +232,20 @@ def test_after_close_the_lane_waits_for_its_normal_model(engine):
     run(go())
 
 
-def test_a_second_close_accepts_a_model_changed_on_purpose():
+def test_only_a_named_accept_takes_the_model_that_is_loaded():
     async def go():
         w = await World().boot()
         await w.open()
         w.engines["agent"] = (OTHER_STRATA, profile_model_file(PROFILES[OTHER_STRATA]), 1, 131072, "strata")
+        assert (await w.close(accept_loaded=True)).reason == "still_open"
         await w.close()
         await w.later(60)
         assert "agent" in w.rt.debug.sessions
-        assert (await w.close()).reason == "current_model_accepted"
+        # A click meant to end the session, arriving after the time limit already did.
+        assert (await w.close()).reason == "already_closed"
+        await w.later(2)
+        assert "agent" in w.rt.debug.sessions
+        assert (await w.close(accept_loaded=True)).reason == "current_model_accepted"
         await w.later(2)
         assert w.rt.debug.sessions == {}
     run(go())
@@ -286,7 +294,7 @@ def test_the_state_shows_the_session_and_old_readers_see_no_new_field():
     req = GpuLeaseRequestV1(verb="acquire", work_class="agent")
     ctl = GpuPoolControlV1(verb="lend", card="gpu0")
     for m, new in ((ref, "debug_proof"), (grant, "backend"), (req, "debug_session"), (req, "debug_proof"),
-                   (ctl, "debug"), (ctl, "role")):
+                   (ctl, "debug"), (ctl, "role"), (ctl, "accept_loaded")):
         assert new not in m.model_dump(mode="json") and new not in json.loads(m.model_dump_json())
 
 
@@ -298,3 +306,83 @@ def test_the_lanes_that_ship_parse_and_a_swap_seat_is_refused():
     for bad in ("agent-gpu2:60", "diffusion:60", "world:60", "nope:60", "agent", "agent:0"):
         with pytest.raises(ValueError):
             parse_debug_lanes(bad, CFG)
+
+
+# -- scripts/gpu_debug_lane.py ------------------------------------------------------------------
+def _script():
+    path = Path(__file__).resolve().parents[3] / "scripts" / "gpu_debug_lane.py"
+    spec = importlib.util.spec_from_file_location("gpu_debug_lane", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _PoolBus:
+    """The bus the script speaks to, answered by a real pool runtime."""
+
+    codec = SimpleNamespace(decode=lambda d: SimpleNamespace(ok=True, envelope=SimpleNamespace(payload=d)))
+
+    def __init__(self, rt):
+        self.rt = rt
+
+    async def rpc_request(self, channel, env, **_):
+        if channel.endswith("state:request"):
+            return {"data": (await self.rt.snapshot()).model_dump(mode="json")}
+        return {"data": (await self.rt.control(GpuPoolControlV1.model_validate(env.payload))).model_dump(mode="json")}
+
+
+def test_the_script_opens_shows_and_closes_a_lane_on_a_real_pool(monkeypatch, capsys):
+    mod = _script()
+
+    async def go():
+        w = await World().boot()
+        monkeypatch.setattr(mod, "build_open", functools.partial(mod.build_open, now=w.clock()))
+
+        async def cli(*argv, key=KEY):
+            code = await mod.act(_PoolBus(w.rt), mod.parser().parse_args(["--actor", "juniper", *argv]), key)
+            out = capsys.readouterr()
+            assert KEY not in out.out + out.err
+            return code, out.out + out.err
+
+        opening = ("open", "agent", "--minutes", "60", "--purpose", "Tinfield tasks", "--backend", "lapilli")
+        assert await cli("status") == (0, "No debug lane is open.\n")
+        assert (await cli("run", "agent", "--", "true"))[0] == 1
+        assert await cli(*opening, key="q" * 40) == (1, "REFUSED: debug_proof_wrong\n")
+        code, said = await cli(*opening)
+        assert code == 0 and "agent: OPEN until" in said and "Tinfield tasks" in said and "lapilli" in said
+        assert (await cli("run", "agent", "--", "true"))[0] == 0
+        assert (await cli("run", "agent-deep", "--", "true"))[0] == 1, "another lane's session let a run through"
+        assert (await cli("close", "agent", "--accept-loaded")) == (1, "REFUSED: still_open\n")
+        assert (await cli("close", "agent"))[0] == 0
+        assert "still out of Orion's work" in (await cli("status"))[1]
+        assert (await cli("run", "agent", "--", "true"))[0] == 1
+        assert (await cli("close", "agent", "--accept-loaded"))[0] == 0
+    run(go())
+
+
+def test_the_script_writes_a_key_once_and_hands_it_only_to_the_command(tmp_path, monkeypatch, capsys):
+    mod, env = _script(), tmp_path / ".env"
+    env.write_text("ORION_BUS_URL=redis://x\nGPU_POOL_DEBUG_KEY=\nAFTER=1\n")
+    env.chmod(0o644)
+    monkeypatch.delenv("GPU_POOL_DEBUG_KEY", raising=False)
+    monkeypatch.delenv("ORION_BUS_URL", raising=False)
+    base, cmd = ["--env-file", str(env)], ["run", "agent", "--", "eval", "--x"]
+    assert mod.main([*base, *cmd]) == 1 and "no key" in capsys.readouterr().out
+    assert mod.main([*base, "init-key"]) == 0
+    key = mod.env_value(env, "GPU_POOL_DEBUG_KEY")
+    assert len(key) == 64 and key not in capsys.readouterr().out
+    assert env.read_text() == f"ORION_BUS_URL=redis://x\nGPU_POOL_DEBUG_KEY={key}\nAFTER=1\n"
+    assert env.stat().st_mode & 0o777 == 0o600 and [p.name for p in tmp_path.iterdir()] == [".env"]
+    assert mod.main([*base, "init-key"]) == 1 and mod.env_value(env, "GPU_POOL_DEBUG_KEY") == key
+
+    ran, lane_open = [], [1, 0]
+    async def with_bus(url, args, key):
+        return lane_open.pop(0)
+    monkeypatch.setattr(mod, "with_bus", with_bus)
+    monkeypatch.setattr(mod.os, "execvpe", lambda file, argv, e: ran.append((file, argv, e)))
+    assert mod.main([*base, *cmd]) == 1 and ran == []
+    mod.main([*base, *cmd])
+    [(file, argv, given)] = ran
+    assert (file, argv) == ("eval", ["eval", "--x"])
+    assert given["GPU_POOL_DEBUG_KEY"] == key and given["ORION_BUS_URL"] == "redis://x"
+    assert "GPU_POOL_DEBUG_KEY" not in mod.os.environ

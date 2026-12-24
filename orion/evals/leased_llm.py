@@ -25,6 +25,10 @@ What that means:
 * The hold is released on every exit path: normal end, exception, Ctrl+C (the pool's heartbeat TTL
   ends it if the process is killed; it is not retryable, so it never re-queues for nobody).
 
+A gated debug lane (orion/gpu_pool/debug_lane.py): with GPU_POOL_DEBUG_KEY in the environment
+(``scripts/gpu_debug_lane.py run`` puts it there), a lane whose debug session is open is asked for with
+that key's proof, and the calls reach the test engine. Without the key nothing here changes.
+
 The pool records the hold under the eval's ``holder`` and the class ``operator_*``, so
 ``gpu_pool_events`` shows every eval run: ``work_class like 'operator%'``.
 """
@@ -33,6 +37,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import sys
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -62,7 +67,7 @@ HEARTBEAT_SEC = 30.0   # the pool's hold TTL is 90 s (config/gpu_pool.yaml hold_
 DEFAULT_CALL_TIMEOUT_SEC = 900.0
 # Gateway refusals that mean the hold is gone (recalled past its grace, expired, re-granted).
 _HOLD_GONE_MARKERS = ("gpu_pool_recalled", "hold_not_granted", "hold_unknown", "stale_hold_generation",
-                      "not_a_hold")
+                      "not_a_hold", "debug_closed")
 WAITING_NOTICE_SEC = 10.0   # say once that the run is waiting for its seat, after this long
 EXIT_RECALLED = 3   # exit status an eval uses after writing its partial report
 EXIT_UNAVAILABLE = 2   # the pool gave no seat (CLI)
@@ -123,6 +128,8 @@ class OperatorLane:
     calls: int = 0
     recalled_reason: Optional[str] = None
     transport: Any = field(default=None, repr=False)   # httpx transport (tests only)
+    debug_session: Optional[str] = None                # the open debug session this seat is in
+    debug_key: Optional[str] = field(default=None, repr=False)
     _client: Optional[httpx.Client] = field(default=None, repr=False)
 
     @property
@@ -137,7 +144,13 @@ class OperatorLane:
         from orion.schemas.gpu_pool import GpuLeaseRefV1
 
         g = self.lease.grant
-        return GpuLeaseRefV1(lease_id=g.lease_id, generation=g.generation, role=g.role, holder=self.holder)
+        proof = None
+        if self.debug_session is not None:
+            from orion.gpu_pool.debug_lane import attach_proof
+
+            proof = attach_proof(self.debug_key or "", hold_lease_id=g.lease_id, generation=g.generation)
+        return GpuLeaseRefV1(lease_id=g.lease_id, generation=g.generation, role=g.role, holder=self.holder,
+                             debug_proof=proof)
 
     def headers(self) -> dict[str, str]:
         from orion.llm.resource_lease import GPU_LEASE_HEADER, encode_gpu_lease_header
@@ -148,7 +161,8 @@ class OperatorLane:
         """What an eval report records about its seat."""
         return {"lane": self.lane, "work_class": self.route, "holder": self.holder, "lease_id": self.lease_id,
                 "role": self.role, "priority": OPERATOR_PRIORITY, "calls": self.calls,
-                "recalled": self.recalled_reason}
+                "recalled": self.recalled_reason,
+                **({"debug_session": self.debug_session} if self.debug_session else {})}
 
     def grace_left_sec(self) -> float:
         """Seconds until the pool ends this hold: no limit before a recall, 0 for a lost hold or a recall with no time."""
@@ -331,6 +345,43 @@ async def _connect_bus(bus_url: Optional[str]) -> Any:
     return bus
 
 
+_debug_key: Optional[str] = None
+
+
+def _take_debug_key() -> Optional[str]:
+    """The debug lanes' key, moved out of the environment on first use: nothing an eval starts afterwards (a coding
+    agent under test, say) inherits it."""
+    global _debug_key
+    from orion.gpu_pool.debug_lane import KEY_ENV, key_ready
+
+    given = os.environ.pop(KEY_ENV, None)
+    if given and not key_ready(given):
+        print(f"{KEY_ENV} is too short to be a key: ignored", file=sys.stderr, flush=True)
+    elif given:
+        _debug_key = given
+    return _debug_key
+
+
+async def _open_debug_session(bus: Any, lane: str, route: str) -> Optional[str]:
+    """The id of the debug session open on the one role ``route`` can run on, or None. A pool that does not answer is an
+    error: guessing "closed" would quietly send a test of one model to another."""
+    from orion.gpu_pool.config import load_pool_config
+    from orion.gpu_pool.placement import fetch_pool_state
+
+    roles = load_pool_config().classes[route].roles
+    if len(roles) != 1:
+        return None
+    state = await fetch_pool_state(bus, source="operator:leased-llm", timeout_sec=10.0)
+    if state is None:
+        raise LaneUnavailable(f"{lane}: the GPU pool did not say whether a debug lane is open")
+    session = ((state.get("shed") or {}).get("debug_sessions") or {}).get(roles[0]) or {}
+    if session.get("state") != "open":
+        print(f"operator lane {lane}: no debug session is open on {roles[0]}; asking for a normal seat",
+              file=sys.stderr, flush=True)
+        return None
+    return str(session["session_id"])
+
+
 @contextlib.asynccontextmanager
 async def operator_lane(lane: str, *, holder: str, bus: Any = None, bus_url: Optional[str] = None,
                         gateway: Optional[str] = None, queue_wait_sec: float = DEFAULT_QUEUE_WAIT_SEC,
@@ -346,15 +397,23 @@ async def operator_lane(lane: str, *, holder: str, bus: Any = None, bus_url: Opt
     if own_bus:
         bus = await _connect_bus(bus_url)
     try:
+        key = _take_debug_key()
+        session = await _open_debug_session(bus, lane, route) if key else None
+        request_id, seat = f"{holder}:{uuid.uuid4().hex}", {}
+        if session is not None:
+            from orion.gpu_pool.debug_lane import acquire_proof
+
+            seat["debug"] = (session, acquire_proof(key, session_id=session, request_id=request_id, holder=holder,
+                                                    work_class=route))
         try:
             cm = gpu_lease(bus, work_class=route, holder=holder, priority=OPERATOR_PRIORITY, kind="hold",
                            deadline_sec=queue_wait_sec, heartbeat_sec=heartbeat_sec,
-                           request_id=f"{holder}:{uuid.uuid4().hex}")
+                           request_id=request_id, **seat)
             lease = await cm.__aenter__()
         except LeaseUnavailable as exc:
             raise LaneUnavailable(f"{lane}: the GPU pool did not grant {route} ({exc.reason})") from exc
         handle = OperatorLane(lane=lane, route=route, holder=holder, gateway=gateway_url(gateway), lease=lease,
-                              transport=http_transport)
+                              transport=http_transport, debug_session=session, debug_key=key if session else None)
         exc_info: tuple = (None, None, None)
         try:
             yield handle

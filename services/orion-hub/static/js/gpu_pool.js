@@ -242,9 +242,20 @@
     return { kind: "hold", workClass: cls };
   }
 
+  /** Gated debug lanes (orion/gpu_pool/debug_lane.py): roles out of Orion's work for a test. One stays listed after its
+   *  session ends, until its normal model is back, or until someone accepts the model that is loaded. */
+  function debugModel(state) {
+    return Object.values((state && state.shed && state.shed.debug_sessions) || {}).map((s) => ({
+      role: s.role, open: s.state === "open", actor: s.actor, purpose: s.purpose, backend: s.backend || null,
+      openedAt: s.opened_at, expiresAt: s.expires_at, closedAt: s.closed_at || null, closedBy: s.closed_by || null,
+      closeReason: s.close_reason || null, normalProfile: s.normal_profile || null,
+    })).sort((a, b) => a.role.localeCompare(b.role));
+  }
+
   function modeLabel(state) {
     const a = actuationModel(null, state);
-    return `mode: ${state && state.mode}${a.paused ? " · model loading PAUSED" : ""}`;
+    const debug = debugModel(state).map((d) => d.role).join(", ");
+    return `mode: ${state && state.mode}${a.paused ? " · model loading PAUSED" : ""}${debug ? ` · debug lane: ${debug}` : ""}`;
   }
 
   const BACKFILL_LIMIT = 1000;  // the pool's own cap
@@ -253,7 +264,7 @@
   }
 
   const api = { EDGES, NODES, pct, fmtMs, fmtAt, stateAgeSec, holdClassFor, backfillLabel, BACKFILL_LIMIT, cardModel, liveByRole, liveByClass, walkerPath, seriesModel,
-                slotUse, swapModel, guardModel, holdModel, actuationModel, holdControlFor, modeLabel };
+                slotUse, swapModel, guardModel, holdModel, actuationModel, holdControlFor, debugModel, modeLabel };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.OrionGpuPool = api;
   if (typeof document === "undefined") return;
@@ -320,6 +331,7 @@
     $("swapGuards").innerHTML = guards.length
       ? `Swap-load guards: ${guards.map((g) => `<span class="badge ${g.clear ? "guard-clear" : "guard-block"}" title="${esc(g.why || "clear")}">${esc(g.name)}: ${g.clear ? "clear" : esc(g.why)}</span>`).join(" ")}`
       : "";
+    renderDebug();
     renderHolds();
     $("spanning").innerHTML = m.spanning.length
       ? `<div class="muted">Spans several cards:</div>${m.spanning.map((r) => roleHtml(r).replace('class="role', `title="${esc(r.cards.join(", "))}" class="role`)).join("")}` : "";
@@ -327,6 +339,19 @@
     $("unclaimed").textContent = unclaimed.length ? `Unclaimed servers (announcing, but no role in the YAML): ${unclaimed.join("; ")}` : "";
     $("yaml").textContent = view.configYaml || "";
     renderControls(m);
+  }
+
+  function renderDebug() {
+    const at = (iso) => (iso ? new Date(iso).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) : "?");
+    const lanes = debugModel(view.state);
+    $("debugPanel").hidden = !lanes.length;
+    $("debugLanes").innerHTML = lanes.map((d) => `<div class="swapline swap-loading" data-debug-role="${esc(d.role)}" data-debug-open="${d.open}">
+      <strong>${esc(d.role)}</strong>: ${esc(d.purpose)}
+      <div class="meta">${d.open
+        ? `Opened by ${esc(d.actor)} at ${esc(at(d.openedAt))}. Ends by itself at ${esc(at(d.expiresAt))}, or sooner if nobody uses it.${d.backend ? ` Test engine: ${esc(d.backend)}.` : ""}`
+        : `Ended at ${esc(at(d.closedAt))} (${esc(d.closeReason)}, by ${esc(d.closedBy)}). Orion's work stays off it until ${d.normalProfile ? `${esc(d.normalProfile)} is` : "a confirmed model is"} loaded there.`}</div>
+      <button type="button" data-verb="debug_close" data-role="${esc(d.role)}" data-debug-open="${d.open}">${d.open ? "End this debug session" : "Accept the model that is loaded now"}</button>
+    </div>`).join("");
   }
 
   function renderHolds() {
@@ -598,6 +623,13 @@
       if (btn.dataset.card) body.card = btn.dataset.card;
       if (btn.dataset.lease) body.lease_id = btn.dataset.lease;
       if (btn.dataset.class) body.work_class = btn.dataset.class;
+      if (body.verb === "debug_close") {
+        body.role = btn.dataset.role;
+        if (btn.dataset.debugOpen !== "true") body.accept_loaded = true;   // never implied: the session may end while this asks
+        if (!confirm(btn.dataset.debugOpen === "true"
+          ? `End the debug session on ${body.role}? The test running there is stopped. Orion gets it back once its normal model is loaded.`
+          : `Give ${body.role} back to Orion with the model that is loaded there now, even if it is not the usual one?`)) return;
+      }
       if (body.verb === "clear_fault" && !confirm(`Clear the fault on ${body.card}? The pool asks the actuator what is loaded and believes it.`)) return;
       if (body.verb === "hold" && !confirm(`Hold ${body.work_class}? Every card it spans is drained first.`)) return;
       if (body.verb === "pause_actuation" && !confirm("Pause ALL model loading and unloading? Nothing is loaded or unloaded until you resume; a swap already running finishes. It stays paused across a pool restart.")) return;

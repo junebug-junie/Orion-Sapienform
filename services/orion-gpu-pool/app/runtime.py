@@ -811,7 +811,8 @@ class PoolRuntime:
             return await self._debug_open(ctl)
         if ctl.verb == "debug_close":
             async with self._locked("control"):
-                return await self._debug_close(ctl.role or "", by=ctl.actor, reason="closed_by_hand")
+                return await self._debug_close(ctl.role or "", by=ctl.actor, reason="closed_by_hand",
+                                               accept_loaded=bool(ctl.accept_loaded))
         return GpuPoolControlReplyV1(ok=False, reason="unknown_verb")
 
     async def _backfill(self, ctl: GpuPoolControlV1) -> GpuPoolControlReplyV1:
@@ -1830,10 +1831,11 @@ class PoolRuntime:
             await self.publish_state()
         return GpuPoolControlReplyV1(ok=True, reason=reason, detail=session.view())
 
-    async def _debug_close(self, role: str, *, by: str, reason: str, reschedule: bool = True) -> GpuPoolControlReplyV1:
+    async def _debug_close(self, role: str, *, by: str, reason: str, reschedule: bool = True,
+                           accept_loaded: bool = False) -> GpuPoolControlReplyV1:
         """Caller holds the lock. Memory first: a close that could not be saved still closes (the time limit in the
         rows closes it again after a restart)."""
-        session, what = self.debug.close(role, by=by, reason=reason, now=self.now())
+        session, what = self.debug.close(role, by=by, reason=reason, now=self.now(), accept_loaded=accept_loaded)
         if session is None:
             return GpuPoolControlReplyV1(ok=False, reason=what)
         self.debug.put(session)

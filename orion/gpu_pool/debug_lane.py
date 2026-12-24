@@ -231,12 +231,18 @@ class DebugLanes:
             # Reopened before the normal model came back: what is loaded now is the last test's engine.
             normal_profile=old.normal_profile if old is not None else profile), "opened"
 
-    def close(self, role: str, *, by: str, reason: str, now: datetime) -> tuple[DebugSession | None, str]:
-        """No key needed: closing only ever takes the lane away. A second close accepts whatever model is loaded, or a
-        real model change made during a test would keep the lane shut for ever."""
+    def close(self, role: str, *, by: str, reason: str, now: datetime,
+              accept_loaded: bool = False) -> tuple[DebugSession | None, str]:
+        """No key needed: closing only ever takes the lane away. ``accept_loaded`` gives an ended lane back with whatever
+        model is loaded, or a real model change made during a test would keep it shut for ever. It has to be asked for
+        by name: a plain close that arrives just after the time limit must not hand Orion's work to the test engine."""
         s = self.sessions.get(role)
         if s is None:
             return None, "not_open"
+        if accept_loaded and s.is_open:
+            return None, "still_open"
+        if not accept_loaded and not s.is_open:
+            return None, "already_closed"
         if s.is_open:
             return replace(s, closed_at=now, closed_by=by, close_reason=reason), "closed"
         return replace(s, normal_profile=None), "current_model_accepted"

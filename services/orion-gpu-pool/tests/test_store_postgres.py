@@ -17,6 +17,8 @@ MIGRATION = SQL_DB / "manual_migration_gpu_pool_v1.sql"
 MIGRATION_V2 = SQL_DB / "manual_migration_gpu_pool_v2_holds.sql"   # stage 4.3
 MIGRATION_V3 = SQL_DB / "manual_migration_gpu_pool_v3_actuation_pause.sql"   # stage 5.7
 MIGRATION_V4 = SQL_DB / "manual_migration_gpu_pool_v4_value_order.sql"   # attention patch 3b
+MIGRATION_V5 = SQL_DB / "manual_migration_gpu_pool_v5_debug_lane.sql"    # gated debug lanes
+V5_COLUMNS = [("gpu_pool_leases", "debug_session"), ("gpu_pool_cards", "debug_session")]
 V4_LEASE_COLUMNS = [("gpu_pool_leases", "want_id"), ("gpu_pool_leases", "want_net"), ("gpu_pool_leases", "want_family")]
 
 
@@ -48,6 +50,7 @@ async def _pool():
         await _apply(conn, MIGRATION_V2)
         await _apply(conn, MIGRATION_V3)
         await _apply(conn, MIGRATION_V4)
+        await _apply(conn, MIGRATION_V5)
         await conn.execute("RESET lock_timeout")
         await AsyncPostgresSaver(conn).setup()          # durable-runs' tables, in public
         # The service role cannot CREATE SCHEMA. The operator creates gpu_pool; boot only checks.
@@ -291,7 +294,7 @@ def test_v2_and_v3_migrations_are_additive_idempotent_and_seen_by_check_schema()
             await conn.execute("INSERT INTO gpu_pool_cards (card, swapped_in) VALUES ('gpu2', '{agent-gpu2}')")
         pool = await _v1_only_pool()
         try:
-            assert len(await PostgresStore(pool).check_schema()) == 12     # all of v2 + v3 + v4
+            assert len(await PostgresStore(pool).check_schema()) == 14     # all of v2 + v3 + v4 + v5
         finally:
             await pool.close()
         async with await psycopg.AsyncConnection.connect(URI, autocommit=True, row_factory=dict_row) as conn:
@@ -307,7 +310,7 @@ def test_v2_and_v3_migrations_are_additive_idempotent_and_seen_by_check_schema()
         pool = await _v1_only_pool()
         try:                                                       # stage 5.7: v3 (and 3b's v4) still owed
             assert sorted(await PostgresStore(pool).check_schema()) == sorted([
-                ("gpu_pool_cards", "actuation_paused_at"), ("gpu_pool_cards", "actuation_paused_by")] + V4_LEASE_COLUMNS)
+                ("gpu_pool_cards", "actuation_paused_at"), ("gpu_pool_cards", "actuation_paused_by")] + V4_LEASE_COLUMNS + V5_COLUMNS)
         finally:
             await pool.close()
         async with await psycopg.AsyncConnection.connect(URI, autocommit=True, row_factory=dict_row) as conn:
@@ -318,7 +321,7 @@ def test_v2_and_v3_migrations_are_additive_idempotent_and_seen_by_check_schema()
                 and card["actuation_paused_by"] is None           # additive: not paused by the migration
         pool = await _v1_only_pool()
         try:                                                       # attention 3b: v4 still owed
-            assert sorted(await PostgresStore(pool).check_schema()) == sorted(V4_LEASE_COLUMNS)
+            assert sorted(await PostgresStore(pool).check_schema()) == sorted(V4_LEASE_COLUMNS + V5_COLUMNS)
         finally:
             await pool.close()
         async with await psycopg.AsyncConnection.connect(URI, autocommit=True, row_factory=dict_row) as conn:
@@ -326,6 +329,11 @@ def test_v2_and_v3_migrations_are_additive_idempotent_and_seen_by_check_schema()
             await _apply(conn, MIGRATION_V4)                      # idempotent
             row = await (await conn.execute("SELECT * FROM gpu_pool_leases WHERE lease_id='old'")).fetchone()
             assert row["status"] == "granted" and row["want_net"] is None   # additive: no bid on old rows
+            await _apply(conn, MIGRATION_V5)
+            await _apply(conn, MIGRATION_V5)                      # idempotent
+            row = await (await conn.execute("SELECT * FROM gpu_pool_leases WHERE lease_id='old'")).fetchone()
+            card = await (await conn.execute("SELECT * FROM gpu_pool_cards WHERE card='gpu2'")).fetchone()
+            assert row["debug_session"] is None and card["debug_session"] is None   # additive: no lane is opened
         pool = await _v1_only_pool()
         try:
             assert await PostgresStore(pool).check_schema() == []
@@ -434,6 +442,36 @@ def test_holds_children_and_a_mid_load_card_survive_a_restart_on_postgres():
             rt4 = runtime(Bus())
             await rt4.start()
             assert rt4.paused is None
+        finally:
+            await pool.close()
+    asyncio.run(go())
+
+
+def test_an_open_debug_lane_and_its_seat_survive_a_restart_on_postgres():
+    """A restart in the middle of a test must not hand the test engine Orion's work, nor lose the time limit."""
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+
+    from app.store import PostgresStore
+    from tests.test_debug_lane_runtime import WAITS, World
+
+    async def go():
+        pool = await _pool()
+        try:
+            saver = AsyncPostgresSaver(pool)
+            await saver.setup()
+            w = await World(store=PostgresStore(pool), saver=saver).boot()
+            session = await w.open(minutes=200)
+            seat = await w.seat(session)
+            assert seat.status == "granted"
+            until = w.rt.debug.sessions["agent"].expires_at
+            again = await World(store=PostgresStore(pool), saver=saver, clock=w.clock).boot()
+            held = again.rt.debug.sessions["agent"]
+            assert (held.session_id, held.expires_at, held.is_open) == (session, until, True)
+            assert (await again.orion()).status in WAITS
+            assert (await again.call(seat, proof=again.proof(seat))).status == "granted"
+            assert (await again.close()).ok
+            rows = [c["debug_session"] for c in await again.store.cards() if c.get("debug_session")]
+            assert [r["close_reason"] for r in rows] == ["closed_by_hand"]
         finally:
             await pool.close()
     asyncio.run(go())

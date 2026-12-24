@@ -140,7 +140,7 @@ WebKit (Safari's engine) cannot run on athena. A CI step for Firefox and WebKit 
 
 ## Restart required
 
-A deploy, which needs Juniper's yes. Shared code changed, so the normal deploy script lists 30 services for it, Hub among them (`scripts/rebuild_services_from_git_diff.sh --list-only --base origin/main`). The lanes themselves need four:
+A deploy, which needs Juniper's yes. Shared code changed, so the normal deploy script lists 31 services for it, Hub among them (`scripts/rebuild_services_from_git_diff.sh --list-only --base <merge-base>`). The lanes themselves need four:
 
 ```bash
 .venv/bin/python scripts/gpu_debug_lane.py init-key

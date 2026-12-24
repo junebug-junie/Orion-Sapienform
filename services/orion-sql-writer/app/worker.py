@@ -243,6 +243,7 @@ from orion.schemas.telemetry.cognition_trace import CognitionTracePayload
 from orion.schemas.thought import ThoughtEventV1
 from orion.schemas.cockpit_sighting import CockpitHopV1
 from orion.schemas.chat_history import ChatHistoryMessageV1
+from orion.schemas.room_claude import is_help_reply
 from orion.schemas.chat_response_feedback import ChatResponseFeedbackV1
 from orion.schemas.chat_gpt_log import (
     ChatGptConversationV1,
@@ -2229,7 +2230,10 @@ def _write_row(sql_model_cls, data: dict) -> bool | None:
                 content = filtered_data.get("content")
                 memory_status = data.get("memory_status")
                 memory_tier = data.get("memory_tier")
-                if corr_id and role in ("user", "assistant") and isinstance(content, str) and content.strip():
+                # Claude's reply to Orion's help request stays a chat_message row, which names its writer. Readers of
+                # chat_history_log take `response` as Orion's words (issue #5685).
+                if (corr_id and role in ("user", "assistant") and isinstance(content, str) and content.strip()
+                        and not is_help_reply(client_meta)):
                     accepted = _ensure_chat_history_from_message(
                         correlation_id=str(corr_id),
                         session_id=str(session_id) if session_id else None,

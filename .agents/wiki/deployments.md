@@ -22,7 +22,7 @@ Juniper does not run deploys for you. But nothing live moves without her yes.
 
 If a change affects runtime behavior, boot-time config, dependencies, ports, health checks, workers, Redis, or compose wiring, run the affected Docker build or smoke.
 - Build and deploy only through `scripts/safe_docker_build.sh <service> <args...>`, not raw `docker compose`.
-- Builds may run in worktrees. `up` (live deploy) runs only from the clean primary `main` checkout synced with `origin/main`. The wrapper refuses anything else.
+- Builds may run in worktrees. `up` (live deploy) runs only from the clean primary `main` checkout synced with `origin/main`. The wrapper refuses anything else. A new, untracked file under `docs/` does not count as unclean: no deploy reads it. The rebuild names it and goes on. An edited tracked file, or a stray file anywhere else, still stops the whole run.
 - No deploy, restart or stop of a live service without Juniper's yes to that one, in a Claude session. `git pull` on the primary checkout counts: it rebuilds services. Say which services, what stops, and for how long. Then run the command with `ORION_DEPLOY_ASK="<that>"` in front; Juniper gets a yes/no prompt. Without it, the hook `scripts/hooks/deploy_permission_gate.py` and the deploy scripts refuse.
 - The wrapper also refuses `up` while a migration the service needs is unapplied. It prints the apply command.
 - Do not run `sudo` restart commands. Print them for Juniper.

@@ -428,7 +428,15 @@ fi
 # empty untracked file named python3 refused 22 services, and the log said only "rc=1"). The deploy state is not
 # recorded, so the next run plans these commits again. scripts/check_rebuild_log.py reports it at session start.
 if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
-    DIRTY=$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null || true)
+    # New, untracked files under docs/ do not count (2026-12-24: one stub evidence file stopped 38 services). They are
+    # named, so nobody has to find them later. An edited tracked doc still stops the run.
+    STATUS=$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null || true)
+    DIRTY=$(printf '%s\n' "$STATUS" | grep -v '^?? docs/' || true)
+    STRAY_DOCS=$(printf '%s\n' "$STATUS" | grep '^?? docs/' || true)
+    if [ -n "$STRAY_DOCS" ]; then
+        echo "rebuild_services_from_git_diff.sh: untracked docs file(s) in this checkout, not a reason to stop. Commit, move or remove them:" >&2
+        printf '%s\n' "$STRAY_DOCS" | head -n 10 | sed 's/^/  /' >&2
+    fi
     if [ -n "$DIRTY" ]; then
         STOPPED=$(printf '%s\n' $SERVICES | paste -sd' ' -)
         STOPPED_MIGRATIONS=""

@@ -209,6 +209,7 @@ def _run(
             g("push", "-q", "origin", "main", cwd=other)
 
     if stray_file:
+        (fake_root / stray_file).parent.mkdir(parents=True, exist_ok=True)
         (fake_root / stray_file).write_text("")
     env = os.environ.copy()
     env.pop("ORION_DEPLOY_PINNED_HEAD", None)
@@ -1459,6 +1460,16 @@ def test_a_stray_file_stops_the_run_once_before_the_first_service(tmp_path: Path
                          "finish=scripts/rebuild_services_from_git_diff.sh")
     # Nothing is recorded as deployed, so the next run plans these commits again.
     assert not (tmp_path / "post_pull_deployed_head").exists()
+
+
+def test_an_untracked_docs_file_is_named_but_does_not_stop_the_run(tmp_path: Path) -> None:
+    """2026-12-24: one stub evidence file stopped 38 services and 6 migrations."""
+    stray = "docs/superpowers/evidence/stub.json"
+    completed, calls = _run(tmp_path, plan="orion-a,build;orion-b,build", init_git=True, stray_file=stray)
+    assert completed.returncode == 0, completed.stderr
+    assert [c.split()[0] for c in calls] == ["orion-a", "orion-b"]
+    assert "untracked docs file(s)" in completed.stderr and "?? docs/" in completed.stderr
+    assert not any("REFUSED" in line for line in _log_lines(tmp_path))
 
 
 def _undeployed_report(log: Path) -> list[str]:

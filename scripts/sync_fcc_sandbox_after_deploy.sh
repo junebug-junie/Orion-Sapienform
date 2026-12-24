@@ -84,7 +84,7 @@ fi
 if [ "$(git -C "$REPO_ROOT" branch --show-current 2>/dev/null)" != "main" ]; then
     verdict "skipped reason=not_on_main"
 fi
-if [ -n "$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null)" ]; then
+if [ -n "$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null | grep -v '^?? docs/')" ]; then
     verdict "skipped reason=dirty_checkout"
 fi
 deploy_head=$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)

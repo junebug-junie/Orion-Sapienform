@@ -143,6 +143,14 @@ def test_dirty_checkout_skips(tmp_path: Path) -> None:
     assert execs == []
 
 
+def test_an_untracked_docs_file_does_not_skip(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    (repo / "docs").mkdir(exist_ok=True)
+    (repo / "docs" / "stub.json").write_text("{}")
+    _, execs = _run(tmp_path, repo)
+    assert len(execs) == 1
+
+
 def test_main_ahead_of_origin_skips(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     (repo / "ahead.txt").write_text("x")

@@ -353,6 +353,27 @@ def test_wrapper_refuses_live_deploy_from_dirty_main(tmp_path):
     assert not marker.exists()
 
 
+def test_wrapper_deploys_past_an_untracked_docs_file_only(tmp_path):
+    """2026-12-24: one stub evidence file refused 38 services. A changed tracked doc, or a stray file elsewhere, still refuses."""
+    primary, _, _, env = _wrapper_repo(tmp_path, 0)
+    (primary / "docs").mkdir()
+    (primary / "docs" / "kept.md").write_text("tracked\n")
+    _git(primary, "add", "-A")
+    _git(primary, "commit", "-qm", "doc")
+    _git(primary, "push", "-q", "origin", "main")
+    (primary / "docs" / "stub.json").write_text("{}\n")
+    p = _run(primary, env, "up", "-d")
+    assert p.returncode == 0 and "fake-docker" in p.stdout, p.stderr
+    (primary / "docs" / "kept.md").write_text("edited\n")
+    p = _run(primary, env, "up", "-d")
+    assert p.returncode == 1 and "dirty main" in p.stderr and "fake-docker" not in p.stdout
+    _git(primary, "checkout", "--", "docs/kept.md")
+    (primary / "services" / "docs").mkdir()
+    (primary / "services" / "docs" / "stub.json").write_text("{}\n")
+    p = _run(primary, env, "up", "-d")
+    assert p.returncode == 1 and "dirty main" in p.stderr
+
+
 def test_wrapper_refuses_live_deploy_from_non_main_primary_branch(tmp_path):
     primary, _, marker, env = _wrapper_repo(tmp_path, 0)
     _git(primary, "branch", "-m", "feature")

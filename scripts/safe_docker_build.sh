@@ -142,7 +142,10 @@ if [ "$IS_DEPLOY" = "1" ]; then
         exit 1
     fi
 
-    _DIRTY=$(git status --porcelain 2>/dev/null || true)
+    # A new, untracked file under docs/ reaches no container through a deploy: the planner skips docs/ too, and
+    # images copy only named, tracked docs. One such file refused 38 services on 2026-12-24. Same rule in
+    # rebuild_services_from_git_diff.sh, apply_post_pull_migrations.py and sync_fcc_sandbox_after_deploy.sh.
+    _DIRTY=$(git status --porcelain 2>/dev/null | grep -v '^?? docs/' || true)
     if [ -n "$_DIRTY" ]; then
         refused "dirty_main files=$(printf '%s\n' "$_DIRTY" | head -n 10 | cut -c4- | paste -sd, -)"
         echo "safe_docker_build.sh: REFUSING live deployment from dirty main." >&2

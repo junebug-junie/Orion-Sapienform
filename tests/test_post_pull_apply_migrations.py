@@ -469,6 +469,15 @@ def test_only_the_clean_synchronized_main_checkout_writes(world, spoil, fragment
     assert world.run([a], dry_run=True) == 0
 
 
+def test_an_untracked_docs_file_does_not_hold_migrations(world):
+    """2026-12-24: one stub evidence file held 6 migrations and 38 services."""
+    a = world.add("manual_migration_a.sql", HDR + "CREATE TABLE ta (id int);")
+    (world.repo / "docs").mkdir(exist_ok=True)
+    (world.repo / "docs" / "stub.json").write_text("{}")
+    assert world.run([a]) == 0, world.lines
+    assert len(world.called()) == 1
+
+
 def _origin_moves_ahead(w, tmp_path):
     other = tmp_path / "other"
     subprocess.run(["git", "clone", "-q", "-b", "main", str(tmp_path / "origin.git"), str(other)], check=True,

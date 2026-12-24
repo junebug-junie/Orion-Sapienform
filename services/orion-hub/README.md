@@ -5195,8 +5195,9 @@ The Vision panel's camera dropdown has polled "live" views: **Carbon (live)** an
 `GET /api/vision/camera-switch` asks the laptop how its camera stands. `POST` with `{"action": "off"|"on"}` switches it, from
 Hub's own page only. The laptop is asked over the bus, and "off" is shown only after it let the camera go. Then Hub stores
 one `temporal_self_event` row of kind `camera_switch`: the note to Orion. It starts no chat turn. The chat brief's camera
-line reads the same row (`orion/situational/camera_eyes.py`). A second "off" adds no second note. If the note cannot be
-saved, the card says so and the button saves it again. Tests: `tests/test_camera_switch_routes.py`,
+line reads the same row (`orion/situational/camera_eyes.py`). A second "off" adds no second note. If the
+laptop's answer was lost, or the note could not be saved, the card says so, and Hub finishes the note on the next state read
+(once a minute while the page is open). A request older than 12 s is refused by the laptop. Tests: `tests/test_camera_switch_routes.py`,
 `static/js/camera-switch.test.js`, `tests/test_camera_switch_browser_smoke.py`.
 
 ## Chores

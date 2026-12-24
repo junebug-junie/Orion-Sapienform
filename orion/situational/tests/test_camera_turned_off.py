@@ -31,8 +31,8 @@ M = timedelta(minutes=1)
 
 
 @pytest.mark.parametrize("notes, last_frame, says", [
-    ([("off", 30 * M)], 30 * M, "off, Juniper turned it off at 14:00"),
-    ([("off", M / 2)], M / 2, "off, Juniper turned it off at 14:29"),  # its last frames are still fresh
+    ([("off", 30 * M)], 30 * M, "Juniper turned it off at 14:00, no frames since"),
+    ([("off", M / 2)], M / 2, "Juniper turned it off at 14:29"),  # its last frames are still fresh
     ([("off", 30 * M)], 29.5 * M, "turned it off at 14:00"),  # a frame that was already on its way
     ([("off", 24 * 60 * M)], 24 * 60 * M, "turned it off at 2026-12-22 14:30"),
     ([("off", 60 * M), ("on", 30 * M)], 20 * M, "no frames arriving"),

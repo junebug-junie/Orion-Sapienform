@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import stat
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
@@ -15,10 +16,11 @@ from orion.schemas.registry import resolve
 from orion.vision import camera_switch
 
 
-def _ask(action: str, stream: str = "carbon") -> BaseEnvelope:
+def _ask(action: str, stream: str = "carbon", late: float = 12) -> BaseEnvelope:
     return BaseEnvelope(
         kind=camera_switch.REQUEST_KIND, source=ServiceRef(name="orion-hub"), reply_to="orion:retina:camera_switch:reply:t",
-        payload={"target_stream_id": stream, "action": action},
+        payload={"target_stream_id": stream, "action": action,
+                 "expires_at": (datetime.now(timezone.utc) + timedelta(seconds=late)).isoformat()},
     )
 
 
@@ -69,6 +71,44 @@ def test_off_during_a_recording_is_not_confirmed_but_still_lands(tmp_path, monke
         assert svc.source.open is False
 
     asyncio.run(go())
+
+
+def test_paused_does_not_outlive_the_pause(tmp_path, monkeypatch):
+    """Off, on, then off again while the camera opens: the old "paused" is not proof that it is closed."""
+    svc = _service(tmp_path, monkeypatch, BRIGHT)
+    monkeypatch.setattr(retina_main, "SWITCH_LOCK_WAIT_SEC", 0.05)
+    seen = []
+    read = svc.source.read
+
+    async def slow_open():
+        (tmp_path / "paused").touch()
+        seen.append(await svc.switch_camera("status"))
+        return await read()
+
+    async def go():
+        await svc.switch_camera("off")
+        on = await svc.switch_camera("on")
+        assert on.was_paused is True
+        svc.source.read = slow_open
+        await svc.capture_once()
+        (tmp_path / "paused").unlink()
+        svc.metrics.eye_state = "paused"
+        async with svc.pause_device():  # a clip starts
+            seen.append(await svc.switch_camera("off"))
+
+    asyncio.run(go())
+    assert [(r.paused, r.eye_state) for r in seen] == [(True, "no_frame"), (True, "no_frame")]
+
+
+def test_a_request_that_arrives_late_does_nothing(tmp_path, monkeypatch):
+    svc = _service(tmp_path, monkeypatch, BRIGHT)
+    sent = _record_replies(svc)
+    asyncio.run(svc.switch_camera("off"))
+    asyncio.run(svc._handle_switch_request(_ask("on", late=-1)))
+    ((_, env),) = sent
+    payload = env.payload if isinstance(env.payload, dict) else env.payload.model_dump()
+    assert (payload["ok"], payload["error_code"]) == (False, "expired")
+    assert (tmp_path / "paused").exists()
 
 
 def test_a_folder_that_cannot_be_written_is_a_failure_not_an_off(tmp_path, monkeypatch):

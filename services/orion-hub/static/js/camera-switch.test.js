@@ -17,9 +17,7 @@ test('a closed shutter is still on', () => {
   assert.equal(describe({state: 'on', eye_state: 'covered'}).text, 'Laptop camera: on, but its shutter is closed.');
 });
 
-test('a note that did not save is said, and the button repeats the same action', () => {
-  for (const state of ['off', 'on']) {
-    const d = describe({state, note: 'failed', error: 'not saved'});
-    assert.deepEqual([d.action, d.button, d.text, d.warn], [state, 'Save the note again', 'not saved', true]);
-  }
+test('a note that did not save is said, and the button still follows the camera', () => {
+  const d = describe({state: 'off', note: 'failed', error: 'not saved'});
+  assert.deepEqual([d.action, d.text, d.warn], ['on', 'not saved', true]);
 });

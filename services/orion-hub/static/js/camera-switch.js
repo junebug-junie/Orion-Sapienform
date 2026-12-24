@@ -9,9 +9,8 @@
   // The status line, and what the one button does next.
   function describe(view) {
     const {state, note, error} = view || {};
-    const retry = note === 'failed';
-    const action = state === 'off' ? (retry ? 'off' : 'on') : (retry && state === 'on' ? 'on' : 'off');
-    const button = retry ? 'Save the note again' : action === 'on' ? 'Turn laptop camera on' : 'Turn laptop camera off';
+    const action = state === 'off' ? 'on' : 'off';
+    const button = `Turn laptop camera ${action}`;
     let text = {
       off: 'Laptop camera: off.',
       on: `Laptop camera: on${EYES[view && view.eye_state] || ''}.`,
@@ -48,12 +47,6 @@
         if (res.ok) next = await res.json();
       } catch (_) { /* unknown */ }
       if (busy || mine !== seq) return;
-      // Her "off" was still closing when Hub gave up waiting. It is off now, and Orion has no note yet.
-      if (view && view.state === 'closing' && view.error && next.state === 'off') {
-        next = {...next, note: 'failed', error: 'The camera is off now. The note to Orion is not saved yet.'};
-      }
-      // Same state as the click left: keep its sentence (a failed note must stay on screen).
-      if (view && view.state === next.state && (view.note || view.error)) return;
       view = next;
       draw();
     }

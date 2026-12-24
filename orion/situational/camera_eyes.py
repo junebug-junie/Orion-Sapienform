@@ -419,7 +419,7 @@ def eye_phrase(sense: CameraSenseV1) -> str:
             f"last time {age_phrase(sense.last_frame_age_seconds)}"
         )
     if sense.turned_off_at:
-        return f"{head}: off, Juniper turned it off at {sense.turned_off_at}"
+        return f"{head}: Juniper turned it off at {sense.turned_off_at}, no frames since"
     if sense.status == "no_frames" or sense.last_frame_age_seconds is None:
         return f"{head}: no frames yet"
     if sense.status == "not_seeing":

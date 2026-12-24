@@ -4,6 +4,7 @@ import asyncio
 import os
 import time
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Optional
 
 from fastapi import FastAPI, Request
@@ -490,7 +491,11 @@ class RetinaService:
             logger.warning(f"[RETINA] camera switch for {req.target_stream_id!r}, this is {s.RETINA_STREAM_ID!r}: ignored")
             return
         try:
-            result = await self.switch_camera(req.action)
+            if req.action != "status" and datetime.now(timezone.utc) > req.expires_at:
+                logger.warning(f"[RETINA] camera switch {req.action} arrived too late: ignored")
+                result = self._switch_result(ok=False, error="the request arrived too late", error_code="expired")
+            else:
+                result = await self.switch_camera(req.action)
         except Exception as exc:  # noqa: BLE001 -- always answer; silence reads as "the laptop is away"
             logger.error(f"[RETINA] camera switch {req.action} failed: {type(exc).__name__}: {exc}")
             result = self._switch_result(ok=False, error=f"{type(exc).__name__}: {exc}", error_code="unexpected_error")
@@ -501,37 +506,38 @@ class RetinaService:
         )
         await self.bus.publish(envelope.reply_to or f"{camera_switch.REPLY_PREFIX}:{envelope.correlation_id}", reply)
 
-    def _switch_result(self, *, ok: bool, error: str | None = None,
+    def _switch_result(self, *, ok: bool, was_paused: bool | None = None, error: str | None = None,
                        error_code: str | None = None) -> RetinaCameraSwitchResultPayload:
         return RetinaCameraSwitchResultPayload(
             ok=ok, stream_id=self.settings.RETINA_STREAM_ID, paused=self._paused(),
-            eye_state=self.metrics.eye_state, error=error, error_code=error_code,
+            was_paused=was_paused, eye_state=self.metrics.eye_state, error=error, error_code=error_code,
         )
 
     async def switch_camera(self, action: str) -> RetinaCameraSwitchResultPayload:
         """Off answers ok only once the device is released, not when the file is written."""
         if action == "status":
             return self._switch_result(ok=True)
+        was = self._paused()
         try:
             set_paused(self.settings.RETINA_PAUSE_FILE, action == "off")
         except OSError as exc:
             logger.error(f"[RETINA] camera switch file not writable: {exc}")
-            return self._switch_result(ok=False, error=str(exc), error_code="switch_not_writable")
+            return self._switch_result(ok=False, was_paused=was, error=str(exc), error_code="switch_not_writable")
         logger.info(f"[RETINA] camera switched {action} from Hub")
         if action == "on":
-            return self._switch_result(ok=True)  # the next capture tick opens it
+            return self._switch_result(ok=True, was_paused=was)  # the next capture tick opens it
         try:
             await asyncio.wait_for(self._device_lock.acquire(), timeout=SWITCH_LOCK_WAIT_SEC)
         except asyncio.TimeoutError:
-            return self._switch_result(ok=False, error="a recording still holds the camera; it closes when that ends",
-                                       error_code="not_confirmed")
+            return self._switch_result(ok=False, was_paused=was, error_code="not_confirmed",
+                                       error="a recording still holds the camera; it closes when that ends")
         try:
             await self.source.stop()
             self.metrics.eye_brightness = None
             self._set_eye_state(PAUSED)
         finally:
             self._device_lock.release()
-        return self._switch_result(ok=True)
+        return self._switch_result(ok=True, was_paused=was)
 
     @asynccontextmanager
     async def pause_device(self):
@@ -546,6 +552,7 @@ class RetinaService:
         async with self._device_lock:
             if self._paused():
                 raise ClipCaptureError("the camera is paused on this machine")
+            self._leave_paused()
             await self.source.stop()
             try:
                 yield
@@ -669,6 +676,12 @@ class RetinaService:
             self.metrics.eye_state = state
             self._eye_state_changes += 1
 
+    def _leave_paused(self) -> None:
+        """Called just before the camera can open: "paused" is read as proof that it is closed (Hub's button and
+        scripts/laptop_camera_switch.sh), so it must not outlive the pause."""
+        if self.metrics.eye_state == PAUSED:
+            self._set_eye_state(NO_FRAME)
+
     def _note_brightness(self, level: float, *, covered: bool) -> None:
         """One log line every 10 minutes: the dimmest picture that was sent, how many were
         held back as black and how bright those were, and how often the eye changed state.
@@ -700,6 +713,7 @@ class RetinaService:
             self._set_eye_state(PAUSED)
             self.metrics.last_error = None
             return False
+        self._leave_paused()
         result = await self.source.read()
         if getattr(self.source, "needs_process_restart", False) is True:
             # RTSP readers wedged in FFmpeg and the session cap stops us opening

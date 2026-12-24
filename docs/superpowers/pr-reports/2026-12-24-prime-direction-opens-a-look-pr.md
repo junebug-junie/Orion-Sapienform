@@ -148,7 +148,7 @@ Also found while checking question 1: Prime set the thread aside 54 minutes afte
 
 ## Orion's review, round 2
 
-Fixed in the commit after `ed65b61bc1`:
+Fixed in `30f11d9651`:
 
 1. **Who can set a thread aside.** Only Prime and Juniper. The schema allows no other author (`by: Literal["prime", "juniper"]`), and live all 17 stored directions are Prime's. So every set-aside that can exist is covered. No change.
 2. **"The path ran and all was open" against "the path did not run".** `agenda.directions_named` is new: how many answers the last pass looked at. 0 means nothing to do. Above 0, each one is in `directions_no_look`, in `directions_met`, has its look out, or opens its look on a coming pass.

@@ -15,7 +15,7 @@ rows, then ask Juniper about 4 visits a day. That takes months, and the walkway 
 So, in one push:
 
 1. **Keep the pixels.** Outdoors we find a person at full size, look for a face, and save a 160-pixel copy. Then the good picture is
-   gone. From now on every outdoor person crop is also kept at its own size. **(built here)**
+   gone. From now on every picture of a passing person outdoors is also kept at its own size. **(built here)**
 2. **Get more and larger faces outdoors.** More pictures per pass, and the head enlarged before the face finder looks.
 3. **Use the labels we have.** Read every saved labelled face with AdaFace, so the albums exist today and not in 14 days.
 4. **One belief per visit,** for every camera and every labelled person.
@@ -50,9 +50,15 @@ cannot be rescued. Only pictures taken from now on can.
 are, 2 times and 3 times enlarged. RESULT PENDING: the run had not finished when this page was written. The next build may turn
 enlarging on only if it finds more faces and names more of them right, with no more wrong names.
 
-**May saved copies and live faces share one album?** PENDING. The laptop now has live AdaFace vectors and saved copies of the same
-faces (303 pairs on 2026-12-24), so `export.py --live` and `embed.py` can measure how far apart they are. If the pairs are close, saved
-labelled faces may join the live album under one bar. If not, the two recipes keep separate bars. Until then nothing mixes them.
+**May saved copies and live faces share one album? Yes, for faces of 60 pixels or more.** The laptop had 303 faces with both a live
+AdaFace vector and a saved copy (2026-12-24, one evening).
+
+- The two vectors of one face are nearly the same: half the pairs are above 0.98 cosine, 95% above 0.968.
+- Compared with the 16 labelled people, both named the same nearest person in 303 of 303.
+- The quality length is the same too (median ratio 1.005).
+- **Not shown for small faces.** Only 3 of the 303 were under 60 pixels, and those pairs were at 0.78 to 0.92. Outdoor faces are mostly
+  that small. So a saved outdoor face under 60 pixels stays out of the shared album until it is measured outdoors.
+- Nearly every picture is of one person at one camera. This says the two recipes agree, and nothing about telling people apart.
 
 ## Current architecture
 
@@ -67,12 +73,18 @@ As in the method page, plus:
 
 ## Built in this pull request
 
-1. **Full-size outdoor crops.** Every person crop at the doorbell and the walkway is saved at its own size beside its small copy, as
-   `<thumb dir>/full/<same name>.jpg`. The 10-second limit no longer applies to them: a pass lasts seconds. No new column or message
-   field: the small picture's reference leads to the big one. Deleting or pruning the small one removes both.
-2. **A clear lead before a face may silence the question.** The words stay. The question "is that you?" goes away only when Juniper's
-   face leads the next person by 0.05 or more. In a replay of the 12 laptop visits, 306 of the 507 minutes that reached the full bar
-   had that lead. The other 201 may now ask, at most once every 20 minutes.
+1. **Full-size outdoor crops.** At the doorbell and the walkway, every picture of a person who is new or has moved is saved at its own
+   size beside its small copy, as `<thumb dir>/full/<same name>.jpg`. The 10-second limit does not hold those back, and neither does the
+   "baseline" tier, because the first look at somebody is always a baseline one. No new column or message field: the small picture's
+   reference leads to the big one. Deleting or pruning the small one removes both.
+   - **Somebody who stays put** (box overlap 0.8 or more) gets one picture per 10 seconds, as before, and full size only for the first 5
+     minutes. A Halloween skeleton once read as a person all night. Without this rule it would have filled the disk.
+   - **A cap:** 5,000 full-size pictures per camera and day, with one warning in the log.
+2. **A clear lead before a face may silence the question.** The words stay. A face takes away the question "is that you?" only when
+   Juniper's face leads the next person by 0.05 or more, and leads in the newest 2 to 5 minutes too. A name Juniper gave, an album match
+   and the live face check work as before. In a replay of the 12 laptop visits, 306 of the 507 minutes that reached the full bar had the
+   0.05 lead (the newest-minutes part was added later and is not in that count). The rest may now ask, at most once every 20 minutes.
+   When Orion does ask, the text says the face fits Juniper but does not settle it, so it no longer denies the Room line.
 3. **The trial script** for enlarging small faces.
 
 ## The next pull requests
@@ -99,7 +111,7 @@ Orion as "At 9:12 I took this for X. Juniper says it was not" (issue #5788). The
 
 ## Missing questions
 
-- Does enlarging help, and may saved and live faces share an album? Both are measured before A is built.
+- Do a live and a saved vector of a face under 60 pixels agree? The doorbell and the full-size files give the pairs.
 - How many of the room camera's near-ties go away with AdaFace? It named more people right in the trial, but no room visit with two
   known people has been scored with it. The night above is the first test.
 
@@ -121,7 +133,10 @@ Nothing here. Cameras seeing people is always-on perception. When Orion asks som
 
 Full-size pictures of people passing the house, visitors and children too, stay on athena beside the small ones, under the same
 rules: kept until Juniper deletes them, or for `VISION_CROP_THUMB_RETENTION_DAYS`. No zone that forbids pictures gets one. The Hub does
-not serve them. At today's traffic that is about 40 pictures a day per camera.
+not serve them. In the last 14 days that would have been about 40 pictures a day per camera. A busy day is more, up to the cap.
+
+One gap, as with the small pictures today: if the message about a picture is lost, its files stay and no row leads to them, so the
+Hub cannot delete them.
 
 ## Non-goals
 

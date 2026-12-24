@@ -487,8 +487,9 @@ L2-normalized inline `embedding`; the detect artifact also carries
   `VISION_FACE_FRAMES_RETENTION_DAYS=0` keeps face frames forever the same way. orion-hub mounts the directory read-only and serves one
   thumbnail by hash at `/api/vision/crop-thumbs/<sha256>`. Empty dir disables.
 - **Full-size person crops (2026-12-24):** for the cameras in `VISION_FULL_CROP_STREAMS` (doorbell, walkway) every
-  person crop is also saved at its own size as `<thumb dir>/full/<thumbnail hash>.jpg`, past the one-per-10-seconds
-  slot. A face in a 160 px body copy is too small to read again. No database column names the file: the thumbnail's
+  picture of a person who is new or has moved is kept, small and at its own size as `<thumb dir>/full/<thumbnail hash>.jpg`,
+  past the one-per-10-seconds slot and on both tiers. Somebody who stays put (box overlap 0.8 or more) gets one per slot,
+  and full size for the first 5 minutes. At most 5,000 full-size ones per camera and day, with one warning in the log. A face in a 160 px body copy is too small to read again. No database column names the file: the thumbnail's
   reference leads to it, and deleting or pruning the thumbnail removes both. `crop_embeddings.full_crops` counts them.
   Test: `tests/test_full_crops.py`.
 - **Deleting pictures (issue #5753):** this service writes the thumbnails and the

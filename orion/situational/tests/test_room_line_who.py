@@ -86,8 +86,11 @@ def test_a_held_face_is_said_but_does_not_silence_an_unmatched_face_now(room):
 
 def test_a_near_tie_is_said_but_never_silences_the_question(room):
     for uncertain, reason in ((True, "unmatched_face"), (False, "identity_unread")):
-        line, _, asked = room(visits=visit(near_tie=True), uncertain=uncertain)
+        line, text, asked = room(visits=visit(near_tie=True), uncertain=uncertain)
         assert "In view now: Juniper (from the face)." in line and asked == [reason]
+        assert "does not settle who is there" in text            # and never "no confirmed identity read" beside that line
+        assert "you have no confirmed" not in text and "not a name match" not in text
+    assert "not a name match" in room(visits=visit("Juniper (probably)", "prior"))[1]
 
 
 def test_after_they_left_nobody_is_said_to_be_the_one_who_left(room):

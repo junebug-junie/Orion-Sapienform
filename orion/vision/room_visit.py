@@ -31,7 +31,7 @@ FRESH = timedelta(minutes=5)
 # change places without the camera ever seeing an empty chair.
 LOOK = timedelta(minutes=10)
 # "(from the face)" may be said on any lead over the next person. To take away Orion's question "is that you?" the lead
-# must be this clear: on 2026-12-24 the first live chat turns went quiet on leads of 0.005 to 0.048, on a night when
+# must be this clear, and the newest minutes must lead too (the longer average can keep her name on a chair she left): on 2026-12-24 the first live chat turns went quiet on leads of 0.005 to 0.048, on a night when
 # somebody else Juniper had labelled was in the room too.
 CLEAR_LEAD = 0.05
 # Before the words on an open day arc: they are about now, the arc's times are about the whole stretch.
@@ -123,8 +123,8 @@ def face_reading(face: Any) -> str:
 
 
 def _clear(face: Any) -> bool:
-    lead = face.get("lead") if isinstance(face, Mapping) else None
-    return isinstance(lead, (int, float)) and lead >= CLEAR_LEAD
+    lead, newest = (face.get("lead"), face.get("newest_lead")) if isinstance(face, Mapping) else (None, None)
+    return isinstance(lead, (int, float)) and lead >= CLEAR_LEAD and isinstance(newest, (int, float)) and newest > 0
 
 
 def current_visits(rows: Iterable[Mapping[str, Any]], now: datetime) -> dict[str, RoomVisit]:

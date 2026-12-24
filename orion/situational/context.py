@@ -1712,7 +1712,8 @@ async def _resolve_presence_and_identity_ask(
     * the read itself failed          -> no ask at all
     * fresh row, identity confirmed   -> stay silent, this is Juniper
     * the visit's faces fit Juniper's labelled pictures (or an album match, or a name Juniper gave)
-      -> stay silent: the brief already says "Juniper (from the face)". "(probably)" does not count, nor does a face that leads the next person by under room_visit.CLEAR_LEAD,
+      -> stay silent: the brief already says "Juniper (from the face)". "(probably)" does not count, nor
+      does a face that barely leads the next person (room_visit.CLEAR_LEAD),
       and only the visit's own faces outweigh a live "this face is unmatched"
     * fresh row, identity_uncertain   -> `"unmatched_face"`
     * fresh row, someone present      -> `"identity_unread"`
@@ -2737,7 +2738,16 @@ def _build_prompt_fragment(brief: SituationBriefV1, max_chars: int) -> Situation
         # what it is being asked to act on is how a warm clarifying question
         # turns into a confabulated one.
         ask = brief.perception.presence_identity_ask
-        if ask == "unmatched_face":
+        if ask != "no_visual_confirmation" and brief.diagnostics.provider_status.get("perception_who") == "face":
+            # The Room line says "Juniper (from the face)". The two texts below would deny that same line.
+            ask_caution = (
+                "The face in view fits Juniper's pictures, but it does not settle who is there: somebody else you know "
+                "may fit nearly as well, the look may be a few minutes old, or more than one person is there. If it "
+                "feels natural in this turn, ask ONE brief, warm clarifying question -- e.g. \"I think that's you, "
+                "Juniper -- is it?\" This has not been asked recently, so it is safe to ask now; do not repeat it "
+                "again this conversation once asked."
+            )
+        elif ask == "unmatched_face":
             ask_caution = (
                 "You don't recognize the person currently in view with confidence "
                 "(a camera identity check came back unsure, not a name match). If it "

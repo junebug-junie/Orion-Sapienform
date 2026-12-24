@@ -10,6 +10,8 @@ ways: as it is, enlarged 2 times and enlarged 3 times (Lanczos). Printed per siz
 * right:    of ALL pictures (a face not found counts as not right), the best match in the album is the true person.
             The album is every picture of every person at its saved size, without that person's same day
 * named:    right AND above a bar that lets 5% of wrong people through (bar set on that size and way)
+* wrong:    a wrong person is the best match AND above that bar
+* at_fixed_bar: named and wrong at ONE bar for every row, the one set at the saved size
 
 Shrinking a sharp picture is kinder than a far-away camera: no motion blur, no video compression. Read the result as
 "can enlarging help at all", never as a rate for the walkway. Prints counts, never names. Runs in the orion-vision-host
@@ -31,12 +33,11 @@ WAYS = (1, 2, 3)
 TOP = 3
 
 
-def score(emb: np.ndarray, gallery: np.ndarray, who: np.ndarray, day: np.ndarray, usable: np.ndarray) -> dict:
+def score(emb: np.ndarray, gallery: np.ndarray, who: np.ndarray, day: np.ndarray, usable: np.ndarray, fixed_bar=None) -> dict:
     """Best match per picture against everybody's other days. ``emb`` rows are NaN where no face was found."""
     people = sorted(set(who.tolist()))
-    right = found = 0
-    true_scores, wrong_scores = [], []
-    asked = 0
+    asked = found = 0
+    seen = []                                            # (score of the true person, best score of a wrong one)
     for i in range(len(emb)):
         per = {}
         for p in people:
@@ -50,14 +51,14 @@ def score(emb: np.ndarray, gallery: np.ndarray, who: np.ndarray, day: np.ndarray
             continue
         found += 1
         s = {p: float(np.sort(gallery[k] @ emb[i])[-TOP:].mean()) for p, k in per.items()}
-        best_wrong = max(v for p, v in s.items() if p != who[i])
-        wrong_scores.append(best_wrong)
-        ok = s[who[i]] > best_wrong
-        right += ok
-        if ok:
-            true_scores.append(s[who[i]])
-    bar = float(np.quantile(wrong_scores, 0.95)) if wrong_scores else 1.0
-    return {"asked": asked, "found": found, "right": right, "named": int(sum(t > bar for t in true_scores)), "bar": round(bar, 3)}
+        seen.append((s[who[i]], max(v for p, v in s.items() if p != who[i])))
+    bar = float(np.quantile([w for _, w in seen], 0.95)) if seen else 1.0
+
+    def at(b: float) -> dict:
+        return {"named": sum(t > w and t > b for t, w in seen), "wrong": sum(w >= t and w > b for t, w in seen)}
+
+    return {"asked": asked, "found": found, "right": sum(t > w for t, w in seen), **at(bar), "bar": round(bar, 3),
+            **({"at_fixed_bar": at(fixed_bar)} if fixed_bar is not None else {})}
 
 
 def main() -> int:
@@ -93,7 +94,7 @@ def main() -> int:
                 hit = model.embed_faces([s if way == 1 else s.resize((s.width * way, s.height * way), Image.LANCZOS)])[0]
                 if hit is not None:
                     emb[i] = hit.vector
-            row = {"face_px": px, "enlarged": way, **score(emb, gallery, who, day, usable)}
+            row = {"face_px": px, "enlarged": way, **score(emb, gallery, who, day, usable, out["full_size"]["bar"])}
             out["small"].append(row)
             print(row, flush=True)
     if len(args) == 3:

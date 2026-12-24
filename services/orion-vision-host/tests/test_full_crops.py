@@ -5,24 +5,26 @@ from __future__ import annotations
 import numpy as np
 from PIL import Image
 
-from app.crop_embeddings import ThumbRateLimiter, ThumbStore, attach_crop_embeddings
+from app import crop_embeddings as ce
+from app.crop_embeddings import ThumbRateLimiter, ThumbStore, Whereabouts, attach_crop_embeddings
 from app.picture_files import delete_thumbs
 from app.settings import Settings
 from orion.vision.zones import Zone
 
 ALL = [Zone(name="all", polygon=((0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)), embed=True)]
 ZONES = {"walkway": ALL, "cam0": ALL}
-BOX = [600.0, 100.0, 700.0, 500.0]
 
 
-def _run(store, stream="walkway", label="person", limiter=None, full_fn=None, shade=0, streams=("walkway",)):
-    obj = {"label": label, "score": 0.9, "box_xyxy": list(BOX)}
+def _run(store, stream="walkway", label="person", limiter=None, full_fn=None, shade=0, streams=("walkway",), tier=None,
+         left=600.0, where=None):
+    obj = {"label": label, "score": 0.9, "box_xyxy": [left, 100.0, left + 100.0, 500.0]}
     stats = attach_crop_embeddings(
         [obj], Image.new("RGB", (1000, 1000), (shade, 90, 160)),
-        request={"want_crop_embeddings": True, "stream_id": stream}, params={},
+        request={"want_crop_embeddings": True, "stream_id": stream, "dispatch_tier": tier}, params={},
         embed_fn=lambda crops: np.ones((len(crops), 4), dtype=np.float32), zones_by_stream=ZONES, model_id="m",
         embed_profile="embed_image", min_score=0.35, thumb_fn=store.put, thumb_limiter=limiter,
-        full_crop_fn=full_fn or store.put_full, full_crop_streams=streams)
+        full_crop_fn=full_fn or store.put_full, full_crop_streams=streams,
+        whereabouts=where)
     return obj, stats
 
 
@@ -45,6 +47,49 @@ def test_every_picture_of_a_passing_person_is_kept_but_not_of_a_parked_car(tmp_p
     assert [bool(_run(store, limiter=slot, shade=s)[0]["thumb_ref"]) for s in (0, 100, 200)] == [True] * 3
     assert len(_full(tmp_path)) == 3
     assert [bool(_run(store, label="dog", limiter=slot, shade=s)[0]["thumb_ref"]) for s in (0, 100)] == [True, False]
+    assert len(_full(tmp_path)) == 3
+
+
+def test_the_first_look_at_somebody_is_kept_and_it_is_always_a_baseline_one(tmp_path) -> None:
+    store = ThumbStore(tmp_path)
+    assert _run(store, tier="baseline", where=Whereabouts())[0]["thumb_ref"] and len(_full(tmp_path)) == 1
+    assert _run(store, tier="baseline", label="dog", shade=9)[0]["thumb_ref"] is None      # everything else as before
+    assert _run(store, tier="baseline", stream="cam0", shade=9)[0]["thumb_ref"] is None
+
+
+def test_a_figure_that_never_moves_does_not_fill_the_disk(tmp_path) -> None:
+    now = [0.0]
+    store, slot, where = ThumbStore(tmp_path), ThumbRateLimiter(10.0, clock=lambda: now[0]), Whereabouts(clock=lambda: now[0])
+    small = 0
+    for i in range(3600):                                       # two hours, a look every 2 seconds
+        now[0] = i * 2.0
+        small += bool(_run(store, limiter=slot, where=where, tier="triggered", shade=i % 250, left=600.0 + i % 3)[0]["thumb_ref"])
+    assert small <= 722 and len(_full(tmp_path)) <= 32          # the 10 s slot, and full size for five minutes only
+    now[0] += 2
+    before = len(_full(tmp_path))
+    _run(store, limiter=slot, where=where, tier="baseline", shade=251, left=300.0)          # somebody walks by it
+    assert len(_full(tmp_path)) == before + 1
+
+
+def test_a_person_walking_is_new_at_every_step_and_an_empty_spot_is_forgotten() -> None:
+    now = [0.0]
+    where = Whereabouts(clock=lambda: now[0])
+    assert [where.still_for("walkway", [x, 0, x + 100, 400]) for x in (0, 30, 60, 90)] == [0.0] * 4
+    now[0] = 5.0
+    assert where.still_for("walkway", [92, 0, 192, 400]) == 5.0 and where.still_for("doorbell", [92, 0, 192, 400]) == 0.0
+    now[0] += ce.SAME_SPOT_FORGET_SEC + 1
+    assert where.still_for("walkway", [92, 0, 192, 400]) == 0.0
+
+
+def test_a_camera_has_a_daily_share(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(ce, "FULL_CROPS_PER_DAY", 2)
+    now = [0.0]
+    store, where = ThumbStore(tmp_path), Whereabouts(clock=lambda: now[0])
+    for i in range(4):
+        assert _run(store, where=where, shade=i * 50, left=200.0 * i)[0]["thumb_ref"]        # the small copy goes on
+    assert len(_full(tmp_path)) == 2
+    now[0] = 86400.0
+    _run(store, where=where, shade=240, left=850.0)
     assert len(_full(tmp_path)) == 3
 
 

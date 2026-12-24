@@ -27,6 +27,7 @@ from .crop_embeddings import (
     VECTOR_KEYS,
     ThumbRateLimiter,
     ThumbStore,
+    Whereabouts,
     attach_crop_embeddings,
     crop_faces,
     load_zones_fail_closed,
@@ -85,6 +86,7 @@ _THUMB_LIMITER = ThumbRateLimiter(float(getattr(settings, "VISION_CROP_THUMB_MIN
 # Face thumbnails (the ask card's preferred picture) get their own budget, so
 # a face is not starved by the crop thumbnail of a parked car in the same frame.
 _FACE_THUMB_LIMITER = ThumbRateLimiter(float(getattr(settings, "VISION_CROP_THUMB_MIN_INTERVAL_SEC", 10.0)))
+_WHEREABOUTS = Whereabouts()
 
 
 def _thumb_store() -> ThumbStore | None:
@@ -1109,6 +1111,7 @@ class VisionRunner:
             adaface_model_id=ADAFACE_MODEL_ID,
             full_crop_fn=thumb_store.put_full if thumb_store is not None else None,
             full_crop_streams=settings.full_crop_streams,
+            whereabouts=_WHEREABOUTS,
         )
 
     def _crop_face_fn(self, p: ProfileDef, device: str):

@@ -1,7 +1,8 @@
 # Workflow: the office reach-out (services/orion-hub/scripts/office_reach_out.py) against a real
 # Postgres: the "already told" claim column survives a Hub restart, and a refused delivery releases it.
 # Also the tray's picture lookup (scripts/chat_pictures.py), which is SQL over chat_history_log, and the
-# daydream_pictures tool's search (orion/introspect/daydream_pictures.py), which is SQL over reverie_visual_chain.
+# daydream_pictures tool's search (orion/introspect/daydream_pictures.py), which is SQL over
+# reverie_visual_chain, dreams, orion_paint_notice and chat_history_log.
 # And the lost-mark alarm (scripts/outreach_mark_alarm.py), a join over the send record and chat_history_log.
 # The hub full-suite job has no database, so these tests skip there; here they must not skip.
 
@@ -19,6 +20,7 @@ on:
       - "orion/introspect/daydream_pictures.py"
       - "services/orion-hub/tests/test_daydream_pictures_pg.py"
       - "services/orion-sql-db/manual_migration_reverie_visual_chain.sql"
+      - "services/orion-sql-db/manual_migration_orion_paint_notice_v1.sql"
       - "services/orion-hub/scripts/outreach_mark_alarm.py"
       - "services/orion-hub/tests/test_outreach_mark_alarm_pg.py"
       - "services/orion-sql-db/manual_migration_vision_office_session*.sql"
@@ -36,6 +38,7 @@ on:
       - "orion/introspect/daydream_pictures.py"
       - "services/orion-hub/tests/test_daydream_pictures_pg.py"
       - "services/orion-sql-db/manual_migration_reverie_visual_chain.sql"
+      - "services/orion-sql-db/manual_migration_orion_paint_notice_v1.sql"
       - "services/orion-hub/scripts/outreach_mark_alarm.py"
       - "services/orion-hub/tests/test_outreach_mark_alarm_pg.py"
       - "services/orion-sql-db/manual_migration_vision_office_session*.sql"

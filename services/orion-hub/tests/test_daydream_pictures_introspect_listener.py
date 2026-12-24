@@ -8,6 +8,7 @@ is tested on a real Postgres in test_daydream_pictures_pg.py.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import struct
@@ -24,6 +25,7 @@ from uuid import uuid4
 import pytest
 
 import orion.hub.turn_orchestrator as turn_orchestrator
+import scripts.chat_attachments as chat_attachments
 import scripts.daydream_pictures_introspect_listener as dl
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.codec import OrionCodec
@@ -106,19 +108,22 @@ def house(tmp_path, monkeypatch):
     store = tmp_path / "store"
     sandbox = tmp_path / "sandbox"
     monkeypatch.setenv("HARNESS_ATTACHMENT_SANDBOX_ROOT", str(sandbox))
+    sandbox.mkdir()
+    monkeypatch.setattr(chat_attachments.settings, "HUB_CHAT_ATTACHMENT_DIR", str(tmp_path / "kept"))
     monkeypatch.delenv("HUB_ATTACHMENT_STAGING_DIR", raising=False)
     monkeypatch.setenv("HARNESS_FCC_MCP_ENABLED", "true")
     monkeypatch.setenv("HARNESS_FCC_INTROSPECT_ENABLED", "true")
     pictures = [_png(i) for i in range(5)]
     shas = [store_visual_artifact(p, base_dir=store).sha256 for p in pictures]
-    rows = [{"sha": s, "caption": f"A brass orrery, number {i}", "created_at": WHEN} for i, s in enumerate(shas)]
+    rows = [{"sha": s, "caption": f"A brass orrery, number {i}", "created_at": WHEN,
+             "made": "daydream", "asked_for": None, "dream_id": None} for i, s in enumerate(shas)]
     bus = _Bus()
     conn = _Conn(rows)
     listener = dl.DaydreamPicturesIntrospectListener(
         pool_provider=lambda: _Pool(conn), source_ref=ServiceRef(name="orion-hub"), image_dir=str(store))
     listener.bus, bus.listener = bus, listener
     turn_pictures._TURNS.clear()
-    return SimpleNamespace(store=store, sandbox=sandbox, pictures=pictures, shas=shas, rows=rows, conn=conn,
+    return SimpleNamespace(store=store, sandbox=sandbox, kept=tmp_path / "kept", pictures=pictures, shas=shas, rows=rows, conn=conn,
                            bus=bus, listener=listener)
 
 
@@ -541,7 +546,7 @@ def test_a_list_needs_no_running_turn_and_an_open_does(house) -> None:
     assert house.conn.readonly == [True]
     opened = _ask(house, {"picture": house.shas[0]})
     assert not opened.ok and "running in Hub" in opened.error
-    assert not house.sandbox.exists()
+    assert not (house.sandbox / "attachments").exists()
 
 
 def test_a_missing_or_shared_id_start_is_said_in_words(house) -> None:
@@ -578,3 +583,93 @@ def test_orion_is_given_the_governors_path_not_hubs(tmp_path) -> None:
     staged = stage_picture_bytes(_png(1), correlation_id="t", root=tmp_path / "sandbox", write_root=tmp_path / "mount")
     assert staged.path.startswith(str(tmp_path / "sandbox"))
     assert (tmp_path / "mount" / "t" / Path(staged.path).name).read_bytes() == _png(1)
+
+
+@pytest.mark.parametrize("made, why", [("dream", {"dream_id": "dream:153"}), ("asked", {"asked_for": "a lamp"})])
+def test_a_dream_or_asked_for_picture_is_shown_as_what_it_is(house, made, why) -> None:
+    house.rows[0].update(made=made, **why)
+    seen = {}
+
+    async def use_tool(call):
+        seen.update((await call(picture=house.shas[0], show_juniper=True))["items"][0])
+
+    turn = _run_turn(house, use_tool)
+    assert seen["kind"] == f"{made}_picture"
+    assert (seen["extra"].get("dream_id"), seen["extra"].get("you_asked_for")) == (why.get("dream_id"), why.get("asked_for"))
+    [shown] = turn.frames[-1]["attachments"]
+    assert shown["origin"] == made and shown["sha256"] == house.shas[0]
+
+
+def test_a_file_from_orions_folder_is_shown_and_kept(house) -> None:
+    drawing = house.sandbox / "scratch" / "orbit.png"
+    drawing.parent.mkdir()
+    drawing.write_bytes(_png(99))
+    sha = hashlib.sha256(_png(99)).hexdigest()
+
+    async def use_tool(call):
+        out = await call(path=str(drawing), show_juniper=True)
+        assert out["items"][0]["extra"]["shown_to_juniper"] is True
+        drawing.unlink()  # Orion's folder is swept; her page draws the kept copy
+        # Another day: the now line prints this id, and the tool finds the kept copy by it.
+        house.rows.append({"sha": sha, "caption": "orbit.png", "created_at": WHEN, "made": "file",
+                           "asked_for": None, "dream_id": None})
+        again = (await call(picture=sha[:12]))["items"][0]
+        assert Path(again["extra"]["path"]).read_bytes() == _png(99) and again["extra"]["caption_by"] is None
+
+    turn = _run_turn(house, use_tool)
+    shown = [{"origin": "file", "sha256": sha, "caption": "orbit.png"}]
+    assert turn.frames[-1]["attachments"] == shown
+    assert all(e.payload.client_meta["attachments"] == shown for e in turn.history)
+    assert chat_attachments.load_bytes(sha) == (_png(99), "image/png")
+
+
+def test_a_file_that_may_not_be_shown_is_refused_and_not_kept(house, monkeypatch) -> None:
+    outside = house.sandbox.parent / "outside.png"
+    outside.write_bytes(_png(98))
+    (house.sandbox / "link.png").symlink_to(outside)
+    (house.sandbox / "notes.png").write_text("not an image")
+    (house.sandbox / "big.png").write_bytes(_png(97) + b"0" * 2000)
+    monkeypatch.setattr(chat_attachments.settings, "HUB_CHAT_ATTACHMENT_MAX_BYTES", 1000)
+    root = str(house.sandbox)
+
+    async def use_tool(call):
+        for path, why in [(str(outside), "is outside"), (f"{root}/link.png", "is outside"),
+                          (f"{root}/../outside.png", "is outside"), (f"{root}/none.png", "no file at that path"),
+                          (root, "not a file"), (f"{root}/notes.png", "unsupported attachment type"),
+                          (f"{root}/big.png", "larger than 1000 bytes")]:
+            with pytest.raises(IntrospectUnknownError, match=why):
+                await call(path=path, show_juniper=True)
+        for sha in house.shas[:4]:  # none of those used up a place
+            await call(picture=sha)
+        (house.sandbox / "fifth.png").write_bytes(_png(96))
+        with pytest.raises(IntrospectUnknownError, match="already opened 4"):
+            await call(path=f"{root}/fifth.png", show_juniper=True)
+
+    turn = _run_turn(house, use_tool)
+    assert "attachments" not in turn.frames[-1]
+    assert not house.kept.exists() or not list(house.kept.iterdir())
+
+
+def test_a_file_cannot_be_shown_where_no_picture_can(house) -> None:
+    (house.sandbox / "a.png").write_bytes(_png(95))
+
+    async def use_tool(call):
+        with pytest.raises(IntrospectUnknownError, match="only a saved chat turn with Juniper"):
+            await call(path=str(house.sandbox / "a.png"), show_juniper=True)
+
+    _run_turn(house, use_tool, payload={"surface_context": {"surface": "retro"}})
+    assert not house.kept.exists()
+
+
+def test_a_file_that_is_ready_only_after_the_limit_is_not_shown(house) -> None:
+    (house.sandbox / "a.png").write_bytes(_png(94))
+    turn = turn_pictures.begin("t", can_show=True)
+    binding = IntrospectToolBindingV1(
+        invocation_context="unified_chat", parent_run_id="r", parent_trace_id="t", memory_allowed=True)
+
+    async def past_the_deadline():
+        await house.listener._show_file(str(house.sandbox / "a.png"), binding, asyncio.get_running_loop().time() - 1)
+
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(past_the_deadline())
+    assert turn.shown == [] and turn.opened == []

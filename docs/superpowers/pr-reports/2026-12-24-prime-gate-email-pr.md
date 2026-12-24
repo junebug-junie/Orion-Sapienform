@@ -76,7 +76,7 @@ Prime ordered a take-on from Hub, Hub started one durable run, and the reply wen
 ## Env/config changes
 
 - Added: `HUB_PRIME_GATE_ENABLED=true`, `HUB_PRIME_GATE_EMAIL_ENABLED=true` (orion-hub), `PRIME_GATE_ENABLED=true` (orion-mind). `.env_example` and settings carry them, and the defaults are true.
-- Local `.env`: **not synced.** The sync script writes the primary checkout's files, which was outside this task. The defaults give the same values until it is run.
+- Local `.env`: synced. The three keys were added to the live files with the sync script; nothing reads them until the deploy.
 - `config/attention_win_test.json`: the test id moves from 2026-12-g to 2026-12-h, because Prime's frame has a new section.
 
 ## Tests run

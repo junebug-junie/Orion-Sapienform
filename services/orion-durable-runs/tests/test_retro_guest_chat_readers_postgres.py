@@ -38,7 +38,6 @@ from psycopg.types.json import Jsonb  # noqa: E402
 from app.temporal_self_sources import QUERIES  # noqa: E402
 from orion.attention.world_first import CHAT_TURN_TIMES_SQL  # noqa: E402
 from orion.orion_day.gather import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL  # noqa: E402
-from orion.schemas.room_claude import CONTRACTOR_PEER_ROOM_ID  # noqa: E402
 from orion.temporal_self.sources import ADAPTERS  # noqa: E402
 
 T0 = datetime(2026, 11, 18, 18, 0, tzinfo=timezone.utc)
@@ -199,28 +198,5 @@ def test_the_chronicle_and_the_day_export_carry_the_painting_sent_to_juniper():
             {"origin": "daydream", "sha256": b}, {"origin": "daydream", "sha256": a}]
         assert [k for k, r in exported.items() if "attachments" in r] == ["sent-1"]
         assert "sea" not in json.dumps(exported) and "me.png" not in json.dumps(exported)
-
-    _scenario(check)
-
-
-def test_the_chronicle_skips_claudes_reply_to_orions_help_request_and_keeps_the_rest():
-    """Issue #5685: Hub now stores these replies. They have no prompt, so read here they would be Orion speaking."""
-    (q,) = [q for q in QUERIES if q.kind == "chat_turn"]
-
-    def check(conn, schema):
-        for rid, meta in (("help-reply", {"external_room": {"room_id": CONTRACTOR_PEER_ROOM_ID}}),
-                          ("room-reply", {"external_room": {"room_id": "hub-direct"}}), ("no-meta", None)):
-            conn.execute("INSERT INTO chat_history_log VALUES (%s, %s, NULL, NULL, %s, NULL, 'reply', %s)",
-                         (rid, rid, T0.replace(tzinfo=None), None if meta is None else Jsonb(meta)))
-
-        async def read():
-            async with await psycopg.AsyncConnection.connect(
-                    DSN, autocommit=True, row_factory=dict_row, options=f"-c search_path={schema}") as aconn:
-                cur = await aconn.execute(q.sql, {"lo": T0, "hi": T0 + timedelta(hours=2)})
-                return {r["id"] for r in await cur.fetchall()}
-
-        ids = asyncio.run(read())
-        assert "help-reply" not in ids
-        assert {"room-reply", "no-meta", "juniper-0", "line-1", "guest-0"} <= ids
 
     _scenario(check)

@@ -468,7 +468,7 @@ async def test_a_help_reply_is_stored_when_orion_named_the_request_in_free_text(
 
 @pytest.mark.asyncio
 async def test_each_help_request_gets_its_own_row_and_a_redelivery_does_not(monkeypatch):
-    """sql-writer keeps one row per id. A help id can be used twice, or be the id of a real chat turn."""
+    """A help id can be used twice, or be the id of a real chat turn. Neither may share the reply's id."""
     turn_id = "4f8b2a52-8f0e-4a55-9a0e-1f0f6c1d2e3a"
     first = await _stored_help_reply(monkeypatch, "room-claude-req-1", turn_id)
     second = await _stored_help_reply(monkeypatch, "room-claude-req-2", turn_id)

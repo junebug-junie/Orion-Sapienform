@@ -30,8 +30,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_serializer
 from orion.schemas.social_bridge import ParticipantKind, RoomPlatform
 
 
-# The room of Orion's own help requests to Claude (orion-curiosity-peer). Its replies are stored in
-# chat_history_log, but they are not chat with Juniper and not Orion's words, so readers can tell them by this id.
+# The room of Orion's own help requests to Claude (orion-curiosity-peer). orion-sql-writer keeps its replies in
+# chat_message only: they are not chat with Juniper, and chat_history_log readers would take them for Orion's words.
 CONTRACTOR_PEER_ROOM_ID = "curiosity-contractor-peer"
 
 

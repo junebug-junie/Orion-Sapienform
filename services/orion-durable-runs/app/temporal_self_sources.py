@@ -14,10 +14,6 @@ its end, ``arcs._event_available_at``). Each query selects a SUPERSET by an inde
 own adapter, and only events whose available time is in ``[lo, hi)`` are kept. So a window never
 double-reads and never needs SQL to restate an adapter's time rule.
 
-``chat_turn`` skips Claude's replies to Orion's own help requests (room ``CONTRACTOR_PEER_ROOM_ID`` in
-orion/schemas/room_claude.py). Hub stores them in chat_history_log since issue #5685. They have no prompt, so the
-adapter would name Orion as their speaker.
-
 Rows that change after insert (stated, so a live/replay difference is never a surprise):
 
 * ``reverie_visual_attempt.outcome`` reads ``active``/``unknown`` while in flight (the table's own
@@ -176,7 +172,6 @@ SELECT id, correlation_id, session_id, source, created_at,
   client_meta->'attachments' AS attachments
 FROM chat_history_log
 WHERE created_at >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND created_at < (%(hi)s::timestamptz AT TIME ZONE 'UTC')
-  AND client_meta->'external_room'->>'room_id' IS DISTINCT FROM 'curiosity-contractor-peer'
 """),
     SourceQuery("curiosity_run", """
 SELECT d.run_id, d.turn_started_at, d.decided_at, d.arm, d.offered, o.completed_at, o.turn_ok,

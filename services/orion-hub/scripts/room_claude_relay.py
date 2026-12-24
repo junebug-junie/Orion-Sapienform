@@ -415,8 +415,9 @@ class RoomClaudeRelay:
         A reply to Orion's own help request arrives with the help id as its correlation id. Orion writes that
         id as free text, and the envelope takes only a UUID, so every such reply was dropped here (issue
         #5685). It gets an id made from its request instead, and the help id is kept in
-        ``client_meta.room_claude.help_id``. Made from the request and not from the help id, because
-        orion-sql-writer keeps one row per id: a help id used twice would lose the second reply.
+        ``client_meta.room_claude.help_id``. Made from the request and not from the help id, so two
+        requests with one help id stay apart, and a help id that is a real turn's id never joins that turn.
+        orion-sql-writer keeps these replies in ``chat_message`` only.
         """
         prompt = str((pending or {}).get("prompt") or "").strip()
         invited_by = str((pending or {}).get("invited_by") or "").strip()

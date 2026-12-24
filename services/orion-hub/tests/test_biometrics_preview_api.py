@@ -617,8 +617,9 @@ def test_preview_history_queries_bind_sql_writer_varchar_cutoff(monkeypatch):
             hours=24,
         )
     )
+    asyncio.run(biometrics_preview_routes.query_gpu_history_rows(node="athena", hours=24))
     expected = "2026-09-12 03:00:00.000000+00"
-    assert len(captured["calls"]) == 2
+    assert len(captured["calls"]) == 3
     for _sql, args in captured["calls"]:
         assert args[0] == "athena"
         assert args[1] == expected
@@ -1036,6 +1037,32 @@ def test_gpu_history_drops_a_row_from_the_future_and_never_exceeds_max_points():
     assert len(temps) == biometrics_preview_routes.GPU_HISTORY_MAX_POINTS
     assert cards[0]["stats"]["temperature_c"]["max"] == 40.0
     assert max(p["t"] for p in temps) <= "2026-12-24T12:00:00Z"
+
+
+def test_gpu_history_a_hole_stays_where_it_is_when_only_now_moves():
+    rows = [_summary_row(m, gpu0_temp_c=40.0) for m in (1, 6, 11, 31, 36, 41, 46)]
+    seen = []
+    for sec in (0, 60, 120, 180, 240):
+        cards, _ = biometrics_preview_routes.gpu_history_from_rows(
+            rows, hours=24, now=_HIST_NOW + timedelta(seconds=sec)
+        )
+        seen.append([p["t"] for p in cards[0]["series"]["temperature_c"]])
+    assert len(seen[0]) == 7
+    assert all(times == seen[0] for times in seen)
+
+
+def test_gpu_history_a_slightly_fast_clock_keeps_its_newest_reading_and_a_broken_one_is_logged(caplog):
+    rows = [_summary_row(1.0, gpu0_temp_c=40.0), _summary_row(-0.5, gpu0_temp_c=70.0)]  # 30 s ahead
+    cards, _ = biometrics_preview_routes.gpu_history_from_rows(rows, hours=24, now=_HIST_NOW)
+    newest = cards[0]["series"]["temperature_c"][-1]
+    assert newest["v"] == 70.0 and newest["t"] == "2026-12-24T12:00:00Z"  # drawn at now, not after it
+    assert "clock runs ahead" not in caplog.text
+    with caplog.at_level("WARNING"):
+        cards, _ = biometrics_preview_routes.gpu_history_from_rows(
+            [rows[0], _summary_row(-10.0, gpu0_temp_c=70.0)], hours=24, now=_HIST_NOW
+        )
+    assert cards[0]["stats"]["temperature_c"]["max"] == 40.0
+    assert "left out 1 row(s)" in caplog.text
 
 
 def test_gpu_history_route_with_no_rows_is_an_empty_answer_not_a_failure(client, monkeypatch):

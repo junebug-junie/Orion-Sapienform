@@ -939,6 +939,7 @@
       var host = document.createElement("div");
       host.className = "rounded-lg border border-gray-800 bg-gray-950/60 p-2.5";
       var model = gpuChartModel(metric, gpu, historyCard, win, bucketSec, historyFailed);
+      model.options.key = [gpuNode, win, gpu.index, metric.key].join("|");
       chartLib.render(host, model.series, model.options);
       charts.appendChild(host);
     });
@@ -969,8 +970,9 @@
   // "node|window" -> { at, promise }. One read a minute per node and window: the history
   // query walks up to a week of summary rows, and the tab polls every 10 s.
   var gpuHistoryCache = {};
-  // What the grid currently shows. A poll that brings nothing new leaves the DOM alone,
-  // so a readout under the pointer is not wiped every 10 s.
+  // What the grid currently shows. A poll that brings nothing new leaves the DOM alone. One that
+  // does (a node publishes about every 30 s) redraws it, and restoreReadout puts back the
+  // readout Juniper was looking at.
   var gpuRenderKey = "";
 
   function loadGpuHistory(node, win) {
@@ -993,7 +995,7 @@
   }
 
   // The cards to draw. Normally the node's live cards. When the node is not answering
-  // (hecate is often powered down) a history window still shows what it recorded.
+  // (powered down, or resting) a history window still shows what it recorded.
   function gpuCardsToDraw(liveGpus, historyCards) {
     if (liveGpus && liveGpus.length) return liveGpus;
     return (historyCards || []).map(function (card) {
@@ -1037,6 +1039,7 @@
         cards.appendChild(gpuCard(gpu, historyByIndex[String(gpu.index)], win, historyPayload && historyPayload.bucket_sec, historyFailed));
       });
       replaceChildren(grid, cards);
+      chartLib.restoreReadout(grid);
       gpuRenderKey = renderKey;
     }
     if (status) status.textContent = gpuStatusText(node, win, payload, gpus.length);

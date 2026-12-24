@@ -138,13 +138,32 @@
 
   // The one readout that is showing, so a tap elsewhere (or on another chart) can close it.
   var activeReadout = null;
+  function closeReadoutOutside(evt) {
+    if (activeReadout && !activeReadout.plot.contains(evt.target)) {
+      activeReadout.hide();
+      activeReadout = null;
+    }
+  }
   if (typeof document !== "undefined") {
-    document.addEventListener("pointerdown", function (evt) {
-      if (activeReadout && !activeReadout.plot.contains(evt.target)) {
-        activeReadout.hide();
-        activeReadout = null;
-      }
+    document.addEventListener("pointerdown", closeReadoutOutside, true);
+    // A redraw swaps the plot under a resting mouse, and the new plot may never get its
+    // "leave". Any mouse move outside it closes the readout too.
+    document.addEventListener("pointermove", function (evt) {
+      if (hidesOnLeave(evt.pointerType)) closeReadoutOutside(evt);
     }, true);
+  }
+
+  // Call after a redraw has put new charts in the page. A readout that was showing comes back
+  // on the chart with the same options.key, at the same moment in time (or the nearest reading
+  // left). When that chart is gone the readout is forgotten.
+  function restoreReadout(root) {
+    var held = activeReadout;
+    if (!held || (root && root.contains(held.plot))) return; // nothing showing, or not redrawn
+    activeReadout = null;
+    if (!root || !held.key) return;
+    root.querySelectorAll("[data-readout-key]").forEach(function (plot) {
+      if (plot.getAttribute("data-readout-key") === held.key) plot.showReadoutAt(held.ms);
+    });
   }
 
   // Index of the point whose time is nearest to the pointer. frac is 0..1 across the plot.
@@ -176,7 +195,8 @@
   // options: label, unit, digits, color, fixed | floor / ceil / minSpan, gapMs,
   //          stats {min, max} (raw low/high for the window, when the points are averages),
   //          lastIsAverage (the newest point is a bucket average, not the reading now),
-  //          emptyText.
+  //          emptyText,
+  //          key (names this chart across redraws, for restoreReadout).
   function render(host, series, options) {
     if (!host) return;
     options = options || {};
@@ -289,11 +309,13 @@
 
     function show(evt) {
       var rect = plot.getBoundingClientRect();
-      if (!rect.width) return;
+      if (rect.width) showAt((evt.clientX - rect.left) / rect.width, rect);
+    }
+    function showAt(position, rect) {
       if (activeReadout && activeReadout.plot !== plot) activeReadout.hide();
-      activeReadout = { plot: plot, hide: hide };
-      var frac = Math.min(1, Math.max(0, (evt.clientX - rect.left) / rect.width));
+      var frac = Math.min(1, Math.max(0, position));
       var point = series[nearestIndex(series, tMin, tMax, frac)];
+      activeReadout = { plot: plot, hide: hide, key: options.key, ms: point.ms };
       var px = fx(point.ms) * rect.width;
       guide.style.left = px + "px";
       guide.classList.remove("hidden");
@@ -310,6 +332,13 @@
       guide.classList.add("hidden");
       hoverDot.classList.add("hidden");
       tip.classList.add("hidden");
+    }
+    if (options.key) {
+      plot.setAttribute("data-readout-key", options.key);
+      plot.showReadoutAt = function (ms) {
+        var rect = plot.getBoundingClientRect();
+        if (rect.width) showAt(fx(ms), rect);
+      };
     }
     // Pointer events cover mouse and touch (a tap or drag on a phone shows the readout).
     plot.addEventListener("pointermove", show);
@@ -343,6 +372,7 @@
     nearestIndex: nearestIndex,
     timeLabelKind: timeLabelKind,
     hidesOnLeave: hidesOnLeave,
+    restoreReadout: restoreReadout,
     render: render,
   };
   if (typeof window !== "undefined") window.OrionMetricChart = api;

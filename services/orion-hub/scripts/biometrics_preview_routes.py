@@ -775,6 +775,10 @@ _GPU_HISTORY_KEY_RE = re.compile(_GPU_HISTORY_KEY_PATTERN)
 GPU_HISTORY_MAX_POINTS = 288
 #: Nodes publish a summary about every 30 s; a bucket is never narrower than that.
 GPU_HISTORY_MIN_BUCKET_SEC = 30.0
+#: How far ahead of Hub's clock a node's stamp may run and still count as "just now". Without it
+#: a node a few seconds fast would lose its newest reading. Further ahead is a broken clock: the
+#: row is left out and logged.
+GPU_HISTORY_CLOCK_AHEAD_OK_SEC = 120.0
 
 _gpu_history_query: Callable[..., Awaitable[Sequence[Mapping[str, Any]]]] | None = None
 
@@ -818,12 +822,16 @@ def gpu_history_from_rows(
 
     Returns ``(cards, bucket_sec)``. Each point is ``{"t", "v", "max"}``: the middle of the
     bucket (never later than ``now``), its average value and its highest value (an average alone
-    would hide a heat spike). Points sit on a fixed grid one bucket apart, so a bucket with no
-    reading is a visible hole: an outage is a gap in the series and never a zero. A row stamped
-    after ``now`` (a node's clock running ahead) is left out.
+    would hide a heat spike). Buckets are counted from the epoch, not from ``now``, so a hole
+    stays where it is from one refresh to the next. A bucket with no reading has no point: an
+    outage is a gap in the series and never a zero. A row stamped slightly after ``now`` counts as
+    ``now``; one further ahead than GPU_HISTORY_CLOCK_AHEAD_OK_SEC is left out and logged.
     ``stats`` holds the raw low and high over the whole window."""
     bucket_sec = max(hours * 3600.0 / max_points, GPU_HISTORY_MIN_BUCKET_SEC)
-    start = now - timedelta(hours=hours)
+    now_sec = now.timestamp()
+    last_bucket = int(now_sec // bucket_sec)
+    first_bucket = last_bucket - max(int(hours * 3600.0 / bucket_sec), 1) + 1
+    too_far_ahead = 0
     # cells[card][suffix][bucket] = [value sum, count, max, min]
     cells: dict[int, dict[str, dict[int, list[float]]]] = {}
     totals: dict[int, float] = {}
@@ -840,10 +848,13 @@ def gpu_history_from_rows(
             at = _parse_db_timestamp(row.get("t"))
         except Exception:  # noqa: BLE001 -- one unreadable timestamp must not blank the chart
             continue
-        if at < start or at > now:
+        at_sec = at.timestamp()
+        if at_sec - now_sec > GPU_HISTORY_CLOCK_AHEAD_OK_SEC:
+            too_far_ahead += 1
             continue
-        # a row exactly at `now` belongs to the last bucket, not to a bucket of its own
-        bucket = min(int((at - start).total_seconds() // bucket_sec), max(int(hours * 3600.0 / bucket_sec) - 1, 0))
+        bucket = int(min(at_sec, now_sec) // bucket_sec)
+        if bucket < first_bucket:
+            continue
         for key, raw in measurements.items():
             match = _GPU_HISTORY_KEY_RE.match(str(key))
             value = _gpu_num(raw)
@@ -862,6 +873,9 @@ def gpu_history_from_rows(
                 cell[2] = max(cell[2], value)
                 cell[3] = min(cell[3], value)
 
+    if too_far_ahead:
+        logger.warning("GPU history left out %d row(s) stamped after now: a node's clock runs ahead", too_far_ahead)
+
     cards: list[dict[str, Any]] = []
     for card in sorted(cells):
         series: dict[str, list[dict[str, Any]]] = {}
@@ -872,7 +886,7 @@ def gpu_history_from_rows(
                 continue
             series[name] = [
                 {
-                    "t": min(start + timedelta(seconds=(bucket + 0.5) * bucket_sec), now)
+                    "t": datetime.fromtimestamp(min((bucket + 0.5) * bucket_sec, now_sec), tz=timezone.utc)
                     .isoformat().replace("+00:00", "Z"),
                     "v": round(cell[0] / cell[1], 2),
                     "max": cell[2],

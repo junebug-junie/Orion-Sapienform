@@ -154,7 +154,7 @@ function mountChart(series, options) {
     delete require.cache[require.resolve("./metric-chart.js")];
     delete require.cache[require.resolve("./chart-hover.js")];
   };
-  return { doc, host, plot, fire, tip, restore };
+  return { doc, host, plot, fire, tip, restore, lib: live };
 }
 
 const SERIES = [
@@ -235,6 +235,47 @@ domTest("a tap on a phone keeps its readout after the finger lifts, until a tap 
     assert.ok(!c.tip().classList.contains("hidden"), "still showing");
     c.fire(c.doc.getElementById("elsewhere"), "pointerdown", { pointerType: "touch" });
     assert.ok(c.tip().classList.contains("hidden"), "closed by the tap elsewhere");
+  } finally {
+    c.restore();
+  }
+});
+
+// The GPU tab redraws about every 30 s. Redraw into a fresh host, the way loadGpu does.
+function redraw(c, series, options) {
+  const next = c.doc.createElement("div");
+  c.lib.render(next, series, options);
+  const plot = next.querySelector(".cursor-crosshair");
+  plot.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 112 });
+  c.host.replaceChildren(next);
+  c.lib.restoreReadout(c.host);
+  return plot;
+}
+const KEYED = Object.assign({ key: "circe|live|0|temperature_c" }, TEMP);
+
+domTest("a redraw keeps the readout on the same moment, and a mouse leaving still closes it", () => {
+  const c = mountChart(SERIES, KEYED);
+  try {
+    c.fire(c.plot, "pointermove", { clientX: 200, pointerType: "mouse" });
+    assert.match(c.tip().textContent, /Temperature 44 °C$/);
+    const later = SERIES.slice(1).concat({ ms: Date.parse("2026-12-24T11:01:30Z"), v: 50, peak: null });
+    redraw(c, later, KEYED);
+    assert.ok(!c.tip().classList.contains("hidden"), "still showing after the redraw");
+    assert.match(c.tip().textContent, /Temperature 44 °C$/); // same reading, though it moved left
+    c.fire(c.doc.getElementById("elsewhere"), "pointermove", { pointerType: "mouse" });
+    assert.ok(c.tip().classList.contains("hidden"), "closed without a leave event on the new plot");
+    redraw(c, SERIES, KEYED);
+    assert.ok(c.tip().classList.contains("hidden"), "a closed readout does not come back");
+  } finally {
+    c.restore();
+  }
+});
+
+domTest("a redraw for another node or window does not carry the readout over", () => {
+  const c = mountChart(SERIES, KEYED);
+  try {
+    c.fire(c.plot, "pointerdown", { clientX: 200, pointerType: "touch" });
+    redraw(c, SERIES, Object.assign({}, KEYED, { key: "athena|live|0|temperature_c" }));
+    assert.ok(c.tip().classList.contains("hidden"));
   } finally {
     c.restore();
   }

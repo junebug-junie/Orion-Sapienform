@@ -58,6 +58,7 @@ The GPU tab went from one unreadable utilization line per card on two of three n
 - `services/orion-hub/static/js/biometrics-view.test.js`: tests for the above.
 - `services/orion-hub/templates/index.html`: hecate button, window buttons, legend, "What these numbers mean", the script tag.
 - `services/orion-hub/tests/test_biometrics_preview_api.py`, `tests/test_biometrics_view_ui.py`: route and wiring tests.
+- `services/orion-hub/tests/test_gpu_history_pg.py` (new), `.github/workflows/orion-hub-energy-pg.yml`: the history SQL on a real Postgres.
 - `services/orion-hub/README.md`: the GPU cards paragraph.
 
 ## Schema / bus / API changes
@@ -81,13 +82,16 @@ The GPU tab went from one unreadable utilization line per card on two of three n
 
 ```text
 cd services/orion-hub && PYTHONPATH=<worktree> .venv/bin/python -m pytest tests/test_biometrics_preview_api.py tests/test_biometrics_view_ui.py tests/test_urgent_evidence.py tests/test_biometrics_node_client.py -q
-  99 passed, 4 skipped
+  101 passed, 4 skipped
 
 cd services/orion-hub && ... -m pytest tests -q -x -k "panel or ui or biometrics or index or template or static or hub_home or cabinet or office or gpu"
   1201 passed, 40 skipped, 6163 deselected   (run before the review fixes; the four files above were re-run after them)
 
 cd services/orion-hub/static/js && NODE_PATH=<jsdom> node --test metric-chart.test.js biometrics-view.test.js chart-hover.test.js
-  50 passed, 0 skipped (the 6 DOM tests need jsdom, which CI installs)
+  52 passed, 0 skipped (the 8 DOM tests need jsdom, which CI installs)
+
+cd services/orion-hub && ORION_TEST_PG_URI=<throwaway Postgres> ... -m pytest tests/test_gpu_history_pg.py -q
+  2 passed (the real SQL; CI runs it in orion-hub-energy-pg.yml, where it must not skip)
 ```
 
 ## Evals run
@@ -107,7 +111,11 @@ headless Chromium (puppeteer) drove the GPU subview cut from index.html:
                    288 temperature points, raw low 38 / high 75 °C
   - circe, 7d:     4 cards at phone width (390 px); ~19,900 rows, query about 1.7 s
   - no page error (one 404 for the favicon the test page does not have)
-Not checked: Firefox, Safari, a real phone, and the page inside the running Hub.
+After Orion's first review, 2026-12-24 ~13:48Z: Playwright Firefox (desktop), WebKit (desktop) and WebKit
+(iPhone 14 size, touch), a small test page with made-up readings that change on every poll:
+  - code before the fix: the readout was gone after two redraws in all three
+  - code now: same reading and time still showing after two redraws, and it closes on leaving or tapping elsewhere
+Not checked: Safari itself, a real phone, and the page inside the running Hub.
 ```
 
 ## Review findings fixed
@@ -133,6 +141,21 @@ A subagent reviewed `git diff origin/main...HEAD` by hand (it reported no code-r
   - Fix: it reads "latest avg" and the aria label says "latest average".
   - Evidence: DOM test "a history chart says its head value is the latest average".
 
+Orion's first review, nine questions. Four led to changes:
+
+- Finding: a redraw (about every 30 s) wiped the readout Juniper was looking at.
+  - Fix: `restoreReadout` puts it back on the same chart at the same moment.
+  - Evidence: the browser check above, and two DOM tests.
+- Finding: holes in a history line could move between refreshes, because buckets were counted from `now`.
+  - Fix: buckets are counted from the epoch.
+  - Evidence: `test_gpu_history_a_hole_stays_where_it_is_when_only_now_moves`.
+- Finding: a node whose clock runs slightly fast lost its newest readings with no notice.
+  - Fix: up to 2 minutes ahead counts as now; further ahead is left out and logged.
+  - Evidence: `test_gpu_history_a_slightly_fast_clock_keeps_its_newest_reading_and_a_broken_one_is_logged`.
+- Finding: no test ran the history SQL or pinned its TEXT-timestamp cutoff.
+  - Fix: `tests/test_gpu_history_pg.py` runs the route on a real Postgres, in CI.
+  - Evidence: with an ISO-Z cutoff put in on purpose, the 24h test fails.
+
 ## Restart required
 
 ```bash
@@ -144,15 +167,15 @@ ORION_DEPLOY_ASK="rebuild orion-hub for the GPU tab" scripts/rebuild_services_fr
 
 - Severity: low
 - Concern: the 7-day read walks about 20,000 summary rows per node (about 1.7 s on circe) and repeats once a minute while that view is open.
-- Mitigation: one read per node and window per minute (client cache), a bounded Postgres pool, bucketing off the event loop. Bucketing in SQL would cut it further if it ever shows.
+- Mitigation: one read per node and window per minute in each open page (client cache), a Postgres pool of 4 that only this module's three history routes use, bucketing off the event loop. Bucketing in SQL was measured and does not help on circe: 2.2 to 2.3 s, against 1.6 to 1.8 s plus 0.7 to 0.8 s of Python now.
 
 - Severity: low
-- Concern: the SQL has no test against a real database; the tests stub the query.
-- Mitigation: the real query ran through asyncpg against live Postgres in the smoke above.
+- Concern: busy % per card is not stored, so it stays live-only. No change is planned here; storing `gpu{index}_util` would be a separate change to `orion/telemetry/biometrics_pipeline.py`.
+- Mitigation: the chart says so in words.
 
 - Severity: low
-- Concern: not seen in Firefox or Safari, the two browsers Juniper uses.
-- Mitigation: the page uses plain SVG, HTML and pointer events; check both after deploy.
+- Concern: not seen in Safari itself, on a real phone, or inside the running Hub.
+- Mitigation: the charts work in Playwright's Firefox and WebKit; check both devices after deploy.
 
 ## PR link
 

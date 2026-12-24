@@ -3756,8 +3756,8 @@ buffer, about the last 50 minutes at one reading per 30 s (`GET /api/biometrics/
 points per series on a fixed time grid, each the average of its bucket plus the bucket's peak, and
 the raw low and high for the window. The number at a history chart's top right is the latest
 bucket's average ("latest avg"); the tiles hold the reading now. Busy % is not stored per card, so it has no history. A bucket with no reading
-has no point: the line breaks, it never drops to zero. A node that is not answering (hecate is
-often off) still shows what it recorded in a history window. Moving the pointer over a chart, or
+has no point: the line breaks, it never drops to zero. A node that is not answering (powered
+down, say) still shows what it recorded in a history window. Moving the pointer over a chart, or
 tapping it, shows the exact value and time. Code: `scripts/biometrics_preview_routes.py`,
 `static/js/metric-chart.js` (the chart), `static/js/biometrics-view.js`. Tests:
 `tests/test_biometrics_preview_api.py`, `tests/test_biometrics_view_ui.py`,

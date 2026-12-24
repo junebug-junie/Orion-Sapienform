@@ -136,4 +136,4 @@ hecate: pulled by hand only; do not run its generic rebuild
 
 ## PR link
 
-Not opened yet.
+Added once the pull request is open.

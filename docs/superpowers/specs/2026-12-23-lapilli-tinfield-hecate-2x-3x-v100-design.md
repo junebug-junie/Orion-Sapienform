@@ -44,7 +44,7 @@ The estimates use 24.2 GiB of experts on the main card, 30.3 GiB on each helper,
 
 None of these block the two-card build.
 
-1. **Is the third card also an SXM2 32 GB V100, and which slot?** I assume yes. If it lands on CPU socket 0, its traffic crosses between the CPUs, and the CPU pinning below needs a second look.
+1. **Which slot does the third card go in?** It is also an SXM2 32 GB V100 (Juniper, 2026-12-24). If it lands on CPU socket 0, its traffic crosses between the CPUs, and the CPU pinning below needs a second look.
 2. **If three cards do not beat two, what does card three do?** My recommendation: give it its own lane, decided after the test.
 3. **How much heat can the closet take?** Three cards can draw 900 W at the default 300 W each. `config/projects/hecate_sessions.yaml` still has no closet limit. My recommendation: start all three at 200 W, then raise only if the closet stays cool.
 

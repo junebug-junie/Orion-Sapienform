@@ -16,7 +16,7 @@ This repairs one part of Orion's dynamic personality, where Orion's own choices 
 
 - The guard's text lookups time out about 90 times a minute and never stop: issue #5829. This is its fix. The ticket closes after the live check below, not on merge.
 - Turning one text into a vector takes about 5 seconds on athena: issue #5830. This removes most of the wasted requests from one caller. It does not make the embedder faster.
-- The service freezes for seconds at a time: issue #5219. Same service, not changed here. Its draft, PR #5837, also edits `app/main.py`, in another place.
+- The service freezes for seconds at a time: issue #5219. Same service, not changed here. PR #5837, merged on 12-23, also edited `app/main.py`, in another place; this branch now contains it.
 
 ## What this changes
 
@@ -75,16 +75,16 @@ No keys added, removed or renamed. `PHYSIOLOGY_PERSONALITY_EMBED_TIMEOUT_SEC=1.0
 ## Tests run
 
 ```text
-services/orion-durable-runs: pytest tests -q            1602 passed, 297 skipped
+services/orion-durable-runs: pytest tests -q            1674 passed, 298 skipped
 tests/test_personality_values_market.py                 29 passed
 tests/test_no_personal_terms.py tests/test_agents_wiki.py   21 passed
 scripts/check_env_template_parity.py                    PASS
 git diff --check                                        clean
 ```
 
-The 297 skipped tests were not looked into.
+That is with main merged in on 12-24 (merge commit bfaa0a2f54), which includes PR #5837. The 298 skipped tests were not looked into.
 
-Merged with PR #5837 (at 00e3cc63a) and PR #5845 (at a6926be43) in a temporary worktree, with the new counters: no conflict, 1618 passed, 297 skipped.
+PR #5845 is not tested together with this branch in its current form. An earlier version (a6926be43) merged cleanly and passed on 12-23. Its newer version (d9bc0efc4b) conflicts with main in six files, none in `orion-durable-runs`. Once those are resolved, repeat the combined run if both go out in one deploy.
 
 With the old reader put back, 7 tests fail, among them the slow-embedder and dead-embedder ones. With the old wiring in `main.py`, the wiring test fails. Removing each of these turned its own test red: the stop, the failed-last order, the most-shown-first order, the cancel on close, the kept cap, the shared request.
 

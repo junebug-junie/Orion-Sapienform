@@ -357,8 +357,9 @@ minutes and its context grid 37 minutes in November; Lapilli's published prompt 
   messages there are durable runs (`HUB_CHAT_DURABLE_ENABLED=true` on Hub, checked 2026-12-24). The message gets no seat,
   its page says it is waiting for a GPU, and it asks again by itself: each ask waits up to 300 s, with 15 s doubling to 5 min
   between asks (`NO_GPU_WAIT_BASE_SECONDS` in the code, not the 60 s `DURABLE_RUNS_LISTENER_WAIT_BASE_SEC`, which is for
-  a service that is restarting). It stops asking about 1 hour after it was sent, because a whole attempt (up to 2 hours) must still fit
-  before its deadline. Then the page shows an error and it must be sent again. If the old engine is back within that
+  a service that is restarting). It stops asking about 1 hour after it was sent, because a whole attempt must still fit before its
+  deadline. An attempt is at most 2 hours: `ATTEMPT_MAX_SEC` (7200) in `services/orion-hub/scripts/durable_chat_delivery.py`,
+  or `HUB_HARNESS_GOVERNOR_RPC_MAX_WAIT_SEC` when that is lower (8940 live on 2026-12-24). Then the page shows an error and it must be sent again. If the old engine is back within that
   hour, the message is answered. It is never sent to another model. Later Deep Thinker messages wait behind it;
   messages to ordinary chat or Agent have their own lanes and do not. Stop ends it. One short wait was seen live on 2026-12-24 (15 s, no attempt used, then
   answered). The hour-long wait and the error at its end are read from the code (`listener_wait`, case `no_gpu`, in

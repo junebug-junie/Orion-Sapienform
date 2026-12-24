@@ -5,12 +5,38 @@ A grant applied before its file reached main left the blind gate red for hours (
 Raw docker psql can still bypass this. This is the door to use.
 
   python3 scripts/apply_orion_readonly_grant.py scripts/sql/<file>.sql
+
+Juniper's standing yes (.agents/wiki/access.md) covers plain reads only, so this script enforces that. It refuses:
+  - any statement but SELECT for orion_readonly, a new view, and the few that go with them (_PLAIN): so no other
+    role, write right, DO block, quoted name, or relation outside public and orion_scope;
+  - a whole-table grant on a table (it would also open columns added later), and a view with * or a system catalog;
+  - a view that exists already, because the file would replace it;
+  - anything that reads a table with a known blind column, directly or through a view, whichever columns it takes
+    (BLIND_COLUMNS_SQL in check_orion_readonly_blind_live.py, BLIND_COLUMNS in orion/sky_trail/blind.py). That is checked in the transaction, before COMMIT.
+What it runs is the text it checked. Not seen: a blind column that neither list has (issue #5248), and a
+view that returns a whole row under another name.
+
+By table and not by column on purpose: columns that nobody listed have given the arm away before (frame_dispatch_count,
+settlement_state, offered_at). When an experiment ends, take its table off the list.
+
+A refused file needs Juniper's own yes to that file. --ask-juniper runs it as written, and in a Claude session it needs
+ORION_DEPLOY_ASK="<what Orion could read, and why this was refused>" in front: scripts/hooks/deploy_permission_gate.py
+then shows her a yes/no prompt, and this script refuses unless the running command is one the hook reads. Outside a
+session she types yes at a terminal. No yes switches off the last check: a file after which orion_readonly could select a
+listed blind column under its own name, or a table it opened whole, is undone (sealed_sql). Without --ask-juniper it also
+waits while the newest BLIND_GATE line is old or says a label may be readable (gate_refusal). Each applied file is one line in
+~/.orion/applied_grants.log (ORION_APPLIED_GRANTS_LOG).
 """
 from __future__ import annotations
 
+import importlib.util
+import json
+import os
 import re
+import socket
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,15 +44,20 @@ PSQL = ["docker", "exec", "-u", "postgres", "-i", "orion-athena-sql-db", "psql",
         "-U", "postgres", "-d", "conjourney", "-v", "ON_ERROR_STOP=1"]
 
 
+# Quoted text (E'' with its backslashes, '', "", $tag$), or a comment. Read left to right, as psql does.
+_QUOTED = r"""(?<![\w$])E'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|(?<![\w$])(\$(?:[^\W\d]\w*)?\$).*?\2"""
+_QUOTE_OR_COMMENT = re.compile(rf"({_QUOTED})|--[^\n]*|/\*.*?\*/", re.S | re.I)
+
+
 def _sql_body(text: str) -> str:
-    """Drop block comments and line comments. A mention of the role in a comment does not count."""
-    stripped = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    lines = []
-    for line in stripped.splitlines():
-        if line.lstrip().startswith("--"):
-            continue
-        lines.append(line.split("--", 1)[0])
-    return "\n".join(lines)
+    """Drop comments. A comment mark inside quoted text stays, and '/*' in a -- line opens nothing. A mention of the
+    role in a comment does not count."""
+    return _QUOTE_OR_COMMENT.sub(lambda m: m[1] or " ", text)
+
+
+def _nested_comment(text: str) -> bool:
+    """Postgres nests block comments and the reader above does not, so it could bring a commented-out line back."""
+    return any("/*" in m[0][2:] for m in _QUOTE_OR_COMMENT.finditer(text) if m[0].startswith("/*"))
 
 
 def _grant_statements(text: str) -> list[str]:
@@ -86,7 +117,7 @@ def _currently_readable(targets: list[str]) -> set[str] | None:
     quoted = ", ".join("'" + name.replace("'", "''") + "'" for name in targets)
     sql = (
         "SELECT t FROM unnest(ARRAY[" + quoted + "]::text[]) AS t "
-        "WHERE has_table_privilege('orion_readonly', to_regclass(t), 'SELECT')"
+        "WHERE has_any_column_privilege('orion_readonly', to_regclass(t), 'SELECT')"
     )
     try:
         out = subprocess.run(
@@ -108,6 +139,300 @@ def refuse_reason(*, rel: str, main_blob: str | None, local_blob: str, text: str
     if not _grants_to_readonly(text):
         return f"{rel} does not grant to orion_readonly"
     return ""
+
+
+HERE = Path(__file__).resolve().parents[1]
+_REL = r"(?:public|orion_scope)\.[A-Za-z_]\w*"
+_GRANT = re.compile(rf"GRANT SELECT ?(?P<cols>\([\w, ]*\))? ?ON (?:TABLE )?(?P<rels>{_REL}(?: ?, ?{_REL})*) TO orion_readonly", re.I)
+_VIEW = re.compile(rf"CREATE (?:OR REPLACE )?VIEW (?P<rel>{_REL})(?: WITH \([^()]*\))? AS (?P<body>(?:SELECT|WITH)\b.*)", re.I)
+_PLAIN = tuple(re.compile(p, re.I) for p in (
+    r"SET LOCAL lock_timeout ?(?:=|TO) ?'\w+'",
+    r"CREATE SCHEMA IF NOT EXISTS orion_scope",
+    r"GRANT USAGE ON SCHEMA (?:public|orion_scope) TO orion_readonly",
+    r"REVOKE [^;']+ ON [^;']+ FROM orion_readonly",
+))
+# count(*) and a product with a number. Any other * may be "every column".
+_FINE_STAR = re.compile(r"count ?\( ?\* ?\)|\d ?\*|\* ?\d", re.I)
+
+
+def _view_problem(body: str) -> str:
+    if "*" in _FINE_STAR.sub("", body) or re.search(r"\bTABLE\b", body, re.I):
+        return "may take every column of a table: name the columns"
+    if re.search(r"\bpg_|\binformation_schema\b", body, re.I):
+        return "reads the system catalog"
+    return ""
+
+
+def _names(rels: str) -> set[str]:
+    return {n.strip().lower() for n in rels.split(",")}
+
+
+def plain_read(text: str) -> tuple[list[str], list[str], set[str], dict[str, bool]]:
+    """(statements to run, why the file is more than a plain read, views it makes, granted relation -> opened whole).
+
+    A real statement can only start where a piece starts, so every one is matched. A split inside a quoted
+    string leaves a piece that matches nothing, and the file is refused.
+    """
+    body = _sql_body(text)
+    run: list[str] = []
+    why: list[str] = []
+    views: set[str] = set()
+    granted: dict[str, bool] = {}
+    if re.search(r'["\\]|\$\w*\$', body):
+        why.append("it holds a double quote, a backslash or a $$ block, which this script does not read")
+    if not re.sub(r"'(?:[^']|'')*'", "", body).isascii():
+        why.append("it holds a letter outside plain ASCII, and Postgres and this script may read the name differently")
+    if _nested_comment(text):
+        why.append("it holds a comment inside a comment")
+    for part in body.split(";"):
+        st = " ".join(part.split())
+        if not st or re.fullmatch(r"BEGIN|COMMIT", st, re.I):
+            continue  # it runs in this script's own transaction
+        run.append(part.strip())
+        grant, view = _GRANT.fullmatch(st), _VIEW.fullmatch(st)
+        if grant:
+            for name in _names(grant["rels"]):
+                granted[name] = granted.get(name, False) or not grant["cols"]
+        elif view:
+            views.add(view["rel"].lower())
+            if problem := _view_problem(view["body"]):
+                why.append(f"view {view['rel']} {problem}")
+        elif not any(p.fullmatch(st) for p in _PLAIN):
+            why.append(f"not a plain read, or a name without public. or orion_scope.: {st[:120]}")
+    return run, why, views, granted
+
+
+def granted_after_revoke(text: str) -> set[str]:
+    """Relations a later GRANT gives back, so a REVOKE of one narrows the read instead of taking it away."""
+    back: set[str] = set()
+    for part in _sql_body(text).split(";"):
+        if grant := _GRANT.fullmatch(" ".join(part.split())):
+            back |= _names(grant["rels"])
+        else:
+            back -= {t.lower() for t in _revoke_targets(part)}
+    return back
+
+
+def live_refusals(views: set[str], granted: dict[str, bool], kinds: dict[str, str] | None) -> list[str]:
+    """What only the database can say. kinds: relation -> relkind, for those that exist. None: it was not read."""
+    if kinds is None:
+        return ["could not read which relations exist"]
+    return ([f"view {v} exists already, so this would replace it" for v in sorted(views) if v in kinds]
+            + [f"{r} does not exist" for r in sorted(granted) if r not in kinds and r not in views]
+            + [f"{r} is a table: grant named columns, because a whole-table grant also opens columns added later"
+               for r, whole in sorted(granted.items()) if whole and kinds.get(r) in ("r", "p", "f", "m")])
+
+
+def _kinds(names: set[str]) -> dict[str, str] | None:
+    if not names:
+        return {}
+    quoted = ", ".join("'" + n.replace("'", "''") + "'" for n in sorted(names))
+    sql = ("SELECT t || '|' || c.relkind::text FROM unnest(ARRAY[" + quoted + "]::text[]) AS t "
+           "JOIN pg_class c ON c.oid = to_regclass(t)")
+    try:
+        out = subprocess.run(PSQL + ["-At", "-c", sql], capture_output=True, text=True, check=False, timeout=30)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    if out.returncode != 0:
+        return None
+    return dict(line.rsplit("|", 1) for line in out.stdout.splitlines() if "|" in line)
+
+
+def _live_check():
+    spec = importlib.util.spec_from_file_location("blind_live", HERE / "scripts" / "check_orion_readonly_blind_live.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _blind_columns_sql() -> str:
+    """Both lists: the names the live check looks for, and the columns a dossier must not print."""
+    listed = ", ".join(f"('public.{t}.{c}')" for t, cols in sorted(_live_check().dossier_blind().items()) for c in sorted(cols))
+    return f"{_live_check().BLIND_COLUMNS_SQL} UNION VALUES {listed}"
+
+
+_WHOLE_SQL = """SELECT c.oid, c.oid::regclass::text AS rel FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE c.relkind IN ('r', 'p', 'f', 'm') AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema'
+   AND has_table_privilege('orion_readonly', c.oid, 'SELECT')"""
+
+
+def _open_whole() -> list[int] | None:
+    """Tables orion_readonly can select whole before the file runs. None: it was not read."""
+    try:
+        out = subprocess.run(PSQL + ["-At", "-c", f"SELECT oid FROM ({_WHOLE_SQL}) w"], capture_output=True, text=True, check=False, timeout=30)
+    except (subprocess.SubprocessError, OSError):
+        return None
+    return [int(line) for line in out.stdout.split()] if out.returncode == 0 else None
+
+
+def sealed_sql(whole_before: list[int]) -> str:
+    """One text, or NULL: the listed blind columns orion_readonly can select under their own name, and each table the
+    file opened whole. A whole-table grant also opens every column added later, which nobody has looked at."""
+    gate = _live_check()
+    known = ", ".join(f"'{c}'" for c in gate.KNOWN_OPEN)      # readable before this file, waiting on a decision
+    return f"""SELECT string_agg(DISTINCT col, ', ') FROM (
+  SELECT col FROM ({gate.ARM_COLUMNS_SQL}) AS arms(col) WHERE col NOT IN ({known})
+  UNION SELECT w.rel || ' as a whole table (name the columns instead)' FROM ({_WHOLE_SQL}) w
+   WHERE w.oid <> ALL (ARRAY[{", ".join(map(str, whole_before))}]::oid[])) AS found(col)"""
+
+
+def _undo_when(problem_sql: str, text: str) -> str:
+    return ("RESET SESSION AUTHORIZATION;\nRESET ROLE;\nSET LOCAL search_path = pg_catalog, public;\nDO $blind$ DECLARE problem text; BEGIN\n"
+            f"problem := ({problem_sql});\n"
+            f"IF problem IS NOT NULL THEN RAISE EXCEPTION 'nothing was granted: {text}', problem; END IF;\nEND $blind$;\n")
+
+
+_OWN_TRANSACTION = re.compile(rf"({_QUOTED})|(?:\A|(?<=;))\s*(?P<own>BEGIN|COMMIT)\s*;", re.S | re.I)
+
+
+def as_written_sql(text: str, whole_before: list[int] | None = None) -> tuple[str, str]:
+    """(the whole file in this script's transaction, why it cannot be). For a file Juniper said yes to.
+    A file that could end the transaction itself would commit before the last check, so it is refused."""
+    if _nested_comment(text):
+        return "", "it holds a comment inside a comment"
+    body = _OWN_TRANSACTION.sub(lambda m: " " if m["own"] else m[0], _sql_body(text))
+    bare = re.sub(f"({_QUOTED})", " ", body, flags=re.S | re.I)
+    if re.search(r"['\"$\\]|standard_conforming_strings|\b(?:COMMIT|ROLLBACK|ABORT|PREPARE)\b|\bSTART\s+TRANSACTION\b|(?:\A|;)\s*(?:BEGIN|END)\b", bare, re.I):
+        return "", "it ends its own transaction, or holds a psql command or a quote this script cannot follow"
+    return f"BEGIN;\n{body}\n;\n" + _undo_when(sealed_sql(whole_before or []), "orion_readonly could then read %. Her yes does not cover that") + "COMMIT;\n", ""
+
+
+def _was_put_to_her(rel: str, ask: str) -> bool:
+    """The hook writes an "asked" row before she answers, and the command only runs on a yes. No row for this session,
+    file and sentence means the command came by a way the hook did not read."""
+    path = Path(os.environ.get("ORION_DEPLOY_PERMISSION_LOG") or Path.home() / ".orion" / "deploy_permission.jsonl")
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    try:
+        rows = path.read_text(encoding="utf-8").splitlines()[-500:]
+    except OSError:
+        return False
+    for line in rows:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (session and row.get("event") == "asked" and row.get("session_id") == session and ask in (row.get("claude_says") or [])
+                and any("beyond your standing yes" in w and Path(rel).name in w for w in row.get("what") or [])):
+            return True
+    return False
+
+
+def _session_command() -> str | None:
+    """The shell command of the Claude tool call this script runs in. None: no Claude session started it. "": one did, but
+    not through its shell tool. It is the outermost shell on purpose: that text is what the hook was given to read."""
+    pid, args = os.getpid(), [""]
+    while pid > 1:
+        try:
+            parent = int(Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[1])
+            name = Path(f"/proc/{pid}/comm").read_text().strip()
+            if name == "claude" or str(pid) == os.environ.get("CLAUDE_PID"):
+                return args[2] if len(args) > 2 and args[1] in ("-c", "-lc") else ""
+            args = Path(f"/proc/{pid}/cmdline").read_bytes().decode("utf-8", "replace").split("\0")
+        except (OSError, ValueError, IndexError):
+            return None
+        pid = parent
+    return None
+
+
+def _hook_reads(command: str, rel: str, ask: str) -> bool:
+    """Does the hook find this file and sentence in the command? Then it asked before this very call, and the call only
+    runs on a yes. An earlier question is no use: after a no, a way round the hook would find that one in the log."""
+    spec = importlib.util.spec_from_file_location("deploy_hook", HERE / "scripts" / "hooks" / "deploy_permission_gate.py")
+    hook = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    sys.modules["deploy_hook"] = hook      # its dataclasses look their module up
+    spec.loader.exec_module(hook)
+    try:
+        found = hook.scan(command, hook.Ctx(os.getcwd()))
+    except Exception:  # noqa: BLE001 - a command it cannot read is a command it did not ask about
+        return False
+    return any("beyond your standing yes" in f.what and Path(rel).name in f.what and f.ask_text == ask for f in found)
+
+
+def _typed_yes(rel: str) -> bool:
+    print(f"{rel} goes beyond the standing yes for Orion's read grants. Only Juniper answers this. Type yes to run it: ", end="", file=sys.stderr, flush=True)
+    return sys.stdin.readline().strip().lower() == "yes"
+
+
+def her_yes(rel: str) -> tuple[str, str]:
+    """(why there is no yes from Juniper, how she gave it). In a Claude session only the hook can ask her. Elsewhere she
+    types it at a terminal. A cron job or another runner has neither, so it gets nothing."""
+    command = _session_command()
+    if command is None:
+        if os.isatty(0):
+            return ("", "typed yes at a terminal") if _typed_yes(rel) else ("she did not type yes", "")
+        return "no Claude session and no terminal, so nobody could be asked", ""
+    ask = os.environ.get("ORION_DEPLOY_ASK", "").strip()
+    if not ask:
+        return 'Juniper was not asked. Put ORION_DEPLOY_ASK="<what Orion could read, and why this was refused>" in front', ""
+    check = subprocess.run([sys.executable, str(HERE / "scripts" / "install_deploy_permission_gate.py"), "--check"],
+                           capture_output=True, check=False)
+    if check.returncode != 0:
+        return "the hook that asks Juniper is missing or out of date, so nobody was asked", ""
+    if not _was_put_to_her(rel, ask):
+        return "the hook wrote down no question to Juniper about this file from this session, so nobody was asked", ""
+    if not _hook_reads(command, rel, ask):
+        return "the hook cannot see this file and sentence in the command that is running, so she was not asked about this run", ""
+    return "", f"yes to the prompt: {ask}"
+
+
+GATE_LINE = re.compile(r"^(?P<at>\S+) .*?\bBLIND_GATE (?P<rest>\S.*)$")
+GATE_MAX_AGE_S = 2.5 * 3600
+
+
+def gate_refusal(now: datetime | None = None) -> str:
+    """The standing yes rests on the blind check, so it waits while that check says a label may be readable, or says nothing."""
+    path = Path(os.environ.get("ORION_REBUILD_LOG") or Path.home() / ".orion" / "post_pull_rebuild.log")
+    try:
+        lines = [m for m in map(GATE_LINE.match, path.read_text(encoding="utf-8", errors="replace").splitlines()) if m]
+        age = ((now or datetime.now(timezone.utc)) - datetime.fromisoformat(lines[-1]["at"].replace("Z", "+00:00"))).total_seconds()
+    except (OSError, IndexError, ValueError, TypeError):
+        return f"no blind check result in {path}"
+    rest = lines[-1]["rest"]
+    if age > GATE_MAX_AGE_S:
+        return f"the newest blind check is {age / 3600:.1f} hours old, so it is not running"
+    kinds = re.search(r"\bkinds=(\S+)", rest)
+    if rest.startswith("ok") or (kinds and not set(kinds[1].split(",")) & _live_check().LABEL_KINDS):
+        return ""
+    return f"the newest blind check is not ok: {rest[:200]}. Wait for the next one (every 2 hours)"
+
+
+def problems_sql(relations: set[str], blind_sql: str) -> str:
+    """One text, or NULL: why these relations may not be opened, following views down to their tables.
+    By table, not by column: a view can rename a column, or return the whole row."""
+    names = ", ".join(f"'{r}'" for r in sorted(relations))
+    return f"""WITH RECURSIVE asked(name) AS (SELECT unnest(ARRAY[{names}]::text[])), reads(rel) AS (
+  SELECT to_regclass(name)::oid FROM asked
+  UNION
+  SELECT d.refobjid FROM reads JOIN pg_rewrite r ON r.ev_class = reads.rel
+    JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid AND d.refclassid = 'pg_class'::regclass
+), named AS (SELECT n.nspname AS ns, n.nspname || '.' || c.relname AS rel
+  FROM reads JOIN pg_class c ON c.oid = reads.rel JOIN pg_namespace n ON n.oid = c.relnamespace
+), blind(col) AS ({blind_sql})
+SELECT string_agg(DISTINCT why, '; ') FROM (
+  SELECT 'it reads a table that holds blind data: ' || blind.col FROM named
+    JOIN blind ON regexp_replace(blind.col, '[.][^.]+$', '') = named.rel
+  UNION ALL SELECT 'it reads outside public and orion_scope: ' || rel FROM named WHERE ns NOT IN ('public', 'orion_scope')
+  UNION ALL SELECT 'the database does not find ' || name FROM asked WHERE to_regclass(name) IS NULL) AS found(why)"""
+
+
+def guarded_sql(statements: list[str], relations: set[str], blind_sql: str) -> str:
+    """The statements in one transaction that fails, and so grants nothing, when problems_sql finds one."""
+    return ("BEGIN;\n" + "".join(f"{s};\n" for s in statements)
+            + _undo_when(problems_sql(relations, blind_sql), "%. Ask Juniper") + "COMMIT;\n")
+
+
+def _log_applied(rel: str, blob: str, asked: str) -> None:
+    path = Path(os.environ.get("ORION_APPLIED_GRANTS_LOG") or Path.home() / ".orion" / "applied_grants.log")
+    line = (f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} GRANTED orion_readonly host={socket.gethostname()} "
+            f"file={rel} blob={blob[:12]}" + (f" juniper_said={asked!r}" if asked else ""))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+    except OSError as exc:
+        print(f"applied, but not logged: {exc}", file=sys.stderr)
 
 
 def fetch_argv(root: Path) -> list[str]:
@@ -132,10 +457,18 @@ def _local_blob(path: Path) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = argv if argv is not None else sys.argv[1:]
-    if len(args) != 1:
-        print("usage: python3 scripts/apply_orion_readonly_grant.py <sql-file>", file=sys.stderr)
+    args = list(argv if argv is not None else sys.argv[1:])
+    ask = "--ask-juniper" in args
+    args = [a for a in args if a != "--ask-juniper"]
+    if len(args) != 1 or args[0].startswith("-"):
+        print("usage: python3 scripts/apply_orion_readonly_grant.py <sql-file> [--ask-juniper]", file=sys.stderr)
         return 2
+    how = ""
+    if ask:
+        reason, how = her_yes(args[0])
+        if reason:
+            print(f"refusing: {reason}", file=sys.stderr)
+            return 1
     path = Path(args[0])
     if not path.is_file():
         print(f"no such file: {path}", file=sys.stderr)
@@ -151,19 +484,46 @@ def main(argv: list[str] | None = None) -> int:
         print("could not refresh origin/main", file=sys.stderr)
         return 2
     text = path.read_text()
-    reason = refuse_reason(rel=rel, main_blob=_blob(ROOT, rel), local_blob=_local_blob(path), text=text)
+    blob = _local_blob(path)
+    reason = refuse_reason(rel=rel, main_blob=_blob(ROOT, rel), local_blob=blob, text=text)
     if reason:
         print(f"refusing: {reason}", file=sys.stderr)
         return 1
     targets = _revoke_targets(text)
     for name in targets:
         print(f"revoke: {name}", file=sys.stderr)
-    reason = revoke_refusal(targets, _currently_readable(targets))
+    again = granted_after_revoke(text)
+    lost = [t for t in targets if t.lower() not in again]
+    reason = revoke_refusal(lost, _currently_readable(lost))
     if reason:
         print(f"refusing: {reason}", file=sys.stderr)
         return 1
+    if ask:
+        whole = _open_whole()
+        if whole is None:
+            print("refusing: could not read which tables are open whole", file=sys.stderr)
+            return 1
+        sql, reason = as_written_sql(text, whole)
+        if reason:
+            print(f"refusing: {reason}. Rewrite the file.", file=sys.stderr)
+            return 1
+    else:
+        run, why, views, granted = plain_read(text)
+        why = why or live_refusals(views, granted, _kinds(views | set(granted)))
+        if why:
+            print("refusing: Juniper's standing yes does not cover this file.", file=sys.stderr)
+            for line in why:
+                print(f"  {line}", file=sys.stderr)
+            print('Ask her: ORION_DEPLOY_ASK="<what Orion could read, and why this was refused>" ... --ask-juniper  (no $ or backtick in the sentence)', file=sys.stderr)
+            return 1
+        if reason := gate_refusal():
+            print(f"refusing: {reason}", file=sys.stderr)
+            return 1
+        sql = guarded_sql(run, views | set(granted), _blind_columns_sql())
     sys.stderr.write(text if text.endswith("\n") else text + "\n")
-    proc = subprocess.run(PSQL, input=text, text=True, check=False)
+    proc = subprocess.run(PSQL, input=sql, text=True, check=False)
+    if proc.returncode == 0:
+        _log_applied(rel, blob, how)
     return proc.returncode
 
 

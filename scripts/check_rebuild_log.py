@@ -51,9 +51,13 @@ CLOSED = re.compile(r"^DIED run=(?P<run>\S+)")
 STEP = re.compile(r"^(?P<step>READONLY_VIEW|CENSUS_VIEW|SANDBOX_SYNC|CONSULT_EXPORT|BLIND_GATE|GH_SHIM|PERMISSION_HOOK|MIGRATION_APPLY|SERVICE_GRANTS) (?:retry )?(?P<verdict>\S+)"
                   r"(?: reason=(?P<reason>\S+))?")
 STUCK_RUNS = 2
+# BLIND_GATE kinds that say Orion may be reading an experiment label right now. One line with one of them is enough to
+# report it, also when another kind comes first in the line.
+AT_ONCE = {"arm_column", "arm_key", "table_reopened", "view_unstripped", "fallback_text", "blind_mark"}
+KINDS = re.compile(r"\b(?:kinds|reason)=(\S+)")
 REFUSED_DIRTY = re.compile(r"^REFUSED reason=dirty_main services=(?P<services>.*?) ?migrations=(?P<migrations>\d+) files=(?P<files>.*) "
                            r"finish=(?P<finish>.*)$")
-DONE = re.compile(r"^DONE rebuilt=(?P<rebuilt>\d+) failed=(?P<failed>.*)$")
+DONE = re.compile(r"^DONE rebuilt=(?P<rebuilt>\d+) failed=(?P<failed>.*?)(?: deferred=.*)?$")   # deferred=: lines up to 2026-10-21
 END_UP = re.compile(r"^END rc=0 seconds=\S+ (?P<svc>\S+) (?:.* )?up\b")   # a GPU-pool stack's `build` starts nothing
 END_REASON = re.compile(r"^END rc=[1-9]\d* .*? reason=(?P<reason>.*)$")
 # The applier read the live database and gave each file a verdict. exit_2 = it could not (no database, main not in sync).
@@ -217,13 +221,15 @@ def stuck_steps(lines, *, runs: int = STUCK_RUNS, now: float | None = None, max_
             seen.setdefault(s["step"], []).append((m["ts"], s["verdict"], s["reason"] or "", m["rest"]))
     out = []
     for step, rows in seen.items():
-        tail = rows[-runs:]
-        if (len(tail) == runs and tail[-1][1] in STUCK_VERDICTS and len({(v, r) for _, v, r, _ in tail}) == 1
+        kinds = {k for given in KINDS.findall(rows[-1][3]) for k in given.split(",")}
+        need = 1 if step == "BLIND_GATE" and kinds & AT_ONCE else runs
+        tail = rows[-need:]
+        if (len(tail) == need and tail[-1][1] in STUCK_VERDICTS and len({(v, r) for _, v, r, _ in tail}) == 1
                 and tail[-1][2] not in EXPECTED_SKIPS):
             ts, verdict, reason, rest = tail[-1]
             if now is not None and _age_hours(ts, now) > max_age_hours:
                 continue
-            out.append(f"Post-pull step {step} {verdict} the same way (reason={reason or '-'}) on its last {runs} lines, "
+            out.append(f"Post-pull step {step} {verdict} the same way (reason={reason or '-'}) on its last {need} line(s), "
                        f"latest {ts}: {rest[:300]}. The step never fails the run, so nothing else reports it; it "
                        f"needs a human (.agents/wiki/deployments.md). This report clears when the next deploy run "
                        f"logs anything else for {step}; --mark does not clear it.")

@@ -276,6 +276,18 @@ def test_her_yes_passed_on_by_the_claude_prime_seat_still_asks_her(live):
     assert decision == "ask" and 'Juniper says: "yes, deploy orion-hub"' in reason
 
 
+def test_a_read_grant_beyond_the_standing_yes_is_put_to_her(live):
+    """PR #5864: the flag used to take any words a session typed as hers."""
+    run = "python3 scripts/apply_orion_readonly_grant.py scripts/sql/x.sql"
+    assert _hook(live, run) == (None, "")
+    for command in (f"{run} --ask-juniper", "scripts/apply_orion_readonly_grant.py --ask-juniper x.sql", f"rtk {run} --ask-juniper --help",
+                    "python3 -m scripts.apply_orion_readonly_grant x.sql --ask-juniper", "python3 -u -m scripts.apply_orion_readonly_grant x.sql --ask-juniper", f"uv run {run} --ask-juniper",
+                    "scripts/apply_orion_readonly_grant.py x.sql --dry-run --ask-juniper"):
+        assert _hook(live, command)[0] == "deny", command
+        decision, reason = _hook(live, f'ORION_DEPLOY_ASK="Lets Orion read the letters table whole." {command}')
+        assert decision == "ask" and "beyond your standing yes" in reason and "x.sql" in reason
+
+
 def test_the_dev_universe_installer_is_read_as_a_restart(live):
     script = ROOT / "orion" / "dev_universe" / "systemd" / "install.sh"
     decision, reason = _hook(live, str(script))

@@ -324,6 +324,8 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "personality_choice": lambda p: ("Prime declined every option" if p.get("declined_all")
                                      else f"Prime chose one of {p['alternatives']} options"
                                      if isinstance(p.get("alternatives"), int) else "Prime made a choice"),
+    "choice_sitting": lambda p: (f"declined every option in one {p.get('lane') or 'unnamed'} sitting" if p.get("declined_all")
+                                 else f"chose {p.get('picked') or 'something'} in one {p.get('lane') or 'unnamed'} sitting"),
     # Swing B slice 2: used only when a stored project step carries no label of its own.
     "project_step": lambda p: f"project {p['project_id']} step" if p.get("project_id") else "a project step",
     # Body car Phase 4: used only when a stored row carries no label of its own. Never "moved" without a witness.
@@ -355,6 +357,22 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
 # integration_measure (issue #3296): shadow-only while the test in config/attention_win_test.json is open, so the weekly row cannot
 # move Prime's turns inside the test. Its own lockstep test: tests/test_integration_measure_shadow.py.
 SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition", "integration_measure"})
+
+# Kinds one reader is not shown yet; every other reader of the now sees them. choice_sitting (issue #5348, about 25 a day):
+#   prime      while the attention winner test (config/attention_win_test.json) is open. The same hold is in catchup.EXCLUDED_KINDS,
+#              orion-explorer's SKIP_KINDS and dig/organs.EXCLUDED_KINDS (the letter). tests/test_choice_sitting_hold.py fails when the
+#              test closes and a hold is still here.
+#   dream, memory, reverie  the same test: a day dream, a memory or a reverie's question made from them goes into Prime's catch-up.
+#              Painting and play still see them: a painting's experience carries only its theme, picked before it reads the now.
+#   curiosity  while the 14-day "Who am I now?" trial (issue #5679) runs: that sitting's prompt shows curiosity's now.
+HELD_FROM_READERS: dict[str, frozenset[str]] = {
+    "prime": frozenset({"choice_sitting"}),
+    "dream": frozenset({"choice_sitting"}),
+    "memory": frozenset({"choice_sitting"}),
+    "reverie": frozenset({"choice_sitting"}),
+    "curiosity": frozenset({"choice_sitting"}),
+}
+
 
 _FEELING_ALLOWED_KINDS = frozenset({"onset", "escalation", "valence_up", "valence_shift", "stagnation", "recovered"})
 _FEELING_BANNED_REGION_WORDS = frozenset({"settled", "energized", "low_energy", "tense", "neutral"})
@@ -449,7 +467,7 @@ def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], pa
             text = source_kind.replace("_", " ")
     if verdict and source_kind != "feeling_transition" and str(verdict) not in text:
         text = f"{text} [{verdict}]"
-    # The store rewrote this row (embodied_action only, temporal_self_store.INSERT_EVENT_SQL) and kept the old words
+    # The store rewrote this row (embodied_action or choice_sitting, temporal_self_store.INSERT_EVENT_SQL) and kept the old words
     # in payload.supersedes: say it is a revision of an experience already shown, not a second one.
     sup = (payload or {}).get("supersedes")
     if isinstance(sup, list) and sup:
@@ -553,7 +571,7 @@ def _recency(c: Mapping[str, Any]) -> float:
 
 
 def _revised(c: Mapping[str, Any]) -> bool:
-    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action only, issue #4788).
+    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action or choice_sitting, issue #4788).
     A candidate is only offered when its ingested_at is after the reader's ``since``, and a revision moves ingested_at,
     so a revised candidate's latest revision is inside the reader's window: for a reader whose cursor moves, one it
     has not seen. A reader that re-reads an old window (no cursor move) sees it lead its kind again, like every row

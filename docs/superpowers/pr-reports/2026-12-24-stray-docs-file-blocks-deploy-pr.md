@@ -18,6 +18,8 @@ No broader arc found. I searched the open pull requests for the deploy scripts a
 
 A new, uncommitted file under `docs/superpowers/` (reports, designs, evidence) no longer stops a deploy. The rebuild prints its name, writes it to the deploy log, and goes on. The unit test that made the stub now writes to a temporary folder, so running it in the main checkout leaves nothing behind. After a deploy with such a file present, Orion's sandbox is still brought up to date. Otherwise this affects deploy and coding tools only.
 
+It also ends a false alarm. After this deploy was finished, every new coding session was still told that it was missing and asked to raise it with Juniper. The checker misread an October log line as a failed service named `deferred=orion-hub`, which nothing can ever rebuild.
+
 ## What this does not do
 
 - An edited tracked file still stops a deploy, also under `docs/superpowers/`. So does a stray file anywhere else: the rest of `docs/`, and `.agents/`, on purpose.
@@ -31,6 +33,7 @@ A new, uncommitted file under `docs/superpowers/` (reports, designs, evidence) n
 - The rebuild names those files on stderr and in one `STRAY_DOCS` line in `~/.orion/post_pull_rebuild.log`.
 - A test fails when the four checks stop agreeing. The CI job that runs the culprit test now fails when its tests leave a file in the checkout.
 - The deploy page in the wiki states the rule.
+- `scripts/check_rebuild_log.py` no longer reads the old `deferred=` part of a `DONE` line as a failed service.
 
 ## Outcome moved
 
@@ -42,13 +45,14 @@ A stray docs file: 38 services and 6 migrations blocked before, 0 after (shown i
 
 ## Architecture touched
 
-Those four scripts only. Why `docs/superpowers/` is safe: the rebuild planner already skips `docs/` (`scripts/service_rebuild_paths.yaml`), no image copies it, and no service code reads that folder from disk. The rest of `docs/` is not exempt, because Hub reads `docs/charter/` live from the mounted repo.
+Those four scripts, and one pattern in `scripts/check_rebuild_log.py`. Why `docs/superpowers/` is safe: the rebuild planner already skips `docs/` (`scripts/service_rebuild_paths.yaml`), no image copies it, and no service code reads that folder from disk. The rest of `docs/` is not exempt, because Hub reads `docs/charter/` live from the mounted repo.
 
 ## Files changed
 
 - `scripts/safe_docker_build.sh`, `scripts/rebuild_services_from_git_diff.sh`, `scripts/apply_post_pull_migrations.py`, `scripts/sync_fcc_sandbox_after_deploy.sh`: the rule
 - `services/orion-cortex-exec/tests/test_lived_relevance_evals.py`: writes to `tmp_path`
-- four deploy test files: one or more new tests each
+- `scripts/check_rebuild_log.py`: the `DONE` pattern
+- five deploy test files: one or more new tests each
 - `.github/workflows/core-memory-pages-tests.yml`: the left-the-checkout-clean step
 - `.gitignore`: `.claude/settings.local.json`
 - `.agents/wiki/deployments.md`: the rule in words
@@ -67,6 +71,7 @@ None.
 deploy, migration, sandbox-sync, rebuild-log and wiki tests: 484 passed
 services/orion-cortex-exec tests/test_lived_relevance_evals.py: 23 passed, checkout clean afterwards
 Old scripts with the first version of the new tests: 4 failed, as they should
+Rebuild-log checker, after the last commit: 47 passed; its new test fails on the old pattern. On athena's real log it is now silent.
 Old lived-relevance test: passes, and leaves the stub file in the checkout (the incident, reproduced)
 ```
 

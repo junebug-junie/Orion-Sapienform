@@ -53,7 +53,7 @@ STEP = re.compile(r"^(?P<step>READONLY_VIEW|CENSUS_VIEW|SANDBOX_SYNC|CONSULT_EXP
 STUCK_RUNS = 2
 REFUSED_DIRTY = re.compile(r"^REFUSED reason=dirty_main services=(?P<services>.*?) ?migrations=(?P<migrations>\d+) files=(?P<files>.*) "
                            r"finish=(?P<finish>.*)$")
-DONE = re.compile(r"^DONE rebuilt=(?P<rebuilt>\d+) failed=(?P<failed>.*)$")
+DONE = re.compile(r"^DONE rebuilt=(?P<rebuilt>\d+) failed=(?P<failed>.*?)(?: deferred=.*)?$")   # deferred=: lines up to 2026-10-21
 END_UP = re.compile(r"^END rc=0 seconds=\S+ (?P<svc>\S+) (?:.* )?up\b")   # a GPU-pool stack's `build` starts nothing
 END_REASON = re.compile(r"^END rc=[1-9]\d* .*? reason=(?P<reason>.*)$")
 # The applier read the live database and gave each file a verdict. exit_2 = it could not (no database, main not in sync).

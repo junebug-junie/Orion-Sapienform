@@ -15,7 +15,7 @@ from typing import Any, Optional
 from orion.prime import decide, gate
 from orion.prime.thought import Applied, CuriosityFocusMoveV1, PrimeAnswerV1, TakeOnMoveV1
 from orion.schemas.grammar import ActV1
-from orion.schemas.prime_gate import PRIME_GATE_PATH, TAKE_ON, UNDECIDED, PrimeGateRequestV1, PrimeGateResultV1
+from orion.schemas.prime_gate import CHOICE_REFUSED, PRIME_GATE_PATH, TAKE_ON, UNDECIDED, PrimeGateRequestV1, PrimeGateResultV1
 
 from .prime_gate_side import GATE_RETRY_SEC
 
@@ -113,7 +113,8 @@ class DecideSide:
                 told = True
                 # Queued for the next pass: one request for each here would hold the tick while Hub is slow.
                 self.told, _ = gate.queue(self.told, PrimeGateRequestV1(
-                    gate_id=gate.undecided_id(c.concern_id, c.opened_at), what="refused", kind=UNDECIDED,
+                    gate_id=gate.undecided_id(c.concern_id, c.opened_at), what="refused",
+                    kind=CHOICE_REFUSED if e and e.refused_why else UNDECIDED,
                     thought_id=((e.thought_id if e else None) or "unknown")[:200], concern_id=c.concern_id[:64], concern_name=self._concern_name(c.concern_id),
                     event_ref=c.event_ref, at=now, reason=(
                         f"Orion decided on this, and what Orion chose was refused until {rule.words} were over: {e.refused_why}. That is not a no." if e and e.refused_why

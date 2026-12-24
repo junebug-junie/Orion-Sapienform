@@ -75,7 +75,7 @@ Prime's tick, frame, prompt and answer. Hub's gate and its email. The day record
 
 ## Schema / bus / API changes
 
-- Added: `promise_left` for `PrimeGateRequestV1.what`; kinds `promise` and `undecided`; the change code `concern_undecided`; `GET /decisions`; Redis key `orion:prime:decide`
+- Added: `promise_left` for `PrimeGateRequestV1.what`; kinds `promise`, `undecided` and `choice_refused`; the change code `concern_undecided`; `GET /decisions`; Redis key `orion:prime:decide`
 - Removed: none
 - Renamed: none
 - Behavior changed: the end and the wakes of held concerns, and `moves_refused` in the daily view leaves out what was undecided
@@ -172,6 +172,11 @@ To prove it live: one `concern_undecided` wake, one thought that decides on two 
 
 - What ran out of time is stored in the state `undecided`, and a promise that left in `promise_left`. Before, the raw rows said `refused` and `did_not_work`. The two states are in the table's migration in PR #5882, which is not live yet.
 - `GET /decisions` and the day's log line now count the thoughts that only a decision woke (`decision_wakes`). There are at most 24 a Denver day. When they are used up, what waits stays on the list.
+
+## Orion's round 2
+
+- A concern that left although Orion had decided, because the choice was refused, has the kind `choice_refused` and the state `refused`. One that Orion did not decide has `undecided` in both. A reader needs no text to tell them apart.
+- `prime_gate_daily` has two new columns at its end: `left_undecided` and `left_choice_refused`. A concern Orion asked curiosity about has no such row, so that the row does not show the comparison. `GET /decisions` counts it.
 
 ## Risks / concerns
 

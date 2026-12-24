@@ -307,8 +307,8 @@ def test_a_yes_that_was_refused_or_unreadable_gets_one_more_try_and_is_not_calle
     rt._move_refusal = no
     run(rt, 60, 66, 75, 90, 121, 122, 125)
     assert len(rt.llm.calls) == 2 and ids(rt) == []
-    said = [r.reason for r in rt.hub.asked if r.kind in ("undecided", "promise")]
-    assert len(said) == 2 and all("what Orion chose was refused" in s and "did not" not in s for s in said)
+    said = [r.reason for r in rt.hub.asked if r.kind in ("choice_refused", "promise")]
+    assert len(said) == 2 and not [r for r in rt.hub.asked if r.kind == "undecided"] and all("what Orion chose was refused" in s and "did not" not in s for s in said)
     assert left(rt)["could_not"] == 1
 
 

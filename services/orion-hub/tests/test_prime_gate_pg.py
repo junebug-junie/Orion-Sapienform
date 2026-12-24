@@ -980,13 +980,15 @@ async def test_the_days_two_counts_and_the_view_agree_and_the_day_is_denvers(w):
     await w.ask(gate_id="tell_000002", beside_move=True, to_juniper={"text": "beside"})
     await w.ask(gate_id="refused_01", what="refused", kind="regulate", reason="no")
     await w.ask(gate_id="undecided_1", what="refused", kind="undecided", reason="no decision")   # no move, so not counted as one
+    await w.ask(gate_id="undecided_2", what="refused", kind="choice_refused", reason="what Orion chose was refused")
     today = await w.gate.today()
     assert (today.day, today.emails_sent, today.emails_unclear, today.chat_sends_on_the_cap) == ("2026-12-23", 3, 0, 1)
     async with w.pool.acquire() as conn, conn.transaction():
         await conn.execute("SET LOCAL ROLE orion_readonly")
-        assert await conn.fetchval("SELECT count(*) FROM prime_gate_event") == 5 and await conn.fetchval("SELECT count(*) FROM prime_gate_email") == 3
+        assert await conn.fetchval("SELECT count(*) FROM prime_gate_event") == 6 and await conn.fetchval("SELECT count(*) FROM prime_gate_email") == 3
         [row] = await conn.fetch("SELECT * FROM prime_gate_daily")
     assert (row["thoughts"], row["acts_started"], row["moves_refused"], row["messages_alone"], row["messages_beside_a_move"]) == (2, 1, 1, 1, 2)
+    assert (row["left_undecided"], row["left_choice_refused"]) == (1, 1) and (await w.row("undecided_2"))["state"] == "refused"
     assert row["emails_sent"] == 3 and json.loads(row["emails_by_status"]) == {"sent": 3} and row["chat_sends_on_the_cap"] == 1
 
 

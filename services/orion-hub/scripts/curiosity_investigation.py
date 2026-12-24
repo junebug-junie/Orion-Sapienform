@@ -899,6 +899,11 @@ FORCE_OVERRIDABLE_REASONS = frozenset({
 # "in conversation" (`CHAT_FORCE_REASONS`).
 PACING_ONLY_REASONS = frozenset({"cooldown", "daily_cap"})
 
+# "Reflect on yourself" in chat. Juniper's decisions: it may skip the line's pacing (2026-10-30) and the "in
+# conversation" hold (2026-12-24), because typing it is itself a turn with Orion, so that hold would refuse nearly
+# every request. Strain, tiredness and the time window still hold it.
+CHAT_FORCE_REASONS = PACING_ONLY_REASONS | {AROUSAL_ENGAGED_REASON}
+
 
 def scheduling_block_reason(
     inp: SchedulingGateInputs, *, ignore: frozenset = frozenset()
@@ -3024,6 +3029,11 @@ class CuriosityInvestigation:
             await self.rest_drive_reader.refresh(self._bus, now)
         if self.arousal_reader is not None:
             await self.arousal_reader.refresh(self._bus, now)
+
+        # A question whose own run never reached durable-runs must not read as asked for good (Orion, PR #5872).
+        if not asked_for and self.durable_admission_enabled and (pool := self._pool_provider()) is not None:
+            if await free_unregistered(pool):
+                logger.warning("curiosity_carried_question_freed by=tick")
 
         # Every line below needs Orion's model host. While it is powered down on purpose a started run would only sit in
         # the GPU queue until its deadline and be recorded as a failed one. An operator's forced run still queues.

@@ -67,6 +67,7 @@ How a carried question behaves:
 - The same question from the same thought is asked by one run. A second ask answers `question_already_asked` with the first run's id.
 - If the run never left Hub, the question, the daily slot, the cooldown and every offer it had claimed are given back.
 - If the run was sent and no receipt came back, the answer is `unconfirmed`. Asking again never starts a second run. After ten minutes, if orion-durable-runs has no such run, asking again starts it.
+- The regular curiosity tick clears such a question by itself, so it does not read as asked for good.
 - If the question cannot be recorded, the run does not start (`question_not_recorded`).
 
 ## Files changed
@@ -74,7 +75,8 @@ How a carried question behaves:
 - `services/orion-hub/scripts/curiosity_investigation.py`: the check, the three lines, `tick(carry=...)`
 - `orion/curiosity/focus.py`: carry, release and lost-kickoff SQL, and the words Orion reads
 - `services/orion-hub/scripts/curiosity_introspect_listener.py`, `services/orion-hub/scripts/curiosity_routes.py`, `services/orion-hub/templates/curiosity_atlas.html`: say "asked", not "queued"
-- `services/orion-hub/scripts/curiosity_self_inquiry_request.py`: the holds the chat phrase may skip
+- `services/orion-hub/scripts/curiosity_self_inquiry_request.py`: reads the chat phrase's holds from beside the check
+- `orion/regulation/arousal_view.py`, `services/orion-hub/tests/test_regulation_must_not_readers.py`: the arousal rule names its exception, and a test pins it
 - `orion/schemas/curiosity_self_inquiry_request.py`, `orion/bus/channels.yaml`: description text only
 - `services/orion-hub/README.md`: who may skip which hold
 - `orion/curiosity/tests/focus_fixtures.py`, `orion/curiosity/tests/test_focus_lifecycle.py`, `services/orion-hub/tests/test_curiosity_carried_question.py`: tests
@@ -85,7 +87,7 @@ How a carried question behaves:
 - Removed: none
 - Renamed: none
 - Behavior changed: `expires_at` is null for a carried question, and `queued_at` is null when it never waited
-- Compatibility notes: no migration, no bus or registry change. `tick()` without `carry` returns what it did before.
+- Compatibility notes: no migration. No channel, schema field or registry entry changes; one channel description and one schema docstring are reworded. `tick()` without `carry` returns what it did before.
 
 ## Env/config changes
 
@@ -95,11 +97,11 @@ None.
 
 ```text
 Hub's full tests folder, from the repo root, no DATABASE_URL (final code):
-  7014 passed, 423 skipped, 1 failed
+  7016 passed, 423 skipped, 1 failed
   The failure is test_energy_bill_routes.py::test_pdf_fills_fields_and_saves_nothing. The local venv lacks a PDF
   package (ModuleNotFoundError). It fails the same way on the base commit.
-services/orion-hub/tests/test_curiosity_carried_question.py: 49 passed
-orion/curiosity/tests/test_focus_lifecycle.py, on a throwaway Postgres 16: 102 passed
+services/orion-hub/tests/test_curiosity_carried_question.py: 50 passed
+orion/curiosity/tests/test_focus_lifecycle.py, on a throwaway Postgres 16: 104 passed
 orion/curiosity/tests, no database: 546 passed, 37 skipped
 tests/test_no_personal_terms.py, tests/test_agents_wiki.py: 21 passed
 check_settings_defaults orion-hub, check_integration_seam, check_env_template_parity, git diff --check: OK
@@ -156,6 +158,14 @@ ORION_DEPLOY_ASK="orion-hub: restart, chat and Hub pages stop for the restart" s
 No migration. Hub goes before the later orion-mind change that calls this.
 
 ## Risks / concerns
+
+- Severity: low
+- Concern: nobody is told when "reflect on yourself" is refused. The chat reply is a fixed text that lists what can hold it, sent before Hub decides. The reason is only in Hub's log.
+- Mitigation: the text does not name a cause, so it is not wrong. Reporting the real answer back is a later change.
+
+- Severity: low
+- Concern: "carried" is read from two saved times (`expires_at` not later than `offered_at`), not from a column of its own.
+- Mitigation: no other path writes that shape, and 0 of the live rows have it (2026-12-24).
 
 - Severity: low
 - Concern: with durable admission off, a kickoff lost after sending leaves its question locked. Admission is on today.

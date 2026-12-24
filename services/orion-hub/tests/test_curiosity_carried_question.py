@@ -214,6 +214,17 @@ def _carrying_loop(monkeypatch, *, bus=None, **over):
     return loop, table, pool
 
 
+def test_the_regular_tick_clears_a_question_whose_run_was_lost(monkeypatch):
+    loop, table, pool = _carrying_loop(monkeypatch)
+    loop.durable_admission_enabled = True
+    asyncio.run(cf.carry_focus(pool, PRIME, run_id="a1a1a1a1a1a1"))
+    asyncio.run(loop.tick())
+    assert table.rows[-1]["status"] == cf.TAKEN  # it may still be on its way
+    table.now += timedelta(minutes=11)
+    asyncio.run(loop.tick())
+    assert table.rows[-1]["status"] == cf.EXPIRED and table.rows[-1]["offered_run_id"] is None
+
+
 def _spent(loop):
     v = loop._bus.redis.values
     return v[_line_keys(LINE_INVESTIGATE)[0]], v[loop._daily_key(datetime.now(timezone.utc), LINE_INVESTIGATE)]

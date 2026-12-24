@@ -180,7 +180,7 @@ UNREGISTERED_AFTER = timedelta(minutes=10)
 FREE_UNREGISTERED_SQL = """
 UPDATE curiosity_focus_request f
    SET status = 'expired', status_at = now(), offered_at = NULL, offered_run_id = NULL, outcome_stamped_at = NULL
- WHERE f.focus_id = $1 AND f.expires_at <= f.offered_at
+ WHERE ($1::uuid IS NULL OR f.focus_id = $1) AND f.expires_at <= f.offered_at
    AND f.status IN ('taken', 'failed') AND f.turn_ok IS NULL
    AND f.offered_at < now() - make_interval(secs => $2::double precision)
    AND NOT EXISTS (SELECT 1 FROM durable_admission_runs r WHERE r.run_id = f.offered_run_id)
@@ -454,12 +454,13 @@ def never_waited(focus: FocusRow) -> bool:
     return was_carried(focus) and focus.expires_at == focus.created_at
 
 
-async def free_unregistered(pool: Any, focus_id: str) -> bool:
-    """Free a carried question whose run was never registered, so it can be asked again. Only for a Hub that
-    registers its runs (durable admission). False when it is not so, or on any doubt. Never raises."""
+async def free_unregistered(pool: Any, focus_id: Optional[str] = None) -> bool:
+    """Free a carried question whose run was never registered: it can be asked again, and its record says the run
+    never started. No ``focus_id``: every such question. Only for a Hub that registers its runs (durable
+    admission). False when there is none, or on any doubt. Never raises."""
     try:
         async with pool.acquire() as conn:
-            rows = await conn.fetch(FREE_UNREGISTERED_SQL, UUID(focus_id), UNREGISTERED_AFTER.total_seconds())
+            rows = await conn.fetch(FREE_UNREGISTERED_SQL, UUID(focus_id) if focus_id else None, UNREGISTERED_AFTER.total_seconds())
     except Exception as exc:  # noqa: BLE001
         logger.warning("curiosity_focus_free_unregistered_failed focus_id=%s err=%s", focus_id, exc)
         return False

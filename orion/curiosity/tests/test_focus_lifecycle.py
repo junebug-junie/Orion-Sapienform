@@ -752,6 +752,32 @@ def test_a_kickoff_lost_on_the_way_frees_its_question_and_a_registered_one_never
     run(backend, scenario)
 
 
+@pytest.mark.parametrize("backend", _backends())
+def test_the_sweep_frees_every_lost_question_and_nothing_else(backend):
+    async def scenario(pool):
+        if backend == "pg":
+            async with pool.acquire() as conn:
+                await conn.execute(REGISTRY.read_text())
+        lost = await cf.carry_focus(pool, _carried("lost"), run_id=RUN_A)
+        kept = await cf.carry_focus(pool, _carried("kept"), run_id=RUN_B)
+        assert await cf.free_unregistered(pool) is False  # both may still be on their way
+        if backend == "fake":
+            pool.table.registered_runs.add(RUN_B)
+            pool.table.now += timedelta(minutes=11)
+        else:
+            async with pool.acquire() as conn:
+                await conn.execute("INSERT INTO durable_admission_runs (run_id, request) VALUES ($1, '{}')", RUN_B)
+                await conn.execute("UPDATE curiosity_focus_request SET created_at = created_at - interval '11 min', "
+                                   "expires_at = expires_at - interval '11 min', offered_at = offered_at - interval '11 min'")
+        assert await cf.free_unregistered(pool) is True
+        rows = {str(r.focus_id): r for r in (await cf.read_recent(pool, since=None, limit=5))[0]}
+        assert rows[str(lost.focus_id)].status == cf.EXPIRED and rows[str(kept.focus_id)].status == cf.TAKEN
+        assert "never started" in cf.focus_story(rows[str(lost.focus_id)])
+        assert await cf.free_unregistered(pool) is False
+
+    run(backend, scenario)
+
+
 def test_the_kickoff_says_prime_asked_for_this_run():
     async def scenario(pool):
         carried = await cf.carry_focus(pool, _carried(), run_id=RUN_A)

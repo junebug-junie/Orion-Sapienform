@@ -18,17 +18,14 @@ import asyncio
 import logging
 from typing import Any
 
-from orion.regulation.arousal_view import AROUSAL_ENGAGED_REASON
 from orion.schemas.curiosity_self_inquiry_request import (
     SELF_INQUIRY_REQUEST_CHANNEL,
     CuriositySelfInquiryRequestV1,
 )
 
-logger = logging.getLogger("orion-hub.curiosity_self_inquiry_request")
+from .curiosity_investigation import CHAT_FORCE_REASONS
 
-# Juniper's decisions: the chat phrase may skip the line's pacing (2026-10-30), and the "in conversation" hold
-# (2026-12-24): typing the phrase is itself a turn with Orion, so that hold would refuse nearly every request.
-CHAT_FORCE_REASONS = frozenset({"cooldown", "daily_cap", AROUSAL_ENGAGED_REASON})
+logger = logging.getLogger("orion-hub.curiosity_self_inquiry_request")
 
 RESUBSCRIBE_DELAY_SEC = 5.0
 

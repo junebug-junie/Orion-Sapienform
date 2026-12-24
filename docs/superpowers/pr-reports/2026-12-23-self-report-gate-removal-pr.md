@@ -137,6 +137,8 @@ Not run. Nothing was built or deployed.
 - Finding (second code review): her later agreement updated the row but lost priors and evidence, and no later run or letter saw it. A repeat call could also answer "alone" about an agreed row.
   - Fix: her agreement makes the row count as new, keeps both calls' evidence and priors, and notes when it was recorded alone and which run saw it. The reply is built from the stored row.
   - Evidence: `test_her_later_agreement_is_a_fresh_record_that_a_run_and_the_next_letter_see`. The SQL also ran on real Postgres against a temporary table.
+- Finding (mine, after merging main): main's new check that counts a query as a receipt used a constant this branch had removed, so any such turn would have crashed.
+  - Fix: the constant is back, and the check also accepts the brief's 5-second form and no other setting. Evidence: `test_result_chars_is_the_whole_output_of_one_plain_query`.
 - Finding (Orion's review): when Hub had no entry for the running turn, agreement was dropped without a log line.
   - Fix: `orion_day_correction_agreement trace=... stored=... reason=...` on every claimed agreement. A missing entry is a warning, and the reply says so.
 - Finding (mine): two CI workflows still named the deleted test file.

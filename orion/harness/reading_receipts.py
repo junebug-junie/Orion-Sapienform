@@ -253,11 +253,19 @@ def is_sole_dig_command(command: Any) -> bool:
     return _argv_end(tokens, 0) == len(tokens)
 
 
+# The connection token after quote-stripping, not a longer name that only contains this string.
+_EXACT_DSN_TOKEN = "$ORION_CURIOSITY_PG_DSN"
+# The one setting the brief puts before psql. A time limit cannot change what a query returns; any other can.
+_TIME_LIMIT_RE = re.compile(r"PGOPTIONS=-c statement_timeout=\d+(?:ms|s)?")
+
+
 def is_sole_psql_command(command: Any) -> bool:
     """The same for one plain ``psql "$ORION_CURIOSITY_PG_DSN" ...``: the whole output is that query's own."""
     if not isinstance(command, str) or _unquoted_shell_metachar(command) or "`" in command or "$(" in command:
         return False
     tokens = shell_tokens(command.strip())
+    if tokens and _TIME_LIMIT_RE.fullmatch(tokens[0]):
+        tokens = tokens[1:]
     if not tokens or not _PSQL_RE.fullmatch(tokens[0]) or _EXACT_DSN_TOKEN not in tokens:
         return False
     return _argv_end(tokens, 0) == len(tokens)

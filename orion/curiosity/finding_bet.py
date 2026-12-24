@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Callable, Iterable, Mapping, Optional, TypeVar
@@ -309,7 +309,9 @@ def parse_stated_p(raw: Any) -> tuple[float, bool]:
 
 # --- the clause on the :TurnOutcome -------------------------------------------------------------------------
 # Property names on the run's :TurnOutcome. Prefixed, so they never collide with the node's other fields.
-PROPS = ("bet_observable", "bet_expected", "bet_deadline", "bet_stated_p", "bet_why", "no_bet")
+# bet_prior_ids is last: it is a link, not part of the bet, so it never makes a clause (parse_clause has_bet).
+PROPS = ("bet_observable", "bet_expected", "bet_deadline", "bet_stated_p", "bet_why", "no_bet", "bet_prior_ids")
+MAX_PRIOR_LINKS = 2
 
 
 @dataclass(frozen=True)
@@ -326,6 +328,9 @@ class FindingBetDecision:
     stated_p: Optional[float] = None
     why: Optional[str] = None
     clamped: tuple[str, ...] = ()
+    # The live beliefs the run said this bet tests (t.bet_prior_ids), and why a named one was not linked.
+    prior_ids: tuple[str, ...] = ()
+    prior_link_reason: Optional[str] = None
 
     @property
     def placed(self) -> bool:
@@ -379,15 +384,47 @@ def bet_cypher(run_id: str) -> str:
             f"RETURN {fields} ORDER BY t.written_at DESC LIMIT 1")
 
 
+def named_priors(raw: Any) -> tuple[str, ...]:
+    """The belief ids written in t.bet_prior_ids, in order, without repeats. FalkorDB hands a list back as the text
+    ``[a, b]``, and a run may write one bare id. This only splits; ``link_priors`` decides what is real."""
+    parts = raw if isinstance(raw, (list, tuple)) else str(raw or "").strip().removeprefix("[").removesuffix("]").split(",")
+    ids = (str(p).strip().strip("\"'") for p in parts)
+    return tuple(dict.fromkeys(i for i in ids if i))
+
+
+def link_priors(named: Iterable[str], live: Iterable[str]) -> tuple[tuple[str, ...], Optional[str]]:
+    """(linked ids, reason). Each named id must equal one live belief's id exactly; one that does not is left out,
+    and the reason says which. More than MAX_PRIOR_LINKS links nothing: code does not choose for Orion."""
+    named, live = tuple(named), set(live)
+    if len(named) > MAX_PRIOR_LINKS:
+        return (), f"more than {MAX_PRIOR_LINKS} beliefs named: {len(named)}"
+    bad = [i for i in named if i not in live]
+    return (tuple(i for i in named if i in live),
+            _clip("not a live belief: " + ", ".join(bad)) if bad else None)
+
+
 def read_bet(reader: Any, run_id: str, placed_at: datetime) -> FindingBetDecision:
-    """Synchronous (callers use asyncio.to_thread). An unreadable graph is no_bet 'graph_unread', never a bet."""
+    """Synchronous (callers use asyncio.to_thread). An unreadable graph is no_bet 'graph_unread', never a bet.
+    A belief link that cannot be checked costs the link only, never the bet."""
     if reader is None:
         return FindingBetDecision(STATUS_NO_BET, "graph_unread")
     try:
         rows = reader.query(bet_cypher(run_id))
     except Exception:  # noqa: BLE001 -- unknown, never a guessed bet
         return FindingBetDecision(STATUS_NO_BET, "graph_unread")
-    return parse_clause(rows[0] if rows else None, placed_at)
+    props = rows[0] if rows else None
+    decision = parse_clause(props, placed_at)
+    named = named_priors((props or {}).get("bet_prior_ids"))
+    if not decision.placed or not named:
+        return decision
+    from orion.curiosity.worldview import LIVE_PRIOR_IDS_CYPHER
+
+    try:
+        live = {str(r.get("prior_id") or "") for r in reader.query(LIVE_PRIOR_IDS_CYPHER)}
+    except Exception:  # noqa: BLE001 -- the bet stands without its link
+        return replace(decision, prior_link_reason="beliefs_unread")
+    ids, reason = link_priors(named, live)
+    return replace(decision, prior_ids=ids, prior_link_reason=reason)
 
 
 # --- grading -----------------------------------------------------------------------------------------------

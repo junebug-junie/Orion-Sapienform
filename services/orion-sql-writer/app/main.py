@@ -1391,6 +1391,10 @@ async def lifespan(app: FastAPI):
         vision_individuals_task = asyncio.create_task(vision_individuals_loop(settings))
     else:
         logger.info("vision individuals reducer DISABLED (VISION_INDIVIDUALS_INTERVAL_SEC=0)")
+    # Hub's "delete saved pictures" and the per-camera expiry (app/vision_saved_delete_loop.py, issue #5753).
+    from app.vision_saved_delete_loop import vision_saved_delete_loop
+
+    vision_saved_delete_task = asyncio.create_task(vision_saved_delete_loop(settings))
     vision_rhythm_task: asyncio.Task | None = None
     if float(getattr(settings, "vision_rhythm_interval_sec", 0.0) or 0.0) > 0:
         from app.vision_rhythm_loop import vision_rhythm_loop
@@ -1473,7 +1477,7 @@ async def lifespan(app: FastAPI):
     finally:
         pending = [
             t for t in (task, gpu_pool_event_stream_task, write_health_task, watch_task, retention_task, drain_task, vision_permanence_task,
-                        vision_individuals_task, vision_rhythm_task, vision_expect_task, act_resolver_task, world_settlement_task,
+                        vision_individuals_task, vision_saved_delete_task, vision_rhythm_task, vision_expect_task, act_resolver_task, world_settlement_task,
                         vision_motion_task, vision_rollup_task, vision_handoff_task, orion_energy_rollup_task,
                         orion_energy_attribution_task, vision_hourly_frames_task,
                         act_downstream_use_task, ask_event_wants_task, vision_office_sessions_task,

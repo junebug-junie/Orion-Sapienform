@@ -409,6 +409,34 @@ nats vs 1.795 for the clock hour (gap -0.061/day ± 0.063, P 0.83) and 1.855 for
 (P 0.98); excess surprise +0.05 ± 0.07 overall, +0.16 ± 0.05 in the asleep block (rarer acts --
 ask, sense, infer, say -- are more common at night than forecast; #3344).
 
+## Lost bets that came back (`app/returned_bets.py`)
+
+Hub shows a lost curiosity bet beside the belief it tested. This counts whether that leads to another test. When the
+first ten fair tries (first shown within a day of the grade, to a run that finished) are all more than 7 days old, it
+stores one `prediction_effect_estimate` row (`details.estimator` `returned_bets_answer`) and then stops. The
+comparison is held bets over the same weeks. `works`: at least 5 of 10 were tested again, and more often than the held
+bets (one-sided Fisher p <= 0.05). `adds_nothing`: no more often than the held bets, or no more than 5 in 34, the rate
+lost bets had with no note. Else `unclear`. If ten are not in 60 days after the first, it stores one interim row,
+`too_few`; the final row still follows. Each row becomes one `experiment_result` event on Orion's timeline. Progress is in
+`/health` under `turn_self_bets.finding_bets.last_pass.returned_bets`. It runs in the finding-bet pass. No flag, no
+bus event. Rules: `orion/curiosity/returned_bets.py`.
+
+The running count, readable by Orion's own role before there is an answer. It leaves out the fair-try and
+first-ten rules, so it can read higher; the stored row is the one that counts:
+
+```sql
+SELECT count(*) FILTER (WHERE b.placed_at > now() - interval '14 days') AS placed_14d,
+       count(b.prior_ids) FILTER (WHERE b.placed_at > now() - interval '14 days') AS named_a_live_belief_14d,
+       count(*) FILTER (WHERE b.returned_run_id IS NOT NULL) AS lost_and_shown_again,
+       count(*) FILTER (WHERE b.returned_run_id IS NOT NULL AND EXISTS (
+         SELECT 1 FROM curiosity_run_outcomes o, jsonb_array_elements(o.per_prior) e
+         WHERE o.completed_at > b.returned_at AND o.completed_at <= s.settled_at + interval '7 days'
+           AND e->>'kind' = 'tested' AND e->>'prior_id' = ANY(b.returned_prior_ids))) AS of_those_tested_again
+FROM curiosity_finding_bet b
+LEFT JOIN prediction_turn_self_bet s ON s.bet_id = 'curiosity.finding:' || b.run_id
+WHERE b.status = 'placed';
+```
+
 ## Power-bill bet (`GET /bill-forecast`)
 
 Once a day: "this Rocky Mountain Power bill will come to X kWh and $Y before tax", each with an 80 %

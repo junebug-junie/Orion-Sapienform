@@ -855,6 +855,28 @@ class PostgresStore:
             "AND NOT EXISTS (SELECT 1 FROM prediction_turn_self_bet s WHERE s.bet_id = 'curiosity.finding:' || b.run_id) "
             "ORDER BY b.deadline LIMIT %s", (now, limit))
 
+    def effect_exists(self, estimate_id: str) -> bool:
+        return bool(self._all("SELECT 1 AS one FROM prediction_effect_estimate WHERE estimate_id = %s", (estimate_id,)))
+
+    def named_finding_bets(self) -> list[dict]:
+        """Every graded (not void) finding bet that named a belief, with when and where it first came back."""
+        return self._all(
+            "SELECT b.run_id, b.prior_ids, b.stated_p, b.returned_run_id, b.returned_at, b.returned_prior_ids, s.status, "
+            "s.settled_at FROM curiosity_finding_bet b "
+            "JOIN prediction_turn_self_bet s ON s.bet_id = 'curiosity.finding:' || b.run_id "
+            "WHERE b.prior_ids IS NOT NULL AND s.status IN ('happened', 'not_happened')")
+
+    def run_outcomes_since(self, since: datetime) -> list[dict]:
+        return self._all("SELECT run_id, completed_at, per_prior FROM curiosity_run_outcomes WHERE completed_at > %s "
+                         "ORDER BY completed_at", (since,))
+
+    def finding_bet_naming(self, since: datetime) -> dict:
+        """Of the bets placed since then: how many named a belief at all, and how many hold a link to a live one."""
+        return self._all(
+            "SELECT count(*) AS placed, count(*) FILTER (WHERE prior_ids IS NOT NULL OR prior_link_reason IS NOT NULL) "
+            "AS named, count(prior_ids) AS linked FROM curiosity_finding_bet WHERE status = 'placed' AND placed_at >= %s",
+            (since,))[0]
+
     def read_observable(self, sql: str, timeout_ms: int, refuse) -> tuple[list | None, str | None]:
         """Run one finding bet's observable as Orion's read role, inside READ ONLY, always rolled back.
 

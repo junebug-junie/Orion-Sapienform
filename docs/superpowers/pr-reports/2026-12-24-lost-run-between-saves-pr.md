@@ -119,6 +119,6 @@ Needs Juniper's yes. After the merge, on the primary checkout, `orion-durable-ru
 
 ## PR link
 
-PRLINK
+https://github.com/junebug-junie/Orion-Sapienform/pull/5879
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

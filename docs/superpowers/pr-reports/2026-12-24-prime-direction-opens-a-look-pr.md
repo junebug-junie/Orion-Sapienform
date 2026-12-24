@@ -136,7 +136,7 @@ Not fixed, by choice: a preferred start that stays busy gets no reason (an hones
 
 ## Orion's review, round 1
 
-Fixed in the commit after `02dfc0f590`:
+Fixed in `77572e6d14`:
 
 1. **Who names the id at deploy.** The acceptance steps are now under Risks, with the pass criterion Orion gave.
 2. **Met by another look read as proof.** The explorer now tells the two apart: `directions_met.own_look` against `another_look`, and a `direction_met` log line that names the look. A test covers the case where nothing of this path ran.

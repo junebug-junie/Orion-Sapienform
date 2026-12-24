@@ -1,6 +1,6 @@
 # Prime decides on what it holds within about 2 hours
 
-Status: design, built on `feat/prime-two-hour-rule`. Line numbers are main at 996a6289e2, before the build. "The gate" is PR #5882: one record and one email for each act Prime starts. Live numbers were read 2026-12-24, about 10:05Z.
+Status: design, built on `feat/prime-two-hour-rule`. Section 9 says where the build differs. Line numbers are main at 996a6289e2, before the build. "The gate" is PR #5882: one record and one email for each act Prime starts. Live numbers were read 2026-12-24, about 10:05Z.
 
 ## Decided
 
@@ -224,3 +224,26 @@ Status: design, built on `feat/prime-two-hour-rule`. Line numbers are main at 99
 - How long the agent lane would queue at a higher take-on rate.
 
 **Proof after deploy:** one `concern_undecided` wake, one thought that settles two or more concerns, one `undecided` gate row, and 24 h with no unexempt concern held past 2 h except where no thought could run.
+
+## 9. As built, where it differs from the plan above
+
+The parts above are the plan as it was approved. This is what the code does instead, and why.
+
+- **The promise notice has its own outbox,** in `orion:prime:decide`, written in one Redis call with Prime's state. The gate's own outbox drops its oldest entries when it is full, and a promise must not be one of them. With the gate off, an undecided promise stays, up to its 3 days. Orion's own no is honoured, and the notice waits for the gate.
+- **A promise is kept only when its reply was stored or a chat with Juniper answered it.** The plan said that a settled promise needs no notice. But a curiosity run that wrote something also settles it, and she would not have heard. That is one email now, and it says the finding is in the curiosity record.
+- **While work Orion took on is still open, how the promise left is not decided.** The notice waits for the end of that work.
+- **A decision that was refused is not "no decision".** Orion gets one more try in each clock. If that is refused too, the concern leaves with "what I chose for it was refused", and the record and the email say the same. A take-on that could not be read counts as such a try.
+- **A drop with no why is not done, and Prime is told.** A drop of something taken on in the same answer is left out.
+- **The clock also stands still** while something else Orion took on about the same thing is open, and in the 2-hour wait after such a run ended with no reply.
+- **A long outage ends nothing unseen.** The old 1 and 3 days no longer end a held concern that no thought was told about. Something that won attention still ends after its day, because that test depends on it.
+- **Two answers in a row that nobody can read make the decision wake rest for 30 minutes.** It counts on no daily limit, so without this it could ask every 5 minutes.
+- **A decision record that can not be read at the start is not written over.** It is read again each tick, and until then nothing leaves as undecided.
+- **60 closed concerns are kept, not 20,** so that several that leave in one tick are all seen. The frame still counts the last 20.
+- **A project concern that was settled today does not open again today either.** This part and the 60 have no switch.
+- **The rule needs the take-on switch.** Without it there is no "later".
+- **The attention test keeps its id.** Its list of what Prime reads is unchanged. The rule is written down there as a known change, because it changes how long a win is held.
+- **The daily numbers are at `GET /decisions`** on orion-mind, and in one log line, `prime_decide_day`.
+
+**Wakes, measured again** with `orion/prime/evals/run_concern_decide_replay.py` on 6 days of arrivals from November and today's 7 slots: 4.0 a day when the thoughts of that time are counted in, at most 6 on one day. Without them 4.8 a day, at most 7. The plan expected 3 to 5, at most 5.
+
+**One thing is Juniper's to say.** When the run for a promise fails, the gate already sends "did not work". If that promise then leaves the list, she gets the promise email too. They are two events, and both are sent. After a failed run Orion can not take the same promise on again (one run for each concern, an older rule), so its ways out are curiosity or letting go.

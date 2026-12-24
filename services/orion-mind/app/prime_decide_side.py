@@ -103,10 +103,14 @@ class DecideSide:
             self.state = self.state.model_copy(update={"pending_changes": [c for c in self.state.pending_changes if c.code != decide.CODE]})
         else:
             self.state = decide.ask(self.state, self.decisions, self.intentions, rule, now)
+        told = False
         for c in gone:
+            e = self.decisions.held.get(c.concern_id)
+            if e is not None and e.asked:
+                continue   # a question that was sent settles its concern, and that has no row. One held back must not show by having one.
             logger.info("prime_concern_undecided concern=%s event_ref=%s", c.concern_id, c.event_ref or "-")
             if self._gate_on():
-                e = self.decisions.held.get(c.concern_id)
+                told = True
                 # Queued for the next pass: one request for each here would hold the tick while Hub is slow.
                 self.told, _ = gate.queue(self.told, PrimeGateRequestV1(
                     gate_id=gate.undecided_id(c.concern_id, c.opened_at), what="refused", kind=UNDECIDED,
@@ -114,7 +118,7 @@ class DecideSide:
                     event_ref=c.event_ref, at=now, reason=(
                         f"Orion decided on this, and what Orion chose was refused until {rule.words} were over: {e.refused_why}. That is not a no." if e and e.refused_why
                         else f"Orion was asked to decide on this and did not within {rule.words}. That is not a no.")[:1000]))
-        if gone and self._gate_on():
+        if told:
             await self._save_told()
         await self._send_owed_promises(now)
         self._say_the_day(now)
@@ -223,9 +227,9 @@ class DecideSide:
         """The thought finished: what its frame asked for counts as shown."""
         self._decide_tries, self._decide_rest_until = 0, None
         tried = {**self._decide_tried, **dict(applied.also_refused)}
-        if not moved and isinstance(answer.move, (TakeOnMoveV1, CuriosityFocusMoveV1)) and answer.move.concern_id:
-            tried[answer.move.concern_id] = not_sent or "it was not sent"
-        done = {m.concern_id for m in applied.also_taken} | ({getattr(answer.move, "concern_id", None)} if moved else set())
+        if not moved and isinstance(answer.move, (TakeOnMoveV1, CuriosityFocusMoveV1)) and applied.about:
+            tried[applied.about] = not_sent or "it was not sent"
+        done = {m.concern_id for m in applied.also_taken} | ({applied.about} if moved else set())
         tried = {cid: " ".join(str(why).split())[:600] for cid, why in tried.items() if cid not in done}
         self.decisions = decide.mark_thought(self.decisions, self.state, asked=self._decide_asked, tried=tried, thought_id=thought_id,
                                              frame_at=frame_at)

@@ -433,10 +433,15 @@ docs/superpowers/specs/2026-11-17-prime-concerns-decided-by-attention-design.md 
   carry holds it back, and on the waiting list. The 24 h and 72 h lives stay as they were for those.
 - After 30 minutes a thought is told DECIDE IN THIS THOUGHT. After 60 minutes with no such thought, one wake for all that wait
   (`concern_undecided`), outside the daily limit of 24. At 2 hours it leaves the list as undecided, only if a finished thought was told to
-  decide: never after an outage, a restart or presence OFF alone. The act closes `faded: held 2 hours with no decision`.
+  decide: never after an outage, a restart or presence OFF alone, however long. The act closes `faded: held 2 hours with no decision`, or
+  `... and what I chose for it was refused` when Orion did decide and could not have it (one more try in each clock).
+- Two answers in a row that can not be read: the decision wake rests 30 minutes.
 - One answer can carry any number of take-ons (`"take_on": [...]`), beside one other move.
 - A promise from a chat with Juniper that leaves the list unkept, by any road, is one email through Hub's gate (`what: promise_left`). It is
-  owed in Redis `orion:prime:decide` until Hub has stored it, and Hub finds a second one by its id.
+  owed in Redis `orion:prime:decide` until Hub has stored it, and Hub finds a second one by its id. Kept means that its reply was stored or a
+  chat with her answered it. A curiosity run that looked into it is not that.
+- A start that can not read `orion:prime:decide` tries again each tick and does not write over it. One that can not be understood is kept
+  under `orion:prime:decide:unread`.
 - A project whose concern Orion let go of, or left undecided, does not open again the same UTC day. This part has no switch.
 - `GET /decisions`: for each day how the concerns left, the share taken on or asked about, and how long a decision took.
 

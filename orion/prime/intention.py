@@ -530,7 +530,13 @@ def no_take_on_ids(st: PrimeIntentionsStateV1, concerns: Iterable[PrimeConcernV1
     concerns = list(concerns)
     return (open_ids(st) | {d.concern_id for d in st.done}
             | {c.concern_id for c in concerns if open_same_kind(st, c) is not None or stopping_same_kind(st, c, now) is not None
-               or cooling(st, c, now) is not None or same_thing_open(st, c, concerns) is not None})
+               or cooling(st, c, now) is not None or same_thing_open(st, c, concerns) is not None or _no_room(c, now)})
+
+
+def _no_room(concern: PrimeConcernV1, now: datetime) -> bool:
+    """Its horizon leaves no room for a run, so a take-on is refused (issue #5647)."""
+    horizon = horizon_for(concern)
+    return horizon is not None and now >= horizon - timedelta(seconds=MIN_RUN_ROOM_SEC)
 
 
 def finish(st: PrimeIntentionsStateV1, op: PrimeIntentionOpenV1, *, outcome: IntentionOutcome, note: str,

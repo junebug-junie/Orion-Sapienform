@@ -294,7 +294,11 @@ def test_a_let_go_whose_act_did_not_close_at_once_is_still_told():
     assert rt.intentions.open == [] and [r.why for r in told(rt)] == ["no longer"]
 
 
-@pytest.mark.parametrize("answer", [TAKES, {"reading": "yes", "take_on": [{"concern_id": A}]}, {"reading": "yes", "move": {"kind": "take_on", "concern_id": A}}])
+ASKS = {"reading": "yes", "move": {"kind": "curiosity_focus", "question": "What about it?", "why": "w", "refs": [{"kind": "turn", "id": TURN.partition(":")[2]}]}}
+
+
+@pytest.mark.parametrize("answer", [TAKES, ASKS, {"reading": "yes", "take_on": [{"concern_id": A}]}, {"reading": "yes", "move": {"kind": "take_on", "concern_id": A}},
+                                    {"reading": "no", "concerns": {"drop": [{"concern_id": A, "why": None}]}}])
 def test_a_yes_that_was_refused_or_unreadable_gets_one_more_try_and_is_not_called_no_decision(answer):
     rt = rule(chat_promise(), answer=answer)
 
@@ -316,7 +320,7 @@ def test_a_promise_curiosity_looked_into_is_told_and_one_a_chat_answered_is_not(
         run(rt, 1)
         rt.state, _ = settle_concern(rt.state, A, arm="treated", produced=True, now=T0 + timedelta(minutes=2), note=note)
         run(rt, 3, 5, 6)
-        assert ids(rt) == [] and len(told(rt)) == n and all("curiosity record" in r.reason and "treated" not in r.reason for r in told(rt))
+        assert ids(rt) == [] and len(told(rt)) == n and all("No reply to Juniper is on record" in r.reason and "treated" not in r.reason for r in told(rt))
 
 
 def test_a_record_that_could_not_be_read_at_the_start_is_not_written_over():
@@ -401,6 +405,16 @@ def test_a_slow_hub_is_asked_once_and_not_once_for_each_that_leaves():
     rt._post = post
     run(rt, 121)
     assert ids(rt) == [] and len(posts) <= 2 and len(rt.told.pending) == 7
+
+
+def test_a_question_that_was_asked_and_brought_nothing_leaves_no_row_that_would_show_it_was_held_back():
+    rt = rule(concern(A, LETTER), answer={"reading": "q", "move": {"kind": "curiosity_focus", "question": "What about it?", "why": "w", "concern_id": A}})
+    run(rt, 60)
+    assert len(rt.state.open_nominations) == 1
+    rt.state = rt.state.model_copy(update={"open_nominations": []})      # it was closed with nothing
+    rt.llm.answer = IDLE
+    run(rt, 61, 125, 190, 195)
+    assert ids(rt) == [] and [r for r in rt.hub.asked if r.kind == "undecided"] == []
 
 
 # --- off --------------------------------------------------------------------------------------------------------------------

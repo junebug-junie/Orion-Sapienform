@@ -48,7 +48,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Annotated, Any, Callable, Literal, Mapping, Optional, Sequence, Union
+from typing import Annotated, Any, Callable, Collection, Literal, Mapping, Optional, Sequence, Union
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError, field_validator
 
@@ -1013,6 +1013,8 @@ def _readable_concerns(raw: Any) -> tuple[dict[str, list[Any]], list[str]]:
         for x in [] if given is None else given if isinstance(given, list) else [given]:
             if model is ConcernDropV1 and isinstance(x, str):
                 x = {"concern_id": x}
+            if model is ConcernDropV1 and isinstance(x, dict) and not isinstance(x.get("why", ""), str):
+                x = {**x, "why": ""}   # which concern it is about can be read, and that it has no why is said
             if model is None and isinstance(x, dict):
                 x = x.get("concern_id")
             try:
@@ -1142,6 +1144,8 @@ class Applied:
     # Taken on beside the move, and (concern_id, why not) for one that could not go. The runtime fills both.
     also_taken: list[TakeOnMoveV1] = field(default_factory=list)
     also_refused: list[tuple[str, str]] = field(default_factory=list)
+    # The concern the one move is about, also when the move was refused (a question can name it through its refs).
+    about: Optional[str] = field(default=None, kw_only=True)
 
 
 EXPERIENCE_KIND = "experience"
@@ -1565,10 +1569,12 @@ def apply_answer(
     unshown = [c for c in cited if c not in allowed]
     return Applied(new_state, added, dropped, sorted(kept_ids), warnings, None if refusal else move, refusal,
                    [] if refusal else refs, experience_cites, unshown, shown_experience is None and bool(cited),
-                   move_malformed=malformed and refusal is not None)
+                   move_malformed=malformed and refusal is not None, about=getattr(move, "concern_id", None))
 
 
 WOKE_NOTE_CAP = 160
+NOTE_CHARS = 500                                     # what orion/grammar/acts.py keeps of an act's note
+WOKE_CHARS = len("woke: ") + WOKE_NOTE_CAP + 3       # what stands before this note in it
 
 
 def woke_note(changes: list[str]) -> str:
@@ -1584,8 +1590,8 @@ def _take_on_note(m: TakeOnMoveV1, words: int, *, when: bool = True) -> str:
 
 
 def summary_note(applied: Applied, *, now_use: Optional[str] = None, slots: Optional[tuple[int, int]] = None,
-                 now_refs: Optional[tuple[int, Optional[int]]] = None) -> str:
-    """The thought act's close note: what the thought changed (concerns are never edited silently)."""
+                 now_refs: Optional[tuple[int, Optional[int]]] = None, wins: Collection[str] = ()) -> str:
+    """The thought act's close note: what the thought changed (concerns are never edited silently). ``wins``: concerns that won attention."""
     # Most important first: the act note is cut at 500 chars (orion/grammar/acts.py) after a ~170-char
     # "woke:" prefix, so the move goes before the unbounded drop reasons and warnings.
     parts = [f"concerns +{len(applied.added)} -{len(applied.dropped)} kept {len(applied.kept)}"]
@@ -1599,14 +1605,21 @@ def summary_note(applied: Applied, *, now_use: Optional[str] = None, slots: Opti
         parts.append(f"{len(applied.experience_unshown)} {label}: "
                      + ", ".join(u[:60] for u in applied.experience_unshown[:2]))
     # Before the move, whose words have no small cap: each is an act a reader of this note looks for (orion/attention/win_report.py).
-    # With many the words go, so that every one fits before the cut.
+    # With many, every one fits before the cut, and what won attention has its words first: that reader needs them.
+    taken = [*applied.also_taken, *([applied.move] if isinstance(applied.move, TakeOnMoveV1) else [])]
     many = len(applied.also_taken) > 2
-    parts.extend(_take_on_note(m, 0 if many else 40, when=not many) for m in applied.also_taken)
+    if many:
+        room = NOTE_CHARS - WOKE_CHARS - len(" | ".join(parts)) - sum(len(_take_on_note(m, 0, when=False)) + 3 for m in taken)
+        lead = [m for m in taken if m.concern_id in wins]
+        words = max(0, room // len(lead or taken) - 4)
+        parts.extend(_take_on_note(m, words if m in lead or not lead else 0, when=False) for m in [*lead, *(m for m in taken if m not in lead)])
+    else:
+        parts.extend(_take_on_note(m, 40) for m in applied.also_taken)
     if isinstance(applied.move, RegulateMoveV1):
         m = applied.move
         parts.append(f"move regulate {m.direction} {m.family} for {m.hours:g} h: {m.why[:120]!r}")
     elif isinstance(applied.move, TakeOnMoveV1):
-        parts.append(_take_on_note(applied.move, 0 if many else 120, when=not many))
+        parts.extend([] if many else [_take_on_note(applied.move, 120)])
     elif isinstance(applied.move, CommissionLookMoveV1):
         parts.append(f"move commission_look from {str(applied.move.start_ref)[:120]}: {str(applied.move.why)[:120]!r}")
     elif isinstance(applied.move, SteerMoveV1):

@@ -1086,6 +1086,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         finds it old knows Prime stopped."""
         if self._decide_on():
             await self._save_decisions()
+        elif not self._decide_loaded:
+            await self._load_decisions()   # so that what was held then is not compared when the rule is on again
         await super().save()
         await self._presence_step()
         await self._save_agenda()
@@ -1139,7 +1141,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             self.state = it.keep_taken_on(self.state, self.intentions, now)
         unseen = await self._decide_keeps() if self._decide_on() else set()
         self.state = lapse_concerns(observe(
-            self.state, snap, now, keep=decide.outlasts_the_day(self.state, unseen, can_tell=self._gate_on()) if self._decide_on() else ()), now)
+            self.state, snap, now, keep=decide.outlasts_the_day(self.state, unseen, can_tell=self._gate_on()) if self._decide_on() else ()), now, keep=unseen)
         if self._sitting_wake_on():
             sitting, watch, err = await self._read_sitting()
             self.state = sw.observe_sitting(self.state, sitting, read_ok=err is None, now=now)
@@ -3134,7 +3136,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         if stretch_cites:
             use = f"{use}, stretch {stretch_use}" if now_cites else f"stretch {stretch_use}"
         note = summary_note(applied, now_use=None if use == "none" else use,
-                            slots=slots_seen, now_refs=reply.context.get("now_refs")) + (f"; {threads_note}" if threads_note else "")
+                            slots=slots_seen, now_refs=reply.context.get("now_refs"),
+                            wins=[c.concern_id for c in self.state.concerns if it.adapter_for(c.event_ref).SOURCE == "attention_win"]) + (f"; {threads_note}" if threads_note else "")
         if self._hunger_on():
             # Guard 1: shown needs and nothing changed (no move sent, no concern added or dropped) -> halve them.
             acted = applied.move is not None or bool(applied.added) or bool(applied.dropped) or bool(applied.also_taken)

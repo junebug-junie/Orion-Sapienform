@@ -31,7 +31,7 @@ from orion.prime import intention as it
 from orion.prime.slots import _outcome_line
 from orion.prime.state import (
     CARRIED_PROMISE_WHO, CONCERN_OUTCOME_DROPPED_PREFIX, CONCERN_OUTCOME_SETTLED_PREFIX, COULD_NOT_NOTE, MAX_CONCERNS, UNDECIDED_NOTE, WHO_WORDS,
-    PrimeConcernRecordV1, PrimeConcernV1, PrimeStateV1,
+    PrimeConcernV1, PrimeStateV1,
     close_concern, concern_turn_who, is_promise_concern, note_change,
 )
 from orion.prime.wake import CHANGE_TEXT_CAP
@@ -88,8 +88,14 @@ class HeldV1(BaseModel):
     thought_id: Optional[str] = None
     # A decision on it was tried and could not go. Once for each clock, that thought does not count as having been shown it.
     refused_at: Optional[AwareDatetime] = None
-    # Why, when the last thought told to decide on it did decide and that was refused. None: that thought did not decide.
+    # Why, when Orion did decide in this clock and could not have it.
     refused_why: Optional[str] = None
+    # A question about it was asked, sent or held back. The words about how it left are then the same for both.
+    asked: bool = False
+    # How it left the lists, kept while what was taken on about it is still open.
+    left_at: Optional[AwareDatetime] = None
+    end: Optional[str] = None
+    note: str = ""
     decided: Optional[Literal["taken_on", "asked"]] = None
     minutes: Optional[float] = None
     undecided: bool = False
@@ -184,6 +190,10 @@ def _was_shown(ds: PrimeDecideStateV1, c: PrimeConcernV1, rule: Rule) -> bool:
     return e is not None and e.shown_at is not None and e.shown_at >= clock_start(c) + rule.ask_from
 
 
+def _refused_in_this_clock(e: HeldV1, c: PrimeConcernV1) -> Optional[str]:
+    return e.refused_why if e.refused_at is not None and e.refused_at >= clock_start(c) else None
+
+
 def not_shown(state: PrimeStateV1, ds: PrimeDecideStateV1, rule: Rule) -> set[str]:
     """Held concerns no finished thought was told to decide on in this clock. A source's own end does not end them
     either: after a long outage that would be a concern that left unseen."""
@@ -224,7 +234,8 @@ def sweep(state: PrimeStateV1, ds: PrimeDecideStateV1, st: it.PrimeIntentionsSta
             if now - clock_start(c) >= rule.limit and _was_shown(ds, c, rule) and (can_tell or not is_chat_promise(c))]
     held = dict(ds.held)
     for c in gone:
-        why = held[c.concern_id].refused_why
+        why = _refused_in_this_clock(held[c.concern_id], c)
+        held[c.concern_id] = held[c.concern_id].model_copy(update={"refused_why": why})
         state = close_concern(state, c, end="faded", now=now, note=(COULD_NOT_NOTE if why else UNDECIDED_NOTE).format(rule.words))
         state = _outcome_line(state, f"concern {c.concern_id} left my list " + (
             f"after {rule.words}: what I chose for it was refused ({why[:160]})" if why else f"undecided after {rule.words}") + f": {c.text[:120]!r}")
@@ -244,7 +255,8 @@ def mark_thought(ds: PrimeDecideStateV1, state: PrimeStateV1, *, asked: Collecti
             continue
         e = held.get(c.concern_id) or _entry(c, waiting=False)
         again = c.concern_id in tried and (e.refused_at is None or e.refused_at < clock_start(c))
-        held[c.concern_id] = e.model_copy(update={"refused_why": (tried.get(c.concern_id) or None), **(
+        why = tried.get(c.concern_id) or _refused_in_this_clock(e, c)   # a later thought that says nothing does not undo it
+        held[c.concern_id] = e.model_copy(update={"refused_why": why, **(
             {"refused_at": frame_at} if again else {"shown_at": frame_at, "thought_id": thought_id})})
     return ds.model_copy(update={"held": held})
 
@@ -266,6 +278,9 @@ def _minutes(since: datetime, now: datetime) -> float:
     return round(max(0.0, (now - since).total_seconds() / 60.0), 1)
 
 
+ASKED_WORDS = "Orion asked curiosity a question about it."
+
+
 def _why_it_left(e: HeldV1, end: Optional[str], note: str, taken: Optional[str]) -> tuple[Optional[str], str]:
     """(Orion's own words or None, the recorded fact in the third person)."""
     before = f" Orion had taken it on, and that ended: {taken.replace('_', ' ')}." if taken else ""
@@ -275,8 +290,12 @@ def _why_it_left(e: HeldV1, end: Optional[str], note: str, taken: Optional[str])
     if note.startswith(CONCERN_OUTCOME_DROPPED_PREFIX):
         why = note[len(CONCERN_OUTCOME_DROPPED_PREFIX):].strip()
         return (None if why in ("", NO_REASON) else why), f"Orion let it go.{before}"
+    refused = f" Orion had chosen something for it, and that was refused: {e.refused_why}." if e.refused_why else ""
+    if e.asked and (e.undecided or e.settled or end == "settled"):
+        # One sentence whether the question was sent or held back: this is stored where Orion reads it.
+        return None, f"{ASKED_WORDS} No reply to Juniper is on record.{before}"
     if e.settled or end == "settled":
-        return None, f"A question of Orion's about it was looked into, and the finding is in the curiosity record. No reply to Juniper is on record.{before}"
+        return None, f"One of Orion's own runs answered it for Orion. No reply to Juniper is on record.{before}"
     if e.undecided and e.refused_why:
         return None, f"Orion decided on it, and what Orion chose was refused until the time ran out: {e.refused_why}.{before}"
     if e.undecided:
@@ -284,7 +303,7 @@ def _why_it_left(e: HeldV1, end: Optional[str], note: str, taken: Optional[str])
     if end == "displaced":
         return None, f"Something else took its place among what Orion holds.{before}"
     if end in ("faded", "lapsed"):
-        return None, f"Its time ran out.{before}"
+        return None, f"Its time ran out.{refused}{before}"
     if e.waiting:
         return None, "It waited for a place among what Orion holds and never got one."
     return None, f"It is no longer among what Orion holds, and no reason was recorded.{before}"
@@ -293,10 +312,10 @@ def _why_it_left(e: HeldV1, end: Optional[str], note: str, taken: Optional[str])
 _ANSWERED_HER = f"{CONCERN_OUTCOME_SETTLED_PREFIX} answered in {WHO_WORDS[CARRIED_PROMISE_WHO]} turn"
 
 
-def _kept(rec: Optional[PrimeConcernRecordV1], carried: Optional[str]) -> bool:
+def _kept(end: Optional[str], note: str, carried: Optional[str]) -> bool:
     """Whether a promise made to Juniper was kept: its reply was stored, or a chat with her answered it. A curiosity run that wrote
     something settles the concern for Prime, and she has not heard of it."""
-    return carried == "carried" or (rec is not None and rec.end == "settled" and rec.note.startswith(_ANSWERED_HER))
+    return carried == "carried" or (end == "settled" and note.startswith(_ANSWERED_HER))
 
 
 @dataclass
@@ -314,7 +333,7 @@ class Report:
 def reconcile(ds: PrimeDecideStateV1, state: PrimeStateV1, st: it.PrimeIntentionsStateV1, now: datetime) -> tuple[PrimeDecideStateV1, Report]:
     """Compare the lists with what the last save left: count every concern that is gone, owe the notice for a promise, and note what
     is held now. Asked for at each save, so no road off the list needs to say so itself."""
-    rep, day = Report(), gate.denver_day(now)
+    rep = Report()
     ended = {r.concern_id: r for r in state.concern_record}
     done = {d.concern_id: d.outcome for d in st.done}
     current = {**{c.concern_id: (c, True) for c in state.waiting}, **{c.concern_id: (c, False) for c in state.concerns}}
@@ -322,6 +341,8 @@ def reconcile(ds: PrimeDecideStateV1, state: PrimeStateV1, st: it.PrimeIntention
     days, owed = dict(ds.days), list(ds.owed)
     for cid, (c, waiting) in current.items():
         e = _entry(c, waiting=waiting, was=ds.held.get(cid))
+        if _question_open(state, cid):
+            e = e.model_copy(update={"asked": True})
         if e.decided is None:
             how = "taken_on" if it.find_open(st, cid) is not None or cid in done else "asked" if _question_open(state, cid) else None
             if how:
@@ -330,29 +351,32 @@ def reconcile(ds: PrimeDecideStateV1, state: PrimeStateV1, st: it.PrimeIntention
     for cid, e in ds.held.items():
         if cid in current:
             continue
+        if e.left_at is None:
+            rec = ended.get(cid)
+            e = e.model_copy(update={"left_at": rec.closed_at, "end": rec.end, "note": rec.note} if rec is not None else {"left_at": now})
         if it.find_open(st, cid) is not None:
             held[cid] = e    # what was taken on is not over: how it ends says whether a promise was kept
             continue
-        rec = ended.get(cid)
-        end, note = (rec.end, rec.note) if rec is not None else (None, "")
+        end, note, left_at = e.end, e.note, e.left_at
+        day = gate.denver_day(left_at)
         settled = e.settled or end == "settled"
         decided = e.decided or ("taken_on" if cid in done else None)
         outcome: Outcome = (
             decided if decided else "answered" if settled else ("could_not" if e.refused_why else UNDECIDED) if e.undecided else "let_go" if end == "dropped"
             else "displaced" if end == "displaced" else "left_waiting" if e.waiting else "other")
-        minutes = e.minutes if e.decided else _minutes(e.opened_at, now) if outcome in ("taken_on", "let_go") else None
+        minutes = e.minutes if e.decided else _minutes(e.opened_at, left_at) if outcome in ("taken_on", "let_go") else None
         d = days.get(day) or DayV1()
-        told = e.promise and not _kept(rec, done.get(cid))
+        told = e.promise and not _kept(end, note, done.get(cid))
         d = d.model_copy(update={"left": {**d.left, outcome: d.left.get(outcome, 0) + 1},
                                  "minutes": [*d.minutes, *([minutes] if minutes is not None else [])][-500:],
                                  "promises_told": d.promises_told + told,
-                                 "carried_then_ran_out": d.carried_then_ran_out + (e.undecided and outcome in CARRIED)})
+                                 "carried_then_ran_out": d.carried_then_ran_out + (e.undecided and outcome == "taken_on" and not e.asked)})
         days[day] = d
         if told:
             why, reason = _why_it_left(e, end, note, done.get(cid))
             owed.append(PrimeGateRequestV1(
                 gate_id=gate.promise_id(cid), what="promise_left", kind=PROMISE, thought_id=(e.thought_id or "unknown")[:200], concern_id=cid[:64],
-                concern_name=e.name or None, event_ref=(e.event_ref or "")[:500] or None, why=why[:600] if why else None, reason=reason[:1000], at=now))
+                concern_name=e.name or None, event_ref=(e.event_ref or "")[:500] or None, why=why[:600] if why else None, reason=reason[:1000], at=left_at))
         rep.left.append(Left(cid, outcome, told))
     kept = dict(sorted(days.items())[-DAYS_KEPT:])
     return ds.model_copy(update={"held": held, "owed": owed, "days": kept}), rep

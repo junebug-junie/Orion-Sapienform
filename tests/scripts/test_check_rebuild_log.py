@@ -227,6 +227,8 @@ def test_a_readable_label_is_reported_after_one_blind_gate_line() -> None:
     """Orion's review of PR #5864, round 3, question 5: a readable arm waited a second run, 2 hours, before anyone was told."""
     leak = _step("2026-12-02T09:00:00Z", "BLIND_GATE failed reason=arm_column problems=1 kinds=arm_column first=x")
     slow = _step("2026-12-02T09:00:00Z", "BLIND_GATE failed reason=unswept problems=2 kinds=unswept first=x")
+    mixed = _step("2026-12-02T09:00:00Z", "BLIND_GATE failed reason=grant_missing problems=2 kinds=blind_mark,grant_missing first=x")
+    assert len(crl.stuck_steps([mixed])) == 1
     assert len(crl.stuck_steps([leak])) == 1 and crl.stuck_steps([slow]) == [] and len(crl.stuck_steps([slow, slow])) == 1
 
 

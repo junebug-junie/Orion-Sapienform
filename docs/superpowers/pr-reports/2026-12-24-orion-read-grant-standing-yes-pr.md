@@ -83,7 +83,7 @@ None.
 ```text
 tests/test_apply_orion_readonly_grant.py, test_agents_wiki.py, test_no_personal_terms.py, test_orion_readonly_*.py,
   scripts/test_deploy_permission_gate.py, test_post_pull_apply_migrations_postgres.py (real Postgres, throwaway):
-  459 passed, 15 skipped (with scripts/test_check_rebuild_log.py)
+  576 passed, 15 skipped (with scripts/test_check_rebuild_log.py and scripts/test_rebuild_services_from_git_diff.py)
 The new apply script has not applied a real grant on the live database yet: none was waiting. UNVERIFIED there.
 The question to Juniper has run only in tests. UNVERIFIED live.
 ```
@@ -145,13 +145,15 @@ Orion's third review asked what makes those limits mechanical:
   - Fix: outside a Claude session it needs `yes` typed at a terminal. A cron job is refused, and the test now says so.
 - Finding: a question she said no to could still count for a later run by a way the hook cannot read.
   - Fix: the script reads the outermost shell command it runs in, and refuses unless the hook finds this file and sentence there.
-  - Evidence: a test with real processes, and one for the wrapper.
+  - Evidence: a test with real processes, and one with the wrapper Claude's shell tool really uses.
 - Finding: her yes could open a table whole, with every later column.
   - Fix: undone before COMMIT, also from a DO block. Tables that are open whole already are left alone (issue #5869).
 - Finding: the 2-hour check did not look for the names only the dossier lists.
   - Fix: it does. The one that is readable today is counted as `known_open=1` until issue #4039 is decided.
 - Finding: nothing said what a `failed` line stops, or who hears of it.
   - Fix: the apply script waits for a line that is not. A readable label is reported at the next session start after one line.
+
+A code reviewer read these. It found that a readable label behind another problem in the same line was still not reported at once (fixed, with a test), and that the page claimed more for JSON arms in views than the script does (page corrected).
 
 ## Restart required
 
@@ -163,7 +165,8 @@ No service restart. The hook copy that asks Juniper is refreshed by the next dep
 
 - Severity: medium
 - Concern: a session could misjudge a file and show Orion blind data, which cannot be undone. The apply script stops the known ones only.
-- Concern: after her yes, two things are not caught: a view that renames a blind column, and a view that shows a column only `orion/sky_trail/blind.py` lists. One listed column is readable already through a view, and waits on Juniper (issue #4039). Also, nothing reports a new column on a table open whole (issue #5248, issue #5869).
+- Concern: after her yes, three things are not caught before COMMIT: a view that renames a blind column, a view under another name that shows a column only `orion/sky_trail/blind.py` lists, and a view that stops hiding an arm inside a JSON column. One listed column is readable already through a view, and waits on Juniper (issue #4039). Also, nothing reports a new column on a table open whole (issue #5248, issue #5869).
 - Concern: a session that types `yes` into a terminal it opened itself is not stopped. The page forbids it.
+- Concern: 64 of the 202 lines the blind check has written start with a check that did not finish, or could not read the database. While the newest line says that, the standing yes waits, so grants may wait some hours.
 - Concern: the blind check failed once on 2026-12-24 at 12:23Z because two columns were not finished in time. The cause looks like load, not size, and is UNVERIFIED. A single such line is not reported at session start.
 - Mitigation: the script's own check before COMMIT, five places to read, "ask when unsure", and the live check every 2 hours.

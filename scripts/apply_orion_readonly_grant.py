@@ -514,7 +514,7 @@ def main(argv: list[str] | None = None) -> int:
             print("refusing: Juniper's standing yes does not cover this file.", file=sys.stderr)
             for line in why:
                 print(f"  {line}", file=sys.stderr)
-            print('Ask her: ORION_DEPLOY_ASK="<what Orion could read, and why this was refused>" ... --ask-juniper', file=sys.stderr)
+            print('Ask her: ORION_DEPLOY_ASK="<what Orion could read, and why this was refused>" ... --ask-juniper  (no $ or backtick in the sentence)', file=sys.stderr)
             return 1
         if reason := gate_refusal():
             print(f"refusing: {reason}", file=sys.stderr)

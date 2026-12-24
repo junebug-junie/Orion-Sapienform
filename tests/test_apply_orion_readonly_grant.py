@@ -154,7 +154,7 @@ def test_both_blind_lists_count():
     assert len(BLIND_COLUMNS) > 5 and "arm_propensities" in sql
 
 
-def _asked_command(rel, ask="Opens the letters table to Orion."):
+def _asked_command(rel, ask="Opens Juniper's letters table to Orion."):
     return f'ORION_DEPLOY_ASK="{ask}" python3 scripts/apply_orion_readonly_grant.py {rel} --ask-juniper'
 
 
@@ -170,15 +170,19 @@ def test_beyond_the_standing_yes_somebody_must_have_asked_her(monkeypatch, tmp_p
     monkeypatch.setenv("ORION_DEPLOY_PERMISSION_LOG", str(log))
     why = lambda rel: mod.her_yes(rel)[0]
     assert "Juniper was not asked" in why("scripts/sql/x.sql")
-    monkeypatch.setenv("ORION_DEPLOY_ASK", "Opens the letters table to Orion.")
+    monkeypatch.setenv("ORION_DEPLOY_ASK", "Opens Juniper's letters table to Orion.")
     assert "nobody was asked" in why("scripts/sql/x.sql")      # no hook on this account
     subprocess.run([sys.executable, str(ROOT / "scripts/install_deploy_permission_gate.py")], check=True, capture_output=True)
     assert "no question" in why("scripts/sql/x.sql")   # a way the hook did not read
     hook = tmp_path / "hooks" / "deploy_permission_gate.py"
     call = {"tool_name": "Bash", "session_id": "s1", "cwd": str(ROOT), "hook_event_name": "PreToolUse", "tool_input": {"command": running}}
     subprocess.run([sys.executable, str(hook)], input=json.dumps(call), text=True, check=True, capture_output=True)
-    assert mod.her_yes("scripts/sql/x.sql") == ("", "yes to the prompt: Opens the letters table to Orion.")
+    assert mod.her_yes("scripts/sql/x.sql") == ("", "yes to the prompt: Opens Juniper's letters table to Orion.")
     assert "no question" in why("scripts/sql/other.sql")
+    # What Claude's shell tool really runs: its own set-up, then the command inside eval.
+    quoted = "'" + running.replace("'", "'\"'\"'") + "'"
+    monkeypatch.setattr(mod, "_session_command", lambda: f"source /x/snapshot.sh 2>/dev/null || true && eval {quoted} < /dev/null && pwd -P >| /tmp/cwd")
+    assert why("scripts/sql/x.sql") == ""
     # Third review, question 2: she said no, and the same words come back by a way the hook does not read.
     for unread in ("""python3 -c "import runpy, sys; sys.argv = open('/tmp/args').read().split(); runpy.run_path(sys.argv[0])" """,
                    "", _asked_command("scripts/sql/x.sql", "Some other sentence about the letters."), _asked_command("scripts/sql/other.sql")):

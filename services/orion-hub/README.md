@@ -654,6 +654,10 @@ While it tries, she is not told that there is no reply. Log lines: `chat_reply_s
 that says so (`turn_service`), and one when it is back. The message goes on. Stop works meanwhile: the message is closed, so
 no later attempt runs.
 
+**Not every deferral is Orion's no.** When the first model call of a turn fails, orion-thought marks the thought
+`stance_failed`. Hub treats that as a failed attempt. Only a deferral Orion's stance really gave closes the message. When the GPU pool
+refused the call, her page says that the message waits for a GPU, and no attempt is spent.
+
 **A message with no reply says why (issue #5699).** Once a minute `scripts/unanswered_chat.py` looks for claimed
 messages nothing will answer: the run ended 10 minutes ago and no reply is saved, no run was ever registered, or the
 run is an hour past its own deadline and has not ended. The message goes to live chat, so a late turn is refused, and `chat_turn_path` gets

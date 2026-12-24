@@ -172,3 +172,31 @@ async def test_finalize_gets_the_reply_deadline_for_the_perception_recheck() -> 
             assert seen["deadline_monotonic"] is None
         else:
             assert before < seen["deadline_monotonic"] <= time.monotonic() + budget
+
+
+@pytest.mark.asyncio
+async def test_time_spent_waiting_for_the_lane_comes_off_both_budgets() -> None:
+    from app import bus_listener
+
+    seen = {}
+
+    async def motor(request, **_kw):
+        seen["motor_sec"] = request.inference_timeout_sec
+        return _motor(request.thought_event)
+
+    async def chain(**kw):
+        seen["left"] = kw["deadline_monotonic"] - time.monotonic()
+        raise AssertionError("stop after capture")
+
+    for budget, motor_sec in ((900.0, 300.0), (None, 600.0)):
+        req = _request(budget).model_copy(update={"inference_timeout_sec": 600.0})
+        with patch.object(bus_listener, "HarnessRunner", return_value=AsyncMock(run=motor)), \
+                patch.object(bus_listener, "run_harness_finalize_chain", chain):
+            try:
+                await bus_listener.handle_harness_run_request(
+                    AsyncMock(), req, reply_to="r", received_monotonic=time.monotonic() - 300.0)
+            except (AssertionError, TypeError):
+                pass
+        assert seen["motor_sec"] == pytest.approx(motor_sec, abs=2.0)
+        if budget:
+            assert seen["left"] == pytest.approx(600.0, abs=2.0)

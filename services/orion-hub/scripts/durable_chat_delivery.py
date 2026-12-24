@@ -210,11 +210,13 @@ class AttemptPage:
         if message.error is None:
             message.error = {"type": "turn_error", "phase": "hub", "correlation_id": message.chat_id,
                              "attempt": self._attempt, "finalize_ran": False, "error": error}
-        if self._retry_remains:
+        reason = message.error.get("error") or message.error.get("reason")
+        no_gpu = path.refused_for_no_gpu(reason)    # durable-runs waits and runs this same attempt again
+        if self._retry_remains or no_gpu:
             await message.send({
                 "type": "turn_retry", "correlation_id": message.chat_id, "attempt_correlation_id": self._attempt_id,
-                "attempt": self._attempt, "next_attempt": self._attempt + 1, "max_attempts": self._max_attempts,
-                "reason": message.error.get("error") or message.error.get("reason")})
+                "attempt": self._attempt, "next_attempt": self._attempt + (0 if no_gpu else 1),
+                "max_attempts": self._max_attempts, "waits_for_gpu": no_gpu, "reason": reason})
 
 
 def _final_frame(message: ChatMessage, text: str, *, turn_id: Optional[str], attempt: Optional[int], **extra: Any) -> dict[str, Any]:

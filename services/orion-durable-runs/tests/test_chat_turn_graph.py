@@ -668,3 +668,37 @@ def test_a_withheld_cut_short_reply_survives_abandoned_resumes(checkpoint_writab
             assert rt._terminal.call_args.args[1] == "failed"
 
     asyncio.run(scenario())
+
+
+NO_GPU = "stance_react_failed: gpu_pool_unavailable:shed:cabinet_hot"
+
+
+@pytest.mark.parametrize("error, attempt, waits", [(NO_GPU, 0, 1), ("governor_gone", 1, None)])
+def test_a_turn_the_gpu_pool_refused_waits_and_spends_no_attempt(error, attempt, waits):
+    async def scenario():
+        world, saver = World(replies=[("fail", error), REPLY]), InMemorySaver()
+        world.grant()
+        state = await asyncio.wait_for(_graph(world, saver).ainvoke(_initial(), CFG), 2)
+        assert (state["status"], state.get("attempt") or 0, state.get("no_gpu_waits")) == ("retrying", attempt, waits)
+        if waits:
+            assert (datetime.fromisoformat(state["retry_at"]) - world.now).total_seconds() == 15
+            assert state["last_error"].startswith("no_gpu_wait:1/")
+        done = await asyncio.wait_for(_resume_after_backoff(world, saver), 2)
+        assert (done["status"], [t.attempt for t in world.turns]) == ("completed", [1, 1 + attempt])
+    asyncio.run(scenario())
+
+
+def test_only_the_deadline_ends_the_wait_for_a_gpu():
+    from app.admitted_graph import NO_GPU_WAITS_MAX, listener_wait
+    from app.harness_step import HarnessTurnNoGpu
+
+    async def scenario():
+        world = World()
+        deps = AdmissionDeps(world.register, world.lease, world.execute, world.release, world.event, now=lambda: world.now)
+        state = {**_initial(), "no_gpu_waits": 12}
+        assert (await listener_wait(deps, state, HarnessTurnNoGpu(NO_GPU), waiting={"status": "retrying"}))["no_gpu_waits"] == 13
+        late = {**state, "admission": {**state["admission"], "deadline_at": (world.now + timedelta(seconds=600)).isoformat()}}
+        assert await listener_wait(deps, late, HarnessTurnNoGpu(NO_GPU), waiting={"status": "retrying"}, attempt_sec=900.0) is None
+        spent = {**state, "no_gpu_waits": NO_GPU_WAITS_MAX}
+        assert await listener_wait(deps, spent, HarnessTurnNoGpu(NO_GPU), waiting={"status": "retrying"}) is None
+    asyncio.run(scenario())

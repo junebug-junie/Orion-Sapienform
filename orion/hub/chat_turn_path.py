@@ -53,6 +53,19 @@ CLOSED_DECLINED = "declined"
 # The table could not be read, so nobody knows who holds the message: the durable turn does not run.
 CHAT_PATH_UNREADABLE = "chat_message_path_unreadable"
 
+# What a GPU pool refusal says, in the stance's reason and in the harness's error (services/orion-llm-gateway
+# app/pool_placement.py), and the refusals that waiting can not change.
+_NO_GPU_MARKS = ("gpu_pool_unavailable", "gpu_pool_recalled", "GPU pool could not place route", "GPU pool took the lease")
+_NEVER_FITS_MARKS = ("min_ctx_exceeds_class", "replay_payload_too_large", "unknown_class", "operator_only_class")
+
+
+def refused_for_no_gpu(error: Any) -> bool:
+    """An attempt ended because the GPU pool gave a model call no card (busy, away, or shedding heat). The same attempt can
+    work later, so durable-runs waits instead of spending one, and her page says so."""
+    text = str(error or "")
+    return any(mark in text for mark in _NO_GPU_MARKS) and not any(mark in text for mark in _NEVER_FITS_MARKS)
+
+
 _CLAIM_SQL = """
 INSERT INTO chat_turn_path (chat_correlation_id, path, session_id, message)
 SELECT $1::text, 'durable', $2::text, $3::text

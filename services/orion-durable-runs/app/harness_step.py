@@ -49,6 +49,7 @@ from orion.hub.chat_turn_path import (
     REFUSED_NO_RUN,
     REFUSED_SESSION,
     REFUSED_UNKNOWN,
+    refused_for_no_gpu,
 )
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1
 
@@ -99,6 +100,13 @@ class HarnessTurnNotRun(HarnessStepFailed):
     refused it before running it (TURN_NOT_RUN_ERRORS). Same retry policy as its base; the class name is
     what run_acts reads to close the run's act with ran=False (#4125). A turn that ran and came back empty, refused, cut short
     or without its receipt stays a plain HarnessStepFailed: that is a real miss."""
+
+
+class HarnessTurnNoGpu(HarnessStepFailed):
+    """The GPU pool gave a chat turn's model call no card. ``admitted_graph.listener_wait`` reads ``waits_for_gpu``: the
+    run waits and runs the turn again without spending an attempt. Only chat turns hold no GPU, so only they get here."""
+
+    waits_for_gpu = True
 
 
 class HarnessTurnRefused(HarnessTurnNotRun):
@@ -195,6 +203,8 @@ async def run_harness_step(
             failed = HarnessTurnRefused
         elif not result.ok and result.error in TURN_NOT_RUN_ERRORS:
             failed = HarnessTurnNotRun
+        elif not result.ok and persist_as == "chat" and refused_for_no_gpu(result.error):
+            failed = HarnessTurnNoGpu
         # The runner turns a Hub that vanished mid-reply into this error string. Put the type back on the
         # chain so ``listener_wait`` can re-send it for graphs that opted in; others spend an attempt as before.
         lost = RpcNoListener(result.error) if not result.ok and result.error == "rpc:RpcNoListener" else None

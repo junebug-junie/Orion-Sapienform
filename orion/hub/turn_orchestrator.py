@@ -429,8 +429,8 @@ def _thought_deferred_frame(thought: ThoughtEventV1, *, correlation_id: str) -> 
     frame: dict[str, Any] = {
         "type": "turn_deferred",
         "correlation_id": correlation_id,
-        # Orion's own choice. A stance that timed out has the same frame type and no disposition.
-        "disposition": thought.disposition,
+        # Orion's own choice. A stance that timed out or failed has the same frame type and no disposition.
+        **({} if thought.stance_failed else {"disposition": thought.disposition}),
         "reason": (
             thought.disposition_reasons[0]
             if thought.disposition_reasons
@@ -1782,8 +1782,9 @@ async def _execute_unified_turn_body(
             }
         )
     if thought.disposition in ("defer", "refuse"):
-        await _record_heard_trace(disposition=thought.disposition, reasons=thought.disposition_reasons,
-                                  boundary_register=bool(thought.boundary_register))
+        if not (thought.stance_failed and persist_correlation_id and chat_retry_remains):    # as for a timed-out stance
+            await _record_heard_trace(disposition=thought.disposition, reasons=thought.disposition_reasons,
+                                      boundary_register=bool(thought.boundary_register))
         await _emit_stance_cockpit(
             thought,
             disposition=thought.disposition,

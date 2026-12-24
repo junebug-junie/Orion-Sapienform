@@ -73,6 +73,15 @@ class FinalizeReplyDeadlineError(Exception):
     while the run still holds its GPU (run a153451fe423 finalized after the hold was gone)."""
 
 
+def without_waited_time(request: HarnessRunRequestV1, waited_sec: float) -> HarnessRunRequestV1:
+    """The motor's limit less the time the request waited for its lane, when the caller stops waiting at a fixed time
+    (``reply_budget_sec``). Otherwise a turn that waited thinks it has time its caller no longer gives it."""
+    limit = getattr(request, "inference_timeout_sec", None)
+    if waited_sec < 1.0 or limit is None or getattr(request, "reply_budget_sec", None) is None:
+        return request
+    return request.model_copy(update={"inference_timeout_sec": max(1.0, float(limit) - waited_sec)})
+
+
 def finalize_seconds_left(request: HarnessRunRequestV1, received_monotonic: float) -> float | None:
     """Seconds left of the caller's reply budget, or None when the request set none."""
     budget = getattr(request, "reply_budget_sec", None)
@@ -525,6 +534,7 @@ async def handle_harness_run_request(
     substrate_client: HarnessSubstrateClient | None = None,
     otel_trace_id: str | None = None,
     otel_span_id: str | None = None,
+    received_monotonic: float | None = None,
 ) -> HarnessRunV1:
     """Orion capability: governor saga for one unified-turn run.
 
@@ -538,7 +548,9 @@ async def handle_harness_run_request(
     plus lifecycle grammar events. Start here when Hub received nothing back,
     or an error frame whose failing phase is unclear.
     """
-    received_monotonic = time.monotonic()
+    # From when the request arrived, not from when its lane let it start: the caller's budgets run from there.
+    received_monotonic = time.monotonic() if received_monotonic is None else received_monotonic
+    request = without_waited_time(request, time.monotonic() - received_monotonic)
     corr = correlation_id or request.correlation_id or str(uuid4())
     causality = list(causality_chain or [])
     recall_debug, memory_digest = _recall_fields_from_thought(request.thought_event)
@@ -1192,13 +1204,13 @@ async def run_bus_worker(
     tasks: dict[asyncio.Task, dict[str, Any]] = {}  # turn -> its request message
     admitted_inflight: dict[str, asyncio.Task] = {}
 
-    async def dispatch(msg: dict[str, Any], admitted: bool, lock: asyncio.Lock) -> None:
+    async def dispatch(msg: dict[str, Any], admitted: bool, lock: asyncio.Lock, received: float) -> None:
         try:
             if admitted:
-                await _handle_bus_message(bus, msg)
+                await _handle_bus_message(bus, msg, received_monotonic=received)
             else:
                 async with lock:
-                    await _handle_bus_message(bus, msg)
+                    await _handle_bus_message(bus, msg, received_monotonic=received)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1229,7 +1241,8 @@ async def run_bus_worker(
                 if key in admitted_inflight:
                     return
             deep = turn_route_for_model_label(body.get("fcc_model_label")) == DEEP_THINKER_ROUTE
-            task = asyncio.create_task(dispatch(msg, admitted, deep_thinker_lock if deep else legacy_lock))
+            task = asyncio.create_task(dispatch(msg, admitted, deep_thinker_lock if deep else legacy_lock,
+                                                time.monotonic()))
             tasks[task] = msg
             task.add_done_callback(finished)
             if key is not None:
@@ -1342,7 +1355,8 @@ async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> bool:
     return True
 
 
-async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> None:
+async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any], *,
+                              received_monotonic: float | None = None) -> None:
     decoded = bus.codec.decode(raw_msg.get("data"))
     if not decoded.ok:
         logger.warning("decode failed: %s", decoded.error)
@@ -1377,6 +1391,7 @@ async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> No
             causality_chain=causality,
             otel_trace_id=trace.get("otel_trace_id") if isinstance(trace.get("otel_trace_id"), str) else None,
             otel_span_id=trace.get("otel_span_id") if isinstance(trace.get("otel_span_id"), str) else None,
+            received_monotonic=received_monotonic,
         )
     except Exception as exc:
         logger.error("harness run error corr=%s err=%s", corr, exc)

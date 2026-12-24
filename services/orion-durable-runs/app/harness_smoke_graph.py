@@ -155,6 +155,7 @@ class HarnessSmokeState(TypedDict, total=False):
     requested_at: str
     attempt: int            # failed attempts of the current step; reset when the step lands
     hold_takebacks: int
+    no_gpu_waits: int     # chat: turns the GPU pool gave no card, waited out (listener_wait; never an attempt)
     listener_waits: int   # RPCs published to nobody this run waited out (listener_wait; never an attempt)
     lease: dict[str, Any] | None
     hold: dict[str, Any] | None

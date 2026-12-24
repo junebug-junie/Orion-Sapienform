@@ -135,6 +135,12 @@ test('a retry says which attempt failed, why, and what comes next', () => {
     'Attempt 2 gave no reply (it was cut off before the end). Trying again: attempt 3.');
 });
 
+test('a retry that waits for a GPU says so and counts no attempt', () => {
+  const said = retryText({ attempt: 1, next_attempt: 1, max_attempts: 3, waits_for_gpu: true, reason: 'cabinet_hot' });
+  assert.ok(said.startsWith('No GPU was free for your message (cabinet_hot).') && said.includes('does not use up an attempt'));
+  assert.ok(!said.includes('attempt 1'));
+});
+
 test('Stop on a turn that waits for the next socket is kept for it', () => {
   const { turns } = tracker();
   const mine = turns.start();

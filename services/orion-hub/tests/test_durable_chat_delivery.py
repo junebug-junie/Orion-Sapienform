@@ -349,6 +349,38 @@ def test_orions_no_ends_the_message_and_a_timeout_does_not(durable, disposition,
     durable(scenario)
 
 
+def test_a_stance_call_the_pool_refused_is_not_orions_no_and_spends_no_attempt(durable):
+    """The real failure thought and the real frame of it. Before, her message was closed as declined (review, finding A)."""
+    from orion.hub.turn_orchestrator import _thought_deferred_frame
+    from orion.thought.stance_react import build_stance_react_failure_thought
+
+    why = "stance_react_failed: gpu_pool_unavailable:shed:cabinet_hot"
+    frame = _thought_deferred_frame(
+        build_stance_react_failure_thought(correlation_id="attempt-1", session_id="s", reason=why), correlation_id="attempt-1")
+
+    async def scenario(page, world):
+        await _sent(page, world)
+        result = await world.attempt(3, frame, remains=False)
+        await _quiet()
+        assert (result.ok, result.error, world.closed, page.closed()) == (False, why, None, [])
+        assert _typed(page, "turn_deferred") == []
+        assert [(r["attempt"], r["next_attempt"], r["waits_for_gpu"], r["reason"]) for r in _typed(page, "turn_retry")] == [
+            (3, 3, True, why)]
+        await world.attempt(3, FINAL)
+        await _over(page)
+        assert [f["llm_response"] for f in _finals(page)] == ["It is up."]
+    durable(scenario)
+
+
+@pytest.mark.parametrize("error, waits", [
+    ("stance_react_failed: gpu_pool_unavailable:deadline", True),
+    ("API Error: 503 GPU pool could not place route 'agent': shed:cabinet_hot", True),
+    ("gpu_pool_unavailable:min_ctx_exceeds_class:32768", False),
+    ("stance_react_failed: exec result missing thought payload", False), ("governor_gone", False), (None, False)])
+def test_which_failures_wait_for_a_gpu(error, waits):
+    assert delivery.path.refused_for_no_gpu(error) is waits
+
+
 # --- Stop -------------------------------------------------------------------
 
 

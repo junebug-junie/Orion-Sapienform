@@ -193,6 +193,12 @@ LOST_IN_FLIGHT = "lost_in_flight"             # a worker got it, then its listen
 # Live 2026-12-08: 129 reading and round-up runs failed on their first PoolTimeout.
 POOL_TIMEOUT = "pool_timeout"
 
+# A chat turn holds no GPU, and the GPU pool gave one of its model calls no card (busy, restarting, or shedding heat). Juniper
+# waits, so the first waits are short. The run's own deadline ends the waiting; the count is only a backstop.
+NO_GPU = "no_gpu"
+NO_GPU_WAITS_MAX = 30
+NO_GPU_WAIT_BASE_SECONDS = 15.0
+
 
 def _is_pool_timeout(exc: BaseException) -> bool:
     try:
@@ -216,6 +222,8 @@ def listener_absence(exc: BaseException | None) -> tuple[str, BaseException] | N
             return LOST_IN_FLIGHT, exc
         if _is_pool_timeout(exc):
             return POOL_TIMEOUT, exc
+        if getattr(exc, "waits_for_gpu", False) is True:
+            return NO_GPU, exc
         seen.add(id(exc))
         exc = exc.__cause__ if exc.__cause__ is not None else (None if exc.__suppress_context__ else exc.__context__)
     return None
@@ -245,6 +253,9 @@ async def listener_wait(admission: AdmissionDeps, state: dict, exc: BaseExceptio
     separately in ``listener_in_flight_resends``. Live 2026-11-03: 3 readings failed this way
     during Hub redeploys at 18:12 and 18:26 UTC.
 
+    ``NO_GPU``: the pool refused a chat turn's own model call. Counted in ``no_gpu_waits``, 15 s doubling to
+    ``listener_wait_max_seconds``, until the run's deadline leaves no whole attempt.
+
     Either way the hold is handed back (nothing to run on it meanwhile), the run is parked until
     ``retry_at`` -- ``hold.retry_at`` for a graph that goes straight to ``resource_request``
     (``register`` waits it out), plus ``retry_at`` on the state for a graph with a ``retry_wait``
@@ -267,6 +278,8 @@ async def listener_wait(admission: AdmissionDeps, state: dict, exc: BaseExceptio
     if case in (LOST_IN_FLIGHT, POOL_TIMEOUT):
         # POOL_TIMEOUT shares the in-flight cap and counter: both may replay work already done.
         max_tries, counter = min(max_tries, max(int(in_flight_resends), 0)), "listener_in_flight_resends"
+    if case == NO_GPU:
+        max_tries, base, counter = NO_GPU_WAITS_MAX, min(base, NO_GPU_WAIT_BASE_SECONDS), "no_gpu_waits"
     if is_urgent(state):
         # Urgent runs end in a report within minutes: the urgent retry budget bounds the wait too.
         max_tries, base = min(max_tries, URGENT_MAX_ATTEMPTS), min(base, URGENT_RETRY_BASE_SECONDS)
@@ -282,7 +295,7 @@ async def listener_wait(admission: AdmissionDeps, state: dict, exc: BaseExceptio
         return None
     released = await admission.release(state, "listener_absent")
     at = retry_at.isoformat()
-    label = {PUBLISHED_TO_NOBODY: "listener_wait", POOL_TIMEOUT: "pool_wait"}.get(case, "listener_wait_in_flight")
+    label = {PUBLISHED_TO_NOBODY: "listener_wait", POOL_TIMEOUT: "pool_wait", NO_GPU: "no_gpu_wait"}.get(case, "listener_wait_in_flight")
     error = f"{label}:{count}/{max_tries}: {err}"[:500]
     logger.warning("durable_listener_wait run=%s case=%s waits=%s retry_in=%.0fs err=%s", state.get("run_id"),
                    case, count, delay, err)

@@ -58,6 +58,7 @@ Share of agenda thoughts whose thread answer carries a direction that the reader
 - What was registered before the first call: the three-field versions, at 5 rounds a frame, with the by-call test and a count of frames. The shipped two-field version was not registered. It was added after the code review, at 3 rounds a frame instead of 5, and scored the same way.
 - Every count in the table comes from the real reader and the real agenda rules (`read_answers`, `take_up`, `answer`), run in memory inside `orion-mind` on each reply.
 - Refs: as shipped, Prime named 20 refs and the reader left out 2 as not shown. Over the three-field versions it left out 15 of 83. A ref that is left out becomes a line in Prime's next frame; the answer stands.
+- Would a stored direction change a look? Checked offline on 2026-12-24 03:31Z, with the explorer's own start list (4,882 starts, read inside `orion-explorer`) and the real rule (`preferred_start` in `orion/exploration/direction.py`). As shipped: all 10 stored directions would open a look "an answer says to look here first", on 5 of 7 frames. 15 of the 18 preferred refs are starts (referents and memory episodes). The other 3 are chat turns: not starts, but the explorer can open them, and a look from the thread's own start goes to a preferred ref first (`next_tied`). No real look was run, and the check assumes the start is not busy at that moment.
 - No reply lost its JSON shape: 0 unreadable replies in 145 agenda calls. In the first run 7 calls returned no reply (an empty reply, or a seat wait that gave up after 20 s) and were repeated.
 - No answer used `avoid_refs` in any version, in 145 agenda calls. So the both-lists rule fixes a case the replay could not produce. It is defensive: the live agenda holds 0 refusals and 0 directions today (`GET /agenda`, 2026-12-24 00:36Z), and the mind's log since its last start (2026-12-23 17:37Z) has 0 lines with "both prefers and avoids". Whether it ever happened before that is UNVERIFIED; with no direction ever seen from Prime, it is unlikely.
 
@@ -168,7 +169,9 @@ Orion's first review (thread `edbe148d8940`):
 
 ## Restart required
 
-Merging does nothing by itself. The pull on the primary checkout rebuilds and restarts two services, and it needs Juniper's yes:
+Merging does nothing by itself. The pull on the primary checkout rebuilds and restarts two services, and it needs Juniper's yes. This change has no order of its own: no schema, route or stored field changes, so either service may start first.
+
+With PR #5845 in the same pull: PR #5845's order governs (orion-durable-runs, then orion-hub, then orion-mind; orion-harness-governor at any point). The pull's planner already starts them that way: `rebuild_affected_services.py --start-order` gives orion-durable-runs, orion-harness-governor, orion-hub, orion-mind. The hazard in PR #5845 (an older Hub answers 422 to a new orion-mind) comes from PR #5845's code, not from this one. If this merges and is pulled alone, orion-mind restarts with the Hub it already talks to, and the hazard does not apply. A scratch merge of the two branches is clean, and on it the tests of this change pass.
 
 ```text
 orion-mind          restarts; a thought in progress is lost and the next wake starts a new one
@@ -177,6 +180,7 @@ orion-durable-runs  restarts; it imports orion/prime, so the planner rebuilds it
 
 ## Risks / concerns
 
+- Severity: medium. Concern: the loop closes one way for Prime. A look that Prime's direction opens is marked `started_by_prime` (`coordinator.py`, `_preferred`), so what it finds joins the thread and is shown, under "not counted: from a look you asked for", but adds no support and cannot make the thread ready again (`no_support` in `orion/prime/agenda.py`). A look opened by Juniper's direction does count. This is the design's rule that what Prime started never supports itself (issue #5158, task D2), not something this change adds. Mitigation: none here; whether it should hold for a direction on a thread answer is a design question for Orion and Juniper.
 - Severity: medium. Concern: a direction on a thread answer changes where explorers look, but it opens no act row, so it is not graded the way a `steer` is; until now this path was never used. Mitigation: none here. It needs a decision on whether such an answer should open an act.
 - Severity: low. Concern: a preferred ref makes the next look from that thread open it first, once. If Prime prefers poorly, one look is spent. Mitigation: the wish is used up by one look, and `avoid_refs` or a later answer takes it back.
 - Severity: low. Concern: live proof is owed. The acceptance query is `select work_id, start_ref, why, asked_by, started_at from exploration_work where asked_by like 'agenda_direction:%'`. It returns 0 of 5,240 rows today (2026-12-24 00:36Z; 4,594 of them from the last 7 days). The proof is one row there, whose `asked_by` holds the id of a direction that a `prime_agenda_answered ... directed=1` line stored. Mitigation: check after the deploy and post it here and on issue #5158.

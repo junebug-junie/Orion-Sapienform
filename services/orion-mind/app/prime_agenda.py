@@ -388,7 +388,7 @@ class AgendaSide:
         gone = [r.answer for r in refused]
         done = Counter(a.action for a in answers if a not in gone)
         # An answer that copies the template's empty lists tells the explorers nothing and is not counted here.
-        directed = [a for a in answers if a not in gone and (a.prefer_refs or a.avoid_refs or a.domains)]
+        directed = [a for a in answers if a not in gone and (a.prefer_refs or a.avoid_refs)]
         if done or problems:
             logger.info("prime_agenda_answered thought=%s done=%s directed=%d prefer=%s avoid=%s problems=%s", thought_id, dict(done), len(directed),
                         [r for a in directed for r in a.prefer_refs], [r for a in directed for r in a.avoid_refs], problems)

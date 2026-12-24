@@ -2478,6 +2478,7 @@ letter_chore_desk = app.state.letter_chore_desk = LetterChoreDesk(
     pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
     redis_provider=lambda: bus.redis if bus is not None and getattr(bus, "enabled", False) else None,
     durable_runs_url=settings.HUB_CURIOSITY_DURABLE_RUNS_URL,
+    outreach_provider=lambda: endogenous_outreach,  # the chat hears it when a check it was told about ends with no answer
 )
 intention_desk = IntentionDesk(
     pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),

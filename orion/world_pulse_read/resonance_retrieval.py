@@ -168,15 +168,8 @@ async def prepare_brief(conn, seed_id: str, *, cfg: SearchConfig, graph_url: str
                     ref = r["meta"].get("crystallization_id") or r["meta"].get("node_id") or r["id"]
                     store = {"crystallization": "pg:memory_crystallizations", "atlas_concept": "falkor:orion_substrate:Concept"}.get(kind, f"chroma:{collection} (primary)")
                     pool.append((PoolDoc(kind, str(ref), store, r["doc"]), r["vec"]))
-            wordless = 0
-            for t in await conn.fetch("SELECT arc_id, arc_json FROM temporal_self_arc WHERE kind='concern' AND status='open'"):
-                arc = obj(t["arc_json"])
-                text = str(arc.get("subject_label") or "").strip() or (json.dumps(arc["body"]) if arc.get("body") else "")
-                if not text:  # its subject_ref is only an id; every concern is stored like this today (issue #5705)
-                    wordless += 1
-                else:
-                    pool.append((PoolDoc("open_thread", t["arc_id"], "pg:temporal_self_arc", text, floorless=True),
-                                 (await embed(client, cfg, text[:2000], doc_prefix="resonance-concern"))[0]))
+            # Open concerns are not offered: they come from chat turns, and a reading is about its article
+            # (Juniper, 2026-12-23, issue #5705).
             query_texts = [read.learned] + [str(c.get("claim") or "") for c in s2.get("candidate_priors", [])]
             query_texts = [t[:2000] for t in query_texts if t.strip()][:6] or [(read.summary or read.title or read.url)[:2000]]
             queries = [(await embed(client, cfg, t, doc_prefix="resonance-query"))[0] for t in query_texts]
@@ -188,9 +181,6 @@ async def prepare_brief(conn, seed_id: str, *, cfg: SearchConfig, graph_url: str
                 now - timedelta(days=THREAD_WINDOW_DAYS), row["stage2_completed_at"], seed_id, row["root"])
             near_threads, thread_basis = await open_thread_pool(replace(cfg, collection=THREAD_COLLECTION), client, bus,
                                                                 source, threads, queries, now=now)
-            thread_basis["concerns_without_words"] = wordless
-            if wordless:
-                logger.info("resonance_open_concerns_without_words seed=%s count=%d", seed_id, wordless)
             history = await conn.fetch("SELECT handoff_json->>'what_i_learned' AS text FROM world_pulse_read_seed "
                 "WHERE stage2_completed_at >= $1 AND stage2_completed_at < $2 AND seed_id <> $3 "
                 "ORDER BY stage2_completed_at DESC LIMIT 100", now - timedelta(days=14), row["stage2_completed_at"], seed_id)
@@ -259,7 +249,7 @@ async def hydrate_ranked(conn, fk, scored, excluded_evidence):
     for kind in sorted({s.doc.ref_kind for s in scored}):
         kept = 0
         for s in sorted([x for x in scored if x.doc.ref_kind == kind], key=lambda x: (-x.rank, x.doc.ref_id)):
-            if s.centered_cos < CENTERED_OFFER_FLOOR and not s.doc.floorless:
+            if s.centered_cos < CENTERED_OFFER_FLOOR:
                 continue
             d = s.doc
             if kind == "crystallization":

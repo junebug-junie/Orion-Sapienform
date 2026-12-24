@@ -231,7 +231,7 @@ class ResonancePacketV1(_Forbid):
 Per-kind budget (deduped by excerpt hash; the read itself, its root request's other reads,
 and atlas concepts the read minted are excluded): priors 4, lived questions 2, lived answers 2,
 atlas concepts 4, crystallizations 4, curiosity findings 3, dreams 2, open threads 3 (earlier
-reads' Stage 2 `open_threads` + open concern arcs; arcs skip the floor). Implemented in
+reads' Stage 2 `open_threads`; open concern arcs were removed 2026-12-23, issue #5705). Implemented in
 `orion/world_pulse_read/resonance.py:build_packet` (patch A). Everything is retrieved by
 meaning: worldview and atlas text is embedded, not label-matched.
 

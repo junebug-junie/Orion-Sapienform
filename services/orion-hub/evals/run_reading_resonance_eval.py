@@ -20,7 +20,7 @@ Steps:
    <out-dir>/similarity.json.
 2. Crosswalk: per read, every kind (priors + findings/revisions, lived questions/answers,
    atlas concepts + 1-hop substrate neighbourhood, crystallizations, curiosity findings,
-   dreams, earlier reads' open threads, open concern arcs) scored by centered,
+   dreams, earlier reads' open threads) scored by centered,
    hub-corrected cosine; top of each kind re-read from its record store; frozen packet.
 3. Judge prompt per packet, written to <out-dir>/prompts/. The judge only runs with
    --judge-url; without it the judge step is UNVERIFIED and the labeling set carries the
@@ -92,9 +92,6 @@ WHERE stage2_status = 'done' AND stage2_completed_at > $2::timestamptz - make_in
 CRYS_SQL = """
 SELECT crystallization_id::text AS id, kind, subject, summary, status
 FROM memory_crystallizations WHERE crystallization_id::text = ANY($1::text[])
-"""
-CONCERN_SQL = """
-SELECT arc_id, subject_ref, arc_json FROM temporal_self_arc WHERE kind = 'concern' AND status = 'open'
 """
 CHROMA_KINDS = {
     "orion_memory_crystallizations": "crystallization",
@@ -338,7 +335,7 @@ async def _replay(args: argparse.Namespace, conn: Any, fk: "Falkor", out: Path) 
                              "atlas_concept": "falkor:orion_substrate:Concept"}.get(kind, f"chroma:{name} (primary)")
                     ref = c["meta"].get("crystallization_id") or c["meta"].get("node_id") or c["id"]
                     pool.append((PoolDoc(kind, str(ref), store, c["doc"]), c["vec"]))
-            # ---- pool: earlier reads' open threads + open concern arcs ----
+            # ---- pool: earlier reads' open threads ----
             thread_root: dict[str, str | None] = {}
             for r in await conn.fetch(OPEN_THREADS_SQL, max(args.days, 60), args.until):
                 threads = json.loads(r["threads"]) if isinstance(r["threads"], str) else r["threads"]
@@ -350,19 +347,6 @@ async def _replay(args: argparse.Namespace, conn: Any, fk: "Falkor", out: Path) 
                         doc = PoolDoc("open_thread", ref, "pg:world_pulse_read_seed.stage2_result_json.open_threads",
                                       f"{text} (from an earlier read: {r['title'] or r['url']})")
                         pool.append((doc, await emb(text[:2000])))
-            concerns = await conn.fetch(CONCERN_SQL)
-            concern_text = 0
-            for c in concerns:
-                arc = json.loads(c["arc_json"]) if isinstance(c["arc_json"], str) else c["arc_json"]
-                label = str(arc.get("subject_label") or "").strip()
-                body = arc.get("body")
-                text = label or (json.dumps(body) if body else "")
-                if text:
-                    concern_text += 1
-                    pool.append((PoolDoc("open_thread", c["arc_id"], "pg:temporal_self_arc", text, floorless=True),
-                                 await emb(text)))
-            print(f"open concern arcs={len(concerns)} with text={concern_text} (an arc with no label or body "
-                  "is not offered: it would be an empty excerpt)")
 
             # ---- query vectors: what the article says, not the Stage 2 process notes ----
             for rd in reads:
@@ -385,7 +369,7 @@ async def _replay(args: argparse.Namespace, conn: Any, fk: "Falkor", out: Path) 
 
         # ---- 1. similarity diagnosis ----
         # Production leaves other reads' open threads out of the mean (resonance_retrieval.score_pool).
-        all_raw = ([v for d, v in pool if d.ref_kind != "open_thread" or d.floorless]
+        all_raw = ([v for d, v in pool if d.ref_kind != "open_thread"]
                    + [v for rd in reads for v in rd["qraw"]])
         mu = mean_vector(all_raw)
         C = lambda v: center(v, mu)  # noqa: E731

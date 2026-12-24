@@ -747,6 +747,8 @@ orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch before this ser
 A carry whose brief source is `letter_chore` (one fix from a daily letter) is its own family, `durable.letter_chore`,
 tier 2 (`background`, prior weight 0.7): it bids behind board chores and promises, and its bid binds too. Its act is 1
 whenever the run completes; the verdict is in Prime's act note and in the `letter_chore` experience row.
+A carry whose brief source is `letter_verify` is the live check of such a fix after its merge (`orion/chores/letter_verify.py`).
+Deploy this service and orion-cortex-orch before orion-hub: an older one refuses the brief.
 
 ### Admitted Orion's Day letter (`orion_day.letter`): Prime's end-of-day turn (2026-11-12)
 

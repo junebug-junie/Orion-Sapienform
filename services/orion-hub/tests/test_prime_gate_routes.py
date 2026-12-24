@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import FastAPI
@@ -131,6 +131,16 @@ def test_every_answer_reaches_the_gate_once_and_is_not_changed_by_it(run, submit
     bare = asyncio.run(desk(None, run=run, submit_status=submit_status, row=row).order(order()))
     assert res.status == status and [c[:2] for c in gate.calls] == [(status, None)]
     assert res.model_copy(update={"gate": None}) == bare and res.gate.to_juniper_chars == 4
+
+
+@pytest.mark.parametrize("told", [True, False])
+def test_an_order_that_came_too_late_writes_no_row(told):
+    """Prime may have let the act go since. A row for it would tell her of a start, and later of an end, of something that is over."""
+    gate = Gate()
+    d = desk(gate)
+    res = asyncio.run(d.order(order(start_by=NOW - timedelta(seconds=1), **({"gate": notice()} if told else {}))))
+    assert res.status == "unavailable" and "send it again" in res.detail and gate.calls == [] and d.durable.submitted == []
+    assert (res.gate.stored is False) if told else (res.gate is None)       # not stored: Prime keeps the words for the next order
 
 
 def test_a_prime_from_before_the_gate_gets_an_answer_it_can_read():

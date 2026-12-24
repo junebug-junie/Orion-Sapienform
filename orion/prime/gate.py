@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from orion.chores.turn import last_line, read_carry_reply
 from orion.schemas.intention import INTENTION_CARRY_STEP_KEY
-from orion.schemas.prime_gate import GateState, PrimeGateRequestV1, PrimeGateTodayV1, PrimeGateWordsV1
+from orion.schemas.prime_gate import GateState, PrimeGateRequestV1, PrimeGateTodayV1, PrimeGateWordsV1, storable
 
 DENVER = ZoneInfo("America/Denver")
 # Curiosity runs Prime may start now in one Denver day (Juniper, 2026-12-23). Nothing offers one to Prime yet.
@@ -50,6 +50,8 @@ TERMINAL = frozenset({"completed", "failed", "cancelled", "abandoned"})
 NEEDS_MARK = "NEEDS_JUNIPER:"
 _NEEDS = re.compile(r"^[\s>*_`#-]*NEEDS[_ ]JUNIPER\s*:[\s*_`]*(.*?)[\s*_`]*$")
 _NO_NEED = re.compile(r"^(?:none|nothing|no|n/?a|-+)[.!]?$", re.IGNORECASE)
+# The gate's own note in ``delivery``: the chore's email about its block was accepted, whatever happens to the rest of that delivery.
+BLOCK_TOLD = "block_told"
 # These end their reply with a line of their own (a pull request, BLOCKED, a verdict), which one more last line would hide.
 OWN_LAST_LINE = frozenset({"chore", "letter_chore", "letter_verify"})
 # An error text of these runs is not checked for private names (services/orion-hub/scripts/intention_order.py).
@@ -78,8 +80,8 @@ def refused_id(thought_id: str) -> str:
 
 
 def clean(text: Any) -> str:
-    """Postgres text cannot hold a NUL. Nothing else is changed."""
-    return str(text or "").replace("\x00", "").strip()
+    """What every store takes (``storable``), without the space around it."""
+    return storable(str(text or "")).strip()
 
 
 def needs_juniper(text: str) -> Optional[str]:
@@ -194,7 +196,7 @@ def end_of_run(source: Optional[str], run: Optional[Mapping[str, Any]], *, now: 
         said = read_carry_reply(text)
         if said["kind"] == "blocked":
             # The chore's own email goes out as its reply is delivered. With no delivery there was none, and this one goes.
-            told = answer == "already_delivered"
+            told = answer in ("already_delivered", BLOCK_TOLD)
             if not (told or late or answer in ("failed", "refused")):
                 return None
             return End("did_not_work", f"the chore is blocked: {said['reason'] or 'no reason given'}",
@@ -205,8 +207,11 @@ def end_of_run(source: Optional[str], run: Optional[Mapping[str, Any]], *, now: 
         return End("did_not_work", f"the reply could not be used: {detail or answer}")
     if source == "letter_chore" and answer and detail.startswith(("blocked:", "unclear:")):
         return End("did_not_work", detail)
-    if answer in ("already_delivered", "published"):
+    if answer == "already_delivered":
         return End("done", detail or "the reply is where it belongs")
+    if answer == "published":
+        # On its way, and not proof (IntentionDeliverResultV1). Prime asks again until the row is there, and gives up at its deadline.
+        return End("did_not_work", "the reply was sent to the chat, and it was never confirmed that it was saved there") if late else None
     # Finished, and Prime has not asked Hub to put the reply anywhere yet.
     # Never told as a failure: a delivery whose record was lost looks the same.
     return End("done", "the run finished; there is no record of where its reply went") if late else None
@@ -253,7 +258,7 @@ def frame_lines(today: Optional[PrimeGateTodayV1], error: Optional[str]) -> list
             f"chat messages that count on the daily limit: {today.chat_sends_on_the_cap}"]
 
 
-__all__ = ["CURIOSITY_NOW_PER_DAY", "DENVER", "DOUBT_AFTER", "EMAILS_PER_HOUR", "End", "FRAME_HEADER", "HOUR", "NEEDS_INSTRUCTION",
+__all__ = ["BLOCK_TOLD", "CURIOSITY_NOW_PER_DAY", "DENVER", "DOUBT_AFTER", "EMAILS_PER_HOUR", "End", "FRAME_HEADER", "HOUR", "NEEDS_INSTRUCTION",
            "NEEDS_MARK", "OWN_LAST_LINE", "PrimeGateStateV1", "STATE_KEY", "queue", "SAME_NEED", "STUCK_AFTER", "TERMINAL", "TRY_FOR", "carry_text", "clean", "curiosity_now_wait",
            "day_start", "denver", "end_of_run", "frame_lines", "needs_juniper", "next_try", "refused_id", "safe_to_retry",
            "status_after", "status_from_record", "tell_id"]

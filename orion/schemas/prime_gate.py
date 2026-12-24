@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
 PRIME_GATE_PATH = "/api/prime/gate"
 PRIME_GATE_TODAY_PATH = "/api/prime/gate/today"
@@ -26,8 +26,20 @@ GATE_KINDS = (TAKE_ON, CURIOSITY_NOW, TELL_JUNIPER)
 GATE_ID_PATTERN = r"^[A-Za-z0-9_.:-]{6,200}$"
 
 
+def storable(text: str) -> str:
+    """Text that Redis, JSON and Postgres all take. A NUL goes, two halves of one emoji are joined, and a half on its own becomes
+    U+FFFD. Nothing else is changed."""
+    return text.replace("\x00", "").encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+    @field_validator("*", mode="before")
+    @classmethod
+    def _storable(cls, value: object) -> object:
+        """What cannot be saved would be sent again for ever, and nobody would be told."""
+        return storable(value) if isinstance(value, str) else value
 
 
 class PrimeGateWordsV1(_Model):
@@ -107,4 +119,4 @@ class PrimeGateTodayV1(_Model):
 
 __all__ = ["CURIOSITY_NOW", "GATE_ID_PATTERN", "GATE_KINDS", "GateState", "GateStep", "PRIME_GATE_PATH", "PRIME_GATE_TODAY_PATH",
            "PrimeGateAnswerV1", "PrimeGateNoticeV1", "PrimeGateRequestV1", "PrimeGateResultV1", "PrimeGateTodayV1", "PrimeGateWordsV1",
-           "TAKE_ON", "TELL_JUNIPER"]
+           "TAKE_ON", "TELL_JUNIPER", "storable"]

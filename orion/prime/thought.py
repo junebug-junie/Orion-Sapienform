@@ -75,7 +75,7 @@ from orion.refs import ID_TOKEN_RE, MAX_REFS, RefV1, id_tokens_not_in
 from orion.refs import parse_refs as parse_openable_refs
 from orion.schemas.curiosity_replica import REPLICA_ACTOR, CuriosityReplicaRepliesViewV1
 from orion.schemas.introspect import FOCUS_TEXT_CAP
-from orion.schemas.prime_gate import PrimeGateWordsV1
+from orion.schemas.prime_gate import PrimeGateWordsV1, storable
 from orion.schemas.temporal_self import NOW_DEFAULT_MAX_ITEMS, NOW_MAX_CITES, NOW_MAX_ITEMS, TemporalCatchupV1
 
 READING_CAP = 600
@@ -987,6 +987,15 @@ _ANSWER_KEYS = frozenset({"reading", "concerns", "move", "pick", "refs", "thread
 SUBJECT_CAP = 300
 
 
+def _all_storable(value: Any) -> Any:
+    """The whole answer in text that can be saved. Half an emoji anywhere in it would fail every later save of Prime's state."""
+    if isinstance(value, str):
+        return storable(value)
+    if isinstance(value, list):
+        return [_all_storable(v) for v in value]
+    return {_all_storable(k): _all_storable(v) for k, v in value.items()} if isinstance(value, dict) else value
+
+
 def _readable_words(raw: Any) -> tuple[Optional[dict[str, Any]], list[str]]:
     """(the words for Juniper or None, what could not be read). Odd words never lose the thought, and are never lost in silence."""
     if isinstance(raw, str):
@@ -1025,7 +1034,7 @@ def _readable_move(raw: Any) -> tuple[Any, Optional[str]]:
 def parse_answer(parsed: Optional[dict[str, Any]]) -> tuple[Optional[PrimeAnswerV1], Optional[str]]:
     if not isinstance(parsed, dict):
         return None, "no_json_object"
-    parsed = _unwrapped(parsed)
+    parsed = _unwrapped(_all_storable(parsed))
     move, unread = _readable_move(parsed.get("move"))
     concerns, problems = _readable_concerns(parsed.get("concerns"))
     words, words_problems = _readable_words(parsed.get("to_juniper"))

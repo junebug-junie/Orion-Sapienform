@@ -267,6 +267,15 @@ async def test_a_late_answer_never_puts_a_started_act_back(w):
     assert (await w.row("act_000001"))["state"] == "starting" and await w.states() == {"starting": "sent"}
 
 
+async def test_half_an_emoji_does_not_lose_the_words_or_the_email(w):
+    half, mark = chr(0xD83D), chr(0xFFFD)
+    got = await w.take_on(words={"text": f"hello {half}"})
+    assert got.stored and (await w.row("act_000001"))["to_juniper"] == f"hello {mark}" and f"> hello {mark}" in w.notify.got[0].body_text
+    assert (await w.ask(to_juniper={"text": f"again {half}"})).status == "stored"
+    await w.ends(**reply(f"NEEDS_JUNIPER: a key {half}"))
+    assert (await w.row("act_000001"))["ask"] == f"a key {mark}"
+
+
 async def test_words_are_stored_whole_and_a_nul_does_not_lose_them(w):
     text = "x\n" * 20000 + "end\x00"
     got = await w.take_on(words={"text": text})
@@ -493,6 +502,55 @@ async def test_a_flood_becomes_twenty_and_one_with_nothing_lost(w):
 
 # --- a message ------------------------------------------------------------------------------------------------------------------------
 
+async def test_in_a_steady_trickle_what_was_held_still_goes_out(w):
+    """More than 20 an hour, all day. New emails must not take each freed place until the held ones are too old to send."""
+    n = 0
+    for minute in range(26 * 60):
+        w.later(minutes=1)
+        if minute % 2 == 0:
+            n += 1
+            await w.ask(gate_id=f"tell_{n:06d}", to_juniper={"text": f"note number {n}."})
+        else:
+            await w.gate.sweep()
+    rows = await w.emails()
+    assert len(rows) == n and "expired" not in {r["status"] for r in rows}
+    assert any("notices in one email" in m.title for m in w.notify.got)
+    said = "\n".join(m.body_text for m in w.notify.got)
+    assert all(said.count(f"> note number {k}.") == 1 for k in range(1, n - 45))          # each once, and the last ones still wait
+    assert max(r["sent_at"] - r["created_at"] for r in rows if r["sent_at"]) < timedelta(hours=2)
+
+
+async def test_an_end_takes_the_unsent_start_with_it_and_keeps_orions_words(w):
+    w.notify.say = OFFLINE
+    await w.take_on(words={"text": "I want to look."})
+    w.later(minutes=1)
+    await w.gate.send_due()
+    w.later(minutes=2)
+    w.notify.say = "sent"
+    w.notify.got.clear()
+    await w.ends(status="failed", error="boom")
+    for _ in range(3):
+        w.later(minutes=31)
+        await w.gate.sweep()
+    [mail] = w.notify.got
+    assert mail.title == "Orion (did not work): the closet fan" and "What Orion wrote when it began:\n> I want to look." in mail.body_text
+    assert "accepted Wed Dec 23, 10:30 PM" in mail.body_text and "boom" in mail.body_text
+    assert await w.states() == {"starting": "already_told", "did_not_work": "sent"}
+
+
+async def test_a_start_takes_the_unsent_wait_with_it(w):
+    w.notify.say = OFFLINE
+    await w.take_on(status="unavailable", waiting="something else runs", words={"text": "I want to look."})
+    w.notify.say = "sent"
+    w.notify.got.clear()
+    await w.take_on()
+    w.later(minutes=31)
+    await w.gate.sweep()
+    [mail] = w.notify.got
+    assert mail.title.startswith("Orion (starting)") and "> I want to look." in mail.body_text
+    assert await w.states() == {"waiting": "already_told", "starting": "sent"}
+
+
 async def test_a_message_alone_is_emailed_and_an_empty_one_sends_nothing(w):
     got = await w.ask(to_juniper={"subject": "hello", "text": "Look at the sky tonight."}, act_id="act_t")
     assert got.status == "stored" and got.to_juniper_chars == 24 and w.notify.got[0].title == "Orion: hello"
@@ -532,8 +590,10 @@ async def test_a_start_hub_could_not_write_down_is_told_when_it_can(w):
     w.now, at = T0 + timedelta(hours=2), T0
     await w.ask(**req, at=at)
     row = await w.row("act_000001")
-    assert row["started_at"] == T0 and row["state"] == "did_not_work" and await w.states() == {"starting": "sent", "did_not_work": "sent"}
-    assert len(w.notify.got) == 2 and "accepted Wed Dec 23, 10:30 PM" in w.notify.got[0].body_text
+    assert row["started_at"] == T0 and row["state"] == "did_not_work"
+    assert await w.states() == {"starting": "already_told", "did_not_work": "sent"}      # it had ended by then: one email says both
+    [mail] = w.notify.got
+    assert "accepted Wed Dec 23, 10:30 PM" in mail.body_text and "What Orion wrote when it began:\n> x" in mail.body_text
 
 
 # --- the end -----------------------------------------------------------------------------------------------------------------------------
@@ -564,6 +624,21 @@ async def test_a_delivery_hub_forgot_is_never_told_as_a_failure(w, lost):
     await w.gate.sweep()
     await w.gate.settle()
     assert (await w.row("act_000001"))["state"] == "done" and len(w.notify.got) == 1
+
+
+async def test_a_reply_only_sent_to_the_chat_is_open_until_it_is_there_or_too_late(w):
+    for n in (1, 2, 3):
+        await w.take_on(n)
+        await w.ends(n, **reply("I looked."))
+        await w.delivers(n, "published")
+        assert (await w.row(f"act_{n:06d}"))["state"] == "starting"
+    await w.delivers(1)
+    await w.delivers(2, "failed")
+    assert [(await w.row(f"act_{n:06d}"))["state"] for n in (1, 2)] == ["done", "did_not_work"]
+    w.later(hours=26)
+    await w.gate.sweep()
+    row = await w.row("act_000003")
+    assert row["state"] == "did_not_work" and "never confirmed" in row["reason"] and w.notify.got[-1].title.startswith("Orion (did not work)")
 
 
 async def test_a_failure_is_told_once_whoever_sees_it_first(w):
@@ -667,6 +742,28 @@ async def test_a_blocked_chore_sends_no_second_email(w):
     assert (await w.states())["did_not_work"] == "already_told"
 
 
+async def test_a_chore_whose_own_email_went_is_never_told_again_when_the_rest_fails(w):
+    await w.take_on(event_ref="chore:5")
+    await w.ends(**reply("BLOCKED: need a key"))
+    await w.gate.block_told("intention-0000000000000001")
+    await w.gate.settle()
+    for status in ("unavailable", "failed"):
+        await w.delivers(status=status)
+    w.later(hours=26)
+    await w.gate.sweep()
+    assert await w.states() == {"starting": "sent", "did_not_work": "already_told"} and len(w.notify.got) == 1
+
+
+async def test_the_chores_email_is_remembered_when_the_run_could_not_be_read_then(w):
+    await w.take_on(event_ref="chore:5")
+    w.durable.away = True
+    await w.gate.block_told("intention-0000000000000001")
+    await w.delivers(status="failed")
+    w.durable.away = False
+    await w.ends(**reply("BLOCKED: need a key"))
+    assert await w.states() == {"starting": "sent", "did_not_work": "already_told"} and len(w.notify.got) == 1
+
+
 async def test_a_blocked_chore_nobody_delivered_is_told_by_the_gate(w):
     await w.take_on(event_ref="chore:4991")
     await w.ends(**reply("BLOCKED: a secret is missing"))
@@ -726,6 +823,19 @@ async def test_a_stop_that_can_not_reach_the_run_is_kept_and_asked_again(w):
     w.durable.away = False
     await w.gate.sweep()
     assert (await w.row("act_000001"))["reason"] == "Juniper stopped it" and w.durable.runs["intention-0000000000000001"]["status"] == "cancelled"
+
+
+async def test_a_stop_reaches_the_run_after_hours_when_the_act_was_closed_meanwhile(w):
+    await w.take_on(status="unavailable")
+    w.durable.runs["intention-0000000000000001"] = {"status": "running"}
+    w.durable.away = True
+    await w.gate.stop("act_000001")
+    await w.take_on(status="refused")       # Prime sent the order again and was told that Juniper stopped it
+    assert (await w.row("act_000001"))["state"] == "stopped"
+    w.later(hours=5)
+    w.durable.away = False
+    await w.gate.sweep()
+    assert w.durable.runs["intention-0000000000000001"]["status"] == "cancelled"
 
 
 async def test_a_run_that_had_finished_is_not_called_stopped(w):

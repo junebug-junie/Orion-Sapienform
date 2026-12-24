@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -388,7 +389,7 @@ class _Notify:
         return SimpleNamespace(ok=self.ok, email_status=self.email_status)
 
 
-def _desk(text, *, notify=None, writer=None, redis=None):
+def _desk(text, *, notify=None, writer=None, redis=None, gate=None):
     store = redis or FakeRedis()
     events = []
 
@@ -404,6 +405,7 @@ def _desk(text, *, notify=None, writer=None, redis=None):
         chore_redis_provider=lambda: store,
         notify_provider=(lambda: notify) if notify is not None else None,
         chore_event_writer=remember,
+        **({"gate_provider": lambda: gate} if gate is not None else {}),
     )
     return desk, store, events
 
@@ -515,6 +517,35 @@ def test_a_lost_block_event_does_not_send_a_second_email():
     assert len(notify.calls) == 1
     assert turn.progress_from_raw(store.values[PROGRESS_KEY])["cards"]["4991"]["column"] == "blocked"
     assert recovered_events[0]["payload"]["verdict"] == "blocked"
+
+
+class _Gate:
+    def __init__(self):
+        self.told = []
+
+    async def block_told(self, run_id):
+        self.told.append(run_id)
+
+
+class _NoWrites(FakeRedis):
+    async def set(self, *a, **kw):
+        raise OSError("redis is away")
+
+
+@pytest.mark.parametrize("broken", ["event", "redis"])
+def test_the_gate_hears_of_the_chores_email_before_the_rest_can_fail(broken):
+    """One block, one email. The event store or Redis can stay broken until the gate's own deadline for this run."""
+    gate, store = _Gate(), _NoWrites() if broken == "redis" else FakeRedis()
+    desk, _, _ = _desk("BLOCKED: the suite will not start", notify=_Notify(), writer=lambda _b: False, redis=store, gate=gate)
+    assert asyncio.run(desk._deliver_chore(_deliver())).status == "unavailable"
+    assert gate.told == [_deliver().run_id]
+
+
+def test_the_gate_is_told_nothing_when_the_chores_email_did_not_go_or_there_is_no_block():
+    gate = _Gate()
+    for text, notify in (("BLOCKED: x", _Notify(ok=False, email_status="failed")), ("https://github.com/junebug-junie/Orion-Sapienform/pull/9", _Notify())):
+        asyncio.run(_desk(text, notify=notify, gate=gate)[0]._deliver_chore(_deliver()))
+    assert gate.told == []
 
 
 class _Pool:

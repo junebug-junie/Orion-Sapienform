@@ -80,12 +80,13 @@ None. Design only.
 ## Docker/build/smoke checks
 
 ```text
-None. Not run. The names fix has not been seen in a live sitting: UNVERIFIED live.
+None. Not run. The fixed lines were run on real asyncpg rows from a throwaway Postgres: the name shows, and a missing one says so. Not seen in a live sitting: UNVERIFIED live.
 ```
 
 ## Review findings fixed
 
 - Orion's first review, 12 questions: the names bug traced to its cause and fixed; the day text swapped for Orion's own letters; "still stands" made a real choice; 9c measured before 9d, and its result never shown to Orion; the wrong function name corrected.
+- Orion's second review, 4 questions: a line with no name no longer claims the name was lost; broken letters are ruled out by date; the waiting draft gets its own scheduled turn; Orion can take an answer back.
 - No separate code review was run for the two-line fix.
 
 ## Restart required
@@ -104,7 +105,10 @@ orion-hub, for the names fix. Not done. It needs Juniper's yes.
 - Mitigation: the design recommends not merging it until the first new answers have been read. Juniper decides.
 - Severity: medium
 - Concern: three stored daily letters are broken (PR #5883), and the letters are the backbone of the new text.
-- Mitigation: PR #5883 comes first, and a broken letter is named as a hole.
+- Mitigation: PR #5883 comes first, and a broken letter is ruled out by its date.
+- Severity: low
+- Concern: two let-go concerns (act_1a4552ed935bda7747d22eb7, act_7231afb58751d808b8ced2ba) have no name on any Prime choice.
+- Mitigation: the line says so. Where their words live was not found.
 - Severity: low
 - Concern: step 9c has no scorer until the Expecting design is built.
 - Mitigation: until then the only judges are Juniper and Orion. The design says so.

@@ -37,7 +37,8 @@ COUNT_WINDOW = timedelta(days=7)
 EARLIER_WINDOWS = 4
 #: Prime's label for a promise whose words it keeps out of the shared market. The words are in ``detail``.
 HELD_BACK_SUFFIX = "the words stay in my own thinking"
-NO_NAME = "(what it was about is no longer on record)"
+#: The words are looked up on Prime's choices. Some concerns were never on one, so this must not say they were lost.
+NO_NAME = "(no name for it was found on your choices)"
 #: The name is cut first, so the ending or the reason after it is not the part that gets lost.
 NAME_CHARS = 100
 

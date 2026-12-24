@@ -372,14 +372,27 @@ def test_the_box_and_not_tmux_tells_whether_enter_worked():
     p.type()
     assert p.sent == [HEAD + " a b;"]
     p = Pane()
-    p.enter = lambda: None  # swallowed, by a completion menu say
-    with pytest.raises(S.NotDelivered, match="Enter did not send it"):
+    p.enter = lambda: None  # not acted on in time: it still may be, so no "not delivered" and no backspace
+    with pytest.raises(S.Unclear, match="did not become empty"):
         p.type()
-    assert p.box == ""
+    assert "BSpace" not in p.calls
     p = Pane()
     p.on["Enter", 1] = lambda: setattr(p, "dialog", True)
     with pytest.raises(S.Unclear):
         p.type()
+
+
+def test_a_window_that_is_slow_to_act_on_enter_still_counts_as_sent():
+    p = Pane()
+    act, p.enter = p.enter, lambda: p.on.update({("capture-pane", p.calls.count("capture-pane") + 40): act})
+    p.type()
+    assert p.sent == [HEAD + " a b;"]
+
+
+def test_accents_and_border_characters_in_the_text_arrive():
+    p = Pane()
+    p.type(f"{HEAD} cafe{chr(0x301)} {'word ' * 12}{LINE * 9}")
+    assert p.sent == [f"{HEAD} caf{chr(0xE9)} {'word ' * 12}{'-' * 9}"]
 
 
 def test_the_same_words_are_typed_once_in_ten_minutes_and_an_unclear_send_is_not_repeated(tmp_path):

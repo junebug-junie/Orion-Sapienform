@@ -72,7 +72,7 @@ None.
 
 ```text
 pytest orion/dev_universe/tests orion/dev_economics/tests
-463 passed
+465 passed
 ```
 
 ## Evals run
@@ -92,7 +92,7 @@ No container is touched. UNVERIFIED: tell through the running control plane, and
 
 ## Review findings fixed
 
-Two review rounds by a subagent (10 and 11 findings). The ones that mattered:
+Three review rounds by a subagent (10, 11 and 3 findings). The last one closed the second and found one gap, a window that is slow to act on Enter, which is fixed. The ones that mattered:
 
 - Finding: following every handoff picked an idle session for 13 of 60 pull requests.
   - Fix: the owner is the session that touched the pull request last.
@@ -105,7 +105,7 @@ Two review rounds by a subagent (10 and 11 findings). The ones that mattered:
   - Evidence: `test_words_typed_after_ours_are_never_sent_or_erased`, and the real windows.
 - Finding: a failure at Enter read as "not sent", so a retry sent it twice.
   - Fix: the box tells whether it was sent. An unclear send is remembered.
-  - Evidence: `test_the_box_and_not_tmux_tells_whether_enter_worked`.
+  - Evidence: `test_the_box_and_not_tmux_tells_whether_enter_worked`, `test_a_window_that_is_slow_to_act_on_enter_still_counts_as_sent`.
 - Finding: when the last session to touch a pull request had ended, an older one was picked silently, and an extra word could do the same.
   - Fix: it asks, with the reason.
   - Evidence: `test_an_older_session_is_only_shown_when_the_last_one_to_touch_the_pr_cannot_be_told`.

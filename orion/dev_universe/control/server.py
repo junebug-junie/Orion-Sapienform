@@ -32,6 +32,7 @@ import shutil
 import subprocess
 import threading
 import time
+import unicodedata
 import uuid
 from pathlib import Path
 from typing import Any, Callable
@@ -265,6 +266,7 @@ _DIM_RE = re.compile(r"\x1b\[2m.*?(?:\x1b\[(?:0|22)?m|$)")
 _SGR_RE = re.compile(r"\x1b\[[0-9;:]*m")
 _PASTED_RE = re.compile(r"\[Pastedtext#\d+(?:\+\d+lines)?\]$")
 VERIFY_TRIES, VERIFY_WAIT, REDRAW_WAIT = 20, 0.1, 0.5
+SENT_TRIES = 100  # about 10 s: a loaded host can be slow to act on Enter
 
 
 def _bare(text: str) -> str:
@@ -312,7 +314,8 @@ def type_into(tmux: str, text: str, *, run=resume_mod._run, sleep=time.sleep) ->
     Literal mode, so nothing in the text is a key name. One lock per pane."""
     if not live_mod.TMUX_NAME_RE.match(tmux or ""):
         raise ValueError(f"bad tmux name {tmux!r}")
-    one_line = " ".join(text.split())
+    # One form for each accented letter, and no border character: both would make the box read differently.
+    one_line = " ".join(unicodedata.normalize("NFC", text).replace(BORDER[0], "-").split())
     head, sep, rest = one_line.partition("] ")
     if not (one_line.startswith("[") and sep and rest):
         raise ValueError("a delivered line must start with a [sender] header")
@@ -335,9 +338,10 @@ def type_into(tmux: str, text: str, *, run=resume_mod._run, sleep=time.sleep) ->
     def box() -> tuple[str, bool] | None:
         return box_text(tmux_do("capture-pane", "-p", "-e", "-t", tmux))
 
-    def wait_for(ok: Callable[[tuple[str, bool] | None], bool]) -> tuple[bool, tuple[str, bool] | None]:
+    def wait_for(ok: Callable[[tuple[str, bool] | None], bool],
+                 tries: int = VERIFY_TRIES) -> tuple[bool, tuple[str, bool] | None]:
         now = None
-        for _ in range(VERIFY_TRIES):
+        for _ in range(tries):
             sleep(VERIFY_WAIT)
             now = box()
             if ok(now):
@@ -398,13 +402,12 @@ def type_into(tmux: str, text: str, *, run=resume_mod._run, sleep=time.sleep) ->
         except RuntimeError as exc:  # tmux may have acted before it failed; the box tells
             failed = f" ({exc})"
         try:
-            sent, now = wait_for(lambda b: b is not None and not b[0])
+            sent, _ = wait_for(lambda b: b is not None and not b[0], SENT_TRIES)
         except RuntimeError as exc:
             raise Unclear(f"Enter was pressed, but the box could not be read ({exc})") from None
         if sent:
             return
-        if box_holds(now, typed, head):
-            raise NotDelivered(f"Enter did not send it{failed}{clean_up(typed)}")
+        # Never "not delivered" and no backspace here: a slow window may still act on that Enter.
         raise Unclear(f"Enter was pressed, but its box did not become empty{failed}")
 
 

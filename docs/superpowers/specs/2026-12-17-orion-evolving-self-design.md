@@ -283,6 +283,8 @@ Today, stance and reverie already read `project_track_record_cue` (`orion/self_m
 
 ### 9. Active contradiction checks against standing self-claims (rev 6, patch 7)
 
+> **Replaced on 2026-12-24.** A premise check found that the design below would find almost nothing. What is built, and why, is in `2026-12-24-self-contradictions-premise-check.md`. The text below is the older design.
+
 Part 3 verifies that a `moved` version cites an existing non-self-authored record. It does not check whether Orion's standing self-description still agrees with live operational facts — for example, `self:definition` claiming a working physical body or reliable painting while `OperationalSelfStateV1` says the car link has been down or painting is `broken`.
 
 Rule: **operational evidence must be able to disagree with Orion's self-description, without silently rewriting Orion's words.**

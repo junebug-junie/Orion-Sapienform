@@ -134,6 +134,7 @@ from .curiosity_finding_register import (
     per_prior_list,
     score_and_record,
 )
+from .curiosity_answer_checks import read_answer_checks, store_answer_checks
 from .curiosity_finding_bets import (
     load_belief_bets, mark_returned, place_finding_bet, read_prior_bets, read_readable_tables,
 )
@@ -4894,6 +4895,9 @@ class CuriosityInvestigation:
         elif picked.family == "lived" and not voice:
             # Other lived questions read here, overlapping now_task.
             previous_lived = await self._read_previous_lived(picked.question_id, run_id=run_id)
+            if previous_lived is not None:
+                checks = await read_answer_checks(self._pool_provider(), picked.question_id)
+                previous_lived = replace(previous_lived, checks=checks)
         now_read = await now_task
         await mark_returned(self._pool_provider(), run_id, view)
         prompt = build_self_inquiry_prompt(
@@ -5965,6 +5969,9 @@ class CuriosityInvestigation:
         if showing_surf is not None:
             await self._record_showing_refusal(showing_surf, "")
             return True
+        # The answer is stored; its checks (or none) now replace the older answer's. Never raises.
+        await store_answer_checks(self._pool_provider(), self._reader, run_id=run_id,
+                                  question_id=answer.question_id, written_at_ms=answer.written_at)
         try:
             await self._mirror_lived_gist(
                 answer, answer_entry_id=row.entry_id, run_id=run_id,

@@ -1,6 +1,6 @@
 # Patch 7 premise check: what in Orion's answers can disagree with live records?
 
-Status: PROPOSAL. Nothing is built. Amends part 9 of `2026-12-17-orion-evolving-self-design.md` if Juniper says yes.
+Status: Juniper said yes on 2026-12-24. Step 1 (lived answers) is built as described in "As built" at the end, which wins where it differs from the proposal. Amends part 9 of `2026-12-17-orion-evolving-self-design.md`.
 
 ## Answer
 
@@ -53,3 +53,30 @@ Patch 4's trial counts "Who am I now?" answers, so that question must not change
 - A query that writes, runs past its time limit, or reads a closed table is refused and named.
 - Over 14 days, at least one real difference is found. If none is, retire it.
 - `self:definition` and `self:lived:*` are never edited by the checker.
+
+## As built: step 1, lived answers
+
+Code: `orion/curiosity/answer_check.py` (rules and words), `services/orion-hub/scripts/curiosity_answer_checks.py` (stores), `services/orion-prediction/app/answer_checks.py` (runs). Tables: `self_answer_check`, `self_answer_check_reading`.
+
+Orion writes three things for a check: the claim, the query, and what the number must be for the claim to stay true (`between 10 20`). Code runs the query within about a minute, then once a day. The next time the question comes up, Orion sees what each check says.
+
+It differs from the proposal in four ways:
+
+1. **A range that Orion sets, not one exact number.** Most of these counts change every day. With an exact number every check would fail the next morning. Finding bets already use this form: 95 were placed by 2026-12-24, and 74 of the 80 settled gave a usable number.
+2. **"Was wrong" comes from the first run, not from a rerun "as of then".** A query such as `created_at > now() - interval '7 days'` has no upper end. Rerun as of a past day, it would also count everything since, and call a true answer wrong.
+3. **A check that cannot run is stored with its reason.** Orion then sees why, instead of losing it silently.
+4. **No `temporal_self_event` row yet.** Issue #5348 is changing the same shared files and lands first. A new kind shown to curiosity would also change what the "Who am I now?" trial is shown (issue #5679), so it has to be held back from that prompt. Until then the readings are in their own table, and Orion sees them in the prompt.
+
+The voice and showing notes take no checks. The "Who am I now?" prompt is unchanged.
+
+**Keep or retire.** Fourteen days after the deploy, run this. Retire the feature if `stopped_holding` and `wrong_when_written` are both 0, or if `checks` is 0.
+
+```sql
+WITH r AS (SELECT check_id, holds, row_number() OVER (PARTITION BY check_id ORDER BY read_at) AS n
+           FROM self_answer_check_reading WHERE holds IS NOT NULL),
+     c AS (SELECT check_id, bool_or(n = 1 AND NOT holds) AS wrong_first, bool_or(n = 1 AND holds) AND bool_or(NOT holds) AS stopped
+           FROM r GROUP BY 1)
+SELECT (SELECT count(*) FROM self_answer_check) AS checks, (SELECT count(*) FROM self_answer_check WHERE refused IS NOT NULL) AS refused,
+       count(*) AS with_a_number, count(*) FILTER (WHERE wrong_first) AS wrong_when_written, count(*) FILTER (WHERE stopped) AS stopped_holding
+FROM c;
+```

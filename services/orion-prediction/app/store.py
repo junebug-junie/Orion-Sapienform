@@ -855,6 +855,25 @@ class PostgresStore:
             "AND NOT EXISTS (SELECT 1 FROM prediction_turn_self_bet s WHERE s.bet_id = 'curiosity.finding:' || b.run_id) "
             "ORDER BY b.deadline LIMIT %s", (now, limit))
 
+    # --- answer checks (app/answer_checks.py; manual_migration_self_answer_check_v1.sql, Hub writes the checks) ----
+    def due_answer_checks(self, read_before: datetime, limit: int) -> list[dict]:
+        """Live checks never read, or last read at or before ``read_before``: never read first, then the longest ago.
+        [] while the tables are not migrated."""
+        if not self._all("SELECT to_regclass('self_answer_check') IS NOT NULL "
+                         "AND to_regclass('self_answer_check_reading') IS NOT NULL AS present")[0]["present"]:
+            return []
+        return self._all(
+            "SELECT c.check_id, c.query, c.expected_op, c.expected_a, c.expected_b FROM self_answer_check c "
+            "LEFT JOIN LATERAL (SELECT max(r.read_at) AS at FROM self_answer_check_reading r "
+            "WHERE r.check_id = c.check_id) last ON true "
+            "WHERE c.retired_at IS NULL AND c.refused IS NULL AND (last.at IS NULL OR last.at <= %s) "
+            "ORDER BY last.at NULLS FIRST, c.written_at LIMIT %s", (read_before, limit))
+
+    def insert_answer_check_reading(self, row: dict) -> None:
+        self._all("INSERT INTO self_answer_check_reading (check_id, read_at, value, holds, unread_reason) "
+                  "VALUES (%s, %s, %s, %s, %s) ON CONFLICT DO NOTHING RETURNING check_id",
+                  (row["check_id"], row["read_at"], row["value"], row["holds"], row["unread_reason"]))
+
     def effect_exists(self, estimate_id: str) -> bool:
         return bool(self._all("SELECT 1 AS one FROM prediction_effect_estimate WHERE estimate_id = %s", (estimate_id,)))
 

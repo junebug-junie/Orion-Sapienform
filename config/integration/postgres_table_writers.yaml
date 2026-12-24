@@ -1037,6 +1037,7 @@ services:
     - public.reverie_question
     - public.reverie_visual_artifact
     - public.reverie_visual_chain
+    - public.self_answer_check_reading
     - public.self_knowledge_items
     - public.self_sense_eval_log
     - public.substrate_active_node_pressure_projection
@@ -1353,6 +1354,10 @@ services:
     - name: public.retro_watch_preference
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/retro_watch.py
+    - name: public.self_answer_check
+      privileges: [INSERT, UPDATE, SELECT]
+      update_columns: [retired_at]
+      ref: services/orion-hub/scripts/curiosity_answer_checks.py
     - name: public.self_now_sitting
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/curiosity_investigation.py
@@ -1638,6 +1643,7 @@ services:
     - public.office_env_sample
     - public.orion_biometrics_cluster
     - public.orion_biometrics_summary
+    - public.self_answer_check
     - public.substrate_system_one_appraisal
     - public.thought_decision
     - public.vision_individual_sighting
@@ -1694,6 +1700,9 @@ services:
     - name: public.scout_region_baseline
       privileges: [INSERT, SELECT]
       ref: services/orion-prediction/app/scouts/store.py
+    - name: public.self_answer_check_reading
+      privileges: [INSERT, SELECT]
+      ref: services/orion-prediction/app/store.py
   orion-recall:
     writer: true
     role: orion_recall

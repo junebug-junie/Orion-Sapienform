@@ -188,14 +188,23 @@ from t left join outside o using (cid) group by 1 order by 1
 - Concern: the instruction and the tools change in the same deploy, so the query cannot say which one moved the number.
 - Concern: the same correction in other words makes a second record, and her later agreement then lands on the new one only.
 
-The aim itself, checking their own record on a self-report turn, has its own number. From 2026-12-16 to 2026-12-24 it was 29 of 29 self-report chat turns (31 of 49 other chat turns). The old gate left little else to do, so it can only stay or fall. Success is at least 27 of the first 30 after deploy. Below that, the instruction needs work. It shows that Orion looked in the turn, not that the look came before the claim. Orion's read role can run it (as `orion_scope.harness_turn_trace`):
+The aim itself, checking their own record on a self-report turn, has its own number. From 2026-12-16 to 2026-12-24 it was 28 of 30 self-report chat turns (19 of 53 other chat turns). An earlier version of this query counted any dig command, even `dig help`, and read 30 of 30. Orion's review found that. Success is at least 27 of the first 30 after deploy. Below that, the instruction needs work. It counts commands that read Orion's memory, days, acts, body or mind. It leaves out help, writes, project lists, the repo, the library, cameras and Juniper's ChatGPT archive. It shows that Orion looked in the turn, not that the look came before the claim or worked. A turn that only says a want needs no look, so the target is not 30. Orion's read role can run it:
 
 ```sql
-select run_artifact->>'motor_discipline' like '%self_report%' as self_report, count(*) turns,
-       count(*) filter (where run_artifact->'source_fetches' @> '[{"kind":"dig"}]'
-                           or run_artifact->'source_fetches' @> '[{"kind":"self_model"}]') looked_at_own_record
-from harness_turn_trace
-where run_artifact->>'workflow' = 'chat' and created_at >= '2026-12-16' group by 1
+with t as (
+  select h.correlation_id, h.run_artifact->>'motor_discipline' like '%self_report%' as self_report,
+         exists (
+           select 1 from jsonb_array_elements(case when jsonb_typeof(h.run_artifact->'source_fetches') = 'array'
+                                                   then h.run_artifact->'source_fetches' else '[]'::jsonb end) f
+           where (f->>'kind' = 'self_model' and f->>'url' !~ '(record_correction|queue_curiosity_focus)')
+              or (f->>'kind' = 'dig'
+                  and f->>'url' ~ 'orion\.dig +(--dig +\S+ +)?(know|days|organs|digs|dream-day|attention|mind-now|thread|turn-steps|take-ons|day-letter|wants|body|body-economy|capacities|portrait|reminisce|arc|act|record)( |$)'
+                  and f->>'url' !~ 'orion\.dig +(--dig +\S+ +)?(body +move|portrait +write|reminisce +(write|rewrite))( |$)')
+         ) as looked
+  from harness_turn_trace h
+  where h.run_artifact->>'workflow' = 'chat' and h.created_at >= '2026-12-16'
+)
+select self_report, count(*) turns, count(*) filter (where looked) looked_at_own_record from t group by 1
 ```
 
 ## Live check owed

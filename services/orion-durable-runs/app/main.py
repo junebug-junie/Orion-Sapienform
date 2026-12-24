@@ -1867,8 +1867,9 @@ async def _chronicle_read(coro):
 
 @app.get("/temporal-self/frame")
 async def temporal_self_frame():
-    """The current-day TemporalSelfFrameV1, verbatim (singleton ``current_day``)."""
-    frame = await _chronicle_read(_chronicle_store().frame())
+    """The current-day TemporalSelfFrameV1 (singleton ``current_day``). One thing is added while serving:
+    an open company arc says who is at the camera now (``frame_with_company``)."""
+    frame = await _chronicle_read(_chronicle_store().frame_with_company())
     if frame is None:
         raise HTTPException(404, "no chronicle window has committed yet")
     return frame

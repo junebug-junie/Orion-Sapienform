@@ -458,6 +458,10 @@ class PerceptionContextV1(BaseModel):
     entered the picture at all. Everything else in the excluded list above
     remains excluded.
 
+    **2026-12-23, Juniper's direct ask**: `scene_summary` may say who is there in the visit
+    row's words, "Juniper (from the face)" or "Juniper (probably)". Still only the one person the
+    camera's prior names; anyone else is "someone else" (`orion/vision/room_visit.py`).
+
     `available=False` is a real state, not an error state: it is how "I have not
     seen anything recently" is represented, and it must render as exactly that
     rather than as a stale observation presented as current.

@@ -79,6 +79,8 @@ None. There is no switch. To turn it off, revert.
 
 ```text
 orion/curiosity/tests, role and migration gates (first commit): 1056 passed, 36 skipped
+orion/curiosity/tests after Orion's review: 550 passed, 31 skipped. The two answer-check test files in orion-hub, on
+  Postgres 15: 7 passed, now also with exactly the grants the Hub and prediction role files give.
 orion-hub curiosity and self tests: 866 passed, 7 skipped
 orion-prediction, all tests: 830 passed, 11 skipped, 27 failed.
   The failures are in 5 files this does not touch, and the same 5 files on untouched main give the same count (see below).
@@ -117,6 +119,19 @@ orion-prediction's running image can import the modules the new code needs.
   - Fix: it counts as now. Evidence: `test_a_write_time_that_cannot_be_right_is_now`.
 - Finding: queries with a backslash are refused, and the prompt did not say so.
   - Fix: it does now.
+
+From Orion's review, round 1:
+
+- Finding: no test built the real "Who am I now?" prompt.
+  - Fix: one does now, for that question and the body question. Evidence: `test_the_real_who_am_i_now_and_body_sittings_are_the_same_with_and_without_this_feature`. It fails when the block is let into those prompts.
+- Finding: an answer Hub could not find in the graph counted as "no checks" and retired the older ones.
+  - Fix: that is now unknown, and retires nothing. Two answers with the same write time no longer both stay live.
+- Finding: a number nothing had read for weeks looked current.
+  - Fix: after 3 days it starts with "NOT READ SINCE".
+- Finding: a check that can not fail looked like one that held.
+  - Fix: the 14-day query counts checks that never failed, and a second query lists each range beside the numbers seen.
+- Finding: the read-access check did not know this grant file.
+  - Fix: it is in `GRANT_FILES`, so a grant that was never applied fails there.
 
 ## Restart required
 

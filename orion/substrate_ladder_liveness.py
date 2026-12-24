@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import collections
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Mapping, Optional, Sequence
 
@@ -216,6 +216,96 @@ def evaluate_alarm_pe_absence(rows: Iterable[Sequence]) -> AlarmPeAbsenceResult:
     counted = sorted((str(r[0]), int(r[1] or 0)) for r in rows if int(r[1] or 0) > 0)
     newest = [_as_utc(r[2]) for r in rows if r[2] is not None]
     return AlarmPeAbsenceResult(rows_by_node=tuple(counted), newest=max(newest) if newest else None)
+
+
+# ---------------------------------------------------------------------------
+# 1c. Organ acts: the live half of the integration gate's rule 7
+# ---------------------------------------------------------------------------
+
+ORGAN_ACTS_KEY = "organ_acts"
+#: Every actor that ever filed an act. The whole table on purpose ("ever seen"): 16,000 rows on 2026-12-24.
+ORGAN_ACTS_SQL = "SELECT actor, count(*), max(opened_at) FROM grammar_acts GROUP BY actor"
+
+
+@dataclass(frozen=True)
+class OrganActProblem:
+    kind: str  # "unowned" | "never_seen" | "retired_seen"
+    actor: str
+    text: str
+
+    @property
+    def key(self) -> str:
+        return f"{ORGAN_ACTS_KEY}:{self.kind}:{self.actor}"
+
+
+@dataclass(frozen=True)
+class OrganActsResult:
+    """grammar_acts' actors against the ``acts`` lists in config/integration/organs.yaml."""
+
+    problems: tuple[OrganActProblem, ...] = ()
+    live: int = 0
+    waiting: tuple[tuple[str, str], ...] = ()  # (actor, until): claimed, no row yet, still inside its date
+    arrived: tuple[str, ...] = ()  # listed as unproven and has rows now: a note, never a card (nothing is wrong)
+    owing: tuple[str, ...] = ()  # organs with owed_acts: what they choose is not in grammar_acts at all
+
+    @property
+    def red(self) -> bool:
+        return bool(self.problems)
+
+    def red_keys(self) -> list[str]:
+        return [p.key for p in self.problems]
+
+    def summary(self) -> str:
+        waiting = f"; no act yet, waiting: {', '.join(f'{a} (until {u})' for a, u in self.waiting)}" if self.waiting else ""
+        found = f"{len(self.problems)} problem(s)" if self.red else "each filed under one organ"
+        arrived = f"; first act seen, remove from unproven_acts: {', '.join(self.arrived)}" if self.arrived else ""
+        owing = f"; NOT covered, {len(self.owing)} organs still owe acts: {', '.join(self.owing)}" if self.owing else ""
+        return f"{ORGAN_ACTS_KEY}: {self.live} actors in grammar_acts, {found}{waiting}{arrived}{owing}"
+
+
+def _day(entry: object, key: str) -> Optional[date]:
+    value = entry.get(key) if isinstance(entry, Mapping) else None
+    return value if type(value) is date else None
+
+
+def evaluate_organ_acts(rows: Iterable[Sequence], registry: Mapping, today: date) -> OrganActsResult:
+    """Pure: ``rows`` are (actor, count, newest) from ORGAN_ACTS_SQL; ``registry`` is organs.yaml, parsed."""
+    live = {str(r[0]): (int(r[1] or 0), r[2]) for r in rows if r[0]}
+    organs = registry.get("organs") or {}
+    organ_of = {str(a): str(o) for o, spec in organs.items() for a in (spec or {}).get("acts") or []}
+    family_of = {str(f): str(o) for o, spec in organs.items() for f in (spec or {}).get("families") or []}
+    unproven = registry.get("unproven_acts") or {}
+    retired = {str(a): e for spec in organs.values() for a, e in ((spec or {}).get("retired_acts") or {}).items()}
+    problems: list[OrganActProblem] = []
+    waiting: list[tuple[str, str]] = []
+    for actor, (n, newest) in sorted(live.items()):
+        if actor in retired and actor not in organ_of:
+            last = _day(retired[actor], "last")
+            if last is None or (newest is not None and _as_utc(newest).date() > last):
+                problems.append(OrganActProblem("retired_seen", actor, f"{actor}: listed as retired on {last}, and its newest act is {newest}"))
+        elif actor not in organ_of:
+            organ = family_of.get(actor)
+            spec = (organs.get(organ) or {}) if organ else {}
+            hint = f"; it is a family of organ {organ}" if organ else ""
+            if spec.get("owed_acts"):
+                hint += ", which is listed as owing acts and now has one"
+            elif spec.get("exempt_acts"):
+                hint += ", which is listed as never acting"
+            when = _as_utc(newest).isoformat() if newest else "?"
+            problems.append(OrganActProblem("unowned", actor, f"{actor}: {n} act(s), newest {when}, and no organ claims it{hint}"))
+    for actor, organ in sorted(organ_of.items()):
+        if actor in live:
+            continue
+        entry = unproven.get(actor)
+        until = _day(entry, "until")
+        if until is not None and today <= until:
+            waiting.append((actor, until.isoformat()))
+            continue
+        late = f", and its date to be seen by, {until.isoformat()}, has passed. Listed reason: {entry.get('why')}" if until else ""
+        problems.append(OrganActProblem("never_seen", actor, f"{actor}: organ {organ} claims it and it has never filed an act{late}"))
+    return OrganActsResult(problems=tuple(problems), live=len(live), waiting=tuple(waiting),
+                           arrived=tuple(sorted(a for a in map(str, unproven) if a in live)),
+                           owing=tuple(sorted(str(o) for o, s in organs.items() if (s or {}).get("owed_acts"))))
 
 
 def freshness_sql(rung: Rung) -> str:
@@ -529,6 +619,12 @@ class LadderReport:
     detection_rates: list[dr.DetectionRateResult] = field(default_factory=list)
     # Alarm rows back in the PE table (#4234). None = the check did not run this tick.
     alarm_pe_absence: Optional[AlarmPeAbsenceResult] = None
+    # grammar_acts' actors vs config/integration/organs.yaml. None = the check did not run this tick.
+    organ_acts: Optional[OrganActsResult] = None
+
+    @property
+    def red_organ_acts(self) -> bool:
+        return self.organ_acts is not None and self.organ_acts.red
 
     @property
     def red_alarm_pe_absence(self) -> bool:
@@ -554,7 +650,7 @@ class LadderReport:
     def red(self) -> bool:
         return bool(
             self.red_rungs or self.red_skew or self.red_migrations or self.red_detection_rates
-            or self.red_alarm_pe_absence
+            or self.red_alarm_pe_absence or self.red_organ_acts
         )
 
     def red_keys(self) -> list[str]:
@@ -565,15 +661,20 @@ class LadderReport:
         keys += [f"rung:{d.name}" for d in self.red_detection_rates]
         if self.red_alarm_pe_absence:
             keys.append(ALARM_PE_ABSENCE_KEY)
+        if self.organ_acts is not None:
+            keys += self.organ_acts.red_keys()
         return sorted(set(keys))
 
-    def green_keys(self) -> list[str]:
+    def green_keys(self, delivered: Iterable[str] = ()) -> list[str]:
         """Keys whose check actually ran this tick and came back not-red.
 
         A rung whose query errored is absent from ``rungs`` entirely, and a
         container that could not be inspected is ``unknown``/``not_running``;
         neither counts as recovered, so a flaky DB/docker read cannot re-arm a
         card that was already delivered.
+
+        ``delivered``: keys already carded. An organ-act key names an actor, and an actor can leave the
+        organ list, so any delivered one that is not red now has recovered.
         """
         keys = [f"rung:{r.rung}" for r in self.rungs if not r.red]
         # Only "ok" (>= rearm ratio): unknown, quiet (a night proves nothing
@@ -598,13 +699,17 @@ class LadderReport:
         # Only when the check ran this tick (a failed read leaves None and re-arms nothing).
         if self.alarm_pe_absence is not None and not self.alarm_pe_absence.red:
             keys.append(ALARM_PE_ABSENCE_KEY)
+        if self.organ_acts is not None:
+            still = set(self.organ_acts.red_keys())
+            keys += [k for k in delivered if k.startswith(f"{ORGAN_ACTS_KEY}:") and k not in still]
         return sorted(keys)
 
     def severity(self) -> str:
         """critical when anything that stops cognition is red; warning when the
-        only findings are a blind detector (perception degraded, nothing stopped)."""
+        only findings are a blind detector (perception degraded, nothing stopped) or
+        an act filed under the wrong name (nothing stopped, the record is incomplete)."""
         keys = self.red_keys()
-        warning_only = all(k.startswith("rung:detection_rate:") for k in keys)
+        warning_only = all(k.startswith(("rung:detection_rate:", f"{ORGAN_ACTS_KEY}:")) for k in keys)
         return "warning" if keys and warning_only else "critical"
 
     def alert_message(self) -> str:
@@ -630,6 +735,10 @@ class LadderReport:
         if self.red_detection_rates:
             lines.append("A camera's detector has gone blind or silent (frames keep arriving, detections collapsed or stopped vs the same hours on recent days):")
             lines += [f"- {d.summary()}" for d in self.red_detection_rates]
+        if self.red_organ_acts:
+            lines.append("What Orion's organs did does not match the organ list (config/integration/organs.yaml: acts, unproven_acts, retired_acts):")
+            lines += [f"- {p.text}" for p in self.organ_acts.problems]
+            lines.append("Fix the list, or find out why the act is never filed. The rule: .agents/wiki/contracts.md, Integration gate.")
         return "\n".join(lines)
 
     def to_dict(self) -> dict:
@@ -665,6 +774,14 @@ class LadderReport:
                 "rows_by_node": dict(self.alarm_pe_absence.rows_by_node),
                 "newest": self.alarm_pe_absence.newest.isoformat() if self.alarm_pe_absence.newest else None,
                 "window_sec": self.alarm_pe_absence.window_sec,
+            },
+            "organ_acts": None if self.organ_acts is None else {
+                "red": self.organ_acts.red,
+                "live_actors": self.organ_acts.live,
+                "problems": [{"kind": p.kind, "actor": p.actor, "text": p.text} for p in self.organ_acts.problems],
+                "waiting": [{"actor": a, "until": u} for a, u in self.organ_acts.waiting],
+                "arrived": list(self.organ_acts.arrived),
+                "owing": list(self.organ_acts.owing),
             },
             "detection_rates": [
                 {

@@ -159,33 +159,35 @@ def handoff_new(state: Path, session_id: str, cwd: str) -> Path:
     return path
 
 
-# A new touch reaches the map at its next rebuild, usually within two minutes. Older than this, it is stuck.
-MAP_MAX_AGE_SECONDS = 1800.0
-# The map server rebuilds when a session starts or ends, which can be an hour apart. Older than this, ask first.
+# The map server rebuilds when a session starts or ends, which can be an hour apart. Older than this, a new
+# map is asked for. A rebuild took 35 s in the middle and 77 s at most (288 of them, 2026-12-24).
 MAP_FRESH_SECONDS, MAP_WAIT_SECONDS = 120.0, 90.0
 # Claude Code folds a longer text into "[Pasted text #1]", and then nobody can see that all of it arrived.
 MAX_TELL_CHARS = 700
 
 
-def refresh_map(state: Path, *, sleep=time.sleep) -> None:
+def refresh_map(state: Path, *, sleep=time.sleep) -> bool:
     """Have the map server rebuild an old map, through the poke file it watches, and wait for the new one.
-    Never fails: a map that stays old is caught by its age."""
+    False when the map stayed old: a newer owner may be missing from it."""
     path = state / "snapshot.json"
     try:
         before = path.stat().st_mtime
         if time.time() - before < MAP_FRESH_SECONDS:
-            return
+            return True
         (state / "poke").touch()
         for _ in range(int(MAP_WAIT_SECONDS)):
             sleep(1)
             if path.stat().st_mtime != before:
-                return
+                return True
     except OSError:
-        return
+        pass
+    return False
 
 
 def find_session(client: Client, state: Path, query: str, own: str | None = None) -> dict[str, Any]:
-    refresh_map(state)
+    # An exact address means that session, whatever the map says, so it does not wait for a new map.
+    known = client.call("GET", "/sessions").get("sessions") or []
+    fresh = any(query.strip() in (s["session_id"], s.get("tmux")) for s in known) or refresh_map(state)
     titles: dict[int, str] = {}
     try:
         for b in json.loads((state / "snapshot.json").read_text()).get("bodies") or []:
@@ -200,12 +202,11 @@ def find_session(client: Client, state: Path, query: str, own: str | None = None
     seat = client.call("GET", "/prime")  # Prime is told by name only; its pane counts, because /clear renames it
     skip = {s["session_id"] for s in sessions if seat.get("running") and s.get("tmux") == seat.get("tmux")}
     got = find_mod.find(sessions, query, titles, frozenset(skip | {seat.get("session_id") or ""}), own)
-    age = time.time() - find_mod.ts(view.get("map_built_at"))
     if not got["unsure"] and view.get("map_links_ok") is False:
         got["unsure"] = "Claude Code writes PR links in a new way, so who touched a PR last cannot be trusted"
-    if age > MAP_MAX_AGE_SECONDS and not got["unsure"]:
-        got["unsure"] = ("the map has no build time" if not view.get("map_built_at") else
-                         f"the map is {age / 60:.0f} minutes old, so a newer owner may be missing")
+    if not fresh and not got["unsure"]:
+        got["unsure"] = (f"the map was built at {view.get('map_built_at') or 'an unknown time'} and no new one came, "
+                         "so a newer owner may be missing (is orion-dev-universe running?)")
     return got
 
 

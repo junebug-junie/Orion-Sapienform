@@ -429,10 +429,13 @@ def test_the_same_words_are_typed_once_in_ten_minutes_and_an_unclear_send_is_not
             tell(cid)
 
 
-@pytest.mark.parametrize("touches,copies,ok", [(133, 1147, True), (1280, 0, False), (50, 0, True)])
-def test_a_map_where_most_links_count_as_touches_says_so(tmp_path, touches, copies, ok):
+@pytest.mark.parametrize("newest,ok", [([13, 117], True), ([130, 0], False), ([20, 0], True), ([80, 0], False)])
+def test_a_map_where_most_of_the_newest_links_count_as_touches_says_so(tmp_path, newest, ok):
+    # 1,280 old rows in the usual shape must not hide a new format in the newest hours.
     control = _control(tmp_path, Fakes(tmp_path))
-    control.snapshot_source = lambda: {"sessions": [{"id": A, "pr_link_touches": touches, "pr_link_copies": copies}]}
+    control.snapshot_source = lambda: {"sessions": [
+        {"id": A, "pr_link_hours": {"2026-12-23T09": [133, 1147], "2026-12-24T03": [5, 45]}},
+        {"id": B, "pr_link_hours": {"2026-12-24T04": newest}}]}
     assert control.sessions_view()["map_links_ok"] is ok
 
 

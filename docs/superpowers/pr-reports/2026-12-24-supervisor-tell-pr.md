@@ -60,7 +60,7 @@ The dev-universe control plane (user unit `orion-dev-universe-control`), its com
 
 ## Schema / bus / API changes
 
-- Added: `pr_touched`, `last_work_at`, `pr_link_touches`, `pr_link_copies` on snapshot sessions (parser version 8); `handoff_at`, `pr_touched`, `last_work_at`, `helper`, `map_built_at`, `map_links_ok` on `GET /sessions`; `repeat` and `delivered: null` on a message answer.
+- Added: `pr_touched`, `last_work_at`, `pr_link_hours` on snapshot sessions (parser version 8); `handoff_at`, `pr_touched`, `last_work_at`, `helper`, `map_built_at`, `map_links_ok` on `GET /sessions`; `repeat` and `delivered: null` on a message answer.
 - Removed / renamed: none.
 - Behavior changed: a message to a session with an open dialog or a draft is refused with 409.
 - Compatibility notes: until the map server restarts, the snapshot has no touch times, so `tell` asks when several sessions linked the pull request.
@@ -73,7 +73,7 @@ None.
 
 ```text
 pytest orion/dev_universe/tests orion/dev_economics/tests
-472 passed
+474 passed
 ```
 
 ## Evals run
@@ -94,7 +94,20 @@ No container is touched. UNVERIFIED: tell through the running control plane, and
 
 ## Review findings fixed
 
-Three review rounds by a subagent (10, 11 and 3 findings). The last one closed the second and found one gap, a window that is slow to act on Enter, which is fixed. The ones that mattered:
+Four review rounds by a subagent (10, 11, 3 and 4 findings). All are fixed. The ones that mattered:
+
+- Finding: naming two pull requests hid a doubt about one of them, so a window that only helped could be told alone.
+  - Fix: when either may have more than one owner, it asks.
+  - Evidence: `test_a_window_that_only_helped_last_does_not_take_the_pr_from_the_one_that_opened_it`.
+- Finding: an owner between the first and the last session to touch a pull request was left out.
+  - Fix: every live session that touched it and did not hand it on is named. It costs no extra asks on the 60 newest.
+  - Evidence: `test_an_owner_between_the_first_and_the_last_to_touch_the_pr_is_named_too`.
+- Finding: the guard against a changed transcript format judged 14 days of rows, so it would fire more than a day late.
+  - Fix: it judges the newest 100 rows. On real rows it would fire after about 2 hours, 10 at most.
+  - Evidence: `test_a_map_where_most_of_the_newest_links_count_as_touches_says_so`.
+- Finding: when no new map came, an old one was trusted, and an exact address waited for a map it does not need.
+  - Fix: it asks when the map stayed old. An exact address does not wait.
+  - Evidence: `test_an_old_map_that_no_new_one_replaces_is_not_trusted_but_an_exact_name_is_and_does_not_wait`.
 
 - Finding: following every handoff picked an idle session for 13 of 60 pull requests.
   - Fix: the owner is the session that touched the pull request last.
@@ -137,6 +150,6 @@ Then the first Prime seat: `scripts/universe --actor juniper prime start`.
 - Mitigation: a session must find the command id in the log and put it, with her words, in `ORION_DEPLOY_ASK`.
 - Severity: low
 - Concern: who touched a pull request last is read from Claude Code's transcript rows, and that format can change.
-- Mitigation: when more than 0.4 of the link rows count as a touch (0.104 today), `tell` asks instead of sending.
+- Mitigation: when more than 0.4 of the newest 100 link rows count as a touch (0.104 overall today), `tell` asks instead of sending.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

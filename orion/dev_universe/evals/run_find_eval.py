@@ -78,7 +78,9 @@ def main() -> int:
             r = snap.parse_session_file(p)
             q.update(prs=r.prs, pr_touched=r.pr_touched, last_work_at=r.last_work_at)
             transcripts[q["id"]] = str(p)
-            touches, copies = touches + r.pr_link_touches, copies + r.pr_link_copies
+            q["pr_link_hours"] = r.pr_link_hours
+            touches += sum(t for t, _ in r.pr_link_hours.values())
+            copies += sum(c for _, c in r.pr_link_hours.values())
     with tempfile.TemporaryDirectory() as tmp:
         log = state_dir() / "log.jsonl"
         (Path(tmp) / "log.jsonl").write_bytes(log.read_bytes() if log.exists() else b"")
@@ -120,7 +122,7 @@ def main() -> int:
     judged = sum(count[k] for k in ("sends, right", "sends, to an earlier committer", "sends, WRONG"))
     share = touches / max(touches + copies, 1)
     checks = {"wrong_share_ok": judged > 0 and count["sends, WRONG"] / judged <= MAX_WRONG_SHARE,
-              "touch_share_ok": 0 < share <= server.MAX_TOUCH_SHARE}
+              "touch_share_ok": share > 0 and server.links_ok(s["sessions"])}
     print(json.dumps({"prs": len(prs), "counts": count, "link_touches": touches, "link_copies": copies,
                       "touch_share": round(share, 3), "checks": checks}, indent=1))
     return 0 if all(checks.values()) else 1

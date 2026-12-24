@@ -67,8 +67,8 @@ UNBOUND_LOOKBACK_SECONDS = 600.0
 MAX_MESSAGE_CHARS = 4000
 # The same words from the same sender to the same session within this time are sent once.
 REPEAT_SECONDS = 600.0
-# Link rows that count as a touch: 0.104 of 12,798 on 2026-12-24.
-MAX_TOUCH_SHARE, MIN_LINKS_JUDGED = 0.4, 200
+# Link rows that count as a touch: 0.104 of 12,872 on 2026-12-24. Over any newest 100 of them, never above 0.257.
+MAX_TOUCH_SHARE, LINKS_JUDGED = 0.4, 100
 # States in which typed text goes to the input box. "waiting" means a dialog is open.
 TYPE_OK = frozenset({"idle", "busy", "shell"})
 # Flags that never wake Prime. A parked tangent waits in the digest: it was 421 of the first 487 flags, and
@@ -445,6 +445,22 @@ class Refused(Exception):
         self.status, self.reason, self.detail = status, reason, detail or None
 
 
+def links_ok(sessions: list[dict]) -> bool:
+    """Most of the newest link rows are Claude Code's own copies. When few are, its transcript format changed
+    (snapshot.py). Only the newest are judged: over the whole map, old rows hide a change for more than a day."""
+    hours: dict[str, list[int]] = {}
+    for s in sessions:
+        for hour, (touches, copies) in (s.get("pr_link_hours") or {}).items():
+            got = hours.setdefault(hour, [0, 0])
+            got[0], got[1] = got[0] + touches, got[1] + copies
+    touches = rows = 0
+    for hour in sorted(hours, reverse=True):
+        touches, rows = touches + hours[hour][0], rows + sum(hours[hour])
+        if rows >= LINKS_JUDGED:
+            return touches <= MAX_TOUCH_SHARE * rows
+    return True  # too few to judge
+
+
 def _delivery(tmux: str | None, unclear: str | None) -> dict:
     return {"delivered": None if unclear else True, "tmux": tmux, "note": unclear or "delivered does not mean read"}
 
@@ -604,11 +620,9 @@ class Control:
                             "tmux": (lv.get("open") or {}).get("tmux"), "handoff_from": frm.get(sid),
                             "handoff_at": handed.get(sid), "pr_touched": {}, "last_work_at": None,
                             "helper": lv.get("kind") == "background"})
-        touches, copies = (sum(s.get(k) or 0 for s in snap.get("sessions") or [])
-                           for k in ("pr_link_touches", "pr_link_copies"))
         return {"live_status": live.get("status"), "map_built_at": snap.get("built_at"), "sessions": out,
                 # Most link rows are Claude Code's own copies. When few are, its format changed (snapshot.py).
-                "map_links_ok": touches + copies < MIN_LINKS_JUDGED or touches <= MAX_TOUCH_SHARE * (touches + copies)}
+                "map_links_ok": links_ok(snap.get("sessions") or [])}
 
     def prime_cursor(self) -> int:
         return self.fold.prime_cursor()

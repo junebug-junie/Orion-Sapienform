@@ -110,10 +110,10 @@ class SessionRecord:
     prs: list[int] = field(default_factory=list)
     # PR number (as text, for JSON) -> when this session last linked it, Claude Code's own rewrites left out.
     pr_touched: dict[str, str] = field(default_factory=dict)
-    # Link rows counted as a touch, and link rows skipped as Claude Code's own copy. Copies are about nine in
-    # ten; if a new Claude Code version writes them elsewhere, the first number jumps (see run_find_eval.py).
-    pr_link_touches: int = 0
-    pr_link_copies: int = 0
+    # Hour ("2026-12-24T03") -> [link rows counted as a touch, link rows skipped as Claude Code's own copy].
+    # Copies are about nine in ten; if a new Claude Code version writes them elsewhere, the first number jumps
+    # in the newest hours (control/server.py links_ok).
+    pr_link_hours: dict[str, list[int]] = field(default_factory=dict)
     # The last assistant message. last_at also moves on idle compaction, about 55 minutes after real work.
     last_work_at: str | None = None
     issues_filed: list[int] = field(default_factory=list)
@@ -283,10 +283,11 @@ def parse_session_file(path: Path) -> SessionRecord:
                     continue
                 try:
                     prs[int(obj.get("prNumber"))] = None
-                    if before in _LINK_REWRITE_AFTER:
-                        rec.pr_link_copies += 1
-                    elif isinstance(ts, str):
-                        rec.pr_link_touches += 1
+                    if not isinstance(ts, str):
+                        continue
+                    copy = before in _LINK_REWRITE_AFTER
+                    rec.pr_link_hours.setdefault(ts[:13], [0, 0])[copy] += 1
+                    if not copy:
                         n = str(int(obj["prNumber"]))
                         rec.pr_touched[n] = max(rec.pr_touched.get(n, ""), ts)
                 except (TypeError, ValueError):

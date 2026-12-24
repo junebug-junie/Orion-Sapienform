@@ -45,10 +45,10 @@ def test_a_session_that_kept_working_after_its_handoff_keeps_the_pr_it_opened_la
     assert _ids(find(s, "5842")) == (["opener"], [])
 
 
-def test_two_sessions_that_both_touched_it_lately_are_both_named_and_an_old_touch_is_not():
+def test_every_live_session_that_touched_it_and_did_not_hand_it_on_is_named():
     s = [_s("p", "idle", {1234: T}), _s("q", "idle", {1234: T + H}), _s("old", "idle", {1234: T - 9 * H}),
          _s("first", "ended", {1234: T - 99 * H})]
-    assert _ids(find(s, "1234")) == (["p", "q"], [])
+    assert _ids(find(s, "1234")) == (["p", "q", "old"], [])
 
 
 def test_without_touch_times_everyone_live_is_named_so_the_sender_asks():
@@ -99,6 +99,17 @@ def test_a_window_that_only_helped_last_does_not_take_the_pr_from_the_one_that_o
     s = [_s("opener", "idle", {5762: T}), _s("guest", "idle", {5762: T + 11 * H, 5778: T})]
     assert _ids(find(s, "5762")) == (["opener", "guest"], [])
     assert _ids(find([_s("opener", "ended", {5762: T}), s[1]], "5762")) == (["guest"], [])
+    # Naming a second PR that the guest does own must not settle the doubt about the first.
+    got = find(s, "5762 5778")
+    assert _ids(got)[0] == ["opener", "guest"] and "more than one owner" in got["unsure"]
+
+
+def test_an_owner_between_the_first_and_the_last_to_touch_the_pr_is_named_too():
+    s = [_s("opener", "ended", {5762: T}), _s("owner", "idle", {5762: T + 20 * H}),
+         _s("guest", "idle", {5762: T + 30 * H})]
+    assert _ids(find(s, "5762"))[0] == ["owner", "guest"]
+    s[2] = _s("guest", "idle", {5762: T + 30 * H}, "owner", T + 21 * H)  # its successor, so no doubt
+    assert _ids(find(s, "5762"))[0] == ["guest"]
 
 
 def test_a_successor_that_just_started_is_not_doubted():
@@ -129,6 +140,8 @@ class FakeClient:
 
 def _tell(tmp_path, monkeypatch, client, who, text="merged, awaiting deploy"):
     monkeypatch.setattr(cli, "state_dir", lambda: tmp_path)
+    if not (tmp_path / "snapshot.json").exists():
+        (tmp_path / "snapshot.json").write_text("{}")  # a map built just now
     out = io.StringIO()
     code = cli.run(["tell", who, text], env={"ORION_DEV_UNIVERSE_SEAT": "prime"}, client=client, out=out)
     return code, out.getvalue()
@@ -158,10 +171,13 @@ def test_a_session_can_answer_prime(tmp_path, monkeypatch):
     assert _tell(tmp_path, monkeypatch, c, "prime")[0] == 0 and c.posts[0][0] == "/sessions/p1/message"
 
 
-def test_an_old_map_is_not_trusted_but_an_exact_name_is(tmp_path, monkeypatch, capsys):
-    c = FakeClient(CHAIN, built="2026-12-01T00:00:00+00:00")
-    assert _tell(tmp_path, monkeypatch, c, "5769")[0] == 1 and "minutes old" in capsys.readouterr().err and c.posts == []
-    assert _tell(tmp_path, monkeypatch, c, "cc-c")[0] == 0 and len(c.posts) == 1
+def test_an_old_map_that_no_new_one_replaces_is_not_trusted_but_an_exact_name_is_and_does_not_wait(
+        tmp_path, monkeypatch, capsys):
+    c = FakeClient(CHAIN)
+    asked = []
+    monkeypatch.setattr(cli, "refresh_map", lambda state: bool(asked.append(state)))
+    assert _tell(tmp_path, monkeypatch, c, "5769")[0] == 1 and "no new one came" in capsys.readouterr().err and c.posts == []
+    assert _tell(tmp_path, monkeypatch, c, "cc-c")[0] == 0 and len(c.posts) == 1 and len(asked) == 1
 
 
 def test_the_prime_seat_is_never_found_by_words_even_after_clear_gave_it_a_new_id(tmp_path, monkeypatch):
@@ -185,7 +201,7 @@ def test_a_text_that_claude_code_would_fold_is_refused(tmp_path, monkeypatch, ca
 def test_an_old_map_is_rebuilt_through_the_poke_file_first(tmp_path):
     snap, poke = tmp_path / "snapshot.json", tmp_path / "poke"
     snap.write_text("{}")
-    cli.refresh_map(tmp_path)
+    assert cli.refresh_map(tmp_path) is True
     assert not poke.exists()  # fresh enough
     old = time.time() - 600
     os.utime(snap, (old, old))
@@ -195,8 +211,12 @@ def test_an_old_map_is_rebuilt_through_the_poke_file_first(tmp_path):
         waits.append(s)
         if len(waits) == 3 and poke.exists():
             snap.write_text("{}")
-    cli.refresh_map(tmp_path, sleep=server_rebuilds)
+    assert cli.refresh_map(tmp_path, sleep=server_rebuilds) is True
     assert len(waits) == 3
+    os.utime(snap, (old, old))
+    assert cli.refresh_map(tmp_path, sleep=lambda s: None) is False  # the map server is down
+    snap.unlink()
+    assert cli.refresh_map(tmp_path) is False
 
 
 def test_when_links_are_written_in_a_new_way_the_owner_is_not_trusted(tmp_path, monkeypatch, capsys):

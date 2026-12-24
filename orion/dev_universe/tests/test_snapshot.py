@@ -451,5 +451,5 @@ def test_a_pr_link_that_claude_code_writes_again_is_not_a_touch(tmp_path):
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))
     rec = snap.parse_session_file(path)
     assert rec.pr_touched == {"5808": "2026-12-23T10:49:57.100Z"}
-    assert (rec.pr_link_touches, rec.pr_link_copies) == (1, 2)
+    assert rec.pr_link_hours == {"2026-12-23T10": [1, 0], "2026-12-23T11": [0, 2]}
     assert rec.last_work_at == "2026-12-23T10:50:02.000Z" and rec.last_at == "2026-12-23T11:50:00.000Z"

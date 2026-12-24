@@ -1,8 +1,8 @@
 """Which live session should hear about this? Answered from the map, with no model call.
 
 Most sessions that linked a PR have handed off or ended, and some hand off and then keep working for a
-day. So the owner is the session that touched the PR last, unless the one that touched it first still runs
-too: then a window that only helped could be the last, and both are named. The work moved on to its successor only when
+day. So the owner is the session that touched the PR last, unless another that touched it before still runs
+too: then a window that only helped could be the last, and all are named. The work moved on to its successor only when
 the handoff came after that touch. Two sessions that both touched it lately are both named. When the last
 one to touch it cannot be told, the older ones are only shown, with the reason, and the sender asks.
 """
@@ -112,11 +112,10 @@ def _owners(m: _Map, pr: int, own: str | None) -> tuple[set[str], str | None]:
         if carried[sid] - {own}:
             newest = touched(sid) if newest is None else newest
             out |= carried[sid] - {own}
-    # A window that only helped (a conflict, a merge) may be the last to touch it. So the session that touched
-    # it first is named too, when its work still runs somewhere else.
-    first = min((x for x in linked if touched(x)), key=touched)
-    if out and not m.descends(last, first):
-        out |= carried[first] - {own}
+    # A window that only helped (a conflict, a merge) may be the last to touch it. So every session that touched
+    # it before and did not hand it to the last one is named too, when its work still runs somewhere else.
+    if out:
+        out |= set().union(*(carried[x] for x in linked if touched(x) and not m.descends(last, x))) - {own}
     return out, why
 
 
@@ -149,9 +148,12 @@ def find(sessions: list[Session], query: str, pr_titles: dict[int, str] | None =
         each = [_owners(m, p, own) for p in prs]
         why = next((w for _, w in each if w), None)
         found = set.intersection(*(o for o, _ in each))
-        if not found and len(prs) > 1 and any(o for o, _ in each):
-            found = set().union(*(o for o, _ in each))
-            why = why or "no single session owns all of those PRs"
+        if len(prs) > 1 and any(o for o, _ in each):
+            # A second PR must not settle a doubt about the first: a window that helped on one may own the other.
+            if not found or any(len(o) > 1 for o, _ in each):
+                why = why or ("one of those PRs may have more than one owner" if found else
+                              "no single session owns all of those PRs")
+                found = set().union(*(o for o, _ in each))
         named = {x for x in found if has_words(x)}
         if found and not named:
             why = why or "the words do not fit the session that owns the PR"

@@ -184,6 +184,7 @@ orion-durable-runs  restarts; it imports orion/prime, so the planner rebuilds it
 - Severity: low. Concern: an orion-mind restart in the middle of an agenda thought. Read from code, not run: a thread is marked taken up only when its answer is stored (`take_up` in `_answer_threads`), so a thought that dies before that leaves the thread ready and it wakes again. One of the 8 daily agenda wakes may be spent twice (`note_thought` counts it when the model is reached). UNVERIFIED by a real restart.
 - Severity: low. Concern: no committed eval replays a stored frame against the live model, so the next prompt change has to rebuild this by hand. Mitigation: none here.
 - Severity: low. Concern: the replay itself got in the way once. Its calls waited on chat's card behind Orion's 19:20Z session round-up, and the pool aborted that round-up at 19:41Z; it had the card back 3 s later and completed at 19:49Z. After that the replay called only when no hold was on chat's card. Noted on issue #5817.
+- Severity: low. Concern: a domain list from Juniper in Hub, or from a `steer` move, can still empty a thread's starts, and nothing tells Orion that it did. Mitigation: none here.
 - Issues opened: none. Issues closed: none.
 
 ## PR link

@@ -1379,7 +1379,7 @@ once per tick; each loop decides what a level means for its own dial:
 Every arousal hold is checked last, so it only ever adds a hold after every other
 gate has passed. Daily caps, the curiosity hour window, quiet hours, recent-chat,
 turn-in-flight, urgent runs and Door-A never read it, and the operator's forced curiosity runs
-override it (the chat phrase does not) (`tests/test_regulation_must_not_readers.py` checks this per branch).
+override it (the chat phrase only skips `arousal_engaged` on self-inquiry) (`tests/test_regulation_must_not_readers.py` checks this per branch).
 A state older than `ORION_REGULATION_READER_MAX_AGE_SEC` (360), a missing key,
 the producer's own `unknown`, or a Redis error changes nothing. Off switches:
 `HUB_CURIOSITY_AROUSAL_ENABLED`, `HUB_CURIOSITY_SELF_INQUIRY_AROUSAL_ENABLED`,
@@ -1487,7 +1487,7 @@ before the check and answers the first hold that is left.
 | Who asks | Skips | Still held by |
 |---|---|---|
 | The operator's run-now (`force=True`), every line | every pacing hold: cooldown, daily cap, window, rest drive, arousal | `enabled`, a turn already running, the health gates |
-| "Reflect on yourself" in chat (`CHAT_FORCE_REASONS`, self-inquiry) | cooldown, daily cap | the above, plus window, rest drive, arousal (`engaged` too: a Juniper turn in the last 45 minutes) |
+| "Reflect on yourself" in chat (`CHAT_FORCE_REASONS`, self-inquiry) | cooldown, daily cap, `arousal_engaged` (typing it is a conversation; Juniper, 2026-12-24) | the above, plus window, rest drive, `arousal_strained` |
 | A question carried by its own run (`tick(carry=..., skip=...)`, investigate) | at most cooldown and daily cap; a wider set raises | the above, plus a resting model host, the queue backlog, the energy hold. Strain does not hold this line; its bid does |
 
 **A run that carries its question (2026-12-24, no caller yet).** `tick(carry=CarriedQuestion(...), skip=...)` starts

@@ -4,7 +4,7 @@ Design: docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md, "Orion
 Three callers, three answers at the daily cap:
 
 * the operator's run-now buttons skip every pacing hold, as before;
-* Juniper's chat phrase skips the cooldown and the daily cap, and nothing behind them;
+* Juniper's chat phrase skips the cooldown, the daily cap and "in conversation", and nothing else;
 * ``tick(carry=..., skip=...)`` does the same for a question the run must carry.
 """
 from __future__ import annotations
@@ -145,7 +145,7 @@ def _chat_phrase(bus, loop):
     return asyncio.run(handle_self_inquiry_request(bus, loop, {"data": bus.codec.encode(env)}))
 
 
-@pytest.mark.parametrize("hold", SELF_HOLDS)
+@pytest.mark.parametrize("hold", [h for h in SELF_HOLDS if h != AROUSAL_ENGAGED_REASON])
 def test_at_the_cap_the_chat_phrase_is_still_held(hold):
     """The fault: `daily_cap` was the first answer, dropping it dropped the check, and the run started."""
     bus, loop = _self_line(hold)
@@ -158,7 +158,16 @@ def test_at_the_cap_the_chat_phrase_runs_when_nothing_else_holds_it():
     assert asyncio.run(loop.tick_self_inquiry()) == "daily_cap"
     assert _chat_phrase(bus, loop) is None
     assert loop._self_done_today == loop.self_inquiry_daily_cap + 1
-    assert CHAT_FORCE_REASONS == PACING_ONLY_REASONS
+    assert CHAT_FORCE_REASONS == PACING_ONLY_REASONS | {AROUSAL_ENGAGED_REASON}
+
+
+def test_being_in_conversation_holds_the_schedule_but_not_the_chat_phrase():
+    """Typing the phrase is a turn with Orion, so this hold would refuse nearly every request (Juniper, 2026-12-24)."""
+    bus, loop = _self_line(AROUSAL_ENGAGED_REASON)
+    loop.self_inquiry_daily_cap += 1  # room today, so the schedule meets the arousal hold itself
+    loop.self_inquiry_min_cooldown_sec = 0.0
+    assert asyncio.run(loop.tick_self_inquiry()) == AROUSAL_ENGAGED_REASON
+    assert _chat_phrase(bus, loop) is None
 
 
 @pytest.mark.parametrize("hold", SELF_HOLDS)

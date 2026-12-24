@@ -895,7 +895,8 @@ FORCE_OVERRIDABLE_REASONS = frozenset({
 
 
 # The only holds a run may skip without the operator's `force`: the line's own pace. Everything about the body, the
-# hour and the machine still holds it. Juniper's chat phrase and a question carried into `tick` both stop here.
+# hour and the machine still holds it. A question carried into `tick` stops here. Juniper's chat phrase may also skip
+# "in conversation" (`CHAT_FORCE_REASONS`).
 PACING_ONLY_REASONS = frozenset({"cooldown", "daily_cap"})
 
 
@@ -3879,8 +3880,8 @@ class CuriosityInvestigation:
         `force` skips this line's pacing gates in `force_reasons` -- nothing else --
         exactly like `tick(force=True)` does for the investigation line. The operator's
         run-now button passes the full set; the chat phrase ("reflect on yourself", via
-        orion:curiosity:self_inquiry:request) passes only cooldown and daily cap, so arousal
-        (strained or engaged), rest and the time window still hold it, also at the daily cap.
+        orion:curiosity:self_inquiry:request) passes cooldown, daily cap and `arousal_engaged`
+        (typing it is a conversation), so strain, rest and the time window still hold it, also at the cap.
         """
         now = now or datetime.now(timezone.utc)
         self._roll_daily_counter(now)

@@ -21,7 +21,7 @@ This closes no ticket. I found none for the fault; it is recorded in the design.
 ## What this changes
 
 - **The chat phrase obeys Orion's body.** At the daily limit it is still held by the time window, tiredness and arousal.
-- **The phrase will now rarely start a run.** Orion counts as in conversation for 45 minutes after a turn with Juniper, and self-inquiry waits for Orion to be idle. Typing the phrase is such a turn. Before, it could get through in conversation only because of the fault. Juniper may want the phrase to skip that one hold too; this pull request does not decide it.
+- **The phrase may also skip "in conversation".** Orion counts as in conversation for 45 minutes after a turn with Juniper, and self-inquiry waits for Orion to be idle. Typing the phrase is such a turn, so without this the phrase would almost never work. Juniper decided it on 2026-12-24. The scheduled self-inquiry still waits for idle.
 - **Hub can start a run for one given question.** The caller learns whether it started, with the run id, or which hold stopped it.
 - **Orion reads true words about it.** The kickoff, the curiosity tool and the atlas page say the run was asked for this question, not that the question was queued.
 
@@ -30,20 +30,20 @@ This closes no ticket. I found none for the fault; it is recorded in the design.
 - **Nothing calls the new part yet.** No Hub route offers it, and Prime cannot reach it. The second pull request of the Prime gate design, the curiosity "now" run, adds the caller. The gate and the email come before that.
 - It does not change the operator's run-now buttons, on any line that has one.
 - It does not count Prime's own daily limit. That belongs to the gate.
-- It does not change the reply Juniper sees in chat. That text lists heat, strain, rest, the time window and a running turn, and does not say that being in conversation holds the run.
+- It does not change the reply Juniper sees in chat. That text lists heat, strain, rest, the time window and a running turn, which is what can still hold the phrase.
 - **UNVERIFIED on the running system.** Nothing here is deployed.
 
 ## Summary
 
 - `scheduling_block_reason(gate, ignore=...)` leaves the ignored holds out before the check and returns the first one left. `disabled` can never be ignored.
-- All three lines (investigate, self-inquiry, self-sense eval) use it. The chat phrase ignores `cooldown` and `daily_cap`; the operator's `force` ignores what it did before.
+- All three lines (investigate, self-inquiry, self-sense eval) use it. The chat phrase ignores `cooldown`, `daily_cap` and `arousal_engaged`; the operator's `force` ignores what it did before.
 - `tick(carry=CarriedQuestion(...), skip=...)` starts one investigate run for one question and returns `CarriedRunResult`: `started`, `unconfirmed` or `held`.
 - `skip` accepts only `cooldown` and `daily_cap`. A resting host, the backlog, the energy hold, the window, tiredness and arousal still hold the run.
 - The carried question is written as `taken` by its run, so it never enters the one waiting slot.
 
 ## Outcome moved
 
-At the daily limit, the chat phrase was held by 0 of the 4 holds the tests put behind it. Now all 4 hold it.
+At the daily limit, the chat phrase was held by 0 of the 4 holds the tests put behind it. Now the 3 it should obey hold it: the time window, tiredness and strain.
 
 ## Current architecture
 
@@ -74,6 +74,8 @@ How a carried question behaves:
 - `services/orion-hub/scripts/curiosity_investigation.py`: the check, the three lines, `tick(carry=...)`
 - `orion/curiosity/focus.py`: carry, release and lost-kickoff SQL, and the words Orion reads
 - `services/orion-hub/scripts/curiosity_introspect_listener.py`, `services/orion-hub/scripts/curiosity_routes.py`, `services/orion-hub/templates/curiosity_atlas.html`: say "asked", not "queued"
+- `services/orion-hub/scripts/curiosity_self_inquiry_request.py`: the holds the chat phrase may skip
+- `orion/schemas/curiosity_self_inquiry_request.py`, `orion/bus/channels.yaml`: description text only
 - `services/orion-hub/README.md`: who may skip which hold
 - `orion/curiosity/tests/focus_fixtures.py`, `orion/curiosity/tests/test_focus_lifecycle.py`, `services/orion-hub/tests/test_curiosity_carried_question.py`: tests
 
@@ -139,7 +141,9 @@ Two review rounds by a subagent.
 - Finding: bad references were reported as a database fault, and some text called a carried question "queued".
   - Fix: references are checked when the question is made; the wording is its own.
   - Evidence: `test_hub_does_not_call_it_queued_or_expiring` and the lifecycle tests
-- Finding, not fixed here: the chat phrase will almost always be held as "in conversation". It follows the approved design, so it is Juniper's call.
+- Finding: the chat phrase would almost always be held as "in conversation".
+  - Fix: Juniper decided the phrase may skip that hold.
+  - Evidence: `test_being_in_conversation_holds_the_schedule_but_not_the_chat_phrase`
 
 ## Restart required
 
@@ -153,10 +157,6 @@ No migration. Hub goes before the later orion-mind change that calls this.
 
 ## Risks / concerns
 
-- Severity: medium
-- Concern: the chat phrase rarely starts a run once this is live.
-- Mitigation: the run-now button still works. If Juniper wants the phrase to work in conversation, add `arousal_engaged` to `CHAT_FORCE_REASONS` and keep the strain hold.
-
 - Severity: low
 - Concern: with durable admission off, a kickoff lost after sending leaves its question locked. Admission is on today.
 - Mitigation: the caller is told `question_already_asked` with the run id.
@@ -167,6 +167,6 @@ No migration. Hub goes before the later orion-mind change that calls this.
 
 ## PR link
 
-Not opened yet.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5872
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

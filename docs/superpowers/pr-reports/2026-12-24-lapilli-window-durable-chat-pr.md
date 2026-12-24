@@ -20,7 +20,7 @@ Someone running the test can now tell people the right thing: a Deep Thinker mes
 
 ## What this does not do
 
-It changes no code and no setting. The waiting behavior is read from the code and has not been seen live.
+It changes no code and no setting. One 15-second wait was seen live on 2026-12-24. The hour-long wait and the error at its end are read from the code only.
 
 ## Summary
 
@@ -32,6 +32,16 @@ It changes no code and no setting. The waiting behavior is read from the code an
 - `HUB_CHAT_DURABLE_ENABLED=true` in `orion-athena-hub`, read 2026-12-24.
 - `services/orion-durable-runs/app/admitted_graph.py`: `listener_wait` (case `no_gpu`: 15 s doubling to 300 s, no attempt spent) and `retry_cannot_finish` (a whole attempt must fit before the deadline).
 - `services/orion-hub/scripts/durable_chat_delivery.py`: deadline is send time + 3600 s + one attempt (at most 7200 s).
+
+- `durable_resource_events`, run `chat-0fa6846f-a656-4eb8-86ac-99eda302767c`: one `run.listener_wait` at 2026-12-24 09:04:01Z, `case` `no_gpu`, retry 15 s later, `attempts_spent` 0. `chat_turn_path` shows it answered at 09:13:10Z on attempt 1.
+
+## Review findings fixed
+
+- Orion, first review: the 15 s wait was not explained, the lanes were unclear, and no rows were named to check it. All three are now on the page.
+
+## Risks
+
+- A tool call inside a lost attempt can run twice (for example a picture). The "done for this message" keys cover the chat record, reply act, promises and voice, not tools. This is how PR #5857 works; nothing here changes it.
 
 ## Tests
 

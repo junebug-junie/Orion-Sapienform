@@ -360,8 +360,9 @@ minutes and its context grid 37 minutes in November; Lapilli's published prompt 
   a service that is restarting). It stops asking about 1 hour after it was sent, because a whole attempt (up to 2 hours) must still fit
   before its deadline. Then the page shows an error and it must be sent again. If the old engine is back within that
   hour, the message is answered. It is never sent to another model. Later Deep Thinker messages wait behind it;
-  messages to ordinary chat or Agent have their own lanes and do not. Stop ends it. This is read from the code (`listener_wait`, case `no_gpu`, in `services/orion-durable-runs/app/admitted_graph.py`),
-  not seen live. To see it: each wait is a row in `durable_resource_events` (`event='run.listener_wait'`, `case` `no_gpu`, with
+  messages to ordinary chat or Agent have their own lanes and do not. Stop ends it. One short wait was seen live on 2026-12-24 (15 s, no attempt used, then
+  answered). The hour-long wait and the error at its end are read from the code (`listener_wait`, case `no_gpu`, in
+  `services/orion-durable-runs/app/admitted_graph.py`). To see it: each wait is a row in `durable_resource_events` (`event='run.listener_wait'`, `case` `no_gpu`, with
   `waits` and `attempts_spent`), and the message's row in `chat_turn_path` gets `shown_at` and `shown_attempt` when it is
   answered, or `unanswered_at` and `unanswered_reason` when it is not. Messages that still use live chat (a guest, the car, the game page) end after 300 s as "Turn deferred".
   Hub's "lane is down" question may not appear, because the pool shows the lane as up while Tinfield is loaded.

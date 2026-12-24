@@ -75,8 +75,8 @@ With the trust check switched off, 3 tests in test_control_find.py fail, among t
 ## Evals run
 
 ```text
-python -m orion.dev_universe.evals.run_find_eval   60 pull requests: 50 right, 0 wrong, 10 ask
-                                                  39 workstream names: 23 right, 0 wrong, 13 several, 3 nobody live
+python -m orion.dev_universe.evals.run_find_eval   60 pull requests: 51 right, 0 wrong, 9 ask
+                                                  39 workstream names: 26 right, 0 wrong, 10 several, 3 nobody live
 ```
 
 ## Docker/build/smoke checks
@@ -136,8 +136,8 @@ orion-dev-universe-control (open map terminals close, Claude sessions keep runni
 - Mitigation: that is the intent. An exact session name still works, and the message says why.
 
 - Severity: low
-- Concern: searches by words ask 16 times in 39. If that is a burden, the seat may stop using them.
-- Mitigation: Juniper's normal line holds a pull request number, which asks 10 times in 60. When it asks, she sees the names.
+- Concern: searches by words ask 13 times in 39 (16 an hour before). If that is a burden, the seat may stop using them.
+- Mitigation: Juniper's normal line holds a pull request number, which asks 9 times in 60. When it asks, she sees the names.
 
 - Severity: low
 - Concern: until the control plane restarts, asks are not in `log.jsonl`.

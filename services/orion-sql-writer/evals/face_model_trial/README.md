@@ -53,6 +53,12 @@ gives about 20 faces a week, most of them small. A 1% bar needs at least 100 str
 
 Person crops are not pruned (`VISION_CROP_RETENTION_KEEP_LABELS=person`), so 14 days of rows are there after 14 days.
 
+## Small faces
+
+`small_faces.py <bundle> <adaface dir> [--json out.json]`: does enlarging a small face help? Result of 2026-12-24 in
+[results/2026-12-24-small-faces.json](results/2026-12-24-small-faces.json), read in
+[the design](../../../../docs/superpowers/specs/2026-12-24-recognize-anyone-one-push-design.md). About 25 minutes on 12 cores.
+
 ## Result, 2026-12-23 re-run (117 visits every clue could read, 16 people)
 
 `open_set.py` also prints where the labelled visits went, per camera: of 1,305, today's filter found no face in 1,143, 43 had a face

@@ -46,9 +46,26 @@ So, in one push:
 A body of 226 pixels has a face of about 20 to 30. In the saved 160-pixel copy it is about 15 to 20. So old outdoor body pictures
 cannot be rescued. Only pictures taken from now on can.
 
-**Does enlarging help?** `evals/face_model_trial/small_faces.py` shrinks labelled face pictures to walkway size and reads them as they
-are, 2 times and 3 times enlarged. RESULT PENDING: the run had not finished when this page was written. The next build may turn
-enlarging on only if it finds more faces and names more of them right, with no more wrong names.
+**Does enlarging help? Yes, for faces up to about 20 pixels. Above that it changes little.**
+`evals/face_model_trial/small_faces.py` shrinks 196 labelled face pictures to walkway size and reads them as they are and 3 times enlarged:
+
+| Face width | Found, as it is | Found, enlarged | Named right, as it is | Named right, enlarged | Named wrong, as it is | Named wrong, enlarged |
+|---|---|---|---|---|---|---|
+| 12 px | 12 | 161 | 5 | 73 | 1 | 5 |
+| 16 px | 147 | 186 | 82 | 106 | 6 | 6 |
+| 20 px | 178 | 194 | 93 | 108 | 6 | 7 |
+| 28 px | 192 | 195 | 103 | 104 | 8 | 8 |
+| 40 px (192 pictures) | 189 | 192 | 108 | 100 | 8 | 7 |
+
+At the saved size it names 100 right and 8 wrong. Twice enlarged is between the two. All rows, with one fixed bar as well:
+`results/2026-12-24-small-faces.json`.
+
+- **The gate this page set first is not fully met.** It said "with no more wrong names". At 12 and 20 pixels there are more: 5 against 1, and
+  7 against 6. That is because more faces are read at all. Of the names given, the wrong share does not grow (1 of 6, then 5 of 78).
+- **So part A enlarges only where the plain look found no face.** Every name read as it is today stays as it is. The new faces get their
+  own model id and their own bar, and stay silent until the sitting in part C has checked them.
+- These are sharp pictures made small. A real far-away face also has motion blur and video compression, so the real gain is smaller. How
+  much smaller is only known from full-size outdoor pictures, which this pull request starts to keep.
 
 **May saved copies and live faces share one album? Yes, for faces of 60 pixels or more.** The laptop had 303 faces with both a live
 AdaFace vector and a saved copy (2026-12-24, one evening).
@@ -90,7 +107,7 @@ As in the method page, plus:
 ## The next pull requests
 
 **A. Better outdoor faces, and the albums.**
-- The host enlarges the head part of a body crop when the first look finds no face, if the trial supports it. Those vectors get their
+- The host enlarges the head part of a body crop 3 times when the first look finds no face. Those vectors get their
   own model id, so they are never mixed with others by accident.
 - The walkway reader hands out more pictures while a person is in view (it gets 30 a second and passes on 2). The graphics card's
   time per picture (`run_ms_mean_last_100`) decides how many.
@@ -154,4 +171,4 @@ Hub cannot delete them.
 
 ## Recommended next patch
 
-A, once both pending measurements are on this page.
+A. Both measurements it waited for are on this page.

@@ -16,7 +16,15 @@ that won Orion's attention. This takes those entries out, open and done, and lea
 may still finish, but nobody stores its reply, and its act closes at its horizon. When only that is needed (the older image is from
 after issue #5158), add --attention-wins-only: the saved state and the presence are then left as they are.
 
-    python3 scripts/prime_state_to_plain.py --redis-url redis://<host>:6379/0 [--attention-wins-only] [--apply]
+An image older than the general take-on (2026-12-23, source ``own_choice``) refuses the take-on record the same way. Every use of
+this script takes those entries out too. When only that is needed (the older image has PR #5808), add --own-choices-only: every
+other take-on stays. An image from before PR #5808 also does not know the live check of a letter fix (``letter_verify``): for one
+from between PR #5758 and PR #5808 add --own-choices-and-checks-only. Every use of this script but --own-choices-only takes the
+checks out. It also drops the note that a closed take-on's run may still be working
+(``cancel_until``): the older image does not ask again, so such a run goes on until its own deadline.
+
+    python3 scripts/prime_state_to_plain.py --redis-url redis://<host>:6379/0 [--attention-wins-only | --own-choices-only |
+        --own-choices-and-checks-only] [--apply]
 """
 from __future__ import annotations
 
@@ -40,14 +48,23 @@ def plain(state: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-def without_attention_wins(record: dict[str, Any]) -> dict[str, Any]:
-    return {**record, **{k: [e for e in record.get(k, []) if e.get("source") != "attention_win"] for k in ("open", "done")}}
+NEWER_SOURCES = ("attention_win", "letter_verify", "own_choice")
+NEWER_FIELDS = ("carry_ref", "cancel_until")   # on an ended take-on of any source
+
+
+def without_sources(record: dict[str, Any], sources: tuple[str, ...] = NEWER_SOURCES) -> dict[str, Any]:
+    """``record`` as an image from before ``sources`` can read it. ``NEWER_FIELDS`` came with own_choice, so they go too."""
+    return {**record, **{k: [{f: v for f, v in e.items() if f not in NEWER_FIELDS} for e in record.get(k, [])
+                             if e.get("source") not in sources] for k in ("open", "done")}}
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--redis-url", required=True)
-    ap.add_argument("--attention-wins-only", action="store_true")
+    only = ap.add_mutually_exclusive_group()
+    only.add_argument("--attention-wins-only", action="store_true")
+    only.add_argument("--own-choices-only", action="store_true")
+    only.add_argument("--own-choices-and-checks-only", action="store_true")
     ap.add_argument("--apply", action="store_true")
     args = ap.parse_args()
     import redis
@@ -55,9 +72,11 @@ def main() -> int:
     r = redis.Redis.from_url(args.redis_url, decode_responses=True, socket_timeout=3)
     raw, taken = r.get(KEY), r.get(INTENTIONS_KEY)
     new: dict[str, str] = {}
-    if raw and not args.attention_wins_only:
+    if raw and not (args.attention_wins_only or args.own_choices_only or args.own_choices_and_checks_only):
         new[KEY] = json.dumps(plain(json.loads(raw)))
-    if taken and (kept := without_attention_wins(json.loads(taken))) != json.loads(taken):
+    gone = (("own_choice",) if args.own_choices_only else
+            ("letter_verify", "own_choice") if args.own_choices_and_checks_only else NEWER_SOURCES)
+    if taken and (kept := without_sources(json.loads(taken), gone)) != json.loads(taken):
         new[INTENTIONS_KEY] = json.dumps(kept)
     if not new:
         print("nothing to change")

@@ -212,9 +212,9 @@ class Settings(BaseSettings):
     PRIME_DAY_LETTER_RUN_DEADLINE_HOURS: float = Field(default=12.0, gt=0.0, le=48.0,
                                                        alias="PRIME_DAY_LETTER_RUN_DEADLINE_HOURS")
     # Intentions Prime takes on (Step -1, docs/superpowers/specs/2026-11-13-choice-as-expected-free-energy-design.md;
-    # orion/prime/intention.py, app/prime_loop.py): the take_on move on a concern whose source has an adapter (today:
-    # a promise Orion made in chat). Prime opens a `make` act and orders ONE intention.carry run from Hub
-    # (PRIME_HUB_URL); the reply goes back into the originating chat thread. false = no move, no frame section, no
+    # orion/prime/intention.py, app/prime_loop.py): the take_on move on any held concern its adapter does not
+    # refuse. Prime opens a `make` act and orders ONE intention.carry run from Hub (PRIME_HUB_URL); the reply goes back into
+    # the chat a promise to Juniper was made in, or waits for the next daily letter. false = no move, no frame section, no
     # order, nothing watched (runs already ordered finish or expire). Shipped ON.
     PRIME_INTENTION_TAKE_ON_ENABLED: bool = Field(default=True, alias="PRIME_INTENTION_TAKE_ON_ENABLED")
     # One fix from a written daily letter (orion/chores/letter_chore.py): Prime is offered each letter once, and may say

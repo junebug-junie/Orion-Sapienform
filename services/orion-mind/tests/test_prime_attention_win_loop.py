@@ -58,7 +58,7 @@ def rt_with(*concerns, run="running", refuse=None):
             return {"concern_id": body["concern_id"], "status": "already_delivered", "stored": True, "reply_chars": 9}
         if url.endswith("/cancel"):
             rt.cancels.append(url)
-            return {}
+            return {"status": "cancelled"}
         raise AssertionError(url)
 
     rt.post_json = post_json

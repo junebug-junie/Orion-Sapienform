@@ -19,12 +19,12 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional, Union
 
 from orion.attention.win_offers import REF_PREFIX
+from orion.prime.letter_reply import REPLY_FOR_LETTER, ROUTE, cut
 from orion.prime.state import PrimeConcernV1
 from orion.schemas.intention import IntentionSourceV1, aware
 
 PREFIX = REF_PREFIX
 SOURCE = "attention_win"
-ROUTE = "next_letter"
 HORIZON_SEC = 86400.0
 WHAT_CAP = 3000
 _WIN_ID_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
@@ -66,11 +66,6 @@ async def fetch(conn: Any, event_ref: str) -> Optional[dict[str, Any]]:
     return dict(row) if row is not None else None
 
 
-def _cut(text: Any, cap: int) -> str:
-    text = str(text or "").strip()
-    return text if len(text) <= cap else text[:cap - 3].rstrip() + "..."
-
-
 def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
           now: Optional[datetime] = None) -> Union[IntentionSourceV1, str]:
     """The carry turn's source, or a plain sentence Prime is shown. ``now``: when the run is ordered."""
@@ -82,29 +77,26 @@ def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
     won_at = aware(row.get("won_at"))
     if won_at is None:
         return f"the win {wid} has no time"
-    what = _cut(row.get("what_happened"), WHAT_CAP)
+    what = cut(row.get("what_happened"), WHAT_CAP)
     if not what:
         return f"the win {wid} does not say what happened"
     salience = row.get("salience")
-    facts = [f"What won: {_cut(row.get('source'), 200) or '(source not recorded)'}",
+    facts = [f"What won: {cut(row.get('source'), 200) or '(source not recorded)'}",
              f"When: {won_at.strftime('%Y-%m-%d %H:%M UTC')}"]
     if isinstance(salience, (int, float)):
         facts.append(f"How strongly, against its own past: {float(salience):.2f} of 1")
     if row.get("evidence_ref"):
-        facts.append(f"Its record: {_cut(row['evidence_ref'], 300)}")
+        facts.append(f"Its record: {cut(row['evidence_ref'], 300)}")
     prompt = (
         "I am following up something that won my attention. Nobody asked me to: I chose to take it on.\n\n"
         + "\n".join(facts)
         + f"\n\nWhat happened, as it was recorded:\n{what}\n\n"
-        f"Why I took it on: {_cut(why, 600)}\n\n"
-        "Look into it now, as well as I honestly can. Then write the reply that will be put in front of me when I write "
-        "my next daily letter: what I looked at, what I did, and what I found, plainly, as myself. Say first what this "
-        "is about, because the letter will not have this message. Give the ids of the records I used. If I found "
-        "nothing or could not do it, I say so and why. I make no new promise in this reply."
+        f"Why I took it on: {cut(why, 600)}\n\n"
+        "Look into it now, as well as I honestly can. " + REPLY_FOR_LETTER
     )
     return IntentionSourceV1(
         source=SOURCE, horizon_at=order_horizon(now or datetime.now(timezone.utc)), prompt=prompt, route=ROUTE, quote_ref=f"{PREFIX}{wid}",
-        retrieval_query=_cut(what, 1000), promised_at=won_at)
+        retrieval_query=cut(what, 1000), promised_at=won_at)
 
 
 __all__ = ["FETCH_SQL", "HORIZON_SEC", "PREFIX", "ROUTE", "SOURCE", "adapt", "fetch",

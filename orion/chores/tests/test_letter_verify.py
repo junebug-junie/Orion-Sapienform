@@ -209,7 +209,7 @@ def test_a_fix_and_its_check_share_one_slot_and_a_known_check_is_not_offered():
     class State:
         concerns, waiting = [concern], []
 
-    assert lc.letter_is_open(State, None)
+    assert lc.letter_is_open(State, None, MERGED)
     assert lv.decide({"verify": ref}, letter_open=False, known_ids=[]) == ref
     assert lv.decide({"verify": ref}, letter_open=True, known_ids=[]) is None
     assert lv.decide({"verify": ref}, letter_open=False, known_ids=[concern.concern_id]) is None

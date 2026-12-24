@@ -1517,5 +1517,5 @@ async def get_motion_story_strip(story_id: str, name: str) -> Response:
     return Response(
         content=data,
         media_type="image/jpeg",
-        headers={"Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"},
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},  # a deleted picture must not stay in the browser
     )

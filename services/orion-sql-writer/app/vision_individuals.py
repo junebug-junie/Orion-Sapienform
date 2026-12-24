@@ -2702,9 +2702,15 @@ def _prune(conn, now: datetime, cfg: IndividualsConfig, summary: dict) -> None:
         "DELETE FROM vision_crop_observation WHERE crop_id IN (SELECT crop_id FROM vision_crop_observation "
         "WHERE observed_at < :c AND label <> ALL(CAST(:keep AS text[])) LIMIT 20000)"),
         {"c": crop_cut, "keep": list(cfg.crop_retention_keep_labels)}).rowcount or 0
+    # A person crop from before crops recorded their group is found only through the visits of that moment.
+    # While one is kept, so are those visits: else nobody could tell whose picture it is, or delete it.
+    old_crop = ("EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.individual_id IS NULL "
+                "AND c.label = 'person' AND c.embedding IS NOT NULL AND c.stream_id = s.stream_id "
+                "AND c.observed_at BETWEEN s.started_at - interval '1 minute' AND s.ended_at + interval '1 minute')")
     summary["pruned_sightings"] = conn.execute(text(
-        "DELETE FROM vision_individual_sighting WHERE sighting_id IN (SELECT sighting_id FROM "
-        "vision_individual_sighting WHERE started_at < :c LIMIT 20000)"), {"c": sight_cut}).rowcount or 0
+        "DELETE FROM vision_individual_sighting WHERE sighting_id IN (SELECT s.sighting_id FROM "
+        f"vision_individual_sighting s WHERE s.started_at < :c AND NOT {old_crop} LIMIT 20000)"),
+        {"c": sight_cut}).rowcount or 0
     # Unlabeled individuals nobody has seen for the whole sighting retention
     # go too. Labeled ones stay: Juniper named them.
     summary["pruned_individuals"] = conn.execute(text(
@@ -2712,4 +2718,6 @@ def _prune(conn, now: datetime, cfg: IndividualsConfig, summary: dict) -> None:
         "AND NOT EXISTS (SELECT 1 FROM orion_ask a WHERE a.status='open' AND ("
         "(a.source_kind='vision_individual' AND a.source_ref=i.individual_id) OR "
         "(a.source_kind='vision_same_individual' AND (a.source_ref LIKE i.individual_id || '|%' "
-        "OR a.source_ref LIKE '%|' || i.individual_id))))"), {"c": sight_cut}).rowcount or 0
+        "OR a.source_ref LIKE '%|' || i.individual_id)))) "
+        f"AND NOT EXISTS (SELECT 1 FROM vision_individual_sighting s WHERE s.individual_id = i.individual_id AND {old_crop})"),
+        {"c": sight_cut}).rowcount or 0

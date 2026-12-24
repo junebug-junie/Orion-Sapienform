@@ -1761,7 +1761,6 @@ services:
     - public.substrate_attention_broadcast_log
     - public.temporal_self_arc
     - public.temporal_self_event
-    - public.vision_individual_reanchor
     - public.vision_motion_story_verdict
     - public.vision_presence_transition
     - public.world_pulse_read_seed
@@ -2188,7 +2187,7 @@ services:
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/transport_baseline_hourly.py
     - name: public.vision_ask_picture_verdict
-      privileges: [INSERT, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/vision_individuals.py
     - name: public.vision_crop_observation
       privileges: [INSERT, UPDATE, DELETE, SELECT]
@@ -2214,6 +2213,9 @@ services:
     - name: public.vision_individual_pair_verdict
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-sql-writer/app/vision_individuals.py
+    - name: public.vision_individual_reanchor
+      privileges: [UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/vision_saved_delete.py
     - name: public.vision_individual_sighting
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-sql-writer/app/vision_individuals.py
@@ -2269,6 +2271,9 @@ services:
     - name: public.vision_rollup
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/vision_rollup.py
+    - name: public.vision_saved_delete_receipt
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/vision_saved_delete.py
     - name: public.vision_scene_inventory
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/vision_scene_inventory.py
@@ -2789,6 +2794,3 @@ unattributed:
 - table: public.substrate_transport_bus_cursor
   evidence: 'created by manual_migration_transport_substrate_loop.sql (REQUIRED-BY: no header); no non-test code
     writes it; live 2026-12-09: ins=0 upd=0 del=0 rows=0'
-- table: public.vision_individual_reanchor
-  evidence: 'created by manual_migration_vision_reanchor_v1.sql (REQUIRED-BY: none); no non-test code writes it;
-    live 2026-12-09: ins=0 upd=0 del=0 rows=0'

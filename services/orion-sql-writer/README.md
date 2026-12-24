@@ -569,6 +569,48 @@ the individuals loop backs off with a clear error. Replay eval (read-only on liv
 sightings `VISION_SIGHTING_RETENTION_DAYS` (90); unlabeled individuals unseen
 for the sighting retention are deleted, labeled ones stay.
 
+**Deleting saved pictures (issue #5753; `app/vision_saved_delete.py`, `app/vision_saved_delete_loop.py`).**
+Hub's Delete button asks here on `orion:vision:saved_pictures:delete` for one crop, one individual or one person.
+This service takes the individuals and motion locks, works out which files no surviving row uses (files are named
+by their content), and has orion-vision-host remove them (`orion:vision:picture_files:delete`). Only when every
+file is confirmed gone does one transaction change the rows. Any "no" or no answer leaves every row, so the same
+request works again. What goes:
+
+- the `vision_crop_observation` row (body, face and OSNet vectors), its thumbnails, and the camera frames kept
+  within 2 seconds of it (vision-host's `face_frames`, this service's story pictures, whoever's story);
+- its examples in `vision_person_exemplar` (revoked), its share of `centroid` / `face_centroid`, its refs on
+  visits, cards, picture answers, office sessions and stories, and the averages copied into
+  `vision_individual_split` and `vision_individual_reanchor`.
+
+Every delete that gets as far as asking for files leaves one row in `vision_saved_delete_receipt`: who asked (`hub` or
+`expiry`), for what, how many, from which day to which, and `done` or `not_done` with the reason. It is written before any file
+goes and closed with the rows; one left at `started` for hours is a delete that died part way, and pressing Delete again
+finishes it (the expiry retries by itself). It lists no picture and no time of day. Without the table or its rights nothing is deleted.
+
+An unnamed individual with nothing left is removed with its visits, unless an old crop may be theirs. A named one keeps its name and visit dates.
+Crops from before 2026-10-16 name no individual. One goes with an individual only when a visit points at it, or
+nobody else of that kind was on that camera at that moment. The rest stay, are counted (`unmatched` in Hub,
+`older_pictures_not_matched:N` in the reply's `warnings`) and are told to her; Hub lists them per camera to delete one
+at a time. `_prune` keeps the visits (and the unnamed individuals) of a moment that still has such a crop: they are all
+that says whose it is. Not covered: hourly frames (14 days), orion-bus-mirror's raw log (24 hours), Postgres backups, Juniper's own
+enrolled face (`identity_gallery`), and thumbnails of non-person crops whose row was already pruned.
+
+**Expiry for people nobody named.** `VISION_UNNAMED_PERSON_EXPIRY_DAYS=carbon=30` deletes, by the same path,
+person crops older than 30 days on that camera. It counts in whole UTC days, so a picture goes on day 30 or 31. After a
+refusal it waits an hour. Named = a label on the individual, a live `person_link` (the person
+record takes back the link of a group with no label on its next pass, so the label is what lasts), or a live
+`vision_person_exemplar` for the crop that says who it is (not "not X"). An old crop with no individual, taken
+while someone named was there, also stays. On the laptop camera nobody can be named: it opens no cards (`asks: false` in
+`config/vision_zones.yaml`), and every label, link and example starts from a card. So there every person picture goes, Juniper's
+own too. Each pass takes the 200 oldest due pictures, one pass every 5 minutes; when the camera reader holds the lock
+(`busy`) it tries again on the next pass, not an hour later. To see what went and when:
+`SELECT asked_by, target_id, first_day, last_day, crops, status, finished_at FROM vision_saved_delete_receipt ORDER BY started_at DESC`.
+A receipt older than 10 minutes that is not `done`, with no later `done` one for the same `scope` and `target_id`, is a delete
+that died part way: files may be gone, the rows are still there. Press Delete again; the expiry retries by itself.
+A camera not listed keeps its pictures: person learning trains on them
+(Juniper 2026-10-20). `VISION_CROP_RETENTION_KEEP_LABELS` still protects person crops from the 7-day prune; this
+is the one exception. Tests: `tests/test_vision_saved_delete_pg.py`.
+
 **Person learning** (`app/vision_person_model.py`, inside the individuals
 tick at most every `VISION_PERSON_MODEL_INTERVAL_SEC` (600), flag
 `VISION_PERSON_MODEL_ENABLED`, on). Orion learns who people are from Juniper's

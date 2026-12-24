@@ -36,6 +36,10 @@ def source_ref(stream_id: str, state: str, at: datetime) -> str:
     return f"{stream_id}:{state}:{at.astimezone(timezone.utc).strftime('%Y%m%dT%H%M%S')}"
 
 
+def event_id(stream_id: str, state: str, at: datetime) -> str:
+    return EVENT_PREFIX + source_ref(stream_id, state, at)
+
+
 def label(stream_id: str, state: str) -> str:
     return f"Juniper turned {CAMERA_WORDS.get(stream_id, f'camera {stream_id}')} {state}"
 
@@ -46,3 +50,17 @@ def state_of(body: Any) -> Optional[tuple[str, str]]:
         return None
     stream_id, state = str(body.get("stream_id") or "").strip(), body.get("state")
     return (stream_id, str(state)) if stream_id and state in STATES else None
+
+
+def last_switch(conn: Any, stream_id: str) -> Optional[tuple[str, datetime]]:
+    """(state, when) of the newest stored note about this camera. None when there is none. A failed read raises."""
+    from sqlalchemy import text
+
+    row = conn.execute(text(  # walks idx_temporal_self_event_kind_time
+        "SELECT verdict, occurred_at FROM temporal_self_event WHERE source_kind = 'camera_switch' "
+        "AND source_table = 'hub' AND subject_ref = :subject ORDER BY occurred_at DESC LIMIT 1"),
+        {"subject": subject_ref(stream_id)}).first()
+    if row is None or row[0] not in STATES:
+        return None
+    at = datetime.fromisoformat(row[1]) if isinstance(row[1], str) else row[1]
+    return row[0], at if at.tzinfo else at.replace(tzinfo=timezone.utc)

@@ -641,6 +641,7 @@ GENERIC_OK: dict[str, str] = {
     "exploration_finding": "source row is exploration_finding by finding_id (things, evidence_refs, measure); its look is orion_scope.scout_look",
     "chore": "the row itself (temporal_self_event) holds the issue, the verdict and the act",
     "letter_chore": "the row itself (temporal_self_event) holds the letter date, the verdict, the act and the run",
+    "camera_switch": "the row itself (temporal_self_event) holds the camera and whether it was turned off or on",
     "feeling_transition": "the row itself (temporal_self_event) holds the FeelingTransitionV1 coordinates, causes, evidence_refs, and arousal freshness audit",
     "reverie_chain": "retired kind (history rows only); generic hop",
     "expectation_verdict": "retired kind (history rows only); generic hop",

@@ -53,6 +53,7 @@ from scripts.runtime_activity_routes import RuntimeActivityFeeds, router as runt
 from scripts.prime_agenda_routes import router as prime_agenda_router
 from scripts.prime_presence_routes import router as prime_presence_router
 from scripts.rest_mode_routes import router as rest_mode_router
+from scripts.camera_switch_routes import router as camera_switch_router
 from scripts.gpu_pool_routes import feed as gpu_pool_feed, page_router as gpu_pool_page_router, router as gpu_pool_router
 from scripts.temporal_self_routes import page_router as temporal_self_page_router, router as temporal_self_router
 from scripts.host_reach_census_routes import page_router as host_reach_page_router, router as host_reach_router
@@ -2521,6 +2522,7 @@ app.include_router(hub_surface_page_router)
 app.include_router(runtime_activity_router)
 app.include_router(gpu_pool_router)
 app.include_router(rest_mode_router)
+app.include_router(camera_switch_router)
 app.include_router(prime_presence_router)
 app.include_router(prime_agenda_router)
 app.include_router(gpu_pool_page_router)

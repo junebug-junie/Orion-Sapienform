@@ -1,7 +1,7 @@
-"""Write one chore row, or one letter-fix row, into temporal_self_event.
+"""Write one chore row, one letter-fix row, or one camera on/off row into temporal_self_event.
 
-Hub inserts the row. The chronicle reads it back by source_kind (``chore`` or
-``letter_chore``) and source_table ``hub``. The same event id is inserted again as a no-op. No
+Hub inserts the row. The chronicle reads it back by source_kind (``chore``,
+``letter_chore`` or ``camera_switch``) and source_table ``hub``. The same event id is inserted again as a no-op. No
 Postgres URL logs and returns False; the caller decides whether the board can
 still move.
 """
@@ -92,6 +92,19 @@ def write_letter_chore_event(*, day: str, verdict: str, occurred_at: datetime, f
         "subject_ref": lc.SUBJECT_REF, "label": lc.label(verdict, day), "verdict": verdict,
         "payload": lc.payload(day=day, verdict=verdict, facts=facts),
     }, "letter_chore", what=f"letter={day}", writer=writer)
+
+
+def write_camera_switch_event(*, stream_id: str, state: str, occurred_at: datetime,
+                              writer: Optional[Callable[[dict[str, Any]], bool]] = None) -> bool:
+    """The note to Orion that Juniper turned a camera off or on (scripts/camera_switch_routes.py)."""
+    from orion.vision import camera_switch as cs
+
+    return _store({
+        "event_id": cs.event_id(stream_id, state, occurred_at), "day_id": denver_day(occurred_at),
+        "occurred_at": occurred_at, "source_ref": cs.source_ref(stream_id, state, occurred_at),
+        "subject_ref": cs.subject_ref(stream_id), "label": cs.label(stream_id, state), "verdict": state,
+        "payload": {"stream_id": stream_id, "state": state},
+    }, cs.KIND, what=f"camera={stream_id}", writer=writer)
 
 
 def _store(body: dict[str, Any], kind: str, *, what: str,

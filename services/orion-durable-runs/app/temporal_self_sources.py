@@ -343,6 +343,12 @@ SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'letter_chore' AND source_table = 'hub'
   AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),
+    # A camera turned off or on from Hub (orion-hub scripts/camera_switch_routes.py).
+    SourceQuery("camera_switch", """
+SELECT event_id, occurred_at, payload_json FROM temporal_self_event
+WHERE source_kind = 'camera_switch' AND source_table = 'hub'
+  AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
+"""),
     # Rest mode: the rows app/rest_transitions.py wrote itself.
     SourceQuery("rest_transition", """
 SELECT event_id, occurred_at, payload_json FROM temporal_self_event

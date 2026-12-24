@@ -183,6 +183,22 @@ def test_a_letter_fix_hub_stored_is_read_by_its_own_query():
     with_db(scenario_fn)
 
 
+def test_a_camera_switch_hub_stored_is_read_by_its_own_query():
+    async def scenario_fn(pool):
+        async with pool.connection() as conn:
+            for event_id, body in (("camera_switch:carbon:off:20261010T000000", {"stream_id": "carbon", "state": "off"}),
+                                   ("camera_switch:carbon:dim:20261010T000000", {"stream_id": "carbon", "state": "dim"})):
+                await conn.execute(
+                    "INSERT INTO temporal_self_event (event_id, source_kind, source_table, source_ref, occurred_at, day_id, "
+                    "label, payload_json) VALUES (%s, 'camera_switch', 'hub', %s, %s, '2026-10-10', 'x', %s)",
+                    (event_id, event_id, T0, json.dumps(body)))
+        _, events = await SourceReader(pool, TZ).read(T0, T0 + timedelta(minutes=1), ticks=False, kinds=["camera_switch"])
+        assert [(e.event_id, e.label) for e in events if e is not None] == [
+            ("camera_switch:carbon:off:20261010T000000", "Juniper turned the laptop camera off")]
+
+    with_db(scenario_fn)
+
+
 def test_cabinet_text_timestamps_with_either_separator_are_read():
     async def scenario_fn(pool):
         async with pool.connection() as conn:

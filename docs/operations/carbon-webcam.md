@@ -34,6 +34,12 @@ scripts/laptop_camera_switch.sh            # off; run it again for on
 scripts/laptop_camera_switch.sh install    # adds an "Orion camera on/off" app icon, once
 ```
 
+Or press **Turn laptop camera off** on the "Orion's Vision" card in Hub. It flips the same switch over the bus, and leaves
+Orion a note ("Juniper turned the laptop camera off"). The note starts no chat. While the camera stays off, the camera
+line of every chat turn says that she turned it off, and when. The terminal command and the app icon leave no note: Orion
+then reads only that no frames arrive. If the laptop is asleep or offline, Hub says that it got no answer, and that the
+camera may still be on.
+
 The switch is a file, `~/.orion-camera/paused`. While it exists the camera is let go, so a video call can use it, and it
 stays off across restarts. It needs no network and nothing from athena.
 

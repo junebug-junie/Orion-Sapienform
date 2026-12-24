@@ -68,7 +68,8 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "personality_choice", "goal_episode", "project_step", "rhythm_measure",
                                        "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                        "replica_thought", "body_change_review", "rest_transition",
-                                       "exploration_finding", "chore", "letter_chore", "feeling_transition"}
+                                       "exploration_finding", "chore", "letter_chore", "feeling_transition",
+                                       "camera_switch"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -126,6 +127,9 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
         if kind == "letter_chore":
             return {**base, "event_id": "letter_chore:2026-12-18:offered",
                     "payload_json": {"verdict": "offered", "day": "2026-12-18"}}
+        if kind == "camera_switch":
+            return {**base, "event_id": "camera_switch:carbon:off:20261223T210000",
+                    "payload_json": {"stream_id": "carbon", "state": "off"}}
         if kind == "feeling_transition":
             return feeling_row
         return base

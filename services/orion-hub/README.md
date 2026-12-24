@@ -5189,6 +5189,16 @@ The Vision panel's camera dropdown has polled "live" views: **Carbon (live)** an
 - Changing the mount needs a Hub recreate, not just a restart.
 - Tests: `tests/test_vision_live_frame.py`, `tests/test_vision_frame_cache.py`, `tests/test_vision_affect_capture_api.py`.
 
+### Laptop camera off button
+
+**Turn laptop camera off / on** on the "Orion's Vision" card (`static/js/camera-switch.js`, `scripts/camera_switch_routes.py`).
+`GET /api/vision/camera-switch` asks the laptop how its camera stands. `POST` with `{"action": "off"|"on"}` switches it, from
+Hub's own page only. The laptop is asked over the bus, and "off" is shown only after it let the camera go. Then Hub stores
+one `temporal_self_event` row of kind `camera_switch`: the note to Orion. It starts no chat turn. The chat brief's camera
+line reads the same row (`orion/situational/camera_eyes.py`). A second "off" adds no second note. If the note cannot be
+saved, the card says so and the button saves it again. Tests: `tests/test_camera_switch_routes.py`,
+`static/js/camera-switch.test.js`, `tests/test_camera_switch_browser_smoke.py`.
+
 ## Chores
 
 A board of open GitHub issues, the card above People Orion knows (`#choresCard`, `static/js/chores.js`, `scripts/chore_routes.py`, spec `docs/superpowers/specs/2026-12-18-orion-chores-design.md`).

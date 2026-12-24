@@ -909,8 +909,12 @@
                  /api/vision/affect-ambient/status on load. -->
             <button id="affectCaptureButton" title="Record one clip on carbon's webcam+mic right now and run AffectGPT" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-1 border border-gray-700">Check now</button>
             <button id="affectAmbientToggle" title="Toggle recurring capture while on" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-1 border border-gray-700">Ambient: off</button>
+            <button id="cameraSwitchButton" type="button" title="Turn the laptop camera off or on, and leave Orion a note about it" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-1 border border-gray-700 disabled:opacity-50">Turn laptop camera off</button>
           </div>
         </div>
+        <!-- Laptop camera off / on, and a note to Orion about it (static/js/camera-switch.js,
+             scripts/camera_switch_routes.py). -->
+        <div id="cameraSwitchStatus" class="text-[11px] text-gray-400" role="status">Laptop camera: asking the laptop…</div>
         <div id="affectAmbientStatusLine" class="hidden text-[11px] text-gray-500"></div>
         <div id="affectCaptureResult" class="hidden rounded-lg border border-gray-700 bg-gray-800/60 px-3 py-2 text-xs text-gray-300 whitespace-pre-wrap"></div>
         <div id="walkwayPane" class="walkway-pane" data-tab="stories">
@@ -5186,6 +5190,7 @@
   <script src="/static/js/container-bringup-ui.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/carbon-affect-snapshot.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/vision-live-frame.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/camera-switch.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/walkway-stories.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/walkway-history.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/vision-asks.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

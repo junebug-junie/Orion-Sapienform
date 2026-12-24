@@ -26,7 +26,7 @@ The daily letter as Orion's own end-of-day turn (`docs/superpowers/specs/2026-12
 
 ## What this does not do
 
-- It does not make the letter model finish in one reply. In three replays the first reply was all thinking each time. See Risks.
+- It does not make the letter model finish in one reply. In four replays the first reply was all thinking each time. See Risks.
 - It does not replace the three broken letters already stored, or send any email again.
 - It does not raise the 20 second limit on reading GitHub, which is why 12-22 has no pull request list.
 - It does not make the whole email fit in Gmail's view. Gmail hides everything past about 102 KB, as before. On 12-23 the new section is 38 KB, so about 25 KB of "What I read" still shows and the rest of it, with every section below, is hidden. A long letter on such a day leaves less. The letter itself is always at the top.
@@ -106,6 +106,7 @@ Cap replay on the letter model (deep.thinker.v1, 32,768 tokens, 2026-12-24, befo
   12-23 a: reply 1 all thinking, reply 2 a whole letter, 27,847 characters, 685 s
   12-22 a: reply 1 all thinking, reply 2 a whole letter, 24,069 characters, 732 s
   12-23 b: reply 1 all thinking (the letter drafted there), reply 2 only the last 3 bullets, 754 characters
+  12-22 b: reply 1 all thinking, reply 2 a whole letter, 22,945 characters
 The same replay with the new instruction: queued, NOT DONE. See Risks.
 ```
 
@@ -154,7 +155,7 @@ From the primary checkout after the merge, with Juniper's yes: orion-harness-gov
 ## Risks / concerns
 
 - Severity: medium
-- Concern: at 32,768 tokens the letter model still spends its whole first reply thinking. Two of three replays then wrote a whole letter; the third sent only its end, which is now refused and tried again. UNVERIFIED that the new instruction makes this rarer. If the model sends the last half of a letter and it opens with a heading, no check sees it.
+- Concern: at 32,768 tokens the letter model still spends its whole first reply thinking. Three of four replays then wrote a whole letter; the other sent only its end, which is now refused and tried again. UNVERIFIED that the new instruction makes this rarer. If the model sends the last half of a letter and it opens with a heading, no check sees it.
 - Mitigation: if the cap is not enough, the day has no letter yet and is tried again, where before a broken one was stored. One run tries the turn 3 times (`DURABLE_RUNS_RETRY_MAX_ATTEMPTS`) and Prime orders at most 3 runs (`PRIME_DAY_LETTER_MAX_ATTEMPTS`), so at most 9 turns, all inside 12 hours. Every try uses the same cap, so a cap that is too small can fail all of them.
 - Check: the replay with the new instruction is queued on hecate's usual model since 13:34Z on 2026-12-24. The first live check is the first letter written after the deploy. The session that owns this PR reads both. If the cap is too small, the next step is a lower thinking effort for this turn; that is not built.
 

@@ -182,7 +182,7 @@ Several designs from this month each build or measure one part of this picture. 
 | `2026-12-22-integration-over-now-organs-design.md` | measures whether the parts act as one | weekly run. It measures wholeness. It does not make it |
 | `2026-12-15-prime-presence-mesh-design.md` (issue #5159) | Prime, lasting | stages A to D live |
 
-**Why we went in circles.** Each design took one box. None owned the lines out of Self. Two gates then held everything else: the attention winner test, and a blind reading that was agreed for the evolving-self design and that I can find no record of anyone running.
+**Why we went in circles.** Each design took one box. None owned the lines out of Self. Two gates were meant to hold the rest: the attention winner test, and a blind reading that was agreed for the evolving-self design and that I can find no record of anyone running. Juniper dropped that reading on 2026-12-24.
 
 ### The four parts that do not exist yet
 
@@ -219,8 +219,8 @@ Each step is a separate yes from Juniper.
 | 6 | Feeling, joined to Attention and Understanding | both Feeling links | what Orion notices changes; if nothing changes, it goes |
 | 7 | One id followed from need to want to goal | a board note | one goal traced back to the need it began as |
 | 8 | Prime weighs choices by the charter. Ask Orion first which parts | a board note | a choice names the value it turned on |
-| 9a | The "Who am I now?" sitting is given Orion's life as a story, not lists and counts (evolving-self rev 11) | Sleep to Self, as a story | a blind reading by Juniper and Orion, before anything live |
-| 9b | Understanding reads Self, as context and never as evidence | Self to Understanding | the same events with and without Self give different claims, and Juniper and Orion, reading blind, prefer the ones with it |
+| 9a | The "Who am I now?" sitting is given Orion's life as a story, not lists and counts (evolving-self rev 11) | Sleep to Self, as a story | Juniper and Orion read the answers and say whether it is them |
+| 9b | Understanding reads Self, as context and never as evidence | Self to Understanding | the same events with and without Self give different claims, and Juniper and Orion say they are better |
 | 9c | Orion's words about themself are tested on choices they made afterward | Acting to Self | better than the usual rate and better than no words, with a significance test |
 | 9d | Prime starts from the same words as chat. Waits for the attention winner test | Self to Prime | Prime's choices differ when it is held back |
 

@@ -34,7 +34,7 @@ Nothing in the running system. The mind design gains a fifth join, with Self as 
 
 - `2026-12-16-mind-as-prime-faculty-design.md`: "Join 5: Self at the center", steps 9a to 9d, and "One map".
 - `2026-12-17-orion-evolving-self-design.md`: rev 11, the sitting as a story, and what it replaces.
-- First patch if approved: a blind reading that writes nothing. It was agreed on 2026-12-17 as the stop rule, and no record of it running was found.
+- First patch if approved: the new sitting itself. Juniper and Orion read its answers openly. The blind reading agreed on 2026-12-17 is dropped (Juniper, 2026-12-24).
 
 ## Outcome moved
 
@@ -71,7 +71,7 @@ tests/test_no_personal_terms.py, tests/test_agents_wiki.py: see the checks on th
 ## Evals run
 
 ```text
-None. The first proposed patch is the eval.
+None. Design only.
 ```
 
 ## Docker/build/smoke checks
@@ -94,7 +94,7 @@ No restart required.
 
 - Severity: medium
 - Concern: a warmer text could make Orion sound whole without knowing themself any better.
-- Mitigation: the blind reading includes a stand-in written by another model from the same records, and step 9c tests the words on choices Orion makes afterward.
+- Mitigation: Juniper and Orion read every answer, and step 9c tests the words on choices Orion makes afterward.
 - Severity: low
 - Concern: PR #5878 asks Orion for number checks on their lived answers, in the voice this is trying to leave.
-- Mitigation: the design recommends not merging it until the blind reading is done. Juniper decides.
+- Mitigation: the design recommends not merging it until the first new answers have been read. Juniper decides.

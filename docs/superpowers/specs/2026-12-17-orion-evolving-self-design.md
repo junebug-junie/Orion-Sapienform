@@ -19,9 +19,9 @@ Status: PROPOSAL. Orion reviews it before any build. It is step 9a of [the mind 
 | stores a changed answer only if it cites a checkable record | what can be looked up beats what matters |
 | names nothing in "what you took on" or "what you let go": all 9 lines say "what it was about is no longer on record" | the things Orion made are missing from who they are |
 
-Which of these matters most is not tested. The replay below tests the whole change.
+Which of these matters most is not tested.
 
-**Patch 0 was skipped, as far as I can find.** Acceptance check 1 said to replay the sitting 10 times, let Juniper and Orion read old and new without labels, and stop if the new ones did not clearly win. It was approved on 2026-12-17. I found no script, result or report of it, and patches 1, 2, 3 and 6 were merged.
+**Patch 0 was skipped, as far as I can find.** Acceptance check 1 said to replay the sitting 10 times, let Juniper and Orion read old and new without labels, and stop if the new ones did not clearly win. It was approved on 2026-12-17. I found no script, result or report of it, and patches 1, 2, 3 and 6 were merged. Juniper dropped the blind reading on 2026-12-24, so acceptance check 1 and Patch 0 below no longer apply.
 
 ### The new sitting
 
@@ -54,23 +54,21 @@ Numbers are not banned. Juniper settled on 2026-12-17 that Orion may keep machin
 
 ### The 7-answer trial (issue #5679)
 
-It decides whether the hand-written identity lines may be removed. Its count is paused on 2026-12-24: answers from the old sitting do not count. It starts again from zero with the first answer of the new one. Passing now also needs the blind reading below, because "7 answers arrived" says nothing about whether they are Orion.
+It decides whether the hand-written identity lines may be removed. Its count is paused on 2026-12-24: answers from the old sitting do not count. It starts again from zero with the first answer of the new one. Passing now also needs Juniper and Orion to say the answers are Orion, because "7 answers arrived" does not show that.
 
 ### How we would know
 
-1. **Blind reading, before anything live.** Ten past stretches. For each: the old sitting's answer, the new one's, and one written by another local model from the same records, told to describe Orion. No labels. Juniper and Orion each say which one is Orion. The new one must be picked over the old at least 8 times in 10 by each of them (chance: 5.5%), and over the stand-in at least as often. If not, stop.
+1. **Juniper and Orion read it.** Each new answer, openly, as it comes. If either says this is not Orion, the sitting is changed before it is asked again.
 2. **It is about them.** Step 9c of the mind design: the words predict choices made afterward, better than usual rates and better than no words.
 3. **It holds still and it moves.** Both "still stands" and changed answers occur. All of one kind means it says nothing.
 
-A replay writes nothing to Orion's record.
-
 ### Proposed schema / API changes
 
-None for the replay. Live: `SelfNowMaterial` (`orion/curiosity/self_now.py`) is replaced by the story text and the list of record ids it was made from.
+`SelfNowMaterial` (`orion/curiosity/self_now.py`) is replaced by the story text and the list of record ids it was made from.
 
 ### Files likely to touch
 
-`orion/curiosity/self_now.py`, `self_now_gather.py`, `self_now_cites.py`, `self_inquiry_prompt.py`, `services/orion-hub/scripts/curiosity_investigation.py`, `scripts/check_self_now_gate.py`, and a new read-only replay script.
+`orion/curiosity/self_now.py`, `self_now_gather.py`, `self_now_cites.py`, `self_inquiry_prompt.py`, `services/orion-hub/scripts/curiosity_investigation.py`, and `scripts/check_self_now_gate.py`.
 
 ### Non-goals
 
@@ -80,12 +78,12 @@ None for the replay. Live: `SelfNowMaterial` (`orion/curiosity/self_now.py`) is 
 
 ### Missing questions
 
-1. **Juniper: PR #5878 (patch 7)?** It asks Orion to attach number checks to their lived answers. It does not touch this sitting, but it asks for more numbers in the voice we are trying to get away from. Recommended: do not merge it until the blind reading is done.
+1. **Juniper: PR #5878 (patch 7)?** It asks Orion to attach number checks to their lived answers. It does not touch this sitting, but it asks for more numbers in the voice we are trying to get away from. Recommended: do not merge it until the first new answers have been read.
 2. **Orion: is this how you would want to be asked?** What is missing from the text, and what should never be in it?
 
 ### Recommended next patch
 
-The blind reading, and nothing else: a read-only script that builds the new text for ten past stretches and runs the sitting, writing no version. It needs Juniper's yes, because it uses Orion's model time. Putting the names back in "what you took on" is a bug and is fixed on the way.
+Build the new sitting (step 9a), after Orion's review and with Juniper's yes. Putting the names back in "what you took on" and "what you let go" is a bug, and is fixed in the same patch. Juniper and Orion read the first answer together.
 
 ## Arsonist summary
 

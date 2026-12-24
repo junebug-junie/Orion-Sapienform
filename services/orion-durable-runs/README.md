@@ -603,6 +603,39 @@ run), `app/dream_day_store.py` (reads + the one write), `orion/memory/dream_day.
   `dream_day_persist_wiring_broken`, the service starts, and a new `dream.day` run is refused at submit. A run
   already queued before the restart still runs and fails at its persist step.
 
+### How linked Orion's organs are: weekly clock + `integration.measure` (2026-12-23, issue #3296 patch 3)
+
+Once a week this service measures how much Orion's four organ groups (Prime, inquiry, imagining, seeing) help predict each
+other, once shared work, Juniper's turns and the GPU queue are taken out. Spec:
+`docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md`, "Rev 8". Contract:
+`orion/schemas/integration_measure.py`. No model, no GPU.
+
+- **When** (`app/integration_measure_clock.py`, looks every 900 s). A window ends each Monday 00:00 UTC and is 27 days long. From
+  `INTEGRATION_MEASURE_START_HOUR_UTC`=9 the clock asks cortex for `skills.integration.measure.v1` with that end, once: a run or a row
+  for the window means it does not ask again. Nothing before `INTEGRATION_MEASURE_FIRST_WINDOW_END`=2026-12-28 is measured. The window
+  that ends 2026-12-22 was scored offline and is refused everywhere. `GET /health` -> `integration_measure_tick`.
+- **Run** `integration-measure-<end day>` (`app/integration_measure_graph.py`): `measure -> store -> finish`. `measure` starts one separate
+  process group at the lowest CPU priority (`app/integration_measure_child.py`, nice 19) with `INTEGRATION_MEASURE_WORKERS`=2
+  workers, one thread each. It runs every control 100 times on simulated data, and scores the real rows only if all of them pass. Expect
+  about 1 CPU-hour. `INTEGRATION_MEASURE_TIME_LIMIT_SEC`=43200 ends it. It asks the GPU pool for no place, and it has its own place
+  among the drivers, so it never holds up a background run.
+- **When it breaks.** A failed try waits 10 minutes, then 1, 3 and 6 hours; five failures, or the time limit, become a `could_not_measure` row that says why. A
+  restart measures again from the start and still writes one row (`ON CONFLICT DO NOTHING`). If the row itself cannot be stored, the run
+  fails; that week is not asked for again, and `/health` and the log say so.
+- **A kind nobody has placed** (new since the parts were frozen) makes the week `could_not_measure` and names it. The fix is a dated
+  revision of the lists in `orion/substrate/integration_rung.py`, never a change here.
+- **Trace.** One `integration_measure` row and one `temporal_self_event` of that kind. It shows on Inner Sky. It stays out of the now, Prime's
+  catch-up, the explorers, the daily letter and the day dream's roundup while the attention test in `config/attention_win_test.json` is open. Nothing else reads the number (`tests/test_integration_measure_shadow.py`).
+- **By hand.** Ask cortex for the verb with `{"window_end": "YYYY-MM-DD"}`: a Monday after 2026-12-22, from 09:00 UTC that day
+  (rows still arrive after a window ends, and its run id is spent once). Without a date it takes the latest one. It returns the run id.
+- **A week with no row.** Look for `integration-measure-<end day>` in `durable_admission_runs`. `terminal` is `failed` or `cancelled`: that week
+  is gone. `/health` then says `integration_measure_tick.did` = `week_has_no_row` with the run's error (none for a cancelled run), and the
+  log says it once per start of the service. While the table itself cannot be read, `/health` says `tick_failed` with the database's error instead. If the row was
+  measured but would not store, the log also has `integration_measure_row_would_not_store`, and the row is still in the run's checkpoint. Asking the
+  verb again does not help: same window, same run id, spent. Null: still running. No run at all: it was never asked for (switched off, refused, not deployed or the table was missing). The clock
+  only ever asks for the latest Monday, so a week that stays blocked until the next Monday is not caught up.
+- **Off.** `INTEGRATION_MEASURE_ENABLED=false`, restart. New asks are then refused at submit; a run already in the store still finishes.
+
 ### Daily reminiscence: overnight tick + `reminiscence.episode` (2026-11-07, design Patch 2)
 
 Once a day Orion visits one week of their own past and writes five short hops about it (design

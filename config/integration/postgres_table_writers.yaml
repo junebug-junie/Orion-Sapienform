@@ -322,6 +322,7 @@ services:
     reads:
     - public.act_downstream_use
     - public.attention_salience_trace
+    - public.bus_traffic_rollup_5m
     - public.cabinet_ambient_spike
     - public.chat_history_log
     - public.chat_turn_path
@@ -536,6 +537,9 @@ services:
     - name: public.feeling_daily_rollup
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-durable-runs/app/feeling_store.py
+    - name: public.integration_measure
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/integration_measure_store.py
     - name: public.memory_page_fold_attempt
       privileges: [INSERT, SELECT]
       ref: orion/memory/pages/guard_sql.py

@@ -9,6 +9,8 @@
     blocked "<reason>"                    tell Prime this session is blocked
     scope "<new scope>"                   tell Prime this session changed scope
     log message --to <session> "<text>"   record a message you sent with SendMessage
+    find "<PR number or words>"            which live session owns that work now (no model call)
+    tell "<PR number or words>" "<text>"  type a line to that one session; "prime" is the Prime seat
     digest [--since N] [--mark-read]      print Prime's digest (Prime's own read moves its cursor)
     prime start                           start the one Prime seat
 
@@ -30,6 +32,7 @@ import hashlib
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -37,6 +40,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from orion.dev_universe.control import find as find_mod
 from orion.dev_universe.control import flags as flags_mod
 from orion.dev_universe.control import handoff as handoff_mod
 from orion.dev_universe.control import tangents as tangents_mod
@@ -155,6 +159,89 @@ def handoff_new(state: Path, session_id: str, cwd: str) -> Path:
     return path
 
 
+# The map server rebuilds when a session starts or ends, which can be an hour apart. Older than this, a new
+# map is asked for. A rebuild took 35 s in the middle and 77 s at most (288 of them, 2026-12-24).
+MAP_FRESH_SECONDS, MAP_WAIT_SECONDS = 120.0, 90.0
+# Claude Code folds a longer text into "[Pasted text #1]", and then nobody can see that all of it arrived.
+MAX_TELL_CHARS = 700
+
+
+def refresh_map(state: Path, *, sleep=time.sleep) -> bool:
+    """Have the map server rebuild an old map, through the poke file it watches, and wait for the new one.
+    False when the map stayed old: a newer owner may be missing from it."""
+    path = state / "snapshot.json"
+    try:
+        before = path.stat().st_mtime
+        if time.time() - before < MAP_FRESH_SECONDS:
+            return True
+        (state / "poke").touch()
+        for _ in range(int(MAP_WAIT_SECONDS)):
+            sleep(1)
+            if path.stat().st_mtime != before:
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def find_session(client: Client, state: Path, query: str, own: str | None = None) -> dict[str, Any]:
+    # An exact address means that session, whatever the map says, so it does not wait for a new map.
+    known = client.call("GET", "/sessions").get("sessions") or []
+    fresh = any(query.strip() in (s["session_id"], s.get("tmux")) for s in known) or refresh_map(state)
+    titles: dict[int, str] = {}
+    try:
+        for b in json.loads((state / "snapshot.json").read_text()).get("bodies") or []:
+            if b.get("kind") == "pr" and isinstance(b.get("number"), int):
+                titles[b["number"]] = b.get("title") or ""
+    except (OSError, ValueError, AttributeError):
+        pass  # PR titles only help a search by words
+    view = client.call("GET", "/sessions")
+    if view.get("live_status") != "ok":
+        raise CliError("the list of running sessions is unavailable right now, so nobody can be found safely")
+    sessions = view.get("sessions") or []
+    seat = client.call("GET", "/prime")  # Prime is told by name only; its pane counts, because /clear renames it
+    skip = {s["session_id"] for s in sessions if seat.get("running") and s.get("tmux") == seat.get("tmux")}
+    got = find_mod.find(sessions, query, titles, frozenset(skip | {seat.get("session_id") or ""}), own)
+    if got["by_pr"] and not got["unsure"] and view.get("map_links_ok") is not True:  # a control plane with old code sends no answer
+        got["unsure"] = ("who touched a PR last cannot be trusted: Claude Code may write PR links in a new way, or the "
+                         "map or control plane runs old code (orion/dev_universe/systemd/install.sh --check)")
+    if not fresh and not got["unsure"]:
+        got["unsure"] = (f"the map was built at {view.get('map_built_at') or 'an unknown time'} and no new one came, "
+                         "so a newer owner may be missing (is orion-dev-universe running?)")
+    return got
+
+
+def _shown(sessions: list[dict[str, Any]]) -> str:
+    more = len(sessions) - find_mod.MAX_SHOWN
+    return "\n".join([find_mod.render(s) for s in sessions[:find_mod.MAX_SHOWN]]
+                     + ([f"... and {more} more; use more words"] if more > 0 else []))
+
+
+def _ended(sessions: list[dict[str, Any]]) -> str:
+    return ("Ended; to reopen one, run claude --resume <id> in its folder:\n"
+            + "\n".join(f"{s['session_id']} | {s.get('cwd')}" for s in sessions[:find_mod.MAX_SHOWN]))
+
+
+def pick_one(client: Client, state: Path, query: str, own: str | None = None) -> tuple[str, str]:
+    """(session id, name to show) of the one session to tell. Anything but one is an error that lists them."""
+    if query.strip().lower() == "prime":
+        seat = client.call("GET", "/prime")
+        if not seat.get("running") or not seat.get("session_id"):
+            raise CliError("the Prime seat is not running")
+        return seat["session_id"], str(seat.get("tmux"))
+    got = find_session(client, state, query, own)
+    live, exact = got["live"], query.strip() in {x for s in got["live"] for x in (s["session_id"], s.get("tmux"))}
+    if len(live) == 1 and (exact or not got["unsure"]):
+        return live[0]["session_id"], f"{live[0].get('tmux')} ({live[0].get('workstream') or live[0].get('title')})"
+    lines = [f"nothing sent: {got['unsure']}." if got["unsure"] else f"nothing sent: {len(live)} live sessions match "
+             f"{query!r}." if live else f"nothing sent: no live session matches {query!r}."]
+    if live:
+        lines += ["To send anyway, repeat with the first name on the right line:", _shown(live)]
+    if got["ended"]:
+        lines.append(_ended(got["ended"]))
+    raise CliError("\n".join(lines))
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="universe", description="Claude universe control plane CLI")
     ap.add_argument("--session", help="your Claude session id (default: CLAUDE_CODE_SESSION_ID)")
@@ -178,6 +265,10 @@ def build_parser() -> argparse.ArgumentParser:
     lm = sub.add_parser("log").add_subparsers(dest="sub", required=True).add_parser("message")
     lm.add_argument("--to", required=True)
     lm.add_argument("text")
+    sub.add_parser("find").add_argument("who", nargs="+")
+    tl = sub.add_parser("tell")
+    tl.add_argument("who")
+    tl.add_argument("text")
     d = sub.add_parser("digest")
     d.add_argument("--since", type=int)
     d.add_argument("--mark-read", action="store_true", help="move Prime's cursor even when you are not Prime")
@@ -264,6 +355,20 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
             _post(client, "/events", actor, "coordinate", kind="message_sent", to_session=args.to, text=args.text,
                   session_id=sid)
             print("logged: message", file=out)
+        elif args.cmd == "find":
+            got = find_session(client, state, " ".join(args.who), sid)
+            print("\n".join(x for x in (f"Unsure: {got['unsure']}." if got["unsure"] else "", _shown(got["live"]),
+                                        _ended(got["ended"]) if got["ended"] else "") if x) or "no session matches",
+                  file=out)
+        elif args.cmd == "tell":
+            if len(args.text) > MAX_TELL_CHARS:
+                raise CliError(f"nothing sent: the text has {len(args.text)} characters and the limit is "
+                               f"{MAX_TELL_CHARS}. Put the rest in a file and name the file.")
+            to, name = pick_one(client, state, args.who, sid)
+            r = _post(client, f"/sessions/{urllib.parse.quote(to)}/message", actor, "coordinate", text=args.text)
+            print(f"already typed into {name} in the last ten minutes; not repeated" if r.get("repeat") else
+                  f"typed into {name}. Delivered does not mean read." if r.get("delivered") else
+                  f"UNCLEAR for {name}: {r.get('note')}. Look at that window before you send it again.", file=out)
         elif args.cmd == "digest":
             q = f"?since={args.since}" if args.since is not None else ""
             d = client.call("GET", "/digest" + q)

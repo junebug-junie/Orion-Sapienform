@@ -13,6 +13,13 @@ on:
       - "services/orion-cortex-exec/tests/test_exec_concurrent_handlers.py"
       - "services/orion-cortex-exec/tests/test_pre_turn_appraisal_concurrency.py"
       - "orion/core/bus/bus_service_chassis.py"
+      - "services/orion-cortex-exec/tests/test_integration_measure_kickoff.py"   # skills.integration.measure.v1 (issue #3296)
+      - "services/orion-cortex-exec/app/verb_adapters.py"
+      - "services/orion-cortex-exec/app/durable_kickoff.py"
+      - "services/orion-cortex-exec/app/actions_skill_registry.py"
+      - "orion/cognition/skill_markers.py"
+      - "orion/cognition/skills_manifest.py"
+      - "orion/schemas/integration_measure.py"
       - ".github/workflows/cortex-exec-concurrency-tests.yml"
   push:
     branches: [main]
@@ -22,6 +29,13 @@ on:
       - "services/orion-cortex-exec/tests/test_exec_concurrent_handlers.py"
       - "services/orion-cortex-exec/tests/test_pre_turn_appraisal_concurrency.py"
       - "orion/core/bus/bus_service_chassis.py"
+      - "services/orion-cortex-exec/tests/test_integration_measure_kickoff.py"   # skills.integration.measure.v1 (issue #3296)
+      - "services/orion-cortex-exec/app/verb_adapters.py"
+      - "services/orion-cortex-exec/app/durable_kickoff.py"
+      - "services/orion-cortex-exec/app/actions_skill_registry.py"
+      - "orion/cognition/skill_markers.py"
+      - "orion/cognition/skills_manifest.py"
+      - "orion/schemas/integration_measure.py"
       - ".github/workflows/cortex-exec-concurrency-tests.yml"
 
 permissions:
@@ -45,3 +59,6 @@ jobs:
       - name: cortex-exec bus workers handle messages concurrently
         working-directory: services/orion-cortex-exec
         run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_exec_concurrent_handlers.py tests/test_pre_turn_appraisal_concurrency.py
+      - name: The integration measure verb registers one run and never claims more
+        working-directory: services/orion-cortex-exec
+        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_integration_measure_kickoff.py

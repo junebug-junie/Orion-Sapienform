@@ -231,6 +231,11 @@ TemporalSourceKind = Literal[
     # Kept out of GET /temporal-self/now and Prime catch-up during Patch 1 shadow until Patch 2 (after attention
     # winner test 2026-12-c and issue #5625). No quadrant region words on any contract.
     "feeling_transition",
+    # The weekly integration measure (issue #3296, patch 3; docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md):
+    # one row of integration_measure per 27-day window, could_not_measure included. Experience only (no arc folds it), no
+    # magnitude: salience NULL. Kept out of GET /temporal-self/now, Prime catch-up and the explorers while attention winner
+    # test (config/attention_win_test.json) is open.
+    "integration_measure",
 ]
 
 ArcKind = Literal[

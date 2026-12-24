@@ -343,6 +343,7 @@ def bare_runtime(holds, store=None):
     rt._urgent_drivers = set()
     rt._interactive_drivers = set()
     rt._system_drivers = set()
+    rt._measure_drivers = set()
     return rt
 
 

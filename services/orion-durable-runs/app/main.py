@@ -64,6 +64,8 @@ reminiscence: Any = None    # app.reminiscence_poll.ReminiscenceTicker while REM
 _reminiscence_task: asyncio.Task | None = None
 dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_ENABLED (day dream Patch 2)
 _dream_day_task: asyncio.Task | None = None
+integration_clock: Any = None   # app.integration_measure_clock.IntegrationMeasureClock while INTEGRATION_MEASURE_ENABLED
+_integration_clock_task: asyncio.Task | None = None
 understanding: Any = None   # app.understanding_shadow.UnderstandingShadow while UNDERSTANDING_SHADOW_ENABLED (issue #5159)
 experience_graph: Any = None  # app.experience_graph.ExperienceGraphLoop while the service is enabled
 _experience_graph_task: asyncio.Task | None = None
@@ -874,6 +876,7 @@ def _build_personality():
 async def lifespan(app: FastAPI):
     global runner, rpc_bus, hunter, heartbeat, _sweep_task, admission, _admission_task, _reconcile_task
     global field_notes, _field_notes_task, reminiscence, _reminiscence_task, dream_day, _dream_day_task, understanding
+    global integration_clock, _integration_clock_task
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
     global attention_wins, _attention_wins_task
     global relief_loop, _relief_task
@@ -1097,6 +1100,15 @@ async def lifespan(app: FastAPI):
 
                 dream_day = DreamDayTicker(settings=_settings, pool=admission.pool, submit=admission.submit)
                 _dream_day_task = asyncio.create_task(dream_day.run_forever(_stop))
+            if _settings.integration_measure_enabled:
+                # The weekly integration measure (issue #3296): asked for through cortex, run here.
+                from app.integration_measure_clock import IntegrationMeasureClock
+
+                integration_clock = IntegrationMeasureClock(
+                    settings=_settings, pool=admission.pool,
+                    ask=lambda payload: runner._cortex_orch_rpc(payload, timeout_sec=60.0, label="integration_measure",
+                                                                reply_name="integration-measure"))
+                _integration_clock_task = asyncio.create_task(integration_clock.run_forever(_stop))
             if _settings.understanding_shadow_enabled:
                 from app.understanding_shadow import UnderstandingShadow, hub_notifier
 
@@ -1283,6 +1295,8 @@ async def lifespan(app: FastAPI):
             _reminiscence_task.cancel()
         if _dream_day_task is not None:
             _dream_day_task.cancel()
+        if _integration_clock_task is not None:
+            _integration_clock_task.cancel()
         if understanding is not None:
             await understanding.close()
             understanding = None
@@ -1392,6 +1406,8 @@ async def health() -> dict[str, Any]:
         "reminiscence_tick": reminiscence.health() if reminiscence is not None else None,
         # The day dream Patch 2: the last night tick's decision (day, run submitted or why not).
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
+        # The weekly integration measure: the last tick's decision (window asked for, already asked, or waiting).
+        "integration_measure_tick": integration_clock.health() if integration_clock is not None else None,
         # Understanding Step 1a (shadow): are its three loops alive. The figures are at GET /understanding/health.
         "understanding": understanding.loops() if understanding is not None else None,
         # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).

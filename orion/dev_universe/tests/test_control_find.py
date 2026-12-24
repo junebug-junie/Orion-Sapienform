@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+from datetime import datetime, timezone
 
 import pytest
 
@@ -58,28 +59,59 @@ def test_words_match_names_and_pr_titles():
     assert _ids(find(CHAIN, "camera letter")) == ([], [])
 
 
-def test_a_session_that_ended_or_has_no_pane_is_never_picked():
-    helper = {**_s("h", "busy", {5834: T + H}), "tmux": None}
+def test_a_helper_run_owns_nothing_and_an_ended_successor_gives_the_pr_back():
+    helper = {**_s("h", "busy", {5834: T + H}), "tmux": None, "helper": True}
     assert _ids(find([_s("p", "idle", {5834: T}), helper], "5834")) == (["p"], [])
-    assert _ids(find([_s("a", "ended", {5720: T})], "5720")) == ([], ["a"])
     assert _ids(find([_s("a", "idle", {5769: T}), _s("b", "ended", {}, "a", T)], "5769")) == (["a"], [])
+
+
+@pytest.mark.parametrize("last,own,why", [
+    (_s("new", "ended", {5834: T + 90 * H}), None, "has ended"),
+    ({**_s("new", "busy", {5834: T + 90 * H}), "tmux": None}, None, "not in a cc-"),
+    (_s("new", "busy", {5834: T + 90 * H}), "new", "you touched")])
+def test_an_older_session_is_only_shown_when_the_last_one_to_touch_the_pr_cannot_be_told(last, own, why):
+    got = find([_s("old", "idle", {5834: T}), last], "5834", own=own)
+    assert [s["session_id"] for s in got["live"]] == ["old"] and why in got["unsure"]
+
+
+def test_a_word_or_a_second_pr_never_brings_back_an_older_owner():
+    s = [_s("old", "idle", {5769: T, 5770: T}, ws="letter"), _s("owner", "idle", {5769: T + 30 * H}, ws="chore")]
+    assert _ids(find(s, "5769 chore")) == (["owner"], []) and find(s, "5769 chore")["unsure"] is None
+    got = find(s, "PR 5769 letter")
+    assert [x["session_id"] for x in got["live"]] == ["owner"] and "words do not fit" in got["unsure"]
+    assert "no single session" in find(s, "5769 5770")["unsure"]
+
+
+@pytest.mark.parametrize("worked,want", [(T + 20 * H, ["c"]), (T + 3 * H, ["b", "c"]), (None, ["b", "c"])])
+def test_one_late_reply_does_not_take_the_work_back_from_the_successor(worked, want):
+    s = [_s("a", "ended", {5769: T}), _s("b", "idle", {}, "a", T + 60, worked=T + 5 * H),
+         _s("c", "idle", {}, "b", T + 2 * H, worked=worked)]
+    assert _ids(find(s, "5769"))[0] == want
+
+
+def test_a_successor_that_just_started_is_not_doubted():
+    s = [_s("b", "idle", {5769: T}, worked=T + 5 * H), _s("c", "idle", {}, "b", T + 5 * H, worked=None)]
+    assert _ids(find(s, "5769"))[0] == ["c"]
 
 
 def test_exact_addresses_short_pr_numbers_and_the_caller():
     assert _ids(find(CHAIN, "cc-b")) == (["b"], [])
     assert _ids(find(CHAIN, "  ")) == ([], []) and _ids(find(CHAIN, "576")) == ([], [])
+    assert _ids(find([_s("a", "ended", {5720: T})], "5720")) == ([], ["a"])
     assert _ids(find([_s("m57", ws="m57")], "PR 57")) == ([], [])
-    assert _ids(find(CHAIN, "camera", skip=frozenset({"x"}))) == ([], [])
+    assert _ids(find(CHAIN, "camera", skip=frozenset({"x"}))) == ([], []) == _ids(find(CHAIN, "camera", own="x"))
 
 
 class FakeClient:
-    def __init__(self, sessions, live_status="ok", prime=None):
-        self.view, self.prime, self.posts = {"live_status": live_status, "sessions": sessions}, prime or {}, []
+    def __init__(self, sessions, live_status="ok", prime=None, built=None, answer=None):
+        built = built or datetime.now(timezone.utc).isoformat()
+        self.view = {"live_status": live_status, "sessions": sessions, "map_built_at": built}
+        self.prime, self.posts, self.answer = prime or {}, [], answer or {"delivered": True}
 
     def call(self, method, path, body=None):
         if method == "POST":
             self.posts.append((path, body))
-            return {"delivered": True}
+            return self.answer
         return self.prime if path == "/prime" else self.view
 
 
@@ -101,7 +133,7 @@ def test_tell_types_to_exactly_one_session(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("sessions,status,why", [
     ([_s("b", touched={5732: T}), _s("c", touched={5732: T})], "ok", "2 live sessions match"),
-    ([_s("b", "ended", {5732: T})], "ok", "has ended"), ([], "ok", "no session matches"),
+    ([_s("b", "ended", {5732: T})], "ok", "has ended"), ([], "ok", "no live session matches"),
     ([_s("b", "ended", {5732: T})], "unavailable", "unavailable")])
 def test_tell_sends_nothing_unless_there_is_one(tmp_path, monkeypatch, capsys, sessions, status, why):
     c = FakeClient(sessions, status)
@@ -114,8 +146,19 @@ def test_a_session_can_answer_prime(tmp_path, monkeypatch):
     assert _tell(tmp_path, monkeypatch, c, "prime")[0] == 0 and c.posts[0][0] == "/sessions/p1/message"
 
 
-def test_a_retry_repeats_and_never_doubles(monkeypatch):
-    monkeypatch.setattr(cli.time, "time", lambda: T)
-    a, b = (cli.tell_command_id("prime", "c", "merged") for _ in range(2))
-    assert a == b != cli.tell_command_id("prime", "x", "merged")
-    assert len(f"[from session:{'0' * 36}, command {a}]") <= 78
+def test_an_old_map_is_not_trusted_but_an_exact_name_is(tmp_path, monkeypatch, capsys):
+    c = FakeClient(CHAIN, built="2026-12-01T00:00:00+00:00")
+    assert _tell(tmp_path, monkeypatch, c, "5769")[0] == 1 and "minutes old" in capsys.readouterr().err and c.posts == []
+    assert _tell(tmp_path, monkeypatch, c, "cc-c")[0] == 0 and len(c.posts) == 1
+
+
+def test_the_prime_seat_is_never_found_by_words_even_after_clear_gave_it_a_new_id(tmp_path, monkeypatch):
+    c = FakeClient([_s("new-id", ws="letter"), _s("w", ws="letter")],
+                   prime={"running": True, "session_id": "old-id", "tmux": "cc-new-id"})
+    assert _tell(tmp_path, monkeypatch, c, "letter")[0] == 0 and c.posts[0][0] == "/sessions/w/message"
+
+
+@pytest.mark.parametrize("answer,want", [({"delivered": True, "repeat": True}, "not repeated"),
+                                         ({"delivered": None, "note": "it may have been sent"}, "UNCLEAR")])
+def test_tell_says_when_it_did_not_plainly_send(tmp_path, monkeypatch, answer, want):
+    assert want in _tell(tmp_path, monkeypatch, FakeClient(CHAIN, answer=answer), "5769")[1]

@@ -108,7 +108,7 @@ class SessionRecord:
     worktree_roots: dict[str, str] = field(default_factory=dict)
     files: list[str] = field(default_factory=list)
     prs: list[int] = field(default_factory=list)
-    # PR number (as text, for JSON) -> when this session last linked it, compaction's rewrites left out.
+    # PR number (as text, for JSON) -> when this session last linked it, Claude Code's own rewrites left out.
     pr_touched: dict[str, str] = field(default_factory=dict)
     # The last assistant message. last_at also moves on idle compaction, about 55 minutes after real work.
     last_work_at: str | None = None
@@ -225,6 +225,11 @@ class WorkEvidence:
                 rec.worktree_roots[rec.workstream] = wt[2]
 
 
+# Claude Code writes a session's current PR link again with its other facts, at almost every turn and at
+# compaction. That copy comes right after one of these rows. A link anywhere else is a real touch.
+_LINK_REWRITE_AFTER = frozenset({"atis-latch", "derived-from"})
+
+
 def parse_session_file(path: Path) -> SessionRecord:
     """One pass over one transcript. Never raises on content; counts bad lines."""
     rec = SessionRecord(id=path.stem, transcript_path=str(path))
@@ -235,8 +240,7 @@ def parse_session_file(path: Path) -> SessionRecord:
     pending_issue_evals: set[str] = set()
 
     prs: dict[int, None] = {}
-    pr_links: list[tuple[int, str]] = []
-    compacted_at: set[str] = set()  # to the second
+    kind = ""
     issues: dict[int, None] = {}
     with path.open("r", encoding="utf-8", errors="replace") as fh:
         for line in fh:
@@ -245,6 +249,7 @@ def parse_session_file(path: Path) -> SessionRecord:
                 continue
             # The two big blob records carry no facts this snapshot uses.
             if line.startswith('{"type":"api-request') or line.startswith('{"type": "api-request'):
+                kind = "api-request"
                 continue
             try:
                 obj = json.loads(line)
@@ -254,7 +259,7 @@ def parse_session_file(path: Path) -> SessionRecord:
             if not isinstance(obj, dict):
                 rec.bad_lines += 1
                 continue
-            kind = obj.get("type")
+            before, kind = kind, obj.get("type")
             ts = obj.get("timestamp")
             if isinstance(ts, str):
                 rec.first_at = ts if rec.first_at is None or ts < rec.first_at else rec.first_at
@@ -274,12 +279,11 @@ def parse_session_file(path: Path) -> SessionRecord:
                     continue
                 try:
                     prs[int(obj.get("prNumber"))] = None
-                    if isinstance(ts, str):
-                        pr_links.append((int(obj["prNumber"]), ts))
+                    if isinstance(ts, str) and before not in _LINK_REWRITE_AFTER:
+                        n = str(int(obj["prNumber"]))
+                        rec.pr_touched[n] = max(rec.pr_touched.get(n, ""), ts)
                 except (TypeError, ValueError):
                     pass
-            elif kind == "system" and obj.get("subtype") == "compact_boundary" and isinstance(ts, str):
-                compacted_at.add(ts[:19])
             elif kind == "custom-title":
                 if isinstance(obj.get("customTitle"), str) and obj["customTitle"].strip():
                     rec.custom_title = _clip(obj["customTitle"], 120)
@@ -361,9 +365,6 @@ def parse_session_file(path: Path) -> SessionRecord:
                         pending_issue_calls.add(item["id"])
                     work.mention(text)
     rec.prs = sorted(prs)
-    for n, at in pr_links:
-        if at[:19] not in compacted_at:  # compaction writes the session's current PR again
-            rec.pr_touched[str(n)] = max(rec.pr_touched.get(str(n), ""), at)
     rec.issues_filed = sorted(issues)
     work.finish(rec)
     return rec

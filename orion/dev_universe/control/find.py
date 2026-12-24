@@ -2,8 +2,8 @@
 
 Most sessions that linked a PR have handed off or ended, and some hand off and then keep working for a
 day. So the owner is the session that touched the PR last. The work moved on to its successor only when
-the handoff came after that touch. Two sessions that both touched it lately are both named, and the
-sender asks.
+the handoff came after that touch. Two sessions that both touched it lately are both named. When the last
+one to touch it cannot be told, the older ones are only shown, with the reason, and the sender asks.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ _PR_RE = re.compile(r"(?:\b(?:pr|pull request)\s*#?|#)\s*(\d+)", re.I)
 Session = dict[str, Any]
 
 
-def _ts(value: Any) -> float:
+def ts(value: Any) -> float:
     """Seconds since 1970 from a number or an ISO string; 0 when unknown."""
     if isinstance(value, (int, float)):
         return float(value)
@@ -39,7 +39,7 @@ class _Map:
         self.next: dict[str, list[tuple[float, str]]] = defaultdict(list)
         for s in sessions:
             if s.get("handoff_from"):
-                self.next[s["handoff_from"]].append((_ts(s.get("handoff_at")), s["session_id"]))
+                self.next[s["handoff_from"]].append((ts(s.get("handoff_at")), s["session_id"]))
 
     def live(self, sid: str) -> bool:
         s = self.by_id[sid]
@@ -52,76 +52,100 @@ class _Map:
     def worked_on(self, sid: str) -> bool:
         """It kept working after its last handoff, past the closing message."""
         last = max((at for at, _ in self.next.get(sid, [])), default=0.0)
-        return _ts(self.by_id[sid].get("last_work_at")) > last + WRAP_UP_SECONDS
+        return ts(self.by_id[sid].get("last_work_at")) > last + WRAP_UP_SECONDS
 
-    def forward(self, sid: str, seen: frozenset[str] = frozenset()) -> str | None:
-        """The live session that carries on from here: itself, or the newest successor that leads to one."""
+    def forward(self, sid: str, seen: frozenset[str] = frozenset()) -> set[str]:
+        """The live sessions that carry on from here: the end of the handoff chain, and also a session on
+        the way that worked after its handoff and later than the end of the chain did."""
         if sid in seen:
-            return None
-        if self.live(sid) and (not self.next.get(sid) or self.worked_on(sid)):
-            return sid
-        for x in self.after(sid, 0.0):
-            got = self.forward(x, seen | {sid})
-            if got:
-                return got
-        return sid if self.live(sid) else None
+            return set()
+        heirs = self.heirs(sid, 0.0, seen)
+        if not self.live(sid):
+            return heirs
+        if not heirs:
+            return {sid}
+        # A successor that has just started has done no work the map knows; its handoff counts.
+        worked = {x: max(ts(self.by_id[x].get("last_work_at")), ts(self.by_id[x].get("handoff_at")))
+                  for x in heirs | {sid}}
+        return heirs | {sid} if self.worked_on(sid) and worked[sid] > max(worked[x] for x in heirs) else heirs
+
+    def heirs(self, sid: str, since: float, seen: frozenset[str] = frozenset()) -> set[str]:
+        """Where its newest successor since then leads, or the next newest when that one leads nowhere."""
+        return next((got for x in self.after(sid, since) if (got := self.forward(x, seen | {sid}))), set())
 
 
-def _owners(m: _Map, pr: int, linked: list[str]) -> set[str]:
+def _owners(m: _Map, pr: int, own: str | None) -> tuple[set[str], str | None]:
+    """(live sessions that may own the PR, why not to send to them without asking)."""
     def touched(sid: str) -> float:
-        return _ts((m.by_id[sid].get("pr_touched") or {}).get(str(pr)))
+        return ts((m.by_id[sid].get("pr_touched") or {}).get(str(pr)))
 
-    def carried(sid: str) -> str | None:
-        for x in m.after(sid, touched(sid)):
-            got = m.forward(x, frozenset({sid}))
-            if got:
-                return got
-        return sid if m.live(sid) else None
-
-    if not any(touched(x) for x in linked):  # a snapshot without touch times: name everyone, and ask
-        return {got for got in map(carried, linked) if got}
-    newest: float | None = None
-    out: set[str] = set()
-    for sid in sorted(linked, key=touched, reverse=True):
+    # Helpers (review keep-up runs, background jobs) touch many PRs and own none.
+    linked = [x for x, s in m.by_id.items() if pr in (s.get("prs") or []) and not s.get("helper")]
+    carried = {x: m.heirs(x, touched(x)) or ({x} if m.live(x) else set()) for x in linked}
+    if not any(map(touched, linked)):
+        out = set().union(*carried.values())
+        return out, "the map does not know who touched it last" if len(linked) > 1 else None
+    linked.sort(key=touched, reverse=True)
+    last, out = linked[0], set()
+    why = None
+    if not carried[last]:
+        s = m.by_id[last]
+        why = (f"the session that touched PR #{pr} last ({last}) "
+               + ("has ended" if s.get("state") == "ended" else "is not in a cc-* tmux pane"))
+    elif own in carried[last]:
+        why = f"you touched PR #{pr} last"
+    newest = None
+    for sid in linked:
         if newest is not None and touched(sid) < newest - RIVAL_SECONDS:
             break
-        got = carried(sid)
-        if got:
+        if carried[sid] - {own}:
             newest = touched(sid) if newest is None else newest
-            out.add(got)
-    return out
+            out |= carried[sid] - {own}
+    return out, why
 
 
 def find(sessions: list[Session], query: str, pr_titles: dict[int, str] | None = None,
-         skip: frozenset[str] = frozenset()) -> dict[str, list[Session]]:
-    """{"live": sessions to tell, "ended": matches when nobody live carries them on}. Input order."""
+         skip: frozenset[str] = frozenset(), own: str | None = None) -> dict[str, Any]:
+    """{"live": sessions to tell, "ended": matches when nobody live carries them on, "unsure": why the live
+    ones may be the wrong ones, or None}. Input order. `own` is the caller, who is never named."""
     sessions = [s for s in sessions if s["session_id"] not in skip]
     q = query.strip()
     exact = [s for s in sessions if q and q in (s["session_id"], s.get("tmux"))]
     if exact:  # an exact address means that session, not its successor
         return {"live": [s for s in exact if s.get("state") != "ended"],
-                "ended": [s for s in exact if s.get("state") == "ended"]}
-    prs = {int(n) for n in _PR_RE.findall(q)}
-    words = _PR_RE.sub(" ", q).lower().split()
-    prs |= {int(w) for w in words if w.isdigit() and len(w) >= 3}
-    words = [w for w in words if not (w.isdigit() and len(w) >= 3)]
-    if not prs and not words:
-        return {"live": [], "ended": []}
+                "ended": [s for s in exact if s.get("state") == "ended"], "unsure": None}
+    prs = sorted({int(n) for n in _PR_RE.findall(q)}
+                 | {int(w) for w in _PR_RE.sub(" ", q).split() if w.isdigit() and len(w) >= 3})
+    words = [w for w in _PR_RE.sub(" ", q).lower().split() if not (w.isdigit() and len(w) >= 3)]
 
-    def hit(s: Session) -> bool:
-        has = [p for p in s.get("prs") or [] if isinstance(p, int)]
-        hay = " ".join(str(x) for x in (s.get("title"), s.get("workstream"), s.get("cwd"), s.get("tmux"),
-                                        *((pr_titles or {}).get(p) for p in has)) if x).lower()
-        return prs <= set(has) and all(w in hay for w in words)
+    def has_words(sid: str) -> bool:
+        s = m.by_id[sid]
+        titles = [(pr_titles or {}).get(p) for p in {*(s.get("prs") or []), *prs}]
+        hay = " ".join(str(x) for x in (s.get("title"), s.get("workstream"), s.get("cwd"), s.get("tmux"), *titles)
+                       if x).lower()
+        return all(w in hay for w in words)
 
     m = _Map(sessions)
-    hits = [s["session_id"] for s in sessions if hit(s)]
+    why = None
     if prs:
-        found = set.intersection(*(_owners(m, p, hits) for p in prs)) if hits else set()
+        # The owner comes first and the words only narrow it down: a word must never bring back an older owner.
+        hits = [x for x, s in m.by_id.items() if set(prs) & set(s.get("prs") or [])]
+        each = [_owners(m, p, own) for p in prs]
+        why = next((w for _, w in each if w), None)
+        found = set.intersection(*(o for o, _ in each))
+        if not found and len(prs) > 1 and any(o for o, _ in each):
+            found = set().union(*(o for o, _ in each))
+            why = why or "no single session owns all of those PRs"
+        named = {x for x in found if has_words(x)}
+        if found and not named:
+            why = why or "the words do not fit the session that owns the PR"
+        found = named or found
     else:
-        found = {got for got in map(m.forward, hits) if got}
+        hits = [x for x in m.by_id if words and has_words(x)]
+        found = set().union(*map(m.forward, hits)) - {own}
     return {"live": [s for s in sessions if s["session_id"] in found],
-            "ended": [] if found else [m.by_id[x] for x in hits if not m.live(x)]}
+            "ended": [m.by_id[x] for x in hits if not m.live(x) and x != own] if not found or why else [],
+            "unsure": why}
 
 
 def render(s: Session) -> str:

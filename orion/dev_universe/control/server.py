@@ -33,7 +33,6 @@ import subprocess
 import threading
 import time
 import uuid
-from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
@@ -65,6 +64,8 @@ UNBOUND_SECONDS = 60.0
 # Spawns logged up to this long before the control plane started are still checked once.
 UNBOUND_LOOKBACK_SECONDS = 600.0
 MAX_MESSAGE_CHARS = 4000
+# The same words from the same sender to the same session within this time are sent once.
+REPEAT_SECONDS = 600.0
 # States in which typed text goes to the input box. "waiting" means a dialog is open.
 TYPE_OK = frozenset({"idle", "busy", "shell"})
 # Flags that never wake Prime. A parked tangent waits in the digest: it was 421 of the first 487 flags, and
@@ -250,35 +251,64 @@ class NotDelivered(RuntimeError):
     """The text was not sent, and the reason is one a person can act on."""
 
 
-# How Claude Code draws its input box: this mark, then the text. Its own suggestions are dim. In shell mode
-# the mark is "!", so a box in shell mode reads as not there, and nothing is typed into a shell.
+class Unclear(RuntimeError):
+    """The text may have been sent. Repeating it could send it twice."""
+
+
+# How Claude Code draws its input box: a border line, this mark, the text (over several rows), a border line.
+# Its own suggestions are dim. In shell mode the mark is "!", and a dialog has no such box, so both read as
+# "no box" and nothing is typed. A long text scrolls: the first rows leave, and the top border says "↑ 4 more".
 BOX_MARK = "\N{HEAVY RIGHT-POINTING ANGLE QUOTATION MARK ORNAMENT}\N{NO-BREAK SPACE}"
+BORDER = "\N{BOX DRAWINGS LIGHT HORIZONTAL}" * 3
+SCROLLED = "\N{UPWARDS ARROW}"
 _DIM_RE = re.compile(r"\x1b\[2m.*?(?:\x1b\[(?:0|22)?m|$)")
 _SGR_RE = re.compile(r"\x1b\[[0-9;:]*m")
-VERIFY_TRIES, VERIFY_WAIT, ENTER_WAIT = 20, 0.1, 0.5
-# Compared on the box's first row, so it must fit there in an 80-column pane.
-HEAD_CHECKED = 70
+_PASTED_RE = re.compile(r"\[Pastedtext#\d+(?:\+\d+lines)?\]$")
+VERIFY_TRIES, VERIFY_WAIT, REDRAW_WAIT = 20, 0.1, 0.5
 
 
-def box_text(screen: str) -> str | None:
-    """The first row of the input box without its dim suggestion, or None when no box is on screen."""
-    for row in reversed(screen.splitlines()):
-        if BOX_MARK in _SGR_RE.sub("", row):
-            return _SGR_RE.sub("", _DIM_RE.sub("", row)).partition(BOX_MARK)[2].strip()
+def _bare(text: str) -> str:
+    """Without white space: the box wraps by whole words, so its spaces and line ends prove nothing."""
+    return "".join(text.split())
+
+
+def box_text(screen: str) -> tuple[str, bool] | None:
+    """(the text in the input box without white space, whether its first rows are scrolled away), or None
+    when no input box is on screen."""
+    rows = [_SGR_RE.sub("", _DIM_RE.sub("", r)) for r in screen.splitlines()]
+    edges = [i for i, r in enumerate(rows) if r.lstrip().startswith(BORDER)]
+    for top, end in reversed(list(zip(edges, edges[1:]))):
+        body = rows[top + 1:end]
+        if body and body[0].startswith(BOX_MARK):
+            return _bare("".join([body[0][len(BOX_MARK):], *body[1:]])), False
+        if body and SCROLLED in rows[top]:
+            return _bare("".join(body)), True
     return None
 
 
-def type_into(tmux: str, text: str, *, may_type: Callable[[], None] = lambda: None, run=resume_mod._run,
-              sleep=time.sleep) -> None:
+def box_holds(box: tuple[str, bool] | None, text: str, head: str) -> bool:
+    """The box holds exactly this text: in full, scrolled to its end, or with the part after the header
+    folded into "[Pasted text #1]" (Claude Code folds long text)."""
+    if not box or not box[0]:
+        return False
+    got, scrolled = box
+    if scrolled:
+        return _bare(text).endswith(got)
+    folded = _PASTED_RE.search(got)
+    return got == _bare(text) or bool(folded and got[:folded.start()] == _bare(head) and text != head)
+
+
+def type_into(tmux: str, text: str, *, run=resume_mod._run, sleep=time.sleep) -> None:
     """Send one line to the Claude session in a pane, never on top of a draft and never into a dialog.
 
     1. The screen is redrawn, and then the input box must be empty. Without the redraw the box can be a
        stale copy: root's power-cut broadcast scrolled and painted over about 90 of them on 2026-12-22.
-    2. The leading "[from ...]" goes in, and must be what the box now starts with. That catches a person
-       who began typing in between; the header is erased again.
-    3. The rest goes in, may_type() is asked again, and Enter is sent on its own. Long text counts as a
-       paste, and an Enter that arrives with it becomes a line break in the box.
+    2. The leading "[from ...]" goes in, then the rest. After each, the box must hold exactly what was
+       typed. That catches a person who types at the same moment, and a dialog that opened.
+    3. Enter is sent on its own. Long text counts as a paste, and an Enter that arrives with it becomes a
+       line break in the box. Then the box must be empty: that, and not tmux's answer, proves it was sent.
 
+    Raises NotDelivered or another RuntimeError when nothing was sent, and Unclear when it may have been.
     Literal mode, so nothing in the text is a key name. One lock per pane."""
     if not live_mod.TMUX_NAME_RE.match(tmux or ""):
         raise ValueError(f"bad tmux name {tmux!r}")
@@ -302,54 +332,80 @@ def type_into(tmux: str, text: str, *, may_type: Callable[[], None] = lambda: No
         # "--" ends tmux's options, so text that starts with '-' is typed, not read as a flag.
         tmux_do("send-keys", "-t", tmux, "-l", "--", s[:-1] + "\\;" if s.endswith(";") else s)
 
-    def box() -> str | None:
+    def box() -> tuple[str, bool] | None:
         return box_text(tmux_do("capture-pane", "-p", "-e", "-t", tmux))
+
+    def wait_for(ok: Callable[[tuple[str, bool] | None], bool]) -> tuple[bool, tuple[str, bool] | None]:
+        now = None
+        for _ in range(VERIFY_TRIES):
+            sleep(VERIFY_WAIT)
+            now = box()
+            if ok(now):
+                return True, now
+        return False, now
 
     def redraw() -> None:
         """Claude Code redraws everything when its window changes size: one row less, and back."""
         rows = int(tmux_do("display-message", "-p", "-t", tmux, "#{window_height}").strip())
         try:
             tmux_do("resize-window", "-t", tmux, "-y", str(rows - 1))
-            sleep(ENTER_WAIT)
+            sleep(REDRAW_WAIT)
         finally:
             tmux_do("resize-window", "-t", tmux, "-y", str(rows))
             tmux_do("set-option", "-w", "-u", "-t", tmux, "window-size")  # follow the attached window again
-        sleep(ENTER_WAIT)
+        sleep(REDRAW_WAIT)
 
-    def erase(n: int) -> None:
+    def clean_up(typed: str) -> str:
+        """Erase what was typed, but only when it stands at the end of the box: a backspace must not eat
+        someone's words or reach a dialog. Returns what to add to the reason."""
         try:
-            tmux_do("send-keys", "-t", tmux, "-N", str(n), "BSpace")
+            now = box()
+            if now is None or not now[0]:
+                return "" if now else "; the message may still stand in its box, unsent"
+            ours = box_holds(now, typed, head) or (not now[1] and now[0].endswith(_bare(typed)))
+            if not ours:
+                return "; the message stands in its box next to other text, unsent"
+            tmux_do("send-keys", "-t", tmux, "-N", str(len(typed)), "BSpace")
+            return ""
         except RuntimeError:
-            pass  # the first failure is the one to report
+            return "; the message may still stand in its box, unsent"
 
     with _pane_lock(tmux):
         redraw()
         now = box()
         if now is None:
             raise NotDelivered("its input box is not on screen (a menu, or shell mode)")
-        if now:
+        if now[0]:
             raise NotDelivered("there is an unsent draft in its input box")
-        typed = 0
+        typed = ""
         try:
-            typed = len(head)
-            put(head)
-            for _ in range(VERIFY_TRIES):
-                sleep(VERIFY_WAIT)
-                now = box()
-                if now and now.startswith(head[:HEAD_CHECKED]):
-                    break
-            else:
-                raise NotDelivered("someone was typing in it" if now else "the text did not arrive in its input box")
-            put(" " + rest)
-            typed += 1 + len(rest)
-            sleep(ENTER_WAIT)
-            may_type()
-            if not (box() or "").startswith(head[:HEAD_CHECKED]):
-                raise NotDelivered("its input box changed before Enter; the message may still stand in it, unsent")
-        except Exception:
-            erase(typed)
+            for piece in (head, " " + rest):
+                typed += piece
+                put(piece)
+                ok, now = wait_for(lambda b: box_holds(b, typed, head))
+                if not ok and now and not now[0] and piece != head:
+                    raise Unclear("its box became empty before Enter; someone may have sent it")
+                if not ok:
+                    raise NotDelivered("a dialog or menu opened" if now is None else "someone was typing in it"
+                                       if now[0] else "the text did not arrive in its input box")
+        except Unclear:
             raise
-        tmux_do("send-keys", "-t", tmux, "Enter")
+        except RuntimeError as exc:
+            raise type(exc)(f"{exc}{clean_up(typed)}") from None
+        failed = ""
+        try:
+            tmux_do("send-keys", "-t", tmux, "Enter")
+        except RuntimeError as exc:  # tmux may have acted before it failed; the box tells
+            failed = f" ({exc})"
+        try:
+            sent, now = wait_for(lambda b: b is not None and not b[0])
+        except RuntimeError as exc:
+            raise Unclear(f"Enter was pressed, but the box could not be read ({exc})") from None
+        if sent:
+            return
+        if box_holds(now, typed, head):
+            raise NotDelivered(f"Enter did not send it{failed}{clean_up(typed)}")
+        raise Unclear(f"Enter was pressed, but its box did not become empty{failed}")
 
 
 def kill_tmux_server(tmux: str, *, run=resume_mod._run) -> None:
@@ -405,6 +461,8 @@ class Control:
         self.tmux_exists, self.clock, self.main_checkout = tmux_exists, clock, main_checkout
         self.settle, self.kill_tmux = settle, kill_tmux
         self.lock = threading.Lock()
+        # (kind, actor, session, text) -> (when, result) of what was typed in the last REPEAT_SECONDS.
+        self.delivered: dict[tuple, tuple[float, dict]] = {}
         self.flag_cursor = 0
         self.recent_edits: list[dict] = []
         self.raised: dict[str, float] | None = None
@@ -481,26 +539,29 @@ class Control:
                 out.setdefault(sid, lineage)
         return out
 
-    def pane_of(self, session_id: str) -> str | None:
-        for s in self.live().get("sessions") or []:
-            if s.get("session_id") == session_id and isinstance(s.get("open"), dict):
-                return s["open"].get("tmux")
-        seat = self.prime()
-        if seat.get("running") and seat.get("session_id") == session_id:
-            return seat["tmux"]
-        return None
-
-    def check_can_type(self, session_id: str) -> None:
-        """Refuse unless the session is known to take typed text now: with a dialog open, Enter answers it."""
+    def pane_to_type(self, session_id: str | None, seat_tmux: str | None = None) -> str:
+        """The pane of a session that is known to take typed text now, else Refused: with a dialog open,
+        Enter answers it. Prime's seat is found by its pane, because /clear gives it a new session id."""
         live = self.live()
         if live.get("status") != "ok":
             raise Refused(502, "the list of running sessions is unavailable, so an open dialog could not be ruled out")
-        s = next((x for x in live.get("sessions") or [] if x.get("session_id") == session_id), None)
-        if s is None:
+        sessions = [(s, (s.get("open") or {}).get("tmux")) for s in live.get("sessions") or []]
+        got = next(((s, t) for s, t in sessions if session_id and s.get("session_id") == session_id), None)
+        if got is None and seat_tmux is None:
+            seat = self.prime()
+            if seat.get("running") and session_id and seat.get("session_id") == session_id:
+                seat_tmux = seat["tmux"]
+        if got is None and seat_tmux:
+            got = next(((s, t) for s, t in sessions if t == seat_tmux), None)
+        if got is None:
             raise Refused(409, "that session is not running")
+        s, tmux = got
+        if not tmux:
+            raise Refused(409, "that session is not in a cc-* tmux pane, so it cannot receive typed text")
         if s.get("status") not in TYPE_OK:
             raise Refused(409, f"that session is {s.get('status')} ({s.get('waiting_for') or 'no reason given'}); "
                                "typing now could answer its open dialog")
+        return tmux
 
     def sessions_view(self) -> dict:
         snap = self.snapshot_source() or {}
@@ -522,14 +583,16 @@ class Control:
                         "state": (lv.get("status") or "live") if lv else "ended",
                         "tmux": (lv.get("open") or {}).get("tmux") if lv else None, "handoff_from": frm.get(sid),
                         "handoff_at": handed.get(sid), "pr_touched": s.get("pr_touched") or {},
-                        "last_work_at": s.get("last_work_at")})
+                        "last_work_at": s.get("last_work_at"),
+                        "helper": bool(s.get("headless")) or bool(lv and lv.get("kind") == "background")})
         for sid, lv in live_by.items():
             if sid not in seen:
                 out.append({"session_id": sid, "title": lv.get("name"), "workstream": None, "cwd": lv.get("cwd"),
                             "prs": [], "state": lv.get("status") or "live",
                             "tmux": (lv.get("open") or {}).get("tmux"), "handoff_from": frm.get(sid),
-                            "handoff_at": handed.get(sid), "pr_touched": {}, "last_work_at": None})
-        return {"live_status": live.get("status"), "sessions": out}
+                            "handoff_at": handed.get(sid), "pr_touched": {}, "last_work_at": None,
+                            "helper": lv.get("kind") == "background"})
+        return {"live_status": live.get("status"), "map_built_at": snap.get("built_at"), "sessions": out}
 
     def prime_cursor(self) -> int:
         return self.fold.prime_cursor()
@@ -621,19 +684,24 @@ class Control:
             raise Refused(400, "text is empty")
         if len(text) > MAX_MESSAGE_CHARS:
             raise Refused(400, f"text is longer than {MAX_MESSAGE_CHARS} characters")
-        tmux = self.pane_of(session_id)
-        if not tmux:
-            raise Refused(409, "that session is not in a cc-* tmux pane, so it cannot receive typed text")
-        self.check_can_type(session_id)
-        line = from_line(actor, command_id, text)
+        now, key = self.clock(), (kind, actor, session_id, text)
+        self.delivered = {k: v for k, v in self.delivered.items() if now - v[0] < REPEAT_SECONDS}
+        if key in self.delivered:
+            return {**self.delivered[key][1], "repeat": True}
+        tmux = self.pane_to_type(session_id)
+        result = {"delivered": True, "tmux": tmux, "note": "delivered does not mean read"}
         try:
-            self.type_text(tmux, line, may_type=lambda: self.check_can_type(session_id))
+            self.type_text(tmux, from_line(actor, command_id, text))
         except NotDelivered as exc:
             raise Refused(409, f"not delivered to {tmux}: {exc}") from None
+        except Unclear as exc:  # remembered like a success, so a retry does not send it twice
+            result = {"delivered": None, "tmux": tmux, "note": f"it may have been sent: {exc}"}
         except (ValueError, RuntimeError) as exc:
             raise Refused(502, f"could not type into {tmux}: {exc}") from None
-        self._append(kind, actor, cls, command_id, to_session=session_id, tmux=tmux, text=text[:500])
-        return {"delivered": True, "tmux": tmux, "note": "delivered does not mean read"}
+        self.delivered[key] = (now, result)
+        self._append(kind, actor, cls, command_id, to_session=session_id, tmux=tmux, text=text[:500],
+                     **({} if result["delivered"] else {"unclear": result["note"]}))
+        return result
 
     def _budget_facts(self, session_id: str, *, prime: bool = False) -> dict:
         """The predecessor's budget kind, prompts, context tokens and their share of a window, the window that
@@ -995,21 +1063,28 @@ class Control:
                 # Move the kind to the end, so the ping names the newest kind.
                 if f["flag"] not in NO_PING_FLAGS:
                     self.pending_ping[f["flag"]] = self.pending_ping.pop(f["flag"], 0) + 1
-            if self.pending_ping and now - self.last_ping >= PING_SECONDS:
-                seat = self.prime()
-                if seat.get("running"):
-                    kind = next(reversed(self.pending_ping))
-                    self.last_ping = now  # a refused ping waits a full interval too
-                    try:
-                        check = partial(self.check_can_type, seat.get("session_id") or "")
-                        check()
-                        self.type_text(seat["tmux"], ping_line(kind), may_type=check)
-                        self.pending_ping = {}
-                        self._append("prime_pinged", "hook", "observe", None, flag=kind, tmux=seat["tmux"])
-                    except (Refused, ValueError, RuntimeError) as exc:
-                        print(f"prime ping failed: {exc}", flush=True)
-            self.ticks += 1
-            return found
+        self._ping_prime(now)  # outside the lock: it reads every session and types, which takes seconds
+        self.ticks += 1
+        return found
+
+    def _ping_prime(self, now: float) -> None:
+        """Type the newest waiting flag kind to Prime. Only the flag loop calls this."""
+        if not self.pending_ping or now - self.last_ping < PING_SECONDS:
+            return
+        seat = self.prime()
+        if not seat.get("running"):
+            return
+        kind = next(reversed(self.pending_ping))
+        self.last_ping = now  # a refused ping waits a full interval too
+        try:
+            self.type_text(self.pane_to_type(None, seat["tmux"]), ping_line(kind))
+        except Unclear as exc:
+            print(f"prime ping may not have arrived: {exc}", flush=True)
+        except (Refused, ValueError, RuntimeError) as exc:
+            print(f"prime ping failed: {exc}", flush=True)
+            return
+        self.pending_ping = {}
+        self._append("prime_pinged", "hook", "observe", None, flag=kind, tmux=seat["tmux"])
 
 
 # ----- HTTP -------------------------------------------------------------------------------
@@ -1032,6 +1107,7 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
              flag_seconds: float | None = FLAG_SECONDS) -> web.Application:
     commit = started_commit()
     cmd_lock = asyncio.Lock()
+    type_lock = asyncio.Lock()  # typing takes seconds, so it must not hold up a handoff or a spawn
 
     def who(request: web.Request) -> str | None:
         got = request.headers.get("X-DU-Token", "")
@@ -1042,7 +1118,7 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
         return None
 
     async def command(request: web.Request, required: str | Callable[[dict], str],
-                      fn: Callable[[dict, str, str, str], dict]) -> web.Response:
+                      fn: Callable[[dict, str, str, str], dict], lock: asyncio.Lock | None = None) -> web.Response:
         holder = who(request)
         if holder is None:
             return web.json_response({"error": "missing or wrong X-DU-Token"}, status=401)
@@ -1068,7 +1144,7 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
         if CLASS_RANK[cls] < CLASS_RANK[need]:
             return web.json_response({"error": f"this needs authority_class {need}, got {cls}"}, status=403)
         route = f"{request.method} {request.path}"
-        async with cmd_lock:
+        async with lock or cmd_lock:
             prior = await asyncio.to_thread(control.find_command, cid)
             if prior is not None:
                 # A command_id belongs to one route, one actor and one token holder.
@@ -1104,12 +1180,12 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
     async def post_message(request):
         sid = request.match_info["sid"]
         return await command(request, "coordinate", lambda b, a, c, i: control.deliver(
-            sid, b.get("text"), actor=a, cls=c, command_id=i))
+            sid, b.get("text"), actor=a, cls=c, command_id=i), type_lock)
 
     async def post_ask_handoff(request):
         sid = request.match_info["sid"]
         return await command(request, "coordinate", lambda b, a, c, i: control.deliver(
-            sid, handoff_mod.HANDOFF_INSTRUCTION, actor=a, cls=c, command_id=i, kind="handoff_asked"))
+            sid, handoff_mod.HANDOFF_INSTRUCTION, actor=a, cls=c, command_id=i, kind="handoff_asked"), type_lock)
 
     async def post_handoffs(request):
         return await command(request, "coordinate", lambda b, a, c, i: control.submit_handoff(

@@ -159,14 +159,8 @@ def handoff_new(state: Path, session_id: str, cwd: str) -> Path:
     return path
 
 
-REPEAT_SECONDS = 600
-
-
-def tell_command_id(actor: str, to: str, text: str) -> str:
-    """The same words to the same session within ten minutes are one command, so a retry never doubles.
-    Short, so the line's header fits on one row of the input box."""
-    slot = int(time.time() // REPEAT_SECONDS)
-    return "tell-" + hashlib.sha256("\0".join((actor, to, text, str(slot))).encode()).hexdigest()[:12]
+# A new touch reaches the map at its next rebuild, usually within two minutes. Older than this, it is stuck.
+MAP_MAX_AGE_SECONDS = 1800.0
 
 
 def find_session(client: Client, state: Path, query: str, own: str | None = None) -> dict[str, Any]:
@@ -180,14 +174,26 @@ def find_session(client: Client, state: Path, query: str, own: str | None = None
     view = client.call("GET", "/sessions")
     if view.get("live_status") != "ok":
         raise CliError("the list of running sessions is unavailable right now, so nobody can be found safely")
-    seat = client.call("GET", "/prime").get("session_id")  # Prime is told by name only
-    return find_mod.find(view.get("sessions") or [], query, titles, frozenset(x for x in (own, seat) if x))
+    sessions = view.get("sessions") or []
+    seat = client.call("GET", "/prime")  # Prime is told by name only; its pane counts, because /clear renames it
+    skip = {s["session_id"] for s in sessions if seat.get("running") and s.get("tmux") == seat.get("tmux")}
+    got = find_mod.find(sessions, query, titles, frozenset(skip | {seat.get("session_id") or ""}), own)
+    age = time.time() - find_mod.ts(view.get("map_built_at"))
+    if age > MAP_MAX_AGE_SECONDS and not got["unsure"]:
+        got["unsure"] = ("the map has no build time" if not view.get("map_built_at") else
+                         f"the map is {age / 60:.0f} minutes old, so a newer owner may be missing")
+    return got
 
 
 def _shown(sessions: list[dict[str, Any]]) -> str:
     more = len(sessions) - find_mod.MAX_SHOWN
     return "\n".join([find_mod.render(s) for s in sessions[:find_mod.MAX_SHOWN]]
                      + ([f"... and {more} more; use more words"] if more > 0 else []))
+
+
+def _ended(sessions: list[dict[str, Any]]) -> str:
+    return ("Ended; to reopen one, run claude --resume <id> in its folder:\n"
+            + "\n".join(f"{s['session_id']} | {s.get('cwd')}" for s in sessions[:find_mod.MAX_SHOWN]))
 
 
 def pick_one(client: Client, state: Path, query: str, own: str | None = None) -> tuple[str, str]:
@@ -198,17 +204,16 @@ def pick_one(client: Client, state: Path, query: str, own: str | None = None) ->
             raise CliError("the Prime seat is not running")
         return seat["session_id"], str(seat.get("tmux"))
     got = find_session(client, state, query, own)
-    if len(got["live"]) == 1:
-        s = got["live"][0]
-        return s["session_id"], f"{s.get('tmux')} ({s.get('workstream') or s.get('title')})"
-    if got["live"]:
-        raise CliError(f"nothing sent: {len(got['live'])} live sessions match {query!r}. "
-                       "Repeat with the first name on the right line:\n" + _shown(got["live"]))
+    live, exact = got["live"], query.strip() in {x for s in got["live"] for x in (s["session_id"], s.get("tmux"))}
+    if len(live) == 1 and (exact or not got["unsure"]):
+        return live[0]["session_id"], f"{live[0].get('tmux')} ({live[0].get('workstream') or live[0].get('title')})"
+    lines = [f"nothing sent: {got['unsure']}." if got["unsure"] else f"nothing sent: {len(live)} live sessions match "
+             f"{query!r}." if live else f"nothing sent: no live session matches {query!r}."]
+    if live:
+        lines += ["To send anyway, repeat with the first name on the right line:", _shown(live)]
     if got["ended"]:
-        raise CliError(f"nothing sent: every session for {query!r} has ended. To reopen one, run "
-                       "claude --resume <id> in its folder:\n"
-                       + "\n".join(f"{s['session_id']} | {s.get('cwd')}" for s in got["ended"][:find_mod.MAX_SHOWN]))
-    raise CliError(f"nothing sent: no session matches {query!r}")
+        lines.append(_ended(got["ended"]))
+    raise CliError("\n".join(lines))
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -326,13 +331,15 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
             print("logged: message", file=out)
         elif args.cmd == "find":
             got = find_session(client, state, " ".join(args.who), sid)
-            print(_shown(got["live"]) or _shown(got["ended"]) or "no session matches", file=out)
+            print("\n".join(x for x in (f"Unsure: {got['unsure']}." if got["unsure"] else "", _shown(got["live"]),
+                                        _ended(got["ended"]) if got["ended"] else "") if x) or "no session matches",
+                  file=out)
         elif args.cmd == "tell":
             to, name = pick_one(client, state, args.who, sid)
-            r = _post(client, f"/sessions/{urllib.parse.quote(to)}/message", actor, "coordinate", text=args.text,
-                      command_id=tell_command_id(actor, to, args.text))
-            print(f"already typed into {name} a few minutes ago; not repeated" if r.get("repeat") else
-                  f"typed into {name}. Delivered does not mean read.", file=out)
+            r = _post(client, f"/sessions/{urllib.parse.quote(to)}/message", actor, "coordinate", text=args.text)
+            print(f"already typed into {name} in the last ten minutes; not repeated" if r.get("repeat") else
+                  f"typed into {name}. Delivered does not mean read." if r.get("delivered") else
+                  f"UNCLEAR for {name}: {r.get('note')}. Look at that window before you send it again.", file=out)
         elif args.cmd == "digest":
             q = f"?since={args.since}" if args.since is not None else ""
             d = client.call("GET", "/digest" + q)

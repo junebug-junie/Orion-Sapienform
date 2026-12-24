@@ -10,6 +10,7 @@ import stat
 import shutil
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from functools import partial
@@ -162,8 +163,7 @@ class Fakes:
         self.tmux.add(tmux)
         return {"tmux": tmux, "scope": True}
 
-    def type_text(self, tmux, text, may_type=lambda: None):
-        may_type()
+    def type_text(self, tmux, text):
         self.typed.append((tmux, text))
 
 
@@ -223,42 +223,70 @@ def test_repeated_command_id_delivers_once(tmp_path):
     assert sum(1 for e in EventLog(tmp_path).all() if e["kind"] == "message_delivered") == 1
 
 
-BOX = chr(0x276F) + chr(0xA0)  # how Claude Code starts its input box
-HEAD = "[from prime, command c1]"
+MARK = chr(0x276F) + chr(0xA0)  # how Claude Code starts its input box
+LINE = chr(0x2500)
+HEAD = "[from session:01234567-89ab-cdef-0123-456789abcdef, command 0123456789abcdef0123456789abcdef]"
 
 
 class Pane:
-    """A fake Claude Code pane: one input box that send-keys really edits."""
+    """A fake Claude Code window, drawn as Claude Code 2.1.357 draws it at 80x24: the box wraps by whole
+    words, keeps its last 7 rows, and folds a typed piece longer than 800 characters into one mark."""
 
-    def __init__(self, box="", painted=False, mark=BOX, fail=(), typist=""):
-        self.box, self.painted, self.mark, self.fail, self.typist = box, painted, mark, set(fail), typist
-        self.sent, self.calls = [], []
+    def __init__(self, box="", painted=False, mark=MARK, width=80):
+        self.box, self.painted, self.mark, self.width = box, painted, mark, width
+        self.sent, self.calls, self.dialog = [], [], False
+        self.on = {}  # (verb or "Enter", nth call) -> what happens then
+
+    def screen(self):
+        if self.painted:
+            return "power failure"
+        if self.dialog:
+            return f"{LINE * self.width}\n Do you want to proceed?\n {MARK[0]} 1. Yes\n   2. No"
+        shown = self.box.replace(chr(1), "[Pasted text #1]")
+        rows = [r for part in shown.split("\n") for r in textwrap.wrap(part, self.width - 2) or [""]]
+        up = max(len(rows) - 7, 0)
+        top = f"{LINE * 3} {chr(0x2191)} {up} more {LINE * 60}" if up else LINE * self.width
+        rows = [("  " if up or i else self.mark) + r for i, r in enumerate(rows[up:])]
+        if not self.box:
+            rows = [f"{self.mark}\x1b[2mTry a suggestion\x1b[0m"]
+        return "\n".join(["  an older message", f"\x1b[38;5;244m{top}", "\x1b[39m" + rows[0], *rows[1:],
+                          LINE * self.width, "  footer"])
 
     def run(self, argv):
-        verb, rest = argv[3], argv[4:]
-        self.calls.append(verb)
+        verb, last = argv[3], argv[-1]
+        key = last if last in ("Enter", "BSpace") else verb
+        self.calls.append(key)
+        happens = self.on.get((key, self.calls.count(key)), lambda: None)
         out = ""
-        if verb in self.fail and self.calls.count(verb) > 1:
-            raise subprocess.TimeoutExpired(argv, 15)
         if verb == "capture-pane":
-            shown = self.box or "\x1b[2mTry a suggestion\x1b[0m"
-            out = "power failure" if self.painted else f"  {HEAD} an older message\n\x1b[39m{self.mark}{shown}\n  footer"
+            out = self.screen()
         elif verb == "display-message":
             out = "24\n"
         elif verb == "resize-window":
             self.painted = False
-        elif verb == "send-keys" and rest[-1] == "Enter":
-            self.sent.append(self.box)
-            self.box = ""
-        elif verb == "send-keys" and rest[-1] == "BSpace":
-            self.box = self.box[:-int(rest[-2])]
+        elif key == "Enter":
+            self.enter()
+        elif key == "BSpace":
+            self.box = self.box[:-int(argv[-2])]
         elif verb == "send-keys":
-            self.box += self.typist + (rest[-1][:-2] + ";" if rest[-1].endswith("\\;") else rest[-1])
-            self.typist = ""
+            text = last[:-2] + ";" if last.endswith("\\;") else last
+            self.box += chr(1) if len(text) > 800 else text
+        happens()
         return SimpleNamespace(returncode=0, stdout=out, stderr="")
 
-    def type(self, text=HEAD + " a\nb;", **kw):
-        S.type_into("cc-main-0001", text, run=self.run, sleep=lambda s: None, **kw)
+    def enter(self):
+        self.sent.append(self.box)
+        self.box = ""
+
+    def add(self, text):
+        self.box += text
+
+    def type(self, text=HEAD + " a\nb;"):
+        S.type_into("cc-main-0001", text, run=self.run, sleep=lambda s: None)
+
+
+def _timeout():
+    raise subprocess.TimeoutExpired("tmux", 15)
 
 
 @pytest.mark.parametrize("painted", [False, True])
@@ -269,38 +297,140 @@ def test_type_into_redraws_and_sends_one_line_to_an_empty_box(painted):
     assert p.calls[:4] == ["display-message", "resize-window", "resize-window", "set-option"]  # follows its client again
 
 
-def test_type_into_leaves_a_draft_alone_and_types_nothing():
-    p = Pane(box="my draft")
+@pytest.mark.parametrize("width", [80, 92, 200])
+@pytest.mark.parametrize("size", [20, 300, 500, 650, 780, 900, 3500])
+def test_every_length_arrives_at_every_width(size, width):
+    # The header alone wraps at 80 columns; 500 to 780 characters scroll it out of the box.
+    text = " ".join(f"word{i}" for i in range(size))[:size].strip()
+    p = Pane(width=width)
+    p.type(f"{HEAD} {text}")
+    assert p.sent == [HEAD + (chr(1) if len(text) >= 800 else " " + text)] and p.box == ""
+
+
+@pytest.mark.parametrize("draft", ["my draft", "\nmy draft", "x " * 600])
+def test_type_into_leaves_a_draft_alone_and_types_nothing(draft):
+    p = Pane(box=draft)
     with pytest.raises(S.NotDelivered, match="unsent draft"):
         p.type()
-    assert p.box == "my draft" and "send-keys" not in p.calls
+    assert p.box == draft and "send-keys" not in p.calls
 
 
-def test_type_into_never_types_into_shell_mode():
+def test_type_into_never_types_into_shell_mode_or_a_dialog():
     p = Pane(mark="!" + chr(0xA0))
-    with pytest.raises(S.NotDelivered, match="not on screen"):
-        p.type()
-    assert "send-keys" not in p.calls
+    q = Pane()
+    q.dialog = True
+    for pane in (p, q):
+        with pytest.raises(S.NotDelivered, match="not on screen"):
+            pane.type()
+        assert "send-keys" not in pane.calls
 
 
-def test_type_into_erases_its_text_when_someone_starts_typing_first():
-    p = Pane(typist="hey ")
+def test_words_typed_before_ours_are_kept_and_ours_erased():
+    p = Pane()
+    p.on["set-option", 1] = lambda: None
+    p.on["capture-pane", 1] = lambda: p.add("hey ")  # right after the box was seen empty
     with pytest.raises(S.NotDelivered, match="someone was typing"):
         p.type()
     assert p.sent == [] and p.box == "hey "
 
 
-def test_type_into_erases_everything_when_a_dialog_opens_before_enter_or_tmux_fails():
-    def dialog():
-        raise S.Refused(409, "waiting")
+@pytest.mark.parametrize("body", ["merged", "word " * 130, "word " * 300])
+def test_words_typed_after_ours_are_never_sent_or_erased(body):
     p = Pane()
-    with pytest.raises(S.Refused):
-        p.type(may_type=dialog)
-    assert p.sent == [] and p.box == ""
-    p = Pane(fail=["capture-pane"])
+    p.on["send-keys", 2] = lambda: p.add("wait do not")
+    with pytest.raises(S.NotDelivered, match="next to other text, unsent"):
+        p.type(f"{HEAD} {body}")
+    assert p.sent == [] and p.box.endswith("wait do not")
+
+
+def test_a_dialog_that_opens_gets_no_key():
+    p = Pane()
+    p.on["send-keys", 2] = lambda: setattr(p, "dialog", True)
+    with pytest.raises(S.NotDelivered, match="dialog or menu opened; the message may still stand"):
+        p.type()
+    assert "Enter" not in p.calls and "BSpace" not in p.calls
+
+
+def test_a_tmux_failure_before_enter_erases_the_text():
+    p = Pane()
+    p.on["capture-pane", 3] = _timeout
     with pytest.raises(RuntimeError, match="TimeoutExpired"):
         p.type()
     assert p.sent == [] and p.box == ""
+
+
+def test_when_someone_else_presses_enter_it_is_unclear_not_undelivered():
+    p = Pane()
+    p.on["send-keys", 2] = p.enter
+    with pytest.raises(S.Unclear, match="someone may have sent it"):
+        p.type()
+
+
+def test_the_box_and_not_tmux_tells_whether_enter_worked():
+    p = Pane()
+    p.on["Enter", 1] = _timeout  # it acted, then failed
+    p.type()
+    assert p.sent == [HEAD + " a b;"]
+    p = Pane()
+    p.enter = lambda: None  # swallowed, by a completion menu say
+    with pytest.raises(S.NotDelivered, match="Enter did not send it"):
+        p.type()
+    assert p.box == ""
+    p = Pane()
+    p.on["Enter", 1] = lambda: setattr(p, "dialog", True)
+    with pytest.raises(S.Unclear):
+        p.type()
+
+
+def test_the_same_words_are_typed_once_in_ten_minutes_and_an_unclear_send_is_not_repeated(tmp_path):
+    fakes = Fakes(tmp_path)
+    now = [T0]
+    control = _control(tmp_path, fakes)
+    control.clock = lambda: now[0]
+
+    def tell(cid):
+        return control.deliver(A, "merged", actor="prime", cls="coordinate", command_id=cid)
+    assert tell("c1")["delivered"] and tell("c2")["repeat"] and len(fakes.typed) == 1
+    now[0] += 601
+    assert "repeat" not in tell("c3") and len(fakes.typed) == 2
+    now[0] += 601
+
+    def unclear(tmux, text):
+        fakes.type_text(tmux, text)
+        raise S.Unclear("who knows")
+    control.type_text = unclear
+    assert tell("c4")["delivered"] is None and tell("c5")["repeat"] and len(fakes.typed) == 3
+    now[0] += 601
+
+    def refused(tmux, text):
+        raise S.NotDelivered("a draft")
+    control.type_text = refused
+    for cid in ("c6", "c7"):  # not sent, so a retry tries again
+        with pytest.raises(S.Refused, match="a draft"):
+            tell(cid)
+
+
+def test_a_slow_message_does_not_hold_up_other_commands(tmp_path):
+    fakes = Fakes(tmp_path)
+    control = _control(tmp_path, fakes)
+    typing, go_on = threading.Event(), threading.Event()
+
+    def slow(tmux, text):
+        typing.set()
+        assert go_on.wait(10)
+    control.type_text = slow
+
+    async def fn(c):
+        h = {"X-DU-Token": TOKEN}
+        msg = asyncio.ensure_future(c.post(f"/sessions/{A}/message", headers=h,
+                                           json=_cmd(cls="coordinate", cid="cmd-slow-0001", text="hi")))
+        await asyncio.to_thread(typing.wait, 10)
+        r = await asyncio.wait_for(c.post("/events", headers=h, json=_cmd(
+            cls="propose", cid="cmd-fast-0001", kind="blocked", reason="x", session_id=A)), 5)
+        assert r.status == 200 and not msg.done()
+        go_on.set()
+        assert (await msg).status == 200
+    _run(control, fn)
 
 
 def test_a_session_with_an_open_dialog_is_never_typed_into(tmp_path):
@@ -320,15 +450,19 @@ def test_an_unknown_state_is_not_permission_to_type(tmp_path, live):
     fakes = Fakes(tmp_path)
     fakes.live = live
     with pytest.raises(S.Refused):
-        _control(tmp_path, fakes).check_can_type(A)
+        _control(tmp_path, fakes).pane_to_type(A)
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
 @pytest.mark.parametrize("draft", ["", "my draft"])
-def test_real_tmux_sends_to_an_empty_box_and_restores_a_draft(draft):
+def test_real_tmux_sends_to_an_empty_box_and_restores_a_draft(tmp_path, draft):
     name = f"cc-dash-{os.getpid() % 0xffff:04x}{len(draft)}"
+    # A tiny program that draws an input box and, after each Enter, what it got under it.
+    prog = tmp_path / "box.sh"
+    prog.write_text(f"draw() {{ printf '\\033[2J\\033[H{LINE * 9}\\n{MARK}\\n{LINE * 9}\\nGOT:%s\\033[2;3H' \"$x\"; }}\n"
+                    "draw; while IFS= read -r x; do draw; done\n")
     subprocess.run(["tmux", "-L", name, "-f", "/dev/null", "new-session", "-d", "-s", name, "-x", "200", "-y", "20",
-                    f"printf '{BOX}'; cat"], check=True, capture_output=True)
+                    f"bash {prog}"], check=True, capture_output=True)
 
     def screen():
         return subprocess.run(["tmux", "-L", name, "capture-pane", "-p", "-t", name],
@@ -341,34 +475,30 @@ def test_real_tmux_sends_to_an_empty_box_and_restores_a_draft(draft):
             time.sleep(0.05)
         return False
     try:
-        assert wait_for(lambda s: s.startswith(BOX[0]))
+        assert wait_for(lambda s: MARK[0] in s)
         if draft:
             subprocess.run(["tmux", "-L", name, "send-keys", "-t", name, "-l", draft], check=True)
             assert wait_for(lambda s: draft in s)
             with pytest.raises(S.NotDelivered):
                 S.type_into(name, f"{HEAD} -t evil text")
-            assert screen().rstrip() == BOX + draft
+            assert f"{MARK}{draft}\n" in screen() and "GOT:\n" in screen()
         else:
             S.type_into(name, f"{HEAD} -t evil text;")
-            # cat repeats a line only after Enter, so the second copy proves Enter was pressed.
-            assert wait_for(lambda s: s.count(f"{HEAD} -t evil text;") == 2)
+            assert wait_for(lambda s: f"GOT:{HEAD} -t evil text;" in s)
     finally:
         subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
 
 
 def test_type_into_never_overlaps_in_one_pane():
-    inside, worst, typed, sent = [0], [0], [False], []
+    p, inside, worst = Pane(), [0], [0]
 
     def run(argv):
         inside[0] += 1
-        if argv[3] == "send-keys":
-            typed[0] = argv[-1] != "Enter"
-            sent.extend(argv[-1:] if argv[-1] == "Enter" else [])
         worst[0] = max(worst[0], inside[0])
-        time.sleep(0.02)
+        time.sleep(0.01)
+        got = p.run(argv)
         inside[0] -= 1
-        return SimpleNamespace(returncode=0, stderr="", stdout={"display-message": "24", "capture-pane":
-                               BOX + ("[t]" if typed[0] else "")}.get(argv[3], ""))
+        return got
     threads = [threading.Thread(target=S.type_into, args=("cc-main-0009", f"[t] m{i}"),
                                 kwargs={"run": run, "sleep": lambda s: None})
                for i in range(5)]
@@ -376,7 +506,7 @@ def test_type_into_never_overlaps_in_one_pane():
         t.start()
     for t in threads:
         t.join()
-    assert worst[0] == 1 and sent == ["Enter"] * 5
+    assert worst[0] == 1 and sorted(p.sent) == [f"[t] m{i}" for i in range(5)]
 
 
 def test_prime_token_is_refused_for_execute(tmp_path):

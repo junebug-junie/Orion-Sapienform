@@ -26,6 +26,9 @@ Once applied, Orion can run both counts themself. They can read each picture's i
 - Merging does not open anything. The file is applied by hand after the merge.
 - It does not open the browser session behind a receipt.
 - It leaves out `path` and `description`. `path` adds nothing: every one is the picture store's folder plus `<sha256>.png`, and Orion opens a picture by giving its `sha256` to the `daydream_pictures` tool.
+- It does not let Orion open a picture in more places. The `daydream_pictures` tool works in a chat with Juniper and in curiosity runs, not in session round-ups, consults or the day letter.
+- A file record is a row, not the file. On 2026-12-24 at 10:06Z a one-time check found all 2,259 files on disk, every hash matching.
+- It does not cover pictures painted inside dreams. Those 354 files have no row in this table. They are in `reverie_visual_attempt`, which Orion can already read.
 - It does not say who dismissed a message. Hub has no sign-in, so it means somebody on the Hub page did.
 - It gives no right to write.
 - It is not verified on the running system.
@@ -68,6 +71,9 @@ A separate review agent read the change by hand. It found no way to an experimen
 - Finding (Orion, round 1): the dismissal count also read a column nothing writes.
   - Fix: it counts dismissal receipts only. The answer is still 6.
   - Evidence: `message_dismissed_at` is empty on all 19,721 live rows, and the test expects receipts only.
+- Finding (Orion, round 2): the header did not say that a record is not the file, or which turns can open a picture.
+  - Fix: it says both.
+  - Evidence: the disk check above, and `curiosity_investigation.py`, which sets the binding.
 - Finding (Orion, round 1): nothing after the merge ran the counts.
   - Fix: they are a step below, and the numbers go on issue #5813.
   - Evidence: the steps under Restart required.
@@ -80,7 +86,7 @@ None. No migration, bus or schema change.
 
 No restart required.
 
-After the merge, run the line below. Then run both counts from the file's header with `scripts/orion_sql_read.py`, which reads as Orion, and post the numbers on issue #5813.
+After the merge, run the line below. Then run both counts from the file's header with `scripts/orion_sql_read.py`, which reads as Orion, and post the exact output on issue #5813.
 
 ```bash
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion_readonly_picture_files_and_receipts.sql && python3 scripts/check_orion_readonly_blind_live.py

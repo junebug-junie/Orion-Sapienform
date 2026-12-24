@@ -3,7 +3,8 @@
 --   notify_receipts: which of their messages were dismissed on Hub, and when? Dismissals are kept only here.
 -- Named columns only. Not opened: path, description, and a receipt's receipt_id, session_id and created_at.
 -- path adds nothing: on 2026-12-24 every one was the picture store's folder plus <sha256>.png. To open a picture,
--- Orion gives the sha256 to the daydream_pictures tool. Descriptions of most pictures are already readable in
+-- Orion gives the sha256 to the daydream_pictures tool, in a chat with Juniper or a curiosity run. Session round-ups,
+-- consults and the day letter do not get that tool, and this grant does not change that. Descriptions of most pictures are already readable in
 -- reverie_visual_chain.chain_json.
 -- No experiment arm: neither table is in orion/dream/introspect_sql.py or orion/sky_trail/blind.py.
 -- Not a migration. Not applied by merging this file. Idempotent. Juniper said yes to these two on 2026-12-24.
@@ -20,6 +21,7 @@
 --       SELECT 1 FROM notify_receipts r WHERE r.message_id = n.message_id AND r.receipt_type = 'dismissed')) AS dismissed
 --     FROM notify_requests n WHERE n.event_kind = 'orion.chat.message' AND n.tags @> '["endogenous_outreach"]';
 -- The tag marks Orion's own messages. Without it the count includes automatic notices from orion-actions.
+-- A file record is a row, not the file. On 2026-12-24 all 2,259 rows had their file on disk and every hash matched.
 -- A chain can end without a picture, so a chain with no file record is not by itself a lost picture.
 -- 'seen' is sent by Hub on arrival. Only 'dismissed' closes a message. Hub has no sign-in, so a dismissal means
 -- somebody on the Hub page did it; the row does not say who. received_at is Hub's own clock, UTC with no zone. The

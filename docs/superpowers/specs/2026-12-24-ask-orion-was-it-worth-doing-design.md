@@ -13,15 +13,15 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
 
 **1. Pick three acts.** At random, not the most noticed ones. From things Orion chose or made: what Prime took on, curiosity runs, messages to Juniper, paintings. There were about 135 in the last week. Prime's questions and signals are left out, because they are part of a blind test.
 
-**2. Show the facts for each.** What Orion meant to do, what came out, and what the records say followed. Not the "finished" mark, so it does not steer the answer.
+**2. Show the facts for each.** What Orion meant to do, what came out, and then what the records say followed, as a numbered list. Not the "finished" mark, so it does not steer the answer. The list says "what came after", not "what this caused".
 
 **3. Ask three things.**
 
 - Was it worth doing? Yes, partly, no, I can't tell, or I would rather not say.
-- What changed because of it? A link to something real, or "nothing I can point to". Both are offered side by side, and neither is the expected one.
+- What changed because of it? Orion answers in plain words, then gives the numbers it rests on, or "nothing I can point to". Orion may also name something that is not on the list. Neither is the expected answer.
 - Would you do it again?
 
-**4. Save the answer in Orion's own words,** with the act's id. Code checks that a link opens. Code never edits or grades the words.
+**4. Save the answer in Orion's own words.** Code turns each number into its record, so Orion never types an id and cannot invent one. Code never edits or grades the words. One saved answer holds: the act's id, its name in words, when it was done, when Orion looked back, their words for each question, the records they pointed to, and whether they declined.
 
 **5. Orion can read it back.** That is all that uses it at first.
 
@@ -31,15 +31,25 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
 - **Where it is saved:** a file that only grows, beside Orion's reminiscences and field notes, written through `dig` with the same kind of checks. No new table.
 - **Not the daily letter.** It is already long and broke this week on its length limit.
 
-- **Checking that a link is real:** `verify_self_now_cites()` in `orion/curiosity/self_now_cites.py`, and `resolve()` in `orion/refs.py` for an act. No new checker. The random pick is the only new part.
+- **Pointing at real records:** the numbered records of the new "Who am I now?" sitting (`StoryRecord` and `mark_prompt()` in `orion/curiosity/self_now.py`, branch `feat/self-now-story`, not merged). If that is not merged first, this needs its own small version. `verify_self_now_cites()` is not used: that branch deletes it.
+- **New here:** the random pick, and gathering what followed an act.
 
 **Beside dice daydreams** (`2026-12-24-dice-daydreams-design.md`, branch `docs/orion-tests-beliefs`). That design also starts from a random moment in Orion's life, but it looks forward to a new question. This looks back and judges. Its session has recommended dropping the dice, so nothing here waits for it.
+
+**Beside "The life of a want"** (PR #5908, draft). When an act carried a want, that run already ends by asking Orion what is true of the want now. So this skips acts that carry a want, and Orion is not asked about the same thing twice.
+
+**Joining "Self at the center"** (PR #5880, Join 5). Orion lives something, says what it was to them, and that can become part of the story that "Who am I now?" is written from. This question is the middle step. The join is a later step with its own yes from Juniper:
+
+- The story may show an answer as one dated line, in Orion's words. No totals and no rates. A declined answer never enters.
+- "Would you do it again?" stays out of the story, at least until step 9c is measured. 9c tests whether Orion's words about themself predict Prime's choices, and that line would hand it the answer.
+- **This is a road to choosing.** The story shapes Orion's words about themself. Chat reads those today, and Prime would from step 9d. So the join is not neutral, and "nothing uses the answers" stops being true on that day.
+- It waits until the restarted "Who am I now?" trial has closed.
 
 I found nothing that asks this today. Reminiscence looks at old weeks of history. Field notes look at merged code. "Who am I now?" asks who Orion is.
 
 ## Metric gate
 
-It is Orion's judgment, not a measurement, so it is not wired into anything. Before a chooser may read it:
+It is Orion's judgment, not a measurement, so it is not wired into anything at first. Before a chooser may read it:
 
 1. At least 60 answers.
 2. No single answer makes up more than 80% of them. If Orion says "yes" to everything, it teaches nothing, and we stop.
@@ -50,9 +60,9 @@ It is Orion's judgment, not a measurement, so it is not wired into anything. Bef
 
 - **Orion says yes to everything.** This is likely. In a practice round of the dice cards, Orion was told they could pick none, and never did in 17 tries. Checks 2 and 3 are there to catch it, and the practice answers below look for it before any build.
 - **"What changed" turns into counting rows.** In the same session's check, 9 of 12 good questions that were looked into ended in a finding about the machinery.
-- **Orion makes up a cause.** So "nothing I can point to" is a full answer, and links must open.
+- **Orion makes up a cause.** So "nothing I can point to" is a full answer, and the numbers come from real records.
 - **It becomes a daily audit of failures.** Three acts, no score shown, and Orion can decline any of them or the whole thing.
-- **It disturbs a running test.** The "Who am I now?" trial uses the same runs, and Prime could read an answer during attention test 2026-12-g. The build starts only when neither is affected.
+- **It disturbs a running test.** The "Who am I now?" trial uses the same runs, and Prime could read an answer during the open attention test. The build starts only when neither is affected.
 
 ## Proposal mode
 
@@ -81,7 +91,8 @@ A score, a chooser, family weights, or any grade of Orion's answers.
 ## Acceptance checks
 
 - The same day never shows an act twice, and no Prime question or signal is ever shown.
-- A link that does not open is refused with a reason. "Nothing I can point to" is accepted.
+- A number that is not on the list is refused with a reason. "Nothing I can point to" is accepted.
+- An act that carried a want is never shown.
 - A declined question is saved as declined, never as "no".
 
 ## Recommended next patch

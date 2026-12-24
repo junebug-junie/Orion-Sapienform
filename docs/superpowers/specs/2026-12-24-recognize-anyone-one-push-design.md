@@ -99,6 +99,7 @@ As in the method page, plus:
    - **A box wobbles.** Replayed over every stored outdoor person box (20,738 looks since 2026-10-15): of two looks in a row that
      overlap at least by half, 36% at the doorbell and 23% at the walkway overlap less than 0.8. So somebody standing often counts as
      moved. A looser rule (0.6) saves little: 2,614 instead of 3,255 full-size pictures on the worst day (2026-10-15, 4,778 looks).
+     Letting the remembered box follow the person changes nothing either: 3,275.
    - **A cap:** 5,000 full-size pictures per camera and day, with one warning in the log. After it, small pictures go through the
      10-second limit again. The count is in memory, so a restart starts it again.
    - **One log line per full-size picture,** with the count so far. Orion can read it through the Docker door.
@@ -112,8 +113,8 @@ As in the method page, plus:
    All ways of asking who is at one camera now share one pause. Before, "a face that does not match" and "somebody there, no face read"
    each had their own, so one sitting could be asked twice in 20 minutes. Each turn stores `perception_face_fit`: `clear`,
    `near_tie`, or `unmeasured` when a number is missing.
-   When Orion does ask, the text says the face fits Juniper but does not settle it, so it no longer denies the Room line. When the live face
-   check did not recognize her, the text says that too.
+   When Orion does ask, the text says the face fits Juniper but does not settle it, so it no longer denies the Room line. It names only the
+   reasons this turn measured: a near-tie, no measure, an older look, several people, or a live face check that did not recognize her.
 3. **The trial script** for enlarging small faces.
 
 ## The next pull requests
@@ -163,7 +164,9 @@ Nothing here. Cameras seeing people is always-on perception. When Orion asks som
 Full-size pictures of people passing the house, visitors and children too, stay on athena beside the small ones, under the same
 rules: kept until Juniper deletes them, or for `VISION_CROP_THUMB_RETENTION_DAYS`. No zone that forbids pictures gets one. The Hub does
 not serve them. In the last 14 days that would have been about 40 pictures a day per camera, counting every look and
-not only the ones that got a small picture. The busiest of those days had 125. A figure that stands there all day can bring thousands.
+not only the ones that got a small picture. The busiest of those days had 125. **The worst day
+on record would have been 3,255** (walkway, 2026-10-15, a figure that read as a person). The hard limit is 5,000 per camera in 24 hours, and a
+restart starts that count again. Those are the numbers for Juniper's choice, not the 40 alone.
 
 One gap, as with the small pictures today: if the message about a picture is lost, its files stay and no row leads to them, so the
 Hub cannot delete them.
@@ -192,21 +195,31 @@ Hub cannot delete them.
   WHERE p ? 'perception_face_fit' GROUP BY 1, 2;
   ```
 
-  Good: no turn is `none` with a fit other than `clear`, unless the live face check had confirmed Juniper. Too much: more than 2 asks in one
-  sitting with Juniper alone there. Then the pause for this case gets longer. A sitting is one visit row, and the table cannot say "alone" beyond what the camera saw. The coding session that
-  follows this design runs both queries at the end of the window. Nothing alarms by itself:
+  **Good, at any sample size:** no turn is `none` with a fit other than `clear`, unless the live face check had confirmed Juniper. One
+  such turn is a bug. **Too much:** 3 or more asks within 60 minutes of one sitting (one visit row) where the camera saw one person. The 20-minute
+  pause allows about 3 in an hour, so this means the pause was used up and the asking did not help. One such sitting is enough. Then the
+  pause gets longer. Sittings run up to 191 minutes, so asks per sitting alone would only measure how long she sat there.
+
+  The window ends after 14 days whatever was collected. Fewer than 30 turns, or fewer than 3 days: the two rules above still count, and
+  no rate is claimed. The rule itself does not depend on chat turns: the replay over stored visits and the tests cover it.
+  The coding session that follows this design runs both queries at the end of the window. Nothing alarms by itself:
 
   ```sql
-  SELECT split_part(p->>'perception_who_row', '@', 1) AS sitting,
-         count(DISTINCT correlation_id) FILTER (WHERE p->>'perception_identity_ask' LIKE '%:asked') AS asked,
-         count(DISTINCT correlation_id) FILTER (WHERE p->>'perception_identity_ask' LIKE '%:asked'
-                                                AND p->>'perception_face_fit' = 'near_tie') AS asked_near_tie,
-         count(DISTINCT correlation_id) FILTER (WHERE p->>'perception_who_people' = 'several') AS turns_with_several_people,
-         count(DISTINCT correlation_id) AS turns
-  FROM (SELECT correlation_id, summary->'provider_status' AS p FROM cockpit_turn_sighting
-        WHERE stage = 'situation' AND created_at >= :deployed_at) t
-  WHERE p ? 'perception_who_row' GROUP BY 1 ORDER BY 2 DESC;
+  SELECT sitting, count(*) AS asked, max(in_an_hour) AS most_in_60_min, bool_or(people = 'several') AS several_people,
+         count(*) FILTER (WHERE fit = 'near_tie') AS near_ties
+  FROM (SELECT *, count(*) OVER (PARTITION BY sitting ORDER BY at RANGE BETWEEN interval '60 minutes' PRECEDING AND CURRENT ROW) AS in_an_hour
+        FROM (SELECT correlation_id, min(created_at) AS at, split_part(min(summary->'provider_status'->>'perception_who_row'), '@', 1) AS sitting,
+                     max(summary->'provider_status'->>'perception_who_people') AS people, min(summary->'provider_status'->>'perception_face_fit') AS fit
+              FROM cockpit_turn_sighting
+              WHERE stage = 'situation' AND created_at >= :deployed_at AND summary->'provider_status'->>'perception_identity_ask' LIKE '%:asked'
+                AND summary->'provider_status' ? 'perception_who_row'
+              GROUP BY correlation_id) asks) t
+  GROUP BY sitting ORDER BY 3 DESC;
   ```
+
+  **Replay numbers and live numbers are never compared.** 41 against 31 asks is one replay against another, with a turn every minute. Real
+  turns come far less often. The live "before" is the night of 2026-12-24: 17 turns whose face said Juniper, and the face alone
+  silenced the question on them. The live "after" is this window.
 
 ## Recommended next patch
 

@@ -90,7 +90,7 @@ Before: one 160-pixel picture per camera and label every 10 seconds, only on the
 
 ```text
 pytest orion/vision/tests/test_room_visit.py orion/situational/tests services/orion-cortex-exec/tests/test_situation_perception_context.py
-  425 passed, 19 skipped. test_age_boundary_is_inclusive_of_the_threshold failed on main whenever a run took a second to reach it,
+  426 passed, 19 skipped. test_age_boundary_is_inclusive_of_the_threshold failed on main whenever a run took a second to reach it,
   because it took its clock when the file was loaded. It now takes it at the read.
 orion-vision-host tests, inside its own image, without network
   451 passed, 5 skipped, 6 failed. The same 6 fail on origin/main in the same image (one needs huggingface.co, five are in
@@ -148,6 +148,12 @@ docker compose config renders VISION_FULL_CROP_STREAMS. No image was built, noth
 - Finding (Orion, round 2): when the live face check did not recognize her, Orion was told only that the face fits.
   - Fix: the text says both.
   - Evidence: `test_a_near_tie_is_said_but_never_silences_the_question`
+- Finding (Orion, round 3): the question's text listed three possible reasons and none was checked.
+  - Fix: it names only what this turn measured.
+  - Evidence: `test_the_question_names_only_the_reasons_this_turn_measured`
+- Finding (Orion, round 3): "more than 2 asks in a sitting" would fail any long sitting.
+  - Fix: 3 asks within 60 minutes with one person seen. The design says what counts when few turns come.
+- Accepted (Orion, round 3): somebody unknown who arrives within 20 minutes of a question is asked about up to 20 minutes late.
 - Not fixed, accepted: the daily count starts again after a restart. There is no button to delete everything from one stretch of time. A visit's picture is now more often the last one. And if the message about a picture is lost, its files stay with no row, as the small ones already do.
 
 ## Restart required
@@ -163,7 +169,7 @@ By the rebuild plan: orion-vision-host, orion-cortex-exec, orion-sql-writer, ori
 ## Risks / concerns
 
 - Severity: low
-- Concern: more files on disk. About 40 full-size pictures a day per camera at the traffic of the last 14 days, 125 on the busiest day. The cap allows about 300 MB a day.
+- Concern: more files on disk. About 40 full-size pictures a day per camera at the traffic of the last 14 days, 125 on the busiest day. The worst day on record (2026-10-15, a figure that read as a person) would have been 3,255. The cap allows about 300 MB a day.
 - Mitigation: the still-person rule, the cap, and `VISION_FULL_CROP_STREAMS=` turns it off.
 - Severity: medium
 - Concern: full-size pictures of visitors and children are kept until Juniper deletes them.

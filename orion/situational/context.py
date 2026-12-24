@@ -2750,11 +2750,18 @@ def _build_prompt_fragment(brief: SituationBriefV1, max_chars: int) -> Situation
         ask = brief.perception.presence_identity_ask
         if ask != "no_visual_confirmation" and brief.diagnostics.provider_status.get("perception_who") == "face":
             # The Room line says "Juniper (from the face)". The two texts below would deny that same line.
+            # Only what this turn measured is said, never a list of what it might be.
+            seen = brief.diagnostics.provider_status
+            why = [text for true, text in (
+                (seen.get("perception_face_fit") == "near_tie", "somebody else you know fits about as well"),
+                (seen.get("perception_face_fit") == "unmeasured", "there was no measure of how much better she fits than others you know"),
+                (str(seen.get("perception_who_face") or "").endswith(" held"), "the good look was a few minutes ago"),
+                (seen.get("perception_who_people") == "several", "more than one person was seen there"),
+                (ask == "unmatched_face", "the separate live face check did not recognize Juniper"),
+            ) if true]
             ask_caution = (
-                "The face in view fits Juniper's pictures, but it does not settle who is there: somebody else you know "
-                "may fit nearly as well, the look may be a few minutes old, or more than one person is there. "
-                + ("The separate live face check did not recognize the person as Juniper. " if ask == "unmatched_face" else "")
-                + "If it "
+                "The face in view fits Juniper's pictures, but it does not settle who is there"
+                + (": " + "; ".join(why) if why else "") + ". If it "
                 "feels natural in this turn, ask ONE brief, warm clarifying question -- e.g. \"I think that's you, "
                 "Juniper -- is it?\" This has not been asked recently, so it is safe to ask now; do not repeat it "
                 "again this conversation once asked."

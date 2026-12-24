@@ -90,9 +90,21 @@ def test_a_near_tie_is_said_but_never_silences_the_question(room):
         line, text, asked = room(visits=visit(near_tie=True), uncertain=uncertain)
         assert "In view now: Juniper (from the face)." in line and asked == ["unmatched_face"]
         assert ("live face check did not recognize" in text) is uncertain
+        assert "fits about as well" in text and "more than one person" not in text
         assert "does not settle who is there" in text            # and never "no confirmed identity read" beside that line
         assert "you have no confirmed" not in text and "not a name match" not in text
     assert "not a name match" in room(visits=visit("Juniper (probably)", "prior"))[1]
+
+
+def test_the_question_names_only_the_reasons_this_turn_measured(room):
+    base = visit()["carbon"]
+    for change, said in ((dict(face_fit="unmeasured"), "no measure of how much better"), (dict(face_fit="near_tie"), "fits about as well"),
+                         (dict(held=True, reading="fits score=0.58 lead=0.06 held"), "a few minutes ago"),
+                         (dict(several=True, words="Juniper (from the face) and someone I don't know"), "more than one person was seen")):
+        text = room(visits={"carbon": replace(base, **change)})[1]
+        sentence = text.split("does not settle who is there")[1].split(" If it ")[0]
+        reasons = sentence.strip(": .").split("; ")
+        assert said in reasons[0] and reasons[1:] == ["the separate live face check did not recognize Juniper"], sentence
 
 
 def test_one_pause_covers_every_way_of_asking_who_is_at_this_camera(room, monkeypatch):

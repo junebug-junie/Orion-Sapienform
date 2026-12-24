@@ -17,11 +17,12 @@ from orion.schemas.sky_dossier import SkyDossierV1, SkyFactV1, SkyHopV1, SkyRowV
 from orion.schemas.temporal_self import split_citing_ref
 from orion.sky_trail.blind import hidden_gap, keeps_arm, scrub
 from orion.sky_trail.db import NoGrant, SkyDb, SkyDbError
-from orion.sky_trail.hops import GENERIC_HOP, HOPS, HopResult, clip_value, corr_hop, detail_of, gap_of, soft_query, source_row
+from orion.sky_trail.hops import (GENERIC_HOP, HOPS, HopResult, clip_value, corr_hop, detail_of, duration_words, gap_of,
+                                  soft_query, source_row)
 from orion.sky_trail.refs import SkyRef, check_shape, parse_sky_ref
 from orion.sky_trail.relations import rel
 from orion.sky_trail.retention import retention_gap
-from orion.sky_trail.verdicts import rule_of
+from orion.sky_trail.verdicts import rule_of, severity_of
 
 ZONE = ZoneInfo("America/Denver")
 MAX_PAYLOAD_FACTS = 12
@@ -29,7 +30,15 @@ CORR_EXPERIENCES = 30
 CORR_STAGES = 40
 ORGAN_RECENT = 8
 ARC_RECENT = 8
-DETAIL_KEYS = ("reason", "detail", "error", "why", "summary")
+DETAIL_KEYS = ("reason", "reasons", "detail", "error", "why", "summary")
+# What an organ's card counts as trouble: the page's own window (inner_sky_routes.WINDOW_HOURS), newest first.
+TROUBLE_HOURS = 12
+TROUBLE_SHOWN = 6
+TROUBLE_SCAN = 5000
+TROUBLE_WORD = {"red": "broke", "amber": "went wrong"}
+# The page draws a service red for about 20 s when it passes one hour of silence, then dim (inner-sky.js, LIVE_SEC).
+SILENT_AFTER_SEC = 3600
+JUST_SILENT_SEC = 120
 
 GraphRead = Callable[[], Mapping[str, Any]]
 
@@ -282,6 +291,52 @@ def _resolve_corr(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
 
 # --- organ -----------------------------------------------------------------------------------------------------
 
+def _organ_trouble(kinds: list[str], ctx: _Ctx) -> tuple[SkyStatusV1, str, list[SkyHopV1], list[str]]:
+    """(status, a sentence, the newest red and amber experiences each with its own reason, gaps) for one organ."""
+    gaps: list[str] = []
+    rows = soft_query(
+        ctx.db,
+        f"SELECT event_id, extract(epoch FROM occurred_at) AS at, source_kind, verdict, payload_json "
+        f"FROM {rel('temporal_self_event')} WHERE source_kind = ANY(:kinds) AND verdict IS NOT NULL "
+        f"AND occurred_at > now() - interval '{TROUBLE_HOURS} hours' ORDER BY occurred_at DESC LIMIT {TROUBLE_SCAN}",
+        {"kinds": kinds}, gaps)
+    if gaps:
+        return SkyStatusV1(severity="unknown", rule="its recent verdicts could not be read"), "", [], gaps
+    if len(rows) >= TROUBLE_SCAN:
+        gaps.append(f"only the newest {TROUBLE_SCAN} verdicts were checked for trouble")
+    found = [(e, sev) for e in rows if (sev := severity_of(e.get("verdict"), e.get("payload_json")))]
+    if not found:
+        return SkyStatusV1(severity="normal", rule=f"nothing red or amber in the last {TROUBLE_HOURS} h"), "", [], gaps
+    counts: dict[tuple[str, str], int] = {}
+    for e, sev in found:
+        key = (sev, str(e.get("verdict")).split(":", 1)[0])
+        counts[key] = counts.get(key, 0) + 1
+    said = []
+    for sev in ("red", "amber"):
+        of = sorted(((n, v) for (s, v), n in counts.items() if s == sev), reverse=True)
+        if of:
+            said.append(f"{sum(n for n, _ in of)} {TROUBLE_WORD[sev]} ({', '.join(f'{v} {n}' for n, v in of)})")
+    trail: list[SkyHopV1] = []
+    first = None
+    # The newest few, but always the newest red one: 6 fresh ambers must not hide what broke.
+    shown = found[:TROUBLE_SHOWN]
+    newest_red = next(((e, s) for e, s in found if s == "red"), None)
+    if newest_red and newest_red not in shown:
+        shown = [newest_red, *shown[:-1]]
+    for e, sev in shown:
+        d = _resolve_experience(SkyRef("experience", str(e["event_id"])), ctx)
+        why = d.status.detail or f"{d.title} (no reason stored)"
+        if d.status.detail and " " not in why:  # one code word ("deadline") needs to say of what
+            why = f"{d.title}: {why}"
+        line = f"{clock(_epoch(e.get('at')))} {e.get('verdict')}: {why}"
+        if first is None or (sev == "red" and first[0] != "red"):
+            first = (sev, line)
+        trail.append(SkyHopV1(ref=f"experience:{e['event_id']}", relation=TROUBLE_WORD[sev], label=line[:400],
+                              source="temporal_self_event.verdict"))
+    status = SkyStatusV1(severity=first[0], rule=f"its own verdicts, last {TROUBLE_HOURS} h", detail=first[1])
+    return status, f" In the last {TROUBLE_HOURS} h {' and '.join(said)}.", trail, gaps
+
+
 def _resolve_organ(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     from orion.temporal_self.now import now_label
 
@@ -302,7 +357,7 @@ def _resolve_organ(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     except NoGrant as exc:
         return _no_grant(ref, ctx, exc.table)
     n = int((count[0] or {}).get("n") or 0) if count else 0
-    trail = []
+    status, trouble, trail, trouble_gaps = _organ_trouble(kinds, ctx)
     for e in recent:
         kind = str(e.get("source_kind") or "")
         payload = e.get("payload_json") if isinstance(e.get("payload_json"), Mapping) else {}
@@ -310,11 +365,11 @@ def _resolve_organ(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                               label=f"{clock(_epoch(e.get('at')))} {now_label(kind, e.get('label'), e.get('verdict'), payload)}"[:200],
                               source="temporal_self_event"))
     last = _epoch(recent[0].get("at")) if recent else None
-    gaps = [] if recent else ["no experience of this organ is stored now"]
+    gaps = trouble_gaps + ([] if recent else ["no experience of this organ is stored now"])
     return _dossier(ref, ctx, title=f"Organ {ref.id}", at=last,
                     plain=f"{ref.id.capitalize()} is a part of Orion. It records {', '.join(_words(k) for k in kinds)}. "
-                          f"In the last 24 h it recorded {n} experiences; the latest at {clock(last)}.",
-                    status=SkyStatusV1(severity="normal", rule="an organ has no verdict"),
+                          f"In the last 24 h it recorded {n} experiences; the latest at {clock(last)}.{trouble}",
+                    status=status,
                     facts=[SkyFactV1(name="kinds", value=kinds, source="config/integration/organs.yaml"),
                            SkyFactV1(name="experiences, last 24 h", value=n, source="temporal_self_event")],
                     trail=trail, gaps=gaps)
@@ -337,6 +392,7 @@ def _resolve_service(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     facts: list[SkyFactV1] = []
     trail: list[SkyHopV1] = []
     at = None
+    status = SkyStatusV1(severity="normal", rule="a service has no verdict")
     if body is None:
         gaps.append(why or "")
         plain = f"{ref.id} is a service on the bus."
@@ -359,8 +415,15 @@ def _resolve_service(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                      "began counting (not all time: the graph stores no start date, and a channel deleted by the hand-run "
                      "stale_channel_node_cleanup.py script takes its count with it; nothing runs that script on a schedule). "
                      f"The last at {clock(at)}.")
+            silent = ctx.read_at - float(at) if at is not None else None
+            if silent is not None and silent > SILENT_AFTER_SEC:
+                words = f"No message for {duration_words(silent * 1000)}. The last was at {clock(at)}."
+                fresh = silent <= SILENT_AFTER_SEC + JUST_SILENT_SEC
+                status = SkyStatusV1(severity="red" if fresh else "normal", detail=words,
+                                     rule="just went silent (one hour without a message)" if fresh
+                                     else "silent for over an hour")
     return _dossier(ref, ctx, title=f"Service {ref.id}", plain=plain, at=at,
-                    status=SkyStatusV1(severity="normal", rule="a service has no verdict"), facts=facts,
+                    status=status, facts=facts,
                     trail=trail[:12], gaps=gaps)
 
 
@@ -371,7 +434,7 @@ def _resolve_link(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     trail = [SkyHopV1(ref=f"service:{a}", relation="from", label=a, source="link id"),
              SkyHopV1(ref=f"service:{b}", relation="to", label=b, source="link id")]
     facts: list[SkyFactV1] = []
-    severity, rule, at = "normal", "latest hop within its usual time", None
+    severity, rule, at, detail = "normal", "latest hop within its usual time", None, None
     if body is None:
         gaps.append(why or "")
         severity, rule = "unknown", "bus graph not read"
@@ -390,12 +453,16 @@ def _resolve_link(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                       SkyFactV1(name="latest hop z-score", value=link.get("z"), source=f"{src}.latency_zscore")]
             if link.get("slow"):
                 severity, rule = "amber", "latest hop slower than z 3 (slow link)"
+                usual = link.get("usual_sec")
+                detail = (f"The hop at {clock(at)} was far slower than usual for this link"
+                          + (f": {float(link['z']):.1f} times its normal spread above its average" if link.get("z") is not None else "")
+                          + (f". Its running average is {duration_words(float(usual) * 1000)}" if usual is not None else "") + ".")
             plain = (f"A message from {a} was followed by one from {b} {link.get('n')} times since the count began "
                      "(a running total since the bus graph began counting, which it stores no date for; not all time, and not "
                      "today's traffic). "
                      f"The last hop was at {clock(at)}" + (", and it was slow for this link." if link.get("slow") else "."))
     return _dossier(ref, ctx, title=f"Link {a} -> {b}", plain=plain, at=at,
-                    status=SkyStatusV1(severity=severity, rule=rule), facts=facts, trail=trail, gaps=gaps)
+                    status=SkyStatusV1(severity=severity, rule=rule, detail=detail), facts=facts, trail=trail, gaps=gaps)
 
 
 # --- arc -------------------------------------------------------------------------------------------------------

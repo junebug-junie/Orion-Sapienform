@@ -23,8 +23,8 @@ MAX_FIELD_CHARS = 2048
 DETAIL_CHARS = 300
 MAX_RELATED = 5
 # The source row's own words for what happened, in the order they are trusted.
-DETAIL_FIELDS = ("reason", "trigger_reason", "detail", "last_error", "error", "unknown_reason", "stage2_error",
-                 "why", "summary")
+DETAIL_FIELDS = ("reason", "reasons", "trigger_reason", "outcome_note", "detail", "last_error", "error", "unknown_reason",
+                 "stage2_error", "why", "summary")
 _TYPE_RE = re.compile(r"[a-z][a-z0-9 _()]{0,40}")
 
 
@@ -69,14 +69,28 @@ def duration_words(ms: Any) -> str:
     return f"{h} h {m} min"
 
 
+def _clip_detail(text: str) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= DETAIL_CHARS else text[: DETAIL_CHARS - 3] + "..."
+
+
+def _is_number(value: Any) -> bool:
+    try:
+        float(value)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 def detail_of(fields: Mapping[str, Any]) -> Optional[str]:
+    """The first field that holds words. A bare number is not a reason: grammar_acts.error is a prediction error."""
     for name in DETAIL_FIELDS:
         value = fields.get(name)
-        if value in (None, "", [], {}):
+        if value in (None, "", [], {}) or _is_number(value):
             continue
-        text = value if isinstance(value, str) else json.dumps(value, default=str)
-        text = " ".join(text.split())
-        return text if len(text) <= DETAIL_CHARS else text[: DETAIL_CHARS - 3] + "..."
+        if isinstance(value, list) and all(isinstance(v, str) for v in value):
+            value = "; ".join(value)
+        return _clip_detail(value if isinstance(value, str) else json.dumps(value, default=str))
     return None
 
 
@@ -220,6 +234,33 @@ def generic_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
 
 
 GENERIC_HOP: Hop = generic_hop
+
+
+def metacog_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """The trigger's exact reason first, then the sentence written about it."""
+    out = generic_hop(ev, db)
+    if out.row is not None:
+        said = [str(out.row.fields.get(k) or "").strip() for k in ("trigger_reason", "summary")]
+        out.detail = _clip_detail(". ".join(dict.fromkeys(s for s in said if s))) or None
+    return out
+
+
+def action_outcome_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """A claim that did not hold, in words: what was expected, on what, and the chance the act ledger gave it."""
+    out = generic_hop(ev, db)
+    if ev.get("verdict") != "claim_upheld=false" or out.row is None:
+        return out
+    row = out.row.fields
+    words = f"Expected {row.get('signal_id') or 'an unnamed signal'} on {row.get('target_id') or 'an unnamed target'}; it did not happen"
+    try:
+        chance = float(row.get("predicted_delta"))
+    except (TypeError, ValueError):
+        chance = -1.0
+    # Only an act row's prediction is a probability; a self_regulate row predicts a change in its own units.
+    if str(row.get("dispatch_kind") or "").startswith("act:") and 0.0 <= chance <= 1.0:
+        words += f". The act ledger had given it a {chance:.0%} chance"
+    out.detail = _clip_detail(words + ".")
+    return out
 
 
 # --- gpu_pool_events: who waited, for what, and who held the card -----------------------------------------------
@@ -590,6 +631,8 @@ def body_change_review_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
 HOPS: dict[str, Hop] = {
     "gpu_pool_events": gpu_pool_hop,
     "body_change_review_event": body_change_review_hop,
+    "orion_metacog": metacog_hop,
+    "substrate_action_outcomes": action_outcome_hop,
 }
 
 _SNAPSHOT = "built from a live state snapshot (no stored source row); same-correlation and arc hops cover it"

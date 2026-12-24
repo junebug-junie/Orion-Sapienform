@@ -553,3 +553,82 @@ def test_an_empty_wait_during_a_model_swap_says_the_model_was_loading():
             "holding the card.") in d.plain
     d = _go("experience:gpu_wait:006ff733", _wait_db([], granted=0, swaps=0))
     assert not any("swapping models" in p for p in d.plain)
+
+
+def _metacog(row, **ev):
+    return {**GPU_EVENT, "event_id": "metacog_observation:m1", "source_kind": "metacog_observation", "correlation_id": None,
+            "source_table": "orion_metacog", "source_ref": "m1", "verdict": "critical", "payload_json": {}, **ev}, row
+
+
+def test_a_red_metacog_card_gives_the_trigger_and_the_sentence_about_it():
+    ev, row = _metacog({"id": "m1", "trigger_reason": "transport:timeouts=6", "summary": "Six lease timeouts."})
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("id"), ("FROM public.orion_metacog", rows(row))])
+    assert _go("experience:metacog_observation:m1", db).status.detail == "transport:timeouts=6. Six lease timeouts."
+
+
+def test_a_bare_number_is_never_the_reason():
+    # live 12-24: grammar_acts.error (a prediction error, -0.945) was shown as why an intention was not carried
+    ev, _ = _metacog(None, event_id="intention_close:a1", source_kind="intention_close", source_table="grammar_acts",
+                     source_ref="a1", verdict="not_produced")
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("act_id"),
+                 ("FROM orion_scope.grammar_acts", rows({"act_id": "a1", "error": -0.945, "outcome_note": "unclear: 0 of 3 read"}))])
+    assert _go("experience:intention_close:a1", db).status.detail == "unclear: 0 of 3 read"
+
+
+def test_a_faculty_change_shows_its_reasons_from_the_payload():
+    ev, _ = _metacog(None, event_id="faculty_status_changed:f1", source_kind="faculty_status_changed",
+                     source_table="self_monitor", source_ref="f1", verdict="unreliable",
+                     payload_json={"reasons": ["works 22%", "31 tries"]})
+    d = _go("experience:faculty_status_changed:f1", FakeDb([("WHERE event_id = :id", rows(ev))]))
+    assert d.status.detail == "works 22%; 31 tries" and not any("no reason text" in g for g in d.gaps)
+
+
+def test_a_claim_that_did_not_hold_says_what_was_expected():
+    def card(**row):
+        ev, _ = _metacog(None, event_id="action_outcome:7", source_kind="action_outcome",
+                         source_table="substrate_action_outcomes", source_ref="7", verdict="claim_upheld=false")
+        full = {"id": 7, "signal_id": "juniper_replied", "target_id": "hub.chat_reply", "predicted_delta": 0.61, **row}
+        return _go("experience:action_outcome:7", FakeDb([("WHERE event_id = :id", rows(ev)), pk("id", "bigint"),
+                   ("FROM orion_scope.substrate_action_outcomes", rows(full))])).status.detail
+    said = "Expected juniper_replied on hub.chat_reply; it did not happen"
+    assert card(dispatch_kind="act:say") == said + ". The act ledger had given it a 61% chance."
+    assert card(dispatch_kind="self_regulate") == said + "."  # its prediction is not a probability
+
+
+def _organ_db(verdict_rows):
+    ev, row = _metacog({"id": "m1", "trigger_reason": "transport:timeouts=6"})
+    return FakeDb([("verdict IS NOT NULL", rows(*verdict_rows)), ("WHERE event_id = :id", lambda p: [{**ev, "event_id": p["id"]}]),
+                   pk("id"), ("FROM public.orion_metacog", rows(row)), ("count(*) AS n", rows({"n": 9}))])
+
+
+def _v(i, verdict):
+    return {"event_id": f"metacog_observation:{i}", "at": NOW - i, "source_kind": "metacog_observation", "verdict": verdict,
+            "payload_json": {}}
+
+
+def test_an_organ_that_flared_red_opens_with_what_broke_and_why():
+    d = _go("organ:metacognition", _organ_db([*(_v(i, "degraded") for i in range(8)), _v(8, "critical")]))
+    assert d.status.severity == "red" and "critical: " in d.status.detail and "transport:timeouts=6" in d.status.detail
+    assert "1 broke (critical 1) and 8 went wrong (degraded 8)" in d.plain
+    assert d.trail[0].relation == "broke" and d.trail[0].ref == "experience:metacog_observation:8"  # older, never hidden
+    assert len([h for h in d.trail if h.relation == "went wrong"]) == 5
+
+
+def test_an_organ_with_no_trouble_reads_normal():
+    d = _go("organ:metacognition", _organ_db([_v(1, "resolved")]))
+    assert d.status.severity == "normal" and d.status.detail is None
+
+
+def test_a_slow_link_says_how_slow():
+    graph = {"services": [], "links": [{"a": "a", "b": "b", "n": 9, "last": NOW, "slow": True, "z": 6.46, "usual_sec": 0.4}]}
+    d = resolve("link:a->b", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=lambda: graph, now=NOW)
+    assert "6.5 times its normal spread" in d.status.detail and "running average is 400 ms" in d.status.detail
+
+
+def test_a_service_is_red_only_when_it_just_went_silent():
+    def status(age):
+        graph = {"services": [{"id": "dream", "n": 5, "last": NOW - age}], "links": []}
+        return resolve("service:dream", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=lambda: graph, now=NOW).status
+    assert status(3610).severity == "red" and "No message for 1 h 0 min" in status(3610).detail
+    assert status(7200).severity == "normal" and "No message for 2 h 0 min" in status(7200).detail
+    assert status(60).detail is None

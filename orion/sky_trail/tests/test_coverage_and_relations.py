@@ -63,3 +63,20 @@ def test_rel_picks_the_view_when_one_exists():
     assert relations.rel("harness_turn_trace") == "orion_scope.harness_turn_trace"
     assert relations.rel("grammar_acts") == "orion_scope.grammar_acts"
     assert relations.rel("vision_naming_answer") == "orion_scope.vision_naming_answer"
+
+
+def test_the_hub_login_can_read_every_experience_source_table():
+    """Live 2026-12-24: 122 of 173 red and amber cards said "no read grant on orion_metacog" after the Hub moved to
+    its own login. A name in no registry entry is a live snapshot, with no table to read."""
+    import yaml
+
+    from orion.postgres.role_sql import grants_for
+
+    reg = yaml.safe_load((REPO / "config/integration/postgres_table_writers.yaml").read_text())
+    stored = {t for svc in reg["services"] for t in grants_for(reg, svc)}
+    hub = grants_for(reg, "orion-hub")
+    named = {relations.rel(t) for fn in ADAPTERS.values() for t in hops.adapter_tables(fn)}
+    assert "public.orion_metacog" in named & stored
+    # Orion reads integration_measure by named columns only, so the Hub must not show the whole row.
+    left_out = {"public.integration_measure"}
+    assert sorted(t for t in (named & stored) - left_out if "SELECT" not in hub.get(t, set())) == []

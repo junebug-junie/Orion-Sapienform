@@ -2,10 +2,10 @@
 
 Samples experiences from live Postgres, stratified by kind: up to SAMPLE_RECENT from the last 24 h and up to
 SAMPLE_OLD aged 25-30 days (the end about to be pruned). Resolves each with the same resolver as the Hub route and
-``dig sky``, once as the Hub's role (postgres, SQLAlchemy) and once as orion_readonly (ReadOnlyPsql). FAILS when:
+``dig sky``, once as the Hub's login (orion_hub) and once as orion_readonly (ReadOnlyPsql). FAILS when:
 
 * a dossier fails to build (the model's gaps invariant breaks at any severity, or an empty ``plain``);
-* a red/amber dossier has neither ``status.detail`` nor a ``gaps`` entry;
+* a red/amber dossier has neither ``status.detail`` nor a ``gaps`` entry, or the Hub's login cannot read its source row;
 * a dossier holds an experiment arm the blind filter must hide;
 * the two roles disagree on severity (same relations must give the same verdict);
 * a live ``source_kind`` is not a ``TemporalSourceKind`` (its dots would open a 404 card, not a dossier).
@@ -42,11 +42,12 @@ ARM_VALUES = ("randomized_holdback", "holdback")
 BLIND_KEYS = ("frame_dispatch_count", "ref_a", "ref_b", "cycle_json")
 
 
-class PostgresRunner(ReadOnlyPsql):
-    """The Hub's role (postgres) through the same psql path, so both roles differ only in who is asking."""
+class HubRunner(ReadOnlyPsql):
+    """The Hub's own login (orion_hub) through the same psql path, so both roles differ only in who is asking.
+    It ran as postgres until 2026-12-24, which hid that orion_hub could not read orion_metacog."""
 
     def __init__(self) -> None:
-        super().__init__(role="postgres", timeout_sec=120.0)
+        super().__init__(role="orion_hub", timeout_sec=120.0)
 
 
 def sample(db: PsqlDb, recent: int, old: int) -> list[str]:
@@ -66,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--recent", type=int, default=200)
     ap.add_argument("--old", type=int, default=50)
     ns = ap.parse_args(argv)
-    ro, hub = PsqlDb(ReadOnlyPsql(timeout_sec=120.0)), PsqlDb(PostgresRunner())
+    ro, hub = PsqlDb(ReadOnlyPsql(timeout_sec=120.0)), PsqlDb(HubRunner())
     ids = sample(hub, ns.recent, ns.old)
     fails: list[str] = []
     live_kinds = {str(r["k"]) for r in hub.query(
@@ -92,6 +93,8 @@ def main(argv: list[str] | None = None) -> int:
             hopped[name][kind][0] += bool(d.trail)
             if d.status.severity in ("red", "amber") and not d.status.detail and not d.gaps:
                 fails.append(f"{name} {event_id}: {d.status.severity} with no detail and no gap")
+            if name == "hub" and d.status.severity in ("red", "amber") and any(g.startswith("no read grant") for g in d.gaps):
+                fails.append(f"hub {event_id}: {d.status.severity}, but the Hub's login cannot read its reason")
             text = json.dumps(d.model_dump(mode="json"))
             if any(v in text for v in ARM_VALUES) or any(f'"{c}"' in text for c in BLIND_KEYS):
                 fails.append(f"{name} {event_id}: holds a blind experiment arm")

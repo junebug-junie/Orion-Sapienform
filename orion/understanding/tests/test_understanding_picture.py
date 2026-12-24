@@ -1,0 +1,120 @@
+"""The picture's words, its breaker, and the two reports that judge Steps 1b and 2."""
+from __future__ import annotations
+
+import importlib.util
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from orion.temporal_self import sources as S
+from orion.temporal_self.arcs import event_available_at
+from orion.understanding.evidence import ALLOWED_KINDS
+from orion.understanding.picture import BREAKER_MIN_CLAIMS, CLAIMS_SHOWN, picture_text, refused_share, version_label
+
+REPO = Path(__file__).resolve().parents[3]
+NOW = datetime(2026, 12, 24, 17, 20, tzinfo=timezone.utc)
+
+
+def script(name):
+    spec = importlib.util.spec_from_file_location(name, REPO / f"scripts/analysis/{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def claim(i=0, hours=(5, 2), **more):
+    return {"claim_id": f"c{i}", "claim_text": f"The fan still rattles, {i}.", "concern_id": None, **more,
+            "citations": [{"event_id": f"e{h}", "occurred_at": (NOW - timedelta(hours=h)).isoformat()} for h in hours]}
+
+
+def shown(claims, status="not_checked_yet", verdicts=None, age=timedelta(hours=3)):
+    return picture_text(created_at=NOW - age, claims=claims, grade_status=status, verdicts=verdicts or {}, now=NOW)
+
+
+def test_the_picture_says_its_date_its_age_and_what_each_claim_rests_on():
+    head, line = shown([claim(concern_id="abc")]).splitlines()
+    assert head == "Your picture as of 2026-12-24 14:20 UTC, 3 h ago (not checked yet)."
+    assert line == "- The fan still rattles, 0. (about abc; 2 events, the newest from 2 h ago)"
+
+
+def test_an_old_picture_is_shown_and_says_so():
+    assert "3 days ago" in shown([claim()], age=timedelta(days=3)) and "more than a day old" in shown([claim()], age=timedelta(days=3))
+    assert "more than a day old" not in shown([claim()], age=timedelta(hours=24))
+
+
+def test_the_check_marks_a_claim_only_when_its_verdicts_stand():
+    said = {"c0": "not_supported", "c1": "supported", "c2": "restatement"}
+    three = [claim(i) for i in range(3)]
+    lines = shown(three, "graded", said).splitlines()
+    assert "did not find this" in lines[1] and lines[2].endswith("2 h ago)") and "only repeats" in lines[3]
+    assert "did not find this" not in shown(three, "thrown_out", said) and "thrown out" in shown(three, "thrown_out", said)
+    assert "never checked" in shown(three, "never_checked")
+
+
+def test_a_long_picture_says_what_it_leaves_out_and_an_empty_one_is_refused():
+    assert shown([claim(i) for i in range(CLAIMS_SHOWN + 2)]).splitlines()[-1] == "(2 more claims are not shown here)"
+    with pytest.raises(ValueError):
+        shown([])
+
+
+def test_the_breaker_counts_what_the_model_got_wrong_and_nothing_else():
+    run = {"refused_claims_by_reason": {"restatement_only": 6, "evidence_expired": 3}, "refused_carried_by_reason": {"evidence_expired": 3}, "new_claims": 6}
+    assert refused_share([run] * 2) == 0.5
+    assert refused_share([run]) is None, f"under {BREAKER_MIN_CLAIMS} claims it says nothing"
+    assert refused_share([]) is None
+
+
+def row(**kw):
+    return {"version_id": "uv_1", "parent_version_id": "uv_0", "created_at": NOW, "available_at": NOW + timedelta(hours=2), "claims": 4,
+            "claims_before": 3, "dropped": 1, "trigger_kind": "chat_turn"} | kw
+
+
+def test_a_version_is_an_experience_of_counts_ordered_by_when_it_was_stored():
+    e = S.understanding_version(row())
+    assert (e.event_id, e.label) == ("understanding_version:uv_1", "the standing picture changed: 4 claims now, 3 before, 1 let go")
+    assert e.occurred_at == NOW and event_available_at(e) == NOW + timedelta(hours=2)
+    assert e.source_kind in S.EXPERIENCE_ONLY_KINDS and e.source_table in S.EXPERIENCE_ONLY_TABLES
+    assert version_label(claims=1, claims_before=0, dropped=0, first=True).endswith("1 claim")
+    for gone in ({"available_at": None}, {"claims": 0}, {"version_id": None}):
+        assert S.understanding_version(row(**gone)) is None
+
+
+def test_an_earlier_picture_is_never_evidence_for_a_later_one():
+    assert "understanding_version" not in ALLOWED_KINDS
+
+
+# ------------------------------------------------------------------------------------------------ the two reports
+
+def test_the_timing_report_splits_used_from_each_fallback_and_counts_a_lost_reply():
+    m = script("intent_head_start_timing")
+    turns = [{"id": f"t{i}", "before_writer": 90.0 + i, "to_reply": 200.0 + i} for i in range(20)]
+    turns += [{"id": "u", "before_writer": 5.0, "to_reply": 100.0}, {"id": "f", "before_writer": 95.0, "to_reply": None}]
+    got = m.summary(turns, [{"id": "u", "outcome": "used", "reason": None}, {"id": "f", "outcome": "fallback", "reason": "no_version"}])
+    assert list(got) == [m.NO_ROW, "used", "fallback: no_version"]
+    assert got[m.NO_ROW]["before_writer"] == {"n": 20, "median": 99.0, "p95": 108.0}
+    assert got["fallback: no_version"]["no_reply"] == 1 and got["fallback: no_version"]["to_reply"]["n"] == 0
+    assert "median 5.0 s" in m.text(got, 7) and m.text({}, 7).endswith("none")
+
+
+def thoughts(arm, n, hits, *, named=("a",)):
+    return [{"arm": arm, "declined_all": False, "picked": "a" if i < hits else "b", "others": ["b"] if i < hits else ["a"], "named": list(named)}
+            for i in range(n)]
+
+
+def test_the_holdback_report_says_nothing_early_then_whether_the_picks_differ():
+    m = script("prime_picture_holdback")
+    early = m.readout(thoughts("shown", 200, 150) + thoughts("held_back", 99, 10))
+    assert early == {"ready": False, "per_group": 100, "could_tell": {"shown": 200, "held_back": 99}}
+    assert "Too early" in m.text(early) and "%" not in m.text(early)
+    differs = m.readout(thoughts("shown", 200, 150) + thoughts("held_back", 100, 40))
+    assert differs["picked_a_concern_the_picture_names"]["differs"] and "changes what Prime picks" in m.text(differs)
+    same = m.readout(thoughts("shown", 200, 100) + thoughts("held_back", 100, 50))
+    assert not same["picked_a_concern_the_picture_names"]["differs"] and "the link goes" in m.text(same)
+
+
+def test_a_thought_that_cannot_tell_is_left_out():
+    m = script("prime_picture_holdback")
+    rows = thoughts("shown", 1, 1, named=("a", "b")) + thoughts("shown", 1, 1, named=()) + [
+        {"arm": "shown", "declined_all": True, "picked": None, "others": ["a", "b"], "named": ["a"]}]
+    assert m.readout(rows, 1)["could_tell"]["shown"] == 0

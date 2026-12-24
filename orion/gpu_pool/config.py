@@ -30,6 +30,7 @@ DEFAULT_PATH = Path(__file__).resolve().parents[2] / "config" / "gpu_pool.yaml"
 # A config file that predates it still loads: the validator inserts it just above ``system``.
 # The ordered list and Priority alias live in orion.physiology.scale (one source).
 from orion.physiology.scale import PRIORITIES, Priority
+from orion.schemas.gpu_pool import EngineBackend
 # Pool-side swap preconditions (stage 4 spec, "Guards"). A guard named here must be one the
 # scheduler evaluates; the scheduler side lands with the actuation engine (stage 4.3).
 SwapGuard = Literal["thermal"]   # visual_baseline deleted in stage 5.4
@@ -225,7 +226,7 @@ class RoleSpec(BaseModel):
     # the gateway sends it OpenAI/Anthropic calls but never llama.cpp-only endpoints (/completion).
     # lapilli: the same /props shape and rule, but it holds JSON to its schema while it writes, so the
     # gateway leaves its answers alone (services/orion-lapilli-host).
-    backend: Literal["llamacpp", "vllm", "strata", "lapilli"] = "llamacpp"
+    backend: EngineBackend = "llamacpp"
     kind: Literal["llm", "service"]
     cards: list[str] = Field(min_length=1)
     owner: list[str] = Field(default_factory=list)

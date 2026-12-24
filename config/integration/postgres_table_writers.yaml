@@ -347,6 +347,7 @@ services:
     - public.gpu_pool_state_history
     - public.grammar_acts
     - public.harness_turn_trace
+    - public.journal_entries
     - public.llm_call_usage
     - public.memory_consolidation_windows
     - public.memory_crystallizations
@@ -415,6 +416,9 @@ services:
     - table: public.attention_win_offered
       at: orion/prime/intention_sources/attention_win.py:FETCH_SQL
       why: the same reach. Only Hub reads the offered win, when it orders the carry.
+    - table: public.cockpit_turn_sighting
+      at: orion/prime/intention_sources/turn_promise.py:FETCH_SQL
+      why: the same reach. Only Hub reads which kind of turn made a promise, when it orders the carry.
     tables:
     - name: public.act_links
       privileges: [INSERT, UPDATE, DELETE, SELECT]
@@ -654,6 +658,21 @@ services:
     - name: public.temporal_self_state
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.understanding_claim
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_store.py
+    - name: public.understanding_grader_check
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_grade.py
+    - name: public.understanding_miss
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_store.py
+    - name: public.understanding_version
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_store.py
+    - name: public.understanding_version_grade
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_grade.py
     - name: public.working_context_snapshot
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-durable-runs/app/experience_graph.py
@@ -1567,6 +1586,9 @@ services:
     - table: public.attention_win_offered
       at: orion/prime/intention_sources/attention_win.py:FETCH_SQL
       why: Prime imports the adapter for its horizon and its refusal. Only Hub calls fetch, when it orders the carry.
+    - table: public.cockpit_turn_sighting
+      at: orion/prime/intention_sources/turn_promise.py:FETCH_SQL
+      why: the same reason. Only Hub reads which kind of turn made a promise.
     tables: []
   orion-pageindex:
     writer: false

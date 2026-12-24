@@ -72,6 +72,8 @@ from app.integration_measure_graph import (
 )
 from app.integration_measure_store import store_measure
 from orion.schemas.integration_measure import INTEGRATION_MEASURE_WORKFLOW, last_window_end
+from app.understanding_graph import UnderstandingDeps, build_understanding_graph, finish_detail as understanding_finish_detail
+from orion.schemas.understanding import UNDERSTANDING_WORKFLOW
 from app.dream_carry_graph import (
     DEFAULT_CHILD_MAX_ATTEMPTS as DREAM_CARRY_DEFAULT_CHILD_MAX_ATTEMPTS,
     DEFAULT_CHILD_MIN_WINDOW_SEC as DREAM_CARRY_DEFAULT_CHILD_MIN_WINDOW_SEC,
@@ -169,7 +171,9 @@ WORK_NODES = {READING_RESONANCE_WORKFLOW: {"judge"}, DEFAULT_WORKFLOW: {"run_sta
               # checkpointed. gather and persist need none.
               DREAM_DAY_WORKFLOW: {"dream"},
               # About a CPU-hour in a child process, no hold. A restart in it starts it again.
-              INTEGRATION_MEASURE_WORKFLOW: {"measure"}}
+              INTEGRATION_MEASURE_WORKFLOW: {"measure"},
+              # Understanding's one model call; it lets the hold go before it stores anything.
+              UNDERSTANDING_WORKFLOW: {"synthesize"}}
 # Workflows whose one step is a harness turn on app/harness_step.py: workflow -> its step key.
 HARNESS_STEP_WORKFLOWS = {HARNESS_ECHO_SMOKE_WORKFLOW: HARNESS_ECHO_SMOKE_STEP_KEY,
                           PR_FIELD_NOTE_WORKFLOW: PR_FIELD_NOTE_STEP_KEY,
@@ -387,6 +391,9 @@ class AdmissionRuntime:
                 link=(lambda result, ask, **kw: self._plan_supersede(result, ask, **kw))
                 if getattr(settings, "memory_supersede_enabled", False) else None,
                 wiring_fatal=bool(getattr(settings, "dream_day_enabled", True))),
+            # Understanding Step 1a (shadow): Orion's standing picture between turns.
+            UNDERSTANDING_WORKFLOW: build_understanding_graph(
+                self._understanding_deps(runner), admission_deps, runner._checkpointer),
             # Bound lazily (like reading's run_turn): resolved on the runner at call time.
             ORION_DAY_WORKFLOW: build_orion_day_graph(OrionDayDeps(
                 run_turn=lambda request: runner._run_turn(request),
@@ -553,6 +560,8 @@ class AdmissionRuntime:
             return dream_day_finish_detail(state)
         if workflow == INTEGRATION_MEASURE_WORKFLOW:
             return integration_measure_finish_detail(state)
+        if workflow == UNDERSTANDING_WORKFLOW:
+            return understanding_finish_detail(state)
         return finish_detail(state)
 
     def _integration_measure_deps(self, settings) -> IntegrationMeasureDeps:
@@ -562,6 +571,22 @@ class AdmissionRuntime:
             run_child=lambda window_end: run_measure_process(
                 window_end, dsn=self.pool.conninfo, time_limit_sec=limit, workers=int(getattr(settings, "integration_measure_workers", 2))),
             store=lambda row: store_measure(self.pool, row), time_limit_sec=limit)
+
+    def _understanding_deps(self, runner) -> UnderstandingDeps:
+        """Late-bound: the bus and the pool are read per call. ``understanding_wake`` is the grader loop's, set in main."""
+        from app import understanding_store as store
+
+        async def read_events(ids):
+            async with self.pool.connection() as conn:
+                return await store.read_events(conn, ids)
+
+        return UnderstandingDeps(
+            gather=lambda brief, run_id: store.gather_run(
+                self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now()),
+            ask=lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
+            read_events=read_events,
+            persist=lambda run_id, record: store.persist(self.pool, run_id, record),
+            wake_grader=lambda: getattr(self, "understanding_wake", lambda: None)())
 
     def _dream_day_deps(self, runner) -> DreamDayDeps:
         """The day dream's reads and its write (app/dream_day_store.py). Late-bound on the runner, like the
@@ -1559,8 +1584,8 @@ class AdmissionRuntime:
     async def _cancel_harness(self, state, reason):
         # Curiosity: hold-derived turn id. Self-sense: each question is a fresh uuid4 -- cancel
         # those from answers + any still in-flight.
-        if state.get("workflow") == COMPACTOR_DIGEST_WORKFLOW:
-            # No harness turn: each digest call is a plain cortex-orch verb RPC; a replay re-asks.
+        if state.get("workflow") in (COMPACTOR_DIGEST_WORKFLOW, UNDERSTANDING_WORKFLOW):
+            # No harness turn: each call is a plain cortex-orch verb RPC; a replay re-asks.
             return
         if state.get("workflow") in (REVERIE_VISUAL_WORKFLOW, DREAM_CARRY_WORKFLOW):
             # No harness turn: generate runs in orion-thought, whose replay is idempotent (the

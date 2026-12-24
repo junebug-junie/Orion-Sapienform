@@ -54,11 +54,6 @@ async def resolve_citations(conn, result, *, graph_url=None, chroma_url=None):
                     if index.isdigit() and isinstance(threads, list) and int(index) < len(threads):
                         t = threads[int(index)]
                         text = t if isinstance(t, str) else json.dumps(t)
-                else:
-                    raw = await conn.fetchval("SELECT arc_json FROM temporal_self_arc WHERE arc_id=$1 "
-                                             "AND kind='concern' AND status='open'", c.ref_id)
-                    arc = obj(raw)
-                    text = arc.get("subject_label") or (json.dumps(arc["body"]) if arc.get("body") else None)
                 if text and str(text).strip():
                     out[c.ref_kind, c.ref_id] = str(text)[:600]
     finally:

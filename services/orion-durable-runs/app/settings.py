@@ -420,6 +420,10 @@ class Settings(BaseSettings):
     # 20% of wants are a binding holdback arm (care 0, no (c)). Embeddings: PERSONALITY_EMBED_URL. "off" -> no
     # read, no term, decided exactly as before (kill switch).
     physiology_personality_values: str = Field("on", alias="PHYSIOLOGY_PERSONALITY_VALUES")
+    # Understanding Step 1a (shadow, issue #5159; app/understanding_shadow.py): Orion's standing picture between chat turns, as
+    # cited claims, each version checked by a second model. Nothing reads it yet. false + restart: no run, no grade, no alert,
+    # and GET /understanding/* answers 503. The stored rows stay.
+    understanding_shadow_enabled: bool = Field(True, alias="UNDERSTANDING_SHADOW_ENABLED")
     # Hecate project sessions (spec 2026-12-16 section 5, part 3): periodic loop checking wake,
     # readiness, cabinet/closet heat, 150/180-min deadlines, and closing lease checks.
     hecate_project_sessions_enabled: bool = Field(True, alias="ORION_HECATE_PROJECT_SESSIONS_ENABLED")

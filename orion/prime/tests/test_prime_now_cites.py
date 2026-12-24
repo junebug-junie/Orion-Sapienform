@@ -90,20 +90,19 @@ def test_a_bad_experience_ref_inside_a_move_is_a_warning_not_a_refusal():
                                     "refs": [{"kind": "experience"}]}}
     applied = _apply(raw)
     assert applied.move is not None and applied.move_refusal is None
-    assert any(w.startswith("move refs: experience ref") for w in applied.warnings)
-    # A bad arc/act ref still refuses the move, as before.
+    assert any(w.startswith("move refs dropped: experience ref") for w in applied.warnings)
+    # A bad arc/act ref no longer refuses it either (2026-12-23).
     bad_arc = _apply({"reading": "r", "move": {**raw["move"], "refs": [{"kind": "arc", "id": "nope"}]}})
-    assert bad_arc.move is None and "arc" in (bad_arc.move_refusal or "")
+    assert bad_arc.move is not None and any("arc" in w for w in bad_arc.warnings)
 
 
-def test_a_question_quoting_a_cited_experience_id_is_refused_with_words_that_say_why():
+def test_a_question_quoting_a_cited_experience_id_goes_without_the_id():
     eid = "curiosity_run:8580502e-e6ac-5b06-90c9-0f244b9d51ab"
     raw = {"reading": "r", "move": {"kind": "curiosity_focus", "why": "heat",
                                     "question": "what did run 8580502e-e6ac-5b06-90c9-0f244b9d51ab find?",
                                     "refs": [{"kind": "experience", "id": eid}]}}
     applied = _apply(raw, shown=[eid])
-    assert applied.move is None
-    assert "quotes the id of an experience it cites" in (applied.move_refusal or "")
+    assert applied.move.question == "what did run find?" and applied.refs == []
     assert applied.experience_cites == [eid]  # the cite still counts
 
 

@@ -93,8 +93,10 @@ The replay, the rule and the table, in one pull request.
 
 ## What came out of the first version
 
-One thing matters for the live system. The weekly "do all parts move as one" test can say yes when the parts only share busy and quiet days. It said so in about 26% of made-up windows with middling
-swings and 84% with large ones. So a yes from it is not to be believed yet. Its published "none seen" stands. The measurements are in `docs/superpowers/evidence/2026-12-24-integration-pairs-probe/README.md`.
+One thing about the live system. The weekly "do all parts move as one" test can say yes when the parts only share busy and quiet days, if those days differ a lot. Orion asked how much they really differ. In the published
+window the parts' days differ by about 0.2 to 0.35 on the scale used. Even if every bit of that were shared, the test would say yes wrongly in about 1.5% of made-up windows, not the 26% to 84% seen at larger
+swings. So it is sound for weeks like those. A week with Christmas in it may differ more, so a yes from one should have its day-to-day swings checked first. The published "none seen" stands. The measurements are in
+`docs/superpowers/evidence/2026-12-24-integration-pairs-probe/README.md`.
 
 ## Where the counts come from
 

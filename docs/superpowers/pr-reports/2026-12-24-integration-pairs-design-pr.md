@@ -17,7 +17,7 @@ Epic issue #5159, Orion's persistent presence and mesh cognition. This arc is tr
 
 - The question of whether Orion's parts form one system was asked and first answered in issue #3296, now closed.
 - Orion's lasting presence across the machines is the epic this belongs to, issue #5159.
-- Reading the first weekly result on Monday 2026-12-28 is issue #5867. A finding here changes how to read it: a "yes" that week should not be believed yet.
+- Reading the first weekly result on Monday 2026-12-28 is issue #5867. A finding here adds one step: if it says yes, check how uneven that window's days were.
 
 ## What this changes
 
@@ -27,7 +27,7 @@ Nothing in the running system yet. Juniper gets a table of which part uses whose
 
 - It does not build the fix. That changes what Orion is given to think with, so it needs Juniper's yes.
 - It does not prove influence. "Used" means a part named an item as something it drew on.
-- It does not fix the weakness it found in the live weekly test.
+- It does not change the live weekly test.
 
 ## Summary
 
@@ -36,7 +36,7 @@ Nothing in the running system yet. Juniper gets a table of which part uses whose
 - The weakest link is sight to Prime: offered 788 times, used twice.
 - Proposed first fix: offer a camera item only when the room changed, then count again after two weeks.
 - The first version, a test of timing patterns between two or three parts, was tried on made-up data and dropped. Its notes and script stay as evidence.
-- That work also found that the live weekly test can say "one system" when the parts only share busy and quiet days. The published "none seen" stands.
+- That work also checked the live weekly test. It can say "one system" when the parts only share very uneven days. With days as uneven as Orion's really are, that happens in about 1.5% of made-up windows.
 
 ## Outcome moved
 
@@ -44,7 +44,7 @@ The arc now has a named broken link and a way to tell whether a fix worked.
 
 ## Current architecture
 
-`experience_shown` and `experience_use` record what each part was offered and used. Nobody had read them by who made it and who used it.
+`experience_shown` and `experience_use` record what each part was offered and used. The coverage report gives each part's totals, not who used whose work.
 
 ## Architecture touched
 
@@ -93,6 +93,13 @@ Not run. Nothing in a service image changes behavior.
   - Fix: rewritten from the goal, with Orion's own records in place of the timing test.
   - Evidence: the design, `used_by_part.sql`
 
+- Finding (Orion): the real day-to-day swing was never measured.
+  - Fix: measured, and the live test tried on it. False yes in 1.5% of windows, not 26% to 84%.
+  - Evidence: `real_daily_swings.json`, `live_swings.json`
+- Finding (Orion): a rounding slip, an unnamed pass, zeros where a rate does not apply, no record of the inputs.
+  - Fix: all four corrected.
+  - Evidence: the notes, `results.json`, `inputs.json`
+
 The rest are about the dropped version:
 
 - Finding: shared daily or daytime levels pass for links.
@@ -116,8 +123,8 @@ No restart required.
 
 ## Risks / concerns
 
-- Severity: medium
-- Concern: the live weekly test can say "one system" when the parts only share busy and quiet days.
+- Severity: low
+- Concern: the live weekly test can say "one system" in a window whose days are much more uneven than the published one, such as Christmas.
 - Mitigation: written in the design, in the notes and on issue #5867. Not fixed here.
 - Severity: low
 - Concern: the made-up swings may be larger or smaller than Orion's real ones.

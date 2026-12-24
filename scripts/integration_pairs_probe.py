@@ -15,6 +15,7 @@ Ten groups (six pairs, four triples) of the same four parts, each scored on its 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import itertools
 import json
 import multiprocessing
@@ -244,8 +245,14 @@ def hint(world: ic.World, X: np.ndarray, runs: int) -> dict:
 WAVES = (0, 1, 2, 3, 4, 6)
 
 
-def shared_swings(name: str, size: float, seed: int, steps: int) -> np.ndarray:
+# How far each part's days really differ, beyond what counting alone gives (real_daily_swings.json): prime, inquiry, imagining, seeing.
+REAL_SIZES = {"all day": (0.27, 0.19, 0.19, 0.35), "daytime": (0.35, 0.32, 0.08, 0.34)}
+
+
+def shared_swings(name: str, size: float | tuple, seed: int, steps: int) -> np.ndarray:
     """A level every part shares and that is drawn afresh each Denver day: all day, 08:00 to 20:00, or from and to a different hour each day."""
+    if isinstance(size, tuple):  # one shared level, a size of its own for each part
+        return shared_swings(name, 1.0, seed, steps) * np.array(size)
     rng, t = np.random.default_rng([seed, 55]), np.arange(steps)
     day, hour = (t + 17) // 24, (t + 17) % 24  # step 0 is midnight UTC, 17:00 in Denver in winter
     level = size * rng.normal(size=steps // 24 + 3)
@@ -306,10 +313,19 @@ def live_swings(world: ic.World, X: np.ndarray, shifts: np.ndarray, runs: int, w
     """The same shared levels, read by the score that is live each week: all four parts, its main pass, its whole-day shifts."""
     out = {}
     with multiprocessing.get_context("fork").Pool(workers, _start, (world, X, shifts, None)) as pool:
-        for swing in (None, ("all day", 0.2), ("all day", 0.4), ("all day", 0.7), ("daytime", 0.4), ("daytime", 0.7), ("daytime, edges move", 0.7)):
+        for swing in (None, ("all day", 0.2), ("all day", 0.4), ("all day", 0.7), ("daytime", 0.4), ("daytime", 0.7), ("daytime, edges move", 0.7),
+                      *REAL_SIZES.items()):
             label = "no link" if swing is None else f"no link, shared level, {swing[0]}, {swing[1]}"
             out[label] = round(float(np.mean(pool.map(_live_one, [(r, swing) for r in range(runs)], chunksize=5))), 3)
     return {"windows": runs, "real_window_scored": False, "reads_as_one_system": out}
+
+
+def made_with(world: ic.World, X: np.ndarray) -> dict:
+    """What the made-up windows were built from, so a rerun can tell whether the past rows behind them have changed."""
+    h = hashlib.sha256()
+    for a in [m.profile for m in world.models] + [np.array([[m.spread, m.stay] for m in world.models]), X, world.turns]:
+        h.update(np.round(np.asarray(a, dtype=float), 9).tobytes())
+    return {"habits_and_causes": f"sha256:{h.hexdigest()[:16]}", "parts_hash": ir.parts_hash(), "numpy": np.__version__, "window_start": world.grid.start}
 
 
 def main() -> int:
@@ -325,8 +341,9 @@ def main() -> int:
 
     world = main_world()
     X, names = ir.causes_for(ir.HEADLINE, world.causes), ["+".join(world.names[i] for i in g) for g in GROUPS]
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "inputs.json").write_text(json.dumps(made_with(world, X), indent=1) + "\n")
     if args.live_swings:
-        args.out.mkdir(parents=True, exist_ok=True)
         shifts = np.concatenate([np.zeros((1, 4), dtype=int), ir.draw_shifts(4, ir.EVERY_SHIFT, np.random.default_rng(0))])
         (args.out / "live_swings.json").write_text(json.dumps(live_swings(world, X, shifts, args.runs, args.workers), indent=1) + "\n")
         return 0
@@ -361,7 +378,8 @@ def main() -> int:
             for bar_name, bar in (("at_0.975", ir.ABOVE), ("at_measured_bar", bars[rule])):
                 seen = p[:, j] > bar if bar_name != "at_0.975" else p[:, j] >= bar
                 rec.setdefault(rule, {})[bar_name] = {
-                    "seen": dict(zip(names, seen.mean(0).round(3).tolist())), "names_a_group_with_no_link": round(float((seen & ~true).any(1).mean()), 3),
+                    # The second label is for pairs only. A triple has none, which is not a rate of zero.
+                    "seen": {n: None if rule == "hours_direct" and "+" in n[n.index("+") + 1:] else v for n, v in zip(names, seen.mean(0).round(3).tolist())}, "names_a_group_with_no_link": round(float((seen & ~true).any(1).mean()), 3),
                     "names_a_pair_with_no_link": round(float((seen & ~true)[:, :6].any(1).mean()), 3)}
         out["cases"][label] = rec
     args.out.mkdir(parents=True, exist_ok=True)

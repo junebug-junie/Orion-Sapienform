@@ -171,10 +171,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.013,
       "imagining+seeing": 0.003,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.03,
      "names_a_pair_with_no_link": 0.03
@@ -187,10 +187,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.003,
      "names_a_pair_with_no_link": 0.003
@@ -345,10 +345,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.007,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.027,
      "names_a_pair_with_no_link": 0.027
@@ -361,10 +361,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.003,
      "names_a_pair_with_no_link": 0.003
@@ -519,10 +519,10 @@
       "inquiry+imagining": 0.003,
       "inquiry+seeing": 0.01,
       "imagining+seeing": 0.007,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.043,
      "names_a_pair_with_no_link": 0.043
@@ -535,10 +535,10 @@
       "inquiry+imagining": 0.003,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.007,
      "names_a_pair_with_no_link": 0.007
@@ -695,10 +695,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.008,
      "names_a_pair_with_no_link": 0.008
@@ -711,10 +711,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -871,10 +871,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.008,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.008,
      "names_a_pair_with_no_link": 0.008
@@ -887,10 +887,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -1047,10 +1047,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.017,
      "names_a_pair_with_no_link": 0.017
@@ -1063,10 +1063,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -1223,10 +1223,10 @@
       "inquiry+imagining": 0.042,
       "inquiry+seeing": 0.025,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.033,
      "names_a_pair_with_no_link": 0.033
@@ -1239,10 +1239,10 @@
       "inquiry+imagining": 0.008,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -1399,10 +1399,10 @@
       "inquiry+imagining": 0.008,
       "inquiry+seeing": 0.992,
       "imagining+seeing": 0.017,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.042,
      "names_a_pair_with_no_link": 0.042
@@ -1415,10 +1415,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.917,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -1575,10 +1575,10 @@
       "inquiry+imagining": 0.017,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.375,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.025,
      "names_a_pair_with_no_link": 0.025
@@ -1591,10 +1591,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.067,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -1754,10 +1754,10 @@
       "inquiry+imagining": 0.017,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -1770,10 +1770,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -1933,10 +1933,10 @@
       "inquiry+imagining": 0.008,
       "inquiry+seeing": 0.883,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.008,
      "names_a_pair_with_no_link": 0.008
@@ -1949,10 +1949,10 @@
       "inquiry+imagining": 0.008,
       "inquiry+seeing": 0.633,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.008,
      "names_a_pair_with_no_link": 0.008
@@ -2112,10 +2112,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.267,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -2128,10 +2128,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.05,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -2291,10 +2291,10 @@
       "inquiry+imagining": 0.042,
       "inquiry+seeing": 0.517,
       "imagining+seeing": 0.333,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.008,
      "names_a_pair_with_no_link": 0.008
@@ -2307,10 +2307,10 @@
       "inquiry+imagining": 0.008,
       "inquiry+seeing": 0.217,
       "imagining+seeing": 0.033,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -2467,10 +2467,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.008,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.033,
      "names_a_pair_with_no_link": 0.033
@@ -2483,10 +2483,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -2643,10 +2643,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -2659,10 +2659,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -2819,10 +2819,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -2835,10 +2835,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -2995,10 +2995,10 @@
       "inquiry+imagining": 0.008,
       "inquiry+seeing": 0.008,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.025,
      "names_a_pair_with_no_link": 0.025
@@ -3011,10 +3011,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.008,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.008,
      "names_a_pair_with_no_link": 0.008
@@ -3171,10 +3171,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.95,
       "imagining+seeing": 0.025,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.033,
      "names_a_pair_with_no_link": 0.033
@@ -3187,10 +3187,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.675,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -3347,10 +3347,10 @@
       "inquiry+imagining": 0.017,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.267,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.025,
      "names_a_pair_with_no_link": 0.025
@@ -3363,10 +3363,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.025,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -3523,10 +3523,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.008,
       "imagining+seeing": 0.017,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.033,
      "names_a_pair_with_no_link": 0.033
@@ -3539,10 +3539,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -3699,10 +3699,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.025,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.033,
      "names_a_pair_with_no_link": 0.033
@@ -3715,10 +3715,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -3875,10 +3875,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.042,
      "names_a_pair_with_no_link": 0.042
@@ -3891,10 +3891,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -4051,10 +4051,10 @@
       "inquiry+imagining": 0.008,
       "inquiry+seeing": 0.017,
       "imagining+seeing": 0.017,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.05,
      "names_a_pair_with_no_link": 0.05
@@ -4067,10 +4067,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -4227,10 +4227,10 @@
       "inquiry+imagining": 0.067,
       "inquiry+seeing": 0.008,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.033,
      "names_a_pair_with_no_link": 0.033
@@ -4243,10 +4243,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -4403,10 +4403,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.183,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.008,
      "names_a_pair_with_no_link": 0.008
@@ -4419,10 +4419,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.05,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -4579,10 +4579,10 @@
       "inquiry+imagining": 0.008,
       "inquiry+seeing": 0.017,
       "imagining+seeing": 0.008,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.05,
      "names_a_pair_with_no_link": 0.05
@@ -4595,10 +4595,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -4755,10 +4755,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.017,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.025,
      "names_a_pair_with_no_link": 0.025
@@ -4771,10 +4771,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -4931,10 +4931,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.008,
      "names_a_pair_with_no_link": 0.008
@@ -4947,10 +4947,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -5107,10 +5107,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.017,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.025,
      "names_a_pair_with_no_link": 0.025
@@ -5123,10 +5123,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.008,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.008,
      "names_a_pair_with_no_link": 0.008
@@ -5283,10 +5283,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.933,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.017,
      "names_a_pair_with_no_link": 0.017
@@ -5299,10 +5299,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.692,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -5459,10 +5459,10 @@
       "inquiry+imagining": 0.008,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.608,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.042,
      "names_a_pair_with_no_link": 0.042
@@ -5475,10 +5475,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.317,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -5640,10 +5640,10 @@
       "inquiry+imagining": 0.075,
       "inquiry+seeing": 0.2,
       "imagining+seeing": 0.142,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.392,
      "names_a_pair_with_no_link": 0.392
@@ -5656,10 +5656,10 @@
       "inquiry+imagining": 0.017,
       "inquiry+seeing": 0.017,
       "imagining+seeing": 0.008,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.042,
      "names_a_pair_with_no_link": 0.042
@@ -5821,10 +5821,10 @@
       "inquiry+imagining": 0.092,
       "inquiry+seeing": 0.35,
       "imagining+seeing": 0.575,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.742,
      "names_a_pair_with_no_link": 0.742
@@ -5837,10 +5837,10 @@
       "inquiry+imagining": 0.025,
       "inquiry+seeing": 0.075,
       "imagining+seeing": 0.167,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.2,
      "names_a_pair_with_no_link": 0.2
@@ -6002,10 +6002,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.033,
       "imagining+seeing": 0.017,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.058,
      "names_a_pair_with_no_link": 0.058
@@ -6018,10 +6018,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.008,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.017,
      "names_a_pair_with_no_link": 0.017
@@ -6183,10 +6183,10 @@
       "inquiry+imagining": 0.308,
       "inquiry+seeing": 0.992,
       "imagining+seeing": 0.917,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.325,
      "names_a_pair_with_no_link": 0.325
@@ -6199,10 +6199,10 @@
       "inquiry+imagining": 0.058,
       "inquiry+seeing": 0.95,
       "imagining+seeing": 0.533,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.058,
      "names_a_pair_with_no_link": 0.058
@@ -6368,10 +6368,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.467,
       "imagining+seeing": 0.192,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -6384,10 +6384,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.092,
       "imagining+seeing": 0.033,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -6542,10 +6542,10 @@
       "inquiry+imagining": 0.003,
       "inquiry+seeing": 0.003,
       "imagining+seeing": 0.003,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.023,
      "names_a_pair_with_no_link": 0.023
@@ -6558,10 +6558,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -6716,10 +6716,10 @@
       "inquiry+imagining": 0.003,
       "inquiry+seeing": 0.003,
       "imagining+seeing": 0.003,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.047,
      "names_a_pair_with_no_link": 0.047
@@ -6732,10 +6732,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.003,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.003,
      "names_a_pair_with_no_link": 0.003
@@ -6890,10 +6890,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.003,
       "imagining+seeing": 0.02,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.04,
      "names_a_pair_with_no_link": 0.04
@@ -6906,10 +6906,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -7064,10 +7064,10 @@
       "inquiry+imagining": 0.01,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.003,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.033,
      "names_a_pair_with_no_link": 0.033
@@ -7080,10 +7080,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -7238,10 +7238,10 @@
       "inquiry+imagining": 0.01,
       "inquiry+seeing": 0.003,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.03,
      "names_a_pair_with_no_link": 0.03
@@ -7254,10 +7254,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -7412,10 +7412,10 @@
       "inquiry+imagining": 0.003,
       "inquiry+seeing": 0.013,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.037,
      "names_a_pair_with_no_link": 0.037
@@ -7428,10 +7428,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -7586,10 +7586,10 @@
       "inquiry+imagining": 0.013,
       "inquiry+seeing": 0.083,
       "imagining+seeing": 0.007,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.107,
      "names_a_pair_with_no_link": 0.107
@@ -7602,10 +7602,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.01,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.01,
      "names_a_pair_with_no_link": 0.01
@@ -7760,10 +7760,10 @@
       "inquiry+imagining": 0.007,
       "inquiry+seeing": 0.003,
       "imagining+seeing": 0.007,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.037,
      "names_a_pair_with_no_link": 0.037
@@ -7776,10 +7776,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.003,
      "names_a_pair_with_no_link": 0.003
@@ -7936,10 +7936,10 @@
       "inquiry+imagining": 0.008,
       "inquiry+seeing": 0.017,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.033,
      "names_a_pair_with_no_link": 0.033
@@ -7952,10 +7952,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -8112,10 +8112,10 @@
       "inquiry+imagining": 1.0,
       "inquiry+seeing": 0.008,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.033,
      "names_a_pair_with_no_link": 0.033
@@ -8128,10 +8128,10 @@
       "inquiry+imagining": 1.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -8288,10 +8288,10 @@
       "inquiry+imagining": 0.008,
       "inquiry+seeing": 0.017,
       "imagining+seeing": 1.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.033,
      "names_a_pair_with_no_link": 0.033
@@ -8304,10 +8304,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 1.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0
@@ -8469,10 +8469,10 @@
       "inquiry+imagining": 1.0,
       "inquiry+seeing": 0.267,
       "imagining+seeing": 1.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.325,
      "names_a_pair_with_no_link": 0.325
@@ -8485,10 +8485,10 @@
       "inquiry+imagining": 1.0,
       "inquiry+seeing": 0.083,
       "imagining+seeing": 1.0,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.083,
      "names_a_pair_with_no_link": 0.083
@@ -8646,10 +8646,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.008,
       "imagining+seeing": 0.408,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.017,
      "names_a_pair_with_no_link": 0.017
@@ -8662,10 +8662,10 @@
       "inquiry+imagining": 0.0,
       "inquiry+seeing": 0.0,
       "imagining+seeing": 0.117,
-      "prime+inquiry+imagining": 0.0,
-      "prime+inquiry+seeing": 0.0,
-      "prime+imagining+seeing": 0.0,
-      "inquiry+imagining+seeing": 0.0
+      "prime+inquiry+imagining": null,
+      "prime+inquiry+seeing": null,
+      "prime+imagining+seeing": null,
+      "inquiry+imagining+seeing": null
      },
      "names_a_group_with_no_link": 0.0,
      "names_a_pair_with_no_link": 0.0

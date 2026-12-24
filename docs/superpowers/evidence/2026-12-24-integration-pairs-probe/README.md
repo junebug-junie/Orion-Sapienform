@@ -2,6 +2,15 @@
 
 These are the working notes of the first version. The design that replaced it is `docs/superpowers/specs/2026-12-24-integration-pairs-and-triples-design.md`. Kept for the measurements, and for the weakness it found in the live weekly test.
 
+**Read with care, after Orion's review of 2026-12-24:**
+
+- The first table of false links uses days that start at midnight UTC. Do not quote it as what the design does. With days that start at midnight in Denver the plain case is 4%, and "all answer Juniper one after another" is 6%.
+- How far each part's days really differ is now measured (`real_daily_swings.json`, 26 Denver days, each part alone): 0.27 prime, 0.19 inquiry, 0.19 imagining, 0.35 seeing. The sizes 0.4 and 0.7 below are larger than that. With the real sizes fully shared, the live
+  four-part test reads "one system" in 1.5% of windows (all day) and 0.3% (daytime). It is a rough measure from one window, and Thanksgiving is in it.
+- "One way only" says how well this simulator's planted link is found. It says nothing about which of Orion's parts leads another.
+- The "ten quieter days" were chosen to look like a holiday. They were not fitted to a real dip.
+- `inputs.json` holds a hash of the habits the made-up windows were built from, and the numpy version. A rerun writes it again, so a changed past shows.
+
 **Status: not ready to build.** Design, 2026-12-24. Issue #3296, epic issue #5159. Nothing here is built, except one script that runs on made-up data. It adds to
 `docs/superpowers/specs/2026-12-22-integration-over-now-organs-design.md` and changes nothing in it.
 
@@ -40,7 +49,7 @@ seen" stands. A yes from any week must not be believed until this is ruled out. 
 
 ### What the published result already hints
 
-The one real run printed the cost of all fourteen ways to split the four parts. All are below zero. On made-up windows that happens in
+The one real run (`docs/superpowers/evidence/2026-12-23-integration-rung/results.json`, main pass `3a_others_waits`) printed the cost of all fourteen ways to split the four parts. All are below zero in that pass. The strict pass `3b_all_waits` has one just above. On made-up windows that happens in
 79% with no link, and in only 0% to 1.5% when two of prime, inquiry and seeing are linked both ways at 1.5 times.
 So a strong two-way link among those three was less likely in that window. If half of each part's spread lasts a whole day it is weaker
 evidence: all fourteen are below zero in 8% to 23.5% of such windows. One-way links are much less ruled out: 2.5% to 47.5%.
@@ -126,7 +135,7 @@ in Denver, and a shared level drawn afresh each day (`--swings`, `swings.json`).
 | None | 0% |
 | All day, 0.2 / 0.4 / 0.7 | 1.3% / 25.5% / 83.5% |
 | Daytime, 0.4 / 0.7 | 3% / 37.5% |
-| Daytime, edges move, 0.7 | 42.3% |
+| Daytime, edges move, 0.7 | 42.2% |
 
 The likely repair is a control for it, or taking each day's level out there too. That is a change to a live measure, so it is a separate decision.
 

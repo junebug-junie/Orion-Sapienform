@@ -203,6 +203,14 @@ def test_chat_turn_without_session_opens_nothing():
 # ---------------------------------------------------------------- concern
 
 
+def test_a_wordless_open_concern_gets_its_words_at_a_later_raise():
+    def raised(ref, minute, label):
+        return ev("attention_loop_raised", ref, at(minute), subject="loop-1", table="attention_salience_trace", label=label)
+    s = fold(initial_state(), events=[raised("t1", 0, ""), raised("t2", 1, "ferry times"), raised("t3", 2, "")], cfg=CFG)
+    (arc,) = arcs_of(s, "concern")
+    assert arc.subject_label == "ferry times" and arc.status == "open"
+
+
 def test_concern_opens_on_chat_raise_and_closes_on_verdict():
     raised = ev("attention_loop_raised", "t1", at(0), subject="loop-1", table="attention_salience_trace", label="x")
     verdict = ev("attention_loop_verdict", "o1", at(30), subject="loop-1", table="attention_loop_outcome", verdict="resolved")

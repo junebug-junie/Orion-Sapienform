@@ -12,7 +12,7 @@ Keeping Hub, Juniper's way to talk with Orion, running.
 
 ## Related tickets
 
-None.
+No ticket covers this. Hub went down at the 21:24 UTC deploy on 2026-12-24, and Juniper asked for the fix directly.
 
 ## What this changes
 
@@ -95,6 +95,6 @@ git pull   # in the primary checkout on athena; rebuilds orion-hub, and anything
 
 ## PR link
 
-https://github.com/junebug-junie/Orion-Sapienform/pulls?q=head%3Afix%2Fhub-start-python310
+https://github.com/junebug-junie/Orion-Sapienform/pull/5900
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

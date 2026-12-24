@@ -96,7 +96,8 @@ orion/evals/tests/test_leased_llm.py + orion/gpu_pool + env sync tool: 1128 pass
 services/orion-llm-gateway: 783 passed
 orion/self_state, schemas, situational, harness: 1777 passed, 21 skipped
 gpu_pool.test.js: 20 passed
-Hub GPU pool routes with Postgres: 13 passed (before the review fixes, which did not touch Hub)
+Hub's GPU, route and seat tests: 83 passed, 6 skipped (after the review fixes); Hub's full folder passed in CI
+services/orion-durable-runs/tests/test_pool_fixture_parity.py: 5 passed
 ```
 
 Each of 30 safety rules was removed in turn. For 29 a test failed. The last (a test seat waits for borrowed work to leave) did not, so it got its own test, which fails without the rule.
@@ -110,8 +111,7 @@ None. No model behavior changes. The first real use is the Tinfield half of the 
 ## Docker/build/smoke checks
 
 ```text
-No image was built. The Hub panel test passed in Chromium, and the debug lane test passed in Firefox, before the review fixes.
-WebKit (Safari's engine) cannot run on athena. A CI step for Firefox and WebKit is added and has not run yet.
+No image was built. The debug lane panel test passed in CI in Firefox and in WebKit (Safari's engine), on 929a6a8089.
 ```
 
 ## Review findings fixed
@@ -137,6 +137,15 @@ WebKit (Safari's engine) cannot run on athena. A CI step for Firefox and WebKit 
 - Finding: false alarms while hecate rests, a migration the post-pull step would refuse, and a README that understated who can read the key.
   - Fix: all three corrected.
   - Evidence: tests for the first two; the README text
+
+## CI findings fixed
+
+- Finding: the new browser step installed pytest after the pip cache was saved, which a repo gate forbids.
+  - Fix: it installs with Playwright.
+  - Evidence: `tests/test_ci_pip_cache_composite.py`
+- Finding: the durable-runs test that keeps its stand-in pool equal to the real client had no case for a debug hold.
+  - Fix: a case with the session and the proof.
+  - Evidence: `test_every_builder_argument_is_exercised_by_a_parity_case`
 
 ## Restart required
 

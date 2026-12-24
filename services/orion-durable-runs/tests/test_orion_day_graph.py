@@ -92,10 +92,11 @@ class World:
         reply = self.replies.pop(0) if self.replies else LETTER
         if isinstance(reply, BaseException):
             raise reply
-        if isinstance(reply, tuple):
+        if isinstance(reply, tuple) and reply[0] == "fail":
             return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, ok=False, error=reply[1])
-        return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text=reply,
-                                     ok=bool(reply), debug={"harness_step_count": 3, "elapsed_sec": 400.0})
+        reply, debug = reply if isinstance(reply, tuple) else (reply, {})    # (text, debug fields)
+        return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text=reply, ok=bool(reply),
+                                     debug={"harness_step_count": 3, "elapsed_sec": 400.0, **debug})
 
     async def read_letter_inputs(self, window_end):
         self.input_reads.append(window_end)
@@ -512,6 +513,20 @@ def test_a_letter_that_opens_mid_sentence_is_a_retried_attempt_never_stored():
         world.replies = [f"{half}\n\n{THREADS_HEADING}\n{CARRY}", LETTER]
         snap = await drive(world.graph(saver), world)
         assert snap.values["status"] == "completed" and len(world.turns) == 2
+        assert [r["note_md"] for r in world.rows.values()] == [NOTE]
+    asyncio.run(scenario())
+
+
+def test_a_turn_that_was_cut_short_is_a_retried_attempt_never_stored():
+    """Its text lists what the turn had seen, long enough to pass for a letter; the day's row is written once."""
+    from orion.harness.cut_short import CUT_SHORT_MARKER
+
+    async def scenario():
+        world, saver = World(max_attempts=3), InMemorySaver()
+        dump = "The turn stopped because its time budget ran out. It had read the day's arcs. " * 10
+        world.replies = [f"{CUT_SHORT_MARKER} {dump}", (dump, {"harness_grounding_status": "fcc_timeout"}), LETTER]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and len(world.turns) == 3
         assert [r["note_md"] for r in world.rows.values()] == [NOTE]
     asyncio.run(scenario())
 

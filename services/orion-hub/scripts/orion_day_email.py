@@ -20,8 +20,8 @@ Rules this module holds:
   (``material.organ_roundup``), every line as written, right below Orion's letter and threads.
 * "Pull requests and reviews": every pull request on the day's record and what Orion wrote in review of it, built from
   ``material.built`` and ``material.body_change_reviews``, right below the threads. It never depends on the letter
-  naming them. The author's own summary is left behind the link: Gmail hides everything past ~102 KB, and 54 of them
-  would push the rest of the day under that line. A GitHub list that could not be read is said in one line.
+  naming them. Gmail hides everything past ~102 KB, and a day has 54 of them, so the HTML shows the newest review round
+  of each and counts the older ones (the text part has every round); the author's own summary stays behind the link. A GitHub list that could not be read is said in one line.
 * Email-safe HTML: tables and inline styles only, no external CSS/JS/fonts, no ``<details>``
   (Gmail strips it). Images are inline CID parts (``cid:reverie1@orion``).
 * Blind dream rule: dream hypotheses show claim + why only. No hypothesis id (the dream
@@ -348,9 +348,11 @@ def pull_requests_and_reviews(m: Any) -> dict[str, Any] | None:
                 meta += f"; commits made with {', '.join(p.made_with)}"
         items.append({"number": n, "title": p.title if p else "", "meta": meta,
                       "href": f"{GITHUB_PULLS_URL}/{n}", "reviews": words, "review_note": note})
-    built = m.sources.get("built")
+    built, read = m.sources.get("built"), m.sources.get("reviews")
     problem = (f"The list of pull requests could not be read from GitHub for this day ({(built.error or 'no reason recorded').strip(' :')})."
                if built is not None and built.status == "error" else "")
+    if read is not None and read.status == "error":
+        problem = f"{problem} Orion's reviews could not be read for this day ({(read.error or 'no reason recorded').strip(' :')}).".strip()
     if not items and not problem:
         return None
     total, prs, kept = m.body_change_review_passing, m.body_change_review_prs, len(m.body_change_reviews)

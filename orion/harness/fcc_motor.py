@@ -2145,7 +2145,7 @@ async def _drive_fcc_turn(
     first_event_ms: Optional[int] = None
 
     context_nudge_sent = False
-    output_cap = OutputCapStitcher()
+    output_cap = OutputCapStitcher(long_answer=bool(max_output_tokens))
     # `written_at` on the run nodes Orion writes into its own graph is enforced
     # here, not by the prompt: see orion/curiosity/write_stamp.py. Baseline is
     # taken BEFORE the subprocess exists, so nothing this turn writes can be
@@ -2592,6 +2592,16 @@ async def _drive_fcc_turn(
                 else "fcc_provider_error"
             ),
             "metadata": {**metadata, "provider_error_text": accumulated},
+        }
+        return
+
+    if output_cap.lost_head(accumulated):
+        # Half an answer that reads like a whole one (Orion's day letter). No `llm_response`: the turn is tried again.
+        yield {
+            "type": "error",
+            "error": "the output cap cut the answer, and its first half did not come back after a compaction",
+            "error_code": "fcc_answer_half_lost",
+            "metadata": metadata,
         }
         return
 

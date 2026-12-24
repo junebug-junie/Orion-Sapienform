@@ -60,9 +60,9 @@ CUT_STREAM = [
 ]
 
 
-def _replay(events: list[dict]) -> tuple[str, OutputCapStitcher]:
+def _replay(events: list[dict], *, long_answer: bool = False) -> tuple[str, OutputCapStitcher]:
     """The motor's own per-event draft update, without the subprocess."""
-    st = OutputCapStitcher()
+    st = OutputCapStitcher(long_answer=long_answer)
     acc = ""
     for ev in events:
         st.observe(ev)
@@ -292,34 +292,70 @@ def test_a_reopened_fence_in_a_middle_piece_is_dropped_too() -> None:
 COMPACTED = _user_text("This session is being continued from a previous conversation that ran out of context. Summary: ...")
 
 
-def _cut_then_compacted(head: str, tail: str) -> str:
+def _cut_then_compacted(head: str, tail: str, *, long_answer: bool = True) -> tuple[str, OutputCapStitcher]:
     """2026-12-21's day letter (session 26004ae9): cut, compaction, tool calls to find the place, the rest."""
-    return _replay([
+    return _replay(_cut_then_compacted_events(head, tail), long_answer=long_answer)
+
+
+def _cut_then_compacted_events(head: str, tail: str) -> list[dict]:
+    return [
         _assistant("m1", _text(head)), _user_text(RESUME),
         {"type": "system", "subtype": "compact_boundary", "session_id": "s"}, COMPACTED,
         _assistant("m2", {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "grep x"}}),
         _tool_result("t1"),
         _assistant("m3", _text(tail)),
-        {"type": "result", "subtype": "success", "result": tail, "session_id": "s"}])[0]
+        {"type": "result", "subtype": "success", "result": tail, "session_id": "s"}]
 
 
 def test_a_half_letter_from_before_a_compaction_is_joined_to_the_rest() -> None:
     head = "# My day\n\nThe day closed at 80 arcs. At 22:58 I told her I'd had two dreams, glass"
     tail = "corridors and missed timeouts, but the closed day has no dream row."
-    assert _cut_then_compacted(head, tail) == f"{head} {tail}"
+    for piece in (tail, f"glass {tail}"):    # the model may repeat the last word
+        draft, st = _cut_then_compacted(head, piece)
+        assert draft == f"{head} {tail}" and not st.lost_head(draft)
 
 
-@pytest.mark.parametrize("head, tail", [
-    ("# My day\n\nThe day closed at 80 arcs and glass", "# My day\n\nThe day closed at 80 arcs. All of it."),  # rewritten
-    ("Let me check the arcs first.", "and then the letter."),  # the head had ended its sentence
-])
-def test_a_piece_that_does_not_continue_the_half_stands_alone(head: str, tail: str) -> None:
-    assert _cut_then_compacted(head, tail) == tail
+HALF = "# My day\n\nThe day closed at 80 arcs. At 22:58 I told her I'd had two dreams, glass"
+
+
+@pytest.mark.parametrize("tail, lost", [
+    ("# My day\n\nThe day closed at 80 arcs. All of it.", False),  # written again from the top
+    ("Juniper asked about it.", True), ("## Later\n\nMore.", True), ("22:58 was late.", True), ("**arcs** closed.", True)])
+def test_a_rest_that_does_not_continue_the_half_stands_alone_and_says_the_half_is_lost(tail: str, lost: bool) -> None:
+    draft, st = _cut_then_compacted(HALF, tail)
+    assert draft == tail and st.lost_head(draft) is lost
+
+
+def test_other_turns_drop_the_half_before_a_compaction_as_before() -> None:
+    draft, st = _cut_then_compacted("Checking the governor and", "orion-hub is healthy.", long_answer=False)
+    assert draft == "orion-hub is healthy." and not st.lost_head(draft)
+
+
+def test_the_clis_error_line_is_never_the_rest_of_an_answer() -> None:
+    error = {"type": "assistant", "message": {"id": "m2", "model": "<synthetic>", "content": [_text("API Error: Claude's response ...")]}}
+    draft, _ = _replay([_assistant("m1", _text("two dreams, glass")), _user_text(RESUME), error])
+    assert draft == "API Error: Claude's response ..."
+
+
+async def _run_motor(monkeypatch, events: list[dict], cap: int | None) -> dict:
+    _patch_spawn(monkeypatch, _FakeProc([json.dumps(e) for e in events], returncode=0))
+    return [e async for e in motor.run_fcc_turn(
+        prompt="hi", correlation_id="c", workspace="/tmp", fcc_server_url="http://127.0.0.1:8082", auth_token="tok",
+        claude_bin="claude", timeout_sec=5.0, max_output_tokens=cap)][-1]
+
+
+@pytest.mark.asyncio
+async def test_half_a_long_answer_is_a_failed_turn_and_a_chat_turn_is_untouched(monkeypatch) -> None:
+    events = _cut_then_compacted_events(HALF, "Juniper asked about it.")
+    lost = await _run_motor(monkeypatch, events, 32768)
+    assert (lost["type"], lost["error_code"]) == ("error", "fcc_answer_half_lost") and not lost.get("llm_response")
+    assert (await _run_motor(monkeypatch, events, None))["llm_response"] == "Juniper asked about it."
 
 
 def test_an_error_after_a_compaction_is_never_glued_to_the_half() -> None:
     draft, _ = _replay([_assistant("m1", _text("The day was glass")), _user_text(RESUME), COMPACTED,
-                        {"type": "result", "subtype": "success", "is_error": True, "result": "API Error: x", "session_id": "s"}])
+                        {"type": "result", "subtype": "success", "is_error": True, "result": "API Error: x", "session_id": "s"}],
+                       long_answer=True)
     assert draft == "API Error: x"
 
 
@@ -356,8 +392,5 @@ async def test_the_turns_cap_reaches_its_silence_timer(monkeypatch) -> None:
         return 5.0
 
     monkeypatch.setattr(motor, "_stream_stall_timeout_sec", stall)
-    _patch_spawn(monkeypatch, _FakeProc([json.dumps({"type": "result", "subtype": "success", "result": "ok"})], returncode=0))
-    async for _ in motor.run_fcc_turn(prompt="hi", correlation_id="c", workspace="/tmp", fcc_server_url="http://127.0.0.1:8082",
-                                      auth_token="tok", claude_bin="claude", timeout_sec=5.0, max_output_tokens=32768):
-        pass
+    await _run_motor(monkeypatch, [{"type": "result", "subtype": "success", "result": "ok"}], 32768)
     assert seen == [32768]

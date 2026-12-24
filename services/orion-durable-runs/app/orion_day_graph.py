@@ -51,6 +51,7 @@ from app.graph import attempt_timeout_sec
 from app.harness_step import (
     TURN_REPLY_GRACE_SEC, HarnessStepFailed, RunTurn, harness_step_correlation_id, run_harness_step,
 )
+from orion.harness.cut_short import is_cut_short_reply
 from orion.journaler.schemas import JournalEntryWriteV1
 from orion.orion_day.budget import chronology_citations, extract_refs, gate_event_refs
 from orion.orion_day.letter_turn import MAX_THREADS, NO_THREADS_MD, build_letter_prompt, cited_inputs, split_letter
@@ -131,6 +132,11 @@ class OrionDayState(TypedDict, total=False):
 class LetterTooShort(HarnessStepFailed):
     """The turn answered, but the letter part is under ``MIN_NOTE_CHARS``. One failed attempt
     (a RuntimeError via HarnessStepFailed: retryable), never a success."""
+
+
+class LetterCutShort(HarnessStepFailed):
+    """The turn was stopped (time, a stalled step, a full context): its text lists what it had seen, and is no letter.
+    One failed attempt. The row is written once per day, so a stored one would stay."""
 
 
 class LetterCutOff(HarnessStepFailed):
@@ -367,6 +373,9 @@ def build_orion_day_graph(deps: OrionDayDeps, admission: AdmissionDeps, checkpoi
                 correlation_id=correlation_id, timeout_sec=turn_timeout,
                 source_tag=ORION_DAY_LETTER_SOURCE_TAG, session_id=ORION_DAY_LETTER_SESSION_ID,
                 retrieval_query=f"my day {brief.letter_date.isoformat()}", require_lookup=False)
+            status = (record.get("debug") or {}).get("harness_grounding_status")
+            if is_cut_short_reply(record["text"], status):
+                raise LetterCutShort(f"orion_day_letter: the turn was cut short ({status or 'marker'}), no letter")
             # Inside the attempt: a too-short letter is a failed attempt, never a checkpointed one.
             gated = check_letter(record["text"], brief)
             return {"record": record, "gated": gated,

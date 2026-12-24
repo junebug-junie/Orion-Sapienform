@@ -679,11 +679,13 @@ def test_pull_requests_and_every_review_have_their_own_section_whatever_the_lett
     text = email.render_text(letter, [])
     text = text[text.index("## Pull requests and reviews"):]
     for body in (html, text):
-        order = [body.index(x) for x in ("Merged one", "SECOND-ROUND words.", "FIRST-ROUND words.", "5402", "UNLISTED words.")]
+        order = [body.index(x) for x in ("Merged one", "SECOND-ROUND words.", "5402", "UNLISTED words.")]
         assert order == sorted(order)   # merged, then open, then a reviewed one GitHub did not list
         assert "2 pull requests on GitHub; 9 reviews by Orion on 3 pull requests, 4 of them kept here." in body
         assert "a check refused the review" in body
     assert "Open &lt;one&gt;" in html and "/pull/5401" in html
+    # Gmail hides everything past ~102 KB: the HTML has the newest round, the text part has them all.
+    assert "FIRST-ROUND words." in text and "FIRST-ROUND words." not in html and "round 2 (and 1 earlier)" in html
     assert email.render_text(letter, []).index("Threads I am carrying") < email.render_text(letter, []).index("## Pull requests")
 
 
@@ -691,6 +693,17 @@ def test_a_github_list_that_could_not_be_read_is_said_and_the_reviews_still_show
     letter = _letter(material=_with_prs(built=False))   # 2026-12-22
     html = _section(email.render_html(letter, []), "pull-requests")
     assert "could not be read from GitHub for this day (TimeoutError)" in html and "SECOND-ROUND words." in html
+
+
+def test_reviews_that_could_not_be_read_are_said_never_shown_as_none():
+    from orion.schemas.orion_day import OrionDaySourceStatusV1
+
+    failed = OrionDaySourceStatusV1(status="error", count=0, error="TimeoutError: ")
+    m = _with_prs(body_change_reviews=[], body_change_review_passing=0, body_change_review_prs=0)
+    for built in (m.built, None):    # the whole section also stays when the day has no list
+        letter = _letter(material=m.model_copy(update={"built": built, "sources": {**m.sources, "reviews": failed}}))
+        for body in (_section(email.render_html(letter, []), "pull-requests"), email.render_text(letter, [])):
+            assert "reviews could not be read for this day (TimeoutError)" in body.replace("&#39;", "'")
 
 
 def test_a_day_with_no_pull_requests_has_no_such_section():

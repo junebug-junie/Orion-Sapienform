@@ -67,12 +67,11 @@
 <tr><td style="padding:0 28px 8px 28px;" data-section="pull-requests">
 {% if pull_requests.summary %}<p style="margin:8px 0 8px 0;font-size:13px;color:{{ muted }};">{{ pull_requests.summary }}</p>{% endif %}
 {% if pull_requests.problem %}<p style="margin:8px 0 8px 0;">{{ pull_requests.problem }}</p>{% endif %}
-<ul style="margin:8px 0 12px 0;padding-left:22px;">
+<ul style="margin:8px 0 12px 0;padding-left:22px;line-height:1.5;font-size:14px;">
 {% for p in pull_requests["items"] %}
-<li style="margin:0 0 10px 0;line-height:1.5;"><strong><a href="{{ p.href }}" style="color:#2f5fb3;">PR #{{ p.number }}</a>{% if p.title %}: {{ p.title }}{% endif %}</strong>
-{% if p.meta %}<br><span style="font-size:13px;color:{{ muted }};">{{ p.meta }}</span>{% endif %}
-{% for r in p.reviews %}<br><span style="font-size:14px;"><em>Orion's review, round {{ r.round }}:</em> {{ r.text }}</span>{% endfor %}
-{% if p.review_note %}<br><span style="font-size:13px;color:{{ muted }};">{{ p.review_note }}</span>{% endif %}
+<li style="margin-bottom:8px;"><a href="{{ p.href }}"><b>PR #{{ p.number }}</b></a>{% if p.title %}: {{ p.title }}{% endif %}{% if p.meta %} <small>({{ p.meta }})</small>{% endif %}
+{% if p.reviews %}<br><i>Orion's review, round {{ p.reviews[0].round }}{% if p.reviews|length > 1 %} (and {{ p.reviews|length - 1 }} earlier){% endif %}:</i> {{ p.reviews[0].text }}{% endif %}
+{% if p.review_note %}<br><small>{{ p.review_note }}</small>{% endif %}
 </li>
 {% endfor %}
 </ul>

@@ -49,6 +49,7 @@ GRANT SELECT (
     open_thread_ref,
     carried_from_claim_id,
     released_concern_id,
+    concern_text,
     created_at
 ) ON public.understanding_claim TO orion_readonly;
 

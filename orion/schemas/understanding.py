@@ -81,6 +81,8 @@ class UnderstandingClaimV1(_Forbid):
     open_thread_ref: Optional[str] = None
     carried_from_claim_id: Optional[str] = None
     released_concern_id: Optional[str] = None  # the concern it was about, once Prime let go of it; cleared by a new link
+    # The words of that concern (either one) as Prime last held it. Its state is only in Redis, so nothing else keeps them.
+    concern_text: Optional[str] = None
 
 
 class UnderstandingDroppedClaimV1(_Forbid):

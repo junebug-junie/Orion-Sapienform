@@ -52,6 +52,13 @@ def error_miss(run_id: str, brief: UnderstandingRunBriefV1, *, as_of: datetime, 
                                trigger_ref=brief.trigger_ref, outcome="model_error", detail=detail[:500], **counts)
 
 
+def with_concern_text(claims: Sequence[UnderstandingClaimV1], concerns: Mapping[str, str],
+                      previous: Sequence[UnderstandingClaimV1]) -> list[UnderstandingClaimV1]:
+    """Each claim with the words of its concern: as Prime holds it now, or, once let go, as the earlier claim kept them."""
+    words = {(c.concern_id or c.released_concern_id): c.concern_text for c in previous if c.concern_text} | dict(concerns)
+    return [c.model_copy(update={"concern_text": words.get(c.concern_id or c.released_concern_id or "")}) for c in claims]
+
+
 def build_record(
     run_id: str,
     brief: UnderstandingRunBriefV1,
@@ -62,18 +69,18 @@ def build_record(
     previous: Sequence[UnderstandingClaimV1],
     parent_version_id: Optional[str],
     prime_state_ref: Optional[str],
-    concern_ids: Sequence[str],
+    concerns: Mapping[str, str],
     events: Mapping[str, Mapping[str, Any]],
     bodies: Mapping[str, Mapping[str, Any]],
     model_id: Optional[str],
     elapsed_ms: float,
     counts: Mapping[str, Any],
 ) -> UnderstandingRecord:
-    """``as_of`` is when the run read the world. It is stored as ``created_at``: the next run's window starts there, so
+    """``concerns``: the ones Prime holds, id -> words. ``as_of`` is when the run read the world. It is stored as ``created_at``: the next run's window starts there, so
     an event that arrived while the model was thinking is never lost, and "my picture as of" is true."""
     version_id = version_id_for(run_id)
     outcome, verified, _, _ = judge_reply(parsed, version_id=version_id, events=events, bodies=bodies,
-                                          concern_ids=set(concern_ids), previous=tuple(previous), as_of=as_of)
+                                          concern_ids=set(concerns), previous=tuple(previous), as_of=as_of)
     common = dict(
         created_at=as_of, trigger_kind=brief.trigger_kind, trigger_ref=brief.trigger_ref,
         dropped_claims=list(verified.dropped),
@@ -85,7 +92,7 @@ def build_record(
     if verified.outcome == "version":
         return UnderstandingVersionV1(
             version_id=version_id, parent_version_id=parent_version_id, prime_state_ref=prime_state_ref,
-            model_id=str(model_id or ""), route=brief.llm_route, elapsed_ms=elapsed_ms, claims=list(verified.claims), **common)
+            model_id=str(model_id or ""), route=brief.llm_route, elapsed_ms=elapsed_ms, claims=with_concern_text(verified.claims, concerns, previous), **common)
     detail = NO_NEW_EVENTS if not asked else WORDING_ONLY if outcome == "wording_only" else None
     return UnderstandingMissV1(miss_id=miss_id_for(run_id), outcome=verified.outcome, detail=detail, **common)
 

@@ -15,7 +15,7 @@ from test_admission_runtime_postgres import DSN, InProcessPool, runtime, with_da
 from test_durable_run_resume_trace_postgres import _kill, _state_rows
 from test_harness_smoke_postgres import drive_until_terminal
 from understanding_world import (
-    MINUTE, Model, add_event, add_turn, brief, bus, claim, counts, make_tables, now_utc, rows,
+    MINUTE, PRIME_STATE, Model, add_event, add_turn, brief, bus, claim, counts, make_tables, now_utc, rows,
 )
 
 from app import understanding_store as store_mod
@@ -129,6 +129,23 @@ def test_a_model_that_keeps_failing_is_a_miss_with_the_reason():
         [miss] = await rows(pool, "SELECT * FROM understanding_miss")
         assert miss["outcome"] == "model_error" and "the gateway fell over" in miss["detail"]
         assert (await counts(pool))["understanding_version"] == 0
+        await rt.close()
+    asyncio.run(with_database(scenario))
+
+
+def test_a_let_go_concern_is_read_back_in_its_own_words():
+    """Prime's concerns live only in Redis, so the claim itself must keep what its concern was."""
+    async def scenario(pool, saver, store):
+        await make_tables(pool)
+        gpu, t = await InProcessPool().boot(), now_utc()
+        first = await add_turn(pool, "t1", at=t - 30 * MINUTE)
+        held = {"concern_id": "k1", "text": "The fan noise at night", "opened_at": t.isoformat(), "last_evidence_at": t.isoformat()}
+        rt = boot(pool, saver, store, gpu, Model({"claims": [{**claim(), "concern": "C1"}]}), {**PRIME_STATE, "concerns": [held]})
+        assert await run(rt, store, "mind-understanding-1", first, t - 30 * MINUTE) == "completed"
+        rt.runner._bus = bus()
+        assert await run(rt, store, "mind-understanding-2", "away:2026-12-23T18:00Z", now_utc()) == "completed"
+        got = await rows(pool, "SELECT concern_id, released_concern_id, concern_text FROM understanding_claim ORDER BY created_at")
+        assert [tuple(r.values()) for r in got] == [("k1", None, held["text"]), (None, "k1", held["text"])]
         await rt.close()
     asyncio.run(with_database(scenario))
 

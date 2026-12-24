@@ -47,6 +47,7 @@ CREATE TABLE IF NOT EXISTS understanding_claim (
     open_thread_ref text,
     carried_from_claim_id text,
     released_concern_id text,
+    concern_text text,
     created_at timestamptz NOT NULL
 );
 CREATE TABLE IF NOT EXISTS understanding_version_grade (

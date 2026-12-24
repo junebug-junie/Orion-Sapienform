@@ -25,6 +25,8 @@ logger = logging.getLogger("orion-durable-runs.understanding.health")
 DAY = timedelta(hours=24)
 GRADE_WINDOW = timedelta(days=7)
 GRADED_SHARE_MIN = 0.9
+CLAIMS_JUDGED_MIN = 0.8  # of a version's claims; with fewer it is no graded version for the gate
+PROVEN_JUDGE_MIN = 0.9  # of the easy pairs, asked of a judge with MIN_PAIRS of them: fewer can never be thrown out
 CHECK_SEC = 600.0
 FAILED_CHECKS_ALERT = 3  # in a row: half an hour in which nobody would hear that the picture stopped
 PICTURE_LOST_ALERT = 0.5  # of the two 40-turn benchmarks kept (2026-12-23), one run went over it: 4 of 5 claims
@@ -99,12 +101,13 @@ GRADES_SQL = """
 SELECT v.version_id, v.created_at, min(g.recorded_at) FILTER (WHERE g.grade_status = 'graded') AS graded_at,
        coalesce(bool_or(g.thrown_out), false) AS thrown_out,
        (array_agg(g.lag_reason ORDER BY g.recorded_at DESC) FILTER (WHERE g.lag_reason IS NOT NULL))[1] AS lag_reason,
-       (array_agg(g.grade_summary->'counts') FILTER (WHERE g.grade_status = 'graded'))[1] AS said
+       (array_agg(g.grade_summary->'counts') FILTER (WHERE g.grade_status = 'graded'))[1] AS said,
+       (array_agg(jsonb_array_length(g.grade_summary->'unread_claims')) FILTER (WHERE g.grade_status = 'graded'))[1] AS unread
 FROM understanding_version v LEFT JOIN understanding_version_grade g ON g.version_id = v.version_id
 WHERE v.created_at > %(since)s GROUP BY v.version_id, v.created_at
 """
 CHECKS_SQL = """
-SELECT pair_tier, judge_verdict, same_kind, arc_adjacent, hours_to_nearest_citation AS hours
+SELECT pair_tier, judge_verdict, judge_model_id, same_kind, arc_adjacent, hours_to_nearest_citation AS hours
 FROM understanding_grader_check WHERE checked_at > %(since)s
 """
 
@@ -185,9 +188,16 @@ def kinds(records: Sequence[Mapping[str, Any]], cited: Mapping[str, int]) -> dic
     return out
 
 
+def claims_judged(version: Mapping[str, Any]) -> bool:
+    """A claim whose evidence could not be read any more got no verdict, and says nothing about the picture."""
+    judged, unread = sum((version["said"] or {}).values()), int(version["unread"] or 0)
+    return judged > 0 and judged / (judged + unread) >= CLAIMS_JUDGED_MIN
+
+
 def grading(versions: Sequence[Mapping[str, Any]], checks: Sequence[Mapping[str, Any]], *, now: datetime) -> dict[str, Any]:
     """The last 7 days of the grader. ``underpowered_because`` empty: the grader gate is green."""
-    in_time = [v for v in versions if v["graded_at"] and v["graded_at"] - v["created_at"] <= DAY]
+    partly = [v for v in versions if v["graded_at"] and not claims_judged(v)]
+    in_time = [v for v in versions if v["graded_at"] and v["graded_at"] - v["created_at"] <= DAY and claims_judged(v)]
     due = [v for v in versions if v in in_time or now - v["created_at"] > DAY]
     waiting = [v for v in versions if not v["graded_at"] and not v["thrown_out"]]
     # A row says why within minutes. A version over an hour old with none means that the grader's loop does not run.
@@ -201,20 +211,30 @@ def grading(versions: Sequence[Mapping[str, Any]], checks: Sequence[Mapping[str,
         tiers[tier] = {"n": n, "false_support_share": None if share is None else round(share, 3), "verdicts": dict(verdicts),
                        "same_kind": sum(bool(c["same_kind"]) for c in pairs), "arc_adjacent": sum(bool(c["arc_adjacent"]) for c in pairs),
                        "median_hours_to_nearest_citation": _middle(c["hours"] for c in pairs)}
+    easy_by_judge: dict[str, Counter[str]] = {}
+    for c in checks:
+        if c["pair_tier"] == "easy":
+            easy_by_judge.setdefault(str(c["judge_model_id"]), Counter())[str(c["judge_verdict"])] += 1
+    judges = {j: {"easy_n": n, "false_support_share": None if s is None else round(s, 3), "can_be_thrown_out": n >= MIN_PAIRS}
+              for j, v in sorted(easy_by_judge.items()) for n, s in [false_support(v)]}
+    proven = _share(sum(j["easy_n"] for j in judges.values() if j["can_be_thrown_out"]), tiers["easy"]["n"])
     said: Counter[str] = Counter()
     for v in versions:
         said.update(v["said"] or {})
     share = _share(len(in_time), len(due))
     why = [*(["too few versions graded within 24 h"] if share is None or share < GRADED_SHARE_MIN else []),
-           *(f"fewer than {MIN_PAIRS} {t} pairs" for t in tiers if tiers[t]["n"] < MIN_PAIRS)]
+           *(f"fewer than {MIN_PAIRS} {t} pairs" for t in tiers if tiers[t]["n"] < MIN_PAIRS),
+           *(["too many easy pairs went to a judge with fewer than 20 of them"] if proven is not None and proven < PROVEN_JUDGE_MIN
+             and tiers["easy"]["n"] >= MIN_PAIRS else [])]
     return {
         "days": GRADE_WINDOW.days, "versions": len(versions), "graded_within_24h": len(in_time), "of_due": len(due),
-        "graded_within_24h_share": share, "ungraded_by_reason": dict(lag),
+        "graded_within_24h_share": share,
+        "partly_judged": len(partly), "claims_without_verdict": sum(int(v["unread"] or 0) for v in versions), "ungraded_by_reason": dict(lag),
         "never_checked": sum(grade_status(v, now) == "never_checked" for v in versions),
         "thrown_out": sum(bool(v["thrown_out"]) for v in versions),
         # Beside the wrong pairs on purpose: a judge that refuses everything would pass both tiers.
         "real_claims": {"verdicts": dict(said), "supported_share": _share(said["supported"], sum(said.values()))},
-        "wrong_pairs": tiers, "underpowered": bool(why), "underpowered_because": why,
+        "wrong_pairs": tiers, "judges": judges, "underpowered": bool(why), "underpowered_because": why,
         "read_hard_pairs": tiers["hard"]["n"] >= MIN_PAIRS and (tiers["hard"]["false_support_share"] or 0) >= THROW_OUT_SHARE}
 
 
@@ -228,8 +248,12 @@ def lane_status(*, now: datetime, version_at: Optional[datetime], unchanged_at: 
 
     The design also lists "capped". That cannot happen on its own: a cap needs runs in the last 24 h, so the lane either has a
     fresh result or those runs all came to nothing, and that is dark. Capped triggers are counted under ``runs``."""
-    if emptied_at and now - emptied_at <= DAY and (version_at is None or emptied_at > version_at):
-        return "emptied"  # it looked, and no claim still held; the version before it is no picture any more
+    if emptied_at and (version_at is None or emptied_at > version_at):
+        # It looked, and no claim still held; the version before it is no picture any more. A later run that found
+        # nothing new leaves it empty, so that is not "unchanged".
+        if now - max(emptied_at, unchanged_at or emptied_at) <= DAY:
+            return "emptied"
+        unchanged_at = None
     if version_at and now - version_at <= DAY:
         return "ok"
     if unchanged_at and now - unchanged_at <= DAY:

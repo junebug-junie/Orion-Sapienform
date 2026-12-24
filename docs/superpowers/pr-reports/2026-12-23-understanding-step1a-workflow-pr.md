@@ -137,7 +137,7 @@ None. No image was built and nothing was started.
 
 ## Review findings fixed
 
-Four reviews by a subagent that ran the code. Every fix has a test.
+Five reviews by a subagent; the first four ran the code. Every fix has a test.
 
 First review, 12 findings (63a0125225, 5a408de85a). The main ones:
 
@@ -196,15 +196,15 @@ Fourth review, of the fixes in 1ee83afe64, 3 findings:
   - Fix: `verify` places a claim in its own words before other rewrites.
   - Evidence: `test_a_claim_in_its_own_words_keeps_its_identity_in_either_order`.
 
-After these fixes: `orion/understanding` 292 passed, the Understanding tests in orion-durable-runs 72 passed. These last fixes have not been reviewed again.
+After these fixes: `orion/understanding` 292 passed, the Understanding tests in orion-durable-runs 72 passed.
 
 Orion's first questions (thread a25a829af27b, 2026-12-23), 4 changes:
 
 - Finding: nothing delivered "it may never delay a turn's judge". Same priority means the older call goes first. The grader's pause for a running turn also never fired: it looked for durable chat runs, and Hub starts none yet.
-  - Fix: the grader does not ask while an `interactive` call or a `judge` call is live, or ended under 2 minutes ago. The comment now says what is left: a judge that comes during a grade waits for the rest of that one call.
+  - Fix: the grader does not ask while an `interactive` call or a `judge` call is live, or ended under 2 minutes ago. The comment now says what is left: a judge that comes while a grade waits or runs waits for that one grade.
   - Evidence: `test_it_waits_for_the_calls_of_a_turn_and_for_a_turns_own_judge`.
 - Finding: the grader's 40 calls a day were counted in memory, so each restart started them again.
-  - Fix: counted from the stored rows. Every used call leaves one.
+  - Fix: counted from the stored rows. A call cut off by a restart, or whose row could not be written, leaves none and is not counted.
   - Evidence: `test_the_judge_is_asked_at_most_so_often_a_day` restarts the grader.
 - Finding: health said `ok` for a young version whose claims had all ended since, and `/understanding/latest` still looked like a picture.
   - Fix: the status is `emptied`, and `/latest` carries `emptied`.
@@ -212,6 +212,33 @@ Orion's first questions (thread a25a829af27b, 2026-12-23), 4 changes:
 - Finding: the isolation test used a holder typed by hand.
   - Fix: it uses the ids the poller makes and the function that names the holder.
   - Evidence: `test_a_wait_of_the_shadow_is_no_gpu_wait_of_orions`.
+
+Fifth review, of the 4 changes above, 5 findings:
+
+- Finding: a turn's main call can run on gpu1 as `agent` / `system`, after its interactive call ended. The grader did not see it.
+  - Fix: every call of a turn that also made an interactive one counts. On live leases this adds 3 to 5 busy points to about 180 to 330 of 720 a day.
+  - Evidence: `test_it_waits_for_a_turns_later_calls_on_the_agent_lane`.
+- Finding: "every used call leaves a row" was false for a call cut off by a restart and for one whose row could not be written.
+  - Fix: the text says so. The two are not counted.
+- Finding: an emptied picture could read `unchanged` a day later.
+  - Fix: it stays `emptied` until a new version.
+  - Evidence: `test_the_status_of_the_lane`.
+- Finding: what a judge may wait for was understated.
+  - Fix: it says "waits for that one grade", also while the grade waits for its seat.
+- Finding: no test read the clock again for each version, or tried three of the lease states.
+  - Fix: `test_each_version_of_a_look_reads_the_clock_again` and three more cases.
+
+Orion's second questions (2026-12-24), 3 changes:
+
+- Finding: a version with 1 claim judged of 9 counted as graded.
+  - Fix: the gate needs a verdict on 80% of a version's claims.
+  - Evidence: `test_a_version_judged_in_part_is_no_graded_version`.
+- Finding: a judge is thrown out by its own 20 easy pairs, but the gate counted the pairs of all judges together.
+  - Fix: 90% of the easy pairs must come from judges with 20 or more. Health lists each judge.
+  - Evidence: `test_a_judge_with_too_few_pairs_cannot_make_the_gate_green`.
+- Finding: a concern that was let go could not be read back. Its words were only in Redis.
+  - Fix: a new column, `understanding_claim.concern_text`, also in Orion's read grant.
+  - Evidence: `test_a_let_go_concern_is_read_back_in_its_own_words`.
 
 After these: the Understanding tests in orion-durable-runs 84 passed (with the two reader tests), `orion/understanding` and `orion/gpu_pool` 1152 passed. These changes have not been reviewed by a subagent.
 

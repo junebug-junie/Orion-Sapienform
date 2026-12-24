@@ -191,7 +191,8 @@ def test_it_waits_while_juniper_waits_for_a_turn():
 
 @pytest.mark.parametrize("priority,work_class,status,ago,waits", [
     ("interactive", "chat", "granted", 5, True), ("interactive", "fast", "released", 1, True), ("interactive", "chat", "released", 5, False),
-    ("system", "judge", "queued", 5, True), ("system", "agent", "granted", 1, False), ("interactive", "chat", "granted", 180, False)])
+    ("system", "judge", "queued", 5, True), ("system", "agent", "granted", 1, False), ("interactive", "chat", "granted", 180, False),
+    ("interactive", "chat", "backlogged", 5, True), ("interactive", "chat", "recalling", 5, True), ("interactive", "chat", "retry_wait", 5, True)])
 def test_it_waits_for_the_calls_of_a_turn_and_for_a_turns_own_judge(priority, work_class, status, ago, waits):
     """Hub starts no durable chat run yet, so the pool's own leases are what shows that a turn is running."""
     async def scenario(pool):
@@ -201,6 +202,39 @@ def test_it_waits_for_the_calls_of_a_turn_and_for_a_turns_own_judge(priority, wo
                          "VALUES ('l', 'r', 'cortex-exec', %s, %s, 'request', %s, %s, %s) RETURNING lease_id", (work_class, priority, status, at, at))
         judge = Judge()
         assert await grader(pool, judge).look() == (0 if waits else 1) and len(judge.calls) == (0 if waits else 1)
+    go(scenario)
+
+
+async def add_lease(pool, name, priority, work_class, status, *, began, ended, turn=None):
+    await rows(pool, "INSERT INTO gpu_pool_leases (lease_id, request_id, holder, work_class, priority, kind, status, created_at, updated_at, "
+                     "turn_correlation_id) VALUES (%s, %s, 'cortex-exec', %s, %s, 'request', %s, %s, %s, %s) RETURNING lease_id",
+               (name, name, work_class, priority, status, began, ended, turn))
+
+
+@pytest.mark.parametrize("turn_of_the_agent_call,graded", [("t1", 0), ("t2", 1), (None, 1)])
+def test_it_waits_for_a_turns_later_calls_on_the_agent_lane(turn_of_the_agent_call, graded):
+    """Live 2026-12-22 21:00: a turn's interactive call ended, and its main call then ran on gpu1 as agent / system."""
+    async def scenario(pool):
+        await world(pool)
+        now = now_utc()
+        await add_lease(pool, "first", "interactive", "fast", "released", began=now - 5 * MINUTE, ended=now - 4 * MINUTE, turn="t1")
+        await add_lease(pool, "main", "system", "agent", "granted", began=now - MINUTE, ended=now - MINUTE, turn=turn_of_the_agent_call)
+        assert await grader(pool, Judge()).look() == graded
+    go(scenario)
+
+
+def test_each_version_of_a_look_reads_the_clock_again():
+    async def scenario(pool):
+        await world(pool, runs=2)
+        clock = [now_utc()]
+        judge = Judge()
+
+        async def slow(*args, **kwargs):
+            if not judge.calls:  # a turn's call ends just after this look began, and the grade takes 5 minutes
+                await add_lease(pool, "l", "interactive", "chat", "released", began=clock[0], ended=clock[0])
+                clock[0] += 5 * MINUTE
+            return await judge(*args, **kwargs)
+        assert await grader(pool, slow, now=lambda: clock[0]).look() == 2
     go(scenario)
 
 

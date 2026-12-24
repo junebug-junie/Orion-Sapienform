@@ -6,7 +6,8 @@ It never holds up a version, and never changes one: it only adds rows to ``under
 
 A version that could not be graded keeps its reason (``lag_reason``); a new row is added when the reason changes or a call was used. What fails
 before the judge is asked (Redis or the database is away) is ``read_failed`` and costs no try. An answer that was no use costs a call, so each version gets MAX_ASKS of them, further and further apart, and all versions together
-MAX_CALLS_PER_DAY. Every used call leaves a row, and the day's calls are counted from those, so a restart does not start them again.
+MAX_CALLS_PER_DAY. A used call leaves a row, and the day's calls are counted from those, so a restart does not start them again. Two
+calls leave none and are not counted: one cut off by a restart, and one whose row could not be written because the database went away.
 The tries of one version are counted in memory."""
 from __future__ import annotations
 
@@ -57,15 +58,18 @@ LAST_LAG_SQL = """
 SELECT lag_reason FROM understanding_version_grade WHERE version_id = %(id)s ORDER BY recorded_at DESC LIMIT 1
 """
 # Someone waits for a turn: a durable chat run (Hub starts none yet, 2026-12-24), a call of a turn Juniper is waiting for, or a
-# turn's own judge, which wants this same seat. Between two calls of a turn no lease is live, so one of the last TURN_QUIET counts
-# too. Older than ``since`` is stuck, and must not silence the grader. A judge that comes while a grade is being written still
-# waits for the rest of that one call.
+# turn's own judge, which wants this same seat. A turn's later calls can be ``system`` on class agent, so every call of a turn that
+# also made an interactive one counts. Between two calls of a turn no lease is live, so one of the last TURN_QUIET counts
+# too. Older than ``since`` is stuck, and must not silence the grader. A judge that comes while a grade waits for its seat or is
+# being written still waits for that one grade.
 TURN_ACTIVE_SQL = """
+WITH recent AS (SELECT priority, work_class, status, updated_at, turn_correlation_id FROM gpu_pool_leases WHERE created_at > %(since)s)
 SELECT 1 AS yes FROM durable_admission_runs
 WHERE terminal IS NULL AND request->>'workflow' = %(workflow)s AND created_at > %(since)s
 UNION ALL
-SELECT 1 FROM gpu_pool_leases
-WHERE (priority = 'interactive' OR work_class = 'judge') AND created_at > %(since)s
+SELECT 1 FROM recent
+WHERE (priority = 'interactive' OR work_class = 'judge'
+       OR turn_correlation_id IN (SELECT turn_correlation_id FROM recent WHERE priority = 'interactive'))
   AND (status IN ('queued', 'backlogged', 'granted', 'recalling', 'retry_wait') OR updated_at > %(quiet)s)
 LIMIT 1
 """

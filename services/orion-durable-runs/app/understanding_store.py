@@ -37,7 +37,7 @@ SELECT dropped_claims FROM understanding_miss WHERE created_at >= %(since)s AND 
 """
 
 _CLAIM_COLUMNS = ("claim_id", "version_id", "claim_text", "citations_json", "concern_id", "open_thread_ref",
-                  "carried_from_claim_id", "released_concern_id", "created_at")
+                  "carried_from_claim_id", "released_concern_id", "concern_text", "created_at")
 
 
 def _insert(table: str, columns: Iterable[str], key: str) -> str:
@@ -83,7 +83,8 @@ def claim_from_row(row: Mapping[str, Any]) -> UnderstandingClaimV1:
         claim_id=row["claim_id"], claim_text=row["claim_text"],
         citations=[UnderstandingCitationV1.model_validate(c) for c in row["citations_json"]],
         concern_id=row["concern_id"], open_thread_ref=row["open_thread_ref"],
-        carried_from_claim_id=row["carried_from_claim_id"], released_concern_id=row["released_concern_id"])
+        carried_from_claim_id=row["carried_from_claim_id"], released_concern_id=row["released_concern_id"],
+        concern_text=row["concern_text"])
 
 
 async def read_claims(conn: Any, version_id: str) -> list[UnderstandingClaimV1]:
@@ -144,7 +145,7 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
             "parent_version_id": parent["version_id"] if parent else None,
             "parent_model_id": parent["model_id"] if parent else None, "prime_state_ref": prime_ref,
             "previous": [c.model_dump(mode="json") for c in previous],
-            "concern_ids": [c.concern_id for c in concerns],
+            "concerns": {c.concern_id: c.text for c in concerns},
             "events_shown": len(got.events),
             "shown": {"prompt": shown.prompt, "events": dict(shown.events), "concerns": dict(shown.concerns),
                       "previous": {h: c.claim_id for h, c in shown.previous.items()}},

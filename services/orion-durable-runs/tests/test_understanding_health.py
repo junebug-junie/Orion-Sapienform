@@ -28,6 +28,8 @@ def status(**changes):
     ({"unchanged_at": NOW - 26 * H}, "dark"),
     ({"emptied_at": NOW - 2 * H}, "emptied"),
     ({"emptied_at": NOW - 26 * H}, "dark"),
+    ({"emptied_at": NOW - 26 * H, "unchanged_at": NOW - 2 * H}, "emptied"),  # nothing new since: still no picture
+    ({"version_at": NOW - 30 * H, "emptied_at": NOW - 40 * H, "unchanged_at": NOW - 2 * H}, "unchanged"),
     ({"version_at": NOW - 5 * H, "emptied_at": NOW - 2 * H}, "emptied"),  # the version is young, and nothing of it is left
     ({"version_at": NOW - 2 * H, "emptied_at": NOW - 5 * H}, "ok"),
     ({"trigger_at": NOW - H}, "waiting"),
@@ -92,11 +94,12 @@ def test_every_allowed_kind_has_a_state():
 def version(age, graded_after=None, thrown_out=False, lag=None):
     at = NOW - age
     return {"version_id": "v", "created_at": at, "graded_at": at + graded_after if graded_after else None, "thrown_out": thrown_out,
-            "lag_reason": lag, "said": {"supported": 3, "not_supported": 1} if graded_after else None}
+            "lag_reason": lag, "said": {"supported": 3, "not_supported": 1} if graded_after else None,
+            "unread": 0 if graded_after else None}
 
 
-def check(tier, verdict):
-    return {"pair_tier": tier, "judge_verdict": verdict, "same_kind": tier == "hard", "arc_adjacent": False, "hours": 30.0}
+def check(tier, verdict, judge="strata"):
+    return {"pair_tier": tier, "judge_verdict": verdict, "judge_model_id": judge, "same_kind": tier == "hard", "arc_adjacent": False, "hours": 30.0}
 
 
 def test_the_grader_gate_cannot_pass_on_nothing():
@@ -111,6 +114,26 @@ def test_the_grader_gate_cannot_pass_on_nothing():
     assert grading(good, pairs[:19] + pairs[20:] + [check("easy", "no_unrelated_event")], now=NOW)["underpowered_because"] == ["fewer than 20 easy pairs"]
     late = grading(good + [version(72 * H, 30 * H)] * 2, pairs, now=NOW)
     assert late["graded_within_24h_share"] == 0.818 and late["underpowered"]
+
+
+def test_a_version_judged_in_part_is_no_graded_version():
+    good = [version(48 * H, H)] * 9
+    pairs = [check(t, "not_supported") for t in ("easy", "hard") for _ in range(20)]
+    one_of_nine = {**version(48 * H, H), "said": {"supported": 1}, "unread": 8}
+    g = grading(good + [one_of_nine] * 2, pairs, now=NOW)
+    assert (g["graded_within_24h"], g["of_due"], g["partly_judged"], g["claims_without_verdict"]) == (9, 11, 2, 16) and g["underpowered"]
+    assert not grading(good + [{**one_of_nine, "said": {"supported": 4}, "unread": 1}], pairs, now=NOW)["underpowered"]
+
+
+def test_a_judge_with_too_few_pairs_cannot_make_the_gate_green():
+    """A judge is thrown out by its own easy pairs, 20 at least. Pairs spread over many judges arm that for none of them."""
+    good = [version(48 * H, H)] * 9
+    hard = [check("hard", "not_supported")] * 20
+    spread = grading(good, hard + [check("easy", "not_supported", j) for j in "abc" for _ in range(10)], now=NOW)
+    assert spread["underpowered_because"] == ["too many easy pairs went to a judge with fewer than 20 of them"]
+    assert spread["judges"]["a"] == {"easy_n": 10, "false_support_share": 0.0, "can_be_thrown_out": False}
+    one_stray = [check("easy", "not_supported")] * 20 + [check("easy", "not_supported", "other")] * 2
+    assert not grading(good, hard + one_stray, now=NOW)["underpowered"]
 
 
 def test_why_versions_wait_for_their_grade():

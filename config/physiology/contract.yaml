@@ -240,6 +240,10 @@ readers:
     role: display
     reason: today's count for Prime's frame uses the shared exempt lists (orion.physiology.attention_pacing CAP_EXEMPT_SOURCES / CAP_EXEMPT_DOOR_POLICIES) -- constants, not price state. The gate vetoes nothing on it.
     note: 2026-12-24, the emails about what Prime starts
+  - module: orion/prime/run_now.py
+    role: display
+    reason: the plain words for each hold a curiosity run met (a table keyed by the hold's name). It reads no state and holds nothing; curiosity's own checks do.
+    note: 2026-12-24, a curiosity run Prime asks for now
   - module: services/orion-hub/scripts/reading_event_wants.py
     role: display
     reason: SHADOW event wants (one per finished read, salience = links made) posted to the market; nothing in Hub obeys the decision.

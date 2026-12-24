@@ -1,0 +1,244 @@
+"""What a test of two and three parts could see, on simulated parts (design for issue #3296). It never scores a real window.
+
+Ten groups (six pairs, four triples) of the same four parts, each scored on its own rows, headline causes taken out. Four rules:
+
+  each_alone    a group beats 97.5% of its own whole-day shifts (what the four-part test does), ten chances to be wrong
+  shifts        a group beats 97.5% of the shifted copies' BEST group (Westfall and Young's max-T), one chance for all ten
+  days          the same max-T rule, but a copy puts each part's days in an order of their own. A pair has twelve different
+                whole-day shifts, and 27 days have more orders than can be counted
+  days_direct   the days rule for pairs only, where a pair must add something the other two parts do not already say
+
+    python scripts/integration_pairs_probe.py --out docs/superpowers/evidence/2026-12-24-integration-pairs-probe
+"""
+from __future__ import annotations
+
+import argparse
+import itertools
+import json
+import multiprocessing
+import sys
+import time
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from orion.substrate import demon  # noqa: E402
+from orion.substrate import integration_rung as ir  # noqa: E402
+from orion.substrate import integration_rung_controls as ic  # noqa: E402
+
+PAIRS = list(itertools.combinations(range(4), 2))
+GROUPS = PAIRS + list(itertools.combinations(range(4), 3))
+RULES = ("each_alone", "shifts", "days", "days_direct")
+DAY_ORDERS = 1000
+WRONG = 0.05  # how often a window with no link may name any group at all
+
+
+def shift_sums(prep: ir.Prepared, shifts: np.ndarray) -> list[tuple]:
+    return [ir._sums_complete(prep, shifts, f) for f in range(prep.resid.shape[2])]
+
+
+def day_orders(n: int, days: int, draws: int, rng: np.random.Generator) -> np.ndarray:
+    """(1 + draws, parts, days): the real order first, then every part's days in an order of its own."""
+    return np.stack([np.tile(np.arange(days), (n, 1))] + [np.stack([rng.permutation(days) for _ in range(n)]) for _ in range(draws)])
+
+
+def day_sums(counts: np.ndarray, grid: ir.Grid, causes: np.ndarray | None, orders: np.ndarray, again: bool = True) -> list[tuple]:
+    """The same sums with days moved as blocks. Steps across midnight are not scored, in the real order either, so a moved day has
+    no false edge. ``again``: every copy has the shared causes taken out again after its days moved (Freedman and Lane). Taking
+    the same causes out of two parts leaves the same small error in both, and a copy without it is too easy to beat."""
+    per, days, n = grid.per_day, grid.n // grid.per_day, counts.shape[1]
+    X = np.eye(per)[np.arange(grid.n) % per]
+    X = X if causes is None else np.concatenate([X, causes], axis=1)
+    y, fold = np.log1p(counts), ir.fold_of(grid.n, per)
+
+    def left_out(v: np.ndarray) -> np.ndarray:
+        """(..., steps): each step minus a fit that never saw its own three days."""
+        out = np.empty_like(v)
+        for f in range(fold.max() + 1):
+            tr = fold != f
+            out[..., ~tr] = v[..., ~tr] - (v[..., tr] @ np.linalg.pinv(X[tr], rcond=1e-8).T) @ X[~tr].T
+        return out
+
+    pick = np.arange(n)[None, :, None]
+    if again:
+        r = (y - X @ (np.linalg.pinv(X, rcond=1e-8) @ y)).T.reshape(n, days, per)
+        moved = r[pick, orders].reshape(len(orders), n, grid.n)
+        moved[0] = y.T
+        moved = left_out(moved).reshape(len(orders), n, days, per)
+    else:
+        moved = left_out(y.T).reshape(n, days, per)[pick, orders]
+    fold = fold[::per]
+    u = np.concatenate([np.ones((len(orders), 1, days, per - 1)), moved[..., :-1], moved[..., 1:]], axis=1).transpose(0, 2, 1, 3)
+    by_day = u @ u.transpose(0, 1, 3, 2)
+    whole, out = by_day.sum(1), []
+    for f in range(fold.max() + 1):
+        held, k = by_day[:, fold == f].sum(1), int((fold == f).sum()) * (per - 1)
+        out.append((np.full(len(orders), days * (per - 1) - k), whole - held, np.full(len(orders), k), held))
+    return out
+
+
+def losses(sums: list[tuple], n: int = 4) -> tuple[dict, np.ndarray]:
+    """Held-out bits of part i forecast from group g (i in g), for all fifteen groups: ir.cut_costs' own sums, kept apart."""
+    groups = [g for k in range(1, n + 1) for g in itertools.combinations(range(n), k)]
+    out = {(i, g): np.zeros(len(sums[0][0])) for g in groups for i in g}
+    pairs = np.zeros(len(sums[0][0]))
+    for m_tr, g_tr, m_te, g_te in sums:
+        pairs += m_te
+        for g in groups:
+            now, nxt, size = [0] + [1 + j for j in g], [n + 1 + i for i in g], len(g)
+            M, c = g_tr[:, now][:, :, now], g_tr[:, now][:, :, nxt]
+            M = M + 1e-9 * np.trace(M, axis1=1, axis2=2)[:, None, None] * np.eye(size + 1)
+            beta = np.linalg.solve(M, c)
+            var = np.maximum((g_tr[:, nxt, nxt] - (beta * c).sum(1)) / (m_tr[:, None] - (size + 1)), 1e-12)
+            sse = g_te[:, nxt, nxt] - 2 * (beta * g_te[:, now][:, :, nxt]).sum(1) + (beta * (g_te[:, now][:, :, now] @ beta)).sum(1)
+            for b, i in enumerate(g):
+                out[i, g] += 0.5 * (m_te * np.log2(var[:, b]) + sse[:, b] / (var[:, b] * np.log(2)))
+    return out, pairs
+
+
+def group_costs(loss: dict, pairs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(draws, 10): the weakest cut of each group on its own rows. (draws, 6): what each pair adds to the other two parts."""
+    cols = []
+    for g in GROUPS:
+        parts = [[tuple(g[k] for k in p) for p in part] for part in demon.set_partitions(len(g)) if len(part) == 2]
+        cols.append(np.min([sum(loss[i, p] - loss[i, g] for p in part for i in p) for part in parts], axis=0))
+    every = (0, 1, 2, 3)
+    direct = [sum(loss[i, tuple(k for k in every if k != j)] - loss[i, every] for i, j in ((a, b), (b, a))) for a, b in PAIRS]
+    return np.stack(cols, 1) / pairs[:, None], np.stack(direct, 1) / pairs[:, None]
+
+
+def family(costs: np.ndarray) -> np.ndarray:
+    """Row 0 is the real order. Per group: the share of copies whose BEST group it beats, or 0 when splitting it costs nothing."""
+    null = costs[1:]
+    t = (costs - null.mean(0)) / null.std(0)
+    return np.where(costs[0] > 0, (t[1:].max(1)[:, None] < t[0]).mean(0), 0.0)
+
+
+def simulate(world: ic.World, rng: np.random.Generator, pushes=(), days: float = 0.0, carry: float = 0.0, drive: np.ndarray | None = None) -> np.ndarray:
+    """``pushes``: (from, to, strength), one step later, as in ic.simulate. ``days``: share of each part's spread that lasts a day.
+    ``carry``: how much of that daily level is still there the next day."""
+    g, m = world.grid, world.models
+    spread = np.array([x.spread for x in m])
+    z = ic.latents(m, g.n, rng)
+    busy = z * spread
+    for a, b, s in pushes:
+        busy[1:, b] += s * z[:-1, a]
+    if days:
+        level = rng.normal(size=(g.n // g.per_day + 1, 4))
+        for d in range(1, len(level)):
+            level[d] = carry * level[d - 1] + np.sqrt(1 - carry ** 2) * level[d]
+        busy = busy + (level * spread * np.sqrt(days))[np.arange(g.n) // g.per_day]
+    if drive is not None:
+        busy = busy + drive
+    busy = busy - np.log(np.mean(np.exp(np.minimum(busy, 5.0)), axis=0))
+    log_rate = np.stack([np.log(x.profile[np.arange(g.n) % g.per_day]) for x in m], axis=1)
+    return rng.poisson(np.exp(np.minimum(log_rate + busy, 6.0))).astype(float)
+
+
+def cases(world: ic.World) -> dict[str, dict]:
+    both = lambda g, s: [(a, b, s / np.sqrt(len(g) - 1)) for a, b in itertools.permutations(g, 2)]  # noqa: E731
+    name = lambda g: "+".join(world.names[i] for i in g)  # noqa: E731
+    out = {"no link": {}, "no link, half of each spread lasts a day": {"days": 0.5},
+           "no link, half of each spread lasts for days (0.7 left the next day)": {"days": 0.5, "carry": 0.7}}
+    for g in GROUPS:
+        out[f"{name(g)} linked both ways, 1.5 times"] = {"pushes": both(g, 0.4)}
+    for g in PAIRS:
+        out[f"{name(g)} linked both ways, 1.5 times, half of each spread lasts a day"] = {"pushes": both(g, 0.4), "days": 0.5}
+    for a, b in itertools.permutations(range(4), 2):
+        out[f"{world.names[a]} pushes {world.names[b]}, 1.5 times"] = {"pushes": [(a, b, 0.4)]}
+    for a in range(4):
+        out[f"{world.names[a]} pushes the other three, 2.2 times"] = {"pushes": [(a, b, 0.8) for b in range(4) if b != a]}
+    out["all four linked, 1.5 times"] = {"pushes": both((0, 1, 2, 3), 0.4)}
+    for how in ("same_hour", "one_after_another", "hours_apart"):
+        out[f"no link, all answer her turns, {how}"] = {"drive": 0.4 * ic.response(world.turns, world.grid, how, 4)}
+    return out
+
+
+def one(world: ic.World, X: np.ndarray, shifts: np.ndarray, orders: np.ndarray, seed: int, spec: dict) -> np.ndarray:
+    """(rules, groups): how sure each rule is of each group."""
+    counts = simulate(world, np.random.default_rng([seed, 4242]), **spec)
+    costs, _ = group_costs(*losses(shift_sums(ir.prepare(counts, world.grid, causes=X), shifts)))
+    alone = np.maximum(costs, 0.0)
+    day_costs, day_direct = group_costs(*losses(day_sums(counts, world.grid, X, orders)))
+    return np.stack([(alone[1:] < alone[0]).mean(0), family(costs), family(day_costs), np.r_[family(day_direct), [0.0] * 4]])
+
+
+_AT: dict = {}
+
+
+def _start(world, X, shifts, orders) -> None:
+    _AT["at"] = (world, X, shifts, orders)
+
+
+def _one(job) -> np.ndarray:
+    return one(*_AT["at"], *job)
+
+
+def bar_for(no_link: list[np.ndarray]) -> float:
+    """The lowest bar that at most 5% of windows pass, in the worst of the cases with no link."""
+    return max(float(np.quantile(p.max(1), 1 - WRONG, method="higher")) for p in no_link)
+
+
+def hint(world: ic.World, X: np.ndarray, runs: int) -> dict:
+    """The one real run printed the cost of all fourteen ways to split the four parts, every one below zero. How often is that so
+    when a pair is linked? Found after the fact, so it is a hint and not a result."""
+    real = json.loads((Path(__file__).resolve().parents[1] / "docs/superpowers/evidence/2026-12-23-integration-rung/results.json").read_text())
+    cuts = real["versions"]["main"]["scores"]["1.0h"][ir.HEADLINE]["every_cut"]
+    parts, zero, out = [p for p in demon.set_partitions(4) if len(p) > 1], np.zeros((1, 4), dtype=int), {}
+    for label, spec in cases(world).items():
+        low = [ir.cut_costs(ir.prepare(simulate(world, np.random.default_rng([r, 4242]), **spec), world.grid, causes=X), zero, parts)[0].max() < 0
+               for r in range(runs)]
+        out[label] = round(float(np.mean(low)), 3)
+    return {"real_cuts": len(cuts), "real_highest_cut": max(cuts.values()), "windows": runs, "every_cut_below_zero": out}
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--runs", type=int, default=200)
+    ap.add_argument("--workers", type=int, default=3)
+    ap.add_argument("--hint", action="store_true", help="only what the published four-part result already hints about pairs")
+    args = ap.parse_args()
+    from scripts.integration_rung_limits import main_world
+
+    world = main_world()
+    X, names = ir.causes_for(ir.HEADLINE, world.causes), ["+".join(world.names[i] for i in g) for g in GROUPS]
+    if args.hint:
+        args.out.mkdir(parents=True, exist_ok=True)
+        (args.out / "hint.json").write_text(json.dumps(hint(world, X, args.runs), indent=1) + "\n")
+        return 0
+    shifts = np.concatenate([np.zeros((1, 4), dtype=int), ir.draw_shifts(4, ir.EVERY_SHIFT, np.random.default_rng(0))])
+    orders = day_orders(4, world.grid.n // world.grid.per_day, DAY_ORDERS, np.random.default_rng(1))
+    sure, specs = {}, cases(world)
+    with multiprocessing.get_context("fork").Pool(args.workers, _start, (world, X, shifts, orders)) as pool:
+        for label, spec in specs.items():
+            t0 = time.time()
+            runs = args.runs * (1 if spec.get("pushes") else 5)  # how often it is wrong needs more windows than how often it is right
+            sure[label] = np.stack(pool.map(_one, [(r, spec) for r in range(runs)], chunksize=5))  # (windows, rules, groups)
+            print(f"{time.time() - t0:.0f}s {label}: any group over 0.975: {(sure[label].max(2) >= ir.ABOVE).mean(0).round(3).tolist()}", flush=True)
+    # The bar comes from the even windows of the cases with no link. Everything reported about them is from the odd ones.
+    quiet = [k for k, s in specs.items() if not s.get("pushes")]
+    bars = {rule: bar_for([sure[k][::2, j] for k in quiet]) for j, rule in enumerate(RULES)}
+    out = {"groups": names, "real_window_scored": False, "arrangements": len(shifts) - 1, "day_orders": DAY_ORDERS, "wrong_at_most": WRONG,
+           "measured_bar": bars, "cases": {}}
+    for label, spec in specs.items():
+        linked = {tuple(sorted(p[:2])) for p in spec.get("pushes", ())}
+        true = np.array([g in linked if len(g) == 2 else len({x for p in linked if set(p) <= set(g) for x in p}) == 3 for g in GROUPS])
+        p = sure[label] if linked else sure[label][1::2]
+        rec = {"windows": len(p), "linked": [n for n, t in zip(names, true) if t]}
+        for j, rule in enumerate(RULES):
+            for bar_name, bar in (("at_0.975", ir.ABOVE), ("at_measured_bar", bars[rule])):
+                seen = p[:, j] > bar if bar_name != "at_0.975" else p[:, j] >= bar
+                rec.setdefault(rule, {})[bar_name] = {
+                    "seen": dict(zip(names, seen.mean(0).round(3).tolist())), "names_a_group_with_no_link": round(float((seen & ~true).any(1).mean()), 3),
+                    "names_a_pair_with_no_link": round(float((seen & ~true)[:, :6].any(1).mean()), 3)}
+        out["cases"][label] = rec
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "results.json").write_text(json.dumps(out, indent=1) + "\n")
+    print("bars", bars)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

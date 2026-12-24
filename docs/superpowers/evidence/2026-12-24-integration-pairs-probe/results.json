@@ -1,0 +1,5593 @@
+{
+ "groups": [
+  "prime+inquiry",
+  "prime+imagining",
+  "prime+seeing",
+  "inquiry+imagining",
+  "inquiry+seeing",
+  "imagining+seeing",
+  "prime+inquiry+imagining",
+  "prime+inquiry+seeing",
+  "prime+imagining+seeing",
+  "inquiry+imagining+seeing"
+ ],
+ "real_window_scored": false,
+ "arrangements": 840,
+ "day_orders": 1000,
+ "wrong_at_most": 0.05,
+ "measured_bar": {
+  "each_alone": 1.0,
+  "shifts": 1.0,
+  "days": 0.99,
+  "days_direct": 0.992
+ },
+ "cases": {
+  "no link": {
+   "windows": 500,
+   "linked": [],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.072,
+      "prime+imagining": 0.056,
+      "prime+seeing": 0.078,
+      "inquiry+imagining": 0.084,
+      "inquiry+seeing": 0.078,
+      "imagining+seeing": 0.078,
+      "prime+inquiry+imagining": 0.012,
+      "prime+inquiry+seeing": 0.014,
+      "prime+imagining+seeing": 0.014,
+      "inquiry+imagining+seeing": 0.014
+     },
+     "names_a_group_with_no_link": 0.352,
+     "names_a_pair_with_no_link": 0.352
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.028,
+      "prime+imagining": 0.016,
+      "prime+seeing": 0.024,
+      "inquiry+imagining": 0.022,
+      "inquiry+seeing": 0.038,
+      "imagining+seeing": 0.022,
+      "prime+inquiry+imagining": 0.008,
+      "prime+inquiry+seeing": 0.006,
+      "prime+imagining+seeing": 0.008,
+      "inquiry+imagining+seeing": 0.002
+     },
+     "names_a_group_with_no_link": 0.136,
+     "names_a_pair_with_no_link": 0.132
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.008,
+      "prime+imagining": 0.004,
+      "prime+seeing": 0.002,
+      "inquiry+imagining": 0.006,
+      "inquiry+seeing": 0.022,
+      "imagining+seeing": 0.004,
+      "prime+inquiry+imagining": 0.002,
+      "prime+inquiry+seeing": 0.002,
+      "prime+imagining+seeing": 0.002,
+      "inquiry+imagining+seeing": 0.004
+     },
+     "names_a_group_with_no_link": 0.046,
+     "names_a_pair_with_no_link": 0.044
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.006,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.002,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.012,
+      "imagining+seeing": 0.002,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.002,
+      "prime+imagining+seeing": 0.002,
+      "inquiry+imagining+seeing": 0.002
+     },
+     "names_a_group_with_no_link": 0.024,
+     "names_a_pair_with_no_link": 0.022
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.01,
+      "prime+imagining": 0.006,
+      "prime+seeing": 0.002,
+      "inquiry+imagining": 0.008,
+      "inquiry+seeing": 0.022,
+      "imagining+seeing": 0.008,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.05,
+     "names_a_pair_with_no_link": 0.05
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.006,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.002,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.002,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.02,
+     "names_a_pair_with_no_link": 0.02
+    }
+   }
+  },
+  "no link, half of each spread lasts a day": {
+   "windows": 500,
+   "linked": [],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.086,
+      "prime+imagining": 0.066,
+      "prime+seeing": 0.086,
+      "inquiry+imagining": 0.072,
+      "inquiry+seeing": 0.084,
+      "imagining+seeing": 0.074,
+      "prime+inquiry+imagining": 0.02,
+      "prime+inquiry+seeing": 0.014,
+      "prime+imagining+seeing": 0.02,
+      "inquiry+imagining+seeing": 0.02
+     },
+     "names_a_group_with_no_link": 0.398,
+     "names_a_pair_with_no_link": 0.39
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.036,
+      "prime+imagining": 0.018,
+      "prime+seeing": 0.024,
+      "inquiry+imagining": 0.028,
+      "inquiry+seeing": 0.03,
+      "imagining+seeing": 0.024,
+      "prime+inquiry+imagining": 0.008,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.004,
+      "inquiry+imagining+seeing": 0.01
+     },
+     "names_a_group_with_no_link": 0.154,
+     "names_a_pair_with_no_link": 0.144
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.008,
+      "prime+imagining": 0.01,
+      "prime+seeing": 0.006,
+      "inquiry+imagining": 0.008,
+      "inquiry+seeing": 0.006,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.002,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.038,
+     "names_a_pair_with_no_link": 0.038
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.006,
+      "prime+imagining": 0.004,
+      "prime+seeing": 0.002,
+      "inquiry+imagining": 0.002,
+      "inquiry+seeing": 0.004,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.018,
+     "names_a_pair_with_no_link": 0.018
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.008,
+      "prime+imagining": 0.01,
+      "prime+seeing": 0.006,
+      "inquiry+imagining": 0.008,
+      "inquiry+seeing": 0.006,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.038,
+     "names_a_pair_with_no_link": 0.038
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.008,
+      "prime+imagining": 0.004,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.004,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.016,
+     "names_a_pair_with_no_link": 0.016
+    }
+   }
+  },
+  "no link, half of each spread lasts for days (0.7 left the next day)": {
+   "windows": 500,
+   "linked": [],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.078,
+      "prime+imagining": 0.076,
+      "prime+seeing": 0.08,
+      "inquiry+imagining": 0.06,
+      "inquiry+seeing": 0.088,
+      "imagining+seeing": 0.056,
+      "prime+inquiry+imagining": 0.016,
+      "prime+inquiry+seeing": 0.016,
+      "prime+imagining+seeing": 0.008,
+      "inquiry+imagining+seeing": 0.014
+     },
+     "names_a_group_with_no_link": 0.382,
+     "names_a_pair_with_no_link": 0.38
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.034,
+      "prime+imagining": 0.026,
+      "prime+seeing": 0.028,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.03,
+      "imagining+seeing": 0.024,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.002,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.144,
+     "names_a_pair_with_no_link": 0.144
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.012,
+      "prime+imagining": 0.002,
+      "prime+seeing": 0.032,
+      "inquiry+imagining": 0.006,
+      "inquiry+seeing": 0.026,
+      "imagining+seeing": 0.002,
+      "prime+inquiry+imagining": 0.006,
+      "prime+inquiry+seeing": 0.006,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.084,
+     "names_a_pair_with_no_link": 0.078
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.01,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.014,
+      "inquiry+imagining": 0.002,
+      "inquiry+seeing": 0.018,
+      "imagining+seeing": 0.002,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.002,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.048,
+     "names_a_pair_with_no_link": 0.046
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.018,
+      "prime+imagining": 0.002,
+      "prime+seeing": 0.034,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.026,
+      "imagining+seeing": 0.006,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.094,
+     "names_a_pair_with_no_link": 0.094
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.01,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.014,
+      "inquiry+imagining": 0.004,
+      "inquiry+seeing": 0.014,
+      "imagining+seeing": 0.002,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.044,
+     "names_a_pair_with_no_link": 0.044
+    }
+   }
+  },
+  "prime+inquiry linked both ways, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "prime+inquiry"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.995,
+      "prime+imagining": 0.055,
+      "prime+seeing": 0.085,
+      "inquiry+imagining": 0.04,
+      "inquiry+seeing": 0.065,
+      "imagining+seeing": 0.07,
+      "prime+inquiry+imagining": 0.085,
+      "prime+inquiry+seeing": 0.15,
+      "prime+imagining+seeing": 0.005,
+      "inquiry+imagining+seeing": 0.015
+     },
+     "names_a_group_with_no_link": 0.315,
+     "names_a_pair_with_no_link": 0.255
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.97,
+      "prime+imagining": 0.01,
+      "prime+seeing": 0.03,
+      "inquiry+imagining": 0.025,
+      "inquiry+seeing": 0.025,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.04,
+      "prime+inquiry+seeing": 0.065,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.005
+     },
+     "names_a_group_with_no_link": 0.135,
+     "names_a_pair_with_no_link": 0.095
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 1.0,
+      "prime+imagining": 0.01,
+      "prime+seeing": 0.02,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.025,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.025,
+      "prime+inquiry+seeing": 0.08,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.1,
+     "names_a_pair_with_no_link": 0.055
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.995,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.015,
+      "prime+inquiry+seeing": 0.045,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.065,
+     "names_a_pair_with_no_link": 0.04
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 1.0,
+      "prime+imagining": 0.01,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.045,
+     "names_a_pair_with_no_link": 0.045
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.995,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.01,
+     "names_a_pair_with_no_link": 0.01
+    }
+   }
+  },
+  "prime+imagining linked both ways, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "prime+imagining"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.095,
+      "prime+imagining": 0.765,
+      "prime+seeing": 0.105,
+      "inquiry+imagining": 0.08,
+      "inquiry+seeing": 0.065,
+      "imagining+seeing": 0.055,
+      "prime+inquiry+imagining": 0.105,
+      "prime+inquiry+seeing": 0.02,
+      "prime+imagining+seeing": 0.12,
+      "inquiry+imagining+seeing": 0.01
+     },
+     "names_a_group_with_no_link": 0.41,
+     "names_a_pair_with_no_link": 0.35
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.025,
+      "prime+imagining": 0.61,
+      "prime+seeing": 0.035,
+      "inquiry+imagining": 0.045,
+      "inquiry+seeing": 0.025,
+      "imagining+seeing": 0.02,
+      "prime+inquiry+imagining": 0.07,
+      "prime+inquiry+seeing": 0.005,
+      "prime+imagining+seeing": 0.07,
+      "inquiry+imagining+seeing": 0.005
+     },
+     "names_a_group_with_no_link": 0.215,
+     "names_a_pair_with_no_link": 0.145
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.02,
+      "prime+imagining": 0.65,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.025,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.05,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.02,
+      "inquiry+imagining+seeing": 0.005
+     },
+     "names_a_group_with_no_link": 0.11,
+     "names_a_pair_with_no_link": 0.07
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.525,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.01,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.015,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.06,
+     "names_a_pair_with_no_link": 0.04
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.015,
+      "prime+imagining": 0.67,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.025,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.06,
+     "names_a_pair_with_no_link": 0.06
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.505,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.035,
+     "names_a_pair_with_no_link": 0.035
+    }
+   }
+  },
+  "prime+seeing linked both ways, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "prime+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.055,
+      "prime+imagining": 0.085,
+      "prime+seeing": 1.0,
+      "inquiry+imagining": 0.065,
+      "inquiry+seeing": 0.06,
+      "imagining+seeing": 0.045,
+      "prime+inquiry+imagining": 0.03,
+      "prime+inquiry+seeing": 0.105,
+      "prime+imagining+seeing": 0.095,
+      "inquiry+imagining+seeing": 0.01
+     },
+     "names_a_group_with_no_link": 0.29,
+     "names_a_pair_with_no_link": 0.25
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.025,
+      "prime+imagining": 0.04,
+      "prime+seeing": 1.0,
+      "inquiry+imagining": 0.035,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.02,
+      "prime+inquiry+imagining": 0.01,
+      "prime+inquiry+seeing": 0.045,
+      "prime+imagining+seeing": 0.06,
+      "inquiry+imagining+seeing": 0.005
+     },
+     "names_a_group_with_no_link": 0.155,
+     "names_a_pair_with_no_link": 0.12
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.015,
+      "prime+seeing": 1.0,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.035,
+      "prime+imagining+seeing": 0.04,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.085,
+     "names_a_pair_with_no_link": 0.035
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.005,
+      "prime+seeing": 1.0,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.015,
+      "prime+imagining+seeing": 0.02,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.04,
+     "names_a_pair_with_no_link": 0.01
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.015,
+      "prime+seeing": 1.0,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.04,
+     "names_a_pair_with_no_link": 0.04
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.005,
+      "prime+seeing": 1.0,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.01,
+     "names_a_pair_with_no_link": 0.01
+    }
+   }
+  },
+  "inquiry+imagining linked both ways, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "inquiry+imagining"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.09,
+      "prime+imagining": 0.06,
+      "prime+seeing": 0.055,
+      "inquiry+imagining": 0.61,
+      "inquiry+seeing": 0.075,
+      "imagining+seeing": 0.075,
+      "prime+inquiry+imagining": 0.075,
+      "prime+inquiry+seeing": 0.01,
+      "prime+imagining+seeing": 0.01,
+      "inquiry+imagining+seeing": 0.07
+     },
+     "names_a_group_with_no_link": 0.32,
+     "names_a_pair_with_no_link": 0.3
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.05,
+      "prime+imagining": 0.015,
+      "prime+seeing": 0.02,
+      "inquiry+imagining": 0.44,
+      "inquiry+seeing": 0.03,
+      "imagining+seeing": 0.025,
+      "prime+inquiry+imagining": 0.035,
+      "prime+inquiry+seeing": 0.005,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.03
+     },
+     "names_a_group_with_no_link": 0.155,
+     "names_a_pair_with_no_link": 0.135
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.01,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.58,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.03,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.035
+     },
+     "names_a_group_with_no_link": 0.065,
+     "names_a_pair_with_no_link": 0.02
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.44,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.015
+     },
+     "names_a_group_with_no_link": 0.025,
+     "names_a_pair_with_no_link": 0.01
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.575,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.02,
+     "names_a_pair_with_no_link": 0.02
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.43,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   }
+  },
+  "inquiry+seeing linked both ways, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "inquiry+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.07,
+      "prime+imagining": 0.105,
+      "prime+seeing": 0.06,
+      "inquiry+imagining": 0.085,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 0.05,
+      "prime+inquiry+imagining": 0.015,
+      "prime+inquiry+seeing": 0.105,
+      "prime+imagining+seeing": 0.02,
+      "inquiry+imagining+seeing": 0.075
+     },
+     "names_a_group_with_no_link": 0.33,
+     "names_a_pair_with_no_link": 0.295
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.04,
+      "prime+imagining": 0.055,
+      "prime+seeing": 0.015,
+      "inquiry+imagining": 0.04,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.01,
+      "prime+imagining+seeing": 0.005,
+      "inquiry+imagining+seeing": 0.015
+     },
+     "names_a_group_with_no_link": 0.155,
+     "names_a_pair_with_no_link": 0.145
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.01,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.015,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.01
+     },
+     "names_a_group_with_no_link": 0.035,
+     "names_a_pair_with_no_link": 0.015
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.005
+     },
+     "names_a_group_with_no_link": 0.005,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   }
+  },
+  "imagining+seeing linked both ways, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "imagining+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.065,
+      "prime+imagining": 0.085,
+      "prime+seeing": 0.065,
+      "inquiry+imagining": 0.085,
+      "inquiry+seeing": 0.07,
+      "imagining+seeing": 0.93,
+      "prime+inquiry+imagining": 0.01,
+      "prime+inquiry+seeing": 0.015,
+      "prime+imagining+seeing": 0.11,
+      "inquiry+imagining+seeing": 0.135
+     },
+     "names_a_group_with_no_link": 0.36,
+     "names_a_pair_with_no_link": 0.32
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.04,
+      "prime+imagining": 0.015,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.04,
+      "inquiry+seeing": 0.045,
+      "imagining+seeing": 0.875,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.005,
+      "prime+imagining+seeing": 0.06,
+      "inquiry+imagining+seeing": 0.06
+     },
+     "names_a_group_with_no_link": 0.185,
+     "names_a_pair_with_no_link": 0.125
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.02,
+      "inquiry+seeing": 0.025,
+      "imagining+seeing": 0.935,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.01,
+      "inquiry+imagining+seeing": 0.065
+     },
+     "names_a_group_with_no_link": 0.085,
+     "names_a_pair_with_no_link": 0.05
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.9,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.005,
+      "inquiry+imagining+seeing": 0.05
+     },
+     "names_a_group_with_no_link": 0.06,
+     "names_a_pair_with_no_link": 0.035
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.025,
+      "imagining+seeing": 0.94,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.035,
+     "names_a_pair_with_no_link": 0.035
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.9,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.015,
+     "names_a_pair_with_no_link": 0.015
+    }
+   }
+  },
+  "prime+inquiry+imagining linked both ways, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "prime+inquiry",
+    "prime+imagining",
+    "inquiry+imagining",
+    "prime+inquiry+imagining"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.815,
+      "prime+imagining": 0.705,
+      "prime+seeing": 0.09,
+      "inquiry+imagining": 0.645,
+      "inquiry+seeing": 0.06,
+      "imagining+seeing": 0.09,
+      "prime+inquiry+imagining": 0.72,
+      "prime+inquiry+seeing": 0.09,
+      "prime+imagining+seeing": 0.075,
+      "inquiry+imagining+seeing": 0.09
+     },
+     "names_a_group_with_no_link": 0.245,
+     "names_a_pair_with_no_link": 0.2
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.73,
+      "prime+imagining": 0.515,
+      "prime+seeing": 0.015,
+      "inquiry+imagining": 0.47,
+      "inquiry+seeing": 0.03,
+      "imagining+seeing": 0.03,
+      "prime+inquiry+imagining": 0.635,
+      "prime+inquiry+seeing": 0.04,
+      "prime+imagining+seeing": 0.04,
+      "inquiry+imagining+seeing": 0.03
+     },
+     "names_a_group_with_no_link": 0.12,
+     "names_a_pair_with_no_link": 0.07
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.86,
+      "prime+imagining": 0.64,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.58,
+      "inquiry+seeing": 0.035,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.89,
+      "prime+inquiry+seeing": 0.055,
+      "prime+imagining+seeing": 0.03,
+      "inquiry+imagining+seeing": 0.04
+     },
+     "names_a_group_with_no_link": 0.085,
+     "names_a_pair_with_no_link": 0.05
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.795,
+      "prime+imagining": 0.51,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.445,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.75,
+      "prime+inquiry+seeing": 0.03,
+      "prime+imagining+seeing": 0.005,
+      "inquiry+imagining+seeing": 0.025
+     },
+     "names_a_group_with_no_link": 0.045,
+     "names_a_pair_with_no_link": 0.03
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.8,
+      "prime+imagining": 0.425,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.315,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.035,
+     "names_a_pair_with_no_link": 0.035
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.675,
+      "prime+imagining": 0.27,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.235,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.01,
+     "names_a_pair_with_no_link": 0.01
+    }
+   }
+  },
+  "prime+inquiry+seeing linked both ways, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "prime+inquiry",
+    "prime+seeing",
+    "inquiry+seeing",
+    "prime+inquiry+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.975,
+      "prime+imagining": 0.065,
+      "prime+seeing": 0.99,
+      "inquiry+imagining": 0.07,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 0.07,
+      "prime+inquiry+imagining": 0.105,
+      "prime+inquiry+seeing": 1.0,
+      "prime+imagining+seeing": 0.095,
+      "inquiry+imagining+seeing": 0.1
+     },
+     "names_a_group_with_no_link": 0.26,
+     "names_a_pair_with_no_link": 0.17
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.935,
+      "prime+imagining": 0.025,
+      "prime+seeing": 0.98,
+      "inquiry+imagining": 0.035,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 0.015,
+      "prime+inquiry+imagining": 0.06,
+      "prime+inquiry+seeing": 0.995,
+      "prime+imagining+seeing": 0.05,
+      "inquiry+imagining+seeing": 0.04
+     },
+     "names_a_group_with_no_link": 0.105,
+     "names_a_pair_with_no_link": 0.07
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.99,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.995,
+      "inquiry+imagining": 0.015,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.035,
+      "prime+inquiry+seeing": 1.0,
+      "prime+imagining+seeing": 0.01,
+      "inquiry+imagining+seeing": 0.005
+     },
+     "names_a_group_with_no_link": 0.04,
+     "names_a_pair_with_no_link": 0.02
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.985,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.995,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 1.0,
+      "prime+imagining+seeing": 0.005,
+      "inquiry+imagining+seeing": 0.005
+     },
+     "names_a_group_with_no_link": 0.01,
+     "names_a_pair_with_no_link": 0.005
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.66,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.99,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.01,
+     "names_a_pair_with_no_link": 0.01
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.5,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.985,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.005,
+     "names_a_pair_with_no_link": 0.005
+    }
+   }
+  },
+  "prime+imagining+seeing linked both ways, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "prime+imagining",
+    "prime+seeing",
+    "imagining+seeing",
+    "prime+imagining+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.045,
+      "prime+imagining": 0.695,
+      "prime+seeing": 0.905,
+      "inquiry+imagining": 0.055,
+      "inquiry+seeing": 0.08,
+      "imagining+seeing": 0.875,
+      "prime+inquiry+imagining": 0.085,
+      "prime+inquiry+seeing": 0.09,
+      "prime+imagining+seeing": 0.9,
+      "inquiry+imagining+seeing": 0.095
+     },
+     "names_a_group_with_no_link": 0.225,
+     "names_a_pair_with_no_link": 0.16
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.01,
+      "prime+imagining": 0.575,
+      "prime+seeing": 0.825,
+      "inquiry+imagining": 0.02,
+      "inquiry+seeing": 0.03,
+      "imagining+seeing": 0.775,
+      "prime+inquiry+imagining": 0.035,
+      "prime+inquiry+seeing": 0.04,
+      "prime+imagining+seeing": 0.845,
+      "inquiry+imagining+seeing": 0.05
+     },
+     "names_a_group_with_no_link": 0.1,
+     "names_a_pair_with_no_link": 0.055
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.645,
+      "prime+seeing": 0.95,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.89,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.035,
+      "prime+imagining+seeing": 0.95,
+      "inquiry+imagining+seeing": 0.035
+     },
+     "names_a_group_with_no_link": 0.06,
+     "names_a_pair_with_no_link": 0.03
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.53,
+      "prime+seeing": 0.915,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.795,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.025,
+      "prime+imagining+seeing": 0.895,
+      "inquiry+imagining+seeing": 0.01
+     },
+     "names_a_group_with_no_link": 0.025,
+     "names_a_pair_with_no_link": 0.01
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.175,
+      "prime+seeing": 0.92,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.705,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.03,
+     "names_a_pair_with_no_link": 0.03
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.115,
+      "prime+seeing": 0.845,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.555,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.01,
+     "names_a_pair_with_no_link": 0.01
+    }
+   }
+  },
+  "inquiry+imagining+seeing linked both ways, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "inquiry+imagining",
+    "inquiry+seeing",
+    "imagining+seeing",
+    "inquiry+imagining+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.055,
+      "prime+imagining": 0.07,
+      "prime+seeing": 0.08,
+      "inquiry+imagining": 0.76,
+      "inquiry+seeing": 0.96,
+      "imagining+seeing": 0.945,
+      "prime+inquiry+imagining": 0.085,
+      "prime+inquiry+seeing": 0.085,
+      "prime+imagining+seeing": 0.065,
+      "inquiry+imagining+seeing": 0.925
+     },
+     "names_a_group_with_no_link": 0.22,
+     "names_a_pair_with_no_link": 0.18
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.015,
+      "prime+imagining": 0.03,
+      "prime+seeing": 0.02,
+      "inquiry+imagining": 0.645,
+      "inquiry+seeing": 0.925,
+      "imagining+seeing": 0.85,
+      "prime+inquiry+imagining": 0.04,
+      "prime+inquiry+seeing": 0.03,
+      "prime+imagining+seeing": 0.03,
+      "inquiry+imagining+seeing": 0.865
+     },
+     "names_a_group_with_no_link": 0.095,
+     "names_a_pair_with_no_link": 0.065
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.01,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.735,
+      "inquiry+seeing": 0.995,
+      "imagining+seeing": 0.955,
+      "prime+inquiry+imagining": 0.02,
+      "prime+inquiry+seeing": 0.025,
+      "prime+imagining+seeing": 0.015,
+      "inquiry+imagining+seeing": 0.985
+     },
+     "names_a_group_with_no_link": 0.035,
+     "names_a_pair_with_no_link": 0.015
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.645,
+      "inquiry+seeing": 0.97,
+      "imagining+seeing": 0.945,
+      "prime+inquiry+imagining": 0.01,
+      "prime+inquiry+seeing": 0.02,
+      "prime+imagining+seeing": 0.015,
+      "inquiry+imagining+seeing": 0.95
+     },
+     "names_a_group_with_no_link": 0.025,
+     "names_a_pair_with_no_link": 0.005
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.075,
+      "inquiry+seeing": 0.975,
+      "imagining+seeing": 0.83,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.015,
+     "names_a_pair_with_no_link": 0.015
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.03,
+      "inquiry+seeing": 0.95,
+      "imagining+seeing": 0.685,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.005,
+     "names_a_pair_with_no_link": 0.005
+    }
+   }
+  },
+  "prime+inquiry linked both ways, 1.5 times, half of each spread lasts a day": {
+   "windows": 200,
+   "linked": [
+    "prime+inquiry"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.87,
+      "prime+imagining": 0.035,
+      "prime+seeing": 0.065,
+      "inquiry+imagining": 0.065,
+      "inquiry+seeing": 0.09,
+      "imagining+seeing": 0.095,
+      "prime+inquiry+imagining": 0.065,
+      "prime+inquiry+seeing": 0.135,
+      "prime+imagining+seeing": 0.005,
+      "inquiry+imagining+seeing": 0.02
+     },
+     "names_a_group_with_no_link": 0.345,
+     "names_a_pair_with_no_link": 0.31
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.81,
+      "prime+imagining": 0.01,
+      "prime+seeing": 0.02,
+      "inquiry+imagining": 0.03,
+      "inquiry+seeing": 0.055,
+      "imagining+seeing": 0.03,
+      "prime+inquiry+imagining": 0.02,
+      "prime+inquiry+seeing": 0.07,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.01
+     },
+     "names_a_group_with_no_link": 0.15,
+     "names_a_pair_with_no_link": 0.125
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.94,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.015,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.05,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.055,
+     "names_a_pair_with_no_link": 0.03
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.895,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.02,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.03,
+     "names_a_pair_with_no_link": 0.015
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.93,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.025,
+     "names_a_pair_with_no_link": 0.025
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.88,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.005,
+     "names_a_pair_with_no_link": 0.005
+    }
+   }
+  },
+  "prime+imagining linked both ways, 1.5 times, half of each spread lasts a day": {
+   "windows": 200,
+   "linked": [
+    "prime+imagining"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.11,
+      "prime+imagining": 0.565,
+      "prime+seeing": 0.105,
+      "inquiry+imagining": 0.085,
+      "inquiry+seeing": 0.075,
+      "imagining+seeing": 0.075,
+      "prime+inquiry+imagining": 0.09,
+      "prime+inquiry+seeing": 0.02,
+      "prime+imagining+seeing": 0.07,
+      "inquiry+imagining+seeing": 0.015
+     },
+     "names_a_group_with_no_link": 0.415,
+     "names_a_pair_with_no_link": 0.37
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.055,
+      "prime+imagining": 0.415,
+      "prime+seeing": 0.06,
+      "inquiry+imagining": 0.04,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.025,
+      "prime+inquiry+imagining": 0.05,
+      "prime+inquiry+seeing": 0.005,
+      "prime+imagining+seeing": 0.035,
+      "inquiry+imagining+seeing": 0.005
+     },
+     "names_a_group_with_no_link": 0.2,
+     "names_a_pair_with_no_link": 0.185
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.01,
+      "prime+imagining": 0.445,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.01,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.02,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.035,
+     "names_a_pair_with_no_link": 0.015
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.33,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.005,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.02,
+     "names_a_pair_with_no_link": 0.01
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.01,
+      "prime+imagining": 0.435,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.015,
+     "names_a_pair_with_no_link": 0.015
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.305,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.005,
+     "names_a_pair_with_no_link": 0.005
+    }
+   }
+  },
+  "prime+seeing linked both ways, 1.5 times, half of each spread lasts a day": {
+   "windows": 200,
+   "linked": [
+    "prime+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.085,
+      "prime+imagining": 0.04,
+      "prime+seeing": 0.84,
+      "inquiry+imagining": 0.055,
+      "inquiry+seeing": 0.12,
+      "imagining+seeing": 0.07,
+      "prime+inquiry+imagining": 0.015,
+      "prime+inquiry+seeing": 0.135,
+      "prime+imagining+seeing": 0.055,
+      "inquiry+imagining+seeing": 0.015
+     },
+     "names_a_group_with_no_link": 0.335,
+     "names_a_pair_with_no_link": 0.31
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.05,
+      "prime+imagining": 0.01,
+      "prime+seeing": 0.79,
+      "inquiry+imagining": 0.015,
+      "inquiry+seeing": 0.07,
+      "imagining+seeing": 0.02,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.07,
+      "prime+imagining+seeing": 0.02,
+      "inquiry+imagining+seeing": 0.005
+     },
+     "names_a_group_with_no_link": 0.18,
+     "names_a_pair_with_no_link": 0.155
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.905,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.045,
+      "prime+imagining+seeing": 0.01,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.07,
+     "names_a_pair_with_no_link": 0.03
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.865,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.02,
+      "prime+imagining+seeing": 0.005,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.035,
+     "names_a_pair_with_no_link": 0.02
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.91,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.015,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.04,
+     "names_a_pair_with_no_link": 0.04
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.86,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.015,
+     "names_a_pair_with_no_link": 0.015
+    }
+   }
+  },
+  "inquiry+imagining linked both ways, 1.5 times, half of each spread lasts a day": {
+   "windows": 200,
+   "linked": [
+    "inquiry+imagining"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.085,
+      "prime+imagining": 0.105,
+      "prime+seeing": 0.09,
+      "inquiry+imagining": 0.505,
+      "inquiry+seeing": 0.105,
+      "imagining+seeing": 0.1,
+      "prime+inquiry+imagining": 0.075,
+      "prime+inquiry+seeing": 0.03,
+      "prime+imagining+seeing": 0.01,
+      "inquiry+imagining+seeing": 0.11
+     },
+     "names_a_group_with_no_link": 0.43,
+     "names_a_pair_with_no_link": 0.395
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.045,
+      "prime+imagining": 0.05,
+      "prime+seeing": 0.045,
+      "inquiry+imagining": 0.325,
+      "inquiry+seeing": 0.04,
+      "imagining+seeing": 0.045,
+      "prime+inquiry+imagining": 0.045,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.045
+     },
+     "names_a_group_with_no_link": 0.245,
+     "names_a_pair_with_no_link": 0.21
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.025,
+      "prime+seeing": 0.015,
+      "inquiry+imagining": 0.415,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.02,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.01
+     },
+     "names_a_group_with_no_link": 0.065,
+     "names_a_pair_with_no_link": 0.055
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.01,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.3,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.015,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.005
+     },
+     "names_a_group_with_no_link": 0.03,
+     "names_a_pair_with_no_link": 0.025
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.02,
+      "prime+seeing": 0.02,
+      "inquiry+imagining": 0.42,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.055,
+     "names_a_pair_with_no_link": 0.055
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.25,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.015,
+     "names_a_pair_with_no_link": 0.015
+    }
+   }
+  },
+  "inquiry+seeing linked both ways, 1.5 times, half of each spread lasts a day": {
+   "windows": 200,
+   "linked": [
+    "inquiry+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.07,
+      "prime+imagining": 0.075,
+      "prime+seeing": 0.085,
+      "inquiry+imagining": 0.09,
+      "inquiry+seeing": 0.96,
+      "imagining+seeing": 0.075,
+      "prime+inquiry+imagining": 0.01,
+      "prime+inquiry+seeing": 0.105,
+      "prime+imagining+seeing": 0.01,
+      "inquiry+imagining+seeing": 0.1
+     },
+     "names_a_group_with_no_link": 0.365,
+     "names_a_pair_with_no_link": 0.31
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.035,
+      "prime+imagining": 0.015,
+      "prime+seeing": 0.03,
+      "inquiry+imagining": 0.04,
+      "inquiry+seeing": 0.92,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.055,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.02
+     },
+     "names_a_group_with_no_link": 0.14,
+     "names_a_pair_with_no_link": 0.125
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.02,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.995,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.03,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.005
+     },
+     "names_a_group_with_no_link": 0.045,
+     "names_a_pair_with_no_link": 0.03
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.985,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.02,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.02,
+     "names_a_pair_with_no_link": 0.01
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.995,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.015,
+     "names_a_pair_with_no_link": 0.015
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.985,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.01,
+     "names_a_pair_with_no_link": 0.01
+    }
+   }
+  },
+  "imagining+seeing linked both ways, 1.5 times, half of each spread lasts a day": {
+   "windows": 200,
+   "linked": [
+    "imagining+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.105,
+      "prime+imagining": 0.06,
+      "prime+seeing": 0.09,
+      "inquiry+imagining": 0.065,
+      "inquiry+seeing": 0.08,
+      "imagining+seeing": 0.85,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.01,
+      "prime+imagining+seeing": 0.075,
+      "inquiry+imagining+seeing": 0.095
+     },
+     "names_a_group_with_no_link": 0.38,
+     "names_a_pair_with_no_link": 0.35
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.045,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.025,
+      "inquiry+imagining": 0.015,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.69,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.03,
+      "inquiry+imagining+seeing": 0.04
+     },
+     "names_a_group_with_no_link": 0.125,
+     "names_a_pair_with_no_link": 0.1
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.745,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.025,
+      "inquiry+imagining+seeing": 0.03
+     },
+     "names_a_group_with_no_link": 0.07,
+     "names_a_pair_with_no_link": 0.025
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.63,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.01,
+      "inquiry+imagining+seeing": 0.015
+     },
+     "names_a_group_with_no_link": 0.03,
+     "names_a_pair_with_no_link": 0.015
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.75,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.02,
+     "names_a_pair_with_no_link": 0.02
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.63,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.015,
+     "names_a_pair_with_no_link": 0.015
+    }
+   }
+  },
+  "prime pushes inquiry, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "prime+inquiry"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.885,
+      "prime+imagining": 0.085,
+      "prime+seeing": 0.09,
+      "inquiry+imagining": 0.065,
+      "inquiry+seeing": 0.05,
+      "imagining+seeing": 0.12,
+      "prime+inquiry+imagining": 0.09,
+      "prime+inquiry+seeing": 0.095,
+      "prime+imagining+seeing": 0.02,
+      "inquiry+imagining+seeing": 0.015
+     },
+     "names_a_group_with_no_link": 0.415,
+     "names_a_pair_with_no_link": 0.37
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.79,
+      "prime+imagining": 0.03,
+      "prime+seeing": 0.05,
+      "inquiry+imagining": 0.03,
+      "inquiry+seeing": 0.03,
+      "imagining+seeing": 0.045,
+      "prime+inquiry+imagining": 0.045,
+      "prime+inquiry+seeing": 0.055,
+      "prime+imagining+seeing": 0.005,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.19,
+     "names_a_pair_with_no_link": 0.175
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.85,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.03,
+      "imagining+seeing": 0.015,
+      "prime+inquiry+imagining": 0.015,
+      "prime+inquiry+seeing": 0.05,
+      "prime+imagining+seeing": 0.005,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.1,
+     "names_a_pair_with_no_link": 0.06
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.795,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.01,
+      "prime+inquiry+seeing": 0.035,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.06,
+     "names_a_pair_with_no_link": 0.04
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.855,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.015,
+      "inquiry+seeing": 0.025,
+      "imagining+seeing": 0.015,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.065,
+     "names_a_pair_with_no_link": 0.065
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.765,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.015,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.025,
+     "names_a_pair_with_no_link": 0.025
+    }
+   }
+  },
+  "prime pushes imagining, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "prime+imagining"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.06,
+      "prime+imagining": 0.72,
+      "prime+seeing": 0.1,
+      "inquiry+imagining": 0.055,
+      "inquiry+seeing": 0.035,
+      "imagining+seeing": 0.105,
+      "prime+inquiry+imagining": 0.055,
+      "prime+inquiry+seeing": 0.025,
+      "prime+imagining+seeing": 0.125,
+      "inquiry+imagining+seeing": 0.01
+     },
+     "names_a_group_with_no_link": 0.34,
+     "names_a_pair_with_no_link": 0.28
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.025,
+      "prime+imagining": 0.595,
+      "prime+seeing": 0.04,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.015,
+      "imagining+seeing": 0.04,
+      "prime+inquiry+imagining": 0.03,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.07,
+      "inquiry+imagining+seeing": 0.01
+     },
+     "names_a_group_with_no_link": 0.165,
+     "names_a_pair_with_no_link": 0.125
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.69,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.015,
+      "imagining+seeing": 0.02,
+      "prime+inquiry+imagining": 0.015,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.04,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.08,
+     "names_a_pair_with_no_link": 0.04
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.54,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.015,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.035,
+     "names_a_pair_with_no_link": 0.02
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.705,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.02,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.045,
+     "names_a_pair_with_no_link": 0.045
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.55,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.01,
+     "names_a_pair_with_no_link": 0.01
+    }
+   }
+  },
+  "prime pushes seeing, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "prime+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.07,
+      "prime+imagining": 0.06,
+      "prime+seeing": 0.85,
+      "inquiry+imagining": 0.08,
+      "inquiry+seeing": 0.055,
+      "imagining+seeing": 0.09,
+      "prime+inquiry+imagining": 0.015,
+      "prime+inquiry+seeing": 0.085,
+      "prime+imagining+seeing": 0.105,
+      "inquiry+imagining+seeing": 0.025
+     },
+     "names_a_group_with_no_link": 0.35,
+     "names_a_pair_with_no_link": 0.29
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.02,
+      "prime+imagining": 0.015,
+      "prime+seeing": 0.765,
+      "inquiry+imagining": 0.03,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.045,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.065,
+      "prime+imagining+seeing": 0.04,
+      "inquiry+imagining+seeing": 0.015
+     },
+     "names_a_group_with_no_link": 0.15,
+     "names_a_pair_with_no_link": 0.105
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.945,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.05,
+      "prime+imagining+seeing": 0.025,
+      "inquiry+imagining+seeing": 0.005
+     },
+     "names_a_group_with_no_link": 0.08,
+     "names_a_pair_with_no_link": 0.02
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.91,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.025,
+      "prime+imagining+seeing": 0.01,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.035,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.01,
+      "prime+seeing": 0.945,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.03,
+     "names_a_pair_with_no_link": 0.03
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.895,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.005,
+     "names_a_pair_with_no_link": 0.005
+    }
+   }
+  },
+  "inquiry pushes prime, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "prime+inquiry"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.465,
+      "prime+imagining": 0.04,
+      "prime+seeing": 0.065,
+      "inquiry+imagining": 0.065,
+      "inquiry+seeing": 0.09,
+      "imagining+seeing": 0.045,
+      "prime+inquiry+imagining": 0.055,
+      "prime+inquiry+seeing": 0.08,
+      "prime+imagining+seeing": 0.01,
+      "inquiry+imagining+seeing": 0.02
+     },
+     "names_a_group_with_no_link": 0.295,
+     "names_a_pair_with_no_link": 0.255
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.32,
+      "prime+imagining": 0.01,
+      "prime+seeing": 0.02,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.045,
+      "imagining+seeing": 0.02,
+      "prime+inquiry+imagining": 0.015,
+      "prime+inquiry+seeing": 0.035,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.12,
+     "names_a_pair_with_no_link": 0.1
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.4,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.015,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.01,
+      "prime+inquiry+seeing": 0.035,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.07,
+     "names_a_pair_with_no_link": 0.04
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.3,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.02,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.025,
+     "names_a_pair_with_no_link": 0.01
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.39,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.015,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.03,
+     "names_a_pair_with_no_link": 0.03
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.29,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.02,
+     "names_a_pair_with_no_link": 0.02
+    }
+   }
+  },
+  "inquiry pushes imagining, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "inquiry+imagining"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.05,
+      "prime+imagining": 0.095,
+      "prime+seeing": 0.11,
+      "inquiry+imagining": 0.67,
+      "inquiry+seeing": 0.06,
+      "imagining+seeing": 0.065,
+      "prime+inquiry+imagining": 0.05,
+      "prime+inquiry+seeing": 0.01,
+      "prime+imagining+seeing": 0.015,
+      "inquiry+imagining+seeing": 0.08
+     },
+     "names_a_group_with_no_link": 0.36,
+     "names_a_pair_with_no_link": 0.325
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.02,
+      "prime+imagining": 0.02,
+      "prime+seeing": 0.03,
+      "inquiry+imagining": 0.52,
+      "inquiry+seeing": 0.04,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.02,
+      "prime+inquiry+seeing": 0.005,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.03
+     },
+     "names_a_group_with_no_link": 0.14,
+     "names_a_pair_with_no_link": 0.115
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.01,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.715,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.015,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.045
+     },
+     "names_a_group_with_no_link": 0.075,
+     "names_a_pair_with_no_link": 0.04
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.01,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.585,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.01,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.035
+     },
+     "names_a_group_with_no_link": 0.06,
+     "names_a_pair_with_no_link": 0.025
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.01,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.73,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.035,
+     "names_a_pair_with_no_link": 0.035
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.01,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.57,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.025,
+     "names_a_pair_with_no_link": 0.025
+    }
+   }
+  },
+  "inquiry pushes seeing, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "inquiry+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.06,
+      "prime+imagining": 0.06,
+      "prime+seeing": 0.085,
+      "inquiry+imagining": 0.11,
+      "inquiry+seeing": 0.74,
+      "imagining+seeing": 0.045,
+      "prime+inquiry+imagining": 0.025,
+      "prime+inquiry+seeing": 0.115,
+      "prime+imagining+seeing": 0.01,
+      "inquiry+imagining+seeing": 0.06
+     },
+     "names_a_group_with_no_link": 0.345,
+     "names_a_pair_with_no_link": 0.305
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.025,
+      "prime+imagining": 0.03,
+      "prime+seeing": 0.015,
+      "inquiry+imagining": 0.04,
+      "inquiry+seeing": 0.535,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.035,
+      "prime+imagining+seeing": 0.005,
+      "inquiry+imagining+seeing": 0.02
+     },
+     "names_a_group_with_no_link": 0.13,
+     "names_a_pair_with_no_link": 0.1
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.015,
+      "prime+imagining": 0.015,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.825,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.025,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.02
+     },
+     "names_a_group_with_no_link": 0.075,
+     "names_a_pair_with_no_link": 0.045
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.74,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.005,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.01,
+     "names_a_pair_with_no_link": 0.01
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.015,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.82,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.025,
+     "names_a_pair_with_no_link": 0.025
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.725,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.01,
+     "names_a_pair_with_no_link": 0.01
+    }
+   }
+  },
+  "imagining pushes prime, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "prime+imagining"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.065,
+      "prime+imagining": 0.095,
+      "prime+seeing": 0.1,
+      "inquiry+imagining": 0.05,
+      "inquiry+seeing": 0.05,
+      "imagining+seeing": 0.065,
+      "prime+inquiry+imagining": 0.01,
+      "prime+inquiry+seeing": 0.03,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.01
+     },
+     "names_a_group_with_no_link": 0.295,
+     "names_a_pair_with_no_link": 0.295
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.015,
+      "prime+imagining": 0.015,
+      "prime+seeing": 0.02,
+      "inquiry+imagining": 0.03,
+      "inquiry+seeing": 0.015,
+      "imagining+seeing": 0.035,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.02,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.13,
+     "names_a_pair_with_no_link": 0.115
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.015,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.005
+     },
+     "names_a_group_with_no_link": 0.04,
+     "names_a_pair_with_no_link": 0.035
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.025,
+     "names_a_pair_with_no_link": 0.025
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.01,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.035,
+     "names_a_pair_with_no_link": 0.035
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.015,
+     "names_a_pair_with_no_link": 0.015
+    }
+   }
+  },
+  "imagining pushes inquiry, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "inquiry+imagining"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.09,
+      "prime+imagining": 0.06,
+      "prime+seeing": 0.07,
+      "inquiry+imagining": 0.09,
+      "inquiry+seeing": 0.08,
+      "imagining+seeing": 0.07,
+      "prime+inquiry+imagining": 0.015,
+      "prime+inquiry+seeing": 0.02,
+      "prime+imagining+seeing": 0.015,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.33,
+     "names_a_pair_with_no_link": 0.325
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.03,
+      "prime+imagining": 0.025,
+      "prime+seeing": 0.02,
+      "inquiry+imagining": 0.02,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.03,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.005,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.125,
+     "names_a_pair_with_no_link": 0.125
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.015,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.03,
+     "names_a_pair_with_no_link": 0.025
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.02,
+     "names_a_pair_with_no_link": 0.02
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.015,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.025,
+     "names_a_pair_with_no_link": 0.025
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.01,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.01,
+     "names_a_pair_with_no_link": 0.01
+    }
+   }
+  },
+  "imagining pushes seeing, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "imagining+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.06,
+      "prime+imagining": 0.07,
+      "prime+seeing": 0.085,
+      "inquiry+imagining": 0.08,
+      "inquiry+seeing": 0.075,
+      "imagining+seeing": 0.055,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.02,
+      "prime+imagining+seeing": 0.025,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.3,
+     "names_a_pair_with_no_link": 0.3
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.03,
+      "prime+imagining": 0.025,
+      "prime+seeing": 0.02,
+      "inquiry+imagining": 0.025,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 0.03,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.015,
+      "prime+imagining+seeing": 0.005,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.1,
+     "names_a_pair_with_no_link": 0.1
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.01,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.005,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.035,
+     "names_a_pair_with_no_link": 0.03
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.02,
+     "names_a_pair_with_no_link": 0.02
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.015,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.035,
+     "names_a_pair_with_no_link": 0.035
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.01,
+     "names_a_pair_with_no_link": 0.01
+    }
+   }
+  },
+  "seeing pushes prime, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "prime+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.05,
+      "prime+imagining": 0.055,
+      "prime+seeing": 0.81,
+      "inquiry+imagining": 0.07,
+      "inquiry+seeing": 0.07,
+      "imagining+seeing": 0.09,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.085,
+      "prime+imagining+seeing": 0.085,
+      "inquiry+imagining+seeing": 0.005
+     },
+     "names_a_group_with_no_link": 0.33,
+     "names_a_pair_with_no_link": 0.29
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.015,
+      "prime+imagining": 0.015,
+      "prime+seeing": 0.68,
+      "inquiry+imagining": 0.035,
+      "inquiry+seeing": 0.015,
+      "imagining+seeing": 0.02,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.03,
+      "prime+imagining+seeing": 0.015,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.11,
+     "names_a_pair_with_no_link": 0.095
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.83,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.04,
+      "prime+imagining+seeing": 0.02,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.07,
+     "names_a_pair_with_no_link": 0.025
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.735,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.015,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.025,
+     "names_a_pair_with_no_link": 0.015
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.85,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.03,
+     "names_a_pair_with_no_link": 0.03
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.75,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.015,
+     "names_a_pair_with_no_link": 0.015
+    }
+   }
+  },
+  "seeing pushes inquiry, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "inquiry+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.065,
+      "prime+imagining": 0.065,
+      "prime+seeing": 0.075,
+      "inquiry+imagining": 0.055,
+      "inquiry+seeing": 0.965,
+      "imagining+seeing": 0.035,
+      "prime+inquiry+imagining": 0.015,
+      "prime+inquiry+seeing": 0.085,
+      "prime+imagining+seeing": 0.01,
+      "inquiry+imagining+seeing": 0.085
+     },
+     "names_a_group_with_no_link": 0.32,
+     "names_a_pair_with_no_link": 0.265
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.035,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.04,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.91,
+      "imagining+seeing": 0.015,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.03,
+      "prime+imagining+seeing": 0.01,
+      "inquiry+imagining+seeing": 0.01
+     },
+     "names_a_group_with_no_link": 0.12,
+     "names_a_pair_with_no_link": 0.095
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.015,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.99,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.015,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.015
+     },
+     "names_a_group_with_no_link": 0.045,
+     "names_a_pair_with_no_link": 0.035
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.98,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.005,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.015,
+     "names_a_pair_with_no_link": 0.015
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.01,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.005,
+      "inquiry+seeing": 0.99,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.03,
+     "names_a_pair_with_no_link": 0.03
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.005,
+      "prime+seeing": 0.005,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.98,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.015,
+     "names_a_pair_with_no_link": 0.015
+    }
+   }
+  },
+  "seeing pushes imagining, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "imagining+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.035,
+      "prime+imagining": 0.105,
+      "prime+seeing": 0.065,
+      "inquiry+imagining": 0.07,
+      "inquiry+seeing": 0.055,
+      "imagining+seeing": 0.965,
+      "prime+inquiry+imagining": 0.015,
+      "prime+inquiry+seeing": 0.01,
+      "prime+imagining+seeing": 0.135,
+      "inquiry+imagining+seeing": 0.115
+     },
+     "names_a_group_with_no_link": 0.355,
+     "names_a_pair_with_no_link": 0.26
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.015,
+      "prime+imagining": 0.04,
+      "prime+seeing": 0.03,
+      "inquiry+imagining": 0.015,
+      "inquiry+seeing": 0.015,
+      "imagining+seeing": 0.95,
+      "prime+inquiry+imagining": 0.005,
+      "prime+inquiry+seeing": 0.005,
+      "prime+imagining+seeing": 0.05,
+      "inquiry+imagining+seeing": 0.035
+     },
+     "names_a_group_with_no_link": 0.145,
+     "names_a_pair_with_no_link": 0.105
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.015,
+      "inquiry+seeing": 0.02,
+      "imagining+seeing": 1.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.055
+     },
+     "names_a_group_with_no_link": 0.055,
+     "names_a_pair_with_no_link": 0.03
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.98,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.015
+     },
+     "names_a_group_with_no_link": 0.02,
+     "names_a_pair_with_no_link": 0.015
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 1.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.02,
+     "names_a_pair_with_no_link": 0.02
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.005,
+      "imagining+seeing": 0.98,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.005,
+     "names_a_pair_with_no_link": 0.005
+    }
+   }
+  },
+  "prime pushes the other three, 2.2 times": {
+   "windows": 200,
+   "linked": [
+    "prime+inquiry",
+    "prime+imagining",
+    "prime+seeing",
+    "prime+inquiry+imagining",
+    "prime+inquiry+seeing",
+    "prime+imagining+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 1.0,
+      "prime+imagining": 0.98,
+      "prime+seeing": 1.0,
+      "inquiry+imagining": 0.735,
+      "inquiry+seeing": 0.455,
+      "imagining+seeing": 0.73,
+      "prime+inquiry+imagining": 0.99,
+      "prime+inquiry+seeing": 0.985,
+      "prime+imagining+seeing": 0.985,
+      "inquiry+imagining+seeing": 0.41
+     },
+     "names_a_group_with_no_link": 0.91,
+     "names_a_pair_with_no_link": 0.91
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.995,
+      "prime+imagining": 0.96,
+      "prime+seeing": 1.0,
+      "inquiry+imagining": 0.615,
+      "inquiry+seeing": 0.3,
+      "imagining+seeing": 0.64,
+      "prime+inquiry+imagining": 0.97,
+      "prime+inquiry+seeing": 0.985,
+      "prime+imagining+seeing": 0.985,
+      "inquiry+imagining+seeing": 0.315
+     },
+     "names_a_group_with_no_link": 0.845,
+     "names_a_pair_with_no_link": 0.845
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 1.0,
+      "prime+imagining": 0.995,
+      "prime+seeing": 1.0,
+      "inquiry+imagining": 0.665,
+      "inquiry+seeing": 0.31,
+      "imagining+seeing": 0.71,
+      "prime+inquiry+imagining": 1.0,
+      "prime+inquiry+seeing": 1.0,
+      "prime+imagining+seeing": 1.0,
+      "inquiry+imagining+seeing": 0.465
+     },
+     "names_a_group_with_no_link": 0.915,
+     "names_a_pair_with_no_link": 0.905
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 1.0,
+      "prime+imagining": 0.99,
+      "prime+seeing": 1.0,
+      "inquiry+imagining": 0.605,
+      "inquiry+seeing": 0.23,
+      "imagining+seeing": 0.635,
+      "prime+inquiry+imagining": 1.0,
+      "prime+inquiry+seeing": 1.0,
+      "prime+imagining+seeing": 1.0,
+      "inquiry+imagining+seeing": 0.315
+     },
+     "names_a_group_with_no_link": 0.855,
+     "names_a_pair_with_no_link": 0.85
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 1.0,
+      "prime+imagining": 0.97,
+      "prime+seeing": 1.0,
+      "inquiry+imagining": 0.085,
+      "inquiry+seeing": 0.105,
+      "imagining+seeing": 0.15,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.325,
+     "names_a_pair_with_no_link": 0.325
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 1.0,
+      "prime+imagining": 0.95,
+      "prime+seeing": 1.0,
+      "inquiry+imagining": 0.035,
+      "inquiry+seeing": 0.025,
+      "imagining+seeing": 0.06,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.12,
+     "names_a_pair_with_no_link": 0.12
+    }
+   }
+  },
+  "inquiry pushes the other three, 2.2 times": {
+   "windows": 200,
+   "linked": [
+    "prime+inquiry",
+    "inquiry+imagining",
+    "inquiry+seeing",
+    "prime+inquiry+imagining",
+    "prime+inquiry+seeing",
+    "inquiry+imagining+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.845,
+      "prime+imagining": 0.85,
+      "prime+seeing": 0.915,
+      "inquiry+imagining": 0.93,
+      "inquiry+seeing": 0.955,
+      "imagining+seeing": 0.97,
+      "prime+inquiry+imagining": 0.95,
+      "prime+inquiry+seeing": 0.95,
+      "prime+imagining+seeing": 0.96,
+      "inquiry+imagining+seeing": 0.985
+     },
+     "names_a_group_with_no_link": 0.995,
+     "names_a_pair_with_no_link": 0.995
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.725,
+      "prime+imagining": 0.79,
+      "prime+seeing": 0.83,
+      "inquiry+imagining": 0.86,
+      "inquiry+seeing": 0.895,
+      "imagining+seeing": 0.93,
+      "prime+inquiry+imagining": 0.865,
+      "prime+inquiry+seeing": 0.87,
+      "prime+imagining+seeing": 0.885,
+      "inquiry+imagining+seeing": 0.94
+     },
+     "names_a_group_with_no_link": 0.975,
+     "names_a_pair_with_no_link": 0.975
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.91,
+      "prime+imagining": 0.96,
+      "prime+seeing": 0.985,
+      "inquiry+imagining": 0.985,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 0.995,
+      "prime+inquiry+imagining": 1.0,
+      "prime+inquiry+seeing": 1.0,
+      "prime+imagining+seeing": 1.0,
+      "inquiry+imagining+seeing": 1.0
+     },
+     "names_a_group_with_no_link": 1.0,
+     "names_a_pair_with_no_link": 1.0
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.82,
+      "prime+imagining": 0.945,
+      "prime+seeing": 0.945,
+      "inquiry+imagining": 0.965,
+      "inquiry+seeing": 0.995,
+      "imagining+seeing": 0.99,
+      "prime+inquiry+imagining": 0.99,
+      "prime+inquiry+seeing": 0.99,
+      "prime+imagining+seeing": 0.995,
+      "inquiry+imagining+seeing": 0.995
+     },
+     "names_a_group_with_no_link": 1.0,
+     "names_a_pair_with_no_link": 1.0
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.065,
+      "prime+imagining": 0.235,
+      "prime+seeing": 0.7,
+      "inquiry+imagining": 0.27,
+      "inquiry+seeing": 0.865,
+      "imagining+seeing": 0.94,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.985,
+     "names_a_pair_with_no_link": 0.985
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.025,
+      "prime+imagining": 0.13,
+      "prime+seeing": 0.535,
+      "inquiry+imagining": 0.16,
+      "inquiry+seeing": 0.72,
+      "imagining+seeing": 0.825,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.925,
+     "names_a_pair_with_no_link": 0.925
+    }
+   }
+  },
+  "imagining pushes the other three, 2.2 times": {
+   "windows": 200,
+   "linked": [
+    "prime+imagining",
+    "inquiry+imagining",
+    "imagining+seeing",
+    "prime+inquiry+imagining",
+    "prime+imagining+seeing",
+    "inquiry+imagining+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.125,
+      "prime+imagining": 0.05,
+      "prime+seeing": 0.33,
+      "inquiry+imagining": 0.09,
+      "inquiry+seeing": 0.505,
+      "imagining+seeing": 0.065,
+      "prime+inquiry+imagining": 0.01,
+      "prime+inquiry+seeing": 0.125,
+      "prime+imagining+seeing": 0.08,
+      "inquiry+imagining+seeing": 0.07
+     },
+     "names_a_group_with_no_link": 0.69,
+     "names_a_pair_with_no_link": 0.69
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.055,
+      "prime+imagining": 0.015,
+      "prime+seeing": 0.18,
+      "inquiry+imagining": 0.025,
+      "inquiry+seeing": 0.36,
+      "imagining+seeing": 0.035,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.085,
+      "prime+imagining+seeing": 0.045,
+      "inquiry+imagining+seeing": 0.035
+     },
+     "names_a_group_with_no_link": 0.49,
+     "names_a_pair_with_no_link": 0.485
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.01,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.165,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.365,
+      "imagining+seeing": 0.015,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.065,
+      "prime+imagining+seeing": 0.02,
+      "inquiry+imagining+seeing": 0.02
+     },
+     "names_a_group_with_no_link": 0.46,
+     "names_a_pair_with_no_link": 0.46
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.11,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.29,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.025,
+      "prime+imagining+seeing": 0.01,
+      "inquiry+imagining+seeing": 0.005
+     },
+     "names_a_group_with_no_link": 0.365,
+     "names_a_pair_with_no_link": 0.355
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.005,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.075,
+      "inquiry+imagining": 0.01,
+      "inquiry+seeing": 0.285,
+      "imagining+seeing": 0.015,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.35,
+     "names_a_pair_with_no_link": 0.35
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.025,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.19,
+      "imagining+seeing": 0.005,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.215,
+     "names_a_pair_with_no_link": 0.215
+    }
+   }
+  },
+  "seeing pushes the other three, 2.2 times": {
+   "windows": 200,
+   "linked": [
+    "prime+seeing",
+    "inquiry+seeing",
+    "imagining+seeing",
+    "prime+inquiry+seeing",
+    "prime+imagining+seeing",
+    "inquiry+imagining+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.925,
+      "prime+imagining": 0.955,
+      "prime+seeing": 1.0,
+      "inquiry+imagining": 1.0,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 1.0,
+      "prime+inquiry+imagining": 0.98,
+      "prime+inquiry+seeing": 0.995,
+      "prime+imagining+seeing": 1.0,
+      "inquiry+imagining+seeing": 1.0
+     },
+     "names_a_group_with_no_link": 1.0,
+     "names_a_pair_with_no_link": 1.0
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.875,
+      "prime+imagining": 0.915,
+      "prime+seeing": 0.985,
+      "inquiry+imagining": 0.975,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 1.0,
+      "prime+inquiry+imagining": 0.955,
+      "prime+inquiry+seeing": 0.98,
+      "prime+imagining+seeing": 1.0,
+      "inquiry+imagining+seeing": 1.0
+     },
+     "names_a_group_with_no_link": 0.995,
+     "names_a_pair_with_no_link": 0.995
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.96,
+      "prime+imagining": 0.96,
+      "prime+seeing": 1.0,
+      "inquiry+imagining": 1.0,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 1.0,
+      "prime+inquiry+imagining": 0.995,
+      "prime+inquiry+seeing": 1.0,
+      "prime+imagining+seeing": 1.0,
+      "inquiry+imagining+seeing": 1.0
+     },
+     "names_a_group_with_no_link": 1.0,
+     "names_a_pair_with_no_link": 1.0
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.905,
+      "prime+imagining": 0.9,
+      "prime+seeing": 1.0,
+      "inquiry+imagining": 0.995,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 1.0,
+      "prime+inquiry+imagining": 0.98,
+      "prime+inquiry+seeing": 1.0,
+      "prime+imagining+seeing": 1.0,
+      "inquiry+imagining+seeing": 1.0
+     },
+     "names_a_group_with_no_link": 1.0,
+     "names_a_pair_with_no_link": 1.0
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.05,
+      "prime+imagining": 0.04,
+      "prime+seeing": 0.95,
+      "inquiry+imagining": 0.23,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 0.99,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.3,
+     "names_a_pair_with_no_link": 0.3
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.025,
+      "prime+imagining": 0.015,
+      "prime+seeing": 0.875,
+      "inquiry+imagining": 0.125,
+      "inquiry+seeing": 1.0,
+      "imagining+seeing": 0.975,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.16,
+     "names_a_pair_with_no_link": 0.16
+    }
+   }
+  },
+  "all four linked, 1.5 times": {
+   "windows": 200,
+   "linked": [
+    "prime+inquiry",
+    "prime+imagining",
+    "prime+seeing",
+    "inquiry+imagining",
+    "inquiry+seeing",
+    "imagining+seeing",
+    "prime+inquiry+imagining",
+    "prime+inquiry+seeing",
+    "prime+imagining+seeing",
+    "inquiry+imagining+seeing"
+   ],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.825,
+      "prime+imagining": 0.655,
+      "prime+seeing": 0.9,
+      "inquiry+imagining": 0.675,
+      "inquiry+seeing": 0.96,
+      "imagining+seeing": 0.85,
+      "prime+inquiry+imagining": 0.765,
+      "prime+inquiry+seeing": 0.92,
+      "prime+imagining+seeing": 0.84,
+      "inquiry+imagining+seeing": 0.89
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.735,
+      "prime+imagining": 0.475,
+      "prime+seeing": 0.835,
+      "inquiry+imagining": 0.56,
+      "inquiry+seeing": 0.905,
+      "imagining+seeing": 0.72,
+      "prime+inquiry+imagining": 0.67,
+      "prime+inquiry+seeing": 0.855,
+      "prime+imagining+seeing": 0.735,
+      "inquiry+imagining+seeing": 0.765
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.87,
+      "prime+imagining": 0.575,
+      "prime+seeing": 0.925,
+      "inquiry+imagining": 0.66,
+      "inquiry+seeing": 0.98,
+      "imagining+seeing": 0.9,
+      "prime+inquiry+imagining": 0.86,
+      "prime+inquiry+seeing": 0.96,
+      "prime+imagining+seeing": 0.96,
+      "inquiry+imagining+seeing": 0.95
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.795,
+      "prime+imagining": 0.48,
+      "prime+seeing": 0.875,
+      "inquiry+imagining": 0.565,
+      "inquiry+seeing": 0.96,
+      "imagining+seeing": 0.82,
+      "prime+inquiry+imagining": 0.78,
+      "prime+inquiry+seeing": 0.945,
+      "prime+imagining+seeing": 0.91,
+      "inquiry+imagining+seeing": 0.89
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.315,
+      "prime+imagining": 0.08,
+      "prime+seeing": 0.78,
+      "inquiry+imagining": 0.08,
+      "inquiry+seeing": 0.905,
+      "imagining+seeing": 0.47,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.18,
+      "prime+imagining": 0.03,
+      "prime+seeing": 0.67,
+      "inquiry+imagining": 0.015,
+      "inquiry+seeing": 0.825,
+      "imagining+seeing": 0.37,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   }
+  },
+  "no link, all answer her turns, same_hour": {
+   "windows": 500,
+   "linked": [],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.062,
+      "prime+imagining": 0.078,
+      "prime+seeing": 0.094,
+      "inquiry+imagining": 0.072,
+      "inquiry+seeing": 0.09,
+      "imagining+seeing": 0.07,
+      "prime+inquiry+imagining": 0.014,
+      "prime+inquiry+seeing": 0.02,
+      "prime+imagining+seeing": 0.01,
+      "inquiry+imagining+seeing": 0.008
+     },
+     "names_a_group_with_no_link": 0.396,
+     "names_a_pair_with_no_link": 0.392
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.022,
+      "prime+imagining": 0.026,
+      "prime+seeing": 0.028,
+      "inquiry+imagining": 0.024,
+      "inquiry+seeing": 0.032,
+      "imagining+seeing": 0.026,
+      "prime+inquiry+imagining": 0.004,
+      "prime+inquiry+seeing": 0.004,
+      "prime+imagining+seeing": 0.006,
+      "inquiry+imagining+seeing": 0.002
+     },
+     "names_a_group_with_no_link": 0.142,
+     "names_a_pair_with_no_link": 0.14
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.002,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.012,
+      "inquiry+imagining": 0.004,
+      "inquiry+seeing": 0.024,
+      "imagining+seeing": 0.004,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.004,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.002
+     },
+     "names_a_group_with_no_link": 0.05,
+     "names_a_pair_with_no_link": 0.046
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.002,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.008,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.018,
+      "imagining+seeing": 0.002,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.03,
+     "names_a_pair_with_no_link": 0.03
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.004,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.012,
+      "inquiry+imagining": 0.006,
+      "inquiry+seeing": 0.024,
+      "imagining+seeing": 0.004,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.05,
+     "names_a_pair_with_no_link": 0.05
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.002,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.006,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.014,
+      "imagining+seeing": 0.002,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.024,
+     "names_a_pair_with_no_link": 0.024
+    }
+   }
+  },
+  "no link, all answer her turns, one_after_another": {
+   "windows": 500,
+   "linked": [],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.078,
+      "prime+imagining": 0.058,
+      "prime+seeing": 0.092,
+      "inquiry+imagining": 0.068,
+      "inquiry+seeing": 0.094,
+      "imagining+seeing": 0.076,
+      "prime+inquiry+imagining": 0.014,
+      "prime+inquiry+seeing": 0.026,
+      "prime+imagining+seeing": 0.006,
+      "inquiry+imagining+seeing": 0.022
+     },
+     "names_a_group_with_no_link": 0.374,
+     "names_a_pair_with_no_link": 0.37
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.044,
+      "prime+imagining": 0.022,
+      "prime+seeing": 0.03,
+      "inquiry+imagining": 0.022,
+      "inquiry+seeing": 0.03,
+      "imagining+seeing": 0.032,
+      "prime+inquiry+imagining": 0.006,
+      "prime+inquiry+seeing": 0.012,
+      "prime+imagining+seeing": 0.006,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.172,
+     "names_a_pair_with_no_link": 0.168
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.002,
+      "prime+imagining": 0.006,
+      "prime+seeing": 0.014,
+      "inquiry+imagining": 0.004,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.002
+     },
+     "names_a_group_with_no_link": 0.048,
+     "names_a_pair_with_no_link": 0.046
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.004,
+      "inquiry+imagining": 0.002,
+      "inquiry+seeing": 0.006,
+      "imagining+seeing": 0.004,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.016,
+     "names_a_pair_with_no_link": 0.016
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.004,
+      "prime+imagining": 0.002,
+      "prime+seeing": 0.016,
+      "inquiry+imagining": 0.004,
+      "inquiry+seeing": 0.014,
+      "imagining+seeing": 0.01,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.05,
+     "names_a_pair_with_no_link": 0.05
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.004,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.006,
+      "imagining+seeing": 0.004,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.014,
+     "names_a_pair_with_no_link": 0.014
+    }
+   }
+  },
+  "no link, all answer her turns, hours_apart": {
+   "windows": 500,
+   "linked": [],
+   "each_alone": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.072,
+      "prime+imagining": 0.058,
+      "prime+seeing": 0.08,
+      "inquiry+imagining": 0.08,
+      "inquiry+seeing": 0.082,
+      "imagining+seeing": 0.096,
+      "prime+inquiry+imagining": 0.012,
+      "prime+inquiry+seeing": 0.018,
+      "prime+imagining+seeing": 0.028,
+      "inquiry+imagining+seeing": 0.026
+     },
+     "names_a_group_with_no_link": 0.398,
+     "names_a_pair_with_no_link": 0.39
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "shifts": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.022,
+      "prime+imagining": 0.016,
+      "prime+seeing": 0.036,
+      "inquiry+imagining": 0.026,
+      "inquiry+seeing": 0.038,
+      "imagining+seeing": 0.03,
+      "prime+inquiry+imagining": 0.004,
+      "prime+inquiry+seeing": 0.012,
+      "prime+imagining+seeing": 0.01,
+      "inquiry+imagining+seeing": 0.006
+     },
+     "names_a_group_with_no_link": 0.168,
+     "names_a_pair_with_no_link": 0.162
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.0,
+      "prime+imagining": 0.0,
+      "prime+seeing": 0.0,
+      "inquiry+imagining": 0.0,
+      "inquiry+seeing": 0.0,
+      "imagining+seeing": 0.0,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.0,
+     "names_a_pair_with_no_link": 0.0
+    }
+   },
+   "days": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.002,
+      "prime+imagining": 0.002,
+      "prime+seeing": 0.008,
+      "inquiry+imagining": 0.008,
+      "inquiry+seeing": 0.018,
+      "imagining+seeing": 0.008,
+      "prime+inquiry+imagining": 0.004,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.004
+     },
+     "names_a_group_with_no_link": 0.054,
+     "names_a_pair_with_no_link": 0.046
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.002,
+      "prime+imagining": 0.002,
+      "prime+seeing": 0.004,
+      "inquiry+imagining": 0.004,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.006,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.028,
+     "names_a_pair_with_no_link": 0.028
+    }
+   },
+   "days_direct": {
+    "at_0.975": {
+     "seen": {
+      "prime+inquiry": 0.002,
+      "prime+imagining": 0.002,
+      "prime+seeing": 0.008,
+      "inquiry+imagining": 0.012,
+      "inquiry+seeing": 0.018,
+      "imagining+seeing": 0.008,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.05,
+     "names_a_pair_with_no_link": 0.05
+    },
+    "at_measured_bar": {
+     "seen": {
+      "prime+inquiry": 0.002,
+      "prime+imagining": 0.002,
+      "prime+seeing": 0.004,
+      "inquiry+imagining": 0.004,
+      "inquiry+seeing": 0.01,
+      "imagining+seeing": 0.006,
+      "prime+inquiry+imagining": 0.0,
+      "prime+inquiry+seeing": 0.0,
+      "prime+imagining+seeing": 0.0,
+      "inquiry+imagining+seeing": 0.0
+     },
+     "names_a_group_with_no_link": 0.028,
+     "names_a_pair_with_no_link": 0.028
+    }
+   }
+  }
+ }
+}

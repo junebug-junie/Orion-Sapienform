@@ -152,6 +152,8 @@ class PrimeGateTodayV1(_Model):
 
     day: str
     emails_sent: int = Field(ge=0)
+    # Today's and yesterday's: no clear answer, never sent in 24 hours, or held by orion-notify's rules.
+    emails_unclear: int = Field(default=0, ge=0)
     chat_sends_on_the_cap: int = Field(ge=0)
 
 

@@ -262,6 +262,8 @@ def test_the_frame_shows_both_counts_and_says_when_it_could_not_read_them():
     told = gate.frame_lines(PrimeGateTodayV1(day="2026-12-23", emails_sent=7, chat_sends_on_the_cap=2), None)
     frame = build_frame(PrimeStateV1(), FrameInputs(now=T0, told_juniper=told))
     assert "WHAT YOU TOLD JUNIPER TODAY (Denver day):" in frame and ": 7 (no limit" in frame and "daily limit: 2" in frame
+    assert "can not say arrived" not in frame and "can not say arrived: 2" in " ".join(
+        gate.frame_lines(PrimeGateTodayV1(day="2026-12-23", emails_sent=7, emails_unclear=2, chat_sends_on_the_cap=2), None))
     assert gate.frame_lines(None, "Hub is away") == ["(unavailable: Hub is away)"]
     assert "WHAT YOU TOLD JUNIPER" not in build_frame(PrimeStateV1(), FrameInputs(now=T0))
 

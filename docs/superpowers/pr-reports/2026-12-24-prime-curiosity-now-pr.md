@@ -174,6 +174,10 @@ In this order. The pull applies the migration.
 
 The gate's own patch also needs orion-durable-runs restarted (see its report). This one does not.
 
+## Merged in from the pull requests below
+
+PR #5872's and PR #5882's answers to Orion (the clean-up log, the narrower guard, the "not confirmed" and "lost track" headlines, the count of unclear emails) are merged in. The five gate and carry test files on Postgres: 218 passed. `orion/prime` and `orion/curiosity`: 1635 passed. orion-mind: 835 passed. The Hub count of 7046 is from before this merge; CI runs the whole folder again.
+
 ## Risks / concerns
 
 - Severity: medium. A run now takes a turn on the GPU at a time curiosity's own pace would not. Mitigation: 2 a day, every hold of the body, the GPU queue check, and the stop button.

@@ -147,6 +147,10 @@ SELECT count(*) AS n, array_agg(DISTINCT method || ' ' || path || ' (' || reason
 EMAILS_TODAY_SQL = """
 SELECT count(DISTINCT notification_ids[cardinality(notification_ids)]) FROM prime_gate_email WHERE status = 'sent' AND sent_at >= $1
 """
+# From yesterday on: an email expires 24 hours after it was written, so by its own day it would never be counted.
+EMAILS_UNCLEAR_SQL = """
+SELECT count(*) FROM prime_gate_email WHERE status IN ('unknown', 'expired', 'skipped') AND created_at >= $1::timestamptz - interval '1 day'
+"""
 # The same rows Hub's daily cap counts (scripts/endogenous_outreach_decisions.py count_sent_on).
 CHAT_TODAY_SQL = """
 SELECT count(*) FROM endogenous_outreach_decisions
@@ -627,8 +631,10 @@ class PrimeGate:
         start = gate.day_start(self._clock())
         async with self._pool().acquire() as conn:
             emails = await conn.fetchval(EMAILS_TODAY_SQL, start)
+            unclear = await conn.fetchval(EMAILS_UNCLEAR_SQL, start)
             chat = await conn.fetchval(CHAT_TODAY_SQL, start, list(CAP_EXEMPT_SOURCES), list(CAP_EXEMPT_DOOR_POLICIES))
-        return PrimeGateTodayV1(day=f"{start:%Y-%m-%d}", emails_sent=int(emails or 0), chat_sends_on_the_cap=int(chat or 0))
+        return PrimeGateTodayV1(day=f"{start:%Y-%m-%d}", emails_sent=int(emails or 0), emails_unclear=int(unclear or 0),
+                                chat_sends_on_the_cap=int(chat or 0))
 
     async def record(self, gate_id: str) -> Optional[dict[str, Any]]:
         async with self._pool().acquire() as conn:

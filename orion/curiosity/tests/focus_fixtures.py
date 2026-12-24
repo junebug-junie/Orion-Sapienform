@@ -189,7 +189,7 @@ class FocusTable:
                 if (focus_id in (None, r["focus_id"]) and r["status"] in (cf.TAKEN, cf.FAILED) and r["turn_ok"] is None
                         and r["expires_at"] <= r["offered_at"] < self.now - timedelta(seconds=wait_sec)
                         and r["offered_run_id"] not in self.registered_runs):
-                    out.append({"offered_at": r["offered_at"]})
+                    out.append({k: r[k] for k in ("focus_id", "offered_run_id", "offered_at")})
                     r.update(status=cf.EXPIRED, status_at=self.now, offered_at=None, offered_run_id=None,
                              outcome_stamped_at=None)
             return out

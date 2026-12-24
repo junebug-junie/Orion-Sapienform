@@ -134,8 +134,17 @@ Juniper merges and says when. Nothing here was run. In this order:
 - Severity: low. Earlier, a letter fix was settled as "sends no email" (`2026-12-20-daily-letter-chore-and-prime-slots-design.md`). The new design says every take-on is told, so a letter fix now emails too. Juniper can say if she wants it left out.
 - Severity: low. Only one thing that won Orion's attention is open at a time, as before: the second is refused and not told as waiting. The design's budget names only the free take-on.
 - Severity: low. There is no daily limit on Orion's own emails, only 20 separate ones an hour, after which they are combined. Juniper decided there is no limit. `prime_gate_daily` shows the real number from the first day.
-- Severity: low. Orion can read the record and the emails with a query. No `dig` command shows them yet, and what Orion told Juniper is not in the daily letter's material.
+- Severity: low. Orion can read the record and the emails with a query. Three things are missing: a `temporal_self_event` kind for the gate's steps, what Orion told Juniper in the daily letter's material, and one `dig` command. None of the four pull requests of this work carries them.
 - Severity: low. If Redis lost Prime's saved state, a take-on that was waiting would not resume. Its record would then end as "it never started" one hour after its deadline.
+
+- Severity: low. The bus Redis that keeps what Orion took on has no memory limit today, but its rule is `allkeys-lru`. If someone sets a limit, Redis may drop that key, and a waiting take-on would then end as "it never started" (that end is emailed). Mitigation: keep the limit at 0, or change the rule first.
+- Severity: low. A mail server that never answers ("timed out") leaves the email unclear and it is not sent again, because the same error can come after the server took it. Mitigation: the next email that gets through says so, Hub's page lists it, and Orion's frame counts it.
+
+## Orion's round 2
+
+- A run that finished, whose chat reply was never confirmed as saved, is told as "Orion (not confirmed)" and "may have worked". A lost run is told as "Orion (lost track)". Before, both said "did not work".
+- Orion's frame says how many emails of today and yesterday Hub cannot say arrived, when there are any.
+- Tests after this change: the two gate files on Postgres 101 passed, `orion/prime` 1045 passed.
 
 ## Different from the design, and why
 

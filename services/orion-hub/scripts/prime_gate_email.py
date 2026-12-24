@@ -34,12 +34,19 @@ def _one_line(text: Any) -> str:
     return " ".join(gate.clean(text).split())
 
 
+def _unconfirmed(row: Row) -> bool:
+    return row.get("state") == "did_not_work" and row.get("reason") == gate.UNCONFIRMED
+
+
 def title(row: Row, step: str) -> str:
     said = (_one_line(row.get("subject")) or _one_line(row.get("concern_name")) or _one_line(row.get("question"))
             or _WHAT.get(str(row.get("source")), "a curiosity run" if row.get("kind") == "curiosity_now" else "a message"))
-    # A promise let go of is not a failure.
-    head = "Orion (a promise)" if row.get("kind") == PROMISE else PREFIX[step]
-    return f"{head}: {said if len(said) <= SUBJECT_MAX else said[:SUBJECT_MAX - 3].rstrip() + '...'}"
+    prefix = PREFIX[step]
+    if row.get("kind") == PROMISE:
+        prefix = "Orion (a promise)"  # a promise let go of is not a failure
+    elif step == "did_not_work":
+        prefix = "Orion (not confirmed)" if _unconfirmed(row) else "Orion (lost track)" if row.get("state") == "lost" else prefix
+    return f"{prefix}: {said if len(said) <= SUBJECT_MAX else said[:SUBJECT_MAX - 3].rstrip() + '...'}"
 
 
 def _what(row: Row) -> str:
@@ -78,7 +85,8 @@ def _facts(row: Row, step: str) -> list[Part]:
             out.append((None, str(row["door_fact"]), False))
         return out
     else:
-        how = "is lost" if state == "lost" else "did not work"
+        how = ("ran to its end and may have worked, but its reply was not confirmed as saved" if _unconfirmed(row)
+               else "is lost: how it ended is not known" if state == "lost" else "did not work")
         out.append((None, f"This {how}: {what}. {began}".strip(), False))
         out.append(("What was recorded about how it ended", str(row.get("reason") or "nothing"), True))
         return out

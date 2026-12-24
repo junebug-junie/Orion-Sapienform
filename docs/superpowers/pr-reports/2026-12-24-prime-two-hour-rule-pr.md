@@ -111,6 +111,8 @@ CI's `--timeout` option was not used, because `pytest-timeout` is not installed 
 
 Each new rule was broken on purpose: 35 breaks, and each makes a test fail. One of them (the end after six days with no model) passed at first, and its test is now stronger. They include all 8 that the plan names.
 
+After this, the answers to Orion on PR #5872 and PR #5882 were merged in and the gate, Prime, curiosity and orion-mind tests were run again. CI runs the whole Hub folder on the merged branch.
+
 ## Evals run
 
 ```text

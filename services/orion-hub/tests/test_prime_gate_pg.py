@@ -439,8 +439,10 @@ async def test_a_record_that_comes_late_settles_an_unclear_email(w):
     w.later(hours=5)
     await w.gate.sweep()
     assert await w.states() == {"starting": "unknown"}
+    assert (await w.gate.today()).emails_unclear == 1    # past midnight in Denver, and still counted
     await w.said(0, "sent")
     await w.gate.sweep()
+    assert (await w.gate.today()).emails_unclear == 0
     [mail] = await w.emails()
     assert mail["status"] == "sent" and len(w.outreach.rows) == 1 and len(w.notify.got) == 1
 
@@ -689,7 +691,11 @@ async def test_a_reply_only_sent_to_the_chat_is_open_until_it_is_there_or_too_la
     w.later(hours=26)
     await w.gate.sweep()
     row = await w.row("act_000003")
-    assert row["state"] == "did_not_work" and "never confirmed" in row["reason"] and w.notify.got[-1].title.startswith("Orion (did not work)")
+    assert row["state"] == "did_not_work" and row["reason"] == rules.UNCONFIRMED and w.notify.got[-1].title.startswith("Orion (not confirmed)")
+    assert "may have worked" in w.notify.got[-1].body_text and "did not work" not in w.notify.got[-1].body_text
+    from scripts.prime_gate_routes import _state_words
+
+    assert "may have worked" in _state_words(row) and _state_words({**row, "reason": "the run ended failed"}) == "did not work"
 
 
 async def test_a_failure_is_told_once_whoever_sees_it_first(w):
@@ -719,7 +725,7 @@ async def test_a_run_with_no_recorded_end_is_lost_after_its_deadline_and_not_bef
     w.durable.away = False
     await w.gate.sweep()
     await w.gate.settle()
-    assert (await w.row("act_000001"))["state"] == "lost" and "This is lost" in w.notify.got[-1].body_text
+    assert (await w.row("act_000001"))["state"] == "lost" and "This is lost" in w.notify.got[-1].body_text and w.notify.got[-1].title.startswith("Orion (lost track)")
 
 
 async def test_an_act_that_never_started_is_not_called_lost(w):
@@ -962,7 +968,7 @@ async def test_the_days_two_counts_and_the_view_agree_and_the_day_is_denvers(w):
     await w.ask(gate_id="refused_01", what="refused", kind="regulate", reason="no")
     await w.ask(gate_id="undecided_1", what="refused", kind="undecided", reason="no decision")   # no move, so not counted as one
     today = await w.gate.today()
-    assert (today.day, today.emails_sent, today.chat_sends_on_the_cap) == ("2026-12-23", 3, 1)
+    assert (today.day, today.emails_sent, today.emails_unclear, today.chat_sends_on_the_cap) == ("2026-12-23", 3, 0, 1)
     async with w.pool.acquire() as conn, conn.transaction():
         await conn.execute("SET LOCAL ROLE orion_readonly")
         assert await conn.fetchval("SELECT count(*) FROM prime_gate_event") == 5 and await conn.fetchval("SELECT count(*) FROM prime_gate_email") == 3

@@ -314,7 +314,7 @@ async def test_a_run_that_keeps_getting_lost_ends_after_two_days_and_costs_no_da
     await _lost_again(n)
     row = await n.row("act_000001")
     assert row["state"] == "lost" and "no record of it" in row["reason"] and len(n.sent_runs) == 6
-    assert _titles(n) == ["Orion (starting)", "Orion (did not work)"]
+    assert _titles(n) == ["Orion (starting)", "Orion (lost track)"]
 
 
 async def test_the_regular_tick_gives_a_lost_runs_day_back_once(n):

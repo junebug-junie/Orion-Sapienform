@@ -167,6 +167,7 @@ from orion.curiosity.focus import (
     FocusRow,
     carry_focus,
     fail_focus,
+    LostRun,
     free_unregistered,
     is_prime_focus,
     read_disposition,
@@ -887,13 +888,16 @@ QUEUED_INVESTIGATIONS_SQL = (
     "WHERE e.run_id = r.run_id AND e.event = 'run.admitted')"
 )
 # A self-inquiry run that was accepted and has not ended: waiting for a GPU hold, or running. `_run_lock` covers only the kickoff.
+# orion-durable-runs touches `updated_at` each time it takes a run up, and a turn ends within 8840 s, so a row it has not touched for
+# 3 hours is dead and must not hold the phrase.
 OPEN_SELF_INQUIRY_SQL = (
     "SELECT r.run_id FROM durable_admission_runs r "
     "WHERE r.request->>'workflow' = 'curiosity.investigate' "
     f"AND r.request->'brief'->>'line' = '{LINE_SELF_INQUIRY}' "
     "AND r.terminal IS NULL "
     "AND r.control IS DISTINCT FROM 'cancelled' "
-    "AND r.created_at > now() - interval '24 hours' LIMIT 1"
+    "AND r.created_at > now() - interval '24 hours' "
+    "AND r.updated_at > now() - interval '3 hours' LIMIT 1"
 )
 # Reasons an operator's forced run overrides: pacing, never "can this work".
 # Arousal's holds are pacing too: an operator asking for a run on purpose has made that call.
@@ -2356,7 +2360,6 @@ class CuriosityInvestigation:
                 if not self.durable_admission_enabled or not (lost := await free_unregistered(pool, exc.focus.focus_id)):
                     raise
                 await self._give_back_lost(lost)
-                logger.warning("curiosity_carried_question_freed lost_run=%s", exc.focus.offered_run_id)
                 carried.focus = await carry_focus(pool, carried.question, run_id=str(carried.run_id))
             if carried.claimed is not None:
                 await carried.claimed(str(carried.run_id))
@@ -2785,13 +2788,13 @@ class CuriosityInvestigation:
         except Exception:  # noqa: BLE001
             logger.warning("curiosity_state_refund_failed", exc_info=True)
 
-    async def _give_back_lost(self, sent_at: list[datetime]) -> None:
+    async def _give_back_lost(self, lost: list[LostRun]) -> None:
         """The daily slot of each carried run that never reached orion-durable-runs: nothing ran for it. On the day it
         was counted, and once, because each lost run is freed once. Its cooldown stamp stays."""
         redis = getattr(self._bus, "redis", None)
-        for at in sent_at if redis is not None else ():
+        for run in lost if redis is not None else ():
             try:
-                key = self._daily_key(at)
+                key = self._daily_key(run.sent_at)
                 if int(await redis.get(key) or 0) > 0:
                     await redis.decr(key)
             except Exception:  # noqa: BLE001
@@ -3115,9 +3118,7 @@ class CuriosityInvestigation:
 
         # A question whose own run never reached durable-runs must not read as asked for good (Orion, PR #5872).
         if not asked_for and self.durable_admission_enabled and (pool := self._pool_provider()) is not None:
-            if lost := await free_unregistered(pool):
-                await self._give_back_lost(lost)
-                logger.warning("curiosity_carried_question_freed by=tick")
+            await self._give_back_lost(await free_unregistered(pool))
 
         # Every line below needs Orion's model host. While it is powered down on purpose a started run would only sit in
         # the GPU queue until its deadline and be recorded as a failed one. An operator's forced run still queues.

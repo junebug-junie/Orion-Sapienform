@@ -25,7 +25,7 @@ from scripts.curiosity_investigation import CarriedRunResult
 from scripts.prime_gate_run_now import JOINED_SQL
 from test_curiosity_carried_question import HOLDS, _carrying_loop, _spent
 from test_curiosity_investigation import _CortexBus
-from test_prime_gate_pg import PG, REPO, SQL, World, plain, w as _world  # noqa: F401 -- the fixture it is built on
+from test_prime_gate_pg import OFFLINE, PG, REPO, SQL, World, plain, w as _world  # noqa: F401 -- the fixture it is built on
 
 pytestmark = [pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)"), pytest.mark.asyncio]
 Q = "What made the cabinet warmer than the closet?"
@@ -306,10 +306,14 @@ async def test_a_run_that_keeps_getting_lost_ends_after_two_days_and_costs_no_da
         await _lost_again(n)
     assert len(n.sent_runs) == 4 and _spent(n.loop)[1] == str(int(before) + 1), "only the last one may still be on its way"
     assert _titles(n) == ["Orion (starting)"], "a try with no receipt is told once"
-    n.now += timedelta(hours=48)
+    for _ in range(2):
+        n.now += timedelta(hours=23)
+        await _lost_again(n)
+    assert len(n.sent_runs) == 6
+    n.now += timedelta(hours=1, minutes=30)   # an hour and a half after that try, and two days after the thought
     await _lost_again(n)
     row = await n.row("act_000001")
-    assert row["state"] == "lost" and "no record of it" in row["reason"] and len(n.sent_runs) == 4
+    assert row["state"] == "lost" and "no record of it" in row["reason"] and len(n.sent_runs) == 6
     assert _titles(n) == ["Orion (starting)", "Orion (did not work)"]
 
 
@@ -353,6 +357,20 @@ async def test_a_wait_told_before_a_lost_run_is_told_again_after_it(n):
     for _ in range(3):
         await _lost_again(n)
     assert _titles(n) == ["Orion (waiting)", "Orion (starting)", "Orion (waiting)"]
+
+
+async def test_a_start_that_was_never_sent_is_not_sent_after_the_wait_that_followed_it(n):
+    n.loop._bus.raise_on_rpc, n.notify.say = True, OFFLINE
+    await n.wants()
+    HOLDS["rest_drive_cooldown"](n.loop)
+    n.notify.got.clear()
+    n.notify.say = "sent"
+    await n.lost_for(11)
+    n.now += timedelta(minutes=11)
+    await n.gate.run_now.attempt("act_000001")
+    n.now += timedelta(hours=2)
+    await n.sweeps()
+    assert _titles(n) == ["Orion (waiting)"]
 
 
 async def test_a_run_lost_and_started_again_at_once_is_told_as_really_starting(n):

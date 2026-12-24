@@ -1490,13 +1490,14 @@ before the check and answers the first hold that is left.
 | "Reflect on yourself" in chat (`CHAT_FORCE_REASONS`, self-inquiry) | cooldown, daily cap, `arousal_engaged` (typing it is a conversation; Juniper, 2026-12-24) | the above, plus window, rest drive, `arousal_strained` |
 | A question carried by its own run (`tick(carry=..., skip=...)`, investigate) | at most cooldown and daily cap; a wider set raises | the above, plus a resting model host, the queue backlog, the energy hold. Strain does not hold this line; its bid does |
 
-**A run that carries its question (2026-12-24, no caller yet).** `tick(carry=CarriedQuestion(...), skip=...)` starts
+**A run that carries its question (2026-12-24).** `tick(carry=CarriedQuestion(...), skip=...)` starts
 one investigate run for one question and answers a `CarriedRunResult`: `started` with the run id, `unconfirmed` with
 the run id (handed over, no receipt), or `held` with the hold. The question's row in `curiosity_focus_request` is
 written as `taken` by that run, so a pending focus is not replaced, shown, taken, or offered to the planner. The run
 stamps the cooldown and the daily count. A hold writes nothing, so the caller can ask again. The same question asked
 again after a run has it is held as `question_already_asked`, with that run's id. After ten minutes, if
-orion-durable-runs never registered that run (`durable_admission_runs`), the kickoff was lost, so the question starts.
+orion-durable-runs never registered that run (`durable_admission_runs`), the kickoff was lost, so the question starts,
+and the lost run's daily slot is given back on the day it was counted. `claimed` is called with the run's id before the run leaves Hub.
 A run that never left Hub gives back its question, its daily slot, the cooldown and any offer it had claimed. If the question cannot be recorded
 (focus switched off, graph or table unreadable), the run is held as `question_not_recorded` and does not start.
 Prime's gate (`docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md`) is the first caller (`scripts/prime_gate_run_now.py`).
@@ -4432,7 +4433,10 @@ database away or orion-notify down, every take-on works as before.
   row of kind `curiosity_now`, answered at once; the run is started beside it through `CuriosityInvestigation.tick(carry=..., skip=...)`, which
   skips the cooldown and the daily cap and nothing else. At most 2 start in one Denver day. Any other hold, or a third one, leaves the row at
   `waiting` with the reason in plain words; the sweep asks again every 5 minutes, and after 48 hours it ends as `did_not_work`. A run with no
-  receipt stays at `starting`, counts, and is started again only when curiosity itself has freed the question. A question that waits in the
+  receipt stays at `starting`, counts, and is started again only when curiosity itself has freed the question. However many runs get lost, 48 hours
+  after the thought it ends as `lost`. After a lost run she gets a new "waiting" or "starting" email, on the same `prime_gate_email` row (its
+  `notification_ids` keep both; the first `sent_at` is replaced). The run's id is on the row before the run leaves Hub, so a run cancelled
+  elsewhere is found and not started again. A question that waits in the
   slot is not touched. The stop button works on it. `GET /api/prime/gate/curiosity` says what would hold one now and what became of the
   last ones. A good end sends nothing: a finished curiosity run is in the next daily letter anyway.
 - **Rolling Hub back** past `prime_gate_run_now.py`: the older sweep reads a finished curiosity run as "no reply" and emails that. End the open rows

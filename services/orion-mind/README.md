@@ -645,9 +645,11 @@ take-ons wait until it is upgraded. If only Hub has to be rolled back, set `PRIM
 
 **A curiosity run now** (`app/prime_run_now_side.py`, rules in `orion/prime/run_now.py`; the same switch). A `curiosity_focus` move with
 `"now": true` goes to Hub's gate and not to the waiting slot, so a question that waits there does not block it. CURIOSITY in the frame says
-how many are left today, what one would wait for, and why none can be asked for when that is so. An older Hub answers 404 and the move is
+how many are left today (not while a question of Prime's is open: the count would show which one was held back), what one would wait for,
+and why none can be asked for when that is so. An older Hub answers 404 and the move is
 not offered. A question held back as a control is not sent. An ask that waits keeps its question open; a question sent the normal way takes
-its place, after Hub has said that no run has started. Saved in `orion:prime:gate:run_now`. Logs: `prime_nomination_now`, `prime_run_now_unstored`.
+its place, after the slot was read as free and Hub has said that no run has started or is being started. One held back as a control leaves
+the waiting one where it is. Saved in `orion:prime:gate:run_now`. Logs: `prime_nomination_now`, `prime_run_now_unstored`.
 
 **One fix from a daily letter** (`PRIME_LETTER_CHORE_ENABLED`, default true; `orion/chores/letter_chore.py`). Every 15 min
 Prime asks Hub (`GET /api/chores/letter/status`) for the latest letter written for one of the last two Denver days, never

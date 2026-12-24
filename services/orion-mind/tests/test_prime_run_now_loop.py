@@ -196,13 +196,27 @@ def test_a_question_is_settled_by_the_run_that_ran_and_not_by_one_that_was_lost(
     rt.llm.answer = {"reading": "x"}
     tick(rt, 60)
     assert rt.state.open_nominations[0].run_id == "105710571057"
-    hub_says(rt, "done", "the run finished", "4ea14ea14ea1")
+    hub_says(rt, "starting", "accepted", "4ea14ea14ea1")
+    asyncio.run(rt._maybe_settle(T0 + timedelta(minutes=100)))
+    assert rt.state.open_nominations[0].run_id == "4ea14ea14ea1"
     nom = finished(rt, "4ea14ea14ea1")
     asyncio.run(rt._maybe_settle(T0 + timedelta(minutes=140)))
     assert rt.state.open_nominations == [] and rt.run_now.asks == []
     said = rt.state.model_dump_json()
     assert "curiosity_run:4ea14ea14ea1" in said and "105710571057" not in said
     assert any(nom.act_id in str(p) and "came to nothing" not in str(p) for p in rt.bus.published)
+
+
+def test_the_run_that_ran_is_named_also_when_hubs_list_can_not_be_read():
+    rt = now_world()
+    tick(rt)
+    hub_says(rt, "starting", "no receipt", "105710571057")
+    rt.llm.answer = {"reading": "x"}
+    tick(rt, 60)
+    rt.info = OSError("timed out")
+    finished(rt, "4ea14ea14ea1")
+    asyncio.run(rt._maybe_settle(T0 + timedelta(minutes=140)))
+    assert "curiosity_run:4ea14ea14ea1" in rt.state.model_dump_json()
 
 
 def test_an_ask_this_side_forgot_is_not_settled_as_gone():

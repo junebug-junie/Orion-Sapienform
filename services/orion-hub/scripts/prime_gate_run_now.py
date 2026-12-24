@@ -52,7 +52,8 @@ SELECT e.gate_id, f.offered_run_id AS run_id, f.offered_at < $1 AS settled
  WHERE e.kind = '{CURIOSITY_NOW}' AND e.state = 'stopped' AND e.run_id IS NULL AND f.offered_run_id IS NOT NULL
 """
 # Written with the question's claim, before the run leaves Hub: a run that is cancelled elsewhere takes its id off the question.
-CLAIMED_SQL = "UPDATE prime_gate_event SET run_id = $2 WHERE gate_id = $1 AND ended_at IS NULL"
+# "waiting" until it is handed over, also when an earlier run was lost.
+CLAIMED_SQL = "UPDATE prime_gate_event SET run_id = $2, state = 'waiting', reason = $3 WHERE gate_id = $1 AND ended_at IS NULL"
 RUN_ID_SQL = "UPDATE prime_gate_event SET run_id = $2 WHERE gate_id = $1 AND run_id IS NULL"
 WAIT_SQL = """
 UPDATE prime_gate_event SET state = 'waiting', reason = $2, run_id = NULL, deadline_at = decided_at + $3::interval
@@ -208,7 +209,7 @@ class RunNow:
 
     async def _claimed(self, gate_id: str, run_id: str) -> None:
         async with self.gate._pool().acquire() as conn:
-            await conn.execute(CLAIMED_SQL, gate_id, run_id)
+            await conn.execute(CLAIMED_SQL, gate_id, run_id, NOT_ASKED_YET)
 
     async def _waits(self, row: Mapping[str, Any], hold: str, now: datetime) -> None:
         from scripts.prime_gate import EMAIL_SQL

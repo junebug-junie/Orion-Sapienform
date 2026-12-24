@@ -975,6 +975,7 @@ exemptions:
   temporal_kind:chore: "one chore moment (offered, refused, taken, review, blocked, done); event-driven, not a period loop"
   temporal_kind:letter_chore: "one moment of a fix picked from a daily letter (offered, refused, taken, review, nothing_to_fix, blocked, unclear, never_ran); event-driven, not a period loop"
   temporal_kind:camera_switch: "Juniper turned a camera off or on with Hub's button; event-driven, not a period loop"
+  temporal_kind:choice_sitting: "one sitting in which Orion chose what to read, test or tell Juniper; it rides each reading, curiosity run and message, not its own period loop"
   temporal_kind:feeling_transition: "shadow Feeling transition event (onset, escalation, valence_up, valence_shift, stagnation, recovered); budgeted event-driven transition on the existing temporal_self.update cadence (TEMPORAL_SELF_TICK_SEC), not its own period loop (Patch 1)"
   ORION_HECATE_PROJECT_SESSIONS_TICK_SEC: "hecate project session watchdog tick (wake/ready/heat/deadline check); active only during bounded 3-hour hecate sessions, not a continuous mind clock (spec 2026-12-16 section 5)"
   temporal_kind:orion_want: "one act on one of Orion's wants (said, changed, dropped with dig want); written when Orion chooses, not on a period (issue #4693)"

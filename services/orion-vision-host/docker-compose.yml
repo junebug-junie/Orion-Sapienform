@@ -87,6 +87,8 @@ services:
       - VISION_CROP_THUMB_DIR=${VISION_CROP_THUMB_DIR:-/mnt/telemetry/orion-vision-host/crop_thumbs}
       - VISION_CROP_THUMB_RETENTION_DAYS=${VISION_CROP_THUMB_RETENTION_DAYS:-0}
       - VISION_CROP_THUMB_MIN_INTERVAL_SEC=${VISION_CROP_THUMB_MIN_INTERVAL_SEC:-10}
+      # One dash on purpose: an empty value means "none" and must stay empty.
+      - VISION_FULL_CROP_STREAMS=${VISION_FULL_CROP_STREAMS-doorbell,walkway}
       - VISION_PICTURE_FILES_DELETE_ENABLED=${VISION_PICTURE_FILES_DELETE_ENABLED:-true}
       - VISION_FACE_FRAMES_DIR=${VISION_FACE_FRAMES_DIR:-/mnt/telemetry/orion-vision-host/face_frames}
       - VISION_FACE_FRAMES_RETENTION_DAYS=${VISION_FACE_FRAMES_RETENTION_DAYS:-0}

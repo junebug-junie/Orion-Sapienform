@@ -769,6 +769,8 @@ class AdmissionRuntime:
         corr = recorded_turn_correlation_id(state)
         if corr:
             detail["turn_correlation_id"] = corr
+        if workflow == ORION_DAY_WORKFLOW:   # the day with no letter is the one whose tries matter most
+            detail["letter_failures"] = list(state.get("letter_failures") or [])
         if urgent is not None:
             detail["urgent"] = urgent
         return detail
@@ -1791,8 +1793,9 @@ class AdmissionRuntime:
             deadline = self._driver_deadline(workflow, state)
             # Open yield: admission.deadline_at is still the pre-session one. The grant extends it.
             # Self-sense publish/finish hold no GPU and finish publishing answers already in hand (#5491).
+            # A step whose results are saved but not its checkpoint is off next and still in tasks (issue #5801).
             if (deadline and self.now() >= deadline
-                    and not (workflow == SELF_SENSE_WORKFLOW and snap.next in (("publish",), ("finish",)))
+                    and not (workflow == SELF_SENSE_WORKFLOW and (snap.next or tuple(t.name for t in snap.tasks)) in (("publish",), ("finish",)))
                     and not await self._open_yield(state)):
                 released = await self.release(state, "deadline")
                 error = self._deadline_error(workflow)

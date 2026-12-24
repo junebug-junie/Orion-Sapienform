@@ -114,14 +114,17 @@ def _look_lines(inputs: ProcessInputs, now: datetime, shown: Shown) -> list[str]
     rows = inputs.looks or []
     for row in rows:
         ref, rid = str(row["start_ref"]), mine.get(row["work_id"])
-        start, whose = _words_of(ref, inputs), f", the look you asked for (request_id {rid})" if rid else ""
+        # by_direction: an answer to a thread named something to look at first, and this is the look that came of it.
+        steered = bool(row.get("by_direction"))
+        start, whose = _words_of(ref, inputs), (f", the look you asked for (request_id {rid})" if rid else
+                                                ", opened because an answer said to look somewhere first" if steered else "")
         if row["state"] == "running":
-            under.append((bool(rid), f"  {row['domain']} explorer: from {start}, step {row['steps'] + 1} of {row['steps_max'] or '?'}{whose}", ref, rid))
+            under.append((bool(rid) or steered, f"  {row['domain']} explorer: from {start}, step {row['steps'] + 1} of {row['steps_max'] or '?'}{whose}", ref, rid))
         elif row["state"] in ("requested", "admitted"):
-            next_.append((bool(rid), f"  {row['domain']} explorer: {start}{whose}", ref, rid))
+            next_.append((bool(rid) or steered, f"  {row['domain']} explorer: {start}{whose}", ref, rid))
         elif row["state"] != "refused":
             how = _found(row) if row["state"] == "done" else f"{row['state']}: {_cut(row['reason'], 90)}"
-            ended.append((bool(row.get("found")) or bool(rid), f"  {row['domain']} explorer: from {start}. {how}{whose}", ref, rid))
+            ended.append((bool(row.get("found")) or bool(rid) or steered, f"  {row['domain']} explorer: from {start}. {how}{whose}", ref, rid))
     # A look orion-explorer has not taken yet has no row there.
     for k in asked:
         start = _words_of(k.start_ref, inputs)

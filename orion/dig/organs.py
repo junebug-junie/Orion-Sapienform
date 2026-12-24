@@ -57,7 +57,8 @@ HISTORY_DAYS = 14
 QUOTE_CHARS = 160
 # The weekly integration measure stays out of the letter and the day dream while an attention winner test is open: both can
 # reach Prime. Take it off with the other surfaces in tests/test_integration_measure_shadow.py, in one change.
-EXCLUDED_KINDS = frozenset({"integration_measure"})
+# choice_sitting (issue #5348): the same reason, with the surfaces in tests/test_choice_sitting_hold.py.
+EXCLUDED_KINDS = frozenset({"integration_measure", "choice_sitting"})
 NOTIFY_TITLES = 3
 # The Prime thought trace (integration Part B, patch 5): each thought's outcome_note starts
 # "woke: need:<name> <ref>". Until patch 5 ships, notes start "woke: quiet: ..." (the 6-hour floor) or

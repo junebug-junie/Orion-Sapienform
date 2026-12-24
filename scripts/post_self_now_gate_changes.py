@@ -42,7 +42,9 @@ def gh(args: list[str], stdin: Optional[str] = None) -> str:
     # Outside a coding session the gh shim acts as Juniper's own login. Then the comment would carry her name, and
     # GitHub tells nobody about their own comment. With this set it is the bot, and it refuses to write without a token.
     env = {**os.environ, "CLAUDECODE": "1"}
-    done = subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True, timeout=60, env=env)
+    # The bot finds its repo from the git remote of the working directory, and cron starts in the home directory
+    # (2026-12-24 15:53Z: "no GitHub origin remote here", nothing posted).
+    done = subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True, timeout=60, env=env, cwd=CHECK.parent)
     if done.returncode != 0:
         raise RuntimeError(f"gh {' '.join(args[:2])}: {done.stderr.strip()[-300:]}")
     return done.stdout
@@ -89,7 +91,9 @@ def comment_text(trial: dict[str, Any], said: Optional[set[str]], today: str) ->
     before = said or set()
     now = kinds_of(trial, before)
     if trial["met"]:
-        head = "the 14-day `self.now` trial has met its counts. The verdict can be written here."
+        head = ("the 14-day `self.now` trial has met its counts. The verdict can be written here. "
+                "Then take `choice_sitting` off `curiosity` in `HELD_FROM_READERS` (`orion/temporal_self/now.py`), or "
+                "curiosity keeps seeing only what it saw during the trial.")
     elif trial["problems"]:
         head = "the 14-day `self.now` trial has a problem."
     elif said is None:

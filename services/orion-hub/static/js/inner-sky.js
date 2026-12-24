@@ -13,6 +13,7 @@ const core = window.OrionInnerSkyCore;
 const isCompact = () => document.body.classList.contains('embed');
 const REDUCED = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const WINDOW_SEC = 12 * 3600, LIVE_SEC = 3600, GRAPH_STALE_SEC = 300;
+let graphStaleAt = -Infinity; // when a poll last found the bus graph stopped; its restart leaves old last-seen times behind
 const EVENTS_POLL_MS = 5000, STATE_POLL_MS = 5000;
 // Per poll, at most this many hops per link and messages per service are drawn (the rest are counted, not drawn).
 const MAX_HOPS_DRAWN = 40, MAX_MSGS_DRAWN = 30;
@@ -281,12 +282,13 @@ async function pollState() {
     const d = await res.json(); const prevNow = stateNow; stateNow = d.now;
     if (d.body) {
       const stale = core.graphStaleSince(d.body.services, d.now, GRAPH_STALE_SEC);
+      if (stale !== null) graphStaleAt = d.now;
       for (const s of d.body.services) {
         if (!services.has(s.id)) { if (services.size >= MAX_SVC) continue; services.set(s.id, { id: s.id, pos: shellPos(s.id), phase: Math.random() * 6.28, rate: null, glow: 0, pending: 0, emit: 0, acc: 0 }); }
         const sv = services.get(s.id), wasLive = sv.n != null && core.isLive(sv, prevNow, LIVE_SEC); // as of the last poll
         Object.assign(sv, { n: s.n, last: s.last });
         const liveNow = core.isLive(sv, d.now, LIVE_SEC);
-        if (wasLive && !liveNow && stale === null) sv.lost = 1; // it just went silent: fade out through red
+        if (wasLive && !liveNow && d.now - graphStaleAt > 600) sv.lost = 1; // it just went silent: fade out through red
         else if (liveNow) sv.lost = 0;       // it spoke again: no red left over
       }
       const sr = core.countRates(serviceRatesPrev, d.body.services, (s) => s.id, d.now); serviceRatesPrev = sr.next;

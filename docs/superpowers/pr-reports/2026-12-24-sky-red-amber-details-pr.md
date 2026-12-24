@@ -23,6 +23,9 @@ The Inner Sky is a live picture where every light is one stored row. Its design 
 - Clicking a red or amber light opens a card that starts with what went wrong.
 - Clicking a part of Orion lists its newest red and amber experiences of the last 12 hours, each with its reason. Before, that card always said "normal".
 - Clicking a slow link says how slow it is. Clicking a service that just went silent says for how long.
+- A part's card says its counts are records, not separate failures, and names the most common cause of its metacognition records.
+- A part whose verdicts use a word nobody has sorted reads "unknown", not calm.
+- A service that has been silent for over an hour reads "unknown". When the bus graph itself has stopped recording, no service is called silent.
 - Hovering over a part shows its last problem.
 - Orion sees the same reasons through `dig sky`.
 
@@ -38,11 +41,12 @@ The Inner Sky is a live picture where every light is one stored row. Its design 
 - A part's card reports its recent trouble, and always includes its newest red one.
 - A bare number, or the reason a refused question was asked, is no longer shown as the reason for trouble.
 - A slow link is drawn amber, to match its card.
+- A key named `arm` is hidden in every table's rows, listed or not, so a future experiment stays blind.
 - A card that could not read a row says so, and does not claim that nothing was stored.
 
 ## Outcome moved
 
-Red and amber cards that open with a reason. Before: 51 of 173 on the live Hub's login. After: 51 of 51 live rows checked, read as `orion_readonly`. The same count as `orion_hub` is UNVERIFIED until the grants land.
+Red and amber cards that open with a reason. Before: 51 of 173 on the live Hub's login. After: 234 of 234 of the last 12 hours, read as `orion_readonly` at 23:30 UTC on 2026-12-24. The same count as `orion_hub` is UNVERIFIED until the grants land.
 
 ## Current architecture
 
@@ -56,10 +60,12 @@ The shared resolver, the Hub's Inner Sky routes and page, the table registry, an
 
 - `orion/sky_trail/hops.py`: picks the right words as the reason for each kind of row
 - `orion/sky_trail/resolve.py`: the trouble list for a part, and the reasons for links and services
+- `orion/sky_trail/verdicts.py`: sorts the want, feeling, bet, chore and camera words
+- `orion/sky_trail/blind.py`: hides an `arm` key in any table, at any depth
 - `orion/sky_trail/tests/`: a test for each case, and one that fails if the Hub's login lacks a source table
 - `config/integration/postgres_table_writers.yaml`, `scripts/sql/2026-12-11_create_role_orion_hub.sql`: the 13 read grants
 - `services/orion-hub/scripts/inner_sky_routes.py`, `static/inner-sky.html`, `static/js/inner-sky.js`, `static/js/inner-sky-core.js`: hover text, amber links, and why a light was drawn that way
-- `services/orion-hub/evals/run_sky_dossier_eval.py`: fails when the Hub's login cannot read a reason
+- `services/orion-hub/evals/run_sky_dossier_eval.py`: fails when the Hub's login cannot read a reason, and prints how many red and amber cards open with one, per login
 - `services/orion-hub/tests/`, `static/js/inner-sky-core.test.js`, `README.md`: tests and docs for the above
 
 ## Schema / bus / API changes
@@ -76,18 +82,19 @@ None.
 
 ## Tests run
 
-After merging `main` on 2026-12-24:
+After merging `main` and answering Orion's first review on 2026-12-24:
 
 ```text
-orion/sky_trail/tests, test_inner_sky_page.py, test_d1_swing4_role_sql.py and the related registry tests: 179 passed
+orion/sky_trail/tests, test_inner_sky_page.py, test_d1_swing4_role_sql.py and the related registry and grant tests: 201 passed
 services/orion-hub/tests/test_inner_sky_routes.py: 44 passed
-node --test inner-sky-core.test.js: 19 passed
+node --test inner-sky-core.test.js: 20 passed
+The changed Python files parse on the Hub's own Python 3.10.12.
 ```
 
 ## Evals run
 
 ```text
-Before the merge with main, live rows read as orion_readonly: 51 of 51 red and amber cards had a reason.
+Live rows of the last 12 h, read as orion_readonly: 234 of 234 red and amber cards had a reason.
 run_sky_dossier_eval.py as orion_hub: not run. It needs the grants, which arrive after the merge.
 ```
 
@@ -116,6 +123,19 @@ Firefox and Safari: not run.
   - Fix: it is found by `attempt_id`.
   - Evidence: `test_a_deferred_painting_finds_its_row_by_attempt_id`
 
+- Finding (Orion): a part whose only trouble used an unsorted word read as calm.
+  - Fix: it reads "unknown" and names the words. 16 known words are sorted.
+  - Evidence: `test_an_organ_with_an_unsorted_verdict_is_not_called_calm`
+- Finding (Orion): a stopped graph recorder could make a healthy service read "just went silent".
+  - Fix: the card and the page both hold back the red when no service has a fresh time.
+  - Evidence: `test_a_stopped_graph_recorder_never_calls_a_service_silent`
+- Finding (Orion): "8 went wrong" read as eight failures when one cause can write many records.
+  - Fix: the card says they are records and names the most common cause.
+  - Evidence: `test_an_organs_count_says_records_and_names_the_shared_cause`
+- Finding (Orion): a future `arm` key in one of the new tables would have been shown.
+  - Fix: it is hidden in any table, at any depth.
+  - Evidence: `test_an_arm_key_is_hidden_in_any_table_at_any_depth`
+
 ## Restart required
 
 After the merge, and only with Juniper's yes to the deploy: the pull on athena applies the grants (`scripts/apply_service_grants.py`) and rebuilds `orion-hub`. Then, with the Hub's login:
@@ -128,4 +148,10 @@ PYTHONPATH=. python services/orion-hub/evals/run_sky_dossier_eval.py
 
 - Severity: low
 - Concern: the Hub can read 13 more tables.
-- Mitigation: the grants are SELECT only, and the filter that hides experiment arms still covers every card.
+- Mitigation: the grants are SELECT only, and the filter that hides experiment arms covers every card.
+- Severity: low
+- Concern: one message the bus graph failed to store looks the same as silence, and so does the first minute or two after its recorder restarts.
+- Mitigation: the card says so. The page waits 10 minutes after a stopped recorder before it draws any service red.
+- Severity: low
+- Concern: no deploy runs the eval by itself.
+- Mitigation: the agent who deploys this runs it as `orion_hub` and posts the numbers on the pull request.

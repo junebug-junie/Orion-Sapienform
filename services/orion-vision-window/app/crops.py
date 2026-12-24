@@ -51,6 +51,11 @@ def build_crop_observation(art: VisionArtifactPayload) -> Optional[VisionCropObs
             embedding_model_id=o.embedding_model_id,
             osnet_embedding=o.osnet_embedding,
             osnet_model_id=o.osnet_model_id,
+            adaface_embedding=o.adaface_embedding,
+            adaface_model_id=o.adaface_model_id,
+            adaface_norm=o.adaface_norm,
+            adaface_face_px=o.adaface_face_px,
+            adaface_face_prob=o.adaface_face_prob,
         )
         for o in objects
         if _is_tracked(o)

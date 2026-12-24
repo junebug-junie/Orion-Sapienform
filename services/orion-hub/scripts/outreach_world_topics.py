@@ -43,7 +43,8 @@ Not used, on purpose (checked live 2026-11-15):
 * the promise ledger (``harness_turn_trace...promises_made``): Orion Prime already carries each promise
   back into its thread (``orion/prime/intention_sources/turn_promise.py``), and two doors for one
   promise would double it;
-* temporal-self "open loop" concern arcs: their ``subject_label`` is empty (no words to show).
+* temporal-self "open loop" concern arcs: the ones with words are topics from Juniper's own chats, so the threads above
+  already cover them.
 
 Machinery filter. Juniper does not want plumbing. A thread whose question or her message has the shape
 of machinery -- a code span (backtick), a URL, a file path, an issue/PR number (``#123``), an

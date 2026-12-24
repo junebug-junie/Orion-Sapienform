@@ -59,6 +59,14 @@ vector, never the SigLIP vector, the face or the detection. Every embedded
 crop also carries ``embedding_model_id``: the body model that ACTUALLY made
 its vector (SigLIP v1 today, because SigLIP2 does not load), not the one the
 profile asks for.
+
+**AdaFace shadow vector (2026-12-23).** When ``adaface_fn`` is given (the
+``VISION_ADAFACE_ENABLED`` switch, app/adaface_shadow.py) and the request sets
+``want_crop_faces``, the same crops ``face_fn`` sees also get
+``adaface_embedding`` (512-d, unit), ``adaface_model_id``, ``adaface_norm``,
+``adaface_face_px`` and ``adaface_face_prob``. It finds its own face, down to 20 px,
+so it can exist where the facenet vector does not. No picture is saved for such a
+face. Shadow only: nothing live reads it, and a failure costs only it.
 """
 
 from __future__ import annotations
@@ -94,6 +102,13 @@ FaceHit = Tuple[Sequence[float], float, Image.Image]
 FaceFn = Callable[[List[Image.Image]], List[Optional[FaceHit]]]
 DEFAULT_CROP_FACE_LABELS = ("person",)
 OSNET_LABELS = frozenset({"person"})
+ADAFACE_FAILED = "failed:"   # prefix of adaface_model_id on a crop whose AdaFace pass raised
+ADAFACE_KEYS = ("adaface_embedding", "adaface_model_id", "adaface_norm", "adaface_face_px", "adaface_face_prob")
+# The vectors ride the bus inline. They are never written to the detection JSON on disk.
+VECTOR_KEYS = ("embedding", "face_embedding", "osnet_embedding", "adaface_embedding")
+# Everything this module sets from a crop's pixels, dropped together when the crop pass fails.
+CROP_KEYS = ("embedding", "embedding_ref", "thumb_ref", "face_embedding", "face_score", "face_thumb_ref",
+             "embedding_model_id", "osnet_embedding", "osnet_model_id") + ADAFACE_KEYS
 OSNET_DIM = 512  # app/osnet_shadow.FEATURE_DIM; a vector of any other length is not OSNet
 # A crop in, "thumb:<sha256>" (or None) out.
 ThumbFn = Callable[[Image.Image], Optional[str]]
@@ -317,6 +332,8 @@ def attach_crop_embeddings(
     body_model_id: Optional[Any] = None,
     osnet_fn: Optional[EmbedFn] = None,
     osnet_model_id: Optional[str] = None,
+    adaface_fn: Optional[Callable[[List[Image.Image]], List[Optional[Any]]]] = None,
+    adaface_model_id: Optional[str] = None,
 ) -> Dict[str, int]:
     """Mutates ``objects`` in place: sets ``zone`` on every tracked-label box and
     ``embedding``/``embedding_ref`` (and ``thumb_ref``, when ``thumb_fn`` is
@@ -326,7 +343,7 @@ def attach_crop_embeddings(
     live check can see how many boxes were tracked, embedded, and withheld.
     """
     stats = {"tracked": 0, "embedded": 0, "withheld_no_embed_zone": 0, "withheld_other": 0, "thumbs": 0,
-             "faces": 0, "face_thumbs": 0, "osnet": 0}
+             "faces": 0, "face_thumbs": 0, "osnet": 0, "adaface": 0}
     labels = resolve_labels(request, params)
     stream_id = str(request.get("stream_id") or "").strip()
     width, height = image.width, image.height
@@ -428,7 +445,49 @@ def attach_crop_embeddings(
         _attach_faces(objects, to_embed, crops, request=request, params=params, face_fn=face_fn,
                       thumb_fn=thumb_fn if thumb_allowed else None, thumb_limiter=face_thumb_limiter,
                       stream_id=stream_id, stats=stats)
+    if adaface_fn is not None and request.get("want_crop_faces") is True:
+        _attach_adaface(objects, to_embed, crops, labels=resolve_face_labels(request, params),
+                        adaface_fn=adaface_fn, model_id=adaface_model_id, stats=stats)
     return stats
+
+
+def _attach_adaface(
+    objects: List[Dict[str, Any]],
+    embedded: List[int],
+    crops: List[Image.Image],
+    *,
+    labels: set[str],
+    adaface_fn: Callable[[List[Image.Image]], List[Optional[Any]]],
+    model_id: Optional[str],
+    stats: Dict[str, int],
+) -> None:
+    """Shadow AdaFace vector (app/adaface_shadow.AdafaceHit) on embedded crops of a face label.
+    ``adaface_model_id`` is set on every crop the model looked at, face or not, so "no face" and "the model was off"
+    are different rows. A failure costs the vectors of this frame and nothing else. Its crops carry "failed:<model id>"."""
+    rows = [row for row, i in enumerate(embedded) if _norm_label(objects[i].get("label")) in labels]
+    for i in embedded:
+        objects[i].update(dict.fromkeys(ADAFACE_KEYS))
+    if not rows:
+        return
+    try:
+        hits = adaface_fn([crops[row] for row in rows])
+        if len(hits) != len(rows):
+            raise ValueError(f"adaface returned {len(hits)} results for {len(rows)} crops")
+    except Exception as exc:
+        logger.warning(f"[CROP] AdaFace shadow vector failed, other vectors kept: {exc}")
+        stats["adaface_error"] = 1
+        for row in rows:                 # tried and failed: not "no face", and not "the model was off"
+            objects[embedded[row]]["adaface_model_id"] = f"{ADAFACE_FAILED}{model_id}"
+        return
+    for row, hit in zip(rows, hits):
+        objects[embedded[row]]["adaface_model_id"] = model_id
+        if hit is None:
+            continue
+        objects[embedded[row]].update(
+            adaface_embedding=[float(x) for x in hit.vector],
+            adaface_norm=round(float(hit.norm), 4), adaface_face_px=round(float(hit.face_px), 1),
+            adaface_face_prob=round(float(hit.face_prob), 4))
+        stats["adaface"] += 1
 
 
 def _attach_osnet(

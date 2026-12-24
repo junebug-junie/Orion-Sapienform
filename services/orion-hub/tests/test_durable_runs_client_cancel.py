@@ -61,7 +61,7 @@ def test_body_map_preview_gets_the_pr_route(monkeypatch):
 
 
 def test_body_map_preview_waits_longer_than_the_shared_client(monkeypatch):
-    """Issue #4832: the preview measured 52s. The shared client still waits 15s. This call waits 90s."""
+    """Issue #4832: a cold preview takes about 115s, and 90s gave up on it. The shared client still waits 15s."""
     seen = {}
 
     def fake(*args, **kwargs):
@@ -73,7 +73,7 @@ def test_body_map_preview_waits_longer_than_the_shared_client(monkeypatch):
     client = odo.DurableRunsClient("http://durable")
     asyncio.run(client.body_map_preview(12))
     assert client.timeout_sec == 15.0
-    assert seen["timeout"] == odo.BODY_MAP_PREVIEW_TIMEOUT_SEC == 90.0
+    assert seen["timeout"] == odo.BODY_MAP_PREVIEW_TIMEOUT_SEC == 240.0
 
 
 def test_body_map_preview_http_error_is_unavailable(monkeypatch):

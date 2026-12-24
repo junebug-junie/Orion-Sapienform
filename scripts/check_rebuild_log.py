@@ -21,6 +21,11 @@ MIGRATION_APPLY, SERVICE_GRANTS) never fail the run by design, so one log line e
 running is reported; only the deliberate skips in EXPECTED_SKIPS do not count. The report stops by itself once the
 step logs anything else.
 
+It also reports a pull that rebuilt nothing it should have (issue #5256), until a later run in this log rebuilds those
+services. At session start only, it reports a post-pull migration that did not land, after one occurrence, until the live check reads it as applied (issue #5630).
+Where a log or the database cannot be read, session start says that instead of staying silent. A missing migration log is not
+said: a host that never applied one has none.
+
   --mark           append a DIED line for each one, so it is reported once
                    (the rebuild script runs this at the start of every run)
   --session-start  print a Claude Code SessionStart JSON payload, or nothing
@@ -31,6 +36,7 @@ import argparse
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
@@ -45,8 +51,22 @@ CLOSED = re.compile(r"^DIED run=(?P<run>\S+)")
 STEP = re.compile(r"^(?P<step>READONLY_VIEW|CENSUS_VIEW|SANDBOX_SYNC|CONSULT_EXPORT|BLIND_GATE|GH_SHIM|PERMISSION_HOOK|MIGRATION_APPLY|SERVICE_GRANTS) (?:retry )?(?P<verdict>\S+)"
                   r"(?: reason=(?P<reason>\S+))?")
 STUCK_RUNS = 2
+REFUSED_DIRTY = re.compile(r"^REFUSED reason=dirty_main services=(?P<services>.*?) ?migrations=(?P<migrations>\d+) files=(?P<files>.*) "
+                           r"finish=(?P<finish>.*)$")
+DONE = re.compile(r"^DONE rebuilt=(?P<rebuilt>\d+) failed=(?P<failed>.*)$")
+END_UP = re.compile(r"^END rc=0 seconds=\S+ (?P<svc>\S+) (?:.* )?up\b")   # a GPU-pool stack's `build` starts nothing
+END_REASON = re.compile(r"^END rc=[1-9]\d* .*? reason=(?P<reason>.*)$")
+# The applier read the live database and gave each file a verdict. exit_2 = it could not (no database, main not in sync).
+MIGRATIONS_JUDGED = ("MIGRATION_APPLY ok", "MIGRATION_APPLY deferred", "MIGRATION_APPLY failed reason=exit_1")
+REPO_ROOT = Path(__file__).resolve().parents[1]
+# ~/.orion/applied_migrations.log (scripts/apply_post_pull_migrations.py): "<ts> <KIND> <path> head=.. host=.. <why>".
+MIGRATION = re.compile(r"^(?P<ts>\S+) (?P<kind>[A-Z][A-Z-]+) (?P<path>\S+\.sql) head=\S+ host=\S+ ?(?P<why>.*)$")
+LIVE_CHECK_TIMEOUT_S = 6   # the hook in .claude/settings.json gives this script 10 s
 BOARD_UP = re.compile(r"docker compose (?:\S+ )*?up\b")
 YES_WINDOW_S = 6 * 3600   # a yes to one git pull covers every service that pull deploys, over a long run
+# File statuses from orion/sql_migration_drift.py: these end a report, those keep it until they change. Every other word ages out.
+MIGRATION_LANDED = ("APPLIED", "SUPERSEDED", "SKIPPED")
+MIGRATION_BROKEN = ("MISSING", "INVALID")
 STUCK_VERDICTS = ("failed", "skipped")
 # Skips that are the intended state, not a step gone quiet: an operator's kill switch (reason=disabled), a host with
 # no sql-db (circe), a sandbox retry that is already queued. no_sql_db_container is the pre-round-2 wording of the circe
@@ -210,6 +230,114 @@ def stuck_steps(lines, *, runs: int = STUCK_RUNS, now: float | None = None, max_
     return out
 
 
+def undeployed_pull(lines, *, now: float, max_age_hours: float = 72.0) -> list[str]:
+    """One text when a run rebuilt none of the services it had to, less every service a later run did rebuild."""
+    recreate: dict[str, list[str]] = {}   # pid -> its RUN line's force-recreate services
+    reasons: dict[str, list[str]] = {}
+    came_up: dict[str, list[str]] = {}    # pid -> waiting services an `up` of that run brought up
+    waiting: list[str] = []
+    migrations = 0   # waiting since a stopped run, until a later run gets as far as judging them
+    ts = head = why = finish = ""
+    for raw in lines:
+        m = LINE.match(raw.rstrip("\n"))
+        if not m:
+            continue
+        pid, rest = m["pid"], m["rest"]
+        if run := RUN.match(rest):
+            recreate[pid], reasons[pid], came_up[pid] = run["recreate"].split(), [], []
+        elif end := END_REASON.match(rest):
+            reasons.setdefault(pid, []).append(end["reason"])
+        elif (up := END_UP.match(rest)) and up["svc"] in waiting:
+            waiting.remove(up["svc"])
+            came_up.setdefault(pid, []).append(up["svc"])
+        elif refused := REFUSED_DIRTY.match(rest):
+            waiting = list(dict.fromkeys(waiting + refused["services"].split()))
+            migrations = max(migrations, int(refused["migrations"]))
+            ts, head, why = m["ts"], m["head"], f"the checkout was not clean: {refused['files']}"
+            finish = refused["finish"]
+        elif done := DONE.match(rest):
+            failed = done["failed"].split()
+            # A later step of the same stack failed after its first `up`: it still waits.
+            waiting += [s for s in came_up.pop(pid, []) if s in failed and s not in waiting]
+            if done["rebuilt"] == "0" and failed:
+                waiting = list(dict.fromkeys(waiting + failed))
+                ts, head = m["ts"], m["head"]
+                why = "; ".join(dict.fromkeys(reasons.get(pid, []))) or "the log has no reason; see the END lines"
+                again = [s for s in recreate.get(pid, []) if s in failed]
+                finish = f"scripts/rebuild_services_from_git_diff.sh --services '{' '.join(failed)}'" + (
+                    f" --recreate '{' '.join(again)}'" if again else "")
+        elif rest.startswith(MIGRATIONS_JUDGED):
+            migrations = 0
+    if not (waiting or migrations) or _age_hours(ts, now) > max_age_hours:
+        return []
+    what = f"No later run in the log rebuilt: {' '.join(waiting) or 'nothing'}"
+    what += f"; {migrations} migration(s) not tried" if migrations else ""
+    return [f"A post-pull run rebuilt 0 services ({ts}, head {head}): {why[:300]}. {what}. The live containers may still "
+            f"run the old build. Tell Juniper. After the cause is fixed, and with her yes to the deploy, from the primary "
+            f"main checkout: {finish}"]
+
+
+def unapplied_migrations(log_lines, live_status, *, now: float, max_age_hours: float = 72.0) -> list[str]:
+    """One text per migration whose newest line in the apply log is not APPLIED (refused, failed, held, or cut off while it
+    waited for a backup), unless the live check reads it as applied. ``live_status()`` -> {file name: status}, or None when the database cannot be asked; it is called only
+    when there is such a line. A file the live check cannot judge is reported for max_age_hours, not for good;
+    so is one that a person decides on (NEEDS-HUMAN: a DESTRUCTIVE file may stay unapplied on purpose).
+    When the live check itself cannot run, one text names the older files for as long as that lasts."""
+    newest = {}
+    for raw in log_lines:
+        if m := MIGRATION.match(raw.rstrip("\n")):
+            newest[m["path"]] = m
+    open_ones = [m for m in newest.values() if m["kind"] != "APPLIED"]
+    if not open_ones:
+        return []
+    live = live_status()
+    out, unjudged = [], []
+    for m in open_ones:
+        status = "UNKNOWN (the live check gave no answer)" if live is None else \
+            live.get(Path(m["path"]).name, "UNKNOWN (this checkout has no such file)")
+        if status in MIGRATION_LANDED:
+            continue
+        lasting = status in MIGRATION_BROKEN and m["kind"] != "NEEDS-HUMAN"
+        if not lasting and now - _when(m["ts"]) > max_age_hours * 3600:
+            if live is None and m["kind"] != "NEEDS-HUMAN":
+                unjudged.append(Path(m["path"]).name)
+            continue
+        out.append(f"Post-pull migration {m['path']} did not land ({m['kind']}) on {m['ts']}: {m['why'][:300] or 'no reason logged'}. "
+                   f"The live check reads it as {status}. Tell Juniper; applying it by hand is a production write and "
+                   f"needs her yes. See it: python3 scripts/check_sql_migrations_applied.py --file {Path(m['path']).name}")
+    if unjudged:
+        more = f" and {len(unjudged) - 5} more" if len(unjudged) > 5 else ""
+        out.append(f"The live migration check gave no answer here (no database, or it took over {LIVE_CHECK_TIMEOUT_S} s), so "
+                   f"{len(unjudged)} older migration(s) whose last log line is not APPLIED cannot be judged: "
+                   f"{', '.join(unjudged[:5])}{more}. They may have landed since. Ask where the database answers: "
+                   f"python3 scripts/check_sql_migrations_applied.py --since-days 0")
+    return out
+
+
+def parse_live_check(text: str) -> dict[str, str]:
+    """{file name: status} from ``check_sql_migrations_applied.py --json``. tests/test_sql_migration_drift_gate.py feeds it
+    that script's real output, so a renamed key or status fails there and not at a session start."""
+    return {row["name"]: row["status"] for row in json.loads(text)}
+
+
+def live_migration_status(repo: Path = REPO_ROOT) -> dict[str, str] | None:
+    """{file name: status} from scripts/check_sql_migrations_applied.py (read-only), or None when it cannot say."""
+    python = "python3"   # the repo venv has psycopg2; a linked worktree reaches the primary checkout's
+    try:
+        common = subprocess.run(["git", "-C", str(repo), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+                                capture_output=True, text=True, timeout=2).stdout.strip()
+        for root in (repo, Path(common).parent if common else repo):
+            if (root / ".venv" / "bin" / "python").exists():
+                python = str(root / ".venv" / "bin" / "python")
+                break
+        proc = subprocess.run([python, str(repo / "scripts" / "check_sql_migrations_applied.py"), "--since-days", "0", "--json"],
+                              cwd=repo, capture_output=True, text=True, timeout=LIVE_CHECK_TIMEOUT_S)
+        # 1 = something is missing, which is an answer. 2 = it could not read the database.
+        return parse_live_check(proc.stdout) if proc.returncode in (0, 1) else None
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+        return None
+
+
 def unasked_deploys(board_lines, permission_lines, *, now: float, max_age_hours: float = 72.0) -> list[str]:
     """One text per Claude session that deployed with no yes from Juniper in the permission log.
     The wrapper writes a board line with the session id for every "up", without the permission hook, so this
@@ -275,6 +403,8 @@ def main(argv=None) -> int:
                         or str(Path.home() / ".orion" / "agent-board.jsonl"))
     parser.add_argument("--permission-log", default=os.environ.get("ORION_DEPLOY_PERMISSION_LOG")
                         or str(Path.home() / ".orion" / "deploy_permission.jsonl"))
+    parser.add_argument("--migration-log", default=os.environ.get("ORION_APPLIED_MIGRATIONS_LOG")
+                        or str(Path.home() / ".orion" / "applied_migrations.log"))
     parser.add_argument("--max-age-hours", type=float, default=72.0)
     parser.add_argument("--mark", action="store_true")
     parser.add_argument("--session-start", action="store_true")
@@ -283,6 +413,17 @@ def main(argv=None) -> int:
     now = time.time()
     died = died_runs(lines, now=now, max_age_hours=args.max_age_hours)
     texts = [report(r) for r in died] + stuck_steps(lines, now=now, max_age_hours=args.max_age_hours)
+    if not args.mark:   # a new run is starting: it plans what the last one left
+        texts += undeployed_pull(lines, now=now, max_age_hours=args.max_age_hours)
+    if args.session_start:
+        if not os.access(args.log, os.R_OK):   # silence here would read as "every deploy landed" (Orion, PR #5762)
+            texts.append(f"No readable deploy log at {args.log}, so this session start cannot say whether the last deploys "
+                         f"or their migrations landed. That is not an all-clear. The log is in ~/.orion on the host that deploys.")
+        elif os.path.exists(args.migration_log) and not os.access(args.migration_log, os.R_OK):
+            texts.append(f"The migration log {args.migration_log} is not readable, so this session start cannot say whether a "
+                         f"post-pull migration failed to land. That is not an all-clear.")
+        texts += unapplied_migrations(_lines(args.migration_log), live_migration_status, now=now,
+                                      max_age_hours=args.max_age_hours)
     texts += unasked_deploys(_lines(args.board), _lines(args.permission_log), now=now, max_age_hours=args.max_age_hours)
     if not texts:
         return 0

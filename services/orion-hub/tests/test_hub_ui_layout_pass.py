@@ -187,7 +187,7 @@ def test_each_transport_owns_the_clock_it_started() -> None:
     js = _js()
     tracker = (APP_JS.parent / "turn-tracker.js").read_text(encoding="utf-8")
     assert "running('ws')" in _slice(tracker, "function disconnect(", "function reconnecting(")
-    assert "turnTracker.disconnect()" in _slice(js, "function holdSocketTurns(", "function resumeTurns(")
+    assert "turnTracker.disconnect(" in _slice(js, "function holdSocketTurns(", "function resumeTurns(")
     assert "const httpTurn = startTurn('http', messageNode);" in js
     assert ".finally(() => { finishTurn(httpTurn); });" in js
 

@@ -22,7 +22,7 @@ from orion.sky_trail.hops import (GENERIC_HOP, HOPS, HopResult, clip_value, corr
 from orion.sky_trail.refs import SkyRef, check_shape, parse_sky_ref
 from orion.sky_trail.relations import rel
 from orion.sky_trail.retention import retention_gap
-from orion.sky_trail.verdicts import rule_of, severity_of
+from orion.sky_trail.verdicts import rule_of, severity_of, verdict_is_classified
 
 ZONE = ZoneInfo("America/Denver")
 MAX_PAYLOAD_FACTS = 12
@@ -40,6 +40,11 @@ READ_FAILED = ("no read grant", "a hop read failed", "source row")  # gaps that 
 # The page draws a service red for about 20 s when it passes one hour of silence, then dim (inner-sky.js, LIVE_SEC).
 SILENT_AFTER_SEC = 3600
 JUST_SILENT_SEC = 120
+# The bus always talks, so when no service at all has a newer time than this, the graph's recorder stopped, not the services.
+GRAPH_STALE_SEC = 300
+# The recorder's average keeps 80% of itself at each hop (MIRROR_GRAPH_EWMA_ALPHA 0.2), so under this many hops the
+# first ones still weigh on a link's "usual" time and it is a rough guess.
+LINK_FEW_HOPS = 15
 
 GraphRead = Callable[[], Mapping[str, Any]]
 
@@ -292,13 +297,31 @@ def _resolve_corr(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
 
 # --- organ -----------------------------------------------------------------------------------------------------
 
+def _same_cause(found: list[Mapping[str, Any]], ctx: _Ctx, gaps: list[str]) -> str:
+    """One cause can write many records, so the count never reads as that many separate failures."""
+    if len(found) < 2:
+        return ""
+    out = " These are records, not separate failures."
+    corrs = {e.get("correlation_id") for e in found if e.get("correlation_id")}
+    if corrs and len(corrs) < len(found) and all(e.get("correlation_id") for e in found):
+        out += f" They come from {len(corrs)} piece{'s' if len(corrs) > 1 else ''} of work."
+    ids = [str(e.get("source_ref")) for e in found if e.get("source_table") == "orion_metacog"]
+    if ids:
+        top = soft_query(ctx.db, f"SELECT trigger_reason AS reason, count(*) AS n FROM {rel('orion_metacog')} "
+                         "WHERE id::text = ANY(:ids) AND trigger_reason IS NOT NULL GROUP BY 1 ORDER BY 2 DESC, 1 LIMIT 1",
+                         {"ids": ids}, gaps)
+        if top and int(top[0].get("n") or 0) > 1:
+            out += f" The most common reason, {top[0]['n']} times: {clip_value(top[0].get('reason'), 160)}."
+    return out
+
+
 def _organ_trouble(kinds: list[str], ctx: _Ctx) -> tuple[SkyStatusV1, str, list[SkyHopV1], list[str]]:
     """(status, a sentence, the newest red and amber experiences each with its own reason, gaps) for one organ."""
     gaps: list[str] = []
     rows = soft_query(
         ctx.db,
-        f"SELECT event_id, extract(epoch FROM occurred_at) AS at, source_kind, verdict, payload_json "
-        f"FROM {rel('temporal_self_event')} WHERE source_kind = ANY(:kinds) AND verdict IS NOT NULL "
+        f"SELECT event_id, extract(epoch FROM occurred_at) AS at, source_kind, verdict, payload_json, source_table, "
+        f"source_ref, correlation_id FROM {rel('temporal_self_event')} WHERE source_kind = ANY(:kinds) AND verdict IS NOT NULL "
         f"AND occurred_at > now() - interval '{TROUBLE_HOURS} hours' ORDER BY occurred_at DESC LIMIT {TROUBLE_SCAN}",
         {"kinds": kinds}, gaps)
     if gaps:
@@ -306,7 +329,18 @@ def _organ_trouble(kinds: list[str], ctx: _Ctx) -> tuple[SkyStatusV1, str, list[
     if len(rows) >= TROUBLE_SCAN:
         gaps.append(f"only the newest {TROUBLE_SCAN} verdicts were checked for trouble")
     found = [(e, sev) for e in rows if (sev := severity_of(e.get("verdict"), e.get("payload_json")))]
+    unsorted: dict[str, int] = {}
+    for e in rows:
+        if not verdict_is_classified(e.get("verdict")):
+            word = str(e.get("verdict")).split(":", 1)[0]
+            unsorted[word] = unsorted.get(word, 0) + 1
+    if unsorted:  # never a calm card over a word nobody has sorted
+        gaps.append("verdicts this card cannot sort as trouble or not: "
+                    + ", ".join(f"{w} {n}" for w, n in sorted(unsorted.items(), key=lambda i: (-i[1], i[0]))))
     if not found:
+        if unsorted:
+            return SkyStatusV1(severity="unknown", rule=f"nothing red or amber in the last {TROUBLE_HOURS} h, but "
+                               f"{sum(unsorted.values())} verdicts are unsorted"), "", [], gaps
         return SkyStatusV1(severity="normal", rule=f"nothing red or amber in the last {TROUBLE_HOURS} h"), "", [], gaps
     counts: dict[tuple[str, str], int] = {}
     for e, sev in found:
@@ -317,6 +351,7 @@ def _organ_trouble(kinds: list[str], ctx: _Ctx) -> tuple[SkyStatusV1, str, list[
         of = sorted(((n, v) for (s, v), n in counts.items() if s == sev), reverse=True)
         if of:
             said.append(f"{sum(n for n, _ in of)} {TROUBLE_WORD[sev]} ({', '.join(f'{v} {n}' for n, v in of)})")
+    say = f" In the last {TROUBLE_HOURS} h {' and '.join(said)}." + _same_cause([e for e, _ in found], ctx, gaps)
     trail: list[SkyHopV1] = []
     first = None
     # The newest few, but always the newest red one: 6 fresh ambers must not hide what broke.
@@ -338,7 +373,7 @@ def _organ_trouble(kinds: list[str], ctx: _Ctx) -> tuple[SkyStatusV1, str, list[
         trail.append(SkyHopV1(ref=f"experience:{e['event_id']}", relation=TROUBLE_WORD[sev], label=line[:400],
                               source="temporal_self_event.verdict"))
     status = SkyStatusV1(severity=first[0], rule=f"its own verdicts, last {TROUBLE_HOURS} h", detail=first[1])
-    return status, f" In the last {TROUBLE_HOURS} h {' and '.join(said)}.", trail, gaps
+    return status, say, trail, gaps
 
 
 def _resolve_organ(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
@@ -420,12 +455,18 @@ def _resolve_service(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                      "stale_channel_node_cleanup.py script takes its count with it; nothing runs that script on a schedule). "
                      f"The last at {clock(at)}.")
             silent = ctx.read_at - float(at) if at is not None else None
-            if silent is not None and silent > SILENT_AFTER_SEC:
-                words = f"No message for {duration_words(silent * 1000)}. The last was at {clock(at)}."
+            newest = max((float(s["last"]) for s in body.get("services") or [] if s.get("last") is not None), default=None)
+            if newest is not None and ctx.read_at - newest > GRAPH_STALE_SEC:
+                status = SkyStatusV1(severity="unknown", rule="the bus graph has stopped recording",
+                                     detail=f"The bus graph has stored no message from any service since {clock(newest)}, so it "
+                                            f"cannot say whether {ref.id} is silent.")
+            elif silent is not None and silent > SILENT_AFTER_SEC:
+                words = f"No message stored for {duration_words(silent * 1000)}. The last was at {clock(at)}."
                 fresh = silent <= SILENT_AFTER_SEC + JUST_SILENT_SEC
-                status = SkyStatusV1(severity="red" if fresh else "normal", detail=words,
+                status = SkyStatusV1(severity="red" if fresh else "unknown", detail=words,
                                      rule="just went silent (one hour without a message)" if fresh
-                                     else "silent for over an hour")
+                                     else "silent for over an hour: idle or down, this cannot tell")
+                gaps.append("a message the bus graph failed to store looks the same as silence")
     return _dossier(ref, ctx, title=f"Service {ref.id}", plain=plain, at=at,
                     status=status, facts=facts,
                     trail=trail[:12], gaps=gaps)
@@ -461,6 +502,9 @@ def _resolve_link(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                 detail = (f"The hop at {clock(at)} was far slower than usual for this link"
                           + (f": {float(link['z']):.1f} times its normal spread above its average" if link.get("z") is not None else "")
                           + (f". Its running average is {duration_words(float(usual) * 1000)}" if usual is not None else "") + ".")
+                hops_n = int(link.get("n") or 0)
+                if hops_n < LINK_FEW_HOPS:
+                    detail += f" Only {hops_n} hops are counted, so its usual time is still a rough guess."
             plain = (f"A message from {a} was followed by one from {b} {link.get('n')} times since the count began "
                      "(a running total since the bus graph began counting, which it stores no date for; not all time, and not "
                      "today's traffic). "

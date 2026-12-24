@@ -649,12 +649,54 @@ def test_a_slow_link_says_how_slow():
     graph = {"services": [], "links": [{"a": "a", "b": "b", "n": 9, "last": NOW, "slow": True, "z": 6.46, "usual_sec": 0.4}]}
     d = resolve("link:a->b", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=lambda: graph, now=NOW)
     assert "6.5 times its normal spread" in d.status.detail and "running average is 400 ms" in d.status.detail
+    assert "Only 9 hops are counted" in d.status.detail
+    graph["links"][0]["n"] = 400
+    d = resolve("link:a->b", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=lambda: graph, now=NOW)
+    assert "rough guess" not in d.status.detail
 
 
 def test_a_service_is_red_only_when_it_just_went_silent():
     def status(age):
-        graph = {"services": [{"id": "dream", "n": 5, "last": NOW - age}], "links": []}
+        graph = {"services": [{"id": "dream", "n": 5, "last": NOW - age}, {"id": "hub", "n": 5, "last": NOW}], "links": []}
         return resolve("service:dream", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=lambda: graph, now=NOW).status
-    assert status(3610).severity == "red" and "No message for 1 h 0 min" in status(3610).detail
-    assert status(7200).severity == "normal" and "No message for 2 h 0 min" in status(7200).detail
+    assert status(3610).severity == "red" and "No message stored for 1 h 0 min" in status(3610).detail
+    # a colourless reader (dig sky) must not read "normal" beside a two-hour silence
+    assert status(7200).severity == "unknown" and "No message stored for 2 h 0 min" in status(7200).detail
     assert status(60).detail is None
+
+
+def test_a_stopped_graph_recorder_never_calls_a_service_silent():
+    def status(others):
+        graph = {"services": [{"id": "dream", "n": 5, "last": NOW - 3610}, {"id": "hub", "n": 5, "last": NOW - others}], "links": []}
+        return resolve("service:dream", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=lambda: graph, now=NOW).status
+    assert status(10).severity == "red"
+    assert status(3600).severity == "unknown" and "stopped recording" in status(3600).rule
+
+
+def test_an_organ_with_an_unsorted_verdict_is_not_called_calm():
+    d = _go("organ:metacognition", _organ_db([_v(1, "resolved"), _v(2, "exploded")]))
+    assert d.status.severity == "unknown" and "1 verdicts are unsorted" in d.status.rule
+    assert any("exploded 1" in g for g in d.gaps)
+
+
+def test_an_organs_count_says_records_and_names_the_shared_cause():
+    evs = [{**_v(i, "critical"), "source_table": "orion_metacog", "source_ref": f"m{i}", "correlation_id": "c1"} for i in range(3)]
+    db = _organ_db(evs)
+    db.rules.insert(0, ("trigger_reason AS reason", rows({"reason": "transport:rpc_timeout", "n": 3})))
+    d = _go("organ:metacognition", db)
+    assert "These are records, not separate failures. They come from 1 piece of work." in d.plain
+    assert "The most common reason, 3 times: transport:rpc_timeout." in d.plain
+
+
+def test_an_arm_key_is_hidden_in_any_table_at_any_depth():
+    from orion.sky_trail.blind import scrub
+    out, hidden = scrub("a_table_nobody_listed", {"a": 1, "j": {"x": [{"arm": "holdback", "y": 2}]}, "arm": None})
+    assert out == {"a": 1, "j": {"x": [{"y": 2}]}} and hidden == ["arm"]
+    assert scrub("t", {"arm": "self_inquiry"}) == ({"arm": "self_inquiry"}, [])
+
+
+def test_a_source_that_is_no_table_is_not_called_a_missing_grant():
+    ev, _ = _metacog(None, event_id="faculty_status_changed:f1", source_kind="faculty_status_changed",
+                     source_table="self_monitor", source_ref="f1", verdict="broken", payload_json={"reasons": ["11/16 failed"]})
+    d = _go("experience:faculty_status_changed:f1", FakeDb([("WHERE event_id = :id", rows(ev))]))
+    assert any("not a stored table" in g for g in d.gaps) and not any("no read grant" in g for g in d.gaps)

@@ -16,7 +16,7 @@ not read (Hub-only: the Hub dossier says so in a "hub-only:" gap).
 Reports, per kind, ``hopped/sampled`` (trail has at least one hop) for each role, and the per-hop-table grant
 of orion_readonly. Exit 1 on any FAIL. Usage (from the repo root, on the DB host):
 
-    PYTHONPATH=. python services/orion-hub/evals/run_sky_dossier_eval.py [--recent 200] [--old 50]
+    PYTHONPATH=. python services/orion-hub/evals/run_sky_dossier_eval.py [--recent 200] [--old 50] [--trouble 300]
 """
 from __future__ import annotations
 
@@ -34,6 +34,7 @@ from orion.evals.model_replay.sandbox import ReadOnlyPsql  # noqa: E402
 from orion.sky_trail import resolve  # noqa: E402
 from orion.sky_trail.db import PsqlDb, SkyDbError  # noqa: E402
 from orion.sky_trail.resolve import known_experience_kinds  # noqa: E402
+from orion.sky_trail.verdicts import severity_of  # noqa: E402
 
 HOP_TABLES = ("gpu_pool_events", "reading_durable_turn", "durable_run_workflow", "cockpit_turn_sighting",
               "experience_use", "temporal_self_arc", "orion_metacog")
@@ -66,6 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--recent", type=int, default=200)
     ap.add_argument("--old", type=int, default=50)
+    ap.add_argument("--trouble", type=int, default=300, help="most red and amber experiences to open per login")
     ns = ap.parse_args(argv)
     ro, hub = PsqlDb(ReadOnlyPsql(timeout_sec=120.0)), PsqlDb(HubRunner())
     ids = sample(hub, ns.recent, ns.old)
@@ -108,9 +110,26 @@ def main(argv: list[str] | None = None) -> int:
         if len(got) == 2 and got["hub"].status.severity != got["orion_readonly"].status.severity:
             fails.append(f"{event_id}: hub reads {got['hub'].status.severity}, "
                          f"orion_readonly reads {got['orion_readonly'].status.severity}")
+    # The number a person feels: of the lights that are red or amber now, how many open with a reason, per login.
+    trouble = [str(r["event_id"]) for r in hub.query(
+        "SELECT event_id, verdict, payload_json FROM orion_scope.temporal_self_event WHERE verdict IS NOT NULL "
+        "AND occurred_at > now() - interval '12 hours' ORDER BY occurred_at DESC", {})
+        if severity_of(r["verdict"], r["payload_json"])]
+    reasons = {}
+    for name, db in (("orion_hub", hub), ("orion_readonly", ro)):
+        blank = []
+        for event_id in trouble[:ns.trouble]:
+            d = resolve(f"experience:{event_id}", db)
+            if not d.status.detail:
+                blank.append(f"{event_id} ({'; '.join(d.gaps)[:160]})")
+        reasons[name] = (min(len(trouble), ns.trouble) - len(blank), blank)
     grants = hub.query("SELECT t, has_table_privilege('orion_readonly', to_regclass('public.' || t), 'SELECT') AS ro "
                        "FROM unnest(:ts) t", {"ts": list(HOP_TABLES)})
     print(f"sampled {len(ids)} experiences ({ns.recent} recent + {ns.old} aged 25-30 days requested)")
+    for name, (n, blank) in reasons.items():
+        print(f"red and amber, last 12 h, opened with a reason as {name}: {n} of {n + len(blank)} ({len(trouble)} stored)")
+        for b in blank[:10]:
+            print(f"  no reason: {b}")
     for name, per in hopped.items():
         print(f"\n[{name}] kind: hopped/sampled")
         for kind, (h, n) in sorted(per.items()):

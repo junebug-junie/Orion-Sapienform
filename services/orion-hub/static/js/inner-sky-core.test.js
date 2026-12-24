@@ -51,6 +51,12 @@ test('isLive uses the server clock and treats a never-seen service as dead', () 
   assert.equal(core.isLive({ last: null }, 1000, 3600), false);
 });
 
+test('graphStaleSince: one fresh service means the recorder works; none means it stopped', () => {
+  assert.equal(core.graphStaleSince([{ last: 100 }, { last: 990 }], 1000, 300), null);
+  assert.equal(core.graphStaleSince([{ last: 100 }, { last: 600 }, { last: null }], 1000, 300), 600);
+  assert.equal(core.graphStaleSince([], 1000, 300), null);
+});
+
 // ---------------------------------------------------------------- pocket
 const item = (n, extra) => ({ ref: 'experience:k:' + n, title: 'thing ' + n, at: 100 + n, severity: 'normal', ...extra });
 

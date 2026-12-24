@@ -48,6 +48,16 @@ VERDICT_NORMAL = frozenset({
     "support", "challenge", "refuse",
     # body_change_review: Orion wrote an impact, or the brief is a code record. Neither is breakage.
     "impact", "code_record",
+    # orion_want: Orion said, changed or let go of a want
+    "spoke", "changed", "dropped",
+    # feeling_transition: a mood moving is not a fault, whichever way it moves
+    "onset", "escalation", "valence_up", "valence_shift", "stagnation", "recovered",
+    # finding_bet: a bet about a finding held or missed; like expectation_verdict, a miss is learning
+    "held", "missed",
+    # chore and letter_chore: offered, taken, or nothing needed. "unclear" stays unsorted: the run's end is not known
+    "offered", "taken", "nothing_to_fix",
+    # camera_switch
+    "on", "off",
 })
 # Verdicts whose colour depends on the row (Orion r4 on #4106): a goal_episode "failed" is amber once the payload says
 # discount_shadow is False (the failure is cutting attention), and neutral while it is in shadow or unrecorded.

@@ -52,6 +52,14 @@
     return service.last != null && serverNow - service.last < liveSec;
   }
 
+  // The bus always talks: when no service has a newer time than this, the graph's recorder stopped, not the services.
+  // Returns the newest stored time when the graph is stale, else null. Same rule as GRAPH_STALE_SEC in resolve.py.
+  function graphStaleSince(services, serverNow, staleSec) {
+    var newest = null;
+    (services || []).forEach(function (s) { if (s.last != null && (newest === null || s.last > newest)) newest = s.last; });
+    return newest !== null && serverNow - newest > staleSec ? newest : null;
+  }
+
   // ---------------------------------------------------------------- pocket (one browser's scratch tray)
   // Items are {ref, title, at, severity, pinned_at}; times are epoch seconds. Only refs and titles are kept:
   // the dossier is fetched fresh whenever an item is used. Lists are kept oldest-pinned first.
@@ -182,7 +190,7 @@
 
   var api = {
     citeText: citeText,
-    insertSorted: insertSorted, countRates: countRates, countDeltas: countDeltas, binCounts: binCounts, isLive: isLive,
+    insertSorted: insertSorted, countRates: countRates, countDeltas: countDeltas, binCounts: binCounts, isLive: isLive, graphStaleSince: graphStaleSince,
     POCKET_KEY: POCKET_KEY, POCKET_MAX: POCKET_MAX, POCKET_TTL_SEC: POCKET_TTL_SEC,
     pocketAdd: pocketAdd, pocketPrune: pocketPrune, pocketRemove: pocketRemove, pocketSerialize: pocketSerialize, pocketParse: pocketParse,
     drawnWhy: drawnWhy, formatSkyBlock: formatSkyBlock, segmentDistance: segmentDistance, polylineDistance: polylineDistance, nearestWithin: nearestWithin,

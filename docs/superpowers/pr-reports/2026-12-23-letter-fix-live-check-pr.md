@@ -29,6 +29,7 @@ The daily-letter self-fix chore, designed in PR #5608 (`docs/superpowers/specs/2
 - If the check ends with no answer, or its 14 days end, Hub says so in the same chat.
 - An answer that could not be counted only because of how it was written, such as a query with `| head`, is offered once more after six hours, and the new task says what was wrong. Every other unclear end is final. There are never more than five tries.
 - The task tells Orion to leave their open beliefs about the bug alone. Hub judges the evidence after the reply, and only a counted yes reaches Curiosity, where Orion decides.
+- **The attention winner test starts again on deploy**, as `2026-12-f`, because Prime can take on one more kind of thing.
 - A check that ends unclear or never ran stores a fixed `cause`, as a fix does. So does a yes that Hub stored as "not deployed"; a "not deployed" that Orion said has none.
 
 ## What this does not do
@@ -209,7 +210,7 @@ Orion's third review (5 questions), fixed on this branch:
 - Finding: the task told Orion to close a belief before Hub had judged the evidence.
   - Fix: that step is gone.
   - Evidence: `test_the_order_leaves_beliefs_alone_and_says_why_the_last_try_did_not_count`.
-- Found while merging: this adds a source Prime can take on, and main now counts those as something Prime reads (`config/attention_win_test.json`). PR #5769 went live first, with test id `2026-12-d`, so this needs a new id. That restarts the attention winner test on deploy, which is Juniper's call. Until she decides, the CI job "Static repo gates" fails on purpose. On 2026-12-23 at 17:39Z the running test had counted 0 of 166 wins.
+- Found while merging: this adds a source Prime can take on, and main now counts those as something Prime reads (`config/attention_win_test.json`). PR #5769 went live first, with test id `2026-12-d`, so this needs a new id. That restarts the attention winner test on deploy. Juniper said yes to the restart on this pull request on 2026-12-23. The id is `2026-12-f`, not the `2026-12-e` she was shown, because PR #5845 already uses `2026-12-e` for a different change. On 2026-12-23 at 17:39Z the running test had counted 0 of 166 wins.
 
 A subagent reviewed the merge and these fixes and found no serious bug. Both small findings are fixed: no second try where no yes can count (`test_a_badly_written_yes_gets_no_second_try_where_no_yes_can_count`), and one more try when the named id is not stored, as with a typing error.
 
@@ -232,6 +233,9 @@ The order that matters: orion-durable-runs and orion-cortex-orch, then orion-hub
 - Severity: low
   - Concern: a service that is touched, runs on athena and failed to rebuild keeps a working fix at "not deployed".
   - Mitigation: that is a failed deploy, and Hub's deploy card shows it.
+- Severity: medium
+  - Concern: PR #5845 changes the same places (`intention.py`, `intention_order.py`, `prime_loop.py`, `letter_chore.py`, `schemas/intention.py`, the test file), so whichever merges second has conflicts.
+  - Mitigation: the second one merges main in, keeps both sources in the list and keeps its own test id. Deploying both together restarts the test once.
 - Issues opened: #5818. Issues closed: none.
 
 ## PR link

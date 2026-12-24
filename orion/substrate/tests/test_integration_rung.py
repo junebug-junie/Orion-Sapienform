@@ -742,7 +742,7 @@ def test_the_real_run_refuses_after_a_failed_control_and_works_after_a_pass(worl
     real.score_real(out, *args, seed=1, network_nulls=2, save=lambda: saved.append("checks_beside_the_score" in out["versions"]["main"]))
     main = out["versions"]["main"]
     assert "Noticing: 5,000 rows, 2,000 summed over whole routes, 32 sharing" in out["sentence"]["sentence"]
-    assert "The version with outreach is printed beside it." in out["sentence"]["sentence"]
+    assert "The version with outreach was not run." in out["sentence"]["sentence"]
     assert main["scores"]["1.0h"]["1_raw"]["distinct_null_draws"] == 840
     assert saved == [False, True]  # the score is on disk before any side check runs
     assert main["scores"]["1.0h"]["1_raw"]["scored_pairs"] == 497 - 11  # ten missing hours touch eleven pairs

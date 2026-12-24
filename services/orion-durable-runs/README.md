@@ -1417,7 +1417,9 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   It links the choice ids, and the reading seed or curiosity run (an outreach row names no act); reading and outreach carry the row's
   `correlation_id` (curiosity rows store none). It never carries `situation`, a market rank or the options' stored order.
   No magnitude, so salience is NULL. No backfill. If an operator has one reading done again, that is a second
-  sitting: the id ends in the time of the choice (`:t<epoch seconds>`). While the attention winner test is open, `now.HELD_FROM_READERS` keeps it out of
+  sitting: the id ends in the time of the choice (`:t<epoch seconds>`).
+  `personality_choice` keeps one row per seed and link, so a pick made both times stays with the first sitting: the second counts it as
+  not saved, and a second sitting with only repeated picks leaves nothing. No live sitting has been read twice yet. While the attention winner test is open, `now.HELD_FROM_READERS` keeps it out of
   `organ=prime`, `dream`, `memory` and `reverie`, and it is also left out of `/temporal-self/catch-up`, the day letter's organ roundup
   and the explorers, because all of those can reach Prime. It stays out of `organ=curiosity` while the "Who am I
   now?" trial (issue #5679) runs; `tests/test_choice_sitting_hold.py` fails when that attention test closes,

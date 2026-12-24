@@ -824,7 +824,7 @@ def test_a_pick_saved_late_takes_back_the_not_saved_note():
         async def row():
             async with pool.connection() as conn:
                 return await (await conn.execute(
-                    "SELECT label, payload_json AS p FROM temporal_self_event WHERE event_id = %s", (eid,))).fetchone()
+                    "SELECT label, related_refs, payload_json AS p FROM temporal_self_event WHERE event_id = %s", (eid,))).fetchone()
 
         await until(T0 + timedelta(minutes=40))
         first = await row()
@@ -834,6 +834,7 @@ def test_a_pick_saved_late_takes_back_the_not_saved_note():
         await until(T0 + timedelta(hours=1, minutes=30))
         after = await row()
         assert after["label"] == "chose 2 links to read next, passed on 3: page 0; page 1"
+        assert after["related_refs"][1:] == ["personality_choice:reading:reading:s1:0", "personality_choice:reading:reading:s1:1"]
         assert after["p"]["not_saved"] == 0 and len(after["p"]["choice_ids"]) == 2
         assert [s["label"] for s in after["p"]["supersedes"]] == [first["label"]]
         assert ch.moved_total == 0 and ch.revision_candidates_total == 1

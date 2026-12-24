@@ -84,7 +84,15 @@ orion-prediction: 826 passed, 27 failed. The logged import errors are statsmodel
 static gates: all pass but two Hub frontend checks that need Node, not on this shell's path. This change touches no frontend.
 ```
 
-After Orion's review, 2026-12-24:
+After Orion's second review, 2026-12-24, with a throwaway Postgres where needed:
+
+```text
+grant file, live check, hold and trial comment: 31 passed
+durable-runs sitting, chronicle, drive revision, now and catch-up: 91 passed
+temporal_self: 542 passed; before the last fixes, temporal_self + sky_trail + dig: 1349 passed, 3 skipped
+```
+
+After Orion's first review, 2026-12-24:
 
 ```text
 choice sitting, hold, temporal_self, sky_trail, dig: 1355 passed, 3 skipped
@@ -125,7 +133,7 @@ the announced count out, so the 10-minute wait is tested only on a disposable Po
 - Finding: Inner Sky gave a wrong reason for chat choices, and one start date for all lanes.
   - Fix: chat has its own sentence; the start date is per lane.
 - Finding: a reading done again by an operator keeps only its first sitting.
-  - Not changed: rare, now stated in the README.
+  - Fix (Orion, round 2): the id carries the time of the choice, so the second sitting is stored. A pick made both times stays with the first one, because `personality_choice` keeps one row per seed and link. No live sitting was read twice (1,204 of 1,204 have one time).
 - Finding: two parts of the SQL can be removed without a red test (the lane filter, and joining rows older than the window).
   - Not changed: the adapter drops Prime rows anyway, and the 15-minute slack already covers the 10-minute wait.
 - Finding: the prediction scouts list every kind with no hold, so a look could name this one to an explorer.
@@ -134,11 +142,20 @@ the announced count out, so the 10-minute wait is tested only on a disposable Po
 - Finding (Orion, question 5): reveries read these sittings, and a reverie's question goes into Prime's now and catch-up. That broke the hold.
   - Fix: held from `reverie` too, and added to the hold test. A painting's experience carries only its theme, picked before it reads the now, so paintings stay.
 - Finding (Orion, question 2): the label counted a pick whose row was never saved.
-  - Fix: "chose 3 links to read next (1 not saved)", and `not_saved` in the payload. No stored sitting has been short so far (0 of 1,199).
+  - Fix: "chose 3 links to read next (1 not saved)", and `not_saved` in the payload. No stored sitting has been short so far (0 of 1,204 sittings, 2,675 rows, read as the postgres login on 2026-12-24).
 - Finding (Orion, question 4): Orion could not check the grouping or the counts.
   - Fix: two columns added to their view, in the grant file and in the live check that pins it.
 - Finding (Orion, question 6): what an old reader does with the new kind was assumed.
   - Fix: a test with the old kind list put back. It drops the one item and logs it.
+
+- Finding (Orion, round 2, question 1): "(1 not saved)" could never be taken back.
+  - Fix: a fuller copy of a sitting replaces a short one; the old words go to `payload.supersedes`.
+- Finding (Orion, round 2, question 4): nothing marked the end of the issue #5679 trial for curiosity's hold.
+  - Fix: the daily check's pass comment on that issue says to lift it, and a test keeps the two together.
+- Finding (Orion, round 2, question 6): the blind check's `columns` did not say it was a waiting step.
+  - Fix: it says the grant file waits to be applied, and only when every other check of the view passes.
+- Finding (review subagent, on these fixes): a completed sitting did not link its late pick; the waiting-step text could hide a worse finding.
+  - Fix: both, each with a test.
 
 ## Restart required
 
@@ -148,13 +165,21 @@ Needs Juniper's yes. Readers first, then the writer:
 orion-thought, orion-hub, orion-mind, orion-prediction, orion-explorer, then orion-durable-runs
 ```
 
+The rebuild after a `git pull` starts orion-durable-runs first, not last. That is harmless: an old reader drops the one item. After the deploy,
+this count must be above 0 in each of the six. The counts and each container's start time go on issue #5348:
+
+```bash
+docker exec <container> grep -c choice_sitting /app/orion/schemas/temporal_self.py
+```
+
 ## Risks / concerns
 
 - Severity: low
 - Concern: the holds must come off when the attention test and the trial end.
-- Concern: the blind-arm live check reports `columns` for Orion's choice view from the merge until the grant file is applied.
+- Concern: the blind-arm live check fails, and says a grant file waits to be applied, for Orion's choice view from the merge until the grant file is applied.
+- Concern: when the holds end, a sitting takes one of the choices' two seats in a now. Over the last 7 days Prime's now had two of its own choices in 39 of 181 reads. The cap stays at 2.
 - Mitigation: apply it right after the merge: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-17_grant_orion_readonly_personality_choice.sql`
-- Mitigation for the holds: `tests/test_choice_sitting_hold.py` goes red when `config/attention_win_test.json` closes. Nothing automatic marks the end of the issue #5679 trial, so a note goes on that issue.
+- Mitigation for the holds: `tests/test_choice_sitting_hold.py` goes red when `config/attention_win_test.json` closes. The daily check of the issue #5679 trial says to lift curiosity's when its counts are met.
 
 ## PR link
 

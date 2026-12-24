@@ -1713,7 +1713,7 @@ def choice_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     """One sitting in which Orion chose what to read next, what to test, or what to tell Juniper (issue #5348): every
     ``personality_choice`` row of one decision, as one experience. A sitting is one reading, one curiosity run, or one
     composed message (temporal_self_sources.CHOICE_SITTING_KEY). Time: when Orion chose, also in the id, so
-    a reading done again is a second sitting and not a write that vanishes. Available: when the last of
+    a reading done again is a second sitting (of its new picks: a repeated pick keeps its first row). Available: when the last of
     its rows was stored; a sitting missing a row it announced waits SITTING_GRACE. Verdict: chose | declined_all.
     Never carries ``situation`` or a market rank (orion/sky_trail/blind.py), nor the options' stored order."""
     lane, sitting = str(row.get("lane") or ""), row.get("sitting")

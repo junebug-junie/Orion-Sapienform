@@ -100,6 +100,7 @@ def test_the_real_file_on_the_real_table_and_the_live_check_that_guards_it() -> 
             # Merged and not applied yet: the live view is the file without its newest columns. Said as a waiting step.
             assert "waits to be applied" in verdict_after(NEWEST)
             assert verdict_after(NEWEST, ("c.declined_all,", "c.declined_all, c.situation,")) == "columns"
+            assert verdict_after(NEWEST, ("'detail', o->>'detail'", "'detail', o->>'detail', 'market_rank', o->>'market_rank'")) == "option fields"
             assert verdict_after(("'detail', o->>'detail'", "'detail', o->>'detail', 'market_rank', o->>'market_rank'")) == "option fields"
             assert verdict_after(("'detail', c.chosen->>'detail'", "'detail', c.chosen->>'detail', 'x', 1")) == "option fields"
             assert verdict_after(("ORDER BY (o->>'key') COLLATE \"C\", (o->>'text') COLLATE \"C\"", "ORDER BY (o->>'key') DESC")) == "option order"

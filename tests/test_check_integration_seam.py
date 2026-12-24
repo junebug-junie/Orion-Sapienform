@@ -297,6 +297,7 @@ import orion.names as N
 from app.local import WHO
 from .local import WHO as REL
 MINE = 'a.constant'
+actor = 'a.shadowed'  # g's parameter hides it
 def f(req, actor, rows):
     build_act(actor='a.literal'); build_act(actor=MINE); b(actor=AGAIN); acts.build_act(actor=N.ACTOR)
     ActV1(actor=WHO); ActV1(actor=REL)

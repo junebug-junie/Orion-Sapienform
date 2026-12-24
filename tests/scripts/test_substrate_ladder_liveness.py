@@ -316,6 +316,22 @@ def test_cli_organ_acts_reads_the_repos_list_and_a_failed_read_is_cannot_check(t
     assert result is None and "FileNotFoundError" in errors[0]
 
 
+@pytest.mark.parametrize("fail", [False, True])
+def test_the_report_runs_the_organ_acts_read(monkeypatch, fail):
+    cli = _load_cli()
+    conn = SimpleNamespace(cursor=lambda: _ActsCursor(rows=[("mystery", 3, _SEEN)], fail=fail),
+                           set_session=lambda **kw: None, close=lambda: None)
+    monkeypatch.setitem(sys.modules, "psycopg2", SimpleNamespace(connect=lambda *a, **kw: conn))
+    monkeypatch.setattr(cli, "read_freshness", lambda *a: ({}, []))
+    monkeypatch.setattr(cli, "read_alarm_pe_absence", lambda *a: (None, []))
+    monkeypatch.setattr(cli, "read_detection_rates", lambda *a: ([], []))
+    report = cli.build_report(SimpleNamespace(skip_db=False, dsn="x", lookback_hours=1, skip_migrations=True, skip_docker=True, repo=str(REPO)))
+    if fail:
+        assert report.organ_acts is None and any(c.startswith("organ_acts:") for c in report.cannot_check)
+    else:
+        assert "organ_acts:unowned:mystery" in report.red_keys() and report.cannot_check == []
+
+
 # ----------------------------------------------------------------- freshness
 
 

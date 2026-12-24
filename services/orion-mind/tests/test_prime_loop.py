@@ -1167,13 +1167,16 @@ def test_the_ledger_stores_the_longest_note_prime_may_send():
     from orion.grammar.acts import PRODUCER_NOTE_MAX, act_closed_event
     from orion.prime.stretch import SHOWN_NOTE_MAX
     from orion.prime.wake import WAKE_DATA_CAP, WAKE_MARK, change, split_wake, wake_fields
+    from app.prime_agenda import DIRECTION_NOTE_MAX
 
     rt = runtime(answer={})
     rt._stretch_note_ids = ["e" * 85 for _ in range(12)]
+    rt._direction_note_ids = ["d" * 16 for _ in range(9)]      # more than fit: whole ids, and the rest counted
     rt._wake_data = wake_fields([change("x", code="promise_made", ref=f"{i:02d}" + "r" * 100, at=T0) for i in range(40)])
     note = rt._thought_close_note("w" * 600, "n" * 600)
-    longest = 500 + 3 + SHOWN_NOTE_MAX + len(WAKE_MARK) + WAKE_DATA_CAP
+    longest = 500 + 3 + DIRECTION_NOTE_MAX + 3 + SHOWN_NOTE_MAX + len(WAKE_MARK) + WAKE_DATA_CAP
     assert longest - 250 < len(note) <= longest == PrimeRuntime.note_cap  # 250: whole ids and entries only
+    assert " | directions: " + ", ".join(["d" * 16] * 5) + ", and 4 more | shown_episodes: " in note
 
     act = rt._thought_act("t1", 780.0)
     sent = act_closed_event(act, produced=False, source_service="orion-mind", source_component="prime", note=note,

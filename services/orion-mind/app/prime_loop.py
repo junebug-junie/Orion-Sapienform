@@ -329,7 +329,7 @@ from orion.schemas.presence import (
 )
 from orion.self_monitor.gate import GateDecision
 
-from .prime_agenda import AgendaSide
+from .prime_agenda import DIRECTION_NOTE_MAX, AgendaSide, direction_note
 
 logger = logging.getLogger("orion-mind.prime")
 
@@ -532,10 +532,10 @@ def _with_outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
 class PrimeRuntime(AgendaSide, MindLoopRuntime):
     identity = PRIME_IDENTITY
     state_model = PrimeStateV1
-    # The parts ``_thought_close_note`` joins: the note's 500, " | ", ``shown_episodes:``, and last the wake as data
+    # The parts ``_thought_close_note`` joins: the note's 500, " | ", ``directions:``, " | ", ``shown_episodes:``, and last the wake as data
     # (``wake_data:``, orion/prime/wake.py). Added up from their own limits, so a raised one is never cut here. A test
     # holds the sum under what a producer may send (orion/grammar/acts.py PRODUCER_NOTE_MAX).
-    note_cap = 500 + len(" | ") + SHOWN_NOTE_MAX + len(WAKE_MARK) + WAKE_DATA_CAP
+    note_cap = 500 + len(" | ") + DIRECTION_NOTE_MAX + len(" | ") + SHOWN_NOTE_MAX + len(WAKE_MARK) + WAKE_DATA_CAP
 
     def __init__(
         self,
@@ -1421,6 +1421,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         # The runtime makes the id just before _ask; the now read names the thought it is for (run_ref).
         self._thought_id, self._next_thought_id = self._next_thought_id or new_id(), None
         self._stretch_note_ids = []
+        self._direction_note_ids = []
         return self._thought_id
 
     # --- the catch-up: what happened, in order (orion/prime/stretch.py) ------------------------------------------
@@ -1490,9 +1491,9 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
 
     def _thought_close_note(self, woke: str, note: str) -> str:
         base = super()._thought_close_note(woke, note).replace(WAKE_MARK, " | wake data: ")  # quoted text is never the mark
-        shown = shown_note(self._stretch_note_ids)
         # The ids go after the note's usual 500 characters, so they neither cut it nor are cut with it.
-        return (f"{base[:500]} | {shown}" if shown else base[:500]) + wake_note(self._wake_data)
+        ids = [part for part in (direction_note(self._direction_note_ids), shown_note(self._stretch_note_ids)) if part]
+        return " | ".join([base[:500], *ids]) + wake_note(self._wake_data)
 
     def _parse_answer(self, parsed: Optional[dict[str, Any]]) -> tuple[Any, Optional[str]]:
         return parse_answer(parsed)

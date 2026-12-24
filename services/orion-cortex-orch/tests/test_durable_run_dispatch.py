@@ -259,6 +259,7 @@ def test_admission_forwards_a_chat_orion_turn_run():
             "resource": "llm.route.chat",
             "preferred_lane": "chat",
             "priority": "interactive",
+            "lease_scope": "call",
             "deadline_at": "2026-12-22T12:00:00Z",
         },
     }
@@ -283,7 +284,7 @@ def test_admission_forwards_a_chat_orion_turn_run():
     assert result.metadata["durable_run"]["workflow"] == CHAT_ORION_TURN_WORKFLOW
     forwarded = DurableRunRequestV1.model_validate(bus.rpc_request.await_args.args[1].payload)
     assert forwarded.brief.chat_correlation_id == chat_corr
-    assert forwarded.admission.priority == "interactive"
+    assert forwarded.admission.priority == "interactive" and forwarded.admission.lease_scope == "call"
 
 
 def _letter_fix_payload() -> dict:

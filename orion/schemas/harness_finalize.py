@@ -402,6 +402,11 @@ class HarnessRunRequestV1(BaseModel):
     # The chat message this durable attempt answers (issue #5655); its own correlation_id changes with every attempt.
     # Copied onto HarnessRunV1 like ``workflow``. None for live chat, whose turn id is the message id.
     chat_correlation_id: str | None = None
+    # What Juniper typed, set only when ``user_message`` is not just that: a retry of a cut-short durable chat reply
+    # puts Orion's own cut text around it (issue #5669). The checks that read HER words (did she decline tools, did she
+    # say a former name, the turn-end record, the closure) read this; the motor and the judge read ``user_message``.
+    # None: ``user_message`` is her message. An older governor ignores the key; deploy the governor first.
+    heard_message: str | None = None
     # A curiosity run that took a focus (orion/curiosity/focus.py): the governor puts the focus and
     # the focus_disposition instruction in the system prompt, where CLI compaction cannot reach it
     # (orion/harness/task_anchor.py::build_focus_anchor). None for every other turn. This model

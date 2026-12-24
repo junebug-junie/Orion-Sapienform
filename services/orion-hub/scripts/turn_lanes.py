@@ -37,6 +37,17 @@ def client_turn_id_of(data: Dict[str, Any]) -> Optional[str]:
     return value.strip()[:_CLIENT_TURN_ID_MAX] or None if isinstance(value, str) else None
 
 
+def lane_for_label(label: Optional[str], *, unified_enabled: bool, parallel_enabled: bool) -> str:
+    """The lane an Orion or Agent turn with this model runs on."""
+    if not (parallel_enabled and unified_enabled):
+        return CHAT_LANE
+    try:
+        from orion.llm.routes import turn_route_for_model_label
+    except ImportError:
+        return CHAT_LANE
+    return turn_route_for_model_label(label) or CHAT_LANE
+
+
 def lane_for_message(data: Dict[str, Any], *, unified_enabled: bool, parallel_enabled: bool) -> str:
     """The lane a message runs on. Only Orion and Agent turns can leave "chat"; everything else (quick,
     story, the car, a turn whose model has no lane of its own) keeps the order it always had."""
@@ -45,11 +56,10 @@ def lane_for_message(data: Dict[str, Any], *, unified_enabled: bool, parallel_en
         return CHAT_LANE
     try:
         from orion.hub.turn_orchestrator import _resolve_fcc_model_label
-        from orion.llm.routes import turn_route_for_model_label
     except ImportError:
         # The turn itself reports this import failure to the page (websocket_handler, phase "import").
         return CHAT_LANE
-    return turn_route_for_model_label(_resolve_fcc_model_label(data, mode)) or CHAT_LANE
+    return lane_for_label(_resolve_fcc_model_label(data, mode), unified_enabled=True, parallel_enabled=True)
 
 
 @dataclass(eq=False)
@@ -75,6 +85,9 @@ class LaneMessage:
     answered: bool = False
     # When it came off the socket (submit), before any wait for its lane: the saved row's send time.
     received_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    # Set only by Hub: a durable message given back to a page that connected (its ChatOrionTurnBriefV1). Its run exists
+    # already, so the lane waits for its end and starts no turn.
+    resume: Optional[Any] = None
 
 
 @dataclass(eq=False)
@@ -122,12 +135,20 @@ class ConnectionLanes:
     def idle(self) -> bool:
         return self._unfinished == 0
 
-    def submit(self, lane_name: str, data: Dict[str, Any], *, can_stop: bool = True) -> None:
+    def holds(self, correlation_id: str) -> bool:
+        """This connection already runs that message, or has it waiting."""
+        return any(message is not None and message.correlation_id == correlation_id
+                   for lane in self.lanes.values() for message in [lane.current, *lane.waiting])
+
+    def submit(self, lane_name: str, data: Dict[str, Any], *, can_stop: bool = True, resume: Any = None) -> None:
         lane = self.lanes.get(lane_name)
         if lane is None:
             lane = self.lanes[lane_name] = Lane(lane_name)
         self._unfinished += 1
-        lane.waiting.append(LaneMessage(data=data, client_turn_id=client_turn_id_of(data), can_stop=can_stop))
+        lane.waiting.append(LaneMessage(
+            data=data, client_turn_id=client_turn_id_of(data), can_stop=can_stop, resume=resume,
+            # A resumed message has its id already, so Stop finds it while it waits for its lane.
+            correlation_id=resume.chat_correlation_id if resume is not None else None))
         lane.wake.set()
         if lane.task is None:
             lane.task = asyncio.create_task(self._work(lane), name=f"hub-lane-{lane_name}")
@@ -241,6 +262,8 @@ class ConnectionLanes:
         dropped = len(lane.waiting)
         self._unfinished -= dropped
         for message in lane.waiting:
+            if message.resume is not None:
+                continue    # its run goes on without this page
             # A dropped message gets no chat row, so this line is the only trace of it.
             logger.warning(
                 "hub_lane_message_dropped lane=%s sid=%s client_turn_id=%s text_head=%r",
@@ -296,11 +319,16 @@ class TurnSocket:
         self._correlation_id = correlation_id
         self._gone = False
 
-    async def send_json(self, payload: Any) -> None:
+    @property
+    def open(self) -> bool:
+        return not self._gone and self._websocket.client_state == WebSocketState.CONNECTED
+
+    async def send_json(self, payload: Any) -> bool:
+        """True when the page took it."""
         if not self._gone and self._websocket.client_state == WebSocketState.CONNECTED:
             try:
                 await self._websocket.send_json(payload)
-                return
+                return True
             except (RuntimeError, WebSocketDisconnect) as exc:
                 text = str(exc).lower()
                 if isinstance(exc, RuntimeError) and "close" not in text and "disconnect" not in text:
@@ -308,3 +336,4 @@ class TurnSocket:
         if not self._gone:
             self._gone = True
             logger.info("hub_turn_page_gone corr=%s the turn runs on and saves its reply", self._correlation_id)
+        return False

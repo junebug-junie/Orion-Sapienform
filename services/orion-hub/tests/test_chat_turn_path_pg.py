@@ -27,7 +27,7 @@ from orion.schemas.chat_turn_run import CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnB
 PG = os.getenv("ORION_TEST_PG_URI", "")
 pytestmark = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)")
 SQL = Path(__file__).resolve().parents[3] / "services/orion-sql-db"
-MIGRATIONS = [SQL / f"manual_migration_chat_turn_path_{v}.sql" for v in ("v1", "v2")]
+MIGRATIONS = [SQL / f"manual_migration_chat_turn_path_{v}.sql" for v in ("v1", "v2", "v3")]
 
 
 @pytest_asyncio.fixture
@@ -36,10 +36,11 @@ async def pool():
     pool = await asyncpg.create_pool(PG, min_size=1, max_size=8)
     async with pool.acquire() as conn:
         await conn.execute("DROP TABLE IF EXISTS chat_turn_path, chat_reply_refusal, harness_turn_trace, chat_history_log, "
-                           "aitown_chat_history_log")
+                           "aitown_chat_history_log, durable_admission_runs CASCADE")
         for table in ("chat_history_log", "aitown_chat_history_log"):
             await conn.execute(f"CREATE TABLE {table} (id varchar primary key, prompt text, response text)")
         await conn.execute("CREATE TABLE harness_turn_trace (correlation_id varchar primary key)")
+        await conn.execute("CREATE TABLE durable_admission_runs (run_id text primary key, terminal text, control text)")
         for _ in range(2):    # applied twice: the deploy may run it again
             for migration in MIGRATIONS:
                 await conn.execute(migration.read_text())
@@ -52,7 +53,12 @@ async def _claim(pool, corr, session="s1"):
     return await path.claim_durable(pool, chat_correlation_id=corr, session_id=session, message="hi")
 
 
-async def _begin(pool, corr, session="s1"):
+async def _begin(pool, corr, session="s1", *, run=(None, None)):
+    """A turn of the message's run, which is ``run`` = (terminal, control) in the registry; None: there is no run."""
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM durable_admission_runs WHERE run_id = $1", chat_turn_run_id(corr))
+        if run is not None:
+            await conn.execute("INSERT INTO durable_admission_runs VALUES ($1, $2, $3)", chat_turn_run_id(corr), *run)
     return await path.begin_durable_turn(pool, chat_correlation_id=corr, session_id=session)
 
 
@@ -72,6 +78,15 @@ async def test_a_claimed_message_runs_and_every_retry_may_run(pool):
     assert await _begin(pool, "m1") is None
     assert await _begin(pool, "m1") is None
     assert await _claim(pool, "m1") is None    # the same message submitted again is the same run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run", [None, ("failed", None), (None, "cancelled")])
+async def test_a_turn_with_no_live_run_behind_it_is_refused_and_live_chat_may_still_answer(pool, run):
+    """The request's fields can be forged; the run registry's row is not the sender's to give."""
+    await _claim(pool, "m1")
+    assert await _begin(pool, "m1", run=run) == path.REFUSED_NO_RUN
+    assert await _take(pool, "m1")
 
 
 @pytest.mark.asyncio
@@ -169,6 +184,26 @@ async def test_an_old_claim_can_not_rewrite_an_old_reply(pool):
     assert await _claim(pool, "m1") == path.REFUSED_EXPIRED
 
 
+@pytest.mark.asyncio
+async def test_only_the_runs_own_reply_is_its_saved_reply(pool):
+    from orion.hub.durable_chat_reply import SavedReply, attempt_run, saved_reply
+    from test_durable_chat_turn_patch1 import _make_run
+
+    await _saved(pool, "m1", "its reply", chat_turn_run_id("m1"))
+    await _saved(pool, "m2", "a live reply")
+    await _saved(pool, "m3", "", chat_turn_run_id("m3"))
+    async with pool.acquire() as conn:
+        await conn.execute("UPDATE chat_history_log SET reply_turn_id = 'a1', reply_attempt = 2 WHERE id = 'm1'")
+        await conn.execute("ALTER TABLE harness_turn_trace ADD COLUMN IF NOT EXISTS run_artifact jsonb")
+        await conn.execute("INSERT INTO harness_turn_trace (correlation_id, run_artifact) VALUES ('a1', $1::jsonb), "
+                           "('a2', '{\"not\": \"a run\"}')", _make_run("its reply").model_dump_json())
+    assert await saved_reply(pool, chat_correlation_id="m1") == SavedReply(text="its reply", turn_id="a1", attempt=2)
+    for corr in ("m2", "m3", "m4"):
+        assert await saved_reply(pool, chat_correlation_id=corr) is None
+    assert (await attempt_run(pool, "a1")).final_text == "its reply"
+    assert await attempt_run(pool, "a2") is None and await attempt_run(pool, "a9") is None
+
+
 class _SilentOrch:
     """cortex-orch never answers. ``on_send`` is what happened to the run meanwhile."""
 
@@ -226,6 +261,41 @@ async def test_an_expired_claim_goes_to_live_unless_a_turn_began(pool, turn_bega
         await conn.execute("UPDATE chat_turn_path SET claimed_at = now() - interval '7 days'")
     out = await _submit(bus, pool, corr)
     assert (out["error"], out["live_may_answer"], bus.sent) == (path.REFUSED_EXPIRED, not turn_began, 0)
+
+
+async def _show(pool, corr, turn, attempt=1):
+    return await path.mark_shown(pool, chat_correlation_id=corr, turn_id=turn, attempt=attempt, text=f"reply of {turn}")
+
+
+@pytest.mark.asyncio
+async def test_the_first_reply_she_was_shown_is_never_replaced(pool):
+    await _claim(pool, "m1")
+    assert await _show(pool, "m1", "a1")
+    assert await _show(pool, "m1", "a1")             # the same reply again, to a page that came back
+    assert not await _show(pool, "m1", "a2", 2)
+    assert (await path.shown_reply(pool, chat_correlation_id="m1"))["shown_text"] == "reply of a1"
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_did_not_reach_her_page_leaves_room_for_the_next(pool):
+    await _claim(pool, "m1")
+    await _show(pool, "m1", "a1")
+    await path.unmark_shown(pool, chat_correlation_id="m1", turn_id="a2")    # another attempt can not undo it
+    assert await path.shown_reply(pool, chat_correlation_id="m1") is not None
+    await path.unmark_shown(pool, chat_correlation_id="m1", turn_id="a1")
+    assert await path.shown_reply(pool, chat_correlation_id="m1") is None
+    assert await _show(pool, "m1", "a2", 2)
+
+
+@pytest.mark.parametrize("reason", [path.CLOSED_STOPPED, path.CLOSED_DECLINED])
+@pytest.mark.asyncio
+async def test_a_closed_message_gets_no_attempt_no_live_reply_and_no_notice(pool, reason):
+    await _claim(pool, "m1")
+    assert await path.close_message(pool, chat_correlation_id="m1", reason=reason)
+    assert not await path.close_message(pool, chat_correlation_id="m1", reason=reason)
+    assert await _begin(pool, "m1") == path.REFUSED_CLOSED
+    assert not await _take(pool, "m1")
+    assert not await _show(pool, "m1", "a1")
 
 
 class _RegistryOrch:

@@ -151,3 +151,13 @@ test('revisedLabel names the unsupported-claim repairs (finalize perception re-c
   assert.equal(api.revisedLabel('unsupported_claim_unchecked'),
     'revised: the check found a claim the notes did not support (fix not re-checked)');
 });
+
+test('the draft of a failed attempt goes, so the next attempt can show its own', () => {
+  const c = conversation();
+  api.showDraft(c, { correlation_id: 'corr-9', draft_text: 'first try' }, { document: doc });
+  assert.equal(api.dropDraft(c, 'corr-other'), false);
+  assert.equal(api.dropDraft(c, 'corr-9'), true);
+  assert.equal(c.children.length, 1);
+  const second = api.showDraft(c, { correlation_id: 'corr-9', draft_text: 'second try' }, { document: doc });
+  assert.match(second.textContent, /second try/);
+});

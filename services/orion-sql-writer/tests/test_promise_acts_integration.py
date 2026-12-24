@@ -36,6 +36,13 @@ from test_act_ledger_integration import _chat, _row, session  # noqa: E402,F401
 pytestmark = pytest.mark.integration
 
 
+def _turn_path_table(sess):
+    """What Juniper was shown, from the real migrations' columns for it."""
+    sql_db = Path(__file__).resolve().parents[2] / "orion-sql-db"
+    sess.execute(text("CREATE TABLE chat_turn_path (chat_correlation_id TEXT PRIMARY KEY, path TEXT)"))
+    sess.execute(text((sql_db / "manual_migration_chat_turn_path_v3.sql").read_text()))
+
+
 def _open(sess, ref, at):
     act = build_promise_act(ref, parent_act_id=None)
     from orion.grammar.acts import act_opened_event
@@ -126,6 +133,7 @@ def test_the_hub_view_sql_reads_open_promises_and_the_previous_replys_offers(ses
 
     session.execute(text("CREATE TABLE harness_turn_trace (correlation_id TEXT PRIMARY KEY, "
                          "created_at TIMESTAMP DEFAULT now(), run_artifact JSONB, chat_correlation_id TEXT)"))
+    _turn_path_table(session)
     now = datetime.now(timezone.utc)
     done = "a later reply gives Juniper the digested deep read"
     made = [{"quote": "I'll pull the deep read back once it lands.", "offer": False, "doer": "orion",
@@ -159,6 +167,7 @@ def _trace_table(session):
     from app.models.harness_turn_trace import HarnessTurnTraceSQL
 
     HarnessTurnTraceSQL.__table__.create(bind=session.connection())
+    _turn_path_table(session)
 
 
 def _trace(session, corr, *, at, made=None, conditions_met=None):
@@ -419,6 +428,30 @@ def test_a_promise_in_a_reply_that_was_never_saved_is_not_shown_and_closes_void(
     lost, kept = _row(session, old["t-lost"]), _row(session, old["t-kept"])
     assert lost["outcome_note"] == VOID_NOT_SAVED_NOTE and promise_void_kind(lost["outcome_note"]) == "reply_not_saved"
     assert promise_close_kind(kept["outcome_source"], kept["outcome_note"]) == "expired"
+
+
+def test_a_promise_in_a_reply_she_was_shown_counts_though_another_was_saved(session):
+    """Issue #5656. She read the first attempt's reply; the second one's text is the saved row."""
+    from orion.grammar.promise_acts import PROMISE_SIGNAL
+    from orion.grammar.promise_view import OPEN_PROMISES_SQL
+
+    _trace_table(session)
+    now = datetime.now(timezone.utc)
+    session.execute(text("INSERT INTO harness_turn_trace (correlation_id, chat_correlation_id, created_at, updated_at) "
+                         "VALUES ('t-read', 'm1', now(), now())"))
+    session.execute(text("INSERT INTO chat_history_log (id, correlation_id, response, reply_turn_id, created_at) "
+                         "VALUES ('m1', 'm1', 'the saved reply', 't-other', :at)"), {"at": (now - timedelta(hours=80)).replace(tzinfo=None)})
+    session.execute(text("INSERT INTO chat_turn_path (chat_correlation_id, path, shown_turn_id) VALUES ('m1', 'durable', 't-read')"))
+    fresh = _open(session, promise_ref("t-read", 0), now - timedelta(hours=1)).act_id
+    assert [r["act_id"] for r in session.execute(text(OPEN_PROMISES_SQL), {
+        "actor": PROMISE_ACTOR, "signal": PROMISE_SIGNAL, "n": 10}).mappings()] == [fresh]
+
+    old = _open(session, promise_ref("t-read", 1), now - timedelta(hours=79)).act_id
+    _chat(session, at=now - timedelta(hours=70), corr="c-later")
+    session.commit()
+    assert resolve_due_acts(session, now=now, commit=session.commit).closed_promises_reply_not_saved == 0
+    row = _row(session, old)
+    assert promise_close_kind(row["outcome_source"], row["outcome_note"]) == "expired"
 
 
 def test_a_durable_turns_promise_names_the_attempt_and_its_reply_act_the_message():

@@ -185,15 +185,18 @@ def test_each_transport_owns_the_clock_it_started() -> None:
     """A WebSocket reconnect landing mid-HTTP-turn must not stop that turn's
     timer, nor report the reconnect gap as the turn's duration."""
     js = _js()
-    assert "turnTracker.running('ws')" in _slice(js, "function loseSocketTurns(", "function openCockpitForTurn(")
+    tracker = (APP_JS.parent / "turn-tracker.js").read_text(encoding="utf-8")
+    assert "running('ws')" in _slice(tracker, "function disconnect(", "function reconnecting(")
+    assert "turnTracker.disconnect(" in _slice(js, "function holdSocketTurns(", "function resumeTurns(")
     assert "const httpTurn = startTurn('http', messageNode);" in js
     assert ".finally(() => { finishTurn(httpTurn); });" in js
 
 
 def test_socket_close_freezes_the_clock_instead_of_reconnect_repainting_it() -> None:
     js = _js()
-    assert "loseSocketTurns();" in _slice(js, "socket.onclose = (e) => {", "socket.onerror")
-    assert "repaint: false" in _slice(js, "function loseSocketTurns(", "function openCockpitForTurn(")
+    assert "holdSocketTurns();" in _slice(js, "socket.onclose = (e) => {", "socket.onerror")
+    assert "repaint: false" in _slice(js, "function loseTurns(", "function holdSocketTurns(")
+    assert "filter((turn) => !turn.reconnecting).forEach(paintTurnClock)" in _slice(js, "function startTurn(", "function attachTurnMessage(")
 
 
 def test_the_timer_chip_cannot_throw_out_of_the_websocket_frame_handler() -> None:

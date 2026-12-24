@@ -40,7 +40,7 @@ from app.harness_step import (
     TURN_REPLY_GRACE_SEC, HarnessStepFailed, RunTurn, harness_step_correlation_id, run_harness_step, step_detail,
 )
 from orion.harness.cut_short import CUT_SHORT_CODES
-from orion.hub.chat_turn_path import REFUSED_LIVE
+from orion.hub.chat_turn_path import REFUSED_CLOSED, REFUSED_LIVE
 from orion.schemas.consult_turn_run import (
     CONSULT_ORION_TURN_STEP_KEY, CONSULT_ORION_TURN_TAG, ConsultOrionTurnBriefV1,
 )
@@ -137,8 +137,8 @@ def kept_cut_short(state: dict[str, Any], step_key: str) -> dict[str, Any] | Non
     steps = state.get("steps") or {}
     if not carried or step_key in steps:
         return None
-    if REFUSED_LIVE in str(state.get("last_error") or ""):
-        return None    # another reply is saved for this message; this text would be a second one (issue #5683)
+    if any(code in str(state.get("last_error") or "") for code in (REFUSED_LIVE, REFUSED_CLOSED)):
+        return None    # another reply is saved for this message (issue #5683), or it was stopped or declined: nothing to add
     text = f"{CUT_SHORT_LABEL}\n{carried}"
     record = {"step_key": step_key, "text": text, "final_len": len(text), "debug": {},
               "turn_correlation_id": (state.get("harness_turn_meta") or {}).get("turn_correlation_id"),
@@ -155,6 +155,7 @@ class HarnessSmokeState(TypedDict, total=False):
     requested_at: str
     attempt: int            # failed attempts of the current step; reset when the step lands
     hold_takebacks: int
+    no_gpu_waits: int     # chat: turns the GPU pool gave no card, waited out (listener_wait; never an attempt)
     listener_waits: int   # RPCs published to nobody this run waited out (listener_wait; never an attempt)
     lease: dict[str, Any] | None
     hold: dict[str, Any] | None
@@ -370,6 +371,7 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
             # know then whether a cut-short one is final. The verdict below uses this same answer.
             args["chat_retry_remains"] = retry_cut_short and retry_would_run(
                 admission, state, attempt_sec=brief.timeout_sec, after_sec=window + CHAT_RETRY_DECISION_SLACK_SEC)
+            args["chat_max_attempts"] = admission.max_attempts
 
         async def operation(held: dict[str, Any]) -> dict[str, Any]:
             return await run_harness_step(
@@ -425,8 +427,7 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
             # The pool took the hold back mid-turn: replay, no attempt spent (as on the exception path).
             replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"})
             if replay is not None:
-                # Chat: Hub saved nothing for this reply (it was told a retry remains), so the replay carries it.
-                return {**replay, "harness_turn_meta": turn_meta, **({"cut_short_text": carried} if chat_persist else {})}
+                return {**replay, "harness_turn_meta": turn_meta}
             return await failed_attempt(admission, state, HarnessStepFailed(f"{CUT_SHORT_ERROR}:{step_key}:{cut}"),
                                         waiting={"status": "retrying", "retry_node": None},
                                         extra={"harness_turn_meta": turn_meta, "cut_short_text": carried},

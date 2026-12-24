@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -456,6 +457,15 @@ def is_provider_error_envelope(text: str) -> bool:
     """
     head = str(text or "").strip()[:200].lower()
     return head.startswith("upstream provider ") and "returned http" in head
+
+
+_API_ERROR_REPLY = re.compile(r"\s*API Error: \d{3}\b")
+
+
+def is_api_error_reply(text: str) -> bool:
+    """True when a reply opens with the line Claude Code writes in place of an answer when its model call failed
+    ("API Error: 503 GPU pool could not place route ..."). It was once passed on as Orion's words (2026-12-15)."""
+    return _API_ERROR_REPLY.match(str(text or "")) is not None
 
 
 #: Stable prefix of the operator hint, used to detect "already hinted".

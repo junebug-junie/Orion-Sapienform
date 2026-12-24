@@ -18,7 +18,8 @@ Answers, from the concern's ``event_ref``, what the carry turn needs (orion/prim
   this image does not know.
 
 A durable chat turn has its own id for every attempt (issue #5655). The concern may name the attempt or the message;
-either way only the attempt whose text is the saved reply is read. A promise in a reply Juniper never got finds no row.
+either way only the attempt whose text is the saved reply, or the one she was shown, is read. When the save was lost the
+exchange comes from what Hub kept (``chat_turn_path``). A promise in a reply Juniper never got finds no row.
 
 Loop guard (design "Dangerous failure"): a promise made in a carry turn (session ``orion_intention``), or in one of
 Orion's other own sessions (``orion_*``) that hands nothing back, is refused here, on top of the hand-back opening no
@@ -51,15 +52,17 @@ MAX_QUOTES = 5
 FETCH_SQL = """
 SELECT t.correlation_id AS turn_id, t.created_at AS promised_at,
        t.run_artifact -> 'reflection' -> 'promises_made' AS promises_made,
-       c.session_id, c.prompt, c.response, t.workflow, t.run_artifact ->> 'final_text' AS final_text,
+       coalesce(c.session_id, p.session_id) AS session_id, coalesce(c.prompt, p.message) AS prompt,
+       coalesce(p.shown_text, c.response) AS response, t.workflow, t.run_artifact ->> 'final_text' AS final_text,
        s.raw ->> 'session_id' AS ingress_session_id, s.raw ->> 'source' AS ingress_source,
        s.raw ->> 'chat_history_source' AS ingress_chat_source, s.raw -> 'surface_context' AS surface_context
 FROM harness_turn_trace t
 LEFT JOIN cockpit_turn_sighting s ON s.correlation_id = t.correlation_id AND s.seq = 0 AND s.stage = 'ingress'
 LEFT JOIN chat_history_log c ON c.correlation_id = coalesce(t.chat_correlation_id, t.correlation_id)
+LEFT JOIN chat_turn_path p ON p.chat_correlation_id = t.chat_correlation_id AND p.shown_turn_id = t.correlation_id
 WHERE (t.correlation_id = $1 OR t.chat_correlation_id = $1)
-  AND (t.chat_correlation_id IS NULL OR c.reply_turn_id = t.correlation_id)
-ORDER BY c.created_at NULLS LAST
+  AND (t.chat_correlation_id IS NULL OR c.reply_turn_id = t.correlation_id OR p.shown_turn_id IS NOT NULL)
+ORDER BY (p.shown_turn_id IS NOT NULL) DESC, c.created_at NULLS LAST
 LIMIT 1
 """
 

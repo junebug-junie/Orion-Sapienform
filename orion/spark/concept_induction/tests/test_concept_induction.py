@@ -537,6 +537,9 @@ class ConceptInductionTests(unittest.TestCase):
             self.assertTrue(called)
             decisions = [d["decision"] for d in worker.trigger_decisions]
             self.assertIn("skipped_due_to_cooldown", decisions)
+            again = env.model_copy(update={"id": uuid4()})    # Hub sent a lost reply once more
+            asyncio.run(worker.handle_envelope(again, "orion:chat:history:turn"))
+            self.assertEqual({len(events) for events in worker.window.values() if events}, {1})
 
     def test_chat_turn_trigger_local_save_and_falkor_materialization(self):
         with tempfile.TemporaryDirectory() as td:

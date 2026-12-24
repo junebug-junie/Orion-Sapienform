@@ -325,6 +325,7 @@ services:
     - public.bus_traffic_rollup_5m
     - public.cabinet_ambient_spike
     - public.chat_history_log
+    - public.chat_turn_path
     - public.closet_env_sample
     - public.curiosity_finding_bet
     - public.curiosity_focus_request
@@ -1571,6 +1572,7 @@ services:
     superuser_dsn: false
     reads:
     - public.chat_history_log
+    - public.chat_turn_path
     - public.curiosity_focus_request
     - public.curiosity_offer_plans
     - public.curiosity_run_outcomes
@@ -1756,6 +1758,7 @@ services:
     superuser_dsn: false
     # SELECT only. App SQL and the orion/ SQL it reaches.
     reads:
+    - public.chat_turn_path
     - public.experience_use
     - public.hardware_watch_incident
     - public.reading_durable_turn
@@ -2504,6 +2507,7 @@ services:
     superuser_dsn: false
     reads:
     - public.chat_history_log
+    - public.chat_turn_path
     - public.curiosity_finding_register
     - public.curiosity_focus_request
     - public.episode_memory

@@ -43,10 +43,13 @@ from app.graph import HARNESS_META_DETAIL_KEYS, _gpu_lease, timed_turn
 from orion.core.bus.async_service import RpcNoListener
 from orion.hub.chat_turn_path import (
     CHAT_PATH_UNREADABLE,
+    REFUSED_CLOSED,
     REFUSED_EXPIRED,
     REFUSED_LIVE,
+    REFUSED_NO_RUN,
     REFUSED_SESSION,
     REFUSED_UNKNOWN,
+    refused_for_no_gpu,
 )
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1
 
@@ -83,11 +86,12 @@ class HarnessStepFailed(RuntimeError):
 # errors). Hub writes the rest when it refuses a durable chat turn before running it.
 TURN_NOT_RUN_ERRORS = frozenset({
     "no_bus", "rpc:RpcNoListener", "rpc:RpcPublishedToNobody",
-    "chat_durable_disabled", "chat_durable_no_gpu_hold",
     CHAT_PATH_UNREADABLE,
 })
-# Hub's refusals that no retry can change (issue #5683): the message is not this run's to answer.
-TURN_REFUSED_FOR_GOOD = frozenset({REFUSED_UNKNOWN, REFUSED_LIVE, REFUSED_SESSION, REFUSED_EXPIRED})
+# Hub's refusals that no retry can change (issue #5683): the message is not this run's to answer, it is closed
+# (she pressed Stop, or Orion chose not to answer), or durable chat was switched off.
+TURN_REFUSED_FOR_GOOD = frozenset({REFUSED_UNKNOWN, REFUSED_LIVE, REFUSED_SESSION, REFUSED_EXPIRED, REFUSED_CLOSED,
+                                    REFUSED_NO_RUN, "chat_durable_disabled"})
 
 
 class HarnessTurnNotRun(HarnessStepFailed):
@@ -95,6 +99,13 @@ class HarnessTurnNotRun(HarnessStepFailed):
     refused it before running it (TURN_NOT_RUN_ERRORS). Same retry policy as its base; the class name is
     what run_acts reads to close the run's act with ran=False (#4125). A turn that ran and came back empty, refused, cut short
     or without its receipt stays a plain HarnessStepFailed: that is a real miss."""
+
+
+class HarnessTurnNoGpu(HarnessStepFailed):
+    """The GPU pool gave a chat turn's model call no card. ``admitted_graph.listener_wait`` reads ``waits_for_gpu``: the
+    run waits and runs the turn again without spending an attempt. Only chat turns hold no GPU, so only they get here."""
+
+    waits_for_gpu = True
 
 
 class HarnessTurnRefused(HarnessTurnNotRun):
@@ -145,6 +156,7 @@ async def run_harness_step(
     chat_user_message: str | None = None,
     chat_retry_remains: bool | None = None,
     chat_sent_at: datetime | None = None,
+    chat_max_attempts: int | None = None,
 ) -> dict[str, Any]:
     """Run one harness turn under the run's hold; the step's result record.
 
@@ -177,6 +189,7 @@ async def run_harness_step(
         chat_user_message=chat_user_message,
         chat_retry_remains=chat_retry_remains,
         chat_sent_at=chat_sent_at,
+        chat_max_attempts=chat_max_attempts,
     )
     result, meta = await timed_turn(run_turn, request)
     if result.run_id != request.run_id or result.correlation_id != request.correlation_id:
@@ -189,6 +202,9 @@ async def run_harness_step(
             failed = HarnessTurnRefused
         elif not result.ok and result.error in TURN_NOT_RUN_ERRORS:
             failed = HarnessTurnNotRun
+        elif not result.ok and persist_as == "chat" and refused_for_no_gpu(
+                result.error, model_answered=debug.get("model_answered")):
+            failed = HarnessTurnNoGpu
         # The runner turns a Hub that vanished mid-reply into this error string. Put the type back on the
         # chain so ``listener_wait`` can re-send it for graphs that opted in; others spend an attempt as before.
         lost = RpcNoListener(result.error) if not result.ok and result.error == "rpc:RpcNoListener" else None

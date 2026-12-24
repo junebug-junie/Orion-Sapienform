@@ -72,6 +72,15 @@ class FinalizeReplyDeadlineError(Exception):
     while the run still holds its GPU (run a153451fe423 finalized after the hold was gone)."""
 
 
+def without_waited_time(request: HarnessRunRequestV1, waited_sec: float) -> HarnessRunRequestV1:
+    """The motor's limit less the time the request waited for its lane, when the caller stops waiting at a fixed time
+    (``reply_budget_sec``). Otherwise a turn that waited thinks it has time its caller no longer gives it."""
+    limit = getattr(request, "inference_timeout_sec", None)
+    if waited_sec < 1.0 or limit is None or getattr(request, "reply_budget_sec", None) is None:
+        return request
+    return request.model_copy(update={"inference_timeout_sec": max(1.0, float(limit) - waited_sec)})
+
+
 def finalize_seconds_left(request: HarnessRunRequestV1, received_monotonic: float) -> float | None:
     """Seconds left of the caller's reply budget, or None when the request set none."""
     budget = getattr(request, "reply_budget_sec", None)
@@ -111,7 +120,8 @@ _SUBSTRATE_UNAVAILABLE_USER_REASON = "substrate appraisal unavailable (RPC timeo
 # (orion/harness/fcc_motor.py run_fcc_turn: whole-turn timeout or per-step stall).
 _FCC_TIMEOUT_CODES = frozenset({"fcc_timeout", "fcc_stream_stalled"})
 # Codes raised before any subprocess round trip happened -- not transport latency.
-_FCC_PRESPAWN_CODES = frozenset({"fcc_bad_model_label", "fcc_lane_context_too_small", "fcc_spawn_failed"})
+# A call the GPU pool refused is no round trip of the lane either: it would teach the baseline a speed no answer has.
+_FCC_PRESPAWN_CODES = frozenset({"fcc_bad_model_label", "fcc_lane_context_too_small", "fcc_spawn_failed", "gpu_pool_unavailable"})
 # The motor's own output guards killing a still-working stream (orion/harness/fcc_motor.py):
 # the elapsed time is truncated by a content limit, neither a round trip nor a
 # deadline -- recording it either way would bias the baseline.
@@ -524,6 +534,7 @@ async def handle_harness_run_request(
     substrate_client: HarnessSubstrateClient | None = None,
     otel_trace_id: str | None = None,
     otel_span_id: str | None = None,
+    received_monotonic: float | None = None,
 ) -> HarnessRunV1:
     """Orion capability: governor saga for one unified-turn run.
 
@@ -537,7 +548,9 @@ async def handle_harness_run_request(
     plus lifecycle grammar events. Start here when Hub received nothing back,
     or an error frame whose failing phase is unclear.
     """
-    received_monotonic = time.monotonic()
+    # From when the request arrived, not from when its lane let it start: the caller's budgets run from there.
+    received_monotonic = time.monotonic() if received_monotonic is None else received_monotonic
+    request = without_waited_time(request, time.monotonic() - received_monotonic)
     corr = correlation_id or request.correlation_id or str(uuid4())
     causality = list(causality_chain or [])
     recall_debug, memory_digest = _recall_fields_from_thought(request.thought_event)
@@ -617,7 +630,7 @@ async def handle_harness_run_request(
             recall_debug=recall_debug,
         )
     # The reply gate's pairs: none when Juniper's own message says a former name (a turn about the name).
-    reply_name_aliases = reply_aliases(name_aliases, getattr(request, "user_message", None))
+    reply_name_aliases = reply_aliases(name_aliases, _her_message(request))
     user_named_former = bool(name_aliases) and not reply_name_aliases
     with suppress(Exception):   # a fake motor without attributes: the rewrite just does not run
         motor.name_aliases = reply_name_aliases
@@ -726,6 +739,7 @@ async def handle_harness_run_request(
             ),
             repair_overlay=repair_overlay,
             user_message=request.user_message,
+            heard_message=getattr(request, "heard_message", None),
             voice_contract=request.answer_contract,
             cortex_client=cortex,
             substrate_client=_substrate_client,
@@ -963,7 +977,7 @@ async def handle_harness_run_request(
         outcome_molecule=chain.outcome_molecule,
         verdict_molecule_id=chain.verdict_molecule_id,
         grammar_event_ids=run.grammar_event_ids,
-        user_message=request.user_message,
+        user_message=_her_message(request),
         thought_event=request.thought_event,
         reflection_imperative=chain.reflection.imperative,
         channel=settings.channel_post_turn_closure,
@@ -977,6 +991,12 @@ async def handle_harness_run_request(
         closure.outcome_molecule_id,
     )
     return run
+
+
+def _her_message(request: Any) -> str:
+    """What Juniper typed. ``user_message`` also carries Orion's own cut text on a retry of a cut-short chat reply."""
+    heard = getattr(request, "heard_message", None)
+    return str((heard if heard is not None else getattr(request, "user_message", "")) or "")
 
 
 async def _write_turn_end_record(request: Any) -> None:
@@ -1003,7 +1023,7 @@ async def _write_turn_end_record(request: Any) -> None:
         dirty = await asyncio.to_thread(git_dirty_paths, cwd) if reviewed else None
         record = build_turn_record(
             correlation_id=corr, turn_kind=kind,
-            juniper_text=str(getattr(request, "user_message", "") or "") if reviewed else "",
+            juniper_text=_her_message(request) if reviewed else "",
             budget_sec=budget, cwd=cwd if reviewed else None, shared_checkout=reviewed, dirty=dirty,
             # Reading-only turns cannot call Task.
             agent_tool_available=not bool(getattr(request, "reading_only", False)),
@@ -1175,13 +1195,13 @@ async def run_bus_worker(
     tasks: dict[asyncio.Task, dict[str, Any]] = {}  # turn -> its request message
     admitted_inflight: dict[str, asyncio.Task] = {}
 
-    async def dispatch(msg: dict[str, Any], admitted: bool, lock: asyncio.Lock) -> None:
+    async def dispatch(msg: dict[str, Any], admitted: bool, lock: asyncio.Lock, received: float) -> None:
         try:
             if admitted:
-                await _handle_bus_message(bus, msg)
+                await _handle_bus_message(bus, msg, received_monotonic=received)
             else:
                 async with lock:
-                    await _handle_bus_message(bus, msg)
+                    await _handle_bus_message(bus, msg, received_monotonic=received)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -1212,7 +1232,8 @@ async def run_bus_worker(
                 if key in admitted_inflight:
                     return
             deep = turn_route_for_model_label(body.get("fcc_model_label")) == DEEP_THINKER_ROUTE
-            task = asyncio.create_task(dispatch(msg, admitted, deep_thinker_lock if deep else legacy_lock))
+            task = asyncio.create_task(dispatch(msg, admitted, deep_thinker_lock if deep else legacy_lock,
+                                                time.monotonic()))
             tasks[task] = msg
             task.add_done_callback(finished)
             if key is not None:
@@ -1325,7 +1346,8 @@ async def _reply_cut_turn(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> bool:
     return True
 
 
-async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> None:
+async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any], *,
+                              received_monotonic: float | None = None) -> None:
     decoded = bus.codec.decode(raw_msg.get("data"))
     if not decoded.ok:
         logger.warning("decode failed: %s", decoded.error)
@@ -1360,6 +1382,7 @@ async def _handle_bus_message(bus: OrionBusAsync, raw_msg: dict[str, Any]) -> No
             causality_chain=causality,
             otel_trace_id=trace.get("otel_trace_id") if isinstance(trace.get("otel_trace_id"), str) else None,
             otel_span_id=trace.get("otel_span_id") if isinstance(trace.get("otel_span_id"), str) else None,
+            received_monotonic=received_monotonic,
         )
     except Exception as exc:
         logger.error("harness run error corr=%s err=%s", corr, exc)

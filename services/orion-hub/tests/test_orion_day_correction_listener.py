@@ -256,6 +256,21 @@ def test_her_later_agreement_is_a_fresh_record_that_a_run_and_the_next_letter_se
     assert asyncio.run(oc.take_corrections(pool, run_id="run-c")) == ()
 
 
+@pytest.mark.parametrize("agreed", [True, False])
+def test_a_retried_durable_message_records_one_correction_under_the_message_id(agreed):
+    """Every attempt has its own trace id; the chat Juniper agreed in is the message, not the attempt."""
+    listener, conn = _listener()
+    for attempt in ("attempt-1", "attempt-2"):
+        turn = turn_pictures.begin(attempt, can_show=False, from_juniper=True, message_id="message-1")
+        out = _ask(listener, {**ARGS, "agreed_with_juniper": agreed},
+                   binding=CHAT.model_copy(update={"parent_trace_id": attempt}))
+        turn_pictures.end(turn)
+    assert out.items[0].extra["already_recorded"] is True
+    [row] = conn.rows
+    assert row["chat_correlation_id"] == ("message-1" if agreed else None)
+    assert ("in chat turn message-1; Juniper has not agreed" in row["evidence"]) is not agreed
+
+
 def test_agreement_defaults_to_false():
     listener, conn = _listener()
     _ask(listener, {k: v for k, v in ARGS.items() if k != "agreed_with_juniper"})

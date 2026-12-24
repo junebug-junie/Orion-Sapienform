@@ -167,12 +167,13 @@ class OrionDayCorrectionListener:
                 )
 
         # The chat in which Juniper agreed. NULL: Orion recorded it alone, and every reader says so.
-        chat_corr = binding.parent_trace_id if agreed else None
+        message_id = turn_pictures.message_id_for(binding.parent_trace_id)
+        chat_corr = message_id if agreed else None
         correction_id = correction_id_for(args.ref, args.claim, args.correction, chat_corr)
         evidence = evidence_records(args.evidence, material_ref_records(letter.material))
         if not agreed:
             # The letter, the email and the reread tool read evidence, so the origin travels with the row.
-            where = (f"chat turn {binding.parent_trace_id}" if in_chat
+            where = (f"chat turn {message_id}" if in_chat
                      else f"{binding.invocation_context} run {binding.parent_run_id}")
             evidence.append({
                 "text": f"recorded by Orion alone in {where}; Juniper has not agreed to it",

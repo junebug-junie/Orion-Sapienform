@@ -52,7 +52,8 @@ async def _claimed_run(pool, store, *, deadline=timedelta(hours=1)):
             await conn.execute(f"CREATE TABLE {table} (id text PRIMARY KEY, response text)")
         await conn.execute("CREATE TABLE chat_turn_path (chat_correlation_id text PRIMARY KEY, path text, session_id text, "
                            "claimed_at timestamptz, first_turn_at timestamptz, taken_live_at timestamptz, message text, "
-                           "unanswered_reason text, unanswered_at timestamptz, told_at timestamptz)")
+                           "unanswered_reason text, unanswered_at timestamptz, told_at timestamptz, closed_at timestamptz, "
+                           "shown_turn_id text)")
     message_id = str(uuid4())
     brief = ChatOrionTurnBriefV1(chat=CHAT_ORION_TURN_WORKFLOW, chat_correlation_id=message_id, session_id="s1",
                                  message="how was your day?", sent_at=datetime.now(timezone.utc),
@@ -79,22 +80,9 @@ def test_a_run_the_store_ended_is_found_with_its_error_and_the_message():
     asyncio.run(with_database(scenario))
 
 
-def test_a_run_whose_gpu_was_lent_away_is_not_overdue_until_its_extended_deadline():
-    """The run's own rule (admission_runtime.guard): no deadline while the GPU is lent, then a later one."""
+def test_a_run_long_past_its_deadline_is_overdue():
     async def scenario(pool, saver, store):
-        now = datetime.now(timezone.utc)
-        message_id, request = await _claimed_run(pool, store, deadline=-timedelta(hours=2))
-
-        async def marked():
-            return [row["unanswered_reason"] for row in await path.mark_unanswered(_AsPool(pool), grace_sec=0)]
-
-        await store.record_event(request.run_id, "run.yielded", {"yielded_at": now.isoformat()})
-        assert await marked() == []
-        await asyncio.sleep(0.02)
-        await store.record_event(request.run_id, "run.yield_resumed", {"deadline_at": (now - timedelta(minutes=30)).isoformat()})
-        assert await marked() == []
-        await asyncio.sleep(0.02)
-        await store.record_event(request.run_id, "run.yield_resumed", {"deadline_at": (now - timedelta(minutes=70)).isoformat()})
-        assert await marked() == ["run_overdue"]
+        await _claimed_run(pool, store, deadline=-timedelta(hours=2))
+        assert [r["unanswered_reason"] for r in await path.mark_unanswered(_AsPool(pool), grace_sec=0)] == ["run_overdue"]
 
     asyncio.run(with_database(scenario))

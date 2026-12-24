@@ -2601,6 +2601,8 @@ async def api_chat_turn_cancel(payload: ChatTurnCancelRequest):
         "cancelled": bool(stopped),
         "correlation_id": cancelled_corrs[0] if cancelled_corrs else None,
         "stopped": len(stopped),
+        # Which ones, by either id: a running Quick or Story turn of the same page goes on.
+        "stopped_ids": [i for m in stopped for i in (m.client_turn_id, m.correlation_id) if i],
     }
 
 

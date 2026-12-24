@@ -605,7 +605,19 @@ Debug: `GET /api/debug/session-threads` (last tick, next round-up time, `work_mi
   `python3 scripts/session_roundup_recon.py recon` (exit 1 on an alert). `... seats` prints, per day, how long
   other agent-lane durable runs waited for a GPU and how many seat-hours round-ups held.
 
-### 4.0c Durable chat turns (`HUB_CHAT_DURABLE_ENABLED`, Patch 1: live chat does not use it yet)
+### 4.0c Durable chat turns (`HUB_CHAT_DURABLE_ENABLED`)
+
+**Who gets one.** Juniper's own turns in the Hub page, in Orion or Agent mode. Live chat still answers guests, the car,
+the game page, `no_write` turns, a Hub with no database or bus, and any message whose submit says `live_may_answer`.
+`HUB_CHAT_DURABLE_ENABLED=false` puts every turn back on live chat; restart Hub after changing it.
+
+**What happens.** The page's message becomes a run in orion-durable-runs, with her send time. The run asks this Hub for
+each attempt, and Hub sends the attempt's frames to her page (`scripts/durable_chat_delivery.py`). A failed attempt shows as
+"trying again: attempt 2 of 3". She sees one reply. A page that reconnects, also after a Hub restart, gets its running
+messages and unseen replies back (`session_hello` is answered with `turns_resumed`). Stop ends the run too. A picture
+Orion shows in one attempt is on the reply, whichever attempt wrote it. The run ends one hour plus one attempt's limit
+after she sent the message. Design: `docs/superpowers/specs/2026-12-23-durable-chat-cutover-design.md`.
+Log lines: `durable_chat_submitted`, `durable_chat_message_over` with `how=`, `durable_chat_message_failed`.
 
 orion-durable-runs can ask Hub to run a chat turn with `persist_as="chat"` (`scripts/curiosity_investigation.py`).
 Hub then runs the full chat turn with history and saves it under the message's own id, never the attempt's.
@@ -613,8 +625,8 @@ Retries must not write twice, so each write has a "done for this id" key
 (`orion/hub/chat_turn_idempotency.py`, Redis, 7 days). The saved reply, the reply act and the promise acts are
 marked done only after they are published, and a failed save fails the attempt. Live chat uses none of these keys. A cut-short reply that will be
 retried, and error text, are not saved. The affect capture around a turn fires in the browser socket handler,
-outside this path, so a retry does not repeat it. `HUB_CHAT_DURABLE_ENABLED=false` makes Hub refuse such a turn.
-The submit helper is `orion/hub/durable_chat_submit.py`; nothing calls it until Patch 2 switches chat over.
+outside this path, so a retry does not repeat it.
+The submit helper is `orion/hub/durable_chat_submit.py`.
 
 **One message gets one reply (issue #5683).** The table `chat_turn_path` says which path answers a message, a
 durable run or live chat. Only Hub writes it (`orion/hub/chat_turn_path.py`).
@@ -632,6 +644,28 @@ durable run or live chat. Only Hub writes it (`orion/hub/chat_turn_path.py`).
 - **The save** is a second wall, in orion-sql-writer (see its README). It does not cover the other listeners on the
   two chat channels; the refusal at Hub does.
 
+**A reply that is only missing from the table is saved again.** The same once-a-minute pass first looks at runs that ended
+2 minutes to 24 hours ago with no saved reply. When Juniper was shown a reply, that text is saved. Else the text the run
+ended with is saved, also when Hub restarted and no page was open. It tries 6 times in the first 31 minutes.
+While it does, she is not told that there is no reply. If the text is still missing 2 minutes after the sixth try, she is told, and
+Hub tries once an hour until the run ended 24 hours ago. A read of the run that fails because orion-durable-runs is away is no try; it holds
+the notice back for at most 33 minutes. A reply saved after she was told opens no `say` act and no promise. A Hub restart starts the count again. Log lines: `chat_reply_saved_again`, `chat_reply_save_failed`,
+`chat_reply_not_saved`.
+
+**orion-durable-runs away.** After about 30 seconds in which Hub can not read a running message's run, her page gets one line
+that says so (`turn_service`), and one when it is back. The message goes on. Stop works meanwhile: the message is closed, so
+no later attempt runs.
+
+**Stop while the page reconnects.** Hub keeps a closed connection until its turns end, so the page asks for the Stop on the old
+connection at once. When Hub does not take it (it restarted), the page keeps the Stop and asks on the new connection. A Stop Hub refused
+on a working connection says "Not everything stopped", and is only repeated by itself when that connection drops within a minute.
+
+**Not every deferral is Orion's no.** When the first model call of a turn fails, orion-thought marks the thought
+`stance_failed`. Hub treats that as a failed attempt. A deferral in a stance that came back closes the message. That includes the two
+that code makes from a malformed stance (`empty_imperative`, `missing_evidence_refs` in `orion/thought/policy_refusal.py`), as in live chat.
+When the GPU pool refused a call before any model answered in the attempt's harness turn, her page says that the message waits for a GPU, and no
+attempt is spent. Refused later, the work done would be repeated, so it is a spent attempt.
+
 **A message with no reply says why (issue #5699).** Once a minute `scripts/unanswered_chat.py` looks for claimed
 messages nothing will answer: the run ended 10 minutes ago and no reply is saved, no run was ever registered, or the
 run is an hour past its own deadline and has not ended. The message goes to live chat, so a late turn is refused, and `chat_turn_path` gets
@@ -645,7 +679,8 @@ is sent again on the next pass. Hub does not answer by itself. Log line: `chat_m
 the message id, so `WHERE chat_correlation_id = '<message id>'` finds every attempt. `chat_history_log.reply_turn_id` names
 the attempt whose text was saved. Both are empty for live chat, whose turn id is the message id. A promise is stored
 under its attempt. One made in a reply that was not saved is not shown as open, and closes `void:reply_not_saved`.
-Table changes: `services/orion-sql-db/manual_migration_chat_turn_path_v2.sql`.
+Table changes: `services/orion-sql-db/manual_migration_chat_turn_path_v2.sql`. Which reply she was shown, and whether the
+message was stopped or declined: `manual_migration_chat_turn_path_v3.sql`. Apply it before a Hub that has this code starts.
 
 Ordinary live chat never touches the table. Submit a message once: a failed claim lets live chat answer, and Hub
 can not know about an earlier submit. Table: `services/orion-sql-db/manual_migration_chat_turn_path_v1.sql`.
@@ -4817,9 +4852,8 @@ on `orion:introspect:daydream_pictures:request`
   `daydream_pictures_refused ... reason=<words>`.
 - **Not covered.** After a page reload the chat window does not draw old
   replies, so it does not redraw their pictures. The saved row keeps the hash.
-  Durable chat turns (nothing submits one yet) do not carry a shown picture:
-  `_generate` in `scripts/curiosity_investigation.py` returns only the text, and a
-  retried turn starts with no shown pictures (issue #5664).
+- **Durable chat turns.** A picture shown in one attempt is on the message's saved reply, whichever attempt wrote it
+  (`shown_pictures_of` in `orion/hub/chat_turn_idempotency.py`).
 
 ### Introspect responder: `record_correction`
 

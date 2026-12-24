@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any, List
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import pytest
 
@@ -12,6 +13,9 @@ from orion.schemas.chat_history import (
     CHAT_HISTORY_MESSAGE_KIND,
     CHAT_HISTORY_TURN_KIND,
 )
+
+
+MESSAGE_ID = UUID(int=1)
 
 
 class _FakeEmbedder:
@@ -65,6 +69,7 @@ def _fake_embedder(monkeypatch):
     # hunter stays None -- these handlers must not need the bus at all
     # post-kill, so leaving it unset also proves no publish call is attempted.
     monkeypatch.setattr(vector_host_main, "hunter", None)
+    vector_host_main._fed.clear()
     yield embedder
 
 
@@ -139,3 +144,17 @@ def test_handle_chat_turn_skips_blank_turn(monkeypatch, _fake_embedder):
 
     tissue_mock.assert_not_called()
     assert _fake_embedder.calls == []
+
+
+@pytest.mark.parametrize("handler, env, other", [
+    ("_handle_chat_turn", _chat_turn_env, lambda: _chat_turn_env(response="another reply")),
+    ("_handle_chat_history", _chat_message_env, lambda: _chat_message_env(content="another text")),
+])
+def test_a_chat_row_sent_again_feeds_the_tissue_once(monkeypatch, handler, env, other):
+    """Orion's question on PR #5857: Hub sends a reply again while its row is missing, each time in a new envelope."""
+    tissue_mock = AsyncMock(side_effect=[RuntimeError("down"), None, None])
+    monkeypatch.setattr(vector_host_main, "feed_tissue", tissue_mock)
+    for sent in (env(), env(), env(), other()):    # the first one never reached the tissue, so the second one does
+        sent = sent.model_copy(update={"correlation_id": MESSAGE_ID})
+        asyncio.run(getattr(vector_host_main, handler)(sent))
+    assert tissue_mock.await_count == 3

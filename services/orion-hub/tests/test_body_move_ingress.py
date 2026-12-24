@@ -82,11 +82,13 @@ def test_http_chat_with_no_request_object_is_not_her_browser(monkeypatch):
 
 
 def test_websocket_ingress_passes_the_caller_check():
-    """The websocket path builds the same flag from websocket.client.host (source pin: the handler is a long
-    loop with no seam a unit test can drive)."""
+    """The websocket path builds the same flag from websocket.client.host, for a live turn and for a durable one
+    (source pin: the handler is a long loop with no seam a unit test can drive)."""
     from pathlib import Path
 
     src = (Path(__file__).resolve().parents[1] / "scripts/websocket_handler.py").read_text(encoding="utf-8")
-    call = src[src.index("run_unified_turn(\n"):]
-    call = call[: call.index("utterance_origin=") + 600]  # the call's last arguments
-    assert 'caller_outside_docker=not is_docker_network_caller(' in call and 'websocket.client, "host"' in call
+    assert 'outside_docker = not is_docker_network_caller(getattr(websocket.client, "host", None))' in src
+    live = src[src.index("run_unified_turn(\n"):]
+    assert "caller_outside_docker=outside_docker," in live[: live.index("utterance_origin=") + 600]
+    durable = src[src.index("durable_chat_delivery.brief_for("):]
+    assert "outside_docker=outside_docker," in durable[:500]

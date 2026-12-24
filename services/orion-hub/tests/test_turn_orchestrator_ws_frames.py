@@ -934,6 +934,7 @@ async def test_turn_orchestrator_turn_deferred_on_stance_defer() -> None:
         {
             "type": "turn_deferred",
             "correlation_id": _CORR_ID,
+            "disposition": "defer",
             "reason": "stale_broadcast_no_evidence",
         }
     ]
@@ -1060,7 +1061,7 @@ async def test_non_urgent_refuse_still_defers_explicit_false() -> None:
         )
 
     assert frames == [
-        {"type": "turn_deferred", "correlation_id": _CORR_ID, "reason": "stale_broadcast_no_evidence"}
+        {"type": "turn_deferred", "correlation_id": _CORR_ID, "disposition": "refuse", "reason": "stale_broadcast_no_evidence"}
     ]
     harness_run.assert_not_awaited()
 

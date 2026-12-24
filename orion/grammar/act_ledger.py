@@ -1043,6 +1043,10 @@ def apply_act_events(conn: Any, events: list[GrammarEventV1]) -> int:
 # 2. A Juniper ingress hop with no logged row needed (JUNIPER_INGRESS_PREDICATE):
 #    the turn she sent that errored, or whose reply is still being written.
 #
+# A durable chat message has one ingress hop per attempt, each under the attempt's own id and at the attempt's own
+# start. Its hop's raw names the message and when she sent it (issue #5669), and those two are what is compared here:
+# a retry is not her writing again, and a message sent before the act is no answer to it.
+#
 # Both clocks are naive timestamps on the server's own clock, compared in the
 # server's TimeZone. The act's own turn is excluded by correlation_id, otherwise a
 # chat reply would always "see" its own turn. The ingress window scan is
@@ -1050,6 +1054,18 @@ def apply_act_events(conn: Any, events: list[GrammarEventV1]) -> int:
 # primary-key probe on the in-window hops only, so the wide raw jsonb of every
 # hop in the table is never detoasted (live: 7.6 s with the raw test inline,
 # 0.18 s like this, cockpit_turn_sighting at 40k rows / 1.7 GB).
+#
+# One hop whose sent_at is not an ISO time would throw for the whole statement, so for every due act: such a hop
+# counts from its own start.
+_ISO_TIME = (r"^[1-9]\d{3}-((0[13578]|1[02])-(0[1-9]|[12]\d|3[01])|(0[469]|11)-(0[1-9]|[12]\d|30)|02-(0[1-9]|[12]\d))"
+             r"T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?(Z|[+-](0\d|1[0-4]):[0-5]\d)$")
+
+
+def _sent_at_sql(raw: str) -> str:
+    return f"CASE WHEN {raw}->>'sent_at' ~ '{_ISO_TIME}' THEN ({raw}->>'sent_at')::timestamptz END"
+
+
+_SENT_AT = f"coalesce(({_sent_at_sql('i.raw')}) AT TIME ZONE current_setting('TimeZone'), i.ts)"
 _JUNIPER_REPLY_SQL = text(
     f"""
     WITH bounds AS (
@@ -1063,19 +1079,19 @@ _JUNIPER_REPLY_SQL = text(
     ),
     starts AS (
         SELECT coalesce(
-                   (SELECT i.ts FROM cockpit_turn_sighting i
-                     WHERE i.correlation_id = h.correlation_id AND i.stage = 'ingress' AND i.seq = 0),
+                   (SELECT {_SENT_AT} FROM cockpit_turn_sighting i
+                     WHERE i.correlation_id = coalesce(h.reply_turn_id, h.correlation_id)
+                       AND i.stage = 'ingress' AND i.seq = 0),
                    h.created_at) AS started_at,
                h.correlation_id
-          FROM (SELECT correlation_id, created_at FROM chat_history_log
+          FROM (SELECT correlation_id, reply_turn_id, created_at FROM chat_history_log
                  WHERE {JUNIPER_TURN_PREDICATE}
                    AND created_at > (SELECT lo FROM bounds)) h
         UNION ALL
-        SELECT w.ts AS started_at, w.correlation_id
+        SELECT {_SENT_AT} AS started_at, coalesce(i.raw->>'chat_correlation_id', w.correlation_id) AS correlation_id
           FROM window_ingress w
-         WHERE EXISTS (
-                   SELECT 1 FROM cockpit_turn_sighting s
-                    WHERE s.correlation_id = w.correlation_id AND {JUNIPER_INGRESS_PREDICATE})
+         CROSS JOIN LATERAL (SELECT raw, ts FROM cockpit_turn_sighting
+                              WHERE correlation_id = w.correlation_id AND {JUNIPER_INGRESS_PREDICATE} LIMIT 1) i
     )
     SELECT min(started_at) AT TIME ZONE current_setting('TimeZone')
       FROM starts, bounds b
@@ -1409,6 +1425,7 @@ _JUNIPER_CHAT_IN_WINDOW_SQL = text(
         SELECT 1 FROM cockpit_turn_sighting
          WHERE {JUNIPER_INGRESS_PREDICATE}
            AND ts > CAST(:opened AS timestamptz)
+           AND coalesce({_sent_at_sql('raw')}, CAST(ts AS timestamptz)) > CAST(:opened AS timestamptz)
            AND ts <= CAST(:horizon AS timestamptz)
       ) AS in_window,
       EXISTS (

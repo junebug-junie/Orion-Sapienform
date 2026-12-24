@@ -228,6 +228,7 @@ def build_stance_react_failure_thought(
         evidence_refs=[],
         disposition="defer",
         disposition_reasons=[reason[:240]],
+        stance_failed=True,
         stance_harness_slice=StanceHarnessSliceV1(
             task_mode="mixed",
             conversation_frame="mixed",
@@ -316,6 +317,8 @@ def parse_stance_react_payload(
     raw.pop("autonomy_slice", None)
     # And for the day-citation check: the gate's result, never the model's claim about it.
     raw.pop("day_citations", None)
+    # And for the mark of a failed stance call: a stance that parsed did not fail.
+    raw.pop("stance_failed", None)
     # Record identity is owned by the transport, never the stance LLM: it has no
     # clock and no id source, and invents plausible values when asked.
     raw.pop("event_id", None)

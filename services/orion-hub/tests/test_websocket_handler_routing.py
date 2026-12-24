@@ -94,7 +94,7 @@ def test_reply_stamp_is_computed_before_the_lane_split_and_reaches_both_lanes() 
     publish = source.index('_schedule_publish(publish_chat_history(bus, [user_env]), "chat.history user")')
     assert stamp < split < unified < build < legacy < publish
     # The unified call actually receives it.
-    run_call = source.index("run_unified_turn(\n                            TurnSocket(websocket")
+    run_call = source.index("run_unified_turn(\n                            turn_page,")
     assert run_call < unified < source.index("continue", unified)
     # Gated the same way the history publish is, so a no_write turn never
     # spends a lookup it cannot use.

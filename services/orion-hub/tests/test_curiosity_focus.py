@@ -21,6 +21,7 @@ import scripts.curiosity_focus_listener as fl
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.curiosity import focus as cf
 from orion.curiosity.tests.focus_fixtures import FocusPool, FocusTable
+from orion.hub import turn_pictures
 from orion.introspect.transport import REQUEST_KIND, RESULT_KIND, RESULT_PREFIX
 from orion.schemas.introspect import IntrospectResultV1, IntrospectToolBindingV1
 
@@ -116,6 +117,17 @@ def test_the_same_call_twice_is_one_row_and_the_same_id():
     first, again = _ask(listener, ARGS), _ask(listener, ARGS)
     assert first.items[0].id == again.items[0].id and len(table.rows) == 1
     assert again.items[0].extra["already_queued"] is True
+
+
+def test_a_retried_durable_message_queues_its_focus_once_under_the_message_id():
+    listener, table = _listener()
+    for attempt in ("attempt-1", "attempt-2"):
+        turn = turn_pictures.begin(attempt, can_show=False, message_id="message-1")
+        out = _ask(listener, ARGS, binding=CHAT.model_copy(update={"parent_trace_id": attempt}))
+        turn_pictures.end(turn)
+    assert out.items[0].extra["already_queued"] is True
+    [row] = table.rows
+    assert row["chat_correlation_id"] == "message-1"
 
 
 def test_a_new_focus_replaces_the_pending_one_and_the_reply_names_it():

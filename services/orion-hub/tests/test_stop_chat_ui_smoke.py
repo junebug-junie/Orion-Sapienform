@@ -24,7 +24,8 @@ def test_app_js_stop_request_uses_connection_id_not_session_id():
     stop click in one tab cancel a different tab's turn.
     """
     js = (_HUB_ROOT / "static" / "js" / "app.js").read_text()
-    stop_fn = js.split("async function stopTurns(turn = null)", 1)[1].split("\n  }\n", 1)[0]
+    stop_fn = js.split("async function askHubToStop(", 1)[1].split("async function stopTurns(turn = null", 1)
+    stop_fn = stop_fn[0] + stop_fn[1].split("\n  }\n", 1)[0]
     assert "connection_id" in stop_fn
     assert "activeConnectionId" in stop_fn
     assert "orionSessionId" not in stop_fn

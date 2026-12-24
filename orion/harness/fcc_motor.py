@@ -37,6 +37,7 @@ from orion.fcc.context_budget import (
     is_context_overflow_text,
     is_compact_summary_draft,
     is_degenerate_compact_summary,
+    is_api_error_reply,
     is_provider_error_envelope,
     max_context_chars,
     max_context_tokens,
@@ -227,7 +228,8 @@ def _served_model_from_assistant(event: Dict[str, Any]) -> Optional[str]:
     if not isinstance(model, str):
         return None
     model = model.strip()
-    if not model:
+    # The CLI writes an API error itself, as a message from "<synthetic>". No model served it.
+    if not model or model == "<synthetic>":
         return None
     return _weights_file_basename(model)
 
@@ -1581,7 +1583,9 @@ async def _resume_held_final(
             yield _with_metadata(held_final, **{skipped_key: {
                 "reason": "resume_failed", "need": reason, "error_code": frame.get("error_code")}})
             continue
-        frame = _with_metadata(frame, **{record_key: resume_record,
+        # The turn is both runs: a second one that was refused at once does not undo that a model answered the first.
+        served = (frame.get("metadata") or {}).get("fcc_served_model") or held_meta.get("fcc_served_model")
+        frame = _with_metadata(frame, **{record_key: resume_record, "fcc_served_model": served,
                                          "duration_ms": int((time.monotonic() - started) * 1000)})  # both runs
         yield frame
 
@@ -2053,6 +2057,8 @@ async def _drive_fcc_turn(
     # Null until a result event. False when that event omits is_error.
     result_is_error: Optional[bool] = None
     served_model: Optional[str] = None
+    # Who wrote the last assistant text: True = the CLI itself ("<synthetic>"), False = a model, None = no such text.
+    cli_wrote_last: Optional[bool] = None
 
     def _stamp_continuation(meta: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Attach requested-vs-reported session ids. Empty unless this drive has a resume key.
@@ -2390,6 +2396,8 @@ async def _drive_fcc_turn(
                 seen_model = _served_model_from_assistant(parsed)
                 if seen_model:
                     served_model = seen_model
+                if text and not parsed.get("parent_tool_use_id"):    # a subagent's text is not this turn's answer
+                    cli_wrote_last = (parsed.get("message") or {}).get("model") == "<synthetic>"
 
         exit_code = await io.wait()
     except FileNotFoundError:
@@ -2491,6 +2499,24 @@ async def _drive_fcc_turn(
             resolved=resolved, completed=(exit_code == 0 or saw_result),
         )
         accumulated = resolved or ""
+
+    # A model's own words can open with an error line that Orion quotes. Only the CLI's own line is a failed call.
+    if (cancel_reason is None and cli_wrote_last is not False and is_api_error_reply(accumulated)
+            and not is_context_overflow_text(accumulated)):
+        from orion.hub.chat_turn_path import refused_for_no_gpu
+
+        no_gpu = refused_for_no_gpu(accumulated)
+        # A pool refusal is never an answer. Any other API error only when the process failed as well.
+        if no_gpu or exit_code != 0:
+            # No `llm_response`, for the reason given at `is_provider_error_envelope` below. The code says "no GPU": the
+            # turn record keeps only the code, and orion-durable-runs waits for a card on it.
+            yield {
+                "type": "error",
+                "error": accumulated.strip().splitlines()[0],
+                "error_code": "gpu_pool_unavailable" if no_gpu else "fcc_provider_error",
+                "metadata": {**metadata, "provider_error_text": accumulated},
+            }
+            return
 
     if exit_code != 0:
         err_msg = f"claude exited with code {exit_code}"

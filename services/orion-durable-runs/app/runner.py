@@ -561,7 +561,8 @@ class DurableRunner:
             # turn that valid long attempt into an early retry. Queue waiting
             # never reaches this RPC at all.
             rpc_timeout = self._settings.turn_rpc_timeout_sec
-            admitted = request.gpu_lease is not None
+            # A chat turn is admitted too, but its run holds no GPU.
+            admitted = request.gpu_lease is not None or request.persist_as == "chat"
             if admitted:
                 rpc_timeout = max(rpc_timeout, request.timeout_sec)
             raw = await self._bus.rpc_request(

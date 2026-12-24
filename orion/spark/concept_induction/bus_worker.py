@@ -861,7 +861,9 @@ class ConceptWorker:
             ",".join(trigger.subjects),
         )
         for selected_subject in trigger.subjects:
-            if text:
+            # Hub sends a chat row again while it is missing from the chat table, each time in a new envelope.
+            if text and not any(e.text == text and e.envelope.correlation_id == env.correlation_id
+                                for e in self.window.get(selected_subject, ())):
                 event = WindowEvent(text=text, timestamp=env.created_at, envelope=env, intake_channel=intake_channel)
                 self.window.setdefault(selected_subject, []).append(event)
                 self._prune_window(selected_subject)

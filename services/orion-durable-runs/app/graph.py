@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, TypedDict
 
+from app.pool_hold import NO_HOLD
 from orion.curiosity.incident_report import NO_STRUCTURED_VERDICT
 from orion.durable_runs.turn_identity import durable_turn_correlation_id
 from orion.curiosity.journal import MaterialCounts, build_investigation_journal_entry
@@ -150,7 +151,7 @@ def urgent_detail(state: dict[str, Any]) -> dict[str, Any] | None:
 
 def _gpu_lease(state: dict[str, Any]) -> GpuLeaseRefV1 | None:
     lease = state.get("lease")
-    if not lease:
+    if not lease or lease == NO_HOLD:
         return None
     return GpuLeaseRefV1.model_validate({key: lease[key] for key in ("lease_id", "generation", "role", "holder")})
 

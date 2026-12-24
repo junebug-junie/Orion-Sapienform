@@ -270,6 +270,9 @@ class ThoughtEventV1(BaseModel):
     disposition: Literal["proceed", "defer", "refuse"] = "proceed"
     disposition_reasons: list[str] = Field(default_factory=list)
     boundary_register: bool = False
+    # The stance call failed (pool, model, transport), so ``disposition`` is a placeholder and not Orion's choice. Set by
+    # build_stance_react_failure_thought only, never by the stance LLM. ADDITIVE: an old reader drops it.
+    stance_failed: bool = False
 
     stance_harness_slice: StanceHarnessSliceV1
     grounding_capsule: GroundingCapsuleV1 | None = None

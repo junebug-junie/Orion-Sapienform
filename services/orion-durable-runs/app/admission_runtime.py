@@ -92,8 +92,8 @@ from orion.schemas.journal_compose_run import JOURNAL_COMPOSE_WORKFLOW
 from app.admitted_self_sense_graph import build_admitted_self_sense_graph
 from app.graph import failed_turn_meta, finish_detail, recorded_turn_correlation_id, turn_correlation_id, urgent_detail
 from app.pool_hold import (
-    BACKGROUND_MAX_HOLD, BODY_SESSION, HELD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute,
-    is_hold_ref, is_pool_trouble, hold_placement, ref_dict, refusal_is_terminal,
+    BACKGROUND_MAX_HOLD, BODY_SESSION, HELD, NO_HOLD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute,
+    is_hold_ref, is_pool_trouble, hold_placement, ref_dict, refusal_is_terminal, takes_no_hold,
 )
 from orion.gpu_pool.body_session import extend_iso_deadline
 from app.run_acts import RunActEmitter
@@ -823,6 +823,9 @@ class AdmissionRuntime:
             # Parked by listener_wait (a step's RPC reached nobody): no pool request until
             # retry_at. resource_wait interrupts; _hold_ready resumes the run once it passes.
             return {"status": "waiting_resource", "hold": hold, "hold_seq": seq}
+        if takes_no_hold(row["request"]):
+            # Nothing to ask the pool. The new number gives this replay its own turn id.
+            return {"status": "waiting_resource", "hold": None, "hold_seq": seq + 1}
         if seq == 0 and not hold.get("request_id"):
             # Never asked the pool yet: a binding family's run asks the body economy first.
             held = await self._economy_gate(state, row["request"])
@@ -1035,6 +1038,9 @@ class AdmissionRuntime:
         """resource_wait: what the pool says about the run's hold right now."""
         hold = state.get("hold") or {}
         waiting = {"status": "waiting_resource", "lease": None}
+        if takes_no_hold(state):
+            # A hold here is only listener_wait's park: resource_request clears it once retry_at has passed.
+            return (WAITING, waiting) if hold else await self._grant_no_hold(state)
         if not hold.get("lease_id"):
             return WAITING, waiting
         try:
@@ -1104,10 +1110,25 @@ class AdmissionRuntime:
         error = "workflow_deadline" if reason == "deadline" else f"gpu_pool_unavailable:{reason}"
         return REFUSED, {"status": "failed", "last_error": error, "lease": None, "hold": None}
 
+    async def _grant_no_hold(self, state) -> tuple[str, dict]:
+        """The run holds no GPU (NO_HOLD), so its turn may start now; each model call waits for its own lease."""
+        run_id = state["run_id"]
+        lane = (state.get("admission") or {}).get("preferred_lane")
+        granted = await self.store.record_event(
+            run_id, "run.resource_granted", {**NO_HOLD, "lane": lane, "requested_lane": lane},
+            event_id=f"granted:{run_id}:call:{int(state.get('hold_seq') or 0)}:{int(state.get('turn_fence') or 0)}")
+        if (acts := getattr(self, "acts", None)) is not None:
+            await acts.on_grant(state, granted)
+        if (bids := getattr(self, "bids", None)) is not None:
+            bids.on_grant(run_id, self.now())
+        return GRANTED, {"status": "admitted", "lease": dict(NO_HOLD), "hold": None}
+
     async def _beat(self, lease: dict, admission: dict | None = None) -> GpuLeaseReplyV1 | None:
         """Heartbeat a granted hold: the pool's granted/recall reply (None when unanswered). Raise
         HoldLost when the pool no longer holds it at our generation (``_taken_back``). A failed RPC
-        is tolerated: the TTL is at least two beats."""
+        is tolerated: the TTL is at least two beats. None too for a run that holds nothing."""
+        if lease == NO_HOLD:
+            return None
         try:
             reply = await self.holds.heartbeat(lease["lease_id"])
         except Exception as exc:  # noqa: BLE001
@@ -1160,7 +1181,7 @@ class AdmissionRuntime:
 
     async def execute(self, state, node):
         lease = state.get("lease")
-        if not is_hold_ref(lease):
+        if lease != NO_HOLD and not is_hold_ref(lease):
             raise RuntimeError("gpu_hold_missing")
         row = await self.store.get_run(state["run_id"])
         if row.get("control"):
@@ -1176,7 +1197,8 @@ class AdmissionRuntime:
             # Any other recall (or a pool that never re-queued it): give it back now, queue afresh.
             await self._end_hold(state, lease["lease_id"], lease, "recalled_before_start")
             raise HoldRecalled("gpu_hold_recalled_before_start")
-        detail = {"lease": lease, "lane": lease["role"]}
+        detail = {**NO_HOLD, "lane": state["admission"].get("preferred_lane")} if lease == NO_HOLD \
+            else {"lease": lease, "lane": lease["role"]}
         if (state.get("workflow") or DEFAULT_WORKFLOW) in {DEFAULT_WORKFLOW, READING_WORKFLOW}:
             # Joinable to the pool's child leases (acceptance check 2: no un-attached agent lease
             # under a turn whose run holds a hold).
@@ -1327,7 +1349,9 @@ class AdmissionRuntime:
 
     async def _requeued_reply(self, lease: dict) -> GpuLeaseReplyV1 | None:
         """The pool's status reply when it re-queued this hold (still ours, but no longer granted at
-        this generation); None when it still grants it, ended it, or cannot be read."""
+        this generation); None when it still grants it, ended it, or cannot be read, or when the run holds none."""
+        if lease == NO_HOLD:
+            return None
         try:
             reply = await self.holds.status(lease["lease_id"])
         except Exception as exc:  # noqa: BLE001 -- cannot tell: the failure stands as it is
@@ -1674,9 +1698,9 @@ class AdmissionRuntime:
         so the old turn is fenced explicitly -- harness cancel for its identity, and ``turn_fence``
         gives the replay a new one -- and the work node is replayed under the same hold once the
         pool confirms it. A legacy (pre-cutover) durable lease has no pool hold: it is dropped and
-        the run asks the pool afresh."""
+        the run asks the pool afresh. A run that holds no GPU (NO_HOLD) had a turn running all the same."""
         next_node = snap.next[0]
-        held = is_hold_ref(state.get("lease"))
+        held = is_hold_ref(state.get("lease")) or state.get("lease") == NO_HOLD
         if next_node in WORK_NODES.get(workflow, WORK_NODES[DEFAULT_WORKFLOW]):
             if held:
                 await self._cancel_harness(state, "worker_recovery")
@@ -2270,7 +2294,7 @@ class AdmissionRuntime:
             if snap.values:
                 state = {**dict(snap.values), "run_id": run_id}
                 await self.release(state, action)
-                if action == "cancel" and not (state.get("hold") or {}).get("request_id"):
+                if action == "cancel" and not takes_no_hold(state) and not (state.get("hold") or {}).get("request_id"):
                     # The driver may have been cancelled mid-acquire: the hold can exist at the pool
                     # under the next request id without ever reaching the checkpoint.
                     probe = f"{run_id}:{int(state.get('hold_seq') or 0) + 1}"

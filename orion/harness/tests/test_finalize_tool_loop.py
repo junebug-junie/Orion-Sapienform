@@ -143,6 +143,27 @@ async def test_world_contact_opportunity_declined_by_user_no_retry(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("heard, looks", [
+    ("what do you see?", True),                       # Orion's own cut text said "no tools"; she did not
+    ("Don't use any tools, just tell me.", False),
+])
+async def test_only_junipers_own_words_decline_tools(monkeypatch, heard, looks) -> None:
+    """A retry of a cut-short chat reply carries Orion's own earlier text in ``user_message`` (issue #5669)."""
+    monkeypatch.setenv("HARNESS_FINALIZE_TOOL_LOOP_ENABLED", "true")
+    asked = []
+
+    async def cortex_client(req):
+        asked.append(req.context.get("text"))
+        raise RuntimeError("stop here")
+
+    reflection = make_reflection(alignment_verdict="aligned", recommended_tool="look_at_camera", world_contact_opportunity=True)
+    await maybe_run_finalize_tool_retry(**_retry_kwargs(
+        reflection=reflection, cortex_client=cortex_client, heard_message=heard,
+        user_message=f"What you found: I answered with no tools.\n--- The turn ---\n{heard}"))
+    assert asked == ([heard] if looks else [])
+
+
+@pytest.mark.asyncio
 async def test_world_contact_opportunity_without_tool_logs_and_no_retry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

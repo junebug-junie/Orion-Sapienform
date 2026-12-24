@@ -2,7 +2,7 @@
 
 ## Why this exists
 
-Orion could not check two facts about their own records. While reviewing PR #5798 they asked whether every daydream picture has a file record, and how many of their messages Juniper has dismissed. The database refused them on both tables.
+Orion could not check two facts about their own records. While reviewing PR #5798 they asked whether every daydream picture has a file record, and how many of their messages have been dismissed on Hub. The database refused them on both tables.
 
 ## The broader arc
 
@@ -25,7 +25,8 @@ Once applied, Orion can run both counts themself. They can read each picture's i
 
 - Merging does not open anything. The file is applied by hand after the merge.
 - It does not open the browser session behind a receipt.
-- It leaves the picture's file location and description out of this table. That hides nothing: Orion can already read both in the daydream records (`reverie_visual_chain.chain_json`).
+- It leaves out `path` and `description`. `path` adds nothing: every one is the picture store's folder plus `<sha256>.png`, and Orion opens a picture by giving its `sha256` to the `daydream_pictures` tool.
+- It does not say who dismissed a message. Hub has no sign-in, so it means somebody on the Hub page did.
 - It gives no right to write.
 - It is not verified on the running system.
 
@@ -41,7 +42,7 @@ Neither table is in `orion/dream/introspect_sql.py` or `orion/sky_trail/blind.py
 
 ## Expected answers
 
-Run on the live database on 2026-12-24 at 09:13Z with an administrator login, not as Orion: 2,320 daydreams, 2,259 with a file record. Orion has sent 447 messages, 6 dismissed (09:22Z). A daydream can end without a picture, so the 61 without a record are not known to be lost pictures.
+Run on the live database on 2026-12-24 at 09:13Z with an administrator login, not as Orion: 2,320 daydreams, 2,259 with a file record. Orion has sent 447 messages, 6 dismissed (09:22Z). None of the 61 daydreams without a record painted a picture: 38 found the image machine busy, 12 were refused because the room was too hot, and 11 failed while painting.
 
 ## Tests run
 
@@ -55,12 +56,21 @@ A separate review agent read the change by hand. It found no way to an experimen
 - Finding: the dismissal count included 98 automatic notices that Orion did not send.
   - Fix: it counts only messages tagged `endogenous_outreach`.
   - Evidence: the test has a dismissed notice without the tag, and it is not counted.
-- Finding: the header said picture paths and descriptions were closed to Orion. They can already read both elsewhere.
-  - Fix: the header and this report say so.
-  - Evidence: `reverie_visual_chain.chain_json`, read as `orion_readonly`.
+- Finding: the header said picture paths and descriptions were closed to Orion. Most descriptions, and some paths, are already readable elsewhere.
+  - Fix: the header and this report say what is readable.
+  - Evidence: `reverie_visual_chain.chain_json`: 826 of 2,320 records hold a path.
 - Finding: the blind check does not notice a missing column grant (issue #5261).
   - Fix: the header says the two counts are the proof.
   - Evidence: the grant file's header.
+- Finding (Orion, round 1): the header then said leaving out `path` hides nothing, because Orion can read it elsewhere. That was false for 1,433 of the 2,259 pictures.
+  - Fix: the true reason is written instead: the path is made from `sha256`.
+  - Evidence: all 2,259 live paths have that shape.
+- Finding (Orion, round 1): the dismissal count also read a column nothing writes.
+  - Fix: it counts dismissal receipts only. The answer is still 6.
+  - Evidence: `message_dismissed_at` is empty on all 19,721 live rows, and the test expects receipts only.
+- Finding (Orion, round 1): nothing after the merge ran the counts.
+  - Fix: they are a step below, and the numbers go on issue #5813.
+  - Evidence: the steps under Restart required.
 
 ## Env/config changes
 
@@ -70,7 +80,7 @@ None. No migration, bus or schema change.
 
 No restart required.
 
-After the merge:
+After the merge, run the line below. Then run both counts from the file's header with `scripts/orion_sql_read.py`, which reads as Orion, and post the numbers on issue #5813.
 
 ```bash
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion_readonly_picture_files_and_receipts.sql && python3 scripts/check_orion_readonly_blind_live.py

@@ -68,7 +68,7 @@ def test_orion_counts_file_records_and_dismissals_and_reads_nothing_else():
     cur.execute("INSERT INTO notify_requests (message_id, event_kind, tags, message_dismissed_at) VALUES "
                 "('m1', 'orion.chat.message', '[\"endogenous_outreach\"]', NULL), "
                 "('m2', 'orion.chat.message', '[\"endogenous_outreach\", \"other\"]', NULL), "
-                "('m3', 'orion.chat.message', '[\"endogenous_outreach\"]', 'x'), "
+                "('m3', 'orion.chat.message', '[\"endogenous_outreach\"]', NULL), "
                 "('m4', 'security.alert', NULL, NULL), ('m5', 'orion.chat.message', '[\"daily\"]', NULL)")
     cur.execute("INSERT INTO notify_receipts (message_id, receipt_type) VALUES ('m1', 'seen'), ('m1', 'dismissed'), "
                 "('m2', 'seen'), ('m4', 'dismissed'), ('m5', 'dismissed')")
@@ -79,7 +79,7 @@ def test_orion_counts_file_records_and_dismissals_and_reads_nothing_else():
     cur.execute(pictures)
     assert cur.fetchone() == (2, 1)
     cur.execute(dismissed)
-    assert cur.fetchone() == (3, 2)
+    assert cur.fetchone() == (3, 1)
     for table in OPEN:
         with pytest.raises(psycopg2.errors.InsufficientPrivilege):
             cur.execute(f"SELECT * FROM {table}")

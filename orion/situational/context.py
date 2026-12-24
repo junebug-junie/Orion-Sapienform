@@ -1712,7 +1712,8 @@ async def _resolve_presence_and_identity_ask(
     * the read itself failed          -> no ask at all
     * fresh row, identity confirmed   -> stay silent, this is Juniper
     * the visit's faces fit Juniper's labelled pictures (or an album match, or a name Juniper gave)
-      -> stay silent: the brief already says "Juniper (from the face)". "(probably)" does not count,
+      -> stay silent: the brief already says "Juniper (from the face)". "(probably)" does not count, nor
+      does a face that barely leads the next person (room_visit.CLEAR_LEAD),
       and only the visit's own faces outweigh a live "this face is unmatched"
     * fresh row, identity_uncertain   -> `"unmatched_face"`
     * fresh row, someone present      -> `"identity_unread"`
@@ -1784,8 +1785,11 @@ async def _resolve_presence_and_identity_ask(
             who = visit.basis or "unknown_person"
             # Hub keeps each turn's brief (cockpit_turn_sighting): which row, of which minute, the words came from.
             diagnostics.provider_status["perception_who_row"] = visit.ref
+            diagnostics.provider_status["perception_who_people"] = "several" if visit.several else "one"
             if visit.reading:   # and how near a tie it was: the row itself is rewritten a minute later
                 diagnostics.provider_status["perception_who_face"] = visit.reading
+            if visit.face_fit:
+                diagnostics.provider_status["perception_face_fit"] = visit.face_fit
         elif visits is None:
             who = "unread"
         elif float(presence.get("since_sec") or 0.0) > VISIT_FRESH.total_seconds():
@@ -1795,7 +1799,7 @@ async def _resolve_presence_and_identity_ask(
             who = "no_fresh_row"
         diagnostics.provider_status["perception_who"] = who
 
-    if confirmed or (someone_present and visit is not None and visit.seen and not visit.several
+    if confirmed or (someone_present and visit is not None and visit.seen and not visit.several and not visit.near_tie
                      and ((visit.basis == "face" and not visit.held) or not identity_uncertain)):
         reason = None
     elif identity_uncertain:
@@ -1831,8 +1835,15 @@ async def _resolve_presence_and_identity_ask(
         # atomic call (review finding, 2026-08-26: a separate check-then-set
         # let two concurrent cortex-exec replicas both read "not in cooldown"
         # and both ask).
-        if await try_claim_identity_ask(key_scope, reason=reason, ttl_seconds=ttl):
+        # Both per-camera reasons ask the same "is that you?" and a sitting flips between them from turn to turn (a
+        # face that fits, then only "(probably)"; a live check that comes and goes). One slot, or it is asked twice.
+        slot = reason if reason == "no_visual_confirmation" else "unmatched_face"
+        if await try_claim_identity_ask(key_scope, reason=slot, ttl_seconds=ttl):
             identity_ask = reason
+
+    # Kept with the turn (cockpit_turn_sighting), so which reason drove an ask can be counted afterwards.
+    diagnostics.provider_status["perception_identity_ask"] = (
+        "none" if reason is None else f"{reason}:{'asked' if identity_ask else 'held_back'}")
 
     return _PresenceReading(
         stream_id=stream_id,
@@ -2737,7 +2748,25 @@ def _build_prompt_fragment(brief: SituationBriefV1, max_chars: int) -> Situation
         # what it is being asked to act on is how a warm clarifying question
         # turns into a confabulated one.
         ask = brief.perception.presence_identity_ask
-        if ask == "unmatched_face":
+        if ask != "no_visual_confirmation" and brief.diagnostics.provider_status.get("perception_who") == "face":
+            # The Room line says "Juniper (from the face)". The two texts below would deny that same line.
+            # Only what this turn measured is said, never a list of what it might be.
+            seen = brief.diagnostics.provider_status
+            why = [text for true, text in (
+                (seen.get("perception_face_fit") == "near_tie", "somebody else you know fits about as well"),
+                (seen.get("perception_face_fit") == "unmeasured", "there was no measure of how much better she fits than others you know"),
+                (str(seen.get("perception_who_face") or "").endswith(" held"), "the good look was a few minutes ago"),
+                (seen.get("perception_who_people") == "several", "more than one person was seen there"),
+                (ask == "unmatched_face", "the separate live face check did not recognize Juniper"),
+            ) if true]
+            ask_caution = (
+                "The face in view fits Juniper's pictures, but it does not settle who is there"
+                + (": " + "; ".join(why) if why else "") + ". If it "
+                "feels natural in this turn, ask ONE brief, warm clarifying question -- e.g. \"I think that's you, "
+                "Juniper -- is it?\" This has not been asked recently, so it is safe to ask now; do not repeat it "
+                "again this conversation once asked."
+            )
+        elif ask == "unmatched_face":
             ask_caution = (
                 "You don't recognize the person currently in view with confidence "
                 "(a camera identity check came back unsure, not a name match). If it "

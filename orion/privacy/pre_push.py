@@ -1,4 +1,5 @@
-"""Git's pre-push hook for Orion's container: a push that would publish a private name is refused.
+"""Git's pre-push hook for Orion's container: a push that would publish a private name, or words from
+Juniper's chat, is refused.
 
 Git runs this with the remote's name and URL as arguments and one line per ref on stdin
 (``<local ref> <local sha> <remote ref> <remote sha>``), so it judges exactly what is sent, whatever command or
@@ -134,8 +135,12 @@ def _commits(sha: str, have: Sequence[str]) -> Iterable[Tuple[str, List[str], st
 
 
 def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, hashes: set[str],
-                  allow: Sequence[Tuple[str, str]], people: Collection[str], url: str = "") -> List[str]:
-    """Where the push holds a private name: a commit's message, author or path, a file, a ref name, a tag's message."""
+                  allow: Sequence[Tuple[str, str]], people: Collection[str], url: str = "",
+                  chat: Optional[Any] = None) -> List[str]:
+    """Where the push holds a private name: a commit's message, author or path, a file, a ref name, a tag's message.
+    ``chat`` (a MeshEdgeGuard of Juniper's chat words) is looked for in messages, in the names of refs and
+    files, and in the prose a commit adds."""
+    from orion.memory.mesh_edge import chat_sources
     from orion.privacy.personal_terms import line_hits
     from orion.privacy.public_text import holds_name
 
@@ -149,6 +154,12 @@ def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, has
             return True
         return path.lower().endswith(PROSE) and holds_name(text, set(), people)
 
+    def from_chat(lines: Iterable[str]) -> str:
+        """The first words that match, for the message to Orion; "" when none do."""
+        text = "\n".join(lines)
+        hits = chat.find(text) if chat else []
+        return f'{chat_sources(hits)}: "{(chat.quoted(text, 1) or ["?"])[0]}"' if hits else ""
+
     def new_signer(who: Iterable[str], have: Sequence[str]) -> bool:
         nonlocal signed
         private = {w for w in who if holds_name(w, hashes, people)}
@@ -159,7 +170,7 @@ def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, has
     for local_ref, sha, remote_ref, remote_sha in refs:
         if not sha.strip("0"):   # a delete publishes nothing
             continue
-        if holds_name(remote_ref, hashes, people, any_case=True):
+        if holds_name(remote_ref, hashes, people, any_case=True) or from_chat([remote_ref]):
             found["the branch or tag name"] = None
         have = list(public)
         if remote_sha.strip("0"):
@@ -172,22 +183,36 @@ def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, has
         while _git("cat-file", "-t", at).strip() == "tag":   # a tag can point to a tag
             header, _, message = _git("cat-file", "tag", at).partition("\n\n")
             tagger = re.search(r"^tagger (.*?) ?<(.*?)>", header, re.MULTILINE)
-            if any(holds_name(line, hashes, people) for line in message.split("\n")) or (
+            if any(holds_name(line, hashes, people) for line in message.split("\n")) or from_chat([message]) or (
                     tagger and new_signer(tagger.groups(), have)):
                 found[f"the message or author of tag {local_ref.rsplit('/', 1)[-1]}"] = None
             at = header.partition("\n")[0].removeprefix("object ")
         for short, who, message, added in _commits(at, have):
             if any(holds_name(line, hashes, people) for line in message.split("\n")):
                 found[f"the message of commit {short}"] = None
+            if words := from_chat([message]):
+                found[f'the message of commit {short} ({words})'] = None
             if new_signer(who, have):
                 found[f"the author of commit {short}"] = None
+            for prose in {p for p, line in added if line is not None and p.lower().endswith(PROSE)}:
+                if words := from_chat(line for p, line in added if p == prose and line is not None):
+                    found[f'{prose} in commit {short} ({words})'] = None
             for path, line in added:
                 if line is None:
-                    if bad(path, path) or holds_name(path, set(), people, any_case=True):
+                    if bad(path, path) or holds_name(path, set(), people, any_case=True) or from_chat([path]):
                         found[f"a file name in commit {short}"] = None
                 elif bad(line, path):
                     found[f"{path} in commit {short}"] = None
     return list(found)
+
+
+def _note(held: str = "") -> None:
+    try:
+        from orion.memory.mesh_edge import note_public_write
+
+        note_public_write("push", held)
+    except Exception:  # noqa: BLE001 -- the count must not change what happens to the push
+        pass
 
 
 def main(argv: Optional[Sequence[str]] = None, stdin: Optional[TextIO] = None, *, guard_loader: Any = None) -> int:
@@ -199,26 +224,31 @@ def main(argv: Optional[Sequence[str]] = None, stdin: Optional[TextIO] = None, *
     if url and not is_public(url):
         return 0
     try:
-        from orion.memory.mesh_edge import load_guard
+        from orion.memory.mesh_edge import CHAT_SOURCES, load_guard, with_this_turn
         from orion.privacy.public_text import load_terms
 
         refs = [tuple(line.split()) for line in (stdin or sys.stdin).read().splitlines() if line.strip()]
         if not refs:
             return 0
         hashes, allow = load_terms()
-        found = names_in_push(remote, refs, hashes=hashes, allow=allow,
-                              people=(guard_loader or load_guard)().names, url=url)
+        guard = with_this_turn((guard_loader or load_guard)())
+        if guard.chat_unread:
+            raise Unreadable(guard.chat_unread)
+        found = names_in_push(remote, refs, hashes=hashes, allow=allow, people=guard.names, url=url, chat=guard.chat)
     except Exception as exc:  # noqa: BLE001 -- a check that breaks must not let the push through
         why = str(exc) if isinstance(exc, Unreadable) else type(exc).__name__
-        sys.stderr.write(f"{MARKER} Push refused: it could not be checked for private names ({why}), and GitHub is "
+        _note("unchecked")
+        sys.stderr.write(f"{MARKER} Push refused: it could not be checked for private words ({why}), and GitHub is "
                          "public. Say that it was held and why.\n")
         return 1
     if not found:
+        _note()
         return 0
+    _note("chat" if any(words in place for place in found for words in CHAT_SOURCES.values()) else "other")
     more = f"; and {len(found) - 8} more" if len(found) > 8 else ""
     sys.stderr.write(
-        f"{MARKER} Push refused: a private name or contact detail is in {'; '.join(found[:8])}{more}. GitHub is public. "
-        "Say who it is without the name (\"a child\", \"a visitor\"). Change the commit that holds it (amend it, or "
+        f"{MARKER} Push refused: a private name, a contact detail or words from Juniper's chat are in {'; '.join(found[:8])}{more}. GitHub is public. "
+        "Say who it is without the name (\"a child\", \"a visitor\"), and leave her chat words out. Change the commit that holds it (amend it, or "
         "git reset --soft and commit again): a later commit that removes the name still publishes the old one. If the "
         "commit is old and not yours, run git fetch first.\n")
     return 1

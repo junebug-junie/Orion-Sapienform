@@ -64,7 +64,7 @@ class WindowWrite:
     state_gz: Optional[bytes] = None   # pack_state(state), precomputed off the event loop
     # event_id -> salience (Orion's now, integration patch 1); absent ids are stored NULL.
     salience: dict[str, Optional[float]] = field(default_factory=dict)
-    # Stored embodied_action events re-read with a moved available time (chronicle REVISABLE_KINDS): written, never
+    # Stored embodied_action and choice_sitting events re-read with a moved available time (chronicle REVISABLE_KINDS): written, never
     # folded, so INSERT_EVENT_SQL's revision branch can update the stored words. Written with late=True so the
     # stored late_unfolded flag is kept as it is (old AND true = old).
     revisions: list[TemporalSelfEventV1] = field(default_factory=list)
@@ -82,7 +82,7 @@ class StaleWriterError(RuntimeError):
     """The stored watermark is not the one this window started from."""
 
 
-# The revision test for the one kind whose stored event may be updated (issue #4788; PR #4797 review, question 2).
+# The revision test for embodied_action, the first kind whose stored event may be updated (issue #4788; PR #4797 review, question 2).
 # Data fields only: the verdict and payload status (a late ack, timeout -> completed, or a second terminal outcome),
 # the reason, the witness fields and the earlier outcomes. Never the label text: the label is code-written from these
 # fields, so a deploy that only changes its wording must not mark every re-read drive revised (PR #4797 review 2).
@@ -94,6 +94,10 @@ _REVISED = ("(" + _EMBODIED + " AND (temporal_self_event.verdict IS DISTINCT FRO
             + "".join(f" OR temporal_self_event.payload_json->'{k}' IS DISTINCT FROM EXCLUDED.payload_json->'{k}'"
                       for k in ("status", "reason", "witness_reason", "motion_observed", "earlier_outcomes"))
             + "))")
+# The second kind (issue #5348): a sitting of choices stored short of a row, when the missing row lands after the
+# 10-minute wait. Only a fuller copy replaces a shorter one, so "(1 not saved)" is taken back and nothing is lost.
+_REVISED = ("(" + _REVISED + " OR (temporal_self_event.source_kind = 'choice_sitting'"
+            " AND (EXCLUDED.payload_json->>'not_saved')::int < (temporal_self_event.payload_json->>'not_saved')::int))")
 _MOVED = ("(" + _EMBODIED + " AND temporal_self_event.payload_json->'available_at'"
           " IS DISTINCT FROM EXCLUDED.payload_json->'available_at')")
 # The words being replaced, kept in payload.supersedes (oldest first) so a cite made against them stays auditable
@@ -117,6 +121,8 @@ ON CONFLICT (event_id) DO UPDATE SET
   late_unfolded = temporal_self_event.late_unfolded AND EXCLUDED.late_unfolded,
   label = CASE WHEN {_W} THEN EXCLUDED.label ELSE temporal_self_event.label END,
   verdict = CASE WHEN {_W} THEN EXCLUDED.verdict ELSE temporal_self_event.verdict END,
+  related_refs = CASE WHEN temporal_self_event.source_kind = 'choice_sitting' AND {_W} THEN EXCLUDED.related_refs
+    ELSE temporal_self_event.related_refs END,
   payload_json = CASE WHEN {_W} THEN {_P}
     WHEN {_M} THEN jsonb_set(temporal_self_event.payload_json, '{available_at}', EXCLUDED.payload_json->'available_at')
     ELSE temporal_self_event.payload_json END,
@@ -128,7 +134,7 @@ ON CONFLICT (event_id) DO UPDATE SET
 # A re-fold after a reset folds a row that was stored late before: it is no longer unfolded.
 # Every other conflict keeps the first row: an event is written once.
 #
-# One exception, embodied_action only (issue #4788): a drive that was already consequential (failed, timeout, ...)
+# Two exceptions. choice_sitting: see _REVISED. embodied_action (issue #4788): a drive that was already consequential (failed, timeout, ...)
 # is stored from its first row. A camera witness or a later terminal outcome lands later (sql-writer folds it in and
 # moves stored_at, so the adapter emits the same event id again). When a data field differs (_REVISED; never the label),
 # the stored label, verdict, payload and salience take the new values (salience only when the new row carries one:

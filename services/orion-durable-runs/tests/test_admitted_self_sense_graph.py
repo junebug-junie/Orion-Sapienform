@@ -521,9 +521,11 @@ def test_workflow_deadline_after_only_empty_answers_fails_without_publishing():
     asyncio.run(scenario())
 
 
-def test_driver_resumes_self_sense_publish_past_deadline():
+@pytest.mark.parametrize("checkpoint_after_publish_lost", [False, True])
+def test_driver_resumes_self_sense_publish_past_deadline(checkpoint_after_publish_lost):
     """Issue #5491: if a worker restarts at snap.next == ('publish',) past deadline_at,
-    AdmissionRuntime._drive finishes publishing instead of failing the run."""
+    AdmissionRuntime._drive finishes publishing instead of failing the run. The same when it stopped with publish's
+    results saved and the checkpoint after it not (issue #5801): next is empty, publish is still in tasks."""
     from types import SimpleNamespace
 
     from app.admission_runtime import AdmissionRuntime, SELF_SENSE_WORKFLOW
@@ -602,6 +604,13 @@ def test_driver_resumes_self_sense_publish_past_deadline():
         # Checkpoint right after ask_questions so snap.next == ("publish",).
         await graph.aupdate_state(CFG, state, as_node="ask_questions")
         assert (await graph.aget_state(CFG)).next == ("publish",)
+        if checkpoint_after_publish_lost:
+            await graph.ainvoke(None, CFG, interrupt_after=["publish"])
+            newest = (await graph.aget_state(CFG)).config["configurable"]
+            saved = rt.runner._checkpointer.storage[newest["thread_id"]][newest["checkpoint_ns"]]
+            del saved[newest["checkpoint_id"]]
+            snap = await graph.aget_state(CFG)
+            assert snap.next == () and [t.name for t in snap.tasks] == ["publish"]
         await rt._drive({"run_id": "ss-001", "workflow": SELF_SENSE_WORKFLOW, "control": None, "status": "running"})
         assert len(published) == len(SELF_SENSE_QUESTIONS)
         assert terminals == [("ss-001", "completed", len(SELF_SENSE_QUESTIONS))]

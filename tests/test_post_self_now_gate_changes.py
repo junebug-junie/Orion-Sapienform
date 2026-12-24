@@ -183,3 +183,12 @@ def test_gh_acts_as_the_bot_from_cron(monkeypatch):
 def test_the_cron_runs_it_once_a_day():
     text = (ROOT / "scripts" / "install_self_now_gate_cron.sh").read_text()
     assert 'LINE="53 15 * * * ' in text and "scripts/post_self_now_gate_changes.py >>" in text
+
+
+def test_gh_runs_inside_the_repo_wherever_cron_starts(tmp_path, monkeypatch):
+    # The bot reads its repo from the git remote of the working directory; cron starts in the home directory.
+    seen = {}
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(mod.subprocess, "run", lambda *a, **kw: seen.update(kw) or subprocess.CompletedProcess(a, 0, "{}", ""))
+    mod.gh(["api", "x"])
+    assert Path(seen["cwd"]).resolve().is_relative_to(ROOT)

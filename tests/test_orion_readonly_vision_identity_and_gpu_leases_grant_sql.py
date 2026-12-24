@@ -124,7 +124,7 @@ def _fake_read_with_readable(gate, readable: list[str], naming_shape: str = "ok"
             return [naming_shape]
         if query in (gate.READING_VIEW_SQL, gate.READING_VALUES_SQL):
             return ["ok"]
-        if "information_schema.columns" in query and "arm_propensities" in query:
+        if "arm_propensities" in query:
             return []
         if "atttypid IN ('json'" in query and "quote_ident" in query:
             return []

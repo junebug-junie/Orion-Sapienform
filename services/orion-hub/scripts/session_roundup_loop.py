@@ -66,7 +66,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tup
 
 from orion.session_threads import core
 from orion.hub.runtime_activity import get_runtime_activity
-from orion.privacy.public_text import leave_names_out, load_hashes
+from orion.privacy.public_text import LEFT_OUT, leave_names_out, load_hashes
 
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG   # the round's harness source tag prefix
 
@@ -819,7 +819,8 @@ class GitHubCommenter:
     async def public_copy(self, *texts: str) -> Tuple[List[str], Optional[str]]:
         """(``texts`` as they may be posted, None), or ([], why nothing may be posted). Fail closed.
 
-        A quote from private memory refuses the post. A private name is left out and the rest is posted: Orion's
+        A quote from private memory refuses the post. A private name, or a sentence with words from Juniper's
+        chat, is left out and the rest is posted: Orion's
         questions still reach the pull request, and the session reads them whole on the thread, which is not
         public (a review of PR #5747 named two children; the names were on the list, nothing here read it)."""
         from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
@@ -835,10 +836,16 @@ class GitHubCommenter:
         hits = guard.find("\n".join(texts))   # as written: a name taken out first would hide a quoted sentence
         if hits:
             return [], f"mesh_edge_leak:{len(hits)}"
-        copies = [leave_names_out(t, hashes, guard.names) for t in texts]
-        held = sum(n for _, n in copies)
-        if held:
-            logger.info("session_thread_names_left_out lines=%d", held)
+        try:
+            safe = [guard.redact_public(t, marker=LEFT_OUT) for t in texts]
+            if any(guard.public_hits(t) for t, _ in safe):   # a match across a word boundary can stay (``redact``)
+                return [], "chat_words_not_removed"
+        except MeshEdgeUnavailable:
+            return [], "chat_words_unavailable"
+        copies = [leave_names_out(t, hashes, guard.names) for t, _ in safe]
+        held, chat = sum(n for _, n in copies), sum(len(h) for _, h in safe)
+        if held or chat:
+            logger.info("session_thread_names_left_out lines=%d chat_words=%d", held, chat)
         return [t for t, _ in copies], None
 
     async def _checked(self, receipt: Dict[str, Any], *texts: str) -> Optional[List[str]]:

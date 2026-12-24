@@ -1,4 +1,5 @@
-"""Git's pre-push hook for Orion's container: a push that would publish a private name is refused.
+"""Git's pre-push hook for Orion's container: a push that would publish a private name, or words from
+Juniper's chat, is refused.
 
 Git runs this with the remote's name and URL as arguments and one line per ref on stdin
 (``<local ref> <local sha> <remote ref> <remote sha>``), so it judges exactly what is sent, whatever command or
@@ -134,8 +135,10 @@ def _commits(sha: str, have: Sequence[str]) -> Iterable[Tuple[str, List[str], st
 
 
 def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, hashes: set[str],
-                  allow: Sequence[Tuple[str, str]], people: Collection[str], url: str = "") -> List[str]:
-    """Where the push holds a private name: a commit's message, author or path, a file, a ref name, a tag's message."""
+                  allow: Sequence[Tuple[str, str]], people: Collection[str], url: str = "",
+                  chat: Optional[Any] = None) -> List[str]:
+    """Where the push holds a private name: a commit's message, author or path, a file, a ref name, a tag's message.
+    ``chat`` (a MeshEdgeGuard of Juniper's chat words) is looked for in messages and in the prose a commit adds."""
     from orion.privacy.personal_terms import line_hits
     from orion.privacy.public_text import holds_name
 
@@ -148,6 +151,9 @@ def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, has
         if any(h not in allowed for h in line_hits(text, hashes)):
             return True
         return path.lower().endswith(PROSE) and holds_name(text, set(), people)
+
+    def from_chat(lines: Iterable[str]) -> bool:
+        return bool(chat and chat.find("\n".join(lines)))
 
     def new_signer(who: Iterable[str], have: Sequence[str]) -> bool:
         nonlocal signed
@@ -172,15 +178,18 @@ def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, has
         while _git("cat-file", "-t", at).strip() == "tag":   # a tag can point to a tag
             header, _, message = _git("cat-file", "tag", at).partition("\n\n")
             tagger = re.search(r"^tagger (.*?) ?<(.*?)>", header, re.MULTILINE)
-            if any(holds_name(line, hashes, people) for line in message.split("\n")) or (
+            if any(holds_name(line, hashes, people) for line in message.split("\n")) or from_chat([message]) or (
                     tagger and new_signer(tagger.groups(), have)):
                 found[f"the message or author of tag {local_ref.rsplit('/', 1)[-1]}"] = None
             at = header.partition("\n")[0].removeprefix("object ")
         for short, who, message, added in _commits(at, have):
-            if any(holds_name(line, hashes, people) for line in message.split("\n")):
+            if any(holds_name(line, hashes, people) for line in message.split("\n")) or from_chat([message]):
                 found[f"the message of commit {short}"] = None
             if new_signer(who, have):
                 found[f"the author of commit {short}"] = None
+            for prose in {p for p, line in added if line is not None and p.lower().endswith(PROSE)}:
+                if from_chat(line for p, line in added if p == prose and line is not None):
+                    found[f"{prose} in commit {short}"] = None
             for path, line in added:
                 if line is None:
                     if bad(path, path) or holds_name(path, set(), people, any_case=True):
@@ -206,19 +215,21 @@ def main(argv: Optional[Sequence[str]] = None, stdin: Optional[TextIO] = None, *
         if not refs:
             return 0
         hashes, allow = load_terms()
-        found = names_in_push(remote, refs, hashes=hashes, allow=allow,
-                              people=(guard_loader or load_guard)().names, url=url)
+        guard = (guard_loader or load_guard)()
+        if guard.chat_unread:
+            raise Unreadable(guard.chat_unread)
+        found = names_in_push(remote, refs, hashes=hashes, allow=allow, people=guard.names, url=url, chat=guard.chat)
     except Exception as exc:  # noqa: BLE001 -- a check that breaks must not let the push through
         why = str(exc) if isinstance(exc, Unreadable) else type(exc).__name__
-        sys.stderr.write(f"{MARKER} Push refused: it could not be checked for private names ({why}), and GitHub is "
+        sys.stderr.write(f"{MARKER} Push refused: it could not be checked for private words ({why}), and GitHub is "
                          "public. Say that it was held and why.\n")
         return 1
     if not found:
         return 0
     more = f"; and {len(found) - 8} more" if len(found) > 8 else ""
     sys.stderr.write(
-        f"{MARKER} Push refused: a private name or contact detail is in {'; '.join(found[:8])}{more}. GitHub is public. "
-        "Say who it is without the name (\"a child\", \"a visitor\"). Change the commit that holds it (amend it, or "
+        f"{MARKER} Push refused: a private name, a contact detail or words from Juniper's chat are in {'; '.join(found[:8])}{more}. GitHub is public. "
+        "Say who it is without the name (\"a child\", \"a visitor\"), and leave her chat words out. Change the commit that holds it (amend it, or "
         "git reset --soft and commit again): a later commit that removes the name still publishes the old one. If the "
         "commit is old and not yours, run git fetch first.\n")
     return 1

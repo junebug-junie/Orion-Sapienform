@@ -5,6 +5,10 @@ must not be pasted into public output: GitHub writes made with Orion's account (
 comments) and email to anyone other than Juniper. This module is the one deterministic check
 every such writer calls before it sends.
 
+GitHub writes are also checked for Juniper's chat (``public_hits``): a sentence or a run of words copied from one of her
+messages, and any topic of three words or more that was read out of one. A shorter topic, and her news told in other
+words, pass.
+
 What is guarded (loaded from Postgres, read-only):
 
 - every sentence of every ``page:juniper``, ``page:origin``, ``page:lately`` and ``page:anchor`` version in
@@ -82,6 +86,18 @@ GUARD_MEMORY_SQL = (
 # their role is still protected. A role or status in any other spelling keeps its row protected.
 PERSON_NAMES_SQL = ("SELECT display_name AS text FROM person WHERE role IS DISTINCT FROM 'animal' "
                     "AND status IS DISTINCT FROM 'not_a_person'")
+
+# Juniper's own chat (2026-12-24): read by the GitHub writers only (``public_hits``), never by email or the consult.
+CHAT_MESSAGES_SQL = "SELECT prompt AS text FROM chat_history_log WHERE prompt IS NOT NULL"
+# The short topics the turn read out of her messages ("a trip to X"), which Orion's timeline shows by name. Same rule as
+# ``attention_loop_raised`` (orion/temporal_self/sources.py), so a sensor of Orion's own is not taken for her words.
+_CHAT_TOPIC = ("SELECT t.description AS text FROM attention_salience_trace t JOIN chat_history_log c ON c.{key} = t.correlation_id "
+               "WHERE t.scope = 'chat' AND (t.target_type IN ('activity', 'belief', 'other', 'person', 'place', 'plan') "
+               "OR position(lower(t.description) in lower(c.prompt)) > 0)")
+CHAT_TOPICS_SQL = _CHAT_TOPIC.format(key="correlation_id") + " UNION " + _CHAT_TOPIC.format(key="reply_turn_id")
+# A topic counts whole, from three words up. On 1,293 real comments by Orion's two GitHub accounts (2026-12-24), three words
+# up held none; two words held dozens ("curiosity run", "the ledger"), nearly all about the code.
+TOPIC_WORDS = 3
 
 # DSN env keys tried in order. All already exist in the services that write at the mesh edge
 # (orion-hub: POSTGRES_URI; orion-harness-governor: SUBSTRATE_FELT_STATE_DATABASE_URL; orion-notify:
@@ -200,6 +216,10 @@ class MeshEdgeGuard:
     # Hashed words of the names of people Orion knows. Not read by ``find``: an email to a friend may name them.
     # Only the GitHub writers use it (orion/privacy/public_text.py).
     names: frozenset[str] = frozenset()
+    # Juniper's chat messages and the topics read out of them. Not read by ``find`` either: an email may say what she asked
+    # for. ``chat_unread`` says why they could not be loaded; only the GitHub writers are held then.
+    chat: Optional["MeshEdgeGuard"] = None
+    chat_unread: str = ""
 
     @classmethod
     def from_texts(cls, items: Iterable[tuple[str, str]], *, min_words: int = MIN_WORDS,
@@ -247,6 +267,18 @@ class MeshEdgeGuard:
                 covered.setdefault(src, set()).update(range(i, i + self.shingle_n))
         hits.extend(LeakHit(source=src, words=len(idx), kind="shingle") for src, idx in covered.items())
         return hits
+
+    def public_hits(self, text: str) -> List[LeakHit]:
+        """``find``, and Juniper's chat words as well: for text about to be public on GitHub."""
+        if self.chat_unread:
+            raise MeshEdgeUnavailable(self.chat_unread)
+        return self.find(text) + (self.chat.find(text) if self.chat else [])
+
+    def redact_public(self, text: str, *, marker: str = REDACTION_MARKER) -> tuple[str, List[LeakHit]]:
+        """``redact`` for GitHub: Juniper's chat words go too. Check ``public_hits`` on the result."""
+        hits = self.public_hits(text)
+        out, _ = self.redact(text, marker=marker)
+        return (self.chat.redact(out, marker=marker)[0] if self.chat else out), hits
 
     def check(self, text: str, *, surface: str) -> None:
         hits = self.find(text)
@@ -339,6 +371,25 @@ def guard_texts_from_rows(page_rows: Iterable[Any], lived_records: Iterable[Any]
     return items
 
 
+def chat_guard(messages: Iterable[str], topics: Iterable[str]) -> MeshEdgeGuard:
+    """Juniper's messages by whole sentence or run of words, like a memory, and each topic whole."""
+    guard = MeshEdgeGuard.from_texts((("chat_message", m) for m in messages), min_words=SHINGLE_WORDS)
+    for topic in topics:
+        words = fold_words(normalize(topic))
+        if len(words) >= TOPIC_WORDS:
+            guard.phrases.setdefault(" ".join(words), "chat_topic")
+    return guard
+
+
+def _load_chat(cur: Any) -> MeshEdgeGuard:
+    cur.execute(CHAT_MESSAGES_SQL)
+    messages = [str(r["text"] or "") for r in cur.fetchall()]
+    if not messages:   # a view or a grant that hides rows, as for the names below
+        raise MeshEdgeUnavailable("the chat log gave no messages")
+    cur.execute(CHAT_TOPICS_SQL)
+    return chat_guard(messages, [str(r["text"] or "") for r in cur.fetchall()])
+
+
 def _load_sync(dsn: str) -> MeshEdgeGuard:
     import psycopg2  # type: ignore
     import psycopg2.extras  # type: ignore
@@ -355,10 +406,19 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
             items.extend((str(r["source"]), str(r["text"] or "")) for r in cur.fetchall())
             cur.execute(PERSON_NAMES_SQL)
             labels = [str(r["text"] or "") for r in cur.fetchall()]
+            chat, chat_unread = None, ""
+            try:
+                chat = _load_chat(cur)
+            except Exception as exc:  # noqa: BLE001 -- email and the consult do not need it; GitHub writes are held
+                chat_unread = str(exc) if isinstance(exc, MeshEdgeUnavailable) else f"chat words not read: {type(exc).__name__}"
+                logger.warning("mesh_edge_chat_unread why=%s", chat_unread)
     finally:
         conn.close()
     guard = MeshEdgeGuard.from_texts(items)
     guard.names = name_hashes(labels)
+    guard.chat, guard.chat_unread = chat, chat_unread
+    if chat:
+        logger.info("mesh_edge_chat_loaded phrases=%d shingles=%d", len(chat.phrases), len(chat.shingles))
     # A label that gives no name ("Mail carrier") protects nobody: how many, never which.
     logger.info("mesh_edge_people labels=%d without_a_name=%d", len(labels), sum(not name_hashes([x]) for x in labels))
     if not guard.names:   # like an empty hashed list: a check that knows nobody checks nothing (a view or grant that hides rows)

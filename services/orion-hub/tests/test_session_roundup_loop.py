@@ -3104,3 +3104,18 @@ def test_review_brief_flag_on_and_hub_does_not_import_body_atlas():
     assert "review_brief_enabled=settings.BODY_CHANGE_REVIEW_BRIEF_ENABLED" in main
     assert inspect.signature(srl.SessionRoundupLoop.__init__).parameters["review_brief_enabled"].default is False
     assert "body_atlas" not in loop and "body_atlas" not in client
+
+
+def test_a_review_is_posted_without_the_sentence_that_holds_juniper_chat_words():
+    from orion.memory.mesh_edge import MeshEdgeGuard, chat_guard
+    from orion.privacy.public_text import LEFT_OUT
+
+    guard = MeshEdgeGuard(chat=chat_guard(["words of hers"], ["the drive to Quillville"]))
+
+    def copy(g, text):
+        return asyncio.run(srl.GitHubCommenter("o/r", token_provider=lambda: "tok", guard_loader=lambda: g,
+                                               hashes_loader=lambda: set()).public_copy(text))
+
+    assert copy(guard, "1. Is the cap right? It began with the drive to Quillville. 2. Why 8?") == (
+        [f"1. Is the cap right? {LEFT_OUT} 2. Why 8?"], None)
+    assert copy(MeshEdgeGuard(chat_unread="no messages"), "fine") == ([], "chat_words_unavailable")

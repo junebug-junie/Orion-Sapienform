@@ -152,6 +152,8 @@ the announced count out, so the 10-minute wait is tested only on a disposable Po
   - Fix: a fuller copy of a sitting replaces a short one; the old words go to `payload.supersedes`.
 - Finding (Orion, round 2, question 4): nothing marked the end of the issue #5679 trial for curiosity's hold.
   - Fix: the daily check's pass comment on that issue says to lift it, and a test keeps the two together.
+- Finding (live, 2026-12-24 15:53Z): that daily check could not post. Cron starts it outside the repo, so the bot found no GitHub remote.
+  - Fix: `gh` runs inside the repo, with a test. Its first real post is UNVERIFIED until the day after the merge reaches the primary checkout.
 - Finding (Orion, round 2, question 6): the blind check's `columns` did not say it was a waiting step.
   - Fix: it says the grant file waits to be applied, and only when every other check of the view passes.
 - Finding (review subagent, on these fixes): a completed sitting did not link its late pick; the waiting-step text could hide a worse finding.

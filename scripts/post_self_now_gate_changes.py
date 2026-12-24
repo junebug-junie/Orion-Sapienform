@@ -42,7 +42,9 @@ def gh(args: list[str], stdin: Optional[str] = None) -> str:
     # Outside a coding session the gh shim acts as Juniper's own login. Then the comment would carry her name, and
     # GitHub tells nobody about their own comment. With this set it is the bot, and it refuses to write without a token.
     env = {**os.environ, "CLAUDECODE": "1"}
-    done = subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True, timeout=60, env=env)
+    # The bot finds its repo from the git remote of the working directory, and cron starts in the home directory
+    # (2026-12-24 15:53Z: "no GitHub origin remote here", nothing posted).
+    done = subprocess.run(["gh", *args], input=stdin, capture_output=True, text=True, timeout=60, env=env, cwd=CHECK.parent)
     if done.returncode != 0:
         raise RuntimeError(f"gh {' '.join(args[:2])}: {done.stderr.strip()[-300:]}")
     return done.stdout

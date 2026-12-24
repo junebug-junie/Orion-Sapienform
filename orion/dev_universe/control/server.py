@@ -67,6 +67,8 @@ UNBOUND_LOOKBACK_SECONDS = 600.0
 MAX_MESSAGE_CHARS = 4000
 # The same words from the same sender to the same session within this time are sent once.
 REPEAT_SECONDS = 600.0
+# Link rows that count as a touch: 0.104 of 12,798 on 2026-12-24.
+MAX_TOUCH_SHARE, MIN_LINKS_JUDGED = 0.4, 200
 # States in which typed text goes to the input box. "waiting" means a dialog is open.
 TYPE_OK = frozenset({"idle", "busy", "shell"})
 # Flags that never wake Prime. A parked tangent waits in the digest: it was 421 of the first 487 flags, and
@@ -80,7 +82,7 @@ MAX_SPAWN_ARG_BYTES = 12_000
 SETTLE_SECONDS = 2.0
 MAIN_CHECKOUT = "/mnt/scripts/Orion-Sapienform"
 PRIME_ROLE = (
-    "You are Claude Prime, the one supervising seat of the Claude universe. Your role: observe, propose, "
+    "You are Claude Prime, the one supervising seat of the Claude universe. (You are not Orion's Prime slow loop.) Your role: observe, propose, "
     "coordinate. Never merge, push or close a PR. Act only through scripts/universe "
     "(python3 -m orion.dev_universe.control.cli): read `scripts/universe digest` when you start, at your own "
     "handoff, and when a line '[flag <kind>] run: scripts/universe digest' is typed to you. "
@@ -443,6 +445,10 @@ class Refused(Exception):
         self.status, self.reason, self.detail = status, reason, detail or None
 
 
+def _delivery(tmux: str | None, unclear: str | None) -> dict:
+    return {"delivered": None if unclear else True, "tmux": tmux, "note": unclear or "delivered does not mean read"}
+
+
 class Control:
     """Everything the routes do, without HTTP. launch, type_text, live, snapshot and
     tmux_exists are injected so tests never start tmux or claude."""
@@ -467,7 +473,8 @@ class Control:
         self.settle, self.kill_tmux = settle, kill_tmux
         self.lock = threading.Lock()
         # (kind, actor, session, text) -> (when, result) of what was typed in the last REPEAT_SECONDS.
-        self.delivered: dict[tuple, tuple[float, dict]] = {}
+        # Read back from the log at first use, so a restart does not forget it.
+        self.delivered: dict[tuple, tuple[float, dict]] | None = None
         self.flag_cursor = 0
         self.recent_edits: list[dict] = []
         self.raised: dict[str, float] | None = None
@@ -597,7 +604,11 @@ class Control:
                             "tmux": (lv.get("open") or {}).get("tmux"), "handoff_from": frm.get(sid),
                             "handoff_at": handed.get(sid), "pr_touched": {}, "last_work_at": None,
                             "helper": lv.get("kind") == "background"})
-        return {"live_status": live.get("status"), "map_built_at": snap.get("built_at"), "sessions": out}
+        touches, copies = (sum(s.get(k) or 0 for s in snap.get("sessions") or [])
+                           for k in ("pr_link_touches", "pr_link_copies"))
+        return {"live_status": live.get("status"), "map_built_at": snap.get("built_at"), "sessions": out,
+                # Most link rows are Claude Code's own copies. When few are, its format changed (snapshot.py).
+                "map_links_ok": touches + copies < MIN_LINKS_JUDGED or touches <= MAX_TOUCH_SHARE * (touches + copies)}
 
     def prime_cursor(self) -> int:
         return self.fold.prime_cursor()
@@ -690,23 +701,27 @@ class Control:
         if len(text) > MAX_MESSAGE_CHARS:
             raise Refused(400, f"text is longer than {MAX_MESSAGE_CHARS} characters")
         now, key = self.clock(), (kind, actor, session_id, text)
+        if self.delivered is None:
+            self.delivered = {(e["kind"], e.get("actor"), e.get("to_session"), e.get("text")):
+                              (ts_of(e) or 0.0, _delivery(e.get("tmux"), e.get("unclear")))
+                              for e in self.log.all() if e.get("kind") in ("message_delivered", "handoff_asked")}
         self.delivered = {k: v for k, v in self.delivered.items() if now - v[0] < REPEAT_SECONDS}
         if key in self.delivered:
             return {**self.delivered[key][1], "repeat": True}
         tmux = self.pane_to_type(session_id)
-        result = {"delivered": True, "tmux": tmux, "note": "delivered does not mean read"}
+        unclear = None
         try:
             self.type_text(tmux, from_line(actor, command_id, text))
         except NotDelivered as exc:
             raise Refused(409, f"not delivered to {tmux}: {exc}") from None
         except Unclear as exc:  # remembered like a success, so a retry does not send it twice
-            result = {"delivered": None, "tmux": tmux, "note": f"it may have been sent: {exc}"}
+            unclear = f"it may have been sent: {exc}"
         except (ValueError, RuntimeError) as exc:
             raise Refused(502, f"could not type into {tmux}: {exc}") from None
-        self.delivered[key] = (now, result)
-        self._append(kind, actor, cls, command_id, to_session=session_id, tmux=tmux, text=text[:500],
-                     **({} if result["delivered"] else {"unclear": result["note"]}))
-        return result
+        self.delivered[key] = (now, _delivery(tmux, unclear))
+        self._append(kind, actor, cls, command_id, to_session=session_id, tmux=tmux, text=text,
+                     **({"unclear": unclear} if unclear else {}))
+        return _delivery(tmux, unclear)
 
     def _budget_facts(self, session_id: str, *, prime: bool = False) -> dict:
         """The predecessor's budget kind, prompts, context tokens and their share of a window, the window that

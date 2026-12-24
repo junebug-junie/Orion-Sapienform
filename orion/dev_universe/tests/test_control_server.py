@@ -404,6 +404,9 @@ def test_the_same_words_are_typed_once_in_ten_minutes_and_an_unclear_send_is_not
     def tell(cid):
         return control.deliver(A, "merged", actor="prime", cls="coordinate", command_id=cid)
     assert tell("c1")["delivered"] and tell("c2")["repeat"] and len(fakes.typed) == 1
+    control = _control(tmp_path, fakes)  # a restart does not forget it
+    control.clock = lambda: now[0]
+    assert tell("c2b")["repeat"] and len(fakes.typed) == 1
     now[0] += 601
     assert "repeat" not in tell("c3") and len(fakes.typed) == 2
     now[0] += 601
@@ -413,6 +416,9 @@ def test_the_same_words_are_typed_once_in_ten_minutes_and_an_unclear_send_is_not
         raise S.Unclear("who knows")
     control.type_text = unclear
     assert tell("c4")["delivered"] is None and tell("c5")["repeat"] and len(fakes.typed) == 3
+    control = _control(tmp_path, fakes)
+    control.clock = lambda: now[0]
+    assert tell("c5b")["delivered"] is None and len(fakes.typed) == 3
     now[0] += 601
 
     def refused(tmux, text):
@@ -421,6 +427,13 @@ def test_the_same_words_are_typed_once_in_ten_minutes_and_an_unclear_send_is_not
     for cid in ("c6", "c7"):  # not sent, so a retry tries again
         with pytest.raises(S.Refused, match="a draft"):
             tell(cid)
+
+
+@pytest.mark.parametrize("touches,copies,ok", [(133, 1147, True), (1280, 0, False), (50, 0, True)])
+def test_a_map_where_most_links_count_as_touches_says_so(tmp_path, touches, copies, ok):
+    control = _control(tmp_path, Fakes(tmp_path))
+    control.snapshot_source = lambda: {"sessions": [{"id": A, "pr_link_touches": touches, "pr_link_copies": copies}]}
+    assert control.sessions_view()["map_links_ok"] is ok
 
 
 def test_a_slow_message_does_not_hold_up_other_commands(tmp_path):

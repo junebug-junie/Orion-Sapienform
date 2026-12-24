@@ -161,9 +161,31 @@ def handoff_new(state: Path, session_id: str, cwd: str) -> Path:
 
 # A new touch reaches the map at its next rebuild, usually within two minutes. Older than this, it is stuck.
 MAP_MAX_AGE_SECONDS = 1800.0
+# The map server rebuilds when a session starts or ends, which can be an hour apart. Older than this, ask first.
+MAP_FRESH_SECONDS, MAP_WAIT_SECONDS = 120.0, 90.0
+# Claude Code folds a longer text into "[Pasted text #1]", and then nobody can see that all of it arrived.
+MAX_TELL_CHARS = 700
+
+
+def refresh_map(state: Path, *, sleep=time.sleep) -> None:
+    """Have the map server rebuild an old map, through the poke file it watches, and wait for the new one.
+    Never fails: a map that stays old is caught by its age."""
+    path = state / "snapshot.json"
+    try:
+        before = path.stat().st_mtime
+        if time.time() - before < MAP_FRESH_SECONDS:
+            return
+        (state / "poke").touch()
+        for _ in range(int(MAP_WAIT_SECONDS)):
+            sleep(1)
+            if path.stat().st_mtime != before:
+                return
+    except OSError:
+        return
 
 
 def find_session(client: Client, state: Path, query: str, own: str | None = None) -> dict[str, Any]:
+    refresh_map(state)
     titles: dict[int, str] = {}
     try:
         for b in json.loads((state / "snapshot.json").read_text()).get("bodies") or []:
@@ -179,6 +201,8 @@ def find_session(client: Client, state: Path, query: str, own: str | None = None
     skip = {s["session_id"] for s in sessions if seat.get("running") and s.get("tmux") == seat.get("tmux")}
     got = find_mod.find(sessions, query, titles, frozenset(skip | {seat.get("session_id") or ""}), own)
     age = time.time() - find_mod.ts(view.get("map_built_at"))
+    if not got["unsure"] and view.get("map_links_ok") is False:
+        got["unsure"] = "Claude Code writes PR links in a new way, so who touched a PR last cannot be trusted"
     if age > MAP_MAX_AGE_SECONDS and not got["unsure"]:
         got["unsure"] = ("the map has no build time" if not view.get("map_built_at") else
                          f"the map is {age / 60:.0f} minutes old, so a newer owner may be missing")
@@ -335,6 +359,9 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
                                         _ended(got["ended"]) if got["ended"] else "") if x) or "no session matches",
                   file=out)
         elif args.cmd == "tell":
+            if len(args.text) > MAX_TELL_CHARS:
+                raise CliError(f"nothing sent: the text has {len(args.text)} characters and the limit is "
+                               f"{MAX_TELL_CHARS}. Put the rest in a file and name the file.")
             to, name = pick_one(client, state, args.who, sid)
             r = _post(client, f"/sessions/{urllib.parse.quote(to)}/message", actor, "coordinate", text=args.text)
             print(f"already typed into {name} in the last ten minutes; not repeated" if r.get("repeat") else

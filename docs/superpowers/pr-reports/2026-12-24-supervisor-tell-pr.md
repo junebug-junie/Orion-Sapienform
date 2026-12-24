@@ -37,7 +37,7 @@ This only affects coding tools. Juniper can say "PR 5769 merged, awaiting deploy
 
 ## Outcome moved
 
-On the 60 newest pull requests (2026-12-24): 56 led to one live session in the handoff chain that first touched the pull request, 1 to a session outside it that had touched it last, 2 to two sessions (so it asks), and 1 had ended (so it asks).
+Checked against GitHub with `evals/run_find_eval.py` (2026-12-24, the 60 newest pull requests): 50 named the session that made the last commit or one its handoffs lead to, 0 named another session, 9 asked, and for 1 the committer was not found.
 
 ## Current architecture
 
@@ -53,13 +53,14 @@ The dev-universe control plane (user unit `orion-dev-universe-control`), its com
 - `orion/dev_universe/control/server.py`: guarded typing, repeat guard, a separate lock for typing, Prime's instructions
 - `orion/dev_universe/control/cli.py`: `find` and `tell`
 - `orion/dev_universe/snapshot.py`: `pr_touched`, `last_work_at`
+- `orion/dev_universe/evals/run_find_eval.py`: does it name the session that really made the commits (new)
 - `orion/dev_universe/live.py`: the state of a session that waits on a dialog
 - `orion/dev_universe/README.md`, the design spec, `.agents/wiki/juniper.md`: how it works, and what a passed-on line means
 - `orion/dev_universe/tests/`: tests for all of it
 
 ## Schema / bus / API changes
 
-- Added: `pr_touched`, `last_work_at` on snapshot sessions (parser version 8); `handoff_at`, `pr_touched`, `last_work_at`, `helper`, `map_built_at` on `GET /sessions`; `repeat` and `delivered: null` on a message answer.
+- Added: `pr_touched`, `last_work_at`, `pr_link_touches`, `pr_link_copies` on snapshot sessions (parser version 8); `handoff_at`, `pr_touched`, `last_work_at`, `helper`, `map_built_at`, `map_links_ok` on `GET /sessions`; `repeat` and `delivered: null` on a message answer.
 - Removed / renamed: none.
 - Behavior changed: a message to a session with an open dialog or a draft is refused with 409.
 - Compatibility notes: until the map server restarts, the snapshot has no touch times, so `tell` asks when several sessions linked the pull request.
@@ -72,13 +73,14 @@ None.
 
 ```text
 pytest orion/dev_universe/tests orion/dev_economics/tests
-465 passed
+472 passed
 ```
 
 ## Evals run
 
 ```text
-Search over the 60 newest pull requests on a copy of the live map: 56 + 1 one session, 2 two sessions, 1 ended.
+python orion/dev_universe/evals/run_find_eval.py
+60 newest pull requests: 50 right, 0 wrong, 9 ask, 1 committer not found. touch_share 0.104. Exit 0.
 Real Claude Code 2.1.357 in a throwaway config, 80x24 and 92x24: messages of 20, 300, 500, 650, 780, 900 and
 3,500 characters all arrived whole. A draft, a draft with a blank first row, shell mode and a menu were refused.
 Words typed at the same moment were neither sent nor erased.
@@ -113,6 +115,8 @@ Three review rounds by a subagent (10, 11 and 3 findings). The last one closed t
   - Fix: those copies are skipped.
   - Evidence: `test_a_pr_link_that_claude_code_writes_again_is_not_a_touch`.
 
+Orion's first review (13 points) also changed the code: an accuracy check against GitHub, helper windows, a map refresh before each search, a repeat guard that survives a restart, a 700-character limit, and the full text in the log.
+
 ## Restart required
 
 After the merge, from the primary checkout on main, with Juniper's yes. It restarts the map server and the control plane, and open map terminals close:
@@ -128,8 +132,11 @@ Then the first Prime seat: `scripts/universe --actor juniper prime start`.
 - Severity: medium
 - Concern: the input box is read off the screen, so a new Claude Code version can change it.
 - Mitigation: an unknown screen reads as "no box", and nothing is typed.
+- Severity: medium
+- Concern: the rule for a passed-on deploy yes is written, not enforced. The log shows what was typed, not that Juniper said it.
+- Mitigation: a session must find the command id in the log and put it, with her words, in `ORION_DEPLOY_ASK`.
 - Severity: low
-- Concern: the repeat guard is in memory, so a control plane restart within ten minutes forgets it.
-- Mitigation: none; the window is short.
+- Concern: who touched a pull request last is read from Claude Code's transcript rows, and that format can change.
+- Mitigation: when more than 0.4 of the link rows count as a touch (0.104 today), `tell` asks instead of sending.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

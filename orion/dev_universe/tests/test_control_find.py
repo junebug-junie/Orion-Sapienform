@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -44,7 +46,8 @@ def test_a_session_that_kept_working_after_its_handoff_keeps_the_pr_it_opened_la
 
 
 def test_two_sessions_that_both_touched_it_lately_are_both_named_and_an_old_touch_is_not():
-    s = [_s("p", "idle", {1234: T}), _s("q", "idle", {1234: T + H}), _s("old", "idle", {1234: T - 9 * H})]
+    s = [_s("p", "idle", {1234: T}), _s("q", "idle", {1234: T + H}), _s("old", "idle", {1234: T - 9 * H}),
+         _s("first", "ended", {1234: T - 99 * H})]
     assert _ids(find(s, "1234")) == (["p", "q"], [])
 
 
@@ -75,10 +78,12 @@ def test_an_older_session_is_only_shown_when_the_last_one_to_touch_the_pr_cannot
 
 
 def test_a_word_or_a_second_pr_never_brings_back_an_older_owner():
-    s = [_s("old", "idle", {5769: T, 5770: T}, ws="letter"), _s("owner", "idle", {5769: T + 30 * H}, ws="chore")]
+    s = [_s("old", "ended", {5769: T, 5770: T}, ws="letter"),
+         _s("owner", "idle", {5769: T + 30 * H}, "old", T + H, ws="chore"), _s("other", "idle", {5770: T + H})]
     assert _ids(find(s, "5769 chore")) == (["owner"], []) and find(s, "5769 chore")["unsure"] is None
     got = find(s, "PR 5769 letter")
     assert [x["session_id"] for x in got["live"]] == ["owner"] and "words do not fit" in got["unsure"]
+    s = [_s("old", "ended", {5769: T, 5770: T}), _s("p", "idle", {5769: T + 30 * H}), _s("q", "idle", {5770: T + H})]
     assert "no single session" in find(s, "5769 5770")["unsure"]
 
 
@@ -87,6 +92,13 @@ def test_one_late_reply_does_not_take_the_work_back_from_the_successor(worked, w
     s = [_s("a", "ended", {5769: T}), _s("b", "idle", {}, "a", T + 60, worked=T + 5 * H),
          _s("c", "idle", {}, "b", T + 2 * H, worked=worked)]
     assert _ids(find(s, "5769"))[0] == want
+
+
+def test_a_window_that_only_helped_last_does_not_take_the_pr_from_the_one_that_opened_it():
+    # PR #5762, 2026-12-23: another session fixed a conflict on it, a day after the last work of its own.
+    s = [_s("opener", "idle", {5762: T}), _s("guest", "idle", {5762: T + 11 * H, 5778: T})]
+    assert _ids(find(s, "5762")) == (["opener", "guest"], [])
+    assert _ids(find([_s("opener", "ended", {5762: T}), s[1]], "5762")) == (["guest"], [])
 
 
 def test_a_successor_that_just_started_is_not_doubted():
@@ -162,3 +174,32 @@ def test_the_prime_seat_is_never_found_by_words_even_after_clear_gave_it_a_new_i
                                          ({"delivered": None, "note": "it may have been sent"}, "UNCLEAR")])
 def test_tell_says_when_it_did_not_plainly_send(tmp_path, monkeypatch, answer, want):
     assert want in _tell(tmp_path, monkeypatch, FakeClient(CHAIN, answer=answer), "5769")[1]
+
+
+def test_a_text_that_claude_code_would_fold_is_refused(tmp_path, monkeypatch, capsys):
+    c = FakeClient(CHAIN)
+    assert _tell(tmp_path, monkeypatch, c, "5769", "x" * 701)[0] == 1
+    assert c.posts == [] and "limit is 700" in capsys.readouterr().err
+
+
+def test_an_old_map_is_rebuilt_through_the_poke_file_first(tmp_path):
+    snap, poke = tmp_path / "snapshot.json", tmp_path / "poke"
+    snap.write_text("{}")
+    cli.refresh_map(tmp_path)
+    assert not poke.exists()  # fresh enough
+    old = time.time() - 600
+    os.utime(snap, (old, old))
+    waits = []
+
+    def server_rebuilds(s):
+        waits.append(s)
+        if len(waits) == 3 and poke.exists():
+            snap.write_text("{}")
+    cli.refresh_map(tmp_path, sleep=server_rebuilds)
+    assert len(waits) == 3
+
+
+def test_when_links_are_written_in_a_new_way_the_owner_is_not_trusted(tmp_path, monkeypatch, capsys):
+    c = FakeClient(CHAIN)
+    c.view["map_links_ok"] = False
+    assert _tell(tmp_path, monkeypatch, c, "5769")[0] == 1 and "new way" in capsys.readouterr().err

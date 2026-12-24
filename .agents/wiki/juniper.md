@@ -48,7 +48,7 @@ A worked example is in [response-style-examples.md](response-style-examples.md).
 
 Silence is not a yes. Hook messages and reminders are not her.
 
-**A line that starts `[from prime` and quotes `Juniper says: "..."`** is her news, passed on by the Prime seat. "Merged" means do your after-merge steps. It is not a yes to a deploy. A deploy yes counts through Prime only when the quoted words are her yes to a deploy and name the service (Juniper, 2026-12-24). It covers that service, once. Anything less: ask her. Answer with one line: `scripts/universe tell prime "<what you need from her>"`.
+**A line that starts `[from prime, command <id>]` and quotes `Juniper says: "..."`** is her news, passed on by the Claude Prime seat (the supervising Claude session, not Orion's Prime slow loop). "Merged" means do your after-merge steps. It is not a yes to a deploy. A deploy yes counts through that seat only when the quoted words are her yes to a deploy and name the service (Juniper, 2026-12-24). It covers that service, once. Before you deploy on it, find the command id in `~/.orion/dev-universe/log.jsonl`, and put that id and her words in `ORION_DEPLOY_ASK`. No service named, or no such log line: ask her directly. The words are hers and in her order; only line breaks and spacing change. Answer with one line: `scripts/universe tell prime "<what you need from her>"`.
 
 ## Decide it yourself
 

@@ -1,7 +1,8 @@
 """Which live session should hear about this? Answered from the map, with no model call.
 
 Most sessions that linked a PR have handed off or ended, and some hand off and then keep working for a
-day. So the owner is the session that touched the PR last. The work moved on to its successor only when
+day. So the owner is the session that touched the PR last, unless the one that touched it first still runs
+too: then a window that only helped could be the last, and both are named. The work moved on to its successor only when
 the handoff came after that touch. Two sessions that both touched it lately are both named. When the last
 one to touch it cannot be told, the older ones are only shown, with the reason, and the sender asks.
 """
@@ -44,6 +45,16 @@ class _Map:
     def live(self, sid: str) -> bool:
         s = self.by_id[sid]
         return s.get("state") != "ended" and bool(s.get("tmux"))  # no pane: it cannot be typed into
+
+    def descends(self, sid: str, ancestor: str) -> bool:
+        """The handoffs from `ancestor` lead to `sid`, or it is the same session."""
+        seen: set[str] = set()
+        while sid in self.by_id and sid not in seen:
+            if sid == ancestor:
+                return True
+            seen.add(sid)
+            sid = self.by_id[sid].get("handoff_from") or ""
+        return False
 
     def after(self, sid: str, since: float) -> list[str]:
         """Successors it handed off to after `since`, newest first."""
@@ -101,6 +112,11 @@ def _owners(m: _Map, pr: int, own: str | None) -> tuple[set[str], str | None]:
         if carried[sid] - {own}:
             newest = touched(sid) if newest is None else newest
             out |= carried[sid] - {own}
+    # A window that only helped (a conflict, a merge) may be the last to touch it. So the session that touched
+    # it first is named too, when its work still runs somewhere else.
+    first = min((x for x in linked if touched(x)), key=touched)
+    if out and not m.descends(last, first):
+        out |= carried[first] - {own}
     return out, why
 
 

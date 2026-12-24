@@ -10,6 +10,7 @@ saved agenda, which is read again before every step (issue #5158). What an answe
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 import logging
 import random
 import re
@@ -52,7 +53,9 @@ TELL_SEC = 2.0
 NAMED_KEPT = timedelta(minutes=5)   # how long "no newer record names it" is believed before it is read again, in database time
 NUL = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")    # the one character a text column can not hold, as JSON writes it
 PRESENCE_OFF, DATABASE_TIME, A_WORKER, AGENDA_UNREAD = "presence_off", "database_time", "a_worker", "agenda_unread"
-LOOK_OUT, MET = "look:", "met"      # what is kept about an answer's preferred thing: "look:<work_id>" while its look is out, "met" once opened
+# What is kept about an answer's preferred thing: "look:<work_id>" while its look is out, then how it was opened ("met:own_look": the look
+# this answer opened got there; "met:another_look": some other look had it first, which proves nothing about this path), or why it was not.
+LOOK_OUT, MET, OWN_LOOK, ANOTHER_LOOK = "look:", "met:", "met:own_look", "met:another_look"
 GRAPH_THINGS = ("referent", "graph_node")
 PICK_WALL_SEC = 150.0               # a look with less wall time left than one model pick may take does not ask for one
 START_WORDLESS = "start_wordless: the start has no words"     # true for the whole look, so the look does not read words again
@@ -79,6 +82,13 @@ class Around:
 def _direction_name(d: AgendaDirectionV1) -> str:
     """What a look that an answer opened carries in ``asked_by``."""
     return rules.DIRECTION_REF + (d.direction_id or d.at.isoformat())
+
+
+def _set_aside_since(d: AgendaDirectionV1, agenda: PrimeAgendaV1) -> bool:
+    """A later answer set the same thread aside. Prime's own, or Juniper's: Prime does not take back a wish of Juniper's."""
+    return any(o.action == "set_aside" and o.at > d.at and o.by in (d.by, "juniper")
+               and (o.thread_id == d.thread_id if o.thread_id and d.thread_id else bool(set(o.applies_to) & set(d.applies_to)))
+               for o in agenda.directions)
 
 
 def in_domain(ref: str, said: Direction) -> str:
@@ -119,7 +129,8 @@ class Coordinator:
         self.asked_waiting: dict[str, str] = {}     # request_id -> its start, where another look has not ended yet
         self.asked_error: Optional[str] = None      # a look Prime asked for that could not be stored
         self.direction_held: dict[str, str] = {}    # direction -> why its preferred thing opened no look on the last pass
-        self._direction_asked: dict[str, str] = {}  # direction -> "" (no look yet), "look:<work_id>", "met", or why its look never got there
+        self._direction_asked: dict[str, str] = {}  # direction -> "" (no look yet), "look:<work_id>", "met:…", or why its look never got there
+        self._boot = uuid4().hex[:8]                # on the log lines that are told once a process, so a night of restarts is not counted as new
 
     def nudge(self) -> None:
         self._nudge.set()
@@ -323,10 +334,12 @@ class Coordinator:
             was = self._direction_asked.get(name)
             if was is not None and was.startswith(LOOK_OUT):
                 was = self._direction_asked[name] = await self._look_ended(was, things, names)
-            if was == MET or (was or "").startswith(LOOK_OUT):
+            if (was or "").startswith((MET, LOOK_OUT)):
                 continue
             if was:
                 held[name] = was
+            elif _set_aside_since(d, agenda):
+                held[name] = "set_aside_since"      # the thread was set aside after the wish: no look is spent on it
             elif not things:
                 held[name] = "not_openable"
             elif not any(n in known for n in d.applies_to):
@@ -336,7 +349,7 @@ class Coordinator:
                     made = await self.store.work("asked_by = %(a)s AND NOT (start_ref = ANY(%(p)s))", {"a": name, "p": list(d.prefer_refs)}, limit=1)
                     was = self._direction_asked[name] = await self._look_ended(LOOK_OUT + made[0].work_id, things, names) if made else ""
                     if was:
-                        if was != MET and not was.startswith(LOOK_OUT):
+                        if not was.startswith((MET, LOOK_OUT)):
                             held[name] = was
                         continue
                 if opening is not None:
@@ -351,7 +364,7 @@ class Coordinator:
                 if took is None:
                     held[name] = "ruled_out" if any(n in at_hand for n in d.applies_to) else "thread_start_not_free"
                 elif (at := (await self._opened_at({took[1]: d.at})).get(took[1])) is not None and at > d.at:
-                    self._direction_asked[name] = MET       # another look opened what it named
+                    self._met(name, ANOTHER_LOOK, None)     # some other look opened what it named
                 else:
                     opening = (name, d, *took)
         if opening is None:
@@ -380,15 +393,21 @@ class Coordinator:
         # An older answer on the same thread may have named a thing this look opened too.
         for other, d in names.items():
             if not self._direction_asked.get(other) and work.finished_at and work.finished_at > d.at and set(d.prefer_refs) & set(work.opened_refs):
-                self._direction_asked[other] = MET
+                self._met(other, ANOTHER_LOOK, work.work_id)
         if set(things) & set(work.opened_refs):
-            return MET
+            return self._met(work.asked_by or "", OWN_LOOK, work.work_id)
         return {"refused": "look_refused", "failed": "look_failed"}.get(work.state, "look_ended_without_it")
+
+    def _met(self, name: str, how: str, work_id: Optional[str]) -> str:
+        """The thing an answer named was opened. Told once: by the look this answer opened, or by another look."""
+        logger.info("direction_met direction=%s by=%s work=%s boot=%s", name, how.removeprefix(MET), work_id or "-", self._boot)
+        self._direction_asked[name] = how
+        return how
 
     def _tell_held(self, held: dict[str, str]) -> None:
         for name, why in held.items():
             if self.direction_held.get(name) != why:
-                logger.info("direction_no_look direction=%s why=%s", name, why)
+                logger.info("direction_no_look direction=%s why=%s boot=%s", name, why, self._boot)
         self.direction_held = held
 
     async def _free_starts(self) -> list[Start]:
@@ -860,13 +879,12 @@ class Coordinator:
     def _agenda_health(self) -> dict[str, Any]:
         """``error``: why the newest read gave nothing; the looks then go by the last one read, at ``read_at``."""
         a = self.agenda
-        no_look: dict[str, int] = {}
-        for why in self.direction_held.values():
-            no_look[why] = no_look.get(why, 0) + 1
+        no_look, met = Counter(self.direction_held.values()), Counter(v.removeprefix(MET) for v in self._direction_asked.values() if v.startswith(MET))
         return {"known": a.known, "read_at": a.read_at, "error": a.error, "epoch": a.agenda.epoch if a.agenda else None,
                 "seq": a.agenda.seq if a.agenda else None, "directions": len(a.agenda.directions) if a.agenda else 0,
-                # Directions that name something to look at first and opened no look on the last pass, by reason.
-                "directions_no_look": no_look}
+                # Answers that name a thing no look can start from, as of the last pass. no_look: it is not opened, by reason. met: it was
+                # opened, by the look the answer opened or by another one. None: no agenda could be read, so nothing is known (see error).
+                "directions_no_look": dict(no_look) if a.known else None, "directions_met": dict(met) if a.known else None}
 
     async def report(self, *, hide: bool) -> dict[str, Any]:
         """GET /exploration/now."""

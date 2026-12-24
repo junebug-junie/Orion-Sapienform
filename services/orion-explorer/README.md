@@ -39,8 +39,12 @@ start. The rules are in `orion/exploration/direction.py`.
   names the thing, and its first step goes there. One such look for each answer, on top of the one from a preferred start. When an
   answer names such a thing and it is not opened, the log says why once (`direction_no_look direction=… why=…`), and `/health` counts
   the answers in `agenda.directions_no_look`. No look opened: `not_openable` (also a ref in another form than a look stores, as
-  `promise:` for `act:`), `no_thread_start`, `thread_start_not_free`, `ruled_out`, `look_refused`. The look opened and did not get
-  there: `look_failed`, `look_ended_without_it`. It is not made again. A preferred start that stays busy is not counted here: it is
+  `promise:` for `act:`), `no_thread_start`, `thread_start_not_free`, `ruled_out`, `look_refused`, `set_aside_since` (the thread was
+  set aside after the wish: Prime's set-aside takes back Prime's wish, Juniper's takes back anyone's). The look opened and did not get
+  there: `look_failed`, `look_ended_without_it`. It is not made again. When the thing is opened, `agenda.directions_met` says by what:
+  `own_look` (the look this answer opened) or `another_look` (some other look had it first, which proves nothing about this path),
+  and the log has `direction_met direction=… by=… work=…`. Both counts are `null` when no agenda could ever be read. Both log lines are
+  told once a process and carry `boot=`, so a repeat after a restart is not a new case. A preferred start that stays busy is not counted here: it is
   taken when it is free. `thread_start_not_free` can stay up to a day after an ordinary look opened the thing, until the start is free
   and the look ledger is read again.
 - **Only these domains.** A named thing belongs to memory and to the graph.

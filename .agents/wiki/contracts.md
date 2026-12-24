@@ -54,7 +54,7 @@ Register the organ in `config/integration/organs.yaml`. If an organ cannot do on
 - `exempt_acts`: it never chooses anything. It measures, feels or folds. This is the only way out for a new organ.
 - `owed_acts`: it does choose, and files no act yet. This list only shrinks. CI refuses it on an organ that did not already owe acts.
 
-A new act has no row until it is deployed and has run. Give its actor an `unproven_acts` entry (`until` and `why`) in the same change, or the ladder watch raises a card. After the first row it raises one again, until you remove the entry. When you delete or rename an act that has rows, move its old actor to the organ's `retired_acts` (`last` and `why`).
+A new act has no row until it is deployed and has run. Give its actor an `unproven_acts` entry (`until` and `why`) in the same change, or the ladder watch raises a card. After the date it raises one too, and quotes the `why`. Remove the entry after the first row. When you delete or rename an act that has rows, move its old actor to the organ's `retired_acts` (`last` and `why`).
 
 A reviewer reads every new exemption.
 

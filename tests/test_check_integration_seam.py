@@ -235,6 +235,19 @@ def test_owed_acts_only_shrinks(real):
     assert seam.check(paid) == []
 
 
+def test_a_debt_or_an_act_that_leaves_the_list_is_shown_to_the_reviewer(real):
+    base = copy.deepcopy(real.registry)
+    inp = planted(real, base_registry=base)
+    assert seam.dropped_acts(inp) == []
+    organs = inp.registry["organs"]
+    organs["reverie"]["exempt_acts"] = organs["reverie"].pop("owed_acts")  # a debt declared void, with no code
+    organs["metacognition"]["acts"].remove("actions.daily_metacog")  # an act that never had a row, deleted
+    organs["camera"]["acts"].remove("vision.ask")
+    organs["camera"]["retired_acts"] = {"vision.ask": {"last": date(2026, 12, 1), "why": "x"}}  # retired is not gone
+    assert seam.dropped_acts(inp) == ["act actions.daily_metacog (metacognition)", "owed_acts of reverie"]
+    assert [e.split(":")[0] for e in seam.new_exemptions(inp)] == ["organs.camera.retired_acts.vision.ask", "organs.reverie.exempt_acts"]
+
+
 def test_the_ratchet_waits_for_a_base_that_has_the_fields(real):
     base = copy.deepcopy(real.registry)
     for spec in base["organs"].values():
@@ -325,9 +338,10 @@ def g(actor, rows, **kw):
 """)
     put("services/svc/tests/helper.py", "build_act(actor='a.test')\n")
     put("services/svc/app/test_x.py", "build_act(actor='a.test')\n")
+    put("scripts/tool.py", "build_act(actor='a.script')\n")
     put("orion/broken.py", "build_act(\n")
     got = scan(tmp_path)
-    assert set(got.actors) == {"a.literal", "a.constant", "a.imported", "a.service", "a.yes", "a.no", "a.family"}
+    assert set(got.actors) == {"a.literal", "a.constant", "a.imported", "a.service", "a.yes", "a.no", "a.family", "a.script"}
     assert len(got.actors["a.imported"]) == 2 and len(got.actors["a.service"]) == 2
     here = "services/svc/app/acts.py::"
     assert sorted(e for e, _ in got.unresolved) == sorted(

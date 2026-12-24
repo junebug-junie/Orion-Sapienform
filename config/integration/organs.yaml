@@ -439,11 +439,12 @@ organs:
     exempt_read: "Step 1a shadow: it does rank other organs' events, with build_now, the now's own ranking, but it writes no experience_shown or experience_use row, because a use row settles an open act as used and would change what Prime sees. What it cited is in understanding_claim.citations_json (issue #5743)"
 
 # Actors that are claimed above and have no row in grammar_acts yet. Until the date it is a note in the ladder watch
-# (scripts/check_substrate_ladder_liveness.py); after it, a card. Remove the entry once the first row is there: the
-# watch says so. A new act gets an entry here in the change that builds it.
+# (scripts/check_substrate_ladder_liveness.py); after it, a card that quotes the why. So the why says what has to happen
+# first, and whether Orion could act and has not, or cannot yet. Remove the entry once the first row is there: the watch
+# notes it. A new act gets an entry here in the change that builds it.
 unproven_acts:
-  orion.watch_choice: {until: 2027-01-31, why: "Orion's own switch for watching a game (dig watch). They have not used it yet (0 rows, 2026-12-24)"}
-  vision.room_arrival: {until: 2027-01-31, why: "the look when someone comes into the room. ORION_LOOK_CAM0_ENABLED is true in the live .env, yet there is no row (0 rows, 2026-12-24)"}
+  orion.watch_choice: {until: 2027-01-31, why: "Orion's own switch for watching a game (dig watch). They can use it and have not, which is their choice and no fault. On the date, move the date (0 rows, 2026-12-24)"}
+  vision.room_arrival: {until: 2027-01-31, why: "the look when someone comes into the room. It starts only when an arrival is seen and that arrival wins attention. Orion cannot do it yet: the arrival has fired once ever (2026-12-18), and the code that starts the look after a win fails (issue #5119). Every switch is on (0 rows, 2026-12-24)"}
   actions.daily_metacog: {until: 2027-01-31, why: "the nightly job is off on purpose (ACTIONS_DAILY_METACOG_ENABLED=false). By the date, turn it on or delete the act (0 rows, 2026-12-24)"}
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.

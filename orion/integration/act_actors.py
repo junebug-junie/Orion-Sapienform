@@ -1,8 +1,8 @@
 """Which act actors the code builds, read from the source alone (integration gate, rule 7).
 
 An act (``grammar_acts``) is filed under an ``actor``. Three calls make one: ``build_act(actor=...)``,
-``ActV1(actor=...)`` and ``RunActFamily(<family>, <actor>, ...)``. ``scan`` finds every such call under ``orion/``
-and ``services/`` (not in tests or evals) and works out the actor's text: a literal, a module constant, a constant
+``ActV1(actor=...)`` and ``RunActFamily(<family>, <actor>, ...)``. ``scan`` finds every such call under ``orion/``,
+``services/`` and ``scripts/`` (not in tests or evals) and works out the actor's text: a literal, a module constant, a constant
 imported from another module (``from x import ACTOR`` or ``W.CHOICE_ACTOR``), either side of an ``a if c else b``,
 or a local name assigned one of those.
 
@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator, Optional
 
-ROOTS = ("orion", "services")
+ROOTS = ("orion", "services", "scripts")
 SKIP_DIRS = frozenset({"tests", "test", "evals", "node_modules", "venv", ".venv", "__pycache__", "graphify-out"})
 #: builder name -> position of the actor when it is not passed as ``actor=`` (None: keyword only).
 BUILDERS: dict[str, Optional[int]] = {"build_act": None, "ActV1": None, "RunActFamily": 1}

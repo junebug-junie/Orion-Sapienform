@@ -229,7 +229,7 @@ ORGAN_ACTS_SQL = "SELECT actor, count(*), max(opened_at) FROM grammar_acts GROUP
 
 @dataclass(frozen=True)
 class OrganActProblem:
-    kind: str  # "unowned" | "never_seen" | "now_seen" | "retired_seen"
+    kind: str  # "unowned" | "never_seen" | "retired_seen"
     actor: str
     text: str
 
@@ -245,6 +245,8 @@ class OrganActsResult:
     problems: tuple[OrganActProblem, ...] = ()
     live: int = 0
     waiting: tuple[tuple[str, str], ...] = ()  # (actor, until): claimed, no row yet, still inside its date
+    arrived: tuple[str, ...] = ()  # listed as unproven and has rows now: a note, never a card (nothing is wrong)
+    owing: tuple[str, ...] = ()  # organs with owed_acts: what they choose is not in grammar_acts at all
 
     @property
     def red(self) -> bool:
@@ -256,7 +258,9 @@ class OrganActsResult:
     def summary(self) -> str:
         waiting = f"; no act yet, waiting: {', '.join(f'{a} (until {u})' for a, u in self.waiting)}" if self.waiting else ""
         found = f"{len(self.problems)} problem(s)" if self.red else "each filed under one organ"
-        return f"{ORGAN_ACTS_KEY}: {self.live} actors in grammar_acts, {found}{waiting}"
+        arrived = f"; first act seen, remove from unproven_acts: {', '.join(self.arrived)}" if self.arrived else ""
+        owing = f"; NOT covered, {len(self.owing)} organs still owe acts: {', '.join(self.owing)}" if self.owing else ""
+        return f"{ORGAN_ACTS_KEY}: {self.live} actors in grammar_acts, {found}{waiting}{arrived}{owing}"
 
 
 def _day(entry: object, key: str) -> Optional[date]:
@@ -289,18 +293,19 @@ def evaluate_organ_acts(rows: Iterable[Sequence], registry: Mapping, today: date
                 hint += ", which is listed as never acting"
             when = _as_utc(newest).isoformat() if newest else "?"
             problems.append(OrganActProblem("unowned", actor, f"{actor}: {n} act(s), newest {when}, and no organ claims it{hint}"))
-        elif actor in unproven:
-            problems.append(OrganActProblem("now_seen", actor, f"{actor}: {n} act(s) now, so its unproven_acts entry is out of date"))
     for actor, organ in sorted(organ_of.items()):
         if actor in live:
             continue
-        until = _day(unproven.get(actor), "until")
+        entry = unproven.get(actor)
+        until = _day(entry, "until")
         if until is not None and today <= until:
             waiting.append((actor, until.isoformat()))
             continue
-        late = f", and its date to be seen by, {until.isoformat()}, has passed" if until else ""
+        late = f", and its date to be seen by, {until.isoformat()}, has passed. Listed reason: {entry.get('why')}" if until else ""
         problems.append(OrganActProblem("never_seen", actor, f"{actor}: organ {organ} claims it and it has never filed an act{late}"))
-    return OrganActsResult(problems=tuple(problems), live=len(live), waiting=tuple(waiting))
+    return OrganActsResult(problems=tuple(problems), live=len(live), waiting=tuple(waiting),
+                           arrived=tuple(sorted(a for a in map(str, unproven) if a in live)),
+                           owing=tuple(sorted(str(o) for o, s in organs.items() if (s or {}).get("owed_acts"))))
 
 
 def freshness_sql(rung: Rung) -> str:
@@ -775,6 +780,8 @@ class LadderReport:
                 "live_actors": self.organ_acts.live,
                 "problems": [{"kind": p.kind, "actor": p.actor, "text": p.text} for p in self.organ_acts.problems],
                 "waiting": [{"actor": a, "until": u} for a, u in self.organ_acts.waiting],
+                "arrived": list(self.organ_acts.arrived),
+                "owing": list(self.organ_acts.owing),
             },
             "detection_rates": [
                 {

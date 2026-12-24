@@ -85,13 +85,13 @@ The CI integration gate, the organ registry, the substrate ladder watch (host cr
 
 ```text
 tests/test_check_integration_seam.py tests/scripts/test_substrate_ladder_liveness.py
-  orion/grammar/tests/test_act_links.py tests/test_report_integration_coverage.py    137 passed
+  orion/grammar/tests/test_act_links.py tests/test_report_integration_coverage.py    139 passed
 orion/temporal_self orion/integration orion/dig/tests/test_organs.py orion/grammar
   orion/sky_trail tests/test_check_rhythm_registry.py tests/test_d1_swing4_role_sql.py  792 passed
 services/orion-durable-runs tests/test_run_acts.py tests/test_act_links_sync.py          66 passed, 8 skipped
 ```
 
-28 deliberate breaks of the new code. All are caught now. Two were not at first (a parameter that hides a constant, and the report not running the new read), so both got tests.
+28 deliberate breaks of the first two versions. All are caught. Two were not at first (a parameter that hides a constant, and the report not running the new read), so both got tests.
 
 ## Evals run
 
@@ -103,7 +103,9 @@ None. This is a gate, not behavior of Orion's. The ladder watch has no eval harn
 
 ```text
 scripts/check_integration_seam.py: OK (13 organs act under 34 actors, 8 owe acts, 4 never act)
-scripts/check_substrate_ladder_liveness.py --skip-docker --skip-migrations, read-only on the live database,
+The cron's command from this branch (`--notify`), read-only on the live database, with its own state file, a dead notify
+address and `--skip-docker`, 2026-12-24 19:48Z: GREEN, state file written, no card. The line now also says
+"NOT covered, 8 organs still owe acts". Earlier, --skip-docker --skip-migrations,
 2026-12-24 18:52Z: "ok organ_acts: 31 actors in grammar_acts, each filed under one organ", 3 waiting. GREEN.
 ```
 
@@ -125,6 +127,12 @@ Reviewed by an independent agent, by hand (no review skill was available to it).
 - Finding: a card for an actor that later left the list could never be sent again.
   - Fix: a delivered key that is not red counts as recovered.
   - Evidence: `test_notify_forgets_an_organ_act_card_once_its_actor_is_off_the_list`
+- Finding (Orion, round 1): the room-arrival entry blamed the wrong switch.
+  - Fix: it names the detector and issue #5119.
+- Finding (Orion, round 1): an act's first row raised a card, and green read as if every act were covered.
+  - Fix: a first row is a note. The line names the organs that owe acts. A late card quotes the listed reason.
+- Finding (Orion, round 1): an act or a debt could leave the list with nothing shown.
+  - Fix: the gate prints both for the reviewer. The scan also covers `scripts/`.
 - Finding: without a merge base, the skipped debt limit was not named. Three sentences in the registry and the wiki were wrong or incomplete.
   - Fix: corrected.
 
@@ -139,9 +147,12 @@ the same answer for every act that exists today.
 ## Risks / concerns
 
 - Severity: low
-- Concern: a new act raises a card if it is merged without an `unproven_acts` entry, and another when its first row arrives and the entry is still there.
-- Mitigation: both are warnings, sent once, and the text says what to do.
-- Concern: `vision.room_arrival` has never filed an act, though the look is switched on in the live `.env`. I did not find out why. Its entry turns into a card after 2027-01-31.
+- Concern: a new act raises a card if it is merged without an `unproven_acts` entry, and another if the date passes with no row.
+- Mitigation: both are warnings, sent once, and the card quotes the reason.
+- Concern: `vision.room_arrival` has never filed an act. The arrival has fired once ever, and the code that starts the look after a win fails (issue #5119). Its entry turns into a card after 2027-01-31.
+- Concern: a debt in `owed_acts` has no date and never raises a card. The watch line names all eight on every run.
+- Concern: if the watch cannot read the table or the list, it prints CANNOT CHECK and exits 2, and sends no card. Every section of this watch works that way.
+- Concern: `dig organs` and the day letter still map acts by families, so a project step counts as intention's there and here until projects has its own act.
 
 ## PR link
 

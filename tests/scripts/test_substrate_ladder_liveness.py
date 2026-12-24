@@ -263,21 +263,24 @@ def test_organ_acts_are_green_when_every_actor_is_owned_and_a_new_one_waits():
     ok = ll.evaluate_organ_acts(_LIVE, _ORGANS, date(2027, 1, 31))
     assert not ok.red and ok.waiting == (("vision.room_arrival", "2027-01-31"),)
     assert "waiting: vision.room_arrival (until 2027-01-31)" in ok.summary()
+    assert "NOT covered, 1 organs still owe acts: reverie" in ok.summary()
+    # Its first act is good news: a note, no card.
+    came = ll.evaluate_organ_acts([*_LIVE, ("vision.room_arrival", 1, _SEEN)], _ORGANS, date(2027, 2, 1))
+    assert not came.red and "remove from unproven_acts: vision.room_arrival" in came.summary()
     rep = ll.LadderReport(organ_acts=ok)
     assert not rep.red
 
 
-def test_organ_acts_are_red_past_the_date_when_unowned_and_when_the_wait_is_over():
+def test_organ_acts_are_red_past_the_date_and_when_unowned():
     late = ll.evaluate_organ_acts(_LIVE, _ORGANS, date(2027, 2, 1))
-    assert late.red_keys() == ["organ_acts:never_seen:vision.room_arrival"] and "2027-01-31, has passed" in late.problems[0].text
+    assert late.red_keys() == ["organ_acts:never_seen:vision.room_arrival"] and "2027-01-31, has passed. Listed reason: never seen" in late.problems[0].text
     lost = ll.evaluate_organ_acts(_LIVE[:1], _ORGANS, date(2026, 12, 24))
     assert lost.red_keys() == ["organ_acts:never_seen:vision.ask"]
 
     rows = [*_LIVE, ("vision.room_arrival", 1, _SEEN), ("mystery", 3, None), ("thought.reverie", 1, _SEEN), ("rhythm.pass", 1, _SEEN)]
     bad = ll.evaluate_organ_acts(rows, _ORGANS, date(2026, 12, 24))
     text = {p.key: p.text for p in bad.problems}
-    assert set(text) == {"organ_acts:unowned:mystery", "organ_acts:unowned:thought.reverie", "organ_acts:unowned:rhythm.pass",
-                         "organ_acts:now_seen:vision.room_arrival"}
+    assert set(text) == {"organ_acts:unowned:mystery", "organ_acts:unowned:thought.reverie", "organ_acts:unowned:rhythm.pass"}
     assert "owing acts and now has one" in text["organ_acts:unowned:thought.reverie"]
     assert "listed as never acting" in text["organ_acts:unowned:rhythm.pass"]
 
@@ -314,6 +317,16 @@ def test_notify_forgets_an_organ_act_card_once_its_actor_is_off_the_list(tmp_pat
     report = ll.LadderReport(organ_acts=ll.evaluate_organ_acts(_LIVE, _ORGANS, date(2026, 12, 24)))
     esc = cli.notify(report, state_file=str(state), base_url="http://none", token=None, client=SimpleNamespace())
     assert esc.sent is None and json.loads(state.read_text())["notified_keys"] == ["rung:x"]
+
+
+def test_an_unowned_act_sends_one_warning_card_and_not_a_second(tmp_path):
+    cli = _load_cli()
+    sent = []
+    client = SimpleNamespace(attention_request=lambda **kw: sent.append(kw) or SimpleNamespace(ok=True, notification_id="n"))
+    report = ll.LadderReport(organ_acts=ll.evaluate_organ_acts([*_LIVE, ("mystery", 3, _SEEN)], _ORGANS, date(2026, 12, 24)))
+    for _ in range(2):
+        cli.notify(report, state_file=str(tmp_path / "s.json"), base_url="http://none", token=None, client=client)
+    assert len(sent) == 1 and sent[0]["severity"] == "warning" and "mystery: 3 act(s)" in sent[0]["message"]
 
 
 class _ActsCursor(_AbsenceCursor):

@@ -362,6 +362,19 @@ def new_exemptions(inp: Inputs) -> list[str]:
     return [f"{k}: {v}" for k, v in sorted(now.items()) if old.get(k) != v]
 
 
+def dropped_acts(inp: Inputs) -> list[str]:
+    """Actors and debts the registry named at the merge base and names no more: the reviewer's only sight of them."""
+    def flat(reg: Optional[Mapping[str, Any]]) -> set[str]:
+        out: set[str] = set()
+        for name, spec in ((reg or {}).get("organs") or {}).items():
+            out |= {f"act {a} ({name})" for key in ("acts", "retired_acts") for a in (spec or {}).get(key) or []}
+            if (spec or {}).get("owed_acts"):
+                out.add(f"owed_acts of {name}")
+        return out
+
+    return sorted(flat(inp.base_registry) - flat(inp.registry)) if inp.base_registry else []
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--base", default="origin/main", help="ref new channels and new exemptions are diffed against")
@@ -380,6 +393,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"check_integration_seam: {len(fresh)} new or changed exemption(s) since the merge base -- a reviewer reads each:")
         for line in fresh:
             print(f"  {line}")
+    for line in dropped_acts(inp):
+        print(f"check_integration_seam: gone since the merge base -- a reviewer reads each: {line}")
     if errors:
         print(f"check_integration_seam: FAIL ({len(errors)} problem(s))", file=sys.stderr)
         for e in errors:

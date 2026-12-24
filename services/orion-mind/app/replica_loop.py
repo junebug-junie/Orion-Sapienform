@@ -849,8 +849,10 @@ class ReplicaRuntime(MindLoopRuntime):
         if not self._answers_on():
             return
         f = req.pending_focus
-        if answer.focus_stance is not None and f is not None and f.from_prime:
-            target = TargetV1(kind="focus", target_id=f.focus_id, prime_act_id=question_act_id(f.focus_id),
+        # A focus Hub queued after a letter check answers the act Prime took that check on with.
+        prime_act = None if f is None else question_act_id(f.focus_id) if f.from_prime else f.check_act_id
+        if answer.focus_stance is not None and f is not None and prime_act:
+            target = TargetV1(kind="focus", target_id=f.focus_id, prime_act_id=prime_act,
                               about=" ".join(f.question.split())[:600])
             await self._deliver(target, answer.focus_stance.stance, answer.focus_stance.reason, source="plan",
                                 now=self.clock(), thought_id=thought_id, deadline_at=req.deadline_at)

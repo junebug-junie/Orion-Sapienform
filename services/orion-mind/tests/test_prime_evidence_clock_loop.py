@@ -131,9 +131,10 @@ def test_an_unknown_hub_answer_counts_as_sent():
 
 
 def test_a_move_refused_after_apply_answer_does_not_renew_it():
-    """A ref no curiosity run can open refuses the move in _conclude, after apply_answer: no renewal."""
+    """A question that was only an id no curiosity run can open is refused in _conclude, after apply_answer: no renewal."""
     answer = _ask()
-    answer["move"]["refs"] = [{"kind": "act", "id": "act_" + "a" * 24}]
+    dead = "act_" + "a1b2c3d4" * 3
+    answer["move"].update(question=f"act {dead}?", refs=[{"kind": "act", "id": dead}])
     rt = _run(answer)
     assert rt.state.open_nominations == [] and "not sent" in rt.state.recent_outcomes[-1]
     assert _clock_of(rt) == OPENED

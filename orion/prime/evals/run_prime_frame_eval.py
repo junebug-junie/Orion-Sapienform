@@ -144,9 +144,9 @@ def run() -> list[tuple[str, bool, str]]:
     section = "\n".join(format_focus_section(FocusRow(
         focus_id="f", question=live_q, why=live_why, origin="self", status="taken", chat_correlation_id="prime:t",
         refs=tuple(r.model_dump() for r in cited.refs))))
-    results.append(("refs", bare.move is None and "8d87adeca2ce06a5" in (bare.move_refusal or "")
+    results.append(("refs", bare.move is not None and bare.refs == cited.refs != []
                     and cited.move is not None and "python -P -m orion.dig arc 8d87adeca2ce06a5" in section,
-                    f"bare: {bare.move_refusal!r}; with refs: {'sent' if cited.move else cited.move_refusal}"))
+                    f"bare: {'sent' if bare.move else bare.move_refusal}; with refs: {'sent' if cited.move else cited.move_refusal}"))
 
     # record: three concerns shaped like the live ones, ended three ways.
     rec_state = PrimeStateV1()

@@ -614,7 +614,7 @@ eval-bonsai-replay:
 # Person learning Phase 1 acceptance check (docs/superpowers/specs/2026-10-20-walkway-person-learning-design.md):
 # leave-one-cluster-out over every cluster Juniper named; writes one vision_person_model_eval row
 # (wrong accepts, correct accepts, unsure rate, cross-day separation per channel). Exit 1 = a wrong
-# accept (gate failed). ~20 min of CPU, so nightly cron, not a sql-writer tick. Needs POSTGRES_URI.
+# accept (gate failed). About 5 min of one core, so nightly cron, not a sql-writer tick. Needs POSTGRES_URI.
 .PHONY: eval-person-recognition
 eval-person-recognition:
 	@test -n "$$POSTGRES_URI" || { echo "POSTGRES_URI is required" >&2; exit 2; }

@@ -18,10 +18,11 @@ PART_LINES = 38
 CARRIED_HEAD = "\n\n--- what this letter carries forward ---\n\n"
 
 # base64: the csv reader of psql rows drops empty lines, and an empty line is part of the letter.
+# chr(10), not a backslash: ReadOnlyPsql refuses every statement with one, and then no letter opened at all.
 SQL = """
 SELECT letter_date::text AS letter_date,
-  translate(encode(convert_to(coalesce(note_md, ''), 'UTF8'), 'base64'), E'\\n', '') AS note_b64,
-  translate(encode(convert_to(coalesce(carry_forward_md, ''), 'UTF8'), 'base64'), E'\\n', '') AS carry_b64
+  translate(encode(convert_to(coalesce(note_md, ''), 'UTF8'), 'base64'), chr(10), '') AS note_b64,
+  translate(encode(convert_to(coalesce(carry_forward_md, ''), 'UTF8'), 'base64'), chr(10), '') AS carry_b64
 FROM orion_day_letter WHERE letter_date = DATE '{day}'
 """
 

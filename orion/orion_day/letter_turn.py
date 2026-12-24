@@ -122,6 +122,13 @@ def looked_line(tool_calls: Any) -> str:
     return f"Tool calls in that run: {tool_calls}."
 
 
+_TOOK_ON = {  # IntentionSource -> the letter's words for it
+    "attention_win": "something that won my attention",
+    "own_choice": "something I had been holding in mind",
+    "turn_promise": "something I had said I would do",
+}
+
+
 def letter_input_lines(inputs: Sequence[Mapping[str, Any]]) -> str:
     """The section, or "" with no inputs. Each reply is quoted line by line, so its own headings stay inside it.
 
@@ -138,7 +145,7 @@ def letter_input_lines(inputs: Sequence[Mapping[str, Any]]) -> str:
         quoted = "\n".join(f"> {line}".rstrip() for line in text.splitlines())
         if len(quoted) > LETTER_INPUT_CHARS:
             quoted = quoted[:LETTER_INPUT_CHARS].rstrip() + "\n> (cut here: the reply was longer)"
-        what = "something that won my attention" if row["source"] == "attention_win" else str(row["source"])
+        what = _TOOK_ON.get(str(row["source"]), str(row["source"]))
         out.append(f"### [{row['ref']}] I took on {what}; my reply was stored {when}\n"
                    f"{looked_line(row.get('tool_calls'))}\n{quoted}")
     return "\n\n".join(out)

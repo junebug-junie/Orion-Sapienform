@@ -246,16 +246,16 @@ def concern_turn_who(concern: PrimeConcernV1) -> Optional[str]:
 
 
 # The one kind of turn whose promise has a chat thread to carry a reply back to (orion/prime/intention_sources/
-# turn_promise.py THREAD_WHO; a test pins the two together).
+# turn_promise.py THREAD_WHO; a test pins the two together). Promises of every other kind yield to it.
 CARRIED_PROMISE_WHO = "chat_juniper"
 
 
-def promise_never_carried(concern: PrimeConcernV1) -> bool:
-    """A promise concern Prime can never take on (issue #3777): the same reading as the take-on's refusal
-    (orion/prime/intention_sources/turn_promise.py ``take_on_refusal``). The kind of turn is ``concern_turn_who``
-    (the field, else the text). Any kind but a chat with Juniper, an unrecognized kind included, cannot be carried.
-    Unreadable (None) is not judged here (False), as the take-on lets it through. "Cannot be carried" means only that
-    Hub cannot carry it back to a chat; Orion's own next run may still keep it."""
+def promise_not_to_juniper(concern: PrimeConcernV1) -> bool:
+    """A promise concern whose promise was made outside a chat with Juniper (issue #3777): the slot rules let a chat
+    promise go first and keep this kind off Orion's live project (orion/prime/slots.py). The kind of turn is
+    ``concern_turn_who`` (the field, else the text); an unrecognized kind counts as outside. Unreadable (None) is not
+    judged here (False). It says nothing about the take-on: since 2026-12-23 Prime can take most of these on, and the
+    reply waits for the next daily letter (orion/prime/intention_sources/turn_promise.py ``LETTER_WHO``)."""
     if not is_promise_concern(concern):
         return False
     who = concern_turn_who(concern)

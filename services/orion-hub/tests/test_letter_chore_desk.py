@@ -137,8 +137,10 @@ class World:
             assert arg == f"intention_carry:{CID}"
             return self.traces
         if sql == MOMENTS_SQL:
-            return [{"day": r["payload"]["day"], "verdict": r["verdict"], "pr_url": r["payload"].get("pr_url"),
-                     "reason": r["payload"].get("reason")} for r in self.rows if r["occurred_at"] >= arg]
+            return sorted(({"day": r["payload"]["day"], "verdict": r["verdict"], "occurred_at": r["occurred_at"],
+                            **{k: r["payload"].get(k) for k in ("pr_url", "reason", "merged_at", "merge_commit_sha", "evidence",
+                                                                "act_id", "attempt", "pr_number", "looked_at", "result_chars", "cause")}}
+                           for r in self.rows if r["occurred_at"] >= arg), key=lambda r: r["occurred_at"])
         assert sql == RUN_EVENTS_SQL and arg == RUN
         return self.run_events
 
@@ -167,7 +169,7 @@ class World:
                                named_pull=self.named_pull)
 
     def intentions(self, **kw):
-        return IntentionDesk(pool_provider=lambda: self, durable=self, outreach_provider=lambda: None, clock=lambda: NOW,
+        return IntentionDesk(pool_provider=lambda: self, durable=self, clock=lambda: NOW, outreach_provider=kw.pop("outreach_provider", lambda: None),
                              letter_desk=kw.pop("letter_desk", self.desk()), cortex_kickoff=self.kickoff,
                              notify_provider=lambda: pytest.fail("a letter fix never sends an email"), **kw)
 
@@ -294,6 +296,17 @@ def test_a_resent_order_follows_the_run_that_exists_and_keeps_its_deadline(world
     assert world.kicked == [] and world.verdicts() == ["taken"]
 
 
+def test_a_resent_order_follows_its_run_even_when_the_letter_can_no_longer_be_read(world):
+    ordered = NOW - timedelta(hours=5)
+    world.letters = {}
+    assert go(world.intentions().order(order())).status == "refused" and world.verdicts() == []
+    world.run = {"status": "completed", "created_at": ordered.isoformat(),
+                 "carry": {"source": lc.SOURCE, "route": lc.ROUTE, "route_target": DAY}}
+    result = go(world.intentions().order(order()))
+    assert result.status == "exists" and result.route == lc.ROUTE and result.route_target == DAY
+    assert result.horizon_at == ordered + timedelta(hours=24) and world.verdicts() == ["taken"] and world.kicked == []
+
+
 def test_disabled_admission_is_said_out_loud_and_is_never_a_refusal(world, caplog):
     world.kick = ("disabled", ADMISSION_DISABLED)
     with caplog.at_level("WARNING"):
@@ -339,6 +352,12 @@ def kick(world, bus):
     k = CortexKickoff(bus_provider=lambda: bus, source=ServiceRef(name="orion-hub"), request_channel="orion:cortex:request",
                       result_prefix="orion:cortex:result", session_id="orion_intention")
     return go(k(world.kicked[0], label="letter fix"))
+
+
+def test_an_order_past_its_last_start_never_reaches_cortex(world):
+    result = go(world.intentions().order(order(start_by=NOW - timedelta(seconds=1))))
+    assert result.status == "unavailable" and "send it again" in result.detail and world.kicked == []
+    assert go(world.intentions().order(order(start_by=NOW))).status == "submitted"
 
 
 def test_the_kickoff_envelope_is_what_cortex_reads_as_a_durable_run(world):

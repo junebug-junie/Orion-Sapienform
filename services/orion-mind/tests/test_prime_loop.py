@@ -575,12 +575,26 @@ def test_a_resolvable_ref_travels_to_hub_on_the_request():
     assert env.payload["args"]["refs"] == [{"kind": "arc", "id": ARC}]
 
 
-def test_an_unresolvable_ref_refuses_the_move_and_tells_prime_without_waking_it():
-    rt = runtime(answer=_ref_move([{"kind": "arc", "id": ARC}]))  # durable-runs answers 404
+def test_an_unresolvable_ref_is_dropped_and_the_question_still_goes_without_its_id():
+    """2026-12-23: a curiosity run is never sent an id it cannot open, and Prime does not lose the question for it."""
+    dead = "act_" + "a1b2c3d4" * 3
+    rt = runtime(answer=_ref_move([{"kind": "arc", "id": ARC}, {"kind": "act", "id": dead}]), extra_pages=ARC_PAGE)
+    asyncio.run(rt.tick())
+    [(_, env)] = rt.bus.rpcs
+    assert env.payload["args"]["refs"] == [{"kind": "arc", "id": ARC}] and dead not in str(env.payload)
+    rt = runtime(answer=_ref_move([{"kind": "arc", "id": ARC}], question=f"What drives the heat ({ARC}) at noon?"))
+    asyncio.run(rt.tick())  # durable-runs answers 404
+    [(_, env)] = rt.bus.rpcs
+    assert env.payload["args"]["question"] == "What drives the heat at noon?" and "refs" not in env.payload["args"]
+    assert f"arc {ARC}: not found" in _infer_note(rt) and rt.state.pending_changes == []
+
+
+def test_a_question_that_was_only_an_id_nothing_opens_is_refused_and_told_without_waking_prime():
+    rt = runtime(answer=_ref_move([{"kind": "arc", "id": ARC}], question=f"arc {ARC}?"))
     asyncio.run(rt.tick())
     assert rt.bus.rpcs == [] and rt.state.open_nominations == []
     assert not [a for k, a in rt.bus.acts() if a["verb"] == "ask"]
-    assert f"arc {ARC}: not found" in rt.state.recent_outcomes[-1] and rt.state.pending_changes == []
+    assert "no words left" in rt.state.recent_outcomes[-1] and rt.state.pending_changes == []
 
 
 def test_a_question_with_no_refs_sends_no_refs_key_so_an_older_hub_accepts_it():
@@ -637,7 +651,28 @@ def test_an_unreadable_pending_focus_still_refuses_never_fails_open(page, said):
     assert not [a for k, a in rt.bus.acts() if a["verb"] == "ask"]
     note = _infer_note(rt)
     assert "move refused" in note and said in note
+    assert len([u for u in rt.urls if u.endswith(PENDING_FOCUS_PATH)]) == 2   # asked twice, never more
+    assert "You cannot send a question now" in rt.llm.calls[0]["user_prompt"]
     assert "(whether a focus is waiting for the next run is unknown:" in rt.llm.calls[0]["user_prompt"]
+
+
+@pytest.mark.parametrize("bad", [TimeoutError("timed out"), {"available": False, "focus": None, "enabled": True}])
+def test_one_failed_pending_focus_read_is_asked_again_before_the_thought(bad):
+    rt = runtime(answer=MOVE)
+    plain, answers = rt.get_json, [bad]
+
+    def get_json(url):
+        if url.endswith(PENDING_FOCUS_PATH) and answers:
+            page = answers.pop()
+            if isinstance(page, BaseException):
+                raise page
+            return page
+        return plain(url)
+
+    rt.get_json = get_json
+    asyncio.run(rt.tick())
+    assert len(rt.bus.rpcs) == 1 and "no focus is waiting for the next run" in rt.llm.calls[0]["user_prompt"]
+    assert "is unknown" not in rt.llm.calls[0]["user_prompt"]
 
 
 def test_the_dashboard_read_has_its_own_longer_timeout():

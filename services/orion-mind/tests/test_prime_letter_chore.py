@@ -5,6 +5,7 @@ Fake bus, model, Hub and durable-runs; no network."""
 from __future__ import annotations
 
 import asyncio
+import urllib.error
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -57,7 +58,7 @@ def make(answer=QUIET, *, held=True, on=True, lived=None, order="submitted", del
         if url.endswith("/api/intention/deliver"):
             return {"concern_id": CID, **deliver}
         if url == f"{RUN}/cancel":
-            return {}
+            return {"status": "cancelled"}
         raise AssertionError(url)
 
     rt.post_json = post_json
@@ -234,6 +235,69 @@ def test_letting_go_of_a_run_tells_hub_how_the_letter_ended():
     assert rt.lived[-1] == {"verb": "never_ran", "day": DAY, "let_go": True} and "refused" not in verbs(rt)
     assert rt.calls[-2:] == [f"{RUN}/cancel", LIVED]  # stopped first, then asked how it ended
     assert closed(rt)[0]["note"].startswith("let go:")
+
+
+def test_a_letter_fix_whose_cancel_failed_is_asked_again_and_a_404_is_never_the_end_before_its_deadline():
+    """Its start goes through Cortex, which has no last moment to start a run."""
+    rt = make(YES)
+    rt.pages[RUN] = {"status": "running"}
+    at(rt, 0)
+    usual, says = rt.post_json, {"cancel": ConnectionError("away")}
+
+    def post_json(url, body):
+        if url == f"{RUN}/cancel":
+            rt.calls.append(url)
+            if isinstance(says["cancel"], Exception):
+                raise says["cancel"]
+            return {"status": says["cancel"]}
+        return usual(url, body)
+
+    rt.post_json = post_json
+    rt.state = rt.state.model_copy(update={"concerns": []})
+    asyncio.run(rt._let_go_dropped(SimpleNamespace(concerns=SimpleNamespace(
+        drop=[SimpleNamespace(concern_id=CID, why="enough")])), T0 + timedelta(minutes=3)))
+    asked = lambda: rt.calls.count(f"{RUN}/cancel")  # noqa: E731
+    assert len(closed(rt)) == 1 and asked() == 1 and rt.intentions.done[-1].cancel_until is not None
+    says["cancel"] = urllib.error.HTTPError(RUN, 404, "Not Found", None, None)
+    for hour in (1, 5):
+        rt.clock_box["now"] = T0 + timedelta(hours=hour)
+        asyncio.run(rt._intention_upkeep(rt.clock_box["now"]))
+    assert asked() == 3 and rt.intentions.done[-1].cancel_until is not None
+    says["cancel"] = "cancelled"
+    asyncio.run(rt._intention_upkeep(T0 + timedelta(hours=6)))
+    assert asked() == 4 and rt.intentions.done[-1].cancel_until is None and verbs(rt).count("never_ran") == 1
+
+
+def _ended(source, ref, until):
+    from orion.prime import intention as it
+
+    c = lc.concern_for(DAY, T0).model_copy(update={"concern_id": "e" * 16, "event_ref": ref})
+    st = it.take_on(it.PrimeIntentionsStateV1(), c, why="w", thought_id="t", horizon_sec=3600, not_before=None, now=T0,
+                    act=it.make_act(c.concern_id, source=source, horizon_sec=3600))
+    return it.finish(st, st.open[0], outcome="let_go", note="x", now=T0, cancel_until=until)
+
+
+def test_no_letter_fix_is_offered_while_the_last_ones_run_may_still_work():
+    until = T0 + timedelta(hours=1)
+    rt = make(held=False)
+    rt.intentions = _ended("letter_chore", "letter_fix:2026-12-01", until)
+    asyncio.run(rt._letter_chore_offer(until - timedelta(minutes=30)))
+    assert rt.state.concerns == [] and rt.lived == []
+    rt._letter_offer_checked_at = None
+    asyncio.run(rt._letter_chore_offer(until))      # the end: its run's latest deadline
+    assert [c.concern_id for c in rt.state.concerns] == [CID]
+
+
+def test_no_chore_is_offered_while_the_last_ones_run_may_still_work():
+    until = T0 + timedelta(hours=1)
+    rt = make(held=False)
+    rt.intentions = _ended("chore", "chore:7", until)
+    rt.get_json_chore = lambda url: {"prime_order": [9], "cards": [{"number": 9, "title": "A gate", "column": "open"}]}
+    asyncio.run(rt._chore_offer(until - timedelta(minutes=30)))
+    assert rt.state.concerns == []
+    rt._chore_offer_checked_at = None
+    asyncio.run(rt._chore_offer(until))
+    assert [c.event_ref for c in rt.state.concerns] == ["chore:9"]
 
 
 def test_an_order_that_never_went_out_ends_never_ran_and_the_run_is_cancelled():

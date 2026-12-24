@@ -51,8 +51,8 @@ Loop guard (turns open concerns, concerns steer turns). On top of ``MAX_CONCERNS
 at most ``TURN_CONCERNS_MAX_OPEN`` turn-opened concerns held at once (so at least two slots stay for Prime's own
 thoughts), and at most ``TURN_CONCERNS_PER_DAY`` opened in any 24 hours. A promise held back by a
 bound waits in ``state.waiting`` and opens when the bound clears (2026-11-24, #3656); the turn record says so. A promise
-made in a chat with Juniper is not held back by a promise that can never be carried (one from a curiosity run,
-consult, letter or game sitting: the take-on always refuses it), issue #3777. With
+made in a chat with Juniper is not held back by a promise made outside one (in a curiosity run,
+consult, letter or game sitting), issue #3777. With
 every slot full a promise pushes out the weakest held concern that is not a promise and not taken on
 (orion/prime/slots.py). Never silently dropped.
 
@@ -76,7 +76,7 @@ from orion.prime.acts import settle_concern
 from orion.prime.slots import known_ids, queue, seat_promise
 from orion.prime.state import (CARRIED_PROMISE_WHO, CONCERN_TTL, MAX_CONCERNS, PROMISE_CONCERN_LEAD,
                                PROMISE_EVENT_PREFIX, PROMISE_TEXT_CAP, WHO_WORDS, PrimeConcernV1, PrimeStateV1,
-                               concern_turn_who, note_change, promise_concern_who, promise_never_carried)
+                               concern_turn_who, note_change, promise_concern_who, promise_not_to_juniper)
 from orion.regulation.juniper_turns import is_browser_surface_turn
 
 TURNS_KEY = "orion:prime:turns"
@@ -376,12 +376,12 @@ def _open_turn_concerns(state: PrimeStateV1, now: datetime, exempt: frozenset[st
                         for_who: Optional[str] = None) -> int:
     """Turn concerns holding the slot, leaving out ``exempt`` ones: a concern Prime took on is Prime's own
     commitment now (orion/prime/intention.py) and must not hold the one turn-concern slot for up to its 72 h horizon.
-    For a promise made in a chat with Juniper (``for_who``), a promise that can never be carried does not count
+    For a promise made in a chat with Juniper (``for_who``), a promise made outside one does not count
     (issue #3777, live 12-08: two curiosity-run promises held the slot and Orion's "I'm going to build it." waited
     behind them)."""
-    skip_dead = for_who == CARRIED_PROMISE_WHO
+    skip_others = for_who == CARRIED_PROMISE_WHO
     return sum(1 for c in state.concerns if c.concern_id not in exempt and holds_turn_slot(c, now)
-               and not (skip_dead and promise_never_carried(c)))
+               and not (skip_others and promise_not_to_juniper(c)))
 
 
 def thread_refusal(state: PrimeStateV1, turns: PrimeTurnsStateV1, now: datetime, *,

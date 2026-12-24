@@ -147,7 +147,7 @@ Two review rounds by a subagent.
 
 ## Restart required
 
-Only Hub needs the change. But a `git pull` on the primary checkout also rebuilds and restarts orion-durable-runs, orion-thought and orion-mind, because they share files with it (`rebuild_services_from_git_diff.sh --list-only`), plus anything else merged by then. It needs Juniper's yes. Restarting Hub cuts off any chat reply in flight. The pull is the normal way; this is Hub alone, once main is pulled:
+Only Hub needs the change. But a `git pull` on the primary checkout also rebuilds and restarts orion-cortex-orch, orion-durable-runs, orion-thought and orion-mind, because they share files with it (`rebuild_services_from_git_diff.sh --list-only`), plus anything else merged by then. It needs Juniper's yes. Restarting Hub cuts off any chat reply in flight. The pull is the normal way; this is Hub alone, once main is pulled:
 
 ```bash
 ORION_DEPLOY_ASK="orion-hub: restart, chat and Hub pages stop for the restart" scripts/safe_docker_build.sh orion-hub up -d --build

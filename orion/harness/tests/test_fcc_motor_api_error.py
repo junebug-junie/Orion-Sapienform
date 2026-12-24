@@ -79,3 +79,24 @@ async def test_another_failed_call_is_a_failure_that_waiting_does_not_cure(monke
 async def test_what_orion_writes_about_an_error_is_kept(monkeypatch, text, exit_code, kind):
     event = await _last(monkeypatch, text, exit_code=exit_code, model="qwen")
     assert event["type"] == kind and event["llm_response"] == text
+
+
+# The stored day letters of 2026-12-22 and 12-23 (sessions b3373e5d, 24ba4c8e) were written from this line.
+OUTPUT_CAP = ("API Error: Claude's response exceeded the 16384 output token maximum. To configure this behavior, set the "
+              "CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.")
+
+
+@pytest.mark.asyncio
+async def test_an_error_line_with_no_status_code_is_a_failed_turn_with_no_draft(monkeypatch):
+    thinking = ({"type": "assistant", "message": {"model": "deep.thinker.v1", "content": [
+        {"type": "thinking", "thinking": "I need to write the letter."}]}},)
+    event = await _last(monkeypatch, OUTPUT_CAP, before=thinking)
+    assert (event["type"], event["error_code"]) == ("error", "fcc_provider_error")
+    assert not event.get("llm_response") and "output token maximum" in event["error"]
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_opens_with_that_line_is_quoting_it(monkeypatch):
+    text = OUTPUT_CAP + " That is what the log says."
+    event = await _last(monkeypatch, text, model="qwen")
+    assert event["llm_response"] == text

@@ -60,6 +60,25 @@
 </td></tr>
 {% endif %}
 
+{% if pull_requests %}
+{#- From the record alone (GitHub's list and Orion's stored review briefs), whatever the letter's prose names. Read
+    ["items"], not .items, which is a dict's method. -#}
+{{ heading(pull_requests_heading) }}
+<tr><td style="padding:0 28px 8px 28px;" data-section="pull-requests">
+{% if pull_requests.summary %}<p style="margin:8px 0 8px 0;font-size:13px;color:{{ muted }};">{{ pull_requests.summary }}</p>{% endif %}
+{% if pull_requests.problem %}<p style="margin:8px 0 8px 0;">{{ pull_requests.problem }}</p>{% endif %}
+<ul style="margin:8px 0 12px 0;padding-left:22px;">
+{% for p in pull_requests["items"] %}
+<li style="margin:0 0 10px 0;line-height:1.5;"><strong><a href="{{ p.href }}" style="color:#2f5fb3;">PR #{{ p.number }}</a>{% if p.title %}: {{ p.title }}{% endif %}</strong>
+{% if p.meta %}<br><span style="font-size:13px;color:{{ muted }};">{{ p.meta }}</span>{% endif %}
+{% for r in p.reviews %}<br><span style="font-size:14px;"><em>Orion's review, round {{ r.round }}:</em> {{ r.text }}</span>{% endfor %}
+{% if p.review_note %}<br><span style="font-size:13px;color:{{ muted }};">{{ p.review_note }}</span>{% endif %}
+</li>
+{% endfor %}
+</ul>
+</td></tr>
+{% endif %}
+
 {% if dream_day %}
 {#- Day-dream Patch 3: last night's day dream for this day, or the one line saying why there is none. -#}
 {{ heading(dream_day_heading) }}

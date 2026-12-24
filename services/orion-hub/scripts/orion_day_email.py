@@ -18,6 +18,10 @@ Rules this module holds:
   "no day dream for <day>: <reason>" (``orion.orion_day.day_input.dream_day_line``), never nothing.
 * "What each organ did" (integration patch 4): the daily organ roundup the letter turn read
   (``material.organ_roundup``), every line as written, right below Orion's letter and threads.
+* "Pull requests and reviews": every pull request on the day's record and what Orion wrote in review of it, built from
+  ``material.built`` and ``material.body_change_reviews``, right below the threads. It never depends on the letter
+  naming them. The author's own summary is left behind the link: Gmail hides everything past ~102 KB, and 54 of them
+  would push the rest of the day under that line. A GitHub list that could not be read is said in one line.
 * Email-safe HTML: tables and inline styles only, no external CSS/JS/fonts, no ``<details>``
   (Gmail strips it). Images are inline CID parts (``cid:reverie1@orion``).
 * Blind dream rule: dream hypotheses show claim + why only. No hypothesis id (the dream
@@ -40,7 +44,7 @@ from zoneinfo import ZoneInfo
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 from markupsafe import Markup
 
-from orion.orion_day.budget import NOTHING_CHANGED_LINE, correction_outcome_text, reading_change_lines
+from orion.orion_day.budget import NOTHING_CHANGED_LINE, body_review_words, correction_outcome_text, reading_change_lines
 from orion.orion_day.letter_parts import LetterPart, split_carry, split_note
 from orion.schemas.notify import NotificationAttachment, NotificationRequest
 from orion.schemas.orion_day import OrionDayLetterV1, VisualReverieV1
@@ -52,6 +56,8 @@ TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "templates"
 TEMPLATE_NAME = "orion_day_letter.html.j2"
 EVENT_KIND = "orion_day.letter"
 ORGAN_ROUNDUP_HEADING = "What each organ did"  # integration patch 4: below Orion's letter
+PULL_REQUESTS_HEADING = "Pull requests and reviews"
+GITHUB_PULLS_URL = "https://github.com/junebug-junie/Orion-Sapienform/pull"
 DREAM_DAY_EMAIL_HEADING = "Last night I slept on the day"  # day-dream Patch 3: above the roundup
 _NOTIFICATION_NS = uuid5(NAMESPACE_URL, "orion.orion_day.letter.email.v1")
 
@@ -316,6 +322,59 @@ def what_i_read(material: Any) -> list[dict[str, Any]]:
     return out
 
 
+_PR_STATE_WORDS = {"merged": "merged", "opened": "opened, not merged that day", "closed": "closed without merging"}
+
+
+def pull_requests_and_reviews(m: Any) -> dict[str, Any] | None:
+    """The day's pull requests, each once with all of Orion's review words on it, from the record alone. None when the
+    day had neither and nothing went wrong."""
+    by_pr: dict[int, list[Any]] = {}
+    for r in m.body_change_reviews:
+        by_pr.setdefault(r.pr_number, []).append(r)
+    listed = {p.number: p for p in (m.built.prs if m.built else [])}
+    items = []
+    for n in sorted({*listed, *by_pr}, key=lambda n: (n not in listed, n in listed and listed[n].state != "merged", n)):
+        p = listed.get(n)
+        reviews = sorted(by_pr.get(n, []), key=lambda r: (r.round_index, r.written_at), reverse=True)
+        words = [{"round": r.round_index, "id": r.brief_id, "text": body_review_words(r)} for r in reviews if body_review_words(r)]
+        note = ""
+        if reviews and not words:
+            note = ("Reviewed; a check refused the review's words." if any(r.impact_refused for r in reviews)
+                    else "Reviewed; the review has no words about its effect.")
+        meta = ""
+        if p:
+            meta = f"{_PR_STATE_WORDS[p.state]}; opened by {p.opened_by}"
+            if p.made_with:
+                meta += f"; commits made with {', '.join(p.made_with)}"
+        items.append({"number": n, "title": p.title if p else "", "meta": meta,
+                      "href": f"{GITHUB_PULLS_URL}/{n}", "reviews": words, "review_note": note})
+    built = m.sources.get("built")
+    problem = (f"The list of pull requests could not be read from GitHub for this day ({(built.error or 'no reason recorded').strip(' :')})."
+               if built is not None and built.status == "error" else "")
+    if not items and not problem:
+        return None
+    total, prs, kept = m.body_change_review_passing, m.body_change_review_prs, len(m.body_change_reviews)
+    counts = [f"{len(listed)} pull request{'' if len(listed) == 1 else 's'} on GitHub"] if listed else []
+    if kept:
+        counts.append(f"{max(total, kept)} review{'' if max(total, kept) == 1 else 's'} by Orion on {max(prs, len(by_pr))} "
+                      f"pull request{'' if max(prs, len(by_pr)) == 1 else 's'}" + (f", {kept} of them kept here" if total > kept else ""))
+    return {"items": items, "problem": problem, "summary": "; ".join(counts) + "." if counts else ""}
+
+
+def pull_requests_text(m: Any) -> list[str]:
+    """The plain-text part of the same section."""
+    d = pull_requests_and_reviews(m)
+    if d is None:
+        return []
+    out = [f"## {PULL_REQUESTS_HEADING}", "", *[x for x in (d["summary"], d["problem"]) if x], ""]
+    for i in d["items"]:
+        out.append(f"- PR #{i['number']}" + (f": {i['title']} ({i['meta']})" if i["title"] else ""))
+        out += [f"  Orion's review, round {r['round']} [{r['id']}]: {r['text']}" for r in i["reviews"]]
+        if i["review_note"]:
+            out.append(f"  {i['review_note']}")
+    return out + ["", "---"]
+
+
 def build_context(letter: OrionDayLetterV1, images: list[InlineImage]) -> dict[str, Any]:
     m = letter.material
     tz = ZoneInfo(m.timezone)
@@ -357,6 +416,8 @@ def build_context(letter: OrionDayLetterV1, images: list[InlineImage]) -> dict[s
         "turn_correlation_id": letter.sources.turn_correlation_id,
         "missed_letters": [{"date": str(x.letter_date), "reason": x.reason} for x in letter.sources.missed_letters],
         "organ_roundup": list(m.organ_roundup.lines) if m.organ_roundup is not None else [],
+        "pull_requests_heading": PULL_REQUESTS_HEADING,
+        "pull_requests": pull_requests_and_reviews(m),
         "dream_day": dream_day_context(m),
         "curiosity": curiosity,
         "curiosity_failed": [{"workflow": f.workflow, "when": _local(f.failed_at, tz),
@@ -468,6 +529,7 @@ def render_text(letter: OrionDayLetterV1, images: list[InlineImage]) -> str:
     ]
     out += provenance_lines(letter)
     out += ["---"]
+    out += pull_requests_text(m)
     out += dream_day_text(m)
     if m.organ_roundup is not None and m.organ_roundup.lines:
         out += [f"## {ORGAN_ROUNDUP_HEADING}", "(The daily organ roundup Orion read for this letter: every line a "

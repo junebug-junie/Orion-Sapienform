@@ -504,6 +504,18 @@ def test_a_too_short_letter_is_a_retried_attempt_never_a_success():
     asyncio.run(scenario())
 
 
+def test_a_letter_that_opens_mid_sentence_is_a_retried_attempt_never_stored():
+    """2026-12-21: only the second half of the letter arrived, and it was stored."""
+    async def scenario():
+        world, saver = World(max_attempts=3), InMemorySaver()
+        half = "corridors and missed timeouts, but the closed day has no dream row for it. " * 10
+        world.replies = [f"{half}\n\n{THREADS_HEADING}\n{CARRY}", LETTER]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and len(world.turns) == 2
+        assert [r["note_md"] for r in world.rows.values()] == [NOTE]
+    asyncio.run(scenario())
+
+
 def test_a_failed_attempt_waits_out_a_backoff_before_the_next_one():
     async def scenario():
         world, saver = World(max_attempts=3), InMemorySaver()

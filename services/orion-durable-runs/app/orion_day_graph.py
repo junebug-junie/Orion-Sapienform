@@ -133,6 +133,11 @@ class LetterTooShort(HarnessStepFailed):
     (a RuntimeError via HarnessStepFailed: retryable), never a success."""
 
 
+class LetterCutOff(HarnessStepFailed):
+    """The letter opens in the middle of a sentence: its first part was lost on the way here. One failed attempt,
+    never a stored letter (2026-12-21 was stored from "corridors and missed timeouts ...")."""
+
+
 def slim_brief(brief: dict[str, Any]) -> dict[str, Any]:
     return {k: brief[k] for k in SLIM_BRIEF_KEYS if k in brief}
 
@@ -179,6 +184,8 @@ def check_note(text: str, brief: OrionDayRunBriefV1) -> dict[str, Any]:
     """The letter part: the floor (a failed attempt below it), then the event and arc gates."""
     if len(text) < MIN_NOTE_CHARS:
         raise LetterTooShort(f"orion_day_letter: letter too short ({len(text)} chars < {MIN_NOTE_CHARS})")
+    if text.lstrip()[:1].islower():
+        raise LetterCutOff(f"orion_day_letter: the letter opens mid-sentence ({' '.join(text.split())[:60]!r})")
     text, bad_events = gate_event_refs(text, brief.material)
     out: dict[str, Any] = {"note_md": text}
     if bad_events:

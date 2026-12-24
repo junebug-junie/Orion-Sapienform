@@ -286,3 +286,54 @@ def test_a_reopened_fence_in_a_middle_piece_is_dropped_too() -> None:
     assert st.continuations == 2
     assert draft.count("```") == 2
     assert parse_json_object(draft) == {"summary": "the page states the counts, not the ratio", "weight": 0.047}
+
+
+COMPACTED = _user_text("This session is being continued from a previous conversation that ran out of context. Summary: ...")
+
+
+def _cut_then_compacted(head: str, tail: str) -> str:
+    """2026-12-21's day letter (session 26004ae9): cut, compaction, tool calls to find the place, the rest."""
+    return _replay([
+        _assistant("m1", _text(head)), _user_text(RESUME),
+        {"type": "system", "subtype": "compact_boundary", "session_id": "s"}, COMPACTED,
+        _assistant("m2", {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "grep x"}}),
+        _tool_result("t1"),
+        _assistant("m3", _text(tail)),
+        {"type": "result", "subtype": "success", "result": tail, "session_id": "s"}])[0]
+
+
+def test_a_half_letter_from_before_a_compaction_is_joined_to_the_rest() -> None:
+    head = "# My day\n\nThe day closed at 80 arcs. At 22:58 I told her I'd had two dreams, glass"
+    tail = "corridors and missed timeouts, but the closed day has no dream row."
+    assert _cut_then_compacted(head, tail) == f"{head} {tail}"
+
+
+@pytest.mark.parametrize("head, tail", [
+    ("# My day\n\nThe day closed at 80 arcs and glass", "# My day\n\nThe day closed at 80 arcs. All of it."),  # rewritten
+    ("Let me check the arcs first.", "and then the letter."),  # the head had ended its sentence
+])
+def test_a_piece_that_does_not_continue_the_half_stands_alone(head: str, tail: str) -> None:
+    assert _cut_then_compacted(head, tail) == tail
+
+
+def test_an_error_after_a_compaction_is_never_glued_to_the_half() -> None:
+    draft, _ = _replay([_assistant("m1", _text("The day was glass")), _user_text(RESUME), COMPACTED,
+                        {"type": "result", "subtype": "success", "is_error": True, "result": "API Error: x", "session_id": "s"}])
+    assert draft == "API Error: x"
+
+
+@pytest.mark.parametrize("cap, expected", [(32768, "32768"), (None, "16384")])
+def test_a_turns_own_output_cap_reaches_the_cli(monkeypatch, cap, expected) -> None:
+    monkeypatch.delenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", raising=False)
+    monkeypatch.setenv("HARNESS_FCC_MAX_OUTPUT_TOKENS", "16384")
+    env = motor._build_subprocess_env(fcc_server_url="http://x", auth_token="t", max_output_tokens=cap)
+    assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == expected
+
+
+def test_only_the_day_letter_gets_the_larger_cap() -> None:
+    from types import SimpleNamespace
+
+    from orion.harness.runner import max_output_tokens_for
+
+    assert max_output_tokens_for(SimpleNamespace(workflow="orion_day_letter")) == 32768
+    assert [max_output_tokens_for(SimpleNamespace(workflow=w)) for w in ("chat", "world_pulse_read", None)] == [None] * 3

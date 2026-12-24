@@ -17,9 +17,17 @@ assistant events, the resume message as a plain ``user`` event, and
 ``result`` = the tail only. So the resume message is the one reliable marker.
 
 Rule: a text piece followed by the resume message is a HEAD; the next assistant
-text continues it. Any other user event (a tool result, a compaction summary,
-a nudge) ends the continuation: the earlier piece was mid-work prose, not the
-answer. A next piece that opens the way the head opened is a rewrite from the
+text continues it. Any other user event (a tool result, a nudge) ends the
+continuation: the earlier piece was mid-work prose, not the answer.
+
+One exception: the CLI compacted right after the cut. The model then looks up
+where it stopped (tool calls) and writes the rest, so the head is set aside, not
+dropped, and joined when the next piece opens mid-sentence after a head that
+stopped mid-sentence. Live 2026-12-21 (Orion's day letter, session 26004ae9): the
+first 13,455 characters ended "...I'd had two dreams, glass", 15 tool calls
+followed, and the stored letter began "corridors and missed timeouts".
+
+A next piece that opens the way the head opened is a rewrite from the
 top, not a continuation, and replaces the head (the model often ignores
 "resume directly": 9 of the 23 cut JSON answers in the governor's transcripts,
 2026-10-20..31; the other 14 continued mid-string).
@@ -32,7 +40,7 @@ import re
 from typing import Any, Optional
 
 from orion.core.redact import redact_secrets
-from orion.fcc.context_budget import is_provider_error_envelope
+from orion.fcc.context_budget import is_compact_summary_draft, is_provider_error_envelope
 
 #: Fixed opening of the CLI's output-cap recovery message (Claude Code 2.1.x).
 OUTPUT_CAP_RESUME_PREFIX = "Output token limit hit."
@@ -116,11 +124,19 @@ def _is_restart(head: str, tail: str) -> bool:
     return k >= 8 and a[:k] in b[: RESTART_SEARCH_CHARS + k]
 
 
+def _continues_mid_sentence(head: str, piece: str) -> bool:
+    """True when ``head`` stops inside a sentence and ``piece`` opens inside one."""
+    end, start = head.rstrip()[-1:], piece.lstrip()[:1]
+    return (end.isalnum() or end in ",;-–—(") and start.islower()
+
+
 class OutputCapStitcher:
     """Feed every stream event to ``observe``; pass the draft through ``stitch``."""
 
     def __init__(self) -> None:
         self._head = ""
+        #: A head that a CLI compaction came after: joined only to a piece that continues it.
+        self._set_aside = ""
         self._cur_id: Optional[str] = None
         self._cur_text = ""
         #: How many output-cap continuations this turn stitched (telemetry).
@@ -147,12 +163,26 @@ class OutputCapStitcher:
             if is_output_cap_resume_event(raw):
                 # A middle piece can re-open the fence too (cleaned before it joins the head,
                 # or the parity check would turn off for the pieces after it).
-                self._head += _drop_reopened_fence(self._head, self._cur_text)
+                if self._joins_set_aside(self._cur_text):
+                    self._head = self._join_set_aside(self._cur_text)
+                    self._set_aside = ""
+                else:
+                    self._head += _drop_reopened_fence(self._head, self._cur_text)
                 self.continuations += 1
             else:
+                if self._head.strip() and is_compact_summary_draft(_text_of(_message(raw))):
+                    self._set_aside = self._head
                 self._head = ""
             self._cur_id = None
             self._cur_text = ""
+
+    def _joins_set_aside(self, piece: str) -> bool:
+        return bool(not self._head and self._set_aside and _continues_mid_sentence(self._set_aside, piece))
+
+    def _join_set_aside(self, piece: str) -> str:
+        # The model starts again at a word here, not at the exact character of the cut.
+        gap = "" if self._set_aside[-1:].isspace() or piece[:1].isspace() else " "
+        return self._set_aside + gap + piece
 
     @property
     def head(self) -> str:
@@ -167,6 +197,8 @@ class OutputCapStitcher:
         mid-thought", so a stripped leading space would glue two words. The
         caller re-applies its own secret redaction to the stitched result.
         """
+        if text and self._joins_set_aside(text):
+            return self._join_set_aside(text).strip()
         head = self._head.strip()
         if not head or not text or text.lstrip().startswith(head):
             return text
@@ -208,10 +240,10 @@ class OutputCapStitcher:
         etype = raw.get("type")
         if etype == "result" and (raw.get("is_error") is True
                                   or raw.get("subtype") not in (None, "success")):
-            self._head = ""
+            self._head = self._set_aside = ""
             return text
         if is_provider_error_envelope(text):
-            self._head = ""
+            self._head = self._set_aside = ""
             return text
         if etype == "result" or (etype == "assistant" and _text_of(_message(raw)).strip()):
             return self.stitch(text)

@@ -38,6 +38,7 @@ from orion.fcc.context_budget import (
     is_compact_summary_draft,
     is_degenerate_compact_summary,
     is_api_error_reply,
+    is_cli_error_line,
     is_provider_error_envelope,
     max_context_chars,
     max_context_tokens,
@@ -784,8 +785,12 @@ def _build_subprocess_env(
     chat_reply: bool = False,
     correlation_id: Optional[str] = None,
     gh_read_only: bool = False,
+    max_output_tokens: Optional[int] = None,
 ) -> Dict[str, str]:
     env = os.environ.copy()
+    if max_output_tokens:
+        # This turn's own cap on one reply, thinking included; _fcc_context_env sets the default only when unset.
+        env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(int(max_output_tokens))
     from orion.harness.fcc_warm_relay import CORRELATION_HEADER
     from orion.llm.resource_lease import GPU_LEASE_HEADER, encode_gpu_lease_header
     # Never inherit another run's lease or turn id; preserve unrelated custom headers.
@@ -1138,8 +1143,12 @@ async def run_fcc_turn(
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
+    max_output_tokens: int | None = None,
 ) -> AsyncIterator[Dict[str, object]]:
     """Orion capability: the actual FCC-Claude process.
+
+    ``max_output_tokens``: this turn's cap on one model reply, thinking included, in place of
+    HARNESS_FCC_MAX_OUTPUT_TOKENS. Spawned turns only: a warm chat process keeps the one it started with.
 
     ``gh_read_only``: the turn's Bash hook refuses every GitHub write (session round-up turns:
     durable-runs may re-send them, and Hub posts their answer itself).
@@ -1230,6 +1239,7 @@ async def run_fcc_turn(
         fcc_env=env,
         reading_only=reading_only,
         workspace=workspace,
+        max_output_tokens=max_output_tokens,
     )
 
     # Warm pool (spec L5): Juniper's chat replies only. Every Unified Chat turn
@@ -1407,6 +1417,7 @@ async def run_fcc_turn(
         turn_deadline_epoch=deadline_epoch,
         turn_step_stall_sec=stall_timeout_sec,
         gh_read_only=gh_read_only,
+        max_output_tokens=max_output_tokens,
     )
     io = _SpawnTurnIO(argv, cwd=workspace, env=spawn_env, limit=stream_read_limit, claude_bin=claude_bin)
     held_final: Optional[Dict[str, object]] = None
@@ -2046,6 +2057,7 @@ async def _drive_fcc_turn(
     resume_reason: Optional[str] = None,
     resumes: Optional[int] = None,
     drives: Optional[int] = None,
+    max_output_tokens: Optional[int] = None,
 ) -> AsyncIterator[Dict[str, object]]:
     """Read one turn's stream-json and yield Orion frames. Shared by spawn and warm modes."""
     steps_seen = 0
@@ -2120,8 +2132,8 @@ async def _drive_fcc_turn(
     # is still running at this clock. The hook sentence alone does not stop it.
     review_deadline: Optional[float] = None
     ceiling_chars = max_context_chars(lane_n_ctx)
-    pressure_chars = context_pressure_threshold_chars(lane_n_ctx)
-    compact_at_chars = autocompact_trigger_chars(lane_n_ctx)
+    pressure_chars = context_pressure_threshold_chars(lane_n_ctx, max_output_tokens)
+    compact_at_chars = autocompact_trigger_chars(lane_n_ctx, max_output_tokens)
     # Start-up telemetry (spec L5): turn start -> the turn's first system/init
     # (the point the L5 probe measured), and -> its first assistant/user event.
     init_ms: Optional[int] = None
@@ -2501,7 +2513,8 @@ async def _drive_fcc_turn(
         accumulated = resolved or ""
 
     # A model's own words can open with an error line that Orion quotes. Only the CLI's own line is a failed call.
-    if (cancel_reason is None and cli_wrote_last is not False and is_api_error_reply(accumulated)
+    failed_call = is_api_error_reply(accumulated) or (cli_wrote_last is True and is_cli_error_line(accumulated))
+    if (cancel_reason is None and cli_wrote_last is not False and failed_call
             and not is_context_overflow_text(accumulated)):
         from orion.hub.chat_turn_path import refused_for_no_gpu
 

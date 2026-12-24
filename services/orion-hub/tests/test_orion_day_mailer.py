@@ -648,3 +648,50 @@ def test_an_unmeasured_self_sense_answer_reads_not_scored_in_both_letter_formats
     for out in (email.render_text(letter, []), email.render_html(letter, [])):
         assert first.question in out and "not scored" in out
         assert "self-label" not in out
+
+
+# --- pull requests and reviews -------------------------------------------------------------------
+
+
+def _with_prs(built=True, **over):
+    from orion.schemas.orion_day import BodyChangeReviewLetterV1, BuiltDayV1, BuiltPrV1, OrionDaySourceStatusV1
+
+    def review(n, rnd, impact, **kw):
+        return BodyChangeReviewLetterV1(brief_id=f"rb:{n}:{rnd}", pr_number=n, written_at=AFTER_SLOT, impact=impact,
+                                        round_index=rnd, code_record=impact is None, **kw)
+
+    m = _material()
+    status = OrionDaySourceStatusV1(status="ok", count=1) if built else OrionDaySourceStatusV1(
+        status="error", count=0, error="TimeoutError: ")
+    return m.model_copy(update={
+        "built": BuiltDayV1(prs=[
+            BuiltPrV1(number=5402, title="Open <one>", state="opened", opened_by="a Claude session"),
+            BuiltPrV1(number=5401, title="Merged one", state="merged", opened_by="Juniper", made_with=["Claude Opus"])]) if built else None,
+        "body_change_reviews": [review(5401, 1, "FIRST-ROUND words."), review(5401, 2, "SECOND-ROUND words."),
+                                review(5402, 1, None, impact_refused=True), review(5300, 1, "UNLISTED words.")],
+        "body_change_review_passing": 9, "body_change_review_prs": 3,
+        "sources": {**m.sources, "built": status}, **over})
+
+
+def test_pull_requests_and_every_review_have_their_own_section_whatever_the_letter_says():
+    letter = _letter(material=_with_prs())
+    html = _section(email.render_html(letter, []), "pull-requests")
+    text = email.render_text(letter, [])
+    text = text[text.index("## Pull requests and reviews"):]
+    for body in (html, text):
+        order = [body.index(x) for x in ("Merged one", "SECOND-ROUND words.", "FIRST-ROUND words.", "5402", "UNLISTED words.")]
+        assert order == sorted(order)   # merged, then open, then a reviewed one GitHub did not list
+        assert "2 pull requests on GitHub; 9 reviews by Orion on 3 pull requests, 4 of them kept here." in body
+        assert "a check refused the review" in body
+    assert "Open &lt;one&gt;" in html and "/pull/5401" in html
+    assert email.render_text(letter, []).index("Threads I am carrying") < email.render_text(letter, []).index("## Pull requests")
+
+
+def test_a_github_list_that_could_not_be_read_is_said_and_the_reviews_still_show():
+    letter = _letter(material=_with_prs(built=False))   # 2026-12-22
+    html = _section(email.render_html(letter, []), "pull-requests")
+    assert "could not be read from GitHub for this day (TimeoutError)" in html and "SECOND-ROUND words." in html
+
+
+def test_a_day_with_no_pull_requests_has_no_such_section():
+    assert 'data-section="pull-requests"' not in email.render_html(_letter(), [])

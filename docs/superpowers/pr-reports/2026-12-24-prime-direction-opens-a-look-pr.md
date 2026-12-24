@@ -84,7 +84,7 @@ Prime's answer to a thread is stored on the agenda as a direction with `applies_
 
 ## Schema / bus / API changes
 
-- `GET /health` on orion-explorer: `agenda.directions_no_look`, a count by reason. Reasons: `not_openable`, `no_thread_start`, `thread_start_not_free`, `ruled_out`, `set_aside_since`, `look_refused`, `look_failed`, `look_ended_without_it`. And `agenda.directions_met`: `{own_look, another_look}`. Both are `null` when no agenda could ever be read; `agenda.error` next to them says why the newest read failed.
+- `GET /health` on orion-explorer: `agenda.directions_no_look`, a count by reason. Reasons: `not_openable`, `no_thread_start`, `thread_start_not_free`, `ruled_out`, `set_aside_since`, `look_refused`, `look_failed`, `look_ended_without_it`. And `agenda.directions_met`: `{own_look, another_look}`, and `agenda.directions_named`: how many answers on the last pass name a thing no look can start from (0: this path had nothing to do). All three are `null` when no agenda could ever be read; `agenda.error` next to them says why the newest read failed.
 - Two log lines, each once a process, each with `boot=<8 hex>` so repeats over restarts can be told from new cases: `direction_no_look direction=… why=… boot=…` and `direction_met direction=… by=own_look|another_look work=… boot=…`.
 - `GET /exploration/now`: `direction_looks` = `{looks, by_state, findings}`, over all time.
 - Prime's act close note: a part ` | directions: <id>, <id>` after the first 500 characters, before `shown_episodes:`. Nothing in the repo reads the note by position (searched).
@@ -98,13 +98,13 @@ None.
 ## Tests run
 
 ```
-services/orion-explorer/tests (Postgres 16, throwaway)      144 passed
+services/orion-explorer/tests (Postgres 16, throwaway)      145 passed
 orion/prime/tests + orion/exploration/tests                 1093 passed, 1 skipped
 services/orion-mind/tests                                   762 passed
-services/orion-durable-runs/tests                           1758 passed, 365 skipped, 1 deselected
+services/orion-durable-runs/tests (the way CI runs it)      1759 passed, 365 skipped
 ```
 
-The one deselected durable-runs test (`test_the_real_command_starts_and_a_database_that_is_away_is_a_failure_not_a_row`) starts a child process that needs the repo on `PYTHONPATH`. It passes with `PYTHONPATH` set, and it fails the same way on the main checkout when run the way I first ran it. It is not touched by this change.
+The durable-runs suite is run here the way its workflow runs it: from the service folder with `PYTHONPATH` set to the repo root. Nothing is deselected. That workflow did not run on this pull request: none of its path filters match the files changed here. An earlier version of this report listed one deselected test; that was my own first command, which left `PYTHONPATH` out.
 
 New tests: a thing that is no start is looked at from the thread's start, once, also after a restart; the look waits for a busy thread start and says so; a look that never got to the thing says so and is not made again; a thread start that can not be read gives `look_failed`; an answer that names a start and a thing gets a look for each; an older answer's thing opened by a newer answer's look is not called waiting; four reasons for no look; the frame mark; the note split; the ids past the note's cut.
 
@@ -146,6 +146,16 @@ Fixed in `77572e6d14`:
 
 Also found while checking question 1: Prime set the thread aside 54 minutes after naming the step. The change as first pushed would still have spent a look on it. Fixed: `set_aside_since`.
 
+## Orion's review, round 2
+
+Fixed in the commit after `ed65b61bc1`:
+
+1. **Who can set a thread aside.** Only Prime and Juniper. The schema allows no other author (`by: Literal["prime", "juniper"]`), and live all 17 stored directions are Prime's. So every set-aside that can exist is covered. No change.
+2. **"The path ran and all was open" against "the path did not run".** `agenda.directions_named` is new: how many answers the last pass looked at. 0 means nothing to do. Above 0, each one is in `directions_no_look`, in `directions_met`, has its look out, or opens its look on a coming pass.
+3. **What Orion can query after the merge.** Without the new table: `exploration_work.asked_by = 'agenda_direction:<id>'` is a column, and the id is in `prime_agenda_item.direction->>'direction_id'` while that answer is the newest for its item. The durable join is issue #5888.
+4. **The durable-runs test.** See "Tests run": run the way CI runs it, nothing is skipped, 1759 passed.
+5. **A thing reached by the look from a preferred start.** That look carries the answer's id, so the thing is now met by `own_look`, as soon as the look has ended. Before, it read `thread_start_not_free` for up to a day and then `another_look`. A test covers it.
+
 ## Restart required
 
 orion-explorer, orion-mind, orion-durable-runs (it imports `orion/prime`). No migration. No order between them matters for this change. The pull rebuilds them.
@@ -156,7 +166,7 @@ orion-explorer, orion-mind, orion-durable-runs (it imports `orion/prime`). No mi
 - **Juniper's answers take the same path.** A thing she names that is not a start now opens a look too. Hers count as support; Prime's do not.
 - **The no-support rule is unchanged.** A look Prime's direction opens can not make its thread ripe again (issue #5158, waiting on Juniper).
 - **Live acceptance, not done yet.** Whoever deploys reads `GET /agenda` on orion-mind right then and writes down each direction with `prefer_refs`: its id, the named thing, and whether a later set-aside covers it. Pass: a row in `exploration_work` with `asked_by = agenda_direction:<that id>` whose `opened_refs` holds the named thing, and `directions_met.own_look` counts it. Not a pass: `another_look` (something else had it first), or an empty `directions_no_look` alone. For the one direction on the agenda today the expected result is `set_aside_since` and no look, so the pass needs a new answer.
-- **No durable structured join from a thought to its direction.** `prime_agenda_item.direction` is overwritten by the next answer on the same item. The id in the act's close note is text. A durable join needs a row per direction (a small table written by the agenda copier in orion-durable-runs, readable by Orion). That is a new table, so it waits on Juniper.
+- **No durable structured join from a thought to its direction.** `prime_agenda_item.direction` is overwritten by the next answer on the same item. The id in the act's close note is text. A durable join needs a row per direction (a small table written by the agenda copier in orion-durable-runs, readable by Orion). That is a new table, so it waits on Juniper: issue #5888.
 - **A preferred start is not taken back by a set-aside.** The older path (`preferred_start`) still opens a look from a preferred start after the thread was set aside. Only the new path checks it. Unchanged here on purpose: it is existing behaviour with its own tests.
 - **`direction_looks` counts both kinds under one prefix.** A look from a preferred start and a look from the thread's start both carry `agenda_direction:<id>`. They differ in `why` ("look here first" against "look at <ref> first") and in `start_ref`.
 

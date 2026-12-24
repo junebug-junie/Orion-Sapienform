@@ -352,6 +352,7 @@ def test_a_thing_some_other_look_opened_since_the_answer_opens_no_look_and_is_to
         await run(co, clock, 2)
         assert not [w for w in await all_work(co) if w.asked_by]
         assert co.health()["agenda"]["directions_met"] == {"another_look": 1} and co.health()["agenda"]["directions_no_look"] == {}
+        assert co.health()["agenda"]["directions_named"] == 1      # the path ran and had one answer to look at: not "nothing to do"
         assert "direction_met direction=agenda_direction:d1 by=another_look work=-" in caplog.text
         assert (await co.report(hide=True))["direction_looks"]["looks"] == 0
     play(go)
@@ -379,7 +380,8 @@ def test_with_no_agenda_read_the_counts_are_not_known():
         world.agenda.update(raw=None, failed="the bus is down")
         await run(co, clock)
         got = co.health()["agenda"]
-        assert (got["known"], got["directions_no_look"], got["directions_met"]) == (False, None, None) and "bus is down" in got["error"]
+        assert (got["known"], got["directions_named"], got["directions_no_look"], got["directions_met"]) == (False, None, None, None)
+        assert "bus is down" in got["error"]
     play(go)
 
 
@@ -413,6 +415,22 @@ def test_an_answer_that_names_a_start_and_a_thing_gets_a_look_for_each():
         clock.on(hours=25)
         await run(co, clock, 3)
         assert len([w for w in await all_work(co) if w.asked_by == "agenda_direction:d1"]) == 2
+    play(go)
+
+
+def test_a_thing_the_look_from_a_preferred_start_went_to_is_met_by_the_answers_own_look():
+    """Orion asked (PR #5874): an answer names its thread's start and a thing. The look goes from the start and takes the thing first. That
+    is this answer's look, so the thing is met by it: no second look, and no day of thread_start_not_free."""
+    async def go(co, world, clock, presence):
+        world.add("project:p1")
+        world.add("project_step:s1")
+        world.start("project:p1", "intention")
+        put(world, said(about=["project:p1"], prefer_refs=["project:p1", "project_step:s1"]))
+        await run(co, clock, 3)
+        [only] = [w for w in await all_work(co) if w.asked_by]
+        assert only.start_ref == "project:p1" and "project_step:s1" in only.opened_refs
+        got = co.health()["agenda"]
+        assert (got["directions_named"], got["directions_met"], got["directions_no_look"]) == (1, {"own_look": 1}, {})
     play(go)
 
 

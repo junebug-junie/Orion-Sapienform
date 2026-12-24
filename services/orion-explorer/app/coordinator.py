@@ -131,6 +131,7 @@ class Coordinator:
         self.direction_held: dict[str, str] = {}    # direction -> why its preferred thing opened no look on the last pass
         self._direction_asked: dict[str, str] = {}  # direction -> "" (no look yet), "look:<work_id>", "met:…", or why its look never got there
         self._boot = uuid4().hex[:8]                # on the log lines that are told once a process, so a night of restarts is not counted as new
+        self._directions_named = 0                  # answers on the last pass that name a thing no look can start from
 
     def nudge(self) -> None:
         self._nudge.set()
@@ -296,7 +297,7 @@ class Coordinator:
         agenda = self.agenda.agenda
         said = [d for d in (agenda.directions if agenda else ()) if d.prefer_refs]
         if not said:
-            self.direction_held = {}
+            self.direction_held, self._directions_named = {}, 0
             return None
         await self._load_starts(now)
         # The same rule as for a look Prime asked for. One of those that waits for the same start goes before the wish.
@@ -325,12 +326,16 @@ class Coordinator:
         which nothing can open reads nothing."""
         known, at_hand, held, opening = {s.ref for s in self.starts}, {s.ref: s for s in free}, {}, None
         names = {_direction_name(d): d for d in said}
+        named, out = set(), {w.asked_by for w, _ in self._running.values()}
         self._direction_asked = {k: v for k, v in self._direction_asked.items() if k in names}
         for name, d in sorted(names.items(), key=lambda kv: kv[1].at, reverse=True):
             # Only the form a look stores when it opens a thing: another form (promise: for act:) would be asked for and never found.
             things = [r for r in d.prefer_refs if r not in known and openable(r) == r]      # a start is ``preferred_start``'s
             if all(r in known for r in d.prefer_refs):
                 continue
+            named.add(name)
+            if name in out:
+                continue            # a look this answer opened is out, from a preferred start or from the thread's start
             was = self._direction_asked.get(name)
             if was is not None and was.startswith(LOOK_OUT):
                 was = self._direction_asked[name] = await self._look_ended(was, things, names)
@@ -362,11 +367,18 @@ class Coordinator:
                         took = (s, ref)
                         break
                 if took is None:
-                    held[name] = "ruled_out" if any(n in at_hand for n in d.applies_to) else "thread_start_not_free"
+                    why = "ruled_out" if any(n in at_hand for n in d.applies_to) else "thread_start_not_free"
+                    # Asked when the reason is new, not on every pass: the look from a preferred start may have gone to the thing too.
+                    if self.direction_held.get(name) != why and (got := await self._own_look_reached(name, things)):
+                        self._met(name, OWN_LOOK, got)
+                    else:
+                        held[name] = why
                 elif (at := (await self._opened_at({took[1]: d.at})).get(took[1])) is not None and at > d.at:
-                    self._met(name, ANOTHER_LOOK, None)     # some other look opened what it named
+                    got = await self._own_look_reached(name, things)    # by a look of this answer, or by some other look
+                    self._met(name, OWN_LOOK if got else ANOTHER_LOOK, got)
                 else:
                     opening = (name, d, *took)
+        self._directions_named = len(named)
         if opening is None:
             self._tell_held(held)
             return None
@@ -397,6 +409,11 @@ class Coordinator:
         if set(things) & set(work.opened_refs):
             return self._met(work.asked_by or "", OWN_LOOK, work.work_id)
         return {"refused": "look_refused", "failed": "look_failed"}.get(work.state, "look_ended_without_it")
+
+    async def _own_look_reached(self, name: str, things: Sequence[str]) -> Optional[str]:
+        """The look carrying this answer's id that opened one of its things, if one did: the look from a preferred start counts too."""
+        got = await self.store.work("asked_by = %(a)s AND opened_refs && %(t)s::text[]", {"a": name, "t": list(things)}, limit=1)
+        return got[0].work_id if got else None
 
     def _met(self, name: str, how: str, work_id: Optional[str]) -> str:
         """The thing an answer named was opened. Told once: by the look this answer opened, or by another look."""
@@ -884,6 +901,9 @@ class Coordinator:
                 "seq": a.agenda.seq if a.agenda else None, "directions": len(a.agenda.directions) if a.agenda else 0,
                 # Answers that name a thing no look can start from, as of the last pass. no_look: it is not opened, by reason. met: it was
                 # opened, by the look the answer opened or by another one. None: no agenda could be read, so nothing is known (see error).
+                # named: how many such answers the last pass looked at. 0: this path had nothing to do. Each one is in no_look, in met, has
+                # its look out, or opens its look on a coming pass. It is counted on a pass where no preferred start was free to go first.
+                "directions_named": self._directions_named if a.known else None,
                 "directions_no_look": dict(no_look) if a.known else None, "directions_met": dict(met) if a.known else None}
 
     async def report(self, *, hide: bool) -> dict[str, Any]:

@@ -541,6 +541,14 @@ def test_the_gate_hears_of_the_chores_email_before_the_rest_can_fail(broken):
     assert gate.told == [_deliver().run_id]
 
 
+def test_the_gate_hears_of_an_earlier_block_email_on_the_next_try():
+    """Hub can stop between the email and the word to the gate."""
+    gate, store, notify = _Gate(), FakeRedis(), _Notify()
+    asyncio.run(_desk("BLOCKED: x", notify=notify, writer=lambda _b: False, redis=store)[0]._deliver_chore(_deliver()))
+    asyncio.run(_desk("BLOCKED: x", notify=notify, writer=lambda _b: False, redis=store, gate=gate)[0]._deliver_chore(_deliver()))
+    assert len(notify.calls) == 1 and gate.told == [_deliver().run_id]
+
+
 def test_the_gate_is_told_nothing_when_the_chores_email_did_not_go_or_there_is_no_block():
     gate = _Gate()
     for text, notify in (("BLOCKED: x", _Notify(ok=False, email_status="failed")), ("https://github.com/junebug-junie/Orion-Sapienform/pull/9", _Notify())):

@@ -538,6 +538,21 @@ async def test_an_end_takes_the_unsent_start_with_it_and_keeps_orions_words(w):
     assert await w.states() == {"starting": "already_told", "did_not_work": "sent"}
 
 
+async def test_an_unsent_start_still_goes_when_no_email_of_the_gates_follows_it(w):
+    """The chore's own email told the block, and it does not carry what Orion wrote."""
+    w.notify.say = OFFLINE
+    await w.take_on(event_ref="chore:5", words={"text": "I want to look."})
+    w.notify.say = "sent"
+    w.notify.got.clear()
+    await w.ends(**reply("BLOCKED: need a key"))
+    await w.gate.block_told("intention-0000000000000001")
+    await w.gate.settle()
+    w.later(minutes=31)
+    await w.gate.sweep()
+    assert ["> I want to look." in m.body_text for m in w.notify.got] == [True]
+    assert await w.states() == {"starting": "sent", "did_not_work": "already_told"}
+
+
 async def test_a_start_takes_the_unsent_wait_with_it(w):
     w.notify.say = OFFLINE
     await w.take_on(status="unavailable", waiting="something else runs", words={"text": "I want to look."})
@@ -754,13 +769,17 @@ async def test_a_chore_whose_own_email_went_is_never_told_again_when_the_rest_fa
     assert await w.states() == {"starting": "sent", "did_not_work": "already_told"} and len(w.notify.got) == 1
 
 
-async def test_the_chores_email_is_remembered_when_the_run_could_not_be_read_then(w):
+@pytest.mark.parametrize("back_before_the_last_answer", [False, True])
+async def test_the_chores_email_is_remembered_when_the_run_could_not_be_read_then(w, back_before_the_last_answer):
     await w.take_on(event_ref="chore:5")
+    w.durable.runs["intention-0000000000000001"] = {"status": "completed", **reply("BLOCKED: need a key")}
     w.durable.away = True
     await w.gate.block_told("intention-0000000000000001")
+    await w.gate.settle()
+    w.durable.away = not back_before_the_last_answer
     await w.delivers(status="failed")
     w.durable.away = False
-    await w.ends(**reply("BLOCKED: need a key"))
+    await w.gate.sweep()
     assert await w.states() == {"starting": "sent", "did_not_work": "already_told"} and len(w.notify.got) == 1
 
 

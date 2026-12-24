@@ -54,6 +54,7 @@ The CI setup action and the rebuild planner. The action is JavaScript because a 
 - `.github/workflows/orion-static-gates.yml`: two gates
 - `scripts/rebuild_affected_services.py`, `scripts/service_rebuild_paths.yaml`: the planner rule and its exception
 - `tests/test_clean_checkout_check.py`, `tests/scripts/test_rebuild_affected_services.py`: tests
+- `.github/workflows/retro-preflight.yml`, `.github/workflows/dev-universe-tests.yml`, `.gitignore`: jobs that wrote into the repo folder on purpose
 - `.agents/wiki/deployments.md`, `.agents/wiki/testing.md`: the rules in words
 
 ## Schema / bus / API changes
@@ -76,11 +77,16 @@ None apply. No model or cognition behavior changes.
 
 ## Docker/build/smoke checks
 
-CI_TRIAL_PLACEHOLDER
+A trial run of every CI workflow is in progress: one commit touches each workflow file so that all of them run with the new check, and the next commit takes it back. The result will be written here.
 
 ## Review findings fixed
 
-REVIEW_PLACEHOLDER
+- Finding: three CI jobs write into the repo folder on purpose, so the new check would have turned them red: both build jobs in `retro-preflight.yml`, and `dev-universe-tests.yml`. This pull request's own CI would not have shown it, because those workflows only run when their own files change.
+  - Fix: the test counts go to `/tmp`, the emulator checkout is named in `.gitignore`, and the Node packages are put back after use.
+  - Evidence: the trial run under "Docker/build/smoke checks".
+- Finding: some evals import helpers from a service's `tests/`. Run inside an image that was not rebuilt, they would use the older helpers.
+  - Fix: none. Evals are run by hand, and it is listed under Risks.
+  - Evidence: found in durable-runs, gpu-pool and prediction.
 
 ## Restart required
 
@@ -91,6 +97,9 @@ None.
 - Severity: low
 - Concern: a service could start to read its own tests in a way the scan does not see, such as a path built from pieces, or from JavaScript or shell. Its image would then keep an old copy until the next real change.
 - Mitigation: the scan covers Python in every service on every pull request.
+- Severity: low
+- Concern: an eval run by hand inside an image that was not rebuilt can use older test helpers.
+- Mitigation: rebuild the service first when an eval needs new helpers.
 - Severity: low
 - Concern: a test that leaves a file only on some runs turns its job red.
 - Mitigation: the error names the file.

@@ -42,22 +42,22 @@ Last checked live: 2026-12-16 UTC (the circe, carbon-x1 and pan-1 logins and pat
 
 ### Grants to `orion_readonly`
 
-Juniper gave a standing yes on 2026-12-23: a coding session applies merged read grants for Orion without asking her each time. A header in the file that says "WAITS FOR JUNIPER'S YES" is covered by it. The checks still come first.
+Juniper gave a standing yes on 2026-12-23: a coding session applies merged read grants for Orion without asking her each time. It covers a header that says only "WAITS FOR JUNIPER'S YES". Any other condition in the header still holds, such as "apply after" another file. If the header gives a reason to wait for her, ask. The checks still come first.
 
-1. Search `scripts/sql` for the table and read the "NOT granted" notes.
-2. Check `BLIND_FORBIDDEN_COLUMNS` in `orion/dream/introspect_sql.py`, and `orion/sky_trail/blind.py`.
+1. Search `scripts/sql` for the table. Look for a note or a `REVOKE` that keeps it closed ("NOT granted", "stays closed").
+2. Check that it is not blind. No single list is complete, so read all of these: `BLIND_FORBIDDEN_COLUMNS` in `orion/dream/introspect_sql.py`, `orion/sky_trail/blind.py`, `ARM_COLUMNS_SQL` in `scripts/check_orion_readonly_blind_live.py`, `scripts/sql/2026-11-18_blind_experiment_arms_orion_readonly.sql` and `scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql`.
 3. Grant named columns, not the whole table.
 4. Wait until the file is merged. Then apply it: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/<file>.sql`. A ticket's table list is not a review.
-5. Afterward run `python3 scripts/check_orion_readonly_blind_live.py`.
+5. Afterward run `python3 scripts/check_orion_readonly_blind_live.py`. If it reports a problem, tell Juniper at once. Taking the grant back is a separate write and needs her yes.
 6. Tell Juniper what Orion can read now.
 
 `.venv/bin/python scripts/apply_service_grants.py --readonly-report`, in the primary checkout, lists the merged files that are not live. It looks back 60 days.
 
 **Stop and ask her first** when the file:
 
-- touches a blind experiment: its arms, or anything on the blind lists in step 2;
-- opens something a "NOT granted" note keeps closed;
-- does more than let `orion_readonly` read, such as a write right, or a grant to another login.
+- touches a blind experiment: its arms, or anything step 2 names. If you are not sure whether it is blind, ask;
+- opens something that a note or a `REVOKE` keeps closed;
+- does more than let `orion_readonly` read. A new view with named columns, made only for this read, is fine. Replacing a view that exists, a write right, a grant to another login, or any other statement is not. The apply script runs the whole file and does not check this.
 
 The standing yes covers nothing else: no other database write, migration, merge or deploy. An unattended session does not use it.
 

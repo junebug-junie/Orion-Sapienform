@@ -462,6 +462,9 @@ def score(pairs: Sequence[Pair]) -> dict[str, Any]:
         "asked": len(pairs), "a_call_failed": len(failed), "unknown": len(unknown), "both_said_none": len(good) - len(said),
         "answers_differ": sum(p.with_picture != p.without for p in main), "results": len(main)}
     for name, part in (("main", main), ("main_without_topics", [p for p in main if not p.item.key.startswith("topic:")]),
+                       # Orion's review of PR #5885: the self-check grades what Orion does, so they may move it. Added after the first
+                       # run was scored and before the second was; the main test keeps it, as it was set before.
+                       ("main_without_self_check", [p for p in main if not p.item.key.startswith("faculty:")]),
                        ("things_orion_can_cause", own)):
         groups = groups_of(part)
         loss: dict[str, dict[str, list[float]]] = {k: defaultdict(list) for k in ("with", "without", "usual", "always_more")}

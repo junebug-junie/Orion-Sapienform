@@ -47,11 +47,11 @@ CURIOSITY_RUN_ID_PATTERN = r"^[A-Za-z0-9_.:-]{1,64}$"
 
 IntrospectBusOperation = Literal[
     "dreams", "curiosity", "orion_day", "record_correction", "node_history", "queue_curiosity_focus",
-    "power_attribution", "daydream_pictures",
+    "power_attribution", "daydream_pictures", "withdraw_self_answer",
 ]
 IntrospectOperation = Literal[
     "reading_result", "dreams", "curiosity", "orion_day", "record_correction", "node_history",
-    "queue_curiosity_focus", "power_attribution", "daydream_pictures",
+    "queue_curiosity_focus", "power_attribution", "daydream_pictures", "withdraw_self_answer",
 ]
 
 # daydream_pictures: a picture is named by its content hash or the start of it. The now line prints 12.
@@ -103,6 +103,8 @@ CORRECTION_EVIDENCE_MAX = 10
 CORRECTION_EVIDENCE_CAP = 500
 CORRECTION_PRIORS_MAX = 10
 CORRECTION_PRIOR_ID_PATTERN = r"^[^\s\"'\\`]{1,200}$"
+# withdraw_self_answer: why Orion takes an answer about themself back, in their own words.
+WITHDRAW_REASON_CAP = 1000
 
 # queue_curiosity_focus: one question for Orion's next regular investigate run, and why.
 FOCUS_TEXT_CAP = 500
@@ -419,6 +421,23 @@ class RecordCorrectionArguments(BaseModel):
         if len(set(self.prior_ids)) != len(self.prior_ids):
             raise ValueError("prior_ids must not repeat")
         return self
+
+
+class WithdrawSelfAnswerArguments(BaseModel):
+    """Model-supplied arguments for the ``withdraw_self_answer`` tool.
+
+    Orion takes back an answer to "who am I" that they gave before. Its words stay on record; nothing shows it as their
+    answer any more. ``entry_id`` is the ``self_concept_history`` id of a ``self:definition`` row.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    entry_id: str = Field(min_length=1, max_length=120, pattern=r"^[A-Za-z0-9_.:-]+$")
+    reason: str = Field(min_length=1, max_length=WITHDRAW_REASON_CAP)
+
+    @field_validator("entry_id", "reason", mode="before")
+    @classmethod
+    def _strip_text(cls, value: Any, info) -> Any:
+        return _strip_required(value, info.field_name)
 
 
 class QueueCuriosityFocusArguments(BaseModel):

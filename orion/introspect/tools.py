@@ -20,6 +20,7 @@ from orion.introspect.transport import (
     REQUEST_KIND,
     RESULT_KIND,
     RESULT_PREFIX,
+    WITHDRAW_SELF_ANSWER_REQUEST_CHANNEL,
 )
 from orion.schemas.introspect import (
     CuriosityArguments,
@@ -34,6 +35,7 @@ from orion.schemas.introspect import (
     QueueCuriosityFocusArguments,
     ReadingResultArguments,
     RecordCorrectionArguments,
+    WithdrawSelfAnswerArguments,
 )
 from orion.schemas.reading import ReadingToolRequestV1, ReadingToolResultV1
 from orion.world_pulse_read.events import TOOL_CHANNEL, TOOL_RESULT_PREFIX
@@ -117,6 +119,14 @@ ORION_DAY_DESCRIPTION = (
 )
 
 
+WITHDRAW_SELF_ANSWER_DESCRIPTION = (
+    "Take back an answer you gave to who you are, when it no longer is yours. Its words stay in your record with the time "
+    "and your reason; it is no longer shown as your answer, and your last answer that you did not take back is shown "
+    "instead. Only you can do this, and it cannot be undone with this tool. It does not write a new answer: a later "
+    "sitting does. entry_id: the entry_id of a self:definition row in self_concept_history, for example "
+    "'self-definition:0123456789ab' (read it there with your read-only SQL; the newest one whose withdrawn_at is empty is "
+    "the one in use). reason: why, in your own words."
+)
 RECORD_CORRECTION_DESCRIPTION = (
     "Record a correction to something you wrote in an Orion's Day letter, once a conversation "
     "with Juniper, or your own check of the records, has established that the claim was wrong "
@@ -239,6 +249,7 @@ class IntrospectTools:
             ToolSpec("curiosity", CURIOSITY_DESCRIPTION, CuriosityArguments),
             ToolSpec("orion_day", ORION_DAY_DESCRIPTION, OrionDayArguments),
             ToolSpec("record_correction", RECORD_CORRECTION_DESCRIPTION, RecordCorrectionArguments),
+            ToolSpec("withdraw_self_answer", WITHDRAW_SELF_ANSWER_DESCRIPTION, WithdrawSelfAnswerArguments),
             ToolSpec("queue_curiosity_focus", QUEUE_CURIOSITY_FOCUS_DESCRIPTION, QueueCuriosityFocusArguments),
             ToolSpec("node_history", NODE_HISTORY_DESCRIPTION, NodeHistoryArguments),
             ToolSpec("power_attribution", POWER_ATTRIBUTION_DESCRIPTION, PowerAttributionArguments),
@@ -294,6 +305,13 @@ class IntrospectTools:
                 RECORD_CORRECTION_REQUEST_CHANNEL, "record_correction",
                 correction_args.model_dump(mode="json"),
                 refused="not recorded",
+            )
+            return result.model_dump(mode="json")
+        if name == "withdraw_self_answer":
+            withdraw_args = WithdrawSelfAnswerArguments.model_validate(arguments)
+            result = await self._introspect_rpc(
+                WITHDRAW_SELF_ANSWER_REQUEST_CHANNEL, "withdraw_self_answer", withdraw_args.model_dump(mode="json"),
+                refused="not taken back",
             )
             return result.model_dump(mode="json")
         if name == "queue_curiosity_focus":

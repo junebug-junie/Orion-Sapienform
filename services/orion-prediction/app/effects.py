@@ -8,6 +8,7 @@ heat-per-watt fit predicts from the watts that experiment actually moved (app/he
 """
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import datetime, timedelta
 
@@ -40,6 +41,14 @@ def selector_key(sel: dict) -> str:
     """Stable label for one event selector, e.g. ``vision_events:person_presence@walkway``."""
     key = f"{sel['source']}:{sel['event_type']}" + (f"@{sel['stream_id']}" if sel.get("stream_id") else "")
     return key + (f"~visit{int(sel['visit_gap_sec'])}s" if sel.get("visit_gap_sec") else "")
+
+
+def _guard_slowest(row: dict) -> float | None:
+    """The runner's guard timing from one logged block. Blocks logged by hand carry free text or nothing."""
+    try:
+        return json.loads(row.get("notes") or "{}").get("guard_slowest_sec")
+    except (ValueError, TypeError, AttributeError):
+        return None
 
 
 class Effects:
@@ -246,6 +255,10 @@ class Effects:
             if subject is not None:
                 est.details.update(result_details(exp, subject, spec.unit, est,
                                                   start_check(self.store, subject, blocks)))
+            # How long the heat guard took, block by block (null: none answered). Orion's read role can read this row, not the block notes.
+            took = [_guard_slowest(r) for r in sorted(logged, key=lambda r: pd.Timestamp(r["started_at"]))]
+            if any(v is not None for v in took):
+                est.details["guard_slowest_sec"] = took
         row = self.store.insert_effect({"action": exp["action"], "series_id": spec.series_id,
                                         "claim_kind": est.claim_kind, "experiment_id": experiment_id,
                                         "effect": est.effect, "ci_lo": est.ci_lo, "ci_hi": est.ci_hi,

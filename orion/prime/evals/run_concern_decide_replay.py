@@ -80,7 +80,7 @@ def replay(fx: dict, *, lets_go: bool, outage: bool = False, thoughts: bool = Fa
             run.wakes[gate.denver_day(now)] += not had
             told = {c.concern_id for c in decide.due(state, NO_WORK, RULE, now)}
             asked |= told
-            run.record = decide.mark_thought(run.record, state, asked=told, tried=(), thought_id="t", frame_at=now)
+            run.record = decide.mark_thought(run.record, state, asked=told, tried={}, thought_id="t", frame_at=now)
             state = state.model_copy(update={"pending_changes": [], "last_thought_at": now})
             if lets_go:
                 for c in [c for c in state.concerns if c.concern_id in told]:

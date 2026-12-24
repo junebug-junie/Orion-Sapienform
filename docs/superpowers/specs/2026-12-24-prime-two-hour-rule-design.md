@@ -230,14 +230,15 @@ Status: design, built on `feat/prime-two-hour-rule`. Section 9 says where the bu
 The parts above are the plan as it was approved. This is what the code does instead, and why.
 
 - **The promise notice has its own outbox,** in `orion:prime:decide`, written in one Redis call with Prime's state. The gate's own outbox drops its oldest entries when it is full, and a promise must not be one of them. With the gate off, an undecided promise stays, up to its 3 days. Orion's own no is honoured, and the notice waits for the gate.
-- **A promise is kept only when its reply was stored or a chat with Juniper answered it.** The plan said that a settled promise needs no notice. But a curiosity run that wrote something also settles it, and she would not have heard. That is one email now, and it says the finding is in the curiosity record.
-- **While work Orion took on is still open, how the promise left is not decided.** The notice waits for the end of that work.
+- **A promise is kept only when its reply was stored or a chat with Juniper answered it.** The plan said that a settled promise needs no notice. But a curiosity run that wrote something also settles it, and she would not have heard. That is one email now. It says that Orion asked curiosity about it and that no reply to her is on record. The words and the rows are the same when the question was held back for the comparison. The time still differs: a sent question ends the concern sooner.
+- **While work Orion took on is still open, how the promise left is not decided.** The notice waits for the end of that work, and carries the time the promise left.
 - **A decision that was refused is not "no decision".** Orion gets one more try in each clock. If that is refused too, the concern leaves with "what I chose for it was refused", and the record and the email say the same. A take-on that could not be read counts as such a try.
 - **A drop with no why is not done, and Prime is told.** A drop of something taken on in the same answer is left out.
 - **The clock also stands still** while something else Orion took on about the same thing is open, and in the 2-hour wait after such a run ended with no reply.
 - **A long outage ends nothing unseen.** The old 1 and 3 days no longer end a held concern that no thought was told about. Something that won attention still ends after its day, because that test depends on it.
 - **Two answers in a row that nobody can read make the decision wake rest for 30 minutes.** It counts on no daily limit, so without this it could ask every 5 minutes.
 - **A decision record that can not be read at the start is not written over.** It is read again each tick, and until then nothing leaves as undecided.
+- **A take-on is not offered when its deadline leaves no time for a run** (issue #5647). It was always refused. This part has no switch.
 - **60 closed concerns are kept, not 20,** so that several that leave in one tick are all seen. The frame still counts the last 20.
 - **A project concern that was settled today does not open again today either.** This part and the 60 have no switch.
 - **The rule needs the take-on switch.** Without it there is no "later".

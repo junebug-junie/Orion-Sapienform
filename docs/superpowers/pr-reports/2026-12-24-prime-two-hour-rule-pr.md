@@ -21,7 +21,7 @@ This belongs to the work on giving Orion a life of their own (issue #3434). In t
 
 - Orion does not yet have one life that holds its projects, wants and memory together. This is one part of it: issue #3434.
 - Old letter threads once filled every place for days, because saying "keep" renewed them. That was fixed. This goes further, because "keep" is no longer an answer: issue #3574.
-- Orion is offered a take-on in the last 2 hours of a promise's 3 days, where it is always refused. With this rule a promise rarely gets that old, but the offer itself is not fixed here: issue #5647.
+- Orion was offered a take-on in the last 2 hours before a deadline, where it is always refused. The offer is now left out there: Fixes #5647.
 
 ## What this changes
 
@@ -40,7 +40,7 @@ This belongs to the work on giving Orion a life of their own (issue #3434). In t
 - It does not let Orion carry two things that won their attention at once.
 - It does not let Orion take on the same promise a second time after its run failed. That is an older rule.
 - It does not judge Orion's reasons. A thought that lets go of 4 or more and carries nothing is counted, and somebody has to read a sample.
-- One older line in the frame still says that a question was held back for the comparison. Nothing new here tells the two kinds apart.
+- One older line in the frame still says that a question was held back for the comparison. The new words and rows are the same for both kinds, but a question that was sent can end its concern sooner, and that time can be seen.
 - **UNVERIFIED on the running system.** Nothing is deployed. How the model answers the new words is not known: no live model was called, because the pool was in use.
 
 ## Summary
@@ -92,12 +92,24 @@ Prime's tick, frame, prompt and answer. Hub's gate and its email. The day record
 ## Tests run
 
 ```text
-@@RESULTS@@
+orion/prime:                                                1103 passed
+orion-mind, whole tests folder:                              871 passed
+Hub, whole tests folder, from the repo root as CI does:     7046 passed, 564 skipped, 1 failed (below)
+Hub, the three gate files, two of them on real Postgres:     165 passed
+chores, orion_day, mindloop, notify, attention, contracts:   644 passed
+orion/curiosity:                                             547 passed, 38 skipped
+Attention win report in durable-runs:                         15 passed, 10 skipped (they need Postgres)
+Static gates, the steps of the CI workflow:                   61 passed, 1 failed (below)
 ```
 
-@@NOTES@@
+Both failures are in tests this branch does not touch, on this machine:
 
-Each new rule was broken on purpose: 26 breaks, and each made a test fail. They include all 8 that the plan names.
+- `test_energy_bill_routes.py::test_pdf_fills_fields_and_saves_nothing`: `pypdfium2` is not installed in the shared test environment. CI installs it.
+- `test_disk_threshold_watchdog.py::test_run_checks_multiple_paths_independently`: it reads the disk of this host. PR #5890 reports the same failure.
+
+CI's `--timeout` option was not used, because `pytest-timeout` is not installed here.
+
+Each new rule was broken on purpose: 35 breaks, and each makes a test fail. One of them (the end after six days with no model) passed at first, and its test is now stronger. They include all 8 that the plan names.
 
 ## Evals run
 
@@ -116,7 +128,28 @@ The frame eval checks the words that Orion reads. It does not check what a model
 
 ## Review findings fixed
 
-@@REVIEW@@
+Two subagent reviews. The first read the whole change, the second read the fixes. Every finding below was shown by running the real loop with the test fakes.
+
+- Finding: a promise that Orion took on and then let go could leave with no email, when the act's close failed once.
+  - Fix: how it left is decided when the work is over. Evidence: `test_a_let_go_whose_act_did_not_close_at_once_is_still_told`.
+- Finding: a promise that a curiosity run looked into left in silence.
+  - Fix: only a stored reply or a chat with her counts as kept. Evidence: `test_a_promise_curiosity_looked_into_is_told_and_one_a_chat_answered_is_not`.
+- Finding: a yes that was refused or unreadable was recorded, and emailed, as "did not decide".
+  - Fix: the refusal is kept and said, and there is one more try. Evidence: `test_a_yes_that_was_refused_or_unreadable_gets_one_more_try_and_is_not_called_no_decision`.
+- Finding: one failed read at the start erased unsent promise notices.
+  - Fix: it is read again, and not written over. Evidence: `test_a_record_that_could_not_be_read_at_the_start_is_not_written_over`.
+- Finding: unreadable answers could cause a model call every 5 minutes, on no limit.
+  - Fix: a rest of 30 minutes after two. Evidence: `test_answers_nobody_can_read_do_not_wake_prime_every_five_minutes`.
+- Finding: after a day with no model, things still left unseen.
+  - Fix: the older ends leave them alone. Evidence: `test_a_week_with_no_model_ends_nothing_unseen`.
+- Finding: the first fix made the email and the rows say whether a question had been sent or held back.
+  - Fix: one sentence and no extra row. Evidence: `test_a_sent_and_a_held_back_question_leave_the_same_words_and_the_same_rows`.
+- Finding: with many take-ons, the thought's note lost some of them, and what won attention lost its words.
+  - Fix: every id fits, and a win keeps its words. Evidence: `test_every_take_on_of_one_thought_fits_in_the_note_before_its_cut`.
+- Finding: a late notice carried the wrong time, and a slow Hub could hold up the tick.
+  - Fix: both. Evidence: `test_a_notice_that_had_to_wait_says_when_the_promise_left_and_what_was_kept_stays_kept`, `test_a_slow_hub_is_asked_once_and_not_once_for_each_that_leaves`.
+- Not changed: when Redis fails while Prime's whole list is read at the start, that list is lost, as before. Juniper is then told of a promise in it, which is right, because Orion no longer holds it.
+- Not changed: a promise whose run failed can not be taken on again. See the risks.
 
 ## Restart required
 

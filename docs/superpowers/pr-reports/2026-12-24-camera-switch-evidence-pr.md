@@ -50,6 +50,7 @@ Every kind of stored event is allowed or excluded by name. New kinds start exclu
 
 - `orion/understanding/evidence.py`: the rule, and the exclusion removed
 - `orion/understanding/tests/test_understanding_evidence.py`: the new test and the two counts
+- `orion/understanding/tests/test_understanding_verify.py`: a copy of the note is refused, and a claim that says more stands
 - `orion/understanding/tests/test_understanding_gather.py`: camera presses take one place, and the newest press has it
 - `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`: the section on differences from the design no longer repeats the counts, and gives the written reason for this kind
 
@@ -68,7 +69,7 @@ None.
 ## Tests run
 
 ```text
-orion/understanding/tests + scripts/analysis/tests/test_benchmark_understanding_prompt.py: 320 passed
+orion/understanding/tests + scripts/analysis/tests/test_benchmark_understanding_prompt.py: 321 passed
 the first commit's tests with the old evidence.py: 3 failed, 313 passed (the count, and the new test for off and on)
 services/orion-durable-runs/tests/test_understanding_*.py: 36 passed, 58 skipped
 tests/test_integration_measure_shadow.py: 5 passed
@@ -129,12 +130,20 @@ The service that needs it is `orion-durable-runs`.
 
 Proof after the deploy, at the next press that happens anyway: the next row in `understanding_version` has `camera_switch` in `gathered_by_kind`. The full proof is a claim whose `citations_json` holds a `camera_switch:` id. The three rows of 2026-12-24 are already behind the window and cannot serve.
 
+What this kind should read at the 14-day review (about 2027-01-07, issue #5743, read by Juniper and Orion):
+
+- `never_seen` if nobody pressed the button after the deploy. The written reason is in the spec.
+- `gathered_not_cited` if someone did and the model had nothing to say about it. That is a pass for this change.
+- `cited` is possible but not expected. A claim that only repeats the note is refused as `restatement_only`. A claim that cites the note and says more is stored; a test shows it for the note alone and for the note with a chat turn. No model has written such a claim yet.
+- `seen_not_gathered` or `unreadable` would need a look.
+
 ## Risks / concerns
 
 - Severity: low
 - Concern: a window has at most 2 places for camera events, and a press takes one of them. In the replay it took the place of the last camera frame.
 - What decided it: the existing order in `orion/temporal_self/now.py` (`_fair_order`), not new code. Each kind's best row goes before any kind's second. Then the higher standing goes first. The press, the presence change and the frame had no score, so all three stood at 0.5. Then the kind with fewer rows goes first: 3 presses, 22 presence changes, 28 frames. A scored row above 0.5, which among camera events only an office session can be, still goes before a press.
 - Mitigation: only the newest press gets a place while another kind of camera event is there, and presses are rare.
+- How to see it: nothing names the event that lost its place. The stored counts show the case: a version with `camera_switch` in `gathered_by_kind`, `vision_percept` above 0 in `seen_by_kind`, and no `vision_percept` in `gathered_by_kind`. That does not prove the press was the cause. A replay of that window without the press shows which event it was, while the events are kept (180 days).
 
 - Severity: low
 - Concern: the note says the camera was turned off at that time, not that it stayed off. The laptop's own switch can turn it on again without a note, and frame events in Orion's record do not name their camera.

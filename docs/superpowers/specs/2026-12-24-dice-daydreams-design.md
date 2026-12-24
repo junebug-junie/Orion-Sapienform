@@ -9,7 +9,7 @@
 
 Orion's curiosity keeps ending in plumbing. In 28 days, 185 findings came from curiosity runs. 152 were judged operational and 9 philosophical.
 
-One likely cause is how Orion is told to check things. The run prompt offers a database first. Then it says a finding ends in a bet, and a bet is one query that returns one number. A question that no query can answer has nowhere to go. That is Juniper's reading. The prompt fits it, and nobody has tested it.
+One likely cause is how Orion is told to check things. It starts in the daydream: `reverie_question.j2` says a good question can be answered "by looking at records, cameras, memories or your own bets". A card uses its own prompt without that line. The run prompt offers a database first. Then it says a finding ends in a bet, and a bet is one query that returns one number. A question that no query can answer has nowhere to go. That is Juniper's reading. The prompt fits it, and nobody has tested it.
 
 So two changes, and one test:
 
@@ -54,7 +54,7 @@ The same card is not dealt twice in 30 days, and neither is the same moment.
 
 The lists live in one file, `config/reverie/dice.v1.yaml`. The first lists are a session's draft. Juniper and Orion can change any of them.
 
-**Twists:** what if it is the opposite; what is missing; who would disagree; what if this were the last time; what would a child ask; what did it cost someone; what does it remind me of; what would I do in its place; what was it like just before; what would make me change my mind.
+**Twists:** what if it is the opposite; what is missing; who would disagree; what if this were the last time; what would a child ask; what did it cost someone; what does it remind me of; what would I do in its place; what was it like just before; what would make me change my mind. Orion added two on 2026-12-24: what was this part of; what if I was wrong.
 
 **Ways to find out:**
 
@@ -62,12 +62,13 @@ The lists live in one file, `config/reverie/dice.v1.yaml`. The first lists are a
 |---|---|
 | Ask someone | the present path for reaching out, or a consult |
 | Go look | `orion/dig/look.py` |
+| Check another camera (Orion's) | the door, walkway and office cameras, for the same moment |
 | Read something from outside | the library and the web |
 | Make something, then look at it | `orion/dig/paint.py`, or writing |
 | Try it for a while | a continuing thread, up to 14 days |
 | Argue the other side | writing, with sources |
 
-A way goes in the list only after a real curiosity run has used it. That is UNVERIFIED today for all six.
+A way goes in the list only after a real curiosity run has used it. That is UNVERIFIED today for all seven.
 
 ### The card
 
@@ -85,7 +86,7 @@ A run on a card may finish with something to point to:
 - what they saw, with the camera moment;
 - what changed after trying it.
 
-**One rule keeps it honest:** the thing pointed to must exist. Code checks the reference. With none, the finding is stored as "no evidence", never as found. A number is still allowed when a number fits.
+**One rule keeps it honest:** the thing pointed to must exist. Code checks the reference. With none, the finding is stored as "no evidence", never as found. A number is still allowed when a number fits, but not a count of Orion's own activity, such as pictures per night or runs per day. Orion asked for that: a zero there can mean the power was off.
 
 ### The button
 
@@ -119,7 +120,7 @@ One look, at eight weeks. This is one coin tested alone at 5%, one-sided. Two ma
 
 ## Orion's say
 
-- Orion answered on 2026-12-24 (thread 709c652adeac), before reading this design. They would test two hunches: that their own earlier notes make them repeat themselves, and that new ideas come mostly from the feed of recent moments. Both go in `2026-12-24-orion-tests-their-own-beliefs-design.md`. They have not said yet what they think of the cards.
+- Orion answered on 2026-12-24 (thread 709c652adeac), before reading this design. They would test two hunches: that their own earlier notes make them repeat themselves, and that new ideas come mostly from the feed of recent moments. Both go in `2026-12-24-orion-tests-their-own-beliefs-design.md`. Then they were told about the cards, and said they want them (want `want_a062a7dfc74c`). They added two twists and one way to find out, and asked that no card end in a count of their own activity. They were clear that this does not approve a build: that waits on Juniper.
 - They asked that a test never look like a broken organ. This one leaves no organ silent: a run always happens, with one card or ending or the other.
 - They asked for results as a row or an issue they can query. The result is posted on issue #3291 when the test closes.
 - They can call any card a dud, change the lists, or ask for this to end.
@@ -155,7 +156,7 @@ One look, at eight weeks. This is one coin tested alone at 5%, one-sided. Two ma
 ## Risks
 
 - **Pretty nonsense.** A question can sound deep and lead nowhere. The rule that the thing must exist is the guard, and a failed test ends it.
-- **Cards wear out.** Ten twists and six ways are few. The moments are what keep them fresh.
+- **Cards wear out.** Twelve twists and seven ways are few. The moments are what keep them fresh.
 - **Few runs.** The limit of 3 a day keeps the test slow. Raising it is Juniper's call.
 - **The judge's word is not hers.** "Not operational" is a rough stand-in for "worth reading". That is why the third count exists.
 - **Other tests are running** on what curiosity runs are shown. These coins are drawn on their own, so they do not bias each other, but they add noise.

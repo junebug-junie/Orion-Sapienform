@@ -92,9 +92,11 @@ def test_fetch_pages_past_the_falkordb_resultset_cap() -> None:
 
 
 class _GraphClient:
-    """One stale reply channel; ``damaged`` is what the empty-edge read answers."""
+    """Three stale reply channels; ``damaged`` maps a channel to its empty edge's id."""
 
-    def __init__(self, damaged: list[dict]) -> None:
+    NAMES = [f"orion:vision:reply:{n}" for n in ("aaaa", "bbbb", "cccc")]
+
+    def __init__(self, damaged: dict[str, int]) -> None:
         self.damaged = damaged
         self.deleted: list[str] = []
 
@@ -103,20 +105,24 @@ class _GraphClient:
             self.deleted += params["names"]
             return []
         if "keys(e)" in cypher:
-            return self.damaged
-        return [{"nid": 1, "channel": "orion:vision:reply:aaaa-bbbb", "edge_count": 1}]
+            # Any edge type, both directions: what DETACH DELETE removes.
+            assert "(ch:Channel {channel: name})-[e]-()" in cypher
+            assert "size(keys(e)) = 0" in cypher
+            return [{"edge_id": self.damaged[n], "channel": n} for n in params["names"] if n in self.damaged]
+        return [{"nid": i, "channel": n, "edge_count": 1} for i, n in enumerate(self.NAMES)]
 
 
 def _run_execute(monkeypatch: pytest.MonkeyPatch, client: _GraphClient) -> None:
     monkeypatch.setattr(cleanup, "RedisGraphQueryClient", lambda **_: client)
     monkeypatch.setattr(cleanup, "load_channel_catalog_names", lambda: {"orion:vision:reply:*"})
-    monkeypatch.setattr(sys, "argv", ["cleanup", "--execute"])
+    monkeypatch.setattr(sys, "argv", ["cleanup", "--execute", "--batch-size", "2"])
     cleanup.main()
 
 
 def test_execute_refuses_while_an_edge_is_damaged(monkeypatch: pytest.MonkeyPatch) -> None:
     # Live 2026-12-24: deleting an edge with no properties segfaulted FalkorDB.
-    client = _GraphClient([{"edge_id": 118016, "channel": "orion:vision:reply:aaaa-bbbb"}])
+    # The damaged one sits in the second batch; the first must not be deleted either.
+    client = _GraphClient({"orion:vision:reply:cccc": 118016})
 
     with pytest.raises(SystemExit, match="REFUSED"):
         _run_execute(monkeypatch, client)
@@ -125,8 +131,8 @@ def test_execute_refuses_while_an_edge_is_damaged(monkeypatch: pytest.MonkeyPatc
 
 
 def test_execute_deletes_when_no_edge_is_damaged(monkeypatch: pytest.MonkeyPatch) -> None:
-    client = _GraphClient([])
+    client = _GraphClient({})
 
     _run_execute(monkeypatch, client)
 
-    assert client.deleted == ["orion:vision:reply:aaaa-bbbb"]
+    assert client.deleted == client.NAMES

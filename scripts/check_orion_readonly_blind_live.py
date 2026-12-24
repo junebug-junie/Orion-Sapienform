@@ -413,6 +413,10 @@ FALLBACK_VIEW_SQL = (
 # option, and that the options are in key order. Each option is compared with the one before it by lag(), not by a self-join:
 # the planner ran that join as a nested loop over 25,467 options and it hit the 120 s limit (issue #5584).
 CHOICE_VIEW = "orion_scope.personality_choice"
+CHOICE_COLUMNS = "choice_id,lane,occurred_at,declined_all,chosen,alternatives,correlation_id,created_at,picks_in_decision"
+# The live view has the first columns of the file and no others. Told apart last, after every check of what the view shows.
+CHOICE_VIEW_BEHIND = (f"SELECT coalesce(starts_with('{CHOICE_COLUMNS}', string_agg(column_name, ',' ORDER BY ordinal_position) || ','), false) "
+                      "FROM information_schema.columns WHERE table_schema = 'orion_scope' AND table_name = 'personality_choice'")
 CHOICE_VIEW_SQL = f"""
 WITH option AS (
   SELECT v.choice_id, o.value AS body, o.n, o.value->>'key' AS key
@@ -425,12 +429,13 @@ SELECT CASE
   WHEN (SELECT count(*) FROM {CHOICE_VIEW}) <> (SELECT count(*) FROM public.personality_choice) THEN 'missing rows'
   WHEN (SELECT string_agg(column_name, ',' ORDER BY ordinal_position) FROM information_schema.columns
          WHERE table_schema = 'orion_scope' AND table_name = 'personality_choice')
-       IS DISTINCT FROM 'choice_id,lane,occurred_at,declined_all,chosen,alternatives,correlation_id' THEN 'columns'
+       IS DISTINCT FROM '{CHOICE_COLUMNS}' AND NOT ({CHOICE_VIEW_BEHIND}) THEN 'columns'
   WHEN EXISTS (SELECT 1 FROM field WHERE name NOT IN ('key', 'text', 'detail')) THEN 'option fields'
   WHEN EXISTS (SELECT 1 FROM option WHERE coalesce(key, '') = '') THEN 'option without a key'
   WHEN EXISTS (SELECT 1 FROM {CHOICE_VIEW} WHERE alternatives = '[]'::jsonb) THEN 'choice without options'
   WHEN EXISTS (SELECT 1 FROM (SELECT key, lag(key) OVER (PARTITION BY choice_id ORDER BY n) AS before FROM option) s
                 WHERE key COLLATE "C" < before COLLATE "C") THEN 'option order'
+  WHEN ({CHOICE_VIEW_BEHIND}) THEN 'columns missing, none extra: its grant file is newer than the live view and waits to be applied'
   ELSE 'ok' END
 """
 # The camera-naming view (issues #5374, #5488). The forward check proves the view is readable, not what it shows

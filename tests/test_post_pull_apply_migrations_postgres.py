@@ -682,7 +682,16 @@ def test_a_read_through_the_orion_scope_view_is_not_reported_as_waiting(hub, nam
         _q(hub.pg, "DROP VIEW IF EXISTS orion_scope.pp_probe_keep" if had else "DROP SCHEMA IF EXISTS orion_scope CASCADE")
 
 
-def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, monkeypatch, capsys):
+def test_a_read_grant_that_waits_a_long_time_is_still_reported(hub, monkeypatch):
+    """Orion's review of PR #5864, question 4: a file that nobody applied stopped being listed after 60 days."""
+    (hub.repo / "scripts/sql/3_grant_orion_readonly_pp.sql").write_text("GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;\n")
+    monkeypatch.setenv("GIT_COMMITTER_DATE", "2025-01-01T00:00:00Z")
+    monkeypatch.setenv("GIT_AUTHOR_DATE", "2025-01-01T00:00:00Z")
+    hub.add("not_a_migration.txt", "w")
+    assert "public.pp_probe_keep.id" in "\n".join(grants.readonly_report(hub.repo, _connect(hub.pg)))
+
+
+def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, monkeypatch, capfd):
     """Orion's review of PR #5864: with a standing yes, the limits have to be in the tool."""
     import apply_orion_readonly_grant as door
     pg, log = hub.pg, Path(hub.env["ORION_APPLIED_GRANTS_LOG"])
@@ -691,7 +700,7 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
     monkeypatch.setattr(door, "PSQL", ["psql", "-X", "-h", pg["host"], "-p", str(pg["port"]), "-U", pg["user"], "-d", pg["dbname"], "-v", "ON_ERROR_STOP=1"])
     monkeypatch.setenv("PGPASSWORD", pg["password"])
     monkeypatch.setenv("ORION_APPLIED_GRANTS_LOG", str(log))
-    _q(pg, "ALTER TABLE pp_probe_keep ADD COLUMN arm text")
+    _q(pg, "ALTER TABLE pp_probe_a ADD COLUMN arm text; CREATE VIEW pp_probe_old AS SELECT id FROM pp_probe_a")
 
     def apply(sql, *extra):
         rel = "scripts/sql/9_grant_orion_readonly_pp.sql"
@@ -699,17 +708,32 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
         hub.add("not_a_migration.txt", f"{sql}{extra}")
         return door.main([str(hub.repo / rel), *extra])
 
-    def reads(col):
-        return _q(pg, f"SELECT has_column_privilege('orion_readonly', 'public.pp_probe_keep', '{col}', 'SELECT')")[0][0]
+    def reads(rel):
+        return _q(pg, f"SELECT coalesce(has_any_column_privilege('orion_readonly', to_regclass('public.{rel}'), 'SELECT'), false)")[0][0]
 
-    assert apply("GRANT SELECT ON public.pp_probe_keep TO orion_readonly;\n") == 1
-    assert "grant named columns" in capsys.readouterr().err and not reads("id")
-    assert apply("BEGIN;\nGRANT SELECT (id, arm) ON public.pp_probe_keep TO orion_readonly;\nCOMMIT;\n") != 0
-    assert not reads("id") and not reads("arm") and not log.exists()  # the whole file was undone
-    assert apply("BEGIN;\nGRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;\nCOMMIT;\n") == 0
-    assert reads("id") and not reads("arm")
-    beyond = f"GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; GRANT SELECT ON public.pp_probe_keep TO {OTHER};\n"
-    assert apply(beyond) == 1 and not _can(pg, OTHER, "pp_probe_keep", "SELECT")
-    assert apply(beyond, "--juniper-said", "yes") == 0 and _can(pg, OTHER, "pp_probe_keep", "SELECT")
-    lines = log.read_text().splitlines()
-    assert len(lines) == 2 and " GRANTED orion_readonly " in lines[0] and lines[1].endswith("juniper_said='yes'")
+    try:
+        assert apply("GRANT SELECT ON public.pp_probe_keep TO orion_readonly;\n") == 1
+        assert "grant named columns" in capfd.readouterr().err
+        # Each reads a table with a blind column, and none leaves anything behind.
+        assert apply("GRANT SELECT (id, arm) ON public.pp_probe_a TO orion_readonly;\n") != 0
+        for body in ("SELECT id, arm AS variant FROM public.pp_probe_a", "SELECT x AS j FROM public.pp_probe_a x",
+                     "SELECT to_jsonb(x) AS j FROM public.pp_probe_a x", "SELECT o.id FROM public.pp_probe_old o"):
+            sql = f"BEGIN;\nCREATE VIEW public.pp_probe_v AS {body};\nGRANT SELECT ON public.pp_probe_v TO orion_readonly;\nCOMMIT;\n"
+            assert apply(sql) != 0, body
+            assert "holds blind data: public.pp_probe_a.arm" in capfd.readouterr().err, body
+            assert _q(pg, "SELECT to_regclass('public.pp_probe_v') IS NULL")[0][0], body
+        assert not reads("pp_probe_keep") and not reads("pp_probe_a") and not log.exists()
+
+        good = ("BEGIN;\nCREATE VIEW public.pp_probe_v AS SELECT id FROM public.pp_probe_keep;\n"
+                "GRANT SELECT ON public.pp_probe_v TO orion_readonly;\nGRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;\nCOMMIT;\n")
+        assert apply(good) == 0 and reads("pp_probe_v") and reads("pp_probe_keep")
+        # A column read is not taken away by a file that does not give it back.
+        assert apply("REVOKE ALL ON public.pp_probe_keep FROM orion_readonly; GRANT SELECT ON public.pp_probe_v TO orion_readonly;\n") == 1
+        assert reads("pp_probe_keep")
+        beyond = f"GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; GRANT SELECT ON public.pp_probe_keep TO {OTHER};\n"
+        assert apply(beyond) == 1 and not _can(pg, OTHER, "pp_probe_keep", "SELECT")
+        assert apply(beyond, "--juniper-said", "yes") == 0 and _can(pg, OTHER, "pp_probe_keep", "SELECT")
+        lines = log.read_text().splitlines()
+        assert len(lines) == 2 and " GRANTED orion_readonly " in lines[0] and lines[1].endswith("juniper_said='yes'")
+    finally:
+        _q(pg, "DROP VIEW IF EXISTS pp_probe_v, pp_probe_old")

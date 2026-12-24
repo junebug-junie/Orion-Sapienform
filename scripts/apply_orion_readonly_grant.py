@@ -6,11 +6,15 @@ Raw docker psql can still bypass this. This is the door to use.
 
   python3 scripts/apply_orion_readonly_grant.py scripts/sql/<file>.sql
 
-Juniper's standing yes (.agents/wiki/access.md) covers plain reads only, so this script enforces that. It refuses a
-file with any other statement: a grant to another role, a write right, a whole-table grant on a table (it would also
-open columns added later), a view that exists already or selects *, DO blocks. What it runs is the text it checked,
-in one transaction, and that transaction fails when orion_readonly could read a known blind column at its end
-(ARM_COLUMNS_SQL in check_orion_readonly_blind_live.py). A blind value under an unknown name is not seen (issue #5248).
+Juniper's standing yes (.agents/wiki/access.md) covers plain reads only, so this script enforces that. It refuses:
+  - any statement but SELECT for orion_readonly, a new view, and the few that go with them (_PLAIN): so no other
+    role, write right, DO block, quoted name, or relation outside public and orion_scope;
+  - a whole-table grant on a table (it would also open columns added later), and a view with * or a system catalog;
+  - a view that exists already, because the file would replace it;
+  - anything that reads a table with a known blind column, directly or through a view, whichever columns it takes
+    (BLIND_COLUMNS_SQL in check_orion_readonly_blind_live.py). That is checked in the transaction, before COMMIT.
+What it runs is the text it checked. Not seen: a blind column whose name is not on that list (issue #5248), and a
+view that returns a whole row under another name.
 
 A refused file needs Juniper's own yes. With it, --juniper-said "<her words>" runs the file as written, without those
 checks. Each applied file is one line in ~/.orion/applied_grants.log (ORION_APPLIED_GRANTS_LOG).
@@ -31,15 +35,13 @@ PSQL = ["docker", "exec", "-u", "postgres", "-i", "orion-athena-sql-db", "psql",
         "-U", "postgres", "-d", "conjourney", "-v", "ON_ERROR_STOP=1"]
 
 
+_QUOTE_OR_COMMENT = re.compile(r"('(?:[^']|'')*')|--[^\n]*|/\*.*?\*/", re.S)
+
+
 def _sql_body(text: str) -> str:
-    """Drop block comments and line comments. A mention of the role in a comment does not count."""
-    stripped = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    lines = []
-    for line in stripped.splitlines():
-        if line.lstrip().startswith("--"):
-            continue
-        lines.append(line.split("--", 1)[0])
-    return "\n".join(lines)
+    """Drop comments, read left to right as psql does: a comment mark in a quote stays, and '/*' in a -- line opens
+    nothing. A mention of the role in a comment does not count."""
+    return _QUOTE_OR_COMMENT.sub(lambda m: m.group(1) or " ", text)
 
 
 def _grant_statements(text: str) -> list[str]:
@@ -99,7 +101,7 @@ def _currently_readable(targets: list[str]) -> set[str] | None:
     quoted = ", ".join("'" + name.replace("'", "''") + "'" for name in targets)
     sql = (
         "SELECT t FROM unnest(ARRAY[" + quoted + "]::text[]) AS t "
-        "WHERE has_table_privilege('orion_readonly', to_regclass(t), 'SELECT')"
+        "WHERE has_any_column_privilege('orion_readonly', to_regclass(t), 'SELECT')"
     )
     try:
         out = subprocess.run(
@@ -123,26 +125,33 @@ def refuse_reason(*, rel: str, main_blob: str | None, local_blob: str, text: str
     return ""
 
 
-_NAME = r'(?:"[^"]+"|[A-Za-z_][\w$]*)'
-_REL = rf"{_NAME}(?:\.{_NAME})?"
-_GRANT = re.compile(rf"GRANT SELECT ?(?P<cols>\([^()]*\))? ?ON (?:TABLE )?(?P<rels>{_REL}(?: ?, ?{_REL})*) TO orion_readonly", re.I)
-_VIEW = re.compile(rf"CREATE (?:OR REPLACE )?VIEW (?P<rel>{_REL})(?: WITH \([^()]*\))? AS (?:SELECT|WITH)\b.*", re.I)
-_STAR = re.compile(r"(?:\bSELECT(?: DISTINCT)?|,) ?(?:[\w\"]+\.)*\*", re.I)
+_REL = r"(?:public|orion_scope)\.[A-Za-z_]\w*"
+_GRANT = re.compile(rf"GRANT SELECT ?(?P<cols>\([\w, ]*\))? ?ON (?:TABLE )?(?P<rels>{_REL}(?: ?, ?{_REL})*) TO orion_readonly", re.I)
+_VIEW = re.compile(rf"CREATE (?:OR REPLACE )?VIEW (?P<rel>{_REL})(?: WITH \([^()]*\))? AS (?P<body>(?:SELECT|WITH)\b.*)", re.I)
 _PLAIN = tuple(re.compile(p, re.I) for p in (
     r"SET LOCAL lock_timeout ?(?:=|TO) ?'\w+'",
     r"CREATE SCHEMA IF NOT EXISTS orion_scope",
     r"GRANT USAGE ON SCHEMA (?:public|orion_scope) TO orion_readonly",
-    r"REVOKE [^;']+ FROM orion_readonly",
+    r"REVOKE [^;']+ ON [^;']+ FROM orion_readonly",
 ))
+# count(*) and a product with a number. Any other * may be "every column".
+_FINE_STAR = re.compile(r"count ?\( ?\* ?\)|\d ?\*|\* ?\d", re.I)
 
 
-def _qualified(name: str) -> str:
-    name = name.strip().replace('"', "")
-    return name if "." in name else f"public.{name}"
+def _view_problem(body: str) -> str:
+    if "*" in _FINE_STAR.sub("", body) or re.search(r"\bTABLE\b", body, re.I):
+        return "may take every column of a table: name the columns"
+    if re.search(r"\bpg_|\binformation_schema\b", body, re.I):
+        return "reads the system catalog"
+    return ""
 
 
-def plain_read(text: str) -> tuple[list[str], list[str], set[str], set[str]]:
-    """(statements to run, why the file is more than a plain read, views it makes, relations it opens whole).
+def _names(rels: str) -> set[str]:
+    return {n.strip().lower() for n in rels.split(",")}
+
+
+def plain_read(text: str) -> tuple[list[str], list[str], set[str], dict[str, bool]]:
+    """(statements to run, why the file is more than a plain read, views it makes, granted relation -> opened whole).
 
     A real statement can only start where a piece starts, so every one is matched. A split inside a quoted
     string leaves a piece that matches nothing, and the file is refused.
@@ -151,9 +160,9 @@ def plain_read(text: str) -> tuple[list[str], list[str], set[str], set[str]]:
     run: list[str] = []
     why: list[str] = []
     views: set[str] = set()
-    whole: set[str] = set()
-    if "\\" in body or re.search(r"\$\w*\$", body):
-        why.append("it holds a backslash or a $$ block, which this script does not read")
+    granted: dict[str, bool] = {}
+    if re.search(r'["\\]|\$\w*\$', body):
+        why.append("it holds a double quote, a backslash or a $$ block, which this script does not read")
     for part in body.split(";"):
         st = " ".join(part.split())
         if not st or re.fullmatch(r"BEGIN|COMMIT", st, re.I):
@@ -161,24 +170,25 @@ def plain_read(text: str) -> tuple[list[str], list[str], set[str], set[str]]:
         run.append(part.strip())
         grant, view = _GRANT.fullmatch(st), _VIEW.fullmatch(st)
         if grant:
-            if not grant["cols"]:
-                whole |= {_qualified(n) for n in grant["rels"].split(",")}
+            for name in _names(grant["rels"]):
+                granted[name] = granted.get(name, False) or not grant["cols"]
         elif view:
-            views.add(_qualified(view["rel"]))
-            if _STAR.search(st):
-                why.append(f"view {_qualified(view['rel'])} selects *, not named columns")
+            views.add(view["rel"].lower())
+            if problem := _view_problem(view["body"]):
+                why.append(f"view {view['rel']} {problem}")
         elif not any(p.fullmatch(st) for p in _PLAIN):
-            why.append(f"not a plain read: {st[:120]}")
-    return run, why, views, whole
+            why.append(f"not a plain read, or a name without public. or orion_scope.: {st[:120]}")
+    return run, why, views, granted
 
 
-def live_refusals(views: set[str], whole: set[str], kinds: dict[str, str] | None) -> list[str]:
+def live_refusals(views: set[str], granted: dict[str, bool], kinds: dict[str, str] | None) -> list[str]:
     """What only the database can say. kinds: relation -> relkind, for those that exist. None: it was not read."""
     if kinds is None:
         return ["could not read which relations exist"]
     return ([f"view {v} exists already, so this would replace it" for v in sorted(views) if v in kinds]
+            + [f"{r} does not exist" for r in sorted(granted) if r not in kinds and r not in views]
             + [f"{r} is a table: grant named columns, because a whole-table grant also opens columns added later"
-               for r in sorted(whole - views) if kinds.get(r) in ("r", "p", "f", "m")])
+               for r, whole in sorted(granted.items()) if whole and kinds.get(r) in ("r", "p", "f", "m")])
 
 
 def _kinds(names: set[str]) -> dict[str, str] | None:
@@ -196,21 +206,36 @@ def _kinds(names: set[str]) -> dict[str, str] | None:
     return dict(line.rsplit("|", 1) for line in out.stdout.splitlines() if "|" in line)
 
 
-def _arm_columns_sql() -> str:
+def _blind_columns_sql() -> str:
     spec = importlib.util.spec_from_file_location("blind_live", ROOT / "scripts" / "check_orion_readonly_blind_live.py")
     mod = importlib.util.module_from_spec(spec)
     assert spec.loader is not None
     spec.loader.exec_module(mod)
-    return mod.ARM_COLUMNS_SQL
+    return mod.BLIND_COLUMNS_SQL
 
 
-def guarded_sql(statements: list[str], arm_sql: str) -> str:
-    """The statements in one transaction that fails, and so grants nothing, when a known blind column is readable."""
+def blind_reads_sql(relations: set[str], blind_sql: str) -> str:
+    """One text: the blind columns of every table these relations read, also through views, or NULL.
+    By table, not by column: a view can rename a column, or return the whole row."""
+    names = ", ".join(f"'{r}'" for r in sorted(relations))
+    return f"""WITH RECURSIVE reads(rel) AS (
+  SELECT to_regclass(t)::oid FROM unnest(ARRAY[{names}]::text[]) AS t
+  UNION
+  SELECT d.refobjid FROM reads JOIN pg_rewrite r ON r.ev_class = reads.rel
+    JOIN pg_depend d ON d.classid = 'pg_rewrite'::regclass AND d.objid = r.oid AND d.refclassid = 'pg_class'::regclass
+), blind(col) AS ({blind_sql})
+SELECT string_agg(DISTINCT blind.col, ', ') FROM reads JOIN pg_class c ON c.oid = reads.rel
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+  JOIN blind ON regexp_replace(blind.col, '[.][^.]+$', '') = n.nspname || '.' || c.relname"""
+
+
+def guarded_sql(statements: list[str], relations: set[str], blind_sql: str) -> str:
+    """The statements in one transaction that fails, and so grants nothing, when they reach a table with blind data."""
     return "BEGIN;\n" + "".join(f"{s};\n" for s in statements) + (
         "DO $blind$ DECLARE seen text; BEGIN\n"
-        f"SELECT string_agg(c, ', ') INTO seen FROM ({arm_sql}) AS x(c);\n"
-        "IF seen IS NOT NULL THEN RAISE EXCEPTION 'nothing was granted: orion_readonly could read blind columns: %', seen;"
-        " END IF;\nEND $blind$;\nCOMMIT;\n")
+        f"seen := ({blind_reads_sql(relations, blind_sql)});\n"
+        "IF seen IS NOT NULL THEN RAISE EXCEPTION 'nothing was granted: this reads a table that holds blind data: %."
+        " Ask Juniper', seen; END IF;\nEND $blind$;\nCOMMIT;\n")
 
 
 def _log_applied(rel: str, blob: str, juniper_said: str) -> None:
@@ -280,21 +305,23 @@ def main(argv: list[str] | None = None) -> int:
     targets = _revoke_targets(text)
     for name in targets:
         print(f"revoke: {name}", file=sys.stderr)
-    reason = revoke_refusal(targets, _currently_readable(targets))
+    again = set(plain_read(text)[3])  # taken back and granted again in the same file: the usual way to narrow one
+    lost = [t for t in targets if t.lower() not in again]
+    reason = revoke_refusal(lost, _currently_readable(lost))
     if reason:
         print(f"refusing: {reason}", file=sys.stderr)
         return 1
     sql = text
     if not juniper_said:
-        run, why, views, whole = plain_read(text)
-        why = why or live_refusals(views, whole, _kinds(views | whole))
+        run, why, views, granted = plain_read(text)
+        why = why or live_refusals(views, granted, _kinds(views | set(granted)))
         if why:
             print("refusing: Juniper's standing yes does not cover this file.", file=sys.stderr)
             for line in why:
                 print(f"  {line}", file=sys.stderr)
             print('Ask her. With her yes: --juniper-said "<her words>"', file=sys.stderr)
             return 1
-        sql = guarded_sql(run, _arm_columns_sql())
+        sql = guarded_sql(run, views | set(granted), _blind_columns_sql())
     sys.stderr.write(text if text.endswith("\n") else text + "\n")
     proc = subprocess.run(PSQL, input=sql, text=True, check=False)
     if proc.returncode == 0:

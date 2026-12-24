@@ -130,7 +130,8 @@ APPLY_NOTE = ("The turn-record arm hide is not in the line above. Issue #4958: d
               "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql. That file revokes the public tables.")
 PSQL = ["docker", "exec", "-u", "postgres", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney"]
 
-ARM_COLUMNS_SQL = r"""
+# Every column known to be blind, readable or not. scripts/apply_orion_readonly_grant.py refuses to open their tables.
+BLIND_COLUMNS_SQL = r"""
 SELECT c.table_schema || '.' || c.table_name || '.' || c.column_name
   FROM information_schema.columns c
  WHERE c.table_schema IN ('public', 'orion_scope')
@@ -139,6 +140,8 @@ SELECT c.table_schema || '.' || c.table_name || '.' || c.column_name
         OR (c.table_name = 'dream_day' AND c.column_name = 'material')
         OR (c.table_name = 'substrate_world_action_episodes' AND c.column_name = 'settlement_state')
         OR (c.table_name = 'prediction_experiment' AND c.column_name = 'design'))
+"""
+ARM_COLUMNS_SQL = BLIND_COLUMNS_SQL + r"""
    AND has_column_privilege('orion_readonly', format('%I.%I', c.table_schema, c.table_name), c.column_name, 'SELECT')
  ORDER BY 1
 """

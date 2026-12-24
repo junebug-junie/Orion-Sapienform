@@ -88,32 +88,43 @@ def test_only_a_plain_read_is_covered_by_the_standing_yes():
     mod = _apply()
     ok = ("BEGIN; SET LOCAL lock_timeout = '10s'; CREATE SCHEMA IF NOT EXISTS orion_scope;"
           "GRANT USAGE ON SCHEMA orion_scope TO orion_readonly; REVOKE ALL ON public.t FROM orion_readonly;"
-          "CREATE OR REPLACE VIEW orion_scope.t AS SELECT id, count(*) AS n FROM public.t GROUP BY id;"
+          "CREATE OR REPLACE VIEW orion_scope.t AS SELECT id, count(*) AS n, 100 * sum(a) AS p FROM public.t GROUP BY id;"
           "GRANT SELECT ON orion_scope.t TO orion_readonly; GRANT SELECT (id, at) ON public.u TO orion_readonly; COMMIT;")
-    run, why, views, whole = mod.plain_read(ok)
-    assert why == [] and views == {"orion_scope.t"} and whole == {"orion_scope.t"}
+    run, why, views, granted = mod.plain_read(ok)
+    assert why == [] and views == {"orion_scope.t"} and granted == {"orion_scope.t": True, "public.u": False}
     assert len(run) == 7 and not {"BEGIN", "COMMIT"} & set(run)
-    for more in ("GRANT SELECT ON t TO PUBLIC", "GRANT SELECT ON t TO orion_readonly, someone", "GRANT INSERT ON t TO orion_readonly",
-                 "GRANT SELECT, UPDATE ON t TO orion_readonly", "GRANT SELECT ON t TO orion_readonly WITH GRANT OPTION",
-                 "GRANT SELECT ON ALL TABLES IN SCHEMA public TO orion_readonly", "GRANT pg_read_all_data TO orion_readonly",
-                 "REVOKE ALL ON t FROM PUBLIC", "ALTER ROLE orion_readonly SUPERUSER", "DROP VIEW v", "UPDATE t SET a = 1",
-                 "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO orion_readonly", "SET ROLE x",
-                 "CREATE VIEW v AS SELECT * FROM t", "CREATE VIEW v AS SELECT a, t.* FROM t", "CREATE TABLE v AS SELECT 1",
-                 "DO $$ BEGIN PERFORM 1; END $$", "\\i other.sql"):
+    view = "CREATE VIEW public.v AS "
+    for more in ("GRANT SELECT ON public.t TO PUBLIC", "GRANT SELECT ON public.t TO orion_readonly, someone",
+                 "GRANT INSERT ON public.t TO orion_readonly", "GRANT SELECT, UPDATE ON public.t TO orion_readonly",
+                 "GRANT SELECT ON public.t TO orion_readonly WITH GRANT OPTION", "GRANT pg_read_all_data TO orion_readonly",
+                 "GRANT SELECT ON ALL TABLES IN SCHEMA public TO orion_readonly", "REVOKE ALL ON public.t FROM PUBLIC",
+                 "ALTER ROLE orion_readonly SUPERUSER", "DROP VIEW public.v", "UPDATE public.t SET a = 1", "SET ROLE x",
+                 "ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO orion_readonly", "CREATE TABLE public.v AS SELECT 1",
+                 "DO $$ BEGIN PERFORM 1; END $$", "\\i other.sql",
+                 # found by the review of the first version
+                 "GRANT SELECT ON pg_authid TO orion_readonly", "GRANT SELECT ON pg_catalog.pg_shadow TO orion_readonly",
+                 "GRANT SELECT (rolpassword) ON pg_authid TO orion_readonly", 'GRANT SELECT ON public."Mixed" TO orion_readonly',
+                 view + "SELECT * FROM public.t", view + "SELECT a, t.* FROM public.t", view + "SELECT (x).* FROM public.t x",
+                 view + "SELECT x . * FROM public.t x", view + "SELECT ALL * FROM public.t",
+                 view + "SELECT DISTINCT ON (id) * FROM public.t", view + "WITH z AS (SELECT 1) TABLE public.t",
+                 view + "SELECT rolpassword AS p FROM pg_authid", view + "SELECT most_common_vals::text AS m FROM pg_catalog.pg_statistic"):
         assert mod.plain_read(ok + more + ";")[1], more
 
 
-def test_what_runs_is_the_text_that_was_checked():
-    """'--' inside a quote hides the rest of the line from the comment stripper, but not from psql."""
+def test_comments_are_read_as_psql_reads_them():
     mod = _apply()
-    run, _, _, _ = mod.plain_read("CREATE VIEW v AS SELECT '--' AS a; GRANT ALL ON t TO PUBLIC;\n;GRANT SELECT ON v TO orion_readonly;")
-    assert "PUBLIC" not in mod.guarded_sql(run, "SELECT 'x' WHERE false")
+    text = "-- see scripts/sql/*.sql\nREVOKE SELECT (id) ON public.a FROM orion_readonly;\n-- cron */5\nGRANT SELECT (id) ON public.b TO orion_readonly;"
+    assert len(mod.plain_read(text)[0]) == 2  # '/*' in a line comment used to swallow the REVOKE
+    assert "'x /* y */ -- z'" in mod._sql_body("SELECT 'x /* y */ -- z'; -- it's a comment")
+    hidden = mod.plain_read("CREATE VIEW public.v AS SELECT '--' AS a; GRANT ALL ON public.t TO PUBLIC;")
+    assert hidden[1], "a statement after a quoted -- must be seen"
 
 
 def test_the_database_decides_about_tables_and_views_that_exist():
     mod = _apply()
-    assert mod.live_refusals({"public.v"}, {"public.v"}, {}) == []
-    assert "exists already" in mod.live_refusals({"public.v"}, set(), {"public.v": "v"})[0]
-    assert "named columns" in mod.live_refusals(set(), {"public.t"}, {"public.t": "r"})[0]
-    assert mod.live_refusals(set(), {"public.v"}, {"public.v": "v"}) == []
-    assert mod.live_refusals(set(), set(), None)
+    assert mod.live_refusals({"public.v"}, {"public.v": True}, {}) == []
+    assert "exists already" in mod.live_refusals({"public.v"}, {}, {"public.v": "v"})[0]
+    assert "named columns" in mod.live_refusals(set(), {"public.t": True}, {"public.t": "r"})[0]
+    assert "does not exist" in mod.live_refusals(set(), {"public.t": False}, {})[0]
+    assert mod.live_refusals(set(), {"public.v": True, "public.t": False}, {"public.v": "v", "public.t": "r"}) == []
+    assert mod.live_refusals(set(), {}, None)

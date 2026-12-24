@@ -118,4 +118,8 @@ No restart required.
 - Concern: the made-up swings may be larger or smaller than Orion's real ones.
 - Mitigation: the design says so and rests no claim about Orion on them.
 
+## PR link
+
+https://github.com/junebug-junie/Orion-Sapienform/pull/5902
+
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

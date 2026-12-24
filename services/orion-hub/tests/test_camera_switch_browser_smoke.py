@@ -50,6 +50,7 @@ def test_the_button_turns_the_camera_off_and_says_what_happened(width):
         page.route("http://hub.test/**", handle)
         page.route(re.compile(r"^(?!http://hub\.test).*"), lambda r: r.fulfill(status=204, body=""))
         page.goto("http://hub.test/")
+        page.add_style_tag(content=".hidden { display: none !important; }")  # Tailwind's, which comes from a CDN
         expect(page.locator(STATUS)).to_have_text("Laptop camera: on.")
         expect(page.locator(BUTTON)).to_be_visible()
 

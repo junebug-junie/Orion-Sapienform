@@ -44,7 +44,8 @@ to wrong. The gate needs 0 wrong accepts in BOTH arms, and the veto-on arm
 must not name the right person less often than the veto-off arm.
 
 Self-check: each held-out group's scores are computed a second time by the plain rule.
-A difference over 1e-9 fails the gate (``scorer.self_check`` in the row names the groups).
+So is what every bar is made of (``BarCheck``). A difference over 1e-9 fails the gate
+(``scorer.self_check`` in the row names the groups and bars). Smaller ones are reported.
 
 Exit: 0 = gate passed; 1 = wrong accepts or a failed self-check; 2 = nothing to evaluate.
 """
@@ -55,6 +56,7 @@ import json
 import math
 import os
 import sys
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,9 +64,11 @@ from typing import AbstractSet, Dict, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
 # Before numpy is imported: on 96 cores a threaded OpenBLAS mostly spins on products
-# this size (2026-12-23: this eval used 35 cores for hours).
+# this size (2026-12-23: this eval used 35 cores for hours). Set, not defaulted: a value
+# the shell or cron already exports must not bring that back. The row's ``run`` says how
+# many cores were really used.
 for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
-    os.environ.setdefault(_var, "1")
+    os.environ[_var] = "1"
 
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[1]))
@@ -94,6 +98,103 @@ def mcnemar_p(b: int, c: int) -> float:
     k = min(b, c)
     tail = sum(math.comb(n, i) for i in range(k + 1)) / 2 ** n
     return min(1.0, 2 * tail)
+
+
+def _finite(x: float):
+    """JSON (and so the jsonb row) has no infinity."""
+    return x if math.isfinite(x) else "a score is missing on one side"
+
+
+def _apart(a: Sequence[float], b: Sequence[float]) -> float:
+    """Largest gap between two score lists in rank order; infinite when one has more scores."""
+    if len(a) != len(b):
+        return math.inf
+    return max((abs(x - y) for x, y in zip(sorted(a), sorted(b))), default=0.0)
+
+
+class BarCheck:
+    """Are the scores a bar is made of, and the bounds they give, what they should be?
+
+    - full album: every bar's own-visit and impostor scores (other people, ruled-out
+      groups, the street) one group at a time by the plain rule;
+    - each held-out album: one bar of the person whose crops were held out (the channels
+      take turns), by full products instead of remembered neighbours. All three channels
+      cost another 200 s of a core; the plain rule here would cost what this eval cost
+      before (hours).
+
+    ``max_bound_difference`` is over the accept bound BEFORE the arming rules, so it says
+    something on a night with no armed bar, and over the reject bound."""
+
+    def __init__(self, album: dict, cfg: pm.PersonModelConfig, street: dict, face_street: dict,
+                 not_people: AbstractSet[str], scorer: pm.Scorer):
+        self.album, self.cfg, self.street, self.face_street = album, cfg, street, face_street
+        self.not_people, self.scorer = not_people, scorer
+        self.full = pm.Scorer(album, cfg, street, face_street)          # no neighbours: full products
+        self.out = {k: {"bars": 0, "scores_compared": 0, "max_score_difference": 0.0, "max_bound_difference": 0.0}
+                    for k in ("full_album_plain_rule", "held_out_full_products")}
+        self.off: List[str] = []
+        self._turn = 0
+
+    def _pool(self, channel: str) -> dict:
+        return self.face_street if channel == "face" else self.street
+
+    def _compare(self, kind: str, name: str, album: dict, fit: pm.Fit, own: List[float], impostor: List[float],
+                 reject_below: Optional[float]) -> None:
+        alpha = self.cfg.alpha / pm.people_count(album, self.cfg, self.not_people)
+        scores = max(_apart(fit.genuine_clusters, own), _apart(fit.impostor_clusters, impostor))
+        bounds = 0.0
+        for a, b in ((pm.conformal_accept_at(fit.impostor_clusters, alpha), pm.conformal_accept_at(impostor, alpha)),
+                     (fit.bar.reject_below, reject_below)):
+            bounds = max(bounds, math.inf if (a is None) != (b is None) else abs((a or 0.0) - (b or 0.0)))
+        o = self.out[kind]
+        o["bars"] += 1
+        o["scores_compared"] += len(own) + len(impostor)
+        o["max_score_difference"] = max(o["max_score_difference"], scores)
+        o["max_bound_difference"] = max(o["max_bound_difference"], bounds)
+        if max(scores, bounds) > SELF_CHECK_TOLERANCE:
+            self.off.append(name)
+
+    def held_out(self, cid: str, person: str, album: dict) -> None:
+        has = [ch for ch in pm.CHANNELS if any(ch in c.vecs for c in album[person][1])]
+        if not has:
+            return
+        ch = has[self._turn % len(has)]
+        self._turn += 1
+        a, b = (pm.fit_bar(person, ch, album, self.cfg, self._pool(ch), self.not_people, s)
+                for s in (self.scorer, self.full))
+        self._compare("held_out_full_products", f"{cid} {person} {ch}", album, a,
+                      b.genuine_clusters, b.impostor_clusters, b.bar.reject_below)
+
+    def full_album(self) -> None:
+        def by_cluster(crops) -> Dict[str, List[pm.Crop]]:
+            out: Dict[str, List[pm.Crop]] = {}
+            for c in crops:
+                out.setdefault(c.cluster, []).append(c)
+            return out
+
+        for person, pols in self.album.items():
+            own, ruled = by_cluster(pols.get(1, [])), by_cluster(pols.get(-1, []))
+            named = by_cluster(c for p, other in self.album.items() if p != person for c in other.get(1, []))
+            for ch in pm.CHANNELS:
+                if not any(ch in c.vecs for c in pols.get(1, [])):
+                    continue
+                groups = [*named.values(), *ruled.values(),
+                          *(cs for cid, cs in self._pool(ch).items() if cid not in own and cid not in ruled)]
+                visits = []
+                for cs in own.values():
+                    days = {c.day for c in cs}
+                    rest = {person: {**pols, 1: [c for c in pols[1] if c.day not in days]}}
+                    visits.append(pm.score_cluster(cs, person, ch, rest, self.cfg))
+                impostor = [pm.score_cluster(cs, person, ch, self.album, self.cfg) for cs in groups]
+                fit = pm.fit_bar(person, ch, self.album, self.cfg, self._pool(ch), self.not_people, self.scorer)
+                # The reject bound is made of single crops, not groups: full products here too.
+                reject = pm.fit_bar(person, ch, self.album, self.cfg, self._pool(ch), self.not_people, self.full).bar
+                self._compare("full_album_plain_rule", f"full album {person} {ch}", self.album, fit,
+                              [s for s in visits if s is not None], [s for s in impostor if s is not None],
+                              reject.reject_below)
+
+    def report(self) -> dict:
+        return {**{k: {n: _finite(v) for n, v in o.items()} for k, o in self.out.items()}, "bars_off": self.off}
 
 
 def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConfig,
@@ -129,6 +230,7 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
     # Every held-out group is also scored by the plain rule (pm.score_cluster), one
     # person at a time, against the same held-out album: the look-up must never be wrong quietly.
     check = {"scores_compared": 0, "max_difference": 0.0, "groups_off": []}
+    bar_check = BarCheck(album, cfg, street, face_street, not_people, scorer)
 
     def self_check(cid: str, crops: List[pm.Crop], held: dict, bars: dict) -> None:
         off = 0.0
@@ -161,6 +263,7 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
         newest = sorted(crops, key=lambda c: c.day, reverse=True)[:pm.ATTRIBUTION_CROPS]
         guess = pm.attribute({cid: newest}, held, bars, {}, cfg, scorer=scorer)
         self_check(cid, newest, held, bars)
+        bar_check.held_out(cid, truth, held)
         outcome = outcome_of(guess, truth)
         if outcome == "unsure":
             counts["unsure_right_person"] += guess[0]["person_label"] == truth
@@ -189,6 +292,8 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
             veto["right_to_wrong"] += right_off and not right_on
             per_cluster[cid]["age_veto"] = {"struck": trace[cid], "outcome": o_on,
                                             "guess": g_on[0]["person_label"] if g_on else None}
+    bar_check.full_album()
+    check_ok = not check["groups_off"] and not bar_check.off
     separation = {}
     for ch in pm.CHANNELS:
         gen, imp, accept_bars = [], [], 0
@@ -234,10 +339,19 @@ def evaluate(album: Dict[str, Dict[int, List[pm.Crop]]], cfg: pm.PersonModelConf
         "street_accepts": sum(street_accepts.values()), "street_accepts_by_person": street_accepts,
         "street_unsure": sum(1 for g in street_guess if g["band"] == "unsure"),
         "age_veto": veto,
-        "scorer": {**scorer.counts, "self_check": {**check, "ok": not check["groups_off"]}},
-        "gate_passed": (not check["groups_off"] and counts["wrong_accept"] == 0 and on_counts["wrong_accept"] == 0
+        "scorer": {**scorer.counts, "self_check": {**check, "max_difference": _finite(check["max_difference"]),
+                                                   "bars": bar_check.report(), "ok": check_ok}},
+        "gate_passed": (check_ok and counts["wrong_accept"] == 0 and on_counts["wrong_accept"] == 0
                         and veto["unsure_right_not_lower"]),
     }
+
+
+def run_cost(wall_start: float, cpu_start: float) -> dict:
+    """What the run really used. ``cores_used`` far above 1 = the thread cap did not hold."""
+    wall, cpu = time.monotonic() - wall_start, time.process_time() - cpu_start
+    return {"wall_sec": round(wall, 1), "cpu_sec": round(cpu, 1), "cores_used": round(cpu / max(wall, 1e-9), 2),
+            "process_threads": len(os.listdir("/proc/self/task")),
+            "openblas_num_threads": os.environ.get("OPENBLAS_NUM_THREADS")}
 
 
 def compare_previous(conn, metrics: dict) -> Optional[dict]:
@@ -277,6 +391,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--no-picture-same", action="store_true",
                     help="leave confirmed ('same') pictures out of the album (the pre-2026-11-24 rule)")
     args = ap.parse_args(argv)
+    wall, cpu = time.monotonic(), time.process_time()
     cfg = pm.PersonModelConfig(alpha=args.alpha, top_k=args.top_k, fallback_channel=args.fallback_channel,
                                local_tz=args.tz, face_candidate_days=args.face_candidate_days,
                                alpha_split_people_only=not args.split_all_labels)
@@ -298,6 +413,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         metrics = evaluate(album, cfg, street, face_street, not_people, person_bands, exempt)
         metrics["album"] = {**stats, "exemplars": len(ex)}
         metrics["vs_previous"] = compare_previous(conn, metrics)
+    metrics["run"] = run_cost(wall, cpu)
     summary = {k: v for k, v in metrics.items() if k != "per_cluster"}
     print(json.dumps(summary, indent=2, default=str))
     if args.write:

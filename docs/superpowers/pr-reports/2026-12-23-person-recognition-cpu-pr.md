@@ -17,7 +17,7 @@ Camera person learning: Orion learns who people are from Juniper's answers. Desi
 
 ## What this changes
 
-The nightly check takes about 2.5 minutes on about one core. The live refresh costs about a fifth of the processor time on the same data. Orion's guesses about people stay the same.
+The nightly check takes about 5 minutes on one core. (2.4 minutes measured on live data, plus about 2.7 for checking the bars, timed on made-up data of the live size.) The live refresh costs about a fifth of the processor time on the same data. Orion's guesses about people stay the same.
 
 ## What this does not do
 
@@ -29,14 +29,14 @@ The nightly check takes about 2.5 minutes on about one core. The live refresh co
 
 - New `Scorer` in `app/vision_person_model.py`: scores many pictures per matrix product, each at most once per album. `fit_all`, `fit_bar` and `attribute` use it; the live pass shares one between fitting and guessing.
 - The eval shares one `Scorer` over all ~390 held-out albums. It keeps every score a held-out group cannot change, and remembers each picture's 32 nearest album pictures, so leaving some out is a look-up. When too few of the 32 are left, the score is computed in full.
-- One OpenBLAS thread in the `orion-sql-writer` image and in the eval (set before numpy loads).
+- One OpenBLAS thread in the `orion-sql-writer` image and in the eval. The eval sets it before numpy loads and overrides a value the shell or cron exports.
 - Scores are rounded to 12 decimals. The accept bar is one street group's own score and the test is "above it", so the last bits of a product must not decide that group.
 
 ## Outcome moved
 
 | | before | after |
 |---|---|---|
-| Nightly check, live data | over 15 days of processor time; finished after 11 h 54 min (09:23Z to 21:16Z) | 2 min 22 s, 137 s of processor time, self-check included |
+| Nightly check, live data | over 15 days of processor time; finished after 11 h 54 min (09:23Z to 21:16Z) | 2 min 22 s, 137 s of processor time; with the later bar check about 5 minutes (estimate) |
 | Live pass (fit and guess), live data, one thread | 74.0 s of processor time | 13.8 s |
 | One held-out group, live data, one thread | 51 to 61 s | 0.3 to 0.5 s (11 s for the first, which builds the look-up) |
 
@@ -63,7 +63,7 @@ None. `MODEL_VERSION` is unchanged, because the guesses are.
 
 ## Env/config changes
 
-None in any `.env_example`. The cap is a fixed image value.
+None in any `.env_example`. The stored eval row gains `run` (time, processor time, cores used, threads) and `scorer.self_check.bars`. The cap is a fixed image value.
 
 ## Tests run
 
@@ -84,6 +84,7 @@ The new test file compares every score a bar is made of with the plain rule, one
 - 48 held-out groups chosen at random, old code against new, live data: same bars, bands and guesses; largest score difference 5e-13.
 - The check now scores every held-out group a second time by the plain rule and fails its gate on a difference over 1e-9. Live: 10,416 scores, largest difference 1e-12.
 
+- The check now also verifies what every bar is made of. Real vectors with a made-up street of the live size (398 held-out groups): 67 full-album bars by the plain rule (53,597 scores) and 398 held-out bars by full products (311,154 scores); largest score difference 1e-12, largest bound difference 0. 287 s on one core. Not yet run on live data: UNVERIFIED there until the first night after the pull.
 - The check itself on live data, read-only (no `--write`): gate passed, 391 groups, 0 wrong accepts, 372 unsure, 19 with no album.
 - Old against new code on live data, read-only: 73 bars, 491 street guesses and 4 held-out groups. Same bars, bands and guesses; largest score difference 5e-13.
 - Old against new, the whole check on six small sets made from real vectors: same outcome and guess for every group, same bars. The separation number moved by 0.0001 in one of six, because near-ties now count as ties.
@@ -102,6 +103,8 @@ The image builds. Inside it, a large matrix product runs in a process with one t
 - From Orion's review: a self-check for every held-out group, timing and counts in the live log line, and the timings above.
 
 - From Orion's second review: tests for a person with no visit or one, for the street counting on every channel, and for a finished pass freeing its scorer. No fault found.
+
+- From Orion's third review: the eval kept a thread count that the shell or cron had already set; now it overrides it, and the row records the cores used. The self-check now covers the scores the bars are made of. Found on the way: a missing score was recorded as infinity, which the table refuses, so the row about the fault would have been lost. Fixed. Each has a test.
 
 ## Restart required
 

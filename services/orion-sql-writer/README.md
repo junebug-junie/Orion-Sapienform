@@ -708,8 +708,8 @@ live; `--write` stores a `vision_person_model_eval` row):
 `evals/run_person_recognition_eval.py --live <dsn>` -- leave-one-cluster-out,
 gate = zero wrong accepts; a new model version must beat the last on an exact
 McNemar test (p < 0.05). Nightly from repo root: `POSTGRES_URI=... make eval-person-recognition`
-(host cron 09:23 UTC, log `logs/orion-person-recognition-eval.log`; about 2.5 minutes of one core, measured
-2026-12-23 on 391 clusters; each cluster is also scored by the plain rule, and a difference fails the gate). The scores come from `Scorer` in
+(host cron 09:23 UTC, log `logs/orion-person-recognition-eval.log`; about 5 minutes of one core.
+It also re-checks its own scores and what every bar is made of; a difference fails the gate). The scores come from `Scorer` in
 `app/vision_person_model.py`: it works in batches and, for each held-out cluster,
 redoes only what that cluster changes. The image and the eval run OpenBLAS on one
 thread; more threads only spin on products this size.

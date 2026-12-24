@@ -8,6 +8,7 @@ out below, one crop at a time.
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -217,6 +218,50 @@ def test_a_wrong_look_up_fails_the_eval_gate(monkeypatch) -> None:
     assert m["scorer"]["self_check"]["groups_off"] and not m["gate_passed"]
 
 
+def _shifted_impostors(monkeypatch, by):
+    """Only what the bars are made of is off, and only where the look-up is used:
+    the held-out groups' own scores stay right."""
+    real = pm.Scorer.impostors
+    monkeypatch.setattr(pm.Scorer, "impostors", lambda self, *a: [
+        s + (by if self.neighbours else 0.0) for s in real(self, *a)])
+
+
+def test_the_eval_checks_what_the_bars_are_made_of(monkeypatch) -> None:
+    album, street, face_street = _world(1)
+    ev = _eval()
+    bars = ev.evaluate(album, CFG, street, face_street)["scorer"]["self_check"]["bars"]
+    plain, held = bars["full_album_plain_rule"], bars["held_out_full_products"]
+    every_bar = sum(any(ch in c.vecs for c in pols[1]) for pols in album.values() for ch in pm.CHANNELS)
+    assert bars["bars_off"] == [] and plain["bars"] == every_bar and held["bars"] > 10
+    assert plain["scores_compared"] > 400 and held["scores_compared"] > 400
+    assert max(plain["max_score_difference"], held["max_score_difference"]) < 1e-9
+
+    _shifted_impostors(monkeypatch, 1e-6)
+    m = ev.evaluate(album, CFG, street, face_street)
+    check = m["scorer"]["self_check"]
+    assert not check["groups_off"], "the check of the held-out groups alone does not see it"
+    assert len(check["bars"]["bars_off"]) == plain["bars"] + held["bars"]
+    assert not check["ok"] and not m["gate_passed"]
+
+
+def test_a_rounding_step_in_a_bound_is_reported_and_does_not_fail_the_gate(monkeypatch) -> None:
+    album, street, face_street = _world(1)
+    cfg = pm.PersonModelConfig(alpha=0.6)          # loose, so an accept bound exists
+    _shifted_impostors(monkeypatch, 1e-12)
+    m = _eval().evaluate(album, cfg, street, face_street)["scorer"]["self_check"]
+    assert m["ok"] and 5e-13 < m["bars"]["held_out_full_products"]["max_bound_difference"] < 5e-12
+
+
+def test_a_missing_score_is_off_and_the_row_can_still_be_stored(monkeypatch) -> None:
+    """jsonb refuses Infinity: the row that says what broke must not be the one that is lost."""
+    album, street, face_street = _world(1)
+    real = pm.Scorer.impostors
+    monkeypatch.setattr(pm.Scorer, "impostors", lambda self, *a: real(self, *a)[1 if self.neighbours else 0:])
+    m = _eval().evaluate(album, CFG, street, face_street)
+    assert m["scorer"]["self_check"]["bars"]["bars_off"] and not m["gate_passed"]
+    json.dumps(m, allow_nan=False)
+
+
 def test_the_scorer_says_when_it_scores_a_cluster_alone() -> None:
     album, street, face_street = _world(1)
     scorer = pm.Scorer(album, CFG, street, face_street)
@@ -285,8 +330,23 @@ def test_the_image_runs_one_thread_per_matrix_product() -> None:
     assert lines.index("ENV OPENBLAS_NUM_THREADS=1") < cmd
 
 
-def test_the_eval_caps_threads_before_numpy_loads() -> None:
-    """OpenBLAS reads the variable once, when numpy is imported."""
+def test_the_row_says_how_many_cores_the_run_used() -> None:
+    code = (f"import sys, time; sys.path.insert(0, {str(SERVICE / 'evals')!r})\n"
+            "import run_person_recognition_eval as ev, numpy as np\n"
+            "w, c = time.monotonic(), time.process_time()\n"
+            "x = np.ones((1500, 1500))\n"
+            "for _ in range(3): x @ x\n"
+            "import json; print(json.dumps(ev.run_cost(w, c)))\n")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         env={**os.environ, "OPENBLAS_NUM_THREADS": "64"})
+    cost = json.loads(out.stdout)
+    assert cost["openblas_num_threads"] == "1" and cost["process_threads"] == 1 and cost["cores_used"] <= 1.1
+
+
+@pytest.mark.parametrize("already_set", [None, "64"])
+def test_the_eval_caps_threads_before_numpy_loads(already_set) -> None:
+    """OpenBLAS reads the variable once, when numpy is imported. The nightly run gets the
+    host's environment, not the image's: a value exported there must not win."""
     code = ("import sys, os\n"
             "class Watch:\n"
             "    def find_spec(self, name, path=None, target=None):\n"
@@ -295,5 +355,7 @@ def test_the_eval_caps_threads_before_numpy_loads() -> None:
             f"sys.path.insert(0, {str(SERVICE / 'evals')!r})\n"
             "import run_person_recognition_eval\n")
     env = {k: v for k, v in os.environ.items() if not k.endswith("_NUM_THREADS")}
+    if already_set:
+        env.update({k: already_set for k in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS")})
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env)
     assert out.stdout.split() == ["threads", "1"], out.stdout + out.stderr

@@ -122,6 +122,7 @@ def live_sessions(run: Runner = _run, socket_dir: Path | None = None) -> dict[st
             "kind": kind,
             "name": a.get("name"),
             "status": a.get("status") or a.get("state"),
+            "waiting_for": a.get("waitingFor"),
             "pid": pid,
             "cwd": a.get("cwd"),
             "started_at": a.get("startedAt"),

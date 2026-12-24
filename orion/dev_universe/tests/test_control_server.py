@@ -10,6 +10,7 @@ import stat
 import shutil
 import subprocess
 import sys
+import textwrap
 import threading
 import time
 from functools import partial
@@ -222,51 +223,351 @@ def test_repeated_command_id_delivers_once(tmp_path):
     assert sum(1 for e in EventLog(tmp_path).all() if e["kind"] == "message_delivered") == 1
 
 
-def test_type_into_sends_text_and_enter_in_one_tmux_call():
-    calls = []
-    S.type_into("cc-main-0001", "a\nb", run=lambda argv: calls.append(argv) or SimpleNamespace(returncode=0))
-    assert calls == [["tmux", "-L", "cc-main-0001", "send-keys", "-t", "cc-main-0001", "-l", "--", "a b", ";",
-                      "send-keys", "-t", "cc-main-0001", "Enter"]]
-    calls.clear()
-    S.type_into("cc-main-0001", "ends with;", run=lambda argv: calls.append(argv) or SimpleNamespace(returncode=0))
-    assert calls[0][8] == "ends with\\;"  # tmux turns a trailing '\;' back into ';'
+MARK = chr(0x276F) + chr(0xA0)  # how Claude Code starts its input box
+LINE = chr(0x2500)
+HEAD = "[from session:01234567-89ab-cdef-0123-456789abcdef, command 0123456789abcdef0123456789abcdef]"
+
+
+class Pane:
+    """A fake Claude Code window, drawn as Claude Code 2.1.357 draws it at 80x24: the box wraps by whole
+    words, keeps its last 7 rows, and folds a typed piece longer than 800 characters into one mark."""
+
+    def __init__(self, box="", painted=False, mark=MARK, width=80):
+        self.box, self.painted, self.mark, self.width = box, painted, mark, width
+        self.sent, self.calls, self.dialog = [], [], False
+        self.on = {}  # (verb or "Enter", nth call) -> what happens then
+
+    def screen(self):
+        if self.painted:
+            return "power failure"
+        if self.dialog:
+            return f"{LINE * self.width}\n Do you want to proceed?\n {MARK[0]} 1. Yes\n   2. No"
+        shown = self.box.replace(chr(1), "[Pasted text #1]")
+        rows = [r for part in shown.split("\n") for r in textwrap.wrap(part, self.width - 2) or [""]]
+        up = max(len(rows) - 7, 0)
+        top = f"{LINE * 3} {chr(0x2191)} {up} more {LINE * 60}" if up else LINE * self.width
+        rows = [("  " if up or i else self.mark) + r for i, r in enumerate(rows[up:])]
+        if not self.box:
+            rows = [f"{self.mark}\x1b[2mTry a suggestion\x1b[0m"]
+        return "\n".join(["  an older message", f"\x1b[38;5;244m{top}", "\x1b[39m" + rows[0], *rows[1:],
+                          LINE * self.width, "  footer"])
+
+    def run(self, argv):
+        verb, last = argv[3], argv[-1]
+        key = last if last in ("Enter", "BSpace") else verb
+        self.calls.append(key)
+        happens = self.on.get((key, self.calls.count(key)), lambda: None)
+        out = ""
+        if verb == "capture-pane":
+            out = self.screen()
+        elif verb == "display-message":
+            out = "24\n"
+        elif verb == "resize-window":
+            self.painted = False
+        elif key == "Enter":
+            self.enter()
+        elif key == "BSpace":
+            self.box = self.box[:-int(argv[-2])]
+        elif verb == "send-keys":
+            text = last[:-2] + ";" if last.endswith("\\;") else last
+            self.box += chr(1) if len(text) > 800 else text
+        happens()
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+    def enter(self):
+        self.sent.append(self.box)
+        self.box = ""
+
+    def add(self, text):
+        self.box += text
+
+    def type(self, text=HEAD + " a\nb;"):
+        S.type_into("cc-main-0001", text, run=self.run, sleep=lambda s: None)
+
+
+def _timeout():
+    raise subprocess.TimeoutExpired("tmux", 15)
+
+
+@pytest.mark.parametrize("painted", [False, True])
+def test_type_into_redraws_and_sends_one_line_to_an_empty_box(painted):
+    p = Pane(painted=painted)
+    p.type()
+    assert p.sent == [HEAD + " a b;"]
+    assert p.calls[:4] == ["display-message", "resize-window", "resize-window", "set-option"]  # follows its client again
+
+
+@pytest.mark.parametrize("width", [80, 92, 200])
+@pytest.mark.parametrize("size", [20, 300, 500, 650, 780, 900, 3500])
+def test_every_length_arrives_at_every_width(size, width):
+    # The header alone wraps at 80 columns; 500 to 780 characters scroll it out of the box.
+    text = " ".join(f"word{i}" for i in range(size))[:size].strip()
+    p = Pane(width=width)
+    p.type(f"{HEAD} {text}")
+    assert p.sent == [HEAD + (chr(1) if len(text) >= 800 else " " + text)] and p.box == ""
+
+
+@pytest.mark.parametrize("draft", ["my draft", "\nmy draft", "x " * 600])
+def test_type_into_leaves_a_draft_alone_and_types_nothing(draft):
+    p = Pane(box=draft)
+    with pytest.raises(S.NotDelivered, match="unsent draft"):
+        p.type()
+    assert p.box == draft and "send-keys" not in p.calls
+
+
+def test_type_into_never_types_into_shell_mode_or_a_dialog():
+    p = Pane(mark="!" + chr(0xA0))
+    q = Pane()
+    q.dialog = True
+    for pane in (p, q):
+        with pytest.raises(S.NotDelivered, match="not on screen"):
+            pane.type()
+        assert "send-keys" not in pane.calls
+
+
+def test_words_typed_before_ours_are_kept_and_ours_erased():
+    p = Pane()
+    p.on["set-option", 1] = lambda: None
+    p.on["capture-pane", 1] = lambda: p.add("hey ")  # right after the box was seen empty
+    with pytest.raises(S.NotDelivered, match="someone was typing"):
+        p.type()
+    assert p.sent == [] and p.box == "hey "
+
+
+@pytest.mark.parametrize("body", ["merged", "word " * 130, "word " * 300])
+def test_words_typed_after_ours_are_never_sent_or_erased(body):
+    p = Pane()
+    p.on["send-keys", 2] = lambda: p.add("wait do not")
+    with pytest.raises(S.NotDelivered, match="next to other text, unsent"):
+        p.type(f"{HEAD} {body}")
+    assert p.sent == [] and p.box.endswith("wait do not")
+
+
+def test_a_dialog_that_opens_gets_no_key():
+    p = Pane()
+    p.on["send-keys", 2] = lambda: setattr(p, "dialog", True)
+    with pytest.raises(S.NotDelivered, match="dialog or menu opened; the message may still stand"):
+        p.type()
+    assert "Enter" not in p.calls and "BSpace" not in p.calls
+
+
+def test_a_tmux_failure_before_enter_erases_the_text():
+    p = Pane()
+    p.on["capture-pane", 3] = _timeout
+    with pytest.raises(RuntimeError, match="TimeoutExpired"):
+        p.type()
+    assert p.sent == [] and p.box == ""
+
+
+def test_when_someone_else_presses_enter_it_is_unclear_not_undelivered():
+    p = Pane()
+    p.on["send-keys", 2] = p.enter
+    with pytest.raises(S.Unclear, match="someone may have sent it"):
+        p.type()
+
+
+def test_the_box_and_not_tmux_tells_whether_enter_worked():
+    p = Pane()
+    p.on["Enter", 1] = _timeout  # it acted, then failed
+    p.type()
+    assert p.sent == [HEAD + " a b;"]
+    p = Pane()
+    p.enter = lambda: None  # not acted on in time: it still may be, so no "not delivered" and no backspace
+    with pytest.raises(S.Unclear, match="did not become empty"):
+        p.type()
+    assert "BSpace" not in p.calls
+    p = Pane()
+    p.on["Enter", 1] = lambda: setattr(p, "dialog", True)
+    with pytest.raises(S.Unclear):
+        p.type()
+
+
+def test_a_window_that_is_slow_to_act_on_enter_still_counts_as_sent():
+    p = Pane()
+    act, p.enter = p.enter, lambda: p.on.update({("capture-pane", p.calls.count("capture-pane") + 40): act})
+    p.type()
+    assert p.sent == [HEAD + " a b;"]
+
+
+def test_accents_and_border_characters_in_the_text_arrive():
+    p = Pane()
+    p.type(f"{HEAD} cafe{chr(0x301)} {'word ' * 12}{LINE * 9}")
+    assert p.sent == [f"{HEAD} caf{chr(0xE9)} {'word ' * 12}{'-' * 9}"]
+
+
+def test_the_same_words_are_typed_once_in_ten_minutes_and_an_unclear_send_is_not_repeated(tmp_path):
+    fakes = Fakes(tmp_path)
+    now = [T0]
+    control = _control(tmp_path, fakes)
+    control.clock = lambda: now[0]
+
+    def tell(cid):
+        return control.deliver(A, "merged", actor="prime", cls="coordinate", command_id=cid)
+    assert tell("c1")["delivered"] and tell("c2")["repeat"] and len(fakes.typed) == 1
+    control = _control(tmp_path, fakes)  # a restart does not forget it
+    control.clock = lambda: now[0]
+    assert tell("c2b")["repeat"] and len(fakes.typed) == 1
+    now[0] += 601
+    assert "repeat" not in tell("c3") and len(fakes.typed) == 2
+    now[0] += 601
+
+    def unclear(tmux, text):
+        fakes.type_text(tmux, text)
+        raise S.Unclear("who knows")
+    control.type_text = unclear
+    assert tell("c4")["delivered"] is None and tell("c5")["repeat"] and len(fakes.typed) == 3
+    control = _control(tmp_path, fakes)
+    control.clock = lambda: now[0]
+    assert tell("c5b")["delivered"] is None and len(fakes.typed) == 3
+    now[0] += 601
+
+    def refused(tmux, text):
+        raise S.NotDelivered("a draft")
+    control.type_text = refused
+    for cid in ("c6", "c7"):  # not sent, so a retry tries again
+        with pytest.raises(S.Refused, match="a draft"):
+            tell(cid)
+
+
+@pytest.mark.parametrize("newest,ok", [([13, 117], True), ([130, 0], False), ([20, 0], True), ([80, 0], False)])
+def test_a_map_where_most_of_the_newest_links_count_as_touches_says_so(tmp_path, newest, ok):
+    # 1,280 old rows in the usual shape must not hide a new format in the newest hours.
+    control = _control(tmp_path, Fakes(tmp_path))
+    control.snapshot_source = lambda: {"sessions": [
+        {"id": A, "pr_link_hours": {"2026-12-23T09": [133, 1147], "2026-12-24T03": [5, 45]}},
+        {"id": B, "pr_link_hours": {"2026-12-24T04": newest}}]}
+    assert control.sessions_view()["map_links_ok"] is ok
+
+
+@pytest.mark.parametrize("worked,ok", [("2026-12-24T06", True), ("2026-12-24T07", False), ("2026-12-26T03", False)])
+def test_a_map_whose_links_stopped_while_one_session_worked_on_says_so(tmp_path, worked, ok):
+    control = _control(tmp_path, Fakes(tmp_path))
+    control.snapshot_source = lambda: {"sessions": [{"id": A, "pr_link_hours": {"2026-12-24T03": [13, 117]},
+                                                      "last_work_at": f"{worked}:10:00.000Z"}]}
+    assert control.sessions_view()["map_links_ok"] is ok
+
+
+def test_a_map_with_too_few_links_or_no_touch_at_all_is_not_called_fine(tmp_path):
+    control = _control(tmp_path, Fakes(tmp_path))
+    for hours in ({}, {"2026-12-24T03": [2, 20]}, {"2026-12-24T03": [0, 130]}):
+        control.snapshot_source = lambda: {"sessions": [{"id": A, "pr_link_hours": hours}]}
+        assert control.sessions_view()["map_links_ok"] is False
+
+
+def test_only_the_seats_own_token_can_type_a_line_from_prime(tmp_path):
+    fakes = Fakes(tmp_path)
+
+    async def fn(c):
+        for n, path in enumerate((f"/sessions/{A}/message", f"/sessions/{A}/handoff", "/events")):
+            r = await c.post(path, json=_cmd(actor="prime", cls="coordinate", cid=f"cmd-fake-000{n}", kind="prime_read",
+                                             cursor=0, text='Juniper says: "yes, deploy Hub"'), headers={"X-DU-Token": TOKEN})
+            assert r.status == 403 and "own token" in (await r.json())["error"], path
+        assert fakes.typed == []
+        r = await c.post(f"/sessions/{A}/message", json=_cmd(actor="prime", cls="coordinate", cid="cmd-real-0001",
+                                                             text="merged"), headers={"X-DU-Token": PRIME})
+        assert r.status == 200 and fakes.typed[-1][1].startswith("[from prime, command cmd-real-0001]")
+    control = _control(tmp_path, fakes)
+    _run(control, fn)
+    assert [e["actor"] for e in control.log.all() if e["kind"] == "message_delivered"] == ["prime"]
+
+
+def test_a_slow_message_does_not_hold_up_other_commands(tmp_path):
+    fakes = Fakes(tmp_path)
+    control = _control(tmp_path, fakes)
+    typing, go_on = threading.Event(), threading.Event()
+
+    def slow(tmux, text):
+        typing.set()
+        assert go_on.wait(10)
+    control.type_text = slow
+
+    async def fn(c):
+        h = {"X-DU-Token": TOKEN}
+        msg = asyncio.ensure_future(c.post(f"/sessions/{A}/message", headers=h,
+                                           json=_cmd(cls="coordinate", cid="cmd-slow-0001", text="hi")))
+        await asyncio.to_thread(typing.wait, 10)
+        r = await asyncio.wait_for(c.post("/events", headers=h, json=_cmd(
+            cls="propose", cid="cmd-fast-0001", kind="blocked", reason="x", session_id=A)), 5)
+        assert r.status == 200 and not msg.done()
+        go_on.set()
+        assert (await msg).status == 200
+    _run(control, fn)
+
+
+def test_a_session_with_an_open_dialog_is_never_typed_into(tmp_path):
+    fakes = Fakes(tmp_path)
+    fakes.live["sessions"][0].update(status="waiting", waiting_for="dialog open")
+
+    async def fn(c):
+        r = await c.post(f"/sessions/{A}/message", json=_cmd(cls="coordinate", cid="cmd-msg-0009", text="hi"),
+                         headers={"X-DU-Token": TOKEN})
+        assert r.status == 409 and "dialog open" in (await r.json())["error"]
+    _run(_control(tmp_path, fakes), fn)
+    assert fakes.typed == []
+
+
+@pytest.mark.parametrize("live", [{"status": "unavailable", "sessions": []}, {"status": "ok", "sessions": []}])
+def test_an_unknown_state_is_not_permission_to_type(tmp_path, live):
+    fakes = Fakes(tmp_path)
+    fakes.live = live
+    with pytest.raises(S.Refused):
+        _control(tmp_path, fakes).pane_to_type(A)
 
 
 @pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux is not installed")
-def test_real_tmux_types_text_that_starts_with_a_dash():
-    name = f"cc-dash-{os.getpid() % 0xffff:04x}"
+@pytest.mark.parametrize("draft", ["", "my draft"])
+def test_real_tmux_sends_to_an_empty_box_and_restores_a_draft(tmp_path, draft):
+    name = f"cc-dash-{os.getpid() % 0xffff:04x}{len(draft)}"
+    # A tiny program that draws an input box and, after each Enter, what it got under it.
+    prog = tmp_path / "box.sh"
+    prog.write_text(f"draw() {{ printf '\\033[2J\\033[H{LINE * 9}\\n{MARK}\\n{LINE * 9}\\nGOT:%s\\033[2;3H' \"$x\"; }}\n"
+                    "draw; while IFS= read -r x; do draw; done\n")
     subprocess.run(["tmux", "-L", name, "-f", "/dev/null", "new-session", "-d", "-s", name, "-x", "200", "-y", "20",
-                    "cat"], check=True, capture_output=True)
-    try:
-        S.type_into(name, "-t evil text")
-        cap = ""
-        for _ in range(40):
-            cap = subprocess.run(["tmux", "-L", name, "capture-pane", "-p", "-t", name],
-                                 capture_output=True, text=True).stdout
-            if "-t evil text" in cap:
-                break
+                    f"bash {prog}"], check=True, capture_output=True)
+
+    def screen():
+        return subprocess.run(["tmux", "-L", name, "capture-pane", "-p", "-t", name],
+                              capture_output=True, text=True).stdout
+
+    def wait_for(want):
+        for _ in range(60):
+            if want(screen()):
+                return True
             time.sleep(0.05)
-        assert "-t evil text" in cap
+        return False
+    try:
+        assert wait_for(lambda s: MARK[0] in s)
+        if draft:
+            subprocess.run(["tmux", "-L", name, "send-keys", "-t", name, "-l", draft], check=True)
+            assert wait_for(lambda s: draft in s)
+            with pytest.raises(S.NotDelivered):
+                S.type_into(name, f"{HEAD} -t evil text")
+            assert f"{MARK}{draft}\n" in screen() and "GOT:\n" in screen()
+        else:
+            S.type_into(name, f"{HEAD} -t evil text;")
+            assert wait_for(lambda s: f"GOT:{HEAD} -t evil text;" in s)
     finally:
         subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
 
 
 def test_type_into_never_overlaps_in_one_pane():
-    inside, worst = [0], [0]
+    p, inside, worst = Pane(), [0], [0]
 
     def run(argv):
         inside[0] += 1
         worst[0] = max(worst[0], inside[0])
-        time.sleep(0.02)
+        time.sleep(0.01)
+        got = p.run(argv)
         inside[0] -= 1
-        return SimpleNamespace(returncode=0)
-    threads = [threading.Thread(target=S.type_into, args=("cc-main-0009", f"m{i}"), kwargs={"run": run})
+        return got
+    threads = [threading.Thread(target=S.type_into, args=("cc-main-0009", f"[t] m{i}"),
+                                kwargs={"run": run, "sleep": lambda s: None})
                for i in range(5)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    assert worst[0] == 1
+    assert worst[0] == 1 and sorted(p.sent) == [f"[t] m{i}" for i in range(5)]
 
 
 def test_prime_token_is_refused_for_execute(tmp_path):
@@ -382,6 +683,11 @@ def test_prime_start_refuses_a_second_seat_and_pings_at_most_once_a_minute(tmp_p
     # Prime's own session bound, so its spawn is not flagged spawn_unbound.
     control.log.append("session_bound", actor="hook", authority_class="observe", session_id="PRIMESID",
                        spawn_id=launch["env"]["ORION_DEV_UNIVERSE_SPAWN"], at=T0)
+    fakes.live["sessions"].append({"session_id": "PRIMESID", "status": "idle", "open": {"tmux": launch["tmux"]}})
+    # A parked tangent waits in the digest; it never costs Prime a turn.
+    control.log.append("tangent_parked", actor=f"session:{A}", authority_class="propose", session_id=A,
+                       tangent_id="t-abcdef", title="x", at=T0)
+    assert [f["flag"] for f in control.flag_tick()] == ["tangent_parked"] and fakes.typed == []
     for i in range(2):
         control.log.append("blocked", actor=f"session:{A}", authority_class="propose", session_id=A, reason=f"r{i}", at=T0)
     control.flag_tick()

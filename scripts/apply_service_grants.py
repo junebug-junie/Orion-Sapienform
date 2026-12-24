@@ -352,7 +352,7 @@ def readonly_report(repo: Path = REPO_ROOT, connect_fn=None) -> list[str]:
         conn.close()
     if not waiting:
         return []
-    lines = ["Orion's own read access: merged, not live yet. A merge does not approve these; each needs Juniper's yes."]
+    lines = ["Orion's own read access: merged, not live yet. The pull does not apply these. A coding session may, after the checks in .agents/wiki/access.md."]
     for rel, missing in sorted(waiting.items()):
         shown = ", ".join(missing[:3]) + (f" and {len(missing) - 3} more" if len(missing) > 3 else "")
         lines += [f"  {shown}", f"    python3 scripts/apply_orion_readonly_grant.py {rel}"]

@@ -662,7 +662,7 @@ def test_orion_readonly_is_reported_and_never_granted(hub):
     assert not _q(hub.pg, "SELECT 1 FROM information_schema.column_privileges WHERE grantee = 'orion_readonly' AND table_name LIKE 'pp_probe%'")
     report = "\n".join(grants.readonly_report(hub.repo, _connect(hub.pg)))
     assert "public.pp_probe_keep.id" in report and f"apply_orion_readonly_grant.py {grant}" in report
-    assert "needs Juniper's yes" in report
+    assert "The pull does not apply these" in report and ".agents/wiki/access.md" in report
     _q(hub.pg, "GRANT SELECT (id) ON pp_probe_keep TO orion_readonly")
     assert grants.readonly_report(hub.repo, _connect(hub.pg)) == []
 

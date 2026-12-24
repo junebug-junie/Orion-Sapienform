@@ -9,7 +9,7 @@ Who can reach what, and through which door. This repo is public: no passwords, t
 | Look at containers and logs | yes, through the Docker door | yes | not through `docker` | yes |
 | Start, stop, build or restart a live service | no | only after her yes to that one | no | yes |
 | Read the live database | as `orion_readonly` | yes | `scripts/orion_sql_read.py` | yes |
-| Write the live database by hand | no | only after her yes | no | yes |
+| Write the live database by hand | no | only after her yes. She gave a standing one for [Orion's read grants](#grants-to-orion_readonly) | no | yes |
 | Open a pull request | yes | as a draft | as a draft | yes |
 | Merge a pull request | no | **no** | **no** | yes |
 | Run `sudo` | no | no, print it for her | no | yes |
@@ -38,15 +38,28 @@ Last checked live: 2026-12-16 UTC (the circe, carbon-x1 and pan-1 logins and pat
 - **"Permission denied"** means Orion cannot see that table. Report it as "cannot check" and name the grant that would open it. Do not switch to a wider role to get around it.
 - **New stored data** goes over the bus to `orion-sql-writer`. A service that writes to Postgres directly needs a stated reason.
 
-- **A service's own login** gets its missing rights from the pull, from the merged registry (`scripts/apply_service_grants.py`). Juniper's merge is the yes. Everything below is about Orion's own read login, where a merge is not a yes.
+- **A service's own login** gets its missing rights from the pull, from the merged registry (`scripts/apply_service_grants.py`). Juniper's merge is the yes. Everything below is about Orion's own read login. The pull never grants to it: a coding session applies the merged file.
 
-### Before any grant to `orion_readonly`
+### Grants to `orion_readonly`
+
+Juniper gave a standing yes on 2026-12-23: a coding session applies merged read grants for Orion without asking her each time. A header in the file that says "WAITS FOR JUNIPER'S YES" is covered by it. The checks still come first.
 
 1. Search `scripts/sql` for the table and read the "NOT granted" notes.
 2. Check `BLIND_FORBIDDEN_COLUMNS` in `orion/dream/introspect_sql.py`, and `orion/sky_trail/blind.py`.
 3. Grant named columns, not the whole table.
-4. Get Juniper's yes. A ticket's table list is not a review.
+4. Wait until the file is merged. Then apply it: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/<file>.sql`. A ticket's table list is not a review.
 5. Afterward run `python3 scripts/check_orion_readonly_blind_live.py`.
+6. Tell Juniper what Orion can read now.
+
+`.venv/bin/python scripts/apply_service_grants.py --readonly-report`, in the primary checkout, lists the merged files that are not live. It looks back 60 days.
+
+**Stop and ask her first** when the file:
+
+- touches a blind experiment: its arms, or anything on the blind lists in step 2;
+- opens something a "NOT granted" note keeps closed;
+- does more than let `orion_readonly` read, such as a write right, or a grant to another login.
+
+The standing yes covers nothing else: no other database write, migration, merge or deploy. An unattended session does not use it.
 
 A whole-table grant on 2026-12-09 showed Orion the hidden arms of the dream experiment (issue #4914). That cannot be undone.
 

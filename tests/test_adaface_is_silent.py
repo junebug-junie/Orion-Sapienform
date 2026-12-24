@@ -18,6 +18,8 @@ CARRIERS = {HOST + f"{n}.py" for n in ("adaface_shadow", "artifacts", "crop_embe
     "scripts/sql/2026-12-23_grant_orion_readonly_face_supply.sql",
 }
 READERS = {"services/orion-sql-writer/app/vision_belief.py"}
+# Asks only whether a picture has a vector, to count the visits that are owed an answer. It never reads one.
+WATCH = {"orion/substrate_ladder_liveness.py"}
 BACKFILL = {"services/orion-sql-writer/scripts/backfill_adaface_labelled.py"}
 # Offline: the scoring scripts and the tests.
 OFFLINE = ("/tests/", "/evals/")
@@ -32,4 +34,4 @@ def test_only_the_path_that_carries_the_vector_names_it() -> None:
             rel = p.relative_to(REPO).as_posix()
             if not any(part in rel for part in OFFLINE) and p.is_file() and "adaface" in p.read_text(errors="ignore").lower():
                 named.add(rel)
-    assert named == CARRIERS | READERS | BACKFILL
+    assert named == CARRIERS | READERS | BACKFILL | WATCH

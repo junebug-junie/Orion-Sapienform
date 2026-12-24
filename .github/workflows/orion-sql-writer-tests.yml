@@ -41,6 +41,7 @@ on:
       - "services/orion-vision-host/app/**"   # test_vision_adaface_shadow.py follows a vector from the host to the row
       - "services/orion-vision-window/app/**"
       - "scripts/sql/2026-12-23_grant_orion_readonly_face_supply.sql"
+      - "scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql"
       - "config/vision_zones.yaml"
       - "config/vision_topology.yaml"
       - "services/orion-sql-db/**"
@@ -91,6 +92,7 @@ on:
       - "services/orion-vision-host/app/**"   # test_vision_adaface_shadow.py follows a vector from the host to the row
       - "services/orion-vision-window/app/**"
       - "scripts/sql/2026-12-23_grant_orion_readonly_face_supply.sql"
+      - "scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql"
       - "config/vision_zones.yaml"
       - "config/vision_topology.yaml"
       - "services/orion-sql-db/**"

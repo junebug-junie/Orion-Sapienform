@@ -290,3 +290,64 @@ def test_the_weekly_count_reads_the_plain_look_and_knows_the_others_were_looked_
     assert got == {"c1-0": True, "c1-1": False, "c1-2": False}
     (row,) = conn.execute(ex.COVERAGE, {**args, "tz": "America/Denver"}).fetchall()
     assert tuple(row)[2:] == (3, 3, 1, 3, 0, 0)
+
+
+@needs_pg
+def test_the_ladder_watch_sees_a_visit_nobody_wrote_down(conn):
+    """orion/substrate_ladder_liveness.py asks for the ids and rows these writers make: a change here must turn that red, not blind."""
+    from sqlalchemy import text
+
+    from app.vision_office_sessions import build_spans
+    from orion.substrate_ladder_liveness import VISIT_WRITER_SQL
+
+    def watch():
+        return {name: tuple(conn.execute(text(sql)).one())[:2] for name, sql in VISIT_WRITER_SQL}
+
+    conn.execute(text("TRUNCATE vision_presence_transition"))
+    now = datetime.now(timezone.utc)
+    assert watch() == {"rooms": (0, 0), "beliefs": (0, 0)}
+    came = {"transition_id": "t1", "presence_id": "cam0", "from_state": "absent", "to_state": "present", "occurred_at": now - timedelta(hours=3)}
+    put = text("INSERT INTO vision_presence_transition (transition_id, presence_id, from_state, to_state, occurred_at) "
+               "VALUES (:transition_id, :presence_id, :from_state, :to_state, :occurred_at)")
+    conn.execute(put, came)
+    conn.execute(put, {**came, "transition_id": "t2", "occurred_at": now - timedelta(minutes=5)})   # too fresh to judge
+    crop(conn, look(1, 1, crop="room", at=now - timedelta(hours=3)), stream="cam0")
+    story(conn, "s1", [crop(conn, look(1, 2, crop="pass", at=now - timedelta(hours=2)))], start=now - timedelta(hours=2))
+    story(conn, "s2", [], start=now - timedelta(hours=2))                                            # no face: nothing is owed
+    assert watch() == {"rooms": (1, 1), "beliefs": (1, 1)}
+
+    (span,) = build_spans([came], now=now)
+    conn.execute(text("INSERT INTO vision_office_session (session_id, stream_id, status, started_at, last_seen_at) VALUES (:i, 'cam0', 'open', :t, :t)"),
+                 {"i": span.session_id, "t": came["occurred_at"]})
+    assert watch() == {"rooms": (1, 0), "beliefs": (2, 2)}
+    vb.run_beliefs(conn, now, TZ)
+    assert watch() == {"rooms": (1, 0), "beliefs": (2, 0)}, "one face is under the room's four: an 'unclear' row is still an answer"
+
+
+@needs_pg
+def test_orion_reads_the_beliefs_and_not_what_would_spoil_a_sitting(conn):
+    from sqlalchemy import text
+    from sqlalchemy.exc import ProgrammingError
+
+    if not conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = 'orion_readonly'")).scalar():
+        conn.execute(text("CREATE ROLE orion_readonly"))
+    tables = ("vision_visit_belief", "vision_belief_check", "vision_name_correction")
+    conn.execute(text(f"REVOKE ALL ON {', '.join(tables)} FROM orion_readonly"))
+    sql = (SERVICE.parents[1] / "scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql").read_text()
+    for stmt in sql[sql.index("GRANT"):sql.index("COMMIT;")].split(";"):
+        if stmt.strip():
+            conn.execute(text(stmt))
+    closed = {t: {r[0] for r in conn.execute(text(
+        "SELECT attname FROM pg_attribute WHERE attrelid = CAST(:t AS regclass) AND attnum > 0 AND NOT attisdropped "
+        "AND NOT has_column_privilege('orion_readonly', attrelid, attnum, 'SELECT')"), {"t": t})} for t in tables}
+    assert closed == {
+        "vision_visit_belief": {"crop_ids"},
+        "vision_belief_check": {"source", "clue", "belief_id", "individual_id", "model_version", "was_told", "crop_ids", "picked_at", "true_label"},
+        "vision_name_correction": set(),
+    }
+    conn.execute(text("SET LOCAL ROLE orion_readonly"))
+    conn.execute(text("SELECT stream_id, answer_kind, person_label, shadow FROM vision_visit_belief"))
+    with pytest.raises(ProgrammingError):
+        with conn.begin_nested():
+            conn.execute(text("SELECT true_label FROM vision_belief_check"))
+    conn.execute(text("RESET ROLE"))

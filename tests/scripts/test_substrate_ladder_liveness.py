@@ -335,6 +335,9 @@ class _ActsCursor(_AbsenceCursor):
         if self.fail and "grammar_acts" in sql:
             raise RuntimeError("permission denied for table grammar_acts")
 
+    def fetchone(self):
+        return (0, 0, None)
+
 
 def test_cli_organ_acts_reads_the_repos_list_and_a_failed_read_is_cannot_check(tmp_path):
     cli = _load_cli()
@@ -1090,3 +1093,32 @@ def test_camera_input_rung_fires_within_one_cron_tick_of_the_2026_10_18_outage()
     assert not ll.evaluate_rung(rung, _CAM0_FIRST_AFTER_GAP, _CAM0_FIRST_AFTER_GAP + timedelta(seconds=5)).red
     # The 3-day lookback returning no row at all is red, never "fine".
     assert ll.evaluate_rung(rung, None, _CAM0_FIRST_AFTER_GAP).red
+
+
+# -------------------------------------------------------------- camera visits
+
+
+def test_a_visit_with_no_row_behind_it_is_a_warning_and_no_visits_prove_nothing():
+    lost = ll.VisitWriterResult("rooms", 9, 2, _SEEN)
+    rep = ll.LadderReport(visit_writers=[lost, ll.VisitWriterResult("beliefs", 0, 0)])
+    assert rep.red and rep.red_keys() == ["visit_writer:rooms"] and rep.green_keys() == []
+    assert rep.severity() == "warning" and "2 of 9 arrivals have no session" in rep.alert_message()
+    assert rep.to_dict()["visit_writers"][0]["newest_missing"] == _SEEN.isoformat()
+    ok = ll.LadderReport(visit_writers=[ll.VisitWriterResult("rooms", 9, 0)])
+    assert not ok.red and ok.green_keys() == ["visit_writer:rooms"]
+
+
+def test_cli_one_failed_visit_read_is_cannot_check_and_hides_nothing():
+    cli = _load_cli()
+
+    class Cur(_AbsenceCursor):
+        def execute(self, sql, params=None):
+            if "vision_visit_belief" in sql:
+                raise RuntimeError('relation "vision_visit_belief" does not exist')
+
+        def fetchone(self):
+            return (3, 0, None)
+
+    results, errors = cli.read_visit_writers(SimpleNamespace(cursor=lambda: Cur()))
+    assert [r.key for r in results] == ["visit_writer:rooms"] and results[0].green
+    assert len(errors) == 1 and errors[0].startswith("visit_writer:beliefs: RuntimeError")

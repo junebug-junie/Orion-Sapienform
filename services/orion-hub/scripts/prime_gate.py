@@ -68,7 +68,10 @@ CLOSE_SQL = f"""
 UPDATE prime_gate_event SET state = $2, reason = $3, ask = $4, door_fact = $5, ended_at = $6
  WHERE gate_id = $1 AND {_OPEN} RETURNING *
 """
-DELIVERY_SQL = f"UPDATE prime_gate_event SET delivery = $2, delivery_detail = $3 WHERE run_id = $1 AND {_OPEN}"
+# A block the chore's own email told stays told, whatever the rest of that delivery answers.
+DELIVERY_SQL = f"""
+UPDATE prime_gate_event SET delivery = $2, delivery_detail = $3 WHERE run_id = $1 AND {_OPEN} AND delivery IS DISTINCT FROM '{gate.BLOCK_TOLD}'
+"""
 EMAIL_SQL = """
 INSERT INTO prime_gate_email (gate_id, step, status, created_at, detail) VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (gate_id, step) DO NOTHING
@@ -87,6 +90,14 @@ STOP_SQL = f"UPDATE prime_gate_event SET stop_asked_at = coalesce(stop_asked_at,
 STOP_AGAIN_SQL = "SELECT run_id FROM prime_gate_event WHERE stop_asked_at > $1 AND state = 'stopped' AND run_id IS NOT NULL"
 STOP_ASKED_SQL = "SELECT stop_asked_at IS NOT NULL AS stopped FROM prime_gate_event WHERE gate_id = $1"
 
+# One email in order: an earlier step that is still unsent is not sent after a later one. Every email carries Orion's words and when
+# the act was accepted, so the later one says it all.
+FOLD_SQL = """
+UPDATE prime_gate_email m SET status = 'already_told', detail = 'the email about the next step carries this'
+ WHERE m.status = 'pending' AND m.step IN ('waiting', 'starting') AND EXISTS (
+   SELECT 1 FROM prime_gate_email n WHERE n.gate_id = m.gate_id AND n.status IN ('pending', 'sending', 'sent', 'unknown')
+      AND (n.step IN ('needs_juniper', 'did_not_work') OR (n.step = 'starting' AND m.step = 'waiting')))
+"""
 EXPIRE_SQL = """
 UPDATE prime_gate_email SET status = 'expired', detail = 'not sent in 24 hours: ' || coalesce(detail, 'no answer')
  WHERE status = 'pending' AND created_at <= $1 RETURNING gate_id, step
@@ -261,11 +272,11 @@ class PrimeGate:
         if accepted:
             state, reason, step = "starting", "orion-durable-runs accepted the run", "starting"
         elif result.status == "refused":
-            state, reason, step = "refused", result.detail or "refused", None
+            state, reason, step = "refused", gate.clean(result.detail) or "refused", None
         elif waiting is not None:
-            state, reason, step = "waiting", waiting, "waiting"
+            state, reason, step = "waiting", gate.clean(waiting), "waiting"
         else:
-            state, reason, step = "starting", f"not accepted yet: {result.detail or 'no answer'}", "starting"
+            state, reason, step = "starting", f"not accepted yet: {gate.clean(result.detail) or 'no answer'}", "starting"
         deadline, source = result.horizon_at or order.horizon_at, result.source or adapter_for(order.event_ref).SOURCE
         cancel = False
         async with self._pool().acquire() as conn, conn.transaction():
@@ -382,20 +393,26 @@ class PrimeGate:
         self._later("check", self.check_run(str(state.run_id), detail=getattr(state, "detail", None)))
 
     async def delivered(self, req: IntentionDeliverV1, result: IntentionDeliverResultV1) -> None:
-        """The deliver route answered. Stored before Prime hears it, because Prime then closes the act and never asks again. Never
+        """The deliver route answered. Stored before Prime hears it, because Prime can close the act on it and never ask again. Never
         raises, and costs the answer at most DB_WAIT_SEC."""
-        if not self.enabled or result.status in ("not_ready", "unavailable"):
-            return
-        answer = (result.status, gate.clean(result.detail))
+        if self.enabled and result.status not in ("not_ready", "unavailable"):
+            await self._delivery(req.run_id, (result.status, gate.clean(result.detail)))
+
+    async def block_told(self, run_id: str) -> None:
+        """The chore's own email about its block was accepted. Said before the rest of that delivery, which can keep failing."""
+        if self.enabled:
+            await self._delivery(run_id, (gate.BLOCK_TOLD, ""))
+
+    async def _delivery(self, run_id: str, answer: tuple[str, str]) -> None:
 
         async def store() -> None:
             async with self._pool().acquire() as conn:
-                await conn.execute(DELIVERY_SQL, req.run_id, *answer)
+                await conn.execute(DELIVERY_SQL, run_id, *answer)
         try:
             await self._bounded(store())
         except Exception as exc:  # noqa: BLE001
-            logger.warning("prime_gate_delivery_unrecorded run=%s err=%s: %s", req.run_id, type(exc).__name__, exc)
-        self._later("check", self.check_run(req.run_id, delivered=answer))
+            logger.warning("prime_gate_delivery_unrecorded run=%s err=%s: %s", run_id, type(exc).__name__, exc)
+        self._later("check", self.check_run(run_id, delivered=answer))
 
     async def check_run(self, run_id: str, *, delivered: Optional[tuple[str, str]] = None, detail: Optional[Mapping[str, Any]] = None) -> None:
         async with self._pool().acquire() as conn:
@@ -408,6 +425,8 @@ class PrimeGate:
             return self.run_now.kick(row["gate_id"])
         run = await self._durable.get_run(row["run_id"]) if row["run_id"] else None  # raises when it cannot be read: asked again later
         now = self._clock()
+        if row["delivery"] == gate.BLOCK_TOLD:
+            delivered = None  # the row knows better than a later answer
         delivered = delivered or ((row["delivery"], row["delivery_detail"] or "") if row["delivery"] else None)
         if row["kind"] == CURIOSITY_NOW:
             end, run = await self.run_now.end_of(row, run, now, detail=detail)
@@ -442,7 +461,8 @@ class PrimeGate:
         if row is None or not row["n"]:
             return None
         what = list(row["what"] or [])
-        return f"The Docker door refused {row['n']} call(s) in that run: {'; '.join(what[:3])}{'; and others' if len(what) > 3 else ''}."
+        return (f"The Docker door's record shows {row['n']} refused call(s) in that run: {'; '.join(what[:3])}"
+                f"{'; and others' if len(what) > 3 else ''}. The record can miss some, and they may have nothing to do with what is needed.")
 
     # --- "stop this" ----------------------------------------------------------------------------------------------------
 
@@ -482,7 +502,7 @@ class PrimeGate:
     async def sweep(self) -> None:
         async with self._pool().acquire() as conn:
             rows = await conn.fetch(OPEN_SQL)
-            again = await conn.fetch(STOP_AGAIN_SQL, self._clock() - gate.HOUR)
+            again = await conn.fetch(STOP_AGAIN_SQL, self._clock() - gate.TRY_FOR)
         for row in rows:
             await self._quietly("check", self._cancel(dict(row)) if row["stop_asked_at"] is not None else self._check(row))
         for row in again:
@@ -530,11 +550,13 @@ class PrimeGate:
                 if not self.email_enabled:
                     await conn.execute(SWITCHED_OFF_SQL)
                     return 0
+                await conn.execute(FOLD_SQL)
                 for row in await conn.fetch(EXPIRE_SQL, now - gate.TRY_FOR):
                     logger.error("prime_gate_email_expired gate=%s step=%s", row["gate_id"], row["step"])
                 rows = await conn.fetch(DUE_SQL, now)
             held = [r for r in rows if r["combined"]]
-            batches = [[r] for r in rows if not r["combined"]] + ([held] if held else [])
+            # What was held goes first. Behind the new ones it would lose each freed place to them, until it is too old to send.
+            batches = ([held] if held else []) + [[r] for r in rows if not r["combined"]]
             sent = 0
             for batch in batches:
                 async with self._pool().acquire() as conn:

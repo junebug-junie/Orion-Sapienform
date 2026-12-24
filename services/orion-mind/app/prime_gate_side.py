@@ -95,6 +95,8 @@ class GateSide:
         if done:
             self.told = self.told.model_copy(update={"pending": [p for p in self.told.pending if (p.gate_id, p.what) not in done]})
             await self._save_told()
+        if held:  # the next pass starts with the others, so a few that Hub never takes cannot keep the rest waiting
+            self.told = self.told.model_copy(update={"pending": sorted(self.told.pending, key=lambda p: p.gate_id in held)})
 
     @staticmethod
     def _check_stored(gate_id: str, words: Optional[PrimeGateWordsV1], stored: int) -> None:

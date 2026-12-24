@@ -15,7 +15,7 @@ from orion.prime import intention as it
 from orion.prime.state import PrimeConcernV1, PrimeStateV1
 from orion.prime.thought import FrameInputs, apply_answer, build_frame, parse_answer, system_prompt
 from orion.schemas.intention import INTENTION_CARRY_STEP_KEY, IntentionOrderResultV1, IntentionOrderV1
-from orion.schemas.prime_gate import PrimeGateAnswerV1, PrimeGateRequestV1, PrimeGateTodayV1
+from orion.schemas.prime_gate import PrimeGateAnswerV1, PrimeGateRequestV1, PrimeGateTodayV1, PrimeGateWordsV1, storable
 from orion.schemas.registry import resolve
 from orion.sql_migration_drift import auto_apply_refusals
 
@@ -88,7 +88,7 @@ def run(status="completed", text="done", **kw):
     ("own_choice", run("failed", error="boom"), None, "did_not_work"), ("own_choice", run("abandoned"), None, "did_not_work"),
     ("own_choice", run("cancelled"), None, "stopped"), ("own_choice", run(text="  "), None, "did_not_work"),
     ("own_choice", run(text="x\nNEEDS_JUNIPER: a merge"), None, "needs_juniper"),
-    ("own_choice", run(), None, None), ("own_choice", run(), ("already_delivered", ""), "done"), ("turn_promise", run(), ("published", ""), "done"),
+    ("own_choice", run(), None, None), ("own_choice", run(), ("already_delivered", ""), "done"), ("turn_promise", run(), ("published", ""), None),
     ("own_choice", run(), ("failed", "empty"), "did_not_work"), ("own_choice", run(), ("refused", "x"), "did_not_work"),
     ("chore", run(text="x\nBLOCKED: a secret"), None, None), ("chore", run(text="x\nBLOCKED: a secret"), ("already_delivered", ""), "did_not_work"), ("chore", run(text="just words"), None, "did_not_work"),
     ("chore", run(text="https://github.com/a/b/pull/7"), ("already_delivered", "pull request x"), "done"),
@@ -117,6 +117,29 @@ def test_a_run_with_no_recorded_end_past_its_deadline_is_lost_and_never_forgotte
     late = T0 + after
     assert gate.end_of_run("own_choice", the_run, now=late - timedelta(seconds=1), deadline_at=T0) is None
     assert gate.end_of_run("own_choice", the_run, now=late, deadline_at=T0).state == state
+
+
+def test_a_reply_that_was_only_sent_stays_open_and_is_told_when_nobody_confirmed_it():
+    """``published`` is no proof (IntentionDeliverResultV1): Prime asks again, and closes the act as not carried at its deadline."""
+    end = {after: gate.end_of_run("turn_promise", run(), now=T0 + gate.LOST_AFTER - timedelta(seconds=after), deadline_at=T0, delivered=("published", ""))
+           for after in (1, 0)}
+    assert end[1] is None and end[0].state == "did_not_work" and "never confirmed" in end[0].reason
+
+
+HALF, OTHER_HALF, MARK, WHOLE = chr(0xD83D), chr(0xDE00), chr(0xFFFD), chr(0x1F600)
+
+
+@pytest.mark.parametrize("text,kept", [(f"x {HALF}", f"x {MARK}"), (f"{HALF}A b", f"{MARK}A b"), (f"a {OTHER_HALF} b", f"a {MARK} b"),
+                                       (HALF + OTHER_HALF, WHOLE), (f"a{chr(0)}b", "ab"), (f"{chr(0xFEFF)}a {WHOLE}\r\n\td", f"{chr(0xFEFF)}a {WHOLE}\r\n\td")])
+def test_half_an_emoji_becomes_a_mark_and_nothing_else_changes(text, kept):
+    assert storable(text) == kept and PrimeGateWordsV1(text=text).text == kept and storable(text).encode()
+
+
+def test_half_an_emoji_anywhere_in_an_answer_can_still_be_saved():
+    answer, err = parse_answer({"reading": f"fine {HALF}", "to_juniper": {"subject": f"s {HALF}", "text": f"x {HALF}"},
+                                "concerns": [{"text": f"the fan {HALF}", "why": f"it matters {HALF}"}]})
+    assert err is None and answer.to_juniper.text == f"x {MARK}" and answer.to_juniper.subject == f"s {MARK}"
+    assert MARK in answer.model_dump_json()
 
 
 def test_the_error_of_a_letter_fix_is_not_passed_on():

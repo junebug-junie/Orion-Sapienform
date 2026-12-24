@@ -218,6 +218,29 @@ def test_one_that_hub_can_not_read_does_not_hold_back_the_rest():
     assert len(rt.hub.asked) == 7 and [p.gate_id for p in rt.told.pending] == ["tell_000000"]
 
 
+def test_three_that_hub_never_stores_do_not_hold_back_the_rest():
+    rt = world(answer=SAY)
+    _three(rt)
+    bad = {"tell_000000", "tell_000001", "tell_000002"}
+    plain = type(rt.hub).__call__
+
+    class Picky(type(rt.hub)):
+        def __call__(self, url, body):
+            self.gate = "unavailable" if body["gate_id"] in bad else "stored"
+            return plain(self, url, body)
+    rt.hub.__class__ = Picky
+    upkeep(rt, 1)
+    assert rt.hub.asked == []
+    upkeep(rt, 10)
+    assert len(rt.hub.asked) == 5 and {p.gate_id for p in rt.told.pending} == bad
+
+
+def test_half_an_emoji_in_orions_words_reaches_hub():
+    rt = world(answer={**SAY, "reading": "clear " + chr(0xD83D), "to_juniper": {"text": "look " + chr(0xD83D)}})
+    tick(rt)
+    assert rt.hub.asked[0].to_juniper.text == "look " + chr(0xFFFD) and rt.told.pending == []
+
+
 def test_a_hub_with_no_database_costs_prime_a_few_calls_a_minute():
     rt = world(answer=SAY)
     _three(rt)

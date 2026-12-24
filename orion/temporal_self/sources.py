@@ -1086,7 +1086,8 @@ def letter_chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     body = _json(row.get("payload_json"))
     body = body if isinstance(body, dict) else {}
     verdict, day = body.get("verdict"), lc.letter_day(lc.event_ref(str(body.get("day") or "")))
-    if verdict not in lc.VERDICTS or day is None or event_id != lc.event_id(day, verdict):
+    attempt = body.get("attempt") if type(body.get("attempt")) is int else None
+    if verdict not in lc.VERDICTS + lc.VERIFY_VERDICTS or day is None or event_id != lc.event_id(day, verdict, attempt):
         _log.warning("letter_chore_row_dropped event_id=%s verdict=%s", event_id[:80], str(verdict)[:40])
         return None
     return _event(

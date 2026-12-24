@@ -125,7 +125,7 @@ class FocusTable:
             for r in self.rows:
                 if (r["focus_id"] == focus_id and r["status"] == cf.PENDING and r["expires_at"] > self.now
                         and r["origin"] == cf.ORIGIN_SELF
-                        and str(r["chat_correlation_id"] or "").startswith(cf.PRIME_CORRELATION_PREFIX)):
+                        and str(r["chat_correlation_id"] or "").startswith((cf.PRIME_CORRELATION_PREFIX, "letter_verify:"))):
                     r.update(status=cf.CLEARED, status_at=self.now, refused_by=by, refused_reason=reason,
                              refused_act_id=act_id)
                     self._check()

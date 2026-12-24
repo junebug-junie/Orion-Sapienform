@@ -332,5 +332,37 @@ test("the status line says why a node is silent and where to look", () => {
     gpuStatusText("hecate", "7d", { ok: false }, 2),
     "hecate is not answering · showing what it recorded over the last 7d"
   );
-  assert.equal(gpuStatusText("circe", "24h", { ok: false }, 0), "circe is not answering · nothing recorded in the last 24h");
+  assert.equal(gpuStatusText("circe", "24h", { ok: false }, 0, { ok: true, cards: [] }), "circe is not answering · nothing recorded in the last 24h");
+});
+
+test("no cards: a failed history read and a fast clock are named, never 'nothing recorded'", () => {
+  const off = { ok: false };
+  assert.equal(gpuStatusText("circe", "24h", off, 0, { ok: false, cards: [] }), "circe is not answering · history unavailable");
+  assert.equal(
+    gpuStatusText("hecate", "24h", off, 0, { ok: true, cards: [], clock_ahead_rows: 2850 }),
+    "hecate is not answering · 2850 readings left out: this node's clock runs fast"
+  );
+  assert.match(gpuStatusText("hecate", "24h", { ok: true }, 2, { ok: true, cards: [], clock_ahead_rows: 3 }), /· 3 readings left out/);
+});
+
+test("a failed history read is held for a minute, like a good one, not retried on every poll", async () => {
+  let reads = 0;
+  global.fetch = () => { reads++; return Promise.reject(new Error("pool busy")); };
+  const realNow = Date.now;
+  let at = realNow();
+  Date.now = () => at;
+  try {
+    for (const wait of [0, 10000, 20000, 29000]) { // 0, 10, 30 and 59 s: the tab's polls
+      at += wait;
+      const answer = await biometricsView.loadGpuHistory("circe", "7d");
+      assert.equal(answer.payload.ok, false);
+    }
+    assert.equal(reads, 1);
+    at += 2000; // 61 s
+    await biometricsView.loadGpuHistory("circe", "7d");
+    assert.equal(reads, 2);
+  } finally {
+    Date.now = realNow;
+    delete global.fetch;
+  }
 });

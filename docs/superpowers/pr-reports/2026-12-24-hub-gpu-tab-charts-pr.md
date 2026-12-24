@@ -63,11 +63,11 @@ The GPU tab went from one unreadable utilization line per card on two of three n
 
 ## Schema / bus / API changes
 
-- Added: `GET /api/biometrics/preview/gpu_history?node=&window=24h|3d|7d`. Returns `{ok, node, window, bucket_sec, cards: [{index, memory_total_mb, series: {temperature_c|power_draw_watts|memory_used_mb: [{t, v, max}]}, stats: {name: {min, max}}}]}`. `ok` is false only when the read failed (`error: history_unavailable`).
+- Added: `GET /api/biometrics/preview/gpu_history?node=&window=24h|3d|7d`. Returns `{ok, node, window, bucket_sec, clock_ahead_rows, cards: [{index, memory_total_mb, series: {temperature_c|power_draw_watts|memory_used_mb: [{t, v, max}]}, stats: {name: {min, max}}}]}`. `ok` is false only when the read failed (`error: history_unavailable`).
 - Added on `GET /api/biometrics/preview/gpu` cards: `temperature_c`, `power_limit_watts` (numbers or null). Trend items gain `temperature_c`, `memory_used_mb`, `power_draw_watts`.
 - Behavior changed: `/gpu` accepts `limit` up to 100 (was 60).
 - Removed / renamed: none.
-- Compatibility notes: the added fields also reach the urgent-curiosity evidence bundle (`scripts/urgent_evidence.py`), which drops `trend`; two small fields per card against a 32,000-byte budget. No bus channel and no schema registry entry changed.
+- Compatibility notes: the added fields also reach the urgent-curiosity evidence bundle (`scripts/urgent_evidence.py`), which drops `trend`; 281 bytes in all on the live bundle (16,910 to 17,191, cap 32,000; measured 2026-12-24 ~15:20Z). No bus channel and no schema registry entry changed.
 
 ## Env/config changes
 
@@ -82,13 +82,13 @@ The GPU tab went from one unreadable utilization line per card on two of three n
 
 ```text
 cd services/orion-hub && PYTHONPATH=<worktree> .venv/bin/python -m pytest tests/test_biometrics_preview_api.py tests/test_biometrics_view_ui.py tests/test_urgent_evidence.py tests/test_biometrics_node_client.py -q
-  101 passed, 4 skipped
+  103 passed, 4 skipped
 
 cd services/orion-hub && ... -m pytest tests -q -x -k "panel or ui or biometrics or index or template or static or hub_home or cabinet or office or gpu"
   1201 passed, 40 skipped, 6163 deselected   (run before the review fixes; the four files above were re-run after them)
 
 cd services/orion-hub/static/js && NODE_PATH=<jsdom> node --test metric-chart.test.js biometrics-view.test.js chart-hover.test.js
-  52 passed, 0 skipped (the 8 DOM tests need jsdom, which CI installs)
+  54 passed, 0 skipped (the 8 DOM tests need jsdom, which CI installs)
 
 cd services/orion-hub && ORION_TEST_PG_URI=<throwaway Postgres> ... -m pytest tests/test_gpu_history_pg.py -q
   2 passed (the real SQL; CI runs it in orion-hub-energy-pg.yml, where it must not skip)
@@ -155,6 +155,21 @@ Orion's first review, nine questions. Four led to changes:
 - Finding: no test ran the history SQL or pinned its TEXT-timestamp cutoff.
   - Fix: `tests/test_gpu_history_pg.py` runs the route on a real Postgres, in CI.
   - Evidence: with an ISO-Z cutoff put in on purpose, the 24h test fails.
+
+Orion's second review, four questions, all acted on:
+
+- Finding: with no cards and a failed history read, the status line said "nothing recorded".
+  - Fix: it says "history unavailable".
+  - Evidence: JS test "no cards: a failed history read and a fast clock are named".
+- Finding: a failed history read was retried every 10 s, against a database that may already be slow.
+  - Fix: a failure is held for 60 s, like a good answer.
+  - Evidence: JS test "a failed history read is held for a minute".
+- Finding: a node whose clock is more than 2 minutes fast showed an empty window with no reason.
+  - Fix: the route returns `clock_ahead_rows` and the status line says how many readings were left out and why.
+  - Evidence: `test_gpu_history_route_counts_the_rows_of_a_node_whose_clock_is_broken`, and the JS test above.
+- Finding: the size of the urgent-curiosity bundle was asserted, not measured, and its test payload was small.
+  - Fix: measured live (above), and a live-sized test bundle must keep every section.
+  - Evidence: `test_a_live_sized_bundle_keeps_every_section` (19,680 bytes).
 
 ## Restart required
 

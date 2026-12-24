@@ -951,7 +951,7 @@ def test_gpu_history_averages_a_bucket_and_keeps_its_peak():
         _summary_row(1.0, gpu0_temp_c=60.0, gpu0_watts=100.0, gpu0_mem_used_mb=1024.0, gpu0_mem_total_mb=32768.0),
         _summary_row(0.5, gpu0_temp_c=80.0, gpu0_watts=200.0, gpu0_mem_used_mb=3072.0, gpu0_mem_total_mb=32768.0),
     ]
-    cards, bucket_sec = biometrics_preview_routes.gpu_history_from_rows(rows, hours=24, now=_HIST_NOW)
+    cards, bucket_sec, _ = biometrics_preview_routes.gpu_history_from_rows(rows, hours=24, now=_HIST_NOW)
     assert bucket_sec == pytest.approx(300.0)
     assert [c["index"] for c in cards] == ["0"]
     card = cards[0]
@@ -972,7 +972,7 @@ def test_gpu_history_leaves_a_gap_for_an_outage_and_never_writes_a_zero():
         # this row has no temperature for card 0 at all, and a value that is not a number
         _summary_row(300.0, gpu0_watts="[N/A]", gpu1_temp_c=None),
     ]
-    cards, _ = biometrics_preview_routes.gpu_history_from_rows(rows, hours=24, now=_HIST_NOW)
+    cards, _, _ = biometrics_preview_routes.gpu_history_from_rows(rows, hours=24, now=_HIST_NOW)
     assert [c["index"] for c in cards] == ["0"]  # card 1 never had a usable reading
     temps = cards[0]["series"]["temperature_c"]
     assert [p["v"] for p in temps] == [50.0, 55.0]  # two points ten hours apart, nothing between
@@ -987,7 +987,7 @@ def test_gpu_history_reads_jsonb_handed_back_as_text_and_splits_cards():
         {"t": "garbage", "m": {"gpu0_temp_c": 99}},
         {"t": "2026-12-24 11:57:00.000000+00", "m": None},
     ]
-    cards, _ = biometrics_preview_routes.gpu_history_from_rows(rows, hours=24, now=_HIST_NOW)
+    cards, _, _ = biometrics_preview_routes.gpu_history_from_rows(rows, hours=24, now=_HIST_NOW)
     assert [c["index"] for c in cards] == ["0", "1", "10"]
     assert cards[0]["stats"]["temperature_c"] == {"min": 47.0, "max": 47.0}
 
@@ -1023,7 +1023,7 @@ def test_gpu_history_route_says_unavailable_instead_of_failing(client, monkeypat
 def test_gpu_history_points_sit_on_a_grid_so_an_empty_bucket_is_a_hole():
     # readings in the buckets 20 and 10 minutes back, none in the one between
     rows = [_summary_row(22.0, gpu0_temp_c=50.0), _summary_row(12.0, gpu0_temp_c=51.0), _summary_row(11.0, gpu0_temp_c=52.0)]
-    cards, bucket_sec = biometrics_preview_routes.gpu_history_from_rows(rows, hours=24, now=_HIST_NOW)
+    cards, bucket_sec, _ = biometrics_preview_routes.gpu_history_from_rows(rows, hours=24, now=_HIST_NOW)
     times = [datetime.fromisoformat(p["t"].replace("Z", "+00:00")) for p in cards[0]["series"]["temperature_c"]]
     assert len(times) == 2
     assert (times[1] - times[0]).total_seconds() == pytest.approx(2 * bucket_sec)
@@ -1032,7 +1032,7 @@ def test_gpu_history_points_sit_on_a_grid_so_an_empty_bucket_is_a_hole():
 def test_gpu_history_drops_a_row_from_the_future_and_never_exceeds_max_points():
     ahead = _summary_row(-25 * 60.0, gpu0_temp_c=99.0)  # a node clock 25 hours ahead
     every_30s = [_summary_row(i * 0.5, gpu0_temp_c=40.0) for i in range(0, 24 * 120 + 1)]
-    cards, _ = biometrics_preview_routes.gpu_history_from_rows([ahead, *every_30s], hours=24, now=_HIST_NOW)
+    cards, _, _ = biometrics_preview_routes.gpu_history_from_rows([ahead, *every_30s], hours=24, now=_HIST_NOW)
     temps = cards[0]["series"]["temperature_c"]
     assert len(temps) == biometrics_preview_routes.GPU_HISTORY_MAX_POINTS
     assert cards[0]["stats"]["temperature_c"]["max"] == 40.0
@@ -1043,7 +1043,7 @@ def test_gpu_history_a_hole_stays_where_it_is_when_only_now_moves():
     rows = [_summary_row(m, gpu0_temp_c=40.0) for m in (1, 6, 11, 31, 36, 41, 46)]
     seen = []
     for sec in (0, 60, 120, 180, 240):
-        cards, _ = biometrics_preview_routes.gpu_history_from_rows(
+        cards, _, _ = biometrics_preview_routes.gpu_history_from_rows(
             rows, hours=24, now=_HIST_NOW + timedelta(seconds=sec)
         )
         seen.append([p["t"] for p in cards[0]["series"]["temperature_c"]])
@@ -1053,16 +1053,26 @@ def test_gpu_history_a_hole_stays_where_it_is_when_only_now_moves():
 
 def test_gpu_history_a_slightly_fast_clock_keeps_its_newest_reading_and_a_broken_one_is_logged(caplog):
     rows = [_summary_row(1.0, gpu0_temp_c=40.0), _summary_row(-0.5, gpu0_temp_c=70.0)]  # 30 s ahead
-    cards, _ = biometrics_preview_routes.gpu_history_from_rows(rows, hours=24, now=_HIST_NOW)
+    cards, _, _ = biometrics_preview_routes.gpu_history_from_rows(rows, hours=24, now=_HIST_NOW)
     newest = cards[0]["series"]["temperature_c"][-1]
     assert newest["v"] == 70.0 and newest["t"] == "2026-12-24T12:00:00Z"  # drawn at now, not after it
     assert "clock runs ahead" not in caplog.text
     with caplog.at_level("WARNING"):
-        cards, _ = biometrics_preview_routes.gpu_history_from_rows(
+        cards, _, _ = biometrics_preview_routes.gpu_history_from_rows(
             [rows[0], _summary_row(-10.0, gpu0_temp_c=70.0)], hours=24, now=_HIST_NOW
         )
     assert cards[0]["stats"]["temperature_c"]["max"] == 40.0
     assert "left out 1 row(s)" in caplog.text
+
+
+def test_gpu_history_route_counts_the_rows_of_a_node_whose_clock_is_broken(client, monkeypatch):
+    async def all_ahead(*, node, hours):
+        return [_summary_row(-10.0, gpu0_temp_c=70.0), _summary_row(-9.0, gpu0_temp_c=70.0)]
+
+    monkeypatch.setattr(biometrics_preview_routes, "_gpu_history_query", all_ahead)
+    monkeypatch.setattr(biometrics_preview_routes, "_now_utc", lambda: _HIST_NOW)
+    body = client.get("/api/biometrics/preview/gpu_history?node=hecate").json()
+    assert body["ok"] is True and body["cards"] == [] and body["clock_ahead_rows"] == 2
 
 
 def test_gpu_history_route_with_no_rows_is_an_empty_answer_not_a_failure(client, monkeypatch):

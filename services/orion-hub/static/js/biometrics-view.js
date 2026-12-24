@@ -982,13 +982,12 @@
     var entry = { at: Date.now(), promise: null };
     entry.promise = fetchJson("/api/biometrics/preview/gpu_history?node=" + node + "&window=" + win, GPU_HISTORY_TIMEOUT_MS)
       .then(function (payload) {
-        // A failed read is retried on the next poll. An empty answer is an answer: it is kept.
-        if (!payload || !payload.ok) entry.at = 0;
+        // A failure is held for the minute too: retrying on every poll would lean on a database
+        // that is already slow.
         return { payload: payload || { ok: false, cards: [] }, stamp: entry.at };
       })
       .catch(function () {
-        entry.at = 0;
-        return { payload: { ok: false, cards: [], error: "history_unavailable" }, stamp: 0 };
+        return { payload: { ok: false, cards: [], error: "history_unavailable" }, stamp: entry.at };
       });
     gpuHistoryCache[key] = entry;
     return entry.promise;
@@ -1003,10 +1002,16 @@
     });
   }
 
-  function gpuStatusText(node, win, payload, shown) {
-    if (payload.ok) return shown + " GPU(s) on " + node + " · updated " + new Date().toLocaleTimeString();
+  // history: the /gpu_history answer, or null in the live window.
+  function gpuStatusText(node, win, payload, shown, history) {
+    var ahead = (history && history.clock_ahead_rows) || 0;
+    var clock = ahead ? " · " + ahead + " readings left out: this node's clock runs fast" : "";
+    if (payload.ok) return shown + " GPU(s) on " + node + " · updated " + new Date().toLocaleTimeString() + clock;
     var why = payload.status === "RESTING" ? node + " is resting (powered down on purpose)" : node + " is not answering";
-    if (shown) return why + " · showing what it recorded over the last " + win;
+    if (shown) return why + " · showing what it recorded over the last " + win + clock;
+    // No cards at all: say why, and never "nothing recorded" when the read itself failed.
+    if (history && !history.ok) return why + " · history unavailable";
+    if (clock) return why + clock;
     return why + (win === "live" ? " · pick 24h, 3d or 7d to see what it recorded" : " · nothing recorded in the last " + win);
   }
 
@@ -1042,7 +1047,7 @@
       chartLib.restoreReadout(grid);
       gpuRenderKey = renderKey;
     }
-    if (status) status.textContent = gpuStatusText(node, win, payload, gpus.length);
+    if (status) status.textContent = gpuStatusText(node, win, payload, gpus.length, historyPayload);
     loaded.gpu[node] = true;
   }
 
@@ -1250,6 +1255,7 @@
     gpuChartModel,
     gpuCardsToDraw,
     gpuStatusText,
+    loadGpuHistory,
     GPU_METRICS,
     tirednessModel,
   };

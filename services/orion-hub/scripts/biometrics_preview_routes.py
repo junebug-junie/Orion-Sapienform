@@ -817,15 +817,16 @@ def gpu_history_from_rows(
     hours: int,
     now: datetime,
     max_points: int = GPU_HISTORY_MAX_POINTS,
-) -> tuple[list[dict[str, Any]], float]:
+) -> tuple[list[dict[str, Any]], float, int]:
     """Per-card series from summary rows, averaged into equal time buckets.
 
-    Returns ``(cards, bucket_sec)``. Each point is ``{"t", "v", "max"}``: the middle of the
+    Returns ``(cards, bucket_sec, rows_too_far_ahead)``. Each point is ``{"t", "v", "max"}``: the middle of the
     bucket (never later than ``now``), its average value and its highest value (an average alone
     would hide a heat spike). Buckets are counted from the epoch, not from ``now``, so a hole
     stays where it is from one refresh to the next. A bucket with no reading has no point: an
     outage is a gap in the series and never a zero. A row stamped slightly after ``now`` counts as
-    ``now``; one further ahead than GPU_HISTORY_CLOCK_AHEAD_OK_SEC is left out and logged.
+    ``now``; one further ahead than GPU_HISTORY_CLOCK_AHEAD_OK_SEC is left out,
+    logged and counted in the third value, so the page can say so.
     ``stats`` holds the raw low and high over the whole window."""
     bucket_sec = max(hours * 3600.0 / max_points, GPU_HISTORY_MIN_BUCKET_SEC)
     now_sec = now.timestamp()
@@ -901,7 +902,7 @@ def gpu_history_from_rows(
             cards.append(
                 {"index": str(card), "memory_total_mb": totals.get(card), "series": series, "stats": stats}
             )
-    return cards, bucket_sec
+    return cards, bucket_sec, too_far_ahead
 
 
 @router.get("/gpu_history")
@@ -919,7 +920,7 @@ async def api_biometrics_preview_gpu_history(
         rows = await query(node=nid, hours=hours)
         # A week of circe is ~20,000 rows and ~0.85 s of plain Python to bucket: off the event
         # loop, or every other Hub request (chat streams included) waits behind it.
-        cards, bucket_sec = await asyncio.to_thread(
+        cards, bucket_sec, clock_ahead_rows = await asyncio.to_thread(
             gpu_history_from_rows, rows, hours=hours, now=_now_utc()
         )
     except Exception as exc:  # noqa: BLE001 -- the tab says "history unavailable", it does not 500
@@ -927,4 +928,4 @@ async def api_biometrics_preview_gpu_history(
         return {"ok": False, **base, "cards": [], "error": "history_unavailable"}
     # ok means the read worked. No cards then means nothing was recorded in the window, which
     # is a different fact from "history unavailable" (the error above).
-    return {"ok": True, **base, "bucket_sec": bucket_sec, "cards": cards}
+    return {"ok": True, **base, "bucket_sec": bucket_sec, "clock_ahead_rows": clock_ahead_rows, "cards": cards}

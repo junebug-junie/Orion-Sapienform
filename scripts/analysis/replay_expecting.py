@@ -51,7 +51,7 @@ import time
 import uuid
 from bisect import bisect_right
 from collections import Counter, defaultdict
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
@@ -568,10 +568,68 @@ def read_past(conn: Any, state: Mapping[str, Any]) -> Past:
                 acts=acts, act_words=about)
 
 
-def rescore(path: str) -> dict[str, Any]:
+def rescore(path: str, min_windows: int = 0, max_claims: int = 0) -> dict[str, Any]:
+    """The score of a saved run. The two limits are Orion's checks on the finished runs (second review of PR #5885), chosen after the
+    result was known: they show what the answer rests on, and never replace it."""
     when = lambda row, *keys: {**row, **{k: datetime.fromisoformat(row[k]) for k in keys}}  # noqa: E731
-    saved = json.loads(Path(path).expanduser().read_text())["pairs"]
-    return score([Pair(**{**when(p, "moment"), "item": Item(**when(p["item"], "opened", "deadline", "settled_at"))}) for p in saved])
+    saved = json.loads(Path(path).expanduser().read_text())
+    size = {m["at"]: len(m["claims"]) for m in saved["moments"]}
+    rows = [p for p in saved["pairs"] if p["item"]["usual_n"] >= min_windows and (not max_claims or size[_at(p["moment"])] <= max_claims)]
+    pairs = [Pair(**{**when(p, "moment"), "item": Item(**when(p["item"], "opened", "deadline", "settled_at"))}) for p in rows]
+    return {**score(pairs), "checks": checks(pairs, saved["moments"])}
+
+
+def _at(moment: str) -> str:
+    return str(datetime.fromisoformat(moment))
+
+
+def checks(pairs: Sequence[Pair], moments: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """What the score rests on: how far off the usual rates are, how often the arms differed, what was left out, which claims were used."""
+    good = [p for p in pairs if p.with_picture is not None and p.without is not None and p.item.happened is not None and not p.item.can_cause]
+    said = [p for p in good if (p.with_picture, p.without) != ("none", "none")]
+    groups = groups_of(said)
+    texts = {_at(m["at"]): m["claims"] for m in moments}
+    kept = {(_at(p.moment.isoformat()), p.item.key) for p in pairs}
+    left_out: Counter[str] = Counter()
+    unreadable: Counter[str] = Counter()
+    for m in moments:
+        for arm, note in m["answers"].items():
+            try:
+                read, _ = read_guesses(note.get("reply", ""), len(m["menu"]))
+            except ValueError:  # a failed call: its items are out of the score
+                unreadable[arm] += any((_at(m["at"]), item["key"]) in kept for item in m["menu"])
+                continue
+            left_out[arm] += sum(i not in read and (_at(m["at"]), item["key"]) in kept for i, item in enumerate(m["menu"], 1))
+    named: list[tuple[Pair, list[str]]] = []
+    for p in good:
+        claims = texts[_at(p.moment.isoformat())]
+        places = {int(h[1]) for c in p.claims if (h := re.fullmatch(r"\W*P(\d+)\W*", c, re.I))}
+        named.append((p, [claims[i - 1] for i in sorted(places) if 1 <= i <= len(claims)]))
+    worded = [(p, c) for p, c in named if p.with_picture != "none"]
+    uses = Counter(c for _, cs in worded for c in cs)
+    out: dict[str, Any] = {
+        "usual_rates": {"things": len(said), "said": round(sum(p.item.usual for p in said) / len(said), 3),
+                        "happened": round(sum(bool(p.item.happened) for p in said) / len(said), 3),
+                        "said_all": round(sum(p.item.usual for p in good) / len(good), 3),
+                        "happened_all": round(sum(bool(p.item.happened) for p in good) / len(good), 3)} if said else None,
+        "arms": {"counted": len(groups), "same_answer": sum(all(p.with_picture == p.without for p in g) for g in groups),
+                 "both_as_usual_not_counted": len(good) - len(said)},
+        "left_out_by_the_model": {"asked": len(pairs), **{a: left_out[a] for a in ("with_picture", "without")}, "replies_unreadable": sum(unreadable.values())},
+        "claims_used": {"guesses_with_a_word": len(worded), "naming_a_claim": sum(bool(c) for _, c in worded),
+                        "distinct_claims_named": len(uses), "distinct_claims_shown": len({c for p in good for c in texts[_at(p.moment.isoformat())]}),
+                        "most_used": [n for _, n in uses.most_common(5)],
+                        "named_with_as_usual": sum(bool(c) for p, c in named if p.with_picture == "none")}}
+    if said:
+        # The one shift of all usual odds that makes them right on average, over every answered thing. Fitted on the results, so a rival no forecaster had.
+        lo, hi = -5.0, 5.0
+        moved = lambda u, by: 1 / (1 + math.exp(-(math.log(u / (1 - u)) + by)))  # noqa: E731
+        for _ in range(60):
+            mid = (lo + hi) / 2
+            low = sum(moved(p.item.usual, mid) for p in good) < sum(bool(p.item.happened) for p in good)
+            lo, hi = (mid, hi) if low else (lo, mid)
+        shifted = score([replace(p, item=replace(p.item, usual=moved(p.item.usual, lo))) for p in pairs])["main"]
+        out["with_usual_rates_corrected"] = {"shift_in_log_odds": round(lo, 3), **{k: v for k, v in shifted.items() if k.startswith(("test", "no_picture"))}}
+    return out
 
 
 def pictures(runs: Sequence[Mapping[str, Any]]) -> list[list[str]]:
@@ -596,6 +654,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--word-first", action="store_true", help="the side check: the word before its reason")
     ap.add_argument("--shown-concerns", action="store_true", help="Prime's concerns as Orion's turns were shown them then")
     ap.add_argument("--rescore", help="score this earlier --out file with today's rules, and stop")
+    ap.add_argument("--min-windows", type=int, default=0, help="with --rescore: only things whose usual rate rests on this many windows")
+    ap.add_argument("--max-claims", type=int, default=0, help="with --rescore: only moments whose picture had at most this many claims")
     ap.add_argument("--now", help="settle and pick moments as of this time, so two runs see the same menus")
     ap.add_argument("--pictures", help="take the pictures from this earlier --out file, instead of writing them again")
     ap.add_argument("--route", default="metacog_background")
@@ -606,7 +666,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--out", help="save everything as JSON (mode 600)")
     args = ap.parse_args(argv)
     if args.rescore:
-        print(json.dumps(rescore(args.rescore), indent=2))
+        print(json.dumps(rescore(args.rescore, args.min_windows, args.max_claims), indent=2))
         print("Limits:\n- " + "\n- ".join(LIMITS))
         return 0
     if not args.bus_url:

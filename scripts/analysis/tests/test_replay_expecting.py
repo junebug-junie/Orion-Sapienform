@@ -173,8 +173,37 @@ def test_a_weak_test_is_unclear_and_only_a_ruled_out_gain_is_a_no(first, second,
 def test_a_saved_run_scores_the_same_again(tmp_path):
     pairs = _world(True)
     path = tmp_path / "run.json"
-    path.write_text(json.dumps({"pairs": [rx.asdict(p) for p in pairs]}, default=str))
-    assert rx.rescore(str(path)) == rx.score(pairs)
+    moments = [{"at": at, "claims": ["a claim"], "menu": [], "answers": {}} for at in sorted({p.moment for p in pairs})]
+    path.write_text(json.dumps({"pairs": [rx.asdict(p) for p in pairs], "moments": moments}, default=str))
+    got = rx.rescore(str(path))
+    got.pop("checks")
+    assert got == rx.score(pairs)
+
+
+def test_the_checks_count_what_was_left_out_named_and_too_thin(tmp_path):
+    thin = rx.replace(item("b"), usual_n=7)
+    later = T + 5 * D
+    pairs = [rx.Pair(T, item("a"), "more", "none", ["P2", "P9"]), rx.Pair(T, thin, "less", "less", []),
+             rx.Pair(later, item("a", opened=later, happened=False), "none", "more", ["P1"])]
+    reply = json.dumps({"guesses": [{"thing": "X1", "word": "more"}]})
+    row = lambda at, n, *items: {"at": at, "claims": [f"c{i}" for i in range(n)], "menu": [rx.asdict(i) for i in items],  # noqa: E731
+                                 "answers": {"with_picture": {"reply": reply}, "without": {"reply": reply}}}
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps({"pairs": [rx.asdict(p) for p in pairs], "moments": [row(T, 2, item("a"), thin), row(later, 20, item("a"))]}, default=str))
+    got = rx.rescore(str(path))
+    assert got["checks"]["left_out_by_the_model"] == {"asked": 3, "with_picture": 1, "without": 1, "replies_unreadable": 0}
+    assert got["checks"]["arms"] == {"counted": 3, "same_answer": 1, "both_as_usual_not_counted": 0}
+    used = got["checks"]["claims_used"]  # P9 names nothing; a claim named with "as usual" is counted apart
+    assert (used["guesses_with_a_word"], used["naming_a_claim"], used["distinct_claims_named"], used["named_with_as_usual"]) == (2, 1, 1, 1)
+    assert rx.rescore(str(path), min_windows=14)["asked"] == 2
+    assert rx.rescore(str(path), max_claims=12)["asked"] == 2
+
+
+def test_usual_rates_that_run_low_are_corrected_before_a_word_gets_credit():
+    pairs = [rx.Pair(T, item(f"k{k}", usual=0.5, happened=k > 0, opened=T + d * D), "more", "none") for d in range(20) for k in range(4)]
+    fixed = rx.checks(pairs, [{"at": T.isoformat(), "claims": [], "menu": [], "answers": {}}])["with_usual_rates_corrected"]
+    assert fixed["shift_in_log_odds"] == pytest.approx(math.log(3), abs=0.01)
+    assert rx.score(pairs)["main"]["test2_picture_against_usual"]["gain_per_result"] > 0 > fixed["test2_picture_against_usual"]["gain_per_result"]
 
 
 def test_concerns_are_read_from_the_block_a_turn_was_shown():

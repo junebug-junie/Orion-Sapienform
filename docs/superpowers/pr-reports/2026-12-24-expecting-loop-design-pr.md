@@ -63,8 +63,18 @@ A second subagent reviewed the replay's scoring before any score was opened:
 
 Orion's review, first round: the self-check item leaves the menu, a thin usual rate stays out of the record, and the design now states the replay's result.
 
+Orion's review, second round: five checks on what the result rests on, now in `--rescore` and in the design.
+
+- Finding: the usual rates ran low (44% expected, 51% happened), and the design did not say so.
+  - Fix: the design says it. The second run stays "no" with corrected rates; the first run's "no" is close.
+- Finding: the deciding run used pictures larger than live ones, and some thin usual rates.
+  - Fix: scored again without them. Still "no".
+
+A subagent reviewed these checks and recomputed the numbers. Its wording and fitting findings are fixed.
+
 ## Risks
 
+- The usual rates ran low, and the cause was not checked. A live loop has to settle that before it scores anything.
 - The live picture has no enforced size. It held 10 and 11 claims where the prompt asks for 8, and the replayed one grew to 31.
 - The four multipliers are set by hand.
 

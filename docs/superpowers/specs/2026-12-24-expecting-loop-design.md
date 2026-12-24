@@ -288,11 +288,27 @@ The gain is the weight per counted result; above zero is better. "At most" is th
 - **Leaving out topics changes nothing:** -0.010 and -0.028. In the first run the picture did beat no picture there (+0.096, p 0.01). That did not repeat in the second (+0.028, p 0.22).
 - **The replayed picture outgrew its limit.** The prompt asks for at most 8 claims, and code does not enforce it. The second run ended at 31. The live picture held 10 or 11 in its last three versions.
 
+**Checks Orion asked for in the second review.** They were chosen after the result was known. They show what it rests on, and do not replace it. `--rescore` prints them.
+
+| Check | First run | Second run |
+|---|---|---|
+| Only usual rates that rest on 14 windows or more | 416 counted, -0.014 (at most +0.017), no | 474 counted, -0.052 (at most -0.014), no |
+| Only pictures of 12 claims or fewer | the same as the whole run | 426 counted, -0.048 (at most -0.013), no |
+| Always answering "more", against the usual rate | +0.006 (p 0.43) | +0.010 (p 0.38) |
+| The picture against usual rates corrected to be right on average | -0.011 (at most +0.018), no, but close | -0.047 (at most -0.017), no |
+| Counted results where both answers were the same | 59 of 429 | 69 of 484 |
+| Guesses with a word that name at least one claim | 490 of 526, across 13 claims | 567 of 597, across 85 claims |
+
+- **The usual rates ran low.** Of all the things asked and answered in the second run, 44% were expected to happen and 51% did. Most of that is "Juniper writes" (53% expected, 69% happened) and the self-check item (34% and 53%). Topics were right (40% and 40%). It does not explain the second run's loss. It does make the first run's "no" a close one: corrected only on the items that were counted, it is "unclear" (at most +0.021). Without topics, always answering "more" does beat the usual rate (+0.050, p 0.01, and +0.064, p 0.003). Why the rates ran low was not checked. A live loop has to settle that first, or a picture that only says "more" would get credit.
+- **The pictures of live size are the earlier ones,** so that check leaves out the last days.
+- **No guess was a silent gap.** In every reply that could be read, the model answered for every item. One reply of the first run could not be read, and its 6 items were left out. Another 281 and 227 items got "as usual" from both and were not counted, as the rules say.
+- **Guesses do name claims, but a few carry most of it.** One claim was named in 363 of 490 guesses in the first run, and one in 176 of 567 in the second. Whether a guess really rested on the claim it names was not checked.
+
 **Limits.** Only the first words of past concerns are stored. The picture prompt was tuned on some of the same weeks. About 1 in 10 "Juniper writes" results were settled by a message already on its way, for both answers alike. The menu had no forecasts from the prediction service.
 
 ## Recommended next step
 
-Do not build Patch 1 now. First find out which half is weak, on the pictures already stored: ask a stronger model the same questions, with and without the picture. If it beats the usual rate with the picture, the guesser was the problem. If it does not, the claims are, and the work goes to how claims are written. That needs Juniper's yes, because it uses a busier GPU lane.
+Do not build Patch 1 now. First find out which half is weak, on the pictures already stored: ask a stronger model the same questions, with and without the picture. Score it against corrected usual rates too. If it beats the usual rate with the picture, the guesser was the problem. If it does not, the claims are, and the work goes to how claims are written. That needs Juniper's yes, because it uses a busier GPU lane.
 
 ## What the review changed
 

@@ -41,6 +41,7 @@ from aiohttp import web
 
 from orion.dev_universe import live as live_mod
 from orion.dev_universe import resume as resume_mod
+from orion.dev_universe.control import find as find_mod
 from orion.dev_universe.control import flags as flags_mod
 from orion.dev_universe.control import handoff as handoff_mod
 from orion.dev_universe.control import tangents as tangents_mod
@@ -69,7 +70,7 @@ MAX_MESSAGE_CHARS = 4000
 REPEAT_SECONDS = 600.0
 # Link rows that count as a touch: about 0.104 of all, and never above 0.257 of any newest 100 (2026-12-24).
 MAX_TOUCH_SHARE, LINKS_JUDGED = 0.4, 100
-# Different hours in which a session last worked, all after the newest link row. In three weeks never above 2.
+# Hours from the newest link row to the newest work. In three weeks 0 to 2, but for 2 hours after a long break.
 HOURS_WITHOUT_LINKS = 4
 # States in which typed text goes to the input box. "waiting" means a dialog is open.
 TYPE_OK = frozenset({"idle", "busy", "shell"})
@@ -450,7 +451,7 @@ class Refused(Exception):
 def links_ok(sessions: list[dict]) -> bool:
     """Most of the newest link rows are Claude Code's own copies. When few are, its transcript format changed
     (snapshot.py). Only the newest are judged: over the whole map, old rows hide a change for more than a day.
-    Too few rows, or none while sessions went on working, is not calm either: then nobody can tell."""
+    Too few rows, no touch at all, or no new row while a session went on working, is not calm either."""
     hours: dict[str, list[int]] = {}
     for s in sessions:
         for hour, (touches, copies) in (s.get("pr_link_hours") or {}).items():
@@ -461,9 +462,10 @@ def links_ok(sessions: list[dict]) -> bool:
         touches, rows = touches + hours[hour][0], rows + sum(hours[hour])
         if rows >= LINKS_JUDGED:
             break
-    newest = max(hours, default="")
-    since = {at[:13] for s in sessions if (at := str(s.get("last_work_at") or ""))[:13] > newest}
-    return rows >= LINKS_JUDGED and touches <= MAX_TOUCH_SHARE * rows and len(since) < HOURS_WITHOUT_LINKS
+    worked = max((find_mod.ts(s.get("last_work_at")) for s in sessions), default=0.0)
+    silent = worked - find_mod.ts(max(hours, default="") + ":00:00+00:00")
+    return (rows >= LINKS_JUDGED and 0 < touches <= MAX_TOUCH_SHARE * rows
+            and silent < HOURS_WITHOUT_LINKS * 3600)
 
 
 def _delivery(tmux: str | None, unclear: str | None) -> dict:

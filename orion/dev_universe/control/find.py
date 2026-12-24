@@ -96,7 +96,7 @@ def _owners(m: _Map, pr: int, own: str | None) -> tuple[set[str], str | None]:
     carried = {x: m.heirs(x, touched(x)) or ({x} if m.live(x) else set()) for x in linked}
     if not any(map(touched, linked)):
         out = set().union(*carried.values())
-        return out, "the map does not know who touched it last" if len(linked) > 1 else None
+        return out, "the map does not know who touched it last" if linked else None
     linked.sort(key=touched, reverse=True)
     last, out = linked[0], set()
     why = None

@@ -38,7 +38,7 @@ This only affects coding tools. Juniper can say "PR 5769 merged, awaiting deploy
 
 ## Outcome moved
 
-Checked against GitHub with `evals/run_find_eval.py` (2026-12-24, the 60 newest pull requests): 50 named the session that made the last commit or one its handoffs lead to, 0 named another session, 9 asked, and for 1 the committer was not found.
+Checked against GitHub with `evals/run_find_eval.py` (2026-12-24, the 60 newest pull requests): 51 named the session that made the last commit or one its handoffs lead to, 0 named another session, and 9 asked.
 
 ## Current architecture
 
@@ -75,7 +75,7 @@ None.
 
 ```text
 pytest orion/dev_universe/tests orion/dev_economics/tests
-479 passed
+481 passed
 pytest tests/scripts/test_deploy_permission_gate.py
 194 passed
 ```
@@ -84,7 +84,7 @@ pytest tests/scripts/test_deploy_permission_gate.py
 
 ```text
 python orion/dev_universe/evals/run_find_eval.py
-60 newest pull requests: 50 right, 0 wrong, 9 ask, 1 committer not found. touch_share 0.104. Exit 0.
+60 newest pull requests: 51 right, 0 wrong, 9 ask. touch_share 0.104. Exit 0.
 Real Claude Code 2.1.357 in a throwaway config, 80x24 and 92x24: messages of 20, 300, 500, 650, 780, 900 and
 3,500 characters all arrived whole. A draft, a draft with a blank first row, shell mode and a menu were refused.
 Words typed at the same moment were neither sent nor erased.
@@ -134,7 +134,7 @@ Five review rounds by a subagent (10, 11, 3, 4 and 2 findings). All are fixed. T
 
 CI also found an older fault in the terminal wrapper, not made by this change. Its resume lock was `mkdir`, and the `mkdir` in Ubuntu 26.04 (uutils 0.10.0) let two processes both win in 157 of 1,500 tries. GNU `mkdir` on athena: 0 of 1,500, so nothing here was hit. The bash lock: 0 of 1,500 on both. Evidence: `test_overlapping_resume_claim_starts_claude_once`, which now fails with the old lock every time.
 
-Orion's second review (10 points) also changed the code: only the Prime seat's own token can type a "[from prime]" line, the link check no longer calls silence or an old control plane fine, and the accuracy check fails when `tell` asks too often. Orion's first review (13 points) also changed the code: an accuracy check against GitHub, helper windows, a map refresh before each search, a repeat guard that survives a restart, a 700-character limit, and the full text in the log.
+Orion's third review (6 points) also changed the code: no touch at all now asks instead of sending (26 of 60 would have gone out on no evidence if every link were misread as a copy), one busy session is enough to notice that links stopped, and the accuracy check no longer mixes up commits with the same first words. Orion's second review (10 points) also changed the code: only the Prime seat's own token can type a "[from prime]" line, the link check no longer calls silence or an old control plane fine, and the accuracy check fails when `tell` asks too often. Orion's first review (13 points) also changed the code: an accuracy check against GitHub, helper windows, a map refresh before each search, a repeat guard that survives a restart, a 700-character limit, and the full text in the log.
 
 ## Restart required
 

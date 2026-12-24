@@ -439,17 +439,17 @@ def test_a_map_where_most_of_the_newest_links_count_as_touches_says_so(tmp_path,
     assert control.sessions_view()["map_links_ok"] is ok
 
 
-@pytest.mark.parametrize("worked,ok", [(["04", "05", "06"], True), (["04", "05", "06", "07"], False)])
-def test_a_map_whose_links_stopped_while_sessions_worked_on_says_so(tmp_path, worked, ok):
+@pytest.mark.parametrize("worked,ok", [("2026-12-24T06", True), ("2026-12-24T07", False), ("2026-12-26T03", False)])
+def test_a_map_whose_links_stopped_while_one_session_worked_on_says_so(tmp_path, worked, ok):
     control = _control(tmp_path, Fakes(tmp_path))
-    control.snapshot_source = lambda: {"sessions": [{"id": A, "pr_link_hours": {"2026-12-24T03": [13, 117]}}] + [
-        {"id": f"s{h}", "last_work_at": f"2026-12-24T{h}:10:00.000Z"} for h in worked]}
+    control.snapshot_source = lambda: {"sessions": [{"id": A, "pr_link_hours": {"2026-12-24T03": [13, 117]},
+                                                      "last_work_at": f"{worked}:10:00.000Z"}]}
     assert control.sessions_view()["map_links_ok"] is ok
 
 
-def test_a_map_with_too_few_links_to_judge_is_not_called_fine(tmp_path):
+def test_a_map_with_too_few_links_or_no_touch_at_all_is_not_called_fine(tmp_path):
     control = _control(tmp_path, Fakes(tmp_path))
-    for hours in ({}, {"2026-12-24T03": [2, 20]}):
+    for hours in ({}, {"2026-12-24T03": [2, 20]}, {"2026-12-24T03": [0, 130]}):
         control.snapshot_source = lambda: {"sessions": [{"id": A, "pr_link_hours": hours}]}
         assert control.sessions_view()["map_links_ok"] is False
 

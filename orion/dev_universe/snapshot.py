@@ -114,7 +114,8 @@ class SessionRecord:
     # Copies are about nine in ten; if a new Claude Code version writes them elsewhere, the first number jumps
     # in the newest hours (control/server.py links_ok).
     pr_link_hours: dict[str, list[int]] = field(default_factory=dict)
-    # The last assistant message. last_at also moves on idle compaction, about 55 minutes after real work.
+    # The last assistant message a model wrote. Idle compaction, about 55 minutes after real work, does not move
+    # this: its rows are of type system and user. It does move last_at, which counts every row.
     last_work_at: str | None = None
     issues_filed: list[int] = field(default_factory=list)
     specs: list[str] = field(default_factory=list)
@@ -350,9 +351,9 @@ def parse_session_file(path: Path) -> SessionRecord:
                                     for n in _ISSUE_URL_RE.findall(body_text):
                                         issues[int(n)] = None
             elif kind == "assistant":
-                if isinstance(ts, str):
-                    rec.last_work_at = max(rec.last_work_at or "", ts)
                 msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
+                if isinstance(ts, str) and msg.get("model") != "<synthetic>":  # a usage-limit notice is not work
+                    rec.last_work_at = max(rec.last_work_at or "", ts)
                 if isinstance(msg.get("model"), str) and not msg["model"].startswith("<"):
                     rec.model = msg["model"]
                 content = msg.get("content")

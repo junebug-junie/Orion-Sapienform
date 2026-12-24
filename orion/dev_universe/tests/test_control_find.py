@@ -54,6 +54,7 @@ def test_every_live_session_that_touched_it_and_did_not_hand_it_on_is_named():
 def test_without_touch_times_everyone_live_is_named_so_the_sender_asks():
     s = [_s("p", prs=[1234]), _s("q", prs=[1234])]
     assert _ids(find(s, "1234")) == (["p", "q"], [])
+    assert "does not know" in find(s[:1], "1234")["unsure"]  # one session alone is no evidence either
 
 
 def test_words_match_names_and_pr_titles():

@@ -446,6 +446,7 @@ def test_a_pr_link_that_claude_code_writes_again_is_not_a_touch(tmp_path):
     rows = [link("2026-12-23T10:49:57.100Z"),
             {"type": "assistant", "timestamp": "2026-12-23T10:50:02.000Z", "message": {"content": []}},
             {"type": "system", "subtype": "compact_boundary", "timestamp": "2026-12-23T11:44:30.500Z"},
+            {"type": "assistant", "timestamp": "2026-12-23T11:44:30.600Z", "message": {"model": "<synthetic>", "content": []}},
             {"type": "derived-from", "sessions": []}, link("2026-12-23T11:44:30.700Z"),
             {"type": "mode"}, {"type": "atis-latch"}, link("2026-12-23T11:50:00.000Z")]
     path.write_text("".join(json.dumps(r) + "\n" for r in rows))

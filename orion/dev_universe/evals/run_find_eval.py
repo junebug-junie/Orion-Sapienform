@@ -47,7 +47,10 @@ def commits_of(pr: int) -> list[tuple[float, str]]:
 
 def committers(transcripts: dict[str, str], commits: dict[int, list[tuple[float, str]]]) -> dict[int, list[tuple[float, str]]]:
     """PR -> (commit time, session) for each commit whose headline a session's tool call held before it."""
-    want = {json.dumps(h)[1:-1][:60]: (at, pr) for pr, cs in commits.items() for at, h in cs}
+    want: dict[str, list[tuple[float, int]]] = defaultdict(list)  # two commits can share their first words
+    for pr, cs in commits.items():
+        for at, h in cs:
+            want[json.dumps(h)[1:-1][:60]].append((at, pr))
     # The first words of a headline find the line quickly; only then is the line parsed.
     out: dict[int, list[tuple[float, str]]] = defaultdict(list)
     for sid, path in transcripts.items():
@@ -55,14 +58,16 @@ def committers(transcripts: dict[str, str], commits: dict[int, list[tuple[float,
             for line in fh:
                 if '"tool_use"' not in line or "commit" not in line:
                     continue
-                for h, (at, pr) in want.items():
+                for h, made in want.items():
                     if h in line:
                         try:
                             obj = json.loads(line)
-                            if obj.get("type") == "assistant" and -COMMIT_SECONDS <= ts(obj["timestamp"]) - at <= 5:
-                                out[pr].append((at, sid))
+                            out_at = ts(obj["timestamp"]) if obj.get("type") == "assistant" else 0.0
                         except (ValueError, KeyError, TypeError):
-                            pass
+                            continue
+                        for at, pr in made:
+                            if -COMMIT_SECONDS <= out_at - at <= 5:
+                                out[pr].append((at, sid))
     return out
 
 
@@ -122,7 +127,8 @@ def main() -> int:
             print(f"PR {pr}: right, and its session touched {len(by[named[0]]['prs'])} PRs")
     judged = sum(count[k] for k in ("sends, right", "sends, to an earlier committer", "sends, WRONG"))
     share = touches / max(touches + copies, 1)
-    named_share = sum(n for k, n in count.items() if k != "asks") / max(len(prs), 1)
+    # A send whose committer was not found proves nothing, so it does not help the floor.
+    named_share = judged / max(len(prs), 1)
     checks = {"named_share_ok": named_share >= MIN_NAMED_SHARE,
               "wrong_share_ok": judged > 0 and count["sends, WRONG"] / judged <= MAX_WRONG_SHARE,
               "touch_share_ok": share > 0 and server.links_ok(s["sessions"])}

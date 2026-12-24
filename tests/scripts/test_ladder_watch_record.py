@@ -1,0 +1,163 @@
+"""The ladder watch's row for Orion: what one run said, built and published from the cron path."""
+from __future__ import annotations
+
+import importlib.util
+import sys
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+REPO = Path(__file__).resolve().parents[2]
+if str(REPO) not in sys.path:
+    sys.path.insert(0, str(REPO))
+
+from orion import ladder_watch_record as rec  # noqa: E402
+from orion import substrate_ladder_liveness as ll  # noqa: E402
+from orion.schemas.ladder_watch import (  # noqa: E402
+    LADDER_WATCH_RUN_CHANNEL,
+    LADDER_WATCH_RUN_KIND,
+    MAX_ITEM_CHARS,
+    MAX_ITEMS,
+    LadderWatchRunV1,
+)
+from orion.schemas.registry import resolve  # noqa: E402
+
+T = datetime(2026, 12, 24, 21, 30, tzinfo=timezone.utc)
+ORGANS = {
+    "organs": {
+        "prime": {"acts": ["prime"], "families": ["prime"]},
+        "camera": {"acts": ["vision.ask", "vision.room_arrival"]},
+        "reverie": {"owed_acts": "asks", "families": ["thought.reverie"]},
+    },
+    "unproven_acts": {"vision.room_arrival": {"until": date(2027, 1, 31), "why": "never seen"}},
+}
+LIVE = [("prime", 9, T), ("vision.ask", 2, T)]
+
+
+def _cli():
+    spec = importlib.util.spec_from_file_location(
+        "check_substrate_ladder_liveness", REPO / "scripts" / "check_substrate_ladder_liveness.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _acts(rows=LIVE, today=date(2026, 12, 24)):
+    return ll.evaluate_organ_acts(rows, ORGANS, today)
+
+
+def test_registered_in_both_registries_and_catalogued():
+    assert resolve("LadderWatchRunV1") is LadderWatchRunV1
+    text = (REPO / "orion/bus/channels.yaml").read_text(encoding="utf-8")
+    assert f'name: "{LADDER_WATCH_RUN_CHANNEL}"' in text and f'message_kind: "{LADDER_WATCH_RUN_KIND}"' in text
+    assert f'"{LADDER_WATCH_RUN_CHANNEL}"' in (REPO / "config/integration/organs.yaml").read_text(encoding="utf-8")
+
+
+def test_an_ok_run_says_what_the_check_printed():
+    acts = _acts()
+    row = rec.build_watch_run(ll.LadderReport(organ_acts=acts), T)
+    assert (row.watch_result, row.organ_acts_verdict, row.live_actors) == ("green", "ok", 2)
+    assert row.organ_acts_line == acts.summary()
+    assert row.waiting == ["vision.room_arrival (until 2027-01-31)"]
+    assert row.owing == ["reverie"] and row.problems == [] and row.could_not_check == []
+    came = rec.build_watch_run(ll.LadderReport(organ_acts=_acts([*LIVE, ("vision.room_arrival", 1, T)])), T)
+    assert came.first_seen == ["vision.room_arrival"] and came.waiting == []
+
+
+def test_a_problem_run_is_red_and_names_the_problem():
+    row = rec.build_watch_run(ll.LadderReport(organ_acts=_acts([*LIVE, ("mystery", 3, T)])), T)
+    assert (row.watch_result, row.organ_acts_verdict) == ("red", "problem")
+    assert len(row.problems) == 1 and "mystery" in row.problems[0] and "no organ claims it" in row.problems[0]
+
+
+def test_ok_acts_inside_a_red_or_blind_watch_keep_their_own_verdict():
+    blind = rec.build_watch_run(ll.LadderReport(organ_acts=_acts(), cannot_check=["skew: docker unreachable"]), T)
+    assert (blind.watch_result, blind.organ_acts_verdict) == ("cannot_check", "ok")
+    assert blind.could_not_check == ["skew: docker unreachable"]
+
+
+@pytest.mark.parametrize("cannot, line", [
+    (["organ_acts: OperationalError: permission denied for table grammar_acts"], "permission denied"),
+    (["postgres: OperationalError: connection refused"], "connection refused"),
+    ([], "the check did not run"),
+])
+def test_a_failed_read_is_cannot_check_and_never_green(cannot, line):
+    row = rec.build_watch_run(ll.LadderReport(cannot_check=list(cannot)), T)
+    assert (row.watch_result, row.organ_acts_verdict, row.live_actors) == ("cannot_check", "cannot_check", None)
+    assert line in row.organ_acts_line and row.could_not_check and row.owing == []
+
+
+@pytest.mark.parametrize("kw", [
+    {"watch_result": "green", "organ_acts_verdict": "cannot_check"},
+    {"watch_result": "cannot_check", "organ_acts_verdict": "cannot_check", "live_actors": 3},
+    {"watch_result": "cannot_check", "organ_acts_verdict": "cannot_check", "owing": ["reverie"]},
+    {"watch_result": "green", "organ_acts_verdict": "ok"},  # ok with no reading
+    {"watch_result": "green", "organ_acts_verdict": "ok", "live_actors": 3, "problems": ["x"]},
+    {"watch_result": "red", "organ_acts_verdict": "problem", "live_actors": 3},
+    {"watch_result": "green", "organ_acts_verdict": "problem", "live_actors": 3, "problems": ["x"]},
+    {"watch_result": "green", "organ_acts_verdict": "ok", "live_actors": 3, "could_not_check": ["skew"]},
+    {"watch_result": "green", "organ_acts_verdict": "ok", "live_actors": 3, "organ_acts_line": "   "},
+    {"watch_result": "green", "organ_acts_verdict": "ok", "live_actors": 3, "checked_at": datetime(2026, 12, 24)},
+    {"watch_result": "green", "organ_acts_verdict": "ok", "live_actors": 3, "owing": [" "]},
+])
+def test_bad_shapes_refused(kw):
+    with pytest.raises(ValidationError):
+        LadderWatchRunV1(**{"checked_at": T, "organ_acts_line": "organ_acts: said", **kw})
+
+
+def test_long_lists_and_long_items_are_cut_not_refused():
+    many = [f"skew: container {i} " + "x" * 2000 for i in range(200)]
+    row = rec.build_watch_run(ll.LadderReport(organ_acts=_acts(), cannot_check=many), T)
+    assert len(row.could_not_check) == MAX_ITEMS and row.could_not_check[-1] == f"and {200 - MAX_ITEMS + 1} more"
+    assert max(len(i) for i in row.could_not_check) <= MAX_ITEM_CHARS
+
+
+def test_bus_url_comes_from_the_environment_then_only_that_key_of_the_root_env(tmp_path, monkeypatch):
+    monkeypatch.delenv("ORION_BUS_URL", raising=False)
+    assert rec.read_bus_url(str(tmp_path)) is None
+    (tmp_path / ".env").write_text("POSTGRES_URI=postgresql://x\nORION_BUS_URL='redis://100.1.2.3:6379/0'\n")
+    assert rec.read_bus_url(str(tmp_path)) == "redis://100.1.2.3:6379/0"
+    monkeypatch.setenv("ORION_BUS_URL", "redis://other:6379/0")
+    assert rec.read_bus_url(str(tmp_path)) == "redis://other:6379/0"
+
+
+def test_record_publishes_the_row_and_never_raises(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORION_BUS_URL", "redis://bus:6379/0")
+    sent = []
+    ok, detail = rec.record(ll.LadderReport(organ_acts=_acts()), T, str(tmp_path), publish=lambda row, url: sent.append((row, url)))
+    assert ok and sent[0][1] == "redis://bus:6379/0" and sent[0][0].run_id in detail and "organ_acts=ok" in detail
+    env = rec.build_envelope(sent[0][0])
+    assert env.kind == LADDER_WATCH_RUN_KIND and str(env.correlation_id) == sent[0][0].run_id
+    assert LadderWatchRunV1.model_validate(env.payload) == sent[0][0]
+
+    def boom(row, url):
+        raise TimeoutError("bus did not answer")
+
+    assert rec.record(ll.LadderReport(), T, str(tmp_path), publish=boom) == (False, "TimeoutError: bus did not answer")
+    monkeypatch.delenv("ORION_BUS_URL")
+    ok, detail = rec.record(ll.LadderReport(), T, str(tmp_path), publish=boom)
+    assert not ok and "ORION_BUS_URL is not set" in detail
+
+
+def test_only_the_record_flag_publishes_and_a_failed_publish_is_loud(monkeypatch, capsys):
+    cli = _cli()
+    calls = []
+    monkeypatch.setattr(cli, "build_report", lambda args: ll.LadderReport(organ_acts=_acts()))
+    monkeypatch.setattr(cli.watch_record, "record", lambda report, at, repo: calls.append(at) or (False, "TimeoutError: bus"))
+    assert cli.main([]) == cli.EXIT_OK and calls == []  # a hand run writes no row
+    assert cli.main(["--record"]) == cli.EXIT_OK  # the watch's own result stands
+    assert len(calls) == 1 and calls[0].tzinfo is not None
+    assert "LADDER WATCH RECORD FAILED: TimeoutError: bus" in capsys.readouterr().err
+    monkeypatch.setattr(cli.watch_record, "record", lambda report, at, repo: (True, "run_id=r1"))
+    cli.main(["--record"])
+    assert "watch run recorded run_id=r1" in capsys.readouterr().err
+
+
+def test_cron_is_the_only_caller_of_the_record_flag():
+    make = (REPO / "Makefile").read_text(encoding="utf-8")
+    watch = make.split("\nsubstrate-ladder-watch:\n", 1)[1].split("\n\n", 1)[0]
+    check = make.split("\nsubstrate-ladder-check:\n", 1)[1].split("\n\n", 1)[0]
+    assert "--notify --record" in watch and "--record" not in check

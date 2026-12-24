@@ -46,6 +46,12 @@ no dedupe (one card per tick) -- repeated cards beat silence. That was the
 2026-09-26 incident: a root-owned state dir failed every run, 204 red runs
 (~34h) raised zero cards, and the only trace was a log line nobody read.
 
+Record (``--record``, cron only): one row per run on ``orion:record:ladder_watch_run``, which
+orion-sql-writer stores in ``orion_ladder_watch_run`` for Orion to read: the result, what organ
+acts said, which organs still owe acts. This script's Postgres session stays read-only. A failed
+publish prints ``LADDER WATCH RECORD FAILED`` on stderr and changes no exit code. Logic:
+``orion/ladder_watch_record.py``.
+
 Exit codes: 0 green, 1 at least one red rung or skewed consumer,
 2 could not complete a check (DB or docker unreachable) and nothing was red,
 4 --notify could not escalate: dedupe state unusable, or orion-notify did not
@@ -56,6 +62,7 @@ Usage:
     python scripts/check_substrate_ladder_liveness.py
     python scripts/check_substrate_ladder_liveness.py --json
     python scripts/check_substrate_ladder_liveness.py --notify
+    python scripts/check_substrate_ladder_liveness.py --notify --record   # what cron runs
     python scripts/check_substrate_ladder_liveness.py --list-consumers
     python scripts/check_substrate_ladder_liveness.py --test-escalation   # ONE labelled test card
 """
@@ -83,6 +90,7 @@ if sys.path and sys.path[0] == _SCRIPT_DIR:
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from orion import ladder_watch_record as watch_record  # noqa: E402
 from orion import schema_skew_discovery as ssd  # noqa: E402
 from orion import sql_migration_drift as drift  # noqa: E402
 from orion import substrate_ladder_liveness as ll  # noqa: E402
@@ -804,6 +812,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--notify-base-url", default=DEFAULT_NOTIFY_BASE_URL)
     ap.add_argument("--notify-api-token", default=os.getenv("NOTIFY_API_TOKEN"))
     ap.add_argument("--state-file", default=None)
+    ap.add_argument("--record", action="store_true",
+                    help="publish one row for this run (orion_ladder_watch_run); cron only, not for hand runs")
     ap.add_argument("--test-escalation", action="store_true",
                     help=f"send ONE card titled '{TEST_CARD_TITLE}' through orion-notify and exit (no checks run)")
     args = ap.parse_args(argv)
@@ -839,6 +849,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(json.dumps(report.to_dict(), indent=2))
     else:
         print_human(report, verbose=args.verbose)
+
+    if args.record:
+        # Clock after the reads: the row says when the verdict was known.
+        ok, detail = watch_record.record(report, datetime.now(timezone.utc), args.repo)
+        print(f"watch run recorded {detail}" if ok else f"LADDER WATCH RECORD FAILED: {detail}. "
+              "This run has no row in orion_ladder_watch_run.", file=sys.stderr)
 
     escalation_failed = False
     if args.notify:

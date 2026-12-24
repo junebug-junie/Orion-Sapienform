@@ -164,6 +164,7 @@ from orion.schemas.docker_door import (
     DoorFaultV1,
     HostReachCensusV1,
 )
+from orion.schemas.ladder_watch import LADDER_WATCH_RUN_KIND, LadderWatchRunV1
 from orion.schemas.rhythm import RHYTHM_CLOCK_MEASURE_KIND, RhythmClockMeasureV1
 from orion.schemas.orion_project import ORION_PROJECT_KIND, OrionProjectV1
 from orion.schemas.orion_project_shelf import (
@@ -1878,6 +1879,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "DockerDoorCallV1": DockerDoorCallV1,
     "DoorFaultV1": DoorFaultV1,
     "HostReachCensusV1": HostReachCensusV1,
+    # One row per ladder watch run (host cron), stored by sql-writer in orion_ladder_watch_run.
+    "LadderWatchRunV1": LadderWatchRunV1,
     "OrionProjectV1": OrionProjectV1,
     "OrionProjectIdeaV1": OrionProjectIdeaV1,
     "OrionProjectChoiceV1": OrionProjectChoiceV1,
@@ -2681,6 +2684,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "DockerDoorCallV1": SchemaRegistration(model=DockerDoorCallV1, kind=DOCKER_DOOR_CALL_KIND),
     "DoorFaultV1": SchemaRegistration(model=DoorFaultV1, kind=DOOR_FAULT_KIND),
     "HostReachCensusV1": SchemaRegistration(model=HostReachCensusV1, kind=HOST_REACH_CENSUS_KIND),
+    "LadderWatchRunV1": SchemaRegistration(model=LadderWatchRunV1, kind=LADDER_WATCH_RUN_KIND),
     # Layer A1: one stored window of a clock. Also in `_REGISTRY`. No bus channel.
     "RhythmClockMeasureV1": SchemaRegistration(
         model=RhythmClockMeasureV1,

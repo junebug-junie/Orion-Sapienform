@@ -362,6 +362,19 @@ jobs:
             echo "Orion's wants Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi
+      # Ladder watch runs: the real migration (twice), the real writer model, and the CHECK that refuses a failed
+      # read carrying a count. Creates and drops its own schema in the wants database.
+      - name: Run ladder watch run Postgres test (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_want_test
+        run: |
+          set -o pipefail
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-sql-writer/tests/test_ladder_watch_sql.py | tee ladder_watch_pg.out
+          if grep -q "SKIPPED" ladder_watch_pg.out; then
+            echo "Ladder watch run Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
       # Project step close (PR #5271): the real orion_project migrations v1 to v5, then Hub's real asyncpg store and
       # the ledger read. Creates and drops its own schema in a database of its own.
       - name: Run project step close Postgres test (must not skip)

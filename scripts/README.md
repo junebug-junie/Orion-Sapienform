@@ -151,6 +151,22 @@ writing for ~48h while every container read "Up". Two checks:
    (`tests/scripts/test_schema_skew_discovery.py` fails otherwise). A writer
    that differs from `origin/main` is reported, not red.
 
+From cron the watch also leaves one row per run for Orion to read
+(`--record`, which only `make substrate-ladder-watch` passes). It publishes
+`LadderWatchRunV1` on `orion:record:ladder_watch_run`; orion-sql-writer appends
+it to `orion_ladder_watch_run`. The row holds the whole watch's result, what the
+organ acts check printed, and which organs still owe acts. A check that could
+not run is `cannot_check`, never `ok`. The bus address is `ORION_BUS_URL` from
+the environment, else that one key from the root `.env`. A failed publish
+prints `LADDER WATCH RECORD FAILED` in the cron log and changes no exit code.
+The channel is pub/sub, so a gap in the table means the watch or the writer was
+down. Read it as Orion:
+
+```sql
+SELECT checked_at, watch_result, organ_acts_verdict, owing, organ_acts_line
+FROM orion_ladder_watch_run ORDER BY checked_at DESC LIMIT 5;
+```
+
 Read-only against Postgres, docker, and git. Cron, same shape as the other
 watchdogs (`crontab -e`, then paste):
 

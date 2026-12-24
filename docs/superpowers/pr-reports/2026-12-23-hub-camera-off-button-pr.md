@@ -21,6 +21,8 @@ No broader arc found for the button itself (searched the vision specs and the op
 - Orion gets a stored note, "Juniper turned the laptop camera off". It is an event in their record of the day, and Prime reads it when catching up. It starts no chat and asks for no answer.
 - While the camera stays off, the camera line in each chat turn says "Juniper turned it off at 14:00, no frames since".
 
+- New database right: `orion_cortex_exec` may read `temporal_self_event`. The merge is the yes for it. The pull after the merge applies it, before the rebuilds (`scripts/apply_service_grants.py`).
+
 ## What this does not do
 
 - It works for the laptop camera only. The office, walkway and doorbell cameras have no off switch.
@@ -127,7 +129,26 @@ A second review, of those fixes, found five more. All were reproduced, and each 
 
 Needs Juniper's yes, in this order: orion-thought, orion-mind, orion-prediction, orion-cortex-exec, orion-durable-runs, then the laptop (pull, and recreate `orion-vision-retina`, because its mount changed), and orion-hub last.
 
+The pull applies the new read right first (`SERVICE_GRANTS applied` in `~/.orion/post_pull_rebuild.log`). No SQL is run by hand.
+
+## Live checks owed after the deploy
+
+Until these pass, the path from Hub to the laptop stays UNVERIFIED:
+
+- One press off stores one `camera_switch` row in `temporal_self_event`, and one press on stores one more.
+- The laptop's camera light goes out before the card says "off".
+- The camera line of the next chat turn says "Juniper turned it off at HH:MM, no frames since".
+- Prime's catch-up lists the row.
+
 ## Risks / concerns
+
+- Severity: low
+- Concern: Hub has no login. The route refuses callers from Docker networks, and other web pages cannot send its header, but any device on the home network or Tailscale can press the button. Rest mode has the same limit.
+- Mitigation: a stronger check belongs to all of Hub, not to one button. Each press that lands leaves a note.
+
+- Severity: low
+- Concern: the camera line is built in Hub for the chat in Hub, and that cache is cleared at once. The older chat verbs in orion-cortex-exec have their own cache, so their line can lag until it runs out.
+- Mitigation: none needed. The delay ends by itself.
 
 - Severity: low
 - Concern: a restart of Hub, or of the camera program on the laptop, forgets a press whose answer was lost, so that note is lost. The card still shows how the camera stands.

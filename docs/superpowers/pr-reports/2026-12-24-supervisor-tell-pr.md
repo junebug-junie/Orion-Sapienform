@@ -1,0 +1,135 @@
+## Why this exists
+
+Juniper has about 30 Claude terminal windows open, and had to search them to tell one session "your pull request is merged, awaiting deploy". Now she tells one window, the Prime seat, and it tells the one session that owns the pull request.
+
+## The broader arc
+
+The Claude Prime universe (`docs/superpowers/specs/2026-12-02-claude-prime-universe-design.md`): a map of all Claude sessions, plus one supervising seat that coordinates them. This adds the seat's first real job, and is the last section of that design.
+
+## What came before
+
+- PR #4192 built the read-only map of sessions. The new search reads that map.
+- PR #4807 added handoffs, parked side ideas and the Prime seat, and the first way to type into a session. This makes that typing safe.
+- PR #4896 and PR #4983 fixed handoffs that started two successors or got stuck. The search follows those handoffs.
+
+## Related tickets
+
+- Follows: nobody has yet proven the control plane, the handoff note and the Prime seat on the running system. A real Prime start after this merge would answer part of it: issue #4826.
+
+## What this changes
+
+This only affects coding tools. Juniper can say "PR 5769 merged, awaiting deploy" to the Prime window, and the owning session gets that one line. No other session is read, asked or woken. When the owner is not certain, nothing is sent and she sees the candidates. Prime is also no longer woken for every parked side idea, which was 421 of its first 487 alerts.
+
+## What this does not do
+
+- Prime does not notice a merge by itself. Juniper still says it.
+- A passed-on "merged" is not a yes to a deploy.
+- It cannot type into a session outside tmux, or into one that ended. It says so and prints how to reopen it.
+- It is not live. A real Prime seat has never run.
+
+## Summary
+
+- `scripts/universe find "<PR or words>"` names the owning session, with no model call.
+- `scripts/universe tell "<PR or words>" "<text>"` types one line to that session, and only when there is exactly one and no doubt.
+- Typing never lands in a dialog or on a draft, sends only exactly its own text, and checks that it was sent. An unclear result is reported and not repeated.
+- The map records when a session last touched each pull request.
+- Parked side ideas wait in Prime's digest and no longer cost a model turn.
+
+## Outcome moved
+
+On the 60 newest pull requests (2026-12-24): 56 led to one live session in the handoff chain that first touched the pull request, 1 to a session outside it that had touched it last, 2 to two sessions (so it asks), and 1 had ended (so it asks).
+
+## Current architecture
+
+The control plane could type a line and Enter in one tmux call into any session. It did not look at the screen first. Nothing could say which session owns a pull request.
+
+## Architecture touched
+
+The dev-universe control plane (user unit `orion-dev-universe-control`), its command line, and the map builder (user unit `orion-dev-universe`). No Orion service, bus channel or database.
+
+## Files changed
+
+- `orion/dev_universe/control/find.py`: who owns this work (new)
+- `orion/dev_universe/control/server.py`: guarded typing, repeat guard, a separate lock for typing, Prime's instructions
+- `orion/dev_universe/control/cli.py`: `find` and `tell`
+- `orion/dev_universe/snapshot.py`: `pr_touched`, `last_work_at`
+- `orion/dev_universe/live.py`: the state of a session that waits on a dialog
+- `orion/dev_universe/README.md`, the design spec, `.agents/wiki/juniper.md`: how it works, and what a passed-on line means
+- `orion/dev_universe/tests/`: tests for all of it
+
+## Schema / bus / API changes
+
+- Added: `pr_touched`, `last_work_at` on snapshot sessions (parser version 8); `handoff_at`, `pr_touched`, `last_work_at`, `helper`, `map_built_at` on `GET /sessions`; `repeat` and `delivered: null` on a message answer.
+- Removed / renamed: none.
+- Behavior changed: a message to a session with an open dialog or a draft is refused with 409.
+- Compatibility notes: until the map server restarts, the snapshot has no touch times, so `tell` asks when several sessions linked the pull request.
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+pytest orion/dev_universe/tests orion/dev_economics/tests
+463 passed
+```
+
+## Evals run
+
+```text
+Search over the 60 newest pull requests on a copy of the live map: 56 + 1 one session, 2 two sessions, 1 ended.
+Real Claude Code 2.1.357 in a throwaway config, 80x24 and 92x24: messages of 20, 300, 500, 650, 780, 900 and
+3,500 characters all arrived whole. A draft, a draft with a blank first row, shell mode and a menu were refused.
+Words typed at the same moment were neither sent nor erased.
+```
+
+## Docker/build/smoke checks
+
+```text
+No container is touched. UNVERIFIED: tell through the running control plane, and a real Prime seat.
+```
+
+## Review findings fixed
+
+Two review rounds by a subagent (10 and 11 findings). The ones that mattered:
+
+- Finding: following every handoff picked an idle session for 13 of 60 pull requests.
+  - Fix: the owner is the session that touched the pull request last.
+  - Evidence: the count above.
+- Finding: at 80 columns a session's message never arrived, and messages of 500 to 780 characters were always refused.
+  - Fix: the whole box is read, also when it wraps or scrolls.
+  - Evidence: `test_every_length_arrives_at_every_width`, and the real windows above.
+- Finding: words typed at the same moment were sent along with the message.
+  - Fix: the box must hold exactly the message before Enter.
+  - Evidence: `test_words_typed_after_ours_are_never_sent_or_erased`, and the real windows.
+- Finding: a failure at Enter read as "not sent", so a retry sent it twice.
+  - Fix: the box tells whether it was sent. An unclear send is remembered.
+  - Evidence: `test_the_box_and_not_tmux_tells_whether_enter_worked`.
+- Finding: when the last session to touch a pull request had ended, an older one was picked silently, and an extra word could do the same.
+  - Fix: it asks, with the reason.
+  - Evidence: `test_an_older_session_is_only_shown_when_the_last_one_to_touch_the_pr_cannot_be_told`.
+- Finding: 436 of 475 "last touch" times were Claude Code writing the same link again.
+  - Fix: those copies are skipped.
+  - Evidence: `test_a_pr_link_that_claude_code_writes_again_is_not_a_touch`.
+
+## Restart required
+
+After the merge, from the primary checkout on main, with Juniper's yes. It restarts the map server and the control plane, and open map terminals close:
+
+```bash
+/mnt/scripts/Orion-Sapienform/orion/dev_universe/systemd/install.sh
+```
+
+Then the first Prime seat: `scripts/universe --actor juniper prime start`.
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: the input box is read off the screen, so a new Claude Code version can change it.
+- Mitigation: an unknown screen reads as "no box", and nothing is typed.
+- Severity: low
+- Concern: the repeat guard is in memory, so a control plane restart within ten minutes forgets it.
+- Mitigation: none; the window is short.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

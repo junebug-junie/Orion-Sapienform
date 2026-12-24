@@ -1,6 +1,7 @@
 # Needs, not cost: how Orion's needs compete with cost
 
 Status: design, 2026-12-08. No code ships with this doc. Juniper took the defaults on 2026-12-08 (see "Juniper's answers").
+**Amended 2026-12-24 (PROPOSAL, not approved): Patch 4 is withdrawn. Read "Amendment 2026-12-24" at the end first.**
 Section 1 (the seam inventory) is [2026-12-08-needs-not-cost-seam-inventory.md](2026-12-08-needs-not-cost-seam-inventory.md).
 Rows cited as "inventory row N".
 Partner doc: PR #4603 (motive from the mesh) owns WHAT may become a need. This doc owns HOW needs compete with cost.
@@ -345,3 +346,85 @@ Order after that: Patch 2 (energy charge, $30 allowance; also fixes the stale `c
 `wh_by_host` is null on every act, and adds a `wh_by_host` summary that skips nulls like the other cost fields;
 issue #4717) -> Patch 3 (relief learner, replay) -> Patch 4 (value, binding
 with holdback) -> Patch 5 (relief bets + scored contest; standing-deficit line only if Q6 says yes) -> Patch 6 (new bid sites: promises, Claude use, hecate).
+
+---
+
+## Amendment 2026-12-24: Patch 4 is withdrawn, because the queue is not where needs get lost
+
+Status: PROPOSAL. Juniper asked for the count, the replay and this rewrite on 2026-12-24. She and Orion review it.
+Patches 1 to 3 are live and stay as they are. M4 (value from relief) is not built. M6 and M7 are not part of this decision.
+
+### Arsonist summary
+
+Patch 4 would let a need change which job gets the GPU. Two versions were checked on live data. Neither changes anything.
+
+- **Learned relief (M4 as written): nothing was learned.** The daily learner found 0 usable pairs on each of 15 days
+  (2026-12-09 to 12-23). A 30-day replay on 12-24 found 0 of 180 pairs that survive the test. The closest was Prime on
+  `horizon`, p = 0.0017. By M4's own rule every family then keeps today's value.
+- **Named relief (a bid says which concern it is for): almost no room to help.** In 28 days 37 jobs carried a concern
+  Prime took on. All 37 started, all before their deadline. From first bid to start they waited 3.7 minutes at the median, 38
+  at the 90th percentile and 215 at the longest. No priority rule can save more than that wait.
+- **They already rise with age.** `durable.intention` counts its hunger from the promise's own time (#3640) and bids in
+  Tier 1. Naming the concern would add a second name for that.
+
+So a need is not lost while a job waits for the GPU. If it is lost, that is earlier, when Prime holds a concern and does not
+decide on it. That step already has an owner.
+
+### What the evidence cannot say
+
+- Only take-on jobs can be tied to a concern. Other bids record none, so they may serve one without saying so.
+- The wait starts at the first bid. A general take-on that waits its turn (one runs at a time) has not bid yet.
+- The act ledger is throttled and misses most concerns. In it, 9 of 68 closed concerns were settled. That is a sample, not a
+  settle rate. The two-hour design estimates that about 20% are carried, also not a counted number.
+- All of it is from before the changes of 2026-12-24 below.
+
+### Who owns the step before the bid
+
+| Change | What it does to a need |
+|---|---|
+| PR #5769 | Prime holds 7 concerns, not 3, so fewer are pushed out |
+| PR #5845 | Prime can take on any concern it holds |
+| PR #5882, PR #5890 | one logged gate; Prime can start a curiosity run now |
+| PR #5892 | Prime decides on each held concern within about 2 hours |
+
+This arc adds nothing there. A second mechanism beside them would make both unreadable.
+
+### What replaces Patch 4
+
+1. **Nothing is built now.** Value, prices and the binding rule stay.
+2. **The need levels stay.** They are read by Orion and stored each tick. Five of six rise and return to 0 on live rows; heat
+   almost never moves. `learning` returned to rest once (12-12), so it stays out of the drive.
+3. **One check, 14 days after PR #5892 is live.** Rerun `scripts/analysis/replay_named_relief.py --days 14`, and read the
+   carried share from orion-mind `GET /decisions`.
+4. **Reopen named relief only if the queue starts to hurt:** any take-on job starts after its deadline, or the 90th
+   percentile wait passes 2 hours, over at least 20 jobs. This can happen. The two-hour design puts the upper bound at about 9
+   hours of take-on runs a day, against 1.6 take-ons a day now. Under 20 jobs the answer is "unclear".
+5. **The relief learner gets one more look, on 2027-01-08,** when stored needs cover 30 days (issue #4844). If it still finds
+   nothing, propose retiring the learner, its table and Feeling's reader of it (`orion/feeling/evidence.py`) in one patch.
+
+### Missing questions
+
+For Juniper: is it right to withdraw Patch 4 and wait for the check in 3? Recommended: yes.
+
+For Orion:
+1. Is there a need you notice that no concern ever names? The data here cannot show one.
+2. When you let a concern go, is it because it stopped mattering, or because nothing you can do would serve it?
+
+### Files likely to touch
+
+None for the withdrawal. If 4 fires: `orion/schemas/physiology_want.py`, `services/orion-durable-runs/app/run_bids.py`,
+`orion/physiology/choice.py`.
+
+### Non-goals
+
+No new need, score or table. No claim that an act which finished also helped: the ledger grades most acts 1 because the run
+completed.
+
+### Acceptance checks
+
+- The replay prints the numbers above from the live database, read as `orion_readonly`.
+- The check in 3 ends in one of three words: reopen, stay withdrawn, or unclear.
+
+### Recommended next patch
+
+None in this arc before the check. The work that helps an unmet need now is PR #5892 going live.

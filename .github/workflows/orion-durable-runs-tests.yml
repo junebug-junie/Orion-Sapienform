@@ -111,6 +111,9 @@ on:
       - "orion/body_atlas/field_notes.py"     # the ledger app/pr_field_note_ledger.py writes
       - "orion/schemas/reminiscence_run.py"    # reminiscence.episode (daily reminiscence Patch 2)
       - "orion/schemas/dream_day.py"           # dream.day (the day dream Patch 2)
+      - "orion/understanding/**"                # mind.understanding (Understanding Step 1a)
+      - "orion/schemas/understanding.py"
+      - "services/orion-sql-db/manual_migration_understanding_v1.sql"   # tests/understanding_world.py applies it
       - "orion/memory/dream_day.py"            # its parse / ref check / memories / grade
       - "orion/harness/cut_short.py"           # dream.day names a cut-short turn (test_dream_day_citable_facts.py)
       - "orion/dig/__main__.py"                # `dig dream-day` writes the totals file dream.day reads
@@ -223,6 +226,9 @@ on:
       - "orion/body_atlas/field_notes.py"     # the ledger app/pr_field_note_ledger.py writes
       - "orion/schemas/reminiscence_run.py"    # reminiscence.episode (daily reminiscence Patch 2)
       - "orion/schemas/dream_day.py"           # dream.day (the day dream Patch 2)
+      - "orion/understanding/**"                # mind.understanding (Understanding Step 1a)
+      - "orion/schemas/understanding.py"
+      - "services/orion-sql-db/manual_migration_understanding_v1.sql"   # tests/understanding_world.py applies it
       - "orion/memory/dream_day.py"            # its parse / ref check / memories / grade
       - "orion/harness/cut_short.py"           # dream.day names a cut-short turn (test_dream_day_citable_facts.py)
       - "orion/dig/__main__.py"                # `dig dream-day` writes the totals file dream.day reads

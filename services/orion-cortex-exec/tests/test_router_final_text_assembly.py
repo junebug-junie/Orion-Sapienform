@@ -403,3 +403,11 @@ def test_thinking_enabled_from_ctx_never_raises_on_bad_shapes() -> None:
     assert _thinking_enabled_from_ctx({"chat_template_kwargs": "not-a-dict"}) is False
     assert _thinking_enabled_from_ctx({"chat_template_kwargs": None}) is False
     assert _thinking_enabled_from_ctx(None) is False  # type: ignore[arg-type]
+
+
+def test_understanding_verbs_reach_their_own_reader_whole() -> None:
+    """orion/understanding reads a bare list and every fence itself. The structured path keeps only the first object, and would
+    repair a cut-off reply into a picture with fewer claims."""
+    reply = '[{"text": "a", "evidence": ["E1"]}, {"text": "b", "evidence": ["E2"]}]'
+    for verb in ("mind_understanding_v1", "understanding_grade_v1"):
+        assert _extract_final_text([_step({"content": f"<think>hm</think>{reply}"})], verb_name=verb)[0] == reply

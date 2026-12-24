@@ -8,7 +8,8 @@ refused and counted under one ``UnderstandingRefusalReason``.
 * One claim per set of links (events, concern, thread). A second claim on the same links is the first in other words, and
   is refused as ``duplicate_claim``.
 * A refused claim changes nothing: every claim it was to replace stands as it was, while its own evidence does. Only
-  a rewrite can take its place: of two on the same links the first is stored, and an earlier claim that waited there
+  a rewrite can take its place: of two on the same links the first is stored (one in the earlier claim's own words before
+  any other), and an earlier claim that waited there
   for its own rewrite is then "superseded".
 * A claim dropped as contradicted or resolved does not come back when its rewrite is refused: the model said that it no
   longer holds, whatever became of the new claim.
@@ -42,8 +43,9 @@ from orion.understanding.evidence import ALLOWED_KINDS, evidence_text
 EVIDENCE_MAX_AGE = timedelta(days=180)
 RESTATEMENT_MIN = 0.85
 UNKNOWN_KIND = "unknown"  # refused_citations_by_kind key for an id that is no stored event
-MODEL_DROP_REASONS = frozenset({"superseded", "contradicted", "resolved"})  # the evidence_* reasons are code's to give
-NO_LONGER_HOLDS = frozenset({"contradicted", "resolved"})  # "superseded" may be the same claim in new words
+# The other reasons are code's to give. "superseded" was the model's too: it then dropped claims that still held because newer
+# events were about something else (22 of 33 drops, 2026-12-23). A claim that replaces another says so in ``replaces``.
+MODEL_DROP_REASONS = frozenset({"contradicted", "resolved"})
 NOT_RETURNED = "not_returned"  # the drop reason of a claim the model left out
 NOT_A_HANDLE = "not_a_handle:"  # prompt.py puts it before a citation that is no handle; no stored event has such an id
 MERGED = "merged into another claim"
@@ -183,7 +185,7 @@ def verify(
     refused: Counter[str] = Counter()
     refused_carried: Counter[str] = Counter()
     bad_cites: Counter[str] = Counter()
-    ended = {i for i, drop in said.items() if drop.reason in NO_LONGER_HOLDS}
+    ended = set(said)
     failed: dict[str, str] = {}  # previous claim -> why it no longer passes as it stood
     merged: set[str] = set()  # previous claims that a stored claim took the place of
     concern_restatements = 0
@@ -307,6 +309,8 @@ def verify(
     for old in previous:  # in the picture's own order, whatever order the model named them in
         if old.claim_id in stand and untouched(old):
             carry(old)
+    # An earlier claim in its own words comes first: another rewrite of it cannot take its identity.
+    rewrites.sort(key=lambda r: r[1].claim_text != r[0][0].claim_text)
     for olds, got in rewrites:
         # Two claims cannot both be the same earlier one.
         parent = next((old for old in olds if old.claim_id not in carried), None)

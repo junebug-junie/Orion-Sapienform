@@ -31,6 +31,7 @@ on:
       - "services/orion-hub/tests/test_chat_turn_path_pg.py"
       - "services/orion-hub/tests/test_unanswered_chat_pg.py"
       - "services/orion-hub/scripts/unanswered_chat.py"
+      - "orion/durable_runs/registry_store.py"   # test_chat_turn_path_pg.py submits to the real run registry
       - "services/orion-thought/Dockerfile"
       - "services/orion-thought/app/mind_enrichment.py"   # test_mind_run_failure_integration.py
       - "scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql"   # same test reads its view
@@ -80,6 +81,7 @@ on:
       - "services/orion-hub/tests/test_chat_turn_path_pg.py"
       - "services/orion-hub/tests/test_unanswered_chat_pg.py"
       - "services/orion-hub/scripts/unanswered_chat.py"
+      - "orion/durable_runs/registry_store.py"   # test_chat_turn_path_pg.py submits to the real run registry
       - "services/orion-thought/Dockerfile"
       - "services/orion-thought/app/mind_enrichment.py"   # test_mind_run_failure_integration.py
       - "scripts/sql/2026-12-16_grant_orion_readonly_mind_run_phase.sql"   # same test reads its view
@@ -206,6 +208,7 @@ jobs:
           python -m pip install -r services/orion-sql-writer/requirements.txt
           python -m pip install -r services/orion-substrate-runtime/requirements.txt
           python -m pip install -r requirements-dev.txt
+          python -m pip install "psycopg[binary,pool]>=3.2.0,<4"   # the run registry's driver, orion-durable-runs' version
           python -m pip install pytest-asyncio jinja2 jsonschema  # promise_acts_mutations runs the promise gate tests
           python -m pip install "asyncpg==0.29.0"  # orion-hub's version: test_project_step_pg.py
           python -m pip install "httpx>=0.27,<1"  # test_mind_run_failure_integration.py runs orion-thought's Mind call

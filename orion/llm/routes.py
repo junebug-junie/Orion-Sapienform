@@ -132,6 +132,7 @@ ACCEPTED_LLM_ROUTES: FrozenSet[str] = frozenset(
         # lent, never the gpu2 seat. System-only, and cortex-exec accepts it as a caller override:
         # see SYSTEM_LLM_ROUTES and CORTEX_OVERRIDE_SYSTEM_ROUTES.
         "judge",
+        "understanding_judge",
     }
 )
 
@@ -174,6 +175,7 @@ LLM_ROUTE_DISPLAY_ORDER: tuple[str, ...] = (
     "prime_consent",
     "retro_watch",
     "judge",
+    "understanding_judge",
 )
 
 if set(LLM_ROUTE_DISPLAY_ORDER) != set(ACCEPTED_LLM_ROUTES) or len(
@@ -286,6 +288,8 @@ SYSTEM_LLM_ROUTES: FrozenSet[str] = frozenset(
         # `judge` (2026-11-12): harness finalize's 5b judge off a hold. A human picking it would
         # get the agent model at system priority; never a Compute choice.
         "judge",
+        # `understanding_judge` (2026-12-23): the check of Orion's standing picture, durable-runs' own loop only.
+        "understanding_judge",
     }
 )
 
@@ -293,7 +297,7 @@ SYSTEM_LLM_ROUTES: FrozenSet[str] = frozenset(
 #: (services/orion-llm-gateway/app/lane_routes.py) rewrites every agent-lane call without a
 #: hold to `agent`; a route here survives that. `judge` (2026-11-12): without this the 5b
 #: judge off a gpu2-seat hold was rewritten to `agent`, a class that still lists agent-gpu2.
-AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "deep.thinker.v1"})
+AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "understanding_judge", "deep.thinker.v1"})
 
 #: System-only routes cortex-exec still accepts as a caller-supplied `ctx["llm_route"]`.
 #: This is the explicit decision SYSTEM_LLM_ROUTES asks for: Hub (its picker and its raw
@@ -302,7 +306,7 @@ AGENT_LANE_ROUTES: FrozenSet[str] = frozenset({"agent", "judge", "deep.thinker.v
 #: orion-embodiment's town speech arrives at cortex-exec only as this override. `judge`
 #: (2026-11-12): harness finalize's 5b judge reaches cortex-exec only as ctx["llm_route"]
 #: (orion/harness/finalize.py build_finalize_reflect_context).
-CORTEX_OVERRIDE_SYSTEM_ROUTES: FrozenSet[str] = frozenset({"quick_embodied", "judge"})
+CORTEX_OVERRIDE_SYSTEM_ROUTES: FrozenSet[str] = frozenset({"quick_embodied", "judge", "understanding_judge"})
 
 if not CORTEX_OVERRIDE_SYSTEM_ROUTES <= SYSTEM_LLM_ROUTES:
     raise RuntimeError(

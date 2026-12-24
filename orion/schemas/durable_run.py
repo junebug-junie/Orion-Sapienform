@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_serializer, model_validator
 from orion.core.bus.bus_schemas import AttachmentRefV1
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_TAG, CHAT_ORION_TURN_WORKFLOW, ChatOrionTurnBriefV1, chat_turn_run_id
 from orion.schemas.compactor_digest_run import COMPACTOR_DIGEST_WORKFLOW, CompactorDigestRunBriefV1
@@ -58,6 +58,7 @@ from orion.schemas.intention import INTENTION_CARRY_WORKFLOW, IntentionCarryBrie
 from orion.schemas.session_roundup_run import SESSION_ROUNDUP_WORKFLOW, SessionRoundupBriefV1
 from orion.schemas.dream_day import DREAM_DAY_WORKFLOW, DreamDayBriefV1
 from orion.schemas.resource_admission import ResourceRequirementV1
+from orion.schemas.understanding import UNDERSTANDING_WORKFLOW, UnderstandingRunBriefV1
 
 DURABLE_RUN_REQUEST_CHANNEL = "orion:durable:run:request"
 DURABLE_RUN_STATE_CHANNEL = "orion:durable:run:state"
@@ -140,6 +141,10 @@ DurableWorkflowV1 = Literal[
     # deploy orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch, then orion-durable-runs;
     # Hub submits last behind HUB_CHAT_DURABLE_ENABLED.
     "chat.orion_turn",
+    # Understanding Step 1a (2026-12-23, orion/schemas/understanding.py, shadow): submitted by orion-durable-runs' own
+    # poller. ADDITIVE on Literal/forbid, consumer-first: deploy orion-sql-writer, orion-hub, orion-actions and
+    # orion-cortex-orch before orion-durable-runs.
+    "mind.understanding",
 ]
 
 # The runner's node names, in order. `attention_reason` on the surface lane
@@ -171,6 +176,7 @@ _OPTIONAL_ADDITIVE_KEYS = (
     "persist_as", "chat_correlation_id", "chat_mode", "chat_client_meta", "chat_attachments",
     "chat_user_id", "chat_surface_context", "chat_utterance_origin", "chat_turn_origin",
     "chat_history_source", "chat_caller_outside_docker", "chat_user_message", "chat_retry_remains",
+    "chat_sent_at",
 )
 
 
@@ -297,7 +303,7 @@ class DurableRunRequestV1(BaseModel):
     workflow: DurableWorkflowV1
     correlation_id: str
     requested_at: datetime = Field(default_factory=_utc_now)
-    brief: ReadingResonanceRunBriefV1 | CuriosityRunBriefV1 | ReadingRunBriefV1 | ReverieVisualRunBriefV1 | CompactorDigestRunBriefV1 | JournalComposeRunBriefV1 | OrionDayRunBriefV1 | EpisodeDistillBriefV1 | DreamCarryBriefV1 | CuriosityCompactionBriefV1 | HarnessEchoSmokeBriefV1 | PrFieldNoteBriefV1 | PrReviewBriefRunBriefV1 | ReminiscenceRunBriefV1 | ConsultOrionTurnBriefV1 | IntentionCarryBriefV1 | SessionRoundupBriefV1 | DreamDayBriefV1 | ChatOrionTurnBriefV1
+    brief: ReadingResonanceRunBriefV1 | CuriosityRunBriefV1 | ReadingRunBriefV1 | ReverieVisualRunBriefV1 | CompactorDigestRunBriefV1 | JournalComposeRunBriefV1 | OrionDayRunBriefV1 | EpisodeDistillBriefV1 | DreamCarryBriefV1 | CuriosityCompactionBriefV1 | HarnessEchoSmokeBriefV1 | PrFieldNoteBriefV1 | PrReviewBriefRunBriefV1 | ReminiscenceRunBriefV1 | ConsultOrionTurnBriefV1 | IntentionCarryBriefV1 | SessionRoundupBriefV1 | DreamDayBriefV1 | ChatOrionTurnBriefV1 | UnderstandingRunBriefV1
     admission: ResourceRequirementV1 | None = None
 
     @model_validator(mode="after")
@@ -338,6 +344,8 @@ class DurableRunRequestV1(BaseModel):
             raise ValueError("dream.day requires DreamDayBriefV1")
         if (self.workflow == CHAT_ORION_TURN_WORKFLOW) != isinstance(self.brief, ChatOrionTurnBriefV1):
             raise ValueError("chat.orion_turn requires ChatOrionTurnBriefV1")
+        if (self.workflow == UNDERSTANDING_WORKFLOW) != isinstance(self.brief, UnderstandingRunBriefV1):
+            raise ValueError("mind.understanding requires UnderstandingRunBriefV1")
         if self.workflow == CHAT_ORION_TURN_WORKFLOW:
             expected_run_id = chat_turn_run_id(self.brief.chat_correlation_id)
             if self.run_id != expected_run_id:
@@ -345,7 +353,7 @@ class DurableRunRequestV1(BaseModel):
             if self.admission is not None and self.admission.deadline_at is None:
                 # Nothing else ends a run that is accepted but never granted a GPU hold.
                 raise ValueError("chat.orion_turn runs require admission.deadline_at")
-        if self.workflow in (CHAT_ORION_TURN_WORKFLOW, DREAM_DAY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, INTENTION_CARRY_WORKFLOW, CONSULT_ORION_TURN_WORKFLOW, READING_RESONANCE_WORKFLOW, REMINISCENCE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, PR_REVIEW_BRIEF_WORKFLOW, HARNESS_ECHO_SMOKE_WORKFLOW, CURIOSITY_COMPACTION_WORKFLOW, READING_WORKFLOW, REVERIE_VISUAL_WORKFLOW, COMPACTOR_DIGEST_WORKFLOW, JOURNAL_COMPOSE_WORKFLOW, ORION_DAY_WORKFLOW, MEMORY_EPISODE_DISTILL_WORKFLOW, DREAM_CARRY_WORKFLOW) and self.admission is None:
+        if self.workflow in (UNDERSTANDING_WORKFLOW, CHAT_ORION_TURN_WORKFLOW, DREAM_DAY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, INTENTION_CARRY_WORKFLOW, CONSULT_ORION_TURN_WORKFLOW, READING_RESONANCE_WORKFLOW, REMINISCENCE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, PR_REVIEW_BRIEF_WORKFLOW, HARNESS_ECHO_SMOKE_WORKFLOW, CURIOSITY_COMPACTION_WORKFLOW, READING_WORKFLOW, REVERIE_VISUAL_WORKFLOW, COMPACTOR_DIGEST_WORKFLOW, JOURNAL_COMPOSE_WORKFLOW, ORION_DAY_WORKFLOW, MEMORY_EPISODE_DISTILL_WORKFLOW, DREAM_CARRY_WORKFLOW) and self.admission is None:
             raise ValueError(f"{self.workflow} runs require durable resource admission")
         return self
 
@@ -462,6 +470,8 @@ class CuriosityTurnRequestV1(BaseModel):
     # True when durable-runs will retry a cut-short reply from this attempt: Hub then saves nothing
     # for it, so the retry's finished reply is the one stored. False: the last attempt, keep it.
     chat_retry_remains: bool | None = None
+    # The brief's ``sent_at``, the same on every attempt: the saved user row's time (issue #5805).
+    chat_sent_at: AwareDatetime | None = None
 
     @model_validator(mode="after")
     def _chat_persist_requires_chat_correlation_id(self):
@@ -471,6 +481,8 @@ class CuriosityTurnRequestV1(BaseModel):
                 raise ValueError("persist_as='chat' requires a non-empty chat_correlation_id")
             UUID(cleaned)    # as ChatOrionTurnBriefV1
             self.chat_correlation_id = cleaned
+            if self.chat_sent_at is None:
+                raise ValueError("persist_as='chat' requires chat_sent_at")
             # Only a chat.orion_turn run may write Juniper's chat rows. Its request model fixes this run id,
             # so a round-up, consult or curiosity run can never carry it.
             if self.run_id != chat_turn_run_id(cleaned) or self.source_tag != CHAT_ORION_TURN_TAG:

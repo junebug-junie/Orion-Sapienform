@@ -168,8 +168,9 @@ Run these on athena, in the primary checkout. `P` is `.venv/bin/python scripts/g
   A call sent straight to a model server's port goes around the pool. The lane keeps Orion's normal work out and makes
   every opening visible. It is not a wall against someone who goes looking for the key.
 
-First deploy: `orion-sql-writer` and `orion-llm-gateway` with the pool, before the first lane opens. The writer must
-know the `debug_opened` and `debug_closed` events, and the gateway must read the grant's engine.
+First deploy: `orion-sql-writer`, `orion-llm-gateway` and `orion-durable-runs` with the pool, before the first lane
+opens. The writer must know the `debug_opened` and `debug_closed` events, the gateway must read the grant's engine, and
+durable-runs must put off a hecate project session while a test has the lane.
 
 ### History: stage 1 observe mode
 

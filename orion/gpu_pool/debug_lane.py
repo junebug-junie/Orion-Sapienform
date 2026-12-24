@@ -84,7 +84,8 @@ def attach_proof(key: str, *, hold_lease_id: str, generation: int) -> str:
 
 def proof_ok(key: str | None, given: str | None, expected_of: Any) -> bool:
     """``expected_of(key)`` builds the right proof. False without a usable key, whatever was given."""
-    return key_ready(key) and bool(given) and hmac.compare_digest(str(given), expected_of(key))
+    # Bytes: compare_digest raises on a str that is not ASCII, and the caller would get no answer.
+    return key_ready(key) and bool(given) and hmac.compare_digest(str(given).encode(errors="replace"), expected_of(key).encode())
 
 
 # --- which roles may open ---------------------------------------------------------------------

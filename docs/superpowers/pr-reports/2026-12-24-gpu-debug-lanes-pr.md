@@ -66,7 +66,7 @@ GPU pool (scheduler, runtime, store, alerts), LLM gateway (reads the engine from
 - `services/orion-llm-gateway/app/pool_placement.py`: the engine named by the grant
 - `services/orion-hub/`: panel and route
 - `orion/evals/leased_llm.py`, `scripts/gpu_debug_lane.py`: the way in
-- `services/orion-durable-runs/app/project_session_loop.py`: a hecate project session waits while a test has the lane
+- `services/orion-durable-runs/app/project_session_loop.py`: a hecate project session waits while a test has the lane, and goes ahead once the test is over and hecate is off
 - `services/orion-sql-db/manual_migration_gpu_pool_v5_debug_lane.sql`: two nullable columns
 - `docs/runbooks/hecate-deep-thinking.md`: the test window with a lane, marked not tried live
 - `.github/workflows/`: the script's path, and the panel test in Firefox and WebKit
@@ -77,7 +77,7 @@ GPU pool (scheduler, runtime, store, alerts), LLM gateway (reads the engine from
 - Removed: none
 - Renamed: none
 - Behavior changed: none while no lane is open
-- Compatibility notes: unset fields are left out of messages, so older readers accept them. `orion-sql-writer` and `orion-llm-gateway` must be deployed before the first lane opens.
+- Compatibility notes: unset fields are left out of messages, so older readers accept them. `orion-sql-writer`, `orion-llm-gateway` and `orion-durable-runs` must be deployed before the first lane opens.
 
 ## Env/config changes
 
@@ -155,7 +155,26 @@ No image was built. The debug lane panel test passed in CI in Firefox and in Web
   - Evidence: `test_a_run_cut_short_by_a_debug_lane_says_so_in_its_record`
 - Finding: a hecate project session asked for during a lane would end as a failed wake, tell Juniper the machine did not answer, and close that concern for good.
   - Fix: it is put off with the reason, and Prime asks again.
-  - Evidence: `test_a_debug_lane_defers_a_session_instead_of_a_failed_wake`
+  - Evidence: `test_a_debug_lane_defers_a_session_only_while_waiting_can_help`
+
+## Second code review (of the changes after Orion's first round)
+
+- Finding: a session put off that way could wait with no end. If hecate went off after the test, the session waited for the normal model, and only the session asks Juniper to power hecate on.
+  - Fix: it waits while a test runs, or while hecate is up and its normal model is not back. Otherwise it goes ahead.
+  - Evidence: `test_a_debug_lane_defers_a_session_only_while_waiting_can_help`
+- Finding: when the pool did not answer, the session went ahead without knowing whether a test had the lane.
+  - Fix: it is put off, and Prime asks again.
+  - Evidence: the same test
+- Finding: the short deploy list left out `orion-durable-runs`, so the old session code would have stayed live.
+  - Fix: added here and in the README.
+  - Evidence: the text
+- Finding: a proof with a character outside ASCII raised an error, and the caller got no answer.
+  - Fix: it is refused like any wrong proof.
+  - Evidence: `test_a_proof_that_is_not_ascii_is_refused_and_does_not_raise`
+- Finding: `init-key` ignored `GPU_POOL_DEBUG_KEY_HOST_DIR`, so with that changed the key went where the pool does not look.
+  - Fix: it reads the setting from the pool's `.env`.
+  - Evidence: `test_the_key_goes_where_the_pools_env_says_the_pool_looks`
+- Not changed: a stored session without `first_opened_at` would stop the pool from starting. No such row can exist, because no version without that field was ever deployed.
 
 ## CI findings fixed
 
@@ -168,10 +187,10 @@ No image was built. The debug lane panel test passed in CI in Firefox and in Web
 
 ## Restart required
 
-A deploy, which needs Juniper's yes. Shared code changed, so the normal deploy script lists 31 services for it, Hub among them (`scripts/rebuild_services_from_git_diff.sh --list-only --base <merge-base>`). The lanes themselves need four:
+A deploy, which needs Juniper's yes. Shared code changed, so the normal deploy script lists 31 services for it, Hub among them (`scripts/rebuild_services_from_git_diff.sh --list-only --base <merge-base>`). The lanes themselves need five, all before the first lane opens:
 
 ```bash
-scripts/rebuild_services_from_git_diff.sh --services "orion-sql-writer orion-llm-gateway orion-gpu-pool orion-hub"
+scripts/rebuild_services_from_git_diff.sh --services "orion-sql-writer orion-llm-gateway orion-durable-runs orion-gpu-pool orion-hub"
 .venv/bin/python scripts/gpu_debug_lane.py init-key
 ```
 

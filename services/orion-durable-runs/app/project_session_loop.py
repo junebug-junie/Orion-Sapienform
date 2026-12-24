@@ -316,20 +316,9 @@ class ProjectSessionLoop:
                 budget=budget,
             )
 
-        # A test has the lane (orion/gpu_pool/debug_lane.py). Not a failed wake: that would tell Juniper the machine did not
-        # answer, and close this concern for good. Prime asks again later.
-        pool_state = await self._pool_state_fetcher() or {}
-        lane = ((pool_state.get("shed") or {}).get("debug_sessions") or {}).get(HECATE_LANE)
-        if lane:
-            return ProjectSessionStartResultV1(
-                ok=False,
-                status="unavailable",
-                detail=(
-                    f"hecate session deferred: {HECATE_LANE} is out of use for a test by {lane.get('actor')} "
-                    f"({lane.get('purpose')}) until {lane.get('expires_at')}, or until its normal model is back"
-                ),
-                budget=budget,
-            )
+        deferred = await self._debug_lane_deferral(now)
+        if deferred is not None:
+            return ProjectSessionStartResultV1(ok=False, status="unavailable", detail=deferred, budget=budget)
 
         prev_state, temp_c, age_sec = await self._store.read_cabinet_heat(
             now=now, max_age_sec=self._cfg.max_reading_age_sec
@@ -411,6 +400,27 @@ class ProjectSessionLoop:
             step_cutoff_at=None,
             budget=budget,
         )
+
+    async def _debug_lane_deferral(self, now: datetime) -> Optional[str]:
+        """Why a new session waits for a test on hecate's lane (orion/gpu_pool/debug_lane.py), or None.
+
+        Not a failed wake: that would tell Juniper the machine did not answer, and close the concern for good. Prime asks
+        again later. Once the test has ended and hecate is off, the session goes ahead: its request is what asks Juniper
+        to power hecate on, and only then can the normal model come back.
+        """
+        pool_state = await self._pool_state_fetcher()
+        if pool_state is None:
+            return "hecate session deferred: the GPU pool did not answer, so nothing says whether a test has the lane"
+        lane = ((pool_state.get("shed") or {}).get("debug_sessions") or {}).get(HECATE_LANE)
+        if not lane:
+            return None
+        test = f"a test by {lane.get('actor')} ({lane.get('purpose')})"
+        if lane.get("state") == "open":
+            return f"hecate session deferred: {HECATE_LANE} is out of use for {test} until {lane.get('expires_at')} at the latest"
+        heartbeat = await read_hecate_heartbeat(self._redis_of())
+        if heartbeat is not None and now - heartbeat < QUIET_AFTER:
+            return f"hecate session deferred: {test} on {HECATE_LANE} has ended, and its normal model is not back yet"
+        return None
 
     async def _probe_model(self) -> bool:
         if self._model_prober is None:

@@ -43,7 +43,8 @@ from orion.schemas.gpu_pool import (  # noqa: E402
 
 SOURCE = "operator:gpu-debug-lane"
 OK, REFUSED, NO_ANSWER = 0, 1, 2
-# The host side of GPU_POOL_DEBUG_KEY_HOST_DIR (services/orion-gpu-pool/docker-compose.yml).
+KEY_DIR_ENV = "GPU_POOL_DEBUG_KEY_HOST_DIR"   # the directory docker compose mounts into the pool
+# Where the key is when the pool's .env does not set that.
 KEY_FILE = Path.home() / ".orion" / "secrets" / "gpu-debug" / "key"
 
 
@@ -166,7 +167,7 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--actor", default=os.environ.get("USER") or "operator-shell")
     ap.add_argument("--timeout-sec", type=float, default=15.0)
     ap.add_argument("--env-file", type=Path, help="the pool's .env, for the bus address (default: the primary checkout's)")
-    ap.add_argument("--key-file", type=Path, default=KEY_FILE)
+    ap.add_argument("--key-file", type=Path, help=f"default: the file 'key' in {KEY_DIR_ENV} of the pool's .env")
     sub = ap.add_subparsers(dest="action", required=True)
     sub.add_parser("init-key", help="write a new key file; never prints the key")
     sub.add_parser("status", help="which lanes are out of Orion's work")
@@ -191,11 +192,13 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     env_file = args.env_file or pool_env_file()
+    key_dir = env_value(env_file, KEY_DIR_ENV)
+    key_file = args.key_file or (Path(key_dir) / "key" if key_dir else KEY_FILE)
     if args.action == "init-key":
-        return init_key(args.key_file)
-    key = read_key(args.key_file)
+        return init_key(key_file)
+    key = read_key(key_file)
     if args.action in ("open", "accept", "run") and not key_ready(key):
-        print(f"REFUSED: no key in {args.key_file}. Make one with: init-key")
+        print(f"REFUSED: no key in {key_file}. Make one with: init-key")
         return REFUSED
     url = os.environ.get("ORION_BUS_URL") or env_value(env_file, "ORION_BUS_URL")
     if not url:

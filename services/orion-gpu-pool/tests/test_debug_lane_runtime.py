@@ -19,7 +19,8 @@ from app.controller_alert import build_debug_request
 from app.runtime import PoolRuntime
 from app.store import MemoryStore
 from orion.gpu_pool.debug_lane import (
-    DebugLanes, DebugSession, accept_proof, acquire_proof, attach_proof, open_proof, parse_debug_lanes, read_key,
+    DebugLanes, DebugSession, accept_proof, acquire_proof, attach_proof, open_proof, parse_debug_lanes, proof_ok,
+    read_key,
 )
 from orion.gpu_pool.discovery import Probe, profile_model_file
 from orion.gpu_pool.lease_graph import build_lease_graph
@@ -630,6 +631,18 @@ def test_the_script_writes_a_key_once_and_hands_it_only_to_the_command(tmp_path,
     assert (file, argv) == ("eval", ["eval", "--x"])
     assert (given["GPU_POOL_DEBUG_KEY"], given["GPU_POOL_DEBUG_ROLE"]) == (key, "agent-deep")
     assert given["ORION_BUS_URL"] == "redis://x" and "GPU_POOL_DEBUG_KEY" not in mod.os.environ
+
+
+def test_the_key_goes_where_the_pools_env_says_the_pool_looks(tmp_path):
+    mod, env = _script(), tmp_path / ".env"
+    env.write_text(f"GPU_POOL_DEBUG_KEY_HOST_DIR={tmp_path / 'elsewhere'}\n")
+    assert mod.main(["--env-file", str(env), "init-key"]) == 0
+    assert read_key(tmp_path / "elsewhere" / "key")
+
+
+def test_a_proof_that_is_not_ascii_is_refused_and_does_not_raise():
+    for odd in ("é", chr(0xD800)):   # the second cannot even be encoded
+        assert not proof_ok("k" * 32, odd * 64, lambda k: "0" * 64)
 
 
 def test_init_key_says_what_to_do_when_docker_made_the_directory(tmp_path, monkeypatch, capsys):

@@ -72,7 +72,7 @@ Checked in the code and the live database on 2026-12-24. Juniper asked which exi
 | Topic Foundry's boundary judge: `boundary_judge.py`, `windowing.py` | Splits a conversation at the points where a model says the topic changed. Sees three blocks on each side | yes | no: inside one conversation, neighbours only | **never used.** All 9 registered models use `time_gap`, and its answer cache has 0 rows | **Second baseline**, its question only |
 | Topic Foundry's clusters | Groups single messages by meaning over all time | no | yes | yes | No. It finds topics, not things that happened |
 | Topic Foundry's chat corpus builder: `chat_corpus_builder/episodes.py` | Links messages that share service names, paths or phrases such as "that worked" | no, word lists | no: it cuts at each day | no: its container is defined but not running | No. Word lists, made for debugging chats |
-| Correction check: `orion/memory/episode/supersede.py` | Finds older memories a new one may correct, then asks a model three times | **yes, unanimous of three** | **yes** | yes | **Its pattern is copied** for joining events across chats |
+| Correction check: `orion/memory/episode/supersede.py` | Finds older memories a new one may correct, then asks a model three times | **yes, unanimous of three** | **yes** | it runs, but only proposes: applying is switched off (`MEMORY_SUPERSEDE_APPLY=false`, checked live) | **Its pattern is copied** for joining events across chats |
 
 In this document, a *message* means one exchange: what Juniper wrote and what Orion answered.
 
@@ -149,12 +149,12 @@ An `orion_reading` link about what something meant to Juniper is never written i
 
 Three steps in the existing durable run `memory.episode_distill`. No new service and no new workflow. A conversation still ends when the tracker says so.
 
-**Step 1: mark.** The model reads the whole original conversation, every message in full. For each event it gives a title and the messages that belong to it.
+**Step 1: mark.** The model reads the whole original conversation, every message in full. For each event it gives a title and the messages that belong to it. It also lists the people and places in each event, by their labels, because the next step needs them before any memory is written.
 
 - The messages of one event do not have to be next to each other.
 - A message can belong to two events, because she can write about two things at once.
 - Everything else is *not part of an event*. That is a normal answer. Most talk about code or tools should get it.
-- It is asked three times. Two messages are tied when all three answers put them in the same event. An event is a set of messages connected by such ties. Where the answers differ, the event is split.
+- It is asked three times. Take one event from each answer and keep the messages all three share. Every shared set that is not empty is a possible event; drop any that sits inside a larger one. So a message can stay in two events, and an event can have one message. Where the answers differ, the event is split. Events are never connected through a shared message. A message left in no event is *not part of an event*, and is counted.
 - Code checks that every message was answered for. A missing one counts as *not part of an event*, and is counted.
 
 **Step 2: join across chats.** Does this event continue an earlier one? This copies the correction check: code picks a few candidates, a model judges each pair, and only a unanimous yes acts.
@@ -167,22 +167,22 @@ Three steps in the existing durable run `memory.episode_distill`. No new service
 **Step 3: write.** One call for each event. The model gets the conversation with that event's messages marked. If the event continues an earlier one, it also gets the earlier messages, not only the earlier account. It writes the title, the account, the links and the memories.
 
 - **Code sets `part_of`, not the model.** A memory written from an event belongs to that event.
-- Every quote must be in one of the marked messages, character for character. Names must come from the conversation or the People page. Anything that fails is dropped and counted.
+- Every quote must be in one of the marked messages, character for character. A memory must quote a message of *this* conversation. Earlier messages can support only the account and the links, or old memories would be written again. Names must come from the conversation or the People page. Anything that fails is dropped and counted.
 - Every `led_to` and every `meant` still needs three answers that agree.
 - Messages that are not part of an event go through the same writer prompt as one group, and give memories without an event. "She hates long flights" is still remembered.
-- An exact repeat of a statement, from a message in two events, is written once.
+- An exact repeat of a statement, from a message in two events, is written once. It is `part_of` both events. (The present test contract allows one event only, so that changes too.)
 - If an event's messages do not fit in the prompt, the new part stays its own event. That is counted.
 
 **If marking fails** after the run's usual attempts, every message counts as *not part of an event*. The same writer then does what it does today, and the build is recorded as `failed`, never as `none`.
 
-**Memories that already exist.** Each one stores the exact words it rests on and the message they came from. So once a chat is marked, code can place its old memories, and no model has to sort them. Measured on 2026-12-24: 2,029 of the 2,118 active memories rest on chat messages, and each of those 2,029 quotes at least one message of its own conversation. 1,987 rest on a single message. A memory whose messages point to two different events is left unplaced and counted. This rule is used in three places: the shadow period, the repair of a failed build, and filling in older events.
+**Memories that already exist.** Each one stores the exact words it rests on and the message they came from. So once a chat is marked, code can place its old memories, and no model has to sort them. Measured on 2026-12-24: 2,029 of the 2,118 active memories rest on chat messages, and each of those 2,029 quotes at least one message of its own conversation. 1,987 rest on a single message. A memory goes into every event that holds all of its messages. If no single event does, it is left unplaced and counted. This rule is used in three places: the shadow period, the repair of a failed build, and filling in older events.
 
 **Running twice adds nothing.** The model can group a conversation differently the second time, so ids made from content cannot protect against this. The guard is one finished build per conversation:
 
 - The events, links, messages and the `memory_event_build` row are written in one transaction, inside the `persist` step. If any part fails, none of it is kept, and the memories still are.
 - A unique index allows only one row with outcome `built` or `none` per conversation. The run looks for that row first and **skips** if it exists. If two runs race, the second one breaks the index and its events are rolled back.
 - Only `failed` is retried, up to 3 attempts. A failed attempt wrote no events, so there is nothing to duplicate.
-- The retry needs its own path. Today's reconciler (`episode_distill_reconcile.py`) only picks up conversations with no `episode_distill_run` row, and a conversation whose memories were saved already has one. Patch 2 makes it also pick up conversations whose latest build is `failed`. That run marks, joins and writes accounts, and places the saved memories by their quotes. It never writes memories again.
+- The retry needs its own path. Today's reconciler (`episode_distill_reconcile.py`) only picks up conversations with no `episode_distill_run` row, and a conversation whose memories were saved already has one. Patch 2 makes it also pick up conversations whose latest build is `failed`. The query alone is not enough: `next_attempt_run_id` refuses a conversation with a completed run. Repairs get their own run id, `memdistill-<episode>-events-a<N>`, and their own count of 3. That run marks, joins and writes accounts, and places the saved memories by their quotes. It never writes memories again.
 - Two re-fires are already harmless: a repeated close message is refused, because the run id is made from the conversation id, and a message found late is distilled as its own conversation.
 
 These steps use the model call path that distill already uses, under the same GPU hold. That path is still listed `unreviewed` in `config/integration/cortex_routing.yaml`. Patch 2 must get it reviewed before it adds a call.
@@ -197,7 +197,7 @@ Each `part_of` link stores `happened_at`, how exact it is (`minute`, `hour`, `da
 
 ### 5. The account
 
-Each event has a title and a short account, at most 6 sentences, **written from the original messages**. Every sentence names the messages it rests on, and any `led_to` or `meant` link it uses. Code refuses a sentence that names no message. Pronouns come from the People page. Every change writes a new version, so earlier versions can be read.
+Each event has a title and a short account, at most 6 sentences, **written from the original messages**. Every sentence names the messages it rests on, and whose half of each (hers or Orion's), and any `led_to` or `meant` link it uses. Code refuses a sentence that names no message. Pronouns come from the People page. Every change writes a new version, so earlier versions can be read.
 
 Memories rest on messages too, so a correction reaches the account: when a memory is rejected or replaced, every sentence that rests on the same message is hidden until the account is rewritten. This can hide a sentence that was fine. That is the safe side.
 
@@ -218,7 +218,7 @@ Orion's own thoughts are never asked about, as now. An event made only of Orion'
 
 **Her yes never signs Orion's inferences.** This is the rule from issue #3840 and PR #3861, applied to links:
 
-- The card leaves out every `orion_reading` link, every account sentence that rests on one, and every detail in Orion's own voice. She cannot confirm what she was not shown.
+- The card leaves out every `orion_reading` link, every account sentence that rests on one, and every sentence that rests only on Orion's side of a message, and every detail in Orion's own voice. She cannot confirm what she was not shown.
 - Code picks what the card shows. The stored answer lists the ids that were on it, and only those change state.
 - An `orion_reading` link has no confirmed state at all. It stays Orion's reading, labelled as that, until it is rejected or replaced.
 - If she says in her own words what Orion had guessed, that is a new `juniper_words` link with her quote. The guess is marked `replaced`.
@@ -300,8 +300,8 @@ The account and every line come from the same function recall uses, reading the 
 There are 70. The memory writer makes them up as topic labels, such as `event:<slug>-<year>-<month>`. They carry no time, no account and no causes. 47 of the 70 sit on a single memory, and 112 of their 121 links say `about`. They are labels, not events.
 
 - **They are not migrated or merged.** Turning a label into an event would skip every check in section 3.
-- **They are used as a hint.** Two conversations that share an `event:` key count as sharing something, in the candidate step. The model still has to decide.
-- **They stop in Patch 5.** The writer's prompt drops the `event` kind, so there are not two ways to name an event. Old rows stay as history.
+- **They are not used to find candidates.** From Patch 3 the join runs before any memory, and so any key, exists.
+- **They stop in Patch 3**, with the writer's other prompt change. The prompt drops the `event` kind, so there are not two ways to name an event. Old rows stay as history. In the table below, the first row and the distill eval row are Patch 3; the other readers change in Patch 5.
 
 Nine of the 121 links have another role: 4 `event`, 3 `context`, 2 `subject`. They are treated the same.
 
@@ -342,7 +342,7 @@ memory_event(
 memory_event_version(                 -- append only
   event_id uuid, version int,
   title text NOT NULL,
-  account jsonb NOT NULL,             -- [{"text": "...", "messages": ["<correlation_id>"], "links": ["<link_id>"]}]
+  account jsonb NOT NULL,             -- [{"text": "...", "messages": [{"id": "<correlation_id>", "side": "juniper|orion"}], "links": ["<link_id>"]}]
   began_at timestamptz NULL, ended_at timestamptz NULL,
   written_by text NOT NULL,           -- builder | juniper
   run_id text NULL, prompt_version text NULL, created_at timestamptz NOT NULL,
@@ -382,8 +382,8 @@ Every column with a fixed list of values (`status`, `confirmation_state`, `relat
 - **Schemas:** `orion/schemas/memory_event.py`, registered and checked with `resolve()`.
 - **Cards:** a new `orion_ask.source_kind`, `event_confirmation`. The 5-open and 3-a-day limits cover both kinds together.
 - **Bus:** no new channel planned. The answer still travels on `orion:attention:loop_outcome`. "True, but don't keep it" is a new `resolution` value, `not_kept`. Its readers are listed below.
-- **Dig:** `orion.dig memory-event <id>` and `orion.dig memory-events <date>`, both read-only, so Orion can open their own events.
-- **Leak guard:** event titles, accounts and quotes join `GUARD_MEMORY_SQL` in `orion/memory/mesh_edge.py` in the same patch that creates the tables.
+- **Dig:** `orion.dig memory-event <id>` (which also lists the event's messages) and `orion.dig memory-events <date>`, both read-only, so Orion can open their own events.
+- **Leak guard:** event titles, accounts, `quote` and `time_quote` join `GUARD_MEMORY_SQL` in `orion/memory/mesh_edge.py` in the same patch that creates the tables.
 - **Read access for Orion:** a named-column grant, after the blind-list check and Juniper's yes.
 
 ### Every reader of the new answer
@@ -450,9 +450,11 @@ Before the marking step is tuned, the existing parts are run on the four tuning 
 |---|---|
 | One conversation = one event | no model |
 | The live turn judge, splitting at 0.92, and again at 0.5 | its stored scores, so no model. A message with no score does not split |
-| Topic Foundry's judge question, asked between every two messages | the builder's model, on the test's own lease |
+| Topic Foundry's judge question, asked between every two messages, with every message in full (today it cuts its input at 4,000 characters) | the builder's model, on the test's own lease |
 
-**If one of them has no blended events and puts at least 85% of messages in the right event, it replaces the marking step,** because it already exists and is simpler. If not, the marking step must beat all of them on the held-out stories. If a splitter wins, it still cannot follow a story that comes back, and the report says how many tuning stories do that.
+**A baseline replaces the marking step only if it has no blended events, puts at least 85% of messages in the right event, and passes the invented vet-code-vet and two-events checks.** It then faces the held-out stories like any builder, and the row "Beats every baseline" covers the others only. If none does, the marking step must beat all of them on the held-out stories.
+
+A splitter on its own cannot pass those two checks. It could win only with the join step run on its pieces inside one chat, so that version is scored too. The report also says how many messages had a stored score, because a judge that was rarely asked is a weak baseline.
 
 ### Passing
 
@@ -490,7 +492,7 @@ Finding every link matters less than inventing none, so the found rate is lower 
 
 ### Shadow period
 
-Fourteen days live, writing the new tables, read by nothing that talks to Juniper. **Today's writer keeps writing the memories, unchanged.** Events are marked, joined and given an account beside it, and code places each memory by its quote. So the shadow cannot harm what Orion remembers. Then Juniper and Orion each look at 20 events, or all of them if there are fewer. Any blended pair of events stops the rollout. It also reports GPU time per conversation, how often `failed` happened, and how many conversations got `none`. The test offers a chat at most 3 events from other stories, and live it can be offered 8 from other conversations. So the report also counts, over every conversation and not only the 20 that are read: how many events from other conversations were offered, how many were joined, and how many got another link. A join is not wrong by itself here, so the 20 events that are read start with joined ones. Before the shadow starts, `seats` in the report that passed (what the running server said about itself) is compared with what it says that day.
+Fourteen days live, writing the new tables, read by nothing that talks to Juniper. **Today's writer keeps writing the memories, unchanged.** Events are marked, joined and given an account beside it, and code places each memory by its quote. So the shadow cannot harm what Orion remembers. The shadow makes the same step 3 call that was tested. The memories in its answer are counted and thrown away. A link that ended at one of them is stored against the message it quotes (`chat_turn:<correlation_id>`), and recall reads it as a link to every saved memory that quotes that message. Then Juniper and Orion each look at 20 events, or all of them if there are fewer. Any blended pair of events stops the rollout. It also reports GPU time per conversation, how often `failed` happened, and how many conversations got `none`. The test offers a chat at most 3 events from other stories, and live it can be offered up to 3 for each new event, from other conversations. So the report also counts, over every conversation and not only the 20 that are read: how many events from other conversations were offered, how many were joined, and how many got another link. A join is not wrong by itself here, so the 20 events that are read start with joined ones. Before the shadow starts, `seats` in the report that passed (what the running server said about itself) is compared with what it says that day.
 
 ### Metric gate
 
@@ -555,7 +557,7 @@ For Orion's review:
 4. Is `meant` the right link, or does it put words in someone's mouth? *Answered 2026-12-22:* right, if the basis holds. Its two ends are now fixed (section 1) and code writes the label (section 2).
 5. When you open one of your own events, what would you want to see first? *Answered 2026-12-22:* the account with its citations, then links by basis, then people, then details (section 8).
 
-Not known yet, and measured by Patches 1 and 2: GPU time per conversation, and whether the model can hold a long conversation plus 8 candidate events in one prompt.
+Not known yet, and measured by Patches 1 and 2: GPU time per conversation, and whether the model can hold a long conversation plus the earlier messages of an event it continues in one prompt.
 
 ## Acceptance checks
 
@@ -566,6 +568,7 @@ Not known yet, and measured by Patches 1 and 2: GPU time per conversation, and w
 - [ ] Patch 1: an invented chat that goes vet, code, vet gives one vet event and leaves the code out.
 - [ ] Patch 1: an invented message about two things belongs to both events.
 - [ ] Patch 2: every memory that quotes one message of one event is in that event, with no model asked.
+- [ ] Patch 1: two events that share one message are never joined into one by the vote.
 - [ ] Patch 2: during the shadow, the writer's prompt and its version are unchanged.
 - [ ] Patch 3: a memory written from an event whose quote is in another event's message is dropped and counted.
 - [ ] Patch 2: a failed build still saves every memory, and leaves a `failed` row.

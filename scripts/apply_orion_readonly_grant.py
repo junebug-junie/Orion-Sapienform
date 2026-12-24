@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import json
 import os
 import re
 import socket
@@ -42,13 +43,15 @@ PSQL = ["docker", "exec", "-u", "postgres", "-i", "orion-athena-sql-db", "psql",
         "-U", "postgres", "-d", "conjourney", "-v", "ON_ERROR_STOP=1"]
 
 
-_QUOTE_OR_COMMENT = re.compile(r"('(?:[^']|'')*')|--[^\n]*|/\*.*?\*/", re.S)
+# Quoted text (E'' with its backslashes, '', "", $tag$), or a comment. Read left to right, as psql does.
+_QUOTED = r"""(?<![\w$])E'(?:[^'\\]|\\.|'')*'|'(?:[^']|'')*'|"(?:[^"]|"")*"|(?<![\w$])(\$(?:[^\W\d]\w*)?\$).*?\2"""
+_QUOTE_OR_COMMENT = re.compile(rf"({_QUOTED})|--[^\n]*|/\*.*?\*/", re.S | re.I)
 
 
 def _sql_body(text: str) -> str:
-    """Drop comments, read left to right as psql does: a comment mark in a quote stays, and '/*' in a -- line opens
-    nothing. A mention of the role in a comment does not count."""
-    return _QUOTE_OR_COMMENT.sub(lambda m: m.group(1) or " ", text)
+    """Drop comments. A comment mark inside quoted text stays, and '/*' in a -- line opens nothing. A mention of the
+    role in a comment does not count."""
+    return _QUOTE_OR_COMMENT.sub(lambda m: m[1] or " ", text)
 
 
 def _nested_comment(text: str) -> bool:
@@ -280,12 +283,12 @@ def sealed_sql() -> str:
 
 
 def _undo_when(problem_sql: str, text: str) -> str:
-    return ("DO $blind$ DECLARE problem text; BEGIN\n"
+    return ("RESET SESSION AUTHORIZATION;\nRESET ROLE;\nSET LOCAL search_path = pg_catalog, public;\nDO $blind$ DECLARE problem text; BEGIN\n"
             f"problem := ({problem_sql});\n"
             f"IF problem IS NOT NULL THEN RAISE EXCEPTION 'nothing was granted: {text}', problem; END IF;\nEND $blind$;\n")
 
 
-_OWN_TRANSACTION = re.compile(r"'(?:[^']|'')*'|(\$\w*\$).*?\1|(?:\A|(?<=;))\s*(?P<own>BEGIN|COMMIT)\s*;", re.S | re.I)
+_OWN_TRANSACTION = re.compile(rf"({_QUOTED})|(?:\A|(?<=;))\s*(?P<own>BEGIN|COMMIT)\s*;", re.S | re.I)
 
 
 def as_written_sql(text: str) -> tuple[str, str]:
@@ -294,22 +297,45 @@ def as_written_sql(text: str) -> tuple[str, str]:
     if _nested_comment(text):
         return "", "it holds a comment inside a comment"
     body = _OWN_TRANSACTION.sub(lambda m: " " if m["own"] else m[0], _sql_body(text))
-    bare = re.sub(r"'(?:[^']|'')*'|(\$\w*\$).*?\1", " ", body, flags=re.S)
-    if re.search(r"\\|\b(?:COMMIT|ROLLBACK|ABORT|PREPARE)\b|\bSTART\s+TRANSACTION\b|(?:\A|;)\s*(?:BEGIN|END)\b", bare, re.I):
-        return "", "it ends its own transaction, or holds a psql command"
+    bare = re.sub(f"({_QUOTED})", " ", body, flags=re.S | re.I)
+    if re.search(r"['\"$\\]|standard_conforming_strings|\b(?:COMMIT|ROLLBACK|ABORT|PREPARE)\b|\bSTART\s+TRANSACTION\b|(?:\A|;)\s*(?:BEGIN|END)\b", bare, re.I):
+        return "", "it ends its own transaction, or holds a psql command or a quote this script cannot follow"
     return f"BEGIN;\n{body}\n;\n" + _undo_when(sealed_sql(), "orion_readonly could then read %. Her yes does not cover that") + "COMMIT;\n", ""
 
 
-def not_asked() -> str:
+def _was_put_to_her(rel: str, ask: str) -> bool:
+    """The hook writes an "asked" row before she answers, and the command only runs on a yes. No row for this session,
+    file and sentence means the command came by a way the hook did not read."""
+    path = Path(os.environ.get("ORION_DEPLOY_PERMISSION_LOG") or Path.home() / ".orion" / "deploy_permission.jsonl")
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    try:
+        rows = path.read_text(encoding="utf-8").splitlines()[-500:]
+    except OSError:
+        return False
+    for line in rows:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if (session and row.get("event") == "asked" and row.get("session_id") == session and ask in (row.get("claude_says") or [])
+                and any("beyond your standing yes" in w and Path(rel).name in w for w in row.get("what") or [])):
+            return True
+    return False
+
+
+def not_asked(rel: str) -> str:
     """Why nobody put this file to Juniper, or "". Only the hook turns ORION_DEPLOY_ASK into a question, so it must be
     installed, and current: an older copy does not know this script. A terminal means a person typed the command."""
     if not os.environ.get("CLAUDECODE") or any(os.isatty(fd) for fd in (0, 1, 2)):
         return ""
-    if not os.environ.get("ORION_DEPLOY_ASK", "").strip():
+    ask = os.environ.get("ORION_DEPLOY_ASK", "").strip()
+    if not ask:
         return 'Juniper was not asked. Put ORION_DEPLOY_ASK="<what Orion could read, and why this was refused>" in front'
     check = subprocess.run([sys.executable, str(HERE / "scripts" / "install_deploy_permission_gate.py"), "--check"],
                            capture_output=True, check=False)
-    return "" if check.returncode == 0 else "the hook that asks Juniper is missing or out of date, so nobody was asked"
+    if check.returncode != 0:
+        return "the hook that asks Juniper is missing or out of date, so nobody was asked"
+    return "" if _was_put_to_her(rel, ask) else "the hook wrote down no question to Juniper about this file from this session, so nobody was asked"
 
 
 def problems_sql(relations: set[str], blind_sql: str) -> str:
@@ -377,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
     if len(args) != 1 or args[0].startswith("-"):
         print("usage: python3 scripts/apply_orion_readonly_grant.py <sql-file> [--ask-juniper]", file=sys.stderr)
         return 2
-    if ask and (reason := not_asked()):
+    if ask and (reason := not_asked(args[0])):
         print(f"refusing: {reason}", file=sys.stderr)
         return 1
     path = Path(args[0])

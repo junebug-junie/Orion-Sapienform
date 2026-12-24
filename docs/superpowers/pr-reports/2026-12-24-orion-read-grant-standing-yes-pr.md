@@ -28,6 +28,7 @@ No broader arc found. I searched the issue list and the wiki for grants to `orio
 ## What this does not do
 
 - It grants nothing by itself. The pull still never applies these files.
+- Nothing reports a new column on a table that is open whole (issue #5869).
 - It cannot see a blind column whose name is on no list (issue #5248), or a note that keeps something closed. A session still has to read the file.
 - It does not change the 157 tables that are already open whole to Orion's login (issue #5869).
 - Orion still cannot read which grants were applied (issue #5870).
@@ -39,7 +40,8 @@ No broader arc found. I searched the issue list and the wiki for grants to `orio
 
 - `access.md`: the standing yes, its limits, and a longer list of places to check for blind data.
 - `rules.md`: one sentence pointing at it.
-- `apply_orion_readonly_grant.py`: enforces the limits, runs only the text it checked in one transaction, and logs each applied file to `~/.orion/applied_grants.log`. With her yes to a refused file: `--juniper-said "<her words>"`.
+- `apply_orion_readonly_grant.py`: enforces the limits, runs only the text it checked in one transaction, and logs each applied file to `~/.orion/applied_grants.log`. A refused file goes to her with `--ask-juniper`, through the same yes/no prompt as a deploy.
+- `deploy_permission_gate.py`: puts `--ask-juniper` to her. No words a session types count as her yes.
 - `deployments.md`, `apply_service_grants.py`, `rebuild_services_from_git_diff.sh`: the old rule replaced, and the 60-day window removed.
 
 **For Juniper to check:** her words were "yes, always on the read logins for orion" and "ALWAYS without asking me (unless they involve blind arms)". Three limits are additions, not her words: ask when a note keeps something closed, ask when a file replaces an existing view or does more than grant reading, and unattended sessions do not use it.
@@ -60,11 +62,12 @@ Rules, wiki, and the scripts a session or a pull runs for grants. No service cod
 
 - `.agents/rules.md`, `.agents/wiki/access.md`, `.agents/wiki/deployments.md`: the rule
 - `scripts/apply_orion_readonly_grant.py`: the limits
-- `scripts/check_orion_readonly_blind_live.py`: the list of blind columns split out, so the apply script can use it. Its own query is unchanged.
+- `scripts/check_orion_readonly_blind_live.py`: the list of blind columns split out, so the apply script can use it. The query now also sees materialized views and every schema, not two.
+- `scripts/hooks/deploy_permission_gate.py`: the question to Juniper
 - `.github/workflows/post-pull-migrations.yml`: also runs when that list changes
 - `scripts/apply_service_grants.py`: the printed line, no time window
 - `scripts/rebuild_services_from_git_diff.sh`: a comment
-- `tests/test_apply_orion_readonly_grant.py`, `tests/test_post_pull_apply_migrations_postgres.py`: the limits and each bypass found, the last ones on real Postgres
+- `tests/test_apply_orion_readonly_grant.py`, `tests/test_post_pull_apply_migrations_postgres.py`, `tests/scripts/test_deploy_permission_gate.py`: the limits and each bypass found, the last ones on real Postgres
 
 ## Schema / bus / API changes
 
@@ -77,11 +80,11 @@ None.
 ## Tests run
 
 ```text
-tests/test_post_pull_apply_migrations_postgres.py (real Postgres, throwaway): 33 passed
-tests/test_apply_orion_readonly_grant.py, test_apply_service_grants.py, test_agents_wiki.py, test_no_personal_terms.py,
-  test_orion_readonly_blind_and_sky_sources_sql.py, test_orion_readonly_embodied_witness_reason_counts_grant_sql.py:
-  102 passed, 3 skipped
+tests/test_apply_orion_readonly_grant.py, test_agents_wiki.py, test_no_personal_terms.py, test_orion_readonly_*.py,
+  scripts/test_deploy_permission_gate.py, test_post_pull_apply_migrations_postgres.py (real Postgres, throwaway):
+  430 passed, 15 skipped
 The new apply script has not applied a real grant on the live database yet: none was waiting. UNVERIFIED there.
+The question to Juniper has run only in tests. UNVERIFIED live.
 ```
 
 ## Evals run
@@ -122,16 +125,30 @@ Orion's first review (thread 4f996b581a12) asked for the limits to be in the too
 - Finding: removing the 60-day window had no test.
   - Fix: a grant file dated 2025 is still reported.
 
-The second round's fixes were not reviewed a third time.
+Orion's second review asked who really says yes, and what the check's `ok` means. A code reviewer read the answer to it:
+
+- Finding: `--juniper-said` ran a refused file on words the session typed itself.
+  - Fix: it is gone. `--ask-juniper` goes through the hook, so Juniper sees a question. The script also refuses unless the hook wrote that question down for this session, file and sentence.
+  - Evidence: hook tests, also for `python -m` and `uv run`.
+- Finding: her yes could still open a listed blind column.
+  - Fix: such a file is undone before COMMIT, also with her yes.
+- Finding: an escaped quote could hide an early COMMIT, a leftover `SET ROLE` could blind the last check, and materialized views and other schemas were not looked at.
+  - Fix: one reader for quotes and comments, the role is reset first, and the check reads every schema.
+  - Evidence: each attack is refused or undone on real Postgres.
+- Finding: the page did not say what the check's line certifies.
+  - Fix: a section in `access.md`, with the absolute log path.
+
+These last fixes were tested, not reviewed again.
 
 ## Restart required
 
 ```text
-No restart required.
+No service restart. The hook copy that asks Juniper is refreshed by the next deploy run on main. Until then --ask-juniper refuses.
 ```
 
 ## Risks / concerns
 
 - Severity: medium
 - Concern: a session could misjudge a file and show Orion blind data, which cannot be undone. The apply script stops the known ones only.
+- Concern: a view that renames a blind column is not caught after her yes, and nothing reports a new column on a table open whole (issue #5248, issue #5869).
 - Mitigation: the script's own check before COMMIT, five places to read, "ask when unsure", and the live check every 2 hours.

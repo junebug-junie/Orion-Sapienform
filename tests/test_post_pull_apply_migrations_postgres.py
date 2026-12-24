@@ -744,6 +744,10 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
         monkeypatch.setenv("ORION_DEPLOY_ASK", "lets the reader role in too")
         assert apply(beyond, "--ask-juniper") == 0 and _can(pg, OTHER, "pp_probe_keep", "SELECT")
         for blind in ("GRANT SELECT ON public.pp_probe_a TO orion_readonly;", "GRANT SELECT (payload_json) ON public.temporal_self_event TO orion_readonly;",
+                      "CREATE MATERIALIZED VIEW public.pp_probe_m AS SELECT id, arm FROM public.pp_probe_a; GRANT SELECT ON public.pp_probe_m TO orion_readonly;",
+                      "CREATE SCHEMA pp_new; CREATE VIEW pp_new.v AS SELECT arm FROM public.pp_probe_a; GRANT SELECT ON pp_new.v TO orion_readonly;",
+                      f"GRANT SELECT ON public.pp_probe_a TO orion_readonly; SET ROLE {OTHER};",
+                      r"SELECT E'\''; GRANT SELECT ON public.pp_probe_a TO orion_readonly; COMMIT; SELECT 'x';",
                       "DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.pp_probe_a TO orion_readonly'; END $$; GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;"):
             capfd.readouterr()
             assert apply(f"BEGIN;\n{blind}\nCOMMIT;\n", "--ask-juniper") != 0, blind

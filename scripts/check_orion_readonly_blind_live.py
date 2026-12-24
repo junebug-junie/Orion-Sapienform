@@ -133,9 +133,11 @@ PSQL = ["docker", "exec", "-u", "postgres", "-i", "orion-athena-sql-db", "psql",
 # Every column known to be blind, readable or not. scripts/apply_orion_readonly_grant.py refuses to open their tables.
 BLIND_COLUMNS_SQL = r"""
 SELECT c.table_schema || '.' || c.table_name || '.' || c.column_name
-  FROM information_schema.columns c
- WHERE c.table_schema IN ('public', 'orion_scope')
-   AND (c.column_name IN ('arm', 'arm_propensities', 'value_arm_propensity', 'cycle_json')
+  FROM (SELECT n.nspname::text AS table_schema, r.relname::text AS table_name, a.attname::text AS column_name
+          FROM pg_attribute a JOIN pg_class r ON r.oid = a.attrelid JOIN pg_namespace n ON n.oid = r.relnamespace
+         WHERE r.relkind IN ('r', 'p', 'v', 'm', 'f') AND a.attnum > 0 AND NOT a.attisdropped
+           AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema') c
+ WHERE (c.column_name IN ('arm', 'arm_propensities', 'value_arm_propensity', 'cycle_json')
         OR (c.table_name = 'dream_hypothesis' AND c.column_name IN ('ref_a', 'ref_b'))
         OR (c.table_name = 'dream_day' AND c.column_name = 'material')
         OR (c.table_name = 'substrate_world_action_episodes' AND c.column_name = 'settlement_state')

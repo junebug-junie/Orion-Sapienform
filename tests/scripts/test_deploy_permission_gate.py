@@ -280,7 +280,9 @@ def test_a_read_grant_beyond_the_standing_yes_is_put_to_her(live):
     """PR #5864: the flag used to take any words a session typed as hers."""
     run = "python3 scripts/apply_orion_readonly_grant.py scripts/sql/x.sql"
     assert _hook(live, run) == (None, "")
-    for command in (f"{run} --ask-juniper", f"scripts/apply_orion_readonly_grant.py --ask-juniper x.sql"):
+    for command in (f"{run} --ask-juniper", "scripts/apply_orion_readonly_grant.py --ask-juniper x.sql", f"rtk {run} --ask-juniper --help",
+                    "python3 -m scripts.apply_orion_readonly_grant x.sql --ask-juniper", "python3 -u -m scripts.apply_orion_readonly_grant x.sql --ask-juniper", f"uv run {run} --ask-juniper",
+                    "scripts/apply_orion_readonly_grant.py x.sql --dry-run --ask-juniper"):
         assert _hook(live, command)[0] == "deny", command
         decision, reason = _hook(live, f'ORION_DEPLOY_ASK="Lets Orion read the letters table whole." {command}')
         assert decision == "ask" and "beyond your standing yes" in reason and "x.sql" in reason

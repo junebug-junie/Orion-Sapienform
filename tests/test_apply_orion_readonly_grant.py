@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -157,16 +158,27 @@ def test_beyond_the_standing_yes_somebody_must_have_asked_her(monkeypatch, tmp_p
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     monkeypatch.setenv("CLAUDECODE", "1")
     monkeypatch.delenv("ORION_DEPLOY_ASK", raising=False)
-    assert "Juniper was not asked" in mod.not_asked()
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
+    log = tmp_path / "asked.jsonl"
+    monkeypatch.setenv("ORION_DEPLOY_PERMISSION_LOG", str(log))
+    assert "Juniper was not asked" in mod.not_asked("x.sql")
     monkeypatch.setenv("ORION_DEPLOY_ASK", "Opens the letters table to Orion.")
-    assert "nobody was asked" in mod.not_asked()      # no hook on this account
+    assert "nobody was asked" in mod.not_asked("x.sql")      # no hook on this account
     subprocess.run([sys.executable, str(ROOT / "scripts/install_deploy_permission_gate.py")], check=True, capture_output=True)
-    assert mod.not_asked() == ""
+    assert "no question" in mod.not_asked("scripts/sql/x.sql")   # a way the hook did not read
+    hook = tmp_path / "hooks" / "deploy_permission_gate.py"
+    call = {"tool_name": "Bash", "session_id": "s1", "cwd": str(ROOT), "hook_event_name": "PreToolUse", "tool_input": {
+        "command": 'ORION_DEPLOY_ASK="Opens the letters table to Orion." python3 scripts/apply_orion_readonly_grant.py scripts/sql/x.sql --ask-juniper'}}
+    subprocess.run([sys.executable, str(hook)], input=json.dumps(call), text=True, check=True, capture_output=True)
+    assert mod.not_asked("scripts/sql/x.sql") == ""
+    assert "no question" in mod.not_asked("scripts/sql/other.sql")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s2")
+    assert "no question" in mod.not_asked("scripts/sql/x.sql")
     hook = tmp_path / "hooks" / "deploy_permission_gate.py"
     hook.write_text(hook.read_text() + "# older\n")
-    assert "nobody was asked" in mod.not_asked()      # an older hook does not know this script
+    assert "missing or out of date" in mod.not_asked("scripts/sql/x.sql")      # an older hook does not know this script
     monkeypatch.delenv("CLAUDECODE")
-    assert mod.not_asked() == ""
+    assert mod.not_asked("x.sql") == ""
 
 
 def test_a_file_run_with_her_yes_stays_in_one_transaction():
@@ -174,5 +186,17 @@ def test_a_file_run_with_her_yes_stays_in_one_transaction():
     grant = "GRANT SELECT ON public.t TO orion_readonly;"
     sql, why = mod.as_written_sql(f"BEGIN;\n{grant}\nCOMMIT;\nDO $$ BEGIN PERFORM 1; END $$;")
     assert why == "" and sql.count("COMMIT") == 1 and sql.rstrip().endswith("COMMIT;") and "BEGIN PERFORM 1; END" in sql
-    for early in (f"{grant} COMMIT AND CHAIN;", f"{grant} END;", f"{grant} commit work;", f"{grant} ROLLBACK;", f"{grant} \\c other"):
+    for early in (f"{grant} COMMIT AND CHAIN;", f"{grant} END;", f"{grant} commit work;", f"{grant} ROLLBACK;", f"{grant} \\c other",
+                  # a quote that a simpler reader would lose track of (found by the code review)
+                  r"SELECT E'\''; " + grant + " COMMIT AND CHAIN; SELECT 'x';", 'SELECT 1 AS "it\'s"; ' + grant + " COMMIT AND CHAIN; SELECT 'x';",
+                  "SET standard_conforming_strings = off; " + grant):
         assert mod.as_written_sql(early)[1], early
+
+
+def test_a_commit_after_an_escaped_quote_is_taken_out():
+    sql, why = _apply().as_written_sql(r"SELECT E'\''; GRANT SELECT ON public.t TO orion_readonly; COMMIT; SELECT 'x';")
+    assert why == "" and sql.count("COMMIT") == 1 and sql.rstrip().endswith("COMMIT;")
+
+
+def test_a_comment_mark_inside_a_dollar_quote_stays():
+    assert "$$a -- b$$" in _apply()._sql_body("SELECT $$a -- b$$; -- gone")

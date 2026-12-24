@@ -92,7 +92,7 @@ def test_the_live_gate_checks_the_day_correction_file_forward() -> None:
 
     def make_fake_read(readable: list[str]):
         def fake_read(query: str) -> list[str]:
-            if "information_schema.columns" in query and "arm_propensities" in query:
+            if "arm_propensities" in query:
                 return []
             if "atttypid IN ('json'" in query and "quote_ident" in query:
                 return []

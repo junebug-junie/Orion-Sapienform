@@ -1,4 +1,4 @@
-"""The probe behind docs/superpowers/specs/2026-12-24-integration-pairs-and-triples-design.md. Made-up numbers only."""
+"""The probe behind docs/superpowers/evidence/2026-12-24-integration-pairs-probe/README.md. Made-up numbers only."""
 from __future__ import annotations
 
 import numpy as np

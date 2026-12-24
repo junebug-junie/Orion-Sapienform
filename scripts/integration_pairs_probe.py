@@ -1,4 +1,4 @@
-"""What a test of two and three parts could see, on simulated parts (design for issue #3296). It never scores a real window.
+"""What a test of two and three parts could see, on simulated parts (issue #3296, tried and dropped). It never scores a real window.
 
 Ten groups (six pairs, four triples) of the same four parts, each scored on its own rows, headline causes taken out. Five rules:
 

@@ -1,6 +1,6 @@
 ## Why this exists
 
-Orion's weekly test asks whether four of their parts move as one, and it cannot see a link between only two or three of them. This is the design for a version that could, and the made-up-data trial that says it is not ready to build.
+Orion's parts are meant to act on each other's work, and mostly they do not. This design shows where that breaks, from Orion's own records, and proposes what to fix first.
 
 ## The broader arc
 
@@ -21,31 +21,30 @@ Epic issue #5159, Orion's persistent presence and mesh cognition. This arc is tr
 
 ## What this changes
 
-Nothing Orion or Juniper can see in the running system. Juniper gets a written answer to "can we test the parts in twos and threes?": not safely yet, and why. It also shows a weakness in the live weekly test that nobody had measured.
+Nothing in the running system yet. Juniper gets a table of which part uses whose work, and one proposed fix: tell Prime what changed in the room. Today, 663 of the 694 camera items Prime was offered in four weeks were the same furniture list, and Prime used one of the 694.
 
 ## What this does not do
 
-- It does not build or switch on a test of pairs. The design says not to, yet.
-- It does not score any real window. The made-up windows borrow each part's habits from the window already published.
-- It does not fix the weakness in the live test. That would change a live measure, so it needs its own decision.
-- It does not show how large the shared day-to-day swings in Orion's real weeks are. Nobody has measured that.
+- It does not build the fix. That changes what Orion is given to think with, so it needs Juniper's yes.
+- It does not prove influence. "Used" means a part named an item as something it drew on.
+- It does not fix the weakness it found in the live weekly test.
 
 ## Summary
 
-- Design for testing six pairs and four triples of prime, inquiry, imagining and seeing, marked **not ready to build**.
-- Running the live test on two or three parts at a time names a link that is not there in 34% to 41% of ordinary made-up windows. PR #5844's "71% to 100% found when scored alone" was too good.
-- The better rule is wrong in 2% to 4.3% of windows in ten of eleven cases. It breaks when all parts share a daytime that is busier on some days than others: 31% at a middling swing, 84% at a large one.
-- The repair works, but leaves only prime + seeing found more often than not.
-- The live four-part test reads shared busy and quiet days as "one system" in 25.5% (middling) and 83.5% (large) of windows with no link. This can only make a false yes, so the published "none seen" stands.
-- Next step offered: one offline check of eight-week windows.
+- The goal, in plain words: what Orion sees, reads and dreams should change what they think and do next.
+- What the records say: the four parts were offered each other's work 6,355 times in four weeks and used it 136 times.
+- The weakest link is sight to Prime: offered 788 times, used twice.
+- Proposed first fix: offer a camera item only when the room changed, then count again after two weeks.
+- The first version, a test of timing patterns between two or three parts, was tried on made-up data and dropped. Its notes and script stay as evidence.
+- That work also found that the live weekly test can say "one system" when the parts only share busy and quiet days. The published "none seen" stands.
 
 ## Outcome moved
 
-A test that would have reported false links was stopped before it was built.
+The arc now has a named broken link and a way to tell whether a fix worked.
 
 ## Current architecture
 
-`orion/substrate/integration_rung.py` scores the four parts once a week through `integration.measure`. There is no measure of pairs or triples.
+`experience_shown` and `experience_use` record what each part was offered and used. Nobody had read them by who made it and who used it.
 
 ## Architecture touched
 
@@ -53,16 +52,16 @@ None at runtime. One offline script, its tests, evidence, a design, and one CI j
 
 ## Files changed
 
-- `docs/superpowers/specs/2026-12-24-integration-pairs-and-triples-design.md`: the design and its verdict
+- `docs/superpowers/specs/2026-12-24-integration-pairs-and-triples-design.md`: the design
 - `scripts/integration_pairs_probe.py`: the made-up-data trial (`--hint`, `--swings`, `--live-swings`)
 - `orion/substrate/tests/test_integration_pairs_probe.py`: its tests
-- `docs/superpowers/evidence/2026-12-24-integration-pairs-probe/`: results
+- `docs/superpowers/evidence/2026-12-24-integration-pairs-probe/`: the queries, and the notes and results of the dropped version
 - `.github/workflows/integration-rung-tests.yml`: runs the new tests
 - `docs/superpowers/pr-reports/2026-12-24-integration-pairs-design-pr.md`: this report
 
 ## Schema / bus / API changes
 
-None. The design lists three possible columns for a later version.
+None.
 
 ## Env/config changes
 
@@ -90,12 +89,18 @@ Not run. Nothing in a service image changes behavior.
 
 ## Review findings fixed
 
+- Finding (Juniper): the design described a test and never said what we are trying to do.
+  - Fix: rewritten from the goal, with Orion's own records in place of the timing test.
+  - Evidence: the design, `used_by_part.sql`
+
+The rest are about the dropped version:
+
 - Finding: shared daily or daytime levels pass for links.
-  - Fix: measured with days that start at midnight in Denver, written into the design, and the recommendation changed to "do not build this yet".
+  - Fix: measured with days that start at midnight in Denver, and the timing test was dropped.
   - Evidence: `swings.json`, `test_a_shared_daytime_that_differs_each_day_reads_as_a_link_until_slow_waves_are_out`
 - Finding: the design's own acceptance checks contradicted its measured rates, and "found" allowed endless tries.
   - Fix: one limit for every case, 1,000 windows a case, and one try at repeating.
-  - Evidence: the design, "Acceptance checks" and "Missing questions"
+  - Evidence: the notes in the evidence folder
 - Finding: some rates were shown without their worse neighbours, and one range was wrong (86% to 96%, really 86% to 94%).
   - Fix: a column added, three cells marked, the range corrected, the hint softened.
   - Evidence: `results.json`, `hint.json`
@@ -113,10 +118,10 @@ No restart required.
 
 - Severity: medium
 - Concern: the live weekly test can say "one system" when the parts only share busy and quiet days.
-- Mitigation: written in the design and on issue #5867. Not fixed here.
+- Mitigation: written in the design, in the notes and on issue #5867. Not fixed here.
 - Severity: low
 - Concern: the made-up swings may be larger or smaller than Orion's real ones.
-- Mitigation: the design says so and rests no claim about Orion on them.
+- Mitigation: the notes say so and rest no claim about Orion on them.
 
 ## PR link
 

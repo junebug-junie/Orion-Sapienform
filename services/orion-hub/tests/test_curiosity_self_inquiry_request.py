@@ -51,14 +51,14 @@ def test_a_valid_request_takes_exactly_one_forced_self_inquiry_tick() -> None:
     assert reason is None
 
 
-def test_the_handler_passes_only_cooldown_and_cap_as_forceable_and_reports_the_block() -> None:
+def test_the_handler_passes_pacing_and_in_conversation_as_forceable_and_reports_the_block() -> None:
     """The real gate behaviour (strain still holds a chat-requested run) is pinned in
     test_curiosity_self_inquiry.py; here: the handler narrows force and returns the block."""
     bus, loop = _Bus(), _Loop(reason="disabled")
     request = CuriositySelfInquiryRequestV1(requested_by="workflow:self_review")
     assert asyncio.run(handle_self_inquiry_request(bus, loop, _msg(bus, request.model_dump(mode="json")))) == "disabled"
     assert loop.calls == [True]
-    assert loop.force_reasons == frozenset({"cooldown", "daily_cap"})
+    assert loop.force_reasons == frozenset({"cooldown", "daily_cap", "arousal_engaged"})
 
 
 def test_the_listener_loop_is_cancelled_with_its_children() -> None:

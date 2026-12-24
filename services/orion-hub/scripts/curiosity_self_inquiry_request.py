@@ -4,8 +4,8 @@ cortex-orch's ``self_review`` workflow ("reflect on yourself") publishes one
 ``CuriositySelfInquiryRequestV1`` here. Hub answers by taking one self-inquiry turn,
 ``CuriosityInvestigation.tick_self_inquiry(force=True, force_reasons=CHAT_FORCE_REASONS)``.
 Unlike the operator's ``POST /api/self-inquiry/run-now`` (which also overrides the window,
-rest and arousal holds), a chat phrase skips only the line's cooldown and daily cap: heat,
-strain, rest, the time window, ``enabled`` and every health gate still apply, and the run
+rest and arousal holds), a chat phrase skips only the line's cooldown, its daily cap and the
+"in conversation" hold (``arousal_engaged``; typing the phrase is a conversation): heat, strain, rest, the time window, ``enabled`` and every health gate still apply, and the run
 counts against the budget.
 
 This replaced the self-study reflection loop the phrase used to run (retired with the
@@ -23,10 +23,9 @@ from orion.schemas.curiosity_self_inquiry_request import (
     CuriositySelfInquiryRequestV1,
 )
 
-logger = logging.getLogger("orion-hub.curiosity_self_inquiry_request")
+from .curiosity_investigation import CHAT_FORCE_REASONS
 
-# Juniper's decision (2026-10-30): the chat phrase may skip pacing only.
-CHAT_FORCE_REASONS = frozenset({"cooldown", "daily_cap"})
+logger = logging.getLogger("orion-hub.curiosity_self_inquiry_request")
 
 RESUBSCRIBE_DELAY_SEC = 5.0
 

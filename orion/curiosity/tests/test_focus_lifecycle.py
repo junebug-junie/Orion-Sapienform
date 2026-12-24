@@ -613,3 +613,178 @@ def test_a_confirmed_fix_is_never_described_as_a_question_orion_chose():
     assert cf.FOCUS_HEADER not in text and "Hub put this here" in text and "you did not choose" in text
     assert "In a conversation with Juniper" not in text and "in your words" not in text
     assert "you chose it" not in cf.focus_story(row) and "Hub put it here" in cf.focus_story(row)
+
+
+# --- a question carried by its own run -------------------------------------------------------------
+
+
+REF = {"kind": "act", "id": "act_0123456789abcdef01234567"}
+
+
+def _carried(question="which organ asked for this?", *, why="the thought needs it", corr="prime:t1", refs=(REF,)):
+    return cf.CarriedQuestion(question=question, why=why, correlation_id=corr, refs=refs)
+
+
+@pytest.mark.parametrize("origin", ["self", "juniper"])
+@pytest.mark.parametrize("backend", _backends())
+def test_a_carried_question_leaves_the_waiting_one_in_the_slot(backend, origin):
+    async def scenario(pool):
+        waiting = (await q(pool, "the one that waits", origin=origin)).focus
+        row = await cf.carry_focus(pool, _carried(), run_id=RUN_A)
+        assert (row.status, row.offered_run_id, row.chat_correlation_id) == (cf.TAKEN, RUN_A, "prime:t1")
+        assert row.origin == "self" and row.refs == (REF,)
+        # The id Prime's act names before Hub answers.
+        assert row.focus_id == str(cf.focus_id_for(row.question, row.why, "self", "prime:t1"))
+        assert (await cf.read_pending(pool)).focus_id == waiting.focus_id
+        assert (await cf.take_focus(pool, run_id=RUN_B)).focus_id == waiting.focus_id
+        assert (await cf.read_for_runs(pool, [RUN_A]))[RUN_A].question == row.question
+        assert await cf.stamp_focus_outcome(
+            pool, run_id=RUN_A, turn_ok=True, disposition="explored", disposition_raw=None) == row.focus_id
+        rows = await _all(pool)
+        assert rows[row.focus_id].status == cf.RAN and rows[waiting.focus_id].status == cf.TAKEN
+        assert "asked with a run of its own" in cf.focus_story(rows[row.focus_id])
+        assert "asked with a run of its own" not in cf.focus_story(rows[waiting.focus_id])
+
+    run(backend, scenario)
+
+
+@pytest.mark.parametrize("backend", _backends())
+def test_a_carried_question_whose_run_never_started_does_not_enter_the_slot_and_can_be_asked_again(backend):
+    async def scenario(pool):
+        first = await cf.carry_focus(pool, _carried(), run_id=RUN_A)
+        assert await cf.release_focus(pool, run_id=RUN_A) == cf.EXPIRED
+        assert await cf.read_pending(pool) is None and await cf.take_focus(pool, run_id=RUN_B) is None
+        assert "never started" in cf.focus_story((await _all(pool))[first.focus_id])
+        again = await cf.carry_focus(pool, _carried(), run_id=RUN_B)
+        assert (again.focus_id, again.status, again.offered_run_id) == (first.focus_id, cf.TAKEN, RUN_B)
+        assert await cf.release_focus(pool, run_id=RUN_B) == cf.EXPIRED
+
+    run(backend, scenario)
+
+
+@pytest.mark.parametrize("backend", _backends())
+def test_a_carried_question_is_asked_by_one_run_only(backend):
+    async def scenario(pool):
+        first = await cf.carry_focus(pool, _carried(), run_id=RUN_A)
+        with pytest.raises(cf.FocusAlreadyAsked) as exc:
+            await cf.carry_focus(pool, _carried(), run_id=RUN_B)
+        assert (exc.value.focus.focus_id, exc.value.focus.offered_run_id) == (first.focus_id, RUN_A)
+        await cf.fail_focus(pool, run_id=RUN_A)
+        with pytest.raises(cf.FocusAlreadyAsked):
+            await cf.carry_focus(pool, _carried(), run_id=RUN_B)
+        assert (await _all(pool))[first.focus_id].offered_run_id == RUN_A
+
+    run(backend, scenario)
+
+
+@pytest.mark.parametrize("backend", _backends())
+def test_a_question_that_waits_or_was_taken_out_of_the_slot_is_not_claimed_by_a_carry(backend):
+    """The same words already in the slot stay there, and a clear or a refusal is a no that a carry does not undo."""
+
+    async def scenario(pool):
+        async def slot(question):
+            return (await q(pool, question, why="the thought needs it", chat="prime:t1")).focus
+
+        waiting = await slot("waits")
+        with pytest.raises(cf.FocusAlreadyAsked):
+            await cf.carry_focus(pool, _carried("waits"), run_id=RUN_A)
+        assert (await cf.read_pending(pool)).focus_id == waiting.focus_id
+        await cf.clear_focus(pool, focus_id=uuid.UUID(waiting.focus_id))
+        refused = await slot("refused")
+        await cf.refuse_focus(pool, focus_id=refused.focus_id, refused_by="curiosity.replica", reason="no")
+        for question in ("waits", "refused"):
+            with pytest.raises(cf.FocusAlreadyAsked):
+                await cf.carry_focus(pool, _carried(question), run_id=RUN_A)
+        assert await cf.read_for_runs(pool, [RUN_A]) == {}
+
+    run(backend, scenario)
+
+
+@pytest.mark.parametrize("bad", [
+    {"question": "  "}, {"why": ""}, {"corr": ""}, {"corr": "prime: "}, {"corr": "chat-1"}, {"question": "x" * 501},
+    {"why": "x" * 501}, {"refs": ({"kind": "act"},)}, {"refs": ({"kind": "thought", "id": "t1"},)}])
+def test_a_carried_question_has_the_bounds_of_a_queued_one(bad):
+    with pytest.raises(ValueError):
+        _carried(**bad)
+
+
+REGISTRY = Path(__file__).resolve().parents[3] / "services/orion-sql-db/manual_migration_durable_resource_admission_v1.sql"
+
+
+@pytest.mark.parametrize("backend", _backends())
+def test_a_kickoff_lost_on_the_way_frees_its_question_and_a_registered_one_never_does(backend):
+    async def scenario(pool):
+        async def later(minutes):
+            if backend == "fake":
+                pool.table.now += timedelta(minutes=minutes)
+                return
+            async with pool.acquire() as conn:
+                await conn.execute(
+                    "UPDATE curiosity_focus_request SET created_at = created_at - $1::interval, "
+                    "expires_at = expires_at - $1::interval, offered_at = offered_at - $1::interval",
+                    timedelta(minutes=minutes))
+
+        if backend == "pg":
+            async with pool.acquire() as conn:
+                await conn.execute(REGISTRY.read_text())
+        lost = await cf.carry_focus(pool, _carried("lost"), run_id=RUN_A)
+        kept = await cf.carry_focus(pool, _carried("kept"), run_id=RUN_B)
+        if backend == "fake":
+            pool.table.registered_runs.add(RUN_B)
+        else:
+            async with pool.acquire() as conn:
+                await conn.execute("INSERT INTO durable_admission_runs (run_id, request) VALUES ($1, '{}')", RUN_B)
+        assert await cf.free_unregistered(pool, lost.focus_id) is False  # it may still be on its way
+        await later(11)
+        assert await cf.free_unregistered(pool, kept.focus_id) is False
+        assert await cf.free_unregistered(pool, lost.focus_id) is True
+        assert (await cf.carry_focus(pool, _carried("lost"), run_id="c3c3c3c3c3c3")).offered_run_id == "c3c3c3c3c3c3"
+        # A turn that ended was shown it, whatever the registry says.
+        await cf.stamp_focus_outcome(pool, run_id="c3c3c3c3c3c3", turn_ok=False, disposition=None, disposition_raw=None)
+        await later(11)
+        assert await cf.free_unregistered(pool, lost.focus_id) is False
+        # A question from the slot is not this function's to free.
+        await q(pool, "from the slot")
+        slot = await cf.take_focus(pool, run_id="d4d4d4d4d4d4")
+        await later(11)
+        assert await cf.free_unregistered(pool, slot.focus_id) is False
+
+    run(backend, scenario)
+
+
+@pytest.mark.parametrize("backend", _backends())
+def test_the_sweep_frees_every_lost_question_and_nothing_else(backend):
+    async def scenario(pool):
+        if backend == "pg":
+            async with pool.acquire() as conn:
+                await conn.execute(REGISTRY.read_text())
+        lost = await cf.carry_focus(pool, _carried("lost"), run_id=RUN_A)
+        kept = await cf.carry_focus(pool, _carried("kept"), run_id=RUN_B)
+        assert await cf.free_unregistered(pool) is False  # both may still be on their way
+        if backend == "fake":
+            pool.table.registered_runs.add(RUN_B)
+            pool.table.now += timedelta(minutes=11)
+        else:
+            async with pool.acquire() as conn:
+                await conn.execute("INSERT INTO durable_admission_runs (run_id, request) VALUES ($1, '{}')", RUN_B)
+                await conn.execute("UPDATE curiosity_focus_request SET created_at = created_at - interval '11 min', "
+                                   "expires_at = expires_at - interval '11 min', offered_at = offered_at - interval '11 min'")
+        assert await cf.free_unregistered(pool) is True
+        rows = {str(r.focus_id): r for r in (await cf.read_recent(pool, since=None, limit=5))[0]}
+        assert rows[str(lost.focus_id)].status == cf.EXPIRED and rows[str(kept.focus_id)].status == cf.TAKEN
+        assert "never started" in cf.focus_story(rows[str(lost.focus_id)])
+        assert await cf.free_unregistered(pool) is False
+
+    run(backend, scenario)
+
+
+def test_the_kickoff_says_prime_asked_for_this_run():
+    async def scenario(pool):
+        carried = await cf.carry_focus(pool, _carried(), run_id=RUN_A)
+        text = "\n".join(cf.format_focus_section(carried))
+        assert cf.CARRIED_HEADER in text and cf.FOCUS_HEADER not in text and "you asked for this run to start now" in text
+        await q(pool, chat="prime:t2")
+        queued = await cf.take_focus(pool, run_id=RUN_B)
+        assert "your next curiosity run should look at" in " ".join("\n".join(cf.format_focus_section(queued)).split())
+
+    run("fake", scenario)

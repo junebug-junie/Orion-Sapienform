@@ -365,17 +365,17 @@ def test_answers_nobody_can_read_do_not_wake_prime_every_five_minutes():
     assert len(rt.llm.calls) == 1 and rt._decide_tries == 0 and ids(rt) == []
 
 
-def test_a_day_with_no_model_ends_nothing_unseen():
-    rt = rule(concern(A, LETTER), chat_promise(B))
+def test_a_week_with_no_model_ends_nothing_unseen():
+    rt = rule(concern(A, LETTER, act_opened_at=T0), chat_promise(B))
 
     async def none(want):
         return None
     rt.bid = none
-    run(rt, *range(0, 60 * 80, 60))
-    assert ids(rt) == [A, B] and rt.hub.asked == []
+    run(rt, *range(0, 60 * 150, 60))
+    assert ids(rt) == [A, B] and rt.hub.asked == [] and rt.state.concern_record == []
     del rt.bid
     rt.bid = rule().bid
-    run(rt, 60 * 80, 60 * 80 + 5, 60 * 82, 60 * 83)
+    run(rt, 60 * 150, 60 * 150 + 5, 60 * 152, 60 * 153)
     assert ids(rt) == [] and len(told(rt)) == 1
 
 

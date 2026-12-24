@@ -405,6 +405,11 @@ def test_a_week_that_is_over_and_left_no_row_is_named_with_its_error_and_logged_
     assert [r.message for r in caplog.records].count("integration_measure_week_has_no_row run=integration-measure-20261228 terminal=failed error=InsufficientPrivilege: no") == 1
 
 
+def test_a_cancelled_week_is_named_too_without_an_error():
+    said, asked = tick(Pool(run={"terminal": "cancelled", "error": None}))
+    assert (said["did"], said["run"], said["error"], asked) == ("week_has_no_row", "cancelled", None, [])
+
+
 def test_a_failed_tick_shows_in_health_and_the_clock_goes_on():
     async def main():
         stop, calls = asyncio.Event(), []

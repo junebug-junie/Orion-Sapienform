@@ -115,7 +115,7 @@ MAY_NAME_IT = {
     *(f"services/orion-durable-runs/app/{n}.py" for n in (
         "admission_runtime", "integration_measure_child", "integration_measure_clock", "integration_measure_graph", "integration_measure_store",
         "main", "settings", "temporal_self_sources")),
-    # Lists that name it. None hands the number to anything: the instrument board shows a claim a person wrote by hand.
+    # Lists that name it. None hands the number to anything: the instrument board asks whether a row exists, how many and when, never what it says.
     "orion/cognition/verbs/skills.integration.measure.v1.yaml", "orion/sentience_striving_program/instruments.yaml",
     "config/integration/organs.yaml", "config/integration/postgres_table_writers.yaml", "config/rhythm/clocks.yaml",
 }

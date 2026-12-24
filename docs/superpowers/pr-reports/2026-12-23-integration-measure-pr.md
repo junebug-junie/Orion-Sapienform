@@ -155,13 +155,13 @@ Orion's second review asked two things:
 Orion's third review (eight questions) led to these changes:
 
 - A weekly row that reports a link now says how many shared-cause checks say nothing. The row listed them, but the sentence said the number was not known.
-- A week whose run is over and left no row now shows in `/health` as `week_has_no_row`, with the run's error, and once in the log. A row that would not store is logged by name.
+- A week whose run is over and left no row now shows in `/health` as `week_has_no_row`, with the run's error, and once per start in the log. A row that would not store is logged by name.
 - Correction: a spent week cannot be asked for again by hand. The same window has the same run id. Asking by hand works only for a week that was never asked for.
 - The instrument board's claim is now a live query. Nobody has to re-date it. It also says that weekly windows overlap.
 - The clock list named the start hour as the source of the weekly rhythm. It now names `last_window_end`, which picks the Monday.
 - Two census tests in `orion/rhythm/tests/test_registry.py` failed on this branch, and no CI job ran them. The new clock had no `tick_key_status` note and was not counted. Both are fixed, and CI now runs that file.
 
-These last changes had no second independent review.
+An independent review of the third round's changes found no bugs and four wording gaps, now fixed.
 
 Not run: `orion/dig/tests/test_body_whole.py` hung here for 52 minutes on a `git archive` nobody was reading. It is not part of this change.
 

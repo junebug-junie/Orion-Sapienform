@@ -22,6 +22,16 @@ def test_strata_sample_keeps_cache_facts_without_hardware_history(monkeypatch):
     assert 'hardware' not in result['metrics']
 
 
+def test_lapilli_sample_keeps_expert_tiers_without_hardware_history(monkeypatch):
+    payload = {'engine': {'version': '0.16'}, 'live': {'state': 'idle'}, 'requests': [], 'totals': {'requests': 3},
+               'conversation': {}, 'experts': {'ram': 17}, 'history': {'gpus': [1]}, 'hardware': {'gpu': 'unused'}}
+    monkeypatch.setitem(SAMPLE.__globals__, 'urlopen',
+                        lambda *a, **k: io.BytesIO(json.dumps(payload).encode()))
+    result = SAMPLE('http://worker', 'lapilli')
+    assert result['metrics']['experts'] == {'ram': 17} and result['metrics']['totals'] == {'requests': 3}
+    assert not {'history', 'hardware'} & result['metrics'].keys()
+
+
 def test_vllm_sample_keeps_speculation_counters_and_existing_gauges(monkeypatch):
     payload = ('# HELP vllm:spec_decode_num_drafts Drafts\n'
                'vllm:spec_decode_num_drafts_total{model="deep"} 3\n'

@@ -8,12 +8,16 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 [[ "$(hostname -s)" == hecate ]] || { echo "Hecate only" >&2; exit 1; }
 if [[ " $* " == *' up '* ]]; then
-    [[ "$(docker inspect -f '{{.State.Running}}' orion-hecate-strata-deep-eval 2>/dev/null || true)" != true ]] || {
-        echo 'Reserve agent-deep and stop the Strata challenger before starting vLLM.' >&2; exit 1;
-    }
+    for challenger in orion-hecate-strata-deep-eval orion-hecate-lapilli; do
+        [[ "$(docker inspect -f '{{.State.Running}}' "$challenger" 2>/dev/null || true)" != true ]] || {
+            echo "Reserve agent-deep and stop $challenger before starting vLLM." >&2; exit 1;
+        }
+    done
 fi
 case "${1:-}" in
     stop|down|kill)
+        # The Lapilli challenger uses the same door: leave it open while that engine is the live one.
+        [[ "$(docker inspect -f '{{.State.Running}}' orion-hecate-lapilli 2>/dev/null || true)" == true ]] ||
         scripts/safe_docker_build.sh orion-lane-door --profile hecate stop lane-door-agent-deep || true
         ;;
     logs|ps|config|images|--help) ;;

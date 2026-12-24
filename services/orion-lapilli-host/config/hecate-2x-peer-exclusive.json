@@ -1,0 +1,30 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "alias": "tinfield-1-q4kxl",
+      "model": "/models/lapilli/Tinfield-1-Q4_K_XL.basalt",
+      "gpu": "0,1",
+      "gpu-mode": "peer",
+      "kv": "int8",
+      "max-context": 262144,
+      "max-running": 1,
+      "mmap-experts": true,
+      "resident-experts": true,
+      "pool-workers": 19,
+      "vram-reserve-mib": 700,
+      "ram-reserve-mib": 16384,
+      "vision": "off",
+      "peer-exclusive": true
+    }
+  ],
+  "server": {
+    "port": 8080,
+    "allowed-host": [
+      "*"
+    ],
+    "update-check": false,
+    "health-loading": 503,
+    "totals-file": "none"
+  }
+}

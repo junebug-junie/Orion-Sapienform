@@ -92,8 +92,8 @@ class Settings(BaseSettings):
             cfg = dict(cfg)
             cfg.setdefault("name", name)
             backend = str(cfg.get("backend") or "").strip()
-            # strata: the chat lane's announcer (main.py announces only, launches nothing)
-            if backend and backend not in ("llamacpp", "strata"):
+            # strata, lapilli: announcers for engines in their own containers (main.py launches nothing)
+            if backend and backend not in ("llamacpp", "strata", "lapilli"):
                 logger.info("Skipping non-llamacpp profile '%s' (backend=%s)", name, backend)
                 continue
             profiles[name] = LLMProfile(**cfg)

@@ -223,7 +223,9 @@ class RoleSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
     # strata: an engine that serves llama.cpp's /props shape, so discovery confirms it the same way;
     # the gateway sends it OpenAI/Anthropic calls but never llama.cpp-only endpoints (/completion).
-    backend: Literal["llamacpp", "vllm", "strata"] = "llamacpp"
+    # lapilli: the same /props shape and rule, but it holds JSON to its schema while it writes, so the
+    # gateway leaves its answers alone (services/orion-lapilli-host).
+    backend: Literal["llamacpp", "vllm", "strata", "lapilli"] = "llamacpp"
     kind: Literal["llm", "service"]
     cards: list[str] = Field(min_length=1)
     owner: list[str] = Field(default_factory=list)

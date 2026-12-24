@@ -63,7 +63,7 @@ None.
 ## Tests run
 
 ```text
-deploy, migration, sandbox-sync, rebuild-log and wiki tests: 476 passed
+deploy, migration, sandbox-sync, rebuild-log and wiki tests: 484 passed (476 in the full run, then 8 more cases added in tests/test_deploy_migration_gate.py, whose 62 pass)
 services/orion-cortex-exec tests/test_lived_relevance_evals.py: 23 passed, checkout clean afterwards
 Old scripts with the first version of the new tests: 4 failed, as they should
 Old lived-relevance test: passes, and leaves the stub file in the checkout (the incident, reproduced)
@@ -98,6 +98,9 @@ None run. The scripts were run against scratch repositories with a fake docker.
 - Finding (Orion): the shell checks read a failed `git status` as clean.
   - Fix: it counts as unclean.
   - Evidence: one test for each of the three scripts.
+- Finding (Orion, round 2): nothing would notice when a service starts to read the exempt folder.
+  - Fix: a test that fails on a new user of that path, with five reviewed files that only name it.
+  - Evidence: `test_the_folder_check_sees_a_reader` shows what it catches.
 
 ## Restart required
 
@@ -107,7 +110,7 @@ No restart is needed for this change to work. The planner lists these for the pu
 
 - Severity: low
 - Concern: if a service later copies or reads `docs/superpowers/`, an untracked file there could reach it.
-- Mitigation: none does today; the comment in `scripts/safe_docker_build.sh` states the assumption.
+- Mitigation: none does today, and `test_no_new_code_or_image_uses_the_folder_the_deploy_checks_ignore` fails when Python code or an image under `services/` or `orion/` starts to. It does not see a path built from pieces at run time, or a reader in another language.
 - Severity: low
 - Concern: the clean-checkout CI step covers one job. Other test jobs can still write into the checkout, and nothing checks that an evidence path cited in a report was committed.
 - Mitigation: not fixed here.

@@ -2167,7 +2167,8 @@ async def startup_event():
         pool = getattr(app.state, "memory_pg_pool", None)
         if pool is not None:
             unanswered_chat_loop = UnansweredChatLoop(
-                pool, NotifyClient(settings.NOTIFY_BASE_URL, settings.NOTIFY_API_TOKEN or None))
+                pool, NotifyClient(settings.NOTIFY_BASE_URL, settings.NOTIFY_API_TOKEN or None),
+                bus=bus, runs=DurableRunsClient(settings.HUB_CURIOSITY_DURABLE_RUNS_URL))
             await unanswered_chat_loop.start()
         else:
             logger.warning("unanswered_chat_loop_skipped reason=no_pool")

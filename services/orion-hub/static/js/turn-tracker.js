@@ -19,7 +19,7 @@
     // startedAt: when she sent it, for a turn this page did not start itself.
     function start({ owner = 'ws', node = null, startedAt = null } = {}) {
       const id = `turn-${now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-      const turn = { id, owner, node, correlationId: null, attemptId: null, startedAt: Number.isFinite(startedAt) ? startedAt : now(), endedAt: null, reconnecting: false, ended: false };
+      const turn = { id, owner, node, correlationId: null, attemptId: null, startedAt: Number.isFinite(startedAt) ? startedAt : now(), endedAt: null, reconnecting: false, stopWanted: false, ended: false };
       turns.set(id, turn);
       return turn;
     }
@@ -82,8 +82,18 @@
       return running('ws').filter((turn) => turn.reconnecting);
     }
 
+    // She pressed Stop, on one turn or (null) on all of them. Hub knows a turn by the socket it is on, so one that waits
+    // for the next socket is stopped there: `later`. `now`: there is something to stop on this socket.
+    function stop(turn, connected) {
+      const wanted = running('ws').filter((item) => !turn || item === turn);
+      const later = wanted.filter((item) => item.reconnecting || !connected);
+      // Also those asked for now: Hub may have dropped this socket already, and then it stops nothing.
+      wanted.forEach((item) => { item.stopWanted = true; });
+      return { wanted, later, now: Boolean(connected) && (wanted.length > later.length || !wanted.length) };
+    }
+
     // Hub's list of the messages this page has again. A turn that waited for the socket and is not in it is lost;
-    // `added` are messages this page has no turn for.
+    // `added` are messages this page has no turn for; `stop` are those she stopped meanwhile.
     function resume(items) {
       const listed = (Array.isArray(items) ? items : []).filter((item) => item && clean(item.correlation_id));
       const added = listed.filter((item) => {
@@ -91,7 +101,7 @@
         if (turn) turn.reconnecting = false;
         return !turn;
       });
-      return { added, lost: reconnecting() };
+      return { added, lost: reconnecting(), stop: running('ws').filter((turn) => turn.stopWanted && !turn.reconnecting) };
     }
 
     function finish(turn) {
@@ -109,7 +119,7 @@
       return (turn.endedAt === null ? now() : turn.endedAt) - turn.startedAt;
     }
 
-    return { start, running, find, name, nameAttempt, recordId, disconnect, reconnecting, resume, finish, newestNamed, elapsedMs };
+    return { start, running, find, name, nameAttempt, recordId, disconnect, reconnecting, stop, resume, finish, newestNamed, elapsedMs };
   }
 
   const RETRY_REASONS = {
@@ -126,7 +136,14 @@
     return `Attempt ${attempt} gave no reply${why}. Trying again: attempt ${next}${max ? ` of ${max}` : ''}.`;
   }
 
-  const api = { createTurnTracker, retryText };
+  // Hub can not read the service that keeps a durable message going, or can again.
+  function serviceText(frame) {
+    const service = clean(frame && frame.service) || 'the run service';
+    if (frame && frame.reachable) return `${service} answers again. Your message goes on.`;
+    return `Hub can not reach ${service}, which keeps your message going. A reply that is being written still comes. If none is, it starts when that service is back. You can also press Stop.`;
+  }
+
+  const api = { createTurnTracker, retryText, serviceText };
 
   global.OrionTurnTracker = api;
   if (typeof module !== 'undefined' && module.exports) {

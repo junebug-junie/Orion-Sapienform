@@ -172,3 +172,12 @@ schema, a chat run is admitted only with `lease_scope="call"`, and Hub's sweep n
 durable-runs' turn RPC must treat a chat turn as admitted (`Runner._run_turn`): it used to read that from the hold.
 
 **Test** (`test_chat_run_holds_no_gpu_postgres.py`). With the real scheduler: a round-up holds the chat card, a chat message comes in, and its first model call is granted in the round-up's gap.
+
+## After the code review (2026-12-24)
+
+- **A reply missing from the table.** `save_lost_reply` saves it: the text she was shown, else the text the ended run holds. The
+  once-a-minute sweep (`scripts/unanswered_chat.py`) calls it before it marks messages as unanswered. 6 tries, 1 to 16 minutes apart,
+  because each send also reaches the other listeners on the chat channel. A restart of Hub starts the count again.
+- **orion-durable-runs down after it accepted.** The page gets `turn_service` after 30 s of failed reads, and again when it is back.
+- **Stop while the page reconnects.** The page keeps the Stop and sends it on the new connection, after `turns_resumed`. Known gap: a
+  page that is refreshed meanwhile forgets it.

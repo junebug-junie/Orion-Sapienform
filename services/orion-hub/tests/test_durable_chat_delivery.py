@@ -516,6 +516,26 @@ def test_durable_runs_restarting_is_not_the_end_of_the_message(durable):
     durable(scenario)
 
 
+def test_her_page_hears_that_durable_runs_is_away_and_that_it_is_back(durable, monkeypatch):
+    async def scenario(page, world):
+        monkeypatch.setattr(delivery, "RUN_UNREACHABLE_SEC", 0.1)
+        chat_id = await _sent(page, world)
+        world.run = ConnectionError("down")
+        await asyncio.sleep(0.05)
+        assert _typed(page, "turn_service") == [], "a short restart is not worth a line"
+        await _until(lambda: _typed(page, "turn_service"))
+        await _quiet()
+        world.run = {"status": "running"}
+        await _until(lambda: len(_typed(page, "turn_service")) == 2)
+        await _quiet()
+        assert [(f["correlation_id"], f["service"], f["reachable"]) for f in _typed(page, "turn_service")] == [
+            (chat_id, "orion-durable-runs", False), (chat_id, "orion-durable-runs", True)]
+        assert page.closed() == [] and world.told == 0
+        await world.attempt(1, FINAL)
+        await _over(page)
+    durable(scenario)
+
+
 def test_a_run_that_ends_with_an_unfinished_reply_saves_it_and_shows_it_as_one(durable):
     async def scenario(page, world):
         chat_id = await _sent(page, world)

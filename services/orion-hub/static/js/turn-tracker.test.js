@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { createTurnTracker, retryText } = require('./turn-tracker.js');
+const { createTurnTracker, retryText, serviceText } = require('./turn-tracker.js');
 
 function tracker() {
   const clock = { t: 1000 };
@@ -108,7 +108,7 @@ test('of the held turns, those Hub names go on and the rest are lost', () => {
   const { added, lost } = turns.resume([{ correlation_id: 'c1' }, other, {}, null]);
   assert.deepStrictEqual([added, lost], [[other], [gone]]);
   assert.deepStrictEqual([mine.reconnecting, later.reconnecting], [false, false]);
-  assert.deepStrictEqual(turns.resume(undefined), { added: [], lost: [gone] });
+  assert.deepStrictEqual(turns.resume(undefined), { added: [], lost: [gone], stop: [] });
   clock.t = 61000;
   assert.strictEqual(turns.elapsedMs(turns.start({ startedAt: 1000 })), 60000);
   assert.strictEqual(turns.elapsedMs(turns.start({ startedAt: NaN })), 0);
@@ -133,4 +133,33 @@ test('a retry says which attempt failed, why, and what comes next', () => {
     'Attempt 1 gave no reply (governor_gone). Trying again: attempt 2 of 3.');
   assert.strictEqual(retryText({ attempt: 2, reason: 'cut_short_will_retry' }),
     'Attempt 2 gave no reply (it was cut off before the end). Trying again: attempt 3.');
+});
+
+test('Stop on a turn that waits for the next socket is kept for it', () => {
+  const { turns } = tracker();
+  const mine = turns.start();
+  const gone = turns.start();
+  turns.name({ clientTurnId: mine.id, correlationId: 'c1' });
+  turns.name({ clientTurnId: gone.id, correlationId: 'c2' });
+  assert.deepStrictEqual(turns.stop(mine, true), { wanted: [mine], later: [], now: true });
+  mine.stopWanted = false; // Hub took it
+  turns.disconnect();
+  // The old connection id is still there: it is not asked.
+  assert.deepStrictEqual(turns.stop(null, true), { wanted: [mine, gone], later: [mine, gone], now: false });
+  const fresh = turns.start();
+  assert.deepStrictEqual(turns.stop(fresh, true).now, true);
+  fresh.stopWanted = false;
+  assert.deepStrictEqual(turns.resume([{ correlation_id: 'c1' }]).stop, [mine]);
+});
+
+test('Stop asks Hub when the page knows of no turn, and nobody when there is no connection', () => {
+  const { turns } = tracker();
+  assert.strictEqual(turns.stop(null, true).now, true);
+  assert.strictEqual(turns.stop(null, false).now, false);
+});
+
+test('a service that is away is named, with what happens to the message', () => {
+  const away = serviceText({ service: 'orion-durable-runs', reachable: false });
+  assert.ok(away.startsWith('Hub can not reach orion-durable-runs') && away.includes('press Stop'));
+  assert.strictEqual(serviceText({ service: 'orion-durable-runs', reachable: true }), 'orion-durable-runs answers again. Your message goes on.');
 });

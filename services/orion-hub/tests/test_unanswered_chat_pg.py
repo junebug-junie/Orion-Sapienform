@@ -38,7 +38,7 @@ async def pool():
                            "durable_resource_events CASCADE")
         for table in ("chat_history_log", "aitown_chat_history_log"):
             await conn.execute(f"CREATE TABLE {table} (id varchar primary key, prompt text, response text)")
-        await conn.execute("CREATE TABLE harness_turn_trace (correlation_id varchar primary key)")
+        await conn.execute("CREATE TABLE harness_turn_trace (correlation_id varchar primary key, run_artifact jsonb)")
         await conn.execute("CREATE TABLE durable_admission_runs (run_id text primary key, request jsonb not null, "
                            "terminal text, updated_at timestamptz not null default now(), control text)")
         await conn.execute("CREATE TABLE durable_resource_events (entry_id text primary key, run_id text, event text, "
@@ -57,6 +57,24 @@ class _Notify:
     def attention_request(self, message, **kw):
         self.sent.append(message)
         return SimpleNamespace(ok=self.answers.pop(0) if self.answers else True, detail="down")
+
+
+class _Runs:
+    """durable-runs' GET /runs/<id>."""
+
+    def __init__(self, text=None, *, down=False):
+        self.text, self.down, self.asked = text, down, 0
+
+    async def get_run(self, run_id):
+        self.asked += 1
+        if self.down:
+            raise ConnectionError("down")
+        return {"status": "completed", "harness_steps": {"turn": {
+            "text": self.text, "cut_short": True, "attempts": 3, "turn_correlation_id": "a3"}}}
+
+
+def _loop(pool, notify, runs=None, **kw):
+    return UnansweredChatLoop(pool, notify, bus=object(), runs=runs or _Runs(), **kw)
 
 
 async def _claimed(pool, corr=M1, *, ago=OLD):
@@ -101,7 +119,7 @@ async def test_a_run_that_began_and_died_ends_in_a_notice_with_her_words_and_the
         await conn.execute("DELETE FROM durable_admission_runs")
     await _run(pool, "failed", error="deadline_exceeded")
     notify = _Notify()
-    loop = UnansweredChatLoop(pool, notify)
+    loop = _loop(pool, notify)
     assert await loop.run_once() == 1
     assert '"how was your day?"' in notify.sent[0] and "run_failed: deadline_exceeded" in notify.sent[0]
     row = await _row(pool)
@@ -116,7 +134,7 @@ async def test_a_message_claimed_but_never_registered_is_found(pool):
     """Hub died between the claim and the submit, or the database failed before live chat could take over."""
     await _claimed(pool)
     notify = _Notify()
-    assert await UnansweredChatLoop(pool, notify).run_once() == 1
+    assert await _loop(pool, notify).run_once() == 1
     # Her words come from the claim: no run row holds them.
     assert "never_started" in notify.sent[0] and '"where are you?"' in notify.sent[0]
 
@@ -179,7 +197,7 @@ async def test_a_failed_notice_is_sent_again_and_a_reply_saved_meanwhile_stops_i
     await _claimed(pool)
     await _claimed(pool, M2)
     notify = _Notify(False, False)
-    loop = UnansweredChatLoop(pool, notify)
+    loop = _loop(pool, notify)
     assert await loop.run_once() == 0 and (await _row(pool))["told_at"] is None
     await _reply(pool, corr=M2)
     assert await loop.run_once() == 1 and len(notify.sent) == 3
@@ -196,7 +214,7 @@ async def test_the_loop_survives_a_database_that_is_down():
             raise ConnectionError("down")
 
     down = _Down()
-    loop = UnansweredChatLoop(down, _Notify(), poll_sec=0.01)
+    loop = _loop(down, _Notify(), poll_sec=0.01)
     await loop.start()
     await asyncio.sleep(0.1)
     await loop.stop()
@@ -272,3 +290,104 @@ async def test_what_is_over_is_given_back_only_to_a_page_that_still_waits_for_it
     elif ended != "old":
         await path.close_message(pool, chat_correlation_id=M1, reason=ended)
     assert await _resume(pool, *([M1] if named else [])) == ([M1] if given else [])
+
+
+# --- a reply that is only missing from the table ----------------------------
+
+
+@pytest.fixture
+def saves(monkeypatch):
+    """What orion-sql-writer would be sent. ``land``: it writes the row."""
+    import orion.hub.turn_orchestrator as orch
+    import scripts.unanswered_chat as sweep
+
+    got = SimpleNamespace(sent=[], land=None, now=0.0)
+
+    async def _settle(**kw):
+        got.sent.append(kw)
+        if got.land is not None:
+            await _reply(got.land, corr=kw["persist_correlation_id"])
+
+    monkeypatch.setattr(orch, "settle_saved_reply", _settle)
+    monkeypatch.setattr(sweep.time, "monotonic", lambda: got.now)
+    return got
+
+
+def _said(saves):
+    return [(s["persist_correlation_id"], s["turn_id"], s["persist_attempt"], s["run"].final_text, s["user_message"])
+            for s in saves.sent]
+
+
+@pytest.mark.asyncio
+async def test_an_unfinished_reply_is_saved_when_hub_restarted_and_she_stayed_away(pool, saves):
+    """Nothing waited for the run's end. The first pass after a long outage must not tell her there is no reply."""
+    await _claimed(pool)
+    await _run(pool, "completed")
+    notify, loop_runs = _Notify(), _Runs("I got this far")
+    loop = _loop(pool, notify, loop_runs)
+    assert await loop.run_once() == 0
+    assert _said(saves) == [(M1, "a3", 3, "I got this far", "how was  your day?")]
+    assert (await _row(pool))["path"] == "durable" and notify.sent == []
+    await _reply(pool)
+    saves.now += 3600
+    assert await loop.run_once() == 0 and len(saves.sent) == 1 and loop._saves == {}
+    # She comes back: the message is still hers to see.
+    assert await _resume(pool) == [M1]
+
+
+@pytest.mark.parametrize("terminal", ["completed", "failed", "cancelled"])
+@pytest.mark.asyncio
+async def test_a_reply_she_read_is_saved_again_when_its_save_was_lost(pool, saves, terminal):
+    saves.land = pool
+    await _claimed(pool)
+    await _run(pool, terminal)
+    await path.mark_shown(pool, chat_correlation_id=M1, turn_id="a2", attempt=2, text="It is up.")
+    runs = _Runs("another text")
+    loop = _loop(pool, _Notify(), runs)
+    assert await loop.run_once() == 0
+    assert _said(saves) == [(M1, "a2", 2, "It is up.", "how was  your day?")] and runs.asked == 0
+    saves.now += 3600
+    await loop.run_once()
+    assert len(saves.sent) == 1
+
+
+@pytest.mark.parametrize("why", ["just ended", "still runs", "saved", "stopped", "long ago", "failed, nothing shown", "no text"])
+@pytest.mark.asyncio
+async def test_what_needs_no_save_gets_none(pool, saves, why):
+    await _claimed(pool)
+    ago = {"just ended": timedelta(seconds=60), "long ago": timedelta(hours=25)}.get(why, OLD)
+    await _run(pool, {"still runs": None, "failed, nothing shown": "failed"}.get(why, "completed"), ago=ago)
+    if why == "saved":
+        await _reply(pool)
+    elif why == "stopped":
+        await path.close_message(pool, chat_correlation_id=M1, reason="stopped")
+    await _loop(pool, _Notify(), _Runs("" if why == "no text" else "a text")).run_once()
+    assert saves.sent == []
+
+
+@pytest.mark.parametrize("down", [False, True])
+@pytest.mark.asyncio
+async def test_a_save_that_never_lands_is_given_up_and_then_she_is_told(pool, saves, down):
+    await _claimed(pool)
+    await _run(pool, "completed")
+    notify, runs = _Notify(), _Runs("I got this far", down=down)
+    loop = _loop(pool, notify, runs)
+    for minute in range(62):
+        saves.now = minute * 60.0
+        assert await loop.run_once() == 0, minute
+    saves.now = 63 * 60.0
+    assert await loop.run_once() == 1 and "no reply was saved" in notify.sent[0]
+    assert (runs.asked, len(saves.sent)) == (6, 0 if down else 6)
+
+
+@pytest.mark.asyncio
+async def test_a_shown_reply_that_never_lands_is_not_sent_forever(pool, saves):
+    await _claimed(pool)
+    await _run(pool, "failed")
+    await path.mark_shown(pool, chat_correlation_id=M1, turn_id="a2", attempt=2, text="It is up.")
+    notify = _Notify()
+    loop = _loop(pool, notify)
+    for minute in range(200):
+        saves.now = minute * 60.0
+        assert await loop.run_once() == 0
+    assert len(saves.sent) == 6 and notify.sent == []

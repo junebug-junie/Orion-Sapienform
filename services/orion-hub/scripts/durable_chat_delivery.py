@@ -49,6 +49,8 @@ class ChatPage(Protocol):
 
 
 RUN_POLL_SEC = 5.0
+# durable-runs could not be read for this long: her page says so. A restart is shorter.
+RUN_UNREACHABLE_SEC = 30.0
 # A run nobody has registered this long after its submit is not coming.
 RUN_MISSING_SEC = 180.0
 # The brief's own ceiling. Hub's live chat waits longer than this; a run's step can not.
@@ -282,7 +284,7 @@ async def answer_durably(
                 if not result["accepted"] and result["attempts"] == 0:
                     await _fail(message, pool, f"durable_chat_refused: {result['error']}")
                 else:
-                    await _wait(message, brief, bus=bus, pool=pool, runs=runs, deadline=deadline)
+                    await _wait(message, brief, page, bus=bus, pool=pool, runs=runs, deadline=deadline)
         except asyncio.CancelledError:
             submit.cancel()
             raise
@@ -343,7 +345,7 @@ async def rejoin(brief: ChatOrionTurnBriefV1, *, bus: Any, pool: Any, runs: Any,
         if not over:
             if not sent:
                 await _show_known_reply(message, pool, bus)
-            await _wait(message, brief, bus=bus, pool=pool, runs=runs, deadline=_deadline(brief), look_now=True)
+            await _wait(message, brief, page, bus=bus, pool=pool, runs=runs, deadline=_deadline(brief), look_now=True)
         how, frames = message.outcome.result()
         if how == GONE_LIVE:
             frames = [{"type": "turn_error", "phase": "durable", "correlation_id": message.chat_id, "finalize_ran": False,
@@ -410,10 +412,11 @@ async def _stop_after_submit(submit: "asyncio.Task[Any]", message: ChatMessage, 
         await _close_and_cancel(message, bus=bus, pool=pool, runs=runs)
 
 
-async def _wait(message: ChatMessage, brief: ChatOrionTurnBriefV1, *, bus: Any, pool: Any, runs: Any, deadline: datetime,
-                look_now: bool = False) -> None:
-    """Until an attempt ends the message, or its run ends without one."""
+async def _wait(message: ChatMessage, brief: ChatOrionTurnBriefV1, page: ChatPage, *, bus: Any, pool: Any, runs: Any,
+                deadline: datetime, look_now: bool = False) -> None:
+    """Until an attempt ends the message, or its run ends without one. ``page`` is told when durable-runs is away."""
     run_id, missing_since = chat_turn_run_id(message.chat_id), None
+    unread_since, said_unreachable = None, False
     while True:
         await asyncio.wait({message.outcome}, timeout=0 if look_now else RUN_POLL_SEC)
         look_now = False
@@ -425,7 +428,16 @@ async def _wait(message: ChatMessage, brief: ChatOrionTurnBriefV1, *, bus: Any, 
         except Exception as exc:  # noqa: BLE001 -- durable-runs is restarting: the run is still there
             if now > deadline + timedelta(seconds=path.UNANSWERED_GRACE_SEC):
                 await _fail(message, pool, f"durable_runs_unreachable: {exc}")
+                continue
+            unread_since = unread_since or now
+            if not said_unreachable and (datetime.now(timezone.utc) - unread_since).total_seconds() >= RUN_UNREACHABLE_SEC:
+                said_unreachable = True
+                logger.warning("durable_chat_runs_unreachable corr=%s err=%s", message.chat_id, exc)
+                await message.send(_service_frame(message, reachable=False), to=page)
             continue
+        if said_unreachable:
+            await message.send(_service_frame(message, reachable=True), to=page)
+        unread_since, said_unreachable = None, False
         if run is None:
             missing_since = missing_since or now
             if (now - missing_since).total_seconds() >= RUN_MISSING_SEC:
@@ -437,6 +449,10 @@ async def _wait(message: ChatMessage, brief: ChatOrionTurnBriefV1, *, bus: Any, 
                 if not message.over:
                     await _end_with_run(message, brief, run, bus=bus, pool=pool)
             return
+
+
+def _service_frame(message: ChatMessage, *, reachable: bool) -> dict[str, Any]:
+    return {"type": "turn_service", "correlation_id": message.chat_id, "service": "orion-durable-runs", "reachable": reachable}
 
 
 async def _end_with_run(message: ChatMessage, brief: ChatOrionTurnBriefV1, run: Mapping[str, Any], *, bus: Any, pool: Any) -> None:
@@ -451,34 +467,52 @@ async def _end_with_run(message: ChatMessage, brief: ChatOrionTurnBriefV1, run: 
         await show_saved(message, pool, bus, reply.text, turn_id=reply.turn_id, attempt=reply.attempt)
     elif run.get("status") == "completed" and text:
         if step.get("cut_short"):
-            await _save_kept_text(brief, text, turn_id=str(turn_id or message.chat_id), attempt=step.get("attempts"),
+            # The run ran out of attempts holding an unfinished reply that Hub was told not to save. It is all she gets.
+            try:
+                await _save_reply(brief, text, turn_id=str(turn_id or message.chat_id), attempt=step.get("attempts"),
                                   bus=bus, pool=pool, reply_stamp=message.reply_stamp)
+            except Exception:  # noqa: BLE001 -- she still sees it, and save_lost_reply tries again
+                logger.error("durable_chat_kept_text_not_saved corr=%s", message.chat_id, exc_info=True)
         await show_saved(message, pool, bus, text, turn_id=turn_id, attempt=step.get("attempts"), cut_short=bool(step.get("cut_short")))
     else:
         await _fail(message, pool, str(run.get("error") or f"durable_run_{run.get('status')}"))
 
 
-async def _save_kept_text(brief: ChatOrionTurnBriefV1, text: str, *, turn_id: str, attempt: Optional[int], bus: Any, pool: Any,
-                          reply_stamp: Optional[dict[str, Any]]) -> None:
-    """The run ran out of attempts holding an unfinished reply that Hub was told not to save. It is all she gets, so it
-    is saved as the message's reply, with its label."""
+async def save_lost_reply(row: Mapping[str, Any], *, bus: Any, pool: Any, runs: Any) -> bool:
+    """Save the reply of a message whose run ended without a row in the chat tables (``path.replies_to_save``): the one she was
+    shown, else the one the run ended with. False: there is no reply to save. Raises when it could not be read or sent."""
+    chat_id = str(row["chat_correlation_id"])
+    if row["shown_turn_id"]:    # what she read, also when the run ended holding another text
+        text, turn_id, attempt = str(row["shown_text"] or "").strip(), row["shown_turn_id"], row["shown_attempt"]
+    else:
+        run = await runs.get_run(chat_turn_run_id(chat_id)) or {}
+        step = (run.get("harness_steps") or {}).get(CHAT_ORION_TURN_STEP_KEY) or {}
+        text, turn_id, attempt = str(step.get("text") or "").strip(), step.get("turn_correlation_id"), step.get("attempts")
+    if not text:
+        return False
+    raw = row["brief"]
+    brief = ChatOrionTurnBriefV1.model_validate(json.loads(raw) if isinstance(raw, str) else raw)
+    await _save_reply(brief, text, turn_id=str(turn_id or chat_id), attempt=attempt, bus=bus, pool=pool, reply_stamp=None)
+    return True
+
+
+async def _save_reply(brief: ChatOrionTurnBriefV1, text: str, *, turn_id: str, attempt: Optional[int], bus: Any, pool: Any,
+                      reply_stamp: Optional[dict[str, Any]]) -> None:
+    """Save ``text`` as the message's reply, as the attempt ``turn_id`` would have."""
     from orion.hub.turn_orchestrator import settle_saved_reply
     from scripts.curiosity_investigation import _chat_turn_payload
 
-    try:
-        run = run_with_text(await attempt_run(pool, turn_id), turn_id=turn_id, text=text)
-        await settle_saved_reply(
-            bus=bus, run=run, turn_id=turn_id,
-            persist_correlation_id=brief.chat_correlation_id, in_history=False, session_id=brief.session_id,
-            user_message=brief.message,
-            payload=_chat_turn_payload(
-                source="chat", mode=brief.mode, fcc_model_label=brief.fcc_model_label, user_id=brief.user_id,
-                surface_context=brief.surface_context, attachments=brief.attachments,
-                history_source=brief.chat_history_source, turn_origin=brief.turn_origin),
-            utterance_origin=brief.utterance_origin, client_meta=dict(reply_stamp or brief.client_meta or {}) or None,
-            turn_origin=brief.turn_origin, persist_attempt=attempt, user_sent_at=brief.sent_at.isoformat())
-    except Exception:  # noqa: BLE001 -- she still sees it; the sweep reports the missing row
-        logger.error("durable_chat_kept_text_not_saved corr=%s", brief.chat_correlation_id, exc_info=True)
+    run = run_with_text(await attempt_run(pool, turn_id), turn_id=turn_id, text=text)
+    await settle_saved_reply(
+        bus=bus, run=run, turn_id=turn_id,
+        persist_correlation_id=brief.chat_correlation_id, in_history=False, session_id=brief.session_id,
+        user_message=brief.message,
+        payload=_chat_turn_payload(
+            source="chat", mode=brief.mode, fcc_model_label=brief.fcc_model_label, user_id=brief.user_id,
+            surface_context=brief.surface_context, attachments=brief.attachments,
+            history_source=brief.chat_history_source, turn_origin=brief.turn_origin),
+        utterance_origin=brief.utterance_origin, client_meta=dict(reply_stamp or brief.client_meta or {}) or None,
+        turn_origin=brief.turn_origin, persist_attempt=attempt, user_sent_at=brief.sent_at.isoformat())
 
 
 async def _fail(message: ChatMessage, pool: Any, error: str) -> None:

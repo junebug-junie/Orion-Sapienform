@@ -644,6 +644,16 @@ durable run or live chat. Only Hub writes it (`orion/hub/chat_turn_path.py`).
 - **The save** is a second wall, in orion-sql-writer (see its README). It does not cover the other listeners on the
   two chat channels; the refusal at Hub does.
 
+**A reply that is only missing from the table is saved again.** The same once-a-minute pass first looks at runs that ended
+2 minutes to 24 hours ago with no saved reply. When Juniper was shown a reply, that text is saved. Else the text the run
+ended with is saved, also when Hub restarted and no page was open. It tries 6 times over about half an hour, then gives up.
+While it tries, she is not told that there is no reply. Log lines: `chat_reply_saved_again`, `chat_reply_save_failed`,
+`chat_reply_not_saved`.
+
+**orion-durable-runs away.** After about 30 seconds in which Hub can not read a running message's run, her page gets one line
+that says so (`turn_service`), and one when it is back. The message goes on. Stop works meanwhile: the message is closed, so
+no later attempt runs.
+
 **A message with no reply says why (issue #5699).** Once a minute `scripts/unanswered_chat.py` looks for claimed
 messages nothing will answer: the run ended 10 minutes ago and no reply is saved, no run was ever registered, or the
 run is an hour past its own deadline and has not ended. The message goes to live chat, so a late turn is refused, and `chat_turn_path` gets

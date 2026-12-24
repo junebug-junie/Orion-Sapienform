@@ -12,7 +12,8 @@ will answer (she stopped it, or Orion declined). Both only ever move a row forwa
 
 A claimed message can still end with no reply: its run died, or it was never registered (issue #5699). Hub sweeps for
 those: ``mark_unanswered`` gives the message to live, so a late turn is refused, and stores why; ``unanswered_to_tell``
-and ``mark_told`` are how Juniper hears of it.
+and ``mark_told`` are how Juniper hears of it. Before that, ``replies_to_save`` lists the messages whose reply may only be missing
+from the table.
 
 ``begin_durable_turn`` and ``take_over_for_live`` race on one row, so exactly one wins. Ordinary live chat never
 touches this table: a message with no row can not be answered by a durable run at all. So a live reply still being written is invisible here:
@@ -21,7 +22,7 @@ the caller picks one path before it starts either. Database errors propagate; th
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional
+from typing import Any, Collection, Mapping, Optional
 
 from orion.schemas.chat_turn_run import chat_turn_run_id
 
@@ -32,6 +33,10 @@ DURABLE_CLAIM_MAX_AGE_SEC = 6 * 24 * 3600
 # How long after its run ended (or after the claim, when no run was ever registered) a message counts as unanswered.
 # Longer than a submit's own retries (about 65 s) and than orion-sql-writer needs to save a reply Hub published.
 UNANSWERED_GRACE_SEC = 600
+# How long after its run ended a reply with no row is saved again: longer than orion-sql-writer needs, and long enough
+# before UNANSWERED_GRACE_SEC that the row is there by then.
+SAVE_AGAIN_AFTER_SEC = 120
+SAVE_AGAIN_MAX_AGE_SEC = 24 * 3600
 # A run must end by its own deadline. This long after it, one that has not ended is stuck, or nothing is running it.
 OVERDUE_SEC = 3600
 
@@ -118,6 +123,16 @@ _STILL_WAITS = "p.closed_at IS NULL AND p.shown_turn_id IS NULL"
 _NO_REPLY = """NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = p.chat_correlation_id AND coalesce(h.response, '') <> '')
   AND NOT EXISTS (SELECT 1 FROM aitown_chat_history_log a
                   WHERE a.id = p.chat_correlation_id AND coalesce(a.response, '') <> '')"""
+# Ended runs whose reply may exist outside the chat tables: she was shown it, or durable-runs holds it.
+_TO_SAVE_SQL = f"""
+SELECT p.chat_correlation_id, r.request -> 'brief' AS brief, p.shown_turn_id, p.shown_attempt, p.shown_text
+FROM chat_turn_path p JOIN durable_admission_runs r ON r.run_id = {_RUN_ID}p.chat_correlation_id
+WHERE p.path = 'durable' AND p.closed_at IS NULL AND r.terminal IS NOT NULL
+  AND r.updated_at < now() - make_interval(secs => $1::double precision)
+  AND r.updated_at > now() - make_interval(secs => $2::double precision)
+  AND (p.shown_turn_id IS NOT NULL OR r.terminal = 'completed') AND {_NO_REPLY}
+ORDER BY p.claimed_at
+"""
 # A run that has not ended is alive until an hour past its own deadline: it may still answer.
 # When a turn begins at the same moment, the row lock puts one first: the turn finds the message given to live, or this
 # finds first_turn_at just set and leaves it.
@@ -147,6 +162,7 @@ FROM (
                ELSE r.updated_at < now() - make_interval(secs => $1::double precision) END
 ) found
 WHERE p.chat_correlation_id = found.chat_correlation_id AND p.path = 'durable' AND {_STILL_WAITS} AND {_NOT_JUST_BEGUN} AND {_NO_REPLY}
+  AND p.chat_correlation_id <> ALL($2::text[])
 RETURNING p.chat_correlation_id, p.unanswered_reason
 """
 _TO_TELL_SQL = f"""
@@ -197,10 +213,20 @@ async def take_over_for_live(pool: Any, *, chat_correlation_id: str) -> bool:
         return bool(await conn.fetchval(_TAKE_OVER_SQL, chat_correlation_id))
 
 
-async def mark_unanswered(pool: Any, *, grace_sec: float = UNANSWERED_GRACE_SEC) -> list[dict[str, Any]]:
-    """Give every message nothing will answer to live, with the reason. Returns the messages marked by this call."""
+async def replies_to_save(pool: Any) -> list[dict[str, Any]]:
+    """Messages whose run ended and whose reply, if there is one, is in neither chat table: ``chat_correlation_id``,
+    ``brief``, and the reply she was shown (``shown_*``, empty when she was shown none)."""
     async with pool.acquire() as conn:
-        return [dict(row) for row in await conn.fetch(_MARK_UNANSWERED_SQL, float(grace_sec))]
+        return [dict(row) for row in await conn.fetch(
+            _TO_SAVE_SQL, float(SAVE_AGAIN_AFTER_SEC), float(SAVE_AGAIN_MAX_AGE_SEC))]
+
+
+async def mark_unanswered(pool: Any, *, grace_sec: float = UNANSWERED_GRACE_SEC,
+                          saving: Collection[str] = ()) -> list[dict[str, Any]]:
+    """Give every message nothing will answer to live, with the reason. Returns the messages marked by this call.
+    ``saving``: messages whose reply is on its way to the table; they are left alone."""
+    async with pool.acquire() as conn:
+        return [dict(row) for row in await conn.fetch(_MARK_UNANSWERED_SQL, float(grace_sec), list(saving))]
 
 
 async def unanswered_to_tell(pool: Any) -> list[dict[str, Any]]:

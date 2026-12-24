@@ -3267,7 +3267,8 @@ document.addEventListener("DOMContentLoaded", () => {
     // able to throw and abort WebSocket frame handling.
     const format = window.OrionTurnTimer && window.OrionTurnTimer.formatTurnElapsed;
     if (typeof format !== 'function' || !turn.chip) return;
-    turn.chip.textContent = `${format(turnTracker.elapsedMs(turn))}${turn.reconnecting ? ' · reconnecting' : ''}`;
+    const wait = turn.stopWanted ? ' · reconnecting to stop' : ' · reconnecting';
+    turn.chip.textContent = `${format(turnTracker.elapsedMs(turn))}${turn.reconnecting ? wait : ''}`;
   }
 
   // The buttons above the message box act on the whole page: one running turn, as
@@ -3323,7 +3324,7 @@ document.addEventListener("DOMContentLoaded", () => {
     if (!turnTracker.finish(turn)) return;
     if (repaint) paintTurnClock(turn);
     if (turn.chip) {
-      turn.chip.textContent = turn.chip.textContent.replace(' · reconnecting', '');
+      turn.chip.textContent = turn.chip.textContent.replace(/ · reconnecting( to stop)?/, '');
       turn.chip.classList.remove('is-running');
       if (note) turn.chip.textContent = `${turn.chip.textContent} · ${note}`;
       if (title) turn.chip.title = title;
@@ -3368,8 +3369,9 @@ document.addEventListener("DOMContentLoaded", () => {
   // Hub's answer to "session_hello": the messages of this chat that are still being answered, or were answered while no
   // page was open.
   function resumeTurns(items) {
-    const { added, lost } = turnTracker.resume(items);
+    const { added, lost, stop } = turnTracker.resume(items);
     loseTurns(lost);
+    stop.forEach((turn) => stopTurns(turn));
     added.forEach((item) => {
       const node = appendMessage('You', String(item.message || ''), 'text-white', { attachments: item.attachments || [] });
       const turn = startTurn('ws', node, Date.parse(item.sent_at));
@@ -10173,11 +10175,15 @@ document.addEventListener("DOMContentLoaded", () => {
     recordButton.addEventListener('pointercancel', () => stopRecording());
   }
 
+  const STOP_LATER = 'Stopping when the connection is back.';
+
   // One turn, or every turn on this page when none is given.
   async function stopTurns(turn = null) {
     const connectionId = String(activeConnectionId || '').trim();
-    if (!connectionId) {
-      updateStatus('Nothing to stop.');
+    const { wanted, later, now } = turnTracker.stop(turn, Boolean(connectionId));
+    later.forEach(paintTurnClock);
+    if (!now) {
+      updateStatus(later.length ? STOP_LATER : 'Nothing to stop.');
       return;
     }
     const button = turn ? turn.stopButton : stopButton;
@@ -10193,12 +10199,16 @@ document.addEventListener("DOMContentLoaded", () => {
         body: JSON.stringify({ connection_id: connectionId, ...(turn ? { client_turn_id: turn.id, ...(turn.correlationId ? { correlation_id: turn.correlationId } : {}) } : {}) }),
       });
       const data = await res.json().catch(() => ({}));
+      if (data && data.cancelled) wanted.forEach((item) => { item.stopWanted = item.reconnecting; });
       // The turn's own closing frame can beat this answer. "Stopping..." would
       // then stay on the status line with nothing left to clear it.
       if (data && data.cancelled) updateStatus(stillRunning() ? 'Stopping...' : 'Stopped.');
       else updateStatus(stillRunning() ? 'This turn cannot be stopped.' : 'Nothing to stop.');
     } catch (err) {
-      updateStatus('Stop failed.');
+      // Hub went away under the click: the same Stop is for the next socket.
+      const held = wanted.filter((item) => item.reconnecting);
+      held.forEach(paintTurnClock);
+      updateStatus(held.length ? STOP_LATER : 'Stop failed.');
     } finally {
       if (button) button.disabled = false;
     }
@@ -11952,6 +11962,10 @@ document.addEventListener("DOMContentLoaded", () => {
             nameTurn(d);
             if (window.OrionDraftRevision && conversationDiv) window.OrionDraftRevision.dropDraft(conversationDiv, d.correlation_id);
             appendMessage('System', window.OrionTurnTracker.retryText(d), 'text-yellow-400');
+            return;
+          }
+          if (d.type === 'turn_service') {
+            appendMessage('System', window.OrionTurnTracker.serviceText(d), 'text-yellow-400');
             return;
           }
           if (d.type === 'final' && d.correlation_id) {

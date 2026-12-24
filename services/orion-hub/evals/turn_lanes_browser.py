@@ -23,6 +23,7 @@ It checks:
      are lost, and a message of this chat that the page did not have is drawn with the time she sent it.
      Stop on a message that was given back names it by its message id.
   7b. An attempt that gave no reply shows one line and takes its draft away. A reply Hub sends twice is drawn once.
+  7c. Stop while the page reconnects is kept, and sent on the new connection. A service that is away is one line.
   8. The HTTP path keeps its own clock.
   9. A Hub from before turn_closed (it does not say "turn_closed_frames" when the socket opens) still ends
      a turn on its idle frame. The page is served from the checkout, so after a pull it can be newer than Hub.
@@ -338,6 +339,31 @@ def run(shot: str | None = None) -> int:
         again = send("After reconnect")
         check(ticking("After reconnect"), "a new turn runs after the reconnect")
         close(again, None)
+
+        # 7c
+        late = send("Stopped while away")
+        frame({"kind": "turn_started", "correlation_id": "corr-late", "client_turn_id": late["client_turn_id"], "mode": "orion"})
+        frame({"type": "turn_service", "correlation_id": "corr-late", "service": "orion-durable-runs", "reachable": False})
+        page.wait_for_timeout(100)
+        check(page.inner_text("#conversation").count("Hub can not reach orion-durable-runs") == 1, "a service that is away is one line")
+        state["resume"] = [{"correlation_id": "corr-late", "message": "Stopped while away",
+                            "sent_at": datetime.now(timezone.utc).isoformat(), "mode": "orion", "attachments": []}]
+        asked = len(cancels)
+        sockets[-1].close()
+        page.wait_for_timeout(200)
+        message("Stopped while away").get_by_role("button", name="Stop").click()
+        page.wait_for_timeout(200)
+        check(len(cancels) == asked, "Stop while the page reconnects does not go to the old connection")
+        check(status() == "Stopping when the connection is back." and "reconnecting to stop" in clock("Stopped while away"),
+              f"it says when it stops ({status()!r}, {clock('Stopped while away')!r})")
+        page.wait_for_timeout(2500)
+        check(len(cancels) == asked + 1 and cancels[-1] == {
+            "connection_id": f"conn-{len(sockets)}", "client_turn_id": late["client_turn_id"], "correlation_id": "corr-late"},
+              f"and is sent on the new connection, once ({cancels[asked:]})")
+        close(late, "corr-late", stopped=True)
+        check("stopped" in clock("Stopped while away") and "reconnecting" not in clock("Stopped while away"),
+              f"the clock says stopped ({clock('Stopped while away')!r})")
+        state["resume"] = []
 
         # 1, the deep route missing
         state["routes"] = ["chat", "quick", "agent"]

@@ -79,12 +79,12 @@ class Client:
     def __init__(self, url: str, token: str):
         self.url, self.token = url.rstrip("/"), token
 
-    def call(self, method: str, path: str, body: dict | None = None) -> dict:
+    def call(self, method: str, path: str, body: dict | None = None, timeout: float = 60) -> dict:
         data = json.dumps(body).encode() if body is not None else None
         req = urllib.request.Request(self.url + path, data=data, method=method,
                                      headers={"X-DU-Token": self.token, "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read() or b"{}")
         except TimeoutError:
             raise CliError(f"{method} {path}: no answer from the control plane within 60 s. It may still be "
@@ -369,9 +369,13 @@ def run(argv: list[str] | None = None, *, env: dict[str, str] | None = None, cli
                 to, name = pick_one(client, state, args.who, sid)
             except CliError as exc:
                 if exc.body.get("asked"):
-                    try:  # counted only; a control plane with old code refuses it, and the answer stays the same
-                        _post(client, "/events", actor, "observe", kind="tell_asked", session_id=sid, **exc.body["asked"])
-                    except (CliError, ControlDown):
+                    # Counted only, so nothing that goes wrong here may hide or hold back the answer. The seat sends
+                    # no session id: after /clear it has a new one, and the control plane refuses an id it does not know.
+                    body = {"kind": "tell_asked", "session_id": None if actor == "prime" else sid, "actor": actor,
+                            "authority_class": "observe", "command_id": uuid.uuid4().hex, **exc.body["asked"]}
+                    try:
+                        client.call("POST", "/events", body, timeout=5)
+                    except Exception:
                         pass
                 raise
             r = _post(client, f"/sessions/{urllib.parse.quote(to)}/message", actor, "coordinate", text=args.text)

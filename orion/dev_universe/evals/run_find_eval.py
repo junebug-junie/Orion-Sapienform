@@ -125,7 +125,7 @@ def main() -> int:
                   f" ({(by.get(last) or {}).get('tmux') or 'not live'}); {got['unsure'] or ''}")
         elif len(by[named[0]]["prs"]) > MISC_PRS:
             print(f"PR {pr}: right, and its session touched {len(by[named[0]]['prs'])} PRs")
-    # The same question by words: the name of the workstream whose session committed last. A wrong send fails, as for numbers;
+    # The same question by words: the name of the workstream whose session committed last. One wrong send fails, and so does none at all;
     # how often it asks has no pass mark yet.
     titles = {b["number"]: b.get("title") or "" for b in s.get("bodies") or [] if b.get("kind") == "pr" and b.get("number")}
     words: Counter[str] = Counter()
@@ -149,7 +149,7 @@ def main() -> int:
     named_share = judged / max(len(prs), 1)
     checks = {"named_share_ok": named_share >= MIN_NAMED_SHARE,
               "wrong_share_ok": judged > 0 and count["sends, WRONG"] / judged <= MAX_WRONG_SHARE,
-              "words_wrong_share_ok": words["sends, WRONG"] <= MAX_WRONG_SHARE * (words["sends, right"] + words["sends, WRONG"]),
+              "words_none_wrong_ok": words["sends, right"] > 0 and words["sends, WRONG"] == 0,
               "touch_share_ok": share > 0 and server.links_ok(s["sessions"])}
     print(json.dumps({"prs": len(prs), "counts": count, "by_words": words, "named_share": round(named_share, 2), "link_touches": touches, "link_copies": copies,
                       "touch_share": round(share, 3), "checks": checks}, indent=1))

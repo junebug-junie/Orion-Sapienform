@@ -30,8 +30,8 @@ This only affects coding tools. When the map of sessions cannot be trusted, a se
 - `find()` returns `exact` in place of `by_pr`: only an exact address skips the check.
 - A live session that handed off but has no work time in the map is named beside its successor, also when the map as a whole is trusted.
 - A refusal now says "Ask Juniper which one it is", not "To send anyway".
-- The accuracy check also searches by the workstream's name, and fails when more than 5% of those sends are wrong.
-- A `tell` that sends nothing leaves a `tell_asked` line in `log.jsonl`.
+- The accuracy check also searches by the workstream's name, and fails when one of those sends is wrong or when there is none.
+- A `tell` that asks leaves a `tell_asked` line in `log.jsonl`.
 - The README now says when the stopped-links rule really fires: 4 hours counted from the start of the hour of the newest link.
 
 ## Outcome moved
@@ -68,8 +68,8 @@ The dev-universe control plane: its command line, and one new event kind in its 
 ## Tests run
 
 ```text
-pytest -q orion/dev_universe/tests orion/dev_economics/tests   486 passed
-With the trust check switched off, 3 tests in test_control_find.py fail, the new one among them.
+pytest -q orion/dev_universe/tests orion/dev_economics/tests   489 passed
+With the trust check switched off, 3 tests in test_control_find.py fail, among them the new one where only a guest still has a link.
 ```
 
 ## Evals run
@@ -103,11 +103,20 @@ live workstream names:
   - Fix: it now says to ask Juniper.
   - Evidence: `orion/dev_universe/control/cli.py`, `pick_one`
 - Finding (Orion): a wrong send by words was printed and still passed.
-  - Fix: the check `words_wrong_share_ok`, with the same 5% limit as for numbers.
+  - Fix: the check `words_none_wrong_ok`: no wrong send, and at least one right one.
   - Evidence: `orion/dev_universe/evals/run_find_eval.py`
 - Finding (Orion): asks were not counted.
   - Fix: the `tell_asked` line.
   - Evidence: `test_a_tell_that_asks_is_counted_and_an_old_control_plane_changes_nothing`, `test_a_tell_that_asked_is_logged`
+- Finding (second independent review): after `/clear` the seat's asks were refused by the control plane and not counted.
+  - Fix: the seat sends no session id.
+  - Evidence: `test_a_tell_that_asked_is_logged`
+- Finding: a broken or slow log request could hide or hold back the list of candidates.
+  - Fix: every failure there is ignored, and it waits at most 5 seconds.
+  - Evidence: `test_a_tell_that_asks_is_counted_and_an_old_control_plane_changes_nothing`
+- Finding: a test said to prove the trust check passed without it.
+  - Fix: a test that only the trust check can pass.
+  - Evidence: `test_words_do_not_send_to_a_guest_when_the_owners_link_is_missing`
 - Finding: the README gave the wrong start for the 4-hour rule.
   - Fix: the text.
   - Evidence: `orion/dev_universe/README.md`

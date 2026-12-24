@@ -775,6 +775,15 @@ services:
       - public.episode_memory
       - public.episode_memory_referent
       - public.temporal_self_event
+    - at: orion/exploration/words.py
+      tables:
+      - public.episode_memory
+      - public.episode_memory_referent
+      - public.orion_energy_attribution_hourly
+      - public.orion_project
+      - public.orion_want_event
+      - public.scout_look
+      - public.temporal_self_event
     tables:
     - name: public.exploration_finding
       privileges: [INSERT, SELECT]

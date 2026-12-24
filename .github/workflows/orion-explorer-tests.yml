@@ -17,6 +17,8 @@ on:
       - "orion/dig/wants.py"
       - "orion/dig/project.py"
       - "orion/refs.py"
+      - "orion/understanding/evidence.py"   # what an event says (orion/exploration/words.py)
+      - "orion/understanding/sql.py"
       - "orion/temporal_self/now.py"
       - "config/integration/organs.yaml"
       - "config/integration/postgres_table_writers.yaml"
@@ -49,6 +51,8 @@ on:
       - "orion/dig/wants.py"
       - "orion/dig/project.py"
       - "orion/refs.py"
+      - "orion/understanding/evidence.py"   # what an event says (orion/exploration/words.py)
+      - "orion/understanding/sql.py"
       - "orion/temporal_self/now.py"
       - "config/integration/organs.yaml"
       - "config/integration/postgres_table_writers.yaml"

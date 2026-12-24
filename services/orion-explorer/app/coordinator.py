@@ -622,7 +622,7 @@ class Coordinator:
             await self.store.save_work(work)
             if (self.pick is not None and step.took and len(tied) > 1 and limits.wall_seconds - work.wall_seconds >= PICK_WALL_SEC
                     and not (self._pick_after and self.now() < self._pick_after)
-                    and not any(s.pick and s.pick.reason == START_WORDLESS for s in work.steps_json) and await self._prime_allows_pick()):
+                    and not any(s.pick and (s.pick.reason or "").startswith(START_WORDLESS) for s in work.steps_json) and await self._prime_allows_pick()):
                 # The step is stored with code's choice first, so a restart while the model is asked loses nothing.
                 step.pick = await self._ask_model(work.start_ref, tied, eyes)
                 if step.pick.outcome != "refused":
@@ -681,21 +681,31 @@ class Coordinator:
             self.pick_held[why] = self.pick_held.get(why, 0) + 1
         return why is None
 
+    async def _things(self, refs: list[str], eyes: Readers) -> tuple[dict[str, PickThingV1], dict[str, str]]:
+        """What a model may be shown of these, and with the switch on why the others say nothing."""
+        if not self.s.words_enabled:
+            return {r: PickThingV1(ref=r, kind=k, label=w) for r, (k, w) in (await eyes.labels(refs)).items()}, {}
+        words = await eyes.words(refs)
+        return ({r: PickThingV1(ref=r, kind=w.kind, label=w.text) for r, w in words.items() if w.text},
+                {r: w.why for r, w in words.items() if w.why})
+
     async def _ask_model(self, start: str, tied: list[str], eyes: Readers) -> StepPickV1:
         """One of several equally good next steps, or stop. Anything that goes wrong is a refusal, and code's step stands."""
         asked = StepPickV1(pick_id=uuid4().hex, options=[], code_took=tied[0], outcome="refused", reason="no_labels: fewer than two have words")
         try:
-            words = await eyes.labels([start, *tied])
-            things = {r: PickThingV1(ref=r, kind=k, label=w) for r, (k, w) in words.items()}
+            things, silent = await self._things([start, *tied], eyes)
             shown = [things[r] for r in tied if r in things][:PICK_OPTIONS_MAX]
             if start not in things:
-                asked.reason = START_WORDLESS
+                asked.reason = START_WORDLESS + (f" ({silent[start]})" if start in silent else "")
             elif len(shown) > 1:
                 asked.options = [o.ref for o in shown]
                 got = await self.pick(ExplorationPickRequestV1(pick_id=asked.pick_id, start=things[start], options=shown))
                 if got.outcome == "picked" and got.ref not in asked.options:
                     raise ValueError("the answer names something that was not an option")
                 asked.outcome, asked.model_took, asked.reason, asked.served_by = got.outcome, got.ref, got.reason, got.served_by
+            elif silent:
+                why = Counter(f"{ref_kind(r)} {silent[r].split(':')[0]}" for r in tied if r in silent)
+                asked.reason = f"{asked.reason} ({', '.join(f'{n} {k}' for k, n in sorted(why.items()))})"[:300]
         except Exception as exc:  # noqa: BLE001
             asked.outcome, asked.model_took, asked.reason = "refused", None, f"unasked: {type(exc).__name__}: {str(exc)[:200]}"
         # Without words nothing was asked, and the next tie may have them: resting here would cost picks (18.8 a day down to 11.3, replayed

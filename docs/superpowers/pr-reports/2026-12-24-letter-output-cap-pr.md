@@ -34,12 +34,13 @@ The daily letter as Orion's own end-of-day turn (`docs/superpowers/specs/2026-12
 ## Summary
 
 - An "API Error:" line written by the Claude CLI on a failed exit ends any turn, chat included, as `fcc_provider_error` with no draft.
-- Workflow `orion_day_letter` gets its own output cap, and a silence limit that grows with it (840 s, was 420 s), on a window of 200,000 tokens or more (hecate, chat). On circe's two agent lanes (131,072) it keeps 16,384 and 420 s: there one full larger reply passes the CLI's compaction line and splits the letter. Each turn's metadata has the cap and window it ran under.
+- Workflow `orion_day_letter` gets its own output cap, and a silence limit that grows with it (840 s, was 420 s), on a window of 200,000 tokens or more (hecate, chat). On circe's two agent lanes (131,072) it keeps 16,384 and 420 s: there one full larger reply passes the CLI's compaction line and splits the letter. The governor logs one line per letter turn with the lane, cap and window (`fcc_long_reply_cap`). No table holds the cap.
 - For the letter's turn only, a half that a compaction set aside is joined when the rest continues mid-sentence. When it is lost, the turn fails (`fcc_answer_half_lost`).
 - A cut-short reply, one that opens in lowercase, with a bullet or with the threads list, one with no closing threads section, or one under 3,000 characters (was 400) is a failed attempt in the letter graph. The shortest whole letter of 86 stored has 6,118.
 - The letter's instructions say to plan briefly, not to draft in thinking, and to start from the first line if the limit was hit before any of the letter was sent.
 - `PRIME_DAY_LETTER_TURN_TIMEOUT_SEC` is 3600 (was 1800).
-- The finished run lists why each failed try wrote no letter (`letter_failures`).
+- The run's last event lists why each failed try wrote no letter (`letter_failures`), whether the day ended with a letter or without one. It holds reasons, never the letter's words.
+- The closing heading is recognised in bold and with a curly apostrophe.
 - An email past Gmail's limit says so under its title.
 - The email section shows the newest review round of each pull request in HTML, and every round in the text part.
 
@@ -84,9 +85,8 @@ orion-harness-governor (motor, runner), orion-durable-runs (letter graph), orion
 ## Tests run
 
 ```text
-orion/harness/tests orion/fcc/tests            1766 passed
-services/orion-durable-runs/tests              1762 passed, 365 skipped
-orion/orion_day orion/chores, letter dig        374 passed
+orion/harness, orion/fcc, orion/orion_day, orion/chores tests  2135 passed
+services/orion-durable-runs/tests              1763 passed, 365 skipped
 services/orion-hub/tests/test_orion_day_mailer.py  43 passed
 Hub letter tests, orion_day, chores (before the review fixes)  580 passed
 services/orion-mind/tests -k "letter or settings"  80 passed
@@ -134,6 +134,14 @@ Metric lineage, definition drift, attention test reads, integration, rhythm, bod
   - Fix: a 400 character floor, a title counts as a new start, and earlier halves are remembered. Evidence: two tests
 
 Found by Orion's second review: the larger cap would have split letters on circe's agent lanes. Fix: the window rule. Evidence: `test_the_larger_cap_needs_a_large_window_and_the_turn_records_what_it_ran_under`; the old session files have 2 letters split by a compaction and 10 joined without one, all at 16,384.
+
+Found by the review of commit 67aaaf2320:
+- Finding: `letter_failures` was missing on a run that ended with no letter, counted waits as tries, and could quote 60 characters of the letter.
+  - Fix: on the failed run's event too, real tries only, no quote. Evidence: `test_refusals_and_empty_replies_fail_the_run_past_the_budget_with_no_letter`, `test_a_wait_that_spends_no_attempt_is_not_a_failed_try`
+- Finding: the runner drops the cap and window from the turn's metadata, so nobody could read them.
+  - Fix: a log line. Evidence: `test_the_granted_lanes_window_decides_the_cap_not_the_env_ceiling`, which also fails if the lane's own window is ignored
+- Finding: a closing heading in bold or with a curly apostrophe cost a whole try.
+  - Fix: both are recognised. Evidence: `test_every_way_a_model_writes_the_closing_heading_closes_the_letter`
 
 Found by the replay on 2026-12-24: the last three bullets of a letter (754 characters) would have been stored as the letter. Fix: the floor, the opening check and the instruction above. Evidence: `test_only_the_end_of_a_letter_is_a_retried_attempt_never_stored`
 

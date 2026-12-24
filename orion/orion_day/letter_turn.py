@@ -39,7 +39,9 @@ NO_THREADS_MD = "No threads were named in this letter."
 MAX_THREADS = 5
 THREAD_CHARS = 240
 
-_THREADS_RE = re.compile(r"^\s{0,3}#{1,6}\s*threads\s+i\s*(?:am|'m)\s+carrying\b.*$", re.IGNORECASE | re.MULTILINE)
+# The heading as a model writes it: hashes, bold, or both; a straight or a curly apostrophe.
+THREADS_HEADING_PATTERN = r"(?:#{1,6}\s*(?:\*\*\s*)?|\*\*\s*)threads\s+i\s*(?:am|['’]m)\s+carrying\b"
+_THREADS_RE = re.compile(r"^\s{0,3}" + THREADS_HEADING_PATTERN + r".*$", re.IGNORECASE | re.MULTILINE)
 _ITEM_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(\S.*)$")
 
 # Lifted from orion/cognition/prompts/orion_day_note_v1.j2 (retired with its verb), BEGIN..END writing
@@ -241,5 +243,5 @@ def split_letter(text: str) -> LetterParts:
     return LetterParts(note, items, "\n".join(f"- {t}" for t in items))
 
 
-__all__ = ["CITE_LETTER_INPUTS", "cited_inputs", "CITE_ROUNDUP", "LETTER_INPUTS_HEADING", "LETTER_INPUTS_MAX", "LETTER_INPUT_CHARS", "ROUNDUP_MARK", "LetterParts", "MAX_THREADS", "NO_THREADS_MD", "THREADS_HEADING", "THREAD_CHARS", "WRITING_INSTRUCTIONS",
+__all__ = ["CITE_LETTER_INPUTS", "cited_inputs", "CITE_ROUNDUP", "LETTER_INPUTS_HEADING", "LETTER_INPUTS_MAX", "LETTER_INPUT_CHARS", "ROUNDUP_MARK", "LetterParts", "MAX_THREADS", "NO_THREADS_MD", "THREADS_HEADING", "THREADS_HEADING_PATTERN", "THREAD_CHARS", "WRITING_INSTRUCTIONS",
            "build_letter_prompt", "has_closing_section", "letter_input_lines", "missed_lines", "split_letter"]

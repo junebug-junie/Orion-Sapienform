@@ -1229,6 +1229,10 @@ async def run_fcc_turn(
     long_answer = bool(max_output_tokens)
     if max_output_tokens and max_context_tokens(lane_n_ctx) < LONG_REPLY_MIN_WINDOW_TOKENS:
         max_output_tokens = None
+    if long_answer:
+        # The record of the cap: the runner keeps only a few of the final event's metadata fields.
+        logger.info("fcc_long_reply_cap corr=%s role=%s cap=%s window=%s window_known=%s", correlation_id, held_role or label,
+                    max_output_tokens or fcc_max_output_tokens(), max_context_tokens(lane_n_ctx), bool(lane_n_ctx))
 
     # One clock for the whole turn, both modes: a warm acquire, a fallback spawn
     # after a failed warm attempt, and the spawn path all count against the same

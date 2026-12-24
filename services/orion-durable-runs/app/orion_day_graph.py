@@ -54,7 +54,9 @@ from app.harness_step import (
 from orion.harness.cut_short import is_cut_short_reply
 from orion.journaler.schemas import JournalEntryWriteV1
 from orion.orion_day.budget import chronology_citations, extract_refs, gate_event_refs
-from orion.orion_day.letter_turn import MAX_THREADS, NO_THREADS_MD, build_letter_prompt, cited_inputs, has_closing_section, split_letter
+from orion.orion_day.letter_turn import (
+    MAX_THREADS, NO_THREADS_MD, THREADS_HEADING_PATTERN, build_letter_prompt, cited_inputs, has_closing_section, split_letter,
+)
 from orion.schemas.temporal_self import DayCitationCheckV1
 from orion.temporal_self.citations import check_arc_citations
 from orion.schemas.orion_day import (
@@ -73,7 +75,7 @@ logger = logging.getLogger(__name__)
 # attempt. The shortest whole letter of the first 86 days has 6,118 characters.
 MIN_NOTE_CHARS = 3000
 # A letter never opens with a list item or its own closing section: only its end came back.
-_ONLY_THE_END_RE = re.compile(r"\s*(?:[-*•]\s|#{1,6}\s*threads\s+i\s*(?:am|'m)\s+carrying\b)", re.IGNORECASE)
+_ONLY_THE_END_RE = re.compile(r"\s*(?:[-*•]\s|" + THREADS_HEADING_PATTERN + ")", re.IGNORECASE)
 LETTER_STEP_KEY = "letter"
 # Journal publish attempts once the letter row exists (never fails the run).
 JOURNAL_MAX_ATTEMPTS = 8
@@ -195,7 +197,7 @@ def check_note(text: str, brief: OrionDayRunBriefV1) -> dict[str, Any]:
     if len(text) < MIN_NOTE_CHARS:
         raise LetterTooShort(f"orion_day_letter: letter too short ({len(text)} chars < {MIN_NOTE_CHARS})")
     if text.lstrip()[:1].islower() or _ONLY_THE_END_RE.match(text):
-        raise LetterCutOff(f"orion_day_letter: the letter opens in its middle ({' '.join(text.split())[:60]!r})")
+        raise LetterCutOff("orion_day_letter: the letter opens in its middle")   # never its words: this text goes on the event
     text, bad_events = gate_event_refs(text, brief.material)
     out: dict[str, Any] = {"note_md": text}
     if bad_events:
@@ -408,10 +410,11 @@ def build_orion_day_graph(deps: OrionDayDeps, admission: AdmissionDeps, checkpoi
             replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"})
             if replay is not None:
                 return {**replay, "harness_turn_meta": turn_meta}
-            return await failed_attempt(admission, state, exc, waiting={"status": "retrying", "retry_node": None},
-                                        extra={"harness_turn_meta": turn_meta, "letter_failures": [
-                                            *(state.get("letter_failures") or []), f"{type(exc).__name__}: {exc}"[:300]]},
-                                        attempt_sec=timeout_sec)
+            update = await failed_attempt(admission, state, exc, waiting={"status": "retrying", "retry_node": None},
+                                          extra={"harness_turn_meta": turn_meta}, attempt_sec=timeout_sec)
+            if "attempt" in update:   # a wait for a listener or a GPU spends no attempt and is no failed try
+                update["letter_failures"] = [*(state.get("letter_failures") or []), f"{type(exc).__name__}: {exc}"[:300]]
+            return update
         record = result["record"]
         record["attempts"] = int(state.get("attempt") or 0) + 1
         update = {**result["gated"], **result["inputs"], "steps": {**(state.get("steps") or {}), LETTER_STEP_KEY: record},

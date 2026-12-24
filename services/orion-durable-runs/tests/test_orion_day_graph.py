@@ -577,6 +577,32 @@ def test_refusals_and_empty_replies_fail_the_run_past_the_budget_with_no_letter(
         assert not snap.values.get("note_md") and LETTER_STEP_KEY not in (snap.values.get("steps") or {})
         # The failed turn's identity stays on the state for the failed-run detail and cancel.
         assert snap.values["harness_turn_meta"]["turn_correlation_id"] == world.turns[-1].correlation_id
+        # Every try's reason, in order, on the event of the day that got no letter.
+        from app.admission_runtime import AdmissionRuntime
+        why = AdmissionRuntime._terminal_detail_for("orion_day.letter", "failed", snap.values)["letter_failures"]
+        assert len(why) == 3 and "refused" in why[0] and "empty_generation" in why[1] and "rpc timeout" in why[2]
+    asyncio.run(scenario())
+
+
+def test_a_wait_that_spends_no_attempt_is_not_a_failed_try(monkeypatch):
+    async def scenario():
+        import app.orion_day_graph as graph_module
+        world, saver, real = World(), InMemorySaver(), graph_module.failed_attempt
+        waits = []
+
+        async def one_wait_first(admission, state, exc, *, waiting, extra=None, **kw):
+            if waits:
+                return await real(admission, state, exc, waiting=waiting, extra=extra, **kw)
+            waits.append(1)   # what listener_wait returns: the same update with no "attempt"
+            released = await admission.release(state, "listener_absent")
+            return {**released, **waiting, "retry_at": world.now.isoformat(), **(extra or {})}
+
+        monkeypatch.setattr(graph_module, "failed_attempt", one_wait_first)
+        world.replies = [("fail", "rpc:RpcNoListener"), f"it opens in the middle {LETTER}", LETTER]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and len(world.turns) == 3
+        # The reason only: never the letter's own words.
+        assert finish_detail(snap.values)["letter_failures"] == ["LetterCutOff: orion_day_letter: the letter opens in its middle"]
     asyncio.run(scenario())
 
 

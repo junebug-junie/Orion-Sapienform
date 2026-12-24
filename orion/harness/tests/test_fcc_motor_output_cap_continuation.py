@@ -354,11 +354,11 @@ def test_the_clis_error_line_is_never_the_rest_of_an_answer() -> None:
     assert draft == "API Error: Claude's response ..."
 
 
-async def _run_motor(monkeypatch, events: list[dict], cap: int | None) -> dict:
+async def _run_motor(monkeypatch, events: list[dict], cap: int | None, **kw) -> dict:
     _patch_spawn(monkeypatch, _FakeProc([json.dumps(e) for e in events], returncode=0))
     return [e async for e in motor.run_fcc_turn(
         prompt="hi", correlation_id="c", workspace="/tmp", fcc_server_url="http://127.0.0.1:8082", auth_token="tok",
-        claude_bin="claude", timeout_sec=5.0, max_output_tokens=cap)][-1]
+        claude_bin="claude", timeout_sec=5.0, max_output_tokens=cap, **kw)][-1]
 
 
 @pytest.mark.asyncio
@@ -386,6 +386,25 @@ async def test_the_larger_cap_needs_a_large_window_and_the_turn_records_what_it_
     # Half a letter is a failed turn on either window.
     lost = await _run_motor(monkeypatch, _cut_then_compacted_events(HALF, "Juniper asked about it."), 32768)
     assert lost["error_code"] == "fcc_answer_half_lost"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window, used", [(262144, 32768), (131072, 16384)])
+async def test_the_granted_lanes_window_decides_the_cap_not_the_env_ceiling(monkeypatch, caplog, window, used) -> None:
+    """Live, the governor's env ceiling is 262,144 on every lane: only the pool's window tells circe's lanes apart."""
+    monkeypatch.setenv("HARNESS_FCC_MAX_CONTEXT_TOKENS", "262144")
+    monkeypatch.setenv("HARNESS_FCC_MAX_OUTPUT_TOKENS", "16384")
+    monkeypatch.delenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", raising=False)
+    caps, real = [], motor._stream_stall_timeout_sec
+    monkeypatch.setattr(motor, "_stream_stall_timeout_sec", lambda t, cap=None: caps.append(cap) or real(t, cap))
+    pool = {"roles": [{"role": "agent", "kind": "llm", "cards": ["gpu1"], "url": "http://h:8016", "status": "confirmed",
+                       "model_file": "m.gguf", "ctx_per_slot": window}]}
+    with caplog.at_level("INFO", logger=motor.logger.name):
+        done = await _run_motor(monkeypatch, [{"type": "result", "subtype": "success", "result": "ok"}], 32768, pool_state=pool,
+                                gpu_lease={"lease_id": "L1", "generation": 1, "role": "agent", "holder": "durable-runs:r1"})
+    assert (done["metadata"]["fcc_max_output_tokens"], done["metadata"]["fcc_lane_n_ctx"]) == (used, window)
+    assert caps == [32768 if used == 32768 else None]
+    assert f"role=agent cap={used} window={window} window_known=True" in caplog.text
 
 
 def test_an_error_after_a_compaction_is_never_glued_to_the_half() -> None:

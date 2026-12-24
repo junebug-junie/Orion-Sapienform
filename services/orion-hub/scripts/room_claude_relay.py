@@ -45,11 +45,12 @@ import json
 import logging
 from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Tuple
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from orion.consult.core import consult_id_from_room
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.schemas.room_claude import (
+    CONTRACTOR_PEER_ROOM_ID,
     RoomClaudeRequestV1,
     RoomClaudeUtteranceV1,
     RoomTranscriptEntryV1,
@@ -410,9 +411,19 @@ class RoomClaudeRelay:
         else: orion-sql-writer's ``_memory_turn_initiator`` turns any row with
         a prompt into memory, and every reader of chat_history_log treats it as
         something Juniper said to Orion. A side exchange with Claude is neither.
+
+        A reply to Orion's own help request arrives with the help id as its correlation id. Orion writes that
+        id as free text, and the envelope takes only a UUID, so every such reply was dropped here (issue
+        #5685). It gets an id made from its request instead, and the help id is kept in
+        ``client_meta.room_claude.help_id``. Made from the request and not from the help id, because
+        orion-sql-writer keeps one row per id: a help id used twice would lose the second reply.
         """
         prompt = str((pending or {}).get("prompt") or "").strip()
         invited_by = str((pending or {}).get("invited_by") or "").strip()
+        correlation_id, help_id = utterance.correlation_id, ""
+        if utterance.room_id == CONTRACTOR_PEER_ROOM_ID:
+            help_id = str(utterance.correlation_id or "").strip()
+            correlation_id = str(uuid5(NAMESPACE_URL, f"orion:room-claude:{utterance.request_id}"))
         try:
             from scripts.chat_history import build_chat_history_envelope, publish_chat_history
 
@@ -420,7 +431,7 @@ class RoomClaudeRelay:
                 content=utterance.text,
                 role="assistant",
                 session_id=session_id,
-                correlation_id=utterance.correlation_id,
+                correlation_id=correlation_id,
                 speaker=utterance.responder.participant_name or self.participant_name,
                 model=utterance.model,
                 tags=[ROOM_CLAUDE_TAG],
@@ -435,6 +446,7 @@ class RoomClaudeRelay:
                         "duration_ms": utterance.duration_ms,
                         **({"prompt": prompt} if prompt else {}),
                         **({"invited_by": invited_by} if invited_by else {}),
+                        **({"help_id": help_id} if help_id else {}),
                     },
                 },
             )

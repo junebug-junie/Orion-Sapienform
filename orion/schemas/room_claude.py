@@ -30,6 +30,11 @@ from pydantic import BaseModel, ConfigDict, Field, model_serializer
 from orion.schemas.social_bridge import ParticipantKind, RoomPlatform
 
 
+# The room of Orion's own help requests to Claude (orion-curiosity-peer). Its replies are stored in
+# chat_history_log, but they are not chat with Juniper and not Orion's words, so readers can tell them by this id.
+CONTRACTOR_PEER_ROOM_ID = "curiosity-contractor-peer"
+
+
 def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 

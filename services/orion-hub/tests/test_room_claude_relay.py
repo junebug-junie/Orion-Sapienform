@@ -13,7 +13,7 @@ import pathlib
 import pytest
 
 from scripts.room_claude_relay import ROOM_CLAUDE_KIND, RoomClaudeRelay
-from orion.schemas.room_claude import ExternalRoomResponderV1, RoomClaudeUtteranceV1
+from orion.schemas.room_claude import CONTRACTOR_PEER_ROOM_ID, ExternalRoomResponderV1, RoomClaudeUtteranceV1
 
 
 class FakeBus:
@@ -438,3 +438,56 @@ async def test_auto_trigger_is_marked_on_the_request():
     )
     assert auto.trigger == "auto"
     assert manual.trigger == "manual"
+
+
+async def _stored_help_reply(monkeypatch, request_id: str, help_id: str):
+    import scripts.chat_history as chat_history
+
+    published: list = []
+
+    async def _fake_publish(bus, envelopes):
+        published.extend(envelopes)
+
+    monkeypatch.setattr(chat_history, "publish_chat_history", _fake_publish)
+    await _relay()._handle_utterance({"payload": _utterance(
+        request_id=request_id, room_id=CONTRACTOR_PEER_ROOM_ID, correlation_id=help_id,
+    ).model_dump(mode="json")})
+    assert len(published) == 1, "Claude's reply to a help request must reach chat history"
+    return published[0]
+
+
+@pytest.mark.asyncio
+async def test_a_help_reply_is_stored_when_orion_named_the_request_in_free_text(monkeypatch):
+    """Issue #5685: the help id is Orion's own free text, and the envelope takes only a UUID."""
+    env = await _stored_help_reply(monkeypatch, "room-claude-req-1", "self-now-effector-hunt")
+    assert env.payload.content == "a real room reply"
+    assert env.payload.client_meta["room_claude"]["help_id"] == "self-now-effector-hunt"
+    assert env.payload.client_meta["external_responder"]["participant_name"] == "Claude"
+    assert env.payload.client_meta["external_room"]["room_id"] == CONTRACTOR_PEER_ROOM_ID
+
+
+@pytest.mark.asyncio
+async def test_each_help_request_gets_its_own_row_and_a_redelivery_does_not(monkeypatch):
+    """sql-writer keeps one row per id. A help id can be used twice, or be the id of a real chat turn."""
+    turn_id = "4f8b2a52-8f0e-4a55-9a0e-1f0f6c1d2e3a"
+    first = await _stored_help_reply(monkeypatch, "room-claude-req-1", turn_id)
+    second = await _stored_help_reply(monkeypatch, "room-claude-req-2", turn_id)
+    again = await _stored_help_reply(monkeypatch, "room-claude-req-1", turn_id)
+    assert len({str(first.correlation_id), str(second.correlation_id), turn_id}) == 3
+    assert again.correlation_id == first.correlation_id
+
+
+@pytest.mark.asyncio
+async def test_a_reply_in_the_chat_room_keeps_its_own_id(monkeypatch):
+    import scripts.chat_history as chat_history
+
+    published: list = []
+
+    async def _fake_publish(bus, envelopes):
+        published.extend(envelopes)
+
+    monkeypatch.setattr(chat_history, "publish_chat_history", _fake_publish)
+    corr = "4f8b2a52-8f0e-4a55-9a0e-1f0f6c1d2e3a"
+    await _relay()._handle_utterance({"payload": _utterance(correlation_id=corr).model_dump(mode="json")})
+    assert str(published[0].correlation_id) == corr
+    assert "help_id" not in published[0].payload.client_meta["room_claude"]

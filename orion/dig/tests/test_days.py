@@ -107,6 +107,15 @@ def test_cmd_days_prints_each_day_cites_ids_and_writes_the_full_file(tmp_path: P
     assert len(runner.seen) == 4 and saved["memories"] == 0  # three record reads and the memory count
 
 
+def test_claudes_reply_is_not_shown_as_something_orion_sent():
+    rows = [{**CHATS[1], "written_by": "Claude"}, {**CHATS[0], "written_by": "Claude"}, {**CHATS[1], "written_by": ""}]
+    read = days.DaysRead(start="2026-07-23", end="2026-07-24", chats=rows)
+    shown = [line for line in days.render(read) if line.startswith("  chat:")]
+    assert "(Claude wrote this, not you) -> Curiosity generates" in shown[0]
+    assert "hi, Orion -> Hi, Juniper." in shown[1]
+    assert "(you reached out first) -> Curiosity generates" in shown[2]
+
+
 def test_cmd_days_reads_arcs_from_temporal_self_and_says_when_unread(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
     asked: list[str] = []

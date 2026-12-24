@@ -355,12 +355,15 @@ minutes and its context grid 37 minutes in November; Lapilli's published prompt 
 
 - **Deep Thinker chat is down.** That is Hub's "Agent + Deep" button, or the deep thinker picked under Compute. Juniper's
   messages there are durable runs (`HUB_CHAT_DURABLE_ENABLED=true` on Hub, checked 2026-12-24). The message gets no seat,
-  its page says it is waiting for a GPU, and it asks again by itself: each ask waits up to 300 s, with 15 s to 5 min
-  between asks. It stops asking about 1 hour after it was sent, because a whole attempt (up to 2 hours) must still fit
+  its page says it is waiting for a GPU, and it asks again by itself: each ask waits up to 300 s, with 15 s doubling to 5 min
+  between asks (`NO_GPU_WAIT_BASE_SECONDS` in the code, not the 60 s `DURABLE_RUNS_LISTENER_WAIT_BASE_SEC`, which is for
+  a service that is restarting). It stops asking about 1 hour after it was sent, because a whole attempt (up to 2 hours) must still fit
   before its deadline. Then the page shows an error and it must be sent again. If the old engine is back within that
-  hour, the message is answered. It is never sent to another model. Later messages in the same Hub lane wait behind it;
-  Stop ends it. This is read from the code (`listener_wait`, case `no_gpu`, in `services/orion-durable-runs/app/admitted_graph.py`),
-  not seen live. Messages that still use live chat (a guest, the car, the game page) end after 300 s as "Turn deferred".
+  hour, the message is answered. It is never sent to another model. Later Deep Thinker messages wait behind it;
+  messages to ordinary chat or Agent have their own lanes and do not. Stop ends it. This is read from the code (`listener_wait`, case `no_gpu`, in `services/orion-durable-runs/app/admitted_graph.py`),
+  not seen live. To see it: each wait is a row in `durable_resource_events` (`event='run.listener_wait'`, `case` `no_gpu`, with
+  `waits` and `attempts_spent`), and the message's row in `chat_turn_path` gets `shown_at` and `shown_attempt` when it is
+  answered, or `unanswered_at` and `unanswered_reason` when it is not. Messages that still use live chat (a guest, the car, the game page) end after 300 s as "Turn deferred".
   Hub's "lane is down" question may not appear, because the pool shows the lane as up while Tinfield is loaded.
 - **A Deep Thinker turn already running** when the engines swap loses its model. Its next step (a tool step, or the
   final check of the reply) waits 60 s and gets a 503. That uses up one of its 3 attempts, and the next one starts the
@@ -374,8 +377,8 @@ minutes and its context grid 37 minutes in November; Lapilli's published prompt 
   were one Deep Thinker turn. The busiest 3 hours held about 300 leases. Put that number in the notice to Orion.
 - **Not touched:** ordinary chat, and Prime's thoughts, which use their own route.
 
-Before the window, check that this is still the switch: `docker exec orion-athena-hub printenv HUB_CHAT_DURABLE_ENABLED`.
-With `false`, every Deep Thinker message ends after 300 s as "Turn deferred".
+Before the window, check that this is still on: `docker exec orion-athena-hub printenv HUB_CHAT_DURABLE_ENABLED` prints
+`true` (or nothing: the default is on). With `false`, every Deep Thinker message ends after 300 s as "Turn deferred".
 
 **1. Keep a way back.** The live container is the only one proven to run the drafter: it reads it from a file mounted by
 hand, `.orion/hecate-dflash-profiles.yaml` on hecate. `hecate-deep.sh stop` keeps that container. Do not run vLLM's

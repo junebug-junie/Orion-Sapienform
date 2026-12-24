@@ -312,6 +312,8 @@ class PoolRuntime:
         self.debug = DebugLanes(key=debug_key, caps=debug_lanes, idle_sec=debug_idle_sec, started_at=now())
         self.debug_alert, self.debug_not_back_alert_sec = debug_alert, debug_not_back_alert_sec
         self._debug_alerted_at: dict[str, datetime] = {}
+        self._debug_rested_at: dict[str, datetime] = {}   # a closed lane's host was last seen powered down on purpose
+        self._resolved_engines: dict[str, str] = {}       # the test engines the stored discovery was made for
         self._started = False
         self._recent_actions: dict[str, list[str]] = {}
         self._ctx_saved: dict[str, int] = {}
@@ -487,13 +489,17 @@ class PoolRuntime:
         """Work classes nothing can serve until a host wakes (sql-writer and the Hub read this off the state)."""
         return resting_classes(self.cfg, self.roles, self.cards, self.now(), self._resting_roles())
 
+    def _debug_engines(self) -> dict[str, str]:
+        return {r: b for r in self.debug.sessions if (b := self.debug.backend(r))}
+
     def _resolve(self) -> None:
         self._observe_swap_seats()
+        self._resolved_engines = self._debug_engines()
         before = {d.role: d.status for d in self.discovered}
         self.discovered, self.roles, self.unclaimed = resolve_roles(
             self.cfg, self.profiles, self.announcements, self.probes, self.cards, self.now(),
             self.announce_stale_sec, resting_hosts=self.resting_hosts,
-            backends={r: b for r in self.debug.sessions if (b := self.debug.backend(r))})
+            backends=self._resolved_engines)
         # Remember each role's last-seen context size. A role that is restarting reports none;
         # forgetting it would make its class look smaller and wrongly refuse big prompts
         # ("min_ctx_exceeds_class") while the one role that fits them is briefly away.
@@ -1006,6 +1012,10 @@ class PoolRuntime:
                 continue
             rows.append(row)
         self.debug.note_leases(rows, self.now())
+        if self._debug_engines() != self._resolved_engines:
+            # The last of Orion's work just left a debug lane: from now on only the test engine counts there, and the
+            # seat waits for a probe that finds it. The stored answer is still the normal engine's.
+            self._resolve()
         try:
             await self.orion_shed.expire_due()
         except Exception:  # noqa: BLE001 -- bookkeeping must never stop the pool
@@ -1802,9 +1812,9 @@ class PoolRuntime:
     # --- gated debug lanes (orion/gpu_pool/debug_lane.py) ------------------------------------
     async def _save_debug(self, role: str, session: DebugSession | None, by: str) -> bool:
         try:
-            for card in self.cfg.roles[role].cards:
-                await self.store.upsert_card({"card": card, "debug_session": session.to_row() if session else None,
-                                              "updated_at": self.now(), "updated_by": by})
+            await self.store.upsert_cards([{"card": card, "debug_session": session.to_row() if session else None,
+                                            "updated_at": self.now(), "updated_by": by}
+                                           for card in self.cfg.roles[role].cards])
         except Exception:  # noqa: BLE001 -- the caller decides what an unsaved session means
             logger.exception("gpu_pool_debug_lane_not_persisted role=%s", role)
             return False
@@ -1815,6 +1825,9 @@ class PoolRuntime:
             return GpuPoolControlReplyV1(ok=False, reason="debug_block_missing")
         role = ctl.debug.role
         async with self._locked("control"):
+            if getattr(self.store, "schema_degraded", False):
+                # A write would land in memory only: a restart would forget the session and hand the lane to Orion's work.
+                return GpuPoolControlReplyV1(ok=False, reason="schema_degraded")
             now = self.now()
             disc = next((d for d in self.discovered if d.role == role and d.status == "confirmed"), None)
             session, reason = self.debug.open(ctl.debug, ctl.actor, profile=disc.profile_name if disc else None, now=now)
@@ -1867,14 +1880,18 @@ class PoolRuntime:
                     continue   # next tick
                 self.debug.drop(role)
                 self._debug_alerted_at.pop(role, None)
+                self._debug_rested_at.pop(role, None)
                 logger.warning("gpu_pool_debug_lane_back role=%s profile=%s", role, disc.profile_name)
                 await self._emit(GpuPoolEventV1(event="discovery_confirmed", role=role, cards=disc.cards,
                                                 reason="debug_lane_back", detail={"session_id": s.session_id,
                                                                                   "profile_name": disc.profile_name}))
                 self._fire_debug_alert(role, "back", {**s.view(), "profile_name": disc.profile_name})
                 continue
+            if self.cfg.role_host(role) in self.resting_hosts:
+                self._debug_rested_at[role] = now   # off on purpose is not a fault; the wait starts when it wakes
+                continue
             last = self._debug_alerted_at.get(role)
-            if (now - s.closed_at).total_seconds() >= self.debug_not_back_alert_sec \
+            if (now - max(s.closed_at, self._debug_rested_at.get(role, s.closed_at))).total_seconds() >= self.debug_not_back_alert_sec \
                     and (last is None or (now - last).total_seconds() >= self.fault_realert_sec):
                 self._debug_alerted_at[role] = now
                 self._fire_debug_alert(role, "not_back", {

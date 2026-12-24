@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from orion.schemas.gpu_pool import GpuPoolDebugOpenV1
 
 KEY_ENV = "GPU_POOL_DEBUG_KEY"
+ROLE_ENV = "GPU_POOL_DEBUG_ROLE"   # set with the key by scripts/gpu_debug_lane.py run: the one role the test is for
 MIN_KEY_CHARS = 32          # a shorter key counts as no key: nothing opens
 OPEN_MAX_AGE_SEC = 120.0    # a signed open is good for this long, once
 ACTIVE = ("granted", "recalling")
@@ -104,7 +105,8 @@ class DebugSession:
     expires_at: datetime
     last_used_at: datetime
     backend: str | None = None          # the test engine's backend, when it is not the role's own
-    normal_profile: str | None = None   # what the role served when it opened
+    normal_profile: str | None = None   # what the role served when it opened; without one it never comes back by itself
+    accepted: bool = False              # after it closed: someone said the model loaded now is the normal one
     closed_at: datetime | None = None
     closed_by: str | None = None
     close_reason: str | None = None
@@ -197,7 +199,7 @@ class DebugLanes:
         s = self.sessions[role]
         return (not s.is_open and s.session_id not in self.active and role not in self.foreign
                 and probes_asked_at is not None and probes_asked_at > s.closed_at and status == "confirmed"
-                and (s.normal_profile is None or profile == s.normal_profile))
+                and (s.accepted or (s.normal_profile is not None and profile == s.normal_profile)))
 
     # -- verbs
     def open(self, req: "GpuPoolDebugOpenV1", actor: str, *, profile: str | None,
@@ -225,11 +227,15 @@ class DebugLanes:
             limit = old.opened_at + timedelta(seconds=self.caps[req.role])
             return replace(old, purpose=req.purpose, backend=req.backend or old.backend, last_used_at=now,
                            expires_at=min(wanted, limit)), "extended"
+        # Reopened before the normal model came back: what is loaded now is the last test's engine.
+        normal = old.normal_profile if old is not None and not old.accepted else profile
+        if normal is None:
+            # Nothing to compare with later, so any confirmed engine would pass for Orion's model after the close.
+            return None, "normal_model_not_confirmed"
         return DebugSession(
             session_id=uuid.uuid4().hex, role=req.role, actor=actor, purpose=req.purpose, opened_at=now,
             expires_at=min(wanted, now + timedelta(seconds=self.caps[req.role])), last_used_at=now, backend=req.backend,
-            # Reopened before the normal model came back: what is loaded now is the last test's engine.
-            normal_profile=old.normal_profile if old is not None else profile), "opened"
+            normal_profile=normal), "opened"
 
     def close(self, role: str, *, by: str, reason: str, now: datetime,
               accept_loaded: bool = False) -> tuple[DebugSession | None, str]:
@@ -245,7 +251,7 @@ class DebugLanes:
             return None, "already_closed"
         if s.is_open:
             return replace(s, closed_at=now, closed_by=by, close_reason=reason), "closed"
-        return replace(s, normal_profile=None), "current_model_accepted"
+        return replace(s, accepted=True), "current_model_accepted"
 
     def acquire_refusal(self, *, session_id: str, proof: str | None, request_id: str, holder: str, work_class: str,
                         roles: Iterable[str]) -> str | None:

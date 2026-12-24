@@ -31,7 +31,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef  # noqa: E402
-from orion.gpu_pool.debug_lane import KEY_ENV, key_ready, open_proof  # noqa: E402
+from orion.gpu_pool.debug_lane import KEY_ENV, ROLE_ENV, key_ready, open_proof  # noqa: E402
 from orion.gpu_pool.placement import fetch_pool_state  # noqa: E402
 from orion.schemas.gpu_pool import (  # noqa: E402
     GPU_POOL_CONTROL_KIND, GPU_POOL_CONTROL_REPLY_PREFIX, GPU_POOL_CONTROL_REQUEST_CHANNEL, GpuPoolControlReplyV1,
@@ -104,7 +104,7 @@ def describe(s: dict[str, Any]) -> str:
         return (f"{s['role']}: OPEN until {s['expires_at']} by {s['actor']}: {s['purpose']}"
                 + (f" (test engine: {s['backend']})" if s.get("backend") else ""))
     return (f"{s['role']}: closed ({s['close_reason']}, by {s['closed_by']}), and still out of Orion's work until it serves "
-            f"{s.get('normal_profile') or 'a confirmed model'} again")
+            f"{'a confirmed model' if s.get('accepted') else s.get('normal_profile')} again")
 
 
 async def sessions(bus: Any, timeout_sec: float) -> dict[str, dict[str, Any]] | None:
@@ -201,7 +201,7 @@ def main(argv: list[str] | None = None) -> int:
     code = asyncio.run(with_bus(url, args, key))
     if args.action != "run" or code != OK:
         return code
-    os.execvpe(cmd[0], cmd, {**os.environ, "ORION_BUS_URL": url, KEY_ENV: key})
+    os.execvpe(cmd[0], cmd, {**os.environ, "ORION_BUS_URL": url, KEY_ENV: key, ROLE_ENV: args.role})
 
 
 if __name__ == "__main__":

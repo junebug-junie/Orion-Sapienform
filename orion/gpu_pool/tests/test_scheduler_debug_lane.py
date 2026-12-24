@@ -7,8 +7,9 @@ import pytest
 
 from orion.gpu_pool.config import load_pool_config
 from orion.gpu_pool.scheduler import (
-    DEBUG_CLOSED, DEBUG_SESSION, CardLive, Grant, LeaseView, Recall, RoleLive, Unavailable, schedule,
+    DEBUG_CLOSED, DEBUG_SESSION, CardLive, Grant, LeaseView, Recall, Reordered, RoleLive, Unavailable, schedule,
 )
+from orion.gpu_pool.value_order import ValueOrderConfig
 
 CFG = load_pool_config()
 NOW = datetime(2026, 12, 24, 20, 0, tzinfo=timezone.utc)
@@ -110,3 +111,23 @@ def test_a_debug_hold_runs_its_own_calls():
     hold = LeaseView(**{**debug_hold(status="granted").__dict__, "role": "agent"})
     call = lease("c", "operator_agent", priority="background", hold_lease_id="d", debug_session=SID)
     assert grants(run([hold, call], debug={"agent": SID})) == {"c": "agent"}
+
+
+def test_a_two_slot_lane_runs_two_debug_seats():
+    """max_holds is about Orion's runs; a test may fill the lane it has to itself."""
+    one = LeaseView(**{**debug_hold(status="granted").__dict__, "role": "agent"})
+    two = {"agent": RoleLive("agent", True, 2, 131072)}
+    assert CFG.roles["agent"].max_holds == 1
+    assert grants(run([one, debug_hold("e")], debug={"agent": SID}, roles=two)) == {"e": "agent"}
+
+
+def test_the_value_order_report_knows_the_lane_is_closed():
+    """The report schedules the tick a second time in arrival order. Without the lane it would see a seat that is not
+    there, and miss that the later want took the only one."""
+    others = {r: RoleLive(r, False, 0) for r in CFG.classes["agent"].roles if r != "agent-deep"}
+    others["agent"] = RoleLive("agent", True, 1, 131072)
+    early, late = (lease(i, "agent", priority="background", age=age, kind="hold", want_net=net, want_family=fam)
+                   for i, age, net, fam in (("early", 600, 0.2, "reading"), ("late", 60, 0.9, "curiosity")))
+    ds = run([early, late], debug={"agent": SID}, roles=others, value=ValueOrderConfig(), lent=tuple(CFG.cards))
+    assert grants(ds) == {"late": "agent-deep"}
+    assert [(d.lease_id, d.jumped_lease_id) for d in ds if isinstance(d, Reordered)] == [("late", "early")]

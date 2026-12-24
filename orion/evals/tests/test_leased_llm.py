@@ -468,8 +468,10 @@ class _StateBus(_Bus):
 
 @pytest.fixture
 def keyed(pool, monkeypatch):
-    monkeypatch.setattr(leased_llm, "_debug_key", None)
+    monkeypatch.setattr(leased_llm, "_debug_lane", None)
+    monkeypatch.setattr(leased_llm, "_debug_session", None)
     monkeypatch.setenv("GPU_POOL_DEBUG_KEY", KEY)
+    monkeypatch.setenv("GPU_POOL_DEBUG_ROLE", "agent")
 
     def with_sessions(sessions):
         async def bus(url):
@@ -500,12 +502,32 @@ def test_a_seat_in_an_open_debug_lane_carries_proofs_the_pool_accepts_and_never_
 
 @pytest.mark.parametrize("sessions", [{}, {"agent": {"state": "waiting_for_normal_model", "session_id": "s1"}},
                                       {"agent-deep": {"state": "open", "session_id": "s1"}}])
-def test_a_key_without_an_open_session_on_that_lane_asks_for_a_normal_seat_and_says_so(keyed, sessions, capsys):
+def test_a_debug_run_whose_session_is_over_gets_no_normal_seat(keyed, sessions):
+    """A normal seat would score Orion's model under the test engine's name, on Orion's cards."""
     pool, gw = keyed(sessions), Gateway()
-    with _agent(gw) as lane:
+    with pytest.raises(LaneUnavailable, match="no debug session is open on agent"):
+        with _agent(gw):
+            pass
+    assert pool.asked == {} and not gw.requests
+
+
+def test_a_later_session_is_not_joined_by_a_run_that_began_in_another(keyed):
+    keyed({"agent": {"state": "open", "session_id": "s1"}})
+    with _agent(Gateway()):
+        pass
+    keyed({"agent": {"state": "open", "session_id": "s2"}})
+    with pytest.raises(LaneUnavailable, match="not the one this run began in"):
+        with _agent(Gateway()):
+            pass
+
+
+def test_a_debug_run_still_gets_a_normal_seat_on_a_lane_that_is_not_the_one_under_test(keyed):
+    """A judge on chat's lane, while the engine under test is on agent."""
+    pool, gw = keyed({"agent": {"state": "open", "session_id": "s1"}}), Gateway()
+    with operator_lane_sync("chat", holder="operator:t", gateway=GATEWAY, http_transport=httpx.MockTransport(gw)) as lane:
         lane.chat({"messages": []})
-    assert "debug" not in pool.asked and "no debug session is open on agent" in capsys.readouterr().err
-    assert decode_gpu_lease_header(gw.requests[0].headers[GPU_LEASE_HEADER]).debug_proof is None
+        assert lane.debug_session is None
+    assert "debug" not in pool.asked
 
 
 def test_a_pool_that_does_not_answer_is_not_read_as_closed(keyed):
@@ -516,12 +538,24 @@ def test_a_pool_that_does_not_answer_is_not_read_as_closed(keyed):
     assert pool.asked == {}
 
 
-def test_a_short_key_is_no_key_and_without_one_the_pool_state_is_not_read(keyed, monkeypatch, capsys):
+@pytest.mark.parametrize("key, role", [("short", "agent"), (None, "agent"), (KEY, None)])
+def test_half_a_debug_setup_is_an_error_not_an_ordinary_run(keyed, monkeypatch, key, role):
+    pool = keyed({"agent": {"state": "open", "session_id": "s1"}})
+    for name, value in (("GPU_POOL_DEBUG_KEY", key), ("GPU_POOL_DEBUG_ROLE", role)):
+        monkeypatch.delenv(name) if value is None else monkeypatch.setenv(name, value)
+    with pytest.raises(LaneUnavailable, match="must both be set"):
+        with _agent(Gateway()):
+            pass
+    assert pool.asked == {}
+
+
+def test_an_ordinary_run_does_not_read_the_pool_state(keyed, monkeypatch):
     pool = keyed(None)   # any state read would raise
-    monkeypatch.setenv("GPU_POOL_DEBUG_KEY", "short")
+    monkeypatch.delenv("GPU_POOL_DEBUG_KEY")
+    monkeypatch.delenv("GPU_POOL_DEBUG_ROLE")
     with _agent(Gateway()):
         pass
-    assert "debug" not in pool.asked and "too short" in capsys.readouterr().err
+    assert "debug" not in pool.asked
 
 
 def test_a_session_that_closes_mid_run_is_a_recall(keyed):

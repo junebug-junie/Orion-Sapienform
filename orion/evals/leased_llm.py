@@ -25,9 +25,9 @@ What that means:
 * The hold is released on every exit path: normal end, exception, Ctrl+C (the pool's heartbeat TTL
   ends it if the process is killed; it is not retryable, so it never re-queues for nobody).
 
-A gated debug lane (orion/gpu_pool/debug_lane.py): with GPU_POOL_DEBUG_KEY in the environment
-(``scripts/gpu_debug_lane.py run`` puts it there), a lane whose debug session is open is asked for with
-that key's proof, and the calls reach the test engine. Without the key nothing here changes.
+A gated debug lane (orion/gpu_pool/debug_lane.py): under ``scripts/gpu_debug_lane.py run ROLE`` the lane
+that runs on ROLE is asked for with the key's proof, and the calls reach the test engine. Once that session
+is over the run gets no seat at all (LaneUnavailable), never a normal one. Other runs are not changed.
 
 The pool records the hold under the eval's ``holder`` and the class ``operator_*``, so
 ``gpu_pool_events`` shows every eval run: ``work_class like 'operator%'``.
@@ -37,7 +37,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import sys
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -345,41 +344,46 @@ async def _connect_bus(bus_url: Optional[str]) -> Any:
     return bus
 
 
-_debug_key: Optional[str] = None
+_debug_lane: Optional[tuple[str, str]] = None   # (key, role), once this process has taken them
+_debug_session: Optional[str] = None            # the session its first seat was in
 
 
-def _take_debug_key() -> Optional[str]:
-    """The debug lanes' key, moved out of the environment on first use: nothing an eval starts afterwards (a coding
-    agent under test, say) inherits it."""
-    global _debug_key
-    from orion.gpu_pool.debug_lane import KEY_ENV, key_ready
+def _take_debug_lane() -> Optional[tuple[str, str]]:
+    """The debug lane this run is for, moved out of the environment on first use: nothing an eval starts afterwards (a
+    coding agent under test, say) inherits the key. None = an ordinary run. Half a pair is an error, not an ordinary run."""
+    global _debug_lane
+    from orion.gpu_pool.debug_lane import KEY_ENV, ROLE_ENV, key_ready
 
-    given = os.environ.pop(KEY_ENV, None)
-    if given and not key_ready(given):
-        print(f"{KEY_ENV} is too short to be a key: ignored", file=sys.stderr, flush=True)
-    elif given:
-        _debug_key = given
-    return _debug_key
+    key, role = os.environ.pop(KEY_ENV, None), os.environ.pop(ROLE_ENV, None)
+    if key or role:
+        if not key_ready(key) or not role:
+            raise LaneUnavailable(f"{KEY_ENV} and {ROLE_ENV} must both be set: start the test with "
+                                  "scripts/gpu_debug_lane.py run")
+        _debug_lane = (key, role)
+    return _debug_lane
 
 
-async def _open_debug_session(bus: Any, lane: str, route: str) -> Optional[str]:
-    """The id of the debug session open on the one role ``route`` can run on, or None. A pool that does not answer is an
-    error: guessing "closed" would quietly send a test of one model to another."""
+async def _open_debug_session(bus: Any, lane: str, route: str, role: str) -> Optional[str]:
+    """The id of the session open on ``role``, or None when ``route`` never runs there (a judge on another lane: a normal
+    seat). No open session, another one than this run began in, or a pool that does not answer is an error. A normal seat
+    instead would test Orion's model under the test engine's name, on Orion's cards."""
+    global _debug_session
     from orion.gpu_pool.config import load_pool_config
     from orion.gpu_pool.placement import fetch_pool_state
 
-    roles = load_pool_config().classes[route].roles
-    if len(roles) != 1:
+    if role not in load_pool_config().classes[route].roles:
         return None
     state = await fetch_pool_state(bus, source="operator:leased-llm", timeout_sec=10.0)
     if state is None:
         raise LaneUnavailable(f"{lane}: the GPU pool did not say whether a debug lane is open")
-    session = ((state.get("shed") or {}).get("debug_sessions") or {}).get(roles[0]) or {}
+    session = ((state.get("shed") or {}).get("debug_sessions") or {}).get(role) or {}
     if session.get("state") != "open":
-        print(f"operator lane {lane}: no debug session is open on {roles[0]}; asking for a normal seat",
-              file=sys.stderr, flush=True)
-        return None
-    return str(session["session_id"])
+        raise LaneUnavailable(f"{lane}: no debug session is open on {role} any more")
+    found = str(session["session_id"])
+    if _debug_session not in (None, found):
+        raise LaneUnavailable(f"{lane}: the debug session on {role} is not the one this run began in")
+    _debug_session = found
+    return found
 
 
 @contextlib.asynccontextmanager
@@ -397,8 +401,8 @@ async def operator_lane(lane: str, *, holder: str, bus: Any = None, bus_url: Opt
     if own_bus:
         bus = await _connect_bus(bus_url)
     try:
-        key = _take_debug_key()
-        session = await _open_debug_session(bus, lane, route) if key else None
+        key, role = _take_debug_lane() or (None, None)
+        session = await _open_debug_session(bus, lane, route, role) if key else None
         request_id, seat = f"{holder}:{uuid.uuid4().hex}", {}
         if session is not None:
             from orion.gpu_pool.debug_lane import acquire_proof

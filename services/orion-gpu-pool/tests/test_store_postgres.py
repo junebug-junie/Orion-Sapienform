@@ -475,3 +475,23 @@ def test_an_open_debug_lane_and_its_seat_survive_a_restart_on_postgres():
         finally:
             await pool.close()
     asyncio.run(go())
+
+
+def test_a_debug_session_on_two_cards_is_saved_whole_or_not_at_all():
+    """Half a save, refused to the caller, used to come back as an open lane after a restart."""
+    from app.store import PostgresStore
+
+    async def go():
+        pool = await _pool()
+        try:
+            store = PostgresStore(pool)
+            good = {"card": "h0", "debug_session": {"role": "agent-deep"}, "updated_at": datetime.now(timezone.utc),
+                    "updated_by": "t"}
+            with pytest.raises(Exception):
+                await store.upsert_cards([good, {**good, "card": None}])
+            assert not [c for c in await store.cards() if c["card"] == "h0"]
+            await store.upsert_cards([good, {**good, "card": "h1"}])
+            assert {c["card"] for c in await store.cards() if c.get("debug_session")} == {"h0", "h1"}
+        finally:
+            await pool.close()
+    asyncio.run(go())

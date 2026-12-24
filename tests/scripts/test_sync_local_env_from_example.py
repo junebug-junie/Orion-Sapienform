@@ -250,7 +250,7 @@ def test_gpu_pool_keys_are_reached_by_the_default_sync() -> None:
     for service, prefix_filter in (("orion-llm-gateway", ("GPU_POOL_", "LLM_GATEWAY_POOL_", "LLM_GATEWAY_EXECUTOR_")),
                                    ("orion-gpu-pool", ("GPU_POOL_",))):
         keys = [k for k in sync_mod.parse_kv(ROOT / "services" / service / ".env_example")
-                if k.startswith(prefix_filter)]
+                if k.startswith(prefix_filter) and k not in NEVER_SYNC_KEYS]   # a secret is left alone on purpose
         assert keys, service
         for key in keys:
             assert should_sync_key(key, all_keys=False), key
@@ -287,6 +287,19 @@ def test_secret_values_never_printed(tmp_path) -> None:
 
     sync_file(svc / ".env", svc / ".env_example", dry_run=False, all_keys=True, force=True)
     assert f"COCREATION_SIGNALS_GH_TOKEN={example}" in (svc / ".env").read_text()
+
+
+def test_the_gpu_debug_key_is_never_printed_or_flattened(tmp_path) -> None:
+    """scripts/gpu_debug_lane.py init-key writes it to the live .env; the template keeps it empty."""
+    svc, key = tmp_path / "svc", "f0" * 32
+    svc.mkdir()
+    (svc / ".env_example").write_text("GPU_POOL_DEBUG_KEY=\nGPU_POOL_DEBUG_IDLE_SEC=1800\n")
+    (svc / ".env").write_text(f"GPU_POOL_DEBUG_KEY={key}\n")
+    for force in (False, True):
+        r = sync_file(svc / ".env", svc / ".env_example", dry_run=False, all_keys=True, force=force)
+        assert key not in repr([r.updated, r.diverged, r.entry_diverged, r.live_only, r.dropped_on_force, r.skipped, r.refused])
+        assert f"GPU_POOL_DEBUG_KEY={key}" in (svc / ".env").read_text()
+    assert key not in sync_mod.display_value("GPU_POOL_DEBUG_KEY", key)
 
 
 def test_display_value_masks_url_passwords_and_pass_keys_but_not_token_budgets() -> None:

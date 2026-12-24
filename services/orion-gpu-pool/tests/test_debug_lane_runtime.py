@@ -7,6 +7,7 @@ import importlib.util
 import json
 import re
 import uuid
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,7 +18,9 @@ from langgraph.checkpoint.memory import MemorySaver
 from app.controller_alert import build_debug_request
 from app.runtime import PoolRuntime
 from app.store import MemoryStore
-from orion.gpu_pool.debug_lane import acquire_proof, attach_proof, open_proof, parse_debug_lanes
+from orion.gpu_pool.debug_lane import (
+    DebugLanes, DebugSession, acquire_proof, attach_proof, open_proof, parse_debug_lanes,
+)
 from orion.gpu_pool.discovery import Probe, profile_model_file
 from orion.gpu_pool.lease_graph import build_lease_graph
 from orion.schemas.gpu_pool import (
@@ -164,6 +167,8 @@ def test_open_lets_orions_run_finish_its_step_then_only_the_key_gets_in():
         await w.rt.release(step.lease_id)
         await w.rt.release(mine.lease_id)
         waiting = await w.orion()
+        await w.later(30)   # Orion's run has left and its engine still answers: a seat now would test Orion's own model
+        assert await w.status(seat) == "queued"
         w.engines["agent"] = TEST_ENGINE
         await w.later(2)
         await w.later(2)
@@ -230,6 +235,148 @@ def test_after_close_the_lane_waits_for_its_normal_model(engine):
         await w.rt.drain_alerts()
         assert w.alerts[-1][1] == "back"
     run(go())
+
+
+def test_a_seat_waits_for_the_engine_the_session_named():
+    """The lane is empty and its normal engine answers. A grant now would score Orion's model as the test engine."""
+    async def go():
+        w = await World().boot()
+        session = await w.open(backend="lapilli")
+        seat = await w.seat(session)
+        assert seat.status == "queued"
+        await w.later(300)
+        assert await w.status(seat) == "queued"
+        w.engines["agent"] = TEST_ENGINE
+        await w.later(2)
+        await w.later(2)
+        got = await w.rt.status(seat.lease_id)
+        assert got.status == "granted" and got.grant.backend == "lapilli" and got.grant.profile_name == LAPILLI
+    run(go())
+
+
+def test_a_lane_without_a_known_normal_model_does_not_open():
+    """With nothing to compare with after the close, any confirmed engine would be handed Orion's work."""
+    async def go():
+        w = await World().boot()
+        del w.engines["agent"]   # the normal model was stopped first
+        await w.later(2)
+        await w.later(2)
+        assert (await w.rt.control(w.opening())).reason == "normal_model_not_confirmed"
+        assert w.rt.debug.sessions == {}
+    run(go())
+
+
+def test_a_lane_opened_again_still_waits_for_the_first_normal_model():
+    async def go():
+        w = await World().boot()
+        await w.open()
+        w.engines["agent"] = (OTHER_STRATA, profile_model_file(PROFILES[OTHER_STRATA]), 1, 131072, "strata")
+        await w.later(2)
+        await w.close()
+        await w.later(2)
+        await w.open()
+        await w.close()
+        await w.later(120)
+        mine = await w.orion()
+        assert await w.status(mine) in WAITS, "the last test's engine was taken for Orion's model"
+        w.engines["agent"] = NORMAL["agent"]
+        await w.later(2)
+        await w.later(2)
+        assert await w.status(mine) == "granted"
+    run(go())
+
+
+def test_a_session_that_cannot_be_saved_does_not_open():
+    async def go():
+        async def fail(rows):
+            raise OSError("no database")
+        w = await World().boot()
+        w.store.upsert_cards = fail
+        assert (await w.rt.control(w.opening())).reason == "not_persisted"
+        assert w.rt.debug.sessions == {} and not w.bus.events("debug_opened")
+        assert (await w.orion()).status == "granted"
+        w = await World().boot()
+        w.store.schema_degraded = True   # writes "succeed", in memory only
+        assert (await w.rt.control(w.opening())).reason == "schema_degraded"
+        assert w.rt.debug.sessions == {}
+    run(go())
+
+
+def test_the_lane_is_back_only_on_a_later_probe_and_when_everyone_has_left():
+    now = Clock()()
+    s = DebugSession(session_id="s", role="agent", actor="a", purpose="p", opened_at=now, expires_at=now, last_used_at=now,
+                     normal_profile="normal", closed_at=now)
+    later = now + timedelta(seconds=1)
+
+    def back(session=s, *, asked=later, status="confirmed", profile="normal", rows=()):
+        lanes = DebugLanes(started_at=now)
+        lanes.put(session)
+        lanes.note_leases(rows, now)
+        return lanes.is_back("agent", probes_asked_at=asked, status=status, profile=profile)
+
+    assert back()
+    assert not back(asked=now) and not back(asked=None), "a probe from before the close counted"
+    assert not back(status="mismatch") and not back(profile="other")
+    assert not back(replace(s, closed_at=None))
+    assert not back(rows=[{"status": "recalling", "role": "agent", "debug_session": "s"}])
+    assert not back(rows=[{"status": "granted", "role": "agent", "debug_session": None}])
+    assert back(replace(s, accepted=True), profile="other")
+    assert not back(replace(s, normal_profile=None), profile="other"), "an unknown normal model accepted any engine"
+
+
+def test_a_debug_lease_cannot_be_replayed_without_the_key():
+    async def go():
+        w = await World().boot()
+        seat = await w.seat(await w.open())
+        await w.rt.release(seat.lease_id)
+        out = await w.rt.control(GpuPoolControlV1(verb="replay", lease_id=seat.lease_id, actor="juniper"))
+        assert out.reason == "debug_lease_not_replayable"
+    run(go())
+
+
+def test_the_prober_asks_for_the_engine_the_session_put_there(monkeypatch):
+    import app.main as main
+
+    asked = []
+
+    async def probe(client, role, url, kind, health, backend, **kw):
+        asked.append((role, backend))
+    monkeypatch.setattr(main, "_probe", probe)
+    prober = main.make_prober(None, CFG, {"agent": "lapilli"}.get)
+    for role in ("agent", "agent-deep"):
+        run(prober(role, "http://x", "llm", None))
+    assert asked == [("agent", "lapilli"), ("agent-deep", CFG.roles["agent-deep"].backend)]
+
+
+def test_a_host_at_rest_raises_no_not_back_alarm_until_it_has_been_awake_for_the_wait():
+    async def go():
+        w = await World().boot()
+        await w.open()
+        await w.close()
+        del w.engines["agent"]
+        host = [frozenset({CFG.role_host("agent")})]
+
+        async def refresh(redis):
+            return host[0]
+        w.rt._rest.refresh = refresh
+        await w.later(20 * 3600)
+        await w.rt.drain_alerts()
+        assert [s for _, s, _ in w.alerts] == ["opened"]
+        host[0] = frozenset()
+        await w.later(300)
+        await w.rt.drain_alerts()
+        assert [s for _, s, _ in w.alerts] == ["opened"]
+        await w.later(400)
+        await w.rt.drain_alerts()
+        assert [s for _, s, _ in w.alerts] == ["opened", "not_back"]
+    run(go())
+
+
+def test_the_migration_can_be_applied_by_the_post_pull_step():
+    from orion.sql_migration_drift import auto_apply_refusals
+
+    sql = Path(__file__).resolve().parents[2] / "orion-sql-db" / "manual_migration_gpu_pool_v5_debug_lane.sql"
+    assert auto_apply_refusals(sql.read_text(), {"gpu_pool_leases", "gpu_pool_cards"}) == []
 
 
 def test_only_a_named_accept_takes_the_model_that_is_loaded():
@@ -386,3 +533,19 @@ def test_the_script_writes_a_key_once_and_hands_it_only_to_the_command(tmp_path,
     assert (file, argv) == ("eval", ["eval", "--x"])
     assert given["GPU_POOL_DEBUG_KEY"] == key and given["ORION_BUS_URL"] == "redis://x"
     assert "GPU_POOL_DEBUG_KEY" not in mod.os.environ
+
+
+def test_run_hands_the_command_the_key_and_the_one_role_it_is_for(monkeypatch, tmp_path):
+    mod, started = _script(), []
+    env = tmp_path / ".env"
+    env.write_text(f"GPU_POOL_DEBUG_KEY={KEY}\nORION_BUS_URL=redis://x\n")
+    monkeypatch.delenv("GPU_POOL_DEBUG_KEY", raising=False)
+
+    async def open_lane(url, args, key):
+        return 0
+    monkeypatch.setattr(mod, "with_bus", open_lane)
+    monkeypatch.setattr(mod.os, "execvpe", lambda file, args, env: started.append((args, env)))
+    mod.main(["--env-file", str(env), "run", "agent-deep", "--", "python", "x.py"])
+    (args, given), = started
+    assert args == ["python", "x.py"] and KEY not in args
+    assert (given["GPU_POOL_DEBUG_KEY"], given["GPU_POOL_DEBUG_ROLE"]) == (KEY, "agent-deep")

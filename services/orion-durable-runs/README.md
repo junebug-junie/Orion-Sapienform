@@ -709,7 +709,9 @@ completes with that labelled text and `cut_short=cut_short_unsaved`, also when t
 waiting, resume failures: `AdmissionRuntime._fail_run`). The Patch 2 delivery must save that text, but only after
 checking that no reply is saved for the chat id: a Hub can save a later reply and die before answering. Deploy order: orion-sql-writer, orion-hub,
 orion-actions, orion-cortex-orch, then this service; the Hub submit (Patch 2) comes last. Hub refuses a chat turn
-without a live GPU hold held by that run. `admission.deadline_at` is required: it is the only thing that ends a chat
+without a live GPU hold held by that run. The brief's `sent_at` (when the message reached Hub, with a time zone) is
+required and goes to Hub on every attempt as `chat_sent_at`, so a retry saves her message at the time she sent it
+(issue #5805). `admission.deadline_at` is required: it is the only thing that ends a chat
 run that is accepted but never gets a GPU. `run.accepted` in `durable_resource_events` carries `workflow` and
 `priority`, so pending runs can be counted by priority without reading `request`.
 

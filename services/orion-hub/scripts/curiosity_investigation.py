@@ -7245,6 +7245,7 @@ class CuriosityInvestigation:
         chat_user_message: str | None = None,
         chat_retry_remains: bool | None = None,
         chat_attempt: int | None = None,
+        chat_sent_at: str | None = None,
         continuity_messages: list[dict[str, Any]] | None = None,
     ) -> Tuple[str, dict]:
         """Real unified-turn generation. Returns ("", debug) on any failure,
@@ -7413,6 +7414,7 @@ class CuriosityInvestigation:
             turn_kwargs["persist_correlation_id"] = chat_correlation_id
             turn_kwargs["chat_retry_remains"] = bool(chat_retry_remains)
             turn_kwargs["persist_attempt"] = chat_attempt
+            turn_kwargs["user_sent_at"] = chat_sent_at
             if chat_user_message is not None:
                 turn_kwargs["stored_user_message"] = chat_user_message
         try:
@@ -8329,6 +8331,7 @@ class CuriosityInvestigation:
                         chat_user_message=request.chat_user_message,
                         chat_retry_remains=request.chat_retry_remains,
                         chat_attempt=request.attempt,
+                        chat_sent_at=request.chat_sent_at.isoformat(),
                         continuity_messages=continuity_messages,
                     )
                 text, debug = await self._generate(

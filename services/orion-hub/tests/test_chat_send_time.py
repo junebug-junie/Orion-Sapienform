@@ -26,9 +26,10 @@ _CORR = "00000000-0000-4000-8000-000000005797"
 _SLOW_SEC = 0.3
 
 
-async def _saved_rows(*, through_socket: bool = False, **turn_kwargs) -> tuple[dict[str, datetime], datetime, datetime]:
+async def _saved_rows(*, through_socket: bool = False, degraded: bool = False, **turn_kwargs) -> tuple[dict[str, datetime], datetime, datetime]:
     """Run the real turn with a slow governor. Returns the published rows' times by role, start and end.
-    ``through_socket``: enter at run_unified_turn, where the browser's turns do."""
+    ``through_socket``: enter at run_unified_turn, where the browser's turns do.
+    ``degraded``: the reply comes back unfinalized, which is saved by its own call."""
     from orion.hub.turn_orchestrator import execute_unified_turn, run_unified_turn
     from orion.schemas.harness_finalize import HarnessRunV1
     from orion.schemas.thought import HubAssociationBundleV1, StanceHarnessSliceV1, ThoughtEventV1
@@ -46,7 +47,8 @@ async def _saved_rows(*, through_socket: bool = False, **turn_kwargs) -> tuple[d
 
     async def _slow_run(*_a, **_k):
         await asyncio.sleep(_SLOW_SEC)
-        return HarnessRunV1(correlation_id=_CORR, final_text="hi", finalize_ran=True, step_count=1,
+        return HarnessRunV1(correlation_id=_CORR, final_text="hi", finalize_ran=not degraded, step_count=1,
+                            finalize_degraded_reason="substrate_down" if degraded else None,
                             compliance_verdict="completed", grounding_status="grounded")
 
     situation = {"compact_text": None, "status": "empty", "provider_status": {}, "source_summary": {},
@@ -79,11 +81,11 @@ async def _saved_rows(*, through_socket: bool = False, **turn_kwargs) -> tuple[d
 
 
 @pytest.mark.usefixtures("pre_turn_appraisal_off")
-@pytest.mark.parametrize("through_socket", [False, True])
+@pytest.mark.parametrize("through_socket, degraded", [(False, False), (True, False), (False, True)])
 @pytest.mark.asyncio
-async def test_a_slow_turn_saves_her_message_at_its_send_time_and_the_reply_at_its_end(through_socket):
+async def test_a_slow_turn_saves_her_message_at_its_send_time_and_the_reply_at_its_end(through_socket, degraded):
     sent = datetime.now(timezone.utc) - timedelta(minutes=37)
-    rows, start, end = await _saved_rows(user_sent_at=sent.isoformat(), through_socket=through_socket)
+    rows, start, end = await _saved_rows(user_sent_at=sent.isoformat(), through_socket=through_socket, degraded=degraded)
     assert rows["user"] == sent
     assert start + timedelta(seconds=_SLOW_SEC) <= rows["assistant"] <= end
 

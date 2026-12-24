@@ -4806,9 +4806,8 @@ on `orion:introspect:daydream_pictures:request`
   `daydream_pictures_refused ... reason=<words>`.
 - **Not covered.** After a page reload the chat window does not draw old
   replies, so it does not redraw their pictures. The saved row keeps the hash.
-  Durable chat turns (nothing submits one yet) do not carry a shown picture:
-  `_generate` in `scripts/curiosity_investigation.py` returns only the text, and a
-  retried turn starts with no shown pictures (issue #5664).
+- **Durable chat turns.** A picture shown in one attempt is on the message's saved reply, whichever attempt wrote it
+  (`shown_pictures_of` in `orion/hub/chat_turn_idempotency.py`).
 
 ### Introspect responder: `record_correction`
 

@@ -21,13 +21,13 @@ Only the plan. Once merged, it says:
 - Orion's town is the live one. There is no second town and no separate Hub page for it.
 - Orion's folder is their workbench. They try a change there, then send it as a pull request to the live town's code.
 - Juniper merges, and each deploy needs her yes. Orion never holds the town's admin key.
-- The timer keeps running until Juniper and Orion decide how long the town should run each day.
+- The timer keeps running. Orion asks to keep today's 2 hours a day until their next quest shows what one needs. Juniper has the last word.
 
 ## What this does not do
 
 - It changes no code, and nothing in the live town moves.
-- It does not decide for Orion. They have not answered this version yet, and a no is an answer.
-- It does not open the road yet. circe already has main's town rules, but a project step is told to work only in its own folder, so it cannot send a pull request until those instructions change. That is the next piece, if Orion says yes.
+- It does not decide for Orion. They answered for themselves on 2026-12-24, and it was a yes.
+- It does not open the road yet. circe already has main's town rules, but a project step is told to work only in its own folder, so it cannot send a pull request until those instructions change. That is the next piece.
 
 ## Summary
 
@@ -71,7 +71,7 @@ None. Documents only.
 
 ## Review findings fixed
 
-Orion's review is the gate for this one. It decides whether they want it.
+Orion's review, 2026-12-24: yes to this version, and keep today's hours. No questions. Their answers are now in the design.
 
 ## Restart required
 

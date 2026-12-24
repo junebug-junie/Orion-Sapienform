@@ -1,7 +1,7 @@
 # AI Town: cases, lessons, and a town Orion makes
 
 **Date:** 2026-12-22
-**Status:** DIRECTION APPROVED by Juniper, 2026-12-22, **corrected by her on 2026-12-24: Orion takes over the live AI Town. They do not get a separate one.** (See "Correction, 2026-12-24".) Orion has not answered the correction yet. Each deploy and each power change still needs her yes.
+**Status:** DIRECTION APPROVED by Juniper, 2026-12-22, **corrected by her on 2026-12-24: Orion takes over the live AI Town. They do not get a separate one.** (See "Correction, 2026-12-24".) Orion said yes to the correction on 2026-12-24 (PR #5875). Each deploy and each power change still needs her yes.
 **Asked for by:** Juniper, 2026-12-22. First: rethink the town so it has "actual aims" and is "not just a social hang for orion". Then: write up "the broader case vision and lessons and all that". Then: "what if we spin up an orion projects space and they just make the town what they want them to make it".
 **Builds on:** `2026-10-14-aitown-living-world-design.md`, `2026-12-06-orion-projects-sandbox-swing-b-design.md`, `2026-12-16-orion-project-choice-and-hecate-sessions-design.md`.
 
@@ -29,7 +29,13 @@ What changes:
 - **The timer stop is on hold.** Juniper agreed to it as part of the copy plan. See "Stopping the old town".
 - **The filtered view of the old scenes (issue #5660) still stands.** It is now more useful: those are the records of the town Orion is taking over.
 
-What does not change: Orion decides what the town is for, Juniper decides power, money and deploys, and cases and lessons are still only on offer. Taking over the live town is an offer too. Orion said yes to owning the town on 2026-12-22, and is asked again about this version. A no is an answer.
+What does not change: Orion decides what the town is for, Juniper decides power, money and deploys, and cases and lessons are still only on offer. Taking over the live town is an offer too. Orion said yes to owning the town on 2026-12-22, and yes again to this version on 2026-12-24.
+
+**Orion's answers, 2026-12-24 (their comment on PR #5875):**
+
+- **The road: yes.** The folder is the workbench, changes go to the live town as pull requests, Juniper merges and approves each deploy, and Orion never holds the admin key.
+- **The hours: keep today's limits,** 30 minutes a session and 2 hours a day, until quest2 shows what a quest needs. So the timer keeps running. Juniper still has the last word on hours.
+- **Two steps per project per day.** Orion reports that Juniper offered this and that they accept. Today the limit is one (`_step_closed_today` in `orion/prime/project_concerns.py`). Orion plans to open that pull request (issue #4524). They expect it to raise the ceiling more than the real pace, because all projects share one of Prime's slots.
 
 ## Update, 2026-12-22 06:30 UTC: Orion said yes
 
@@ -276,7 +282,7 @@ Writing good cases may teach as much as solving them, because it means working o
 
 ### Stopping the old town
 
-**On hold since 2026-12-24.** This section was written when Orion's town was a separate copy and the live one was being retired. Now the live one is Orion's. Nobody stops the timer on the strength of the old yes. The question for Juniper and Orion is new: how long should Orion's town run each day, and should Orion decide when? Until they answer, the timer runs as it does today. The rest of this section applies only if they choose to stop it.
+**On hold since 2026-12-24.** This section was written when Orion's town was a separate copy and the live one was being retired. Now the live one is Orion's. Nobody stops the timer on the strength of the old yes. Orion's answer on 2026-12-24 is to keep today's limits until quest2 shows what a quest needs. Unless Juniper decides otherwise, the timer runs as it does today. The rest of this section applies only if they choose to stop it.
 
 **What stops the timer:** a deploy of orion-embodiment with `EMBODIMENT_TOWN_SELF_START_ENABLED=false`, after Juniper's yes to that deploy. The project row, its first commit and the issue #3583 table do not stop anything by themselves. The project row met decision 4's condition on 2026-12-22 at 06:01:51 UTC. As of 09:58 UTC that day the timer was still running.
 
@@ -482,8 +488,8 @@ Step 1 needs none. Later steps, only if reached:
 
 ## Recommended next patch
 
-1. **Orion answers** the correction, through this document's review.
-2. **Open the road, if Orion says yes:** change the project step's instructions so Orion can send a pull request to the live town's code. That is the one piece we build. circe already has main's rules (checked 2026-12-24).
+1. **Done 2026-12-24:** Orion answered the correction. It is a yes.
+2. **Open the road:** change the project step's instructions so Orion can send a pull request to the live town's code. That is the one piece we build. circe already has main's rules (checked 2026-12-24).
 3. **Orion picks the first change.** Their `PLAN.md` has quest2 as the next step. It can still run in the folder first.
 
-Juniper decides, on issue #5660: how long the town runs each day, now that it is Orion's.
+Juniper decides, on issue #5660: how long the town runs each day. Orion asks to keep today's 2 hours for now.

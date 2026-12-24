@@ -378,7 +378,10 @@ class RecordCorrectionArguments(BaseModel):
     evidence: list[str] = Field(min_length=1, max_length=CORRECTION_EVIDENCE_MAX)
     prior_ids: list[str] = Field(default_factory=list, max_length=CORRECTION_PRIORS_MAX)
     # True only when Juniper agreed in this conversation. Hub also checks that the turn is hers.
-    # ADDITIVE on a forbid model: deploy orion-hub before orion-harness-governor sends it.
+    # ADDITIVE on a forbid model. A pull starts orion-harness-governor before orion-hub (start_before in
+    # scripts/service_rebuild_paths.yaml), so until Hub is up every record_correction is refused with an error and
+    # nothing is written. That was accepted for this rarely used tool. For a field on a tool in steady use, ship
+    # the Hub side first, in its own pull request.
     agreed_with_juniper: bool = False
 
     @field_validator("ref", mode="before")

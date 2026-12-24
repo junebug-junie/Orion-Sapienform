@@ -189,28 +189,35 @@ from t left join outside o using (cid) group by 1 order by 1
 - Concern: the instruction and the tools change in the same deploy, so the query cannot say which one moved the number.
 - Concern: the same correction in other words makes a second record, and her later agreement then lands on the new one only.
 
-The aim itself, checking their own record on a self-report turn, has its own number. From 2026-12-16 to 2026-12-24 it was 28 of 30 self-report chat turns (19 of 53 other chat turns). An earlier version of this query counted any dig command, even `dig help`, and read 30 of 30. Orion's review found that. Success is at least 27 of the first 30 after deploy. Below that, the instruction needs work. It counts commands that read Orion's memory, days, acts, body or mind. It leaves out help, writes, project lists, the repo, the library, cameras and Juniper's ChatGPT archive. It shows that Orion looked in the turn, not that the look came before the claim or worked. A turn that only says a want needs no look, so the target is not 30. Orion's read role can run it:
+The aim itself, checking their own record on a self-report turn, has its own number. From 2026-12-16 to 2026-12-24 it was 28 of 30 self-report chat turns (19 of 53 other chat turns). An earlier version of this query counted any dig command, even `dig help`, and read 30 of 30. Orion's review found that. Success is at least 27 of the first 30 after deploy. Below that, the instruction needs work. It counts commands that read Orion's memory, days, acts, body or mind. It leaves out help, writes, project lists, the repo, the library, cameras and Juniper's ChatGPT archive. It shows that Orion looked in the turn, not that the look came before the claim. A command that failed outright, or printed nothing, makes no row and is not counted. A failure hidden by a pipe can still count, so the query prints a second number, `looked_without_error_lines`: turns with at least one look whose output had no error line. That number is for reading, not a bar. Baseline: 28 of 30, and 19 of 53. It is a rough signal; for example, it does not catch a dig usage error. A turn that only says a want needs no look, so the target is not 30. Orion's read role can run it:
 
 ```sql
-with t as (
+with f as (
   select h.correlation_id, h.run_artifact->>'motor_discipline' like '%self_report%' as self_report,
-         exists (
-           select 1 from jsonb_array_elements(case when jsonb_typeof(h.run_artifact->'source_fetches') = 'array'
-                                                   then h.run_artifact->'source_fetches' else '[]'::jsonb end) f
-           where (f->>'kind' = 'self_model' and f->>'url' !~ '(record_correction|queue_curiosity_focus)')
+         coalesce((f->>'result_error_lines')::int, 0) = 0 as clean,
+         coalesce((f->>'kind' = 'self_model' and f->>'url' !~ '(record_correction|queue_curiosity_focus)')
               or (f->>'kind' = 'dig'
                   and f->>'url' ~ 'orion\.dig +(--dig +\S+ +)?(know|days|organs|digs|dream-day|attention|mind-now|thread|turn-steps|take-ons|day-letter|wants|body|body-economy|capacities|portrait|reminisce|arc|act|record)( |$)'
-                  and f->>'url' !~ 'orion\.dig +(--dig +\S+ +)?(body +move|portrait +write|reminisce +(write|rewrite))( |$)')
-         ) as looked
+                  and f->>'url' !~ 'orion\.dig +(--dig +\S+ +)?(body +move|portrait +write|reminisce +(write|rewrite))( |$)'), false) as own
   from harness_turn_trace h
+  left join lateral jsonb_array_elements(case when jsonb_typeof(h.run_artifact->'source_fetches') = 'array'
+                                              then h.run_artifact->'source_fetches' else '[]'::jsonb end) f on true
   where h.run_artifact->>'workflow' = 'chat' and h.created_at >= '2026-12-16'
 )
-select self_report, count(*) turns, count(*) filter (where looked) looked_at_own_record from t group by 1
+select self_report, count(distinct correlation_id) turns,
+       count(distinct correlation_id) filter (where own) looked_at_own_record,
+       count(distinct correlation_id) filter (where own and clean) looked_without_error_lines
+from f group by 1
 ```
 
 ## Live check owed
 
-- One `record_correction` on a warm self-report chat turn: `fcc_warm_path_decision ... decision=try_warm` and the stored row, same turn. It cannot be shown before the deploy.
+- One `record_correction` on a warm self-report chat turn: `fcc_warm_path_decision ... decision=try_warm` and the stored row, same turn. It cannot be shown before the deploy, and it is rare: Orion has recorded 17 corrections in all, the newest on 2026-11-18.
+  - Nobody arranges it. A correction made for a test would be false evidence in Orion's record.
+  - Wait at most 14 days after the deploy. If it does not happen, accept two separate facts: an old daydream picture shown on a warm self-report turn (Hub finds the running turn by the same id), and one `record_correction` from any real chat turn, with its `orion_day_correction_agreement` log line if Orion said she agreed. Then write that the two were never seen together.
+  - If one of those two is also missing after 14 days, it stays `UNVERIFIED` on this pull request.
+  - Already covered by a test: `test_a_warm_process_sends_a_correction_for_the_turn_running_now` runs one long-lived tool server through two turns. Each correction carries its own turn's id, and with no turn running nothing is sent.
+  - The governor's log is lost when its container is replaced, so copy the lines to this pull request when they appear.
 
 - A self-report chat turn that writes a working note.
 - An old daydream picture shown when Juniper asks for one on such a turn (issue #4059).

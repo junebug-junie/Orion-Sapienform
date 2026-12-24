@@ -184,6 +184,8 @@ class HarnessMotorResult:
     # Shape: session_resume.continuation_record. None when this drive had no
     # resume key. Chat has none, including a chat reply that resumes a held final.
     session_continuation: dict[str, Any] | None = None
+    # The cap one reply ran under on a turn with its own output cap (the day letter). None on every other turn.
+    reply_cap: dict[str, Any] | None = None
 
 
 def _default_harness_node_name() -> str:
@@ -356,6 +358,7 @@ async def default_fcc_runner(
     task_anchor: str | None = None,
     gh_read_only: bool = False,
     max_output_tokens: int | None = None,
+    reply_cap: dict[str, Any] | None = None,
     workspace: str | None = None,
     **_: Any,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -374,6 +377,7 @@ async def default_fcc_runner(
         task_anchor=task_anchor,
         gh_read_only=gh_read_only,
         max_output_tokens=max_output_tokens,
+        reply_cap=reply_cap,
         reading_binding=reading_binding,
         reading_only=reading_only,
         prompt=prompt,
@@ -684,6 +688,7 @@ class HarnessRunner:
         stop_reason: str | None = None
         fcc_served_model: str | None = None
         session_continuation: dict[str, Any] | None = None
+        reply_cap: dict[str, Any] = {}   # filled by the motor on a turn with its own output cap
         compliance_verdict = "completed"
         grounding_status = "grounded"
         motor_failed = False
@@ -747,7 +752,7 @@ class HarnessRunner:
                 # Round-up turns are read-only on GitHub. Passed only when true, as above.
                 **({"gh_read_only": True} if is_gh_read_only_request(request) else {}),
                 # The day letter's larger output cap. Passed only when set, as above.
-                **({"max_output_tokens": cap} if (cap := max_output_tokens_for(request)) else {}),
+                **({"max_output_tokens": cap, "reply_cap": reply_cap} if (cap := max_output_tokens_for(request)) else {}),
                 # Project-step cwd. Passed only when set, so older custom runners keep working.
                 **({"workspace": fcc_workspace} if fcc_workspace else {}),
                 prompt=prompt,
@@ -1086,6 +1091,7 @@ class HarnessRunner:
                 self_definition_status=self_definition_status,
                 self_definition_read_error=self_definition_read_error,
                 session_continuation=session_continuation,
+                reply_cap=reply_cap or None,
             )
 
         await _publish_motor_lifecycle(
@@ -1160,4 +1166,5 @@ class HarnessRunner:
             self_definition_status=self_definition_status,
             self_definition_read_error=self_definition_read_error,
             session_continuation=session_continuation,
+            reply_cap=reply_cap or None,
         )

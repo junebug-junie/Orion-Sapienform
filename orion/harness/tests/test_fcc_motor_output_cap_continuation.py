@@ -372,25 +372,26 @@ async def test_half_a_long_answer_is_a_failed_turn_and_a_chat_turn_is_untouched(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("window, used", [("262144", 32768), ("131072", 16384)])
-async def test_the_larger_cap_needs_a_large_window_and_the_turn_records_what_it_ran_under(monkeypatch, window, used) -> None:
+async def test_the_larger_cap_needs_a_large_window_and_the_turn_records_what_it_ran_under_even_when_it_fails(monkeypatch, window, used) -> None:
     """On 131,072 one full 32,768-token reply after the letter's 73,000-token prompt passes the compaction line."""
     monkeypatch.setenv("HARNESS_FCC_MAX_CONTEXT_TOKENS", window)
     monkeypatch.setenv("HARNESS_FCC_MAX_OUTPUT_TOKENS", "16384")
     monkeypatch.delenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", raising=False)
     built, real = [], motor._build_subprocess_env
     monkeypatch.setattr(motor, "_build_subprocess_env", lambda **kw: built.append(real(**kw)) or built[-1])
-    done = await _run_motor(monkeypatch, [_assistant("m1", _text("My day.")),
-                                          {"type": "result", "subtype": "success", "result": "My day.", "session_id": "s"}], 32768)
-    assert done["metadata"]["fcc_max_output_tokens"] == used
+    await _run_motor(monkeypatch, [_assistant("m1", _text("My day.")),
+                                   {"type": "result", "subtype": "success", "result": "My day.", "session_id": "s"}], 32768)
     assert built[-1]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == str(used)
     # Half a letter is a failed turn on either window.
-    lost = await _run_motor(monkeypatch, _cut_then_compacted_events(HALF, "Juniper asked about it."), 32768)
+    ran_under: dict = {}
+    lost = await _run_motor(monkeypatch, _cut_then_compacted_events(HALF, "Juniper asked about it."), 32768, reply_cap=ran_under)
     assert lost["error_code"] == "fcc_answer_half_lost"
+    assert ran_under == {"cap": used, "window": int(window), "window_known": False, "lane": "MODEL_SONNET"}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("window, used", [(262144, 32768), (131072, 16384)])
-async def test_the_granted_lanes_window_decides_the_cap_not_the_env_ceiling(monkeypatch, caplog, window, used) -> None:
+async def test_the_granted_lanes_window_decides_the_cap_not_the_env_ceiling(monkeypatch, window, used) -> None:
     """Live, the governor's env ceiling is 262,144 on every lane: only the pool's window tells circe's lanes apart."""
     monkeypatch.setenv("HARNESS_FCC_MAX_CONTEXT_TOKENS", "262144")
     monkeypatch.setenv("HARNESS_FCC_MAX_OUTPUT_TOKENS", "16384")
@@ -399,12 +400,11 @@ async def test_the_granted_lanes_window_decides_the_cap_not_the_env_ceiling(monk
     monkeypatch.setattr(motor, "_stream_stall_timeout_sec", lambda t, cap=None: caps.append(cap) or real(t, cap))
     pool = {"roles": [{"role": "agent", "kind": "llm", "cards": ["gpu1"], "url": "http://h:8016", "status": "confirmed",
                        "model_file": "m.gguf", "ctx_per_slot": window}]}
-    with caplog.at_level("INFO", logger=motor.logger.name):
-        done = await _run_motor(monkeypatch, [{"type": "result", "subtype": "success", "result": "ok"}], 32768, pool_state=pool,
-                                gpu_lease={"lease_id": "L1", "generation": 1, "role": "agent", "holder": "durable-runs:r1"})
-    assert (done["metadata"]["fcc_max_output_tokens"], done["metadata"]["fcc_lane_n_ctx"]) == (used, window)
+    ran_under: dict = {}
+    await _run_motor(monkeypatch, [{"type": "result", "subtype": "success", "result": "ok"}], 32768, pool_state=pool, reply_cap=ran_under,
+                     gpu_lease={"lease_id": "L1", "generation": 1, "role": "agent", "holder": "durable-runs:r1"})
+    assert ran_under == {"cap": used, "window": window, "window_known": True, "lane": "agent"}
     assert caps == [32768 if used == 32768 else None]
-    assert f"role=agent cap={used} window={window} window_known=True" in caplog.text
 
 
 def test_an_error_after_a_compaction_is_never_glued_to_the_half() -> None:

@@ -34,7 +34,7 @@ The daily letter as Orion's own end-of-day turn (`docs/superpowers/specs/2026-12
 ## Summary
 
 - An "API Error:" line written by the Claude CLI on a failed exit ends any turn, chat included, as `fcc_provider_error` with no draft.
-- Workflow `orion_day_letter` gets its own output cap, and a silence limit that grows with it (840 s, was 420 s), on a window of 200,000 tokens or more (hecate, chat). On circe's two agent lanes (131,072) it keeps 16,384 and 420 s: there one full larger reply passes the CLI's compaction line and splits the letter. The governor logs one line per letter turn with the lane, cap and window (`fcc_long_reply_cap`). No table holds the cap.
+- Workflow `orion_day_letter` gets its own output cap, and a silence limit that grows with it (840 s, was 420 s), on a window of 200,000 tokens or more (hecate, chat). On circe's two agent lanes (131,072) it keeps 16,384 and 420 s: there one full larger reply passes the CLI's compaction line and splits the letter. The turn's stored record has the lane, cap and window it ran under, failed turns included (`harness_turn_trace.run_artifact->'reply_cap'`).
 - For the letter's turn only, a half that a compaction set aside is joined when the rest continues mid-sentence. When it is lost, the turn fails (`fcc_answer_half_lost`).
 - A cut-short reply, one that opens in lowercase, with a bullet or with the threads list, one with no closing threads section, or one under 3,000 characters (was 400) is a failed attempt in the letter graph. The shortest whole letter of 86 stored has 6,118.
 - The letter's instructions say to plan briefly, not to draft in thinking, and to start from the first line if the limit was hit before any of the letter was sent.
@@ -71,10 +71,10 @@ orion-harness-governor (motor, runner), orion-durable-runs (letter graph), orion
 
 ## Schema / bus / API changes
 
-- Added: turn error code `fcc_answer_half_lost`
+- Added: turn error code `fcc_answer_half_lost`; optional field `HarnessRunV1.reply_cap` (an old reader drops it)
 - Removed / Renamed: none
 - Behavior changed: see Summary
-- Compatibility notes: no schema or channel changes
+- Compatibility notes: no channel changes
 
 ## Env/config changes
 
@@ -85,12 +85,13 @@ orion-harness-governor (motor, runner), orion-durable-runs (letter graph), orion
 ## Tests run
 
 ```text
-orion/harness, orion/fcc, orion/orion_day, orion/chores tests  2135 passed
+orion/harness, orion/fcc, orion/orion_day, orion/schemas tests  2209 passed
+orion/chores (before the last commit)           passed
 services/orion-durable-runs/tests              1763 passed, 365 skipped
 services/orion-hub/tests/test_orion_day_mailer.py  43 passed
 Hub letter tests, orion_day, chores (before the review fixes)  580 passed
 services/orion-mind/tests -k "letter or settings"  80 passed
-services/orion-harness-governor/tests          170 passed, 1 failed
+services/orion-harness-governor/tests          171 passed, 1 failed
 ```
 
 The one failure (`test_start_passes_settings_into_pool_config`) also fails on main on this host: it cannot read a private `.fcc/.env`.
@@ -107,7 +108,16 @@ Cap replay on the letter model (deep.thinker.v1, 32,768 tokens, 2026-12-24, befo
   12-22 a: reply 1 all thinking, reply 2 a whole letter, 24,069 characters, 732 s
   12-23 b: reply 1 all thinking (the letter drafted there), reply 2 only the last 3 bullets, 754 characters
   12-22 b: reply 1 all thinking, reply 2 a whole letter, 22,945 characters
-The same replay with the new instruction: queued, NOT DONE. See Risks.
+The same replay with the new instruction (2026-12-24, 14:50Z to 15:50Z): 4 of 4 whole letters
+  12-23 a: reply 1 all thinking, reply 2 a whole letter, 28,164 characters, 614 s
+  12-22 a: reply 1 all thinking, reply 2 a whole letter, 17,457 characters, 516 s
+  12-23 b: reply 1 thinking and the first 6,478 characters, reply 2 the other 21,850, 534 s
+  12-22 b: reply 1 all thinking, reply 2 a whole letter, 17,317 characters, 443 s
+  12-23 at medium effort: reply 1 still all thinking, reply 2 a whole letter, 24,667 characters, 594 s
+Stored letters by lane, 2026-12-04 to 2026-12-23 (20 letters, from orion_turn_step and run.lane_assigned):
+  circe agent lane, 16,384: 8 letters, 4 cut once, 1 broken (12-21, split by a compaction; joined now)
+  chat, 16,384: 10 letters, 2 cut once, 0 broken
+  hecate, 16,384: 2 letters, both cut three times, both broken
 ```
 
 ## Docker/build/smoke checks
@@ -140,7 +150,7 @@ Found by the review of commit 67aaaf2320:
 - Finding: `letter_failures` was missing on a run that ended with no letter, counted waits as tries, and could quote 60 characters of the letter.
   - Fix: on the failed run's event too, real tries only, no quote. Evidence: `test_refusals_and_empty_replies_fail_the_run_past_the_budget_with_no_letter`, `test_a_wait_that_spends_no_attempt_is_not_a_failed_try`
 - Finding: the runner drops the cap and window from the turn's metadata, so nobody could read them.
-  - Fix: a log line. Evidence: `test_the_granted_lanes_window_decides_the_cap_not_the_env_ceiling`, which also fails if the lane's own window is ignored
+  - Fix: one field on the turn record. Evidence: `test_the_granted_lanes_window_decides_the_cap_not_the_env_ceiling`, which also fails if the lane's own window is ignored; `test_runner_forwards_the_day_letters_output_cap_and_keeps_what_it_ran_under`
 - Finding: a closing heading in bold or with a curly apostrophe cost a whole try.
   - Fix: both are recognised. Evidence: `test_every_way_a_model_writes_the_closing_heading_closes_the_letter`
 
@@ -155,9 +165,10 @@ From the primary checkout after the merge, with Juniper's yes: orion-harness-gov
 ## Risks / concerns
 
 - Severity: medium
-- Concern: at 32,768 tokens the letter model still spends its whole first reply thinking. Three of four replays then wrote a whole letter; the other sent only its end, which is now refused and tried again. UNVERIFIED that the new instruction makes this rarer. If the model sends the last half of a letter and it opens with a heading, no check sees it.
+- Concern: at 32,768 tokens the letter model still spends its whole first reply thinking. Three of four replays then wrote a whole letter; the other sent only its end, which is now refused and tried again. With the new instruction, four of four were whole. That is too few to call it proven. If the model sends the last half of a letter and it opens with a heading, no check sees it.
 - Mitigation: if the cap is not enough, the day has no letter yet and is tried again, where before a broken one was stored. One run tries the turn 3 times (`DURABLE_RUNS_RETRY_MAX_ATTEMPTS`) and Prime orders at most 3 runs (`PRIME_DAY_LETTER_MAX_ATTEMPTS`), so at most 9 turns, all inside 12 hours. Every try uses the same cap, so a cap that is too small can fail all of them.
-- Check: the replay with the new instruction is queued on hecate's usual model since 13:34Z on 2026-12-24. The first live check is the first letter written after the deploy. The session that owns this PR reads both. If the cap is too small, the next step is a lower thinking effort for this turn; that is not built.
+- The letter is not forced onto a lane with a large window. The model on circe's agent lane and on chat finished within 16,384 or was joined; both letters lost to thinking were on hecate. Asking only for hecate or chat could cost a whole day when neither is lent.
+- Check: the first live check is the first letter written after the deploy. The session that owns this PR reads it. Lower thinking effort is not a way out if the cap is too small: at medium the first reply was still all thinking (one run).
 
 ## PR link
 

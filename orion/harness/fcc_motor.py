@@ -1152,11 +1152,14 @@ async def run_fcc_turn(
     task_anchor: str | None = None,
     gh_read_only: bool = False,
     max_output_tokens: int | None = None,
+    reply_cap: Dict[str, Any] | None = None,
 ) -> AsyncIterator[Dict[str, object]]:
     """Orion capability: the actual FCC-Claude process.
 
     ``max_output_tokens``: this turn's cap on one model reply, thinking included, in place of
     HARNESS_FCC_MAX_OUTPUT_TOKENS, on a window of LONG_REPLY_MIN_WINDOW_TOKENS or more. Spawned turns only: a warm chat process keeps the one it started with.
+    ``reply_cap``: the caller's dict, filled with the cap such a turn really ran under and the window that decided it. A
+    dict, not an event field: a turn that fails or times out has it too.
 
     ``gh_read_only``: the turn's Bash hook refuses every GitHub write (session round-up turns:
     durable-runs may re-send them, and Hub posts their answer itself).
@@ -1229,10 +1232,9 @@ async def run_fcc_turn(
     long_answer = bool(max_output_tokens)
     if max_output_tokens and max_context_tokens(lane_n_ctx) < LONG_REPLY_MIN_WINDOW_TOKENS:
         max_output_tokens = None
-    if long_answer:
-        # The record of the cap: the runner keeps only a few of the final event's metadata fields.
-        logger.info("fcc_long_reply_cap corr=%s role=%s cap=%s window=%s window_known=%s", correlation_id, held_role or label,
-                    max_output_tokens or fcc_max_output_tokens(), max_context_tokens(lane_n_ctx), bool(lane_n_ctx))
+    if long_answer and reply_cap is not None:
+        reply_cap.update(cap=max_output_tokens or fcc_max_output_tokens(), window=max_context_tokens(lane_n_ctx),
+                         window_known=bool(lane_n_ctx), lane=held_role or label)
 
     # One clock for the whole turn, both modes: a warm acquire, a fallback spawn
     # after a failed warm attempt, and the spawn path all count against the same
@@ -2505,9 +2507,6 @@ async def _drive_fcc_turn(
         "fcc_degenerate_compactions": degenerate_compactions,
         # Answer pieces the CLI's output cap split off and the draft stitched back on.
         "fcc_output_cap_continuations": output_cap.continuations,
-        # The cap on one reply this turn ran under, and the window it was judged by.
-        "fcc_max_output_tokens": max_output_tokens or fcc_max_output_tokens(),
-        "fcc_lane_n_ctx": lane_n_ctx,
         # Whether the turn carried a task anchor (0 = none). Read next to fcc_compactions.
         "task_anchor_chars": task_anchor_chars,
         # Spec L5 start-up telemetry: "warm" (pooled process) or "spawn".

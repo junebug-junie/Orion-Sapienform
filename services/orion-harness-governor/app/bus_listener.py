@@ -121,7 +121,8 @@ _SUBSTRATE_UNAVAILABLE_USER_REASON = "substrate appraisal unavailable (RPC timeo
 # (orion/harness/fcc_motor.py run_fcc_turn: whole-turn timeout or per-step stall).
 _FCC_TIMEOUT_CODES = frozenset({"fcc_timeout", "fcc_stream_stalled"})
 # Codes raised before any subprocess round trip happened -- not transport latency.
-_FCC_PRESPAWN_CODES = frozenset({"fcc_bad_model_label", "fcc_lane_context_too_small", "fcc_spawn_failed"})
+# A call the GPU pool refused is no round trip of the lane either: it would teach the baseline a speed no answer has.
+_FCC_PRESPAWN_CODES = frozenset({"fcc_bad_model_label", "fcc_lane_context_too_small", "fcc_spawn_failed", "gpu_pool_unavailable"})
 # The motor's own output guards killing a still-working stream (orion/harness/fcc_motor.py):
 # the elapsed time is truncated by a content limit, neither a round trip nor a
 # deadline -- recording it either way would bias the baseline.

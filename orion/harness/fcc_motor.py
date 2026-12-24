@@ -37,6 +37,7 @@ from orion.fcc.context_budget import (
     is_context_overflow_text,
     is_compact_summary_draft,
     is_degenerate_compact_summary,
+    is_api_error_reply,
     is_provider_error_envelope,
     max_context_chars,
     max_context_tokens,
@@ -2548,6 +2549,22 @@ async def _drive_fcc_turn(
             resolved=resolved, completed=(exit_code == 0 or saw_result),
         )
         accumulated = resolved or ""
+
+    if cancel_reason is None and is_api_error_reply(accumulated) and not is_context_overflow_text(accumulated):
+        from orion.hub.chat_turn_path import refused_for_no_gpu
+
+        no_gpu = refused_for_no_gpu(accumulated)
+        # A pool refusal is never an answer. Any other API error only when the process failed as well.
+        if no_gpu or exit_code != 0:
+            # No `llm_response`, for the reason given at `is_provider_error_envelope` below. The code says "no GPU": the
+            # turn record keeps only the code, and orion-durable-runs waits for a card on it.
+            yield {
+                "type": "error",
+                "error": accumulated.strip().splitlines()[0],
+                "error_code": "gpu_pool_unavailable" if no_gpu else "fcc_provider_error",
+                "metadata": {**metadata, "provider_error_text": accumulated},
+            }
+            return
 
     if exit_code != 0:
         err_msg = f"claude exited with code {exit_code}"

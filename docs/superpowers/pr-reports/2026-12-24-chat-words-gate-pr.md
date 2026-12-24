@@ -63,6 +63,8 @@ Orion's first review: `with_this_turn` now returns a copy, so a kept guard never
 
 Orion's second review: rest notes, which Hub writes, no longer count as her words, and a refusal names the words.
 
+Orion's third review: every write and push in a turn now leaves one line in `/mnt/orion-fcc/state/public_writes.jsonl` (passed or held, and which kind of hold, never the words). A refusal says if the match is one of Juniper's messages, a long text pasted into chat, or a topic. Nothing yet tells anyone when the check cannot run: issue #5887.
+
 ## Restart required
 
 `orion-hub` and `orion-harness-governor` need a rebuild. Nothing is live until Juniper merges and says yes to a deploy.

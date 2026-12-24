@@ -1511,7 +1511,22 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
                 "GIT_CONFIG_...). GitHub is public. Push without that; if the check refuses, it says where the name is.")
     if not any(map(is_github_write, commands)):
         return None
-    from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard, with_this_turn
+    from orion.memory.mesh_edge import note_public_write
+
+    refusal = _judge_write(commands, cwd, guard_loader)
+    note_public_write("gh", _why_held(refusal))
+    return refusal
+
+
+def _why_held(refusal: Optional[str]) -> str:
+    """The kind of refusal, for the count (``note_public_write``). Read from its fixed start: the end can quote chat."""
+    start = (refusal or "")[:len(BLOCK_MARKER) + 60]
+    return "" if not refusal else "chat" if "repeats words from" in start else "unchecked" if "could not be checked" in start else "other"
+
+
+def _judge_write(commands: List[str], cwd: Optional[str], guard_loader: Optional[Callable[[], Any]]) -> Optional[str]:
+    """Why this GitHub write may not go out, or None."""
+    from orion.memory.mesh_edge import MeshEdgeUnavailable, chat_sources, load_guard, with_this_turn
     from orion.privacy.public_text import lines_with_names, load_hashes, unescaped
 
     if any(hidden_body(c) for c in commands if is_github_write(c)):
@@ -1552,8 +1567,8 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
                 "then write again. Juniper's name is fine.")
     if all(h.source.startswith("chat_") for h in hits):
         where = "; ".join(f'"{q}"' for q in guard.chat.quoted(text))
-        return (f"{BLOCK_MARKER} Blocked: this GitHub write repeats words from {len(hits)} of Juniper's chat messages or topics: {where}. "
-                "GitHub is public and her chat is not. Say it without her words, or leave it out, then write again.")
+        return (f"{BLOCK_MARKER} Blocked: this GitHub write repeats words from {chat_sources(hits)}: {where}. "
+                "GitHub is public and chat is not. Say it without those words, or leave it out, then write again.")
     kinds = sorted({h.source.split(":", 1)[0] for h in hits})
     verbatim = sum(1 for h in hits if h.kind == "verbatim")
     near = len(hits) - verbatim
@@ -1697,6 +1712,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         message = decide(payload, gh_read_only=gh_read_only)
     except Exception as exc:  # noqa: BLE001
         message = _error_path_message(payload, exc, gh_read_only=gh_read_only)
+        if message and not gh_read_only:
+            try:
+                from orion.memory.mesh_edge import note_public_write
+
+                note_public_write("gh", "unchecked")
+            except Exception:  # noqa: BLE001 -- the write is held either way
+                pass
     if message is None:
         return 0
     sys.stderr.write(message + "\n")

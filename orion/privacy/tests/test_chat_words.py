@@ -1,6 +1,7 @@
 """Juniper's chat words do not go into Orion's public GitHub writing (MeshEdgeGuard.public_hits). All text here is made up."""
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import types
@@ -79,9 +80,9 @@ def test_a_push_is_held_for_a_message_and_for_prose_but_not_for_code(monkeypatch
                                       people=(), chat=guard().chat)
 
     assert pushed("fix: the cap") == []
-    assert pushed("fix: after the drive to Quillville") == ['the message of commit abc1234 (chat: "a drive to quillville")']
+    assert pushed("fix: after the drive to Quillville") == ['the message of commit abc1234 (a topic read out of Juniper\'s chat: "a drive to quillville")']
     wrapped = [("notes.md", "my cousin is moving"), ("notes.md", "to Quillville next week")]     # over two lines
-    assert pushed("docs", *wrapped) == ['notes.md in commit abc1234 (chat: "my cousin is moving to quillville next week")']
+    assert pushed("docs", *wrapped) == ['notes.md in commit abc1234 (one of Juniper\'s chat messages: "my cousin is moving to quillville next week")']
     assert pushed("test", ("test_x.py", "the drive to Quillville")) == []
 
 
@@ -107,6 +108,28 @@ def test_the_message_orion_is_answering_counts_before_the_chat_log_has_it(turn):
     msg = hook.decide(write, guard_loader=guard)
     assert msg and "Juniper's chat" in msg and "my brother lost a boat keys" in msg
     assert hook.decide(_bash("gh pr comment 5 --body 'The cap is right.'"), guard_loader=guard) is None
+
+
+def test_each_write_in_a_turn_is_counted_without_its_words(turn, tmp_path, monkeypatch):
+    turn("hello there")
+    for body in ("The cap is right.", "about the drive to Quillville"):
+        hook.decide(_bash(f"gh pr comment 5 --body '{body}'"), guard_loader=guard)
+    hook.decide(_bash("gh pr view 5"), guard_loader=guard)      # a read is not counted
+    hook.decide(_bash("gh pr comment 5 --body fine"), guard_loader=lambda: MeshEdgeGuard(chat_unread="no messages"))
+    text = (tmp_path / "state" / mesh_edge.WRITES_FILE).read_text()
+    lines = [json.loads(line) for line in text.splitlines()]
+    assert [(x["outcome"], x["why"]) for x in lines] == [("pass", ""), ("held", "chat"), ("held", "unchecked")]
+    assert {x["turn"] for x in lines} == {"turn-1"} and "uillville" not in text
+    monkeypatch.setattr(mesh_edge, "WRITES_FILE", "no/such/folder")      # a count that fails changes nothing
+    assert hook.decide(_bash("gh pr comment 5 --body fine"), guard_loader=guard) is None
+
+
+def test_a_refusal_says_when_the_words_came_from_a_long_paste():
+    pasted = "The kettle in the old station sings a different note every winter morning. " + "x " * mesh_edge.PASTE_CHARS
+    g = MeshEdgeGuard(chat=chat_guard([pasted], []))
+    msg = hook.decide(_bash("gh pr comment 5 --body 'the kettle in the old station sings a different note every winter morning'"),
+                      guard_loader=lambda: g)
+    assert "a long text pasted into chat" in msg and "chat messages" not in msg
 
 
 def test_the_kept_guard_does_not_learn_one_turns_message(turn, tmp_path):
@@ -146,6 +169,9 @@ def test_a_real_push_is_read_from_git(tmp_path, monkeypatch, capsys, turn):
         return code, capsys.readouterr().err
 
     assert push("a.md", "The cap is right.\n", "docs: cap") == (0, "")
+    counted = tmp_path / "state" / mesh_edge.WRITES_FILE
+    assert json.loads(counted.read_text())["outcome"] == "pass"
+    counted.unlink()      # the next push would carry it
     for held in (("a.md", "So my brother lost the boat\nkeys on Sunday again.\n", "docs: cap"),
                  ("a.md", "fine\n", "docs: my brother lost the boat keys on Sunday"),
                  ("the-drive-to-quillville.md", "fine\n", "docs: cap"),

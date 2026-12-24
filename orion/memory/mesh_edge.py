@@ -106,6 +106,11 @@ CHAT_TOPICS_SQL = (_CHAT_TOPIC.format(key="correlation_id") + _CHAT_TOPIC.format
 # A topic counts whole, from three words up. On 1,293 real comments by Orion's two GitHub accounts (2026-12-24), three words
 # up held none; two words held dozens ("curiosity run", "the ledger"), nearly all about the code.
 TOPIC_WORDS = 3
+# A message this long is mostly a pasted document. It is guarded like the rest; a refusal says so, since the words may not be hers.
+PASTE_CHARS = 3000
+CHAT_SOURCES = {"chat_message": "one of Juniper's chat messages", "chat_paste": "a long text pasted into chat",
+                "chat_topic": "a topic read out of Juniper's chat"}
+WRITES_FILE = "public_writes.jsonl"
 
 # DSN env keys tried in order. All already exist in the services that write at the mesh edge
 # (orion-hub: POSTGRES_URI; orion-harness-governor: SUBSTRATE_FELT_STATE_DATABASE_URL; orion-notify:
@@ -396,7 +401,8 @@ def guard_texts_from_rows(page_rows: Iterable[Any], lived_records: Iterable[Any]
 
 def chat_guard(messages: Iterable[str], topics: Iterable[str]) -> MeshEdgeGuard:
     """Juniper's messages by whole sentence or run of words, like a memory, and each topic whole."""
-    guard = MeshEdgeGuard.from_texts((("chat_message", m) for m in messages), min_words=SHINGLE_WORDS)
+    guard = MeshEdgeGuard.from_texts((("chat_paste" if len(m) > PASTE_CHARS else "chat_message", m) for m in messages),
+                                     min_words=SHINGLE_WORDS)
     for topic in topics:
         words = fold_words(normalize(topic))
         if len(words) >= TOPIC_WORDS:
@@ -499,6 +505,32 @@ def with_this_turn(guard: MeshEdgeGuard) -> MeshEdgeGuard:
         return replace(guard, chat=replace(guard.chat, phrases={**guard.chat.phrases, **now.phrases},
                                            shingles={**guard.chat.shingles, **now.shingles}))
     return guard
+
+
+def chat_sources(hits: Iterable[LeakHit]) -> str:
+    """Which kinds of chat text matched, in words."""
+    return " and ".join(words for source, words in CHAT_SOURCES.items() if any(h.source == source for h in hits))
+
+
+def note_public_write(surface: str, held: str = "", *, root: Any = None) -> None:
+    """One line per GitHub write or push Orion made in a turn, passed or held, so a check that starts to hold everything
+    can be counted. Holds no words of the write. ``held`` is why it did not go: "chat", "unchecked" (the check could not
+    run) or "other"; empty for a pass. Never raises."""
+    import json
+    from datetime import datetime, timezone
+
+    try:
+        from orion.fcc.turn_end_review_hook import state_dir, turn_correlation_id
+
+        turn = turn_correlation_id()
+        if not turn:   # not in a turn of Orion's: a test, or a person at a shell
+            return
+        line = {"at": datetime.now(timezone.utc).isoformat(), "turn": turn, "surface": surface,
+                "outcome": "held" if held else "pass", "why": held}
+        with open((root or state_dir()) / WRITES_FILE, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line) + "\n")
+    except Exception:  # noqa: BLE001 -- a count that fails must not hold or free a write
+        logger.warning("public_write_not_noted", exc_info=True)
 
 
 def check_outbound(text: str, *, surface: str, guard: Optional[MeshEdgeGuard] = None) -> None:

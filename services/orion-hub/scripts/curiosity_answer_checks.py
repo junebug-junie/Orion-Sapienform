@@ -25,7 +25,7 @@ ON CONFLICT (check_id) DO NOTHING
 """
 RETIRE_OLDER_SQL = """
 UPDATE self_answer_check SET retired_at = $4
-WHERE question_id = $1 AND run_id <> $2 AND written_at < $3 AND retired_at IS NULL
+WHERE question_id = $1 AND (written_at, run_id) < ($3, $2) AND retired_at IS NULL
 """
 LIVE_CHECKS_SQL = """
 SELECT check_id, run_id, written_at, claim, query, expected_op, expected_a, expected_b, refused
@@ -73,12 +73,12 @@ async def store_answer_checks(pool: Any, reader: Any, *, run_id: str, question_i
         async with pool.acquire() as conn, conn.transaction():
             for c in checks:
                 await conn.execute(INSERT_CHECK_SQL, *check_row(run_id, question_id, written_at, c))
-            await conn.execute(RETIRE_OLDER_SQL, question_id, run_id, written_at, now)
+            retired = await conn.execute(RETIRE_OLDER_SQL, question_id, run_id, written_at, now)
     except Exception as exc:  # noqa: BLE001 -- the answer itself stands
         logger.warning("curiosity_answer_checks_failed run=%s question_id=%s err=%s", run_id, question_id, _err(exc))
         return None
-    logger.info("curiosity_answer_checks run=%s question_id=%s stored=%s refused=%s", run_id, question_id, len(checks),
-                [c.refused for c in checks if c.refused])
+    logger.info("curiosity_answer_checks run=%s question_id=%s stored=%s refused=%s retired=%s", run_id, question_id,
+                len(checks), [c.refused for c in checks if c.refused], str(retired).rsplit(" ", 1)[-1])
     return len(checks)
 
 

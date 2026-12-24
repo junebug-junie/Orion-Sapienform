@@ -69,18 +69,32 @@ It differs from the proposal in four ways:
 
 The voice and showing notes take no checks. The "Who am I now?" prompt is unchanged.
 
-**Keep or retire.** Fourteen days after the deploy, run this. Retire the feature if `stopped_holding` and `wrong_when_written` are both 0, or if `checks` is 0.
+**Keep or retire.** Fourteen days after the deploy, run both queries. Refused checks never count as checks that ran.
+
+Retire the feature if no check ever failed (`stopped_holding` and `wrong_when_written` are both 0), or if `ran` is 0. A check that cannot fail gives 0 in both, so a table full of those reads as retire, not as success.
+
+If some did fail, read the list. `never_failed` says how many checks held every time. For each of those, compare the range with the lowest and highest number seen. A range far wider than the numbers was never a test, so do not count it as one. Nothing decides that by itself.
 
 ```sql
+-- 1. The counts.
 WITH r AS (SELECT r.check_id, r.holds, r.read_at,
                   row_number() OVER (PARTITION BY r.check_id ORDER BY r.read_at) = 1
                     AND r.read_at <= k.written_at + interval '2 hours' AS first_run
            FROM self_answer_check_reading r JOIN self_answer_check k USING (check_id)),
-     c AS (SELECT a.check_id, bool_or(a.first_run AND NOT a.holds) AS wrong_first,
+     c AS (SELECT a.check_id, bool_or(a.first_run AND NOT a.holds) AS wrong_first, bool_and(a.holds) AS never_failed,
                   bool_or(NOT a.holds AND EXISTS (SELECT 1 FROM r b WHERE b.check_id = a.check_id AND b.holds
                                                   AND b.read_at < a.read_at)) AS stopped
            FROM r a WHERE a.holds IS NOT NULL GROUP BY 1)
-SELECT (SELECT count(*) FROM self_answer_check) AS checks, (SELECT count(*) FROM self_answer_check WHERE refused IS NOT NULL) AS refused,
-       count(*) AS with_a_number, count(*) FILTER (WHERE wrong_first) AS wrong_when_written, count(*) FILTER (WHERE stopped) AS stopped_holding
+SELECT (SELECT count(*) FROM self_answer_check) AS written, (SELECT count(*) FROM self_answer_check WHERE refused IS NOT NULL) AS refused,
+       count(*) AS ran, count(*) FILTER (WHERE wrong_first) AS wrong_when_written, count(*) FILTER (WHERE stopped) AS stopped_holding,
+       count(*) FILTER (WHERE never_failed) AS never_failed
 FROM c;
+```
+
+```sql
+-- 2. Every check that ran: the range Orion set beside the numbers seen.
+SELECT k.check_id, k.claim, k.expected_op AS op, k.expected_a AS a, k.expected_b AS b, count(*) AS numbers,
+       min(r.value) AS lowest, max(r.value) AS highest, count(*) FILTER (WHERE NOT r.holds) AS times_failed
+FROM self_answer_check k JOIN self_answer_check_reading r USING (check_id)
+WHERE r.holds IS NOT NULL GROUP BY 1, 2, 3, 4, 5 ORDER BY times_failed DESC, k.check_id;
 ```

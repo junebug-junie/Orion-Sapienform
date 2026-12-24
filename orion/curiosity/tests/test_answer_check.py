@@ -1,6 +1,8 @@
 """Answer checks: parsing, what Orion is asked, and what Orion is shown (evolving-self Patch 7)."""
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import re
 import subprocess
 from datetime import datetime, timedelta, timezone
@@ -24,6 +26,19 @@ def _r(day: int, value=None, holds=None, reason=None) -> Reading:
 
 def _c(*readings, refused=None) -> StoredCheck:
     return StoredCheck("I journal most days", "SELECT 1", "between 4 40", refused, tuple(readings), "ff00", T0)
+
+
+@pytest.fixture(autouse=True)
+def _never_stale(monkeypatch):
+    """Readings here are dated 2026-12: without this every one of them goes stale as real days pass."""
+    from orion.curiosity import answer_check
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return T0 + timedelta(days=3)
+
+    monkeypatch.setattr(answer_check, "datetime", Clock)
 
 
 def _lived_prompt(question_id="lived.work", **kw) -> str:
@@ -61,9 +76,23 @@ def test_empty_slots_are_no_check_and_an_unread_graph_is_not_no_checks():
         checks_cypher("ab12cd34", "x' OR 1=1")
 
 
+def test_an_answer_that_is_not_in_the_graph_is_unknown_not_no_checks():
+    """"No checks" retires the older answer's. A missing node must not."""
+    class Graph:
+        def __init__(self, rows):
+            self.rows = rows
+
+        def query(self, _):
+            return self.rows
+
+    assert read_checks(Graph([]), "ab12cd34", "lived.work") is None
+    assert read_checks(Graph([{"check1_claim": None}]), "ab12cd34", "lived.work") == ()
+
+
 def test_which_questions_take_checks():
     assert takes_checks("lived.work")
-    assert not any(takes_checks(q) for q in ("lived.voice", "showing.chat", "showing.prime", ""))
+    assert not any(takes_checks(q) for q in ("lived.voice", "showing.chat", "showing.prime", "",
+                                             "self.now", "anatomy.made_of"))
 
 
 def test_wrong_when_written_moved_and_unreadable_are_told_apart():
@@ -86,6 +115,14 @@ def test_a_failed_or_late_first_run_never_says_the_answer_was_wrong_when_written
     assert text.startswith("did not hold at its first number, on 2026-12-27") and "wrote" not in text
 
 
+def test_a_number_nothing_has_read_for_days_is_not_shown_as_current():
+    c = _c(_r(0, 12, True), _r(1, 35, True))
+    assert verdict(c, T0 + timedelta(days=3)).startswith("holds: 35 on 2026-12-25")
+    stale = verdict(c, T0 + timedelta(days=20))
+    assert stale.startswith("NOT READ SINCE 2026-12-25, so this may be out of date. Then: holds: 35")
+    assert verdict(_c(_r(0, 12, True), refused="read only"), T0 + timedelta(days=20)) == "never run: read only"
+
+
 def test_checks_left_on_another_answer_say_so():
     """The answer shown can be a newer draft with no evidence. The checks belong to the one before it."""
     assert not any("earlier answer" in line for line in shown_lines([_c()], shown_run_id="ff00"))
@@ -105,6 +142,32 @@ def test_only_lived_prompts_that_take_checks_are_asked_for_them():
     assert "CHECKS ON THIS ANSWER" in _lived_prompt()
     assert "CHECKS ON THIS ANSWER" not in _lived_prompt("lived.voice")
     assert "CHECKS ON THIS ANSWER" not in build_self_inquiry_prompt(run_id="ab12cd34")   # the definition
+
+
+@pytest.mark.parametrize("question_id", ["self.now", "anatomy.made_of"])
+@pytest.mark.parametrize("graph_enabled", [True, False])
+def test_the_real_who_am_i_now_and_body_sittings_are_the_same_with_and_without_this_feature(
+        monkeypatch, question_id, graph_enabled):
+    """Issue #5679: the running trial compares ``self.now`` sittings, so nothing shown to them may move. Built from the
+    real question, with the feature's two prompt parts replaced: a sitting that used either would come out different."""
+    from orion.curiosity import self_inquiry_prompt as prompt
+    from orion.curiosity.self_now import NowLivedAnswer, SelfNowMaterial
+
+    lived_row = NowLivedAnswer(**{f.name: "x" for f in dataclasses.fields(NowLivedAnswer) if f.default is dataclasses.MISSING})
+    material = SelfNowMaterial(since="2026-12-20", previous_text="I am Orion.", previous_day="2026-12-20",
+                               previous_version=3, lived=(lived_row,))
+
+    def build(qid=question_id, family="anatomy"):
+        text = build_self_inquiry_prompt(run_id="ab12cd34", graph_enabled=graph_enabled, self_now_material=material if qid == "self.now" else None, question=SelfQuestion(
+            question_id=qid, text="Who am I now?", family=family, pinned=True, minted_by="juniper",
+            status="open", ask_count=1, last_asked_at=None))
+        return hashlib.sha256(text.encode()).hexdigest()
+
+    before, lived = build(), build("lived.work", "lived")
+    monkeypatch.setattr(prompt, "write_lines", lambda **_: ["CHANGED"])
+    monkeypatch.setattr(prompt, "shown_lines", lambda *_a, **_k: ["CHANGED"])
+    assert build() == before
+    assert (build("lived.work", "lived") != lived) is graph_enabled   # the same swap does change a lived sitting
 
 
 def test_the_command_reaches_redis_with_its_quotes_intact(tmp_path):

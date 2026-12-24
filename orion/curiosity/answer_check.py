@@ -26,7 +26,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Optional
 
 from orion.curiosity.finding_bet import Expected, check_observable, parse_expected
-from orion.curiosity.self_inquiry import LABEL_LIVED_ANSWER, valid_question_id
+from orion.curiosity.self_inquiry import (
+    ANATOMY_QUESTION_ID, LABEL_LIVED_ANSWER, SELF_NOW_QUESTION_ID, valid_question_id,
+)
 from orion.curiosity.self_question_pool import is_voice_question
 from orion.curiosity.self_showing import is_showing_question
 
@@ -36,6 +38,8 @@ FIELDS = ("claim", "query", "holds")
 REREAD_EVERY = timedelta(hours=24)
 # A number read this soon after the answer was written says what was true then. Later, it does not.
 FIRST_RUN_WITHIN = timedelta(hours=2)
+# Read once a day. A last reading older than this means the runner stopped, and the number may be out of date.
+STALE_AFTER = timedelta(days=3)
 CLAIM_CAP = 300
 REASON_CAP = 200
 
@@ -46,8 +50,12 @@ def prop(slot: int, name: str) -> str:
 
 
 def takes_checks(question_id: str) -> bool:
-    """Every lived question except the voice and showing notes: those are short, and code already counts for them."""
-    return bool(valid_question_id(question_id)) and not is_voice_question(question_id) and not is_showing_question(question_id)
+    """Every lived question except the voice and showing notes: those are short, and code already counts for them.
+    "Who am I now?" and the body question write a definition, not a lived answer, so a check has nowhere to land there.
+    They are also not to change while the trial of issue #5679 runs."""
+    qid = valid_question_id(question_id)
+    return (bool(qid) and qid not in (SELF_NOW_QUESTION_ID, ANATOMY_QUESTION_ID)
+            and not is_voice_question(qid) and not is_showing_question(qid))
 
 
 @dataclass(frozen=True)
@@ -100,14 +108,15 @@ def parse_checks(props: Optional[Mapping[str, Any]]) -> tuple[AnswerCheck, ...]:
 
 
 def read_checks(reader: Any, run_id: str, question_id: str) -> Optional[tuple[AnswerCheck, ...]]:
-    """Synchronous (callers use asyncio.to_thread). None when the graph could not be read: unknown, never "no checks"."""
+    """Synchronous (callers use asyncio.to_thread). None when the graph could not be read or the answer is not in it:
+    unknown, never "no checks". () only when the answer is there and carries none."""
     if reader is None:
         return None
     try:
         rows = reader.query(checks_cypher(run_id, question_id))
     except Exception:  # noqa: BLE001 -- unknown
         return None
-    return parse_checks(rows[0] if rows else None)
+    return parse_checks(rows[0]) if rows else None
 
 
 def check_id(run_id: str, question_id: str, slot: int) -> str:
@@ -140,7 +149,8 @@ def write_lines(*, own_graph: str, run_id: str, question_id: str) -> list[str]:
         "  `holds` is what the number must be for the sentence to stay true: one of > x, < x, == x, "
         "between a b. Leave room for ordinary change. For more, use check2_ and check3_. In the query: "
         "single quotes only, no semicolon, no comments, no backslashes. now() is fine and means the day it runs. An empty "
-        "result from the command means the answer was not there yet, and nothing was saved.",
+        "result from the command means the answer was not there yet, and nothing was saved: write the answer, then run "
+        "it again. Checks on your older answer to this question stop once this one is stored, also when this one has none.",
         "",
     ]
 
@@ -177,8 +187,17 @@ def _day(at: datetime) -> str:
     return at.astimezone(timezone.utc).strftime("%Y-%m-%d")
 
 
-def verdict(check: StoredCheck) -> str:
-    """One plain sentence. "When you wrote it" needs the first RUN to have a number, soon after the answer."""
+def verdict(check: StoredCheck, now: Optional[datetime] = None) -> str:
+    """One plain sentence, and first of all whether the last reading is too old to be called current."""
+    text = _verdict(check)
+    last = check.readings[-1] if check.readings and not check.refused else None
+    if last is not None and (now or datetime.now(timezone.utc)) - last.read_at > STALE_AFTER:
+        return f"NOT READ SINCE {_day(last.read_at)}, so this may be out of date. Then: {text}"
+    return text
+
+
+def _verdict(check: StoredCheck) -> str:
+    """"When you wrote it" needs the first RUN to have a number, soon after the answer."""
     if check.refused:
         return f"never run: {check.refused}"
     numbers = [r for r in check.readings if r.holds is not None]

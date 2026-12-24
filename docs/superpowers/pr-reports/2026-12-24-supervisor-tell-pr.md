@@ -34,6 +34,7 @@ This only affects coding tools. Juniper can say "PR 5769 merged, awaiting deploy
 - Typing never lands in a dialog or on a draft, sends only exactly its own text, and checks that it was sent. An unclear result is reported and not repeated.
 - The map records when a session last touched each pull request.
 - Parked side ideas wait in Prime's digest and no longer cost a model turn.
+- Also fixed, because it failed CI here: two windows that resume the same ended session could both start Claude on Ubuntu 26.04.
 
 ## Outcome moved
 
@@ -54,6 +55,7 @@ The dev-universe control plane (user unit `orion-dev-universe-control`), its com
 - `orion/dev_universe/control/cli.py`: `find` and `tell`
 - `orion/dev_universe/snapshot.py`: `pr_touched`, `last_work_at`
 - `orion/dev_universe/evals/run_find_eval.py`: does it name the session that really made the commits (new)
+- `scripts/claude_tmux.bash`: the resume lock is a file that bash creates itself, not `mkdir`
 - `orion/dev_universe/live.py`: the state of a session that waits on a dialog
 - `orion/dev_universe/README.md`, the design spec, `.agents/wiki/juniper.md`: how it works, and what a passed-on line means
 - `orion/dev_universe/tests/`: tests for all of it
@@ -128,6 +130,8 @@ Four review rounds by a subagent (10, 11, 3 and 4 findings). All are fixed. The 
   - Fix: those copies are skipped.
   - Evidence: `test_a_pr_link_that_claude_code_writes_again_is_not_a_touch`.
 
+CI also found an older fault in the terminal wrapper, not made by this change. Its resume lock was `mkdir`, and the `mkdir` in Ubuntu 26.04 (uutils 0.10.0) let two processes both win in 157 of 1,500 tries. GNU `mkdir` on athena: 0 of 1,500, so nothing here was hit. The bash lock: 0 of 1,500 on both. Evidence: `test_overlapping_resume_claim_starts_claude_once`, which now fails with the old lock every time.
+
 Orion's first review (13 points) also changed the code: an accuracy check against GitHub, helper windows, a map refresh before each search, a repeat guard that survives a restart, a 700-character limit, and the full text in the log.
 
 ## Restart required
@@ -137,6 +141,8 @@ After the merge, from the primary checkout on main, with Juniper's yes. It resta
 ```bash
 /mnt/scripts/Orion-Sapienform/orion/dev_universe/systemd/install.sh
 ```
+
+New shells get the wrapper fix after `scripts/install_claude_tmux.sh`. That is not urgent, because athena has GNU `mkdir`.
 
 Then the first Prime seat: `scripts/universe --actor juniper prime start`.
 

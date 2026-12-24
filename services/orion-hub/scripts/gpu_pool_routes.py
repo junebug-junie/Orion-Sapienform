@@ -7,7 +7,7 @@
 - ``GET /api/gpu-pool/history``: historical traffic from ``gpu_pool_events`` (sql-writer), at three
   zoom levels: per role, per class/holder/priority, and individual events, plus a time series.
 - ``POST /api/gpu-pool/control``: operator verbs (lend, unlend, hold, release, replay, cancel,
-  backfill). No token (Juniper's call); only Hub's own page can send it (see CSRF note below).
+  backfill, debug_close). No token (Juniper's call); only Hub's own page can send it (see CSRF note below).
 
 Everything to and from the pool rides the bus; only Hub's own browser API is HTTP.
 """
@@ -268,8 +268,9 @@ def gpu_pool_history(minutes: int = 60, work_class: Optional[str] = None, holder
 
 # --- operator control -----------------------------------------------------------------------
 class ControlBody(BaseModel):
-    verb: str = Field(pattern="^(lend|unlend|hold|release|replay|cancel|backfill|clear_fault|pause_actuation|resume_actuation)$")
+    verb: str = Field(pattern="^(lend|unlend|hold|release|replay|cancel|backfill|clear_fault|pause_actuation|resume_actuation|debug_close)$")
     card: Optional[str] = None
+    role: Optional[str] = Field(None, max_length=64)   # verb=debug_close. Opening a lane, or accepting another model on it, needs the key, which Hub does not have.
     lease_id: Optional[str] = None
     work_class: Optional[str] = None
     backfill: Optional[dict[str, Any]] = None
@@ -288,7 +289,7 @@ async def gpu_pool_control(body: ControlBody, request: Request,
     # typeless "simple" POST that FastAPI would still parse as JSON.
     if x_requested_with != CSRF_HEADER_VALUE or "application/json" not in request.headers.get("content-type", ""):
         raise HTTPException(403, "gpu_pool_control_requires_hub_page")
-    ctl = GpuPoolControlV1(verb=body.verb, card=body.card, lease_id=body.lease_id,
+    ctl = GpuPoolControlV1(verb=body.verb, card=body.card, lease_id=body.lease_id, role=body.role,
                            work_class=body.work_class, backfill=body.backfill, actor="hub-operator")
     reply = await _rpc(GPU_POOL_CONTROL_REQUEST_CHANNEL, GPU_POOL_CONTROL_REPLY_PREFIX, GPU_POOL_CONTROL_KIND,
                        ctl.model_dump(mode="json"))

@@ -1409,6 +1409,15 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   `prediction_surprise` (a scored `prediction_exceedance`, surprisal `-ln P(observed)` Laplace-smoothed
   over its paths, joint-surprise rows of the same window as related refs), `prime_thought` (a closed
   `prime`/`infer` act, its outcome note as label). `action_outcome` now carries its row's `surprise_nats`.
+- **One experience per sitting of choices** (`choice_sitting`, issue #5348): each time Orion chose what to read next, what
+  to test or what to tell Juniper, all the `personality_choice` rows of that one decision become one experience
+  (`choice_sitting` in `orion/temporal_self/sources.py`; lanes `reading`, `curiosity`, `outreach`). Prime's choices stay
+  `personality_choice`. A sitting stored without a row it announced waits 10 minutes, then is stored with what is there.
+  It links the reading seed, curiosity run or act, and the choice ids; reading and outreach carry the row's
+  `correlation_id` (curiosity rows store none). It never carries `situation`, a market rank or the options' stored order.
+  No magnitude, so salience is NULL. No backfill. `now.HELD_FROM_READERS` keeps it out of `organ=prime` (and out of
+  `/temporal-self/catch-up`) while the attention winner test is open, and out of `organ=curiosity` while the "Who am I
+  now?" trial (issue #5679) runs; `tests/test_choice_sitting_hold.py` fails when that attention test closes.
 - **Salience at insert** (`SalienceBook` in the chronicle): the share of the same kind's events in the
   30 days before that were strictly smaller by the kind's declared magnitude
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no
@@ -2104,6 +2113,9 @@ This service is the single writer of `personality_choice`, `personality_disposit
 |---|---|---|
 | `curiosity` | this service's curiosity sync: `curiosity_offer_decisions` JOIN `curiosity_run_outcomes` (read-only), one row per tested prior, alternatives = the shown priors not tested | inserted by the tick |
 | `prime`, `outreach`, `reading`, `chat` | the act that made the pick (orion-mind Prime, Hub outreach, ...) | bus `orion:personality:choice` (`PersonalityChoiceV1`) |
+
+Each sitting of `curiosity`, `reading` or `outreach` choices, and each `prime` choice, also becomes one experience in
+`temporal_self_event` (kinds `choice_sitting` and `personality_choice`; see "Orion's now" above). `chat` choices do not.
 
 **Publishing a choice (producers).** Build `orion.schemas.personality.PersonalityChoiceV1` and
 publish it on `PERSONALITY_CHOICE_CHANNEL` (`orion:personality:choice`) with kind

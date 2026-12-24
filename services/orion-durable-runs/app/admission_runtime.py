@@ -67,6 +67,11 @@ from app.dream_day_graph import (
     DreamDayDeps, build_dream_day_graph, check_persist_wiring, finish_detail as dream_day_finish_detail,
 )
 from orion.schemas.dream_day import DREAM_DAY_STEP_KEY, DREAM_DAY_WORKFLOW
+from app.integration_measure_graph import (
+    IntegrationMeasureDeps, build_integration_measure_graph, finish_detail as integration_measure_finish_detail, run_measure_process,
+)
+from app.integration_measure_store import store_measure
+from orion.schemas.integration_measure import INTEGRATION_MEASURE_WORKFLOW, last_window_end
 from app.understanding_graph import UnderstandingDeps, build_understanding_graph, finish_detail as understanding_finish_detail
 from orion.schemas.understanding import UNDERSTANDING_WORKFLOW
 from app.dream_carry_graph import (
@@ -165,6 +170,8 @@ WORK_NODES = {READING_RESONANCE_WORKFLOW: {"judge"}, DEFAULT_WORKFLOW: {"run_sta
               # The day dream's one turn under the hold; it releases the hold once its answer is
               # checkpointed. gather and persist need none.
               DREAM_DAY_WORKFLOW: {"dream"},
+              # About a CPU-hour in a child process, no hold. A restart in it starts it again.
+              INTEGRATION_MEASURE_WORKFLOW: {"measure"},
               # Understanding's one model call; it lets the hold go before it stores anything.
               UNDERSTANDING_WORKFLOW: {"synthesize"}}
 # Workflows whose one step is a harness turn on app/harness_step.py: workflow -> its step key.
@@ -207,6 +214,9 @@ MAX_CONCURRENT_SYSTEM_DRIVERS = 3
 # ahead of system (right after urgent), so ordinary chat never waits behind curiosity or round-ups
 # before asking the GPU pool.
 MAX_CONCURRENT_INTERACTIVE_DRIVERS = 4
+# The weekly integration measure waits an hour or more on its own process and asks the pool for nothing. It has one place of
+# its own, so it never takes one of the four background places, and two measures never run at once.
+MAX_CONCURRENT_MEASURE_DRIVERS = 1
 # Which pool refusals fail the run is decided in one place: ``pool_hold.refusal_is_terminal``.
 # Any other unavailable (dead-lettered after expiries during a durable-runs outage, an abort) is
 # the hold's own history, not the run's: end it and ask again under a new request id. A refusal
@@ -365,6 +375,9 @@ class AdmissionRuntime:
             # and the SQL mirror. Admission is stored because POST /runs requires it.
             PR_REVIEW_BRIEF_WORKFLOW: build_pr_review_brief_graph(
                 admission_deps, runner._checkpointer, deps=pr_review_brief_deps(settings, self.pool)),
+            # The weekly integration measure: CPU only, in its own low-priority process. No pool hold.
+            INTEGRATION_MEASURE_WORKFLOW: build_integration_measure_graph(
+                admission_deps, runner._checkpointer, deps=self._integration_measure_deps(settings)),
             # Daily reminiscence Patch 2: six steps on the same seam, each checked against Orion's ledger.
             REMINISCENCE_WORKFLOW: build_reminiscence_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer,
@@ -413,6 +426,7 @@ class AdmissionRuntime:
         self._urgent_drivers: set[str] = set()   # the runs in ``active`` driven as urgent
         self._interactive_drivers: set[str] = set()  # the runs in ``active`` driven as interactive priority
         self._system_drivers: set[str] = set()   # the runs in ``active`` driven as system priority
+        self._measure_drivers: set[str] = set()   # the integration measure in ``active``
         self._wake = asyncio.Event()
         # Checkpoints whose uncommitted step this replica already resumed once (issue #4816).
         self._step_recovery_tried: dict[str, set[str]] = {}
@@ -544,9 +558,19 @@ class AdmissionRuntime:
             return reminiscence_finish_detail(state)
         if workflow == DREAM_DAY_WORKFLOW:
             return dream_day_finish_detail(state)
+        if workflow == INTEGRATION_MEASURE_WORKFLOW:
+            return integration_measure_finish_detail(state)
         if workflow == UNDERSTANDING_WORKFLOW:
             return understanding_finish_detail(state)
         return finish_detail(state)
+
+    def _integration_measure_deps(self, settings) -> IntegrationMeasureDeps:
+        """The pool and its DSN are read when a run needs them: tests build this runtime with stand-in pools."""
+        limit = float(getattr(settings, "integration_measure_time_limit_sec", 43200.0))
+        return IntegrationMeasureDeps(
+            run_child=lambda window_end: run_measure_process(
+                window_end, dsn=self.pool.conninfo, time_limit_sec=limit, workers=int(getattr(settings, "integration_measure_workers", 2))),
+            store=lambda row: store_measure(self.pool, row), time_limit_sec=limit)
 
     def _understanding_deps(self, runner) -> UnderstandingDeps:
         """Late-bound: the bus and the pool are read per call. ``understanding_wake`` is the grader loop's, set in main."""
@@ -763,6 +787,12 @@ class AdmissionRuntime:
             # Only reachable with DREAM_DAY_ENABLED=false (with it on, the same finding stops the boot).
             raise ValueError("dream.day is refused: its persist wiring is broken (boot log: "
                              "dream_day_persist_wiring_broken)")
+        if request.workflow == INTEGRATION_MEASURE_WORKFLOW:
+            if not getattr(self.settings, "integration_measure_enabled", False):
+                raise ValueError("integration.measure is switched off (INTEGRATION_MEASURE_ENABLED=false)")
+            if request.brief.window_end > last_window_end(self.now()):
+                # Its id would be spent on a window that is not over, or whose last rows are still arriving.
+                raise ValueError(f"integration.measure is refused: the window that ends {request.brief.window_end} is not settled yet")
         payload = request.model_dump(mode="json")
         row = await self.store.submit(payload)
         self._wake.set()
@@ -2080,16 +2110,19 @@ class AdmissionRuntime:
             urgent = set()   # rollback switch: the pool treats urgent as background, and so do we
         interactive = {row["run_id"] for row in rows if _priority(row) == "interactive"} - urgent
         system = {row["run_id"] for row in rows if _priority(row) == "system"} - urgent - interactive
+        measure = {row["run_id"] for row in rows if (row.get("request") or {}).get("workflow") == INTEGRATION_MEASURE_WORKFLOW}
         # Urgent first, then interactive (Juniper's chat turns), then system (stable otherwise):
         # urgent, interactive and system runs are each exempt from MAX_CONCURRENT_DRIVERS so
         # ordinary chat never waits behind background curiosity or system round-ups before asking
-        # the GPU pool.
+        # the GPU pool. The integration measure has its own single place, and comes before background so a full
+        # background never hides it from this loop.
         for row in sorted(
             rows,
             key=lambda r: (
                 r["run_id"] not in urgent,
                 r["run_id"] not in interactive,
                 r["run_id"] not in system,
+                r["run_id"] not in measure,
             ),
         ):
             run_id = row["run_id"]
@@ -2101,7 +2134,10 @@ class AdmissionRuntime:
                 # The pausing replica released the hold (control()); re-driving a paused run every
                 # tick would only repeat pool RPCs. Resume clears control and it is driven again.
                 continue
-            if run_id in urgent:
+            if run_id in measure:
+                if len(self._measure_drivers & self.active.keys()) >= MAX_CONCURRENT_MEASURE_DRIVERS:
+                    continue
+            elif run_id in urgent:
                 if len(self._urgent_drivers & self.active.keys()) >= urgent_cap:
                     continue
             elif run_id in interactive:
@@ -2112,11 +2148,14 @@ class AdmissionRuntime:
                     continue
             elif len(
                 self.active.keys() - self._urgent_drivers - self._interactive_drivers - self._system_drivers
+                - self._measure_drivers
             ) >= MAX_CONCURRENT_DRIVERS:
                 break
             task = asyncio.create_task(self._drive(row), name=f"admitted-{run_id}")
             self.active[run_id] = task
-            if run_id in urgent:
+            if run_id in measure:
+                self._measure_drivers.add(run_id)
+            elif run_id in urgent:
                 self._urgent_drivers.add(run_id)
             elif run_id in interactive:
                 self._interactive_drivers.add(run_id)
@@ -2127,6 +2166,7 @@ class AdmissionRuntime:
                 self._urgent_drivers.discard(key)
                 self._interactive_drivers.discard(key)
                 self._system_drivers.discard(key)
+                self._measure_drivers.discard(key)
                 if not t.cancelled() and t.exception():
                     logger.error("durable_driver_failed run=%s error=%s", key, t.exception())
             task.add_done_callback(finished)

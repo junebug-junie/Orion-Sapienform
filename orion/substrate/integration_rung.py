@@ -28,7 +28,9 @@ import json
 import math
 from collections import Counter, OrderedDict
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timedelta
 from typing import Iterable, Mapping, Sequence
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
@@ -51,6 +53,7 @@ DEPARTURES = (
 WINDOW_START = "2026-11-25T00:00:00+00:00"
 WINDOW_END = "2026-12-22T00:00:00+00:00"
 WINDOW_HOURS = 648
+DENVER = ZoneInfo("America/Denver")
 LEAD_IN_HOURS = 24  # causes are read this far before the window, for the 12-hour look back
 
 GRAINS = (1.0, 0.5, 3.0)  # hours; the first is the main one
@@ -145,7 +148,9 @@ def census(kind_counts: Mapping[str, int]) -> dict[str, dict]:
 
 
 def names_a_measure(row: Row) -> bool:
-    return row.kind == MEASURE_KIND or any(n.split(":", 1)[0] == MEASURE_KIND for n in row.names)
+    """Any form a citation takes: the event id, ``experience:`` before it, the run id, or ``durable_run:`` before that."""
+    return row.kind == MEASURE_KIND or any(
+        piece == MEASURE_KIND or piece.startswith("integration-measure-") for n in row.names for piece in n.split(":"))
 
 
 def assign(rows: Iterable[Row], *, outreach: bool = False) -> tuple[list[Row], dict[str, int]]:
@@ -225,6 +230,7 @@ class Grid:
     hours: float  # length of one step
     n: int
     start_hour: int = 0  # hour of day (UTC) at step 0
+    start: str = WINDOW_START  # when step 0 is; only weekends read it
 
     @property
     def per_day(self) -> int:
@@ -235,8 +241,8 @@ class Grid:
         return np.arange(self.n) * self.hours
 
 
-def window_grid(hours: float, total_hours: float = WINDOW_HOURS) -> Grid:
-    return Grid(hours=hours, n=int(round(total_hours / hours)))
+def window_grid(hours: float, total_hours: float = WINDOW_HOURS, start: str = WINDOW_START) -> Grid:
+    return Grid(hours=hours, n=int(round(total_hours / hours)), start=start)
 
 
 def between(times: np.ndarray, lo: np.ndarray, hi: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray:
@@ -294,14 +300,13 @@ def queue_causes(waits: np.ndarray, waited_ms: np.ndarray, grid: Grid) -> np.nda
 
 
 def slow_causes(grid: Grid) -> np.ndarray:
-    """Weekend in Denver (UTC-7 all window), and a smooth drift over the window. No part's rows are used.
+    """Weekend in Denver, and a smooth drift over the window. No part's rows are used.
 
     The null moves each part by one to six days, so a weekly rhythm or a lasting change that all parts share
     never survives it, and would read as a link.
     """
-    local = (grid.starts - 7) / 24
-    day = np.floor(local).astype(int)  # day 0 is Wednesday 2026-11-25
-    weekend = np.isin((day + 2) % 7, (5, 6)).astype(float)
+    zero = datetime.fromisoformat(grid.start)
+    weekend = np.array([(zero + timedelta(hours=float(s))).astimezone(DENVER).weekday() >= 5 for s in grid.starts], dtype=float)
     t = np.linspace(-1, 1, grid.n)
     return np.stack([weekend, t, t ** 2, t ** 3], axis=1)
 

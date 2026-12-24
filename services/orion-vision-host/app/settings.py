@@ -191,6 +191,9 @@ class Settings(BaseSettings):
     VISION_CROP_THUMB_RETENTION_DAYS: float = 0.0
     # At most one thumbnail per stream AND label per this many seconds.
     VISION_CROP_THUMB_MIN_INTERVAL_SEC: float = 10.0
+    # orion-sql-writer asks here for saved pictures to be deleted (app/picture_files.py, issue #5753).
+    # Off by default: only the instance whose compose sets it owns the folder (never the qwen lane).
+    VISION_PICTURE_FILES_DELETE_ENABLED: bool = False
     # Frames where a face check found a face (app/face_frames.py, 2026-10-10): the frame buffer
     # rolls over in ~65 s, so frames behind matches and misses were lost. Empty dir disables.
     VISION_FACE_FRAMES_DIR: str = "/mnt/telemetry/orion-vision-host/face_frames"

@@ -5,6 +5,9 @@ on:
     paths:
       - "services/orion-prediction/**"
       - "orion/curiosity/value.py"
+      - "orion/curiosity/finding_bet.py"
+      - "orion/curiosity/returned_bets.py"
+      - "services/orion-sql-db/manual_migration_curiosity_finding_bet_*.sql"
       - "orion/harness/evals/promise_ledger_replay_eval.py"
       - "orion/schemas/prediction.py"
       - "orion/schemas/scout.py"
@@ -45,6 +48,9 @@ on:
     paths:
       - "services/orion-prediction/**"
       - "orion/curiosity/value.py"
+      - "orion/curiosity/finding_bet.py"
+      - "orion/curiosity/returned_bets.py"
+      - "services/orion-sql-db/manual_migration_curiosity_finding_bet_*.sql"
       - "orion/harness/evals/promise_ledger_replay_eval.py"
       - "orion/schemas/prediction.py"
       - "orion/schemas/scout.py"

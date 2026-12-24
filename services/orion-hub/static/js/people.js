@@ -50,7 +50,7 @@
     return String(f.label || f.category || "") + ": " + String(f.value || "");
   }
 
-  function renderPerson(doc, p, onActionRaw, people) {
+  function renderPerson(doc, p, onActionRaw, people, savedFetch) {
     const noun = isAnimal(p) ? "animal" : "person";
     const active = p.status === "active";
     const buttons = [];
@@ -167,6 +167,10 @@
       sameRow.appendChild(sameSelect);
       sameRow.appendChild(join);
     }
+    // What the cameras saved of them, with delete (static/js/saved-pictures.js). An animal's card has no
+    // camera links of its own.
+    const saved = !isAnimal(p) && global.OrionSavedPictures && savedFetch
+      ? global.OrionSavedPictures.toggle(doc, savedFetch, { scope: "person", id: p.person_id, what: String(p.name || "them") }) : null;
     // "Not a person" is for a name that is nobody; an animal's card has no such button.
     if (isAnimal(p) && active) {
       if (row.firstChild) card.appendChild(row);
@@ -184,6 +188,7 @@
     row.appendChild(toggle);
     card.appendChild(row);
     if (sameRow) card.appendChild(sameRow);
+    if (saved) card.appendChild(saved);
     return card;
   }
 
@@ -203,8 +208,9 @@
     let typing = false;
     listEl.addEventListener("focusin", function () { typing = true; });
     listEl.addEventListener("focusout", function () { typing = false; });
-    // Text typed but not saved yet: a poll must not wipe it.
+    // Text typed but not saved yet, or an open list of saved pictures: a poll must not wipe it.
     function hasUnsaved() {
+      if (listEl.querySelector("[data-saved-open]")) return true;
       const inputs = listEl.querySelectorAll('[data-person-field="value"]');
       for (let i = 0; i < inputs.length; i++) if (String(inputs[i].value || "").trim()) return true;
       return false;
@@ -218,7 +224,7 @@
         status.textContent = statusLine(body.people);
         while (listEl.firstChild) listEl.removeChild(listEl.firstChild);
         (body.people || []).forEach(function (p) {
-          listEl.appendChild(renderPerson(doc, p, onAction, body.people));
+          listEl.appendChild(renderPerson(doc, p, onAction, body.people, fetchFn));
         });
       } catch (_e) {
         status.textContent = "Could not load the people Orion knows.";

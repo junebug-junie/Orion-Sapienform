@@ -18,6 +18,16 @@ on:
       - "services/orion-sql-db/manual_migration_curiosity_self_question_door_v1.sql"
       - "scripts/self_question_door_backfill.py"
       - "tests/test_self_question_door_*.py"
+      # A lost bet comes back to its belief: real SQL for placing, showing and marking.
+      - "orion/curiosity/finding_bet.py"
+      - "orion/curiosity/returned_bets.py"
+      - "orion/curiosity/worldview.py"
+      - "orion/curiosity/tests/test_returned_bets.py"
+      - "orion/curiosity/tests/test_finding_bet*.py"
+      - "services/orion-hub/scripts/curiosity_finding_bets.py"
+      - "services/orion-hub/tests/test_curiosity_finding_bets.py"
+      - "services/orion-hub/tests/test_curiosity_lost_bets_pg.py"
+      - "services/orion-sql-db/manual_migration_curiosity_finding_bet_*.sql"
       - "orion/curiosity/self_now_gather.py"
       - "orion/curiosity/self_now_sitting.py"
       - "orion/curiosity/tests/test_self_now_gather.py"
@@ -77,7 +87,10 @@ jobs:
             orion/curiosity/tests/test_register.py tests/test_self_question_door_backfill.py \
             tests/test_self_question_door_report.py tests/test_check_self_now_gate.py \
             tests/test_post_self_now_gate_changes.py \
-            orion/curiosity/tests/test_self_now_gather.py
+            orion/curiosity/tests/test_self_now_gather.py \
+            orion/curiosity/tests/test_returned_bets.py orion/curiosity/tests/test_finding_bet.py \
+            orion/curiosity/tests/test_finding_bet_deny_set.py \
+            tests/test_orion_readonly_curiosity_finding_bet_grant_sql.py
           cd services/orion-hub
           python -m pytest -q -p no:cacheprovider \
             tests/test_self_question_door.py \
@@ -87,6 +100,8 @@ jobs:
             tests/test_self_monitor_questions.py \
             tests/test_curiosity_self_question_persistence.py \
             tests/test_curiosity_finding_register.py \
+            tests/test_curiosity_finding_bets.py \
+            tests/test_curiosity_lost_bets_pg.py \
             tests/test_curiosity_introspect_listener.py
       - name: Door replay eval (fixture)
         env:

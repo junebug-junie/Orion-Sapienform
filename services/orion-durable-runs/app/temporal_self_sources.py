@@ -44,6 +44,7 @@ from orion.schemas.temporal_self import TemporalSelfEventV1
 from orion.temporal_self.arcs import event_available_at
 from orion.temporal_self.broadcast import BroadcastTickView, tick_from_log_row
 from orion.temporal_self.day import as_utc
+from orion.curiosity.returned_bets import RETURNED_BETS_ESTIMATOR
 from orion.temporal_self.sources import ADAPTERS, EXPERIMENT_RESULT_ESTIMATORS, ROOM_STREAMS, STREET_STORY_KINDS
 
 logger = logging.getLogger(__name__)
@@ -492,7 +493,8 @@ WHERE e.scored_at IS NOT NULL AND e.scored_at >= %(lo)s AND e.scored_at < %(hi)s
     SourceQuery("experiment_result", f"""
 SELECT estimate_id, action, series_id, effect, ci_lo, ci_hi, p_value, details, created_at
 FROM prediction_effect_estimate
-WHERE claim_kind = 'experimental_effect' AND details->>'estimator' IN ({", ".join(f"'{e}'" for e in EXPERIMENT_RESULT_ESTIMATORS)})
+WHERE ((claim_kind = 'experimental_effect' AND details->>'estimator' IN ({", ".join(f"'{e}'" for e in EXPERIMENT_RESULT_ESTIMATORS)}))
+       OR (claim_kind = 'observational_effect' AND details->>'estimator' = '{RETURNED_BETS_ESTIMATOR}'))
   AND created_at >= %(lo)s AND created_at < %(hi)s
 """, optional_table="prediction_effect_estimate"),
     # One night's day dream (day-dream spec Patch 2): one dream_day row a Denver day, available at created_at.

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Union, Literal
+from typing import Annotated, Any, Dict, List, Optional, Union, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -611,6 +611,74 @@ class VisionCropObservationV1(BaseModel):
     frame_width: Optional[int] = None
     frame_height: Optional[int] = None
     crops: List[VisionCropV1] = Field(default_factory=list)
+
+
+# Deleting saved pictures (issue #5753). Hub asks orion-sql-writer (it owns the rows); orion-sql-writer
+# asks orion-vision-host (it owns the files) and deletes the rows only after the files are confirmed gone.
+SAVED_PICTURES_DELETE_CHANNEL = "orion:vision:saved_pictures:delete"
+SAVED_PICTURES_DELETE_REPLY_PREFIX = "orion:vision:saved_pictures:delete:reply:"
+SAVED_PICTURES_DELETE_KIND = "vision.saved_pictures.delete.v1"
+SAVED_PICTURES_DELETE_RESULT_KIND = "vision.saved_pictures.delete.result.v1"
+PICTURE_FILES_DELETE_CHANNEL = "orion:vision:picture_files:delete"
+PICTURE_FILES_DELETE_REPLY_PREFIX = "orion:vision:picture_files:delete:reply:"
+PICTURE_FILES_DELETE_KIND = "vision.picture_files.delete.v1"
+PICTURE_FILES_DELETE_RESULT_KIND = "vision.picture_files.delete.result.v1"
+PICTURE_FILES_MAX_PER_REQUEST = 500
+
+
+class VisionSavedPicturesDeleteV1(BaseModel):
+    """Delete one crop, or everything saved of one individual or one person. Cannot be undone."""
+
+    model_config = ConfigDict(extra="forbid")
+    scope: Literal["crop", "individual", "person"]
+    target_id: str = Field(min_length=1, max_length=300)
+
+
+class VisionSavedPicturesDeleteResultV1(BaseModel):
+    """``ok`` is true only when the files AND the rows are confirmed gone. On a failure the rows are
+    kept (some files may already be gone), so the same request can be sent again."""
+
+    model_config = ConfigDict(extra="forbid")
+    ok: bool
+    error: Optional[str] = None      # not_found | busy | picture_files_not_deleted:... | rows_not_deleted:...
+    crops_deleted: int = Field(default=0, ge=0)
+    pictures_deleted: int = Field(default=0, ge=0)
+    # Still used by another saved crop (files are named by their content), so left in place.
+    pictures_kept_shared: int = Field(default=0, ge=0)
+    face_vectors_deleted: int = Field(default=0, ge=0)
+    story_pictures_deleted: int = Field(default=0, ge=0)
+    face_frames_deleted: int = Field(default=0, ge=0)
+    individuals_deleted: int = Field(default=0, ge=0)
+    individuals_emptied: int = Field(default=0, ge=0)   # a named one keeps its name and dates, no vectors
+    warnings: List[str] = Field(default_factory=list)
+
+
+class VisionFaceFrameSpanV1(BaseModel):
+    """A stretch of time on one camera whose saved face-check frames must go."""
+
+    model_config = ConfigDict(extra="forbid")
+    stream_id: str = Field(min_length=1, max_length=200)
+    start: datetime
+    end: datetime
+
+
+class VisionPictureFilesDeleteV1(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    refs: List[Annotated[str, Field(pattern=r"^thumb:[0-9a-f]{64}$")]] = Field(
+        default_factory=list, max_length=PICTURE_FILES_MAX_PER_REQUEST)
+    face_frames: List[VisionFaceFrameSpanV1] = Field(default_factory=list, max_length=PICTURE_FILES_MAX_PER_REQUEST)
+
+
+class VisionPictureFilesDeleteResultV1(BaseModel):
+    """``ok`` is true only when every asked-for file was checked and is not on disk."""
+
+    model_config = ConfigDict(extra="forbid")
+    ok: bool
+    error: Optional[str] = None
+    deleted: int = Field(default=0, ge=0)
+    already_gone: int = Field(default=0, ge=0)
+    face_frames_deleted: int = Field(default=0, ge=0)
+    failed: List[str] = Field(default_factory=list)
 
 
 class PerceptExpectationV1(BaseModel):

@@ -11,7 +11,7 @@ Durable chat turns: a reply survives a restart of any service it needs. Parent d
 ## What came before
 
 - PR #5657 built the path that can retry a chat turn. Nothing used it; this sends her messages down it.
-- PR #5839 makes a retried message keep the time she sent it. This branch contains it, so merge PR #5839 first.
+- PR #5839 makes a retried message keep the time she sent it. It is merged.
 - PR #5806 did the same for live chat, and this keeps that.
 
 ## Related tickets
@@ -51,7 +51,7 @@ Durable chat turns: a reply survives a restart of any service it needs. Parent d
 
 ## Tests
 
-Run on 2026-12-24 after merging main, on a throwaway Postgres 16.
+The full suites ran on 2026-12-24 before the last two merges of main. After the first of them the chat path (with Postgres), Hub delivery, page and database role tests passed again; after the second, which touched none of the chat files, the Hub delivery and database role tests did. CI runs everything on the final commit.
 
 - orion-durable-runs, full suite with Postgres: 1969 passed, 3 skipped.
 - orion-hub, full suite without Postgres: 6876 passed, 3 failed. One was a test-count pin of this branch, fixed since. The other two are this machine: a missing PDF package, and a gate that must run from the repo root. CI must show both green.

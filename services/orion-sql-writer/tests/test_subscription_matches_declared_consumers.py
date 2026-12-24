@@ -58,6 +58,21 @@ KNOWN_UNSUBSCRIBED = {
 }
 
 
+#: Not on the writer's own list because app/vision_saved_delete_loop.py has its own connection for them
+#: (it must answer, and wait for an answer; the writer's consumer only stores). channel -> how it reads it.
+OWN_LISTENER = {
+    "orion:vision:saved_pictures:delete": "run_subscription(bus, SAVED_PICTURES_DELETE_CHANNEL,",
+    "orion:vision:picture_files:delete:reply:*": "reply_channel=reply,",
+}
+
+
+def test_channels_with_their_own_listener_are_really_read_there() -> None:
+    service = REPO_ROOT / "services" / SERVICE / "app"
+    loop = (service / "vision_saved_delete_loop.py").read_text()
+    assert all(how in loop for how in OWN_LISTENER.values())
+    assert "asyncio.create_task(vision_saved_delete_loop(settings))" in (service / "main.py").read_text()
+
+
 def test_no_new_declared_consumer_channel_goes_unsubscribed() -> None:
     # Streams read through a consumer group count as subscribed (#3920: orion:stream:gpu_pool:event).
     subscribed = set(settings.effective_subscribe_channels) | set(settings.effective_stream_channels)
@@ -65,7 +80,7 @@ def test_no_new_declared_consumer_channel_goes_unsubscribed() -> None:
 
     assert declared, "channels.yaml names orion-sql-writer as a consumer nowhere -- check the parser"
     missing = {c for c in declared if c not in subscribed}
-    new = sorted(missing - KNOWN_UNSUBSCRIBED)
+    new = sorted(missing - KNOWN_UNSUBSCRIBED - set(OWN_LISTENER))
     assert not new, (
         "channels.yaml declares orion-sql-writer as a consumer of these, but the "
         f"writer does not subscribe, so they will never arrive: {new}"

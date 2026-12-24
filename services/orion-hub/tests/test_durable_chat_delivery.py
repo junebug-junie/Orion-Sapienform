@@ -438,6 +438,24 @@ def test_stop_as_the_turn_starts_makes_no_run_and_no_live_turn(durable, monkeypa
     durable(scenario)
 
 
+def test_a_message_that_waits_for_a_gpu_holds_the_next_one_until_stop(durable):
+    """The lane keeps her order, so a parked message holds the next one: at most until its deadline, or until she presses Stop."""
+    async def scenario(page, world):
+        chat_id = await _sent(page, world)
+        await world.attempt(1, {"type": "turn_error", "error": "503 GPU pool could not place route 'chat': pool_unreachable"})
+        await _until(lambda: _typed(page, "turn_retry"))
+        assert _typed(page, "turn_retry")[0]["waits_for_gpu"] is True
+        page.send(_hers("and the porch?"))
+        await _quiet()
+        assert [brief.chat_correlation_id for brief in world.briefs] == [chat_id]
+        await _stop(page)
+        await _until(lambda: len(world.briefs) == 2)
+        assert world.briefs[1].message == "and the porch?"
+        world.run = {"status": "failed", "error": "over"}    # ends it, so the test can finish
+        await _over(page, "and the porch?")
+    durable(scenario)
+
+
 def test_stop_during_an_attempt_ends_the_attempt_and_the_run(durable):
     async def scenario(page, world):
         chat_id = await _sent(page, world)

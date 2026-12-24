@@ -73,18 +73,21 @@ NOT DEPLOYED. Needs Juniper's yes.
 3. orion-hub last. Until orion-cortex-orch and orion-durable-runs are new, a refused submit falls back to live chat.
 4. orion-vector-host and orion-spark-concept-induction, in any order: they only learn to skip a repeated reply.
 
+**Proposed: code first, switch second.** Set `HUB_CHAT_DURABLE_ENABLED=false` in the live `services/orion-hub/.env` before the pull, so the new code comes up with chat still on live chat. Then apply Orion's read grant (`scripts/sql/2026-12-23_grant_orion_readonly_chat_turn_path_shown.sql`) and check it. Then set it to true and recreate Hub, at a moment Juniper picks. That costs one more Hub restart. Without it, the pull itself is the switch.
+
 Then, live, in this order. A coding session runs it.
 
 1. Juniper's next ordinary message is the first one. The session follows it from the `chat_turn_path` row to the saved reply. If it does not end in one saved reply, roll back.
 2. Then restart the governor in mid-turn, and Hub in mid-turn. Each needs her yes.
-3. Over 20 turns: the wait the durable path adds, from the send time to `chat_turn_path.first_turn_at`. Over 2 seconds at the median means roll back. The time to the first step is read too, but alone it can not show 2 seconds: on live chat, before the switch, it was 34 to 127 seconds, median 66 (14 messages, 2026-12-23 18:28Z to 2026-12-24 05:27Z).
+3. Over 20 turns: the wait the durable path adds, from `chat_turn_path.claimed_at` (her message leaves its lane) to `chat_turn_path.first_turn_at` (Hub starts the turn). Live chat has no such step, so 2 seconds is an absolute limit. Over 2 seconds at the median means roll back. The time to the first step is read too, but alone it can not show 2 seconds: on live chat, before the switch, it was 34 to 127 seconds, median 66 (14 messages, 2026-12-23 18:28Z to 2026-12-24 05:27Z).
 
-**Roll back:** set `HUB_CHAT_DURABLE_ENABLED=false` in `services/orion-hub/.env` on the primary checkout, then recreate Hub: `scripts/safe_docker_build.sh orion-hub up -d --no-deps hub-app`. That is a Hub restart, so it needs her yes (`ORION_DEPLOY_ASK`) and cuts a turn that is running.
+**Roll back:** set `HUB_CHAT_DURABLE_ENABLED=false` in `services/orion-hub/.env` on the primary checkout, then recreate Hub: `scripts/safe_docker_build.sh orion-hub up -d --no-deps hub-app`. The value stays: git ignores that file, and the default in compose counts only when the key is missing. That is a Hub restart, so it needs her yes (`ORION_DEPLOY_ASK`) and cuts a turn that is running.
 
 ## Risks
 
 - UNVERIFIED live. Nothing here has answered a real message yet.
 - `HUB_CHAT_DURABLE_ENABLED=false` while a message is running: Hub refuses its next attempt (`chat_durable_disabled`), the run ends there and is not moved to live chat. An open page says to send it again; without one, the notice comes after about 10 minutes. If an earlier attempt left an unfinished reply, she gets that instead.
+- Messages in one lane keep their order, so one that waits for a GPU holds the next one until its deadline (1 hour plus one attempt), or until she presses Stop. The page says that it waits. Live chat fails at once instead.
 - `sent` to the page means the socket took the reply. There is no receipt from the page that it was drawn.
 - `orion/grammar/reply_base_rate.py` reads the time a reply was saved, not the time she wrote. A retried message makes that later. Told to Orion on PR #5839.
 - A lost reply is sent to the table 6 times in 31 minutes, then once an hour for a day. Each send also reaches the other listeners on the chat channel. orion-vector-host (the tissue stimulus) skips a text it already took for that message, until it restarts. Concept induction skips it while the first copy is in its 6-hour window, so in a day of failed saves it can take it a few times.

@@ -213,6 +213,7 @@ services:
     - public.substrate_execution_trajectory_projection
     - public.substrate_field_state
     - public.substrate_transport_bus_projection
+    - public.temporal_self_event
     - public.vision_events
     - public.vision_individual
     - public.vision_individual_sighting

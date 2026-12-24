@@ -3267,7 +3267,7 @@ document.addEventListener("DOMContentLoaded", () => {
     // able to throw and abort WebSocket frame handling.
     const format = window.OrionTurnTimer && window.OrionTurnTimer.formatTurnElapsed;
     if (typeof format !== 'function' || !turn.chip) return;
-    const wait = turn.stopWanted ? ' · reconnecting to stop' : ' · reconnecting';
+    const wait = turn.stopHeld ? ' · reconnecting to stop' : ' · reconnecting';
     turn.chip.textContent = `${format(turnTracker.elapsedMs(turn))}${turn.reconnecting ? wait : ''}`;
   }
 
@@ -3346,6 +3346,10 @@ document.addEventListener("DOMContentLoaded", () => {
   // No frame about these turns can arrive any more.
   function loseTurns(turns) {
     turns.forEach((turn) => {
+      if (turn.stopped) {    // Hub took her Stop: its closing frame went to the socket that is gone
+        finishTurn(turn, { note: 'stopped', repaint: false });
+        return;
+      }
       // A voice message with no transcript yet has no line to write the note on.
       if (!turn.node) {
         appendMessage('System', 'The connection dropped before your voice message was written out. If Orion had already started on it, the turn finishes and is saved, but the reply will not show up here. If it was still waiting, it was not answered: send it again.', 'text-yellow-400');
@@ -3360,7 +3364,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // The socket is gone. A turn Hub knows by its message id waits for the next socket: Hub says there which ones go on.
   function holdSocketTurns() {
-    const { done, lost } = turnTracker.disconnect();
+    const { done, lost } = turnTracker.disconnect(activeConnectionId);
     done.forEach((turn) => finishTurn(turn, { note: turn.problem || '', repaint: false }));
     loseTurns(lost);
     turnTracker.reconnecting().forEach(paintTurnClock);
@@ -3371,7 +3375,7 @@ document.addEventListener("DOMContentLoaded", () => {
   function resumeTurns(items) {
     const { added, lost, stop } = turnTracker.resume(items);
     loseTurns(lost);
-    stop.forEach((turn) => stopTurns(turn));
+    stop.forEach((turn) => stopTurns(turn, { askTwice: true }));
     added.forEach((item) => {
       const node = appendMessage('You', String(item.message || ''), 'text-white', { attachments: item.attachments || [] });
       const turn = startTurn('ws', node, Date.parse(item.sent_at));
@@ -10177,41 +10181,56 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const STOP_LATER = 'Stopping when the connection is back.';
 
-  // One turn, or every turn on this page when none is given.
-  async function stopTurns(turn = null) {
-    const connectionId = String(activeConnectionId || '').trim();
-    const { wanted, later, now } = turnTracker.stop(turn, Boolean(connectionId));
-    later.forEach(paintTurnClock);
-    if (!now) {
-      updateStatus(later.length ? STOP_LATER : 'Nothing to stop.');
-      return;
-    }
-    const button = turn ? turn.stopButton : stopButton;
-    const stillRunning = () => {
-      const running = turnTracker.running('ws');
-      return turn ? running.includes(turn) : running.length > 0;
-    };
-    if (button) button.disabled = true;
+  // True when Hub stopped something. A request that failed stopped nothing that this page knows of.
+  async function askHubToStop({ connectionId, turn }) {
     try {
       const res = await fetch('/api/chat/turn/cancel', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ connection_id: connectionId, ...(turn ? { client_turn_id: turn.id, ...(turn.correlationId ? { correlation_id: turn.correlationId } : {}) } : {}) }),
       });
-      const data = await res.json().catch(() => ({}));
-      if (data && data.cancelled) wanted.forEach((item) => { item.stopWanted = item.reconnecting; });
-      // The turn's own closing frame can beat this answer. "Stopping..." would
-      // then stay on the status line with nothing left to clear it.
-      if (data && data.cancelled) updateStatus(stillRunning() ? 'Stopping...' : 'Stopped.');
-      else updateStatus(stillRunning() ? 'This turn cannot be stopped.' : 'Nothing to stop.');
+      const data = await res.json();
+      return Boolean(data && data.cancelled);
     } catch (err) {
-      // Hub went away under the click: the same Stop is for the next socket.
-      const held = wanted.filter((item) => item.reconnecting);
-      held.forEach(paintTurnClock);
-      updateStatus(held.length ? STOP_LATER : 'Stop failed.');
+      console.warn('[WS] stop request failed', err);
+      return false;
+    }
+  }
+
+  // One turn, or every turn on this page when none is given.
+  // askTwice: Hub names a resumed turn just before that turn can be stopped, so a no is asked again after a second.
+  async function stopTurns(turn = null, { askTwice = false } = {}) {
+    const { wanted, asks } = turnTracker.stop(turn, activeConnectionId);
+    const running = () => wanted.filter((item) => turnTracker.running('ws').includes(item));
+    wanted.filter((item) => item.reconnecting).forEach(paintTurnClock);
+    if (!asks.length) {
+      updateStatus(wanted.length ? STOP_LATER : 'Nothing to stop.');
+      return;
+    }
+    if (wanted.some((item) => item.stopHeld)) updateStatus(STOP_LATER);
+    const button = turn ? turn.stopButton : stopButton;
+    if (button) button.disabled = true;
+    let took = false;
+    try {
+      await Promise.all(asks.map(async (ask) => {
+        let cancelled = await askHubToStop(ask);
+        if (!cancelled && askTwice && running().length) {
+          await new Promise((resolve) => setTimeout(resolve, 1000));
+          cancelled = running().length > 0 && await askHubToStop(ask);
+        }
+        turnTracker.stopAnswered(ask.turns, cancelled);
+        took = took || cancelled;
+      }));
     } finally {
       if (button) button.disabled = false;
     }
+    // The turn's own closing frame can beat this answer. "Stopping..." would
+    // then stay on the status line with nothing left to clear it.
+    const left = running();
+    left.filter((item) => item.reconnecting).forEach(paintTurnClock);
+    if (!left.length) updateStatus(took ? 'Stopped.' : 'Nothing to stop.');
+    else if (left.some((item) => !item.stopped && !item.stopHeld)) updateStatus('Not stopped. You can press Stop again.');
+    else updateStatus(left.some((item) => item.stopHeld) ? STOP_LATER : 'Stopping...');
   }
 
   const askClaudeButton = document.getElementById('askClaudeButton');

@@ -365,29 +365,60 @@ async def test_what_needs_no_save_gets_none(pool, saves, why):
     assert saves.sent == []
 
 
-@pytest.mark.parametrize("down", [False, True])
+async def _minutes(loop, saves, until, *, start=0):
+    """One pass a minute. Returns the minutes in which she was told something."""
+    told = []
+    for minute in range(start, until):
+        saves.now = minute * 60.0
+        if await loop.run_once():
+            told.append(minute)
+    return told
+
+
 @pytest.mark.asyncio
-async def test_a_save_that_never_lands_is_given_up_and_then_she_is_told(pool, saves, down):
+async def test_a_save_that_never_lands_is_told_and_then_tried_once_an_hour(pool, saves):
     await _claimed(pool)
     await _run(pool, "completed")
-    notify, runs = _Notify(), _Runs("I got this far", down=down)
+    notify, runs = _Notify(), _Runs("I got this far")
     loop = _loop(pool, notify, runs)
-    for minute in range(62):
-        saves.now = minute * 60.0
-        assert await loop.run_once() == 0, minute
-    saves.now = 63 * 60.0
-    assert await loop.run_once() == 1 and "no reply was saved" in notify.sent[0]
-    assert (runs.asked, len(saves.sent)) == (6, 0 if down else 6)
+    assert await _minutes(loop, saves, 60) == [33] and "no reply was saved" in notify.sent[0]
+    assert len(saves.sent) == 6
+    # orion-sql-writer is back an hour later: the text still reaches the table, and she is not told again.
+    saves.land = pool
+    assert await _minutes(loop, saves, 200, start=60) == []
+    assert len(saves.sent) == 7 and len(notify.sent) == 1 and loop._saves == {}
+    assert (await _row(pool))["unanswered_at"] is not None
 
 
 @pytest.mark.asyncio
-async def test_a_shown_reply_that_never_lands_is_not_sent_forever(pool, saves):
+async def test_durable_runs_being_away_spends_no_try_and_does_not_hold_the_notice_back_for_ever(pool, saves):
+    await _claimed(pool)
+    await _run(pool, "completed")
+    notify, runs = _Notify(), _Runs("I got this far", down=True)
+    loop = _loop(pool, notify, runs)
+    assert await _minutes(loop, saves, 20) == [] and (runs.asked, saves.sent) == (20, [])
+    assert loop._saves[M1].tries == 0
+    assert await _minutes(loop, saves, 60, start=20) == [33]
+    # It is back: the reply it held is saved on the next hourly try.
+    runs.down, saves.land = False, pool
+    assert await _minutes(loop, saves, 120, start=60) == []
+    assert [s["run"].final_text for s in saves.sent] == ["I got this far"] and len(notify.sent) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_ended_with_no_text_is_asked_once_and_told_at_once(pool, saves):
+    await _claimed(pool)
+    await _run(pool, "completed")
+    runs = _Runs("")
+    assert await _minutes(_loop(pool, _Notify(), runs), saves, 30) == [0]
+    assert (runs.asked, saves.sent) == (1, [])
+
+
+@pytest.mark.asyncio
+async def test_a_shown_reply_that_never_lands_is_tried_once_an_hour_and_never_told(pool, saves):
     await _claimed(pool)
     await _run(pool, "failed")
     await path.mark_shown(pool, chat_correlation_id=M1, turn_id="a2", attempt=2, text="It is up.")
     notify = _Notify()
-    loop = _loop(pool, notify)
-    for minute in range(200):
-        saves.now = minute * 60.0
-        assert await loop.run_once() == 0
-    assert len(saves.sent) == 6 and notify.sent == []
+    assert await _minutes(_loop(pool, notify), saves, 200) == []
+    assert len(saves.sent) == 8 and notify.sent == []    # six, then minutes 93 and 153

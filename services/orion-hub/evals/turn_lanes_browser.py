@@ -23,7 +23,8 @@ It checks:
      are lost, and a message of this chat that the page did not have is drawn with the time she sent it.
      Stop on a message that was given back names it by its message id.
   7b. An attempt that gave no reply shows one line and takes its draft away. A reply Hub sends twice is drawn once.
-  7c. Stop while the page reconnects is kept, and sent on the new connection. A service that is away is one line.
+  7c. Stop while the page reconnects asks the old connection at once, and the new one when Hub did not take it. A turn Hub
+      stopped that way ends as stopped, not as lost. A Stop Hub refused is said. A service that is away is one line.
   8. The HTTP path keeps its own clock.
   9. A Hub from before turn_closed (it does not say "turn_closed_frames" when the socket opens) still ends
      a turn on its idle frame. The page is served from the checkout, so after a pull it can be newer than Hub.
@@ -65,7 +66,7 @@ def run(shot: str | None = None) -> int:
     sent: list = []
     cancels: list = []
     hellos: list = []
-    state = {"routes": ["chat", "quick", "agent", DEEP], "cancel_closes_first": False}
+    state = {"routes": ["chat", "quick", "agent", DEEP], "cancel_closes_first": False, "refuses": 0}
 
     def check(cond: bool, label: str) -> None:
         print(("PASS " if cond else "FAIL ") + label)
@@ -100,8 +101,10 @@ def run(shot: str | None = None) -> int:
             if state["cancel_closes_first"]:
                 frame({"kind": "turn_closed", "client_turn_id": body.get("client_turn_id"), "stopped": True})
                 time.sleep(0.2)
+            took = state["refuses"] <= 0
+            state["refuses"] -= 1
             return route.fulfill(status=200, content_type="application/json",
-                                 body=json.dumps({"cancelled": True, "correlation_id": None, "stopped": 1}))
+                                 body=json.dumps({"cancelled": took, "correlation_id": None, "stopped": int(took)}))
         if path == "/api/chat":
             time.sleep(0.5)
             return route.fulfill(status=200, content_type="application/json",
@@ -348,22 +351,40 @@ def run(shot: str | None = None) -> int:
         check(page.inner_text("#conversation").count("Hub can not reach orion-durable-runs") == 1, "a service that is away is one line")
         state["resume"] = [{"correlation_id": "corr-late", "message": "Stopped while away",
                             "sent_at": datetime.now(timezone.utc).isoformat(), "mode": "orion", "attachments": []}]
-        asked = len(cancels)
+        asked, late_ids = len(cancels), {"client_turn_id": late["client_turn_id"], "correlation_id": "corr-late"}
+        old, state["refuses"] = f"conn-{len(sockets)}", 2    # Hub restarted: the old connection is unknown, and the first ask on the new one is too early
         sockets[-1].close()
         page.wait_for_timeout(200)
         message("Stopped while away").get_by_role("button", name="Stop").click()
         page.wait_for_timeout(200)
-        check(len(cancels) == asked, "Stop while the page reconnects does not go to the old connection")
+        check(cancels[asked:] == [{"connection_id": old, **late_ids}], f"Stop while the page reconnects asks the old connection at once ({cancels[asked:]})")
         check(status() == "Stopping when the connection is back." and "reconnecting to stop" in clock("Stopped while away"),
-              f"it says when it stops ({status()!r}, {clock('Stopped while away')!r})")
-        page.wait_for_timeout(2500)
-        check(len(cancels) == asked + 1 and cancels[-1] == {
-            "connection_id": f"conn-{len(sockets)}", "client_turn_id": late["client_turn_id"], "correlation_id": "corr-late"},
-              f"and is sent on the new connection, once ({cancels[asked:]})")
+              f"Hub did not take it: it says when it stops ({status()!r}, {clock('Stopped while away')!r})")
+        page.wait_for_timeout(3500)
+        check(cancels[asked + 1:] == [{"connection_id": f"conn-{len(sockets)}", **late_ids}] * 2,
+              f"and is sent on the new connection, once more after a no ({cancels[asked + 1:]})")
         close(late, "corr-late", stopped=True)
         check("stopped" in clock("Stopped while away") and "reconnecting" not in clock("Stopped while away"),
               f"the clock says stopped ({clock('Stopped while away')!r})")
-        state["resume"] = []
+
+        state["resume"], state["refuses"] = [], 0
+        live = send("Live while away")
+        frame({"kind": "turn_started", "correlation_id": "corr-live", "client_turn_id": live["client_turn_id"], "mode": "orion"})
+        page.wait_for_timeout(100)
+        asked = len(cancels)
+        sockets[-1].close()
+        page.wait_for_timeout(200)
+        message("Live while away").get_by_role("button", name="Stop").click()
+        page.wait_for_timeout(2800)
+        check(len(cancels) == asked + 1, f"a live turn is stopped on the old connection, and only there ({cancels[asked:]})")
+        check(clock("Live while away").endswith("· stopped"), f"it ends as stopped, not as lost ({clock('Live while away')!r})")
+
+        no = send("Refused stop")
+        state["refuses"] = 1
+        message("Refused stop").get_by_role("button", name="Stop").click()
+        page.wait_for_timeout(200)
+        check(status() == "Not stopped. You can press Stop again." and ticking("Refused stop"), f"a Stop Hub refused is said ({status()!r})")
+        close(no, None)
 
         # 1, the deep route missing
         state["routes"] = ["chat", "quick", "agent"]

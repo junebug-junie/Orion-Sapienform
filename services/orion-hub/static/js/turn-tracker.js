@@ -12,6 +12,9 @@
     return String(value || '').trim();
   }
 
+  // How long a Stop that Hub did not take is still meant for the next connection, when the turn was connected at the click.
+  const STOP_HOLD_MS = 60 * 1000;
+
   function createTurnTracker(options = {}) {
     const now = typeof options.now === 'function' ? options.now : () => Date.now();
     const turns = new Map(); // send order
@@ -19,7 +22,7 @@
     // startedAt: when she sent it, for a turn this page did not start itself.
     function start({ owner = 'ws', node = null, startedAt = null } = {}) {
       const id = `turn-${now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-      const turn = { id, owner, node, correlationId: null, attemptId: null, startedAt: Number.isFinite(startedAt) ? startedAt : now(), endedAt: null, reconnecting: false, stopWanted: false, ended: false };
+      const turn = { id, owner, node, correlationId: null, attemptId: null, startedAt: Number.isFinite(startedAt) ? startedAt : now(), endedAt: null, reconnecting: false, heldFrom: null, stopAskedAt: null, stopHeld: false, stopped: false, ended: false };
       turns.set(id, turn);
       return turn;
     }
@@ -66,14 +69,19 @@
     }
 
     // The socket closed. Hub can give a turn back when it has a message id. Returns what is over for this page:
-    // `done` had its reply (or its error) already, `lost` has no id to ask for.
-    function disconnect() {
+    // `done` had its reply (or its error) already, `lost` has no id to ask for. `connectionId`: the socket that closed.
+    function disconnect(connectionId) {
       const done = [];
       const lost = [];
       running('ws').forEach((turn) => {
         if (turn.ended) done.push(turn);
-        else if (turn.correlationId) turn.reconnecting = true;
-        else lost.push(turn);
+        else if (!turn.correlationId) lost.push(turn);
+        else if (!turn.reconnecting) {
+          turn.reconnecting = true;
+          turn.heldFrom = clean(connectionId) || null;
+          // Hub went away just after a Stop it did not take. An older one is over: she let the turn run.
+          turn.stopHeld = turn.stopHeld || (turn.stopAskedAt !== null && now() - turn.stopAskedAt <= STOP_HOLD_MS);
+        }
       });
       return { done, lost };
     }
@@ -82,26 +90,46 @@
       return running('ws').filter((turn) => turn.reconnecting);
     }
 
-    // She pressed Stop, on one turn or (null) on all of them. Hub knows a turn by the socket it is on, so one that waits
-    // for the next socket is stopped there: `later`. `now`: there is something to stop on this socket.
-    function stop(turn, connected) {
+    // She pressed Stop, on one turn or (null) on all of them. Hub knows a turn by the socket it is on, and keeps a closed
+    // socket until its turns end: a turn that waits for the next socket is asked for on its old one. `asks`: what to ask
+    // Hub, each with the turns it is about (`turn` null: every turn of that connection). A turn that is not on this socket
+    // is `stopHeld`: the next socket is asked again, unless Hub says it was stopped (stopAnswered).
+    function stop(turn, connectionId) {
+      const here = clean(connectionId);
       const wanted = running('ws').filter((item) => !turn || item === turn);
-      const later = wanted.filter((item) => item.reconnecting || !connected);
-      // Also those asked for now: Hub may have dropped this socket already, and then it stops nothing.
-      wanted.forEach((item) => { item.stopWanted = true; });
-      return { wanted, later, now: Boolean(connected) && (wanted.length > later.length || !wanted.length) };
+      wanted.forEach((item) => {
+        item.stopAskedAt = now();
+        item.stopHeld = item.reconnecting || !here;
+      });
+      const asks = wanted.filter((item) => item.reconnecting && item.heldFrom)
+        .map((item) => ({ connectionId: item.heldFrom, turn: item, turns: [item] }));
+      const live = wanted.filter((item) => !item.reconnecting);
+      if (here && (live.length || !wanted.length)) asks.push({ connectionId: here, turn, turns: live });
+      return { wanted, asks };
+    }
+
+    // Hub's answer. A request that failed is a no.
+    function stopAnswered(turnsAsked, cancelled) {
+      turnsAsked.forEach((turn) => {
+        if (cancelled) Object.assign(turn, { stopped: true, stopHeld: false, stopAskedAt: null });
+        else if (turn.reconnecting && !turn.stopped) turn.stopHeld = true;    // the socket went away under the click
+      });
     }
 
     // Hub's list of the messages this page has again. A turn that waited for the socket and is not in it is lost;
-    // `added` are messages this page has no turn for; `stop` are those she stopped meanwhile.
+    // `added` are messages this page has no turn for; `stop` are those she stopped meanwhile, also when Hub said it stopped
+    // one and lists it all the same.
     function resume(items) {
       const listed = (Array.isArray(items) ? items : []).filter((item) => item && clean(item.correlation_id));
+      const again = new Set();
       const added = listed.filter((item) => {
         const turn = find({ correlationId: item.correlation_id });
+        if (turn && turn.reconnecting) again.add(turn);
         if (turn) turn.reconnecting = false;
         return !turn;
       });
-      return { added, lost: reconnecting(), stop: running('ws').filter((turn) => turn.stopWanted && !turn.reconnecting) };
+      const stop = running('ws').filter((turn) => !turn.reconnecting && (turn.stopHeld || (turn.stopped && again.has(turn))));
+      return { added, lost: reconnecting(), stop };
     }
 
     function finish(turn) {
@@ -119,7 +147,7 @@
       return (turn.endedAt === null ? now() : turn.endedAt) - turn.startedAt;
     }
 
-    return { start, running, find, name, nameAttempt, recordId, disconnect, reconnecting, stop, resume, finish, newestNamed, elapsedMs };
+    return { start, running, find, name, nameAttempt, recordId, disconnect, reconnecting, stop, stopAnswered, resume, finish, newestNamed, elapsedMs };
   }
 
   const RETRY_REASONS = {

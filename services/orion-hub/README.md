@@ -646,13 +646,19 @@ durable run or live chat. Only Hub writes it (`orion/hub/chat_turn_path.py`).
 
 **A reply that is only missing from the table is saved again.** The same once-a-minute pass first looks at runs that ended
 2 minutes to 24 hours ago with no saved reply. When Juniper was shown a reply, that text is saved. Else the text the run
-ended with is saved, also when Hub restarted and no page was open. It tries 6 times over about half an hour, then gives up.
-While it tries, she is not told that there is no reply. Log lines: `chat_reply_saved_again`, `chat_reply_save_failed`,
+ended with is saved, also when Hub restarted and no page was open. It tries 6 times in the first 31 minutes.
+While it does, she is not told that there is no reply. If the text is still missing 2 minutes after the sixth try, she is told, and
+Hub tries once an hour until the run ended 24 hours ago. A read of the run that fails because orion-durable-runs is away is no try; it holds
+the notice back for at most 33 minutes. A Hub restart starts the count again. Log lines: `chat_reply_saved_again`, `chat_reply_save_failed`,
 `chat_reply_not_saved`.
 
 **orion-durable-runs away.** After about 30 seconds in which Hub can not read a running message's run, her page gets one line
 that says so (`turn_service`), and one when it is back. The message goes on. Stop works meanwhile: the message is closed, so
 no later attempt runs.
+
+**Stop while the page reconnects.** Hub keeps a closed connection until its turns end, so the page asks for the Stop on the old
+connection at once. When Hub does not take it (it restarted), the page keeps the Stop and asks on the new connection. A Stop Hub refused
+on a working connection says "Not stopped", and is only repeated by itself when that connection drops within a minute.
 
 **Not every deferral is Orion's no.** When the first model call of a turn fails, orion-thought marks the thought
 `stance_failed`. Hub treats that as a failed attempt. Only a deferral Orion's stance really gave closes the message. When the GPU pool

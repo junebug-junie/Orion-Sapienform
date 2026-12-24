@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from dataclasses import dataclass
 from typing import Any, Mapping, Optional
 
 from orion.hub.chat_turn_path import mark_told, mark_unanswered, replies_to_save, unanswered_to_tell
@@ -28,10 +29,15 @@ logger = logging.getLogger("orion-hub.unanswered_chat")
 
 POLL_SEC = 60.0
 QUOTE_MAX_CHARS = 200
-# A lost reply is sent to the table again after 1, 2, 4, 8 and 16 minutes, then given up: every send also reaches the other
-# listeners on the chat channel.
+# A lost reply is sent to the table again after 1, 2, 4, 8 and 16 minutes. When the sixth try has not landed after two more
+# minutes, she is told that no reply was saved. After that it is tried once an hour, until the run ended a day ago
+# (``chat_turn_path.SAVE_AGAIN_MAX_AGE_SEC``). Not more often: every send also reaches the other listeners on the chat channel.
 SAVE_TRIES = 6
 SAVE_RETRY_SEC = 60.0
+SAVE_LANDS_SEC = 120.0
+SAVE_SLOW_SEC = 3600.0
+# orion-durable-runs could not be asked for the reply: nothing was sent, so it is no try. This long it holds the notice back.
+UNREAD_MAX_SEC = 33 * 60.0
 
 
 def unanswered_notice(row: Mapping[str, Any]) -> str:
@@ -44,37 +50,67 @@ def unanswered_notice(row: Mapping[str, Any]) -> str:
             f"({row['unanswered_reason']})")
 
 
+@dataclass
+class _Save:
+    """One reply that is missing from the table, and what was done about it."""
+
+    tries: int = 0
+    due: float = 0.0
+    unread_since: Optional[float] = None
+    # The notice waits for this reply no longer. It is still tried.
+    given_up: bool = False
+
+
 class UnansweredChatLoop:
     def __init__(self, pool: Any, notify: Any, *, bus: Any, runs: Any, poll_sec: float = POLL_SEC) -> None:
         self._pool, self._notify, self._poll_sec = pool, notify, poll_sec
         self._bus, self._runs = bus, runs
-        # message id -> (tries so far, when the next one is due)
-        self._saves: dict[str, tuple[int, float]] = {}
+        self._saves: dict[str, _Save] = {}    # by message id
         self._task: Optional[asyncio.Task] = None
 
     async def _save_lost_replies(self) -> list[str]:
-        """Returns the messages whose reply may still reach the table."""
+        """Returns the messages whose reply may still reach the table soon: she is not told yet that there is none."""
         rows = {str(row["chat_correlation_id"]): row for row in await replies_to_save(self._pool)}
-        self._saves = {message_id: tried for message_id, tried in self._saves.items() if message_id in rows}
-        saving = []
-        for message_id, row in rows.items():
-            tries, due = self._saves.get(message_id, (0, 0.0))
-            if due == float("inf"):    # given up
+        self._saves = {message_id: self._saves.get(message_id) or _Save() for message_id in rows}
+        for message_id, save in self._saves.items():
+            if time.monotonic() < save.due:
                 continue
-            if time.monotonic() >= due:
-                if tries == SAVE_TRIES:
-                    logger.error("chat_reply_not_saved id=%s tries=%s", message_id, tries)
-                    self._saves[message_id] = (tries, float("inf"))
-                    continue
-                try:
-                    if not await durable_chat_delivery.save_lost_reply(row, bus=self._bus, pool=self._pool, runs=self._runs):
-                        continue
-                    logger.warning("chat_reply_saved_again id=%s try=%s", message_id, tries + 1)
-                except Exception:  # noqa: BLE001 -- tried again later
-                    logger.warning("chat_reply_save_failed id=%s try=%s", message_id, tries + 1, exc_info=True)
-                self._saves[message_id] = (tries + 1, time.monotonic() + SAVE_RETRY_SEC * 2 ** tries)
-            saving.append(message_id)
-        return saving
+            if save.tries == SAVE_TRIES and not save.given_up:
+                self._give_up(message_id, save)
+                save.due = time.monotonic() + SAVE_SLOW_SEC
+                continue
+            await self._try_to_save(message_id, save, rows[message_id])
+        return [message_id for message_id, save in self._saves.items() if not save.given_up]
+
+    async def _try_to_save(self, message_id: str, save: _Save, row: Mapping[str, Any]) -> None:
+        try:
+            found = await durable_chat_delivery.save_lost_reply(row, bus=self._bus, pool=self._pool, runs=self._runs)
+        except durable_chat_delivery.RunUnreadable as exc:
+            now = time.monotonic()
+            save.unread_since = now if save.unread_since is None else save.unread_since
+            logger.warning("chat_reply_unread id=%s err=%s", message_id, exc)
+            if now - save.unread_since >= UNREAD_MAX_SEC and not save.given_up:
+                self._give_up(message_id, save)
+            save.due = now + (SAVE_SLOW_SEC if save.given_up else SAVE_RETRY_SEC)
+            return
+        except Exception:  # noqa: BLE001 -- tried again later
+            logger.warning("chat_reply_save_failed id=%s try=%s", message_id, save.tries + 1, exc_info=True)
+        else:
+            if not found:    # the run is over, so there will be none
+                save.given_up, save.due = True, float("inf")
+                return
+            logger.warning("chat_reply_saved_again id=%s try=%s", message_id, save.tries + 1)
+        save.tries, save.unread_since = save.tries + 1, None
+        if save.given_up:
+            wait = SAVE_SLOW_SEC
+        else:
+            wait = SAVE_LANDS_SEC if save.tries == SAVE_TRIES else SAVE_RETRY_SEC * 2 ** (save.tries - 1)
+        save.due = time.monotonic() + wait
+
+    @staticmethod
+    def _give_up(message_id: str, save: _Save) -> None:
+        save.given_up = True
+        logger.error("chat_reply_not_saved id=%s tries=%s", message_id, save.tries)
 
     async def run_once(self) -> int:
         """One pass. Returns how many messages Juniper was told about."""

@@ -428,6 +428,8 @@ async def _wait(message: ChatMessage, brief: ChatOrionTurnBriefV1, page: ChatPag
         try:
             run = await runs.get_run(run_id)
         except Exception as exc:  # noqa: BLE001 -- durable-runs is restarting: the run is still there
+            if message.over:    # she pressed Stop, or an attempt answered, while this waited
+                return
             if now > deadline + timedelta(seconds=path.UNANSWERED_GRACE_SEC):
                 await _fail(message, pool, f"durable_runs_unreachable: {exc}")
                 continue
@@ -437,6 +439,8 @@ async def _wait(message: ChatMessage, brief: ChatOrionTurnBriefV1, page: ChatPag
                 logger.warning("durable_chat_runs_unreachable corr=%s err=%s", message.chat_id, exc)
                 await message.send(_service_frame(message, reachable=False), to=page)
             continue
+        if message.over:
+            return
         if said_unreachable:
             await message.send(_service_frame(message, reachable=True), to=page)
         unread_since, said_unreachable = None, False
@@ -480,14 +484,22 @@ async def _end_with_run(message: ChatMessage, brief: ChatOrionTurnBriefV1, run: 
         await _fail(message, pool, str(run.get("error") or f"durable_run_{run.get('status')}"))
 
 
+class RunUnreadable(RuntimeError):
+    """orion-durable-runs could not be asked what a run ended with."""
+
+
 async def save_lost_reply(row: Mapping[str, Any], *, bus: Any, pool: Any, runs: Any) -> bool:
     """Save the reply of a message whose run ended without a row in the chat tables (``path.replies_to_save``): the one she was
-    shown, else the one the run ended with. False: there is no reply to save. Raises when it could not be read or sent."""
+    shown, else the one the run ended with. False: there is no reply to save. Raises ``RunUnreadable`` when the run could not be read, anything else when the
+    reply could not be sent."""
     chat_id = str(row["chat_correlation_id"])
     if row["shown_turn_id"]:    # what she read, also when the run ended holding another text
         text, turn_id, attempt = str(row["shown_text"] or "").strip(), row["shown_turn_id"], row["shown_attempt"]
     else:
-        run = await runs.get_run(chat_turn_run_id(chat_id)) or {}
+        try:
+            run = await runs.get_run(chat_turn_run_id(chat_id)) or {}
+        except Exception as exc:
+            raise RunUnreadable(str(exc) or type(exc).__name__) from exc
         step = (run.get("harness_steps") or {}).get(CHAT_ORION_TURN_STEP_KEY) or {}
         text, turn_id, attempt = str(step.get("text") or "").strip(), step.get("turn_correlation_id"), step.get("attempts")
     if not text:

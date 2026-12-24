@@ -568,6 +568,35 @@ def test_her_page_hears_that_durable_runs_is_away_and_that_it_is_back(durable, m
     durable(scenario)
 
 
+@pytest.mark.parametrize("answer, said", [(ConnectionError("down"), []), ({"status": "running"}, [False])])
+def test_nothing_is_said_about_durable_runs_after_she_pressed_stop(durable, monkeypatch, answer, said):
+    """Reading the run can take 15 s, and she can press Stop meanwhile."""
+    async def scenario(page, world):
+        monkeypatch.setattr(delivery, "RUN_UNREACHABLE_SEC", 0.0 if said else 0.05)
+        await _sent(page, world)
+        read = asyncio.Event()
+        world.run = ConnectionError("down")
+        if said:
+            await _until(lambda: _typed(page, "turn_service"))
+
+        async def _slow_read(_run_id):
+            reading.set()
+            await read.wait()
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+        reading = asyncio.Event()
+        world.get_run = _slow_read
+        await asyncio.wait_for(reading.wait(), 5)
+        await asyncio.sleep(0.1)
+        await _stop(page)
+        read.set()
+        assert (await _over(page))["stopped"] is True
+        await _quiet()
+        assert [f["reachable"] for f in _typed(page, "turn_service")] == said
+    durable(scenario)
+
+
 def test_a_run_that_ends_with_an_unfinished_reply_saves_it_and_shows_it_as_one(durable):
     async def scenario(page, world):
         chat_id = await _sent(page, world)

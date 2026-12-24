@@ -141,27 +141,80 @@ test('a retry that waits for a GPU says so and counts no attempt', () => {
   assert.ok(!said.includes('attempt 1'));
 });
 
-test('Stop on a turn that waits for the next socket is kept for it', () => {
+function named(turns, ...ids) {
+  return ids.map((correlationId) => {
+    const turn = turns.start();
+    turns.name({ clientTurnId: turn.id, correlationId });
+    return turn;
+  });
+}
+
+test('Stop on a turn that waits for the next socket asks its old one at once, and is kept until Hub says yes', () => {
   const { turns } = tracker();
-  const mine = turns.start();
-  const gone = turns.start();
-  turns.name({ clientTurnId: mine.id, correlationId: 'c1' });
-  turns.name({ clientTurnId: gone.id, correlationId: 'c2' });
-  assert.deepStrictEqual(turns.stop(mine, true), { wanted: [mine], later: [], now: true });
-  mine.stopWanted = false; // Hub took it
-  turns.disconnect();
-  // The old connection id is still there: it is not asked.
-  assert.deepStrictEqual(turns.stop(null, true), { wanted: [mine, gone], later: [mine, gone], now: false });
+  const [mine, gone] = named(turns, 'c1', 'c2');
+  turns.disconnect('conn-1');
   const fresh = turns.start();
-  assert.deepStrictEqual(turns.stop(fresh, true).now, true);
-  fresh.stopWanted = false;
+  assert.deepStrictEqual(turns.stop(null, 'conn-2').asks, [
+    { connectionId: 'conn-1', turn: mine, turns: [mine] },
+    { connectionId: 'conn-1', turn: gone, turns: [gone] },
+    { connectionId: 'conn-2', turn: null, turns: [fresh] },
+  ]);
+  assert.deepStrictEqual([mine.stopHeld, gone.stopHeld, fresh.stopHeld], [true, true, false]);
+  turns.stopAnswered([mine], false); // Hub restarted: it does not know the old connection
+  turns.stopAnswered([gone], true);
+  const { lost, stop } = turns.resume([{ correlation_id: 'c1' }]);
+  assert.deepStrictEqual([lost, stop], [[gone], [mine]]);
+  assert.strictEqual(gone.stopped, true); // so it ends as stopped, not as lost
+});
+
+test('a turn Hub stopped and gives back all the same is stopped again, once', () => {
+  const { turns } = tracker();
+  const [mine] = named(turns, 'c1');
+  turns.disconnect('conn-1');
+  turns.stop(mine, null);
+  turns.stopAnswered([mine], true);
   assert.deepStrictEqual(turns.resume([{ correlation_id: 'c1' }]).stop, [mine]);
+  assert.deepStrictEqual(turns.resume([{ correlation_id: 'c1' }]).stop, []);
+});
+
+test('a second drop before Hub answered still asks the socket the turn is on', () => {
+  const { turns } = tracker();
+  const [mine] = named(turns, 'c1');
+  turns.disconnect('conn-1');
+  turns.disconnect('conn-2');
+  assert.strictEqual(turns.stop(mine, null).asks[0].connectionId, 'conn-1');
+});
+
+test('a Stop Hub did not take is kept for the next socket for a minute, not for twenty', () => {
+  for (const [later, kept] of [[30 * 1000, true], [20 * 60 * 1000, false]]) {
+    const { clock, turns } = tracker();
+    const [mine] = named(turns, 'c1');
+    turns.stop(mine, 'conn-1');
+    turns.stopAnswered([mine], false);
+    assert.strictEqual(mine.stopHeld, false);
+    clock.t += later;
+    turns.disconnect('conn-1');
+    clock.t += 5 * 60 * 1000; // the outage itself does not end it
+    assert.deepStrictEqual(turns.resume([{ correlation_id: 'c1' }]).stop, kept ? [mine] : []);
+  }
+});
+
+test('the socket going away under the click keeps the Stop', () => {
+  const { turns } = tracker();
+  const [mine] = named(turns, 'c1');
+  turns.stop(mine, 'conn-1');
+  turns.disconnect('conn-1');
+  turns.stopAnswered([mine], false);
+  assert.strictEqual(mine.stopHeld, true);
 });
 
 test('Stop asks Hub when the page knows of no turn, and nobody when there is no connection', () => {
   const { turns } = tracker();
-  assert.strictEqual(turns.stop(null, true).now, true);
-  assert.strictEqual(turns.stop(null, false).now, false);
+  assert.deepStrictEqual(turns.stop(null, 'conn-1'), { wanted: [], asks: [{ connectionId: 'conn-1', turn: null, turns: [] }] });
+  assert.deepStrictEqual(turns.stop(null, null).asks, []);
+  const turn = turns.start(); // sent before Hub named this connection
+  assert.deepStrictEqual(turns.stop(turn, null).asks, []);
+  assert.deepStrictEqual(turns.resume([]).stop, [turn]);
 });
 
 test('a service that is away is named, with what happens to the message', () => {

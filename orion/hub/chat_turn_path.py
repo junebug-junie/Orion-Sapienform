@@ -136,11 +136,12 @@ _STILL_WAITS = "p.closed_at IS NULL AND p.shown_turn_id IS NULL"
 _NO_REPLY = """NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = p.chat_correlation_id AND coalesce(h.response, '') <> '')
   AND NOT EXISTS (SELECT 1 FROM aitown_chat_history_log a
                   WHERE a.id = p.chat_correlation_id AND coalesce(a.response, '') <> '')"""
-# Ended runs whose reply may exist outside the chat tables: she was shown it, or durable-runs holds it.
+# Ended runs whose reply may exist outside the chat tables: she was shown it, or durable-runs holds it. Also when she was told
+# that none was saved (unanswered_at; that made the path live).
 _TO_SAVE_SQL = f"""
 SELECT p.chat_correlation_id, r.request -> 'brief' AS brief, p.shown_turn_id, p.shown_attempt, p.shown_text
 FROM chat_turn_path p JOIN durable_admission_runs r ON r.run_id = {_RUN_ID}p.chat_correlation_id
-WHERE p.path = 'durable' AND p.closed_at IS NULL AND r.terminal IS NOT NULL
+WHERE (p.path = 'durable' OR p.unanswered_at IS NOT NULL) AND p.closed_at IS NULL AND r.terminal IS NOT NULL
   AND r.updated_at < now() - make_interval(secs => $1::double precision)
   AND r.updated_at > now() - make_interval(secs => $2::double precision)
   AND (p.shown_turn_id IS NOT NULL OR r.terminal = 'completed') AND {_NO_REPLY}

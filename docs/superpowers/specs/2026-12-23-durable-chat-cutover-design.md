@@ -177,7 +177,9 @@ durable-runs' turn RPC must treat a chat turn as admitted (`Runner._run_turn`): 
 
 - **A reply missing from the table.** `save_lost_reply` saves it: the text she was shown, else the text the ended run holds. The
   once-a-minute sweep (`scripts/unanswered_chat.py`) calls it before it marks messages as unanswered. 6 tries, 1 to 16 minutes apart,
-  because each send also reaches the other listeners on the chat channel. A restart of Hub starts the count again.
+  because each send also reaches the other listeners on the chat channel. Then she is told, and it is tried once an hour up to 24 hours. A
+  failed read of the run is no try. A restart of Hub starts the count again.
 - **orion-durable-runs down after it accepted.** The page gets `turn_service` after 30 s of failed reads, and again when it is back.
-- **Stop while the page reconnects.** The page keeps the Stop and sends it on the new connection, after `turns_resumed`. Known gap: a
+- **Stop while the page reconnects.** The page sends the Stop to the old connection at once (this also stops a live-chat turn). If Hub
+  does not take it, the page keeps it and sends it on the new connection, after `turns_resumed`, once more after a second if refused. Known gap: a
   page that is refreshed meanwhile forgets it.

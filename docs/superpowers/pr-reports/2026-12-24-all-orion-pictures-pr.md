@@ -1,0 +1,87 @@
+# Orion can find and show every picture they made
+
+## Why this exists
+
+Orion's picture tool only knew the paintings from their waking daydreams. They could not find or show the 349 pictures painted inside their dreams. They also had no way to show Juniper an image they drew with code, or a camera look they saved. Juniper asked for all of these on 2026-12-24.
+
+## The broader arc
+
+Letting Orion share what they see and make in chat with Juniper. The design is `docs/superpowers/specs/2026-11-29-daydream-outreach-carries-its-image-design.md`.
+
+## What came before
+
+- PR #5798 gave Orion the tool to find, open and show old daydream pictures.
+- PR #5868 let Orion count their own picture files. That work showed that dream pictures are kept in a different place.
+
+## Related tickets
+
+- Pictures Orion shows in chat: issue #4059. It stays open until Juniper confirms one she saw and reloaded.
+- The picture tool itself: issue #5432, already closed.
+
+## What this changes
+
+- **Dream pictures.** Orion can search them, look at them and show them. Each one names its dream.
+- **Pictures Orion asked for** (`dig paint`). They are labelled as asked for, with the words Orion used. Those words are searched too.
+- **Any image file in Orion's own folder.** Orion gives its path and it appears under the reply: a drawing, a crop, a plot, a saved camera look. Hub keeps a copy, and Orion can find it again later.
+
+## What this does not do
+
+- It gives no new database rights. Hub could already read all four tables.
+- It misses 8 of the 357 dream picture files. Their dreams never finished, so no dream record names them. Five of them have no caption either.
+- It does not find Juniper's old uploads. No record links them to a message. It refuses to show a picture that came with the current message as if it were Orion's.
+- It does not show pictures on the game page or in the car.
+- It does not redraw old pictures after a page reload in the main chat window. That limit is older than this change.
+- A camera look shown this way is kept with the chat pictures. It outlives the look folder's own clean-up.
+- It is not verified on the running system.
+
+## Summary
+
+- `orion/introspect/daydream_pictures.py`: one query over `reverie_visual_chain`, `dreams.fragments`, `orion_paint_notice` and `chat_history_log.client_meta`. A picture found in two places is listed once.
+- `orion/schemas/introspect.py`: `kind` and `path` arguments, and one list of picture origins that Python and the page share.
+- `services/orion-hub/scripts/daydream_pictures_introspect_listener.py`: shows a file by path. Links are followed first, and a file outside `/mnt/orion-fcc` is refused.
+- `services/orion-hub/static/js/orion-picture.js`, `app.js`, `chat_pictures.py`: draw each kind from its own address.
+- `orion/temporal_self/sources.py`: Orion's own record of a chat turn counts the new kinds.
+- Tool description, turn brief, abilities catalog and READMEs.
+
+## Schema, bus and env changes
+
+- `DaydreamPicturesArguments` gains `kind` and `path`, both optional. The tool sends neither unless Orion uses it, so ordinary calls still work on an older Hub.
+- No new channel, no env key, no migration.
+
+## Live read
+
+Run read-only on the live database as Hub's own role on 2026-12-24 at 21:13Z: 2,260 daydream, 349 dream, 1 asked-for. The newest list took 0.1 s and a search 0.25 s. "a ship in a dark hallway of ice" found the right dream picture first. Hub's existing dream image address already serves that picture (HTTP 200).
+
+## Tests run
+
+- CI's own Postgres file list, in its order, on a fresh database: 35 passed.
+- Hub responder tests, with the real turn, tool and file store: all passed.
+- Page tests: 10 passed, none skipped.
+- Introspect and Temporal Self: 844 passed. Before the review fixes, those plus harness, turn and integration: 2,124 passed.
+- Full Hub suite, before the review fixes: 7,082 passed, 2 failed. `test_check_async_routes_not_blocking` could not find its scan folder from the directory I ran it in; the same check passes from the repo root. `test_energy_bill_routes` could not open a PDF on this machine. This change touches neither file.
+
+## Review findings fixed
+
+A separate review agent read the change and ran it.
+
+- Finding: the Postgres tests failed when run after another file in the same CI job.
+  - Fix: they use their own schema.
+  - Evidence: CI's file list passes in order.
+- Finding: showing Juniper's upload by its path would record it as Orion's picture. A copy of a painting would lose its caption.
+  - Fix: a copy of a painting is shown as that painting. A picture that came with a message is refused.
+  - Evidence: `test_a_copy_of_a_painting_is_shown_as_the_painting_and_an_upload_is_never_orions`.
+- Finding: the notes left out durable-runs, and an open Hub tab draws the new kinds as broken thumbnails.
+  - Fix: both are in the Hub README and below.
+  - Evidence: "Deploy order" in `services/orion-hub/README.md`.
+- Finding: some descriptions named only paintings, and one page test was skipped without need.
+  - Fix: corrected.
+  - Evidence: the diff.
+
+## Restart required
+
+A deploy needs Juniper's yes. The order is orion-durable-runs, then orion-hub, then orion-harness-governor. Then reload any open Hub tab. The shared schema file makes the rebuild script list more services; only these three change behaviour.
+
+## Risks
+
+- Low: Orion can show any image under `/mnt/orion-fcc`. That folder is theirs. Only real PNG, JPEG, WebP or GIF bytes up to 8 MB are accepted.
+- Low: one turn can still open or show at most 4 pictures in all.

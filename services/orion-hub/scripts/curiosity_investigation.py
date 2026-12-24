@@ -85,7 +85,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
-from typing import Any, Awaitable, Callable, Mapping, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Literal, Mapping, Optional, Sequence, Tuple, overload
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
@@ -162,6 +162,10 @@ from orion.curiosity.kickoff_prompt import (
 )
 from orion.curiosity.focus import (
     TAKEN as FOCUS_TAKEN,
+    CarriedQuestion,
+    FocusAlreadyAsked,
+    FocusRow,
+    carry_focus,
     fail_focus,
     is_prime_focus,
     read_disposition,
@@ -889,32 +893,46 @@ FORCE_OVERRIDABLE_REASONS = frozenset({
 })
 
 
-def scheduling_block_reason(inp: SchedulingGateInputs) -> Optional[str]:
+# The only holds a run may skip without the operator's `force`: the line's own pace. Everything about the body, the
+# hour and the machine still holds it. Juniper's chat phrase and a question carried into `tick` both stop here.
+PACING_ONLY_REASONS = frozenset({"cooldown", "daily_cap"})
+
+
+def scheduling_block_reason(
+    inp: SchedulingGateInputs, *, ignore: frozenset = frozenset()
+) -> Optional[str]:
     """First scheduling reason this tick must not investigate, or None.
+
+    `ignore`: holds this run may skip. They are left out BEFORE the check, so the answer is the
+    first hold that is left. Dropping one answer afterwards also dropped every hold behind it: at
+    the daily cap, a run that may skip only `daily_cap` skipped the window, tiredness and arousal
+    too. `disabled` can never be ignored.
 
     Checked BEFORE anything else is read. With the cheap gates first, the
     Postgres samples, the graph reads and the ACL round trip happen at most
     once per cooldown window instead of once per tick."""
     if not inp.enabled:
         return "disabled"
-    if inp.daily_cap >= 0 and inp.done_today >= inp.daily_cap:
+    if "daily_cap" not in ignore and inp.daily_cap >= 0 and inp.done_today >= inp.daily_cap:
         return "daily_cap"
     # BEFORE the cooldown, so the reason logged through the night is the true
     # one. Ordered after `daily_cap` because a spent budget is the more
     # informative state when both are true.
-    if inp.local_hour is not None and not in_window(
+    if "outside_window" not in ignore and inp.local_hour is not None and not in_window(
         inp.local_hour, inp.window_start_hour, inp.window_end_hour
     ):
         return "outside_window"
     if (
-        inp.seconds_since_last is not None
+        "cooldown" not in ignore
+        and inp.seconds_since_last is not None
         and inp.seconds_since_last < inp.min_cooldown_sec
     ):
         return "cooldown"
     # After `cooldown`, so this names only the stretch tiredness added: the
-    # plain cooldown has already passed, the tired one has not.
+    # plain cooldown has already passed (or this run may skip it), the tired one has not.
     if (
-        inp.rest_drive_cooldown_sec is not None
+        REST_DRIVE_BLOCK_REASON not in ignore
+        and inp.rest_drive_cooldown_sec is not None
         and inp.seconds_since_last is not None
         and inp.seconds_since_last < inp.rest_drive_cooldown_sec
     ):
@@ -925,18 +943,59 @@ def scheduling_block_reason(inp: SchedulingGateInputs) -> Optional[str]:
     # their body-economy bid in durable-runs (ORION_PHYSIOLOGY_BID_CURIOSITY_INVESTIGATE=on,
     # #3010), which is what decides now. Self-inquiry (idle-only) still runs only at idle,
     # so strained and engaged both hold it; its family's bid does not bind yet.
-    if inp.arousal_idle_only and inp.arousal_level == "strained":
+    if AROUSAL_STRAINED_REASON not in ignore and inp.arousal_idle_only and inp.arousal_level == "strained":
         return AROUSAL_STRAINED_REASON
-    if inp.arousal_idle_only and inp.arousal_level == "engaged":
+    if AROUSAL_ENGAGED_REASON not in ignore and inp.arousal_idle_only and inp.arousal_level == "engaged":
         return AROUSAL_ENGAGED_REASON
     if (
-        inp.arousal_level == "engaged"
+        AROUSAL_ENGAGED_COOLDOWN_REASON not in ignore
+        and inp.arousal_level == "engaged"
         and inp.arousal_engaged_cooldown_sec is not None
         and inp.seconds_since_last is not None
         and inp.seconds_since_last < inp.arousal_engaged_cooldown_sec
     ):
         return AROUSAL_ENGAGED_COOLDOWN_REASON
     return None
+
+
+# Holds only a run that carries its own question can meet. The run would otherwise start without the
+# question it exists for, or ask it a second time.
+CARRY_NOT_RECORDED_REASON = "question_not_recorded"
+CARRY_ALREADY_ASKED_REASON = "question_already_asked"
+
+
+@dataclass(frozen=True)
+class CarriedRunResult:
+    """What became of a run asked for with `tick(carry=...)`.
+
+    `started`: the run was accepted (or, without cortex, its turn is already over). `unconfirmed`:
+    it was handed over and no receipt came back, so it may be running; asking again cannot start a
+    second one. `held`: nothing started and nothing was spent; `hold` names what stopped it."""
+
+    state: Literal["started", "unconfirmed", "held"]
+    run_id: Optional[str] = None
+    hold: Optional[str] = None
+    # Only with CARRY_ALREADY_ASKED_REASON: the earlier run that has this question, if one took it.
+    earlier_run_id: Optional[str] = None
+
+
+@dataclass
+class _CarriedRun:
+    """One carried question on its way through a tick."""
+
+    question: CarriedQuestion
+    run_id: Optional[str] = None
+    focus: Optional[FocusRow] = None
+    claim_tried: bool = False
+    # From here the run may exist, so its question is never given back.
+    handed_over: bool = False
+    unconfirmed: bool = False
+    earlier_run_id: Optional[str] = None
+
+    def result(self, reason: Optional[str]) -> CarriedRunResult:
+        if self.handed_over:
+            return CarriedRunResult("unconfirmed" if self.unconfirmed else "started", run_id=self.run_id)
+        return CarriedRunResult("held", hold=reason, earlier_run_id=self.earlier_run_id)
 
 
 def signal_block_reason(inp: SignalGateInputs) -> Optional[str]:
@@ -2257,6 +2316,24 @@ class CuriosityInvestigation:
             return None
         return await take_focus(self._pool_provider(), run_id=run_id)
 
+    async def _claim_carried_question(self, carried: _CarriedRun, view: WorldviewSnapshot) -> Optional[str]:
+        """Write the question this run carries as already taken by it. Returns the hold, or None. The same
+        writable condition as `_take_focus`; but there a run goes on without a focus, and here it must not."""
+        pool = self._pool_provider()
+        if not self.focus_enabled or not self.graph_enabled or view.is_unavailable or pool is None:
+            return CARRY_NOT_RECORDED_REASON
+        carried.claim_tried = True
+        try:
+            carried.focus = await carry_focus(pool, carried.question, run_id=str(carried.run_id))
+        except FocusAlreadyAsked as exc:
+            logger.info("curiosity_carried_question_refused run=%s detail=%s", carried.run_id, exc)
+            carried.earlier_run_id = exc.focus.offered_run_id
+            return CARRY_ALREADY_ASKED_REASON
+        except Exception as exc:  # noqa: BLE001 -- held, never run without its question
+            logger.warning("curiosity_carried_question_write_failed run=%s err=%s", carried.run_id, exc)
+            return CARRY_NOT_RECORDED_REASON
+        return None
+
     def _focus_anchor(self, focus, run_id: str) -> Optional[CuriosityFocusAnchorV1]:
         """The typed focus for the governor's task anchor, or None (no focus, or a row that does
         not fit the contract -- logged; the kickoff still shows the focus)."""
@@ -2855,8 +2932,24 @@ class CuriosityInvestigation:
             return False
         return found is None
 
-    async def tick(self, *, force: bool = False) -> Optional[str]:
+    @overload
+    async def tick(self, *, force: bool = False) -> Optional[str]: ...
+
+    @overload
+    async def tick(self, *, carry: CarriedQuestion, skip: frozenset = frozenset()) -> CarriedRunResult: ...
+
+    async def tick(
+        self, *, force: bool = False, skip: frozenset = frozenset(), carry: Optional[CarriedQuestion] = None,
+    ) -> Optional[str] | CarriedRunResult:
         """One decision. Returns the block reason, or None if it investigated.
+
+        With `carry`, the run is asked for one question, and the answer is a `CarriedRunResult`.
+        `skip` may name `cooldown` and `daily_cap` and nothing else: unlike `force`, the resting
+        model host, the time window, tiredness, arousal, the queue backlog, the energy hold and
+        every health gate still hold it. The pending focus is neither shown nor taken nor offered
+        to the planner; it waits for the next regular run. The run stamps the cooldown and the
+        daily count like any other. A hold spends nothing, so the same question can be asked again.
+        Without `kickoff_via_cortex` this waits for the whole turn.
 
         `force` SKIPS THE SCHEDULING GATE AND NOTHING ELSE -- cooldown, daily
         cap, and the waking window. Those exist to bound cost and to keep Orion
@@ -2872,7 +2965,29 @@ class CuriosityInvestigation:
         the counter lie, and the counter is what the atlas page compares against
         to notice a run that left no trace.
         """
+        if carry is None:
+            if skip:
+                raise ValueError("skip is only for a run that carries its question")
+            return await self._tick(force=force)
+        if force:
+            raise ValueError("force is the operator's; a carried question uses skip")
+        if not_pacing := frozenset(skip) - PACING_ONLY_REASONS:
+            raise ValueError(f"a carried question cannot skip {sorted(not_pacing)}")
+        run = _CarriedRun(question=carry)
+        try:
+            reason = await self._tick(skip=frozenset(skip), carried=run)
+        finally:
+            if run.claim_tried and not run.handed_over:
+                # No run exists for it, so the question can be asked again.
+                await release_focus(self._pool_provider(), run_id=run.run_id)
+        return run.result(reason)
+
+    async def _tick(
+        self, *, force: bool = False, skip: frozenset = frozenset(), carried: Optional[_CarriedRun] = None,
+    ) -> Optional[str]:
         now = datetime.now(timezone.utc)
+        # The operator's run and a carried question ask for THIS line, so the other two do not go first.
+        asked_for = force or carried is not None
         self._roll_daily_counter(now)
         if self.rest_drive_reader is not None:
             # One Redis GET per tick; the three lines below judge it at `now`.
@@ -2887,11 +3002,11 @@ class CuriosityInvestigation:
             return "host_resting"
 
         # The self-inquiry line gets first refusal on every scheduled tick
-        # (never on a forced investigation run). It is the rarer line and it
+        # (never on a run someone asked for). It is the rarer line and it
         # shares the lock, so letting the investigation line go first would
         # let a busier budget starve the quieter one. Its own gates decide;
         # a block there falls through to the investigation line as before.
-        if self.self_inquiry_enabled and not force:
+        if self.self_inquiry_enabled and not asked_for:
             took = await self.tick_self_inquiry(now=now)
             if took is None or took == "dispatched":
                 return took
@@ -2899,9 +3014,9 @@ class CuriosityInvestigation:
         # The self-sense eval line gets second refusal, same shape as
         # self-inquiry above and for the same starvation reason: letting the
         # busier investigation budget claim the lock first could starve a
-        # line capped at once a day. Never on a forced investigation run --
-        # `force=True` asks for THAT line, not licence for this one too.
-        if self.self_sense_eval_enabled and not force:
+        # line capped at once a day. Never on a run someone asked for --
+        # that asks for THAT line, not licence for this one too.
+        if self.self_sense_eval_enabled and not asked_for:
             took = await self.tick_self_sense_eval(now=now)
             if took is None:
                 return took
@@ -2920,40 +3035,44 @@ class CuriosityInvestigation:
             return "already_running"
 
         since_last, done_today = await self._read_persisted_state(now)
-        reason = scheduling_block_reason(
-            SchedulingGateInputs(
-                enabled=self.enabled,
-                seconds_since_last=since_last,
-                min_cooldown_sec=self.effective_cooldown_sec,
-                rest_drive_cooldown_sec=self._rest_drive_cooldown(self.effective_cooldown_sec, now),
-                arousal_level=self._arousal_level(self.arousal_pacing_enabled, now),
-                arousal_engaged_cooldown_sec=self._arousal_engaged_cooldown(self.effective_cooldown_sec, now),
-                done_today=done_today,
-                daily_cap=self.daily_cap,
-                # `None` disables the window for this tick. A zone that failed
-                # to load means every local hour is a guess, and a guessed
-                # window is worse than none: it would run Orion at the wrong
-                # hours while the config insists it is bounded.
-                local_hour=(
-                    now.astimezone(self._tz).hour
-                    if (self.window_configured and self._tz_loaded)
-                    else None
-                ),
-                window_start_hour=self.window_start_hour,
-                window_end_hour=self.window_end_hour,
-            )
+        gate = SchedulingGateInputs(
+            enabled=self.enabled,
+            seconds_since_last=since_last,
+            min_cooldown_sec=self.effective_cooldown_sec,
+            rest_drive_cooldown_sec=self._rest_drive_cooldown(self.effective_cooldown_sec, now),
+            arousal_level=self._arousal_level(self.arousal_pacing_enabled, now),
+            arousal_engaged_cooldown_sec=self._arousal_engaged_cooldown(self.effective_cooldown_sec, now),
+            done_today=done_today,
+            daily_cap=self.daily_cap,
+            # `None` disables the window for this tick. A zone that failed
+            # to load means every local hour is a guess, and a guessed
+            # window is worse than none: it would run Orion at the wrong
+            # hours while the config insists it is bounded.
+            local_hour=(
+                now.astimezone(self._tz).hour
+                if (self.window_configured and self._tz_loaded)
+                else None
+            ),
+            window_start_hour=self.window_start_hour,
+            window_end_hour=self.window_end_hour,
         )
-        if force and reason in FORCE_OVERRIDABLE_REASONS:
+        reason = scheduling_block_reason(gate, ignore=FORCE_OVERRIDABLE_REASONS if force else skip)
+        skipped = scheduling_block_reason(gate) if reason is None else None
+        if force and skipped is not None:
             logger.warning(
                 "curiosity_investigation_forced overriding=%s since_last=%.0fs "
                 "done_today=%s cap=%s -- an operator asked for this run; it "
                 "still counts against today",
-                reason,
+                skipped,
                 since_last if since_last is not None else -1.0,
                 done_today,
                 self.daily_cap,
             )
-            reason = None
+        elif skipped is not None:
+            logger.info(
+                "curiosity_investigation_carried skipping=%s done_today=%s cap=%s -- the run carries its own "
+                "question; it still counts against today", skipped, done_today, self.daily_cap,
+            )
         if reason is not None:
             # INFO, not DEBUG. These fire at most once per tick (5 min), so the
             # volume is trivial, and a loop whose every refusal is invisible is
@@ -3048,6 +3167,8 @@ class CuriosityInvestigation:
         # back to a readable one.
         run_id = uuid4().hex[:12]
         correlation_id = str(uuid5(NAMESPACE_URL, f"{INVESTIGATION_TAG}:{run_id}"))
+        if carried is not None:
+            carried.run_id = run_id
 
         # HELD FOR THE WHOLE TURN, not just checked at the top. The check up
         # there rejects a second trigger early and cheaply; this is what makes
@@ -3063,6 +3184,7 @@ class CuriosityInvestigation:
                 material=material,
                 done_today=done_today,
                 operator_forced=force,
+                carried=carried,
             )
 
     async def _investigate(
@@ -3074,6 +3196,7 @@ class CuriosityInvestigation:
         material: StudyMaterial,
         done_today: int,
         operator_forced: bool = False,
+        carried: Optional[_CarriedRun] = None,
     ) -> Optional[str]:
         """The turn itself. Split out so `tick` can hold one lock across it."""
         last_run_id = await self._read_last_run_id()
@@ -3108,6 +3231,12 @@ class CuriosityInvestigation:
         view = await self._read_worldview(
             last_run_id, rotate_seed=run_id, expected_nats_for=expected_nats_for
         )
+        if carried is not None:
+            # Before the plan, the offer row and the budget: a run that cannot carry its question leaves none of them.
+            hold = await self._claim_carried_question(carried, view)
+            if hold is not None:
+                logger.info("curiosity_investigation_blocked reason=%s", hold)
+                return hold
         if arm == ARM_REPLICA_ORDER:
             # After the arm draw and the worldview read, before the offer row: the row records the
             # order this run is really shown. `view` is the uncertainty order (the fallback); a good
@@ -3124,7 +3253,8 @@ class CuriosityInvestigation:
                 coverage_slots=self.prior_coverage_slots,
                 deadline_sec=self.replica_plan_deadline_sec,
                 source=self._source_ref,
-                focus_enabled=self.focus_enabled,
+                # The planner may refuse the pending focus. A run that will not show it does not offer it.
+                focus_enabled=self.focus_enabled and carried is None,
             )).view
         await self._record_offer(
             run_id=run_id,
@@ -3175,7 +3305,7 @@ class CuriosityInvestigation:
         dream_hypotheses = await self._take_dream_hypotheses(view, run_id)
         corrections = await self._take_corrections(view, run_id)
         consult_outcomes = await self._take_consult_outcomes(view, run_id)
-        focus = await self._take_focus(view, run_id)
+        focus = carried.focus if carried is not None else await self._take_focus(view, run_id)
         # Typed copy for the governor's task anchor (survives CLI compaction).
         focus_anchor = self._focus_anchor(focus, run_id)
         parent_act_id = self._focus_parent_act_id(focus)
@@ -3254,6 +3384,8 @@ class CuriosityInvestigation:
                 brief_ids=brief_ids_for_consume(peer_briefs),
                 consumer_run_id=run_id,
             )
+        if carried is not None:
+            carried.handed_over = True
         if self.kickoff_via_cortex:
             try:
                 dispatched = await self._dispatch_durable_run(
@@ -3286,6 +3418,8 @@ class CuriosityInvestigation:
                 # Registration may have committed before the receipt was lost.
                 # Never bypass admission or refund a potentially queued run.
                 logger.warning("curiosity_admission_unconfirmed run=%s", run_id)
+                if carried is not None:
+                    carried.unconfirmed = True
                 return None
             # A failed dispatch falls back to the direct path so the run this
             # tick already paid for still happens; the log line says so.
@@ -3707,8 +3841,8 @@ class CuriosityInvestigation:
         `force` skips this line's pacing gates in `force_reasons` -- nothing else --
         exactly like `tick(force=True)` does for the investigation line. The operator's
         run-now button passes the full set; the chat phrase ("reflect on yourself", via
-        orion:curiosity:self_inquiry:request) passes only cooldown and daily cap, so heat,
-        strain, rest and the time window still hold it.
+        orion:curiosity:self_inquiry:request) passes only cooldown and daily cap, so arousal
+        (strained or engaged), rest and the time window still hold it, also at the daily cap.
         """
         now = now or datetime.now(timezone.utc)
         self._roll_daily_counter(now)
@@ -3717,36 +3851,35 @@ class CuriosityInvestigation:
             return "already_running"
 
         since_last, done_today = await self._read_persisted_state(now, LINE_SELF_INQUIRY)
-        reason = scheduling_block_reason(
-            SchedulingGateInputs(
-                enabled=self.self_inquiry_enabled,
-                seconds_since_last=since_last,
-                min_cooldown_sec=self.effective_self_inquiry_cooldown_sec,
-                rest_drive_cooldown_sec=self._rest_drive_cooldown(self.effective_self_inquiry_cooldown_sec, now),
-                arousal_level=self._arousal_level(self.arousal_self_inquiry_enabled, now),
-                arousal_idle_only=self.arousal_self_inquiry_enabled,
-                done_today=done_today,
-                daily_cap=self.self_inquiry_daily_cap,
-                local_hour=(
-                    now.astimezone(self._tz).hour
-                    if (self.window_configured and self._tz_loaded)
-                    else None
-                ),
-                window_start_hour=self.window_start_hour,
-                window_end_hour=self.window_end_hour,
-            )
+        gate = SchedulingGateInputs(
+            enabled=self.self_inquiry_enabled,
+            seconds_since_last=since_last,
+            min_cooldown_sec=self.effective_self_inquiry_cooldown_sec,
+            rest_drive_cooldown_sec=self._rest_drive_cooldown(self.effective_self_inquiry_cooldown_sec, now),
+            arousal_level=self._arousal_level(self.arousal_self_inquiry_enabled, now),
+            arousal_idle_only=self.arousal_self_inquiry_enabled,
+            done_today=done_today,
+            daily_cap=self.self_inquiry_daily_cap,
+            local_hour=(
+                now.astimezone(self._tz).hour
+                if (self.window_configured and self._tz_loaded)
+                else None
+            ),
+            window_start_hour=self.window_start_hour,
+            window_end_hour=self.window_end_hour,
         )
-        if force and reason in force_reasons:
+        reason = scheduling_block_reason(gate, ignore=force_reasons if force else frozenset())
+        skipped = scheduling_block_reason(gate) if reason is None else None
+        if skipped is not None:
             logger.warning(
                 "curiosity_self_inquiry_forced overriding=%s since_last=%.0fs "
                 "done_today=%s cap=%s -- an operator asked for this run; it "
                 "still counts against today",
-                reason,
+                skipped,
                 since_last if since_last is not None else -1.0,
                 done_today,
                 self.self_inquiry_daily_cap,
             )
-            reason = None
         if reason is not None:
             logger.info("curiosity_self_inquiry_blocked reason=%s", reason)
             return reason
@@ -6951,34 +7084,33 @@ class CuriosityInvestigation:
             return "already_running"
 
         since_last, done_today = await self._read_persisted_state(now, LINE_SELF_SENSE_EVAL)
-        reason = scheduling_block_reason(
-            SchedulingGateInputs(
-                enabled=self.self_sense_eval_enabled,
-                seconds_since_last=since_last,
-                min_cooldown_sec=self.effective_self_sense_eval_cooldown_sec,
-                rest_drive_cooldown_sec=self._rest_drive_cooldown(self.effective_self_sense_eval_cooldown_sec, now),
-                done_today=done_today,
-                daily_cap=self.self_sense_eval_daily_cap,
-                local_hour=(
-                    now.astimezone(self._tz).hour
-                    if (self.window_configured and self._tz_loaded)
-                    else None
-                ),
-                window_start_hour=self.window_start_hour,
-                window_end_hour=self.window_end_hour,
-            )
+        gate = SchedulingGateInputs(
+            enabled=self.self_sense_eval_enabled,
+            seconds_since_last=since_last,
+            min_cooldown_sec=self.effective_self_sense_eval_cooldown_sec,
+            rest_drive_cooldown_sec=self._rest_drive_cooldown(self.effective_self_sense_eval_cooldown_sec, now),
+            done_today=done_today,
+            daily_cap=self.self_sense_eval_daily_cap,
+            local_hour=(
+                now.astimezone(self._tz).hour
+                if (self.window_configured and self._tz_loaded)
+                else None
+            ),
+            window_start_hour=self.window_start_hour,
+            window_end_hour=self.window_end_hour,
         )
-        if force and reason in FORCE_OVERRIDABLE_REASONS:
+        reason = scheduling_block_reason(gate, ignore=FORCE_OVERRIDABLE_REASONS if force else frozenset())
+        skipped = scheduling_block_reason(gate) if reason is None else None
+        if skipped is not None:
             logger.warning(
                 "curiosity_self_sense_eval_forced overriding=%s since_last=%.0fs "
                 "done_today=%s cap=%s -- an operator asked for this run; it "
                 "still counts against today",
-                reason,
+                skipped,
                 since_last if since_last is not None else -1.0,
                 done_today,
                 self.self_sense_eval_daily_cap,
             )
-            reason = None
         if reason is not None:
             logger.info("curiosity_self_sense_eval_blocked reason=%s", reason)
             return reason

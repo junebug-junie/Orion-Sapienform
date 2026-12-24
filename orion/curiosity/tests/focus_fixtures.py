@@ -120,6 +120,22 @@ class FocusTable:
             self.rows.append(row)
             self._check()
             return {**row, "effective_status": cf.PENDING}
+        if sql == cf.CARRY_SQL:
+            focus_id, question, why, origin, chat, refs, run_id = args
+            self.now += timedelta(seconds=1)  # its own transaction, its own now()
+            found = next((r for r in self.rows if r["focus_id"] == focus_id), None)
+            if found is None:
+                found = {
+                    "focus_id": focus_id, "question": question, "why": why, "origin": origin,
+                    "chat_correlation_id": chat, "created_at": self.now, "expires_at": self.now, "replaced_by": None,
+                    "outcome_stamped_at": None, "turn_ok": None, "disposition": None, "disposition_raw": None,
+                    "refs": refs, "refused_by": None, "refused_reason": None, "refused_act_id": None,
+                }
+                self.rows.append(found)
+            elif found["offered_run_id"] is not None or self._eff(found)["effective_status"] != cf.EXPIRED:
+                return None
+            found.update(status=cf.TAKEN, status_at=self.now, offered_at=self.now, offered_run_id=run_id)
+            return {**found, "effective_status": cf.TAKEN}
         if sql == cf.REFUSE_SQL:
             focus_id, by, reason, act_id = args
             for r in self.rows:
@@ -147,8 +163,9 @@ class FocusTable:
             out = []
             for r in self.rows:
                 if r["offered_run_id"] == args[0] and r["status"] == cf.TAKEN and r["outcome_stamped_at"] is None:
-                    r.update(status=cf.PENDING if pending is None else cf.REPLACED, replaced_by=pending,
-                             status_at=self.now, offered_at=None, offered_run_id=None)
+                    carried = r["expires_at"] <= r["offered_at"]
+                    r.update(status=cf.EXPIRED if carried else cf.PENDING if pending is None else cf.REPLACED,
+                             replaced_by=None if carried else pending, status_at=self.now, offered_at=None, offered_run_id=None)
                     out.append({"focus_id": r["focus_id"], "status": r["status"]})
             self._check()
             return out

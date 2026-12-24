@@ -672,6 +672,8 @@ HOPS: dict[str, Hop] = {
     "reverie_question": reverie_question_hop,
 }
 
+# Names experiences give as their source that are no table: built from live state, so their words are in the payload.
+SNAPSHOT_SOURCES = frozenset({"feeling", "hub", "physiology", "regulation", "rest_mode", "self_monitor"})
 _SNAPSHOT = "built from a live state snapshot (no stored source row); same-correlation and arc hops cover it"
 _GENERIC = "the source row by its key plus same-correlation and arc hops answer what it is"
 GENERIC_OK: dict[str, str] = {

@@ -688,6 +688,14 @@ def test_an_organs_count_says_records_and_names_the_shared_cause():
     assert "The most common reason, 3 times: transport:rpc_timeout." in d.plain
 
 
+def test_an_organ_line_for_a_kind_with_no_table_does_not_say_no_reason_was_stored():
+    ev, _ = _metacog(None, source_kind="faculty_status_changed", source_table="self_monitor", source_ref="f1", verdict="broken")
+    db = FakeDb([("verdict IS NOT NULL", rows({**_v(1, "broken"), "source_kind": "faculty_status_changed"})),
+                 ("WHERE event_id = :id", lambda p: [{**ev, "event_id": p["id"]}]), ("count(*) AS n", rows({"n": 1}))])
+    d = _go("organ:metacognition", db)
+    assert "self_monitor is not a stored table" in d.status.detail and "no reason stored" not in d.status.detail
+
+
 def test_an_arm_key_is_hidden_in_any_table_at_any_depth():
     from orion.sky_trail.blind import scrub
     out, hidden = scrub("a_table_nobody_listed", {"a": 1, "j": {"x": [{"arm": "holdback", "y": 2}]}, "arm": None})

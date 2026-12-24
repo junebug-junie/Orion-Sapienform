@@ -186,8 +186,9 @@ test('citeText: a code-written arc cite is never shown as the organ\'s own use (
 
 test('drawnWhy: a slow link that recovered before the click still says why it was amber', () => {
   const drawn = { kind: 'link', sev: 'amber', z: 161.23, last: 5 };
-  assert.match(core.drawnWhy(drawn, 'normal', () => '5:26'), /hop at 5:26 was 161\.2 times .* no longer slow/);
+  assert.match(core.drawnWhy(drawn, 'normal', () => '5:26'), /hop at 5:26 was slow for this link: 161\.2 times its normal spread above its average\. .* no longer slow/);
   assert.equal(core.drawnWhy(drawn, 'amber', () => 't'), null); // the card explains it itself
   assert.equal(core.drawnWhy(null, 'normal', () => 't'), null);
+  assert.match(core.drawnWhy({ kind: 'organ', sev: 'amber', last: 5, label: 'timed out' }, 'normal', () => '5:26'), /last problem on the page was at 5:26: timed out/);
   assert.match(core.drawnWhy({ kind: 'service', sev: 'red' }, 'normal', () => 't'), /an hour without a message/);
 });

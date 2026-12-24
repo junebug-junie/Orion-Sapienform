@@ -37,6 +37,7 @@ TROUBLE_SHOWN = 6
 TROUBLE_SCAN = 5000
 TROUBLE_WORD = {"red": "broke", "amber": "went wrong"}
 READ_FAILED = ("no read grant", "a hop read failed", "source row")  # gaps that mean "not read", never "nothing there"
+NO_TABLE = "is not a stored table"  # hops.source_row: this kind has no row to read, which is not "no reason stored"
 # The page draws a service red for about 20 s when it passes one hour of silence, then dim (inner-sky.js, LIVE_SEC).
 SILENT_AFTER_SEC = 3600
 JUST_SILENT_SEC = 120
@@ -361,7 +362,7 @@ def _organ_trouble(kinds: list[str], ctx: _Ctx) -> tuple[SkyStatusV1, str, list[
         shown = [newest_red, *shown[:-1]]
     for e, sev in shown:
         d = _resolve_experience(SkyRef("experience", str(e["event_id"])), ctx)
-        unread = [g for g in d.gaps if g.startswith(READ_FAILED)]
+        unread = [g for g in d.gaps if g.startswith(READ_FAILED) or NO_TABLE in g]
         why = d.status.detail or f"{d.title} ({unread[0] if unread else 'no reason stored'})"
         if not d.status.detail:
             gaps += unread

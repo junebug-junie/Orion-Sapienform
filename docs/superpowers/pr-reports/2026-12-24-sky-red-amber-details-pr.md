@@ -46,11 +46,13 @@ The Inner Sky is a live picture where every light is one stored row. Its design 
 
 ## Outcome moved
 
-Red and amber cards that open with a reason. Before: 51 of 173 on the live Hub's login. After: 234 of 234 of the last 12 hours, read as `orion_readonly` at 23:30 UTC on 2026-12-24. The same count as `orion_hub` is UNVERIFIED until the grants land.
+Red and amber cards that open with a reason. Before: 51 of 173 on the live Hub's login. After: 234 of 234 of the last 12 hours, read as `orion_readonly` at 23:30 UTC on 2026-12-24. The running Hub itself, at 23:44 UTC and before this change: 0 of its 30 newest. The after number for the running Hub is UNVERIFIED until the deploy.
 
 ## Current architecture
 
 `orion/sky_trail` turns the id of a light into a card. The Hub calls it as `orion_hub`, and `dig sky` calls it as `orion_readonly`. The two logins had different read rights. The old eval ran as `postgres`, which can read everything, so it hid the fault.
+
+Six source names are no tables at all (`self_monitor`, `hub`, `feeling`, `physiology`, `regulation`, `rest_mode`). Their cards take the reason from the experience's own payload, so for faculty changes it is that path, and not the grants, that fixes the card.
 
 ## Architecture touched
 
@@ -85,7 +87,7 @@ None.
 After merging `main` and answering Orion's first review on 2026-12-24:
 
 ```text
-orion/sky_trail/tests, test_inner_sky_page.py, test_d1_swing4_role_sql.py and the related registry and grant tests: 201 passed
+orion/sky_trail/tests, test_inner_sky_page.py, test_d1_swing4_role_sql.py and the related registry and grant tests: 202 passed
 services/orion-hub/tests/test_inner_sky_routes.py: 44 passed
 node --test inner-sky-core.test.js: 20 passed
 The changed Python files parse on the Hub's own Python 3.10.12.
@@ -95,7 +97,12 @@ The changed Python files parse on the Hub's own Python 3.10.12.
 
 ```text
 Live rows of the last 12 h, read as orion_readonly: 234 of 234 red and amber cards had a reason.
-run_sky_dossier_eval.py as orion_hub: not run. It needs the grants, which arrive after the merge.
+run_sky_dossier_eval.py before the deploy, as expected FAILS (46 FAIL lines):
+  running Hub: 0 of 30 newest red and amber cards opened with a reason
+  as orion_hub: 3 of 40
+  as orion_readonly: 40 of 40
+  13 live source tables the Hub's login cannot read
+After the deploy it must exit 0.
 ```
 
 ## Docker/build/smoke checks
@@ -136,12 +143,25 @@ Firefox and Safari: not run.
   - Fix: it is hidden in any table, at any depth.
   - Evidence: `test_an_arm_key_is_hidden_in_any_table_at_any_depth`
 
+- Finding (Orion, second review): the offline test cannot see a live source table that no adapter names.
+  - Fix: the eval now checks every source table of the last 30 days. The offline test makes each name without a table be declared.
+  - Evidence: `test_the_hub_login_can_read_every_experience_source_table`, and the 13 FAIL lines above
+- Finding (Orion): nothing asked the running Hub over its own connection.
+  - Fix: `--hub-url` opens the newest 30 red and amber cards on the running Hub.
+  - Evidence: the 0 of 30 above
+- Finding (Orion): a kind with no table and no words said "no reason stored".
+  - Fix: the line says there is no table to read.
+  - Evidence: `test_an_organ_line_for_a_kind_with_no_table_does_not_say_no_reason_was_stored`
+- Finding (Orion): the page and the card described a slow link in two different ways, and a part that had glowed gave no explanation.
+  - Fix: one wording for links. A part's card names its last problem on the page.
+  - Evidence: `inner-sky-core.test.js`
+
 ## Restart required
 
-After the merge, and only with Juniper's yes to the deploy: the pull on athena applies the grants (`scripts/apply_service_grants.py`) and rebuilds `orion-hub`. Then, with the Hub's login:
+After the merge, and only with Juniper's yes to the deploy: the pull on athena applies the grants (`scripts/apply_service_grants.py`) and rebuilds `orion-hub`. If a grant is missing, `scripts/check_service_role_ready.py` refuses the rebuild and the old Hub keeps running. Then ask the running Hub itself:
 
 ```bash
-PYTHONPATH=. python services/orion-hub/evals/run_sky_dossier_eval.py
+PYTHONPATH=. python services/orion-hub/evals/run_sky_dossier_eval.py --hub-url http://127.0.0.1:8080
 ```
 
 ## Risks / concerns

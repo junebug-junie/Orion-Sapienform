@@ -124,9 +124,10 @@
   function drawnWhy(drawn, severity, time) {
     if (!drawn || severity === 'red' || severity === 'amber') return null;
     if (drawn.kind === 'link') {
-      return 'Drawn amber: the hop at ' + time(drawn.last) + ' was ' + Number(drawn.z).toFixed(1) + ' times this link\'s normal spread slower than its average.'
+      return 'Drawn amber: the hop at ' + time(drawn.last) + ' was slow for this link: ' + Number(drawn.z).toFixed(1) + ' times its normal spread above its average.'
         + ' The newest hop is no longer slow.';
     }
+    if (drawn.kind === 'organ') return 'Its last problem on the page was at ' + time(drawn.last) + ': ' + drawn.label;
     return 'Drawn red: it had gone an hour without a message.';
   }
   function formatSkyBlock(d, opts) {

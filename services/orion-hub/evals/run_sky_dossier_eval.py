@@ -17,6 +17,10 @@ Reports, per kind, ``hopped/sampled`` (trail has at least one hop) for each role
 of orion_readonly. Exit 1 on any FAIL. Usage (from the repo root, on the DB host):
 
     PYTHONPATH=. python services/orion-hub/evals/run_sky_dossier_eval.py [--recent 200] [--old 50] [--trouble 300]
+        [--hub-url http://127.0.0.1:8080]
+
+The logins are real ones (psql -U inside the database container, no SET ROLE), but not the Hub's own connection. Only
+--hub-url proves that one.
 """
 from __future__ import annotations
 
@@ -25,6 +29,8 @@ import collections
 import json
 import os
 import sys
+import urllib.parse
+import urllib.request
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
@@ -33,6 +39,8 @@ sys.path.insert(0, str(REPO))
 from orion.evals.model_replay.sandbox import ReadOnlyPsql  # noqa: E402
 from orion.sky_trail import resolve  # noqa: E402
 from orion.sky_trail.db import PsqlDb, SkyDbError  # noqa: E402
+from orion.sky_trail.hops import SNAPSHOT_SOURCES  # noqa: E402
+from orion.sky_trail.relations import rel  # noqa: E402
 from orion.sky_trail.resolve import known_experience_kinds  # noqa: E402
 from orion.sky_trail.verdicts import severity_of  # noqa: E402
 
@@ -68,6 +76,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--recent", type=int, default=200)
     ap.add_argument("--old", type=int, default=50)
     ap.add_argument("--trouble", type=int, default=300, help="most red and amber experiences to open per login")
+    ap.add_argument("--hub-url", default="", help="also ask the running Hub, for example http://127.0.0.1:8080")
     ns = ap.parse_args(argv)
     ro, hub = PsqlDb(ReadOnlyPsql(timeout_sec=120.0)), PsqlDb(HubRunner())
     ids = sample(hub, ns.recent, ns.old)
@@ -123,6 +132,30 @@ def main(argv: list[str] | None = None) -> int:
             if not d.status.detail:
                 blank.append(f"{event_id} ({'; '.join(d.gaps)[:160]})")
         reasons[name] = (min(len(trouble), ns.trouble) - len(blank), blank)
+    # The offline test reads adapter code. This asks the live rows, so a source no adapter names cannot slip by.
+    live_tables = [str(r["t"]) for r in hub.query(
+        "SELECT DISTINCT source_table AS t FROM orion_scope.temporal_self_event "
+        "WHERE occurred_at > now() - interval '30 days' AND source_table IS NOT NULL", {})]
+    for t in sorted(set(live_tables) - SNAPSHOT_SOURCES):
+        can = hub.query("SELECT has_table_privilege('orion_hub', to_regclass(:t), 'SELECT') AS ok", {"t": rel(t)})
+        if not (can and can[0].get("ok")):
+            fails.append(f"live source_table {t!r}: the Hub's login cannot read it, and it is no declared snapshot")
+    if ns.hub_url:  # the running Hub: its own connection, its own code
+        asked = trouble[:30]
+        said = 0
+        for event_id in asked:
+            url = f"{ns.hub_url.rstrip('/')}/api/inner-sky/explain?" + urllib.parse.urlencode({"ref": f"experience:{event_id}"})
+            try:
+                with urllib.request.urlopen(url, timeout=30) as resp:
+                    d = json.load(resp)
+            except (OSError, ValueError) as exc:
+                fails.append(f"running Hub, {event_id}: {str(exc)[:120]}")
+                continue
+            if (d.get("status") or {}).get("detail"):
+                said += 1
+            else:
+                fails.append(f"running Hub, {event_id}: no reason ({'; '.join(d.get('gaps') or [])[:160]})")
+        print(f"running Hub at {ns.hub_url}: {said} of {len(asked)} newest red and amber cards opened with a reason")
     grants = hub.query("SELECT t, has_table_privilege('orion_readonly', to_regclass('public.' || t), 'SELECT') AS ro "
                        "FROM unnest(:ts) t", {"ts": list(HOP_TABLES)})
     print(f"sampled {len(ids)} experiences ({ns.recent} recent + {ns.old} aged 25-30 days requested)")

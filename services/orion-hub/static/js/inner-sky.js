@@ -376,7 +376,7 @@ function pick(x, y) {
   if (i >= 0) return { ref: live[i].ev.ref, title: live[i].ev.label };
   const orgPts = organs.map((o) => { const s = toScreen(o.pos); return { x: s.x, y: s.y, hidden: s.z >= 1 }; });
   i = core.nearestWithin(orgPts, m, 18);
-  if (i >= 0) return { ref: `organ:${organs[i].name}`, title: nice(organs[i].name) };
+  if (i >= 0) { const p = organs[i].lastTrouble; return { ref: `organ:${organs[i].name}`, title: nice(organs[i].name), drawn: p ? { kind: 'organ', sev: p.severity, last: p.t, label: p.label.slice(0, 200) } : null }; }
   const svcs = [...services.values()];
   i = core.nearestWithin(svcs.map((s) => { const p = toScreen(s.pos); return { x: p.x, y: p.y, hidden: p.z >= 1 }; }), m, 12);
   if (i >= 0) return { ref: `service:${svcs[i].id}`, title: svcs[i].id, drawn: svcs[i].lost ? { kind: 'service', sev: 'red' } : null };

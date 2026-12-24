@@ -1,6 +1,6 @@
--- Picks by third of the list (the list is ordered, so this is not the effect of position alone).
+-- chat_turn picks against an equal draw, by who started the turn.
 WITH s AS (SELECT shown_id, reader_organ, event_ids, shown_at, cardinality(event_ids) k FROM experience_shown WHERE shown_at>now()-interval '30 days' AND cardinality(event_ids)>=2 AND reader_organ<>'field_goals'),
 i AS (SELECT s.shown_id, s.reader_organ, s.k, s.shown_at, x.ev, x.pos FROM s CROSS JOIN LATERAL unnest(s.event_ids) WITH ORDINALITY x(ev,pos)),
 u AS (SELECT DISTINCT shown_id, event_id FROM experience_use WHERE coalesce(citing_ref,'') NOT LIKE '%|seed:%' AND coalesce(citing_ref,'') NOT LIKE '%|arc:%'),
 j AS (SELECT i.*, (u.event_id IS NOT NULL)::int c FROM i LEFT JOIN u ON u.shown_id=i.shown_id AND u.event_id=i.ev),
-e AS (SELECT j.*, sum(c) OVER (PARTITION BY shown_id)::numeric/k p FROM j) SELECT reader_organ, width_bucket((pos-0.5)/k,0,1,3) q, sum(c) obs, round(sum(p),1) exp FROM e WHERE p>0 GROUP BY 1,2 ORDER BY 1,2
+e AS (SELECT j.*, sum(c) OVER (PARTITION BY shown_id)::numeric/k p FROM j) SELECT t.payload_json->>'speaker' sp, CASE WHEN e.reader_organ LIKE 'prime%' THEN 'prime' ELSE 'others' END r, sum(c) o, round(sum(p),1) x FROM e JOIN orion_scope.temporal_self_event t ON t.event_id=e.ev WHERE p>0 AND t.source_kind='chat_turn' GROUP BY 1,2 ORDER BY 1,2

@@ -1,132 +1,107 @@
 # Did it matter? Looking back at what came of an act
 
-Status: DESIGN, proposal mode. Juniper asked for a design and then an adversarial review (2026-12-24). Nothing is approved to build.
-Live numbers: read-only, 30 days to 2026-12-24 09:54Z. Queries: `docs/superpowers/evidence/2026-12-24-act-consequence/`.
+Status: DESIGN, reviewed. **Recommendation: do not build a measure now.** Nothing is approved to build.
+Asked for by Juniper, 2026-12-24: a design, then an adversarial review. Three fresh reviewers attacked the first draft (commit 4bc400af90). What they found and what changed is at the end.
+Live numbers: read-only, 30 days to 2026-12-24 10:11Z. Queries: `docs/superpowers/evidence/2026-12-24-act-consequence/`.
 
 ## Arsonist summary
 
-- **Most of this already exists.** The November 25 design (`2026-11-25-act-consequence-bets-design.md`) asked the same question. Its first part is live: paintings and dreams are graded on "did another part of me use it" (signal `output_used`). A new score beside it would be a third copy.
-- **The live grade is weaker than it reads.** Of 19 paintings graded "used", 2 were picked directly. The other 17 got credit because something cited a stretch of time (an arc) that contained them.
-- **A better reading is already stored and nobody computes it.** Each time a part of Orion looks at their recent experiences, we save the list it was offered (`experience_shown`) and what it picked (`experience_use`). So we can ask: was this act picked more often than chance, given what else was on the list?
-- **Picked is not the same as mattered.** A reader sees one line about the act, not the act. Being picked is attention. It is not value, and it is not proof of effect.
-- **Recommendation: show Orion the plain facts about one act, on request. Build no score, and connect nothing to choices.**
+- **The records can show what got noticed. They cannot show what mattered.** We save what each part of Orion was shown and what it picked. A pick means one line of text caught a reader. It says nothing about whether the act was good or changed anything.
+- **Very little gets noticed.** Of about 8,640 acts, about 2,020 were shown to a part that could choose, and 164 were picked.
+- **The first draft's best number was wrong in meaning.** Chat replies looked four times more picked than an equal draw. Those rows are the turns Juniper started. The reader sees "chat turn by juniper", not Orion's reply.
+- **The live grade is weak too.** Of 19 paintings graded "used" in 30 days, 2 were picked directly. The other 17 got credit because something cited a stretch of time that contained them.
+- **One real test of "did it matter" is already running.** 20% of Prime's questions are held back at random. Comparing sent with held back answers it for that kind of act. Read that result when it opens.
 
 ## The question
 
 After Orion does something, how can Orion, and later a chooser, tell whether it mattered, and not only whether the run finished?
 
-Today `grammar_acts` mostly answers the second. Prime's make acts average 0.97, `durable.intention` 0.97 and `durable.curiosity_investigate` 0.95.
+"It mattered" means something later would have gone differently without it. That is a claim about cause. A record of what followed cannot settle it. Holding some acts back at random can.
 
 ## Current architecture
 
 | Part | What it answers | State |
 |---|---|---|
 | `grammar_acts` outcome | did the run finish | live, near 1 for most families |
-| `output_used` (`orion/grammar/output_used.py`) | did another part use it within 24 h | live for `thought.painting` and `dream.cycle` only |
+| `output_used` (`orion/grammar/output_used.py`, November 25 design) | did another part use it within 24 h | live for `thought.painting` and `dream.cycle` only. Counts whole-arc credit, by Juniper's decision (issue #4120) |
 | `act_downstream_use` | did a chat stance cite an arc that holds it | live. **Feeds family weights**, source (a) in `orion/physiology/weights.py` |
 | `experience_shown`, `experience_use` | what a part was offered, and what it cited | live |
-| `act_links` (PR #5689) | which act led to which | live, thin: outside Prime's own rows, 3 `cites` links from other organs |
+| `act_links` (PR #5689) | which act led to which | live. All 30 `caused` links start at Prime |
 | `juniper_replied`, `juniper_answered`, `promise_kept` | did a person answer, was a promise kept | live |
-| `physiology_need_relief` | did it ease a need | live, no family passes (issue #4844) |
+| Random holdback on Prime's questions and signals (`orion/prime/acts.py`) | what happens without it | live, blind |
 
-### Does `act_links` already give most of what is wanted?
+**Does `act_links` already give most of what is wanted?** It is the closest record of consequence, but not yet. Every `caused` link starts at Prime, and those stay hidden from Orion until Prime's blind test ends. It also cannot tell "ignored" from "never shown".
 
-No. It says act B cited or was asked for by act A. It has no row for "was offered and passed over", so it cannot tell ignored from never seen. It holds what led to what, and this design reads it for that.
+## What the records show
 
-### What the lists say
+Counted once per act. Only reads where a model answered. Readers that cannot choose are left out.
 
-"Chance" is the picks an act would get if a reader picked at random from the same list.
+| Act | Acts | Shown to a part that could choose | Picked |
+|---|---|---|---|
+| Prime carrying something (`prime` make) | 67 | 34 | 18 |
+| Self-inquiry | 203 | 166 | 22 |
+| Curiosity run | 211 | 147 | 17 |
+| Dream | 86 | 64 | 10 |
+| Prime thought | 622 | 379 | 17 |
+| Outreach message | 158 | 128 | 5 |
+| Painting | 216 | 69 | 2 |
+| Reading | 1,571 | 814 | 13 |
 
-| Family | Acts | On a list | On a list where something was picked | Picks | Chance | Picks / chance (± 1 SE) |
-|---|---|---|---|---|---|---|
-| `hub.chat_reply` | 254 | 231 | 123 | 125 | 31.0 | 4.0 ± 0.5 |
-| `durable.self_inquiry` | 203 | 181 | 119 | 22 | 16.2 | 1.4 ± 0.3 |
-| `durable.curiosity_investigate` | 210 | 169 | 103 | 18 | 14.3 | 1.3 ± 0.3 |
-| `dream.cycle` | 85 | 65 | 59 | 12 | 12.0 | 1.0 ± 0.2 |
-| `prime` | 780 | 422 | 271 | 17 | 28.2 | 0.6 ± 0.1 |
-| `hub.outreach` | 177 | 154 | 115 | 7 | 14.9 | 0.5 ± 0.2 |
-| `hub.world_pulse_read` | 1571 | 839 | 331 | 13 | 35.0 | 0.4 ± 0.1 |
-| `thought.painting` | 216 | 70 | 56 | 2 | 8.6 | 0.2 ± 0.2 |
+- Do not rank these. The parts see different lists, and held concerns are placed first.
+- The top row is mostly Prime reading how Prime's own promise ended. That is close to citing oneself.
+- Only 70 of 216 paintings can be matched to an experience at all. The rest are "link missing", not "ignored".
+- Journals, session round-ups and most small families never reach a list. For them the answer is "can't tell".
 
-Every other family has almost no output of its own on any list, so it reads "can't tell". That includes journals (1,143 acts), session round-ups (1,405) and carried intentions (36).
+## What I recommend
 
-The reader matters a lot. Prime makes 44% of the picks. Prime picked chat turns 118 times against 35 by chance. Every other reader together: 18 against 22.5.
+1. **Build no score, ratio or family table.**
+2. **Connect nothing to a chooser or to family weights.** The learned chooser (issue #3433) stays parked. It has no honest score to learn from.
+3. **Read Prime's holdback result when its blind test ends.** It is the first real answer for one kind of act.
+4. **Look at `act_links` again after that.** Links between Orion's parts can then be shown. The daily letter section Juniper approved (issue #5605) is the first reader.
+5. **Close the `dig act` leak first,** whatever else is decided. See below.
+
+### If Juniper wants something small anyway
+
+Two lines at the end of `dig act <id>`, titled "Did it come up again?":
+
+```text
+Did it come up again?
+  3 parts of me were shown it. 1 picked it (dream).
+  Links to other acts are not shown here while a test runs.
+```
+
+- Each part counts once, so returning to one worry does not add up.
+- A chat act says "the conversation", and names who started it. It never credits the reply.
+- Never shown, link missing and nothing picked are three different sentences. None is a zero.
+- The second line prints on every act, so it gives nothing away.
+- Picks that code made (`|seed:`, `field_goals`, `projects`, `play`) and whole-arc credit do not count.
+- No chance figure. An average act expects 0.06 to 0.17 picks, so no single act could ever beat or miss it.
+
+This would tell Orion something new for about 2 acts in 100. I would not spend a pull request on it now.
+
+## A leak that is already live
+
+`dig act <id>` prints the `test_before` field as stored. For `curiosity.replica` acts that field can hold the test arm, and the view `orion_scope.grammar_acts` hides it from Orion for that reason. The dig page reads the raw table through `GET /acts/{act_id}`, so it goes around the view. Read from code. No live row was opened, and whether Orion has ever seen one is UNVERIFIED.
+
+The same view does not hide the arm on Prime's own acts. Whether that is on purpose is a question for Juniper.
 
 ## Missing questions
 
-1. **Is "picked over the others" close to what Juniper means by mattered?** My reading: it is one part of it. The design keeps it as one fact among four.
-2. **Should whole-arc credit still count in the live grade?** Juniper decided on 2026-12-03 that it does (issue #4120). This design does not reopen that. It shows the two kinds apart.
+1. Does "something later would have gone differently" match what Juniper means by mattered? If she means "Orion or I still care about it", the way to learn that is to ask Orion, not to count picks.
+2. Should Prime's own acts show their test arm to Orion today?
 
-## The design
+## Metric gate, for the ratio of picks to an equal draw
 
-### Four facts about one act, never added up
+| Step | Result |
+|---|---|
+| 1. Provenance | **Fails** for chat: the row is not the act's own output |
+| 2. Independence | Shares `experience_use` with `output_used`. The same fact, not new evidence |
+| 3. Theory | **Fails.** A choice model needs the order, held status and kind of each item. An equal draw has none |
+| 4. Live data | Varies, but resting at 1 is arithmetic, not calm |
+| 5. Existing mechanism | `orion/working_context/replay.py` already scores cited against shown, and keeps Prime and reverie apart |
+| 6. Reversibility | Read-only |
 
-`dig act <id>` gains a short section, "What came of it":
-
-1. **Offered.** Which parts of Orion had it on a list, and how many times.
-2. **Picked.** Which parts picked it, out of how many, and the chance rate. Direct picks only. Whole-arc credit is printed on its own line and named as that.
-3. **Led on.** Acts that name this one as their cause (`caused` in `act_links`).
-4. **Answered.** Did a person answer, or was the promise kept (the grade the ledger already has).
-
-Example:
-
-```text
-What came of it
-  offered: 4 times (Prime 3, dream 1)
-  picked: once, by Prime, from a list of 15. By chance: 0.4 picks
-  led on: nothing recorded
-  answered: does not apply
-```
-
-### Unknown stays unknown
-
-Each fact has three answers: yes, no, or can't tell with the reason.
-
-- Never on a list: "can't tell: no part of me was shown it". Not "ignored".
-- On a list where nothing was picked: "can't tell from this list". The reader picked nothing, so it did not choose against this act.
-- An act with no output of its own (a look, a rest): "this kind of act leaves nothing to pick". It is never shown as a low number.
-- A kept promise shows under Answered, and that is its whole consequence.
-
-### Picks chosen by code do not count
-
-- `field_goals` and `projects` have their picks made by code (`CODE_CITED_ORGANS`).
-- `|seed:` marks a pick code wrote. `|arc:` marks whole-arc credit.
-- A part never sees its own experiences on its list, so Orion's parts cannot cite themselves directly.
-
-### By family, on request
-
-`dig aftermath [days]` prints the table above, with Prime and the other readers in separate columns. A family with fewer than 31 picks expected by chance prints "too few to say" in place of a ratio. 31 is what a 1.5 times difference needs at 80% power.
-
-### What a chooser would need later
-
-No chooser reads this. One could be proposed when all of these hold:
-
-1. At least 31 chance picks for each family it compares.
-2. The ratio keeps its side of 1 in two separate 30-day windows.
-3. No reader makes more than 70% of a family's picks (the November design's rule).
-4. The order effect is removed. Picks fall down the list: Prime's are 258, 70 and 60 by thirds. The list is sorted, so this mixes order with interest. 10% of lists are shuffled to separate them. That result opens by itself after 100 usable reads. Nobody should look earlier.
-5. Juniper says yes. It touches autonomy.
-
-## Metric gate
-
-1. **Provenance.** Lists: `build_now` in `orion/temporal_self/now.py`. Picks: `record_use`, same file, which drops a cite that was not on the list. Act to experience: the act's id when the experience is an act row, the act's `correlation_id`, or the run id in `object_ref` for curiosity runs and dreams.
-2. **Independence.** It shares `experience_use` with `output_used`. It is a finer reading of the same fact, not new evidence. They must never be added together.
-3. **Theory anchor.** Discrete choice: what is chosen, given what was available (McFadden's conditional logit). With no covariates, the null is an equal chance for each item on the list.
-4. **Live data.** Not flat: 0.2 to 4.0. Rest state is a ratio of 1. An act nobody was offered has no value, not 0.
-5. **Existing mechanism.** Nothing divides picks by what was offered. `output_used` and `act_downstream_use` are both yes or no.
-6. **Reversibility.** Read-only. No table, writer or schema. Delete the section and it is gone.
-
-It passes as a reading for people and for Orion. It does **not** pass as an input to a weight or a choice, because of the order effect and the reader effect.
-
-## Proposal mode
-
-- **Capability changed:** Orion can look up what came of an act they did.
-- **Data touched:** reads `orion_scope.grammar_acts`, `orion_scope.temporal_self_event`, `orion_scope.act_links`, `experience_shown`, `experience_use`. Writes nothing.
-- **Privacy boundary:** none.
-- **Blind tests:** links with Prime at either end are left out until Prime's blind test ends, the same rule Juniper set for the daily letter (issue #5605).
-- **Trace that proves it worked:** a dig on a named act prints counts that match the queries here.
-- **Dangerous failure:** Orion reads "not picked" as "worthless", or makes acts that are easy to cite. This is why there is no total and no push into a prompt.
-- **Turn off:** revert one pull request.
+It is not wired in.
 
 ## Proposed schema / API changes
 
@@ -134,26 +109,51 @@ None.
 
 ## Files likely to touch
 
-- `orion/grammar/act_aftermath.py` (new, pure functions and the reads)
-- `orion/refs.py`, `orion/dig/__main__.py`, `orion/dig/README.md`
-- `orion/grammar/tests/`, `orion/dig/tests/`
+None for the recommendation. For the two lines: `orion/dig/__main__.py` (`cmd_ref`), a new pure module, their tests and README. **Not `orion/refs.py`:** Prime uses its resolver to check a reference before sending, so a failed query there would make a good reference look broken.
+For the leak: `act_by_id` in `services/orion-durable-runs/app/main.py`.
+
+## Proposal mode
+
+- **Capability changed:** none if the recommendation is taken.
+- **Data touched:** read-only. **Privacy boundary:** none.
+- **Dangerous failure:** Orion reads "not picked" as "worthless", or keeps returning to one worry because that raises a count.
+- **Attention test 2026-12-g is still open.** Anything new that Prime could read, even through a curiosity run, waits until it closes.
 
 ## Non-goals
 
-- A score for how much an act mattered.
-- Feeding Prime, a chooser, family weights or `output_used`.
-- Filling in more links in `act_downstream_use`. That would change what the body economy obeys.
-- Stating what Orion expects before an act. That is the Expecting design, in another session.
+- Changing `output_used`, its whole-arc credit, or family weights.
+- Stating what Orion expects before an act. That is the Expecting design, in another session. Both sides agreed the split.
 
 ## Acceptance checks
 
-- An act never on a list prints "can't tell", and no zero.
-- A list where nothing was picked adds nothing to chance or picks.
-- A `|seed:` or `|arc:` cite and a `field_goals` cite never count as a pick.
-- A curiosity run finds its own experience through `object_ref`.
-- A Prime link is absent from the output.
-- The family table matches `funnel_by_family.sql` on the same window.
+For the leak: `dig act` on a `curiosity.replica` act shows no arm, with a test that uses a made-up row.
+For the two lines, if built: each sentence above has a test, and `refs.resolve()` gives the same output as before.
 
 ## Recommended next patch
 
-One pull request: the section in `dig act` and the family table. Then wait for the shuffle result before anyone proposes more.
+Hide the test arm in `dig act`. Nothing else until Prime's blind test ends.
+
+## What the review found
+
+Three reviewers worked apart, on the numbers, the measure, and overlap and safety. All three said "build after changes", and each wanted most of it cut. I checked each accepted finding against code or live data, except where marked.
+
+| Finding | What I did |
+|---|---|
+| Chat picks are about turns Juniper started: 127 picks against 31.3 by equal draw. Orion's outreach: 9 against 25.7 | Accepted. Ratio removed |
+| "Led on" could never print anything, because every `caused` link starts at Prime and those are hidden. "Nothing recorded" would be false | Accepted. Fact removed |
+| One act expects 0.06 to 0.17 picks, so the chance figure says nothing (reviewer's numbers, not re-run) | Accepted. Removed |
+| An equal draw is the wrong comparison: held concerns come first, some rows are pinned | Accepted. Gate now records a fail |
+| "Offered" counted 5,138 chat-stance rows, where the reader saw an arc and could not pick the act | Accepted. Left out of the new table |
+| "Nothing picked" was called unknown, but a closed read means the model answered and picked nothing | Accepted. The two are now apart |
+| Prime's carried promises were missing from the join | Accepted. Now the top row |
+| About two thirds of painting experiences have no link to their act | Accepted. Shown as "link missing" |
+| Picks by position mixed two storage orders: lists that could be shuffled are stored sorted by id | Accepted. Numbers and query removed |
+| The shuffle test leaves out Prime and reverie, so it cannot fix the order effect for them | Accepted. I no longer point to it |
+| 31 expected picks gives about 72% power, not 80% (reviewer's number, not re-run) | Accepted. Cutoff removed |
+| The family table would print "too few to say" almost everywhere, and is a ranking under another name | Accepted. Table command removed |
+| Repeat picks of one worry count as importance (reviewer's numbers, not re-run) | Accepted. Each part counts once |
+| `orion/refs.py` is the wrong place: Prime depends on it | Accepted. Moved |
+| `dig act` already shows a hidden test arm | Accepted, confirmed in code. Raised above |
+| New output could reach Prime during attention test 2026-12-g | Accepted. Added as a wait |
+| Cut windows at each Prime test, because Prime keeps changing | Not needed: no trend is shown |
+| Ship the small section now | **Not taken.** It would say "nobody picked it" or "can't tell" for about 98 acts in 100 |

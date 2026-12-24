@@ -24,7 +24,7 @@ from orion.curiosity.self_now import (
     NowChoice, NowCount, NowLivedAnswer, NowRecord, SelfNowMaterial,
 )
 from orion.curiosity.worldview import _clip
-from orion.prime.found import split_found
+from orion.prime.found import NO_LINE, split_found
 from orion.prime.state import CONCERN_OUTCOME_DROPPED_PREFIX, INTENTION_OUTCOME_LET_GO_PREFIX
 
 logger = logging.getLogger("orion.curiosity.self_now_gather")
@@ -329,7 +329,6 @@ def _name(row: Mapping[str, Any]) -> str:
     return name if name[-1] in ".!?…" else f"{name}."
 
 
-# The act keeps up to 500 characters of note and finding (services/orion-mind/app/prime_loop.py).
 FOUND_SHOWN = 300
 
 
@@ -346,7 +345,8 @@ def _took_on_record(row: Mapping[str, Any]) -> NowRecord:
     else:
         end = f"not done: {note or 'no reason was recorded'}"
     if found:
-        end += f'. You wrote what you found: "{_clip(found, FOUND_SHOWN)}"'
+        said = "Your reply began" if found.startswith(NO_LINE) else "You wrote what you found"
+        end += f'. {said}: "{_clip(found.removeprefix(NO_LINE), FOUND_SHOWN)}"'
     return NowRecord(f"grammar_acts:{row['act_id']}", _day(row["at"]), f"{_name(row)} Ended: {end}")
 
 

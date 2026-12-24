@@ -535,6 +535,10 @@ def _with_outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
     return state.model_copy(update={"recent_outcomes": [*state.recent_outcomes, text][-MAX_RECENT_OUTCOMES:]})
 
 
+# An act's note is at most 500 characters, and what the run found comes after it, whole (orion/prime/found.py FOUND_CHARS).
+ACT_NOTE_WITH_FOUND = 500 + 700
+
+
 class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
     identity = PRIME_IDENTITY
     state_model = PrimeStateV1
@@ -2427,7 +2431,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             note, ended = await self._end_letter(op, outcome, note)
             asked = True
         act = it.make_act(op.concern_id, source=op.source, horizon_sec=op.act_horizon_sec)
-        if not await self._close(act, it.INTENTION_COMPONENT, produced=produced, note=with_found(note, found, 500)):
+        if not await self._close(act, it.INTENTION_COMPONENT, produced=produced, note=with_found(note[:500], found, ACT_NOTE_WITH_FOUND)):
             # Only the close is retried next check, never the lifecycle (review M1).
             self.intentions = it.update_open(self.intentions, op.model_copy(update={"pending_close": {
                 "outcome": outcome, "produced": produced, "note": note[:500], "pinged": pinged, "found": found}}))

@@ -490,6 +490,16 @@ async def test_a_question_with_spaces_at_its_ends_keeps_the_id_prime_gave_it(n):
 
 # --- its end --------------------------------------------------------------------------------------------------------------
 
+async def test_a_run_of_its_own_is_told_as_starting_once_it_has_the_gpu(n):
+    await n.wants()
+    n.durable.runs[n.sent_runs[0]] = {"run_id": n.sent_runs[0], "status": "running", "history": [
+        {"event": "run.resource_granted", "generated_at": n.now.isoformat()}]}
+    for _ in range(3):
+        await n.gate.look()
+        await n.gate.settle()
+    assert _titles(n) == ["Orion (queued)", "Orion (starting)"] and (await n.row("act_000001"))["gpu_at"] is not None
+
+
 async def test_a_good_end_is_told_once(n):
     await n.wants()
     await n.finishes(n.sent_runs[0])

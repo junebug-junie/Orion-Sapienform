@@ -78,6 +78,8 @@ DELIVERY_SQL = f"""
 UPDATE prime_gate_event SET delivery = $2, delivery_detail = $3 WHERE run_id = $1 AND {_OPEN} AND delivery IS DISTINCT FROM '{gate.BLOCK_TOLD}'
 """
 GPU_SQL = f"UPDATE prime_gate_event SET gpu_at = $2 WHERE gate_id = $1 AND gpu_at IS NULL AND {_OPEN} RETURNING gate_id"
+# A run that was stopped is not told as starting afterwards.
+STOPPED_SQL = "UPDATE prime_gate_email SET status = 'already_told', detail = 'it was stopped first' WHERE gate_id = $1 AND step = 'working' AND status = 'pending'"
 QUEUED_SQL = f"SELECT * FROM prime_gate_event WHERE {_OPEN} AND run_id IS NOT NULL AND started_at IS NOT NULL AND gpu_at IS NULL ORDER BY decided_at"
 # Runs a page may show: every open one, and the ones of the last days.
 NAMES_SQL = f"""
@@ -398,6 +400,8 @@ class PrimeGate:
     async def _close(self, conn: Any, row: Mapping[str, Any], end: gate.End, now: datetime, *, door: Optional[str] = None) -> Any:
         """The first end wins. Writes the end and, when Juniper should hear of it, its email row, in the caller's transaction."""
         closed = await conn.fetchrow(CLOSE_SQL, row["gate_id"], end.state, end.reason, end.ask, door, now, end.found)
+        if closed is not None and end.state == "stopped":
+            await conn.execute(STOPPED_SQL, row["gate_id"])
         if closed is None or end.state not in ("needs_juniper", "did_not_work", "not_confirmed", "lost", "done"):
             return closed
         step = end.state if end.state in ("needs_juniper", "done") else "did_not_work"
@@ -453,7 +457,7 @@ class PrimeGate:
         if row["kind"] == CURIOSITY_NOW and row["started_at"] is None:
             return self.run_now.kick(row["gate_id"])
         run = await self._durable.get_run(row["run_id"]) if row["run_id"] else None  # raises when it cannot be read: asked again later
-        now = self._clock()
+        now, on_gpu, over = self._clock(), gate.gpu_at(run), str((run or {}).get("status") or "") in gate.TERMINAL
         if row["delivery"] == gate.BLOCK_TOLD:
             delivered = None  # the row knows better than a later answer
         delivered = delivered or ((row["delivery"], row["delivery_detail"] or "") if row["delivery"] else None)
@@ -465,12 +469,11 @@ class PrimeGate:
             end = gate.End("stopped", STOPPED)
         if end is not None and end.state == "lost" and row["started_at"] is None:
             end = gate.End("did_not_work", f"it never started: {row['reason'] or 'no reason recorded'}")
-        on_gpu = gate.gpu_at(run)
         if end is None:
             if run is not None and row["started_at"] is None:  # it runs, and the answer that said so was lost
                 async with self._pool().acquire() as conn:
                     await conn.execute(FOLLOW_SQL, row["gate_id"], "starting", "orion-durable-runs has the run", now, row["run_id"], None, None, None, None)
-            if on_gpu is not None and row["gpu_at"] is None and str(run.get("status") or "") not in gate.TERMINAL:
+            if on_gpu is not None and row["gpu_at"] is None and not over:
                 async with self._pool().acquire() as conn, conn.transaction():
                     first = await conn.fetchval(GPU_SQL, row["gate_id"], on_gpu)
                     if first is not None and row["stop_asked_at"] is None:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from orion.curiosity.self_now_gather import _took_on_record
+from orion.orion_day.whole_self import _made_words
 from orion.prime import found, gate
 from orion.prime import intention as it
 from orion.temporal_self import sources
@@ -67,3 +68,20 @@ def test_orions_history_and_their_now_say_what_was_found():
     assert sources.intention_close(row).label == "carried: The folder is scratch."
     said = _took_on_record({**row, "at": t, "text": "the attachments question", "detail": None}).text
     assert 'done, the reply was sent. You wrote what you found: "The folder is scratch."' in said
+
+
+def test_a_reply_with_no_line_is_nowhere_called_a_finding():
+    from datetime import datetime, timezone
+
+    assert sources.INTENTION_NO_LINE == found.NO_LINE
+    t = datetime(2026, 12, 24, 22, tzinfo=timezone.utc)
+    note = found.with_found("carried: the reply is stored", found.finding("I looked. It was the bearing."), 1200)
+    row = {"act_id": "act_1", "object_ref": "intention:" + "a" * 16, "opened_at": t, "closed_at": t, "outcome_value": 1.0, "outcome_note": note}
+    assert sources.intention_close(row).label == "carried; the reply begins: I looked. It was the bearing."
+    assert 'Your reply began: "I looked. It was the bearing."' in _took_on_record({**row, "at": t, "text": "the fan", "detail": None}).text
+
+
+def test_the_day_keeps_its_commit_and_shows_no_separator():
+    note = """project step closed produced=1 artifact=abc note='commit: "Add the table"'; no chat ping"""
+    assert _made_words(found.with_found(note, "The sensor is right. " * 20, 1200)) == _made_words(note)
+    assert "Add the table" in _made_words(note) and "found:" not in _made_words(found.with_found("carried: the reply was stored", "x y", 1200))

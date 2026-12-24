@@ -736,6 +736,20 @@ async def test_an_unsent_step_of_a_run_that_is_done_is_not_sent_after_it(w):
     assert await w.states() == {"starting": "already_told", "working": "already_told", "done": "sent"}
 
 
+async def test_a_stopped_run_is_not_told_as_starting_afterwards(w):
+    w.notify.say = OFFLINE
+    await w.take_on()
+    w.durable.runs["intention-0000000000000001"] = {"status": "running", "history": GRANTED}
+    await w.gate.look()
+    await w.gate.settle()
+    await w.gate.stop("act_000001")
+    w.notify.say, before = "sent", len(w.notify.got)
+    w.later(minutes=40)
+    await w.gate.sweep()
+    await w.gate.settle()
+    assert not [m for m in w.notify.got[before:] if "(starting)" in m.title] and (await w.states())["working"] == "already_told"
+
+
 async def test_a_look_that_can_not_read_the_run_still_names_what_runs(w):
     from orion.hub.runtime_activity import get_runtime_activity
 

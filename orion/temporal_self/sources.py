@@ -1598,6 +1598,8 @@ def reverie_question(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1
 INTENTION_REF_PREFIX = "intention:"
 # orion/prime/found.py IN_NOTE: what the run found, after the act's own note. Restated for the same reason as below.
 INTENTION_FOUND = " | found: "
+# The same file's NO_LINE: the run wrote no finding, and this is only how its reply begins.
+INTENTION_NO_LINE = "(no FOUND line; the reply begins:) "
 # orion/prime/day_letter.py LETTER_EVENT_PREFIX: a thread's Prime concern carries event_ref
 # "orion_day_letter:<day>#thread<i>" (thread_concern_id). Restated, not imported: sources.py stays free of Prime.
 LETTER_THREAD_REF = "orion_day_letter:{day}#thread{i}"
@@ -1619,7 +1621,11 @@ def intention_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     produced = outcome is not None and outcome >= 1.0
     word = "carried" if produced else "not carried"
     said, _, found = str(row.get("outcome_note") or "").partition(INTENTION_FOUND)
-    note = clip(f"{word}: {found}" if found.strip() else said)
+    if found.startswith(INTENTION_NO_LINE):
+        said = f"{word}; the reply begins: {found.removeprefix(INTENTION_NO_LINE)}"
+    elif found.strip():
+        said = f"{word}: {found}"
+    note = clip(said)
     refs = [f"act:{row.get('act_id')}", obj]
     trace = str(row.get("trace_id") or "")
     if trace and trace != refs[0]:  # live (to 11-25) an intention act's trace_id is its own "act:<act_id>"

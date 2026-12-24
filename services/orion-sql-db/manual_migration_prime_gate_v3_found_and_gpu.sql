@@ -11,6 +11,7 @@
 --   prime_gate_email.step     'starting' is the email that the run was accepted and waits for the GPU (title "Orion (queued)"),
 --                             'working' that it got the GPU (title "Orion (starting)"), 'done' that it finished, with what it found.
 -- Idempotent.
+SET lock_timeout = '10s';
 ALTER TABLE prime_gate_event ADD COLUMN IF NOT EXISTS gpu_at timestamptz;
 ALTER TABLE prime_gate_event ADD COLUMN IF NOT EXISTS found text;
 ALTER TABLE prime_gate_email DROP CONSTRAINT IF EXISTS prime_gate_email_step_check;

@@ -35,7 +35,8 @@ def test_look_confirm_delete() -> None:
     answers = [(200, {"ok": True, "pictures_deleted": 2, "face_vectors_deleted": 1, "pictures_kept_shared": 0}),
                (200, {"ok": False, "error": "picture_files_not_deleted:no_confirmation:TimeoutError"}),
                (504, {"detail": "saved_pictures_delete_no_answer_yet"}),
-               (200, {"ok": True, "pictures_deleted": 4, "face_vectors_deleted": 2, "pictures_kept_shared": 0}),
+               (200, {"ok": True, "crops_deleted": 3, "pictures_deleted": 4, "face_vectors_deleted": 2,
+                      "pictures_kept_shared": 0}),
                (200, {"ok": True, "pictures_deleted": 1, "face_vectors_deleted": 0, "pictures_kept_shared": 0})]
 
     def handle(route):
@@ -102,6 +103,7 @@ def test_look_confirm_delete() -> None:
         page.click(f'{everything} [data-saved-action="delete"]')
         page.click(f'{everything} [data-saved-action="confirm"]')
         page.wait_for_function("document.querySelector('[data-saved-all]').innerText.includes('Deleted: 4 picture files')")
+        assert "That is 1 more sighting than the count you saw." in page.inner_text(everything)     # 3 went, 2 were counted
         assert page.locator(f'{card} [data-crop-id]').count() == 0
         assert "Nothing is saved of Marlow." in page.inner_text(card)
 

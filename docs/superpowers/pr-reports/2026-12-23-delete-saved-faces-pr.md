@@ -150,11 +150,14 @@ services/orion-sql-writer: pytest test_vision_saved_delete*, test_vision_individ
 tests/test_metric_definition_drift.py                                           63 passed
 ```
 
-After Orion's review (receipt, linked people, whole days), main merged again. Postgres is not reachable from that session, so
-the Postgres tests, six of them new, ran in CI only:
+After Orion's review (receipt, linked people, whole days), main merged again:
 
 ```text
-services/orion-sql-writer: pytest tests/test_vision_saved_delete_pg.py     4 passed, 37 skipped here; CI: see the PR checks
+services/orion-sql-writer, a new throwaway Postgres 16 with CI's own migrations, 2026-12-24: pytest tests/
+  test_vision_saved_delete_pg.py, test_vision_split.py, test_vision_reanchor.py, test_person_record_pg.py,
+  test_vision_person_model.py                                             213 passed, 0 skipped
+services/orion-hub: pytest tests/test_saved_pictures_routes.py             20 passed, 1 skipped (needs Postgres)
+services/orion-hub: Chromium, test_saved_pictures_browser_smoke.py         1 passed
 tests that read the role, writer registry and migration files             870 passed, 61 skipped
 32 static gates from two CI workflows                                     31 passed; check_sentience_instruments ran past my 100 s limit, CI decides
 ```
@@ -166,6 +169,9 @@ No eval covers deletion. Timing on made-up data (220,000 crops, about nine times
 one picture 0.9 s; one unnamed person 4.5 s; a person with 10,000 crops 17 s; one expiry batch of 200 2.8 s. File removal not included.
 File removal alone, the real delete_thumbs on 4 KB made-up files in /tmp on athena (not the camera disk, no bus):
 200 files 0.01 s; 2,000 files 0.06 s; 20,000 files 0.7 s.
+Both real halves together (the writer's delete and the vision-host's file removal, throwaway Postgres, made-up people, real files
+in /tmp, no bus, no camera reader running): one picture 0.1 s; an unnamed person with 20 pictures 0.1 s; a person with 10,000
+crops and 12,500 files 4.9 s. Each time the confirm count, the deleted count and the receipt agreed, and no row or file was left.
 ```
 
 ## Docker/build/smoke checks
@@ -176,7 +182,7 @@ File removal alone, the real delete_thumbs on 4 KB made-up files in /tmp on athe
 
 ## Review findings fixed
 
-Two review rounds by a separate agent.
+Four review rounds by a separate agent, the last on the small change after Orion's review.
 
 - Finding: deleting the last grouped picture left older ones unreachable, and "everything" missed most of a visit's old crops.
   - Fix: old crops are matched when they can only be theirs, otherwise counted and shown.
@@ -205,7 +211,7 @@ Two review rounds by a separate agent.
 - Finding (third review round): with exact times, the receipts themselves would log when somebody stood at the camera.
   - Fix: days only, and the expiry works in whole days, so its own run time says nothing.
 - Finding (Orion): the delete can remove more than the confirm step counted, and the page did not say so.
-  - Fix: it now says how many sightings were saved after the count.
+  - Fix: it now says how many more sightings went than the count she saw.
 - Finding (third review round): an outage of orion-vision-host would write 288 receipts a day.
   - Fix: after a refusal the expiry waits an hour.
 
@@ -226,7 +232,7 @@ orion-vision-host, then orion-sql-writer, then orion-hub. Each needs Juniper's y
   a minute: they copy camera frames that live about 60 seconds, and that copying waits too. How long the largest live group
   takes: not measured.
 - Severity: medium. A delete can remove more than the confirm step counted, when a new picture was sorted into that person in
-  between. The page then says how many were added after the count.
+  between. The page then says how many more went.
 - Severity: low. A row whose file was already removed, after a crash part way, shows a missing picture until Delete is pressed again.
   Nothing sweeps for these; the receipt left at `started` shows it.
 - Severity: medium. Nothing limits pictures of people from the other cameras. They stay until Juniper deletes them by hand or

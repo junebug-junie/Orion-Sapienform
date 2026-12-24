@@ -50,12 +50,12 @@
       " will go, with the camera frames kept from those moments. That includes pictures of anyone else that were sorted in with them. This cannot be undone." + unsure(Number(c.unmatched || 0));
   }
 
-  // `shown`: the count from the confirm step. A new picture can be sorted in between that count and the delete.
+  // `shown`: the count from the confirm step. New pictures, or an older group just linked to them, can join in between.
   function doneText(r, shown) {
     let t = "Deleted: " + goes({ pictures: r.pictures_deleted, face_vectors: r.face_vectors_deleted }) + ".";
     if (r.pictures_kept_shared) t += " " + n(r.pictures_kept_shared, "file stays because", "files stay because") + " another saved picture uses it.";
     const extra = shown ? Number(r.crops_deleted || 0) - Number(shown.crops || 0) : 0;
-    if (extra > 0) t += " That includes " + n(extra, "sighting", "sightings") + " saved after you saw the count.";
+    if (extra > 0) t += " That is " + n(extra, "more sighting", "more sightings") + " than the count you saw.";
     const m = /^older_pictures_not_matched:(\d+)$/.exec((r.warnings || [])[0] || "");
     return t + unsure(m ? Number(m[1]) : 0);
   }

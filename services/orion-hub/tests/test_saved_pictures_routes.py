@@ -86,8 +86,8 @@ def test_the_words_she_reads() -> None:
 def test_more_deleted_than_she_confirmed_is_said() -> None:
     more, same = _node("""[7, 5].map((went) => api.doneText(
       {crops_deleted: went, pictures_deleted: went, face_vectors_deleted: 0}, {crops: 5}))""")
-    assert "That includes 2 sightings saved after you saw the count." in more
-    assert "saved after" not in same
+    assert "That is 2 more sightings than the count you saw." in more
+    assert "than the count you saw" not in same
 
 
 @pytest.mark.parametrize("error", [

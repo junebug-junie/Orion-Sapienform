@@ -53,6 +53,21 @@ def test_a_reading_choice_opens_its_sitting_and_the_sitting_opens_its_choices():
     assert any("9 stored choices; 1 are linked" in g for g in res.gaps) and not any("is gone" in g for g in res.gaps)
 
 
+def test_primes_own_choice_experience_still_opens_its_evidence_row():
+    # Orion's review of PR #5876, question 1: Prime's experiences come from personality_evidence, so the sitting hop never sees them.
+    from datetime import datetime, timezone
+
+    from orion.sky_trail.hops import GENERIC_HOP, HOPS, adapter_tables
+    from orion.temporal_self.sources import personality_choice
+
+    assert adapter_tables(personality_choice) == {"personality_evidence"} and "personality_evidence" not in HOPS
+    e = personality_choice({"evidence_id": "choice:prime:1", "lane": "prime", "created_at": datetime(2026, 12, 24, tzinfo=timezone.utc),
+                            "excerpt": "read a book", "meta": {"choice_id": "prime:1", "alternatives": 2}})
+    ev = {**e.model_dump(mode="json"), "payload_json": e.payload}
+    res = GENERIC_HOP(ev, FakeDb([pk("evidence_id"), ("SELECT * FROM", rows({"evidence_id": "choice:prime:1", "excerpt": "read a book"}))]))
+    assert res.row is not None and res.row.table == "personality_evidence"
+
+
 def test_a_reading_choice_from_before_sittings_were_kept_says_so():
     row = {**ROW, "lane": "reading"}
     d, _ = _go("personality_choice:reading:1", ("AS sitting_first", rows({"sitting_first": NOW + 50})), pk("choice_id"),

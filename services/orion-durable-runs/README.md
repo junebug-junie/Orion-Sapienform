@@ -1412,12 +1412,12 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
 - **One experience per sitting of choices** (`choice_sitting`, issue #5348): each time Orion chose what to read next, what
   to test or what to tell Juniper, all the `personality_choice` rows of that one decision become one experience
   (`choice_sitting` in `orion/temporal_self/sources.py`; lanes `reading`, `curiosity`, `outreach`). Prime's choices stay
-  `personality_choice`. A sitting stored without a row it announced waits 10 minutes, then is stored with what is there.
+  `personality_choice`. A sitting stored without a row it announced waits 10 minutes, then is stored with what is there; its label and `not_saved` say how many are missing.
   It links the choice ids, and the reading seed or curiosity run (an outreach row names no act); reading and outreach carry the row's
   `correlation_id` (curiosity rows store none). It never carries `situation`, a market rank or the options' stored order.
   No magnitude, so salience is NULL. No backfill. If an operator has one reading done again, only the first sitting on
   that seed is kept (same event id). While the attention winner test is open, `now.HELD_FROM_READERS` keeps it out of
-  `organ=prime`, `dream` and `memory`, and it is also left out of `/temporal-self/catch-up`, the day letter's organ roundup
+  `organ=prime`, `dream`, `memory` and `reverie`, and it is also left out of `/temporal-self/catch-up`, the day letter's organ roundup
   and the explorers, because all of those can reach Prime. It stays out of `organ=curiosity` while the "Who am I
   now?" trial (issue #5679) runs; `tests/test_choice_sitting_hold.py` fails when that attention test closes.
 - **Salience at insert** (`SalienceBook` in the chronicle): the share of the same kind's events in the

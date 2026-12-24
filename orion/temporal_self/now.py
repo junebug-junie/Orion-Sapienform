@@ -362,12 +362,14 @@ SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition", "in
 #   prime      while the attention winner test (config/attention_win_test.json) is open. The same hold is in catchup.EXCLUDED_KINDS,
 #              orion-explorer's SKIP_KINDS and dig/organs.EXCLUDED_KINDS (the letter). tests/test_choice_sitting_hold.py fails when the
 #              test closes and a hold is still here.
-#   dream, memory  the same test: a day dream or a memory made from them goes into Prime's catch-up.
+#   dream, memory, reverie  the same test: a day dream, a memory or a reverie's question made from them goes into Prime's catch-up.
+#              Painting and play still see them: a painting's experience carries only its theme, picked before it reads the now.
 #   curiosity  while the 14-day "Who am I now?" trial (issue #5679) runs: that sitting's prompt shows curiosity's now.
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
     "prime": frozenset({"choice_sitting"}),
     "dream": frozenset({"choice_sitting"}),
     "memory": frozenset({"choice_sitting"}),
+    "reverie": frozenset({"choice_sitting"}),
     "curiosity": frozenset({"choice_sitting"}),
 }
 

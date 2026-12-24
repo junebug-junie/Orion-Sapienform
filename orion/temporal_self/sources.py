@@ -1731,7 +1731,9 @@ def choice_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
         label = f"declined all {left} {many}" if left != 1 else f"declined the one {one}"
     else:
         rest = n - len(words[:SITTING_PICKS_NAMED])
-        label = f"chose {n} {one if n == 1 else many}, passed on {left}"
+        # Before the picks' words, so a clipped label still says it.
+        lost = f" ({n - stored} not saved)" if n > stored else ""
+        label = f"chose {n} {one if n == 1 else many}{lost}, passed on {left}"
         if words:
             label += ": " + "; ".join(words[:SITTING_PICKS_NAMED]) + (f"; and {rest} more" if rest > 0 else "")
     key = str(sitting).split(":", 1)[1] if ":" in str(sitting) else ""
@@ -1744,7 +1746,7 @@ def choice_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
         label=clip(label), verdict="declined_all" if declined else "chose",
         # An outreach option can quote Juniper.
         privacy_class="juniper_chat" if lane == "outreach" else "orion_internal",
-        payload={"lane": lane, "declined_all": declined, "picked": 0 if declined else n, "turned_down": left,
+        payload={"lane": lane, "declined_all": declined, "picked": 0 if declined else n, "not_saved": 0 if declined else n - stored, "turned_down": left,
                  "picks": words[:SITTING_PICKS_KEPT], "choice_ids": ids,
                  "available_at": (last if stored >= n else last + SITTING_GRACE).isoformat()},
     )

@@ -27,9 +27,13 @@ def test_five_picks_are_one_experience_with_the_turn_it_was_made_in():
     assert now_label(e.source_kind, e.label, e.verdict, e.payload).startswith("choice sitting: chose 5 links")
 
 
-def test_a_sitting_short_of_a_row_waits_and_still_counts_what_was_picked():
+def test_a_sitting_short_of_a_row_waits_and_says_what_was_not_saved():
     e = choice_sitting(sitting(n=2, picks_expected=3))
-    assert e.payload["picked"] == 3 and e.label.endswith("page 0; page 1; and 1 more")
+    assert (e.payload["picked"], e.payload["not_saved"]) == (3, 1)
+    assert e.label == "chose 3 links to read next (1 not saved), passed on 7: page 0; page 1; and 1 more"
+    long = [{"choice_id": f"reading:reading:s1:{i}", "text": "w" * 200} for i in range(3)]
+    assert "(1 not saved)" in choice_sitting(sitting(n=3, picks_expected=4, picks=long)).label
+    assert choice_sitting(sitting()).payload["not_saved"] == 0
     assert event_available_at(e) == T + timedelta(minutes=10, seconds=3)
 
 
@@ -53,4 +57,27 @@ def test_prime_and_the_hidden_fields_never_come_through():
     assert choice_sitting(sitting(lane="prime")) is None
     e = choice_sitting(sitting(situation={"curiosity_arm": "SECRET"}, chosen_market_rank=99))
     assert not {"situation", "chosen_market_rank"} & set(e.payload) and "SECRET" not in e.model_dump_json()
-    assert set(e.payload) == {"lane", "declined_all", "picked", "turned_down", "picks", "choice_ids", "available_at"}
+    assert set(e.payload) == {"lane", "declined_all", "picked", "not_saved", "turned_down", "picks", "choice_ids", "available_at"}
+
+
+def test_a_reader_built_before_the_kind_drops_only_the_sitting_and_logs_it(monkeypatch, caplog):
+    # Orion's review of PR #5876, question 6: the writer goes live before a reader. The old build's kind list is put back.
+    import logging
+    from typing import Literal, get_args
+
+    from pydantic import create_model
+
+    from orion.schemas import temporal_self as schema
+
+    old = Literal[tuple(k for k in get_args(schema.TemporalSourceKind) if k != "choice_sitting")]
+    monkeypatch.setattr(schema, "TemporalNowItemV1", create_model("OldItem", __base__=schema.TemporalNowItemV1, source_kind=(old, ...)))
+    monkeypatch.setattr(schema, "TemporalNowV1", create_model(
+        "OldNow", __base__=schema.TemporalNowV1, items=(list[schema.TemporalNowItemV1], ...)))
+    item = {"organ": "x", "label": "x", "occurred_at": T.isoformat()}
+    body = {"shown_id": "s", "reader_organ": "painting", "since": T.isoformat(), "as_of": T.isoformat(), "items": [
+        {**item, "event_id": "chat_turn:1", "source_kind": "chat_turn"},
+        {**item, "event_id": "choice_sitting:reading:reading:s1", "source_kind": "choice_sitting"}]}
+    with caplog.at_level(logging.INFO):
+        now = schema.coerce_temporal_now(body)
+    assert [i.event_id for i in now.items] == ["chat_turn:1"]
+    assert "temporal_now_item_dropped n=1 kept=1" in caplog.text

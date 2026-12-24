@@ -22,7 +22,8 @@ def test_only_the_view_is_granted_and_the_table_stays_closed() -> None:
 def test_the_view_reads_only_the_named_columns() -> None:
     select = BODY.split("CREATE OR REPLACE VIEW", 1)[1].split("REVOKE", 1)[0]
     assert set(re.findall(r"\bc\.(\w+)", select)) == {
-        "choice_id", "lane", "occurred_at", "declined_all", "chosen", "alternatives", "correlation_id"}
+        "choice_id", "lane", "occurred_at", "declined_all", "chosen", "alternatives", "correlation_id",
+        "created_at", "picks_in_decision"}
     assert set(re.findall(r"->>'(\w+)'", select)) == {"key", "text", "detail"}
     assert "*" not in select
 
@@ -73,6 +74,8 @@ def test_the_real_file_on_the_real_table_and_the_live_check_that_guards_it() -> 
             cur.execute("SET LOCAL ROLE orion_readonly")
             cur.execute("SELECT correlation_id FROM orion_scope.personality_choice ORDER BY choice_id")
             assert [r[0] for r in cur.fetchall()] == ["turn-1", "turn-2", "turn-3"]
+            cur.execute("SELECT count(created_at), sum(picks_in_decision) FROM orion_scope.personality_choice")
+            assert tuple(cur.fetchone()) == (3, 3)
             cur.execute("SELECT chosen, alternatives, declined_all FROM orion_scope.personality_choice ORDER BY choice_id")
             one, two, passed = cur.fetchall()
             cur.execute("RESET ROLE")

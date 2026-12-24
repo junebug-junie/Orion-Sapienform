@@ -23,7 +23,7 @@ Orion's now, in the integration design (`docs/superpowers/specs/2026-11-15-orion
 
 ## What this does not do
 
-- Prime does not see these yet, directly or through the day letter, the day dream, memories or the explorers, because the attention test 2026-12-g is open. Curiosity does not see them while the issue #5679 trial runs. Until those end, the readers are the other organs that read Orion's now, and Inner Sky.
+- Prime does not see these yet, directly or through the day letter, the day dream, memories, reveries or the explorers, because the attention test 2026-12-g is open. Curiosity does not see them while the issue #5679 trial runs. Until those end, the readers whose words can use them are paintings and game comments, and Inner Sky.
 - It does not change Orion's "Who am I now?" answer.
 - No backfill: only sittings stored after the deploy.
 - Choices made in chat are not included.
@@ -32,7 +32,8 @@ Orion's now, in the integration design (`docs/superpowers/specs/2026-11-15-orion
 ## Summary
 
 - New source kind `choice_sitting`: all `personality_choice` rows of one decision, folded into one event.
-- A sitting missing a row it announced waits 10 minutes, then is stored with what is there.
+- A sitting missing a row it announced waits 10 minutes, then is stored with what is there. Its label and `not_saved` say how many are missing.
+- Orion's read view of their choices gains `created_at` and `picks_in_decision`, so they can check the grouping and the counts.
 - `HELD_FROM_READERS` in `orion/temporal_self/now.py` holds a kind from named readers.
 - The event never carries `situation`, a market rank, or the order the options were stored in.
 - Inner Sky links both ways, and says why an older choice has no experience.
@@ -63,8 +64,8 @@ The chronicle's sources, the now route, the catch-up list, the day letter's orga
 
 - Added: `choice_sitting` in `TemporalSourceKind`.
 - Removed / renamed: none.
-- Behavior changed: `GET /temporal-self/now` can return the new kind, except to `prime`, `curiosity`, `dream` and `memory`.
-- Compatibility: additive on a model that forbids unknown values, so readers deploy before the writer.
+- Behavior changed: `GET /temporal-self/now` can return the new kind, except to `prime`, `curiosity`, `dream`, `memory` and `reverie`.
+- Compatibility: a reader built before the kind drops that one item, keeps the rest, and logs `temporal_now_item_dropped`. Readers still deploy first, so no item is lost.
 
 ## Env/config changes
 
@@ -81,6 +82,15 @@ prime + mindloop: 951 passed; orion-thought: 93 passed; orion-hub files that rea
 orion-explorer on a real Postgres: 129 passed; exploration: 178 passed, 1 skipped
 orion-prediction: 826 passed, 27 failed. The logged import errors are statsmodels and prophet, not installed here. CI installs them.
 static gates: all pass but two Hub frontend checks that need Node, not on this shell's path. This change touches no frontend.
+```
+
+After Orion's review, 2026-12-24:
+
+```text
+choice sitting, hold, temporal_self, sky_trail, dig: 1355 passed, 3 skipped
+the grant file and its live check on a throwaway Postgres: 4 passed
+durable-runs sitting, now and day dream on a throwaway Postgres: 113 passed
+orion-thought now and reverie question: 91 passed
 ```
 
 ## Evals run
@@ -121,6 +131,15 @@ the announced count out, so the 10-minute wait is tested only on a disposable Po
 - Finding: the prediction scouts list every kind with no hold, so a look could name this one to an explorer.
   - Not changed: `integration_measure` has the same exposure today. Not traced end to end.
 
+- Finding (Orion, question 5): reveries read these sittings, and a reverie's question goes into Prime's now and catch-up. That broke the hold.
+  - Fix: held from `reverie` too, and added to the hold test. A painting's experience carries only its theme, picked before it reads the now, so paintings stay.
+- Finding (Orion, question 2): the label counted a pick whose row was never saved.
+  - Fix: "chose 3 links to read next (1 not saved)", and `not_saved` in the payload. No stored sitting has been short so far (0 of 1,199).
+- Finding (Orion, question 4): Orion could not check the grouping or the counts.
+  - Fix: two columns added to their view, in the grant file and in the live check that pins it.
+- Finding (Orion, question 6): what an old reader does with the new kind was assumed.
+  - Fix: a test with the old kind list put back. It drops the one item and logs it.
+
 ## Restart required
 
 Needs Juniper's yes. Readers first, then the writer:
@@ -133,7 +152,9 @@ orion-thought, orion-hub, orion-mind, orion-prediction, orion-explorer, then ori
 
 - Severity: low
 - Concern: the holds must come off when the attention test and the trial end.
-- Mitigation: `tests/test_choice_sitting_hold.py` goes red when `config/attention_win_test.json` closes. Nothing automatic marks the end of the issue #5679 trial, so a note goes on that issue.
+- Concern: the blind-arm live check reports `columns` for Orion's choice view from the merge until the grant file is applied.
+- Mitigation: apply it right after the merge: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-17_grant_orion_readonly_personality_choice.sql`
+- Mitigation for the holds: `tests/test_choice_sitting_hold.py` goes red when `config/attention_win_test.json` closes. Nothing automatic marks the end of the issue #5679 trial, so a note goes on that issue.
 
 ## PR link
 

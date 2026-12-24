@@ -13,7 +13,7 @@ from typing import Any, Iterable, Optional, Sequence
 from psycopg.types.json import Jsonb
 from pydantic import BaseModel
 
-from orion.exploration.rules import ASKED_FOR
+from orion.exploration.rules import ASKED_FOR, DIRECTION_REF
 from orion.schemas.agenda import REQUEST_REF
 from orion.schemas.exploration import ExplorationFindingV1, ExplorationWorkV1, LinkCandidateV1, WorkChainV1
 from orion.schemas.scout import MODE_TEST_WINDOW
@@ -362,6 +362,13 @@ FROM exploration_work WHERE finished_at > %(lo)s AND started_at IS NOT NULL AND 
             return bool(row["hidden"])
         except Exception:  # noqa: BLE001
             return True
+
+    async def direction_looks(self) -> dict[str, Any]:
+        """Every look an answer's direction opened, with no window: how each ended, and what its chain found. A refused one is counted too."""
+        rows = await self._do("SELECT state, count(*) AS n FROM exploration_work WHERE starts_with(asked_by, %(p)s) GROUP BY 1", {"p": DIRECTION_REF})
+        found = await self._do("SELECT count(*) AS n FROM exploration_finding WHERE chain_id IN "
+                               "(SELECT chain_id FROM exploration_work WHERE starts_with(asked_by, %(p)s))", {"p": DIRECTION_REF})
+        return {"looks": sum(r["n"] for r in rows), "by_state": {r["state"]: r["n"] for r in rows}, "findings": found[0]["n"] if found else 0}
 
     async def counts(self, since: datetime) -> dict[str, Any]:
         rows = await self._do("SELECT state, split_part(coalesce(reason, ''), ':', 1) AS reason, count(*) AS n FROM exploration_work "

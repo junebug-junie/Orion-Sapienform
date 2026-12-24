@@ -154,7 +154,7 @@ What this kind should read at the 14-day review (about 2027-01-07, issue #5743, 
 - Mitigation: Hub is the only writer and makes the id, label, verdict and payload from one argument. A false row needs direct write access to the database.
 
 - Severity: low
-- Concern: PR #5876 changes the same count line in the test. Whichever merges second gets a one-line conflict or a wrong count.
-- Mitigation: git reports the conflict, so it cannot land unseen. The recommended order is PR #5876 first. Then this branch merges main, sets the line to (36, 18) and runs the partition test.
+- Concern: PR #5876 changes the same count line in the test, and it merged first, so this branch had a one-line conflict.
+- Mitigation: resolved. This branch merged main, set the line to (36, 18), and the partition test passes.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

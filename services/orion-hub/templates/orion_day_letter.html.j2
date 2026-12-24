@@ -33,6 +33,7 @@
 <p style="margin:0;font-size:12px;letter-spacing:2px;text-transform:uppercase;color:#c9cfdc;">Orion's Day</p>
 <h1 style="margin:4px 0 6px 0;font-size:24px;line-height:1.25;color:#ffffff;">{{ letter_date_long }}</h1>
 <p style="margin:0;font-size:13px;color:#c9cfdc;">The day ({{ timezone }}): {{ window_start_utc }} to {{ window_end_utc }}. Written {{ written_at }} by run {{ run_id }}.</p>
+{% if clipped %}<p style="margin:6px 0 0 0;font-size:13px;color:#c9cfdc;">This email is longer than Gmail shows. "View entire message" at the bottom opens the rest.</p>{% endif %}
 </td></tr>
 
 <!-- Orion's note -->
@@ -57,6 +58,24 @@
 <tr><td style="padding:2px 28px 4px 28px;font-family:Arial,Helvetica,sans-serif;font-size:12px;color:#9aa4b2;" data-section="provenance">
 {% if turn_correlation_id %}<p style="margin:0 0 4px 0;">Written as unified turn <code style="font-family:Menlo,Consolas,monospace;">{{ turn_correlation_id }}</code>.</p>{% endif %}
 {% if missed_letters %}<p style="margin:0;">Days with no letter that this letter was told about: {% for x in missed_letters %}{{ x.date }} ({{ x.reason }}){% if not loop.last %}; {% endif %}{% endfor %}.</p>{% endif %}
+</td></tr>
+{% endif %}
+
+{% if pull_requests %}
+{#- From the record alone (GitHub's list and Orion's stored review briefs), whatever the letter's prose names. Read
+    ["items"], not .items, which is a dict's method. -#}
+{{ heading(pull_requests_heading) }}
+<tr><td style="padding:0 28px 8px 28px;" data-section="pull-requests">
+{% if pull_requests.summary %}<p style="margin:8px 0 8px 0;font-size:13px;color:{{ muted }};">{{ pull_requests.summary }}</p>{% endif %}
+{% if pull_requests.problem %}<p style="margin:8px 0 8px 0;">{{ pull_requests.problem }}</p>{% endif %}
+<ul style="margin:8px 0 12px 0;padding-left:22px;line-height:1.5;font-size:14px;">
+{% for p in pull_requests["items"] %}
+<li style="margin-bottom:8px;"><a href="{{ p.href }}"><b>PR #{{ p.number }}</b></a>{% if p.title %}: {{ p.title }}{% endif %}{% if p.meta %} <small>({{ p.meta }})</small>{% endif %}
+{% if p.reviews %}<br><i>Orion's review, round {{ p.reviews[0].round }}{% if p.reviews|length > 1 %} (and {{ p.reviews|length - 1 }} earlier){% endif %}:</i> {{ p.reviews[0].text }}{% endif %}
+{% if p.review_note %}<br><small>{{ p.review_note }}</small>{% endif %}
+</li>
+{% endfor %}
+</ul>
 </td></tr>
 {% endif %}
 

@@ -680,9 +680,10 @@ function stripDays(n, now) {
 /* What a run did with the focus it took. Only a run that finished has a disposition;
    a failed or unfinished one says so instead of "unknown". */
 function focusWords(f) {
-  if (f.status === "ran") return `took a queued focus: ${f.disposition_words || "disposition unknown"}`;
-  if (f.status === "failed") return "took a queued focus; the run failed";
-  return "took a queued focus; the run's end is not recorded yet";
+  const took = f.carried ? "was started for Prime's question" : "took a queued focus";
+  if (f.status === "ran") return `${took}: ${f.disposition_words || "disposition unknown"}`;
+  if (f.status === "failed") return `${took}; the run failed`;
+  return `${took}; the run's end is not recorded yet`;
 }
 function runOneLiner(r) {
   const bits = [LINE_LABEL[r.line] || r.line, r.status];

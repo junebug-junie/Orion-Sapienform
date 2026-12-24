@@ -1378,8 +1378,8 @@ once per tick; each loop decides what a level means for its own dial:
 
 Every arousal hold is checked last, so it only ever adds a hold after every other
 gate has passed. Daily caps, the curiosity hour window, quiet hours, recent-chat,
-turn-in-flight, urgent runs and Door-A never read it, and forced curiosity runs
-override it (`tests/test_regulation_must_not_readers.py` checks this per branch).
+turn-in-flight, urgent runs and Door-A never read it, and the operator's forced curiosity runs
+override it (the chat phrase only skips `arousal_engaged` on self-inquiry) (`tests/test_regulation_must_not_readers.py` checks this per branch).
 A state older than `ORION_REGULATION_READER_MAX_AGE_SEC` (360), a missing key,
 the producer's own `unknown`, or a Redis error changes nothing. Off switches:
 `HUB_CURIOSITY_AROUSAL_ENABLED`, `HUB_CURIOSITY_SELF_INQUIRY_AROUSAL_ENABLED`,
@@ -1480,6 +1480,26 @@ Equal values or `-1` disable the window, the same convention as
 `HUB_ENDOGENOUS_OUTREACH_QUIET_*`, and restore the previous behaviour exactly.
 A manual run (`POST /curiosity/api/run-now`) overrides the window along with
 the cooldown and the cap.
+
+**Which holds a run may skip.** `scheduling_block_reason(gate, ignore=...)` leaves the skipped holds out
+before the check and answers the first hold that is left.
+
+| Who asks | Skips | Still held by |
+|---|---|---|
+| The operator's run-now (`force=True`), every line | every pacing hold: cooldown, daily cap, window, rest drive, arousal | `enabled`, a turn already running, the health gates |
+| "Reflect on yourself" in chat (`CHAT_FORCE_REASONS`, self-inquiry) | cooldown, daily cap, `arousal_engaged` (typing it is a conversation; Juniper, 2026-12-24) | the above, plus window, rest drive, `arousal_strained` |
+| A question carried by its own run (`tick(carry=..., skip=...)`, investigate) | at most cooldown and daily cap; a wider set raises | the above, plus a resting model host, the queue backlog, the energy hold. Strain does not hold this line; its bid does |
+
+**A run that carries its question (2026-12-24, no caller yet).** `tick(carry=CarriedQuestion(...), skip=...)` starts
+one investigate run for one question and answers a `CarriedRunResult`: `started` with the run id, `unconfirmed` with
+the run id (handed over, no receipt), or `held` with the hold. The question's row in `curiosity_focus_request` is
+written as `taken` by that run, so a pending focus is not replaced, shown, taken, or offered to the planner. The run
+stamps the cooldown and the daily count. A hold writes nothing, so the caller can ask again. The same question asked
+again after a run has it is held as `question_already_asked`, with that run's id. After ten minutes, if
+orion-durable-runs never registered that run (`durable_admission_runs`), the kickoff was lost, so the question starts.
+A run that never left Hub gives back its question, its daily slot, the cooldown and any offer it had claimed. If the question cannot be recorded
+(focus switched off, graph or table unreadable), the run is held as `question_not_recorded` and does not start.
+Prime's gate (`docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md`) will be the first caller.
 
 Two limits, both deliberate:
 
@@ -3745,6 +3765,23 @@ from `OFFICE_ENV_NODE` (default `pan-1`); `OFFICE_ENV_STALE_AFTER_SEC` (default 
 "stale"/gaps, never 0. Frontend: `static/js/office-env.js` (own script; polls every 30 s only
 while `#cabinet` is visible). Tests: `tests/test_office_env_routes.py`,
 `tests/test_office_env_panel.py`, `static/js/office-env.test.js` (`node --test`).
+
+**GPU cards** (Biometrics → *GPU*): one card per GPU on athena, circe or hecate. Each card shows
+the reading now (temperature in °C, busy %, memory in GB, power in W against the card's limit)
+with a line saying what it is, and a chart of each. The **now** window is the node's own raw
+buffer, about the last 50 minutes at one reading per 30 s (`GET /api/biometrics/preview/gpu?node=&limit=100`).
+**24h / 3d / 7d** read the per-card keys every node already writes into
+`orion_biometrics_summary.measurements` (`gpu{index}_temp_c`, `_watts`, `_mem_used_mb`,
+`_mem_total_mb`) through `GET /api/biometrics/preview/gpu_history?node=&window=`: at most 288
+points per series on a fixed time grid, each the average of its bucket plus the bucket's peak, and
+the raw low and high for the window. The number at a history chart's top right is the latest
+bucket's average ("latest avg"); the tiles hold the reading now. Busy % is not stored per card, so it has no history. A bucket with no reading
+has no point: the line breaks, it never drops to zero. A node that is not answering (powered
+down, say) still shows what it recorded in a history window. Moving the pointer over a chart, or
+tapping it, shows the exact value and time. Code: `scripts/biometrics_preview_routes.py`,
+`static/js/metric-chart.js` (the chart), `static/js/biometrics-view.js`. Tests:
+`tests/test_biometrics_preview_api.py`, `tests/test_biometrics_view_ui.py`,
+`static/js/metric-chart.test.js`, `static/js/biometrics-view.test.js`.
 
 The office strip also shows particulates (PM1 / PM2.5 / PM10, µg/m³, PMSA003I) and windowsill
 light (lux, TSL2591). Light reads "too bright to measure" when the sensor saturates in direct sun

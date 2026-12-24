@@ -65,7 +65,7 @@ The dev-universe control plane (user unit `orion-dev-universe-control`), its com
 - Added: `pr_touched`, `last_work_at`, `pr_link_hours` on snapshot sessions (parser version 8); `handoff_at`, `pr_touched`, `last_work_at`, `helper`, `map_built_at`, `map_links_ok` on `GET /sessions`; `repeat` and `delivered: null` on a message answer.
 - Removed / renamed: none.
 - Behavior changed: a message to a session with an open dialog or a draft is refused with 409.
-- Compatibility notes: until the map server restarts and rebuilds the map, it has no link counts, so `tell` asks for every pull request number. Words and exact names still work.
+- Compatibility notes: until the map server restarts and rebuilds the map, it has no link counts, so `tell` asks for every pull request number and every search by words. Exact names still work. (Until the follow-up commit, a search by words could send to the wrong session on such a map.)
 
 ## Env/config changes
 

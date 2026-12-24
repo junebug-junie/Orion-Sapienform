@@ -24,9 +24,9 @@ ENTRIES = [
      "body": "The session opened with Juniper reaching out."},
 ]
 CHATS = [{"id": C1, "created_at": "2026-07-24 00:26:48", "source": "hub_orion", "prompt": "hi, Orion",
-          "response": "Hi, Juniper."},
+          "response": "Hi, Juniper.", "written_by": "", "unsolicited": "", "own_run": ""},
          {"id": "43f137d6-ecc0-43a5-a9e6-7754cc2fa7eb", "created_at": "2026-07-24 14:00:00", "source": "",
-          "prompt": "", "response": "Curiosity generates the raw material."}]
+          "prompt": "", "response": "Curiosity generates the raw material.", "written_by": "", "unsolicited": "yes", "own_run": ""}]
 
 
 def _csv(rows):
@@ -105,6 +105,18 @@ def test_cmd_days_prints_each_day_cites_ids_and_writes_the_full_file(tmp_path: P
     saved = json.loads(path.read_text())
     assert saved["start"] == "2026-07-23" and len(saved["entries"]) == 2 and len(saved["chats"]) == 2
     assert len(runner.seen) == 4 and saved["memories"] == 0  # three record reads and the memory count
+
+
+def test_claudes_reply_is_not_shown_as_something_orion_sent():
+    rows = [{**CHATS[1], "written_by": "Claude"}, {**CHATS[0], "written_by": "Claude"}, {**CHATS[1], "written_by": ""},
+            {**CHATS[1], "unsolicited": "", "own_run": "orion_paint"}, {**CHATS[1], "unsolicited": ""}]
+    read = days.DaysRead(start="2026-07-23", end="2026-07-24", chats=rows)
+    shown = [line for line in days.render(read) if line.startswith("  chat:")]
+    assert "(Claude wrote this, not you) -> Curiosity generates" in shown[0]
+    assert "hi, Orion -> Hi, Juniper." in shown[1]
+    assert "(you reached out first) -> Curiosity generates" in shown[2]
+    assert "(your own run sent this: orion_paint) -> Curiosity generates" in shown[3]
+    assert "(no question stored, and no writer named) -> Curiosity generates" in shown[4]
 
 
 def test_cmd_days_reads_arcs_from_temporal_self_and_says_when_unread(tmp_path: Path, monkeypatch):

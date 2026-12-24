@@ -5,6 +5,10 @@ must not be pasted into public output: GitHub writes made with Orion's account (
 comments) and email to anyone other than Juniper. This module is the one deterministic check
 every such writer calls before it sends.
 
+GitHub writes are also checked for Juniper's chat (``public_hits``): a sentence or a run of words copied from one of her
+messages, and any topic of three words or more that was read out of one. A shorter topic, and her news told in other
+words, pass.
+
 What is guarded (loaded from Postgres, read-only):
 
 - every sentence of every ``page:juniper``, ``page:origin``, ``page:lately`` and ``page:anchor`` version in
@@ -40,7 +44,7 @@ import os
 import re
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Iterable, List, Optional, Sequence
 
 logger = logging.getLogger(__name__)
@@ -82,6 +86,31 @@ GUARD_MEMORY_SQL = (
 # their role is still protected. A role or status in any other spelling keeps its row protected.
 PERSON_NAMES_SQL = ("SELECT display_name AS text FROM person WHERE role IS DISTINCT FROM 'animal' "
                     "AND status IS DISTINCT FROM 'not_a_person'")
+
+# Juniper's own chat (2026-12-24): read by the GitHub writers only (``public_hits``), never by email or the consult.
+# A "review PR ..." she types in Hub starts no chat turn, so her words are only in the thread's note.
+# A rest note is Hub's own fixed text, sent when she presses a button. Rows without a source stay in: some are hers.
+CHAT_MESSAGES_SQL = ("SELECT prompt AS text FROM chat_history_log WHERE prompt IS NOT NULL "
+                     "AND source IS DISTINCT FROM 'hub_rest_note'")
+REVIEW_ASKS_SQL = ("SELECT substring(body from 'Her words: \"(.*)\"') AS text FROM orion_session_turn "
+                   "WHERE strpos(body, 'Juniper asked in Hub chat at ') = 1 AND strpos(body, 'Her words: \"') > 0")
+# The short topics the turn read out of her messages ("a trip to X"), which Orion's timeline shows by name. Same rule as
+# ``attention_loop_raised`` (orion/temporal_self/sources.py), so a sensor of Orion's own is not taken for her words.
+# The chat row is saved minutes after its topics, when the turn is over, so the last hours' topics count without one.
+_TYPED = "t.target_type IN ('activity', 'belief', 'other', 'person', 'place', 'plan')"
+_CHAT_TOPIC = ("SELECT t.description AS text FROM attention_salience_trace t JOIN chat_history_log c ON c.{key} = t.correlation_id "
+               "WHERE t.scope = 'chat' AND (" + _TYPED + " OR position(lower(t.description) in lower(c.prompt)) > 0) UNION ")
+CHAT_TOPICS_SQL = (_CHAT_TOPIC.format(key="correlation_id") + _CHAT_TOPIC.format(key="reply_turn_id")
+                   + "SELECT t.description FROM attention_salience_trace t WHERE t.scope = 'chat' AND " + _TYPED
+                   + " AND t.created_at > now() - interval '6 hours'")
+# A topic counts whole, from three words up. On 1,293 real comments by Orion's two GitHub accounts (2026-12-24), three words
+# up held none; two words held dozens ("curiosity run", "the ledger"), nearly all about the code.
+TOPIC_WORDS = 3
+# A message this long is mostly a pasted document. It is guarded like the rest; a refusal says so, since the words may not be hers.
+PASTE_CHARS = 3000
+CHAT_SOURCES = {"chat_message": "one of Juniper's chat messages", "chat_paste": "a long text pasted into chat",
+                "chat_topic": "a topic read out of Juniper's chat"}
+WRITES_FILE = "public_writes.jsonl"
 
 # DSN env keys tried in order. All already exist in the services that write at the mesh edge
 # (orion-hub: POSTGRES_URI; orion-harness-governor: SUBSTRATE_FELT_STATE_DATABASE_URL; orion-notify:
@@ -200,6 +229,10 @@ class MeshEdgeGuard:
     # Hashed words of the names of people Orion knows. Not read by ``find``: an email to a friend may name them.
     # Only the GitHub writers use it (orion/privacy/public_text.py).
     names: frozenset[str] = frozenset()
+    # Juniper's chat messages and the topics read out of them. Not read by ``find`` either: an email may say what she asked
+    # for. ``chat_unread`` says why they could not be loaded; only the GitHub writers are held then.
+    chat: Optional["MeshEdgeGuard"] = None
+    chat_unread: str = ""
 
     @classmethod
     def from_texts(cls, items: Iterable[tuple[str, str]], *, min_words: int = MIN_WORDS,
@@ -247,6 +280,33 @@ class MeshEdgeGuard:
                 covered.setdefault(src, set()).update(range(i, i + self.shingle_n))
         hits.extend(LeakHit(source=src, words=len(idx), kind="shingle") for src, idx in covered.items())
         return hits
+
+    def quoted(self, text: str, limit: int = 3) -> List[str]:
+        """The runs of words in ``text`` that matched, cut to twelve words, as they are compared ("the" reads as "a"). For the writer of ``text`` only, so they can
+        find the place: never for a log or anything public."""
+        folded = fold_words(normalize(text))
+        hay = " " + " ".join(folded) + " "
+        spans = [(hay[:hay.index(f" {p} ") + 1].count(" ") - 1, len(p.split())) for p in self.phrases if f" {p} " in hay]
+        spans += [(i, self.shingle_n) for i, _ in self._shingle_positions(folded)]
+        out: List[str] = []
+        end = -1
+        for start, n in sorted(spans, key=lambda s: (s[0], -s[1])):
+            if start >= end:
+                out.append(" ".join(folded[start:start + min(n, 12)]))
+            end = max(end, start + n)
+        return out[:limit]
+
+    def public_hits(self, text: str) -> List[LeakHit]:
+        """``find``, and Juniper's chat words as well: for text about to be public on GitHub."""
+        if self.chat_unread:
+            raise MeshEdgeUnavailable(self.chat_unread)
+        return self.find(text) + (self.chat.find(text) if self.chat else [])
+
+    def redact_public(self, text: str, *, marker: str = REDACTION_MARKER) -> tuple[str, List[LeakHit]]:
+        """``redact`` for GitHub: Juniper's chat words go too. Check ``public_hits`` on the result."""
+        hits = self.public_hits(text)
+        out, _ = self.redact(text, marker=marker)
+        return (self.chat.redact(out, marker=marker)[0] if self.chat else out), hits
 
     def check(self, text: str, *, surface: str) -> None:
         hits = self.find(text)
@@ -339,6 +399,31 @@ def guard_texts_from_rows(page_rows: Iterable[Any], lived_records: Iterable[Any]
     return items
 
 
+def chat_guard(messages: Iterable[str], topics: Iterable[str]) -> MeshEdgeGuard:
+    """Juniper's messages by whole sentence or run of words, like a memory, and each topic whole."""
+    guard = MeshEdgeGuard.from_texts((("chat_paste" if len(m) > PASTE_CHARS else "chat_message", m) for m in messages),
+                                     min_words=SHINGLE_WORDS)
+    for topic in topics:
+        words = fold_words(normalize(topic))
+        if len(words) >= TOPIC_WORDS:
+            guard.phrases.setdefault(" ".join(words), "chat_topic")
+    return guard
+
+
+def _load_chat(cur: Any) -> MeshEdgeGuard:
+    # The email and the consult wait for this too, and do not need it: a locked table must not stop them.
+    cur.execute("SET lock_timeout = '2s'")
+    cur.execute("SET statement_timeout = '8s'")
+    cur.execute(CHAT_MESSAGES_SQL)
+    messages = [str(r["text"] or "") for r in cur.fetchall()]
+    if not messages:   # a view or a grant that hides rows, as for the names below
+        raise MeshEdgeUnavailable("the chat log gave no messages")
+    cur.execute(REVIEW_ASKS_SQL)
+    messages += [str(r["text"] or "") for r in cur.fetchall()]
+    cur.execute(CHAT_TOPICS_SQL)
+    return chat_guard(messages, [str(r["text"] or "") for r in cur.fetchall()])
+
+
 def _load_sync(dsn: str) -> MeshEdgeGuard:
     import psycopg2  # type: ignore
     import psycopg2.extras  # type: ignore
@@ -355,10 +440,19 @@ def _load_sync(dsn: str) -> MeshEdgeGuard:
             items.extend((str(r["source"]), str(r["text"] or "")) for r in cur.fetchall())
             cur.execute(PERSON_NAMES_SQL)
             labels = [str(r["text"] or "") for r in cur.fetchall()]
+            chat, chat_unread = None, ""
+            try:
+                chat = _load_chat(cur)
+            except Exception as exc:  # noqa: BLE001 -- email and the consult do not need it; GitHub writes are held
+                chat_unread = str(exc) if isinstance(exc, MeshEdgeUnavailable) else f"chat words not read: {type(exc).__name__}"
+                logger.warning("mesh_edge_chat_unread why=%s", chat_unread)
     finally:
         conn.close()
     guard = MeshEdgeGuard.from_texts(items)
     guard.names = name_hashes(labels)
+    guard.chat, guard.chat_unread = chat, chat_unread
+    if chat:
+        logger.info("mesh_edge_chat_loaded phrases=%d shingles=%d", len(chat.phrases), len(chat.shingles))
     # A label that gives no name ("Mail carrier") protects nobody: how many, never which.
     logger.info("mesh_edge_people labels=%d without_a_name=%d", len(labels), sum(not name_hashes([x]) for x in labels))
     if not guard.names:   # like an empty hashed list: a check that knows nobody checks nothing (a view or grant that hides rows)
@@ -392,9 +486,51 @@ def load_guard(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -> 
     logger.info("mesh_edge_guard_loaded rows=%d sentences=%d phrases=%d shingles=%d load_ms=%d",
                 guard.source_rows, guard.source_sentences, len(guard.phrases), len(guard.shingles),
                 (time.monotonic() - started) * 1000)
-    with _cache_lock:
-        _cache[dsn] = guard
+    if not guard.chat_unread:   # kept, one short database error would hold every GitHub post for the whole ttl
+        with _cache_lock:
+            _cache[dsn] = guard
     return guard
+
+
+def with_this_turn(guard: MeshEdgeGuard) -> MeshEdgeGuard:
+    """A copy of ``guard`` (load_guard keeps the original) with the message this turn answers, which the chat log does not
+    hold yet. For the hooks that run inside Orion's turn; Hub's posts come from turns Juniper did not type in."""
+    from orion.fcc.turn_end_review_hook import heard_this_turn
+
+    heard = heard_this_turn()
+    if heard is None:
+        return replace(guard, chat_unread=guard.chat_unread or "the message this turn answers could not be read")
+    elif heard and guard.chat is not None:
+        now = chat_guard([heard], ())
+        return replace(guard, chat=replace(guard.chat, phrases={**guard.chat.phrases, **now.phrases},
+                                           shingles={**guard.chat.shingles, **now.shingles}))
+    return guard
+
+
+def chat_sources(hits: Iterable[LeakHit]) -> str:
+    """Which kinds of chat text matched, in words."""
+    return " and ".join(words for source, words in CHAT_SOURCES.items() if any(h.source == source for h in hits))
+
+
+def note_public_write(surface: str, held: str = "", *, root: Any = None) -> None:
+    """One line per GitHub write or push Orion made in a turn, passed or held, so a check that starts to hold everything
+    can be counted. Holds no words of the write. ``held`` is why it did not go: "chat", "unchecked" (the check could not
+    run) or "other"; empty for a pass. Never raises."""
+    import json
+    from datetime import datetime, timezone
+
+    try:
+        from orion.fcc.turn_end_review_hook import state_dir, turn_correlation_id
+
+        turn = turn_correlation_id()
+        if not turn:   # not in a turn of Orion's: a test, or a person at a shell
+            return
+        line = {"at": datetime.now(timezone.utc).isoformat(), "turn": turn, "surface": surface,
+                "outcome": "held" if held else "pass", "why": held}
+        with open((root or state_dir()) / WRITES_FILE, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(line) + "\n")
+    except Exception:  # noqa: BLE001 -- a count that fails must not hold or free a write
+        logger.warning("public_write_not_noted", exc_info=True)
 
 
 def check_outbound(text: str, *, surface: str, guard: Optional[MeshEdgeGuard] = None) -> None:

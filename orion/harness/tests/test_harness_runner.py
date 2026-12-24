@@ -1266,7 +1266,7 @@ async def test_runner_forwards_gh_read_only_for_roundup_workflows(workflow, expe
 
 
 @pytest.mark.asyncio
-async def test_default_fcc_runner_passes_gh_read_only_to_run_fcc_turn(monkeypatch) -> None:
+async def test_default_fcc_runner_passes_the_turns_switches_to_run_fcc_turn(monkeypatch) -> None:
     from orion.harness import runner as runner_mod
 
     seen: dict[str, Any] = {}
@@ -1278,9 +1278,35 @@ async def test_default_fcc_runner_passes_gh_read_only_to_run_fcc_turn(monkeypatc
     monkeypatch.setattr(runner_mod, "run_fcc_turn", _fake_turn)
     monkeypatch.setattr(runner_mod, "load_fcc_env", lambda *_a, **_k: {})
     monkeypatch.setattr(runner_mod, "resolve_auth_token", lambda *_a, **_k: "tok")
-    async for _ in runner_mod.default_fcc_runner(prompt="p", correlation_id="c", gh_read_only=True):
+    async for _ in runner_mod.default_fcc_runner(prompt="p", correlation_id="c", gh_read_only=True, max_output_tokens=32768,
+                                                reply_cap=(ran_under := {})):
         pass
-    assert seen["gh_read_only"] is True
+    assert seen["gh_read_only"] is True and seen["max_output_tokens"] == 32768 and seen["reply_cap"] is ran_under
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+@pytest.mark.parametrize("workflow, expected", [("orion_day_letter", {"max_output_tokens": 32768}), ("chat", {})])
+async def test_runner_forwards_the_day_letters_output_cap_and_keeps_what_it_ran_under(workflow, expected, fails) -> None:
+    seen: dict[str, Any] = {}
+
+    async def _capture(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        seen.update(kwargs)
+        if "reply_cap" in kwargs:
+            kwargs["reply_cap"].update(cap=16384, window=131072)
+        if fails:
+            yield {"type": "error", "error": "boom", "error_code": "fcc_answer_half_lost"}
+            return
+        async for event in _mock_fcc_runner():
+            yield event
+
+    request = HarnessRunRequestV1(
+        correlation_id="c-letter", thought_event=make_thought(), user_message="hello",
+        permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(), workflow=workflow,
+    )
+    result = await HarnessRunner(AsyncMock(), fcc_runner=_capture).run(request)
+    assert {k: v for k, v in seen.items() if k == "max_output_tokens"} == expected
+    assert result.reply_cap == ({"cap": 16384, "window": 131072} if expected else None)
 
 
 @pytest.mark.asyncio

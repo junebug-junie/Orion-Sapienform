@@ -223,6 +223,15 @@ def test_two_same_blind_gate_failures_are_reported() -> None:
     assert crl.stuck_steps([_step("2026-12-02T09:00:00Z", f), _step("2026-12-02T10:00:00Z", "BLIND_GATE ok unswept=0")]) == []
 
 
+def test_a_readable_label_is_reported_after_one_blind_gate_line() -> None:
+    """Orion's review of PR #5864, round 3, question 5: a readable arm waited a second run, 2 hours, before anyone was told."""
+    leak = _step("2026-12-02T09:00:00Z", "BLIND_GATE failed reason=arm_column problems=1 kinds=arm_column first=x")
+    slow = _step("2026-12-02T09:00:00Z", "BLIND_GATE failed reason=unswept problems=2 kinds=unswept first=x")
+    mixed = _step("2026-12-02T09:00:00Z", "BLIND_GATE failed reason=grant_missing problems=2 kinds=blind_mark,grant_missing first=x")
+    assert len(crl.stuck_steps([mixed])) == 1
+    assert len(crl.stuck_steps([leak])) == 1 and crl.stuck_steps([slow]) == [] and len(crl.stuck_steps([slow, slow])) == 1
+
+
 # --- a Claude session that deployed with no recorded yes (Orion's review of PR #5140, round 3) ---
 
 def _board(at: str, session: str | None, service: str = "orion-hub", verb: str = "up -d") -> str:
@@ -348,6 +357,23 @@ def test_a_run_that_rebuilt_some_services_is_not_an_undeployed_pull() -> None:
     assert crl.undeployed_pull([
         _pull("2026-12-16T09:54:00Z", 8, "RUN base=default services=orion-hub orion-mind recreate= "),
         _pull("2026-12-16T09:55:00Z", 8, "DONE rebuilt=1 failed=orion-mind")], now=DEC16) == []
+
+
+def test_an_old_deferred_word_is_not_read_as_a_failed_service() -> None:
+    # Until 2026-10-21 DONE lines could end in "deferred=<services>". Read as a failed service, "deferred=orion-hub" can
+    # never be rebuilt, so on 2026-12-24 every session start reported a finished 38-service deploy as missing.
+    old = [_pull("2026-10-21T05:10:00Z", 5, "RUN base=default services=orion-hub recreate= "),
+           _pull("2026-10-21T05:10:33Z", 5, "DONE rebuilt=0 failed= deferred=orion-hub")]
+    [text] = crl.undeployed_pull([*old, STOPPED], now=DEC16)
+    assert "rebuilt: orion-hub orion-mind;" in text and "deferred=" not in text
+    done = [_pull("2026-12-16T10:10:00Z", 7, "MIGRATION_APPLY ok"),
+            _pull("2026-12-16T10:11:00Z", 7, "END rc=0 seconds=60 orion-hub up -d --build"),
+            _pull("2026-12-16T10:11:00Z", 7, "END rc=0 seconds=60 orion-mind up -d --build"),
+            _pull("2026-12-16T10:12:00Z", 7, "DONE rebuilt=2 failed=")]
+    assert crl.undeployed_pull([*old, STOPPED, *done], now=DEC16) == []
+    # The services that did fail on such a line still count.
+    [text] = crl.undeployed_pull([_pull("2026-12-16T09:55:00Z", 8, "DONE rebuilt=0 failed=orion-mind deferred=orion-hub")], now=DEC16)
+    assert "rebuilt: orion-mind." in text
 
 
 def test_session_start_says_a_pull_rebuilt_nothing(tmp_path, capsys, monkeypatch) -> None:

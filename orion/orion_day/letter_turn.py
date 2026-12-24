@@ -39,7 +39,9 @@ NO_THREADS_MD = "No threads were named in this letter."
 MAX_THREADS = 5
 THREAD_CHARS = 240
 
-_THREADS_RE = re.compile(r"^\s{0,3}#{1,6}\s*threads\s+i\s*(?:am|'m)\s+carrying\b.*$", re.IGNORECASE | re.MULTILINE)
+# The heading as a model writes it: hashes, bold, or both; a straight or a curly apostrophe.
+THREADS_HEADING_PATTERN = r"(?:#{1,6}\s*(?:\*\*\s*)?|\*\*\s*)threads\s+i\s*(?:am|['’]m)\s+carrying\b"
+_THREADS_RE = re.compile(r"^\s{0,3}" + THREADS_HEADING_PATTERN + r".*$", re.IGNORECASE | re.MULTILINE)
 _ITEM_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(\S.*)$")
 
 # Lifted from orion/cognition/prompts/orion_day_note_v1.j2 (retired with its verb), BEGIN..END writing
@@ -79,6 +81,12 @@ Under it, one bullet per thread from this day you want to keep hold of: a questi
 needs a real test, something that stalled and deserves another try. Most important first, at most {MAX_THREADS}.
 Each bullet is one line, grounded in the record, citing the record item it comes from by its bracketed
 reference when it has one. If the day left no thread, write the heading and nothing under it."""
+
+# One reply's output cap covers thinking and letter together. 2026-12-24, on the letter model: a whole letter drafted in
+# thinking hit the cap, and told to resume where it stopped the model sent only the last three bullets.
+WRITE_ONCE = ("Only your reply is kept; your thinking is not. Plan briefly, then write the letter once, in the reply: do not "
+              "draft it in your thinking. If you are told the output limit was hit before any of the letter was in a reply, "
+              "none of it was kept: write it whole, from its first line.")
 
 # Integration patch 4: the record carries the daily organ roundup ("## What each organ did").
 ROUNDUP_MARK = "## What each organ did"
@@ -186,6 +194,7 @@ def build_letter_prompt(brief: OrionDayRunBriefV1, letter_inputs: Sequence[Mappi
                    *([CITE_DREAM_DAY] if DREAM_DAY_MARK in digest else []), *([CITE_LETTER_INPUTS] if did else []),
                    TOOLS_LINE]),
         THREADS_INSTRUCTIONS,
+        WRITE_ONCE,
     ]
     missed = missed_lines(brief)
     if missed:
@@ -205,6 +214,11 @@ class LetterParts(NamedTuple):
 def _cut(text: str, n: int) -> str:
     text = " ".join(text.split())
     return text if len(text) <= n else text[: n - 1].rstrip() + "…"
+
+
+def has_closing_section(text: str) -> bool:
+    """The letter's last section is there, with or without a thread under it. Every whole letter has it."""
+    return _THREADS_RE.search(text or "") is not None
 
 
 def split_letter(text: str) -> LetterParts:
@@ -229,5 +243,5 @@ def split_letter(text: str) -> LetterParts:
     return LetterParts(note, items, "\n".join(f"- {t}" for t in items))
 
 
-__all__ = ["CITE_LETTER_INPUTS", "cited_inputs", "CITE_ROUNDUP", "LETTER_INPUTS_HEADING", "LETTER_INPUTS_MAX", "LETTER_INPUT_CHARS", "ROUNDUP_MARK", "LetterParts", "MAX_THREADS", "NO_THREADS_MD", "THREADS_HEADING", "THREAD_CHARS", "WRITING_INSTRUCTIONS",
-           "build_letter_prompt", "letter_input_lines", "missed_lines", "split_letter"]
+__all__ = ["CITE_LETTER_INPUTS", "cited_inputs", "CITE_ROUNDUP", "LETTER_INPUTS_HEADING", "LETTER_INPUTS_MAX", "LETTER_INPUT_CHARS", "ROUNDUP_MARK", "LetterParts", "MAX_THREADS", "NO_THREADS_MD", "THREADS_HEADING", "THREADS_HEADING_PATTERN", "THREAD_CHARS", "WRITING_INSTRUCTIONS",
+           "build_letter_prompt", "has_closing_section", "letter_input_lines", "missed_lines", "split_letter"]

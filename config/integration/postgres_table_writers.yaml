@@ -2659,6 +2659,9 @@ operator_writes:
 - table: public.vision_person_model_eval
   ref: services/orion-sql-writer/evals/run_person_recognition_eval.py
   why: --write inserts one row per held-out eval; an operator eval, not the running service
+- table: public.orion_read_grant_applied
+  ref: scripts/apply_orion_readonly_grant.py
+  why: one row per applied grant file, in the grant's own transaction; a coding session or Juniper runs it on the host
 operator_superuser_env:
 - path: .env_example
   reason: 'Root operator env: host-side migration and drift tooling (scripts/apply_post_pull_migrations.py, orion/sql_migration_drift.py).

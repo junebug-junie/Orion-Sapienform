@@ -100,3 +100,13 @@ async def test_a_model_that_opens_with_that_line_is_quoting_it(monkeypatch):
     text = OUTPUT_CAP + " That is what the log says."
     event = await _last(monkeypatch, text, model="qwen")
     assert event["llm_response"] == text
+
+
+@pytest.mark.asyncio
+async def test_an_error_line_in_a_turn_with_no_assistant_text_is_the_clis_own(monkeypatch):
+    result = {"type": "result", "subtype": "success", "is_error": True, "result": OUTPUT_CAP}
+    _patch_spawn(monkeypatch, _FakeProc([json.dumps(result)], returncode=1))
+    event = [e async for e in motor.run_fcc_turn(
+        prompt="hi", correlation_id="c", workspace="/tmp", fcc_server_url="http://127.0.0.1:8082",
+        auth_token="tok", claude_bin="claude", timeout_sec=5.0)][-1]
+    assert event["error_code"] == "fcc_provider_error" and not event.get("llm_response")

@@ -22,6 +22,7 @@ import pytest
 from orion.core.llm_json import parse_json_object
 from orion.fcc.output_cap_continuation import OutputCapStitcher, is_output_cap_resume_event
 from orion.harness import fcc_motor as motor
+from orion.harness.tests.test_fcc_motor_cancel import _FakeProc, _patch_spawn
 from orion.harness.tests.test_fcc_motor_write_stamp import _Proc, _Stream, _patch_motor
 
 RESUME = ("Output token limit hit. Resume directly — no apology, no recap of what you were doing. "
@@ -337,3 +338,26 @@ def test_only_the_day_letter_gets_the_larger_cap() -> None:
 
     assert max_output_tokens_for(SimpleNamespace(workflow="orion_day_letter")) == 32768
     assert [max_output_tokens_for(SimpleNamespace(workflow=w)) for w in ("chat", "world_pulse_read", None)] == [None] * 3
+
+
+@pytest.mark.parametrize("cap, turn, expected", [(32768, 1800.0, 840.0), (32768, 600.0, 600.0), (None, 1800.0, 420.0), (8192, 1800.0, 420.0)])
+def test_a_longer_reply_gets_a_longer_silence_before_the_turn_is_cut(monkeypatch, cap, turn, expected) -> None:
+    monkeypatch.setenv("HARNESS_FCC_STREAM_STALL_TIMEOUT_SEC", "420")
+    monkeypatch.setenv("HARNESS_FCC_MAX_OUTPUT_TOKENS", "16384")
+    assert motor._stream_stall_timeout_sec(turn, cap) == expected
+
+
+@pytest.mark.asyncio
+async def test_the_turns_cap_reaches_its_silence_timer(monkeypatch) -> None:
+    seen = []
+
+    def stall(turn_timeout_sec, max_output_tokens=None):
+        seen.append(max_output_tokens)
+        return 5.0
+
+    monkeypatch.setattr(motor, "_stream_stall_timeout_sec", stall)
+    _patch_spawn(monkeypatch, _FakeProc([json.dumps({"type": "result", "subtype": "success", "result": "ok"})], returncode=0))
+    async for _ in motor.run_fcc_turn(prompt="hi", correlation_id="c", workspace="/tmp", fcc_server_url="http://127.0.0.1:8082",
+                                      auth_token="tok", claude_bin="claude", timeout_sec=5.0, max_output_tokens=32768):
+        pass
+    assert seen == [32768]

@@ -37,7 +37,7 @@ from orion.fcc.context_budget import (
     is_context_overflow_text,
     is_compact_summary_draft,
     is_degenerate_compact_summary,
-    is_api_error_reply,
+    fcc_max_output_tokens,
     is_cli_error_line,
     is_provider_error_envelope,
     max_context_chars,
@@ -593,8 +593,11 @@ def _env_truthy(key: str) -> bool:
     return os.environ.get(key, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _stream_stall_timeout_sec(turn_timeout_sec: float) -> float:
+def _stream_stall_timeout_sec(turn_timeout_sec: float, max_output_tokens: Optional[int] = None) -> float:
     """Max wait for one stream-json line, separate from the whole-turn budget.
+
+    ``max_output_tokens`` (a turn with its own, larger cap): the wait grows with it. A reply can be one silent
+    step: 16,384 tokens took up to 245 s on hecate (2026-12-23), so 32,768 can pass the 420 s default.
 
     Claude Code only writes a stream-json line once a step fully completes (no
     --include-partial-messages), so a single message that never reaches a stop
@@ -631,11 +634,13 @@ def _stream_stall_timeout_sec(turn_timeout_sec: float) -> float:
             )
     if configured <= 0:
         return max(1.0, float(turn_timeout_sec))
+    if max_output_tokens:
+        configured *= max(1.0, max_output_tokens / fcc_max_output_tokens())
     effective = max(1.0, min(float(turn_timeout_sec), configured))
     if effective != configured:
         logger.warning(
             "HARNESS_FCC_STREAM_STALL_TIMEOUT_SEC=%s clamped to %.1fs (turn budget %.1fs)",
-            raw or configured,
+            configured,
             effective,
             turn_timeout_sec,
         )
@@ -1224,7 +1229,7 @@ async def run_fcc_turn(
     started = time.monotonic()
     deadline = started + float(timeout_sec)
     deadline_epoch = time.time() + float(timeout_sec)
-    stall_timeout_sec = _stream_stall_timeout_sec(timeout_sec)
+    stall_timeout_sec = _stream_stall_timeout_sec(timeout_sec, max_output_tokens)
     if stream_read_limit < 65536:
         stream_read_limit = 65536
     drive_kwargs: Dict[str, Any] = dict(
@@ -2512,9 +2517,9 @@ async def _drive_fcc_turn(
         )
         accumulated = resolved or ""
 
-    # A model's own words can open with an error line that Orion quotes. Only the CLI's own line is a failed call.
-    failed_call = is_api_error_reply(accumulated) or (cli_wrote_last is True and is_cli_error_line(accumulated))
-    if (cancel_reason is None and cli_wrote_last is not False and failed_call
+    # A model's own words can open with an error line that Orion quotes. Only the CLI's own line is a failed call
+    # (no assistant text at all: the line is the CLI's too).
+    if (cancel_reason is None and cli_wrote_last is not False and is_cli_error_line(accumulated)
             and not is_context_overflow_text(accumulated)):
         from orion.hub.chat_turn_path import refused_for_no_gpu
 

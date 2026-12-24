@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from pathlib import Path
 from typing import Any, Literal
 
@@ -116,8 +115,9 @@ def autocompact_trigger_tokens(n_ctx: int | None = None, max_output_tokens: int 
     lane (min(31.9k, 32.5k)) and ~76k on the 128k lane (min(77.7k, 98k)).
     UNVERIFIED by a direct probe at other pct/cap values, so it is only
     trusted where it lands at 40%+ of the window (live: 49% on 64k, 59% on
-    128k). ``max_output_tokens`` is the turn's own cap when it has one. Below that (the 32768 lane: 3384 tokens, under the ~24k fixed
+    128k). Below that (the 32768 lane: 3384 tokens, under the ~24k fixed
     overhead) it would mark every step critical; None falls back to the % line.
+    ``max_output_tokens`` is the turn's own cap, when it has one.
     """
     window = max_context_tokens(n_ctx)
     usable = window - min(max_output_tokens or fcc_max_output_tokens(), CLI_AUTOCOMPACT_OUTPUT_RESERVE_CAP)
@@ -459,19 +459,11 @@ def is_provider_error_envelope(text: str) -> bool:
     return head.startswith("upstream provider ") and "returned http" in head
 
 
-_API_ERROR_REPLY = re.compile(r"\s*API Error: \d{3}\b")
-
-
-def is_api_error_reply(text: str) -> bool:
-    """True when a reply opens with the line Claude Code writes in place of an answer when its model call failed
-    ("API Error: 503 GPU pool could not place route ..."). It was once passed on as Orion's words (2026-12-15)."""
-    return _API_ERROR_REPLY.match(str(text or "")) is not None
-
-
 def is_cli_error_line(text: str) -> bool:
-    """True when a reply opens with "API Error:", with or without a status code. The CLI also writes "API Error: Claude's
-    response exceeded the 16384 output token maximum. ...", which no code follows. Ask this only about text the CLI itself
-    wrote: a model may open an answer with these words (2026-12-22 and 12-23: that line was stored as Orion's day letter)."""
+    """True when a reply opens with "API Error:", the line Claude Code writes in place of an answer when its model call
+    failed. A status code may follow ("API Error: 503 GPU pool could not place route ...", passed on as Orion's words on
+    2026-12-15) or not ("API Error: Claude's response exceeded the 16384 output token maximum. ...", stored as Orion's day
+    letter on 2026-12-22 and 12-23). Ask this only about text no model wrote: a model may open an answer with these words."""
     return str(text or "").lstrip().startswith("API Error:")
 
 

@@ -1,12 +1,14 @@
 """What a test of two and three parts could see, on simulated parts (design for issue #3296). It never scores a real window.
 
-Ten groups (six pairs, four triples) of the same four parts, each scored on its own rows, headline causes taken out. Four rules:
+Ten groups (six pairs, four triples) of the same four parts, each scored on its own rows, headline causes taken out. Five rules:
 
   each_alone    a group beats 97.5% of its own whole-day shifts (what the four-part test does), ten chances to be wrong
   shifts        a group beats 97.5% of the shifted copies' BEST group (Westfall and Young's max-T), one chance for all ten
   days          the same max-T rule, but a copy puts each part's days in an order of their own. A pair has twelve different
                 whole-day shifts, and 27 days have more orders than can be counted
-  days_direct   the days rule for pairs only, where a pair must add something the other two parts do not already say
+  hours         the days rule after each part's own level of each day is taken out, so a quiet holiday or weekend that all parts
+                share cannot pass for a link. Only movement from hour to hour inside a day is left
+  hours_direct  the hours rule for pairs only, where a pair must add something the other two parts do not already say
 
     python scripts/integration_pairs_probe.py --out docs/superpowers/evidence/2026-12-24-integration-pairs-probe
 """
@@ -18,6 +20,7 @@ import json
 import multiprocessing
 import sys
 import time
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -29,9 +32,9 @@ from orion.substrate import integration_rung_controls as ic  # noqa: E402
 
 PAIRS = list(itertools.combinations(range(4), 2))
 GROUPS = PAIRS + list(itertools.combinations(range(4), 3))
-RULES = ("each_alone", "shifts", "days", "days_direct")
+RULES = ("each_alone", "shifts", "days", "hours", "hours_direct")
 DAY_ORDERS = 1000
-WRONG = 0.05  # how often a window with no link may name any group at all
+WRONG = 0.03  # how often a window with no link may name any group at all
 
 
 def shift_sums(prep: ir.Prepared, shifts: np.ndarray) -> list[tuple]:
@@ -43,14 +46,24 @@ def day_orders(n: int, days: int, draws: int, rng: np.random.Generator) -> np.nd
     return np.stack([np.tile(np.arange(days), (n, 1))] + [np.stack([rng.permutation(days) for _ in range(n)]) for _ in range(draws)])
 
 
-def day_sums(counts: np.ndarray, grid: ir.Grid, causes: np.ndarray | None, orders: np.ndarray, again: bool = True) -> list[tuple]:
+def day_sums(counts: np.ndarray, grid: ir.Grid, causes: np.ndarray | None, orders: np.ndarray, *, again: bool = True,
+             daily: bool = True) -> list[tuple]:
     """The same sums with days moved as blocks. Steps across midnight are not scored, in the real order either, so a moved day has
     no false edge. ``again``: every copy has the shared causes taken out again after its days moved (Freedman and Lane). Taking
-    the same causes out of two parts leaves the same small error in both, and a copy without it is too easy to beat."""
+    the same causes out of two parts leaves the same small error in both, and a copy without it is too easy to beat.
+    ``daily``: each day's own mean is taken out of every part, and of the causes, first, and weekends get a time of day of their own."""
     per, days, n = grid.per_day, grid.n // grid.per_day, counts.shape[1]
     X = np.eye(per)[np.arange(grid.n) % per]
     X = X if causes is None else np.concatenate([X, causes], axis=1)
     y, fold = np.log1p(counts), ir.fold_of(grid.n, per)
+    if daily:
+        weekend = ir.slow_causes(grid)[:, :1]
+        X = np.concatenate([X, weekend * np.eye(per)[np.arange(grid.n) % per]], axis=1)
+
+        def level_out(v: np.ndarray) -> np.ndarray:
+            v = v.reshape(days, per, -1)
+            return (v - v.mean(1, keepdims=True)).reshape(grid.n, -1)
+        y, X = level_out(y), level_out(X)
 
     def left_out(v: np.ndarray) -> np.ndarray:
         """(..., steps): each step minus a fit that never saw its own three days."""
@@ -115,25 +128,49 @@ def family(costs: np.ndarray) -> np.ndarray:
     return np.where(costs[0] > 0, (t[1:].max(1)[:, None] < t[0]).mean(0), 0.0)
 
 
-def simulate(world: ic.World, rng: np.random.Generator, pushes=(), days: float = 0.0, carry: float = 0.0, drive: np.ndarray | None = None) -> np.ndarray:
-    """``pushes``: (from, to, strength), one step later, as in ic.simulate. ``days``: share of each part's spread that lasts a day.
-    ``carry``: how much of that daily level is still there the next day."""
+def simulate(world: ic.World, rng: np.random.Generator, pushes=(), days: float = 0.0, carry: float = 0.0, drive: np.ndarray | None = None,
+             by_count: bool = False) -> np.ndarray:
+    """``pushes``: (from, to, strength), one step later, as in ic.simulate. ``days``: share of each part's spread that lasts a day,
+    the total kept. ``carry``: how much of that daily level is still there the next day. ``by_count``: a part pushes by how many rows it wrote,
+    not by a hidden busyness its rows may never show."""
     g, m = world.grid, world.models
     spread = np.array([x.spread for x in m])
+    log_rate = np.stack([np.log(x.profile[np.arange(g.n) % g.per_day]) for x in m], axis=1)
     z = ic.latents(m, g.n, rng)
-    busy = z * spread
-    for a, b, s in pushes:
-        busy[1:, b] += s * z[:-1, a]
+    own = z * spread * np.sqrt(1 - days)
     if days:
         level = rng.normal(size=(g.n // g.per_day + 1, 4))
         for d in range(1, len(level)):
             level[d] = carry * level[d - 1] + np.sqrt(1 - carry ** 2) * level[d]
-        busy = busy + (level * spread * np.sqrt(days))[np.arange(g.n) // g.per_day]
+        own = own + (level * spread * np.sqrt(days))[np.arange(g.n) // g.per_day]
     if drive is not None:
-        busy = busy + drive
-    busy = busy - np.log(np.mean(np.exp(np.minimum(busy, 5.0)), axis=0))
-    log_rate = np.stack([np.log(x.profile[np.arange(g.n) % g.per_day]) for x in m], axis=1)
-    return rng.poisson(np.exp(np.minimum(log_rate + busy, 6.0))).astype(float)
+        own = own + drive
+
+    def draw(busy: np.ndarray) -> np.ndarray:
+        busy = busy - np.log(np.mean(np.exp(np.minimum(busy, 5.0)), axis=0))
+        return rng.poisson(np.exp(np.minimum(log_rate + busy, 6.0))).astype(float)
+
+    first, busy = draw(own), own.copy()
+    if by_count:
+        e = np.log1p(first) - np.log1p(first).reshape(-1, g.per_day, 4).mean(0)[np.arange(g.n) % g.per_day]
+        z = e / e.std(0)
+    for a, b, s in pushes:
+        busy[1:, b] += s * z[:-1, a]
+    if not by_count:
+        return draw(busy)
+    pushed, last = {b for _, b, _ in pushes}, draw(busy)
+    return np.stack([last[:, i] if i in pushed else first[:, i] for i in range(4)], axis=1)
+
+
+def shared_slow(grid: ir.Grid) -> dict[str, np.ndarray]:
+    """What every part may share for a day or longer without any part driving another. The first real window holds Christmas."""
+    day, hour = np.arange(grid.n) // grid.per_day, np.arange(grid.n) % grid.per_day
+    zero = datetime.fromisoformat(grid.start)
+    weekend = np.array([(zero + timedelta(hours=float(s))).astimezone(ir.DENVER).weekday() >= 5 for s in grid.starts])
+    daytime = (hour >= 15) | (hour < 3)  # 08:00 to 20:00 in Denver
+    holiday = (day >= 2) & (day < 12)
+    return {"all quieter at weekends": weekend, "all quieter for ten days": holiday, "all quieter from the middle on": day >= 13,
+            "all quieter for ten days, by day only": holiday & daytime, "all quieter at weekends, by day only": weekend & daytime}
 
 
 def cases(world: ic.World) -> dict[str, dict]:
@@ -152,16 +189,23 @@ def cases(world: ic.World) -> dict[str, dict]:
     out["all four linked, 1.5 times"] = {"pushes": both((0, 1, 2, 3), 0.4)}
     for how in ("same_hour", "one_after_another", "hours_apart"):
         out[f"no link, all answer her turns, {how}"] = {"drive": 0.4 * ic.response(world.turns, world.grid, how, 4)}
+    for label, when in shared_slow(world.grid).items():
+        out[f"no link, {label}"] = {"drive": np.repeat(-0.8 * when[:, None].astype(float), 4, axis=1)}
+    for b in (0, 1, 3):
+        out[f"imagining's rows push {world.names[b]}, 1.5 times"] = {"pushes": [(2, b, 0.4)], "by_count": True}
+    out["imagining's rows push the other three, 2.2 times"] = {"pushes": [(2, b, 0.8) for b in (0, 1, 3)], "by_count": True}
+    out["prime+inquiry and imagining+seeing linked, 1.5 times"] = {"pushes": both((0, 1), 0.4) + both((2, 3), 0.4)}
     return out
 
 
 def one(world: ic.World, X: np.ndarray, shifts: np.ndarray, orders: np.ndarray, seed: int, spec: dict) -> np.ndarray:
     """(rules, groups): how sure each rule is of each group."""
-    counts = simulate(world, np.random.default_rng([seed, 4242]), **spec)
+    counts = simulate(world, np.random.default_rng([seed, 4242 if spec.get("pushes") else 777]), **spec)
     costs, _ = group_costs(*losses(shift_sums(ir.prepare(counts, world.grid, causes=X), shifts)))
     alone = np.maximum(costs, 0.0)
-    day_costs, day_direct = group_costs(*losses(day_sums(counts, world.grid, X, orders)))
-    return np.stack([(alone[1:] < alone[0]).mean(0), family(costs), family(day_costs), np.r_[family(day_direct), [0.0] * 4]])
+    day_costs, _ = group_costs(*losses(day_sums(counts, world.grid, X, orders, daily=False)))
+    hour_costs, hour_direct = group_costs(*losses(day_sums(counts, world.grid, X, orders)))
+    return np.stack([(alone[1:] < alone[0]).mean(0), family(costs), family(day_costs), family(hour_costs), np.r_[family(hour_direct), [0.0] * 4]])
 
 
 _AT: dict = {}
@@ -196,8 +240,8 @@ def hint(world: ic.World, X: np.ndarray, runs: int) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, required=True)
-    ap.add_argument("--runs", type=int, default=200)
-    ap.add_argument("--workers", type=int, default=3)
+    ap.add_argument("--runs", type=int, default=120)
+    ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--hint", action="store_true", help="only what the published four-part result already hints about pairs")
     args = ap.parse_args()
     from scripts.integration_rung_limits import main_world

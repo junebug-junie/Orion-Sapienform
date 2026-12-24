@@ -39,7 +39,7 @@ def test_a_connection_that_broke_after_the_request_may_have_carried_it():
             conn, _ = s.accept()
             conn.recv(65536)
             conn.close()
-        t = threading.Thread(target=hang_up)
+        t = threading.Thread(target=hang_up, daemon=True)
         t.start()
         with pytest.raises(requests.exceptions.ConnectionError) as got:
             NotifyClient(base_url=f"http://127.0.0.1:{s.getsockname()[1]}").post(REQ)

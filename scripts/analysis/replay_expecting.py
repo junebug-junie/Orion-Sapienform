@@ -30,6 +30,12 @@ THE RULES, fixed before any result was looked at (constants below and "verdict")
 * A thing is offered only if its whole window, and the wait for late rows, is over by now. Offering an act because it has already
   closed would offer mostly the ones that came true.
 
+THE SECOND RUN, "--shown-concerns", written down before its result was opened. The first run (2026-12-24) said "no", but its picture did
+not change once from 2026-12-01 to 2026-12-23: 140 of its 147 moments had no concern of Prime's to show. The live picture has them, and
+changed in 5 of 5 runs that day. This run takes the concerns from the Prime block that Orion's own turns were shown just before the
+moment (cockpit_turn_sighting). Same rules, same score. The first result stays in the report. How often the picture changed is read
+before the score; if it is still nearly frozen, the replay cannot answer the question, whatever the score says.
+
 The limits are in LIMITS, and are printed with the result. "--rescore FILE" scores a saved run again, and calls nothing.
 
 "--out" is written owner-only (mode 600), after every moment: it holds private text. Stdout never shows a claim, a topic or a name."""
@@ -499,6 +505,37 @@ def verdict(main: Mapping[str, Any]) -> str:
 
 # ----------------------------------------------------------------------------------------------- the reads and the run
 
+# "ingress" at seq 0 has an index on ts; the prompts are then read by key.
+SHOWN_BLOCK_SQL = """
+SELECT m.raw->>'prompt' AS prompt FROM (
+  SELECT correlation_id, ts FROM cockpit_turn_sighting WHERE stage = 'ingress' AND seq = 0 AND ts <= %(at)s AND ts > %(at)s - interval '24 hours'
+  ORDER BY ts DESC LIMIT 8) i
+JOIN cockpit_turn_sighting m ON m.correlation_id = i.correlation_id AND m.stage = 'motor_boot' AND m.ts <= %(at)s
+ORDER BY i.ts DESC
+"""
+_HELD_LINE = re.compile(r"^- [^(\n]*\([^)\n]*\): (.*?) \[prime_concern:(\w+)\](.*)$", re.M)
+
+
+def held_lines(prompt: str) -> list[tuple[str, str, list[str]]]:
+    """(concern id, its words as far as the block showed them, its arc refs) of each concern in a turn's Prime block."""
+    return [(m[2], m[1].rstrip("… ").strip(), re.findall(r"\[(arc:[^\]]+)\]", m[3])) for m in _HELD_LINE.finditer(prompt or "")]
+
+
+def shown_concerns(conn: Any) -> Callable[[Mapping[str, Any], datetime], tuple[list[bench.Concern], list[str], bool]]:
+    """The concerns of the newest turn before a moment. The block cuts their words, so the longest form seen so far is used."""
+    words: dict[str, str] = {}
+
+    def at_moment(_: Mapping[str, Any], as_of: datetime) -> tuple[list[bench.Concern], list[str], bool]:
+        rows = conn.execute(SHOWN_BLOCK_SQL, {"at": as_of.astimezone(timezone.utc).replace(tzinfo=None)}).fetchall()
+        blocks = [b for b in (held_lines(r["prompt"]) for r in rows) if b]
+        for block in blocks:
+            for concern, text, _arcs in block:
+                words[concern] = max(words.get(concern, ""), text, key=len)
+        newest = blocks[0] if blocks else []
+        return ([bench.Concern(c, words[c]) for c, _t, _a in newest],
+                list(dict.fromkeys(ref for c, _t, arcs in newest for ref in (*arcs, f"prime_concern:{c}"))), bool(blocks))
+    return at_moment
+
 def read_past(conn: Any, state: Mapping[str, Any]) -> Past:
     rows = conn.execute(STREAM_SQL, {"kinds": [*(s[1] for s in STREAMS), "faculty_status_changed"]}).fetchall()
     streams: dict[str, list] = defaultdict(list)
@@ -554,6 +591,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--no-model", action="store_true", help="count moments and menus, call nothing")
     ap.add_argument("--no-score", action="store_true", help="a trial run: report time and format, never the score")
     ap.add_argument("--word-first", action="store_true", help="the side check: the word before its reason")
+    ap.add_argument("--shown-concerns", action="store_true", help="Prime's concerns as Orion's turns were shown them then")
     ap.add_argument("--rescore", help="score this earlier --out file with today's rules, and stop")
     ap.add_argument("--now", help="settle and pick moments as of this time, so two runs see the same menus")
     ap.add_argument("--pictures", help="take the pictures from this earlier --out file, instead of writing them again")
@@ -572,7 +610,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         raise SystemExit("Prime's concerns are needed: set ORION_BUS_URL or --bus-url")
     call_gateway, default_dsn = bench._live_tools()
     now = datetime.fromisoformat(args.now) if args.now else datetime.now(timezone.utc)
-    result: dict[str, Any] = {"at": now.isoformat(), "word_first": args.word_first, "route": args.route, "since": args.since, "moments": []}
+    result: dict[str, Any] = {"at": now.isoformat(), "word_first": args.word_first, "shown_concerns": args.shown_concerns, "route": args.route, "since": args.since, "moments": []}
     runs: list[bench.Run] = []
 
     def save() -> None:
@@ -601,7 +639,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             started = time.monotonic()
             try:
                 bench.replay(conn, [{"event_id": k, "ingested_at": at} for k, at in moments], state, ask,
-                             lambda line: print(line, flush=True), runs)
+                             lambda line: print(line, flush=True), runs,
+                             shown_concerns(conn) if args.shown_concerns else bench.concerns_at)
             finally:
                 result["runs"] = [vars(r) for r in runs]
                 save()

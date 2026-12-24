@@ -177,6 +177,12 @@ def test_a_saved_run_scores_the_same_again(tmp_path):
     assert rx.rescore(str(path)) == rx.score(pairs)
 
 
+def test_concerns_are_read_from_the_block_a_turn_was_shown():
+    prompt = ("PRIME block: keep the line's [prime_concern:...] ref.\n- Holding (55 min): Find out why the fan… [prime_concern:ab12]\n"
+              "- Holding (2 h): Write (soon) to a friend [prime_concern:cd34] [arc:x:1]\n- Last thought: quiet [thought:t1]")
+    assert rx.held_lines(prompt) == [("ab12", "Find out why the fan", []), ("cd34", "Write (soon) to a friend", ["arc:x:1"])]
+
+
 def test_a_failed_call_and_an_unknown_result_never_count():
     pairs = [rx.Pair(T, item(), None, "more"), rx.Pair(T, item(happened=None), "more", "more"), rx.Pair(T, item(), "none", "none")]
     got = rx.score(pairs)

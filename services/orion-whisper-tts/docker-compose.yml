@@ -20,6 +20,14 @@ services:
     # silently defeating the whole reason SIGTERM was chosen over
     # os._exit(). Sized comfortably above the longer of the two timeouts.
     stop_grace_period: 150s
+    # Making speech is one CPU thread feeding the GPU thousands of tiny steps, so
+    # it stalls when the host CPU is full. On 2026-12-23 athena sat at 0-5% idle
+    # (load 130-210 on 96 cores) and speech took 2-3.5x as long as it plays; the
+    # same container at load 35 took 0.5x. This is a priority, not a reservation:
+    # it costs other services nothing while the CPU has room. Default is 1024.
+    # Checked on one core shared with three busy loops: 102 -> 163 steps a second
+    # (about 200 is the most that loop can do).
+    cpu_shares: 8192
     healthcheck:
       # "degraded" (the GPU is lost) must not read as healthy in docker ps.
       test: ["CMD-SHELL", "curl -fsS http://localhost:7800/health | grep -q '\"status\":\"ok\"'"]

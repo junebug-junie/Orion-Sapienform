@@ -137,6 +137,17 @@ families:
     deferrable_window_s: 86400
     lanes: [agent, agent-gpu2]
     placement: one_of
+  durable.understanding:
+    # 2026-12-23, Understanding Step 1a (docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md): one short
+    # model call per run on metacog_background, at most 40 runs a day. Tier 2 while it is a shadow; tier 1 is Juniper's call
+    # at Step 1b. It opens no act and bids nothing: an act would become an action_outcome event, and the shadow writes
+    # none. So it has no history, and stays out of the weights.
+    tier: 2
+    priority: background
+    deferrable_window_s: 3600
+    lanes: [fast, agent, agent-gpu2]
+    placement: one_of
+    weighted: false
   self_regulate.shed:
     # 2026-11-05, ladder retirement PR 5 (docs/superpowers/specs/2026-11-04-retire-proposal-policy-dispatch-
     # rungs.md "PR 5"): Orion's cooling world act. "The cabinet is warming" (elevated or hot AND rising

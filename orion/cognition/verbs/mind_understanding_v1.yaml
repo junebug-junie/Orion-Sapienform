@@ -1,0 +1,22 @@
+name: mind_understanding_v1
+label: Standing picture (shadow)
+description: Bring Orion's standing picture of what recent events mean up to date, as claims that cite stored events.
+category: Generative
+priority: normal
+requires_gpu: true
+requires_memory: false
+timeout_ms: 600000
+services: [LLMGatewayService]
+prompt_template: mind_understanding_v1.j2
+steps:
+  - name: mind_understanding_v1
+    order: 0
+    services: [LLMGatewayService]
+    prompt_template: mind_understanding_v1.j2
+
+# The prompt itself is built in orion/understanding/prompt.py. Called only by durable-runs (mind.understanding).
+physiology:
+  tier: 2
+  family: durable.understanding
+  lanes: [fast, agent, agent-gpu2]
+  deferrable_window_s: 3600

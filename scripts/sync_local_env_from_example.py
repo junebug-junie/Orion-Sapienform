@@ -517,6 +517,8 @@ SYNC_PREFIXES = (
     "REMINISCENCE_",
     # The day dream Patch 2 (orion-durable-runs night tick + dream.day runs, 2026-11-18).
     "DREAM_DAY_",
+    # Understanding Step 1a, the shadow (orion-durable-runs, 2026-12-23).
+    "UNDERSTANDING_",
     # Hourly frame samples (orion-sql-writer, 2026-10-29).
     "VISION_HOURLY_FRAMES_",
     # Stationary-prop rule incl. room cameras (VISION_STATIONARY_ROOM_*,

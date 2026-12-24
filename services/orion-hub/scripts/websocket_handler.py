@@ -727,12 +727,21 @@ def dispatch_tts_reply(
     )
     if not will_tts:
         return False
-    task = asyncio.create_task(
-        run_tts_remote(
-            text, tts_client, tts_q,
-            correlation_id=correlation_id, session_id=session_id, bus=bus,
-        )
-    )
+    # The page plays a waiting sound until the voice starts. The text can be on screen
+    # long before the first clip, so say that a voice is coming, and say when no more
+    # clips will come, whichever way synthesis ended.
+    tts_q.put_nowait({"kind": "tts_pending", "correlation_id": correlation_id})
+
+    async def _speak_then_say_done() -> None:
+        try:
+            await run_tts_remote(
+                text, tts_client, tts_q,
+                correlation_id=correlation_id, session_id=session_id, bus=bus,
+            )
+        finally:
+            tts_q.put_nowait({"kind": "tts_finished", "correlation_id": correlation_id})
+
+    task = asyncio.create_task(_speak_then_say_done())
     _TTS_DISPATCH_INFLIGHT.add(task)
     task.add_done_callback(_TTS_DISPATCH_INFLIGHT.discard)
     return True
@@ -989,6 +998,9 @@ async def run_tts_remote(
                 # just without a line verdict.
                 msg["chunk_index"] = index
                 msg["chunk_total"] = total
+                # How long each part is, so the page can work out whether the rest will
+                # be ready in time (static/js/voice-cues.js) before it starts to speak.
+                msg["chunk_chars"] = [len(c) for c in chunks]
                 if "tts_error" in result:
                     # Stop the stream rather than skipping ahead. Playing chunk 3
                     # after chunk 2 failed would speak a reply with a hole in the

@@ -59,6 +59,7 @@ import hashlib
 import json
 import logging
 import math
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import AbstractSet, Dict, FrozenSet, Iterable, List, Optional, Sequence, Tuple
@@ -216,32 +217,49 @@ def same_sighting_floor(groups: Iterable[Sequence[np.ndarray]], pct: float = 10.
     return float(np.percentile(sims, pct))
 
 
-class _Side:
-    """One person's crops on one channel, as a matrix plus cluster/day labels."""
-
-    def __init__(self, crops: Sequence[Crop], channel: str):
-        cs = [c for c in crops if channel in c.vecs]
-        self.m = np.stack([c.vecs[channel] for c in cs]) if cs else None
-        self.cluster = np.array([c.cluster for c in cs])
-        self.day = np.array([c.day for c in cs])
-
-    def __len__(self) -> int:
-        return 0 if self.m is None else self.m.shape[0]
+# Scores are rounded to this many decimals. The accept bar IS the score of one street
+# group and the test is "above it", but the last bits of a matrix product change with how
+# the pictures are batched. A pass that fits and guesses with one Scorer reads the same
+# stored score twice, so it is safe anyway; rounding makes a wrong side of the bar very
+# rare when the fit and the guess use two.
+SCORE_DECIMALS = 12
 
 
-def _score_one(v: np.ndarray, pos: _Side, pos_mask: np.ndarray, neg: _Side, neg_mask: np.ndarray,
-               top_k: int) -> Optional[float]:
-    """One crop's score: the mean of its top-k cosines to the (masked) +1 album,
-    lowered by how far its nearest (masked) -1 crop is closer than its nearest
-    +1 crop. Rows are unit vectors; masks select rows without copying."""
-    if not pos_mask.any():
-        return None
-    sims = (pos.m @ v)[pos_mask]
-    top = -np.sort(-sims)[:min(top_k, sims.shape[0])]
-    score = float(top.mean())
-    if len(neg) and neg_mask.any():
-        score -= max(0.0, float((neg.m @ v)[neg_mask].max()) - float(top[0]))
-    return score
+def _combine(mean: np.ndarray, best: np.ndarray, neg_best: np.ndarray) -> np.ndarray:
+    """One crop's score: the mean of its top-k cosines to the +1 album, lowered by
+    how far its nearest -1 crop is closer than its nearest +1 crop. NaN = no +1
+    crop to compare with; ``neg_best`` is -inf when there is no -1 crop."""
+    closer = neg_best > best
+    return mean - np.subtract(neg_best, best, out=np.zeros_like(best), where=closer)
+
+
+def _top_mean(sims: np.ndarray, top_k: int) -> Tuple[np.ndarray, np.ndarray]:
+    """Per row: the mean of its top-k entries and the best one. -inf = left out;
+    a row with nothing left gives (NaN, -inf)."""
+    n, cols = sims.shape
+    if not cols:
+        return np.full(n, np.nan), np.full(n, -np.inf)
+    k = min(top_k, cols)
+    top = np.partition(sims, cols - k, axis=1)[:, cols - k:]
+    kept = top > -np.inf
+    count = kept.sum(axis=1)
+    total = np.where(kept, top, 0.0).sum(axis=1)
+    return np.where(count > 0, total / np.maximum(count, 1), np.nan), top.max(axis=1)
+
+
+def _group_medians(values: np.ndarray, groups: np.ndarray, n_groups: int) -> np.ndarray:
+    """Median of ``values`` per group number; NaN for a group with no value."""
+    out = np.full(n_groups, np.nan)
+    keep = ~np.isnan(values)
+    values, groups = values[keep], groups[keep]
+    if values.size:
+        v = values[np.lexsort((values, groups))]
+        n = np.bincount(groups, minlength=n_groups)
+        start = np.cumsum(n) - n
+        has = n > 0
+        lo, hi = start[has] + (n[has] - 1) // 2, start[has] + n[has] // 2
+        out[has] = np.round((v[lo] + v[hi]) / 2.0, SCORE_DECIMALS)
+    return out
 
 
 @dataclass(frozen=True)
@@ -252,44 +270,327 @@ class Fit:
     impostor_clusters: List[float]   # street + other people + ruled-out clusters (accept bar)
 
 
-def _by_cluster(crops: Iterable[Crop]) -> Dict[str, List[Crop]]:
-    out: Dict[str, List[Crop]] = {}
-    for c in crops:
-        out.setdefault(c.cluster, []).append(c)
-    return out
-
-
 def score_cluster(crops: Sequence[Crop], person: str, channel: str, album: Dict[str, Dict[int, List[Crop]]],
-                  cfg: PersonModelConfig, sides: Optional[Dict[Tuple[str, str, int], _Side]] = None
-                  ) -> Optional[float]:
+                  cfg: PersonModelConfig) -> Optional[float]:
     """Median over the cluster's crops of their score against the person's album
-    (album crops from this same cluster left out). Same formula as _score_one."""
-    def side(pol: int) -> _Side:
-        key = (person, channel, pol)
-        if sides is not None and key in sides:
-            return sides[key]
-        sd = _Side(album.get(person, {}).get(pol, []), channel)
-        if sides is not None:
-            sides[key] = sd
-        return sd
-
+    (album crops from this same cluster left out). The plain definition, for one
+    cluster; ``Scorer`` computes the same number for many at once."""
+    names = {c.cluster for c in crops}
     qs = [c.vecs[channel] for c in crops if channel in c.vecs]
+
+    def side(pol: int) -> List[np.ndarray]:
+        return [c.vecs[channel] for c in album.get(person, {}).get(pol, [])
+                if channel in c.vecs and c.cluster not in names]
+
     pos, neg = side(1), side(-1)
-    if not qs or not len(pos):
-        return None
-    names = np.array(sorted({c.cluster for c in crops}))
-    cols = pos.m[~np.isin(pos.cluster, names)]
-    if not cols.shape[0]:
+    if not qs or not pos:
         return None
     q = np.stack(qs)
-    sims = q @ cols.T
-    top = -np.sort(-sims, axis=1)[:, :min(cfg.top_k, cols.shape[0])]
-    score = top.mean(axis=1)
-    if len(neg):
-        ncols = neg.m[~np.isin(neg.cluster, names)]
-        if ncols.shape[0]:
-            score = score - np.maximum(0.0, (q @ ncols.T).max(axis=1) - top[:, 0])
-    return float(np.median(score))
+    mean, best = _top_mean(q @ np.stack(pos).T, cfg.top_k)
+    neg_best = (q @ np.stack(neg).T).max(axis=1) if neg else np.full(len(qs), -np.inf)
+    return round(float(np.median(_combine(mean, best, neg_best))), SCORE_DECIMALS)
+
+
+class _Side:
+    """One person's crops of one polarity on one channel, as a matrix."""
+
+    def __init__(self, crops: Sequence[Crop], channel: str, codes: Dict[str, int]):
+        self.crops = [c for c in crops if channel in c.vecs]
+        self.m = np.stack([c.vecs[channel] for c in self.crops]) if self.crops else None
+        self.cluster = np.array([codes[c.cluster] for c in self.crops], dtype=np.int64)
+        self.col: Dict[int, List[int]] = {}          # id(crop) -> its columns (two when it is listed twice)
+        for k, c in enumerate(self.crops):
+            self.col.setdefault(id(c), []).append(k)
+        self.own_sims: Optional[np.ndarray] = None                       # crops x crops (neighbours mode)
+        self.near: Optional[Tuple[np.ndarray, np.ndarray]] = None        # every query's nearest columns
+
+    def __len__(self) -> int:
+        return len(self.crops)
+
+    def columns(self, crops: Sequence[Crop], channel: str) -> np.ndarray:
+        """The columns of these crops, in their order. KeyError = not one of this side's."""
+        out = [self.col[id(c)][0] for c in crops if channel in c.vecs]
+        if len(self.col) != len(self.crops):         # a picture listed twice counts twice
+            used: Dict[int, int] = {}
+            for n, first in enumerate(out):
+                same = self.col[id(self.crops[first])]
+                out[n] = same[min(used.get(first, 0), len(same) - 1)]
+                used[first] = used.get(first, 0) + 1
+        return np.array(out, dtype=np.int64)
+
+
+class _State:
+    """The scores against one person's album as it is NOW (which of the scorer's
+    columns are in it), filled in as they are asked for."""
+
+    def __init__(self, pos: np.ndarray, neg: np.ndarray, n_rows: int):
+        self.cols = {1: pos, -1: neg}
+        self.sub: Dict[int, Tuple[np.ndarray, np.ndarray]] = {}          # polarity -> (matrix, cluster codes)
+        self.value = np.full(n_rows, np.nan)
+        self.done = np.zeros(n_rows, dtype=bool)
+        self.neg_best = np.full(n_rows, -np.inf)
+        self.neg_done = np.zeros(n_rows, dtype=bool)
+        self.genuine: Optional[Tuple[Tuple[int, ...], Tuple[List[float], List[float]]]] = None   # (album ids, scores)
+        self.street: Dict[int, np.ndarray] = {}
+
+
+class Scorer:
+    """Every crop's score against every person's album, computed in batches and
+    each at most once.
+
+    Built once from the full ``album`` and the unnamed clusters to score, then
+    handed to ``fit_bar`` / ``fit_all`` / ``attribute`` with that album or with
+    one that has crops LEFT OUT (the held-out eval: 390 albums, each a few crops
+    short). A person whose own crops did not change keeps their scores.
+
+    ``neighbours`` > 0 (the eval) also remembers each crop's that many nearest
+    album crops, so leaving some out is a look-up, not a new matrix product; a
+    crop with too few of them left is computed in full. 0 (the live cycle, one
+    album) remembers nothing it will not use. The scores are the same either way
+    and equal ``score_cluster`` (2026-12-23: the nightly eval had grown to 14
+    days of processor time a night)."""
+
+    ROWS = 1024      # crops per matrix product
+
+    def __init__(self, album: Dict[str, Dict[int, List[Crop]]], cfg: PersonModelConfig,
+                 street: Optional[Dict[str, List[Crop]]] = None,
+                 face_street: Optional[Dict[str, List[Crop]]] = None, neighbours: int = 0):
+        self.album, self.cfg, self.neighbours = album, cfg, neighbours
+        self._pools = [p for p in (street, face_street) if p]
+        self._codes: Dict[str, int] = {}
+        for crops in [cs for pols in album.values() for cs in pols.values()] + [
+                cs for pool in self._pools for cs in pool.values()]:
+            for c in crops:
+                self._codes.setdefault(c.cluster, len(self._codes))
+        named = [c for pols in album.values() for cs in pols.values() for c in cs]
+        self._row: Dict[str, Dict[int, int]] = {}      # channel -> id(crop) -> row
+        self._crops: Dict[str, List[Crop]] = {}        # keeps the crops alive, so an id stays theirs
+        self._x: Dict[str, np.ndarray] = {}
+        self._cluster: Dict[str, np.ndarray] = {}
+        for ch in CHANNELS:
+            pools = self._pools if ch == "face" else self._pools[:1] if street else []
+            rows = {id(c): c for c in named if ch in c.vecs}
+            rows.update((id(c), c) for pool in pools for cs in pool.values() for c in cs if ch in c.vecs)
+            self._crops[ch] = list(rows.values())
+            self._row[ch] = {k: n for n, k in enumerate(rows)}
+            self._cluster[ch] = np.array([self._codes[c.cluster] for c in self._crops[ch]], dtype=np.int64)
+        self._sides: Dict[Tuple[str, str, int], _Side] = {}
+        self._full: Dict[Tuple[str, str], _State] = {}
+        self._varied: Dict[Tuple[str, str], _State] = {}
+        self._groups: Dict[Tuple[int, str], Tuple[np.ndarray, np.ndarray, Dict[str, int]]] = {}
+        self._named: Dict[str, Tuple[np.ndarray, np.ndarray, np.ndarray, Dict[str, int]]] = {}
+        self._named_album: Optional[dict] = None
+        # How each crop score was computed (one per crop, person and album side):
+        # from the remembered neighbours, by a batched product, or alone by score_cluster.
+        self.counts = {"looked_up": 0, "in_full": 0, "clusters_alone": 0}
+
+    # --- lookups ---
+
+    def _matrix(self, channel: str) -> np.ndarray:
+        if channel not in self._x:
+            self._x[channel] = np.stack([c.vecs[channel] for c in self._crops[channel]])
+        return self._x[channel]
+
+    def _side(self, person: str, channel: str, pol: int) -> _Side:
+        key = (person, channel, pol)
+        if key not in self._sides:
+            self._sides[key] = _Side(self.album.get(person, {}).get(pol, []), channel, self._codes)
+        return self._sides[key]
+
+    def _state(self, person: str, channel: str, album: Dict[str, Dict[int, List[Crop]]]) -> _State:
+        own = album.get(person, {})
+        cols = []
+        for pol in (1, -1):
+            try:
+                cols.append(self._side(person, channel, pol).columns(own.get(pol, []), channel))
+            except KeyError:
+                raise ValueError(f"album of {person!r} holds a crop this scorer was not built with") from None
+        key = (person, channel)
+        full = all(len(c) == len(self._side(person, channel, pol)) for c, pol in zip(cols, (1, -1)))
+        store = self._full if full else self._varied
+        st = store.get(key)
+        if st is None or not all(np.array_equal(st.cols[pol], c) for c, pol in zip(cols, (1, -1))):
+            st = store[key] = _State(cols[0], cols[1], len(self._crops[channel]))
+        return st
+
+    # --- one side's top matches ---
+
+    def _nearest(self, side: _Side, channel: str) -> Tuple[np.ndarray, np.ndarray]:
+        """(columns, cosines) of every query's nearest crops in the full side, best first."""
+        if side.near is None:
+            x, keep = self._matrix(channel), min(self.neighbours, len(side))
+            idx = np.empty((x.shape[0], keep), dtype=np.int32)
+            val = np.empty((x.shape[0], keep))
+            for a in range(0, x.shape[0], self.ROWS):
+                sims = x[a:a + self.ROWS] @ side.m.T
+                part = np.argpartition(sims, len(side) - keep, axis=1)[:, len(side) - keep:]
+                pv = np.take_along_axis(sims, part, axis=1)
+                order = np.argsort(-pv, axis=1)
+                idx[a:a + self.ROWS] = np.take_along_axis(part, order, axis=1)
+                val[a:a + self.ROWS] = np.take_along_axis(pv, order, axis=1)
+            side.near = (idx, val)
+        return side.near
+
+    def _best(self, st: _State, person: str, channel: str, pol: int, rows: np.ndarray,
+              top_k: int) -> Tuple[np.ndarray, np.ndarray]:
+        """Per row: (mean of its top-k, best) over the crops of this side that are in
+        the album now, its own cluster's left out."""
+        mean, best = np.full(rows.size, np.nan), np.full(rows.size, -np.inf)
+        side, cols = self._side(person, channel, pol), st.cols[pol]
+        if not cols.size or not rows.size:
+            return mean, best
+        row_cluster = self._cluster[channel][rows]
+        todo = np.arange(rows.size)
+        if self.neighbours:
+            idx, val = self._nearest(side, channel)
+            idx, val = idx[rows], val[rows]
+            allowed = np.zeros(len(side), dtype=bool)
+            allowed[cols] = True
+            ok = allowed[idx] & (side.cluster[idx] != row_cluster[:, None])
+            hit = ok & (np.cumsum(ok, axis=1) <= top_k)
+            count = hit.sum(axis=1)
+            some = count > 0
+            mean[some] = np.where(hit, val, 0.0).sum(axis=1)[some] / count[some]
+            best[some] = val[some, ok.argmax(axis=1)[some]]
+            # Too few of the nearest are left: in full. Never when the list is the whole side.
+            todo = np.flatnonzero(count < top_k) if idx.shape[1] < len(side) else todo[:0]
+        self.counts["looked_up"] += rows.size - todo.size
+        self.counts["in_full"] += todo.size
+        if not todo.size:
+            return mean, best
+        if pol not in st.sub:
+            whole = cols.size == len(side) and np.array_equal(cols, np.arange(len(side)))
+            st.sub[pol] = (side.m if whole else side.m[cols], side.cluster[cols])
+        m, col_cluster = st.sub[pol]
+        x = self._matrix(channel)
+        for a in range(0, todo.size, self.ROWS):
+            at = todo[a:a + self.ROWS]
+            sims = x[rows[at]] @ m.T
+            sims[row_cluster[at][:, None] == col_cluster[None, :]] = -np.inf
+            mean[at], best[at] = _top_mean(sims, top_k)
+        return mean, best
+
+    def _neg_best(self, st: _State, person: str, channel: str, rows: np.ndarray) -> np.ndarray:
+        new = np.unique(rows[~st.neg_done[rows]])
+        if new.size:
+            st.neg_best[new] = self._best(st, person, channel, -1, new, 1)[1]
+            st.neg_done[new] = True
+        return st.neg_best[rows]
+
+    def _values(self, st: _State, person: str, channel: str, rows: np.ndarray) -> np.ndarray:
+        """Per row: the crop's score (NaN = no +1 crop outside its own cluster)."""
+        new = np.unique(rows[~st.done[rows]])
+        if new.size:
+            mean, best = self._best(st, person, channel, 1, new, self.cfg.top_k)
+            st.value[new] = _combine(mean, best, self._neg_best(st, person, channel, new))
+            st.done[new] = True
+        return st.value[rows]
+
+    # --- the scores the bars and the guesses are made of ---
+
+    def cluster_score(self, crops: Sequence[Crop], person: str, channel: str,
+                      album: Dict[str, Dict[int, List[Crop]]]) -> Optional[float]:
+        """``score_cluster``, from the batch when it holds these crops."""
+        row = self._row[channel]
+        with_vec = [c for c in crops if channel in c.vecs]
+        if not with_vec:
+            return None
+        if any(id(c) not in row for c in with_vec) or len({c.cluster for c in crops}) > 1:
+            self.counts["clusters_alone"] += 1
+            return score_cluster(crops, person, channel, album, self.cfg)
+        rows = np.array([row[id(c)] for c in with_vec], dtype=np.int64)
+        values = self._values(self._state(person, channel, album), person, channel, rows)
+        return None if np.isnan(values).any() else round(float(np.median(values)), SCORE_DECIMALS)
+
+    def genuine(self, person: str, channel: str, album: Dict[str, Dict[int, List[Crop]]]
+                ) -> Tuple[List[float], List[float]]:
+        """(per crop, per cluster) scores of the person's own +1 crops against the
+        rest of their album: a crop without its cluster and its day, a cluster
+        without every day it was seen on."""
+        st = self._state(person, channel, album)
+        # A cluster's days come from ALL its crops, also those without this channel, so
+        # the kept answer is for this exact +1 list, not only for this channel's part of it.
+        own = tuple(id(c) for c in album.get(person, {}).get(1, []))
+        if st.genuine is None or st.genuine[0] != own:
+            st.genuine = (own, self._genuine(st, person, channel, album))
+        return st.genuine[1]
+
+    def _genuine(self, st: _State, person: str, channel: str, album: Dict[str, Dict[int, List[Crop]]]
+                 ) -> Tuple[List[float], List[float]]:
+        side, cols = self._side(person, channel, 1), st.cols[1]
+        if not cols.size:
+            return [], []
+        crops = [side.crops[k] for k in cols]
+        names = {k: n for n, k in enumerate(dict.fromkeys(c.cluster for c in album[person][1]))}
+        days = {d: n for n, d in enumerate(sorted({c.day for c in album[person][1]}))}
+        seen = np.zeros((len(names), len(days)), dtype=bool)      # cluster x day, over ALL its crops
+        for c in album[person][1]:
+            seen[names[c.cluster], days[c.day]] = True
+        group = np.array([names[c.cluster] for c in crops])
+        day = np.array([days[c.day] for c in crops])
+        neg = self._neg_best(st, person, channel, np.array([self._row[channel][id(c)] for c in crops]))
+        if self.neighbours and side.own_sims is None:
+            side.own_sims = side.m @ side.m.T
+        m = side.m[cols] if side.own_sims is None else None
+        by_crop, by_cluster = np.empty(cols.size), np.empty(cols.size)
+        for a in range(0, cols.size, self.ROWS):
+            at = slice(a, a + self.ROWS)
+            sims = m[at] @ m.T if m is not None else side.own_sims[np.ix_(cols[at], cols)]
+            for out, left_out in ((by_crop, (group[at][:, None] == group) | (day[at][:, None] == day)),
+                                  (by_cluster, seen[group[at]][:, day])):
+                mean, best = _top_mean(np.where(left_out, -np.inf, sims), self.cfg.top_k)
+                out[at] = _combine(mean, best, neg[at])
+        medians = _group_medians(by_cluster, group, len(names))
+        by_crop = np.round(by_crop, SCORE_DECIMALS)
+        return by_crop[~np.isnan(by_crop)].tolist(), medians[~np.isnan(medians)].tolist()
+
+    def _named_rows(self, channel: str, album: Dict[str, Dict[int, List[Crop]]]):
+        """(row, person number, cluster code) of every +1 crop in ``album``."""
+        if self._named_album is not album:
+            self._named, self._named_album = {}, album
+        if channel not in self._named:
+            people = {p: n for n, p in enumerate(album)}
+            row = self._row[channel]
+            at = [(row[id(c)], people[p]) for p, pols in album.items() for c in pols.get(1, []) if channel in c.vecs]
+            rows, who = (np.array(at, dtype=np.int64).reshape(-1, 2)).T
+            self._named[channel] = (rows, who, self._cluster[channel][rows], people)
+        return self._named[channel]
+
+    def _street_groups(self, pool: Dict[str, List[Crop]], channel: str):
+        """(row, group number) of every crop in the pool, and cluster -> group number."""
+        key = (id(pool), channel)
+        if key not in self._groups:
+            row = self._row[channel]
+            at = [(row[id(c)], n) for n, cs in enumerate(pool.values()) for c in cs if channel in c.vecs]
+            rows, group = (np.array(at, dtype=np.int64).reshape(-1, 2)).T
+            self._groups[key] = (rows, group, {cid: n for n, cid in enumerate(pool)})
+        return self._groups[key]
+
+    def impostors(self, person: str, channel: str, album: Dict[str, Dict[int, List[Crop]]],
+                  street: Optional[Dict[str, List[Crop]]]) -> List[float]:
+        """Cluster scores of everyone who is not this person: other people's named
+        clusters, the clusters Juniper ruled out for them, and the street."""
+        if street and not any(street is p for p in self._pools):
+            raise ValueError("this scorer was not built with that street")
+        st, own = self._state(person, channel, album), album.get(person, {})
+        rows, who, code, people = self._named_rows(channel, album)
+        other = who != people.get(person, -1)
+        out = [_group_medians(self._values(st, person, channel, rows[other]), code[other], len(self._codes))]
+        ruled = [c for c in own.get(-1, []) if channel in c.vecs]
+        if ruled:
+            r = np.array([self._row[channel][id(c)] for c in ruled])
+            out.append(_group_medians(self._values(st, person, channel, r), self._cluster[channel][r], len(self._codes)))
+        if street:
+            srows, group, number = self._street_groups(street, channel)
+            if id(street) not in st.street:
+                st.street[id(street)] = _group_medians(self._values(st, person, channel, srows), group, len(number))
+            medians = st.street[id(street)].copy()
+            for cid in {c.cluster for pol in (1, -1) for c in own.get(pol, [])}:
+                if cid in number:
+                    medians[number[cid]] = np.nan     # hers already: not street
+            out.append(medians)
+        scores = np.concatenate(out)
+        return scores[~np.isnan(scores)].tolist()
 
 
 def people_count(album: Dict[str, Dict[int, List[Crop]]], cfg: PersonModelConfig,
@@ -304,37 +605,15 @@ def people_count(album: Dict[str, Dict[int, List[Crop]]], cfg: PersonModelConfig
 
 def fit_bar(person: str, channel: str, album: Dict[str, Dict[int, List[Crop]]], cfg: PersonModelConfig,
             street: Optional[Dict[str, List[Crop]]] = None,
-            not_people: AbstractSet[str] = frozenset()) -> Fit:
+            not_people: AbstractSet[str] = frozenset(), scorer: Optional[Scorer] = None) -> Fit:
     """Fit one person's bar on one channel. ``album``: person -> polarity -> crops;
     ``street``: unnamed clusters (cluster -> crops) to calibrate on. The accept
-    bound uses alpha / ``people_count`` (labels that are one real person)."""
-    own = album.get(person, {})
-    pos = _Side(own.get(1, []), channel)
-    neg = _Side(own.get(-1, []), channel)
-    genuine: List[float] = []
-    for c in own.get(1, []):
-        if channel not in c.vecs:
-            continue
-        s = _score_one(c.vecs[channel], pos, (pos.cluster != c.cluster) & (pos.day != c.day),
-                       neg, neg.cluster != c.cluster, cfg.top_k)
-        if s is not None:
-            genuine.append(s)
-    genuine_clusters: List[float] = []
-    for k, cs in _by_cluster(own.get(1, [])).items():
-        days = {c.day for c in cs}
-        held = {**album, person: {**own, 1: [c for c in own.get(1, []) if c.day not in days]}}
-        s = score_cluster(cs, person, channel, held, cfg)
-        if s is not None:
-            genuine_clusters.append(s)
-    own_clusters = {c.cluster for c in own.get(1, [])}
-    ruled_out = _by_cluster(own.get(-1, []))
-    groups = list(_by_cluster(c for other, pol in album.items() if other != person
-                              for c in pol.get(1, [])).values())
-    groups += list(ruled_out.values())
-    groups += [cs for cid, cs in (street or {}).items() if cid not in own_clusters and cid not in ruled_out]
-    sides: Dict[Tuple[str, str, int], _Side] = {(person, channel, 1): pos, (person, channel, -1): neg}
-    impostor = [s for s in (score_cluster(cs, person, channel, album, cfg, sides) for cs in groups)
-                if s is not None]
+    bound uses alpha / ``people_count`` (labels that are one real person).
+    ``scorer``: built from this album, or from one this album was cut from."""
+    if scorer is None:
+        scorer = Scorer(album, cfg, street, street if channel == "face" else None)
+    genuine, genuine_clusters = scorer.genuine(person, channel, album)
+    impostor = scorer.impostors(person, channel, album, street)
     accept_at = conformal_accept_at(impostor, cfg.alpha / people_count(album, cfg, not_people))
     above = sum(1 for g in genuine_clusters if accept_at is not None and g > accept_at)
     if len(genuine_clusters) < MIN_GENUINE_CLUSTERS or 2 * above < len(genuine_clusters):
@@ -381,7 +660,8 @@ def attribute(clusters: Dict[str, List[Crop]], album: Dict[str, Dict[int, List[C
               cluster_bands: Optional[Dict[str, str]] = None,
               veto_trace: Optional[Dict[str, List[str]]] = None,
               clues: Optional[Tuple[Dict[str, ClueCounts], Dict[str, ClueCounts], ClueCounts]] = None,
-              clue_trace: Optional[Dict[str, Dict[str, float]]] = None) -> List[dict]:
+              clue_trace: Optional[Dict[str, Dict[str, float]]] = None,
+              scorer: Optional[Scorer] = None) -> List[dict]:
     """One guess per unnamed cluster: its best-scoring person, banded. A
     cluster accepted for two people is downgraded to unsure. ``blocked``:
     cluster -> casefolded names Juniper said it is not.
@@ -425,7 +705,8 @@ def attribute(clusters: Dict[str, List[Crop]], album: Dict[str, Dict[int, List[C
     cluster_clues, person_clues, street_clues = clues if clues else ({}, {}, {})
     out: List[dict] = []
     persons = sorted(album)
-    sides: Dict[Tuple[str, str, int], _Side] = {}
+    if scorer is None:
+        scorer = Scorer(album, cfg, clusters, clusters)
     for cid, crops in sorted(clusters.items()):
         stream = cluster_stream(crops)
         prior = {k.strip().casefold(): v for k, v in (priors.get(stream) or {}).items()}
@@ -448,7 +729,7 @@ def attribute(clusters: Dict[str, List[Crop]], album: Dict[str, Dict[int, List[C
             ch = pick_channel(crops, p, bars, album, cfg)
             if ch is None:
                 continue
-            s = score_cluster(crops, p, ch, album, cfg, sides)
+            s = scorer.cluster_score(crops, p, ch, album)
             if s is None:
                 continue
             b = band(s, bars[(p, ch)])
@@ -802,15 +1083,18 @@ def load_album(conn, tz: ZoneInfo) -> Tuple[Dict[str, Dict[int, List[Crop]]], st
 def fit_all(album: Dict[str, Dict[int, List[Crop]]], cfg: PersonModelConfig,
             street: Optional[Dict[str, List[Crop]]] = None,
             face_street: Optional[Dict[str, List[Crop]]] = None,
-            not_people: AbstractSet[str] = frozenset()) -> Dict[Tuple[str, str], Bar]:
+            not_people: AbstractSet[str] = frozenset(),
+            scorer: Optional[Scorer] = None) -> Dict[Tuple[str, str], Bar]:
     """Every person's bar on every channel their album has. ``face_street``:
     the longer street the face channel calibrates on (None = ``street``)."""
     bars = {}
+    if scorer is None:
+        scorer = Scorer(album, cfg, street, face_street)
     for person in sorted(album):
         for ch in CHANNELS:
             if any(ch in c.vecs for c in album[person].get(1, [])):
                 pool = face_street if ch == "face" and face_street is not None else street
-                bars[(person, ch)] = fit_bar(person, ch, album, cfg, pool, not_people).bar
+                bars[(person, ch)] = fit_bar(person, ch, album, cfg, pool, not_people, scorer).bar
     return bars
 
 
@@ -1122,6 +1406,7 @@ def _camera_priors() -> Dict[str, Dict[str, float]]:
 def run_person_model(conn, now: datetime, cfg: PersonModelConfig) -> dict:
     """One cycle: reconcile the album, refit the bars (the street they are
     calibrated on changes every cycle), re-guess."""
+    started = time.monotonic()
     tz = ZoneInfo(cfg.local_tz)
     if not tables_present(conn):
         return {"person_model": "skipped: apply services/orion-sql-db/manual_migration_vision_person_album_v1.sql"}
@@ -1130,7 +1415,10 @@ def run_person_model(conn, now: datetime, cfg: PersonModelConfig) -> dict:
     album, fingerprint = load_album(conn, tz)
     street, face_street = street_pools(conn, now, cfg, tz)
     not_people = not_a_person_names(conn) if cfg.alpha_split_people_only else frozenset()
-    bars = fit_all(album, cfg, street, face_street, not_people)
+    scoring = time.monotonic()
+    scorer = Scorer(album, cfg, street, face_street)
+    bars = fit_all(album, cfg, street, face_street, not_people, scorer)
+    scoring_sec = time.monotonic() - scoring
     _write_bars(conn, bars, fingerprint, now)
     person_bands: Dict[str, str] = {}
     cluster_bands: Dict[str, str] = {}
@@ -1163,9 +1451,11 @@ def run_person_model(conn, now: datetime, cfg: PersonModelConfig) -> dict:
         except Exception as exc:  # noqa: BLE001
             clues, clue_veto_error = None, str(exc)[:200]
             logger.warning("person_clue_veto_skipped error=%s", exc)
+    scoring = time.monotonic()
     guesses = attribute(street, album, bars, _blocked(conn), cfg, priors=priors,
                         person_bands=person_bands, cluster_bands=cluster_bands, veto_trace=veto_trace,
-                        clues=clues, clue_trace=clue_trace)
+                        clues=clues, clue_trace=clue_trace, scorer=scorer)
+    scoring_sec += time.monotonic() - scoring
     for cid, names in sorted(clue_trace.items()):
         logger.info("person_clue_veto individual_id=%s names=%s", cid,
                     ",".join(f"{k}:{v}" for k, v in names.items()))
@@ -1190,4 +1480,7 @@ def run_person_model(conn, now: datetime, cfg: PersonModelConfig) -> dict:
         "person_clue_vetoes": len(clue_trace),
         "person_clue_veto_dropped": sum(1 for c in clue_trace if c not in guessed),
         **({"person_clue_veto_error": clue_veto_error} if clue_veto_error else {}),
+        # Person matching waits for this pass (issue #5800): its length, and how it scored.
+        "person_model_sec": round(time.monotonic() - started, 1), "person_scoring_sec": round(scoring_sec, 1),
+        "person_scores_batched": scorer.counts["in_full"], "person_clusters_scored_alone": scorer.counts["clusters_alone"],
     }

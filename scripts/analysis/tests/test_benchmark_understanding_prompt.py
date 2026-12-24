@@ -270,7 +270,7 @@ class Session:
         self.statements.append(sql)
         if sql == "SHOW transaction_read_only":
             return Result([{"transaction_read_only": self.read_only}])
-        if sql == bench.TURNS_SQL:  # newest first, as the statement returns them
+        if sql == bench.JUNIPER_TURNS_SQL:  # newest first, as the statement returns them
             return Result({"event_id": f"t{m}", "ingested_at": NOW - timedelta(minutes=m)} for m in (10, 20, 30))
         if sql == bench.WINDOW_EVENTS_SQL and len(self.inner.windows) + 1 == self.fail_at_window:
             raise RuntimeError("the database went away")
@@ -342,7 +342,7 @@ def test_main_keeps_private_text_off_stdout_unless_asked(live, tmp_path, capsys)
     printed = capsys.readouterr().out
     assert SECRET not in printed and "waiting on a part" not in printed and "version" in printed
     saved = json.loads(out.read_text())
-    assert [r["outcome"] for r in saved["runs"]] == ["version", "wording_only", "wording_only"]  # the same claim again
+    assert [r["outcome"] for r in saved["runs"]] == ["version", "nothing_changed", "nothing_changed"]  # the same claim again
     assert SECRET in saved["runs"][0]["prompt"] and saved["summary"]["runs"] == 3 and "error" not in saved
     assert live["session"].closed
 

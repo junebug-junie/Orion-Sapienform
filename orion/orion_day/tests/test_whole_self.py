@@ -306,9 +306,33 @@ def test_the_refusals_of_an_attention_win_reach_the_letter_in_words():
     act = it.make_act(first.concern_id, source="attention_win", horizon_sec=3600)
     busy = it.take_on(it.PrimeIntentionsStateV1(), first, why="w", thought_id="t", act=act, horizon_sec=3600,
                       not_before=None, now=now)
-    for cid, words in (("b", "I carry one at a time"), ("c", "not a kind of concern I can take on")):
-        said = ws.refused_words(it.take_on_refusal(cid * 16, state, busy, now, enabled=True))
-        assert words in said and "a" * 16 not in said
+    said = ws.refused_words(it.take_on_refusal("b" * 16, state, busy, now, enabled=True))
+    assert "I carry one at a time" in said and "a" * 16 not in said
+    # The general take-on, a carry turn's promise, and a question that was only an id (2026-12-23).
+    own, own2 = concern("c", None), concern("d", "dream_day:2026-12-19#new0")
+    carry = concern("e", "turn:x").model_copy(update={"turn_who": "intention"})
+    state = PrimeStateV1(concerns=[own, own2, carry])
+    act = it.make_act(own.concern_id, source="own_choice", horizon_sec=3600)
+    busy = it.take_on(it.PrimeIntentionsStateV1(), own, why="w", thought_id="t", act=act, horizon_sec=3600,
+                      not_before=None, now=now)
+    from orion.prime.thought import NO_WORDS_LEFT
+
+    twin = own2.model_copy(update={"concern_id": "f" * 16})
+    act = it.make_act(twin.concern_id, source="own_choice", horizon_sec=3600)
+    ended = it.take_on(it.PrimeIntentionsStateV1(), twin, why="w", thought_id="t", act=act, horizon_sec=3600, not_before=None, now=now)
+    stuck = it.finish(ended, ended.open[0].model_copy(update={"event_ref": "dream_day:2026-12-18#new0"}), outcome="let_go", note="x",
+                      now=now, cancel_until=now + timedelta(hours=1))
+    ended = it.finish(ended, ended.open[0], outcome="let_go", note="x", now=now)
+    for reason, words in ((it.take_on_refusal("d" * 16, state, busy, now, enabled=True), "following up something else I held"),
+                          (it.take_on_refusal("e" * 16, state, busy, now, enabled=True), "already doing something I took on"),
+                          (it.take_on_refusal("d" * 16, state.model_copy(update={"concerns": [own2]}), ended, now, enabled=True),
+                           "the same thing a short while before"),
+                          (it.take_on_refusal("d" * 16, state.model_copy(update={"concerns": [own2]}), stuck, now, enabled=True),
+                           "was not known to have stopped yet"),
+                          (NO_WORDS_LEFT, "no words left")):
+        assert words in ws.refused_words(reason), reason
+    # Older days' records still read.
+    assert "not a kind of concern" in ws.refused_words("nothing can carry that concern out: ...")
 
 
 def test_closings_with_no_line_are_counted_but_never_a_test_questions():

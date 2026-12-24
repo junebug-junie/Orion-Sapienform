@@ -230,3 +230,39 @@ def test_disabled_flag_restores_single_shot(monkeypatch):
     assert len(_drain(q)) == 1
     assert seen[0]["text"] == LONG_REPLY
     assert seen[0]["chunk_total"] == 1
+
+
+# --- what the page needs for the waiting sound ---------------------------
+
+def _dispatch(text, client):
+    async def go():
+        q = asyncio.Queue()
+        assert _WH.dispatch_tts_reply(
+            text=text, disable_tts=False, tts_client=client, tts_q=q,
+            correlation_id="c1", session_id="s1", lane="orion",
+        )
+        await asyncio.gather(*_WH._TTS_DISPATCH_INFLIGHT, return_exceptions=True)
+        return _drain(q)
+
+    return asyncio.run(go())
+
+
+def test_the_page_is_told_a_voice_is_coming_and_when_it_is_over(monkeypatch):
+    n = len(chunk_text_for_speech(LONG_REPLY, first_chunk_chars=80, chunk_chars=280))
+    _patch(monkeypatch, results=[{"audio_response": f"a{i}"} for i in range(n)])
+    msgs = _dispatch(LONG_REPLY, object())
+    assert msgs[0] == {"kind": "tts_pending", "correlation_id": "c1"}
+    assert msgs[-1] == {"kind": "tts_finished", "correlation_id": "c1"}
+    clips = msgs[1:-1]
+    assert len(clips) == n
+    for m in clips:
+        assert len(m["chunk_chars"]) == n and all(c > 0 for c in m["chunk_chars"])
+
+
+def test_the_waiting_sound_ends_when_speech_crashes(monkeypatch):
+    async def boom(*a, **k):
+        raise RuntimeError("speech service gone")
+
+    monkeypatch.setattr(_WH, "settings", _FakeSettings())
+    monkeypatch.setattr(_WH, "synthesize_tts_reply", boom)
+    assert [m["kind"] for m in _dispatch(LONG_REPLY, object())] == ["tts_pending", "tts_finished"]

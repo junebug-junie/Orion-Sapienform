@@ -783,7 +783,19 @@ class DurableRunner:
         ok = await self._publish(JOURNAL_WRITE_CHANNEL, "journal.entry.write.v1", entry, _corr_uuid(entry.correlation_id or ""))
         return entry.entry_id if ok else None
 
-    async def _call_verb_text(
+    async def _call_verb_text(self, verb: str, metadata: dict[str, Any], llm_route: str, **kwargs: Any) -> str:
+        """The model's final answer text of ``_verb_answer``."""
+        return (await self._verb_answer(verb, metadata, llm_route, **kwargs))[0]
+
+    async def _call_verb_reply(self, verb: str, metadata: dict[str, Any], llm_route: str, **kwargs: Any) -> dict[str, str]:
+        """``_verb_answer`` as {text, model}. Raises when cortex does not name the model: a stored answer must say who wrote it."""
+        text, payload = await self._verb_answer(verb, metadata, llm_route, **kwargs)
+        model = str((payload.get("metadata") or {}).get("model") or "").strip()
+        if not model:
+            raise RuntimeError(f"verb_model_missing:{verb}")
+        return {"text": text, "model": model}
+
+    async def _verb_answer(
         self,
         verb: str,
         metadata: dict[str, Any],
@@ -793,8 +805,8 @@ class DurableRunner:
         timeout_sec: float,
         user_text: str,
         options: dict[str, Any] | None = None,
-    ) -> str:
-        """One cortex verb call returning the model's final answer text (no JSON parsing), over
+    ) -> tuple[str, dict[str, Any]]:
+        """One cortex verb call: (the model's final answer text, no JSON parsing; cortex's whole reply), over
         ``_cortex_orch_rpc`` (shared with compactor.digest).
 
         Same request shape as the other cortex-orch verb calls here (``policy_dispatch_only``; the verb's prompt
@@ -836,7 +848,7 @@ class DurableRunner:
             raise RuntimeError(f"verb_not_ok:{verb}:{payload.get('status')}:{str(payload.get('error'))[:200]}")
         text = strict_final_text(payload, verb)
         logger.info("durable_verb_text_ok verb=%s chars=%d", verb, len(text))
-        return text
+        return text, payload
 
     async def verb_payload(self, verb: str, metadata: dict[str, Any], llm_route: str, *, seat_wait_sec: float, timeout_sec: float,
                            options: dict[str, Any]) -> dict[str, Any]:

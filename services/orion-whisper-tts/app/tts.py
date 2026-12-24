@@ -17,6 +17,10 @@ from .settings import Settings, settings
 logger = logging.getLogger(__name__)
 
 
+# Silence Coqui puts after each sentence (`wavs += [0] * 10000` in Synthesizer.tts).
+_SENTENCE_PAUSE_SAMPLES = 10000
+
+
 @dataclass
 class TTSOutput:
     audio_b64: str
@@ -308,6 +312,8 @@ def _validate_xtts_defaults(cfg: Settings) -> None:
 
 class CoquiBackend:
     def __init__(self, cfg: Settings):
+        # Reference clips -> (gpt_cond_latent, speaker_embedding). See _voice_latents.
+        self._latents: dict[tuple, tuple[Any, Any]] = {}
         _ensure_torch_load_compat()
         from TTS.api import TTS
 
@@ -325,6 +331,70 @@ class CoquiBackend:
         )
         self.tts = TTS(cfg.tts_model_name, gpu=cfg.tts_use_gpu)
         logger.info("[TTS] Coqui model loaded.")
+
+    def _voice_latents(self, speaker_wav: Any) -> tuple[Any, Any]:
+        """What XTTS takes from the reference clips, worked out once per voice.
+
+        Coqui's own path (`Xtts.full_inference`) reads and encodes every
+        reference clip again for EVERY SENTENCE. With the seven-clip voice that
+        was over a second per sentence on a quiet P4 (2026-12-23), before any
+        speech was made. The answer depends only on the clips, so it is kept.
+        The key holds each file's time and size: a replaced clip is read again.
+        """
+        refs = speaker_wav if isinstance(speaker_wav, list) else [speaker_wav]
+        key = tuple(
+            (str(p), st.st_mtime_ns, st.st_size)
+            for p, st in ((p, Path(p).stat()) for p in refs)
+        )
+        if key not in self._latents:
+            synthesizer = self.tts.synthesizer
+            config = synthesizer.tts_config
+            started = time.perf_counter()
+            self._latents[key] = synthesizer.tts_model.get_conditioning_latents(
+                audio_path=[str(p) for p in refs],
+                gpt_cond_len=config.gpt_cond_len,
+                gpt_cond_chunk_len=config.gpt_cond_chunk_len,
+                max_ref_length=config.max_ref_len,
+                sound_norm_refs=config.sound_norm_refs,
+            )
+            logger.info(
+                "[TTS] voice references read count=%d ms=%d",
+                len(refs),
+                int((time.perf_counter() - started) * 1000),
+            )
+        return self._latents[key]
+
+    def _synthesize_xtts_reference(self, text: str, kwargs: dict[str, Any], path: str) -> None:
+        """`tts_to_file` for a reference voice, with the clips read once.
+
+        Same model call, same config settings, same pause between sentences and
+        same wav writer as `Synthesizer.tts` + `Xtts.synthesize` in TTS 0.22.0.
+        Only the repeated `get_conditioning_latents` is gone.
+        """
+        import numpy as np
+
+        synthesizer = self.tts.synthesizer
+        config = synthesizer.tts_config
+        gpt_cond_latent, speaker_embedding = self._voice_latents(kwargs["speaker_wav"])
+        sentences = (
+            synthesizer.split_into_sentences(text) if kwargs.get("split_sentences") else [text]
+        )
+        pause = np.zeros(_SENTENCE_PAUSE_SAMPLES, dtype=np.float32)
+        parts: list[Any] = []
+        for sentence in sentences:
+            out = synthesizer.tts_model.inference(
+                sentence,
+                kwargs["language"],
+                gpt_cond_latent,
+                speaker_embedding,
+                temperature=config.temperature,
+                length_penalty=config.length_penalty,
+                repetition_penalty=config.repetition_penalty,
+                top_k=config.top_k,
+                top_p=config.top_p,
+            )
+            parts += [np.asarray(out["wav"], dtype=np.float32).squeeze(), pause]
+        synthesizer.save_wav(wav=np.concatenate(parts), path=path)
 
     def synthesize(
         self,
@@ -359,7 +429,10 @@ class CoquiBackend:
         with tempfile.NamedTemporaryFile(suffix=".wav") as f:
             call_kwargs = {"text": text, "file_path": f.name, **plan.kwargs}
             try:
-                self.tts.tts_to_file(**call_kwargs)
+                if _is_xtts_model(self.cfg.tts_model_name) and speaker_wav_path:
+                    self._synthesize_xtts_reference(text, plan.kwargs, f.name)
+                else:
+                    self.tts.tts_to_file(**call_kwargs)
             except Exception as exc:
                 logger.error(
                     "[TTS] synthesis failed model=%s language=%s speaker=%s "

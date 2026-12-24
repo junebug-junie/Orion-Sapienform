@@ -2720,6 +2720,18 @@ docker compose logs -f orion-whisper-tts | grep -E '\[STT\]|Sent STT result'
 
 Empty-transcript WebSocket errors include `audio_debug` with client and STT metadata. No JS unit harness — verify manually in the browser.
 
+**What she hears around Orion's voice** (`static/js/voice-cues.js`, TTS switch on):
+
+- A soft three-note pulse every 4 seconds from the moment she sends until the voice starts, and again if
+  the voice runs dry mid-reply. Never while Orion speaks or the mic is open.
+- Turning the TTS switch off stops the voice at once, also for replies still on their way.
+- A gentle chime about a second before the first word, and after any silence over 2.5 seconds.
+- A reply does not start until the page works out that the rest will be ready in time. On a slow host that is
+  one longer wait up front instead of a stop between every part.
+
+Hub sends `{"kind": "tts_pending"}` when speech is dispatched, `chunk_chars` (the length of each part) on
+every clip, and `{"kind": "tts_finished"}` when no more clips will come, also after a failure.
+
 ### Runtime activity marquee ("Running right now")
 
 The pill in the top-right of the header shows what Orion is running at this
@@ -4297,11 +4309,11 @@ order and emails the result. Hub's old letter timer is retired.
   in the brief's `missed_letters` when it has no row and Prime did not list it. Orders for one
   day are serialized. Hub never submits a letter on its own. Kill switch: `HUB_ORION_DAY_ENABLED`.
 - **Intentions Prime takes on** (`scripts/intention_order.py`, choice-as-EFE Step -1, 2026-11-13): when Prime takes
-  a concern on (here: a promise Orion made in chat), it calls two routes. `POST /api/intention/run`
+  a concern on (here: a promise Orion made in a chat with Juniper), it calls two routes. `POST /api/intention/run`
   (`IntentionOrderV1`): the promise adapter (`orion/prime/intention_sources/turn_promise.py`) reads the exact quote
   (`harness_turn_trace`) and the one exchange (`chat_history_log`); Hub submits ONE `intention.carry` durable run with
   the promise's horizon (promise + 72 h) as its admission deadline (`HUB_CURIOSITY_DURABLE_RUNS_URL`). Answers:
-  `submitted`, `exists`, `refused` (no adapter, the adapter refused, no room before the horizon, a 4xx),
+  `submitted`, `exists`, `refused` (the adapter refused, no room before the horizon, a 4xx),
   `unavailable` (transient, incl. a 422 from an older durable-runs). `POST /api/intention/deliver`
   (`IntentionDeliverV1`): one live send into the ORIGINATING thread through outreach (`offer_message(session_id=)`,
   door `intention`, every gate on: quiet hours, the shared daily cap, recent chat, strain, the economy). Held for a
@@ -4318,6 +4330,17 @@ order and emails the result. Hub's old letter timer is retired.
   run's deadline is 24 h from the order, and a re-sent order keeps the first one. There is no chat message and no wait for
   the letter; orion-durable-runs puts the reply in the next daily letter's turn. Before deploying Hub, apply
   `manual_migration_orion_letter_input_v1.sql`, then `scripts/sql/2026-12-22_grant_services_attention_win_carry.sql`.
+- **Any other concern, and a promise made outside a chat with Juniper** (route `next_letter`, 2026-12-23): a concern no
+  adapter claims goes through `orion/prime/intention_sources/own_choice.py`. Hub reads nothing for it: the words come on the
+  order (`concern_text`), and an order without them is refused. For a promise, `turn_promise.py` reads which kind of turn made
+  it from the turn's first `cockpit_turn_sighting` row and its reply from `harness_turn_trace`. Both are delivered as above.
+  Every accepted take-on, on any route, passes `IntentionDesk._accepted` once (log `intention_submitted`). No new grant:
+  `orion_hub` already reads both tables.
+- **An order sent again** (every source, 2026-12-23): Hub asks orion-durable-runs for the run before an adapter may refuse. When
+  it exists the answer is `exists` with the run's own route and first deadline (`GET /runs/<id>`, `carry`), even if the source can
+  no longer be read. When orion-durable-runs is away the answer is `unavailable`, not a refusal. A run is never given a deadline
+  later than the order's `horizon_at`, and never started after its `start_by` (`unavailable`; Prime sends the order again when it
+  still wants it). That is what lets Prime take "no such run" as final after it cancelled one.
 - **The run** (orion-durable-runs) writes the letter as one unified turn (session
   `orion_day_letter`; Hub does not frame it as a curiosity run) and persists the row.
 - **Email** (`scripts/orion_day_mailer.py` decides when; `scripts/orion_day_email.py`,

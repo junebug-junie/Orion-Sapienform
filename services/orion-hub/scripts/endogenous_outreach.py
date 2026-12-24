@@ -298,7 +298,7 @@ from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.rest_mode.state import LLM_HOST
 from orion.rest_mode.store import RestReader
 from orion.schemas.notify import HubNotificationEvent
-from orion.situational.perception_reader import fetch_presence, presence_fragment
+from orion.situational.perception_reader import fetch_presence, fetch_room_visits, presence_fragment
 from orion.regulation.arousal_view import AROUSAL_STRAINED_REASON
 from scripts.arousal_reader import ArousalReader
 # Patch D decision-row reasons (scripts/outreach_bind.py): the body economy held this want; or a
@@ -786,7 +786,12 @@ def _fetch_embodied_presence() -> Optional[Dict[str, Any]]:
     # Settings instance always has it, so `str(settings.X)` is the single
     # source of truth for that default rather than a second copy here.
     stream_id = str(settings.ENDOGENOUS_OUTREACH_PERCEPTION_STREAM_ID)
-    return fetch_presence(stream_id, engine=get_engine())
+    presence = fetch_presence(stream_id, engine=get_engine())
+    if presence and presence.get("state") in ("present", "recent"):
+        # Who it is, in the same words as the situation brief (orion/vision/room_visit.py).
+        visit = (fetch_room_visits(engine=get_engine()) or {}).get(stream_id)
+        return {**presence, "visit": visit} if visit is not None else presence
+    return presence
 
 
 def _looks_like_daydream_prose(text: str) -> bool:
@@ -1502,7 +1507,8 @@ def build_outreach_prompt(
         # places -- never mentions "absent" (an empty room is the default
         # expectation most of the time, not worth a word on its own).
         fragment = presence_fragment(
-            ctx.embodied_presence.get("state"), ctx.embodied_presence.get("since_sec")
+            ctx.embodied_presence.get("state"), ctx.embodied_presence.get("since_sec"),
+            visit=ctx.embodied_presence.get("visit"),
         )
         if fragment:
             lines.append(f"What your camera currently shows: {fragment}")

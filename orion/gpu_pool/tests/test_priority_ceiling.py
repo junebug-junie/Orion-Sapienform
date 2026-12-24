@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from orion.gpu_pool.config import load_pool_config
-from orion.gpu_pool.priority_ceiling import TurnHoldIndex, capped_priority
+from orion.gpu_pool.priority_ceiling import TurnHoldIndex, capped_priority, not_a_shadow_run_sql
 
 CFG = load_pool_config(Path(__file__).resolve().parents[3] / "config" / "gpu_pool.yaml")
 P = list(CFG.priorities)
@@ -90,3 +90,12 @@ def test_the_replay_sql_ends_a_hold_only_at_a_terminal_event():
     assert ended, "hold_ended must use the pool's clock (generated_at)"
     events = {x.strip().strip("'") for x in ended.group(1).split(",")}
     assert events == {"released", "cancelled", "dead_lettered", "unavailable"}
+
+
+def test_the_shadow_filter_is_safe_in_both_query_styles():
+    import re
+
+    sql = not_a_shadow_run_sql()
+    assert sql == "left(gpu_pool_events.holder, 32) <> 'durable-runs:mind-understanding-'"
+    # SQLAlchemy's own rule for a bind parameter in text() (TextClause._bind_params_regex); this suite runs without SQLAlchemy.
+    assert "%" not in sql and not re.search(r"(?<![:\w\x5c]):(\w+)(?!:)", sql)

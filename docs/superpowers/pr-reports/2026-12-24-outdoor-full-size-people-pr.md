@@ -152,4 +152,4 @@ By the rebuild plan: orion-vision-host, orion-cortex-exec, orion-sql-writer, ori
 
 ## PR link
 
-PENDING
+https://github.com/junebug-junie/Orion-Sapienform/pull/5881

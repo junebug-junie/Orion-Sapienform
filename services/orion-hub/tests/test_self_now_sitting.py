@@ -1,43 +1,40 @@
-"""What Hub keeps about each ``self.now`` sitting (issues #5678, #5596) and each pick that could not start
-(issues #5682, #5672). The SQL itself runs against a real Postgres in test_self_now_sitting_pg.py."""
+"""Hub's part of the "Who am I now?" sitting: what starts it, how one turn is asked, when the second reading may run, and a
+pick that could not start (issues #5678, #5682, #5672). The steps and their SQL run against a real Postgres in
+test_self_now_sitting_pg.py."""
 from __future__ import annotations
 
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
-from orion.curiosity.self_inquiry import SelfDefinition, self_definition_to_detail
-from orion.curiosity.self_now import SelfNowMaterial
-from orion.curiosity.self_now_sitting import FINISH_SITTING_SQL, INSERT_SITTING_START_SQL, start_args
+from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.core.bus.codec import OrionCodec
+from orion.curiosity.self_now import SelfNowStory, StoryRecord
+from orion.curiosity.self_now_sitting import INSERT_SITTING_START_SQL, LAST_ANSWERED_SQL, start_args
 from orion.curiosity.self_question_pool import SELECT_ALL_SQL, UPSERT_ASK_SQL, UPSERT_SKIP_SQL, SelfQuestion
 from orion.curiosity.self_showing import SHOWING_CHAT_QUESTION_ID, ShowingReadout
-from orion.curiosity.worldview import WorldviewUnavailable
-from test_curiosity_self_inquiry import (
-    RUN,
-    SELF_CONCEPT_HISTORY_WRITE_CHANNEL,
-    _DefinitionReader,
-    _deliver,
-    _FakeBus,
-    _finish_event,
-    _self_loop,
-    _SelfNowConn,
-)
+from orion.schemas.durable_run import CuriosityTurnRequestV1
+from scripts import curiosity_investigation as ci
+from scripts.self_now_sitting_run import SITTING_PROMPT
+from test_curiosity_self_inquiry import RUN, _DefinitionReader, _FakeBus, _GrantConn, _self_loop
 
-NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
-PRIOR = "self-definition:priornow01"
+NOW = datetime(2027, 2, 4, 12, 0, tzinfo=timezone.utc)
+_SN = SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 0, None, words_by="orion")
+_ANAT = SelfQuestion("anatomy.made_of", "Parts?", "anatomy", True, "juniper", "open", 1, NOW - timedelta(days=9), words_by="juniper")
+STORY = SelfNowStory("⟦1⟧ Your letter.", (StoryRecord(1, "orion_day_letter:2027-02-02", "your letter"),),
+                     unreadable={"chats": "TimeoutError"}, charter_titles=("Article 1 — Voice",), charter_sha256="ab12")
 
 
-class _Conn(_SelfNowConn):
-    """`_SelfNowConn` that keeps the sitting and skip writes."""
+class _Conn(_GrantConn):
+    """`_GrantConn` that keeps the sitting, skip and ask writes."""
 
-    def __init__(self, *, prior: str | None = "Earlier self.now answer.", fail_prior=False, fail_start=False, **kw):
+    def __init__(self, *, fail_start=False, **kw):
         super().__init__(**kw)
-        self.entries = {PRIOR: prior}
-        self.fail_prior, self.fail_start = fail_prior, fail_start
+        self.fail_start = fail_start
         self.starts: list[tuple] = []
-        self.ends: list[tuple] = []
         self.skips: list[tuple] = []
         self.asks: list[tuple] = []
 
@@ -46,218 +43,190 @@ class _Conn(_SelfNowConn):
             if self.fail_start:
                 raise PermissionError("permission denied for table self_now_sitting")
             self.starts.append(args)
-        elif sql == FINISH_SITTING_SQL:
-            self.ends.append(args)
         elif sql == UPSERT_SKIP_SQL:
             self.skips.append(args)
         elif sql == UPSERT_ASK_SQL:
             self.asks.append(args)
 
     async def fetchval(self, sql, *args):
-        if self.fail_prior and "WHERE entry_id" in sql:
-            raise ConnectionError("postgres down during prior lookup")
-        return await super().fetchval(sql, *args)
+        return NOW - timedelta(days=2) if sql == LAST_ANSWERED_SQL else await super().fetchval(sql, *args)
 
 
-class _DownBus(_FakeBus):
-    async def publish(self, channel, envelope):
-        if channel == SELF_CONCEPT_HISTORY_WRITE_CHANNEL:
-            raise ConnectionError("bus down")
-        return await super().publish(channel, envelope)
+# --- the start --------------------------------------------------------------
 
 
-def _loop(bus=None, *, reader=None, conn=None, **over):
-    return _self_loop(bus or _FakeBus(), reader=reader or _DefinitionReader(), conn=conn or _Conn(),
-                      kickoff_via_cortex=True, self_now_enabled=True, **over)
-
-
-def _event(definition: SelfDefinition | None, *, question_id: str = "self.now"):
-    return _finish_event(RUN, {
-        "line": "self_inquiry",
-        "self_question_family": "anatomy",
-        "self_question_id": question_id,
-        "self_definition": self_definition_to_detail(definition) if definition else None,
-        "rendered_prior_run_id": "priornow01",
-        "reach_out": False,
-    })
-
-
-# --- the end of a sitting ---------------------------------------------------
-
-_MOVED = dict(text="New self.now words.", evidence=["grammar_acts:act-1"], change_note="moved")
-_SAME = dict(text="", evidence=[], still_stands=True)
-_CITED = {"valid_cites": {"act-1": [{"ok": 1}]}}
-_OWN = f"self-definition:{RUN}"
-
-
-@pytest.mark.parametrize("bus_cls, conn_kw, answer, end", [
-    (_FakeBus, _CITED, _MOVED, ("stored", None, _OWN)),
-    (_FakeBus, _CITED, {**_MOVED, "still_stands": True}, ("stored", "still_stands_with_new_text", _OWN)),
-    (_FakeBus, {}, _SAME, ("reaffirmed", None, PRIOR)),
-    (_FakeBus, {}, {**_SAME, "text": "Earlier self.now answer.", "still_stands": False}, ("reaffirmed", None, PRIOR)),
-    (_FakeBus, {}, _MOVED, ("refused", "no_independent_cite", None)),
-    (_FakeBus, {"prior": None}, _SAME, ("refused", "prior_unreadable", None)),
-    (_FakeBus, {"last_self_now": {"entry_id": "self-definition:newer02"}}, _SAME, ("refused", "superseded", None)),
-    (_FakeBus, {"fail_prior": True}, _MOVED, ("refused", "could_not_be_checked: prior version", None)),
-    (_FakeBus, {"fail_cites": True}, _MOVED, ("refused", "could_not_be_checked: cites", None)),
-    (_FakeBus, {"fail_reaffirm": True}, _SAME, ("refused", "could_not_be_checked: reaffirm stamp", None)),
-    (_DownBus, _CITED, _MOVED, ("refused", "publish_failed", None)),
-])
-def test_every_ending_is_recorded_with_its_reason(bus_cls, conn_kw, answer, end) -> None:
-    """The loop that gets the finish event never saw the start, as after a Hub restart: the row is found
-    by run id alone."""
-    conn = _Conn(**conn_kw)
-    _deliver(_loop(bus_cls(), conn=conn), _event(SelfDefinition(RUN, question_id="self.now", **answer)))
-    assert len(conn.ends) == 1
-    run_id, finished_at, outcome, reason, entry_id = conn.ends[0]
-    assert (run_id, outcome, reason, entry_id) == (RUN, *end)
-    assert finished_at.tzinfo is not None
-
-
-class _BrokenReader(_DefinitionReader):
-    """Fails as the real reader does: `WorldviewReader.query` turns every graph error into
-    WorldviewUnavailable, and a run id that is not hex raises ValueError before any query is sent."""
-
-    def __init__(self, error: Exception):
-        super().__init__()
-        self.error = error
-
-    def query(self, cypher: str):
-        if "SelfDefinition" in cypher:
-            raise self.error
-        return super().query(cypher)
-
-
-class _BlankReader(_DefinitionReader):
-    """Orion wrote the node, but left the text empty and `still_stands` at the prompt's default."""
-
-    def query(self, cypher: str):
-        return [{**row, "text": "", "still_stands": False} if "text" in row else row for row in super().query(cypher)]
-
-
-@pytest.mark.parametrize("reader, reason", [
-    (_DefinitionReader(write_definition=False), "no_answer_written"),
-    (_BlankReader(), "empty_text"),
-    (_BrokenReader(WorldviewUnavailable("graph down")), "could_not_be_checked: graph"),
-    (_BrokenReader(ValueError("refusing to build Cypher")), "could_not_be_checked: graph"),
-])
-def test_no_answer_is_only_claimed_when_the_graph_was_read(reader, reason) -> None:
-    conn = _Conn()
-    loop = _loop(reader=reader, conn=conn)
-    _deliver(loop, _event(None))
-    assert [(e[0], e[2], e[3], e[4]) for e in conn.ends] == [(RUN, "refused", reason, None)]
-    assert loop._self_definition_missing == {}
-
-
-@pytest.mark.parametrize("definition", [None, SelfDefinition(RUN, "I am a mesh.", ["README.md"])])
-def test_a_body_question_run_records_no_sitting(definition) -> None:
-    conn = _Conn()
-    reader = _DefinitionReader(write_definition=False)
-    _deliver(_loop(reader=reader, conn=conn), _event(definition, question_id="anatomy.made_of"))
-    assert conn.ends == []
-
-
-def test_a_crash_while_storing_is_recorded_and_still_raised() -> None:
-    conn = _Conn()
-    loop = _loop(conn=conn)
-
-    async def boom(*_a, **_k):
-        raise RuntimeError("bug")
-
-    loop._store_self_now_definition = boom
-    with pytest.raises(RuntimeError):
-        asyncio.run(loop._mirror_self_now_definition(
-            SelfDefinition(RUN, "x", [], question_id="self.now"), run_id=RUN, correlation_id="c"))
-    assert [(e[2], e[3]) for e in conn.ends] == [("refused", "crashed: RuntimeError")]
-
-
-# --- the start of a sitting -------------------------------------------------
-
-_SN = SelfQuestion("self.now", "Who am I now?", "anatomy", True, "juniper", "open", 0, None, words_by="orion")
-
-
-def _sit(monkeypatch, conn, material, *, turn=("stopped_by_test", "", {}), ends_as="stopped_by_test") -> list[int]:
-    """Run one self.now sitting up to the turn. Returns how many start rows existed when it was sent."""
-    loop = _loop(conn=conn)
-    rows_at_send: list[int] = []
+def _sit(monkeypatch, conn, gathered) -> tuple[str | None, list[dict], object]:
+    """One pick of self.now, up to the run it is handed to. Returns (how it ended, the turns sent, the loop)."""
+    loop = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=conn, kickoff_via_cortex=True, self_now_enabled=True)
+    sent: list[dict] = []
 
     async def _pick(self, pool, *, now):
         return [_SN]
 
-    async def _gather(self, *, now):
-        return material
+    async def _gather(fetch, **kw):
+        if isinstance(gathered, Exception):
+            raise gathered
+        assert kw["since"] == NOW - timedelta(days=2) and kw["first_story"] is False
+        return gathered
 
-    async def _turn(self, **_kw):
-        rows_at_send.append(len(conn.starts))
-        return turn
+    async def _turn(self, **kw):
+        sent.append({**kw, "rows_at_send": len(conn.starts)})
+        return "stopped_by_test", "", {}
 
     monkeypatch.setattr(type(loop), "_self_now_pool", _pick)
-    monkeypatch.setattr(type(loop), "_gather_self_now_material", _gather)
+    monkeypatch.setattr(ci, "gather_self_now", _gather)
     monkeypatch.setattr(type(loop), "_run_self_turn", _turn)
-    result = asyncio.run(loop._self_inquire(now=NOW, run_id=RUN, correlation_id="c", done_today=0))
-    assert result == ends_as
-    return rows_at_send
+    return asyncio.run(loop._self_inquire(now=NOW, run_id=RUN, correlation_id="c", done_today=0)), sent, loop
 
 
-@pytest.mark.parametrize("unreadable", [{"chat": "TimeoutError"}, {}])
-def test_what_orion_could_not_see_is_stored_before_the_turn_is_sent(monkeypatch, unreadable) -> None:
+def test_what_is_shown_is_stored_before_the_run_is_sent_and_does_not_travel_on_it(monkeypatch) -> None:
     conn = _Conn()
-    material = SelfNowMaterial(since=NOW, unreadable=unreadable, charter_titles=("Article 1 — Voice",),
-                               charter_sha256="ab12")
-    assert _sit(monkeypatch, conn, material) == [1]
-    run_id, started_at, stored, titles, sha = conn.starts[0]
-    assert (run_id, started_at, sha) == (RUN, NOW, "ab12")
+    ended, [turn], _ = _sit(monkeypatch, conn, (STORY, None))
+    assert ended == "stopped_by_test" and turn["rows_at_send"] == 1
+    run_id, started_at, unreadable, titles, sha, text, refs = conn.starts[0]
+    assert (run_id, started_at, sha, text) == (RUN, NOW, "ab12", STORY.text)
     assert conn.asks[0][6] == started_at  # check_self_now_gate.py finds a lost row by comparing the two
-    assert json.loads(stored) == unreadable
-    assert json.loads(titles) == ["Article 1 — Voice"]
+    assert json.loads(unreadable) == {"chats": "TimeoutError"} and json.loads(titles) == ["Article 1 — Voice"]
+    assert json.loads(refs) == [{"n": 1, "ref": "orion_day_letter:2027-02-02", "label": "your letter"}]
+    assert turn["prompt"] == SITTING_PROMPT and "Your letter" not in repr(turn)
 
 
-def test_a_failed_start_write_does_not_cost_orion_the_sitting(monkeypatch, caplog) -> None:
-    conn = _Conn(fail_start=True)
-    with caplog.at_level("WARNING"):
-        rows_at_send = _sit(monkeypatch, conn, SelfNowMaterial(since=NOW))
-    assert rows_at_send == [0]  # the turn was sent, with no row
-    assert "curiosity_self_now_sitting_start_failed" in caplog.text
+@pytest.mark.parametrize("conn_kw, gathered, ended, reason, wait", [
+    ({}, IndexError(3), "self_now_gather_failed", "self_now_gather_failed: IndexError", ci.SELF_QUESTION_START_BACKOFF_SEC),
+    ({"fail_start": True}, (STORY, None), "self_now_gather_failed", "self_now_gather_failed: PermissionError",
+     ci.SELF_QUESTION_START_BACKOFF_SEC),
+    ({}, (STORY, "letters_wants_and_chats_all_empty_or_unreadable"), "self_now_not_held",
+     "self_now_not_held: letters_wants_and_chats_all_empty_or_unreadable; unread: chats", ci.SELF_QUESTION_BLIND_BACKOFF_SEC),
+])
+def test_a_sitting_that_cannot_start_uses_up_nothing_and_its_family_keeps_running(
+        monkeypatch, conn_kw, gathered, ended, reason, wait) -> None:
+    """Before PR #5653 a crash here escaped the tick, and self.now sorted first again on every tick."""
+    conn = _Conn(**conn_kw)
+    got, sent, loop = _sit(monkeypatch, conn, gathered)
+    assert got == ended and sent == [] and conn.asks == [] and conn.starts == [] and loop._self_done_today == 0
+    assert [(s[0], s[7], s[8]) for s in conn.skips] == [("self.now", NOW, reason)]
 
+    def offered(after: float) -> list[str]:
+        rows = asyncio.run(loop._drop_stepped_aside([_SN, _ANAT], now=NOW + timedelta(seconds=after)))
+        return [q.question_id for q in rows]
 
-def test_a_turn_that_returns_no_text_ends_its_sitting(monkeypatch) -> None:
-    conn = _Conn()
-    _sit(monkeypatch, conn, SelfNowMaterial(since=NOW), turn=(None, "", {}), ends_as="empty_generation")
-    assert [(e[0], e[2], e[3]) for e in conn.ends] == [(RUN, "refused", "empty_generation")]
+    assert offered(wait - 60) == ["anatomy.made_of"] and offered(wait + 60) == ["self.now", "anatomy.made_of"]
 
 
 def test_a_missing_unreadable_map_is_an_error_not_all_seen() -> None:
     with pytest.raises(TypeError):
-        start_args(run_id=RUN, started_at=NOW, unreadable=None, charter_titles=(), charter_sha256="")
+        start_args(run_id=RUN, started_at=NOW, story=SelfNowStory("t", (), unreadable=None))
     # An unread charter stores NULL titles, never an empty list.
-    assert start_args(run_id=RUN, started_at=NOW, unreadable={"charter": "FileNotFoundError"},
-                      charter_titles=(), charter_sha256="")[3:] == (None, None)
+    assert start_args(run_id=RUN, started_at=NOW, story=SelfNowStory("t", ()))[3:5] == (None, None)
+
+
+# --- one turn ---------------------------------------------------------------
+
+
+class _Cortex:
+    """The bus, answering one cortex request with a payload."""
+
+    codec = OrionCodec()
+
+    def __init__(self, payload):
+        self.payload, self.sent = payload, []
+
+    async def rpc_request(self, channel, envelope, **kw):
+        self.sent.append((channel, envelope, kw))
+        reply = BaseEnvelope(kind="cortex.orch.result", source=ServiceRef(name="orch"), correlation_id=envelope.correlation_id,
+                             payload=self.payload)
+        return {"data": self.codec.encode(reply)}
+
+
+def _ask(payload):
+    loop = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=_Conn())
+    loop._bus = _Cortex(payload)
+    text = asyncio.run(loop._self_now_ask("write", "The whole prompt.", run_id=RUN, timeout_sec=60.0, gpu_lease=None))
+    return text, loop._bus.sent[0][1].payload
+
+
+def test_a_turn_is_one_plain_message_to_a_verb_that_has_no_tools() -> None:
+    text, request = _ask({"ok": True, "final_text": " My answer. "})
+    assert text == "My answer."
+    assert request["verb"] == "self_now_turn" and request["mode"] == "brain" and request["packs"] == []
+    assert [(m["role"], m["content"]) for m in request["context"]["messages"]] == [("user", "The whole prompt.")]
+    assert request["options"]["caller_messages_verbatim"] is True and request["recall"]["enabled"] is False
+    assert not any("tool" in key for key in request["options"])
+
+
+@pytest.mark.parametrize("payload, why", [
+    ({"ok": False, "final_text": "", "error": "boom"}, "self_now_write_failed"),
+    ({"ok": True, "final_text": "   "}, "self_now_write_no_answer"),
+    ({"ok": True, "final_text": "Half an ans", "steps": [{"result": {"LLMGatewayService": {"finish_reason": "length"}}}]},
+     "self_now_write_cut_off"),
+])
+def test_a_reply_that_is_not_a_whole_answer_is_never_taken_as_one(payload, why) -> None:
+    with pytest.raises(RuntimeError, match=why):
+        _ask(payload)
+
+
+def test_a_sitting_run_never_opens_a_harness_turn(monkeypatch) -> None:
+    """The run's one turn goes to the saved steps. A harness turn is where Orion's tools are."""
+    loop = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=_Conn())
+    seen = []
+
+    async def _turn(self, request, *, received):
+        seen.append(request.run_id)
+        return "self.now sitting: stored"
+
+    async def _harness(self, *_a, **_k):
+        raise AssertionError("a harness turn was opened")
+
+    monkeypatch.setattr(type(loop), "_self_now_turn", _turn)
+    monkeypatch.setattr(type(loop), "_generate", _harness)
+    result = asyncio.run(loop._turn_result_for(CuriosityTurnRequestV1(
+        run_id=RUN, correlation_id="7dcc3944-29bb-5d8f-915f-90f4e6968d47", prompt=SITTING_PROMPT, session_id="s", timeout_sec=60.0,
+        source_tag="curiosity_self_inquiry", attempt=1), hold_lock=False))
+    assert result.ok and seen == [RUN]
+
+
+# --- the second reading waits for anything live -------------------------------
+
+
+def test_the_second_reading_never_takes_a_lane_from_anything_live(monkeypatch) -> None:
+    loop = _self_loop(_FakeBus(), reader=_DefinitionReader(), conn=_Conn(), kickoff_via_cortex=True, self_now_enabled=True)
+    loop.durable_admission_enabled = True
+    state = SimpleNamespace(resting=set(), level="idle", open=None, backlog=False, energy=None)
+
+    async def _rest(_redis):
+        return state.resting
+
+    async def _open(self):
+        return state.open
+
+    async def _backlog(self):
+        return state.backlog
+
+    async def _energy(self, now):
+        return state.energy
+
+    monkeypatch.setattr(loop._rest, "refresh", _rest)
+    monkeypatch.setattr(type(loop), "_arousal_level", lambda self, on, now: state.level)
+    monkeypatch.setattr(type(loop), "open_self_inquiry_run", _open)
+    monkeypatch.setattr(type(loop), "_queue_backlog_blocks", _backlog)
+    monkeypatch.setattr(type(loop), "_energy_stakes_hold", _energy)
+
+    def hold(**now):
+        for key, value in now.items():
+            setattr(state, key, value)
+        return asyncio.run(loop._self_now_reread_hold(NOW))
+
+    assert hold() is None
+    assert hold(energy="high") == ci.ENERGY_HOLD_REASON
+    assert hold(backlog=True) == ci.QUEUE_BACKLOG_BLOCK_REASON
+    assert hold(open="abc") == "another_self_inquiry_run_is_open"
+    assert hold(level="engaged") == "arousal_engaged" and hold(level="strained") == "arousal_strained"
+    assert hold(resting={ci.LLM_HOST}) == "host_resting"
+    loop.durable_admission_enabled = False
+    assert hold() == "durable_runs_off"
 
 
 # --- a pick that could not start --------------------------------------------
-
-
-@pytest.mark.parametrize("material, reason", [
-    (IndexError(3), "self_now_gather_failed: IndexError"),
-    (SelfNowMaterial(since=NOW, unreadable={"previous": "ConnectionError"}), "self_now_material_unreadable: previous"),
-])
-def test_a_self_now_skip_stores_why_and_counts_no_ask(monkeypatch, material, reason) -> None:
-    conn = _Conn()
-    loop = _loop(conn=conn)
-
-    async def _pick(self, pool, *, now):
-        return [_SN]
-
-    async def _gather(self, *, now):
-        if isinstance(material, Exception):
-            raise material
-        return material
-
-    monkeypatch.setattr(type(loop), "_self_now_pool", _pick)
-    monkeypatch.setattr(type(loop), "_gather_self_now_material", _gather)
-    asyncio.run(loop._self_inquire(now=NOW, run_id=RUN, correlation_id="c", done_today=0))
-    assert [(s[0], s[7], s[8]) for s in conn.skips] == [("self.now", NOW, reason)]
-    assert conn.asks == [] and conn.starts == []
 
 
 class _ShowingDueConn(_Conn):

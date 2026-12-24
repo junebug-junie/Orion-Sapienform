@@ -58,17 +58,17 @@ class _World:
         return Deps(run_turn=run_turn, read_turn_result=read_turn_result, publish_attention_row=publish_attention_row, publish_journal=publish_journal)
 
 
-def _request(line: str) -> DurableRunRequestV1:
+def _request(line: str, question: str | None = None) -> DurableRunRequestV1:
     return DurableRunRequestV1(
         run_id="abc123def456", workflow="curiosity.investigate", correlation_id="7dcc3944-29bb-5d8f-915f-90f4e6968d47",
         brief=CuriosityRunBriefV1(prompt="What am I?", session_id="orion_curiosity", timeout_sec=3500.0, graph_configured=True,
-                                  source_tag="curiosity_self_inquiry", line=line),
+                                  source_tag="curiosity_self_inquiry", line=line, self_question_id=question),
     )
 
 
-def _run(world: _World, line: str) -> dict:
+def _run(world: _World, line: str, question: str | None = None) -> dict:
     graph = build_curiosity_graph(world.deps(), InMemorySaver())
-    req = _request(line)
+    req = _request(line, question)
     state = {"run_id": req.run_id, "correlation_id": req.correlation_id, "brief": req.brief.model_dump(mode="json"), "attempt": 0}
 
     async def go():
@@ -187,3 +187,11 @@ def test_brief_and_finish_detail_carry_self_now_fields_only_when_set() -> None:
     assert detail["self_question_id"] == "self.now"
     assert detail["shown_day_correction_ids"] == ["11111111-1111-1111-1111-111111111111"]
 
+
+def test_a_who_am_i_now_sitting_is_not_journaled() -> None:
+    """Its answer is on self_now_sitting, and a draft is not Orion's answer yet. Another question still is."""
+    sitting, other = _World(definition=None), _World(definition=None)
+    values = _run(sitting, "self_inquiry", "self.now")
+    assert sitting.journal_entries == [] and values.get("journal_entry_id") is None
+    _run(other, "self_inquiry", "anatomy.made_of")
+    assert len(other.journal_entries) == 1

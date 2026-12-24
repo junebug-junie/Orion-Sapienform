@@ -12,8 +12,7 @@ from orion.curiosity.self_inquiry import (
     lived_concept_id,
 )
 from orion.curiosity.self_inquiry_prompt import build_self_inquiry_prompt
-from orion.curiosity.self_now import NowCount, SelfNowMaterial, self_now_section
-from orion.curiosity.self_now_cites import verify_self_now_cites
+from orion.curiosity.self_counts import NowCount
 from orion.curiosity.self_question_pool import (
     load_seed_questions,
     pick_question,
@@ -27,11 +26,9 @@ from orion.curiosity.self_showing import (
     SHOWING_NOTE_RENDER_CHARS,
     SHOWING_PRIME_CONCEPT_ID,
     SHOWING_PRIME_QUESTION_ID,
-    ShowingNote,
     ShowingReadout,
     check_showing_note_length,
     is_showing_question,
-    render_showing_notes_for_self_now,
     showing_concept_id,
     showing_note_as_rendered,
     showing_readout_section,
@@ -195,43 +192,8 @@ def test_showing_questions_pinned_for_weekly_floor_but_excluded_from_rendered_li
     assert picked.question_id == SHOWING_CHAT_QUESTION_ID
 
 
-def test_showing_notes_render_in_self_now_section_and_fail_self_now_cite_check() -> None:
-    note = ShowingNote(
-        surface="chat",
-        concept_id=SHOWING_CHAT_CONCEPT_ID,
-        entry_id="self-showing:run01",
-        version=1,
-        day="2026-12-19",
-        text="Direct and brief in chat.",
-    )
-    rendered_notes = "\n".join(render_showing_notes_for_self_now((note,)))
-    assert "chat (conversations) (self:showing:chat, v1, written 2026-12-19):" in rendered_notes
-    assert "Direct and brief in chat." in rendered_notes
-
-    mat = SelfNowMaterial(since="2026-12-18", showing_notes=(note,))
-    section = "\n".join(self_now_section(mat))
-    assert "Your own notes on how you have been showing up, by surface:" in section
-    assert "Direct and brief in chat." in section
-
-    # Showing notes are Orion's own words, so citing them does not satisfy self.now's cite check.
-    import asyncio
-
-    async def _fetch(sql: str, *args):
-        return [{"concept_id": SHOWING_CHAT_CONCEPT_ID}]
-
-    result = asyncio.run(
-        verify_self_now_cites(
-            [f"self_concept_history:self-showing:run01", SHOWING_CHAT_CONCEPT_ID],
-            _fetch,
-        )
-    )
-    assert result.has_independent_cite is False
-    assert result.independent_cites == ()
-    assert any("non_lived_concept:self:showing:chat" in reason for _, reason in result.dropped_cites)
-
-
 def test_count_line_renders_single_earlier_window_as_point_with_start_date() -> None:
-    from orion.curiosity.self_now import _count_line
+    from orion.curiosity.self_counts import _count_line
 
     single = NowCount(
         "Chat replies (hub_orion), last 7 days: stance regime = relational",
@@ -287,9 +249,8 @@ def test_showing_history_write_keeps_readout_ref_after_24_cite_cap() -> None:
 
 
 def test_prime_concern_outcome_prefixes_pinned_in_one_place_and_let_go_sql_scoped() -> None:
-    """Issue #5554: Prime concern outcome prefixes share one constant in orion/prime/state.py,
-    and LET_GO_COUNTS_SQL scopes first_at and main FROM grammar_acts to the same Prime population."""
-    from orion.curiosity.self_now_gather import LET_GO_COUNTS_SQL, LET_GO_SQL
+    """Issue #5554: Prime concern outcome prefixes share one constant in orion/prime/state.py."""
+    from orion.curiosity.self_now_gather import LET_GO_SQL
     from orion.curiosity.self_showing_gather import PRIME_CONCERN_COUNTS_SQL
     from orion.prime.state import (
         CONCERN_OUTCOME_DISPLACED_PREFIX,
@@ -308,12 +269,10 @@ def test_prime_concern_outcome_prefixes_pinned_in_one_place_and_let_go_sql_scope
     for prefix in CONCERN_OUTCOME_PREFIXES:
         assert f"'{prefix}%'" in PRIME_CONCERN_COUNTS_SQL
 
-    # LET_GO_COUNTS_SQL and LET_GO_SQL both scope to actor='prime' and concern/intention refs.
+    # LET_GO_SQL reads only Prime's own concerns and intentions.
     assert "actor = 'prime'" in LET_GO_SQL
     assert "object_ref LIKE 'prime_concern:%' OR a.object_ref LIKE 'intention:%'" in LET_GO_SQL
-    assert LET_GO_COUNTS_SQL.count("actor = 'prime'") == 2
-    assert LET_GO_COUNTS_SQL.count("object_ref LIKE 'prime_concern:%' OR object_ref LIKE 'intention:%'") == 2
-    assert f"'{CONCERN_OUTCOME_DROPPED_PREFIX}%'" in LET_GO_COUNTS_SQL
+    assert f"'{CONCERN_OUTCOME_DROPPED_PREFIX}%'" in LET_GO_SQL
 
 
 def test_let_go_prefix_is_one_constant_for_the_writer_and_the_readers() -> None:
@@ -327,11 +286,9 @@ def test_let_go_prefix_is_one_constant_for_the_writer_and_the_readers() -> None:
     REPO_ROOT = Path(__file__).resolve().parents[3]
 
     assert INTENTION_OUTCOME_LET_GO_PREFIX == "let go:"
-    for sql in (self_now_gather.LET_GO_SQL, self_now_gather.LET_GO_COUNTS_SQL):
-        assert f"'{INTENTION_OUTCOME_LET_GO_PREFIX}%'" in sql
+    assert f"'{INTENTION_OUTCOME_LET_GO_PREFIX}%'" in self_now_gather.LET_GO_SQL
     gather_src = (REPO_ROOT / "orion" / "curiosity" / "self_now_gather.py").read_text()
     assert "'let go:%'" not in gather_src
     loop_src = (REPO_ROOT / "services" / "orion-mind" / "app" / "prime_loop.py").read_text()
     assert 'note=f"{INTENTION_OUTCOME_LET_GO_PREFIX} ' in loop_src
     assert 'note=f"let go:' not in loop_src
-

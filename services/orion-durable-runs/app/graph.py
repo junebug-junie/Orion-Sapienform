@@ -28,6 +28,7 @@ from app.pool_hold import NO_HOLD
 from orion.curiosity.incident_report import NO_STRUCTURED_VERDICT
 from orion.durable_runs.turn_identity import durable_turn_correlation_id
 from orion.curiosity.journal import MaterialCounts, build_investigation_journal_entry
+from orion.curiosity.self_inquiry import SELF_NOW_QUESTION_ID
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.durable_run import (
     CURIOSITY_NODES,
@@ -325,6 +326,10 @@ def make_nodes(deps: Deps) -> dict[str, Callable[[CuriosityRunState], Awaitable[
         if debug.get("draft_salvaged"):
             # An unfinalized draft (never through response repair) is not journaled as a
             # finished investigation; the urgent report carries it, marked UNFINISHED.
+            return {"journal_entry_id": None}
+        if brief.self_question_id == SELF_NOW_QUESTION_ID:
+            # Orion's answer about who they are is kept on self_now_sitting, and a draft is not theirs yet. The turn's
+            # text is only a status line.
             return {"journal_entry_id": None}
         hops = [(int(n), str(note)) for n, note in (state.get("hops") or [])]
         entry = build_investigation_journal_entry(

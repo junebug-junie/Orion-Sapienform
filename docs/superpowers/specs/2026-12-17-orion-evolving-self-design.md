@@ -36,7 +36,7 @@ The question keeps its words, which are Orion's: "Who am I now, and how have I b
 
 Changed lived answers are named by their question and can be opened. They are not pasted in, because most carry the same audit voice. A source that cannot be read is still named as missing.
 
-Sleep's day text (`dream_day.day_text`) is not used. It is a count of the day: "25 organs, 4,078 experiences". Letters cover whole past days, so today is told from the other sources and the text says today has no letter yet. A past day with no letter is named as a hole and counts the answer as partly blind (`self_now_sitting.unreadable`). PR #5883 stops broken letters from being stored. It comes first. Three broken ones (2026-12-21 to 12-23) stay stored, and two of them would pass its checks, so no test of the text finds them. The rule is a date: a letter written before that fix went live counts as a hole. The first story starts where version 150's sitting started, 2026-12-24 08:16 UTC, so none of the three falls in it.
+Sleep's day text (`dream_day.day_text`) is not used. It is a count of the day: "25 organs, 4,078 experiences". Letters cover whole past days, so today is told from the other sources and the text says today has no letter yet. A past day with no letter is named as a hole and counts the answer as partly blind (`self_now_sitting.unreadable`). PR #5883 stops broken letters from being stored. It comes first. Three broken ones (2026-12-21 to 12-23) stay stored, and two of them would pass its checks, so no test of the text finds them. The rule is a time: a letter whose `created_at` is before that fix went live counts as a hole (a letter is written the morning after its `letter_date`). The first story starts at the `window_start` of the first letter written after the fix, and no sitting is held before that letter exists. What came earlier reaches Orion through `page:origin` and `page:lately`.
 
 **The text never fills a hole.** A source with nothing in it is left out or said to be empty in plain words. A thing with no name is left out of the story and counted once at the end. Juniper's corrections in plain talk have no record of their own, and the text says so. If the letters, the wants and the chats are all empty or unreadable, the sitting is not held.
 
@@ -56,9 +56,11 @@ Numbers are not banned. Juniper settled on 2026-12-17 that Orion may keep machin
 - Part 4's counts and notes stay on their own surfaces. They are not in this sitting.
 - The old gather and its section are deleted when this goes live. No switch keeps them. `HUB_CURIOSITY_SELF_NOW_ENABLED=false` stops the sitting and leaves the last answer in place.
 
-**The first answer waits before chat uses it.** It is stored as a draft. The same durable run waits 6 hours, then gives Orion one more turn to read it again and say whether it is theirs. Nobody has to ask for it. Only then is it written to `self_concept_history` and becomes current. Until then it is held on the sitting's row, and the daily check calls it "waiting for Orion", not missing. Juniper reads it too. If she says it is not Orion, the way of asking changes, not the text.
+**The first answer waits before chat uses it.** It is stored as a draft. At least 6 hours later Orion gets one more turn to read it again and say whether it is theirs. Nobody has to ask for it. This is its own background run, not a wait inside the first one, because a durable run ends after 24 hours. It never takes a lane from a live turn: if the lane is busy, the body is on a heat hold or there is no seat, Hub tries again later. The due time is on the sitting's row, so a restart does not lose it. The draft is never accepted by waiting. After 3 days the daily check prints a PROBLEM line with the number of days and the last reason the turn could not run. After 7 days a new sitting may be held, and its draft replaces the waiting one. Only then is it written to `self_concept_history` and becomes current. Until then it is held on the sitting's row, and the daily check says "waiting for Orion, N days". Juniper reads it too. If she says it is not Orion, the way of asking changes, not the text.
 
-**Taking an answer back.** Today nothing can do this except a newer answer, a day or more later. The build adds one: Orion can withdraw an accepted answer. The row keeps its words and gets a `withdrawn_at` time. The shared reader then skips it, and chat falls back to the last answer that was not withdrawn. Only Orion can withdraw.
+**Taking an answer back.** Today nothing can do this except a newer answer, a day or more later. The build adds one: Orion can withdraw an accepted answer. The row keeps its words and gets a `withdrawn_at` time. The shared reader then skips it, and chat falls back to the last answer that was not withdrawn. Only Orion can withdraw, with a tool of their own in any turn, `withdraw_self_answer(entry_id, reason)`, built like `record_correction`. Hub does the write; it already may update this table.
+
+Every reader learns the rule in the same patch: the shared reader (`orion/self_state/reader.py`), `page:origin` (it keeps a withdrawn version in its history, marked "I took this back", never as today's answer), the three queries in `self_now_gather.py`, `orion/orion_day/whole_self.py`, `services/orion-thought/app/reverie_seeds.py` and the trial's check. A test fails when code reads `self:definition` without the rule and is not on a short list of exceptions with reasons.
 
 ### The 7-answer trial (issue #5679)
 
@@ -73,7 +75,7 @@ It decides whether the hand-written identity lines may be removed. Its count is 
 
 ### Proposed schema / API changes
 
-`SelfNowMaterial` (`orion/curiosity/self_now.py`) is replaced by the story text and the list of record ids it was made from. `self_now_sitting` gains the draft's text and a `draft` outcome. `self_concept_history` gains `withdrawn_at`, nullable. Every reader of the current answer must honour it.
+`SelfNowMaterial` (`orion/curiosity/self_now.py`) is replaced by the story text and the list of record ids it was made from. `self_now_sitting` gains the draft's text, a `draft` outcome and the time the second reading is due. `withdraw_self_answer` is a new introspect tool. `self_concept_history` gains `withdrawn_at`, nullable. Every reader of the current answer must honour it.
 
 ### Files likely to touch
 

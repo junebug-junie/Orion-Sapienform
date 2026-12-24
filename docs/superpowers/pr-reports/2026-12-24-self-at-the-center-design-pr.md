@@ -81,12 +81,17 @@ None. Design only.
 
 ```text
 None. Not run. The fixed lines were run on real asyncpg rows from a throwaway Postgres: the name shows, and a missing one says so. Not seen in a live sitting: UNVERIFIED live.
+Live check after the orion-hub restart, before any sitting: read-only gather_self_now() in the container over the last 7 days.
+It prints how many took-on and let-go rows there are, and each act id as named or not named.
+It fails on zero rows of either kind, or on fewer than a join run at the same moment finds.
+act_1a4552ed935bda7747d22eb7 and act_7231afb58751d808b8ced2ba are printed too, and must say no name was found.
 ```
 
 ## Review findings fixed
 
 - Orion's first review, 12 questions: the names bug traced to its cause and fixed; the day text swapped for Orion's own letters; "still stands" made a real choice; 9c measured before 9d, and its result never shown to Orion; the wrong function name corrected.
 - Orion's second review, 4 questions: a line with no name no longer claims the name was lost; broken letters are ruled out by date; the waiting draft gets its own scheduled turn; Orion can take an answer back.
+- Orion's third review, 4 questions: the live names check cannot pass on zero rows; Orion gets their own tool to take an answer back, and every reader honours it; a waiting draft is counted in days and has a limit; the story starts at the first letter written after PR #5883 is live.
 - No separate code review was run for the two-line fix.
 
 ## Restart required

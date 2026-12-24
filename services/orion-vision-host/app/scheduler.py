@@ -114,6 +114,8 @@ class VisionScheduler:
         # refusal streak used to be silent: ~600 refusals in 25 min on
         # 2026-10-15 with nothing on /health saying so.
         self.hard_floor_refusals_total = 0
+        # Called with the reason before a task is refused. True: memory was given back, so pick again.
+        self.on_refusal: Optional[Callable[[str], bool]] = None
         self.hard_floor_refusal_streak = 0
         self.last_refusal_reason: Optional[str] = None
         self.last_refusal_at: Optional[float] = None
@@ -244,6 +246,8 @@ class VisionScheduler:
         async def run_once():
             async with self._global_sem:
                 gpu_index = self._pick_gpu_index()
+                if gpu_index is None and self.on_refusal is not None and self.on_refusal(self._describe_refusal()):
+                    gpu_index = self._pick_gpu_index()   # an optional model gave its memory back: ask once more
                 if gpu_index is None:
                     # No GPU available above hard floor; caller can degrade/refuse.
                     reason = self._record_refusal() if self._gpu_indices else None

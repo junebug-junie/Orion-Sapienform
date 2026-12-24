@@ -15,6 +15,8 @@ about answers Hub stored as changed: the words are the same as the earlier versi
 recorded cannot be read any more. Such answers do not count. NOTE lines explain without calling for a fix.
 There is no FAILED: past day 14 the trial keeps running until its counts are met (Juniper, 2026-12-22).
 
+scripts/post_self_now_gate_changes.py runs it once a day and comments on issue #5679 when the problems change.
+
 It reads as orion_readonly. Orion's turn container may not `docker exec`, so there it uses the read-only DSN that
 container carries (ORION_CURIOSITY_PG_DSN).
 
@@ -159,21 +161,25 @@ def evaluate(
         waiting.append("a changed answer")
     if not unchanged:
         waiting.append("an unchanged answer")
-    problems, notes = [], []
+    #: By kind, not by text: the texts carry times and day counts, so they change while the problem stays the same.
+    problems: dict[str, str] = {}
+    notes: list[str] = []
     if meta.get("hub_can_write") is False:
-        problems.append("Hub may not write self_now_sitting: apply "
-                        "scripts/sql/2026-12-22_grant_orion_hub_self_now_sitting.sql")
+        problems["hub_cannot_write"] = ("Hub may not write self_now_sitting: apply "
+                                        "scripts/sql/2026-12-22_grant_orion_hub_self_now_sitting.sql")
     if same_text:
-        problems.append(f"stored as changed, but the words are the same as the earlier version's: "
-                        f"{', '.join(same_text)}, not counted. Hub's check for an unchanged answer may be broken "
-                        "(moved), or it could not read the earlier version (unreadable, no_prior)")
+        problems["same_text"] = (
+            f"stored as changed, but the words are the same as the earlier version's: {', '.join(same_text)}, not "
+            "counted. Hub's check for an unchanged answer may be broken (moved), or it could not read the earlier "
+            "version (unreadable, no_prior)")
     if prior_missing:
-        problems.append(f"stored as changed, but the earlier version Hub recorded has no row or no text now: "
-                        f"{', '.join(prior_missing)}, not counted, because the change cannot be checked")
+        problems["prior_missing"] = (
+            f"stored as changed, but the earlier version Hub recorded has no row or no text now: "
+            f"{', '.join(prior_missing)}, not counted, because the change cannot be checked")
     asked = meta.get("last_asked_at")
     if asked and datetime.fromisoformat(str(asked)) > (newest or HUB_RECORDS_SINCE):
         if now - datetime.fromisoformat(str(asked)) > ROW_FOLLOWS_ASK:
-            problems.append(f"the newest sitting, asked {asked}, has no row")
+            problems["no_row"] = f"the newest sitting, asked {asked}, has no row"
     elif asked and newest is None:
         notes.append(f"self.now was last asked {asked}, before Hub could record sittings; "
                      "the next one starts the clock")
@@ -185,16 +191,17 @@ def evaluate(
     quiet_since = last_whole or started or HUB_RECORDS_SINCE
     answer_missing = changed + unchanged < MIN_WHOLE or not changed or not unchanged
     if answer_missing and now - quiet_since > NO_WHOLE_ANSWER:
-        problems.append(f"no whole answer for {(now - quiet_since).days} days; "
-                        + (f"the last sittings: {', '.join(endings[-3:])}" if endings else "no sitting has a row yet")
-                        + (f"; {skipped}" if skipped else ""))
+        problems["no_whole_answer"] = (
+            f"no whole answer for {(now - quiet_since).days} days; "
+            + (f"the last sittings: {', '.join(endings[-3:])}" if endings else "no sitting has a row yet")
+            + (f"; {skipped}" if skipped else ""))
     elif skipped:
         notes.append(skipped)
     if answer_missing and started and now - started >= TRIAL:
         notes.append("day 14 has passed; the trial keeps running until its counts are met, it does not fail or "
                      "reset (Juniper, issue #5679)")
     return {
-        "problems": problems, "notes": notes,
+        "problems": list(problems.values()), "problem_kinds": list(problems), "notes": notes,
         "started_at": started.isoformat() if started else None,
         "days": round((now - started).total_seconds() / 86400, 1) if started else 0.0,
         "whole": changed + unchanged, "changed": changed, "unchanged": unchanged,

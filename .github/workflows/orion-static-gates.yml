@@ -100,6 +100,9 @@ jobs:
       - name: Organ names ledger read only by body atlas + dig
         run: python -m pytest tests/test_organ_names_partition.py -q -p no:cacheprovider
 
+      - name: Nothing live reads the silent AdaFace vector
+        run: python -m pytest tests/test_adaface_is_silent.py -q -p no:cacheprovider
+
       # Replies to Juniper say "PR #N" or "issue #N", never a bare "#N" (Stop hook).
       - name: Stop hook labels GitHub numbers as PR or issue
         run: python -m pytest tests/test_stop_label_github_refs.py -q -p no:cacheprovider

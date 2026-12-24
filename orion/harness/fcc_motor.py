@@ -228,7 +228,8 @@ def _served_model_from_assistant(event: Dict[str, Any]) -> Optional[str]:
     if not isinstance(model, str):
         return None
     model = model.strip()
-    if not model:
+    # The CLI writes an API error itself, as a message from "<synthetic>". No model served it.
+    if not model or model == "<synthetic>":
         return None
     return _weights_file_basename(model)
 

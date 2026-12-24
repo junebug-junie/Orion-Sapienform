@@ -649,7 +649,7 @@ durable run or live chat. Only Hub writes it (`orion/hub/chat_turn_path.py`).
 ended with is saved, also when Hub restarted and no page was open. It tries 6 times in the first 31 minutes.
 While it does, she is not told that there is no reply. If the text is still missing 2 minutes after the sixth try, she is told, and
 Hub tries once an hour until the run ended 24 hours ago. A read of the run that fails because orion-durable-runs is away is no try; it holds
-the notice back for at most 33 minutes. A Hub restart starts the count again. Log lines: `chat_reply_saved_again`, `chat_reply_save_failed`,
+the notice back for at most 33 minutes. A reply saved after she was told opens no `say` act and no promise. A Hub restart starts the count again. Log lines: `chat_reply_saved_again`, `chat_reply_save_failed`,
 `chat_reply_not_saved`.
 
 **orion-durable-runs away.** After about 30 seconds in which Hub can not read a running message's run, her page gets one line
@@ -658,11 +658,13 @@ no later attempt runs.
 
 **Stop while the page reconnects.** Hub keeps a closed connection until its turns end, so the page asks for the Stop on the old
 connection at once. When Hub does not take it (it restarted), the page keeps the Stop and asks on the new connection. A Stop Hub refused
-on a working connection says "Not stopped", and is only repeated by itself when that connection drops within a minute.
+on a working connection says "Not everything stopped", and is only repeated by itself when that connection drops within a minute.
 
 **Not every deferral is Orion's no.** When the first model call of a turn fails, orion-thought marks the thought
-`stance_failed`. Hub treats that as a failed attempt. Only a deferral Orion's stance really gave closes the message. When the GPU pool
-refused the call, her page says that the message waits for a GPU, and no attempt is spent.
+`stance_failed`. Hub treats that as a failed attempt. A deferral in a stance that came back closes the message. That includes the two
+that code makes from a malformed stance (`empty_imperative`, `missing_evidence_refs` in `orion/thought/policy_refusal.py`), as in live chat.
+When the GPU pool refused a call before any model answered in the attempt's harness turn, her page says that the message waits for a GPU, and no
+attempt is spent. Refused later, the work done would be repeated, so it is a spent attempt.
 
 **A message with no reply says why (issue #5699).** Once a minute `scripts/unanswered_chat.py` looks for claimed
 messages nothing will answer: the run ended 10 minutes ago and no reply is saved, no run was ever registered, or the

@@ -108,10 +108,11 @@
       return { wanted, asks };
     }
 
-    // Hub's answer. A request that failed is a no.
-    function stopAnswered(turnsAsked, cancelled) {
+    // Hub's answer: the ids of what it stopped. It can stop one of a page's turns and not the other. A failed request
+    // stopped none.
+    function stopAnswered(turnsAsked, stoppedIds) {
       turnsAsked.forEach((turn) => {
-        if (cancelled) Object.assign(turn, { stopped: true, stopHeld: false, stopAskedAt: null });
+        if (stoppedIds.includes(turn.id) || (turn.correlationId && stoppedIds.includes(turn.correlationId))) Object.assign(turn, { stopped: true, stopHeld: false, stopAskedAt: null });
         else if (turn.reconnecting && !turn.stopped) turn.stopHeld = true;    // the socket went away under the click
       });
     }

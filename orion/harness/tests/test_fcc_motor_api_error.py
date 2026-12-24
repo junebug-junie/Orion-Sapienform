@@ -18,8 +18,8 @@ REFUSED = ("API Error: 503 GPU pool could not place route 'agent': {}. This is a
            "in a moment. If it persists, check your inference gateway (llm-gateway:8210).")
 
 
-async def _last(monkeypatch: pytest.MonkeyPatch, text: str, *, exit_code: int = 1) -> dict[str, Any]:
-    lines = [{"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": text}]}},
+async def _last(monkeypatch: pytest.MonkeyPatch, text: str, *, exit_code: int = 1, before: tuple = ()) -> dict[str, Any]:
+    lines = [*before, {"type": "assistant", "message": {"model": "<synthetic>", "content": [{"type": "text", "text": text}]}},
              {"type": "result", "subtype": "success", "is_error": exit_code != 0, "result": text}]
     _patch_spawn(monkeypatch, _FakeProc([json.dumps(line) for line in lines], returncode=exit_code))
     return [event async for event in motor.run_fcc_turn(
@@ -36,6 +36,15 @@ async def test_a_refused_model_call_says_no_gpu_and_leaves_no_draft(monkeypatch,
     assert not event.get("llm_response") and reason in event["error"]
     # The turn record keeps only the code: orion-durable-runs waits for a card on it.
     assert refused_for_no_gpu(event["error_code"])
+
+
+@pytest.mark.parametrize("before, served", [
+    ((), None),
+    (({"type": "assistant", "message": {"model": "qwen", "content": [{"type": "text", "text": "Let me look."}]}},), "qwen")])
+@pytest.mark.asyncio
+async def test_a_refused_turn_says_whether_a_model_answered_before(monkeypatch, before, served):
+    event = await _last(monkeypatch, REFUSED.format("hold_not_granted:released"), before=before)
+    assert event["error_code"] == "gpu_pool_unavailable" and event["metadata"]["fcc_served_model"] == served
 
 
 @pytest.mark.parametrize("text", ["API Error: 500 Internal server error", REFUSED.format("min_ctx_exceeds_class:32768")])

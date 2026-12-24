@@ -11,6 +11,7 @@ from typing import Any, Awaitable, Callable, Mapping, Protocol, Sequence
 from orion.schemas.cognition.answer_contract import AnswerContract
 from orion.hub.association import build_hub_association_bundle
 from orion.hub.chat_route import CHAT_ROUTE_UNIFIED_TURN_HARNESS
+from orion.hub.chat_turn_path import refused_for_no_gpu
 from orion.cockpit.builders import extract_mind_quality_fields
 from orion.cockpit.markers import COCKPIT_MOTOR_BOOT_MARKER, COCKPIT_WORKING_NOTES_MARKER
 from orion.hub.cockpit_emit import (
@@ -528,6 +529,7 @@ def _harness_error_frame(
         "type": "turn_error",
         "correlation_id": correlation_id,
         "finalize_ran": bool(run.finalize_ran),
+        "model_answered": bool(run.fcc_served_model),    # chat_turn_path.refused_for_no_gpu
     }
     if run.grounding_status:
         base["error"] = _status_error_text(run.grounding_status)
@@ -1744,7 +1746,8 @@ async def _execute_unified_turn_body(
 
     if thought is None:
         timeout_reason = react_result.failure_reason or "stance_react_timeout"
-        if not (persist_correlation_id and chat_retry_remains):    # the retry has a stance of its own to record
+        # An attempt that comes after this one has a stance of its own to record.
+        if not (persist_correlation_id and (chat_retry_remains or refused_for_no_gpu(timeout_reason))):
             await _record_heard_trace(disposition="stance_timeout", reasons=[timeout_reason], boundary_register=False)
         await _emit_stance_cockpit(
             None,
@@ -1782,7 +1785,8 @@ async def _execute_unified_turn_body(
             }
         )
     if thought.disposition in ("defer", "refuse"):
-        if not (thought.stance_failed and persist_correlation_id and chat_retry_remains):    # as for a timed-out stance
+        if not (thought.stance_failed and persist_correlation_id and (    # as for a timed-out stance
+                chat_retry_remains or refused_for_no_gpu(next(iter(thought.disposition_reasons), None)))):
             await _record_heard_trace(disposition=thought.disposition, reasons=thought.disposition_reasons,
                                       boundary_register=bool(thought.boundary_register))
         await _emit_stance_cockpit(
@@ -2295,6 +2299,7 @@ async def _publish_unified_turn_chat_history(
     chat_retry_remains: bool = False,
     persist_attempt: int | None = None,
     user_sent_at: str | None = None,
+    open_say_act: bool = True,
 ) -> None:
     """Orion capability: unified-turn persistence after successful handoff.
 
@@ -2514,14 +2519,15 @@ async def _publish_unified_turn_chat_history(
         session,
         source_label,
     )
-    await _publish_reply_say_act(
-        bus,
-        correlation_id=persist_id,
-        session_id=session,
-        source_label=source_label,
-        client_meta=client_meta,
-        durable=bool(persist_correlation_id),
-    )
+    if open_say_act:
+        await _publish_reply_say_act(
+            bus,
+            correlation_id=persist_id,
+            session_id=session,
+            source_label=source_label,
+            client_meta=client_meta,
+            durable=bool(persist_correlation_id),
+        )
     if promise_view is not None:
         task = asyncio.create_task(_publish_promise_acts(
             bus,
@@ -2554,13 +2560,15 @@ async def settle_saved_reply(
     turn_origin: str | None,
     persist_attempt: int | None,
     user_sent_at: str | None,
+    open_acts: bool = True,
 ) -> None:
     """Finish what the attempt ``turn_id`` began, without a model: its reply is the message's reply (issue #5664).
 
     Hub can die after it published the reply and before its acts were opened, or before orion-sql-writer stored it.
     ``run``: that attempt's own record (``harness_turn_trace``); None when it can not be read, and then only the reply
     act is opened, because the promises are known only from it. ``in_history``: the reply is in chat_history_log.
-    Every write is the one the attempt itself makes, under the same keys, so none lands twice."""
+    Every write is the one the attempt itself makes, under the same keys, so none lands twice.
+    ``open_acts`` False: only the reply is saved, no act is opened."""
     from orion.hub.chat_turn_idempotency import (
         EFFECT_CHAT_TURN, FACT_CONVERSATION_PHASE, chat_turn_fact, release_chat_turn_effect, shown_pictures_of,
     )
@@ -2568,7 +2576,7 @@ async def settle_saved_reply(
 
     source_label = str(payload.get("chat_history_source") or "hub_orion")
     promise_view = None
-    if run is not None and _promise_ledger_applies(utterance_origin, payload, hub_settings):
+    if open_acts and run is not None and _promise_ledger_applies(utterance_origin, payload, hub_settings):
         from orion.hub.promise_ledger import promise_view_for_turn
 
         promise_view = await promise_view_for_turn(session_id, persist_correlation_id)
@@ -2586,7 +2594,7 @@ async def settle_saved_reply(
             conversation_phase=await chat_turn_fact(
                 bus, fact=FACT_CONVERSATION_PHASE, chat_correlation_id=persist_correlation_id),
             turn_origin=turn_origin, persist_correlation_id=persist_correlation_id, persist_attempt=persist_attempt,
-            user_sent_at=user_sent_at)
+            user_sent_at=user_sent_at, open_say_act=open_acts)
         return
     session = str(session_id or "anonymous")
     await _publish_reply_say_act(bus, correlation_id=persist_correlation_id, session_id=session,

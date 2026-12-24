@@ -10181,7 +10181,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const STOP_LATER = 'Stopping when the connection is back.';
 
-  // True when Hub stopped something. A request that failed stopped nothing that this page knows of.
+  // The ids of what Hub stopped, or null when it stopped nothing. A request that failed stopped nothing that this page knows of.
   async function askHubToStop({ connectionId, turn }) {
     try {
       const res = await fetch('/api/chat/turn/cancel', {
@@ -10190,10 +10190,10 @@ document.addEventListener("DOMContentLoaded", () => {
         body: JSON.stringify({ connection_id: connectionId, ...(turn ? { client_turn_id: turn.id, ...(turn.correlationId ? { correlation_id: turn.correlationId } : {}) } : {}) }),
       });
       const data = await res.json();
-      return Boolean(data && data.cancelled);
+      return data && data.cancelled ? data.stopped_ids || [] : null;
     } catch (err) {
       console.warn('[WS] stop request failed', err);
-      return false;
+      return null;
     }
   }
 
@@ -10213,13 +10213,13 @@ document.addEventListener("DOMContentLoaded", () => {
     let took = false;
     try {
       await Promise.all(asks.map(async (ask) => {
-        let cancelled = await askHubToStop(ask);
-        if (!cancelled && askTwice && running().length) {
+        let stopped = await askHubToStop(ask);
+        if (!stopped && askTwice && running().length) {
           await new Promise((resolve) => setTimeout(resolve, 1000));
-          cancelled = running().length > 0 && await askHubToStop(ask);
+          stopped = running().length ? await askHubToStop(ask) : null;
         }
-        turnTracker.stopAnswered(ask.turns, cancelled);
-        took = took || cancelled;
+        turnTracker.stopAnswered(ask.turns, stopped || []);
+        took = took || stopped !== null;
       }));
     } finally {
       if (button) button.disabled = false;
@@ -10229,7 +10229,7 @@ document.addEventListener("DOMContentLoaded", () => {
     const left = running();
     left.filter((item) => item.reconnecting).forEach(paintTurnClock);
     if (!left.length) updateStatus(took ? 'Stopped.' : 'Nothing to stop.');
-    else if (left.some((item) => !item.stopped && !item.stopHeld)) updateStatus('Not stopped. You can press Stop again.');
+    else if (left.some((item) => !item.stopped && !item.stopHeld)) updateStatus('Not everything stopped. A Quick or Story reply can not be stopped once it runs. For any other, press Stop again.');
     else updateStatus(left.some((item) => item.stopHeld) ? STOP_LATER : 'Stopping...');
   }
 

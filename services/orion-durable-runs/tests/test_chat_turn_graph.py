@@ -688,6 +688,24 @@ def test_a_turn_the_gpu_pool_refused_waits_and_spends_no_attempt(error, attempt,
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("answered, attempt, waits", [(True, 1, None), (False, 0, 1), (None, 0, 1)])
+def test_a_card_refused_after_a_model_answered_spends_an_attempt(answered, attempt, waits):
+    """Running the turn again repeats the work that was done: free of charge, that could happen 30 times (review, finding 2)."""
+    class Refused(World):
+        async def turn(self, req):
+            self.turns.append(req)
+            return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, ok=False, text="",
+                                         error="orion_response_repair exec failed: gpu_pool_unavailable:hold_not_granted:released",
+                                         debug={} if answered is None else {"model_answered": answered})
+
+    async def scenario():
+        world = Refused(replies=[])
+        world.grant()
+        state = await asyncio.wait_for(_graph(world, InMemorySaver()).ainvoke(_initial(), CFG), 2)
+        assert (state["status"], state.get("attempt") or 0, state.get("no_gpu_waits")) == ("retrying", attempt, waits)
+    asyncio.run(scenario())
+
+
 def test_only_the_deadline_ends_the_wait_for_a_gpu():
     from app.admitted_graph import NO_GPU_WAITS_MAX, listener_wait
     from app.harness_step import HarnessTurnNoGpu
@@ -701,4 +719,6 @@ def test_only_the_deadline_ends_the_wait_for_a_gpu():
         assert await listener_wait(deps, late, HarnessTurnNoGpu(NO_GPU), waiting={"status": "retrying"}, attempt_sec=900.0) is None
         spent = {**state, "no_gpu_waits": NO_GPU_WAITS_MAX}
         assert await listener_wait(deps, spent, HarnessTurnNoGpu(NO_GPU), waiting={"status": "retrying"}) is None
+        deps.listener_wait_max_tries = 0    # the switch that turns every such wait off
+        assert await listener_wait(deps, state, HarnessTurnNoGpu(NO_GPU), waiting={"status": "retrying"}) is None
     asyncio.run(scenario())

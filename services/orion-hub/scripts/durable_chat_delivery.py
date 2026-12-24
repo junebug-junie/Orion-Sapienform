@@ -211,7 +211,8 @@ class AttemptPage:
             message.error = {"type": "turn_error", "phase": "hub", "correlation_id": message.chat_id,
                              "attempt": self._attempt, "finalize_ran": False, "error": error}
         reason = message.error.get("error") or message.error.get("reason")
-        no_gpu = path.refused_for_no_gpu(reason)    # durable-runs waits and runs this same attempt again
+        # The same test as durable-runs' harness_step.py: then it waits and runs this same attempt again.
+        no_gpu = path.refused_for_no_gpu(reason, model_answered=message.error.get("model_answered"))
         if self._retry_remains or no_gpu:
             await message.send({
                 "type": "turn_retry", "correlation_id": message.chat_id, "attempt_correlation_id": self._attempt_id,
@@ -506,12 +507,14 @@ async def save_lost_reply(row: Mapping[str, Any], *, bus: Any, pool: Any, runs: 
         return False
     raw = row["brief"]
     brief = ChatOrionTurnBriefV1.model_validate(json.loads(raw) if isinstance(raw, str) else raw)
-    await _save_reply(brief, text, turn_id=str(turn_id or chat_id), attempt=attempt, bus=bus, pool=pool, reply_stamp=None)
+    # Once she was told that there is no reply, one that lands later promised her nothing and expects no answer.
+    await _save_reply(brief, text, turn_id=str(turn_id or chat_id), attempt=attempt, bus=bus, pool=pool, reply_stamp=None,
+                      open_acts=row["unanswered_at"] is None)
     return True
 
 
 async def _save_reply(brief: ChatOrionTurnBriefV1, text: str, *, turn_id: str, attempt: Optional[int], bus: Any, pool: Any,
-                      reply_stamp: Optional[dict[str, Any]]) -> None:
+                      reply_stamp: Optional[dict[str, Any]], open_acts: bool = True) -> None:
     """Save ``text`` as the message's reply, as the attempt ``turn_id`` would have."""
     from orion.hub.turn_orchestrator import settle_saved_reply
     from scripts.curiosity_investigation import _chat_turn_payload
@@ -526,7 +529,8 @@ async def _save_reply(brief: ChatOrionTurnBriefV1, text: str, *, turn_id: str, a
             surface_context=brief.surface_context, attachments=brief.attachments,
             history_source=brief.chat_history_source, turn_origin=brief.turn_origin),
         utterance_origin=brief.utterance_origin, client_meta=dict(reply_stamp or brief.client_meta or {}) or None,
-        turn_origin=brief.turn_origin, persist_attempt=attempt, user_sent_at=brief.sent_at.isoformat())
+        turn_origin=brief.turn_origin, persist_attempt=attempt, user_sent_at=brief.sent_at.isoformat(),
+        open_acts=open_acts)
 
 
 async def _fail(message: ChatMessage, pool: Any, error: str) -> None:

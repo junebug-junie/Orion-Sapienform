@@ -160,8 +160,8 @@ test('Stop on a turn that waits for the next socket asks its old one at once, an
     { connectionId: 'conn-2', turn: null, turns: [fresh] },
   ]);
   assert.deepStrictEqual([mine.stopHeld, gone.stopHeld, fresh.stopHeld], [true, true, false]);
-  turns.stopAnswered([mine], false); // Hub restarted: it does not know the old connection
-  turns.stopAnswered([gone], true);
+  turns.stopAnswered([mine], []); // Hub restarted: it does not know the old connection
+  turns.stopAnswered([gone], ['c2']);
   const { lost, stop } = turns.resume([{ correlation_id: 'c1' }]);
   assert.deepStrictEqual([lost, stop], [[gone], [mine]]);
   assert.strictEqual(gone.stopped, true); // so it ends as stopped, not as lost
@@ -172,7 +172,7 @@ test('a turn Hub stopped and gives back all the same is stopped again, once', ()
   const [mine] = named(turns, 'c1');
   turns.disconnect('conn-1');
   turns.stop(mine, null);
-  turns.stopAnswered([mine], true);
+  turns.stopAnswered([mine], [mine.id]);
   assert.deepStrictEqual(turns.resume([{ correlation_id: 'c1' }]).stop, [mine]);
   assert.deepStrictEqual(turns.resume([{ correlation_id: 'c1' }]).stop, []);
 });
@@ -190,7 +190,7 @@ test('a Stop Hub did not take is kept for the next socket for a minute, not for 
     const { clock, turns } = tracker();
     const [mine] = named(turns, 'c1');
     turns.stop(mine, 'conn-1');
-    turns.stopAnswered([mine], false);
+    turns.stopAnswered([mine], []);
     assert.strictEqual(mine.stopHeld, false);
     clock.t += later;
     turns.disconnect('conn-1');
@@ -204,8 +204,17 @@ test('the socket going away under the click keeps the Stop', () => {
   const [mine] = named(turns, 'c1');
   turns.stop(mine, 'conn-1');
   turns.disconnect('conn-1');
-  turns.stopAnswered([mine], false);
+  turns.stopAnswered([mine], []);
   assert.strictEqual(mine.stopHeld, true);
+});
+
+test('Stop all marks only the turns Hub stopped: a running Quick turn goes on', () => {
+  const { turns } = tracker();
+  const [mine] = named(turns, 'c1');
+  const quick = turns.start();
+  const [ask] = turns.stop(null, 'conn-1').asks;
+  turns.stopAnswered(ask.turns, ['c1']);
+  assert.deepStrictEqual([mine.stopped, quick.stopped], [true, false]);
 });
 
 test('Stop asks Hub when the page knows of no turn, and nobody when there is no connection', () => {

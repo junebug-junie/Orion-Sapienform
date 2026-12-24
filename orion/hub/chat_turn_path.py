@@ -59,11 +59,14 @@ _NO_GPU_MARKS = ("gpu_pool_unavailable", "gpu_pool_recalled", "GPU pool could no
 _NEVER_FITS_MARKS = ("min_ctx_exceeds_class", "replay_payload_too_large", "unknown_class", "operator_only_class")
 
 
-def refused_for_no_gpu(error: Any) -> bool:
+def refused_for_no_gpu(error: Any, *, model_answered: Any = False) -> bool:
     """An attempt ended because the GPU pool gave a model call no card (busy, away, or shedding heat). The same attempt can
-    work later, so durable-runs waits instead of spending one, and her page says so."""
+    work later, so durable-runs waits instead of spending one, and her page says so.
+
+    ``model_answered``: a model already answered a call of the attempt's harness turn. Running it again repeats that work, so
+    it is a spent attempt. Not a step count: a turn refused at its first call has about 17 (start-up, the CLI's 10 retries)."""
     text = str(error or "")
-    return any(mark in text for mark in _NO_GPU_MARKS) and not any(mark in text for mark in _NEVER_FITS_MARKS)
+    return not model_answered and any(mark in text for mark in _NO_GPU_MARKS) and not any(mark in text for mark in _NEVER_FITS_MARKS)
 
 
 _CLAIM_SQL = """
@@ -139,7 +142,8 @@ _NO_REPLY = """NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = p.chat_
 # Ended runs whose reply may exist outside the chat tables: she was shown it, or durable-runs holds it. Also when she was told
 # that none was saved (unanswered_at; that made the path live).
 _TO_SAVE_SQL = f"""
-SELECT p.chat_correlation_id, r.request -> 'brief' AS brief, p.shown_turn_id, p.shown_attempt, p.shown_text
+SELECT p.chat_correlation_id, r.request -> 'brief' AS brief, p.shown_turn_id, p.shown_attempt, p.shown_text,
+       p.unanswered_at
 FROM chat_turn_path p JOIN durable_admission_runs r ON r.run_id = {_RUN_ID}p.chat_correlation_id
 WHERE (p.path = 'durable' OR p.unanswered_at IS NOT NULL) AND p.closed_at IS NULL AND r.terminal IS NOT NULL
   AND r.updated_at < now() - make_interval(secs => $1::double precision)
@@ -229,7 +233,7 @@ async def take_over_for_live(pool: Any, *, chat_correlation_id: str) -> bool:
 
 async def replies_to_save(pool: Any) -> list[dict[str, Any]]:
     """Messages whose run ended and whose reply, if there is one, is in neither chat table: ``chat_correlation_id``,
-    ``brief``, and the reply she was shown (``shown_*``, empty when she was shown none)."""
+    ``brief``, the reply she was shown (``shown_*``, empty when she was shown none), and ``unanswered_at``."""
     async with pool.acquire() as conn:
         return [dict(row) for row in await conn.fetch(
             _TO_SAVE_SQL, float(SAVE_AGAIN_AFTER_SEC), float(SAVE_AGAIN_MAX_AGE_SEC))]

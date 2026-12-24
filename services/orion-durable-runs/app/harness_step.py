@@ -203,7 +203,8 @@ async def run_harness_step(
             failed = HarnessTurnRefused
         elif not result.ok and result.error in TURN_NOT_RUN_ERRORS:
             failed = HarnessTurnNotRun
-        elif not result.ok and persist_as == "chat" and refused_for_no_gpu(result.error):
+        elif not result.ok and persist_as == "chat" and refused_for_no_gpu(
+                result.error, model_answered=debug.get("model_answered")):
             failed = HarnessTurnNoGpu
         # The runner turns a Hub that vanished mid-reply into this error string. Put the type back on the
         # chain so ``listener_wait`` can re-send it for graphs that opted in; others spend an attempt as before.

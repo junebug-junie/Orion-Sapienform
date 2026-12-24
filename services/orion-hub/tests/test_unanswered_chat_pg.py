@@ -387,6 +387,8 @@ async def test_a_save_that_never_lands_is_told_and_then_tried_once_an_hour(pool,
     saves.land = pool
     assert await _minutes(loop, saves, 200, start=60) == []
     assert len(saves.sent) == 7 and len(notify.sent) == 1 and loop._saves == {}
+    # She was told there is none, so the late one opens no act: it expects no answer and promises nothing.
+    assert [s["open_acts"] for s in saves.sent] == [True] * 6 + [False]
     assert (await _row(pool))["unanswered_at"] is not None
 
 

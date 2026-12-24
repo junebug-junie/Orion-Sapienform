@@ -372,6 +372,26 @@ def test_a_stance_call_the_pool_refused_is_not_orions_no_and_spends_no_attempt(d
     durable(scenario)
 
 
+@pytest.mark.parametrize("served, spent", [(None, False), ("qwen3.8-flash-next-iq3_s", True)])
+def test_a_card_refused_after_a_model_answered_is_a_spent_attempt_on_her_page_and_in_the_run(durable, served, spent):
+    """The real error frame. The page's line and durable-runs must agree, so both read the same two values."""
+    from orion.hub.turn_orchestrator import _harness_error_frame
+
+    run = _make_run("").model_copy(update={
+        "final_text": "", "draft_text": "", "grounding_status": "gpu_pool_unavailable", "step_count": 17, "fcc_served_model": served})
+    frame = _harness_error_frame(run, correlation_id="attempt-1")
+
+    async def scenario(page, world):
+        await _sent(page, world)
+        result = await world.attempt(1, frame)
+        await _quiet()
+        assert (result.ok, result.error, result.debug["model_answered"]) == (False, "gpu_pool_unavailable", spent)
+        assert [(r["next_attempt"], r["waits_for_gpu"]) for r in _typed(page, "turn_retry")] == [(2, False) if spent else (1, True)]
+        await world.attempt(2, FINAL)
+        await _over(page)
+    durable(scenario)
+
+
 @pytest.mark.parametrize("error, waits", [
     ("stance_react_failed: gpu_pool_unavailable:deadline", True),
     ("API Error: 503 GPU pool could not place route 'agent': shed:cabinet_hot", True),

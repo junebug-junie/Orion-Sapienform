@@ -51,6 +51,12 @@ def test_served_model_without_path_or_extension_passes_through() -> None:
     assert _served_model_from_assistant(event) == "qwen-36"
 
 
+def test_the_message_the_cli_writes_itself_was_served_by_no_model() -> None:
+    """An API error comes as an assistant message from "<synthetic>". It replaced the model that did the work, and "no
+    model" is how a turn refused at its first call is told from one that already worked (chat_turn_path.refused_for_no_gpu)."""
+    assert _served_model_from_assistant({"type": "assistant", "message": {"model": "<synthetic>"}}) is None
+
+
 def test_served_model_none_when_message_missing() -> None:
     assert _served_model_from_assistant({"type": "assistant"}) is None
 

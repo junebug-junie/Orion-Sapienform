@@ -198,8 +198,10 @@ def heard(monkeypatch):
             kind = seen.thoughts.pop(0)
             if kind == "timeout":
                 return SimpleNamespace(thought=None, failure_reason="stance_react_timeout")
+            failed = kind if kind not in ("proceed", "defer") else None
             return SimpleNamespace(failure_reason=None, thought=SimpleNamespace(
-                disposition=kind, disposition_reasons=[], boundary_register=False))
+                disposition="defer" if failed else kind, disposition_reasons=[failed] if failed else [],
+                boundary_register=False, stance_failed=bool(failed)))
 
     monkeypatch.setattr(turn_orchestrator, "_run_pre_turn_appraisal", AsyncMock(return_value=(None, {})))
     monkeypatch.setattr(turn_orchestrator, "_publish_unified_turn_chat_grammar", _grammar)
@@ -266,6 +268,16 @@ async def test_the_last_attempts_stance_timeout_is_still_recorded(heard):
     heard.thoughts = ["timeout"]
     await heard.attempt(_FakeRedis(), "attempt-3", "m1", remains=False)
     assert heard.traces == [("m1", "is the camera up?", "stance_timeout")]
+
+
+@pytest.mark.parametrize("failure, traces", [
+    ("stance_react_failed: gpu_pool_unavailable:shed:cabinet_hot", []),    # durable-runs runs this attempt again
+    ("stance_react_failed: no thought", ["defer"])])
+@pytest.mark.asyncio
+async def test_a_card_the_last_attempts_stance_did_not_get_is_not_recorded_as_a_deferral(heard, failure, traces):
+    heard.thoughts = [failure]
+    await heard.attempt(_FakeRedis(), "attempt-3", "m1", remains=False)
+    assert [t[2] for t in heard.traces] == traces
 
 
 @pytest.mark.asyncio

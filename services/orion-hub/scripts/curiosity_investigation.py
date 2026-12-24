@@ -7500,9 +7500,11 @@ class CuriosityInvestigation:
                     "elapsed_sec": elapsed,
                 }
             if chat_persist and isinstance(other, dict):
-                # durable-runs decides by the reason whether this spends an attempt (chat_turn_path.refused_for_no_gpu).
                 error = str(other.get("error") or other.get("reason") or error)[:1000]
             out = {"error": error, "frame_type": frame_type, "elapsed_sec": elapsed}
+            if chat_persist and isinstance(other, dict):
+                # durable-runs decides by these two whether this spends an attempt (chat_turn_path.refused_for_no_gpu).
+                out["model_answered"] = bool(other.get("model_answered"))
             draft = salvage_urgent_draft(other) if frame_type == "turn_error" else ""
             if draft and not looks_like_error_text(draft):
                 # Never the turn's answer (text stays ""): the unfinished draft rides on the failure so a

@@ -147,7 +147,9 @@ the run fails as before. `DURABLE_RUNS_LISTENER_WAIT_MAX_TRIES=0` turns this off
 model calls: it is busy, restarting, or shedding heat. The run waits 15 s, doubling to
 `DURABLE_RUNS_LISTENER_WAIT_MAX_SEC`, and runs the same attempt again. No attempt is spent (`no_gpu_waits`,
 `last_error` `no_gpu_wait:N/30`). The run's deadline ends the waiting. A request that can never fit is a failed attempt as before
-(`orion/hub/chat_turn_path.py:refused_for_no_gpu`).
+(`orion/hub/chat_turn_path.py:refused_for_no_gpu`). So is a refusal after a model already answered in that attempt's harness turn
+(`debug.model_answered`): running it again repeats work. Hub's page text uses the same test.
+`DURABLE_RUNS_LISTENER_WAIT_MAX_TRIES=0` turns this wait off too.
 
 Eval: `evals/deploy_window_listener_wait.py` (16 readings unheard for a deploy window: all 16 fail
 with the wait off, all 16 complete with it on, no attempt spent; plus a Hub that vanishes

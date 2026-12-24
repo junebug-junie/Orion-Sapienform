@@ -169,7 +169,7 @@ async def test_api_chat_turn_cancel_returns_cancelled_correlation_id(monkeypatch
 
     async def fake_cancel_turns(connection_id: str, *, bus: Any, correlation_id=None, client_turn_id=None, reason=""):
         asked.append((connection_id, correlation_id, client_turn_id))
-        return [LaneMessage(data={}, correlation_id="corr-4")] if client_turn_id != "gone" else []
+        return [LaneMessage(data={}, client_turn_id="t1", correlation_id="corr-4")] if client_turn_id != "gone" else []
 
     monkeypatch.setattr(wh, "cancel_turns_for_connection", fake_cancel_turns)
 
@@ -178,6 +178,6 @@ async def test_api_chat_turn_cancel_returns_cancelled_correlation_id(monkeypatch
     old_page = await api_routes.api_chat_turn_cancel(ask(connection_id="conn-4"))
     nothing = await api_routes.api_chat_turn_cancel(ask(connection_id="conn-4", client_turn_id="gone"))
 
-    assert one == old_page == {"cancelled": True, "correlation_id": "corr-4", "stopped": 1}
-    assert nothing == {"cancelled": False, "correlation_id": None, "stopped": 0}
+    assert one == old_page == {"cancelled": True, "correlation_id": "corr-4", "stopped": 1, "stopped_ids": ["t1", "corr-4"]}
+    assert nothing == {"cancelled": False, "correlation_id": None, "stopped": 0, "stopped_ids": []}
     assert asked == [("conn-4", None, "t1"), ("conn-4", None, None), ("conn-4", None, "gone")]

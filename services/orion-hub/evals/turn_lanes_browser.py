@@ -104,7 +104,8 @@ def run(shot: str | None = None) -> int:
             took = state["refuses"] <= 0
             state["refuses"] -= 1
             return route.fulfill(status=200, content_type="application/json",
-                                 body=json.dumps({"cancelled": took, "correlation_id": None, "stopped": int(took)}))
+                                 body=json.dumps({"cancelled": took, "correlation_id": None, "stopped": int(took),
+                                                  "stopped_ids": [body.get("client_turn_id")] if took else []}))
         if path == "/api/chat":
             time.sleep(0.5)
             return route.fulfill(status=200, content_type="application/json",
@@ -383,7 +384,7 @@ def run(shot: str | None = None) -> int:
         state["refuses"] = 1
         message("Refused stop").get_by_role("button", name="Stop").click()
         page.wait_for_timeout(200)
-        check(status() == "Not stopped. You can press Stop again." and ticking("Refused stop"), f"a Stop Hub refused is said ({status()!r})")
+        check(status().startswith("Not everything stopped.") and ticking("Refused stop"), f"a Stop Hub refused is said ({status()!r})")
         close(no, None)
 
         # 1, the deep route missing

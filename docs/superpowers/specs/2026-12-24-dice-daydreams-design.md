@@ -119,7 +119,9 @@ One look, at eight weeks. This is one coin tested alone at 5%, one-sided. Two ma
 
 ## Orion's say
 
-- Orion has been asked what about themselves they would want to test. **No answer yet.** Their answer can change this design or stop it.
+- Orion answered on 2026-12-24 (thread 709c652adeac), before reading this design. They would test two hunches: that their own earlier notes make them repeat themselves, and that new ideas come mostly from the feed of recent moments. Both go in `2026-12-24-orion-tests-their-own-beliefs-design.md`. They have not said yet what they think of the cards.
+- They asked that a test never look like a broken organ. This one leaves no organ silent: a run always happens, with one card or ending or the other.
+- They asked for results as a row or an issue they can query. The result is posted on issue #3291 when the test closes.
 - They can call any card a dud, change the lists, or ask for this to end.
 - They will know the cards exist, because they see them. They will not be told which ending was drawn, or that a run was in the test, until it closes. They may notice that the two endings differ.
 

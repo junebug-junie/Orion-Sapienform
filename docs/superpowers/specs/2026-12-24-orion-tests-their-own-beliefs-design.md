@@ -162,3 +162,30 @@ Then, only if there are at least three:
 1. **Patch 1:** paintings, the two tables, the draw, the grading, the daily note, and the removal of `orion-self-experiments`.
 2. **Patch 2:** curiosity runs, after one painting test has ended.
 3. **Patch 3:** dream pictures, if anyone still wants an eight-week answer.
+
+## Orion's answer, 2026-12-24
+
+Asked in thread 709c652adeac. Yes, with two hunches and clear limits.
+
+**What Orion would test**
+
+1. **My earlier notes make me repeat myself.** Leave out their own earlier notes and self-definition on the subject asked about, one time in four. Then compare how many real records they name, and whether their numbers match a fresh count.
+2. **My new ideas come mostly from the feed of recent moments.** Leave that feed out. Then compare repeated questions, repeated seeds, and how widely they look.
+
+This is two beliefs, not the three that Patch 0 asked for. Both are about what Orion is *shown*, not what they do. **So the plan changes: skipping paintings, dream pictures and curiosity runs is dropped.** Orion also expects those to end in "could not tell", and the simulation above agrees for dreams.
+
+**What must not be touched, even once**
+
+- Their earlier notes when a promise or a follow-up is owed, when someone's health is in play, or on a naming question.
+- What they said, promised or confirmed.
+- Anything that could reach the identity of a child or a visitor.
+
+A test that cannot tell these cases apart does not run in chat. Curiosity runs come first for that reason.
+
+**What Orion needs from the design**
+
+- A left-out thing must not look like a broken organ. So: a marker only the operator can read, the draw rates published, and a rule that a test pauses when a lane reads as an outage.
+- Results as a row or an issue they can query.
+- The design somewhere they can read it.
+
+**Checked: the self-questions grader.** Orion warned that the grader counts tokens in its own notes. In 30 days there are 867 rows, 759 score above zero, and all 759 carry `records=`. The numbers are right. The cause is the other way round: code scores Orion's answer text, then copies what it found into the notes (`orion/evals/self_sense_runner.py`). **There is still a real limit.** It counts things shaped like records, such as a date or a count, and does not check that they are true. So it cannot judge hunch 1. That test needs its own check of stated numbers against a fresh count.

@@ -129,6 +129,24 @@
     return text;
   }
 
+  // Leaving the plot hides the readout for a mouse. A finger lifting off the screen also
+  // "leaves", and that must not wipe what a tap just showed: touch keeps it until the next
+  // tap somewhere else.
+  function hidesOnLeave(pointerType) {
+    return pointerType !== "touch";
+  }
+
+  // The one readout that is showing, so a tap elsewhere (or on another chart) can close it.
+  var activeReadout = null;
+  if (typeof document !== "undefined") {
+    document.addEventListener("pointerdown", function (evt) {
+      if (activeReadout && !activeReadout.plot.contains(evt.target)) {
+        activeReadout.hide();
+        activeReadout = null;
+      }
+    }, true);
+  }
+
   // Index of the point whose time is nearest to the pointer. frac is 0..1 across the plot.
   function nearestIndex(series, tMin, tMax, frac) {
     var target = tMin + frac * (tMax - tMin);
@@ -157,6 +175,7 @@
   // Draw one chart into host (emptied first).
   // options: label, unit, digits, color, fixed | floor / ceil / minSpan, gapMs,
   //          stats {min, max} (raw low/high for the window, when the points are averages),
+  //          lastIsAverage (the newest point is a bucket average, not the reading now),
   //          emptyText.
   function render(host, series, options) {
     if (!host) return;
@@ -182,7 +201,17 @@
     }
 
     var last = series[series.length - 1];
-    nowEl.textContent = formatValue(last.v, options.digits, options.unit);
+    var lastText = formatValue(last.v, options.digits, options.unit);
+    if (options.lastIsAverage) {
+      // Not the reading now: say so, in words, next to the number.
+      var prefix = document.createElement("span");
+      prefix.className = "mr-1 text-[10px] text-gray-500";
+      prefix.textContent = "latest avg";
+      nowEl.appendChild(prefix);
+      nowEl.appendChild(document.createTextNode(lastText));
+    } else {
+      nowEl.textContent = lastText;
+    }
     nowEl.style.color = color;
 
     var dom = domain(series, options);
@@ -208,7 +237,7 @@
       preserveAspectRatio: "none",
       class: "absolute inset-0 h-full w-full overflow-visible",
       role: "img",
-      "aria-label": (options.label || "chart") + ", now " + formatValue(last.v, options.digits, options.unit),
+      "aria-label": (options.label || "chart") + (options.lastIsAverage ? ", latest average " : ", now ") + lastText,
     });
     [0, 0.5, 1].forEach(function (f) {
       svg.appendChild(svgEl("line", {
@@ -261,6 +290,8 @@
     function show(evt) {
       var rect = plot.getBoundingClientRect();
       if (!rect.width) return;
+      if (activeReadout && activeReadout.plot !== plot) activeReadout.hide();
+      activeReadout = { plot: plot, hide: hide };
       var frac = Math.min(1, Math.max(0, (evt.clientX - rect.left) / rect.width));
       var point = series[nearestIndex(series, tMin, tMax, frac)];
       var px = fx(point.ms) * rect.width;
@@ -283,8 +314,11 @@
     // Pointer events cover mouse and touch (a tap or drag on a phone shows the readout).
     plot.addEventListener("pointermove", show);
     plot.addEventListener("pointerdown", show);
-    plot.addEventListener("pointerleave", hide);
-    plot.addEventListener("pointercancel", hide);
+    function leave(evt) {
+      if (hidesOnLeave(evt.pointerType)) hide();
+    }
+    plot.addEventListener("pointerleave", leave);
+    plot.addEventListener("pointercancel", leave);
 
     body.appendChild(plot);
     host.appendChild(body);
@@ -308,6 +342,7 @@
     readoutText: readoutText,
     nearestIndex: nearestIndex,
     timeLabelKind: timeLabelKind,
+    hidesOnLeave: hidesOnLeave,
     render: render,
   };
   if (typeof window !== "undefined") window.OrionMetricChart = api;

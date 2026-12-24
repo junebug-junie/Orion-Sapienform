@@ -295,7 +295,9 @@ test("a history window charts the stored averages with their peaks, and says bus
   const temp = gpuChartModel(metric("temperature_c"), LIVE_GPU, history, "24h", 180);
   assert.deepEqual(temp.series.map((p) => [p.v, p.peak]), [[61, 80], [62, 62]]);
   assert.deepEqual(temp.options.stats, { min: 40, max: 80 });
-  assert.equal(temp.options.gapMs, 180000);
+  assert.equal(temp.options.gapMs, 90000); // half a bucket: the line breaks past 1.5 buckets
+  assert.equal(temp.options.lastIsAverage, true);
+  assert.equal(gpuChartModel(metric("temperature_c"), LIVE_GPU, null, "live").options.lastIsAverage, undefined);
   const mem = gpuChartModel(metric("memory_used_mb"), LIVE_GPU, history, "24h", 180);
   assert.deepEqual(mem.series.map((p) => [p.v, p.peak]), [[2, 4]]);
   assert.deepEqual(mem.options.stats, { min: 1, max: 4 });
@@ -304,8 +306,12 @@ test("a history window charts the stored averages with their peaks, and says bus
   assert.match(busy.options.emptyText, /50 minutes/);
   const power = gpuChartModel(metric("power_draw_watts"), LIVE_GPU, history, "24h", 180);
   assert.deepEqual(power.series, []); // no stored watts for this card: empty, not zero
-  const none = gpuChartModel(metric("temperature_c"), LIVE_GPU, undefined, "24h", 180);
-  assert.equal(none.options.emptyText, "history unavailable");
+  // the read worked but this card recorded nothing: the chart's own "no readings" text
+  const none = gpuChartModel(metric("temperature_c"), LIVE_GPU, undefined, "24h", 180, false);
+  assert.equal(none.options.emptyText, undefined);
+  // the read itself failed: say that
+  const failed = gpuChartModel(metric("temperature_c"), LIVE_GPU, undefined, "24h", 180, true);
+  assert.equal(failed.options.emptyText, "history unavailable");
 });
 
 test("a node that is off still shows what it recorded, in a history window", () => {

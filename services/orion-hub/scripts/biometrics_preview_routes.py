@@ -816,13 +816,15 @@ def gpu_history_from_rows(
 ) -> tuple[list[dict[str, Any]], float]:
     """Per-card series from summary rows, averaged into equal time buckets.
 
-    Returns ``(cards, bucket_sec)``. Each point is ``{"t", "v", "max"}``: the bucket's average
-    time, average value and highest value (an average alone would hide a heat spike). A bucket
-    with no reading has no point, so an outage is a gap in the series and never a zero.
+    Returns ``(cards, bucket_sec)``. Each point is ``{"t", "v", "max"}``: the middle of the
+    bucket (never later than ``now``), its average value and its highest value (an average alone
+    would hide a heat spike). Points sit on a fixed grid one bucket apart, so a bucket with no
+    reading is a visible hole: an outage is a gap in the series and never a zero. A row stamped
+    after ``now`` (a node's clock running ahead) is left out.
     ``stats`` holds the raw low and high over the whole window."""
     bucket_sec = max(hours * 3600.0 / max_points, GPU_HISTORY_MIN_BUCKET_SEC)
     start = now - timedelta(hours=hours)
-    # cells[card][suffix][bucket] = [value sum, count, max, min, epoch-seconds sum]
+    # cells[card][suffix][bucket] = [value sum, count, max, min]
     cells: dict[int, dict[str, dict[int, list[float]]]] = {}
     totals: dict[int, float] = {}
     for row in rows:
@@ -838,9 +840,10 @@ def gpu_history_from_rows(
             at = _parse_db_timestamp(row.get("t"))
         except Exception:  # noqa: BLE001 -- one unreadable timestamp must not blank the chart
             continue
-        bucket = int((at - start).total_seconds() // bucket_sec)
-        if bucket < 0:
+        if at < start or at > now:
             continue
+        # a row exactly at `now` belongs to the last bucket, not to a bucket of its own
+        bucket = min(int((at - start).total_seconds() // bucket_sec), max(int(hours * 3600.0 / bucket_sec) - 1, 0))
         for key, raw in measurements.items():
             match = _GPU_HISTORY_KEY_RE.match(str(key))
             value = _gpu_num(raw)
@@ -852,13 +855,12 @@ def gpu_history_from_rows(
                 continue
             cell = cells.setdefault(card, {}).setdefault(suffix, {}).get(bucket)
             if cell is None:
-                cells[card][suffix][bucket] = [value, 1.0, value, value, at.timestamp()]
+                cells[card][suffix][bucket] = [value, 1.0, value, value]
             else:
                 cell[0] += value
                 cell[1] += 1.0
                 cell[2] = max(cell[2], value)
                 cell[3] = min(cell[3], value)
-                cell[4] += at.timestamp()
 
     cards: list[dict[str, Any]] = []
     for card in sorted(cells):
@@ -870,11 +872,12 @@ def gpu_history_from_rows(
                 continue
             series[name] = [
                 {
-                    "t": datetime.fromtimestamp(cell[4] / cell[1], tz=timezone.utc).isoformat().replace("+00:00", "Z"),
+                    "t": min(start + timedelta(seconds=(bucket + 0.5) * bucket_sec), now)
+                    .isoformat().replace("+00:00", "Z"),
                     "v": round(cell[0] / cell[1], 2),
                     "max": cell[2],
                 }
-                for _bucket, cell in sorted(buckets.items())
+                for bucket, cell in sorted(buckets.items())
             ]
             stats[name] = {
                 "min": min(cell[3] for cell in buckets.values()),
@@ -900,8 +903,14 @@ async def api_biometrics_preview_gpu_history(
     query = _gpu_history_query or query_gpu_history_rows
     try:
         rows = await query(node=nid, hours=hours)
-        cards, bucket_sec = gpu_history_from_rows(rows, hours=hours, now=_now_utc())
+        # A week of circe is ~20,000 rows and ~0.85 s of plain Python to bucket: off the event
+        # loop, or every other Hub request (chat streams included) waits behind it.
+        cards, bucket_sec = await asyncio.to_thread(
+            gpu_history_from_rows, rows, hours=hours, now=_now_utc()
+        )
     except Exception as exc:  # noqa: BLE001 -- the tab says "history unavailable", it does not 500
         logger.warning("Biometrics preview GPU history unavailable for %s: %s", nid, exc)
         return {"ok": False, **base, "cards": [], "error": "history_unavailable"}
-    return {"ok": bool(cards), **base, "bucket_sec": bucket_sec, "cards": cards}
+    # ok means the read worked. No cards then means nothing was recorded in the window, which
+    # is a different fact from "history unavailable" (the error above).
+    return {"ok": True, **base, "bucket_sec": bucket_sec, "cards": cards}

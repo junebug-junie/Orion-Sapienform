@@ -3753,8 +3753,9 @@ buffer, about the last 50 minutes at one reading per 30 s (`GET /api/biometrics/
 **24h / 3d / 7d** read the per-card keys every node already writes into
 `orion_biometrics_summary.measurements` (`gpu{index}_temp_c`, `_watts`, `_mem_used_mb`,
 `_mem_total_mb`) through `GET /api/biometrics/preview/gpu_history?node=&window=`: at most 288
-points per series, each the average of its time bucket plus the bucket's peak, and the raw low and
-high for the window. Busy % is not stored per card, so it has no history. A bucket with no reading
+points per series on a fixed time grid, each the average of its bucket plus the bucket's peak, and
+the raw low and high for the window. The number at a history chart's top right is the latest
+bucket's average ("latest avg"); the tiles hold the reading now. Busy % is not stored per card, so it has no history. A bucket with no reading
 has no point: the line breaks, it never drops to zero. A node that is not answering (hecate is
 often off) still shows what it recorded in a history window. Moving the pointer over a chart, or
 tapping it, shows the exact value and time. Code: `scripts/biometrics_preview_routes.py`,

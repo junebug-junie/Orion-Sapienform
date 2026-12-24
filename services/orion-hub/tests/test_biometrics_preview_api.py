@@ -959,7 +959,7 @@ def test_gpu_history_averages_a_bucket_and_keeps_its_peak():
     (point,) = card["series"]["temperature_c"]
     assert point["v"] == pytest.approx(70.0)
     assert point["max"] == pytest.approx(80.0)
-    assert point["t"] == "2026-12-24T11:59:15Z"  # the average time of the two rows
+    assert point["t"] == "2026-12-24T11:57:30Z"  # the middle of the last 5-minute bucket
     assert card["stats"]["temperature_c"] == {"min": 60.0, "max": 80.0}
     assert card["series"]["memory_used_mb"][0]["v"] == pytest.approx(2048.0)
 
@@ -1019,13 +1019,32 @@ def test_gpu_history_route_says_unavailable_instead_of_failing(client, monkeypat
     assert body == {"ok": False, "node": "circe", "window": "24h", "cards": [], "error": "history_unavailable"}
 
 
-def test_gpu_history_route_with_no_rows_is_not_ok(client, monkeypatch):
+def test_gpu_history_points_sit_on_a_grid_so_an_empty_bucket_is_a_hole():
+    # readings in the buckets 20 and 10 minutes back, none in the one between
+    rows = [_summary_row(22.0, gpu0_temp_c=50.0), _summary_row(12.0, gpu0_temp_c=51.0), _summary_row(11.0, gpu0_temp_c=52.0)]
+    cards, bucket_sec = biometrics_preview_routes.gpu_history_from_rows(rows, hours=24, now=_HIST_NOW)
+    times = [datetime.fromisoformat(p["t"].replace("Z", "+00:00")) for p in cards[0]["series"]["temperature_c"]]
+    assert len(times) == 2
+    assert (times[1] - times[0]).total_seconds() == pytest.approx(2 * bucket_sec)
+
+
+def test_gpu_history_drops_a_row_from_the_future_and_never_exceeds_max_points():
+    ahead = _summary_row(-25 * 60.0, gpu0_temp_c=99.0)  # a node clock 25 hours ahead
+    every_30s = [_summary_row(i * 0.5, gpu0_temp_c=40.0) for i in range(0, 24 * 120 + 1)]
+    cards, _ = biometrics_preview_routes.gpu_history_from_rows([ahead, *every_30s], hours=24, now=_HIST_NOW)
+    temps = cards[0]["series"]["temperature_c"]
+    assert len(temps) == biometrics_preview_routes.GPU_HISTORY_MAX_POINTS
+    assert cards[0]["stats"]["temperature_c"]["max"] == 40.0
+    assert max(p["t"] for p in temps) <= "2026-12-24T12:00:00Z"
+
+
+def test_gpu_history_route_with_no_rows_is_an_empty_answer_not_a_failure(client, monkeypatch):
     async def empty(*, node, hours):
         return []
 
     monkeypatch.setattr(biometrics_preview_routes, "_gpu_history_query", empty)
     body = client.get("/api/biometrics/preview/gpu_history?node=athena&window=3d").json()
-    assert body["ok"] is False and body["cards"] == []
+    assert body["ok"] is True and body["cards"] == [] and "error" not in body
 
 
 def test_gpu_history_route_rejects_a_bad_window_and_an_unknown_node(client):

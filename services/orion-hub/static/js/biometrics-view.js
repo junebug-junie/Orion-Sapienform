@@ -870,7 +870,9 @@
   // What one chart draws: the series and the options for OrionMetricChart.render. Pure.
   // win "live" reads the card's own trend; a history window reads historyCard (one entry
   // of /gpu_history's cards), whose points are bucket averages with a peak.
-  function gpuChartModel(metric, gpu, historyCard, win, bucketSec) {
+  // historyFailed: the history read itself failed (as opposed to: it worked, and this card
+  // recorded nothing in the window).
+  function gpuChartModel(metric, gpu, historyCard, win, bucketSec, historyFailed) {
     var options = {
       label: metric.label,
       unit: metric.unit,
@@ -896,12 +898,15 @@
     var points = historyCard && historyCard.series ? historyCard.series[metric.key] : null;
     var stats = historyCard && historyCard.stats ? historyCard.stats[metric.key] : null;
     if (stats) options.stats = { min: stats.min * scale, max: stats.max * scale };
-    if (bucketSec) options.gapMs = bucketSec * 1000;
-    if (!historyCard) options.emptyText = "history unavailable";
+    // Points sit one bucket apart. Half a bucket as the expected spacing puts the break at
+    // 1.5 buckets (metric-chart.js breaks at 3x), so one empty bucket breaks the line.
+    if (bucketSec) options.gapMs = (bucketSec * 1000) / 2;
+    options.lastIsAverage = true;
+    if (historyFailed) options.emptyText = "history unavailable";
     return { series: chartLib.toSeries(points || [], "v", { scale: scale, peakField: "max" }), options: options };
   }
 
-  function gpuCard(gpu, historyCard, win, bucketSec) {
+  function gpuCard(gpu, historyCard, win, bucketSec, historyFailed) {
     var box = document.createElement("div");
     box.className = "rounded-xl border border-gray-800 bg-gray-950/40 p-4 flex flex-col gap-3";
 
@@ -933,7 +938,7 @@
     GPU_METRICS.forEach(function (metric) {
       var host = document.createElement("div");
       host.className = "rounded-lg border border-gray-800 bg-gray-950/60 p-2.5";
-      var model = gpuChartModel(metric, gpu, historyCard, win, bucketSec);
+      var model = gpuChartModel(metric, gpu, historyCard, win, bucketSec, historyFailed);
       chartLib.render(host, model.series, model.options);
       charts.appendChild(host);
     });
@@ -975,7 +980,8 @@
     var entry = { at: Date.now(), promise: null };
     entry.promise = fetchJson("/api/biometrics/preview/gpu_history?node=" + node + "&window=" + win, GPU_HISTORY_TIMEOUT_MS)
       .then(function (payload) {
-        if (!payload || !payload.ok) entry.at = 0; // a failed read is retried on the next poll
+        // A failed read is retried on the next poll. An empty answer is an answer: it is kept.
+        if (!payload || !payload.ok) entry.at = 0;
         return { payload: payload || { ok: false, cards: [] }, stamp: entry.at };
       })
       .catch(function () {
@@ -1023,11 +1029,12 @@
       historyByIndex[String(card.index)] = card;
     });
     var gpus = gpuCardsToDraw(payload.gpus, historyPayload && historyPayload.cards);
-    var renderKey = node + "|" + win + "|" + (history ? history.stamp : "") + "|" + JSON.stringify(gpus);
+    var historyFailed = !!historyPayload && !historyPayload.ok;
+    var renderKey = node + "|" + win + "|" + (history ? history.stamp : "") + "|" + historyFailed + "|" + JSON.stringify(gpus);
     if (renderKey !== gpuRenderKey) {
       var cards = document.createDocumentFragment();
       gpus.forEach(function (gpu) {
-        cards.appendChild(gpuCard(gpu, historyByIndex[String(gpu.index)], win, historyPayload && historyPayload.bucket_sec));
+        cards.appendChild(gpuCard(gpu, historyByIndex[String(gpu.index)], win, historyPayload && historyPayload.bucket_sec, historyFailed));
       });
       replaceChildren(grid, cards);
       gpuRenderKey = renderKey;

@@ -95,6 +95,21 @@ test("time labels: clock for the live window, weekday for a day, the date for lo
   assert.equal(chart.timeLabelKind(168 * hour), "date");
 });
 
+test("a lifted finger keeps the readout a tap showed; a mouse leaving hides it", () => {
+  assert.equal(chart.hidesOnLeave("touch"), false);
+  assert.equal(chart.hidesOnLeave("mouse"), true);
+  assert.equal(chart.hidesOnLeave("pen"), true);
+  assert.equal(chart.hidesOnLeave(undefined), true);
+});
+
+test("history points one bucket apart are joined; a missing bucket breaks the line", () => {
+  const bucket = 300000;
+  const at = (n) => ({ ms: n * bucket, v: 1 });
+  // the GPU tab passes half a bucket as the expected spacing: the break is past 1.5 buckets
+  assert.deepEqual(chart.splitRuns([at(0), at(1), at(2)], bucket / 2).map((r) => r.length), [3]);
+  assert.deepEqual(chart.splitRuns([at(0), at(1), at(3), at(4)], bucket / 2).map((r) => r.length), [2, 2]);
+});
+
 test("nearestIndex picks the reading closest in time to the pointer", () => {
   const series = [{ ms: 0 }, { ms: 100 }, { ms: 1000 }];
   assert.equal(chart.nearestIndex(series, 0, 1000, 0), 0);

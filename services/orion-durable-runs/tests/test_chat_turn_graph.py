@@ -50,7 +50,9 @@ from orion.schemas.durable_run import (
 )
 from orion.schemas.registry import resolve
 from orion.schemas.resource_admission import ResourceRequirementV1
-from tests.test_harness_smoke_graph import REF, World
+from app.admitted_graph import GRANTED, WAITING
+from app.pool_hold import NO_HOLD
+from tests.test_harness_smoke_graph import World as _HeldWorld
 from tests.test_urgent_preemption import bare_runtime
 
 CHAT_CORR = "9f138a84-9520-4abc-8def-0123456789ab"
@@ -59,6 +61,23 @@ CFG = {"configurable": {"thread_id": RUN_ID}}
 SENT_AT = datetime(2026, 12, 22, 11, 0, tzinfo=timezone.utc)
 REPLY = "Here is what I found after checking the logs."
 CUT_TEXT = "[Cut short - not a finished answer.] I stopped after 40 steps. Found so far: ..."
+
+
+class World(_HeldWorld):
+    """A chat run holds no GPU: once it may start, its lease is the marker."""
+
+    async def lease(self, state):
+        if self.granted:
+            return GRANTED, {"status": "admitted", "lease": dict(NO_HOLD), "hold": None}
+        return WAITING, {"status": "waiting_resource", "lease": None}
+
+    async def execute(self, state, node):
+        assert state["lease"] == NO_HOLD
+        return await node(state)
+
+    async def release(self, state, reason, keep_requeued=False):
+        self.granted = False
+        return await super().release(state, reason, keep_requeued)
 
 
 def _graph(world, saver):
@@ -107,6 +126,7 @@ def _initial(*, attachments=None):
             "resource": "llm.route.chat",
             "preferred_lane": "chat",
             "priority": "interactive",
+            "lease_scope": "call",
         },
         "brief": brief,
     }
@@ -139,12 +159,19 @@ def test_schema_contract_and_deterministic_run_id():
             resource="llm.route.chat",
             preferred_lane="chat",
             priority="interactive",
+            lease_scope="call",
             deadline_at=datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc),
         ),
     )
     assert req.brief.chat == CHAT_ORION_TURN_WORKFLOW
     assert req.admission is not None and req.admission.priority == "interactive"
     assert req.brief.attachments[0].sha256 == "a" * 64
+
+    # Only a chat run holds no GPU: every other graph reads its hold's ref.
+    held = req.model_dump(mode="json")
+    held["admission"]["lease_scope"] = "run"
+    with pytest.raises(ValidationError, match="lease_scope is 'call' for chat"):
+        DurableRunRequestV1.model_validate(held)
 
     # Mismatched run_id is rejected so submit retries can never create duplicates.
     with pytest.raises(ValidationError, match="run_id must be"):
@@ -301,7 +328,7 @@ def test_chat_turn_graph_passes_persist_as_chat_and_metadata():
         assert req.chat_caller_outside_docker is True
         assert req.chat_user_message is None
         assert req.chat_attachments is not None and req.chat_attachments[0].sha256 == "b" * 64
-        assert req.gpu_lease.model_dump() == REF
+        assert req.gpu_lease is None and req.fcc_model_label == "llamacpp:chat"    # as live chat asks
         assert req.timeout_sec == pytest.approx(870.0)
         assert result["steps"][CHAT_ORION_TURN_STEP_KEY]["text"] == REPLY
         detail = chat_turn_finish_detail(result)
@@ -420,7 +447,7 @@ def test_admission_runtime_registers_chat_workflow_and_excludes_act_family():
     assert detail["line"] == "chat_orion_turn"
     assert detail["chat_correlation_id"] == CHAT_CORR
     assert detail["turn_correlation_id"] == "c-1"
-    state = {**_initial(), "lease": dict(REF), "hold_seq": 1}
+    state = {**_initial(), "lease": dict(NO_HOLD), "hold_seq": 1}
     assert harness_step_correlation_id(state, CHAT_ORION_TURN_STEP_KEY)
 
 
@@ -639,24 +666,5 @@ def test_a_withheld_cut_short_reply_survives_abandoned_resumes(checkpoint_writab
             _assert_kept(rt, (await graph.aget_state(CFG)).values)
         else:
             assert rt._terminal.call_args.args[1] == "failed"
-
-    asyncio.run(scenario())
-
-
-def test_a_gpu_taken_back_right_after_a_cut_short_reply_keeps_the_reply():
-    async def scenario():
-        world, saver, reasons = CutWorld(replies=[("cut", CUT_TEXT)]), InMemorySaver(), ["hold_lost"]
-
-        async def requeued(_state):
-            return reasons.pop() if reasons else None
-
-        world.grant()
-        graph = build_chat_turn_graph(
-            world.turn, AdmissionDeps(world.register, world.lease, world.execute, world.release, world.event,
-                                      now=lambda: world.now, max_attempts=2, retry_base_seconds=10.0,
-                                      requeued=requeued), saver)
-        await asyncio.wait_for(graph.ainvoke(_initial(), CFG), 2)
-        values = (await graph.aget_state(CFG)).values
-        assert not reasons and CUT_TEXT in values["cut_short_text"]
 
     asyncio.run(scenario())

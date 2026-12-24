@@ -46,6 +46,7 @@ from orion.hub.chat_turn_path import (
     REFUSED_CLOSED,
     REFUSED_EXPIRED,
     REFUSED_LIVE,
+    REFUSED_NO_RUN,
     REFUSED_SESSION,
     REFUSED_UNKNOWN,
 )
@@ -84,12 +85,13 @@ class HarnessStepFailed(RuntimeError):
 # errors). Hub writes the rest when it refuses a durable chat turn before running it.
 TURN_NOT_RUN_ERRORS = frozenset({
     "no_bus", "rpc:RpcNoListener", "rpc:RpcPublishedToNobody",
-    "chat_durable_disabled", "chat_durable_no_gpu_hold",
+    "chat_durable_disabled",
     CHAT_PATH_UNREADABLE,
 })
 # Hub's refusals that no retry can change (issue #5683): the message is not this run's to answer, or it is closed
 # (she pressed Stop, or Orion chose not to answer).
-TURN_REFUSED_FOR_GOOD = frozenset({REFUSED_UNKNOWN, REFUSED_LIVE, REFUSED_SESSION, REFUSED_EXPIRED, REFUSED_CLOSED})
+TURN_REFUSED_FOR_GOOD = frozenset({REFUSED_UNKNOWN, REFUSED_LIVE, REFUSED_SESSION, REFUSED_EXPIRED, REFUSED_CLOSED,
+                                    REFUSED_NO_RUN})
 
 
 class HarnessTurnNotRun(HarnessStepFailed):

@@ -5,7 +5,8 @@ Design: docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md.
 * Every message gets a deterministic ``run_id`` (``chat-<chat_correlation_id>``).
 * Admission uses ``priority="interactive"`` on the turn's own logical lane (``chat`` by default,
   ``agent`` for Agent-mode/Agent-compute chat, ``deep.thinker.v1`` for Deep Thinker chat), so
-  ordinary chat never queues behind curiosity or session round-ups.
+  ordinary chat never queues behind curiosity or session round-ups. The run holds no GPU
+  (``lease_scope="call"``): each model call takes its own lease, as in live chat.
 * Submission goes through ``orion:cortex:request`` (``context.metadata.durable_run``) so
   ``orion-cortex-orch`` records ``verb=durable:chat.orion_turn`` and obtains the durable-runs
   registration receipt.
@@ -64,12 +65,13 @@ def chat_turn_admission(
     *,
     deadline_at: datetime,
 ) -> ResourceRequirementV1:
-    """Interactive-priority admission requirement for a durable chat turn."""
+    """Interactive-priority admission requirement for a durable chat turn, which holds no GPU."""
     lane = chat_turn_preferred_lane(mode, fcc_model_label)
     return ResourceRequirementV1(
         resource=f"llm.route.{lane}",
         preferred_lane=lane,
         priority="interactive",
+        lease_scope="call",
         deadline_at=deadline_at,
     )
 
@@ -113,7 +115,7 @@ async def submit_durable_chat_turn(
 ) -> dict[str, Any]:
     """Submit ``brief`` through cortex-orch's durable front door, retrying on restart.
 
-    ``deadline_at`` ends the run even if it never gets a GPU. Take it from the message's own time, never from
+    ``deadline_at`` ends the run even if no attempt gets through. Take it from the message's own time, never from
     the clock at submit: a re-submit is the same run, and the first submission's deadline stays.
     ``brief.sent_at`` is the time the message came off the socket (``LaneMessage.received_at``), for the same reason:
     a re-submit with another value is not the same request and is refused as a conflict (issue #5805).

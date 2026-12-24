@@ -36,10 +36,11 @@ async def pool():
     pool = await asyncpg.create_pool(PG, min_size=1, max_size=8)
     async with pool.acquire() as conn:
         await conn.execute("DROP TABLE IF EXISTS chat_turn_path, chat_reply_refusal, harness_turn_trace, chat_history_log, "
-                           "aitown_chat_history_log")
+                           "aitown_chat_history_log, durable_admission_runs CASCADE")
         for table in ("chat_history_log", "aitown_chat_history_log"):
             await conn.execute(f"CREATE TABLE {table} (id varchar primary key, prompt text, response text)")
         await conn.execute("CREATE TABLE harness_turn_trace (correlation_id varchar primary key)")
+        await conn.execute("CREATE TABLE durable_admission_runs (run_id text primary key, terminal text, control text)")
         for _ in range(2):    # applied twice: the deploy may run it again
             for migration in MIGRATIONS:
                 await conn.execute(migration.read_text())
@@ -52,7 +53,12 @@ async def _claim(pool, corr, session="s1"):
     return await path.claim_durable(pool, chat_correlation_id=corr, session_id=session, message="hi")
 
 
-async def _begin(pool, corr, session="s1"):
+async def _begin(pool, corr, session="s1", *, run=(None, None)):
+    """A turn of the message's run, which is ``run`` = (terminal, control) in the registry; None: there is no run."""
+    async with pool.acquire() as conn:
+        await conn.execute("DELETE FROM durable_admission_runs WHERE run_id = $1", chat_turn_run_id(corr))
+        if run is not None:
+            await conn.execute("INSERT INTO durable_admission_runs VALUES ($1, $2, $3)", chat_turn_run_id(corr), *run)
     return await path.begin_durable_turn(pool, chat_correlation_id=corr, session_id=session)
 
 
@@ -72,6 +78,15 @@ async def test_a_claimed_message_runs_and_every_retry_may_run(pool):
     assert await _begin(pool, "m1") is None
     assert await _begin(pool, "m1") is None
     assert await _claim(pool, "m1") is None    # the same message submitted again is the same run
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("run", [None, ("failed", None), (None, "cancelled")])
+async def test_a_turn_with_no_live_run_behind_it_is_refused_and_live_chat_may_still_answer(pool, run):
+    """The request's fields can be forged; the run registry's row is not the sender's to give."""
+    await _claim(pool, "m1")
+    assert await _begin(pool, "m1", run=run) == path.REFUSED_NO_RUN
+    assert await _take(pool, "m1")
 
 
 @pytest.mark.asyncio

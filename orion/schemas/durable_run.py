@@ -344,8 +344,11 @@ class DurableRunRequestV1(BaseModel):
             if self.run_id != expected_run_id:
                 raise ValueError(f"chat.orion_turn run_id must be {expected_run_id}")
             if self.admission is not None and self.admission.deadline_at is None:
-                # Nothing else ends a run that is accepted but never granted a GPU hold.
+                # Nothing else ends a run whose attempts never get through.
                 raise ValueError("chat.orion_turn runs require admission.deadline_at")
+        if self.admission is not None and (self.admission.lease_scope == "call") != (self.workflow == CHAT_ORION_TURN_WORKFLOW):
+            # Every other graph reads its hold's ref; a chat run that held a seat would wait behind a round-up's.
+            raise ValueError("admission.lease_scope is 'call' for chat.orion_turn, and 'run' for every other workflow")
         if self.workflow in (CHAT_ORION_TURN_WORKFLOW, DREAM_DAY_WORKFLOW, SESSION_ROUNDUP_WORKFLOW, INTENTION_CARRY_WORKFLOW, CONSULT_ORION_TURN_WORKFLOW, READING_RESONANCE_WORKFLOW, REMINISCENCE_WORKFLOW, PR_FIELD_NOTE_WORKFLOW, PR_REVIEW_BRIEF_WORKFLOW, HARNESS_ECHO_SMOKE_WORKFLOW, CURIOSITY_COMPACTION_WORKFLOW, READING_WORKFLOW, REVERIE_VISUAL_WORKFLOW, COMPACTOR_DIGEST_WORKFLOW, JOURNAL_COMPOSE_WORKFLOW, ORION_DAY_WORKFLOW, MEMORY_EPISODE_DISTILL_WORKFLOW, DREAM_CARRY_WORKFLOW) and self.admission is None:
             raise ValueError(f"{self.workflow} runs require durable resource admission")
         return self
@@ -478,6 +481,8 @@ class CuriosityTurnRequestV1(BaseModel):
             self.chat_correlation_id = cleaned
             if self.chat_sent_at is None:
                 raise ValueError("persist_as='chat' requires chat_sent_at")
+            if self.gpu_lease is not None:
+                raise ValueError("persist_as='chat' carries no gpu_lease: a chat run holds no GPU")
             # Only a chat.orion_turn run may write Juniper's chat rows. Its request model fixes this run id,
             # so a round-up, consult or curiosity run can never carry it.
             if self.run_id != chat_turn_run_id(cleaned) or self.source_tag != CHAT_ORION_TURN_TAG:

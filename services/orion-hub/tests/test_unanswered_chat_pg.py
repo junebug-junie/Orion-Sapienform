@@ -40,7 +40,7 @@ async def pool():
             await conn.execute(f"CREATE TABLE {table} (id varchar primary key, prompt text, response text)")
         await conn.execute("CREATE TABLE harness_turn_trace (correlation_id varchar primary key)")
         await conn.execute("CREATE TABLE durable_admission_runs (run_id text primary key, request jsonb not null, "
-                           "terminal text, updated_at timestamptz not null default now())")
+                           "terminal text, updated_at timestamptz not null default now(), control text)")
         await conn.execute("CREATE TABLE durable_resource_events (entry_id text primary key, run_id text, event text, "
                            "generated_at timestamptz, payload jsonb not null)")
         for _ in range(2):
@@ -94,9 +94,11 @@ async def _row(pool, corr=M1):
 @pytest.mark.asyncio
 async def test_a_run_that_began_and_died_ends_in_a_notice_with_her_words_and_the_reason(pool):
     await _claimed(pool)
+    await _run(pool, None)
     assert await path.begin_durable_turn(pool, chat_correlation_id=M1, session_id="s1") is None
     async with pool.acquire() as conn:
         await conn.execute("UPDATE chat_turn_path SET first_turn_at = now() - $1::interval", OLD)
+        await conn.execute("DELETE FROM durable_admission_runs")
     await _run(pool, "failed", error="deadline_exceeded")
     notify = _Notify()
     loop = UnansweredChatLoop(pool, notify)

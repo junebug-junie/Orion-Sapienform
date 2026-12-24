@@ -18,7 +18,7 @@ from orion.hub import turn_orchestrator
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_TAG, chat_turn_run_id
 from orion.schemas.durable_run import CuriosityTurnRequestV1
 from orion.schemas.harness_finalize import HarnessRunRequestV1, PromiseV1
-from test_durable_chat_turn_patch1 import SENT_AT, _FakeBus, _FakeRedis, _hold, _make_curiosity, _make_run
+from test_durable_chat_turn_patch1 import SENT_AT, _FakeBus, _FakeRedis, _make_curiosity, _make_run
 
 SAVED = "I will check the camera logs tonight."
 
@@ -58,7 +58,7 @@ def _request(chat_corr: str, **kw: Any) -> CuriosityTurnRequestV1:
         run_id=chat_turn_run_id(chat_corr), correlation_id="attempt-2", prompt="Is the camera up?", timeout_sec=300.0,
         session_id="sess-1", source_tag=CHAT_ORION_TURN_TAG, persist_as="chat", chat_correlation_id=chat_corr,
         chat_sent_at=SENT_AT, chat_utterance_origin="juniper", chat_surface_context={"surface": "hub_desktop"},
-        attempt=2, gpu_lease=_hold(chat_corr)), **kw})
+        attempt=2), **kw})
 
 
 @pytest.fixture
@@ -88,7 +88,6 @@ def world(monkeypatch):
     monkeypatch.setattr("orion.grammar.publish.publish_grammar_event", _act)
     monkeypatch.setattr("orion.hub.promise_ledger.publish_promise_acts", _promises)
     monkeypatch.setattr("orion.hub.promise_ledger.promise_view_for_turn", AsyncMock(return_value=PromiseView()))
-    monkeypatch.setattr(ci_mod, "validate_hold_ref", AsyncMock())
     monkeypatch.setattr(ci_mod, "SAVED_REPLY_POLL_SEC", 0.0)
     monkeypatch.setattr(ci_mod, "SAVED_REPLY_WAIT_SEC", 0.05)
 

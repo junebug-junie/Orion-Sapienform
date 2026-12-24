@@ -112,6 +112,15 @@ class UnknownRoute(ValueError):
     with that reason instead of waiting forever (the gateway refuses such a route the same way)."""
 
 
+# The ``lease`` of a granted run that holds no GPU (admission.lease_scope "call", chat.orion_turn): each of its model
+# calls asks the pool itself. It is truthy, so a restarted driver still sees that a turn was running, and never a hold ref.
+NO_HOLD = {"lease_scope": "call"}
+
+
+def takes_no_hold(state: dict[str, Any]) -> bool:
+    return (state.get("admission") or {}).get("lease_scope") == "call"
+
+
 def is_hold_ref(value: Any) -> bool:
     return (isinstance(value, dict) and bool(value.get("lease_id"))
             and isinstance(value.get("generation"), int)

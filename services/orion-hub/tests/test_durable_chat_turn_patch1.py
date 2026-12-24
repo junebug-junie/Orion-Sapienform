@@ -100,8 +100,8 @@ def _make_run(text: str = "Here is my reply.") -> HarnessRunV1:
     )
 
 
-def _path_row(path: str) -> dict[str, Any]:
-    return {"path": path, "session_id": "sess-1", "fresh": True, "answered_by_another": False}
+def _path_row(path: str, *, running: bool = True) -> dict[str, Any]:
+    return {"path": path, "session_id": "sess-1", "fresh": True, "answered_by_another": False, "running": running}
 
 
 class _PathPool:
@@ -200,33 +200,14 @@ async def test_persist_as_absent_keeps_no_write_on_unified_turn(monkeypatch):
     assert "persist_correlation_id" not in captured
 
 
-def _hold(chat_corr: str, *, holder: str | None = None) -> GpuLeaseRefV1:
-    return GpuLeaseRefV1(lease_id="hold-1", generation=1, role="chat",
-                         holder=holder or durable_run_holder(chat_turn_run_id(chat_corr)))
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("hold", ["none", "another_run", "ended"])
-async def test_a_chat_turn_without_its_own_live_gpu_hold_never_runs(monkeypatch, hold):
-    """The request's own fields can be forged; the GPU pool's answer is not the sender's to give."""
-    ci, chat_corr = _make_curiosity(chat_durable_enabled=True), str(uuid4())
-    gen = AsyncMock(return_value=("should not run", {}))
-    monkeypatch.setattr(ci, "_generate", gen)
-    monkeypatch.setattr("orion.gpu_pool.client.lease_status",
-                        AsyncMock(return_value=SimpleNamespace(status="released", reason=None, grant=None)))
-    ref = {"none": None, "ended": _hold(chat_corr),
-           "another_run": _hold(chat_corr, holder="durable-runs:session-roundup-1")}[hold]
-    req = CuriosityTurnRequestV1(
-        run_id=chat_turn_run_id(chat_corr), correlation_id="attempt-1", prompt="Hello", timeout_sec=300.0,
-        session_id="sess-1", source_tag=CHAT_ORION_TURN_TAG, persist_as="chat", chat_correlation_id=chat_corr, chat_sent_at=SENT_AT,
-        gpu_lease=ref)
-    if hold == "none":
-        res = await ci._turn_result_for(req, hold_lock=False)
-        assert (res.ok, res.error) == (False, "chat_durable_no_gpu_hold")
-    else:
-        with pytest.raises(ValueError, match="gpu lease rejected"):
-            await ci._turn_result_for(req, hold_lock=False)
-    gen.assert_not_awaited()
+def test_a_chat_turn_carries_no_gpu_hold():
+    """A run-long hold can not use the gaps between a round-up's calls, so her message would wait for the round-up."""
+    chat_corr = str(uuid4())
+    with pytest.raises(ValueError, match="carries no gpu_lease"):
+        CuriosityTurnRequestV1(
+            run_id=chat_turn_run_id(chat_corr), correlation_id="attempt-1", prompt="Hello", timeout_sec=300.0,
+            session_id="sess-1", source_tag=CHAT_ORION_TURN_TAG, persist_as="chat", chat_correlation_id=chat_corr,
+            chat_sent_at=SENT_AT, gpu_lease=GpuLeaseRefV1(lease_id="h", generation=1, role="chat", holder="durable-runs:x"))
 
 
 @pytest.mark.asyncio
@@ -284,6 +265,7 @@ async def test_a_retrys_stance_judges_junipers_message_and_sees_it_once(monkeypa
     (_PathPool(error=ConnectionError("db down")), "chat_message_path_unreadable"),
     (_PathPool(begun=None), "chat_message_unknown"),
     (_PathPool(begun=None, row=_path_row("live")), "chat_message_given_to_live"),
+    (_PathPool(begun=None, row=_path_row("durable", running=False)), "chat_run_not_running"),    # a forged request
 ])
 async def test_a_durable_turn_that_does_not_hold_its_message_never_runs(monkeypatch, pool, reason):
     """Issue #5683. Not even when Hub still has a good result for it in memory."""
@@ -291,11 +273,9 @@ async def test_a_durable_turn_that_does_not_hold_its_message_never_runs(monkeypa
     gen = AsyncMock(return_value=("a reply", {}))
     monkeypatch.setattr(ci, "_generate", gen)
     monkeypatch.setattr(ci, "_build_chat_continuity_messages", AsyncMock(return_value=[]))
-    monkeypatch.setattr("scripts.curiosity_investigation.validate_hold_ref", AsyncMock())
     req = CuriosityTurnRequestV1(
         run_id=chat_turn_run_id(chat_corr), correlation_id="attempt-1", prompt="Hello", timeout_sec=300.0,
-        session_id="sess-1", source_tag=CHAT_ORION_TURN_TAG, persist_as="chat", chat_correlation_id=chat_corr, chat_sent_at=SENT_AT,
-        gpu_lease=_hold(chat_corr))
+        session_id="sess-1", source_tag=CHAT_ORION_TURN_TAG, persist_as="chat", chat_correlation_id=chat_corr, chat_sent_at=SENT_AT)
     assert (await ci._turn_result_for(req, hold_lock=False)).ok is True
     ci._pool_provider = lambda: pool
     res = await ci._turn_result_for(req, hold_lock=False)
@@ -304,25 +284,10 @@ async def test_a_durable_turn_that_does_not_hold_its_message_never_runs(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_a_forged_turn_never_marks_a_message_as_begun(monkeypatch):
-    """Marked as begun, live chat could no longer answer it."""
-    pool = _PathPool()
-    ci, chat_corr = _make_curiosity(chat_durable_enabled=True, pool=pool), str(uuid4())
-    monkeypatch.setattr("orion.gpu_pool.client.lease_status",
-                        AsyncMock(return_value=SimpleNamespace(status="released", reason=None, grant=None)))
-    req = CuriosityTurnRequestV1(
-        run_id=chat_turn_run_id(chat_corr), correlation_id="attempt-1", prompt="Hello", timeout_sec=300.0,
-        session_id="sess-1", source_tag=CHAT_ORION_TURN_TAG, persist_as="chat", chat_correlation_id=chat_corr, chat_sent_at=SENT_AT,
-        gpu_lease=_hold(chat_corr))
-    with pytest.raises(ValueError, match="gpu lease rejected"):
-        await ci._turn_result_for(req, hold_lock=False)
-    assert pool.asked == []
-
-
-@pytest.mark.asyncio
 async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(monkeypatch):
     pool = _PathPool()
     ci = _make_curiosity(chat_durable_enabled=True, pool=pool)
+    ci.held_turn_finalize_reserve_sec = 60.0
     captured: dict[str, Any] = {}
 
     async def _fake_execute(**kwargs):
@@ -365,9 +330,7 @@ async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(mon
         chat_retry_remains=True,
         chat_sent_at=SENT_AT,
         attempt=2,
-        gpu_lease=_hold("00000000-0000-4000-8000-000000000002"),
     )
-    monkeypatch.setattr("scripts.curiosity_investigation.validate_hold_ref", AsyncMock())
     res = await ci._turn_result_for(req, hold_lock=False)
     assert res.ok is True
     assert res.text == "Real chat reply."
@@ -376,7 +339,10 @@ async def test_persist_as_chat_wires_chat_metadata_continuity_and_persist_id(mon
     assert captured["payload"]["user_id"] == "juniper"
     assert captured["payload"]["surface_context"] == {"surface": "hub_chat"}
     assert captured["payload"]["attachments"][0]["sha256"] == "c" * 64
-    assert captured["payload"]["gpu_lease"]["holder"] == "durable-runs:chat-00000000-0000-4000-8000-000000000002"
+    # No hold: each call takes its own lease, as in live chat. The attempt's time limit still reaches the motor.
+    assert "gpu_lease" not in captured["payload"]
+    assert 200.0 < captured["payload"]["inference_timeout_sec"] <= 240.0
+    assert captured["payload"]["harness_finalize_reserve_sec"] == 60.0
     assert captured["payload"]["resume_key"] == f"{chat_turn_run_id('00000000-0000-4000-8000-000000000002')}:chat"
     assert captured["correlation_id"] == "attempt-2-corr"
     # Bound as live chat is, so the reading and introspect tools work.

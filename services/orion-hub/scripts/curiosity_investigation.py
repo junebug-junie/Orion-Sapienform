@@ -7352,8 +7352,9 @@ class CuriosityInvestigation:
         if gpu_lease is not None:
             # Stage 4: every LLM call of the turn attaches to the run's GPU pool hold.
             payload["gpu_lease"] = gpu_lease.model_dump(mode="json")
+        if gpu_lease is not None or chat_persist:
             # The motor gets the turn's limit minus the finalize reserve, and the harness is
-            # told when Hub stops waiting: durable-runs releases the hold at this same limit,
+            # told when Hub stops waiting: durable-runs ends the attempt at this same limit,
             # so finalize must run -- and the reply land -- before it (run a153451fe423).
             payload["inference_timeout_sec"] = held_turn_fcc_budget_sec(
                 turn_timeout, self.held_turn_finalize_reserve_sec
@@ -8319,16 +8320,6 @@ class CuriosityInvestigation:
                 ok=False,
                 error="chat_durable_disabled",
             )
-        if chat_persist and request.gpu_lease is None:
-            # The pool vouches for the run: its hold must be live and held by this chat run (checked just below).
-            # A request with no hold never came from an admitted chat.orion_turn run, so nothing is saved for it.
-            logger.warning("durable_chat_turn_refused_no_hold run=%s corr=%s", request.run_id, request.correlation_id)
-            return CuriosityTurnResultV1(
-                run_id=request.run_id,
-                correlation_id=request.correlation_id,
-                ok=False,
-                error="chat_durable_no_gpu_hold",
-            )
         key = f"{request.run_id}:{request.correlation_id}"
         if request.gpu_lease is not None:
             # Stage 4: the pool is the fence. Refuse a hold that is gone, re-granted (stale
@@ -8343,7 +8334,7 @@ class CuriosityInvestigation:
                 raise ValueError(f"curiosity gpu lease rejected: {exc.reason}") from exc
             key = f"{key}:hold:{ref.lease_id}:{ref.generation}"
         if chat_persist:
-            # After the hold, so a forged request can not mark a message as begun and block its live fallback.
+            # Also asks for the live run behind the request: a forged one can not mark a message as begun and block its live fallback.
             refused = await self._begin_durable_chat(request)
             if refused is not None:
                 logger.warning("durable_chat_turn_refused run=%s corr=%s chat_corr=%s reason=%s",
@@ -8415,8 +8406,11 @@ class CuriosityInvestigation:
                     generate_kwargs["fcc_model_label"] = f"{FCC_LLAMACPP_MODEL_PREFIX}{GPU_LEASE_ROUTE}"
                     generate_kwargs["timeout_sec"] = max(1.0, request.timeout_sec - (time.monotonic() - received))
                     generate_kwargs["gpu_lease"] = request.gpu_lease
-                elif chat_persist and request.fcc_model_label:
-                    generate_kwargs["fcc_model_label"] = request.fcc_model_label
+                elif chat_persist:
+                    # No hold: every call takes its own lease on the route she chose, as in live chat.
+                    generate_kwargs["timeout_sec"] = max(1.0, request.timeout_sec - (time.monotonic() - received))
+                    if request.fcc_model_label:
+                        generate_kwargs["fcc_model_label"] = request.fcc_model_label
                 if request.urgent is not None:
                     generate_kwargs["urgent"] = True
                 if request.retrieval_query:

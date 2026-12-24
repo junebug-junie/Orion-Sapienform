@@ -145,12 +145,9 @@ Built on 2026-12-23. Differences from the plan above:
 
 ### Checked on 2026-12-23 by reading
 
-- A held chat turn names the route `agent`, but the gateway runs every call on the hold's own card. An Orion turn asks for the chat lane, so it gets the
-  chat model. The governor runs held turns outside its queue lock.
-- The warm Claude process is keyed on that route name and the window. The first durable turn after a governor start misses it (about 4 s, as the first
-  turn after a start does today) and the process is then rebuilt for held turns. A live turn in between (the car) misses once each way.
+- With stage F a chat turn is not held: it names the route she chose, as live chat does, so the model and the warm Claude process are the ones live chat uses.
 
-## Stage F: a chat run holds no GPU (decided 2026-12-23 from the code review, not built yet)
+## Stage F: a chat run holds no GPU (decided 2026-12-23 from the code review, built 2026-12-24)
 
 **Why.** A run-long hold can not use the gaps between another run's calls (`free_for` in `orion/gpu_pool/scheduler.py`); a live chat call can. So a
 durable message would wait for a round-up or a background run to end or be recalled (600 s of grace). The review counted about 21 of her 59 turns
@@ -170,4 +167,8 @@ as live chat does. The run keeps its deadline, attempts, restart recovery and dr
 3. Deploy order: the model forbids unknown values, so orion-cortex-orch and orion-durable-runs before orion-hub submits. Hub must also accept `chat_max_attempts`
    before durable-runs sends it. Until both are new, a refused submit falls back to live chat.
 
-**Test.** With the real scheduler: a round-up holds the chat card, a chat message comes in, and its first model call is granted in the round-up's gap.
+Built differently from the list above: `run.lane_assigned` is not written (no lane is assigned), a chat request that carries a hold is refused by its
+schema, a chat run is admitted only with `lease_scope="call"`, and Hub's sweep no longer looks for a lent GPU (a chat run can not lend one).
+durable-runs' turn RPC must treat a chat turn as admitted (`Runner._run_turn`): it used to read that from the hold.
+
+**Test** (`test_chat_run_holds_no_gpu_postgres.py`). With the real scheduler: a round-up holds the chat card, a chat message comes in, and its first model call is granted in the round-up's gap.

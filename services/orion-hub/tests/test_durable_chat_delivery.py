@@ -26,7 +26,7 @@ from orion.hub.chat_turn_idempotency import FACT_SHOWN_PICTURES, keep_chat_turn_
 from orion.hub.durable_chat_reply import SavedReply
 from orion.schemas.chat_turn_run import CHAT_ORION_TURN_TAG, chat_turn_run_id
 from orion.schemas.durable_run import CuriosityTurnRequestV1
-from test_durable_chat_turn_patch1 import _FakeBus, _FakeRedis, _hold, _make_curiosity, _make_run
+from test_durable_chat_turn_patch1 import _FakeBus, _FakeRedis, _make_curiosity, _make_run
 from orion.schemas.chat_turn_run import ChatOrionTurnBriefV1
 from test_turn_lanes import _msg, _Page, _quiet, _until, hub  # noqa: F401 -- hub is the fixture
 
@@ -137,7 +137,7 @@ class _World:
             timeout_sec=300.0, session_id=brief.session_id, source_tag=CHAT_ORION_TURN_TAG, require_lookup=False,
             persist_as="chat", chat_correlation_id=brief.chat_correlation_id, chat_sent_at=brief.sent_at,
             chat_utterance_origin="juniper", chat_client_meta=brief.client_meta, chat_retry_remains=remains,
-            chat_max_attempts=3, attempt=n, gpu_lease=_hold(brief.chat_correlation_id)), **request}), hold_lock=False)
+            chat_max_attempts=3, attempt=n), **request}), hold_lock=False)
         self.results.append(result)
         return result
 
@@ -176,7 +176,6 @@ def durable(hub, monkeypatch):  # noqa: F811
             monkeypatch.setattr(orch, "settle_saved_reply", AsyncMock(side_effect=lambda **kw: world.settled.append(kw)))
             monkeypatch.setattr(delivery, "submit_durable_chat_turn", world.submit)
             monkeypatch.setattr(delivery, "RUN_POLL_SEC", 0.01)
-            monkeypatch.setattr(ci_mod, "validate_hold_ref", AsyncMock())
             monkeypatch.setattr(ci_mod, "begin_durable_turn", world.begin)
             monkeypatch.setattr(ci_mod, "shown_reply", world.shown_reply)
             for name in ("mark_shown", "unmark_shown", "mark_told", "shown_reply", "messages_to_resume"):

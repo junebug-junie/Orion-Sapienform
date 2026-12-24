@@ -39,6 +39,8 @@ REFUSED_UNKNOWN = "chat_message_unknown"
 REFUSED_LIVE = "chat_message_given_to_live"
 REFUSED_SESSION = "chat_message_other_session"
 REFUSED_EXPIRED = "chat_message_claim_expired"
+# No live chat.orion_turn run stands behind the request: a chat run holds no GPU, so its row is the proof.
+REFUSED_NO_RUN = "chat_run_not_running"
 # She pressed Stop, or Orion chose not to answer (``close_message``): no attempt runs after that.
 REFUSED_CLOSED = "chat_message_closed"
 CLOSED_STOPPED = "stopped"
@@ -54,19 +56,22 @@ WHERE NOT EXISTS (
 )
 ON CONFLICT (chat_correlation_id) DO NOTHING
 """
-_READ_SQL = """
+_RUNNING = "r.terminal IS NULL AND r.control IS DISTINCT FROM 'cancelled'"
+_READ_SQL = f"""
 SELECT path, session_id, closed_at IS NOT NULL AS closed,
        claimed_at > now() - make_interval(secs => $2::double precision) AS fresh,
        EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = $1::text AND coalesce(h.response, '') <> ''
-               AND h.reply_run_id IS DISTINCT FROM $3::text) AS answered_by_another
+               AND h.reply_run_id IS DISTINCT FROM $3::text) AS answered_by_another,
+       EXISTS (SELECT 1 FROM durable_admission_runs r WHERE r.run_id = $3::text AND {_RUNNING}) AS running
 FROM chat_turn_path WHERE chat_correlation_id = $1::text
 """
-_BEGIN_SQL = """
+_BEGIN_SQL = f"""
 UPDATE chat_turn_path SET first_turn_at = coalesce(first_turn_at, now())
 WHERE chat_correlation_id = $1::text AND path = 'durable' AND session_id = $2::text AND closed_at IS NULL
   AND claimed_at > now() - make_interval(secs => $3::double precision)
   AND NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = $1::text AND coalesce(h.response, '') <> ''
                   AND h.reply_run_id IS DISTINCT FROM $4::text)
+  AND EXISTS (SELECT 1 FROM durable_admission_runs r WHERE r.run_id = $4::text AND {_RUNNING})
 RETURNING 1
 """
 _TAKE_OVER_SQL = """
@@ -113,8 +118,7 @@ _STILL_WAITS = "p.closed_at IS NULL AND p.shown_turn_id IS NULL"
 _NO_REPLY = """NOT EXISTS (SELECT 1 FROM chat_history_log h WHERE h.id = p.chat_correlation_id AND coalesce(h.response, '') <> '')
   AND NOT EXISTS (SELECT 1 FROM aitown_chat_history_log a
                   WHERE a.id = p.chat_correlation_id AND coalesce(a.response, '') <> '')"""
-# A run that has not ended is alive until an hour past its own deadline: it may still answer. Time its GPU was lent away
-# does not count, the rule the run itself follows (admission_runtime.guard): its latest yield event says so.
+# A run that has not ended is alive until an hour past its own deadline: it may still answer.
 # When a turn begins at the same moment, the row lock puts one first: the turn finds the message given to live, or this
 # finds first_turn_at just set and leaves it.
 _NOT_JUST_BEGUN = "(p.first_turn_at IS NULL OR p.first_turn_at < now() - make_interval(secs => $1::double precision))"
@@ -136,15 +140,9 @@ FROM (
     FROM chat_turn_path c
     LEFT JOIN durable_admission_runs r ON r.run_id = {_RUN_ID}c.chat_correlation_id
     LEFT JOIN durable_resource_events e ON e.entry_id = r.run_id || ':terminal:' || r.terminal
-    LEFT JOIN LATERAL (
-        SELECT y.event, y.payload -> 'detail' ->> 'deadline_at' AS deadline_at FROM durable_resource_events y
-        WHERE y.run_id = r.run_id AND r.terminal IS NULL AND y.event IN ('run.yielded', 'run.yield_resumed')
-        ORDER BY y.generated_at DESC LIMIT 1
-    ) lent ON true
     WHERE c.path = 'durable'
       AND CASE WHEN r.run_id IS NULL THEN c.claimed_at < now() - make_interval(secs => $1::double precision)
-               WHEN r.terminal IS NULL THEN lent.event IS DISTINCT FROM 'run.yielded'
-                   AND coalesce(lent.deadline_at, r.request -> 'admission' ->> 'deadline_at')::timestamptz
+               WHEN r.terminal IS NULL THEN (r.request -> 'admission' ->> 'deadline_at')::timestamptz
                        < now() - make_interval(secs => {OVERDUE_SEC})
                ELSE r.updated_at < now() - make_interval(secs => $1::double precision) END
 ) found
@@ -190,7 +188,7 @@ async def begin_durable_turn(pool: Any, *, chat_correlation_id: str, session_id:
         row = await conn.fetchrow(_READ_SQL, chat_correlation_id, max_age, run_id)
     if row is None:
         return REFUSED_UNKNOWN
-    return _why_refused(row, session_id) or REFUSED_EXPIRED
+    return _why_refused(row, session_id) or (REFUSED_EXPIRED if row["running"] else REFUSED_NO_RUN)
 
 
 async def take_over_for_live(pool: Any, *, chat_correlation_id: str) -> bool:

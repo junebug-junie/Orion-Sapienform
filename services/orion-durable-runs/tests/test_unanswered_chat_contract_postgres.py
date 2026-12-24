@@ -80,22 +80,9 @@ def test_a_run_the_store_ended_is_found_with_its_error_and_the_message():
     asyncio.run(with_database(scenario))
 
 
-def test_a_run_whose_gpu_was_lent_away_is_not_overdue_until_its_extended_deadline():
-    """The run's own rule (admission_runtime.guard): no deadline while the GPU is lent, then a later one."""
+def test_a_run_long_past_its_deadline_is_overdue():
     async def scenario(pool, saver, store):
-        now = datetime.now(timezone.utc)
-        message_id, request = await _claimed_run(pool, store, deadline=-timedelta(hours=2))
-
-        async def marked():
-            return [row["unanswered_reason"] for row in await path.mark_unanswered(_AsPool(pool), grace_sec=0)]
-
-        await store.record_event(request.run_id, "run.yielded", {"yielded_at": now.isoformat()})
-        assert await marked() == []
-        await asyncio.sleep(0.02)
-        await store.record_event(request.run_id, "run.yield_resumed", {"deadline_at": (now - timedelta(minutes=30)).isoformat()})
-        assert await marked() == []
-        await asyncio.sleep(0.02)
-        await store.record_event(request.run_id, "run.yield_resumed", {"deadline_at": (now - timedelta(minutes=70)).isoformat()})
-        assert await marked() == ["run_overdue"]
+        await _claimed_run(pool, store, deadline=-timedelta(hours=2))
+        assert [r["unanswered_reason"] for r in await path.mark_unanswered(_AsPool(pool), grace_sec=0)] == ["run_overdue"]
 
     asyncio.run(with_database(scenario))

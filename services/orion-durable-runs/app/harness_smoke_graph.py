@@ -425,8 +425,7 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
             # The pool took the hold back mid-turn: replay, no attempt spent (as on the exception path).
             replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"})
             if replay is not None:
-                # Chat: Hub saved nothing for this reply (it was told a retry remains), so the replay carries it.
-                return {**replay, "harness_turn_meta": turn_meta, **({"cut_short_text": carried} if chat_persist else {})}
+                return {**replay, "harness_turn_meta": turn_meta}
             return await failed_attempt(admission, state, HarnessStepFailed(f"{CUT_SHORT_ERROR}:{step_key}:{cut}"),
                                         waiting={"status": "retrying", "retry_node": None},
                                         extra={"harness_turn_meta": turn_meta, "cut_short_text": carried},

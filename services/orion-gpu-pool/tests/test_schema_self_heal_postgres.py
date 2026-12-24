@@ -18,11 +18,11 @@ import pytest
 URI = os.environ.get("GPU_POOL_TEST_POSTGRES_URI")
 pytestmark = pytest.mark.skipif(not URI, reason="GPU_POOL_TEST_POSTGRES_URI not set")
 SQL_DB = Path(__file__).resolve().parents[3] / "services/orion-sql-db"
-V1, V2, V3, V4 = (SQL_DB / f"manual_migration_gpu_pool_{n}.sql"
-                  for n in ("v1", "v2_holds", "v3_actuation_pause", "v4_value_order"))
-LEASE_BOOT_COLUMNS = {"hold_lease_id", "want_id", "want_net", "want_family"}
+V1, V2, V3, V4, V5 = (SQL_DB / f"manual_migration_gpu_pool_{n}.sql"
+                  for n in ("v1", "v2_holds", "v3_actuation_pause", "v4_value_order", "v5_debug_lane"))
+LEASE_BOOT_COLUMNS = {"hold_lease_id", "want_id", "want_net", "want_family", "debug_session"}
 CARD_BOOT_COLUMNS = {"swap_role", "swap_generation", "swap_action", "residency_until", "loaded_at", "seen_ctx",
-                     "actuation_paused_at", "actuation_paused_by"}
+                     "actuation_paused_at", "actuation_paused_by", "debug_session"}
 
 
 async def _apply(conn, path: Path) -> None:
@@ -91,9 +91,9 @@ def test_boot_on_a_db_missing_v2_and_v3_self_heals_to_the_operator_migration_sha
         store = PostgresStore(pool, conninfo=URI)
         try:
             await store.leader()                           # single writer first, as main.py does
-            assert len(await store.check_schema()) == 12   # 4 lease columns + 8 card columns
+            assert len(await store.check_schema()) == 14   # 5 lease columns + 9 card columns
             status = await store.heal_schema()
-            assert status["state"] == "ok" and status["missing"] == [] and len(status["applied"]) == 12
+            assert status["state"] == "ok" and status["missing"] == [] and len(status["applied"]) == 14
             assert not store.schema_degraded
             again = await store.heal_schema()              # idempotent: nothing left to apply
             assert again["state"] == "ok" and again["applied"] == status["applied"]
@@ -111,12 +111,14 @@ def test_boot_on_a_db_missing_v2_and_v3_self_heals_to_the_operator_migration_sha
             await _apply(conn, V2)
             await _apply(conn, V3)
             await _apply(conn, V4)
+            await _apply(conn, V5)
         assert (await _columns("gpu_pool_leases"), await _columns("gpu_pool_cards")) == healed
         await _v1_only()
         async with await _connect() as conn:
             await _apply(conn, V2)
             await _apply(conn, V3)
             await _apply(conn, V4)
+            await _apply(conn, V5)
         assert (await _columns("gpu_pool_leases"), await _columns("gpu_pool_cards")) == healed
     asyncio.run(go())
 

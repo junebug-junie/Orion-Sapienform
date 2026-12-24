@@ -16,7 +16,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Any, Collection
+from typing import Any, Collection, Mapping
 
 import yaml
 
@@ -60,7 +60,9 @@ def resolve_roles(
     now: datetime,
     announce_stale_sec: float = 120.0,
     resting_hosts: Collection[str] = (),
+    backends: Mapping[str, str] | None = None,
 ) -> tuple[list[DiscoveredRoleV1], dict[str, RoleLive], list[str]]:
+    """``backends``: role -> the engine it runs now, where a debug session put another one there (debug_lane.py)."""
     from orion.gpu_pool.scheduler import _Ctx  # evicted/loaded logic lives with the scheduler
 
     view = _Ctx(cfg, {}, cards, now, {}, {}, set(), set(), set())
@@ -103,12 +105,13 @@ def resolve_roles(
             live[role] = RoleLive(role, False)
             continue
 
-        if spec.backend == "vllm":
+        backend = (backends or {}).get(role) or spec.backend
+        if backend == "vllm":
             row, role_live = _resolve_vllm(cfg, role, base, profiles, ann, probe)
             discovered.append(row)
             live[role] = role_live
             continue
-        if probe.backend != spec.backend:
+        if probe.backend != backend:
             discovered.append(DiscoveredRoleV1(**base, status="mismatch", detail="probe backend mismatch"))
             live[role] = RoleLive(role, False)
             continue

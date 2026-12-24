@@ -29,8 +29,8 @@ Nothing that runs live. It adds the design, a script that tests its main idea on
 ## What this does not do
 
 - It builds nothing and approves no live step. Each patch needs its own yes.
-- It does not ask to build the live loop. The test on past data said no, on 147 past moments and in two runs.
-- It cannot say which half is weak: the picture, or the small model that guesses from it. That model guessed badly without the picture too.
+- It does not ask to build the live loop. The test on past data said no, on 147 past moments and in two main runs. Of two side checks with another answer order, one said no and one was unclear; neither found a gain.
+- It cannot say which half is weak: the picture, or the small model that guesses from it. In the main runs that model guessed badly without the picture too. Part of that came from asking for the reason before the answer.
 - It cannot say why most guesses were wrong. Only two causes have been measured so far.
 
 ## Summary

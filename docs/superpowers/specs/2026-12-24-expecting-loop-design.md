@@ -273,14 +273,17 @@ Run on 2026-12-24 over 147 past moments, 2026-11-22 to 2026-12-24, with `scripts
 | First: the picture mostly had none of Prime's concerns | 429 | +0.037 (p 0.18) | -0.017 (at most +0.014) | no |
 | Second: the concerns Orion's turns were shown at the time | 484 | -0.004 (p 0.57) | -0.047 (at most -0.012) | no |
 | Side check on the first run: the word before its reason | 199 | -0.031 (p 0.93) | -0.019 (at most +0.009) | no |
+| Side check on the second run: the word before its reason | 273 | -0.008 (p 0.63) | -0.007 (at most +0.029) | unclear |
 
 The gain is the weight per counted result; above zero is better. "At most" is the 95% one-sided bound. A useful gain was set beforehand at 0.02.
 
 **Why there were two runs.** In the first, the picture did not change once from 2026-12-01 to 2026-12-23. At 140 of 147 moments it had no concern of Prime's to work from. That made its "no" doubtful. The second run took the concerns from the prompts of Orion's own turns, and its picture changed at 98 of 147 moments. The reason for it and the rules were committed before its score was opened. The frozen picture was not hiding a "yes".
 
+**The last side check is "unclear", not "no".** It found no gain either, but it cannot rule out a useful one. The main runs decide, as set beforehand, so the answer stays "no".
+
 **What else it shows:**
 
-- **The model guesses badly without the picture too:** -0.054 and -0.043 against the usual rate, both clearly below zero. So the result cannot tell a picture that knows nothing from a 9B that cannot use it.
+- **In the main runs the model guesses badly without the picture too:** -0.054 and -0.043 against the usual rate, both clearly below zero. When it gives its word before its reason, that loss is gone: +0.012 and +0.001, no better and no worse than the usual rate. So part of the loss comes from how it is asked. With the picture it still shows no gain either way. The result cannot tell a picture that knows nothing from a 9B that cannot use it.
 - **Leaving out the self-check item changes nothing** (Orion's point, see below): the two main runs stay at -0.018 and -0.037 against the usual rate.
 - **Leaving out topics changes nothing:** -0.010 and -0.028. In the first run the picture did beat no picture there (+0.096, p 0.01). That did not repeat in the second (+0.028, p 0.22).
 - **The replayed picture outgrew its limit.** The prompt asks for at most 8 claims, and code does not enforce it. The second run ended at 31. The live picture held 10 or 11 in its last three versions.

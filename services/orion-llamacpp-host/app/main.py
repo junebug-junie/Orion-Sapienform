@@ -802,10 +802,11 @@ async def _main_async():
         raise SystemExit(
             f"profile {profile.name} is backend={profile.backend}, LLM_REQUIRE_BACKEND={settings.llm_require_backend}"
         )
-    if profile.backend == "strata":
-        # The Strata engine runs in its own container (docker-compose.atlas-workers.yml, atlas-chat).
-        # This process only heartbeats and announces it; the pool confirms it on the engine's /props.
-        logger.info("Profile backend=strata: announce-only, no llama-server launched")
+    if profile.backend in ("strata", "lapilli"):
+        # The engine runs in its own container (Strata: docker-compose.atlas-workers.yml, atlas-chat;
+        # Lapilli: services/orion-lapilli-host). This process only heartbeats and announces it; the
+        # pool confirms it on the engine's /props.
+        logger.info("Profile backend=%s: announce-only, no llama-server launched", profile.backend)
         await heartbeat_loop(settings)
         return
 

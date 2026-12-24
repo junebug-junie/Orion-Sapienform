@@ -62,8 +62,8 @@ services/orion-vllm-host/scripts/hecate-deep.sh up -d --no-build
 docker top orion-hecate-vllm-host -o args | grep -o -- '--speculative-config.*'
 ```
 
-The commissioning overlay's `.orion/hecate-dflash-profiles.yaml` on Hecate is no
-longer read by anything; delete it after the switch.
+Keep `.orion/hecate-dflash-profiles.yaml` on Hecate. The live container still reads it (2026-12-24), and it is
+part of the way back in "Lapilli challenger". Delete it only after an image with the drafter built in has served.
 
 The first cold 132K ledger request took 98.08s total, 86.00s to first token,
 1574 uncached prompt tokens/s from provider prefill timing, and 42.79 generated
@@ -342,6 +342,127 @@ To return to the dense baseline: reserve/drain, stop the Strata stack, start
 Compose files without either Strata override. The generated local candidate and
 Strata state volume may remain for reproducibility; neither is a default input.
 Verify the original deep profile is confirmed before releasing the hold.
+
+### Lapilli challenger (Tinfield-1)
+
+**UNVERIFIED: no test window has run yet.** Files and build steps: `services/orion-lapilli-host/README.md`. The
+test runs and decision rules are in
+`docs/superpowers/specs/2026-12-23-lapilli-tinfield-hecate-2x-3x-v100-design.md`.
+
+**What the window costs.** About 3 hours, an estimate: nobody has loaded this pack on hecate yet. vLLM's own load took 7
+minutes and its context grid 37 minutes in November; Lapilli's published prompt reading is slower. Stop and go back at
+3 hours, finished or not. The 30 paired tasks are a separate, longer window with its own yes. Meanwhile:
+
+- **Deep Thinker chat is down.** That is Hub's "Agent + Deep" button, or the deep thinker picked under Compute. The
+  message gets no seat. Its first step waits up to 300 s, then the turn ends as `turn_deferred` and Hub shows a yellow
+  "Turn deferred" line. Nothing answers it later or sends it to another model: send it again after the window. Hub's
+  "lane is down" question may not appear, because the pool shows the lane as up while Tinfield is loaded.
+- **A Deep Thinker turn already running** when the engines swap loses its model. Its next step (a tool step, or the
+  final check of the reply) waits 60 s and gets a 503. So drain first and swap only when none is running.
+- **A project step marked as needing hecate** does not run. Its hecate session waits 20 minutes for the model, ends as
+  `wake_failed` and tells Juniper. It does not use up the weekly allowance, but that concern is not tried again, and no
+  new session starts for 6 hours. Before the window, check that no session is open (`orion_project_session`; it had no
+  rows on 2026-12-24).
+- **Work that only borrows hecate** (Orion's readings, pull request reviews, background thinking) goes back to circe's
+  lanes and waits longer there. From 2026-12-18 to 2026-12-24 this was all but 4 of 2,468 leases on the lane. Those 4
+  were one Deep Thinker turn. The busiest 3 hours held about 300 leases. Put that number in the notice to Orion.
+- **Not touched:** ordinary chat, and Prime's thoughts, which use their own route.
+
+If durable chat turns are switched on before the window (`submit_durable_chat_turn` has no caller on main today), a Deep
+Thinker message may wait for its own deadline instead of ending after 300 s. Check that first and correct this list.
+
+**1. Keep a way back.** The live container is the only one proven to run the drafter: it reads it from a file mounted by
+hand, `.orion/hecate-dflash-profiles.yaml` on hecate. `hecate-deep.sh stop` keeps that container. Do not run vLLM's
+`up`, `down` or `rm` during the window, because each of them removes it. Also give the image with the drafter built in the
+name the compose file uses, so a later `up` cannot bring back the slow version:
+
+```bash
+docker tag orion-vllm-host:deep-1cat-1.5.3 orion-vllm-host:deep-1cat-1.5.3-nodraft
+docker tag orion-vllm-host:deep-1cat-1.5.3-dflash orion-vllm-host:deep-1cat-1.5.3
+```
+
+The `-dflash` image was built on 2026-12-23 from main `4957ff0dee`: same Python packages as the live container, and it
+builds the same vLLM command line. It has not served a request. This prints `dflash` once the swap is done:
+
+```bash
+docker run --rm --entrypoint python3 orion-vllm-host:deep-1cat-1.5.3 -c "import yaml; print(yaml.safe_load(open('/app/config/llm_profiles.yaml'))['profiles']['deep.thinker.v1']['vllm'].get('speculative_config', {}).get('method'))"
+```
+
+**2. Un-lend both cards.** They were lent on 2026-12-24. The private pool config does not un-lend them, and while they are
+lent the pool gives Orion's ordinary work to the untested model. In Hub's GPU pool panel un-lend `hecate-gpu0` and
+`hecate-gpu1`, note what they were, and check that both read `lent: false`. Tell Orion the window is starting, and that
+Deep Thinker chat and hecate project steps are down until you say it is over.
+
+Un-lending also calls back every run that holds a borrowed seat there (reason `card_unlent`). Such a run gets 10 minutes to
+finish its current step, then goes back into the queue for circe's lanes. **Do not stop vLLM until this prints nothing:**
+
+```bash
+python3 scripts/orion_sql_read.py "select holder, kind, status, granted_at from gpu_pool_leases where role='agent-deep' and status in ('granted','recalling')"
+```
+
+**3. Swap the engines.** Follow the Strata steps above, with three differences: render the candidate pool config with
+`--backend lapilli`, build the announcer with `services/orion-lapilli-host/scripts/hecate-lapilli.sh build`, and
+start the engine with:
+
+```bash
+services/orion-vllm-host/scripts/hecate-deep.sh stop
+LAPILLI_CONFIG=hecate-2x-peer-exclusive.json services/orion-lapilli-host/scripts/hecate-lapilli.sh up -d --no-build
+```
+
+That is run A. Run B is the same command without `LAPILLI_CONFIG`. Lapilli can turn `peer-exclusive` on by itself
+when RAM is short, so check the start log before calling run B the baseline. Sample the engine with
+`sample_engine.py --backend lapilli`. The engine sits behind the lane door on 8021.
+
+**Still loading, or broken?** Nobody knows this pack's load time on hecate. Docker marks the container unhealthy when it
+is not ready after 20 minutes. That mark alone is not a reason to stop: Docker does not restart a container for it, and
+mesh-guardian's restart list has nothing on hecate. Look at these two instead:
+
+```bash
+curl -s http://127.0.0.1:18021/health; echo; docker inspect -f '{{.State.Status}} restarts={{.RestartCount}}' orion-hecate-lapilli
+```
+
+- Loading: a `503` body with `"status": "loading"` and a `percent` that rises. Keep waiting.
+- Ready: `"status": "ok"`.
+- Broken: `restarts` above 0, a status other than `running`, or a `percent` and a container log that both stand still
+  for 10 minutes. Stop and go back (step 4).
+- Not ready 45 minutes after the start: stop and go back too. The rest of the 3 hours is no longer enough for both runs.
+
+**Memory.** Before the start, and every few minutes during the runs:
+
+```bash
+grep -E 'MemAvailable|SwapFree' /proc/meminfo; grep oom_kill /proc/vmstat
+```
+
+- Do not start with `MemAvailable` under 100 GiB once vLLM has stopped. The experts are 71.7 GiB if all are kept in RAM,
+  plus Lapilli's 16 GiB reserve. On 2026-12-24 it was 171 GiB with vLLM running.
+- Go back if `MemAvailable` stays under 16 GiB for a minute, if `oom_kill` rises above its number before the start (0 on
+  2026-12-24), or if `SwapFree` falls by more than 2 GiB. Swap was already 4.4 GiB full at rest, so "swap in use" alone
+  means nothing. These limits are a judgment, not measurements.
+- Free RAM per socket is not a limit. File cache fills it: socket 1 had 0.4 GiB free on 2026-12-24 with all well. Record it
+  only.
+- Lapilli guards itself too: under its reserve it holds new requests for up to 30 s, and under 1 GiB it stops the running
+  one. Start nothing else on hecate during the window. Only biometrics (0.1 GiB) runs beside the engine.
+
+**4. Go back.** Use the first of these that works. Each needs `hecate-lapilli.sh stop` first, which also closes the lane
+door and frees port 8021.
+
+1. The container that ran before, unchanged: `docker start orion-hecate-vllm-host`. It takes 8021 itself, without the door:
+   it was made on 2026-11-14, before the door, and publishes `0.0.0.0:8021` (checked 2026-12-24, when no door was running).
+   A container made by a newer `up` publishes `127.0.0.1:18021` and needs the door, so check first:
+   `docker inspect -f '{{json .HostConfig.PortBindings}}' orion-hecate-vllm-host`. If it says 18021, use way 2.
+2. If that container is gone: `services/orion-vllm-host/scripts/hecate-deep.sh up -d --no-build`, which uses the `-dflash` image.
+3. If the `-dflash` image fails: put the old image back and mount the drafter file again, as the live container has it:
+
+```bash
+docker tag orion-vllm-host:deep-1cat-1.5.3-nodraft orion-vllm-host:deep-1cat-1.5.3
+git show 8a91c7b155^:services/orion-vllm-host/docker-compose.dflash-eval.yml > .orion/dflash-mount.yml
+services/orion-vllm-host/scripts/hecate-deep.sh -f .orion/dflash-mount.yml up -d --no-build
+```
+
+Then recreate the pool and gateway from their base compose files, wait until the pool shows `deep.thinker.v1` as
+confirmed, run one real deep thinker turn, lend the cards again if they were lent before, and tell Orion it is over.
+
+### Strata evidence
 
 Cached Strata `0.2.7-cuda12` digest
 `04b696b7890b258adfcdbd813cd7eed9033764092c19f86c567452a20502206f`

@@ -1,0 +1,63 @@
+# Tinfield-1 on Lapilli, hecate's two V100s. A challenger for the agent-deep lane: scripts/hecate-lapilli.sh
+# refuses to start it beside vLLM or Strata. docs/runbooks/hecate-deep-thinking.md, "Lapilli challenger".
+services:
+  hecate-lapilli:
+    # Built on hecate by scripts/build_image.sh from Lapilli commit 255981e; not in any registry.
+    image: orion-lapilli-host:255981e
+    pull_policy: never
+    container_name: orion-hecate-lapilli
+    restart: unless-stopped
+    logging: {driver: journald, options: {tag: "{{.Name}}"}}
+    # Both cards sit on CPU socket 1. "pool-workers": 19 in the config is this socket's 20 cores minus one.
+    cpuset: 20-39,60-79
+    shm_size: 8gb
+    ulimits: {memlock: {soft: -1, hard: -1}}
+    stop_grace_period: 120s
+    entrypoint: ["basalt", "serve", "--config", "/config/${LAPILLI_CONFIG:-hecate-2x.json}", "--host", "0.0.0.0"]
+    # Loopback only: the lane door (services/orion-lane-door, lane-door-agent-deep) takes 8021.
+    ports: ["127.0.0.1:18021:8080"]
+    volumes:
+      - lapilli-state:/data
+      - ./config:/config:ro
+      - type: bind
+        source: /mnt/models/lapilli
+        target: /models/lapilli
+        read_only: true
+        bind: {create_host_path: false}
+    # health-loading is 503 in the config, so this is healthy only once the model is loaded.
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=5)"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 1200s
+    # `runtime: nvidia` keeps the cards after a `systemctl daemon-reload` (issue #5345,
+    # tests/test_compose_gpu_runtime.py).
+    runtime: nvidia
+    deploy:
+      resources:
+        reservations:
+          devices: [{driver: nvidia, device_ids: ["0", "1"], capabilities: [gpu]}]
+    networks: [app-net]
+  hecate-lapilli-announce:
+    build: {context: ../.., dockerfile: services/orion-llamacpp-host/Dockerfile.announce}
+    image: orion-llamacpp-host:hecate-lapilli-announce
+    container_name: orion-hecate-lapilli-announce
+    restart: unless-stopped
+    logging: {driver: journald, options: {tag: "{{.Name}}"}}
+    environment:
+      SERVICE_NAME: hecate-lapilli-eval
+      NODE_NAME: hecate
+      ORION_BUS_URL: redis://100.92.216.81:6379/0
+      LLM_PROFILE_NAME: tinfield-1-q4kxl-lapilli-2xv100-hecate-eval
+      LLM_PROFILES_CONFIG_PATH: /app/config/llm_profiles.yaml
+      LLM_REQUIRE_BACKEND: lapilli
+      LLM_ROLE: agent-deep
+      LLM_ANNOUNCE_HOST: hecate
+      LLM_ANNOUNCE_PORT: "8021"
+      CUDA_VISIBLE_DEVICES_OVERRIDE: "0,1"
+    networks: [app-net]
+volumes:
+  lapilli-state:
+networks:
+  app-net: {external: true}

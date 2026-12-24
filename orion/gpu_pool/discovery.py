@@ -33,8 +33,9 @@ def load_profiles(path: str | Path | None = None) -> dict[str, dict[str, Any]]:
 
 
 def profile_model_file(profile: dict[str, Any]) -> str | None:
-    # a strata profile names the file its /props reports as model_path (the first GGUF shard)
-    block = profile.get("llamacpp") or profile.get("strata") or {}
+    # a strata or lapilli profile names the file its /props reports as model_path
+    # (strata: the first GGUF shard; lapilli: the .basalt pack)
+    block = profile.get("llamacpp") or profile.get("strata") or profile.get("lapilli") or {}
     name = block.get("hf_filename") or block.get("model_file") or block.get("model_path")
     return PurePosixPath(str(name)).name if name else None
 

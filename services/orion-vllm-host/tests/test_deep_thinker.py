@@ -94,12 +94,34 @@ def test_strata_candidate_changes_only_hecate_backend():
     assert challenger.roles['agent-deep'].backend == 'strata'
     challenger.roles['agent-deep'].backend = 'vllm'
     assert challenger == baseline
-    with pytest.raises(ValueError):
-        stage(1, 'strata')
+    lapilli = stage(2, 'lapilli')
+    assert lapilli.roles['agent-deep'].backend == 'lapilli'
+    lapilli.roles['agent-deep'].backend = 'vllm'
+    assert lapilli == baseline
+    for backend in ('strata', 'lapilli'):
+        with pytest.raises(ValueError):
+            stage(1, backend)
     private = stage(2, 'vllm', commissioning=True)
     assert private.roles['agent-deep'].owner == ['operator_agent_deep']
     private.roles['agent-deep'].owner = baseline.roles['agent-deep'].owner
     assert private == baseline
+
+
+def test_commissioning_is_private_only_while_both_cards_are_unlent():
+    """Lent cards let borrowers onto the untested engine, so the runbook un-lends them before a window."""
+    from orion.gpu_pool.scheduler import schedule, RoleLive, CardLive
+    from orion.gpu_pool.tests.test_scheduler import lease, T0, grants
+    stage = runpy.run_path(str(ROOT / 'services/orion-vllm-host/scripts/stage_pool.py'))['candidate']
+    cfg = stage(2, 'lapilli', commissioning=True)
+    roles = {name: RoleLive(name, name == 'agent-deep', 1, 262144, False) for name in cfg.roles}
+    for lent in (False, True):
+        cards = {name: CardLive(name, lent=lent and name.startswith('hecate-')) for name in cfg.cards}
+        for work_class in ('agent', 'agent-deep'):
+            queued = lease(work_class, lease_id=work_class, priority='system', kind='hold')
+            assert grants(schedule(cfg, roles, cards, [queued], T0)) == ({work_class: 'agent-deep'} if lent else {})
+    runbook = (ROOT / 'docs/runbooks/hecate-deep-thinking.md').read_text()
+    window = runbook.split('### Lapilli challenger')[1].split('### Strata evidence')[0]
+    assert window.index('Un-lend both cards') < window.index('hecate-deep.sh stop\n')
 
 
 def test_commissioning_keeps_unvalidated_worker_private_and_heat_gated():

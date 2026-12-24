@@ -489,6 +489,10 @@ def test_deep_grant_refuses_rollback_or_incomplete_hardware():
     for field, value in (("model_file", "qwen3-4b-instruct"), ("ctx_per_slot", 131072),
                          ("profile_name", "other"), ("cards", ["hecate-gpu0"])):
         assert not pool_placement.deep_grant_ready(SimpleNamespace(**{**good, field: value}))
+    # The Lapilli challenger on the same two cards: named deep thinker calls must not reach it.
+    assert not pool_placement.deep_grant_ready(SimpleNamespace(**{
+        **good, "model_file": "Tinfield-1-Q4_K_XL.basalt",
+        "profile_name": "tinfield-1-q4kxl-lapilli-2xv100-hecate-eval"}))
 
 
 # ── a caller's own lease turn id (issue #4740) ────────────────────────────────────────────

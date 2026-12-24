@@ -673,3 +673,18 @@ def test_a_file_that_is_ready_only_after_the_limit_is_not_shown(house) -> None:
     with pytest.raises(asyncio.TimeoutError):
         asyncio.run(past_the_deadline())
     assert turn.shown == [] and turn.opened == []
+
+
+def test_a_copy_of_a_painting_is_shown_as_the_painting_and_an_upload_is_never_orions(house) -> None:
+    async def use_tool(call):
+        copy = (await call(picture=house.shas[1]))["items"][0]["extra"]["path"]
+        assert (await call(path=copy, show_juniper=True))["items"][0]["kind"] == "daydream_picture"
+        upload = Path(copy).with_name("me.png")
+        upload.write_bytes(_png(93))
+        with pytest.raises(IntrospectUnknownError, match="Juniper has that one already"):
+            await call(path=str(upload), show_juniper=True)
+
+    turn = _run_turn(house, use_tool)
+    assert turn.frames[-1]["attachments"] == [
+        {"origin": "daydream", "sha256": house.shas[1], "caption": "A brass orrery, number 1"}]
+    assert not house.kept.exists()

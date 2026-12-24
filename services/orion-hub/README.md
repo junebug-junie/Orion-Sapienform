@@ -4930,7 +4930,13 @@ on `orion:introspect:daydream_pictures:request`
   saved `dig look`. Links are followed first, and a file outside the folder is
   refused. The bytes decide whether it is an image. Hub copies it into the chat
   attachment store and keeps it there, so a camera frame shown this way outlives
-  the look folder's own sweep.
+  the look folder's own sweep. A copy of a painting is shown as that painting. A
+  picture that came with a message (`attachments/`) is refused, so Juniper's
+  upload is never recorded as Orion's.
+- **Deploy order.** orion-durable-runs, then Hub, then the governor. An older
+  durable-runs leaves the new kinds out of the chat turn's `shown_to_juniper`.
+  Then reload any open Hub tab: a page loaded before the deploy draws the new
+  kinds as broken thumbnails.
 - **Show.** `show_juniper=true` puts the picture on the reply's final frame and
   in `client_meta.attachments` on the saved rows, as
   `{"origin", "sha256", "caption"}`. The origin is the kind above. The

@@ -19,10 +19,12 @@ needs_pg = pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaw
 SQL_DIR = Path(__file__).resolve().parents[2] / "orion-sql-db"
 DDL = SQL_DIR / "manual_migration_reverie_visual_chain.sql"
 ASK_DDL = SQL_DIR / "manual_migration_orion_paint_notice_v1.sql"
-# Both are made by orion-sql-writer's models; these are the live columns the query reads.
+# Both are made by orion-sql-writer's models; these are the live columns the query reads. In a schema of our own:
+# another test file leaves a smaller chat_history_log behind in the shared database.
+SCHEMA = "CREATE SCHEMA pictures_test; SET LOCAL search_path TO pictures_test;"
 OTHER_DDL = """
-CREATE TABLE IF NOT EXISTS dreams (id serial PRIMARY KEY, fragments jsonb, metrics jsonb, created_at timestamp);
-CREATE TABLE IF NOT EXISTS chat_history_log (id text, client_meta jsonb, created_at timestamp);
+CREATE TABLE dreams (id serial PRIMARY KEY, fragments jsonb, metrics jsonb, created_at timestamp);
+CREATE TABLE chat_history_log (id text, client_meta jsonb, created_at timestamp);
 """
 T0 = datetime(2026, 12, 1, tzinfo=timezone.utc)
 HARBOUR, LIGHTHOUSE, ORRERY, BARE = "aa" * 32, "ab" * 32, "bb" * 32, "cc" * 32
@@ -79,11 +81,7 @@ def _with_rows(use, *, others=False):
         tx = conn.transaction()
         await tx.start()
         try:
-            await conn.execute(DDL.read_text() + ASK_DDL.read_text() + OTHER_DDL)
-            for table in ("dreams", "orion_paint_notice", "chat_history_log"):
-                await conn.execute(f"DELETE FROM {table}")
-            await conn.execute("DELETE FROM reverie_visual_artifact")
-            await conn.execute("DELETE FROM reverie_visual_chain")
+            await conn.execute(SCHEMA + DDL.read_text() + ASK_DDL.read_text() + OTHER_DDL)
             await conn.executemany(
                 "INSERT INTO reverie_visual_chain (chain_id, created_at, terminal_reason, prior_description, chain_json) "
                 "VALUES ($1, $2, 'done', $3, $4::jsonb)", _rows())

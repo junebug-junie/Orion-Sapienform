@@ -23,13 +23,17 @@ test('a daydream record draws from the permanent reverie store, caption as alt t
   assert.equal(img.alt, 'A brass orrery');
 });
 
-test('each origin has its own address, and the list is the one Python uses', { skip: !JSDOM }, () => {
+test('each origin has its own address', { skip: !JSDOM }, () => {
   const { api } = load();
   const src = (origin) => api.buildFigures({ attachments: [{ origin, sha256: SHA }] }).querySelector('img');
   assert.equal(src('asked').getAttribute('src'), '/api/reverie/visual/image/' + SHA);
   assert.equal(src('dream').getAttribute('src'), '/api/dream/carry/image/' + SHA);
   assert.equal(src('dream').alt, "a picture from Orion's dream");
   assert.equal(src('file').getAttribute('src'), '/api/chat/attachments/' + SHA);
+});
+
+test('the origins are the ones Python uses', () => {
+  const api = require('./orion-picture.js');
   const schema = fs.readFileSync(path.join(__dirname, '../../../../orion/schemas/introspect.py'), 'utf8');
   const kinds = JSON.parse(schema.match(/^PictureKind = Literal(\[.*\])$/m)[1]);
   assert.deepEqual(api.origins.slice().sort(), kinds.slice().sort());

@@ -28,7 +28,7 @@ from typing import Any, Callable
 from fastapi import HTTPException
 
 from orion.core.bus.bus_schemas import BaseEnvelope
-from orion.harness.attachment_staging import discard_staged_file, sandbox_root, stage_picture_bytes
+from orion.harness.attachment_staging import STAGING_DIRNAME, discard_staged_file, sandbox_root, stage_picture_bytes
 from orion.hub import turn_pictures
 from orion.introspect.daydream_pictures import NothingToSearch, find_pictures, picture_item, resolve_picture
 from orion.introspect.redact import safe_exception_detail
@@ -164,6 +164,12 @@ class DaydreamPicturesIntrospectListener:
         turn = self._turn(binding, show=True)
         file, data, modified = await asyncio.to_thread(_own_image, path)
         sha = hashlib.sha256(data).hexdigest()
+        async with self._pool().acquire() as conn:
+            known = await resolve_picture(conn, sha)
+        if known and known[0]["made"] != "file":
+            return await self._open(sha, True, binding, deadline)  # a copy of a painting: show it as what it is
+        if file.is_relative_to(sandbox_root().resolve() / STAGING_DIRNAME):
+            raise Refused("not opened: that folder holds pictures that came with a message, so Juniper has that one already")
         await self._held(turn, sha, deadline, lambda: _keep(data, file.name))
         if not turn.active:
             raise Refused("not opened: the turn ended first")

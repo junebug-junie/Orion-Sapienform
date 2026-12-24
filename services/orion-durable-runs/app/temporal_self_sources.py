@@ -623,7 +623,7 @@ WITH fresh AS (
   SELECT DISTINCT c.lane, c.occurred_at, {CHOICE_SITTING_KEY} AS sitting FROM personality_choice c
   WHERE c.lane IN ('reading', 'curiosity', 'outreach') AND c.created_at >= %(lo)s AND c.created_at < %(hi)s)
 SELECT f.sitting, f.lane, f.occurred_at, max(c.created_at) AS last_row_at, bool_or(c.declined_all) AS declined_all,
-  max(c.picks_in_decision)::int AS picks_expected, max(c.correlation_id) AS correlation_id, max(c.act_id) AS act_id,
+  max(c.picks_in_decision)::int AS picks_expected, max(c.correlation_id) AS correlation_id,
   max(CASE WHEN jsonb_typeof(c.alternatives) = 'array' THEN jsonb_array_length(c.alternatives) ELSE 0 END)::int AS turned_down,
   json_agg(json_build_object('choice_id', c.choice_id, 'text', c.chosen->>'text') ORDER BY c.choice_id) AS picks
 FROM fresh f JOIN personality_choice c ON c.lane = f.lane AND c.occurred_at = f.occurred_at AND {CHOICE_SITTING_KEY} = f.sitting

@@ -359,11 +359,15 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
 SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition", "integration_measure"})
 
 # Kinds one reader is not shown yet; every other reader of the now sees them. choice_sitting (issue #5348, about 25 a day):
-#   prime      while the attention winner test (config/attention_win_test.json) is open. The same hold is in catchup.EXCLUDED_KINDS and
-#              orion-explorer's SKIP_KINDS. tests/test_choice_sitting_hold.py fails when the test closes and the hold is still here.
+#   prime      while the attention winner test (config/attention_win_test.json) is open. The same hold is in catchup.EXCLUDED_KINDS,
+#              orion-explorer's SKIP_KINDS and dig/organs.EXCLUDED_KINDS (the letter). tests/test_choice_sitting_hold.py fails when the
+#              test closes and a hold is still here.
+#   dream, memory  the same test: a day dream or a memory made from them goes into Prime's catch-up.
 #   curiosity  while the 14-day "Who am I now?" trial (issue #5679) runs: that sitting's prompt shows curiosity's now.
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
     "prime": frozenset({"choice_sitting"}),
+    "dream": frozenset({"choice_sitting"}),
+    "memory": frozenset({"choice_sitting"}),
     "curiosity": frozenset({"choice_sitting"}),
 }
 

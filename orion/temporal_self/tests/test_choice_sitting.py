@@ -14,7 +14,7 @@ T = datetime(2026, 12, 23, 18, 38, tzinfo=timezone.utc)
 def sitting(n=5, **kw):
     picks = [{"choice_id": f"reading:reading:s1:{i}", "text": f"page {i}"} for i in range(n)]
     return {"sitting": "reading:reading:s1", "lane": "reading", "occurred_at": T, "last_row_at": T + timedelta(seconds=3),
-            "declined_all": False, "picks_expected": n, "correlation_id": "turn-1", "act_id": "reading_stage2:reading:s1",
+            "declined_all": False, "picks_expected": n, "correlation_id": "turn-1",
             "turned_down": 7, "picks": picks, **kw}
 
 
@@ -33,13 +33,13 @@ def test_a_sitting_short_of_a_row_waits_and_still_counts_what_was_picked():
     assert event_available_at(e) == T + timedelta(minutes=10, seconds=3)
 
 
-def test_curiosity_and_outreach_name_their_run_and_their_act():
+def test_curiosity_names_its_run_and_outreach_only_its_choice():
     c = choice_sitting(sitting(n=1, lane="curiosity", sitting="curiosity:ab12", correlation_id=None,
                                picks=json.dumps([{"choice_id": "curiosity:ab12:self:x", "text": "a claim"}])))
     assert c.label == "chose 1 claim to test, passed on 7: a claim" and c.correlation_id is None
     assert c.related_refs == ["curiosity_run:ab12", "personality_choice:curiosity:ab12:self:x"]
-    o = choice_sitting(sitting(n=1, lane="outreach", sitting="outreach:w1", act_id="act_1"))
-    assert o.related_refs[0] == "act:act_1" and o.privacy_class == "juniper_chat"
+    o = choice_sitting(sitting(n=1, lane="outreach", sitting="outreach:w1", act_id="w1", picks=[{"choice_id": "outreach:w1", "text": "a thread"}]))
+    assert o.related_refs == ["personality_choice:outreach:w1"] and o.privacy_class == "juniper_chat"
     assert o.label.startswith("chose 1 thing to tell Juniper")
 
 

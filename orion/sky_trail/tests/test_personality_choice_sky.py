@@ -60,6 +60,13 @@ def test_a_reading_choice_from_before_sittings_were_kept_says_so():
     assert any("reading sittings only began" in g and "after this one" in g for g in d.gaps)
 
 
+def test_a_chat_choice_says_chat_choices_are_never_experiences():
+    row = {**ROW, "lane": "chat"}
+    d, _ = _go("personality_choice:chat:1", pk("choice_id"), ("AS at FROM orion_scope.personality_choice", rows(row)),
+               ("SELECT * FROM orion_scope.personality_choice", rows(row)))
+    assert any("made in chat do not become experiences" in g for g in d.gaps)
+
+
 def test_an_old_run_cite_lists_the_picks_of_that_run():
     d, _ = _go("personality_choice:curiosity_prior_selection:abc", ("split_part", rows({**ROW, "choice_id": "curiosity:abc:p1"})))
     assert [h.ref for h in d.trail] == ["personality_choice:curiosity:abc:p1"]

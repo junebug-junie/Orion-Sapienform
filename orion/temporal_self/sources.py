@@ -1735,9 +1735,8 @@ def choice_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
         if words:
             label += ": " + "; ".join(words[:SITTING_PICKS_NAMED]) + (f"; and {rest} more" if rest > 0 else "")
     key = str(sitting).split(":", 1)[1] if ":" in str(sitting) else ""
+    # Outreach has none: its act_id is the want's id, which names no row on the act ledger.
     source = {"reading": f"world_pulse_read_seed:{key}", "curiosity": f"curiosity_run:{key}"}.get(lane)
-    if lane == "outreach" and row.get("act_id"):
-        source = f"act:{row['act_id']}"
     return _event(
         kind="choice_sitting", table="personality_choice", ref=sitting, at=row.get("occurred_at"), tz_name=tz_name,
         subject_ref=None, correlation_id=row.get("correlation_id") or None,

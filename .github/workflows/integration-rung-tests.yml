@@ -14,6 +14,7 @@ on:
       - "orion/substrate/tests/test_integration_*.py"
       - "tests/test_integration_measure_shadow.py"
       - "tests/test_choice_sitting_hold.py"
+      - "orion/dig/organs.py"               # the letter's roundup, one of the surfaces that test reads
       - "orion/temporal_self/now.py"        # the shadow test reads the four lists that keep the measure out of Orion's now
       - "orion/temporal_self/catchup.py"
       - "orion/temporal_self/sources.py"
@@ -40,6 +41,7 @@ on:
       - "orion/substrate/tests/test_integration_*.py"
       - "tests/test_integration_measure_shadow.py"
       - "tests/test_choice_sitting_hold.py"
+      - "orion/dig/organs.py"               # the letter's roundup, one of the surfaces that test reads
       - "orion/temporal_self/now.py"        # the shadow test reads the four lists that keep the measure out of Orion's now
       - "orion/temporal_self/catchup.py"
       - "orion/temporal_self/sources.py"

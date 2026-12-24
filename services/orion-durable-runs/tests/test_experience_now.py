@@ -637,7 +637,7 @@ def test_an_organ_that_never_closes_sees_a_rolling_day_not_an_ever_growing_windo
     assert _span(far) == timedelta(days=main.NOW_MAX_LOOKBACK_DAYS)
 
 
-def test_choice_sittings_are_kept_from_prime_and_curiosity_and_shown_to_the_dream(routes, monkeypatch):
+def test_choice_sittings_are_kept_from_prime_what_feeds_it_and_curiosity(routes, monkeypatch):
     """Issue #5348: the attention test's Prime and the "Who am I now?" trial (issue #5679) must not see them yet."""
     from datetime import datetime, timezone
 
@@ -658,6 +658,6 @@ def test_choice_sittings_are_kept_from_prime_and_curiosity_and_shown_to_the_drea
         body = client.get("/temporal-self/now", params={"organ": organ, "since": since}).json()
         return {i["source_kind"] for i in body["items"]} & {"choice_sitting", "reading_turn"}
 
-    assert shown("dream") == {"choice_sitting", "reading_turn"}
-    assert shown("curiosity") == {"reading_turn"}
-    assert shown("prime") == {"reading_turn"}
+    assert shown("field_goals") == {"choice_sitting", "reading_turn"}
+    for held in ("curiosity", "prime", "dream", "memory"):
+        assert shown(held) == {"reading_turn"}, held

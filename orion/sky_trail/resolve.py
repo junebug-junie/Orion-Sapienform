@@ -578,11 +578,14 @@ def _choice_words(chosen: Any) -> str:
 
 
 def _no_choice_event_gap(lane: str, at: Optional[float], ctx: _Ctx, gaps: list[str]) -> str:
-    """Why no experience names this choice. Four causes, so one sentence must not stand for all of them."""
+    """Why no experience names this choice. Several causes, so one sentence must not stand for all of them."""
     none = "no stored experience names this choice"
+    if lane == "chat":
+        return f"{none}: choices made in chat do not become experiences"
     if lane != "prime":
         first = soft_query(ctx.db, "SELECT extract(epoch FROM min(occurred_at)) AS sitting_first FROM "
-                                   f"{rel('temporal_self_event')} WHERE source_kind = 'choice_sitting'", {}, gaps)
+                                   f"{rel('temporal_self_event')} WHERE source_kind = 'choice_sitting' "
+                                   "AND payload_json->>'lane' = :lane", {"lane": lane}, gaps)
         began = _epoch(first[0].get("sitting_first")) if first else None
         if began is None:
             return f"{none}: no {lane} sitting has become an experience yet"

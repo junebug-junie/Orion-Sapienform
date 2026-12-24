@@ -323,6 +323,14 @@ def test_a_row_emailed_by_another_process_since_the_sweep_read_is_not_resent():
     assert notify.sent == []
 
 
+def test_an_email_gmail_will_cut_says_so_at_the_top(monkeypatch):
+    letter = _letter()
+    assert "View entire message" not in email.render_html(letter, [])
+    monkeypatch.setattr(email, "GMAIL_CLIP_BYTES", 1000)
+    html = email.render_html(letter, [])
+    assert html.index("View entire message") < html.index('data-section="note"')
+
+
 def test_large_html_logs_the_gmail_clip_warning(caplog, monkeypatch):
     table = {LETTER_DATE: _row(_letter())}
     monkeypatch.setattr(odm, "GMAIL_CLIP_BYTES", 10)

@@ -55,6 +55,8 @@ logger = logging.getLogger("orion-hub.orion_day_email")
 TEMPLATE_DIR = Path(__file__).resolve().parents[1] / "templates"
 TEMPLATE_NAME = "orion_day_letter.html.j2"
 EVENT_KIND = "orion_day.letter"
+# Gmail clips an HTML body past ~102 KB behind "View entire message" (content is kept).
+GMAIL_CLIP_BYTES = 102_000
 ORGAN_ROUNDUP_HEADING = "What each organ did"  # integration patch 4: below Orion's letter
 PULL_REQUESTS_HEADING = "Pull requests and reviews"
 GITHUB_PULLS_URL = "https://github.com/junebug-junie/Orion-Sapienform/pull"
@@ -469,7 +471,9 @@ def _env() -> Environment:
 
 
 def render_html(letter: OrionDayLetterV1, images: list[InlineImage]) -> str:
-    return _env().get_template(TEMPLATE_NAME).render(**build_context(letter, images))
+    template, context = _env().get_template(TEMPLATE_NAME), build_context(letter, images)
+    html = template.render(**context)
+    return html if len(html.encode("utf-8")) <= GMAIL_CLIP_BYTES else template.render(**context, clipped=True)
 
 
 def provenance_lines(letter: OrionDayLetterV1) -> list[str]:

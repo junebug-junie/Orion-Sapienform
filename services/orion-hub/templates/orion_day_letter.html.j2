@@ -33,6 +33,7 @@
 <p style="margin:0;font-size:12px;letter-spacing:2px;text-transform:uppercase;color:#c9cfdc;">Orion's Day</p>
 <h1 style="margin:4px 0 6px 0;font-size:24px;line-height:1.25;color:#ffffff;">{{ letter_date_long }}</h1>
 <p style="margin:0;font-size:13px;color:#c9cfdc;">The day ({{ timezone }}): {{ window_start_utc }} to {{ window_end_utc }}. Written {{ written_at }} by run {{ run_id }}.</p>
+{% if clipped %}<p style="margin:6px 0 0 0;font-size:13px;color:#c9cfdc;">This email is longer than Gmail shows. "View entire message" at the bottom opens the rest.</p>{% endif %}
 </td></tr>
 
 <!-- Orion's note -->

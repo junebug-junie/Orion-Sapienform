@@ -214,6 +214,11 @@ def _cut(text: str, n: int) -> str:
     return text if len(text) <= n else text[: n - 1].rstrip() + "…"
 
 
+def has_closing_section(text: str) -> bool:
+    """The letter's last section is there, with or without a thread under it. Every whole letter has it."""
+    return _THREADS_RE.search(text or "") is not None
+
+
 def split_letter(text: str) -> LetterParts:
     """Cut the turn's reply at its LAST threads heading. Everything before it is the letter."""
     text = (text or "").strip()
@@ -237,4 +242,4 @@ def split_letter(text: str) -> LetterParts:
 
 
 __all__ = ["CITE_LETTER_INPUTS", "cited_inputs", "CITE_ROUNDUP", "LETTER_INPUTS_HEADING", "LETTER_INPUTS_MAX", "LETTER_INPUT_CHARS", "ROUNDUP_MARK", "LetterParts", "MAX_THREADS", "NO_THREADS_MD", "THREADS_HEADING", "THREAD_CHARS", "WRITING_INSTRUCTIONS",
-           "build_letter_prompt", "letter_input_lines", "missed_lines", "split_letter"]
+           "build_letter_prompt", "has_closing_section", "letter_input_lines", "missed_lines", "split_letter"]

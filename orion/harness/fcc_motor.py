@@ -62,6 +62,9 @@ logger = logging.getLogger("orion.harness.fcc_motor")
 DEFAULT_STREAM_READ_LIMIT = 8 * 1024 * 1024
 DEFAULT_FCC_MODEL_LABEL = "MODEL_SONNET"
 DEFAULT_STREAM_STALL_TIMEOUT_SEC = 420.0
+# A turn's own larger output cap is used only on a window this big. The day letter's prompt is about 73,000 tokens: on a
+# 131,072 window one full 32,768-token reply passes the CLI's compaction line (about 95,000) and splits the letter there.
+LONG_REPLY_MIN_WINDOW_TOKENS = 200_000
 
 # Live FCC claude subprocesses keyed by correlation_id (harness cancel path).
 _ACTIVE: Dict[str, asyncio.subprocess.Process] = {}
@@ -1153,7 +1156,7 @@ async def run_fcc_turn(
     """Orion capability: the actual FCC-Claude process.
 
     ``max_output_tokens``: this turn's cap on one model reply, thinking included, in place of
-    HARNESS_FCC_MAX_OUTPUT_TOKENS. Spawned turns only: a warm chat process keeps the one it started with.
+    HARNESS_FCC_MAX_OUTPUT_TOKENS, on a window of LONG_REPLY_MIN_WINDOW_TOKENS or more. Spawned turns only: a warm chat process keeps the one it started with.
 
     ``gh_read_only``: the turn's Bash hook refuses every GitHub write (session round-up turns:
     durable-runs may re-send them, and Hub posts their answer itself).
@@ -1223,6 +1226,10 @@ async def run_fcc_turn(
         yield {"type": "error", "error": str(exc), "error_code": "fcc_spawn_failed"}
         return
 
+    long_answer = bool(max_output_tokens)
+    if max_output_tokens and max_context_tokens(lane_n_ctx) < LONG_REPLY_MIN_WINDOW_TOKENS:
+        max_output_tokens = None
+
     # One clock for the whole turn, both modes: a warm acquire, a fallback spawn
     # after a failed warm attempt, and the spawn path all count against the same
     # deadline. Wall clock alongside, for the sandbox's `date +%s` comparisons.
@@ -1245,6 +1252,7 @@ async def run_fcc_turn(
         reading_only=reading_only,
         workspace=workspace,
         max_output_tokens=max_output_tokens,
+        long_answer=long_answer,
     )
 
     # Warm pool (spec L5): Juniper's chat replies only. Every Unified Chat turn
@@ -2049,6 +2057,7 @@ async def _drive_fcc_turn(
     deadline: float,
     stall_timeout_sec: float,
     lane_n_ctx: Optional[int],
+    long_answer: bool = False,
     fcc_env: Dict[str, str],
     reading_only: bool,
     workspace: str,
@@ -2145,7 +2154,7 @@ async def _drive_fcc_turn(
     first_event_ms: Optional[int] = None
 
     context_nudge_sent = False
-    output_cap = OutputCapStitcher(long_answer=bool(max_output_tokens))
+    output_cap = OutputCapStitcher(long_answer=long_answer)
     # `written_at` on the run nodes Orion writes into its own graph is enforced
     # here, not by the prompt: see orion/curiosity/write_stamp.py. Baseline is
     # taken BEFORE the subprocess exists, so nothing this turn writes can be
@@ -2492,6 +2501,9 @@ async def _drive_fcc_turn(
         "fcc_degenerate_compactions": degenerate_compactions,
         # Answer pieces the CLI's output cap split off and the draft stitched back on.
         "fcc_output_cap_continuations": output_cap.continuations,
+        # The cap on one reply this turn ran under, and the window it was judged by.
+        "fcc_max_output_tokens": max_output_tokens or fcc_max_output_tokens(),
+        "fcc_lane_n_ctx": lane_n_ctx,
         # Whether the turn carried a task anchor (0 = none). Read next to fcc_compactions.
         "task_anchor_chars": task_anchor_chars,
         # Spec L5 start-up telemetry: "warm" (pooled process) or "spawn".

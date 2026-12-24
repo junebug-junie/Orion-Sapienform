@@ -338,7 +338,7 @@ def test_checkpoint_holds_only_the_slim_brief_and_the_full_letter_step():
 def test_a_letter_with_no_threads_keeps_its_letter_and_hands_prime_none():
     async def scenario():
         world, saver = World(), InMemorySaver()
-        world.replies = [NOTE]
+        world.replies = [f"{NOTE}\n\n{THREADS_HEADING}\n"]
         snap = await drive(world.graph(saver), world)
         assert snap.values["status"] == "completed" and len(world.turns) == 1
         assert snap.values["carry_forward_md"] == NO_THREADS_MD and snap.values["threads"] == []
@@ -499,6 +499,7 @@ def test_a_too_short_letter_is_a_retried_attempt_never_a_success():
         snap = await drive(world.graph(saver), world)
         assert snap.values["status"] == "completed" and len(world.turns) == 2
         assert snap.values["steps"][LETTER_STEP_KEY]["attempts"] == 2
+        assert [f.split(":")[0] for f in finish_detail(snap.values)["letter_failures"]] == ["LetterTooShort"]
         assert len(snap.values["note_md"]) >= MIN_NOTE_CHARS
         assert world.turns[0].correlation_id != world.turns[1].correlation_id   # a fresh turn, not a cached one
         assert world.turns[1].attempt == 2
@@ -519,7 +520,8 @@ def test_a_letter_that_opens_mid_sentence_is_a_retried_attempt_never_stored():
 
 def test_only_the_end_of_a_letter_is_a_retried_attempt_never_stored():
     """Replay of 2026-12-24 on the letter model: the letter was drafted in thinking, the output cap hit, and the reply was
-    its last three bullets (754 characters). Long enough or not, a letter never opens with a bullet or its threads list."""
+    its last three bullets (754 characters). Long enough or not, a letter never opens with a bullet or its threads list, and always has its
+    closing section (the last case has none: its end is missing)."""
     bullet = "- The follow-up lane has no word for done: 163 rows, all past due [curiosity:22791927db33].\n"
 
     async def scenario(end):
@@ -530,7 +532,7 @@ def test_only_the_end_of_a_letter_is_a_retried_attempt_never_stored():
         assert [r["note_md"] for r in world.rows.values()] == [NOTE]
     whole = f"# Threads I followed on Wednesday\n\n{NOTE}"   # a title of its own is not the closing section
     assert check_note(whole, make_brief())["note_md"] == whole
-    for end in (bullet * 3, bullet * 60, f"{THREADS_HEADING}\n\n{bullet * 60}", "It was a day of measuring. " * 28):
+    for end in (bullet * 3, bullet * 60, f"{THREADS_HEADING}\n\n{bullet * 60}", "It was a day of measuring. " * 28, NOTE):
         asyncio.run(scenario(end))
 
 

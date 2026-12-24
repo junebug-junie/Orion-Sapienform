@@ -54,7 +54,7 @@ from app.harness_step import (
 from orion.harness.cut_short import is_cut_short_reply
 from orion.journaler.schemas import JournalEntryWriteV1
 from orion.orion_day.budget import chronology_citations, extract_refs, gate_event_refs
-from orion.orion_day.letter_turn import MAX_THREADS, NO_THREADS_MD, build_letter_prompt, cited_inputs, split_letter
+from orion.orion_day.letter_turn import MAX_THREADS, NO_THREADS_MD, build_letter_prompt, cited_inputs, has_closing_section, split_letter
 from orion.schemas.temporal_self import DayCitationCheckV1
 from orion.temporal_self.citations import check_arc_citations
 from orion.schemas.orion_day import (
@@ -104,6 +104,7 @@ class OrionDayState(TypedDict, total=False):
     tail_attempts: dict[str, int]
     steps: dict[str, dict[str, Any]]    # "letter" -> the turn's step record (full text, turn_correlation_id)
     harness_turn_meta: dict[str, Any]   # the last issued turn's identity (failed-run detail, cancel)
+    letter_failures: list[str]          # why each failed attempt wrote no letter, oldest first
     note_md: str | None
     carry_forward_md: str | None
     threads: list[str]
@@ -236,6 +237,8 @@ def check_threads(carry_forward_md: str, brief: OrionDayRunBriefV1) -> dict[str,
 
 def check_letter(text: str, brief: OrionDayRunBriefV1) -> dict[str, Any]:
     """Split the turn's reply and gate both parts. Raises (a failed attempt) on a too-short letter."""
+    if not has_closing_section(text):
+        raise LetterCutOff("orion_day_letter: the letter has no closing threads section, so its end is missing")
     parts = split_letter(text)
     note = check_note(parts.note_md, brief)
     threads = check_threads(parts.carry_forward_md, brief)
@@ -337,6 +340,7 @@ def finish_detail(state: dict) -> dict[str, Any]:
         "letter_inputs_cited": int(state.get("letter_inputs_cited") or 0),
         "letter_inputs_mark_error": state.get("letter_inputs_mark_error"),
         "letter_attempts": step.get("attempts"),
+        "letter_failures": list(state.get("letter_failures") or []),
         "harness_step_count": (step.get("debug") or {}).get("harness_step_count"),
         "hold_takebacks": int(state.get("hold_takebacks") or 0),
     }
@@ -405,7 +409,9 @@ def build_orion_day_graph(deps: OrionDayDeps, admission: AdmissionDeps, checkpoi
             if replay is not None:
                 return {**replay, "harness_turn_meta": turn_meta}
             return await failed_attempt(admission, state, exc, waiting={"status": "retrying", "retry_node": None},
-                                        extra={"harness_turn_meta": turn_meta}, attempt_sec=timeout_sec)
+                                        extra={"harness_turn_meta": turn_meta, "letter_failures": [
+                                            *(state.get("letter_failures") or []), f"{type(exc).__name__}: {exc}"[:300]]},
+                                        attempt_sec=timeout_sec)
         record = result["record"]
         record["attempts"] = int(state.get("attempt") or 0) + 1
         update = {**result["gated"], **result["inputs"], "steps": {**(state.get("steps") or {}), LETTER_STEP_KEY: record},

@@ -34,11 +34,13 @@ The daily letter as Orion's own end-of-day turn (`docs/superpowers/specs/2026-12
 ## Summary
 
 - An "API Error:" line written by the Claude CLI on a failed exit ends any turn, chat included, as `fcc_provider_error` with no draft.
-- Workflow `orion_day_letter` gets its own output cap, and a silence limit that grows with it (840 s, was 420 s).
+- Workflow `orion_day_letter` gets its own output cap, and a silence limit that grows with it (840 s, was 420 s), on a window of 200,000 tokens or more (hecate, chat). On circe's two agent lanes (131,072) it keeps 16,384 and 420 s: there one full larger reply passes the CLI's compaction line and splits the letter. Each turn's metadata has the cap and window it ran under.
 - For the letter's turn only, a half that a compaction set aside is joined when the rest continues mid-sentence. When it is lost, the turn fails (`fcc_answer_half_lost`).
-- A cut-short reply, one that opens in lowercase, with a bullet or with the threads list, or one under 3,000 characters (was 400) is a failed attempt in the letter graph. The shortest whole letter of 86 stored has 6,118.
+- A cut-short reply, one that opens in lowercase, with a bullet or with the threads list, one with no closing threads section, or one under 3,000 characters (was 400) is a failed attempt in the letter graph. The shortest whole letter of 86 stored has 6,118.
 - The letter's instructions say to plan briefly, not to draft in thinking, and to start from the first line if the limit was hit before any of the letter was sent.
 - `PRIME_DAY_LETTER_TURN_TIMEOUT_SEC` is 3600 (was 1800).
+- The finished run lists why each failed try wrote no letter (`letter_failures`).
+- An email past Gmail's limit says so under its title.
 - The email section shows the newest review round of each pull request in HTML, and every round in the text part.
 
 ## Outcome moved
@@ -82,10 +84,10 @@ orion-harness-governor (motor, runner), orion-durable-runs (letter graph), orion
 ## Tests run
 
 ```text
-orion/harness/tests orion/fcc/tests            1764 passed
+orion/harness/tests orion/fcc/tests            1766 passed
 services/orion-durable-runs/tests              1762 passed, 365 skipped
 orion/orion_day orion/chores, letter dig        374 passed
-services/orion-hub/tests/test_orion_day_mailer.py  42 passed
+services/orion-hub/tests/test_orion_day_mailer.py  43 passed
 Hub letter tests, orion_day, chores (before the review fixes)  580 passed
 services/orion-mind/tests -k "letter or settings"  80 passed
 services/orion-harness-governor/tests          170 passed, 1 failed
@@ -130,6 +132,8 @@ Metric lineage, definition drift, attention test reads, integration, rhythm, bod
   - Fix: the error line clears the half; only the letter's turn joins across a compaction
 - Finding (second round): a whole letter after a cut lead-in counted as half lost, and a half lost before a second cut was missed.
   - Fix: a 400 character floor, a title counts as a new start, and earlier halves are remembered. Evidence: two tests
+
+Found by Orion's second review: the larger cap would have split letters on circe's agent lanes. Fix: the window rule. Evidence: `test_the_larger_cap_needs_a_large_window_and_the_turn_records_what_it_ran_under`; the old session files have 2 letters split by a compaction and 10 joined without one, all at 16,384.
 
 Found by the replay on 2026-12-24: the last three bullets of a letter (754 characters) would have been stored as the letter. Fix: the floor, the opening check and the instruction above. Evidence: `test_only_the_end_of_a_letter_is_a_retried_attempt_never_stored`
 

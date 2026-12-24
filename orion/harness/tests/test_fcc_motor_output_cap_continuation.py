@@ -363,10 +363,29 @@ async def _run_motor(monkeypatch, events: list[dict], cap: int | None) -> dict:
 
 @pytest.mark.asyncio
 async def test_half_a_long_answer_is_a_failed_turn_and_a_chat_turn_is_untouched(monkeypatch) -> None:
+    monkeypatch.setenv("HARNESS_FCC_MAX_CONTEXT_TOKENS", "262144")
     events = _cut_then_compacted_events(HALF, "Juniper asked about it.")
     lost = await _run_motor(monkeypatch, events, 32768)
     assert (lost["type"], lost["error_code"]) == ("error", "fcc_answer_half_lost") and not lost.get("llm_response")
     assert (await _run_motor(monkeypatch, events, None))["llm_response"] == "Juniper asked about it."
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("window, used", [("262144", 32768), ("131072", 16384)])
+async def test_the_larger_cap_needs_a_large_window_and_the_turn_records_what_it_ran_under(monkeypatch, window, used) -> None:
+    """On 131,072 one full 32,768-token reply after the letter's 73,000-token prompt passes the compaction line."""
+    monkeypatch.setenv("HARNESS_FCC_MAX_CONTEXT_TOKENS", window)
+    monkeypatch.setenv("HARNESS_FCC_MAX_OUTPUT_TOKENS", "16384")
+    monkeypatch.delenv("CLAUDE_CODE_MAX_OUTPUT_TOKENS", raising=False)
+    built, real = [], motor._build_subprocess_env
+    monkeypatch.setattr(motor, "_build_subprocess_env", lambda **kw: built.append(real(**kw)) or built[-1])
+    done = await _run_motor(monkeypatch, [_assistant("m1", _text("My day.")),
+                                          {"type": "result", "subtype": "success", "result": "My day.", "session_id": "s"}], 32768)
+    assert done["metadata"]["fcc_max_output_tokens"] == used
+    assert built[-1]["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == str(used)
+    # Half a letter is a failed turn on either window.
+    lost = await _run_motor(monkeypatch, _cut_then_compacted_events(HALF, "Juniper asked about it."), 32768)
+    assert lost["error_code"] == "fcc_answer_half_lost"
 
 
 def test_an_error_after_a_compaction_is_never_glued_to_the_half() -> None:
@@ -402,6 +421,7 @@ def test_a_longer_reply_gets_a_longer_silence_before_the_turn_is_cut(monkeypatch
 
 @pytest.mark.asyncio
 async def test_the_turns_cap_reaches_its_silence_timer(monkeypatch) -> None:
+    monkeypatch.setenv("HARNESS_FCC_MAX_CONTEXT_TOKENS", "262144")
     seen = []
 
     def stall(turn_timeout_sec, max_output_tokens=None):

@@ -1511,7 +1511,7 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
                 "GIT_CONFIG_...). GitHub is public. Push without that; if the check refuses, it says where the name is.")
     if not any(map(is_github_write, commands)):
         return None
-    from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
+    from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard, with_this_turn
     from orion.privacy.public_text import lines_with_names, load_hashes, unescaped
 
     if any(hidden_body(c) for c in commands if is_github_write(c)):
@@ -1535,7 +1535,7 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
                 "Write the file in one command, then make the GitHub write in the next, with --body-file <full path>.")
     text = "\n".join(parts.values())
     try:
-        guard = (guard_loader or load_guard)()
+        guard = with_this_turn((guard_loader or load_guard)())
         hits = guard.public_hits(text)
     except MeshEdgeUnavailable as exc:
         return (f"{BLOCK_MARKER} Blocked: this GitHub write could not be checked for private memory "

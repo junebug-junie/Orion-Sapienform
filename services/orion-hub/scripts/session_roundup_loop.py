@@ -61,6 +61,7 @@ import os
 import re
 import secrets
 import uuid
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -851,7 +852,8 @@ class GitHubCommenter:
     async def _checked(self, receipt: Dict[str, Any], *texts: str) -> Optional[List[str]]:
         """``public_copy`` with its outcome in ``receipt``: ``not_posted`` (why) or ``lines_left_out`` (how many)."""
         copies, refusal = await self.public_copy(*texts)
-        left_out = sum(a != b for was, now in zip(texts, copies) for a, b in zip(was.split("\n"), now.split("\n")))
+        # Lines that did not come through as they were: a cut may join two lines, so they are not compared by place.
+        left_out = sum((Counter(was.split("\n")) - Counter(now.split("\n"))).total() for was, now in zip(texts, copies))
         if refusal or left_out:
             receipt.update({"not_posted": refusal} if refusal else {"lines_left_out": left_out})
         return None if refusal else copies
@@ -927,6 +929,8 @@ class GitHubCommenter:
             logger.warning("session_thread_issue_skipped why=%s", receipt["not_posted"])
             return None
         title, body = copies
+        if not title.replace(LEFT_OUT, "").strip(" .:-"):   # nothing of the title came through
+            title = "Follow-up from Orion's review"
         token = (self._token_provider() or "").strip()
         if not token or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", self.repo):
             self._failed(receipt, "no_token" if not token else "bad_repo")

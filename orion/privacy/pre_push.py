@@ -138,7 +138,8 @@ def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, has
                   allow: Sequence[Tuple[str, str]], people: Collection[str], url: str = "",
                   chat: Optional[Any] = None) -> List[str]:
     """Where the push holds a private name: a commit's message, author or path, a file, a ref name, a tag's message.
-    ``chat`` (a MeshEdgeGuard of Juniper's chat words) is looked for in messages and in the prose a commit adds."""
+    ``chat`` (a MeshEdgeGuard of Juniper's chat words) is looked for in messages, in the names of refs and
+    files, and in the prose a commit adds."""
     from orion.privacy.personal_terms import line_hits
     from orion.privacy.public_text import holds_name
 
@@ -165,7 +166,7 @@ def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, has
     for local_ref, sha, remote_ref, remote_sha in refs:
         if not sha.strip("0"):   # a delete publishes nothing
             continue
-        if holds_name(remote_ref, hashes, people, any_case=True):
+        if holds_name(remote_ref, hashes, people, any_case=True) or from_chat([remote_ref]):
             found["the branch or tag name"] = None
         have = list(public)
         if remote_sha.strip("0"):
@@ -192,7 +193,7 @@ def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, has
                     found[f"{prose} in commit {short}"] = None
             for path, line in added:
                 if line is None:
-                    if bad(path, path) or holds_name(path, set(), people, any_case=True):
+                    if bad(path, path) or holds_name(path, set(), people, any_case=True) or from_chat([path]):
                         found[f"a file name in commit {short}"] = None
                 elif bad(line, path):
                     found[f"{path} in commit {short}"] = None
@@ -208,14 +209,14 @@ def main(argv: Optional[Sequence[str]] = None, stdin: Optional[TextIO] = None, *
     if url and not is_public(url):
         return 0
     try:
-        from orion.memory.mesh_edge import load_guard
+        from orion.memory.mesh_edge import load_guard, with_this_turn
         from orion.privacy.public_text import load_terms
 
         refs = [tuple(line.split()) for line in (stdin or sys.stdin).read().splitlines() if line.strip()]
         if not refs:
             return 0
         hashes, allow = load_terms()
-        guard = (guard_loader or load_guard)()
+        guard = with_this_turn((guard_loader or load_guard)())
         if guard.chat_unread:
             raise Unreadable(guard.chat_unread)
         found = names_in_push(remote, refs, hashes=hashes, allow=allow, people=guard.names, url=url, chat=guard.chat)

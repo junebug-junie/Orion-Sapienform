@@ -88,13 +88,19 @@ PERSON_NAMES_SQL = ("SELECT display_name AS text FROM person WHERE role IS DISTI
                     "AND status IS DISTINCT FROM 'not_a_person'")
 
 # Juniper's own chat (2026-12-24): read by the GitHub writers only (``public_hits``), never by email or the consult.
+# A "review PR ..." she types in Hub starts no chat turn, so her words are only in the thread's note.
 CHAT_MESSAGES_SQL = "SELECT prompt AS text FROM chat_history_log WHERE prompt IS NOT NULL"
+REVIEW_ASKS_SQL = ("SELECT substring(body from 'Her words: \"(.*)\"') AS text FROM orion_session_turn "
+                   "WHERE strpos(body, 'Juniper asked in Hub chat at ') = 1 AND strpos(body, 'Her words: \"') > 0")
 # The short topics the turn read out of her messages ("a trip to X"), which Orion's timeline shows by name. Same rule as
 # ``attention_loop_raised`` (orion/temporal_self/sources.py), so a sensor of Orion's own is not taken for her words.
+# The chat row is saved minutes after its topics, when the turn is over, so the last hours' topics count without one.
+_TYPED = "t.target_type IN ('activity', 'belief', 'other', 'person', 'place', 'plan')"
 _CHAT_TOPIC = ("SELECT t.description AS text FROM attention_salience_trace t JOIN chat_history_log c ON c.{key} = t.correlation_id "
-               "WHERE t.scope = 'chat' AND (t.target_type IN ('activity', 'belief', 'other', 'person', 'place', 'plan') "
-               "OR position(lower(t.description) in lower(c.prompt)) > 0)")
-CHAT_TOPICS_SQL = _CHAT_TOPIC.format(key="correlation_id") + " UNION " + _CHAT_TOPIC.format(key="reply_turn_id")
+               "WHERE t.scope = 'chat' AND (" + _TYPED + " OR position(lower(t.description) in lower(c.prompt)) > 0) UNION ")
+CHAT_TOPICS_SQL = (_CHAT_TOPIC.format(key="correlation_id") + _CHAT_TOPIC.format(key="reply_turn_id")
+                   + "SELECT t.description FROM attention_salience_trace t WHERE t.scope = 'chat' AND " + _TYPED
+                   + " AND t.created_at > now() - interval '6 hours'")
 # A topic counts whole, from three words up. On 1,293 real comments by Orion's two GitHub accounts (2026-12-24), three words
 # up held none; two words held dozens ("curiosity run", "the ledger"), nearly all about the code.
 TOPIC_WORDS = 3
@@ -382,10 +388,15 @@ def chat_guard(messages: Iterable[str], topics: Iterable[str]) -> MeshEdgeGuard:
 
 
 def _load_chat(cur: Any) -> MeshEdgeGuard:
+    # The email and the consult wait for this too, and do not need it: a locked table must not stop them.
+    cur.execute("SET lock_timeout = '2s'")
+    cur.execute("SET statement_timeout = '8s'")
     cur.execute(CHAT_MESSAGES_SQL)
     messages = [str(r["text"] or "") for r in cur.fetchall()]
     if not messages:   # a view or a grant that hides rows, as for the names below
         raise MeshEdgeUnavailable("the chat log gave no messages")
+    cur.execute(REVIEW_ASKS_SQL)
+    messages += [str(r["text"] or "") for r in cur.fetchall()]
     cur.execute(CHAT_TOPICS_SQL)
     return chat_guard(messages, [str(r["text"] or "") for r in cur.fetchall()])
 
@@ -452,8 +463,24 @@ def load_guard(dsn: Optional[str] = None, *, ttl_sec: float = CACHE_TTL_SEC) -> 
     logger.info("mesh_edge_guard_loaded rows=%d sentences=%d phrases=%d shingles=%d load_ms=%d",
                 guard.source_rows, guard.source_sentences, len(guard.phrases), len(guard.shingles),
                 (time.monotonic() - started) * 1000)
-    with _cache_lock:
-        _cache[dsn] = guard
+    if not guard.chat_unread:   # kept, one short database error would hold every GitHub post for the whole ttl
+        with _cache_lock:
+            _cache[dsn] = guard
+    return guard
+
+
+def with_this_turn(guard: MeshEdgeGuard) -> MeshEdgeGuard:
+    """``guard`` plus the message this turn answers, which the chat log does not hold yet. For the hooks that run inside
+    Orion's turn; Hub's posts come from turns Juniper did not type in."""
+    from orion.fcc.turn_end_review_hook import heard_this_turn
+
+    heard = heard_this_turn()
+    if heard is None:
+        guard.chat_unread = guard.chat_unread or "the message this turn answers could not be read"
+    elif heard and guard.chat is not None:
+        now = chat_guard([heard], ())
+        guard.chat.phrases.update(now.phrases)
+        guard.chat.shingles.update(now.shingles)
     return guard
 
 

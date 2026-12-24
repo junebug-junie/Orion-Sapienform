@@ -3119,3 +3119,8 @@ def test_a_review_is_posted_without_the_sentence_that_holds_juniper_chat_words()
     assert copy(guard, "1. Is the cap right? It began with the drive to Quillville. 2. Why 8?") == (
         [f"1. Is the cap right? {LEFT_OUT} 2. Why 8?"], None)
     assert copy(MeshEdgeGuard(chat_unread="no messages"), "fine") == ([], "chat_words_unavailable")
+
+    receipt = {}
+    ok = srl.GitHubCommenter("o/r", token_provider=lambda: "tok", guard_loader=lambda: guard, hashes_loader=lambda: set())
+    asyncio.run(ok._checked(receipt, "a\nIt was the drive\nto Quillville.\nb\nc\nd"))      # a cut over a line break
+    assert receipt == {"lines_left_out": 2}

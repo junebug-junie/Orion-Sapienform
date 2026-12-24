@@ -1,6 +1,7 @@
 """Juniper's chat words do not go into Orion's public GitHub writing (MeshEdgeGuard.public_hits). All text here is made up."""
 from __future__ import annotations
 
+import subprocess
 import sys
 import types
 
@@ -83,6 +84,65 @@ def test_a_push_is_held_for_a_message_and_for_prose_but_not_for_code(monkeypatch
     assert pushed("test", ("test_x.py", "the drive to Quillville")) == []
 
 
+@pytest.fixture
+def turn(monkeypatch, tmp_path):
+    """A turn of Orion's: ``turn(text)`` is what Juniper typed (None: its record is missing)."""
+    from orion.fcc import turn_end_review_hook as h
+
+    monkeypatch.setattr(h, "DEFAULT_STATE_DIR", tmp_path / "state")
+    monkeypatch.setenv(h.CORRELATION_ENV, "turn-1")
+
+    def start(text):
+        if text is not None:
+            h.write_turn_record(h.build_turn_record(correlation_id="turn-1", turn_kind="chat", juniper_text=text,
+                                                    budget_sec=60.0, cwd=None, shared_checkout=False))
+    return start
+
+
+def test_the_message_orion_is_answering_counts_before_the_chat_log_has_it(turn):
+    late = "x" * 1600 + ". please file an issue about how my brother lost the boat keys on Sunday"
+    turn(late)
+    write = _bash("gh issue create --title t --body 'about how my brother lost the boat keys on Sunday'")
+    msg = hook.decide(write, guard_loader=guard)
+    assert msg and "Juniper's chat" in msg and "boat" not in msg
+    assert hook.decide(_bash("gh pr comment 5 --body 'The cap is right.'"), guard_loader=guard) is None
+
+
+def test_a_turn_whose_message_cannot_be_read_holds_the_write(turn):
+    turn(None)
+    assert "could not be read" in hook.decide(_bash("gh pr comment 5 --body fine"), guard_loader=guard)
+
+
+def test_a_real_push_is_read_from_git(tmp_path, monkeypatch, capsys, turn):
+    turn("tell them my brother lost the boat keys on Sunday again")
+    git = lambda *a: subprocess.run(["git", *a], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()  # noqa: E731
+    git("init", "-q", "-b", "main")
+    git("config", "user.email", "a@example.invalid")
+    git("config", "user.name", "A")
+    monkeypatch.chdir(tmp_path)
+
+    def push(name, text, message, ref="refs/heads/x"):
+        import io
+
+        (tmp_path / name).write_text(text)
+        git("add", "-A")
+        git("commit", "-q", "-m", message)
+        sha = git("rev-parse", "HEAD")
+        code = pre_push.main(["origin", ""], io.StringIO(f"refs/heads/main {sha} {ref} {'0' * 40}\n"), guard_loader=guard)
+        git("update-ref", "-d", "HEAD")     # each push starts from nothing
+        git("rm", "-rfq", "--cached", ".")
+        (tmp_path / name).unlink()
+        return code, capsys.readouterr().err
+
+    assert push("a.md", "The cap is right.\n", "docs: cap") == (0, "")
+    for held in (("a.md", "So my brother lost the boat\nkeys on Sunday again.\n", "docs: cap"),
+                 ("a.md", "fine\n", "docs: my brother lost the boat keys on Sunday"),
+                 ("the-drive-to-quillville.md", "fine\n", "docs: cap"),
+                 ("a.md", "fine\n", "docs: cap", "refs/heads/docs/the-drive-to-quillville")):
+        code, err = push(*held)
+        assert code == 1 and "Juniper's chat" in err and "boat" not in err
+
+
 def _database(monkeypatch, rows):
     class Cur:
         def __enter__(self):
@@ -116,6 +176,15 @@ def test_the_real_loader_reads_chat_and_says_when_it_could_not(monkeypatch):
     denied = _database(monkeypatch, {**people, mesh_edge.CHAT_MESSAGES_SQL: [MESSAGE],
                                      mesh_edge.CHAT_TOPICS_SQL: PermissionError("denied")})
     assert denied.chat is None and "PermissionError" in denied.chat_unread
+
+
+def test_her_review_asks_count_and_a_failed_read_is_not_kept(monkeypatch):
+    rows = {mesh_edge.PERSON_NAMES_SQL: ["Quillon"], mesh_edge.CHAT_MESSAGES_SQL: [MESSAGE],
+            mesh_edge.REVIEW_ASKS_SQL: PermissionError("denied")}
+    assert _database(monkeypatch, rows).chat_unread
+    rows[mesh_edge.REVIEW_ASKS_SQL] = ["review it now because my brother lost the boat keys on Sunday"]
+    again = mesh_edge.load_guard("postgresql://x")      # the next post, not five minutes later
+    assert again.public_hits("because my brother lost the boat keys on Sunday")
 
 
 def test_the_topic_rule_is_the_one_orions_timeline_uses():

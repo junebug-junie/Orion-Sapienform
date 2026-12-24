@@ -29,7 +29,7 @@ The daily letter as Orion's own end-of-day turn (`docs/superpowers/specs/2026-12
 - It does not show that 32,768 tokens is enough for the letter model on hecate. See Risks.
 - It does not replace the three broken letters already stored, or send any email again.
 - It does not raise the 20 second limit on reading GitHub, which is why 12-22 has no pull request list.
-- It does not make the whole email fit in Gmail's view. Gmail hides everything past about 102 KB, as before.
+- It does not make the whole email fit in Gmail's view. Gmail hides everything past about 102 KB, as before. On 12-23 the new section is 38 KB, so about 25 KB of "What I read" still shows and the rest of it, with every section below, is hidden. A long letter on such a day leaves less. The letter itself is always at the top.
 
 ## Summary
 
@@ -133,7 +133,8 @@ From the primary checkout after the merge, with Juniper's yes: orion-harness-gov
 
 - Severity: medium
 - Concern: UNVERIFIED that 32,768 tokens is enough for the letter model on hecate. On 12-22 and 12-23 it used 65,536 tokens over four replies, all of it thinking. A replay on 2026-12-24 was answered by a different test model, so its results were thrown out.
-- Mitigation: if the cap is not enough, the day has no letter yet and is tried again, where before a broken one was stored. The replay is ready to run when hecate's usual model is back.
+- Mitigation: if the cap is not enough, the day has no letter yet and is tried again, where before a broken one was stored. One run tries the turn 3 times (`DURABLE_RUNS_RETRY_MAX_ATTEMPTS`) and Prime orders at most 3 runs (`PRIME_DAY_LETTER_MAX_ATTEMPTS`), so at most 9 turns, all inside 12 hours. Every try uses the same cap, so a cap that is too small can fail all of them.
+- Check: the replay is queued on hecate's usual model since 11:50Z on 2026-12-24. The first live check is the first letter written after the deploy. The session that owns this PR reads both. If the cap is too small, the next step is a lower thinking effort for this turn; that is not built.
 
 ## PR link
 

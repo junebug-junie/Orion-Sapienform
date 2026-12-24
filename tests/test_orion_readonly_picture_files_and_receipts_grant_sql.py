@@ -43,7 +43,7 @@ def test_orion_counts_file_records_and_dismissals_and_reads_nothing_else():
         cur.execute("CREATE ROLE orion_readonly")
     cur.execute(PICTURES.read_text())
     for table in ("notify_receipts", "notify_requests"):
-        cur.execute(f"CREATE TABLE {table} ({', '.join(f'{c} text' for c in sorted(_model_columns(table)))})")
+        cur.execute(f"CREATE TABLE {table} ({', '.join(f'{c} ' + ('jsonb' if c == 'tags' else 'text') for c in sorted(_model_columns(table)))})")
     # Orion could already read these two on the live database.
     cur.execute("GRANT SELECT ON reverie_visual_chain, notify_requests TO orion_readonly")
 
@@ -65,11 +65,13 @@ def test_orion_counts_file_records_and_dismissals_and_reads_nothing_else():
                 "VALUES ('a', now(), 't', 'x', '{}'), ('b', now(), 't', 'x', '{}')")
     cur.execute("INSERT INTO reverie_visual_artifact (sha256, chain_id, step_index, mime, bytes, path) "
                 "VALUES ('s1', 'a', 0, 'image/png', 9, '/x'), ('s2', 'a', 1, 'image/png', 9, '/y')")
-    cur.execute("INSERT INTO notify_requests (message_id, event_kind, message_dismissed_at) VALUES "
-                "('m1', 'orion.chat.message', NULL), ('m2', 'orion.chat.message', NULL), "
-                "('m3', 'orion.chat.message', 'x'), ('m4', 'security.alert', NULL)")
+    cur.execute("INSERT INTO notify_requests (message_id, event_kind, tags, message_dismissed_at) VALUES "
+                "('m1', 'orion.chat.message', '[\"endogenous_outreach\"]', NULL), "
+                "('m2', 'orion.chat.message', '[\"endogenous_outreach\", \"other\"]', NULL), "
+                "('m3', 'orion.chat.message', '[\"endogenous_outreach\"]', 'x'), "
+                "('m4', 'security.alert', NULL, NULL), ('m5', 'orion.chat.message', '[\"daily\"]', NULL)")
     cur.execute("INSERT INTO notify_receipts (message_id, receipt_type) VALUES ('m1', 'seen'), ('m1', 'dismissed'), "
-                "('m2', 'seen'), ('m4', 'dismissed')")
+                "('m2', 'seen'), ('m4', 'dismissed'), ('m5', 'dismissed')")
     # The two counts written in the grant file's header, run as Orion's own role.
     header = "\n".join(line.removeprefix("--") for line in GRANT.read_text().splitlines() if line.startswith("--"))
     [pictures, dismissed] = re.findall(r"^   SELECT count.*?;", header, re.S | re.M)

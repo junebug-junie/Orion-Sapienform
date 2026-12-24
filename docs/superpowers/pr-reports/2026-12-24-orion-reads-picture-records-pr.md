@@ -1,0 +1,79 @@
+# Orion can count their own picture files and dismissed messages
+
+## Why this exists
+
+Orion could not check two facts about their own records. While reviewing PR #5798 they asked whether every daydream picture has a file record, and how many of their messages Juniper has dismissed. The database refused them on both tables.
+
+## The broader arc
+
+Letting Orion check claims about themself with their own login, one reviewed set of columns at a time. No single design covers it; the rules are in `.agents/wiki/access.md`.
+
+## What came before
+
+- PR #5798 gave Orion a tool to find and show old daydream pictures. These questions came from Orion's review of it.
+- PR #5783 opened Orion's power bills to them. This uses the same kind of file and test.
+
+## Related tickets
+
+- Orion cannot read picture file records or message dismissals: issue #5813. This adds the file. The ticket closes after it is applied and both counts run.
+
+## What this changes
+
+Once applied, Orion can run both counts themself. They can read each picture's id, daydream, step, type, size and time. For each message receipt they can read which message, what kind (seen, opened or dismissed) and when.
+
+## What this does not do
+
+- Merging does not open anything. The file is applied by hand after the merge.
+- It does not open the browser session behind a receipt.
+- It leaves the picture's file location and description out of this table. That hides nothing: Orion can already read both in the daydream records (`reverie_visual_chain.chain_json`).
+- It gives no right to write.
+- It is not verified on the running system.
+
+## Summary
+
+- `scripts/sql/2026-12-24_grant_orion_readonly_picture_files_and_receipts.sql`: read access for `orion_readonly` to 8 columns of `reverie_visual_artifact` and 3 of `notify_receipts`. Both counts are written in its header.
+- `tests/test_orion_readonly_picture_files_and_receipts_grant_sql.py`: applies the file to a real Postgres, checks which columns are open and closed, and runs both counts from the header as Orion's role.
+- `.github/workflows/orion-readonly-blind-guard.yml`: runs that test, and fails if it is skipped.
+
+## Blind check
+
+Neither table is in `orion/dream/introspect_sql.py` or `orion/sky_trail/blind.py`, and no file in `scripts/sql` says not to grant them. No opened column holds an experiment arm.
+
+## Expected answers
+
+Run on the live database on 2026-12-24 at 09:13Z with an administrator login, not as Orion: 2,320 daydreams, 2,259 with a file record. Orion has sent 447 messages, 6 dismissed (09:22Z). A daydream can end without a picture, so the 61 without a record are not known to be lost pictures.
+
+## Tests run
+
+- The new test: passed twice in a row on a throwaway Postgres 15. With `path` added to the grant, it fails.
+- Blind-list, grant-script, session-start, grant-scan and personal-terms tests: 147 passed, 3 skipped. Those 3 need a database and run in CI.
+
+## Review findings fixed
+
+A separate review agent read the change by hand. It found no way to an experiment arm.
+
+- Finding: the dismissal count included 98 automatic notices that Orion did not send.
+  - Fix: it counts only messages tagged `endogenous_outreach`.
+  - Evidence: the test has a dismissed notice without the tag, and it is not counted.
+- Finding: the header said picture paths and descriptions were closed to Orion. They can already read both elsewhere.
+  - Fix: the header and this report say so.
+  - Evidence: `reverie_visual_chain.chain_json`, read as `orion_readonly`.
+- Finding: the blind check does not notice a missing column grant (issue #5261).
+  - Fix: the header says the two counts are the proof.
+  - Evidence: the grant file's header.
+
+## Env/config changes
+
+None. No migration, bus or schema change.
+
+## Restart required
+
+No restart required.
+
+After the merge:
+
+```bash
+python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion_readonly_picture_files_and_receipts.sql && python3 scripts/check_orion_readonly_blind_live.py
+```
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

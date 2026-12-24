@@ -252,8 +252,10 @@ SELECT entry_id, generated_at, process, correlation_id, attention_reason
 FROM substrate_attention_schema WHERE generated_at >= %(lo)s AND generated_at < %(hi)s
 """),
     SourceQuery("attention_loop_raised", """
-SELECT trace_id, loop_id, scope, correlation_id, created_at,
-  EXISTS (SELECT 1 FROM chat_history_log c WHERE (c.correlation_id = t.correlation_id OR c.reply_turn_id = t.correlation_id)) AS chat_turn
+SELECT trace_id, loop_id, scope, correlation_id, created_at, description, target_type,
+  EXISTS (SELECT 1 FROM chat_history_log c WHERE (c.correlation_id = t.correlation_id OR c.reply_turn_id = t.correlation_id)) AS chat_turn,
+  EXISTS (SELECT 1 FROM chat_history_log c WHERE (c.correlation_id = t.correlation_id OR c.reply_turn_id = t.correlation_id)
+          AND position(lower(t.description) in lower(c.prompt)) > 0) AS words_in_prompt
 FROM attention_salience_trace t
 WHERE scope = 'chat' AND created_at >= %(lo)s AND created_at < %(hi)s
 """),
@@ -334,7 +336,7 @@ WHERE source_kind = 'hub_browse' AND source_table = 'hub'
 """),
     # Chores: the rows Hub wrote (scripts/chore_events.py). Same table as hub_browse, own kind.
     SourceQuery("chore", """
-SELECT event_id, occurred_at, payload_json FROM temporal_self_event
+SELECT event_id, occurred_at, subject_ref, label, payload_json FROM temporal_self_event
 WHERE source_kind = 'chore' AND source_table = 'hub'
   AND occurred_at >= %(lo)s AND occurred_at < %(hi)s
 """),

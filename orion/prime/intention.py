@@ -22,13 +22,13 @@ open its concern is kept alive (``keep_taken_on``): Orion settled the whether; t
 Adding a source: one adapter module in orion/prime/intention_sources/ (``PREFIX``, ``SOURCE``, ``HORIZON_SEC``,
 ``horizon_from``, ``fetch``, ``adapt``; optionally ``order_horizon(ordered_at)``, when the run's deadline counts from the order, and
 ``take_on_refusal(concern)``, a pure check Prime runs before the
-act opens, for a concern the adapter already knows Hub will refuse) and one entry in ``ADAPTERS``. ``letter_chore`` has no
-``fetch``: Hub reads its row, because Prime imports these modules and has no right to read letters. Prime, the order route, the workflow and the
+act opens, for a concern the adapter already knows Hub will refuse) and one entry in ``ADAPTERS``. ``letter_chore`` and
+``letter_verify`` have no ``fetch``: Hub reads their rows, because Prime imports these modules and has no right to read letters. Prime, the order route, the workflow and the
 family do not change (acceptance S-1.9). A source whose ROUTE is new also needs that route's delivery in Hub
 (``chat_thread``, ``notes_only`` for a project step or a choosing turn, ``chore_pr`` for a chore, ``letter_chore_pr`` for a
-fix from a daily letter, ``next_letter`` for an attention win, a promise made outside a chat with Juniper and the general
-take-on). A specific adapter always wins over the general one, and its refusal is final: ``adapter_for`` never falls
-through to ``FALLBACK`` for a ref an adapter claims. A chore does not
+fix from a daily letter, ``letter_verify_chat`` for its live check, ``next_letter`` for an attention win, a promise made
+outside a chat with Juniper and the general take-on). A specific adapter always wins over the general one, and its refusal
+is final: ``adapter_for`` never falls through to ``FALLBACK`` for a ref an adapter claims. A chore does not
 define ``order_horizon``: Hub refuses an order within two hours of ``horizon_at``, so the two-hour budget is
 ``TIMEOUT_SEC`` on the order and the horizon stays about a day ahead. ``turn_timeout_sec`` sends that budget.
 
@@ -58,6 +58,7 @@ from orion.prime.intention_sources import (
     attention_win,
     chore,
     letter_chore,
+    letter_verify,
     own_choice,
     project_choice,
     project_step,
@@ -74,6 +75,7 @@ ADAPTERS: dict[str, ModuleType] = {
     project_step.PREFIX: project_step,  # Swing B slice 2: notes_only step in the project folder
     chore.PREFIX: chore,  # one GitHub issue, route chore_pr; the two hours are TIMEOUT_SEC, not the horizon
     letter_chore.PREFIX: letter_chore,  # one fix from a written daily letter, route letter_chore_pr
+    letter_verify.PREFIX: letter_verify,  # the live check of that fix once merged, route letter_verify_chat
     attention_win.PREFIX: attention_win,  # what won Orion's attention, route next_letter; one open at a time
 }
 # Every concern no adapter above claims: a letter thread, a dream's concern, a funded event, one Prime wrote itself.
@@ -119,6 +121,8 @@ MAKE_BASIS = (
     "A fix from a daily letter is 1 when the reply names a pull request in this repo (note 'pull request ...') or says "
     "nothing needs fixing after a turn that received every part of the letter (note 'nothing to fix: ...'); blocked "
     "('blocked: ...'), unclear ('unclear: ...') and a run that never got a GPU ('never ran: ...') are 0. "
+    "A live check of that fix is 1 when its reply is in the chat and says it works, with evidence Hub looked up "
+    "('verified fixed: ...'), or says it does not ('still broken: ...'); 'not deployed ...' and unclear are 0. "
     "horizon = that deadline + 3600 s"
 )
 
@@ -384,7 +388,7 @@ def open_ids(st: PrimeIntentionsStateV1) -> set[str]:
 
 # Also one at a time, kept where they are offered: orion/chores/turn.py, orion/chores/letter_chore.py and the choosing turn in
 # services/orion-mind/app/prime_loop.py. Each asks ``counts_as_open``.
-OFFERED_ONE_AT_A_TIME = frozenset({"chore", "letter_chore", "project_choice"})
+OFFERED_ONE_AT_A_TIME = frozenset({"chore", "letter_chore", "letter_verify", "project_choice"})
 
 
 def open_same_kind(st: PrimeIntentionsStateV1, concern: PrimeConcernV1) -> Optional[PrimeIntentionOpenV1]:
@@ -400,7 +404,7 @@ def owed_cancels(st: PrimeIntentionsStateV1) -> list[PrimeIntentionDoneV1]:
 def no_run_is_final(done: PrimeIntentionDoneV1, now: datetime) -> bool:
     """Whether "no such run" means there will be none. Never for a letter fix: its start goes through Cortex, which has no
     last moment to start one, so only the run's latest deadline ends the asking."""
-    return done.source != "letter_chore" and now >= done.closed_at + timedelta(seconds=CANCEL_404_FINAL_SEC)
+    return done.source not in ("letter_chore", "letter_verify") and now >= done.closed_at + timedelta(seconds=CANCEL_404_FINAL_SEC)
 
 
 def with_unused_reply(done: PrimeIntentionDoneV1) -> PrimeIntentionDoneV1:

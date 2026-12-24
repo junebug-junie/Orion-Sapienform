@@ -129,6 +129,37 @@ def test_source_sql_reads_exactly_what_the_adapters_read():
     with_db(scenario_fn)
 
 
+def test_a_concern_raised_in_chat_is_stored_with_its_words():
+    """Issue #5705: the query left ``description`` out, so every stored concern had an empty name. An internal type is named
+    only when the turn's own message holds the phrase, so the real SQL reads a real prompt here."""
+    async def scenario_fn(pool):
+        w = World(T0)
+
+        def raised(n, loop, minute, words, target_type, turn, prompt):
+            w.add("attention_loop_raised", {
+                "trace_id": f"tr-{n}", "loop_id": loop, "scope": "chat", "correlation_id": turn, "chat_turn": True,
+                "created_at": T0 + timedelta(minutes=minute), "description": words, "target_type": target_type,
+                "turn_prompt": prompt})
+
+        async def names():
+            async with pool.connection() as conn:
+                rows = await (await conn.execute("SELECT arc_json FROM temporal_self_arc WHERE kind = 'concern'")).fetchall()
+            return {a["subject_ref"]: a["subject_label"] for a in (canon(r["arc_json"]) for r in rows)}
+
+        hello = "Can we still get the boat home at the weekend?"
+        raised(1, "open-loop-x", 2, "whether the ferry runs on Sunday", "plan", "turn-1", hello)     # reworded, and hers
+        raised(2, "open-loop-y", 3, "fan speed", "concept", "turn-1", hello)                         # not in her message
+        raised(3, "open-loop-z", 4, "door sensor", "concept", "turn-1", hello)
+        await run_pg(pool, w, T0 + timedelta(hours=1))
+        assert await names() == {"open-loop-x": "whether the ferry runs on Sunday", "open-loop-y": "", "open-loop-z": ""}
+        # Raised again while open, in a message that says it: the stored concern gets its words.
+        raised(4, "open-loop-y", 62, "fan speed", "concept", "turn-2", "Is the Fan Speed normal?")
+        await run_pg(pool, w, T0 + timedelta(hours=2))
+        assert await names() == {"open-loop-x": "whether the ferry runs on Sunday", "open-loop-y": "fan speed", "open-loop-z": ""}
+
+    with_db(scenario_fn)
+
+
 def test_presence_transitions_read_from_the_s1_table_and_fold_into_company_arcs():
     async def scenario_fn(pool):
         w = scenario()

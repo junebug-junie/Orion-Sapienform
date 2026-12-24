@@ -497,20 +497,16 @@ def finish(checked: Checked, inp: BuildInput) -> EventGraphV1:
     old = {c.event.event_id: c for c in inp.candidates}
     old_links = {k.link_id: k for c in inp.candidates for k in c.links}
 
-    # An earlier event gains people or a place only when this conversation really continues it.
-    for key, link in list(checked.links.items()):
-        if link.relation in ("involved", "at") and any(
-                r in old and r not in checked.joined for r in (link.from_ref, link.to_ref)):
-            del checked.links[key]
-            drop["link_without_join"] += 1
-
-    events: dict[str, MemoryEventV1] = {}
-    for event in checked.details_of:
-        if event in old and event not in checked.titles:   # only a small event was added to it: it stays as it was
-            events[event] = old[event].event
-            continue
+    def checker(event: str) -> tuple[list[StoryTurnV1], Callable[[str], Optional[str]]]:
         turns = [*inp.conversation.turns, *(old[event].turns if event in old else ())]
-        problem = partial(text_problem, things=things, turns=turns, grounding=grounding_text(turns, inp.tz_name))
+        return turns, partial(text_problem, things=things, turns=turns, grounding=grounding_text(turns, inp.tz_name))
+
+    # Titles first: an event without one goes, and no account may then cite its details.
+    titles: dict[str, str] = {}
+    for event in checked.details_of:
+        if event in old and event not in checked.titles:
+            continue
+        _, problem = checker(event)
         title = checked.titles.get(event, "")
         why = problem(title)
         if why:
@@ -522,6 +518,27 @@ def finish(checked: Checked, inp: BuildInput) -> EventGraphV1:
         if not title:
             drop["event_without_title"] += 1
             continue
+        titles[event] = title
+    for event in [x for x in checked.details_of if x not in titles and x in checked.titles]:
+        checked.details_of.pop(event, None)
+        outer = checked.parent.pop(event, None)
+        if outer and not checked.members(outer):   # nothing of this chat is left in it
+            checked.details_of.pop(outer, None)
+            checked.joined.discard(outer)
+
+    # An earlier event gains people or a place only when this conversation really continues it.
+    for key, link in list(checked.links.items()):
+        if link.relation in ("involved", "at") and any(
+                r in old and r not in checked.joined for r in (link.from_ref, link.to_ref)):
+            del checked.links[key]
+            drop["link_without_join"] += 1
+
+    events: dict[str, MemoryEventV1] = {}
+    for event in checked.details_of:
+        if event not in titles:   # only a small event was added to it: it stays as it was
+            events[event] = old[event].event
+            continue
+        title, (turns, problem) = titles[event], checker(event)
         members = checked.members(event) | ({d.ref for d in old[event].details} if event in old else set())
         account: list[AccountSentenceV1] = []
         for s in checked.accounts.get(event, []):

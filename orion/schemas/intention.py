@@ -65,12 +65,14 @@ CONCERN_ID_PATTERN = r"^[0-9a-f]{16}$"
 # ``letter_chore`` is one fix picked from a written daily letter (orion/chores/letter_chore.py), route
 # ``letter_chore_pr``. Its order goes through Cortex, so orion-cortex-orch validates the brief too: deploy
 # orion-durable-runs and orion-cortex-orch before orion-hub, and orion-mind (which offers it) last.
+# ``letter_verify`` is the live check of that fix once it is merged (orion/chores/letter_verify.py), route
+# ``letter_verify_chat``. Same order of deploy.
 # ``own_choice`` is every concern no adapter claims (orion/prime/intention_sources/own_choice.py), route ``next_letter``.
 # Same deploy rule: orion-durable-runs and orion-hub before orion-mind. An older Hub answers 422 to
 # ``IntentionOrderV1.concern_text``, and an older durable-runs 422 to the source; Prime sends the order again either way.
 IntentionSource = Literal["turn_promise", "letter_thread", "project_step", "project_choice", "chore",
-                          "letter_chore", "attention_win", "own_choice"]
-IntentionRoute = Literal["chat_thread", "next_letter", "notes_only", "chore_pr", "letter_chore_pr"]
+                          "letter_chore", "attention_win", "letter_verify", "own_choice"]
+IntentionRoute = Literal["chat_thread", "next_letter", "notes_only", "chore_pr", "letter_chore_pr", "letter_verify_chat"]
 
 def intention_run_id(concern_id: str) -> str:
     """One durable run per take-on (no retries in v1), so one per concern."""

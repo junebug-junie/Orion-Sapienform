@@ -180,4 +180,12 @@ class Recorded:
         found = self.answers[cid]
         if isinstance(found, list):
             found = found[(n - 1) % len(found)]
-        return Reply(found if isinstance(found, str) else json.dumps(found), self.model)
+        return Reply(found if isinstance(found, str) else self._own_event_last(json.dumps(found), prompt), self.model)
+
+    @staticmethod
+    def _own_event_last(found: str, prompt: str) -> str:
+        """The recorded answers call the story's own earlier event e1. Events from other stories are shown before it."""
+        shown = re.findall(r"^- e\d+: .*\n((?:    .*\n)*)", prompt, re.M)
+        before = sum(len(re.findall(r"^    detail ", x, re.M)) for x in shown[:-1])
+        found = re.sub(r'"o(\d+)"', lambda m: f'"o{int(m[1]) + before}"', found)
+        return found.replace('"e1"', f'"e{len(shown)}"') if shown else found

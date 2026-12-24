@@ -418,6 +418,12 @@ def attention_row(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
     )
 
 
+# Types whose chat-raised rows were all read and were all Juniper's topics, mostly reworded (104 rows in 60 days, read
+# 2026-12-23, PR #5842). Any other type, a new one too, needs its phrase in her message. "other" is also what the
+# situation detector writes for the chat frame; none of its labels was in the 104.
+CHAT_LOOP_TYPES = frozenset({"activity", "belief", "other", "person", "place", "plan"})
+
+
 def attention_loop_raised(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """attention_salience_trace, scope='chat', and only when its correlation_id resolves to a
     real chat turn (``row['chat_turn']``: the driver's EXISTS against chat_history_log).
@@ -426,13 +432,18 @@ def attention_loop_raised(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEv
     across all 24 hours, and only 6 resolved to a chat turn. The rest are the scorer
     re-emitting on its own cadence; counting them would make concern dwell measure the
     scorer, not Juniper raising the loop. Subject: loop_id. The label is cut from
-    Juniper's turn text, so it is marked juniper_chat (outward boundary only)."""
+    Juniper's turn text, so it is marked juniper_chat (outward boundary only).
+
+    A chat turn can also select a loop from Orion's own insides: one sensor name from their concept store was 1,061 of
+    about 1,190 chat raises in 60 days (2026-12-23). The trace does not say where a loop came from, so a type outside
+    CHAT_LOOP_TYPES keeps its words only when Juniper's message holds them; otherwise it stays an id."""
     if row.get("scope") != "chat" or not row.get("loop_id") or not row.get("chat_turn"):
         return None
+    hers = row.get("target_type") in CHAT_LOOP_TYPES or row.get("words_in_prompt")
     return _event(
         kind="attention_loop_raised", table="attention_salience_trace", ref=row.get("trace_id"),
         at=row.get("created_at"), tz_name=tz_name, subject_ref=str(row["loop_id"]),
-        correlation_id=row.get("correlation_id") or None, label=clip(row.get("description")),
+        correlation_id=row.get("correlation_id") or None, label=clip(row.get("description")) if hers else "",
         privacy_class="juniper_chat",
     )
 
@@ -1086,7 +1097,8 @@ def letter_chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     body = _json(row.get("payload_json"))
     body = body if isinstance(body, dict) else {}
     verdict, day = body.get("verdict"), lc.letter_day(lc.event_ref(str(body.get("day") or "")))
-    if verdict not in lc.VERDICTS or day is None or event_id != lc.event_id(day, verdict):
+    attempt = body.get("attempt") if type(body.get("attempt")) is int else None
+    if verdict not in lc.VERDICTS + lc.VERIFY_VERDICTS or day is None or event_id != lc.event_id(day, verdict, attempt):
         _log.warning("letter_chore_row_dropped event_id=%s verdict=%s", event_id[:80], str(verdict)[:40])
         return None
     return _event(

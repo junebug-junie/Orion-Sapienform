@@ -635,6 +635,13 @@ says how it ended: `pull request <url>` (1), `nothing to fix: ...` (1, only when
 `blocked: ...` (0), `unclear: ...` (0), `never ran: ...` (0: no GPU came before the deadline). Logs:
 `prime_letter_chore_offered`, `prime_letter_chore_lived_unstored`, `prime_intention_cortex_admission_disabled`.
 
+**The live check of that fix** (same switch; `orion/chores/letter_verify.py`). When the pull request has merged, Hub's
+answer names a check, and Prime is offered it before any new letter fix: the two share one place. Dropping it is a no,
+and that check is never offered again. A yes is one carry run that looks at the running system and answers in Juniper's
+chat. The act waits until the chat has the reply, then closes with Hub's words: `verified fixed: ...` (1),
+`still broken: ...` (1), `not deployed (attempt n): ...` (0), `unclear: ...` (0), `never ran: ...` (0). An answer Hub did
+not store is sent again for three days, unless this service restarts first.
+
 **Something that won Orion's attention** (`attention_win:<win id>`, 2026-12-22; design
 `docs/superpowers/specs/2026-12-20-carry-what-woke-me-design.md`). Prime can take it on like a promise, with three
 differences. Prime may hold it for 24 h, and its run has 24 h from the order. The reply goes to the next daily letter, not to a chat (route `next_letter`). Only one is

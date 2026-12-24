@@ -215,7 +215,8 @@ def score_real(out: dict, worlds: Mapping, down: np.ndarray, to_grid: Callable, 
 
     second = out["versions"].get("with_outreach")
     # The recorded run of 2026-12-23 said "printed beside it" of a version it could not measure (Orion, PR #5844).
-    beside = {} if second is None or not why_not(second) else {"beside": "The version with outreach could not be measured."}
+    beside = ({"beside": "The version with outreach was not run."} if second is None else
+              {"beside": "The version with outreach could not be measured."} if why_not(second) else {})
     for version, rec in out["versions"].items():
         why = why_not(rec)
         if why:

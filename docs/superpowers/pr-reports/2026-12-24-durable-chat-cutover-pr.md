@@ -68,8 +68,8 @@ No model call or prompt changes for a first attempt, so no reply-quality eval ap
 
 NOT DEPLOYED. Needs Juniper's yes.
 
-1. `services/orion-sql-db/manual_migration_chat_turn_path_v3.sql`, then `scripts/sql/2026-12-23_grant_services_chat_turn_path_shown.sql`.
-2. orion-thought must be new before Hub, because it marks a failed stance (`stance_failed`). orion-sql-writer, orion-thought, orion-harness-governor, orion-cortex-orch, orion-durable-runs.
+1. `services/orion-sql-db/manual_migration_chat_turn_path_v3.sql`, then read access to `chat_turn_path` for four services. The pull applies both by itself. By hand if it did not: `scripts/sql/2026-12-23_grant_services_chat_turn_path_shown.sql`.
+2. orion-thought must be new before Hub, because it marks a failed stance (`stance_failed`). orion-sql-writer, orion-thought, orion-mind, orion-harness-governor, orion-cortex-orch, orion-durable-runs.
 3. orion-hub last. Until orion-cortex-orch and orion-durable-runs are new, a refused submit falls back to live chat.
 
 Then, live: restart the governor in mid-turn, restart Hub in mid-turn (each needs her yes), and measure 20 turns. More than 2 seconds added to the first step at the median means `HUB_CHAT_DURABLE_ENABLED=false`.
@@ -99,6 +99,9 @@ Three reviews by a subagent before this, and one of the last fix commit.
 - Finding: a reply saved after she was told there is none opened a `say` act.
   - Fix: it opens none.
   - Evidence: `test_a_save_that_never_lands_is_told_and_then_tried_once_an_hour`.
+- Finding (CI): orion-mind and orion-durable-runs read `chat_turn_path` when Prime takes a promise on, but had no right to.
+  - Fix: the grant is in the registry, both role files and the grant file.
+  - Evidence: `tests/test_sql_grant_scan.py`.
 - Not fixed, low: the trace and the page line named under "What this does not do".
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

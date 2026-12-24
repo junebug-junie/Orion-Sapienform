@@ -323,6 +323,7 @@ services:
     - public.attention_salience_trace
     - public.cabinet_ambient_spike
     - public.chat_history_log
+    - public.chat_turn_path
     - public.closet_env_sample
     - public.curiosity_finding_bet
     - public.curiosity_focus_request
@@ -1546,6 +1547,7 @@ services:
     superuser_dsn: false
     reads:
     - public.chat_history_log
+    - public.chat_turn_path
     - public.curiosity_focus_request
     - public.curiosity_offer_plans
     - public.curiosity_run_outcomes

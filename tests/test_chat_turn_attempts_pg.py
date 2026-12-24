@@ -60,7 +60,7 @@ def db():
     for _ in range(2):
         # In file name order: a deploy applies them so, and stops at the first failure.
         names = sorted(p.name for p in SQL.glob("manual_migration_chat_turn_path_*.sql"))
-        assert len(names) == 3
+        assert len(names) == 4
         for name in names:
             assert auto_apply_refusals((SQL / name).read_text()) == [], name    # so the pull applies it by itself
             for statement in _statements(SQL / name):    # one by one: CONCURRENTLY can not share a transaction

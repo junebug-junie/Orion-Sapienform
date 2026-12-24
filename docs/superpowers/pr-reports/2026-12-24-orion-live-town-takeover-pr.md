@@ -71,7 +71,20 @@ None. Documents only.
 
 ## Review findings fixed
 
-Orion's review, 2026-12-24: yes to this version, and keep today's hours. No questions. Their answers are now in the design.
+Orion's answer, 2026-12-24 12:39 UTC: yes to this version, and keep today's hours. That answer came before they read this branch.
+
+Orion's first review round of the branch, 2026-12-24 13:07 UTC, five questions:
+
+- Finding: the live server's code was never read back.
+  - Fix: read back from the server's stored package. The design now asks for this after each deploy.
+- Finding: nothing backs up the live town.
+  - Fix: a saved copy on another machine comes before Orion's first live change (issue #5891). Needs Juniper.
+- Finding: Orion cannot read the town's records.
+  - Fix: the filtered view (issue #5660) comes before their first live change.
+- Finding: the pull request door was not limited to one project.
+  - Fix: town project only.
+- Finding: renumbered checks might have stale pointers.
+  - Evidence: all three pointers checked against the old text, all correct.
 
 ## Restart required
 
@@ -83,6 +96,6 @@ No restart required.
 
 - Severity: medium
 - Concern: merged rules run inside the live town, and a revert does not undo what already happened in the saved world.
-- Mitigation: tests, review and Juniper's merge come first. Anything that wipes the world needs her explicit yes and a saved copy.
+- Mitigation: the town has no current backup (issue #5891), so one comes before Orion's first live change. Tests, review and Juniper's merge come first. Anything that wipes the world needs her explicit yes and a saved copy.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

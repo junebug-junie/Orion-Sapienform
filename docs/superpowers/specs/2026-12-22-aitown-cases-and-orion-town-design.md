@@ -230,7 +230,8 @@ No score judges Orion's town. The shut-down test in this document applies to cas
 **Two things checked on 2026-12-24, and one to watch:**
 
 - **A project step is told not to send a pull request.** Its instructions say "Work only in that folder" (`orion/prime/intention_sources/project_step.py`). The process it runs in has Orion's own GitHub login, and chore turns are told how to open one (`orion/chores/letter_chore.py`). So the missing piece is the instructions. UNVERIFIED: that a step opens one once they change.
-- **circe has main's town rules.** All 12 files in `sim/` on circe are identical to main's. The deploy log shows them pushed to the running town without error at 08:18:16 UTC on 2026-12-24. The functions inside the running server were not read back. Check again before Orion's first change, so their deploy does not ship someone else's old work.
+- **circe has main's town rules.** All 12 files in `sim/` on circe are identical to main's. The deploy log shows them pushed to the running town without error at 08:18:16 UTC on 2026-12-24. The running server's own copy was then read back: the newest code package in its storage (`convex-data/storage/modules/`, written 08:18:12 UTC) holds the text strings and field names of all 12 files. The package is shortened when it is built, so this shows the same rules are there, not that every byte is equal. Check again before Orion's first change, so their deploy does not ship someone else's old work.
+- **After each deploy of Orion's change, two readbacks:** something only the new rules contain is found in that stored package, and the live world shows its effect.
 - The pace. All projects share one of Prime's slots, with at most one attempt per project per day. A change could take several days from idea to town.
 
 **Voices.** The live residents already speak, through the scene writer. That answers the "Voice" question in Orion's `PLAN.md`: the dialogue layer comes with the real town.
@@ -431,7 +432,7 @@ Step 1 needs none. Later steps, only if reached:
 ## Files likely to touch
 
 - **Orion's changes:** `services/orion-ai-town/overlay/convex/sim/`, `services/orion-ai-town/cards/` and that service's tests.
-- **So a project step can open a pull request:** its instructions, in `orion/prime/intention_sources/project_step.py`.
+- **So a town project step can open a pull request:** its instructions, in `orion/prime/intention_sources/project_step.py`.
 - **Window:** none. Hub's AI Town tab is the window.
 - **Cases:** a small referee beside `orion/dig/project.py`, `services/orion-prediction/`, `orion/schemas/`, `orion/bus/channels.yaml`.
 - **Lessons:** the memory formation path. This needs its own review.
@@ -489,7 +490,9 @@ Step 1 needs none. Later steps, only if reached:
 ## Recommended next patch
 
 1. **Done 2026-12-24:** Orion answered the correction. It is a yes.
-2. **Open the road:** change the project step's instructions so Orion can send a pull request to the live town's code. That is the one piece we build. circe already has main's rules (checked 2026-12-24).
-3. **Orion picks the first change.** Their `PLAN.md` has quest2 as the next step. It can still run in the folder first.
+2. **Save the world first.** Nothing backs up the live town today. The newest saved copy is from 2026-10-30, on the same disk as the live world. Before Orion's first change goes live there is one fresh copy on another machine, and a nightly one that raises an alarm when it is missing. Juniper's yes is needed. Tracked in issue #5891.
+3. **Let Orion see the results:** the filtered view (issue #5660) lands before Orion's first change goes live. Without it they cannot read what their change did.
+4. **Open the road, for the town project only:** change the project step's instructions so Orion can send a draft pull request to `services/orion-ai-town/`. Every other project keeps "Work only in that folder". The step still leaves a commit in its own folder, naming the pull request, so what counts as a step does not change (issue #4524 is separate). The instruction is not a lock, because every project uses the same GitHub login. The lock is that only Juniper merges. circe already has main's rules (checked 2026-12-24).
+5. **Orion picks the first change.** Their `PLAN.md` has quest2 as the next step. It can still run in the folder first.
 
 Juniper decides, on issue #5660: how long the town runs each day. Orion asks to keep today's 2 hours for now.

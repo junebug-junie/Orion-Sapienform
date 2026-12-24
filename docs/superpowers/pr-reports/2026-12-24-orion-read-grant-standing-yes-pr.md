@@ -150,5 +150,5 @@ No service restart. The hook copy that asks Juniper is refreshed by the next dep
 
 - Severity: medium
 - Concern: a session could misjudge a file and show Orion blind data, which cannot be undone. The apply script stops the known ones only.
-- Concern: a view that renames a blind column is not caught after her yes, and nothing reports a new column on a table open whole (issue #5248, issue #5869).
+- Concern: after her yes, two things are not caught: a view that renames a blind column, and a view that shows a column only `orion/sky_trail/blind.py` lists. One such view is live already (issue #4039). Also, nothing reports a new column on a table open whole (issue #5248, issue #5869).
 - Mitigation: the script's own check before COMMIT, five places to read, "ask when unsure", and the live check every 2 hours.

@@ -27,6 +27,7 @@ from typing import Any, Awaitable, Callable, Optional
 
 from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.curiosity.focus import FOCUS_TTL, MIGRATION, FocusRefused, FocusRow, queue_focus
+from orion.hub import turn_pictures
 from orion.introspect.redact import safe_exception_detail
 from orion.introspect.transport import (
     QUEUE_CURIOSITY_FOCUS_REQUEST_CHANNEL,
@@ -204,7 +205,7 @@ class CuriosityFocusListener:
                 raise FocusRefused(
                     f"the reverie focus cap is reached ({queued_today} of {self.reverie_daily_cap} in 24 h)"
                 )
-        chat_corr = binding.parent_trace_id or None
+        chat_corr = turn_pictures.message_id_for(binding.parent_trace_id)
         queued = await queue_focus(
             pool, question=args.question, why=args.why, origin=origin, chat_correlation_id=chat_corr,
             keep_pending=prime or reverie, refs=[r.model_dump(mode="json") for r in args.refs],

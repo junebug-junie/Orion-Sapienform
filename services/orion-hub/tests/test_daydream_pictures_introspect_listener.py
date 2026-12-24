@@ -173,6 +173,39 @@ def _run_turn(house, use_tool, *, completes=True, run_fields=None, bus=None, **t
     return SimpleNamespace(frames=frames, history=history, folder=folder)
 
 
+@pytest.mark.parametrize("turn, hers", [
+    ({}, True),
+    ({"payload": {**HUB_PAGE, "no_write": True}}, True),  # may not show a picture, still her words
+    ({"utterance_origin": None}, False),
+    ({"utterance_origin": "orion"}, False),
+    ({"reading_context": "curiosity", "utterance_origin": "orion"}, False),
+])
+def test_the_running_turn_knows_whether_juniper_wrote_it(house, turn, hers) -> None:
+    """record_correction reads this before it stores that she agreed."""
+    seen = []
+
+    async def use_tool(_call):
+        [running] = turn_pictures._TURNS.values()
+        seen.append(running.from_juniper)
+
+    _run_turn(house, use_tool, **turn)
+    assert seen == [hers]
+
+
+@pytest.mark.parametrize("message", [str(uuid4()), None])
+def test_the_running_turn_knows_which_message_it_answers(house, message) -> None:
+    seen = []
+
+    async def use_tool(_call):
+        [running] = turn_pictures._TURNS.values()
+        seen.append((running.message_id, running.correlation_id, running.from_juniper))
+
+    durable = dict(bus=MagicMock(publish=AsyncMock()), persist_correlation_id=message, persist_attempt=2) if message else {}
+    _run_turn(house, use_tool, **durable)
+    [(message_id, attempt_id, hers)] = seen
+    assert hers and message_id == (message or attempt_id) and (message_id == attempt_id) is (message is None)
+
+
 def test_a_turn_opens_an_old_picture_and_shows_it_to_juniper(house) -> None:
     pytest.importorskip("mcp")
     from mcp.shared.memory import create_connected_server_and_client_session

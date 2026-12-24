@@ -149,7 +149,7 @@ class IntrospectToolBindingV1(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     # "prime" (2026-10-30, Orion Prime 2A): Prime's resident loop in orion-mind, not a harness turn.
-    # Only Hub's queue_curiosity_focus responder accepts it (scripts/curiosity_focus_listener.py).
+    # Prime sends only queue_curiosity_focus with it (answered by Hub's scripts/curiosity_focus_listener.py).
     # "reverie" (2026-11-24, reveries that ask Patch 1): orion-thought's quiet-stretch reverie queues its
     # question the same way (origin self only, never replacing a pending focus, a daily cap). ADDITIVE on a
     # forbid model: deploy orion-hub before orion-thought sends it.
@@ -364,7 +364,7 @@ def _strip_required(value: Any, field: str) -> Any:
 class RecordCorrectionArguments(BaseModel):
     """Model-supplied arguments for the ``record_correction`` tool.
 
-    A claim in an Orion's Day letter that a conversation with Juniper showed was wrong.
+    A claim in an Orion's Day letter that a conversation with Juniper, or Orion's own check, showed was wrong.
     Recording it changes no belief: it is evidence offered to Orion's next curiosity run,
     which re-tests ``prior_ids`` itself. ``ref`` must name a numbered note paragraph or carry
     item (``2026-10-09 ¶3`` / ``2026-10-09 carry 5``); the responder checks it exists and that
@@ -377,6 +377,12 @@ class RecordCorrectionArguments(BaseModel):
     correction: str = Field(min_length=1, max_length=CORRECTION_TEXT_CAP)
     evidence: list[str] = Field(min_length=1, max_length=CORRECTION_EVIDENCE_MAX)
     prior_ids: list[str] = Field(default_factory=list, max_length=CORRECTION_PRIORS_MAX)
+    # True only when Juniper agreed in this conversation. Hub also checks that the turn is hers.
+    # ADDITIVE on a forbid model. A pull starts orion-harness-governor before orion-hub (start_before in
+    # scripts/service_rebuild_paths.yaml), so until Hub is up every record_correction is refused with an error and
+    # nothing is written. That was accepted for this rarely used tool. For a field on a tool in steady use, ship
+    # the Hub side first, in its own pull request.
+    agreed_with_juniper: bool = False
 
     @field_validator("ref", mode="before")
     @classmethod

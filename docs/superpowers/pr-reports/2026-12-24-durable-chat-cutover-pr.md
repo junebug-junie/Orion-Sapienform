@@ -51,7 +51,7 @@ Durable chat turns: a reply survives a restart of any service it needs. Parent d
 
 ## Tests
 
-The full suites ran on 2026-12-24 before the last two merges of main. After the first of them the chat path (with Postgres), Hub delivery, page and database role tests passed again; after the second, which touched none of the chat files, the Hub delivery and database role tests did. CI runs everything on the final commit.
+The full suites ran on 2026-12-24 before the last merges of main. After the first of them the chat path (with Postgres), Hub delivery, page and database role tests passed again; after the second, which touched none of the chat files, the Hub delivery and database role tests did. CI runs everything on the final commit.
 
 - orion-durable-runs, full suite with Postgres: 1969 passed, 3 skipped.
 - orion-hub, full suite without Postgres: 6876 passed, 3 failed. One was a test-count pin of this branch, fixed since. The other two are this machine: a missing PDF package, and a gate that must run from the repo root. CI must show both green.
@@ -126,6 +126,9 @@ Three reviews by a subagent before this, and one of the last fix commit.
 - Finding (Orion): a lost reply sent again reached the tissue and concept induction again.
   - Fix: both skip a text they already took for that message.
   - Evidence: `test_a_chat_row_sent_again_feeds_the_tissue_once`, `test_chat_turn_cooldown_suppression_records_decision`.
+- Finding (merge with PR #5851): a letter correction and a queued curiosity focus stored the attempt's id as the chat they came from, so a retried message would store each one twice, under an id no saved message has.
+  - Fix: the running turn knows its message id, and both tools store that one.
+  - Evidence: `test_a_retried_durable_message_records_one_correction_under_the_message_id`, `test_a_retried_durable_message_queues_its_focus_once_under_the_message_id`.
 - Not fixed, low: the trace and the page line named under "What this does not do".
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

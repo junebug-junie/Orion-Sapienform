@@ -45,7 +45,7 @@ from orion.schemas.orion_day import OrionDayLlmViewV1, OrionDayMaterialV1  # noq
 OLD_HEADINGS = (
     ("## My day as my own chronology", "chronology"), ("## Curiosity", "curiosity"),
     ("## Self-sense answers", "self_sense"), ("## Readings", "readings"), ("## Dreams", "dreams"),
-    ("## Corrections from conversations with Juniper", "juniper"), ("## Conversations with Juniper", "juniper"),
+    ("## Corrections to my letters", "corrections"), ("## Conversations with Juniper", "juniper"),
     ("## Changes to my code", "github"), ("## World pulse digest", "world_pulse"),
     ("## The street outside", "walkway"), ("## Visual reveries", "visual_reveries"), ("## Reveries", "reveries"),
 )

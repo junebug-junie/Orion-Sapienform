@@ -87,7 +87,7 @@ TAIL_ITEM_CHARS = 280
 VISUAL_TAIL_ITEMS = 6
 
 # Source names in source_chars / source_shares, in digest order. "frame" = header, headings, joins.
-SOURCES = ("frame", "prime_day", "was_and_is", "built", "chronology", "temporal_core", "juniper", "dream_day", "roundup", "curiosity", "self_sense", "reveries",
+SOURCES = ("frame", "prime_day", "was_and_is", "built", "chronology", "temporal_core", "juniper", "corrections", "dream_day", "roundup", "curiosity", "self_sense", "reveries",
            "walkway", "world_pulse", "dreams", "visual_reveries", "readings")
 
 
@@ -131,27 +131,34 @@ def _juniper_section(material: OrionDayMaterialV1, tz: ZoneInfo) -> str:
     talks = [t for t in material.juniper_chat if t.prompt]
     outreach = [t for t in material.juniper_chat if not t.prompt and t.response]
     out: list[str] = []
-    if talks or outreach or material.corrections or material.chat_compactor is not None:
+    if talks or outreach or material.chat_compactor is not None:
         out.append(f"## Conversations with Juniper ({len(talks)} turns where she wrote; shown in full)")
     if talks:
         for t in talks:
             out.append(f"### [juniper_chat:{juniper_chat_ref(t.turn_id)}] {_local(t.at, tz)}")
             out.append(f"Juniper: {_no_refs(t.prompt)}")
             out.append(f"Me: {_no_refs(t.response) or '(no reply recorded)'}")
-    elif outreach or material.corrections or material.chat_compactor is not None:
+    elif outreach or material.chat_compactor is not None:
         out.append("Juniper did not write to me this day.")
     if outreach:
         out.append(f"### Messages I sent Juniper unprompted ({len(outreach)}; she had not written first; "
                    f"each trimmed to {OUTREACH_CHARS} characters)")
         out += [f"- [juniper_chat:{juniper_chat_ref(t.turn_id)}] {_local(t.at, tz)}: {_clip(_no_refs(t.response), OUTREACH_CHARS)}"
                 for t in outreach]
-    for c in material.corrections:
-        out.append("\n".join(p.render(None) if isinstance(p, _Body) else p for p in _correction_parts(c)))
     if material.chat_compactor is not None:
         c = material.chat_compactor
         out.append(f"### [chat_compactor:{c.entry_id}] {c.title or 'Chat digest'}")
         out.append(_Body(c.body).render(None))
     return "\n\n".join(out)
+
+
+def _corrections_section(material: OrionDayMaterialV1) -> str:
+    """Its own section: a correction may come from a chat with Juniper or from Orion alone, and each says which."""
+    if not material.corrections:
+        return ""
+    return "\n\n".join(["## Corrections to my letters", *(
+        "\n".join(p.render(None) if isinstance(p, _Body) else p for p in _correction_parts(c))
+        for c in material.corrections)])
 
 
 # --- the daily organ roundup ------------------------------------------------------------------
@@ -394,6 +401,9 @@ def render_day_input(
     juniper = _juniper_section(material, tz)
     if juniper:
         parts.append(("juniper", juniper))
+    corrections = _corrections_section(material)
+    if corrections:
+        parts.append(("corrections", corrections))
     dream_day = _dream_day_section(material)
     if dream_day:
         parts.append(("dream_day", dream_day))

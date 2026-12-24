@@ -23,6 +23,8 @@ MAX_OPENED_PER_TURN = 4
 class PictureTurn:
     correlation_id: str
     can_show: bool = False
+    from_juniper: bool = False  # Juniper wrote this chat message; record_correction reads it (she alone can agree)
+    message_id: str = ""  # the id her message is saved under; on a durable message, not the attempt's correlation id
     active: bool = True
     staged: bool = False  # a file was, or is being, written for this turn
     opened: list[str] = field(default_factory=list)
@@ -52,16 +54,22 @@ class PictureTurn:
 _TURNS: dict[str, PictureTurn] = {}
 
 
-def begin(correlation_id: str, *, can_show: bool, earlier: Sequence[dict[str, str]] = (),
-          on_show: Callable[[list[dict[str, str]]], None] | None = None) -> PictureTurn:
-    turn = PictureTurn(correlation_id=correlation_id, can_show=can_show, on_show=on_show,
-                       opened=[p["sha256"] for p in earlier], shown=[dict(p) for p in earlier])
+def begin(correlation_id: str, *, can_show: bool, from_juniper: bool = False, message_id: str | None = None,
+          earlier: Sequence[dict[str, str]] = (), on_show: Callable[[list[dict[str, str]]], None] | None = None) -> PictureTurn:
+    turn = PictureTurn(correlation_id=correlation_id, can_show=can_show, from_juniper=from_juniper, on_show=on_show,
+                       message_id=message_id or correlation_id, opened=[p["sha256"] for p in earlier], shown=[dict(p) for p in earlier])
     _TURNS[correlation_id] = turn
     return turn
 
 
 def running(correlation_id: str | None) -> PictureTurn | None:
     return _TURNS.get(str(correlation_id or ""))
+
+
+def message_id_for(correlation_id: str | None) -> str | None:
+    """The id to store for "the chat this was said in". A retry has a new correlation id and the same message."""
+    turn = running(correlation_id)
+    return turn.message_id if turn is not None else (correlation_id or None)
 
 
 def end(turn: PictureTurn) -> None:

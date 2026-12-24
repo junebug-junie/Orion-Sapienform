@@ -209,7 +209,7 @@ def is_direct_dig_argv(argv: list[str]) -> bool:
     No shell wrapper and no ``bash -c``. ``python -c`` is not this form.
     ``-P`` is required, so a local ``orion/`` on the cwd cannot load first.
     Combined flags ``python -Pm orion.dig`` are not this form either: same
-    miss as ``dig_invocation``, and the self-report hook fails closed on them.
+    miss as ``dig_invocation``.
     """
     if not argv or _PYTHON_RE.fullmatch(argv[0]) is None:
         return False

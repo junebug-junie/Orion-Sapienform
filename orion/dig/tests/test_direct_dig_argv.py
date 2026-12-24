@@ -1,4 +1,4 @@
-"""``is_direct_dig_argv`` is the self-report Bash door's dig shape."""
+"""``is_direct_dig_argv`` is the one plain dig command shape that receipts and the letter chore accept."""
 from __future__ import annotations
 
 from orion.dig.invocation import is_direct_dig_argv, shell_tokens

@@ -738,7 +738,7 @@ def _self_write_section(
                 "that opens in Postgres and is an independent record (not your own prose or "
                 "self-descriptions): Juniper's words/corrections (`episode_memory:<memory_id>` with voice "
                 "juniper_said or worked_out_together, `episode_memory_event:<event_id>` with actor juniper, "
-                "`chat_juniper:<id>`, `orion_day_correction:<correction_id>`) or a structured record of a "
+                "`chat_juniper:<id>`, `orion_day_correction:<correction_id>` that she agreed to) or a structured record of a "
                 "person fact, act, or choice (`person_fact:<fact_id>`, `grammar_acts:<act_id>`, "
                 "`personality_choice:<choice_id>`).",
                 "  - Own-words cites (`chat_orion:<id>`, `self_concept_history:<entry_id>` for lived answers "

@@ -25,8 +25,8 @@ Sources:
 * compactors -- the chat and GitHub compactor journal entries for the day, by their
   stable ids (or their stable source_ref), full length.
 * world pulse -- the day's world_pulse_digest, if any.
-* corrections -- orion_day_correction rows recorded in the window (letter claims Juniper and
-  Orion agreed were wrong; orion/orion_day/corrections.py), with their outcome so far.
+* corrections -- orion_day_correction rows recorded in the window (letter claims
+  recorded as wrong, in a chat with Juniper or by Orion alone; orion/orion_day/corrections.py), with their outcome so far.
 * temporal_day -- the closed ``temporal_self_day`` row for the letter date (Orion's own chronology
   of arcs, Temporal Self patch 4), rendered into a short cited block
   (``orion/temporal_self/day_block.py``). Read from the table directly, like every source here

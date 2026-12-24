@@ -784,7 +784,6 @@ def _build_subprocess_env(
     chat_reply: bool = False,
     correlation_id: Optional[str] = None,
     gh_read_only: bool = False,
-    self_report_tool_scope: bool = False,
 ) -> Dict[str, str]:
     env = os.environ.copy()
     from orion.harness.fcc_warm_relay import CORRELATION_HEADER
@@ -841,12 +840,6 @@ def _build_subprocess_env(
         env[GH_READ_ONLY_ENV] = "1"
     else:
         env.pop(GH_READ_ONLY_ENV, None)
-    from orion.fcc.self_report_tool_hook import SELF_REPORT_SCOPE_ENV
-
-    if self_report_tool_scope:
-        env[SELF_REPORT_SCOPE_ENV] = "1"
-    else:
-        env.pop(SELF_REPORT_SCOPE_ENV, None)
     if _skills_disabled():
         # Warm pool (chat replies) cannot take --disable-slash-commands (it breaks /clear), so it
         # drops the CLI's built-in coding skills here instead: 26 -> 11 listed, /clear still
@@ -1020,7 +1013,6 @@ def repeat_failure_breaker_argv(
     correlation_id: str,
     reading_only: bool = False,
     gh_read_only: bool = False,
-    self_report_tool_scope: bool = False,
 ) -> List[str]:
     """``--settings`` installing the repeat-failing-call PreToolUse hook (all tools).
 
@@ -1052,13 +1044,6 @@ def repeat_failure_breaker_argv(
     # Mesh-edge check (issue #3409): every Bash GitHub write is checked for verbatim core-page /
     # lived-memory sentences. Always on: GitHub is public and Orion's gh is authenticated.
     pre_tool_use.append(mesh_edge_hook_entry(sys.executable, gh_read_only=gh_read_only))
-    if self_report_tool_scope:
-        # Self-report turns only. The hook refuses Bash that is not self-model
-        # psql, and refuses firecrawl / repo tools the allowlist omitted.
-        # A warm slot cannot grow this hook after spawn, so those turns spawn.
-        from orion.fcc.self_report_tool_hook import hook_entry as self_report_hook_entry
-
-        pre_tool_use.append(self_report_hook_entry(sys.executable))
     hooks: Dict[str, Any] = {"PreToolUse": pre_tool_use}
     # Turn-end review (issue #4769): one push back when a Juniper chat turn tries to end. The hook skips
     # every other kind itself (from the governor's per-turn record), so it is the same on every turn and
@@ -1088,22 +1073,6 @@ def _log_mesh_edge_refusals(parsed: Dict[str, Any], *, correlation_id: str) -> N
         found = _MESH_EDGE_RULE.search(flat)
         rule = found.group(1).strip() if found else ("read-only" if "read-only on GitHub" in flat else "mesh-edge")
         logger.warning("fcc_mesh_edge_refused corr=%s rule=%s detail=%s", correlation_id, rule, flat[:400])
-
-
-def _log_self_report_refusals(parsed: Dict[str, Any], *, correlation_id: str) -> None:
-    """Trace: one log line per tool_result the self-report hook refused.
-
-    Sibling of ``_log_mesh_edge_refusals``. The hook writes its refusal only
-    to stderr, which Claude Code hands back as the tool_result. Query:
-    docker logs orion-athena-harness-governor | grep fcc_self_report_refused.
-    """
-    from orion.fcc.self_report_tool_hook import BLOCK_MARKER as SELF_REPORT_MARKER
-
-    for err in _extract_tool_result_errors(parsed):
-        if SELF_REPORT_MARKER not in err:
-            continue
-        flat = " ".join(err.split())
-        logger.warning("fcc_self_report_refused corr=%s detail=%s", correlation_id, flat[:400])
 
 
 def _log_repeat_failure_blocks(parsed: Dict[str, Any], *, correlation_id: str) -> None:
@@ -1169,7 +1138,6 @@ async def run_fcc_turn(
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
-    self_report_tool_scope: bool = False,
 ) -> AsyncIterator[Dict[str, object]]:
     """Orion capability: the actual FCC-Claude process.
 
@@ -1279,18 +1247,11 @@ async def run_fcc_turn(
     elif gh_read_only:
         # A warm slot's hooks are fixed when it spawns, without the read-only flag.
         warm_decision = "spawn:gh_read_only"
-    elif self_report_tool_scope:
-        # Same reason: the slot's --allowedTools and PreToolUse hooks were fixed
-        # at pool spawn, without the self-report allowlist.
-        warm_decision = "spawn:self_report_tool_scope"
     elif get_warm_pool() is None:
         warm_decision = "spawn:no_pool_running"
     else:
         warm_decision = "try_warm"
     warm_eligible = warm_decision == "try_warm"
-    # Reading-only turns already name their tools. The self-report hook would
-    # refuse WebFetch, so it stays off there.
-    tool_scope = bool(self_report_tool_scope) and not bool(reading_only)
     # One line per turn saying why it did or did not try the warm path; a
     # failed warm attempt adds fcc_warm_pool_fallback with the pool's reason.
     logger.info(
@@ -1340,7 +1301,6 @@ async def run_fcc_turn(
                             fcc_env=None if reading_only else env, turn_budget_sec=float(timeout_sec),
                             turn_deadline_epoch=deadline_epoch, turn_step_stall_sec=stall_timeout_sec,
                             gh_read_only=gh_read_only,
-                            self_report_tool_scope=tool_scope,
                         )
                     except Exception:  # noqa: BLE001 -- never lose the held final
                         logger.warning("fcc_warm_resume_env_failed corr=%s", correlation_id, exc_info=True)
@@ -1352,7 +1312,6 @@ async def run_fcc_turn(
                         reading_binding=reading_binding, deadline=deadline, started=started,
                         stall_timeout_sec=stall_timeout_sec, claude_bin=claude_bin, model_id=model_id,
                         gh_read_only=gh_read_only,
-                        self_report_tool_scope=tool_scope,
                         # The warm process never carried the anchor; the resume adds nothing new.
                         task_anchor=None, workspace=workspace, stream_read_limit=stream_read_limit,
                         drive_kwargs=drive_kwargs, spawn_env=resume_env,
@@ -1430,7 +1389,6 @@ async def run_fcc_turn(
         session_plan=session_plan,
         task_anchor=task_anchor,
         gh_read_only=gh_read_only,
-        self_report_tool_scope=tool_scope,
     )
     if task_anchor:
         logger.info("fcc_task_anchor corr=%s chars=%s", correlation_id, len(task_anchor))
@@ -1449,7 +1407,6 @@ async def run_fcc_turn(
         turn_deadline_epoch=deadline_epoch,
         turn_step_stall_sec=stall_timeout_sec,
         gh_read_only=gh_read_only,
-        self_report_tool_scope=tool_scope,
     )
     io = _SpawnTurnIO(argv, cwd=workspace, env=spawn_env, limit=stream_read_limit, claude_bin=claude_bin)
     held_final: Optional[Dict[str, object]] = None
@@ -1472,7 +1429,6 @@ async def run_fcc_turn(
         deadline=deadline, started=started, stall_timeout_sec=stall_timeout_sec, claude_bin=claude_bin,
         model_id=model_id, task_anchor=task_anchor, workspace=workspace, stream_read_limit=stream_read_limit,
         drive_kwargs=drive_kwargs, spawn_env=spawn_env, gh_read_only=gh_read_only,
-        self_report_tool_scope=tool_scope,
     ):
         if session_plan is not None and frame.get("type") in ("final", "error"):
             frame = _record_session_end(frame, resume_key=str(resume_key), plan=session_plan)
@@ -1518,7 +1474,6 @@ async def _resume_held_final(
     drive_kwargs: Dict[str, Any],
     spawn_env: Dict[str, str],
     gh_read_only: bool = False,
-    self_report_tool_scope: bool = False,
 ) -> AsyncIterator[Dict[str, object]]:
     """Resume, once, the CLI session behind a held final; yield the frames that replace it.
 
@@ -1588,7 +1543,6 @@ async def _resume_held_final(
         claude_bin=claude_bin, model_id=model_id, prompt=note, correlation_id=correlation_id,
         reading_only=reading_only, mcp_config_path=resume_mcp, task_anchor=task_anchor,
         resume_session_id=session_id, gh_read_only=gh_read_only,
-        self_report_tool_scope=self_report_tool_scope,
     )
     # Own start time, so the resumed final's spawn/first-event timings are its own process's.
     # Override the session this process asks for. resume_requested becomes true
@@ -1783,7 +1737,6 @@ def build_claude_argv(
     task_anchor: Optional[str] = None,
     resume_session_id: Optional[str] = None,
     gh_read_only: bool = False,
-    self_report_tool_scope: bool = False,
 ) -> List[str]:
     """The ``claude`` argv for one FCC turn.
 
@@ -1826,27 +1779,18 @@ def build_claude_argv(
     else:
         argv.extend(setting_sources_argv("HARNESS_FCC_SETTING_SOURCES"))
         # Orion's repo sub-agent (#3650): project scope stays off, so pass the agent itself.
-        # Self-report turns omit Agent: the allowlist is Bash + Read + introspect + ToolSearch.
-        if not self_report_tool_scope:
-            argv.extend(fcc_agents_argv("HARNESS_FCC_REPO_AGENT_ENABLED"))
-    scoped = bool(self_report_tool_scope) and not reading_only
+        argv.extend(fcc_agents_argv("HARNESS_FCC_REPO_AGENT_ENABLED"))
     argv.extend(repeat_failure_breaker_argv(
         correlation_id=correlation_id, reading_only=reading_only, gh_read_only=gh_read_only,
-        self_report_tool_scope=scoped,
     ))
     if mcp_config_path is not None:
-        if scoped:
-            from orion.fcc.self_report_tool_hook import apply_self_report_tool_scope
-
-            apply_self_report_tool_scope(argv, mcp_config_path)
-        else:
-            extra_allowed_tools: Optional[List[str]] = None
-            if not reading_only and _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED"):
-                # Claude Code 2.1 pre-approval pattern is the bare server name,
-                # mirroring mcp_allowed_tool_patterns; the plugin-owned server is
-                # not in the rendered config, so pre-approve it explicitly.
-                extra_allowed_tools = [f"mcp__{mcp_names.CONTEXT_MODE_PLUGIN}"]
-            extend_mcp_argv(argv, mcp_config_path, extra_allowed_tools=extra_allowed_tools)
+        extra_allowed_tools: Optional[List[str]] = None
+        if not reading_only and _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED"):
+            # Claude Code 2.1 pre-approval pattern is the bare server name,
+            # mirroring mcp_allowed_tool_patterns; the plugin-owned server is
+            # not in the rendered config, so pre-approve it explicitly.
+            extra_allowed_tools = [f"mcp__{mcp_names.CONTEXT_MODE_PLUGIN}"]
+        extend_mcp_argv(argv, mcp_config_path, extra_allowed_tools=extra_allowed_tools)
     if _should_skip_claude_permissions():
         perm = claude_permission_argv(auto_approve=True)
         if perm:
@@ -2322,7 +2266,6 @@ async def _drive_fcc_turn(
 
             _log_repeat_failure_blocks(parsed, correlation_id=correlation_id)
             _log_mesh_edge_refusals(parsed, correlation_id=correlation_id)
-            _log_self_report_refusals(parsed, correlation_id=correlation_id)
             step = build_step_frame(parsed)
             if is_compact_boundary_event(parsed):
                 # The CLI just dropped the old transcript for a summary; what the

@@ -2096,7 +2096,9 @@ async def _execute_unified_turn_body(
             bus, fact=FACT_SHOWN_PICTURES, chat_correlation_id=persist_correlation_id, value=shown))
 
     picture_turn = (
-        turn_pictures.begin(correlation_id, earlier=earlier_pictures, on_show=_keep_pictures if persist_correlation_id else None, can_show=(
+        turn_pictures.begin(correlation_id, message_id=persist_correlation_id, earlier=earlier_pictures, on_show=_keep_pictures if persist_correlation_id else None, from_juniper=(
+            reading_context == "unified_chat" and utterance_origin == "juniper"
+        ), can_show=(
             reading_context == "unified_chat" and utterance_origin == "juniper"
             and not (payload.get("no_write") or payload.get("x_no_write"))
             and _reply_can_draw_a_picture(payload, turn_origin)

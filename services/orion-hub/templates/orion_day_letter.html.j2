@@ -202,7 +202,7 @@
 {% endif %}
 
 {% if corrections %}
-{{ heading("Corrections from conversations") }}
+{{ heading("Corrections to these letters") }}
 <tr><td style="padding:0 28px 8px 28px;" data-section="corrections">
 {% for c in corrections %}
 {{ item_title("Correction to " ~ c.ref, "recorded " ~ c.when) }}

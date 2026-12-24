@@ -19,6 +19,7 @@ import pytest
 import scripts.orion_day_correction_listener as cl
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.curiosity.value import PriorState
+from orion.hub import turn_pictures
 from orion.introspect.transport import REQUEST_KIND, RESULT_KIND, RESULT_PREFIX
 from orion.orion_day import corrections as oc
 from orion.orion_day import store
@@ -36,7 +37,16 @@ ARGS = {
     "correction": "It dropped 12; 4,059 was the queue's lifetime total.",
     "evidence": ["Juniper said so in this conversation", "chat_compactor:d5f4c123"],
     "prior_ids": [fx.CORRECTION_PRIOR],
+    "agreed_with_juniper": True,
 }
+
+
+@pytest.fixture(autouse=True)
+def _junipers_turn_is_running():
+    turn_pictures._TURNS.clear()
+    turn_pictures.begin("chat-corr-1", can_show=False, from_juniper=True)
+    yield
+    turn_pictures._TURNS.clear()
 
 
 class _Conn(fx.CorrectionTable):
@@ -46,6 +56,8 @@ class _Conn(fx.CorrectionTable):
 
     async def fetchrow(self, sql, *args):
         self.statements.append(sql)
+        if sql == oc.SELECT_CORRECTION_SQL:
+            return self.stored(args[0])
         assert sql == store.SELECT_LETTER_SQL, sql[:60]
         letter = self.letters.get(args[0])
         return (letter.model_dump(mode="json") | {"letter_date": letter.letter_date}) if letter else None
@@ -178,11 +190,99 @@ def test_an_oversized_graph_says_so_rather_than_unreadable():
     assert out.ok is False and out.error == cl.WORLDVIEW_TRUNCATED and conn.rows == []
 
 
-def test_only_a_chat_turn_records():
+@pytest.mark.parametrize("binding, args, from_juniper, where, reason", [
+    # A curiosity run: no Juniper, whatever Orion claims.
+    ({"invocation_context": "curiosity", "parent_run_id": "run-7"}, {}, True, "curiosity run run-7", "not_a_chat_turn"),
+    # Orion's own check in the middle of a chat with her: she has not agreed.
+    ({}, {"agreed_with_juniper": False}, True, "chat turn chat-corr-1", None),
+    # A chat turn someone else wrote (a social-room guest): Orion cannot store her agreement.
+    ({}, {}, False, "chat turn chat-corr-1", "someone_else_wrote_the_message"),
+    # No running turn known by that id.
+    ({"parent_trace_id": "gone"}, {}, True, "chat turn gone", "no_running_turn_entry"),
+])
+def test_without_junipers_agreement_it_is_orions_alone_for_every_reader(binding, args, from_juniper, where, reason, caplog):
+    caplog.set_level(logging.INFO, logger="orion-hub.orion_day_correction")
+    turn_pictures.begin("chat-corr-1", can_show=False, from_juniper=from_juniper)
     listener, conn = _listener()
-    curiosity = CHAT.model_copy(update={"invocation_context": "curiosity"})
-    out = _ask(listener, ARGS, binding=curiosity)
-    assert out.ok is False and "conversation with Juniper" in out.error and conn.rows == []
+    out = _ask(listener, {**ARGS, **args}, binding=CHAT.model_copy(update=binding))
+    assert out.ok and out.items[0].extra["recorded_alone"] is True
+    assert ("agreement_not_stored" in out.items[0].extra) is (args.get("agreed_with_juniper", True))
+    lines = [r.getMessage() for r in caplog.records if "orion_day_correction_agreement" in r.getMessage()]
+    assert [line.rsplit("stored=", 1)[1] for line in lines] == ([f"False reason={reason}"] if reason else [])
+    [row] = conn.rows
+    assert row["chat_correlation_id"] is None
+    assert f"recorded by Orion alone in {where}; Juniper has not agreed to it" in row["evidence"]
+    [offered] = asyncio.run(oc.take_corrections(fx.TablePool(conn), run_id="next-run"))
+    assert offered.agreed is False
+    text = "\n".join(oc.format_corrections_section([offered]))
+    assert oc.ALONE_LINE in text and oc.AGREED_LINE not in text
+
+
+def test_when_she_agrees_later_the_same_row_becomes_agreed():
+    listener, conn = _listener()
+    alone = _ask(listener, {**ARGS, "agreed_with_juniper": False}).items[0]
+    for _ in range(2):  # a retried call lands on the same row
+        agreed = _ask(listener, ARGS).items[0]
+        assert agreed.id == alone.id and agreed.extra["recorded_alone"] is False
+    [row] = conn.rows
+    assert row["chat_correlation_id"] == "chat-corr-1" and "recorded_alone" not in row["evidence"]
+
+
+def test_her_later_agreement_is_a_fresh_record_that_a_run_and_the_next_letter_see():
+    """The row had already gone to a run as Orion's alone, with one prior and one record ref."""
+    listener, conn = _listener()
+    pool = fx.TablePool(conn)
+    first = {**ARGS, "agreed_with_juniper": False, "evidence": ["chat_compactor:d5f4c123"]}
+    cid = _ask(listener, first).items[0].id
+    asyncio.run(oc.take_corrections(pool, run_id="run-a"))
+    asyncio.run(oc.stamp_correction_outcome(pool, correction_id=cid, run_id="run-a", retested=[], moved=[]))
+    recorded = conn.rows[0]["created_at"]
+
+    extra = _ask(listener, {**ARGS, "evidence": ["Juniper said so"], "prior_ids": [fx.UNTOUCHED_PRIOR]}).items[0].extra
+    [row] = conn.rows
+    assert row["prior_ids"] == extra["prior_ids"] == [fx.CORRECTION_PRIOR, fx.UNTOUCHED_PRIOR]
+    assert [e["text"] for e in extra["evidence"]] == [
+        "chat_compactor:d5f4c123", "Juniper said so",
+        f"first recorded by Orion alone on {recorded:%Y-%m-%d}; curiosity run run-a was shown it then"]
+    assert row["created_at"] > recorded and row["priors_retested"] is None and row["outcome_stamped_at"] is None
+    [offered] = asyncio.run(oc.take_corrections(pool, run_id="run-b"))
+    assert offered.agreed is True and offered.prior_ids == (fx.CORRECTION_PRIOR, fx.UNTOUCHED_PRIOR)
+
+    # The same words again, alone (the default) or agreed: the reply says what is stored, nothing is offered twice.
+    for again in ({**ARGS, "agreed_with_juniper": False}, ARGS):
+        item = _ask(listener, again).items[0]
+        assert item.id == cid and item.extra["recorded_alone"] is False and item.extra["already_recorded"] is True
+        assert "run-b was already shown this" in item.extra["what_happens_next"]
+    assert asyncio.run(oc.take_corrections(pool, run_id="run-c")) == ()
+
+
+@pytest.mark.parametrize("agreed", [True, False])
+def test_a_retried_durable_message_records_one_correction_under_the_message_id(agreed):
+    """Every attempt has its own trace id; the chat Juniper agreed in is the message, not the attempt."""
+    listener, conn = _listener()
+    for attempt in ("attempt-1", "attempt-2"):
+        turn = turn_pictures.begin(attempt, can_show=False, from_juniper=True, message_id="message-1")
+        out = _ask(listener, {**ARGS, "agreed_with_juniper": agreed},
+                   binding=CHAT.model_copy(update={"parent_trace_id": attempt}))
+        turn_pictures.end(turn)
+    assert out.items[0].extra["already_recorded"] is True
+    [row] = conn.rows
+    assert row["chat_correlation_id"] == ("message-1" if agreed else None)
+    assert ("in chat turn message-1; Juniper has not agreed" in row["evidence"]) is not agreed
+
+
+def test_agreement_defaults_to_false():
+    listener, conn = _listener()
+    _ask(listener, {k: v for k, v in ARGS.items() if k != "agreed_with_juniper"})
+    assert conn.rows[0]["chat_correlation_id"] is None
+
+
+def test_a_chat_correction_is_still_shown_as_agreed():
+    listener, conn = _listener()
+    assert _ask(listener, ARGS).items[0].extra["recorded_alone"] is False
+    [offered] = asyncio.run(oc.take_corrections(fx.TablePool(conn), run_id="next-run"))
+    text = "\n".join(oc.format_corrections_section([offered]))
+    assert oc.AGREED_LINE in text and oc.ALONE_LINE not in text
 
 
 def test_invalid_args_are_refused_before_any_read():
@@ -393,12 +493,12 @@ def test_email_shows_corrections_from_conversations():
     html = email.render_html(letter, [])
     text = email.render_text(letter, [])
     for doc in (html, text):
-        assert "Corrections from conversations" in doc
+        assert "Corrections to these letters" in doc
         assert "The timeout dropped 12 requests" in doc and "2026-09-28 ¶4" in doc
         assert "re-tested: self:reading_queue_drops_most_requests" in doc
     assert 'data-section="corrections"' in html
     plain = fx.reread_letter()
-    assert "Corrections from conversations" not in email.render_html(plain, [])
+    assert "Corrections to these letters" not in email.render_html(plain, [])
 
 
 # --- an unstarted durable curiosity run gives its claimed corrections back -------------------------

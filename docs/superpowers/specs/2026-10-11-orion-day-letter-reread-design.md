@@ -95,6 +95,9 @@ No keyword matching on the chat message. The guide line is the trigger, the same
 When a conversation about a letter establishes that a claim was wrong, Orion records it, and it reaches
 Orion's beliefs through the one door that is allowed to change them: a curiosity run.
 
+- **Changed 2026-12-23:** Orion may also record one alone, on a chat or curiosity turn. It counts as agreed with
+  Juniper only when Orion sends `agreed_with_juniper=true` on a chat message she wrote. Otherwise
+  `chat_correlation_id` is NULL and every reader says she has not agreed to it.
 - **Record (chat turn):** new tool `mcp__orion-introspect__record_correction` with:
   - `ref` (e.g. `2026-10-09 ¶3`, which must resolve)
   - `claim` (the words being corrected)

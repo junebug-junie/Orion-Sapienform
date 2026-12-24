@@ -41,6 +41,8 @@ def test_prompt_holds_instructions_closed_day_block_temporal_core_and_the_whole_
     assert block.text.splitlines()[0] in prompt                   # the closed-day block from the temporal clock
     assert "[arc:" in prompt and "Cite your chronology" in prompt
     assert THREADS_HEADING in prompt
+    # The output cap covers thinking too: a letter drafted there and cut is lost (2026-12-24).
+    assert prompt.index(THREADS_HEADING) < prompt.index("do not draft it in your thinking") < prompt.index("THE RECORD OF THE DAY")
     assert "says where it came from" in prompt or "where it came from" in prompt   # tools cite their source
     assert build_letter_prompt(brief) == prompt                   # deterministic
 

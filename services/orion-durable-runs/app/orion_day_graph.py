@@ -69,8 +69,11 @@ from orion.schemas.orion_day import (
 
 logger = logging.getLogger(__name__)
 
-# A letter shorter than this is not a letter (a refusal, a stub): one failed attempt.
-MIN_NOTE_CHARS = 400
+# A letter shorter than this is not a letter (a refusal, a stub, the last lines of one the output cap ate): one failed
+# attempt. The shortest whole letter of the first 86 days has 6,118 characters.
+MIN_NOTE_CHARS = 3000
+# A letter never opens with a list item or its own closing section: only its end came back.
+_ONLY_THE_END_RE = re.compile(r"\s*(?:[-*•]\s|\d+[.)]\s|#{1,6}\s*threads\s+i\b)", re.IGNORECASE)
 LETTER_STEP_KEY = "letter"
 # Journal publish attempts once the letter row exists (never fails the run).
 JOURNAL_MAX_ATTEMPTS = 8
@@ -140,8 +143,8 @@ class LetterCutShort(HarnessStepFailed):
 
 
 class LetterCutOff(HarnessStepFailed):
-    """The letter opens in the middle of a sentence: its first part was lost on the way here. One failed attempt,
-    never a stored letter (2026-12-21 was stored from "corridors and missed timeouts ...")."""
+    """The letter opens in the middle of a sentence or a list: its first part was lost on the way here. One failed
+    attempt, never a stored letter (2026-12-21 was stored from "corridors and missed timeouts ...")."""
 
 
 def slim_brief(brief: dict[str, Any]) -> dict[str, Any]:
@@ -190,8 +193,8 @@ def check_note(text: str, brief: OrionDayRunBriefV1) -> dict[str, Any]:
     """The letter part: the floor (a failed attempt below it), then the event and arc gates."""
     if len(text) < MIN_NOTE_CHARS:
         raise LetterTooShort(f"orion_day_letter: letter too short ({len(text)} chars < {MIN_NOTE_CHARS})")
-    if text.lstrip()[:1].islower():
-        raise LetterCutOff(f"orion_day_letter: the letter opens mid-sentence ({' '.join(text.split())[:60]!r})")
+    if text.lstrip()[:1].islower() or _ONLY_THE_END_RE.match(text):
+        raise LetterCutOff(f"orion_day_letter: the letter opens in its middle ({' '.join(text.split())[:60]!r})")
     text, bad_events = gate_event_refs(text, brief.material)
     out: dict[str, Any] = {"note_md": text}
     if bad_events:

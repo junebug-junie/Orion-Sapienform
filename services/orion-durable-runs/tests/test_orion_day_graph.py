@@ -37,7 +37,7 @@ from orion.schemas.orion_day import (
 REF = {"lease_id": "hold-od", "generation": 1, "role": "agent", "holder": "durable-runs:orion-day-2026-09-29-1"}
 RUN = "orion-day-2026-09-29-1"
 CFG = {"configurable": {"thread_id": RUN}}
-NOTE = ("Yesterday I spent most of my attention on the hop written_at prior. " * 20).strip()
+NOTE = ("Yesterday I spent most of my attention on the hop written_at prior. " * 60).strip()
 THREAD = "[curiosity:ab61e4ccd47b] Test whether written_at is ever populated on hop nodes."
 CARRY = f"- {THREAD}"
 LETTER = f"{NOTE}\n\n{THREADS_HEADING}\n\n{CARRY}\n"
@@ -509,12 +509,27 @@ def test_a_letter_that_opens_mid_sentence_is_a_retried_attempt_never_stored():
     """2026-12-21: only the second half of the letter arrived, and it was stored."""
     async def scenario():
         world, saver = World(max_attempts=3), InMemorySaver()
-        half = "corridors and missed timeouts, but the closed day has no dream row for it. " * 10
+        half = "corridors and missed timeouts, but the closed day has no dream row for it. " * 60
         world.replies = [f"{half}\n\n{THREADS_HEADING}\n{CARRY}", LETTER]
         snap = await drive(world.graph(saver), world)
         assert snap.values["status"] == "completed" and len(world.turns) == 2
         assert [r["note_md"] for r in world.rows.values()] == [NOTE]
     asyncio.run(scenario())
+
+
+def test_only_the_end_of_a_letter_is_a_retried_attempt_never_stored():
+    """Replay of 2026-12-24 on the letter model: the letter was drafted in thinking, the output cap hit, and the reply was
+    its last three bullets (754 characters). Long enough or not, a letter never opens with a bullet or its threads list."""
+    bullet = "- The follow-up lane has no word for done: 163 rows, all past due [curiosity:22791927db33].\n"
+
+    async def scenario(end):
+        world, saver = World(max_attempts=3), InMemorySaver()
+        world.replies = [end, LETTER]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and len(world.turns) == 2
+        assert [r["note_md"] for r in world.rows.values()] == [NOTE]
+    for end in (bullet * 3, bullet * 60, f"{THREADS_HEADING}\n\n{bullet * 60}", "It was a day of measuring. " * 28):
+        asyncio.run(scenario(end))
 
 
 def test_a_turn_that_was_cut_short_is_a_retried_attempt_never_stored():
@@ -523,7 +538,7 @@ def test_a_turn_that_was_cut_short_is_a_retried_attempt_never_stored():
 
     async def scenario():
         world, saver = World(max_attempts=3), InMemorySaver()
-        dump = "The turn stopped because its time budget ran out. It had read the day's arcs. " * 10
+        dump = "The turn stopped because its time budget ran out. It had read the day's arcs. " * 60
         world.replies = [f"{CUT_SHORT_MARKER} {dump}", (dump, {"harness_grounding_status": "fcc_timeout"}), LETTER]
         snap = await drive(world.graph(saver), world)
         assert snap.values["status"] == "completed" and len(world.turns) == 3

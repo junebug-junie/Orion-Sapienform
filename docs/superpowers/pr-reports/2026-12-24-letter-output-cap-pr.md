@@ -26,7 +26,7 @@ The daily letter as Orion's own end-of-day turn (`docs/superpowers/specs/2026-12
 
 ## What this does not do
 
-- It does not show that 32,768 tokens is enough for the letter model on hecate. See Risks.
+- It does not make the letter model finish in one reply. In three replays the first reply was all thinking each time. See Risks.
 - It does not replace the three broken letters already stored, or send any email again.
 - It does not raise the 20 second limit on reading GitHub, which is why 12-22 has no pull request list.
 - It does not make the whole email fit in Gmail's view. Gmail hides everything past about 102 KB, as before. On 12-23 the new section is 38 KB, so about 25 KB of "What I read" still shows and the rest of it, with every section below, is hidden. A long letter on such a day leaves less. The letter itself is always at the top.
@@ -36,7 +36,8 @@ The daily letter as Orion's own end-of-day turn (`docs/superpowers/specs/2026-12
 - An "API Error:" line written by the Claude CLI on a failed exit ends any turn, chat included, as `fcc_provider_error` with no draft.
 - Workflow `orion_day_letter` gets its own output cap, and a silence limit that grows with it (840 s, was 420 s).
 - For the letter's turn only, a half that a compaction set aside is joined when the rest continues mid-sentence. When it is lost, the turn fails (`fcc_answer_half_lost`).
-- A cut-short reply, or one that opens in lowercase, is a failed attempt in the letter graph.
+- A cut-short reply, one that opens in lowercase, with a bullet or with the threads list, or one under 3,000 characters (was 400) is a failed attempt in the letter graph. The shortest whole letter of 86 stored has 6,118.
+- The letter's instructions say to plan briefly, not to draft in thinking, and to start from the first line if the limit was hit before any of the letter was sent.
 - `PRIME_DAY_LETTER_TURN_TIMEOUT_SEC` is 3600 (was 1800).
 - The email section shows the newest review round of each pull request in HTML, and every round in the text part.
 
@@ -58,7 +59,9 @@ orion-harness-governor (motor, runner), orion-durable-runs (letter graph), orion
 - `orion/fcc/output_cap_continuation.py`: joins or reports a half that a compaction set aside
 - `orion/harness/fcc_motor.py`, `orion/harness/runner.py`: per-turn output cap, silence limit, the two failures
 - `orion/harness/cut_short.py`: one shared check for a cut-short reply
-- `services/orion-durable-runs/app/orion_day_graph.py`, `dream_day_graph.py`: use it
+- `services/orion-durable-runs/app/orion_day_graph.py`, `dream_day_graph.py`: use it; the letter graph also refuses a letter that is only its end
+- `orion/orion_day/letter_turn.py`: the write-once instruction
+- `services/orion-durable-runs/tests/test_exploration_pick.py`: a timing limit that failed on a slow CI runner (0.33 s against 0.3) is 0.45 s
 - `services/orion-hub/scripts/orion_day_email.py`, `templates/orion_day_letter.html.j2`: the new section
 - `services/orion-mind`: turn time in settings, compose and `.env_example`
 - `services/orion-harness-governor/README.md`, tests
@@ -80,7 +83,8 @@ orion-harness-governor (motor, runner), orion-durable-runs (letter graph), orion
 
 ```text
 orion/harness/tests orion/fcc/tests            1764 passed
-services/orion-durable-runs/tests              1761 passed, 365 skipped
+services/orion-durable-runs/tests              1762 passed, 365 skipped
+orion/orion_day orion/chores, letter dig        374 passed
 services/orion-hub/tests/test_orion_day_mailer.py  42 passed
 Hub letter tests, orion_day, chores (before the review fixes)  580 passed
 services/orion-mind/tests -k "letter or settings"  80 passed
@@ -96,7 +100,11 @@ Eight of the fixes in the first commit were broken on purpose, one at a time. Se
 ```text
 Real 12-21 session file through the stitcher: 21,943 characters, both halves, threads section present
 Real 12-18 to 12-23 rows through the email: 12-23 shows 54 pull requests and Orion's reviews
-Cap replay on the letter model: NOT DONE. See Risks.
+Cap replay on the letter model (deep.thinker.v1, 32,768 tokens, 2026-12-24, before the new instruction):
+  12-23 a: reply 1 all thinking, reply 2 a whole letter, 27,847 characters, 685 s
+  12-22 a: reply 1 all thinking, reply 2 a whole letter, 24,069 characters, 732 s
+  12-23 b: reply 1 all thinking (the letter drafted there), reply 2 only the last 3 bullets, 754 characters
+The same replay with the new instruction: queued, NOT DONE. See Risks.
 ```
 
 ## Docker/build/smoke checks
@@ -123,6 +131,8 @@ Metric lineage, definition drift, attention test reads, integration, rhythm, bod
 - Finding (second round): a whole letter after a cut lead-in counted as half lost, and a half lost before a second cut was missed.
   - Fix: a 400 character floor, a title counts as a new start, and earlier halves are remembered. Evidence: two tests
 
+Found by the replay on 2026-12-24: the last three bullets of a letter (754 characters) would have been stored as the letter. Fix: the floor, the opening check and the instruction above. Evidence: `test_only_the_end_of_a_letter_is_a_retried_attempt_never_stored`
+
 Found while finishing, before the review: the 420 s silence limit would have stopped a 32,768 token reply on hecate.
 
 ## Restart required
@@ -132,9 +142,9 @@ From the primary checkout after the merge, with Juniper's yes: orion-harness-gov
 ## Risks / concerns
 
 - Severity: medium
-- Concern: UNVERIFIED that 32,768 tokens is enough for the letter model on hecate. On 12-22 and 12-23 it used 65,536 tokens over four replies, all of it thinking. A replay on 2026-12-24 was answered by a different test model, so its results were thrown out.
+- Concern: at 32,768 tokens the letter model still spends its whole first reply thinking. Two of three replays then wrote a whole letter; the third sent only its end, which is now refused and tried again. UNVERIFIED that the new instruction makes this rarer. If the model sends the last half of a letter and it opens with a heading, no check sees it.
 - Mitigation: if the cap is not enough, the day has no letter yet and is tried again, where before a broken one was stored. One run tries the turn 3 times (`DURABLE_RUNS_RETRY_MAX_ATTEMPTS`) and Prime orders at most 3 runs (`PRIME_DAY_LETTER_MAX_ATTEMPTS`), so at most 9 turns, all inside 12 hours. Every try uses the same cap, so a cap that is too small can fail all of them.
-- Check: the replay is queued on hecate's usual model since 11:50Z on 2026-12-24. The first live check is the first letter written after the deploy. The session that owns this PR reads both. If the cap is too small, the next step is a lower thinking effort for this turn; that is not built.
+- Check: the replay with the new instruction is queued on hecate's usual model since 13:34Z on 2026-12-24. The first live check is the first letter written after the deploy. The session that owns this PR reads both. If the cap is too small, the next step is a lower thinking effort for this turn; that is not built.
 
 ## PR link
 

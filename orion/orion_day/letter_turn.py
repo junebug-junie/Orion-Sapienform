@@ -80,6 +80,12 @@ needs a real test, something that stalled and deserves another try. Most importa
 Each bullet is one line, grounded in the record, citing the record item it comes from by its bracketed
 reference when it has one. If the day left no thread, write the heading and nothing under it."""
 
+# One reply's output cap covers thinking and letter together. 2026-12-24, on the letter model: a whole letter drafted in
+# thinking hit the cap, and told to resume where it stopped the model sent only the last three bullets.
+WRITE_ONCE = ("Only your reply is kept; your thinking is not. Plan briefly, then write the letter once, in the reply: do not "
+              "draft it in your thinking. If you are told the output limit was hit before any of the letter was in a reply, "
+              "none of it was kept: write it whole, from its first line.")
+
 # Integration patch 4: the record carries the daily organ roundup ("## What each organ did").
 ROUNDUP_MARK = "## What each organ did"
 CITE_ROUNDUP = ("- The section \"What each organ did\" is your organ roundup: for each of your organs, what it did, "
@@ -186,6 +192,7 @@ def build_letter_prompt(brief: OrionDayRunBriefV1, letter_inputs: Sequence[Mappi
                    *([CITE_DREAM_DAY] if DREAM_DAY_MARK in digest else []), *([CITE_LETTER_INPUTS] if did else []),
                    TOOLS_LINE]),
         THREADS_INSTRUCTIONS,
+        WRITE_ONCE,
     ]
     missed = missed_lines(brief)
     if missed:

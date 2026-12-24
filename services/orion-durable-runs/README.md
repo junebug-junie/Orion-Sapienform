@@ -675,7 +675,7 @@ awaiting the reply) is re-sent up to 2 times without spending an attempt (`SESSI
 Contract: `orion/schemas/session_roundup_run.py`. Deploy order: orion-sql-writer, orion-actions,
 orion-cortex-orch, then orion-durable-runs, then orion-hub last.
 
-### Durable chat turns (`chat.orion_turn`, 2026-12-22, Patch 1: nothing submits one yet)
+### Durable chat turns (`chat.orion_turn`, 2026-12-22; Hub submits them since the cutover)
 
 One of Juniper's Hub chat turns on the same single-step harness graph (`app/harness_smoke_graph.py`
 `build_chat_turn_graph`), so it can retry and survive a Hub or governor restart. Design:
@@ -690,11 +690,13 @@ A turn whose Hub vanished mid-reply is re-sent up to 2 times without spending an
 completes with that labelled text and `cut_short=cut_short_unsaved`, also when the driver ends it (deadline while
 waiting, resume failures: `AdmissionRuntime._fail_run`). The Patch 2 delivery must save that text, but only after
 checking that no reply is saved for the chat id: a Hub can save a later reply and die before answering. Deploy order: orion-sql-writer, orion-hub,
-orion-actions, orion-cortex-orch, then this service; the Hub submit (Patch 2) comes last. Hub refuses a chat turn
-without a live GPU hold held by that run. The brief's `sent_at` (when the message reached Hub, with a time zone) is
+orion-actions, orion-cortex-orch, then this service; a Hub that submits comes last. The run
+holds no GPU (`admission.lease_scope="call"`, this workflow only): its turn starts at once and each model call takes its own
+lease, as in live chat, so it can use the gaps of a round-up's hold. Hub refuses a chat turn with no live run behind it
+(`chat_run_not_running`). The brief's `sent_at` (when the message reached Hub, with a time zone) is
 required and goes to Hub on every attempt as `chat_sent_at`, so a retry saves her message at the time she sent it
 (issue #5805). `admission.deadline_at` is required: it is the only thing that ends a chat
-run that is accepted but never gets a GPU. `run.accepted` in `durable_resource_events` carries `workflow` and
+run whose attempts never get through. `run.accepted` in `durable_resource_events` carries `workflow` and
 `priority`, so pending runs can be counted by priority without reading `request`.
 
 ### Intention carry runs (`intention.carry`, 2026-11-13, choice-as-EFE Step -1)

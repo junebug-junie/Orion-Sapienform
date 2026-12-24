@@ -89,7 +89,21 @@ How it stays one run:
 
 ## Tests run
 
-@@TESTS@@
+```text
+Hub, whole tests folder, from the repo root as CI does:    7038 passed, 543 skipped, 1 failed (below)
+Hub, both gate files on real Postgres:                      120 passed (52 of them new)
+orion-mind, whole tests folder:                             819 passed
+orion/prime, curiosity, orion_day, attention, schemas:     2191 passed, 38 skipped
+Static gates, 74 commands taken from the CI workflow:        73 passed, 1 failed (below)
+scripts/check_body_economy_contract.py:                       OK
+```
+
+Both failures are in tests this branch does not touch, on this machine:
+
+- `test_energy_bill_routes.py::test_pdf_fills_fields_and_saves_nothing`: `pypdfium2` is not installed in the shared test environment. CI installs it.
+- `test_disk_threshold_watchdog.py::test_run_checks_multiple_paths_independently`: it counts two alarms where it expects one. The host's root disk is 96% full, which is the likely cause.
+
+CI's `--timeout` option was not used, because `pytest-timeout` is not installed here. The Hub frontend tests were not run; no page script changed.
 
 Each new rule was broken on purpose, 36 breaks, and each made a test fail. Two of them passed at first (one start at a time, and the stop of an unrecorded run at once). Both tests are now stronger and fail with the break.
 

@@ -365,7 +365,7 @@ minutes and its context grid 37 minutes in November; Lapilli's published prompt 
   rows on 2026-12-24).
 - **Work that only borrows hecate** (Orion's readings, pull request reviews, background thinking) goes back to circe's
   lanes and waits longer there. From 2026-12-18 to 2026-12-24 this was all but 4 of 2,468 leases on the lane. Those 4
-  were one Deep Thinker turn.
+  were one Deep Thinker turn. The busiest 3 hours held about 300 leases. Put that number in the notice to Orion.
 - **Not touched:** ordinary chat, and Prime's thoughts, which use their own route.
 
 If durable chat turns are switched on before the window (`submit_durable_chat_turn` has no caller on main today), a Deep
@@ -390,8 +390,15 @@ docker run --rm --entrypoint python3 orion-vllm-host:deep-1cat-1.5.3 -c "import 
 
 **2. Un-lend both cards.** They were lent on 2026-12-24. The private pool config does not un-lend them, and while they are
 lent the pool gives Orion's ordinary work to the untested model. In Hub's GPU pool panel un-lend `hecate-gpu0` and
-`hecate-gpu1`, note what they were, and check that both read `lent: false`. Tell Orion the window is starting, and that Deep Thinker chat
-and hecate project steps are down until you say it is over.
+`hecate-gpu1`, note what they were, and check that both read `lent: false`. Tell Orion the window is starting, and that
+Deep Thinker chat and hecate project steps are down until you say it is over.
+
+Un-lending also calls back every run that holds a borrowed seat there (reason `card_unlent`). Such a run gets 10 minutes to
+finish its current step, then goes back into the queue for circe's lanes. **Do not stop vLLM until this prints nothing:**
+
+```bash
+python3 scripts/orion_sql_read.py "select holder, kind, status, granted_at from gpu_pool_leases where role='agent-deep' and status in ('granted','recalling')"
+```
 
 **3. Swap the engines.** Follow the Strata steps above, with three differences: render the candidate pool config with
 `--backend lapilli`, build the announcer with `services/orion-lapilli-host/scripts/hecate-lapilli.sh build`, and
@@ -420,10 +427,29 @@ curl -s http://127.0.0.1:18021/health; echo; docker inspect -f '{{.State.Status}
   for 10 minutes. Stop and go back (step 4).
 - Not ready 45 minutes after the start: stop and go back too. The rest of the 3 hours is no longer enough for both runs.
 
+**Memory.** Before the start, and every few minutes during the runs:
+
+```bash
+grep -E 'MemAvailable|SwapFree' /proc/meminfo; grep oom_kill /proc/vmstat
+```
+
+- Do not start with `MemAvailable` under 100 GiB once vLLM has stopped. The experts are 71.7 GiB if all are kept in RAM,
+  plus Lapilli's 16 GiB reserve. On 2026-12-24 it was 171 GiB with vLLM running.
+- Go back if `MemAvailable` stays under 16 GiB for a minute, if `oom_kill` rises above its number before the start (0 on
+  2026-12-24), or if `SwapFree` falls by more than 2 GiB. Swap was already 4.4 GiB full at rest, so "swap in use" alone
+  means nothing. These limits are a judgment, not measurements.
+- Free RAM per socket is not a limit. File cache fills it: socket 1 had 0.4 GiB free on 2026-12-24 with all well. Record it
+  only.
+- Lapilli guards itself too: under its reserve it holds new requests for up to 30 s, and under 1 GiB it stops the running
+  one. Start nothing else on hecate during the window. Only biometrics (0.1 GiB) runs beside the engine.
+
 **4. Go back.** Use the first of these that works. Each needs `hecate-lapilli.sh stop` first, which also closes the lane
 door and frees port 8021.
 
-1. The container that ran before, unchanged: `docker start orion-hecate-vllm-host`. It takes 8021 itself, without the door.
+1. The container that ran before, unchanged: `docker start orion-hecate-vllm-host`. It takes 8021 itself, without the door:
+   it was made on 2026-11-14, before the door, and publishes `0.0.0.0:8021` (checked 2026-12-24, when no door was running).
+   A container made by a newer `up` publishes `127.0.0.1:18021` and needs the door, so check first:
+   `docker inspect -f '{{json .HostConfig.PortBindings}}' orion-hecate-vllm-host`. If it says 18021, use way 2.
 2. If that container is gone: `services/orion-vllm-host/scripts/hecate-deep.sh up -d --no-build`, which uses the `-dflash` image.
 3. If the `-dflash` image fails: put the old image back and mount the drafter file again, as the live container has it:
 

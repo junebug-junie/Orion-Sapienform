@@ -142,6 +142,19 @@ From Orion's second review (3 questions):
   - Fix: the runbook says what to look at, and when to stop.
   - Evidence: `/health` in the same setup answers 503 with a percent while loading, and 200 after.
 
+From Orion's third review (5 questions):
+
+- Finding: the first way back depends on the port the old container publishes, and nobody had shown it.
+  - Fix: checked and recorded: `0.0.0.0:8021`, no door running. The runbook has the check and says what to do if it differs.
+- Finding: runs holding a borrowed seat were missing, and nothing said to wait for them.
+  - Fix: do not stop vLLM until the lane has no lease. Un-lending calls them back with 10 minutes to finish.
+- Finding: only a passing JSON-schema request was planned.
+  - Fix: acceptance check 7 now has one that must fail.
+- Finding: nobody had shown that the sampler reads the right address, or that `totals-file: none` hides nothing.
+  - Fix: none needed. `sample_engine.py` read `/metrics` from the built image's server with a stand-in engine: requests and totals were there. `experts` and the per-request writing speed come from the real engine, so they are UNVERIFIED.
+- Finding: no memory limit for going back.
+  - Fix: limits for free memory, swap and OOM kills in the runbook.
+
 ## Restart required
 
 The new service starts only by hand. The usual pull rebuilds what shares the changed files (from `scripts/rebuild_affected_services.py --plan`):

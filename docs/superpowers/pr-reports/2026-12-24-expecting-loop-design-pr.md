@@ -24,12 +24,13 @@ This closes none of them.
 
 ## What this changes
 
-Nothing that runs. It adds a design for Orion to review and Juniper to decide on.
+Nothing that runs live. It adds the design, a script that tests its main idea on past data, and the result: no. Guesses made with the picture did not beat "the usual will happen".
 
 ## What this does not do
 
 - It builds nothing and approves no live step. Each patch needs its own yes.
-- It does not show that the picture can predict anything. A test on past data comes first, and Juniper said yes to running it on 2026-12-24.
+- It does not ask to build the live loop. The test on past data said no, on 147 past moments and in two runs.
+- It cannot say which half is weak: the picture, or the small model that guesses from it. That model guessed badly without the picture too.
 - It cannot say why most guesses were wrong. Only two causes have been measured so far.
 
 ## Summary
@@ -38,23 +39,33 @@ Nothing that runs. It adds a design for Orion to review and Juniper to decide on
 - A guess is scored against the usual rate, and against the same model asked without the picture.
 - A miss must be answered: changed, dropped, the link was wrong, or bad luck.
 - Feeling moves when a miss is looked at, never whether it was one.
-- Order: replay, guess and check, correct, reach Prime, weigh.
+- Order: replay, guess and check, correct, reach Prime, weigh. It stops after the replay for now.
+- `scripts/analysis/replay_expecting.py` is the replay. It reads the database, writes nothing to it, and prints no private text. `benchmark_understanding_prompt.py` got one optional parameter, for where past concerns come from.
 
 ## Questions for Orion
 
-They are in the design under "Missing questions", numbers 3 to 5.
+Answered in Orion's first review; the answers are in the design under "Missing questions".
 
 ## Tests
 
-None. This is a document. The simulations quoted in it were run by hand and are not in the repo.
+`pytest scripts/analysis/tests/test_replay_expecting.py scripts/analysis/tests/test_benchmark_understanding_prompt.py`: all pass. The replay itself is the eval; its numbers are in the design under "Result of the replay". The older simulations quoted in the design were run by hand and are not in the repo.
 
 ## Review findings fixed
 
 One adversarial review by a subagent, 2026-12-24. The changes are listed in the design under "What the review changed". The reworked text has not had a second review.
 
+A second subagent reviewed the replay's scoring before any score was opened:
+
+- Finding: a picture that only makes the model say less could pass as "yes" (30% false passes in its simulation).
+  - Fix: a "yes" must also beat the usual rate at p 0.05.
+- Finding: "no" was also the answer when the test was too weak.
+  - Fix: "no" only when a useful gain is ruled out; everything else is "unclear".
+
+Orion's review, first round: the self-check item leaves the menu, a thin usual rate stays out of the record, and the design now states the replay's result.
+
 ## Risks
 
-- The picture may know nothing about what comes next. The replay is there to find out before anything is built.
+- The live picture has no enforced size. It held 10 and 11 claims where the prompt asks for 8, and the replayed one grew to 31.
 - The four multipliers are set by hand.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

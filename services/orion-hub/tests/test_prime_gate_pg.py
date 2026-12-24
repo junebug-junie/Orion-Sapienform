@@ -598,6 +598,55 @@ async def test_a_refused_move_and_an_act_hub_does_not_know_are_rows_and_nothing_
     assert await w.emails() == [] and w.durable.runs == {} and w.durable.cancelled == []
 
 
+def _left(**kw):
+    return dict(gate_id="promise_000001", what="promise_left", kind="promise", concern_id="p1", concern_name='a promise I made in chat: "I will look at the fan"',
+                why="It is not mine to do.", reason="Orion let it go.", **kw)
+
+
+async def test_a_promise_that_left_is_one_email_with_orions_why_however_often_it_is_sent(w):
+    for _ in range(2):   # sent twice at once, and again by a Prime that did not hear the answer
+        got = await asyncio.gather(*(w.gate.ask(PrimeGateRequestV1(thought_id="t", at=w.now, **_left())) for _ in range(3)))
+        assert {g.status for g in got} == {"stored"}
+        await w.gate.settle()
+        w.new()
+        w.later(hours=1)
+    [mail] = w.notify.got
+    assert mail.title.startswith("Orion (a promise): ") and "did not work" not in mail.body_text
+    assert "Orion's reason for letting it go:\n> It is not mine to do." in mail.body_text and "> Orion let it go." in mail.body_text
+    assert '> a promise I made in chat: "I will look at the fan"' in mail.body_text and "no record says it was kept" in mail.body_text
+    assert "Orion gave no reason" not in mail.body_text and not re.search(r"\bI\b", plain(mail))
+    row = await w.row("promise_000001")
+    assert (row["state"], row["kind"], row["ended_at"], row["deadline_at"]) == ("promise_left", "promise", T0, None) and len(await w.emails()) == 1
+
+
+async def test_one_query_says_what_happened_to_a_promise_whose_run_failed_and_that_then_left(w):
+    await w.take_on(1, words={"subject": "the fan", "text": "off I go"})
+    await w.ends(1, status="failed", error="harness_step_failed")
+    await w.ask(**{**_left(), "concern_id": f"{1:016x}"})
+    async with w.pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT e.gate_id, e.kind, e.state, e.reason, e.why, m.step, m.status AS email FROM prime_gate_event e "
+            "LEFT JOIN prime_gate_email m USING (gate_id) WHERE e.concern_id = $1 ORDER BY e.decided_at, e.kind DESC, m.created_at, m.step DESC", f"{1:016x}")
+    assert [(r["gate_id"], r["state"], r["step"], r["email"]) for r in rows] == [
+        ("act_000001", "did_not_work", "starting", "sent"), ("act_000001", "did_not_work", "did_not_work", "sent"),
+        ("promise_000001", "promise_left", "did_not_work", "sent")]
+
+
+async def test_a_promise_that_left_undecided_says_so_and_an_unsent_one_is_tried_again(w):
+    w.notify.say = OFFLINE
+    await w.ask(**{**_left(), "why": None, "reason": "Orion was asked to decide on it, and did not."})
+    assert await w.states() == {"did_not_work": "pending"}
+    w.notify.say = "sent"
+    w.later(minutes=2)
+    await w.gate.send_due()
+    assert await w.states() == {"did_not_work": "sent"} and "letting it go" not in w.notify.got[-1].body_text and "> Orion was asked to decide on it, and did not." in w.notify.got[-1].body_text
+
+
+async def test_a_concern_left_undecided_is_a_row_and_no_email(w):
+    await w.ask(gate_id="undecided_1", what="refused", kind="undecided", reason="That is not a no.")
+    assert (await w.row("undecided_1"))["state"] == "undecided" and await w.emails() == [] and w.notify.got == []
+
+
 async def test_a_start_orion_put_off_is_told_as_waiting_and_then_as_starting(w):
     req = dict(gate_id="act_000001", what="waiting", kind="take_on", act_id="act_000001", concern_id=f"{1:016x}", source="own_choice",
                reason="Orion chose not to start before Thu Dec 24, 7:00 AM Denver time", to_juniper={"text": "tomorrow"}, deadline_at=T0 + timedelta(hours=33))
@@ -944,13 +993,16 @@ async def test_the_days_two_counts_and_the_view_agree_and_the_day_is_denvers(w):
     await w.ask(to_juniper={"text": "alone"})
     await w.ask(gate_id="tell_000002", beside_move=True, to_juniper={"text": "beside"})
     await w.ask(gate_id="refused_01", what="refused", kind="regulate", reason="no")
+    await w.ask(gate_id="undecided_1", what="refused", kind="undecided", reason="no decision")   # no move, so not counted as one
+    await w.ask(gate_id="undecided_2", what="refused", kind="choice_refused", reason="what Orion chose was refused")
     today = await w.gate.today()
     assert (today.day, today.emails_sent, today.emails_unclear, today.chat_sends_on_the_cap) == ("2026-12-23", 3, 0, 1)
     async with w.pool.acquire() as conn, conn.transaction():
         await conn.execute("SET LOCAL ROLE orion_readonly")
-        assert await conn.fetchval("SELECT count(*) FROM prime_gate_event") == 4 and await conn.fetchval("SELECT count(*) FROM prime_gate_email") == 3
+        assert await conn.fetchval("SELECT count(*) FROM prime_gate_event") == 6 and await conn.fetchval("SELECT count(*) FROM prime_gate_email") == 3
         [row] = await conn.fetch("SELECT * FROM prime_gate_daily")
     assert (row["thoughts"], row["acts_started"], row["moves_refused"], row["messages_alone"], row["messages_beside_a_move"]) == (2, 1, 1, 1, 2)
+    assert (row["left_undecided"], row["left_choice_refused"]) == (1, 1) and (await w.row("undecided_2"))["state"] == "refused"
     assert row["emails_sent"] == 3 and json.loads(row["emails_by_status"]) == {"sent": 3} and row["chat_sends_on_the_cap"] == 1
 
 

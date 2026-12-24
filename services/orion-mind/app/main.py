@@ -324,6 +324,14 @@ async def presence() -> dict:
             "as_of": state.as_of if state else None, "unread": [u.ref for u in state.unread] if state else []}
 
 
+@app.get("/decisions")
+async def decisions() -> dict:
+    """How the concerns Prime held left each day (Denver): taken on, asked about, let go, undecided. Numbers only, 90 days."""
+    if prime_runtime is None:
+        raise HTTPException(503, "prime_not_running")
+    return prime_runtime.decide_view()
+
+
 def _agenda_of_prime() -> PrimeRuntime:
     if prime_runtime is None:
         raise HTTPException(503, "prime_not_running")

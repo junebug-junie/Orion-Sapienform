@@ -427,6 +427,32 @@ false = a keep renews, as before. No state migration: the field keeps its name a
 the live state): `python orion/prime/evals/run_concern_evidence_clock_replay.py`. Spec:
 docs/superpowers/specs/2026-11-17-prime-concerns-decided-by-attention-design.md (patch 1).
 
+### What Prime holds is decided in about 2 hours (2026-12-24)
+
+`PRIME_CONCERN_DECIDE_ENABLED` (default true) and `PRIME_CONCERN_DECIDE_HOURS` (default 2). Rules: `orion/prime/decide.py`. Loop:
+`app/prime_decide_side.py`. Spec: docs/superpowers/specs/2026-12-24-prime-two-hour-rule-design.md.
+
+- A held concern has 2 hours from its slot, or from when something last happened about it. Orion takes it on (now, or later with a
+  `not_before`), asks curiosity about it, or lets it go with a why. There is no "keep holding".
+- The clock stands still while something taken on about it is open (also one that waits), while a question about it is open, while another
+  carry holds it back, and on the waiting list. The 24 h and 72 h lives stay as they were for those.
+- After 30 minutes a thought is told DECIDE IN THIS THOUGHT. After 60 minutes with no such thought, one wake for all that wait
+  (`concern_undecided`), outside the daily limit of 24. At 2 hours it leaves the list as undecided, only if a finished thought was told to
+  decide: never after an outage, a restart or presence OFF alone, however long. The act closes `faded: held 2 hours with no decision`, or
+  `... and what I chose for it was refused` when Orion did decide and could not have it (one more try in each clock).
+- Two answers in a row that can not be read: the decision wake rests 30 minutes.
+- One answer can carry any number of take-ons (`"take_on": [...]`), beside one other move.
+- A promise from a chat with Juniper that leaves the list unkept, by any road, is one email through Hub's gate (`what: promise_left`). It is
+  owed in Redis `orion:prime:decide` until Hub has stored it, and Hub finds a second one by its id. Kept means that its reply was stored or a
+  chat with her answered it. A curiosity run that looked into it is not that.
+- A start that can not read `orion:prime:decide` tries again each tick and does not write over it. One that can not be understood is kept
+  under `orion:prime:decide:unread`.
+- A project whose concern Orion let go of, or left undecided, does not open again the same UTC day. This part has no switch.
+- `GET /decisions`: for each day how the concerns left, the share taken on or asked about, and how long a decision took.
+
+Deploy orion-hub before orion-mind: an older Hub answers 422 to `promise_left`, and Prime sends it again until it is stored. Rollback: the flag to
+false. An older image does not read `orion:prime:decide` and leaves it alone.
+
 ### Prime's concern contest (2026-11-24, #3574 patch 2, #3656)
 
 `PRIME_CONCERN_CONTEST_ENABLED` (default true) and `PRIME_CONCERN_CONTEST_MARGIN` (default 0.1). Prime still holds

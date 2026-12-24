@@ -67,7 +67,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Iterable, Optional
+from typing import Any, Collection, Iterable, Optional
 
 from orion.curiosity.focus import FOCUS_TTL, ORIGIN_SELF, focus_id_for
 from orion.curiosity.run_story import (
@@ -248,12 +248,12 @@ def concern_act(concern_id: str) -> ActV1:
     )
 
 
-def lapse_concerns(state: PrimeStateV1, now: datetime) -> PrimeStateV1:
-    """Concerns held past their act's horizon with no settling question: the act closes 0 ("lapsed").
+def lapse_concerns(state: PrimeStateV1, now: datetime, *, keep: Collection[str] = ()) -> PrimeStateV1:
+    """Not those in ``keep``. Concerns held past their act's horizon with no settling question: the act closes 0 ("lapsed").
     The concern itself stays; Prime decides whether to keep holding it."""
     concerns = []
     for c in state.concerns:
-        if (c.graded is None and c.act_opened_at is not None
+        if (c.graded is None and c.act_opened_at is not None and c.concern_id not in keep
                 and (now - c.act_opened_at).total_seconds() > CONCERN_HORIZON_SEC):
             state = close_concern(state, c, end="lapsed", now=now,
                                   note=f"lapsed: no question about it settled within {CONCERN_HORIZON_SEC / 3600:.0f} h")

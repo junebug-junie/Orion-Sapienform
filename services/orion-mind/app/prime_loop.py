@@ -202,6 +202,7 @@ from orion.prime.acts import (
 from orion.dig import project as dig_project
 from orion.prime import attention_line as al
 from orion.prime import day_dream as dd
+from orion.prime import decide
 from orion.prime import day_letter as dl
 from orion.prime import hunger as hg
 from orion.prime import intention as it
@@ -331,6 +332,7 @@ from orion.schemas.presence import (
 from orion.self_monitor.gate import GateDecision
 
 from .prime_agenda import DIRECTION_NOTE_MAX, AgendaSide, direction_note
+from .prime_decide_side import DecideSide
 from .prime_gate_side import GateSide
 from .prime_run_now_side import RunNowSide
 
@@ -532,7 +534,7 @@ def _with_outcome_line(state: PrimeStateV1, text: str) -> PrimeStateV1:
     return state.model_copy(update={"recent_outcomes": [*state.recent_outcomes, text][-MAX_RECENT_OUTCOMES:]})
 
 
-class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
+class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
     identity = PRIME_IDENTITY
     state_model = PrimeStateV1
     # The parts ``_thought_close_note`` joins: the note's 500, " | ", ``directions:``, " | ", ``shown_episodes:``, and last the wake as data
@@ -582,6 +584,7 @@ class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
         self._dream_day_checked_at: Optional[datetime] = None
         # Intentions (Step -1): its own record, saved under it.INTENTIONS_KEY. concern_id -> last look.
         self.intentions = it.PrimeIntentionsStateV1()
+        self._init_decide()
         self._init_gate_side()
         self._init_run_now()
         self._intention_checked_at: dict[str, datetime] = {}
@@ -1062,6 +1065,7 @@ class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
                     self.intentions = it.PrimeIntentionsStateV1.model_validate_json(raw)
             except Exception as exc:  # noqa: BLE001
                 logger.warning("prime_intentions_load_failed err=%s (starting empty)", str(exc)[:200])
+        await self._load_decisions()
         if self._gate_on():
             await self._load_told()
             await self._load_run_now()
@@ -1080,6 +1084,10 @@ class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
         ids, words, age and arc of the open concerns, for another loop instance to read without touching
         Prime's state. Written on every save, so its ``as_of`` doubles as Prime's liveness: a reader that
         finds it old knows Prime stopped."""
+        if self._decide_on():
+            await self._save_decisions()
+        elif not self._decide_loaded:
+            await self._load_decisions()   # so that what was held then is not compared when the rule is on again
         await super().save()
         await self._presence_step()
         await self._save_agenda()
@@ -1131,13 +1139,15 @@ class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
         if self._intentions_on():
             # Before observe(): a concern taken on does not fade while its run is open.
             self.state = it.keep_taken_on(self.state, self.intentions, now)
-        self.state = lapse_concerns(observe(self.state, snap, now), now)
+        unseen = await self._decide_keeps() if self._decide_on() else set()
+        self.state = lapse_concerns(observe(
+            self.state, snap, now, keep=decide.outlasts_the_day(self.state, unseen, can_tell=self._gate_on()) if self._decide_on() else ()), now, keep=unseen)
         if self._sitting_wake_on():
             sitting, watch, err = await self._read_sitting()
             self.state = sw.observe_sitting(self.state, sitting, read_ok=err is None, now=now)
             inputs.sitting_line = sw.sitting_frame_line(sitting, watch, now=now, read_error=err)
         if self._intentions_on():
-            self.state = it.age_out(self.state, self.intentions, now)
+            self.state = it.age_out(self.state, self.intentions, now, keep=unseen)
         if self._handback_on():
             self._fold_turns(now)
             self._events_read(TURN_EVENT_PREFIX, now)
@@ -1159,6 +1169,8 @@ class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
                 await self._letter_chore_offer(now)
         # The concern contest (orion/prime/slots.py): after every path that opens, ends or queues a concern this tick,
         # before the concern acts are flushed, so a seated concern opens its act and a displaced one closes on this tick.
+        if self._decide_on():
+            await self._decide_upkeep(now)
         self._run_contest(now)
         await self._maybe_settle(now)
         await self._settle_regulations(now)
@@ -1398,6 +1410,9 @@ class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
         if self._sitting_wake_on():
             # Game company patch 4: each sitting is named by at most 2 thoughts (orion/prime/sitting.py).
             self.state = sw.note_sitting_thought(self.state)
+        if self._woke_only_to_decide():
+            self._note_decision_wake(started_at)
+            return
         if self._hunger_on() or self._thought_thread is not None:
             # Guards 4 and 5: the thought counts for the budget; its content line is recorded as having fired.
             # One a ripe thread started is on the agenda's own list (8 a day), never on both.
@@ -1512,7 +1527,8 @@ class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
         return " | ".join([base[:500], *ids]) + wake_note(self._wake_data)
 
     def _parse_answer(self, parsed: Optional[dict[str, Any]]) -> tuple[Any, Optional[str]]:
-        return parse_answer(parsed)
+        answer, err = parse_answer(parsed)
+        return self._several_take_ons(answer), err
 
     async def _after_think(self) -> None:
         self._thought_need, self._shown_needs, self._wake_data, self._thought_thread = None, [], None, None
@@ -2491,6 +2507,8 @@ class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
         if self._attention_schema_on():
             inputs.attention_schema = await self._read_attention_schema(now)
         inputs.evidence_clock = self._evidence_clock_on()
+        if self._decide_on():
+            inputs.decide = self._decide_frame(now, inputs.no_take_on)
         if self._contest_on():
             inputs.standings = slots.standing_lines(self.state, now, taken_on=self._taken_on())
             inputs.waiting = slots.waiting_lines(self.state, now)
@@ -2508,6 +2526,7 @@ class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
                                                     processes=processes_shown is not None,
                                                     accept_threads=self._shows_region(processes_shown),
                                                     to_juniper=self._gate_on(),
+                                                    decide_in=self._decide_rule().words if self._decide_on() else None,
                                                     run_now=inputs.run_now is not None and not inputs.run_now.closed), frame)
         if reply.kind == "model":
             need = self._thought_need  # its ref is cut at REF_CAP, so the listed refs are too: the two must compare equal
@@ -2709,6 +2728,8 @@ class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
         held_before = {c.concern_id for c in self.state.concerns}
         if self._handback_on():
             def bound(state: PrimeStateV1, promise: PrimeConcernV1) -> Optional[str]:
+                if self._decide_on() and decide.is_chat_promise(promise):
+                    return None  # it is decided within 2 hours, so it does not hold the place for a day, and it cannot be decided while it waits
                 # Promises seated earlier in this same pass count toward the 4 a day: the tally below is written
                 # only after the pass, so without this one pass could open more than the cap.
                 seated = sum(1 for c in state.concerns if c.concern_id not in held_before and is_promise_concern(c))
@@ -3003,6 +3024,8 @@ class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
 
     async def _conclude(self, act: ActV1, thought_id: str, inputs: FrameInputs, now: datetime,
                         reply: ModelReply, answer: Any) -> tuple[bool, str]:
+        if self._decide_on():
+            answer = self._readable_decisions(answer)
         receptors = reply.context.get("receptors")
         # From the cheap pending-focus read (_read_pending_focus), never the dashboard (#3366).
         focus_pending = reply.context.get("focus_pending")
@@ -3025,7 +3048,7 @@ class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
                                take_on_check=self._take_on_check(now) if self._intentions_on() else None,
                                shown_experience=citable,
                                agenda_move_check=self._agenda_move_check(processes_shown, thought_id),
-                               evidence_clock=self._evidence_clock_on(), contest=self._contest_on())
+                               evidence_clock=self._evidence_clock_on() or self._decide_on(), contest=self._contest_on())
         if self._thought_attention is not None:
             # Before any gate clears the move: a move tried and refused is still interest, not silence. So is a concern
             # that has to wait because every slot is full.
@@ -3085,20 +3108,27 @@ class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
         if applied.move_refusal:
             self.state = _with_outcome_line(self.state, f"my move was not sent: {applied.move_refusal}")
         took_on, not_sent = False, applied.move_refusal
+        words = None if answer.take_on else answer.to_juniper  # with several acts they go as a message of their own
         if isinstance(applied.move, RegulateMoveV1):
             await self._regulate(applied.move, thought_id=thought_id, thought_act_id=act.act_id, now=now)
         elif isinstance(applied.move, TakeOnMoveV1):
-            took_on = await self._take_on(applied.move, thought_id=thought_id, now=now, words=answer.to_juniper)
+            took_on = await self._take_on(applied.move, thought_id=thought_id, now=now, words=words)
             not_sent = None if took_on else "the take-on was not recorded, so nothing was ordered"
         elif isinstance(applied.move, CuriosityFocusMoveV1):
             took_on = await self._nominate(applied.move, thought_id=thought_id, thought_act_id=act.act_id, now=now,
-                                           refs=applied.refs, words=answer.to_juniper)
+                                           refs=applied.refs, words=words)
             asked = self.state.open_nominations[-1]
             not_sent = f"Hub did not take the question: {asked.queue_error or 'no reason given'}" if asked.queued is False else None
         if self._gate_on():
-            await self._gate_answer(words=answer.to_juniper, took_on=took_on, moved=applied.move is not None and not_sent is None,
+            await self._gate_answer(words=answer.to_juniper, took_on=took_on and words is not None, moved=applied.move is not None and not_sent is None,
                                     refused_move=answer.move if not_sent and not applied.move_malformed else None, reason=not_sent,
                                     thought_id=thought_id, act=act, now=now)
+        await self._take_on_more(answer, applied, thought_id=thought_id, act=act, now=now)
+        if applied.also_taken and self._thought_attention is not None:
+            self._thought_attention["did_something"] = True
+        if self._decide_on():
+            self._note_decisions(answer, applied, moved=applied.move is not None and not_sent is None, not_sent=not_sent,
+                                 thought_id=thought_id, frame_at=inputs.now)
         # What the thought used from the now (never fails the thought); the server's verdict goes on the act note.
         now_cites, stretch_cites = split_cites(applied.experience_cites, now_ids, stretch_ids)
         use = await self._record_now_use(shown_id=reply.context.get("now_shown_id"), cites=now_cites,
@@ -3107,10 +3137,11 @@ class PrimeRuntime(GateSide, RunNowSide, AgendaSide, MindLoopRuntime):
         if stretch_cites:
             use = f"{use}, stretch {stretch_use}" if now_cites else f"stretch {stretch_use}"
         note = summary_note(applied, now_use=None if use == "none" else use,
-                            slots=slots_seen, now_refs=reply.context.get("now_refs")) + (f"; {threads_note}" if threads_note else "")
+                            slots=slots_seen, now_refs=reply.context.get("now_refs"),
+                            wins=[c.concern_id for c in self.state.concerns if it.adapter_for(c.event_ref).SOURCE == "attention_win"]) + (f"; {threads_note}" if threads_note else "")
         if self._hunger_on():
             # Guard 1: shown needs and nothing changed (no move sent, no concern added or dropped) -> halve them.
-            acted = applied.move is not None or bool(applied.added) or bool(applied.dropped)
+            acted = applied.move is not None or bool(applied.added) or bool(applied.dropped) or bool(applied.also_taken)
             added = set(applied.added)
             # The evidence clock: a bare keep answers no horizon need (it no longer renews the concern either).
             touched = hg.answered_refs(kept=() if self._evidence_clock_on() else applied.kept,

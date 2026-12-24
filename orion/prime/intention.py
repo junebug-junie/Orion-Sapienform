@@ -48,7 +48,7 @@ from __future__ import annotations
 import hashlib
 from datetime import datetime, timedelta
 from types import ModuleType
-from typing import Any, Iterable, Literal, Optional
+from typing import Any, Collection, Iterable, Literal, Optional
 
 from pydantic import (
     AwareDatetime, BaseModel, ConfigDict, Field, GetJsonSchemaHandler, SerializerFunctionWrapHandler, model_serializer,
@@ -530,7 +530,13 @@ def no_take_on_ids(st: PrimeIntentionsStateV1, concerns: Iterable[PrimeConcernV1
     concerns = list(concerns)
     return (open_ids(st) | {d.concern_id for d in st.done}
             | {c.concern_id for c in concerns if open_same_kind(st, c) is not None or stopping_same_kind(st, c, now) is not None
-               or cooling(st, c, now) is not None or same_thing_open(st, c, concerns) is not None})
+               or cooling(st, c, now) is not None or same_thing_open(st, c, concerns) is not None or _no_room(c, now)})
+
+
+def _no_room(concern: PrimeConcernV1, now: datetime) -> bool:
+    """Its horizon leaves no room for a run, so a take-on is refused (issue #5647)."""
+    horizon = horizon_for(concern)
+    return horizon is not None and now >= horizon - timedelta(seconds=MIN_RUN_ROOM_SEC)
 
 
 def finish(st: PrimeIntentionsStateV1, op: PrimeIntentionOpenV1, *, outcome: IntentionOutcome, note: str,
@@ -595,14 +601,16 @@ def keep_taken_on(state: PrimeStateV1, st: PrimeIntentionsStateV1, now: datetime
         c.model_copy(update={"last_evidence_at": now}) if c.concern_id in taken else c for c in state.concerns]})
 
 
-def age_out(state: PrimeStateV1, st: PrimeIntentionsStateV1, now: datetime) -> PrimeStateV1:
-    """"Not yet" has an end: a concern whose adapter gives it a horizon that passed, not taken on, leaves Prime's list."""
+def age_out(state: PrimeStateV1, st: PrimeIntentionsStateV1, now: datetime, *, keep: Collection[str] = ()) -> PrimeStateV1:
+    """"Not yet" has an end: a concern whose adapter gives it a horizon that passed, not taken on, leaves Prime's list.
+    ``keep``: concerns that stay although it passed. Not something that won attention: that always ends after its day."""
     taken = open_ids(st)
     ended = {d.concern_id: d.outcome for d in st.done}
     kept: list[PrimeConcernV1] = []
     for c in state.concerns:
         horizon = horizon_for(c)
-        if horizon is None or c.concern_id in taken or now < horizon:
+        kept_for_now = c.concern_id in keep and adapter_for(c.event_ref).SOURCE != "attention_win"
+        if horizon is None or c.concern_id in taken or now < horizon or kept_for_now:
             kept.append(c)
             continue
         hours = (horizon - c.opened_at).total_seconds() / 3600.0

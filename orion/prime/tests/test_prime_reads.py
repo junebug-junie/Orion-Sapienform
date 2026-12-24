@@ -29,7 +29,7 @@ ALL = SimpleNamespace(**ON, **{k: 4 for k in AMOUNTS}, PRIME_EXPLORER_URL="http:
 INSIDE = {"now", "body", "body_error", "temporal", "temporal_error", "pending_focus_read", "pending_focus", "pending_focus_error", "arc_ids",
           "events", "events_error", "bid_lane", "receptors_error", "regulation_effects", "energy", "energy_error", "organ_replies",
           "organ_replies_error", "evidence_clock", "standings", "no_take_on", "tending_error", "stretch", "stretch_error", "take_on",
-          "woke_thread", "run_now"}
+          "woke_thread", "run_now", "decide"}
 OPENS_A_SECTION = {"event_mode", "receptors", "organ_replies_on", "turns", "waiting", "intentions", "tending", "orion_now", "stretch_on",
                    "needs", "sitting_line", "attention_schema", "processes", "told_juniper"}
 

@@ -27,6 +27,11 @@ GateState = Literal["waiting", "starting", "needs_juniper", "refused", "done", "
                     "undecided", "promise_left", "not_confirmed"]
 GateStep = Literal["starting", "waiting", "needs_juniper", "did_not_work", "message"]
 TAKE_ON, CURIOSITY_NOW, TELL_JUNIPER = "take_on", "curiosity_now", "tell_juniper"
+# Not acts: a promise to Juniper that left what Orion holds (one email), and a concern that left with no decision (a row, no email).
+PROMISE, UNDECIDED = "promise", "undecided"
+# A held concern that left with its time run out although Orion had decided: what was chosen could not go. The kind says it, for any
+# reader of the rows; ``reason`` is only for people.
+CHOICE_REFUSED = "choice_refused"
 # What the gate can answer for.
 GATE_KINDS = (TAKE_ON, CURIOSITY_NOW, TELL_JUNIPER)
 GATE_ID_PATTERN = r"^[A-Za-z0-9_.:-]{6,200}$"
@@ -87,11 +92,12 @@ class PrimeGateQuestionV1(_Model):
 class PrimeGateRequestV1(_Model):
     """``what``: ``start`` an act (``tell_juniper`` and ``curiosity_now``: a take-on is ordered at INTENTION_ORDER_PATH), or say that one
     was ``refused``, is ``waiting`` by Prime's own choice, has ``started`` while Hub could not record it (its order was answered with
-    ``stored`` False), or ``ended`` before a run could say so."""
+    ``stored`` False), or ``ended`` before a run could say so. ``promise_left``: a promise Orion made to Juniper in a chat left what Orion holds
+    and was not kept, by whatever road (orion/prime/decide.py)."""
 
     schema_version: Literal["prime.gate.v1"] = "prime.gate.v1"
     gate_id: str = Field(pattern=GATE_ID_PATTERN)
-    what: Literal["start", "refused", "waiting", "started", "ended"]
+    what: Literal["start", "refused", "waiting", "started", "ended", "promise_left"]
     # Free text: an act Hub does not know is refused with a row, not lost in a parse error.
     kind: str = Field(min_length=1, max_length=40)
     actor: str = Field(default="prime", min_length=1, max_length=40)
@@ -160,7 +166,7 @@ class PrimeGateTodayV1(_Model):
     chat_sends_on_the_cap: int = Field(ge=0)
 
 
-__all__ = ["CURIOSITY_NOW", "GATE_ID_PATTERN", "GATE_KINDS", "GateState", "GateStep", "PRIME_GATE_CURIOSITY_PATH", "PRIME_GATE_PATH",
+__all__ = ["CHOICE_REFUSED", "CURIOSITY_NOW", "GATE_ID_PATTERN", "GATE_KINDS", "GateState", "GateStep", "PRIME_GATE_CURIOSITY_PATH", "PRIME_GATE_PATH",
            "PRIME_GATE_TODAY_PATH", "PrimeGateAnswerV1", "PrimeGateCuriosityV1", "PrimeGateNoticeV1", "PrimeGateQuestionV1", "PrimeGateRequestV1",
            "PrimeGateResultV1", "PrimeGateRunNowAskV1", "PrimeGateTodayV1", "PrimeGateWordsV1", "TAKE_ON", "TELL_JUNIPER",
            "storable"]

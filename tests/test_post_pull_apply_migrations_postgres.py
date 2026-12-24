@@ -739,9 +739,18 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
         assert reads("pp_probe_keep")
         beyond = f"GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; GRANT SELECT ON public.pp_probe_keep TO {OTHER};\n"
         assert apply(beyond) == 1 and not _can(pg, OTHER, "pp_probe_keep", "SELECT")
-        assert apply(beyond, "--juniper-said", "yes") == 0 and _can(pg, OTHER, "pp_probe_keep", "SELECT")
+        # Her yes runs the file as written. It never opens a listed blind column (Orion's second review).
+        monkeypatch.delenv("CLAUDECODE", raising=False)
+        monkeypatch.setenv("ORION_DEPLOY_ASK", "lets the reader role in too")
+        assert apply(beyond, "--ask-juniper") == 0 and _can(pg, OTHER, "pp_probe_keep", "SELECT")
+        for blind in ("GRANT SELECT ON public.pp_probe_a TO orion_readonly;", "GRANT SELECT (payload_json) ON public.temporal_self_event TO orion_readonly;",
+                      "DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.pp_probe_a TO orion_readonly'; END $$; GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;"):
+            capfd.readouterr()
+            assert apply(f"BEGIN;\n{blind}\nCOMMIT;\n", "--ask-juniper") != 0, blind
+            assert "Her yes does not cover that" in capfd.readouterr().err, blind
+        assert not reads("pp_probe_a") and not reads("temporal_self_event")
         lines = log.read_text().splitlines()
-        assert len(lines) == 2 and " GRANTED orion_readonly " in lines[0] and lines[1].endswith("juniper_said='yes'")
+        assert len(lines) == 2 and " GRANTED orion_readonly " in lines[0] and lines[1].endswith("juniper_was_asked='lets the reader role in too'")
     finally:
         _q(pg, "DROP VIEW IF EXISTS pp_probe_v, pp_probe_old; DROP SCHEMA IF EXISTS pp_other CASCADE")
         if not had_event:

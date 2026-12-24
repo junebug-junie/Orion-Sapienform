@@ -48,7 +48,7 @@ Juniper gave a standing yes on 2026-12-23: a coding session applies merged read 
 2. Check that it is not blind. No single list is complete, so read all of these: `BLIND_FORBIDDEN_COLUMNS` in `orion/dream/introspect_sql.py`, `orion/sky_trail/blind.py`, `ARM_COLUMNS_SQL` in `scripts/check_orion_readonly_blind_live.py`, `scripts/sql/2026-11-18_blind_experiment_arms_orion_readonly.sql` and `scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql`.
 3. Grant named columns, not the whole table.
 4. Wait until the file is merged. Then apply it: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/<file>.sql`. A ticket's table list is not a review.
-5. Read the next line of the full blind check. It runs every 2 hours from cron and at each deploy; its lines are `BLIND_GATE ...` in `logs/orion-readonly-blind-gate.log` in the primary checkout, and in `~/.orion/post_pull_rebuild.log`. A newest line over 2.5 hours old means the check is not running. If a line says `failed`, tell Juniper at once. Taking the grant back is a separate write and needs her yes. Do not run the full check by hand while she chats: it reads the whole database and may slow the GPU pool.
+5. Read the next line of the full blind check. It runs every 2 hours from cron and at each deploy; its lines are `BLIND_GATE ...` in `/mnt/scripts/Orion-Sapienform/logs/orion-readonly-blind-gate.log`, and in `~/.orion/post_pull_rebuild.log`. What the line means is below. A newest line over 2.5 hours old means the check is not running. If a line says `failed`, tell Juniper at once. Taking the grant back is a separate write and needs her yes. Do not run the full check by hand while she chats: it reads the whole database and may slow the GPU pool.
 6. Tell Juniper what Orion can read now.
 
 `.venv/bin/python scripts/apply_service_grants.py --readonly-report`, in the primary checkout, lists the merged files that are not live, however old.
@@ -59,9 +59,19 @@ Juniper gave a standing yes on 2026-12-23: a coding session applies merged read 
 - opens something that a note or a `REVOKE` keeps closed;
 - does more than let `orion_readonly` read. A new view with named columns, made only for this read, is fine. Replacing a view that exists, a whole-table grant, a write right, a grant to another login, or any other statement is not.
 
-The apply script refuses the third kind by itself. It also refuses anything that reads a table on the first three lists in step 2, directly or through a view, even an `orion_scope` view that hides the blind part. It does not see a blind column under a new name (issue #5248), or a note that keeps something closed, so read the file. With Juniper's yes to a refused file, add `--juniper-said "<her words>"`.
+The apply script refuses the third kind by itself. It also refuses anything that reads a table on the first three lists in step 2, directly or through a view, even an `orion_scope` view that hides the blind part. It does not see a blind column under a new name (issue #5248), or a note that keeps something closed, so read the file. It goes by table on purpose: columns nobody listed have given the arm away before. When an experiment ends, take its table off the list.
+
+For a refused file, ask her through the prompt: `ORION_DEPLOY_ASK="<what Orion could read, and why it was refused>" python3 scripts/apply_orion_readonly_grant.py <file> --ask-juniper`. The deploy permission hook then shows her a yes/no question, as for a deploy. Her yes runs the file as written, with one limit: a file that would let Orion select a listed blind column under its own name is still undone. A view that renames one is not caught then, so say it in the question.
 
 The standing yes covers nothing else: no other database write, migration, merge or deploy. An unattended session does not use it.
+
+#### What a `BLIND_GATE` line means
+
+`ok` means: no blind column or arm key **with a name the check knows** is readable, and every grant is written in a file. It does not mean that nothing blind is readable. A blind value under another name (issue #5248), and a new column on a table that is open whole (issue #5869), do not turn it red.
+
+- `columns`: JSON columns Orion can read, searched for arm keys. `rows_read`: rows searched, a sample and not the whole table.
+- `hidden`: columns of closed tables that no read view shows. `uncovered`: closed tables a view uses only as a filter. Both are known gaps in what Orion sees, not leaks, and neither fails the check.
+- `retried`: columns that needed a second try. `assessed`: view definitions it could read.
 
 A whole-table grant on 2026-12-09 showed Orion the hidden arms of the dream experiment (issue #4914). That cannot be undone.
 

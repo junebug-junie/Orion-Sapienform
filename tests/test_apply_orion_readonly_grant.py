@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -142,6 +144,35 @@ def test_both_blind_lists_count():
     """Four tables are only on the dossier's list, and the first version of the check opened them."""
     from orion.sky_trail.blind import BLIND_COLUMNS
     sql = _apply()._blind_columns_sql()
+    assert _apply().dossier_blind() == {t: {c.split(".")[0] for c in cols} for t, cols in BLIND_COLUMNS.items()}
     for table in BLIND_COLUMNS:
         assert f"'public.{table}." in sql, table
     assert len(BLIND_COLUMNS) > 5 and "arm_propensities" in sql
+
+
+def test_beyond_the_standing_yes_somebody_must_have_asked_her(monkeypatch, tmp_path):
+    """Orion's second review, question 1: a session could type any words as hers. Now the hook asks her."""
+    mod = _apply()
+    monkeypatch.setattr(mod.os, "isatty", lambda fd: False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.delenv("ORION_DEPLOY_ASK", raising=False)
+    assert "Juniper was not asked" in mod.not_asked()
+    monkeypatch.setenv("ORION_DEPLOY_ASK", "Opens the letters table to Orion.")
+    assert "nobody was asked" in mod.not_asked()      # no hook on this account
+    subprocess.run([sys.executable, str(ROOT / "scripts/install_deploy_permission_gate.py")], check=True, capture_output=True)
+    assert mod.not_asked() == ""
+    hook = tmp_path / "hooks" / "deploy_permission_gate.py"
+    hook.write_text(hook.read_text() + "# older\n")
+    assert "nobody was asked" in mod.not_asked()      # an older hook does not know this script
+    monkeypatch.delenv("CLAUDECODE")
+    assert mod.not_asked() == ""
+
+
+def test_a_file_run_with_her_yes_stays_in_one_transaction():
+    mod = _apply()
+    grant = "GRANT SELECT ON public.t TO orion_readonly;"
+    sql, why = mod.as_written_sql(f"BEGIN;\n{grant}\nCOMMIT;\nDO $$ BEGIN PERFORM 1; END $$;")
+    assert why == "" and sql.count("COMMIT") == 1 and sql.rstrip().endswith("COMMIT;") and "BEGIN PERFORM 1; END" in sql
+    for early in (f"{grant} COMMIT AND CHAIN;", f"{grant} END;", f"{grant} commit work;", f"{grant} ROLLBACK;", f"{grant} \\c other"):
+        assert mod.as_written_sql(early)[1], early

@@ -127,6 +127,7 @@ def possible_inputs(settings: Any) -> FrameInputs:
         stretch_on=_on(settings, "PRIME_CATCHUP_ENABLED"),
         needs=line if _on(settings, "PRIME_HUNGER_NEEDS_ENABLED") else None,
         attention_schema="x" if _on(settings, "PRIME_ATTENTION_SCHEMA_LINE_ENABLED") else None,
+        told_juniper=line if _on(settings, "PRIME_GATE_ENABLED") else None,
         processes=line if _text(settings, "PRIME_EXPLORER_URL") else None,
     )
 

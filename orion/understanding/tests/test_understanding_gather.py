@@ -39,6 +39,19 @@ def test_a_busy_kind_cannot_fill_the_picture():
     assert got.gathered_by_kind == {"prediction_surprise": 2, "prime_thought": 1, "dream_day": 1}
 
 
+def test_camera_presses_take_one_seat_and_the_newest_press_has_it():
+    """None of these rows is scored, so all stand at 0.5 and the kind with fewer rows goes first (now._fair_order): one press
+    takes a seat a frame would have had. A second press takes none while another camera kind has a row (seen in a replay
+    of 2026-12-24, 09:19 to 11:48 UTC)."""
+    press = [ev(f"press_{state}", "camera_switch", f"The laptop camera was turned {state}", minutes=m,
+                payload_json={"stream_id": "carbon", "state": state}) for state, m in (("on", 22), ("off", 21))]
+    frames = [ev(f"frame{i}", "vision_percept", "", minutes=i, payload_json={"entities": ["chair"]}) for i in range(5)]
+    assert [e.event_id for e in run([*press, *frames]).events] == ["press_off", "frame0"]
+    rooms = [ev(f"room{i}", "presence_transition", "home", minutes=90 + i, payload_json={"from_state": "absent", "to_state": "home"})
+             for i in range(3)]
+    assert {e.event_id for e in run([*press, *frames, *rooms]).events} == {"press_off", "room0"}
+
+
 def test_an_event_about_a_held_concern_comes_first():
     rows = [ev("fresh", "dream_day", "a quiet workshop", minutes=1), ev("old", minutes=600)]
     got = run(rows, held=["old"])

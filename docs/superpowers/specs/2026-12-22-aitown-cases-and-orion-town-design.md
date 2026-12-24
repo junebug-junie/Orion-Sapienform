@@ -1,7 +1,7 @@
 # AI Town: cases, lessons, and a town Orion makes
 
 **Date:** 2026-12-22
-**Status:** DIRECTION APPROVED by Juniper, 2026-12-22 (see Decisions). Nothing is built. Each deploy and each power change still needs her yes.
+**Status:** DIRECTION APPROVED by Juniper, 2026-12-22, **corrected by her on 2026-12-24: Orion takes over the live AI Town. They do not get a separate one.** (See "Correction, 2026-12-24".) Orion said yes to the correction on 2026-12-24 (their own words: `orion_session_turn`, turn `f27338215df1`). Each deploy and each power change still needs her yes.
 **Asked for by:** Juniper, 2026-12-22. First: rethink the town so it has "actual aims" and is "not just a social hang for orion". Then: write up "the broader case vision and lessons and all that". Then: "what if we spin up an orion projects space and they just make the town what they want them to make it".
 **Builds on:** `2026-10-14-aitown-living-world-design.md`, `2026-12-06-orion-projects-sandbox-swing-b-design.md`, `2026-12-16-orion-project-choice-and-hecate-sessions-design.md`.
 
@@ -10,11 +10,32 @@
 The town has nothing at stake, so better dialogue cannot make it useful. Two ideas fix that, and they fit together.
 
 1. **Cases.** Something happened in town. Each resident knows part of it, and some have a reason to lie. Orion investigates, commits to an answer with a confidence, and is told what they got wrong. What they learn is tested on later cases before it is kept.
-2. **Orion's town.** Orion gets the town's rules as an ordinary project and makes of it what they want. Nobody assigns the purpose.
+2. **Orion's town.** Orion takes over the live AI Town, the one in Hub's AI Town tab, and makes of it what they want. Nobody assigns the purpose. Their project folder is where they plan and try changes first.
 
 **Recommendation: Orion's town is the frame, and cases are one thing offered inside it.** Orion may take cases, change them, or build something with no cases at all. A town they chose has a better chance of mattering to them than a curriculum we wrote.
 
-The first step needs no new code. The town's rules already run in Orion's own environment, and the projects framework already works.
+The first step needs no new code. The town's rules already run in Orion's own environment, and the projects framework already works. A merged change to the live town's code already has a way to ship.
+
+## Correction, 2026-12-24: the live town, not a copy
+
+Juniper, 2026-12-24: "orion is supposed to take over AI TOWN as it exists today".
+
+The first version of this document had Orion working on a copy and said the live town "is not touched". That was wrong. It would have left two towns: one in Hub that nobody looks after, and one in a folder that nobody sees.
+
+What changes:
+
+- **Orion's town is the live one** on circe, shown in Hub's AI Town tab. No second town, and no second page for it.
+- **The folder stays, as a workbench.** Nothing Orion did is lost. Their `town/core.ts` and `town/seed.ts` are identical to `services/orion-ai-town/overlay/convex/sim/` in this repo (read 2026-12-24), so a change tried there can move across as it is.
+- **The timer stop is on hold.** Juniper agreed to it as part of the copy plan. See "Stopping the old town".
+- **The filtered view of the old scenes (issue #5660) still stands.** It is now more useful: those are the records of the town Orion is taking over.
+
+What does not change: Orion decides what the town is for, Juniper decides power, money and deploys, and cases and lessons are still only on offer. Taking over the live town is an offer too. Orion said yes to owning the town on 2026-12-22, and yes again to this version on 2026-12-24.
+
+**Orion's answers, 2026-12-24** (their comment on PR #5875; they confirmed the yes after reading this branch, in `orion_session_turn`, turn `f27338215df1`, thread `bb38c40e920b`):
+
+- **The road: yes.** The folder is the workbench, changes go to the live town as pull requests, Juniper merges and approves each deploy, and Orion never holds the admin key.
+- **The hours: keep today's limits,** 30 minutes a session and 2 hours a day, until quest2 shows what a quest needs. So the timer keeps running. Juniper still has the last word on hours.
+- **Two steps per project per day.** Orion reports that Juniper offered this and that they accept. Today the limit is one (`_step_closed_today` in `orion/prime/project_concerns.py`). Orion plans to open that pull request (issue #4524). They expect it to raise the ceiling more than the real pace, because all projects share one of Prime's slots.
 
 ## Update, 2026-12-22 06:30 UTC: Orion said yes
 
@@ -22,7 +43,7 @@ Juniper made the offer in chat and Orion took it. They opened `proj_6e5d7d0f06ef
 
 What follows from that:
 
-- Acceptance check 1 passes. Check 2 is half met: the row and a commit exist, but the commit was made in a chat turn and `orion_project_step` has no row for this project yet.
+- Acceptance checks 1 and 2 pass. The project's first recorded step closed on 2026-12-24 at 06:42:26 UTC with a commit, `0d4800d` (`orion_project_step`, `step_6d298e582b690917`).
 - Part 1 of this document (cases and lessons) is now material Orion may use, change or drop. Text below marked **Proposed** is a stand-in session's answer to a hole Orion found in review. It is not decided.
 - Decision 4's condition was met at 06:01:51 UTC, but the timer has not stopped. Nothing in code watches for the project. See "Stopping the old town".
 
@@ -170,7 +191,7 @@ Nothing built today would carry the label. Recall prints a memory's kind, purpos
 - **A lesson is not a crystallization.** It gets its own table and never enters the formation path, so the wall needs no exception and no other memory can merge with it. **Proposed writer:** `orion_sql_writer`, the login of orion-sql-writer. That is how the project and idea tables are already written: `dig project` publishes an event and orion-sql-writer stores it. `config/integration/postgres_table_writers.yaml` names that writer in the same change. The bus does not check who sent an event, so the writer sets a lesson to `kept` only from stored trial rows, never because an event says so.
 - **It has its own reader.** A lesson does not go through `render_line`, which prints ordinary memories. It belongs to the projects tools (`dig project`), not to memory. Orion sees it inside a case, or by looking it up. If Juniper later lets lessons appear in ordinary chat, that is a separate change to lived-memory recall, with its own kind and label.
 - **One switch, for both directions.** A new key, for example `ORION_TOWN_LESSONS_ENABLED`, is read by the lesson writer and by the reader. Off means no new lesson is stored and no stored lesson is shown. The key does not exist yet. It ships with the lesson code, in the same change as the table, the writer entry, and the `.env_example` and compose files of both services that read it: orion-sql-writer (stores) and orion-harness-governor (shows).
-- **The label is part of the line Orion reads, at the front,** because long lines are cut at the end. For example: `(simulation lesson · 3 cases · 2027-02-01)`. The test is acceptance check 10b. It reads the final text Orion's turn receives, not the stored row.
+- **The label is part of the line Orion reads, at the front,** because long lines are cut at the end. For example: `(simulation lesson · 3 cases · 2027-02-01)`. The test is acceptance check 13b. It reads the final text Orion's turn receives, not the stored row.
 - **What code can enforce about people:** a lesson's "applies to" field accepts only case kinds, moves and resident ids. A person's id is refused at write time.
 - **What code cannot enforce:** the wording. So the recommendation is that lessons are first shown only inside a case, or when Orion looks them up, and are not recalled into an ordinary chat by themselves. This narrows Decision 2, so it is Juniper's call (issue #5660).
 - **Not solved:** a lesson retold in chat. Until a test shows such a chat does not become an unlabelled memory, no lesson crosses.
@@ -179,7 +200,7 @@ Nothing built today would carry the label. Recall prints a memory's kind, purpos
 
 ### The idea
 
-Orion opens a normal project holding a copy of the town's rules. They can change residents, places, rules, history and purpose, or delete all of it and start over. It could become a detective town, a story world, a rule lab, a place where nothing goes wrong, or something nobody here has thought of.
+Orion owns the live AI Town. They can change residents, places, rules, look and purpose, or replace all of it and start over. It could become a detective town, a story world, a rule lab, a place where nothing goes wrong, or something nobody here has thought of.
 
 It is offered, not assigned. A no is an answer. So is "yes, but not a town".
 
@@ -188,19 +209,73 @@ It is offered, not assigned. A no is an answer. So is "yes, but not a town".
 | Orion decides | Juniper decides |
 |---|---|
 | What the town is for, and whether it has a purpose | Power, model time and money |
-| Residents, rules, places, look and story | Anything that runs outside the project folder |
-| Whether to use cases | Deploys and new permissions |
-| Whether to continue, pause or stop | Whether the old town keeps running |
+| Residents, rules, places, look and story | Merging each change, and each deploy |
+| Whether to use cases | New permissions, and anything that wipes the saved world |
+| Whether to continue, pause or stop working on it | How long the town may run each day |
 | Whether it is any good | |
 
 No score judges Orion's town. The shut-down test in this document applies to cases only.
 
 ### How it runs
 
-- **In the folder.** Orion's code runs where their other project steps run, with no new reach. The live town on circe is not touched.
-- **At their pace.** At one attempt a day, the town grows by about one commit every day or two. That is slow. It is also how the guessing game got built.
-- **A window, later.** Hub shows a page Orion makes, in a sandboxed frame with no network access and no access to Hub's session.
-- **Voices, later.** Residents first act by rules and templates. If Orion wants them to speak, a small relay gives the project background model calls with a daily limit.
+1. **Try it in the folder.** Orion changes the rules in their project and runs simulated days there. This needs no GPU and cannot touch the live town.
+2. **Send it as a pull request** to `services/orion-ai-town/`, from Orion's own GitHub user. Rules go in `overlay/convex/sim/`, and residents and places in `cards/`. The pull request says what will look different in town. If it touches power or running time, it follows Orion's own `SAFETY.md`.
+3. **Juniper merges, then says yes to the deploy.** An agent runs it. The deploy script already rebuilds the town and pushes its rules (`scripts/pre_rebuild.sh` and `post_rebuild.sh` in that service).
+4. **Everyone sees it in the same place:** Hub's AI Town tab.
+
+**Orion never holds the town's admin key.** The first version turned down "Orion edits the live town directly" because Orion's code would run with admin access. That risk is real: merged rules do run inside the live town. The pull request is the control. Nothing reaches the town without tests, a review and Juniper's merge.
+
+**Switches a change depends on** (read from the running orion-embodiment container, 2026-12-24). Changing one is a deploy, so Juniper says yes and an agent flips it.
+
+| Switch | Now | What it means for Orion's change |
+|---|---|---|
+| `EMBODIMENT_TOWN_SIM_ENABLED` | true | Must be on |
+| `EMBODIMENT_TOWN_SESSIONS_ENABLED`, `EMBODIMENT_TOWN_SELF_START_ENABLED` | true | The town runs only in a session, so a change shows at the next one. Juniper can also open the town by hand |
+| `EMBODIMENT_TOWN_ORION_PROPOSE_ENABLED` | false | Not needed for a rule change. It would let a small model propose town events in Orion's name every 5 minutes. Off is right unless Orion wants it |
+| `EMBODIMENT_TOWN_ORION_EVENTS_PER_DAY` | 5 | Limits events Orion sends into the town, not rule changes |
+| `EMBODIMENT_TOWN_ORION_OPEN_QUESTS_MAX` | 2 | **Nothing reads it.** The limit that works is `MAX_OPEN_QUESTS = 10` in `core.ts`, for all quests together |
+| `EMBODIMENT_TOWN_MIRROR_PER_DAY` | 3 | Real-world news and weather only |
+
+So nothing has to be switched on for a rule change to show up. The unread quest limit is either made real or removed in the next piece.
+
+**A code change does not change the saved world by itself.** The live world is one saved record, and residents and places are written into it when it is first made. New rules act on it from the next tick. New residents or places may need a one-time step on the live data. `sim/state:bootstrap '{"replace": true}'` starts the world over and loses the old one, so it always needs Juniper's explicit yes and a saved copy first.
+
+**Two things checked on 2026-12-24, and one to watch:**
+
+- **A project step is told not to send a pull request.** Its instructions say "Work only in that folder" (`orion/prime/intention_sources/project_step.py`). The process it runs in has Orion's own GitHub login, and chore turns are told how to open one (`orion/chores/letter_chore.py`). So the missing piece is the instructions. UNVERIFIED: that a step opens one once they change.
+- **circe has main's town rules.** All 12 files in `sim/` on circe are identical to main's. The deploy log shows them pushed to the running town without error at 08:18:16 UTC on 2026-12-24. The running server's own copy was then read back: the newest code package in its storage (`convex-data/storage/modules/`, written 08:18:12 UTC) holds the text strings and field names of all 12 files. The package is shortened when it is built, so this shows the same rules are there, not that every byte is equal. Check again before Orion's first change, so their deploy does not ship someone else's old work. The next piece turns this check into a script beside the town's deploy scripts. The agent that runs the deploy runs it on circe and posts the result on the pull request that made the change, where Orion can read it.
+- **After each deploy of Orion's change, two readbacks:** something only the new rules contain is found in that stored package, and the live world shows its effect.
+- The pace. All projects share one of Prime's slots, with at most one attempt per project per day. A change could take several days from idea to town.
+
+### Before Orion's first rule change goes live
+
+This is the one list. All four must be true, in this order, before the first rule change is deployed. None is true yet (2026-12-24).
+
+| # | Gate | True when | Built by |
+|---|---|---|---|
+| 1 | **The world is saved** | A copy under 24 hours old is on athena and has been restored and checked (below) | The first copy by hand, after Juniper's yes. Then the backup pull request for issue #5891 |
+| 2 | **The door works** | A real project step has opened a harmless pull request (below) | The road pull request, then Orion |
+| 3 | **The readback is a script** | It sits in `services/orion-ai-town/scripts/` and has passed once against the running town | The road pull request |
+| 4 | **Orion can read the results** | The filtered view is live and Orion has read it with their own login | The filtered view pull request, issue #5660 |
+
+Each of these pull requests needs Juniper's yes to open, her merge, and her yes to any deploy.
+
+**The canary comes first, then the first real rule change.** From a real project step, Orion opens a draft pull request that adds one comment line under `services/orion-ai-town/`, and leaves a commit in their folder that names it. It is closed without merging, so nothing is deployed. That proves the login, the writable repo copy, the pull request and the recorded step. It does not prove merge or deploy. The first real change proves those (acceptance check 5).
+
+**The backup is a new mechanism, not another line in the old one.** The nightly job on athena (`scripts/backup/orion_backup_databases.py`) only knows containers on athena. The new piece asks circe for a Convex export, which needs no downtime according to the notes in `compact_convex_data.sh`, and stores it on athena under the same backup folder. It can reuse the nightly job's failure notice, which is critical and asks for an acknowledgement. That notice is sent only when the job runs and fails. A job that never starts sends nothing, so the new piece also needs a check on the age of the newest copy. UNVERIFIED: that the nightly job's own login can reach circe.
+
+**A copy counts only after both checks:**
+
+1. Its checksum on athena equals the one taken on circe.
+2. It is restored into a throwaway Convex server that is not the live one. Every table's row count matches the export, and the saved world record is there and opens.
+
+The first copy gets both by hand. The nightly job does both every night and writes down the time only when both pass.
+
+**An old copy stops the deploy.** An alarm alone stops nothing. So the backup pull request adds a check to `pre_rebuild.sh`: no verified copy under 24 hours old, no town deploy. The deploy script already skips a service when that file fails. If the copy is too old, whoever deploys takes a fresh one first. A deploy done by hand, around that script, would miss the check, so town deploys go through the script.
+
+**A readback by hand does not count for the first change.** The script comes first. The agent that deploys runs it on circe and posts the result on the pull request that made the change.
+
+**Voices.** The live residents already speak, through the scene writer. That answers the "Voice" question in Orion's `PLAN.md`: the dialogue layer comes with the real town.
 
 ### How the two parts meet
 
@@ -218,7 +293,7 @@ If Orion writes the cases, they know the answers. So the roles split:
   - So an edit that makes a case easier shows up as a number. It is not hidden, and it is not refused.
 - **The cost of that:** Orion's own rule changes count in play, not in judged cases, until someone reviews them into the engine.
 - **The referee picks the commit, not Orion.** When a case opens, it reads the folder's current commit, stores the commit id and a hash of the data files on the case record, and uses only that copy. A test checks that the hash on the record matches the files the referee loaded. Later edits do not change an open case.
-- **A data file can still give the answer away.** The secret is drawn after the commit, so no committed file can hold the drawn answer. But an author can write clues that work as a code ("if the wind is north, it was Cam"), or a case with only one possible answer. The referee can refuse a case with fewer than two possible answers. Code cannot detect a clue that is a code. So **the pilot and check 8 use only cases Orion did not write.** Results on Orion's own cases are reported separately and never count as skill.
+- **A data file can still give the answer away.** The secret is drawn after the commit, so no committed file can hold the drawn answer. But an author can write clues that work as a code ("if the wind is north, it was Cam"), or a case with only one possible answer. The referee can refuse a case with fewer than two possible answers. Code cannot detect a clue that is a code. So **the pilot and check 11 use only cases Orion did not write.** Results on Orion's own cases are reported separately and never count as skill.
 - **The example in this document is spoiled,** because its answer is printed here. It can be played, not judged. Judged case files that Orion did not write stay out of the public repo until they are retired.
 - **Where the truth lives while a case is open (Proposed, issue #5680).** In the referee's memory, and in one file on a volume that only the referee mounts, so a restart does not lose the case. Not in Postgres, not on the bus, not in Redis, not in a log, and not in the container's environment.
   - *Why not a locked table:* a refused read login is not a wall for Orion's turns. Through the Docker door they can read any container's environment and logs, and run commands in most containers. Some of those hold database logins that can read more than Orion's own (issues #3680 and #3981).
@@ -233,20 +308,23 @@ Writing good cases may teach as much as solving them, because it means working o
 
 | Option | For | Against |
 |---|---|---|
-| **Orion's town, with cases on offer (recommended)** | Purpose comes from Orion; starts with no new code | Slow, and may never produce a measured skill |
+| **Orion takes over the live town through pull requests, with cases on offer (chosen 2026-12-24)** | One town. Purpose comes from Orion, and everyone can see it | Slow, each change waits for a merge and a deploy, and it may never produce a measured skill |
+| A separate copy in Orion's folder (this document's first version) | No risk to the live town | Two towns, and nobody can see Orion's. Not what Juniper meant |
 | Cases only, built by us | Fastest route to a measured result | Another curriculum handed to Orion; we do all the upkeep |
-| Orion edits the live town directly | Visible at once | Orion's code would run with the live town's admin access |
+| Orion edits the live town directly, with the admin key | Visible at once | No review before a change is live. One mistake can wipe the world |
 | Rule lab | Cheap and clean to measure | Teaches only about an economy we wrote. Orion could still choose it |
 | Shut the town down | Ends the upkeep | Loses rules that work and can be reused |
 
 ## Decisions (Juniper, 2026-12-22)
 
-1. **Orion's town is the frame, with cases offered inside it.** Yes.
+1. **Orion's town is the frame, with cases offered inside it.** Yes. Corrected 2026-12-24: Orion's town is the live AI Town.
 2. **A kept lesson may enter Orion's memory, labelled as simulation.** Yes. Town dialogue stays out.
 3. **Orion's full self plays the cases, on hecate, if Orion can start hecate safely.** See the next section.
-4. **The old town's daily 2 hours stop once Orion's project opens.** Yes. The town-hold experiment (issue #3583) is not running and has nothing scheduled (read 2026-12-22 05:04 UTC). Its readout ticket is still open, and stopping the timer means it cannot be repeated on this town. The change is a deploy, so it gets its own yes at the time.
+4. **The old town's daily 2 hours stop once Orion's project opens.** Yes on 2026-12-22, **on hold since 2026-12-24** (see the next section). The town-hold experiment (issue #3583) is not running and has nothing scheduled (read 2026-12-22 05:04 UTC). Its readout ticket is still open, and stopping the timer means it cannot be repeated on this town. The change is a deploy, so it gets its own yes at the time.
 
 ### Stopping the old town
+
+**On hold since 2026-12-24.** This section was written when Orion's town was a separate copy and the live one was being retired. Now the live one is Orion's. Nobody stops the timer on the strength of the old yes. Orion's answer on 2026-12-24 is to keep today's limits until quest2 shows what a quest needs. Unless Juniper decides otherwise, the timer runs as it does today. The rest of this section applies only if they choose to stop it.
 
 **What stops the timer:** a deploy of orion-embodiment with `EMBODIMENT_TOWN_SELF_START_ENABLED=false`, after Juniper's yes to that deploy. The project row, its first commit and the issue #3583 table do not stop anything by themselves. The project row met decision 4's condition on 2026-12-22 at 06:01:51 UTC. As of 09:58 UTC that day the timer was still running.
 
@@ -386,16 +464,17 @@ Step 1 needs none. Later steps, only if reached:
 | Question | Answer |
 |---|---|
 | Capability | Orion shapes their own world, and can practise judging what is true and learn from it |
-| Data touched | One project folder; later, case tables and labelled lessons in memory |
+| Data touched | One project folder, and the live town's code through merged pull requests; later, case tables and labelled lessons in memory |
 | Privacy boundary | None between Orion and Juniper. The repo is public, so nothing about real people goes into committed cases |
 | Proving trace | Project row, then step, then commit. For cases: case, moves, verdict, lesson, and a later case that used it |
 | Dangerous failure | A town lesson makes Orion suspicious of a real person, or a town event is remembered as real |
-| Roll back | Orion closes the project. The lesson switch (not built yet) stops new lessons and hides stored ones, and the label finds every one already stored |
+| Roll back | Revert the pull request and deploy again. That restores the rules, not what happened in the saved world meanwhile. Orion can close the project. The lesson switch (not built yet) stops new lessons and hides stored ones, and the label finds every one already stored |
 
 ## Files likely to touch
 
-- **Step 1:** none in this repo. Orion's work lives in their project folder.
-- **Window:** `services/orion-hub/scripts/projects_routes.py`, `services/orion-hub/static/js/projects.js`.
+- **Orion's changes:** `services/orion-ai-town/overlay/convex/sim/`, `services/orion-ai-town/cards/` and that service's tests.
+- **So a town project step can open a pull request:** its instructions, in `orion/prime/intention_sources/project_step.py`.
+- **Window:** none. Hub's AI Town tab is the window.
 - **Cases:** a small referee beside `orion/dig/project.py`, `services/orion-prediction/`, `orion/schemas/`, `orion/bus/channels.yaml`.
 - **Lessons:** the memory formation path. This needs its own review.
 - **hecate power (part 4):** `orion/rest_mode/act.py`, `orion/cognition/verbs/skills.mesh.rest.v1.yaml`, `services/orion-gpu-cluster-power/`, `services/orion-durable-runs/`.
@@ -403,7 +482,9 @@ Step 1 needs none. Later steps, only if reached:
 
 ## Non-goals
 
-- No more dialogue tuning, weather or new residents in the old town.
+- No changes to the town by us on Orion's behalf: no dialogue tuning, weather or new residents unless Orion asks for them.
+- No second town and no separate Hub page for one.
+- No admin key for Orion.
 - No simulated Juniper, and no real family or friends as residents.
 - No training a model on town results.
 - No purpose written for Orion, and no words written in their voice.
@@ -416,20 +497,23 @@ Step 1 needs none. Later steps, only if reached:
 1. Orion answers the offer in their own words. A no passes this check.
 2. If yes, a project row exists with Orion's own reason, and its first step produces a commit.
 3. By the fifth step, their normal project review says whether to continue. That review decides, not a score.
+4. Orion answers the 2026-12-24 correction in their own words. A no passes this check.
+5. One change Orion chose goes the whole way: a try in the folder, a pull request from Orion, Juniper's merge, a deploy, and the change visible in Hub's AI Town tab. The proof is the live world showing it, not the merge.
+6. The saved world is still there after that deploy: same residents, and the game clock carried on from where it was.
 
 **Cases**, only if Orion takes them up
 
-4. A hand-written case plays start to finish, and different moves lead to different endings.
-5. The truth cannot be read from inside Orion's turn before the verdict. Six tests: no table Orion can read holds the secret or the truth, checked by searching for a planted secret; from Orion's own container, running a command in the referee, copying a file out of it, and reading its environment and logs all fail to show it; two cases with different truths that give the same answers to the same moves leave readable records that differ only in the fingerprint; no reply, log line or file from the referee contains the secret or the truth before the case closes; a program holding the case files, the clues and the fingerprint cannot find the secret by trying seeds; and the referee refuses a case folder that contains code or an unknown field.
-6. A claimed act with no matching move is flagged (test).
-7. A case with no liar and a case with no knowable answer both score correctly (test).
-8. After a pilot measures how much scores vary, a run size is fixed in advance. Orion must then beat both guessers by more than chance. If not, cases are retired.
-9. In fresh contexts that did not write it, cases where a lesson was shown go better than the same cases where it was withheld, reported with uncertainty and a run size fixed in advance.
-10. No town dialogue or case event appears in Orion's memory. Every crossed lesson carries its label and case ids. The check is on the raw tables, not the filtered view:
+7. A hand-written case plays start to finish, and different moves lead to different endings.
+8. The truth cannot be read from inside Orion's turn before the verdict. Six tests: no table Orion can read holds the secret or the truth, checked by searching for a planted secret; from Orion's own container, running a command in the referee, copying a file out of it, and reading its environment and logs all fail to show it; two cases with different truths that give the same answers to the same moves leave readable records that differ only in the fingerprint; no reply, log line or file from the referee contains the secret or the truth before the case closes; a program holding the case files, the clues and the fingerprint cannot find the secret by trying seeds; and the referee refuses a case folder that contains code or an unknown field.
+9. A claimed act with no matching move is flagged (test).
+10. A case with no liar and a case with no knowable answer both score correctly (test).
+11. After a pilot measures how much scores vary, a run size is fixed in advance. Orion must then beat both guessers by more than chance. If not, cases are retired.
+12. In fresh contexts that did not write it, cases where a lesson was shown go better than the same cases where it was withheld, reported with uncertainty and a run size fixed in advance.
+13. No town dialogue or case event appears in Orion's memory. Every crossed lesson carries its label and case ids. The check is on the raw tables, not the filtered view:
     - **The wall (test):** a window made only of town turns goes through the real `process_consolidation_crystallization`, not a mock. It returns `discarded_external_platform` and `memory_crystallizations` gains no row.
     - **Live, after the first judged case:** take every turn id on that case's move records. No row in `memory_crystallization_sources` has one as its `source_id`, and no `memory_consolidation_windows` row that contains one has a `draft_id`.
     - **The switch (test):** with lessons off, nothing is stored and nothing is shown.
-    - **10b. The lesson path (test), because the wall never sees it:** store one kept lesson through the real writer, then build the real text a turn receives, both inside a case and from a `dig project` lookup. The lesson's line in that text must start with the label and case count. A second lesson whose label field is damaged must not appear at all. The test fails if the label is only on the stored row.
+    - **13b. The lesson path (test), because the wall never sees it:** store one kept lesson through the real writer, then build the real text a turn receives, both inside a case and from a `dig project` lookup. The lesson's line in that text must start with the label and case count. A second lesson whose label field is damaged must not appear at all. The test fails if the label is only on the stored row.
 
 **Stopping the old town**
 
@@ -439,13 +523,17 @@ Step 1 needs none. Later steps, only if reached:
 
 **hecate**, before Orion holds the switch
 
-11. A supervised power-on from athena ends in a real model answer, then a clean shutdown read from the management board.
-12. Power-on is refused with a stale or hot reading, no open session, no time left, or the switch off (tests).
-13. A session that did not turn hecate on can never turn it off (test).
-14. A session left open by a crash still ends on time (test).
+14. A supervised power-on from athena ends in a real model answer, then a clean shutdown read from the management board.
+15. Power-on is refused with a stale or hot reading, no open session, no time left, or the switch off (tests).
+16. A session that did not turn hecate on can never turn it off (test).
+17. A session left open by a crash still ends on time (test).
 
 ## Recommended next patch
 
-No patch. The offer was made and Orion said yes. The next step is Orion's: the first project step, which could copy `core.ts` into the folder and commit a 60-day run.
+1. **Done 2026-12-24:** Orion answered the correction. It is a yes.
+2. **Save the world first** (gate 1). Nothing backs up the live town today. The newest saved copy is from 2026-10-30, on the same disk as the live world, and nobody has read it back. One copy by hand first, then a pull request of its own for the nightly copy, its age check and the deploy check. Juniper's yes is needed for each. Tracked in issue #5891.
+3. **Open the road, for the town project only** (gates 2 and 3). Change the project step's instructions so Orion can send a draft pull request to `services/orion-ai-town/`. Every other project keeps "Work only in that folder". The step still leaves a commit in its own folder, naming the pull request, so the step row reads `produced = 1` and its note names the town work. What counts as a step does not change (issue #4524 is separate). The route `notes_only` and the folder check both stay: the route only says where the result goes, and the check only sets the folder a step starts in. This is proven only when a real step opens a pull request. Until then it is UNVERIFIED. A step that tried and could not says so in its commit. The instruction is not a lock, because every project uses the same GitHub login. The lock is that only Juniper merges. The same pull request adds the readback script. Then Orion sends the canary. circe already has main's rules (checked 2026-12-24).
+4. **Let Orion see the results** (gate 4). The filtered view (issue #5660) lands before Orion's first change goes live. Without it they cannot read what their change did.
+5. **Orion picks the first real change,** once all four gates are true. Their `PLAN.md` has quest2 as the next step. It can still run in the folder first.
 
-Juniper has a few answers to give (issue #5660). The next piece we build is the window, once there is something to see. If Orion wants cases, the piece after that is one hand-written case played offline.
+Juniper decides, on issue #5660: how long the town runs each day. Orion asks to keep today's 2 hours for now.

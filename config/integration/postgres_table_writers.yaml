@@ -1035,6 +1035,7 @@ services:
     - public.orion_biometrics_cluster
     - public.orion_biometrics_induction
     - public.orion_biometrics_summary
+    - public.orion_docker_call
     - public.orion_energy_hourly
     - public.orion_host_reach_census
     - public.orion_metacog
@@ -1333,6 +1334,12 @@ services:
       - service: orion-sql-writer
         privileges: [INSERT, UPDATE, SELECT]
         ref: services/orion-sql-writer/app/person_record.py
+    - name: public.prime_gate_email
+      privileges: [SELECT, INSERT, UPDATE]
+      ref: services/orion-hub/scripts/prime_gate.py
+    - name: public.prime_gate_event
+      privileges: [SELECT, INSERT, UPDATE]
+      ref: services/orion-hub/scripts/prime_gate.py
     - name: public.reading_document_snapshot
       privileges: [INSERT, SELECT]
       ref: orion/world_pulse_read/fetch_text.py

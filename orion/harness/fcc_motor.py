@@ -37,7 +37,8 @@ from orion.fcc.context_budget import (
     is_context_overflow_text,
     is_compact_summary_draft,
     is_degenerate_compact_summary,
-    is_api_error_reply,
+    fcc_max_output_tokens,
+    is_cli_error_line,
     is_provider_error_envelope,
     max_context_chars,
     max_context_tokens,
@@ -61,6 +62,9 @@ logger = logging.getLogger("orion.harness.fcc_motor")
 DEFAULT_STREAM_READ_LIMIT = 8 * 1024 * 1024
 DEFAULT_FCC_MODEL_LABEL = "MODEL_SONNET"
 DEFAULT_STREAM_STALL_TIMEOUT_SEC = 420.0
+# A turn's own larger output cap is used only on a window this big. The day letter's prompt is about 73,000 tokens: on a
+# 131,072 window one full 32,768-token reply passes the CLI's compaction line (about 95,000) and splits the letter there.
+LONG_REPLY_MIN_WINDOW_TOKENS = 200_000
 
 # Live FCC claude subprocesses keyed by correlation_id (harness cancel path).
 _ACTIVE: Dict[str, asyncio.subprocess.Process] = {}
@@ -592,8 +596,11 @@ def _env_truthy(key: str) -> bool:
     return os.environ.get(key, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
-def _stream_stall_timeout_sec(turn_timeout_sec: float) -> float:
+def _stream_stall_timeout_sec(turn_timeout_sec: float, max_output_tokens: Optional[int] = None) -> float:
     """Max wait for one stream-json line, separate from the whole-turn budget.
+
+    ``max_output_tokens`` (a turn with its own, larger cap): the wait grows with it. A reply can be one silent
+    step: 16,384 tokens took up to 245 s on hecate (2026-12-23), so 32,768 can pass the 420 s default.
 
     Claude Code only writes a stream-json line once a step fully completes (no
     --include-partial-messages), so a single message that never reaches a stop
@@ -630,11 +637,13 @@ def _stream_stall_timeout_sec(turn_timeout_sec: float) -> float:
             )
     if configured <= 0:
         return max(1.0, float(turn_timeout_sec))
+    if max_output_tokens:
+        configured *= max(1.0, max_output_tokens / fcc_max_output_tokens())
     effective = max(1.0, min(float(turn_timeout_sec), configured))
     if effective != configured:
         logger.warning(
             "HARNESS_FCC_STREAM_STALL_TIMEOUT_SEC=%s clamped to %.1fs (turn budget %.1fs)",
-            raw or configured,
+            configured,
             effective,
             turn_timeout_sec,
         )
@@ -784,8 +793,12 @@ def _build_subprocess_env(
     chat_reply: bool = False,
     correlation_id: Optional[str] = None,
     gh_read_only: bool = False,
+    max_output_tokens: Optional[int] = None,
 ) -> Dict[str, str]:
     env = os.environ.copy()
+    if max_output_tokens:
+        # This turn's own cap on one reply, thinking included; _fcc_context_env sets the default only when unset.
+        env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] = str(int(max_output_tokens))
     from orion.harness.fcc_warm_relay import CORRELATION_HEADER
     from orion.llm.resource_lease import GPU_LEASE_HEADER, encode_gpu_lease_header
     # Never inherit another run's lease or turn id; preserve unrelated custom headers.
@@ -1138,8 +1151,15 @@ async def run_fcc_turn(
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
+    max_output_tokens: int | None = None,
+    reply_cap: Dict[str, Any] | None = None,
 ) -> AsyncIterator[Dict[str, object]]:
     """Orion capability: the actual FCC-Claude process.
+
+    ``max_output_tokens``: this turn's cap on one model reply, thinking included, in place of
+    HARNESS_FCC_MAX_OUTPUT_TOKENS, on a window of LONG_REPLY_MIN_WINDOW_TOKENS or more. Spawned turns only: a warm chat process keeps the one it started with.
+    ``reply_cap``: the caller's dict, filled with the cap such a turn really ran under and the window that decided it. A
+    dict, not an event field: a turn that fails or times out has it too.
 
     ``gh_read_only``: the turn's Bash hook refuses every GitHub write (session round-up turns:
     durable-runs may re-send them, and Hub posts their answer itself).
@@ -1209,13 +1229,20 @@ async def run_fcc_turn(
         yield {"type": "error", "error": str(exc), "error_code": "fcc_spawn_failed"}
         return
 
+    long_answer = bool(max_output_tokens)
+    if max_output_tokens and max_context_tokens(lane_n_ctx) < LONG_REPLY_MIN_WINDOW_TOKENS:
+        max_output_tokens = None
+    if long_answer and reply_cap is not None:
+        reply_cap.update(cap=max_output_tokens or fcc_max_output_tokens(), window=max_context_tokens(lane_n_ctx),
+                         window_known=bool(lane_n_ctx), lane=held_role or label)
+
     # One clock for the whole turn, both modes: a warm acquire, a fallback spawn
     # after a failed warm attempt, and the spawn path all count against the same
     # deadline. Wall clock alongside, for the sandbox's `date +%s` comparisons.
     started = time.monotonic()
     deadline = started + float(timeout_sec)
     deadline_epoch = time.time() + float(timeout_sec)
-    stall_timeout_sec = _stream_stall_timeout_sec(timeout_sec)
+    stall_timeout_sec = _stream_stall_timeout_sec(timeout_sec, max_output_tokens)
     if stream_read_limit < 65536:
         stream_read_limit = 65536
     drive_kwargs: Dict[str, Any] = dict(
@@ -1230,6 +1257,8 @@ async def run_fcc_turn(
         fcc_env=env,
         reading_only=reading_only,
         workspace=workspace,
+        max_output_tokens=max_output_tokens,
+        long_answer=long_answer,
     )
 
     # Warm pool (spec L5): Juniper's chat replies only. Every Unified Chat turn
@@ -1407,6 +1436,7 @@ async def run_fcc_turn(
         turn_deadline_epoch=deadline_epoch,
         turn_step_stall_sec=stall_timeout_sec,
         gh_read_only=gh_read_only,
+        max_output_tokens=max_output_tokens,
     )
     io = _SpawnTurnIO(argv, cwd=workspace, env=spawn_env, limit=stream_read_limit, claude_bin=claude_bin)
     held_final: Optional[Dict[str, object]] = None
@@ -2033,6 +2063,7 @@ async def _drive_fcc_turn(
     deadline: float,
     stall_timeout_sec: float,
     lane_n_ctx: Optional[int],
+    long_answer: bool = False,
     fcc_env: Dict[str, str],
     reading_only: bool,
     workspace: str,
@@ -2046,6 +2077,7 @@ async def _drive_fcc_turn(
     resume_reason: Optional[str] = None,
     resumes: Optional[int] = None,
     drives: Optional[int] = None,
+    max_output_tokens: Optional[int] = None,
 ) -> AsyncIterator[Dict[str, object]]:
     """Read one turn's stream-json and yield Orion frames. Shared by spawn and warm modes."""
     steps_seen = 0
@@ -2120,15 +2152,15 @@ async def _drive_fcc_turn(
     # is still running at this clock. The hook sentence alone does not stop it.
     review_deadline: Optional[float] = None
     ceiling_chars = max_context_chars(lane_n_ctx)
-    pressure_chars = context_pressure_threshold_chars(lane_n_ctx)
-    compact_at_chars = autocompact_trigger_chars(lane_n_ctx)
+    pressure_chars = context_pressure_threshold_chars(lane_n_ctx, max_output_tokens)
+    compact_at_chars = autocompact_trigger_chars(lane_n_ctx, max_output_tokens)
     # Start-up telemetry (spec L5): turn start -> the turn's first system/init
     # (the point the L5 probe measured), and -> its first assistant/user event.
     init_ms: Optional[int] = None
     first_event_ms: Optional[int] = None
 
     context_nudge_sent = False
-    output_cap = OutputCapStitcher()
+    output_cap = OutputCapStitcher(long_answer=long_answer)
     # `written_at` on the run nodes Orion writes into its own graph is enforced
     # here, not by the prompt: see orion/curiosity/write_stamp.py. Baseline is
     # taken BEFORE the subprocess exists, so nothing this turn writes can be
@@ -2500,8 +2532,9 @@ async def _drive_fcc_turn(
         )
         accumulated = resolved or ""
 
-    # A model's own words can open with an error line that Orion quotes. Only the CLI's own line is a failed call.
-    if (cancel_reason is None and cli_wrote_last is not False and is_api_error_reply(accumulated)
+    # A model's own words can open with an error line that Orion quotes. Only the CLI's own line is a failed call
+    # (no assistant text at all: the line is the CLI's too).
+    if (cancel_reason is None and cli_wrote_last is not False and is_cli_error_line(accumulated)
             and not is_context_overflow_text(accumulated)):
         from orion.hub.chat_turn_path import refused_for_no_gpu
 
@@ -2574,6 +2607,16 @@ async def _drive_fcc_turn(
                 else "fcc_provider_error"
             ),
             "metadata": {**metadata, "provider_error_text": accumulated},
+        }
+        return
+
+    if output_cap.lost_head(accumulated):
+        # Half an answer that reads like a whole one (Orion's day letter). No `llm_response`: the turn is tried again.
+        yield {
+            "type": "error",
+            "error": "the output cap cut the answer, and its first half did not come back after a compaction",
+            "error_code": "fcc_answer_half_lost",
+            "metadata": metadata,
         }
         return
 

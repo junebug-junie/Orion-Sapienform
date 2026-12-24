@@ -271,6 +271,8 @@ class _GrantConn(_FakeConn):
         return None
 
     async def fetchval(self, sql, *args):
+        if "durable_admission_runs" in sql:
+            return None  # no self-inquiry run is open
         if "MAX(version)" in sql:
             self.version_lookups += 1
             return 3

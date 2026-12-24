@@ -6,11 +6,12 @@ The replay test uses timestamps recovered from live Postgres for the
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import importlib.util
 import json
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -241,6 +242,129 @@ def test_cli_alarm_pe_absence_read_passes_window_and_ids_and_a_failure_is_cannot
     failing = _AbsenceCursor(fail=True)
     result, errors = cli.read_alarm_pe_absence(SimpleNamespace(cursor=lambda: failing))
     assert result is None and len(errors) == 1 and errors[0].startswith(ll.ALARM_PE_ABSENCE_KEY)
+
+
+# ----------------------------------------------------------------- organ acts
+
+_ORGANS = {
+    "organs": {
+        "prime": {"acts": ["prime"], "families": ["prime"]},
+        "camera": {"acts": ["vision.ask", "vision.room_arrival"]},
+        "reverie": {"owed_acts": "asks", "families": ["thought.reverie"]},
+        "rhythm": {"exempt_acts": "measures", "families": ["rhythm.pass"]},
+    },
+    "unproven_acts": {"vision.room_arrival": {"until": date(2027, 1, 31), "why": "never seen"}},
+}
+_SEEN = datetime(2026, 12, 24, 12, 0, tzinfo=timezone.utc)
+_LIVE = [("prime", 9, _SEEN), ("vision.ask", 2, _SEEN)]
+
+
+def test_organ_acts_are_green_when_every_actor_is_owned_and_a_new_one_waits():
+    ok = ll.evaluate_organ_acts(_LIVE, _ORGANS, date(2027, 1, 31))
+    assert not ok.red and ok.waiting == (("vision.room_arrival", "2027-01-31"),)
+    assert "waiting: vision.room_arrival (until 2027-01-31)" in ok.summary()
+    assert "NOT covered, 1 organs still owe acts: reverie" in ok.summary()
+    # Its first act is good news: a note, no card.
+    came = ll.evaluate_organ_acts([*_LIVE, ("vision.room_arrival", 1, _SEEN)], _ORGANS, date(2027, 2, 1))
+    assert not came.red and "remove from unproven_acts: vision.room_arrival" in came.summary()
+    rep = ll.LadderReport(organ_acts=ok)
+    assert not rep.red
+
+
+def test_organ_acts_are_red_past_the_date_and_when_unowned():
+    late = ll.evaluate_organ_acts(_LIVE, _ORGANS, date(2027, 2, 1))
+    assert late.red_keys() == ["organ_acts:never_seen:vision.room_arrival"] and "2027-01-31, has passed. Listed reason: never seen" in late.problems[0].text
+    lost = ll.evaluate_organ_acts(_LIVE[:1], _ORGANS, date(2026, 12, 24))
+    assert lost.red_keys() == ["organ_acts:never_seen:vision.ask"]
+
+    rows = [*_LIVE, ("vision.room_arrival", 1, _SEEN), ("mystery", 3, None), ("thought.reverie", 1, _SEEN), ("rhythm.pass", 1, _SEEN)]
+    bad = ll.evaluate_organ_acts(rows, _ORGANS, date(2026, 12, 24))
+    text = {p.key: p.text for p in bad.problems}
+    assert set(text) == {"organ_acts:unowned:mystery", "organ_acts:unowned:thought.reverie", "organ_acts:unowned:rhythm.pass"}
+    assert "owing acts and now has one" in text["organ_acts:unowned:thought.reverie"]
+    assert "listed as never acting" in text["organ_acts:unowned:rhythm.pass"]
+
+    rep = ll.LadderReport(organ_acts=bad)
+    assert rep.red and set(rep.red_keys()) == set(text) and not set(rep.green_keys()) & set(text)
+    # The card is a warning, and re-arms once the actor is claimed.
+    assert rep.severity() == "warning" and "3 act(s)" in rep.alert_message()
+    assert rep.to_dict()["organ_acts"]["live_actors"] == 6
+    fixed = copy.deepcopy(_ORGANS)
+    fixed["organs"]["rhythm"] = {"acts": ["mystery"]}
+    after = ll.LadderReport(organ_acts=ll.evaluate_organ_acts(rows, fixed, date(2026, 12, 24)))
+    # So does a key whose actor has left the list; a key still red, or one of another check, does not.
+    delivered = ["organ_acts:unowned:mystery", "organ_acts:never_seen:gone.actor", "organ_acts:unowned:rhythm.pass", "rung:x"]
+    assert after.green_keys(delivered) == ["organ_acts:never_seen:gone.actor", "organ_acts:unowned:mystery"]
+    assert ll.LadderReport().green_keys(delivered) == []  # the check did not run
+    # Something that stops cognition beside it is still critical.
+    rep.rungs = [ll.evaluate_rung(ll.RUNGS[0], None, _SEEN)]
+    assert rep.severity() == "critical"
+
+
+def test_a_retired_actor_is_quiet_until_it_files_again():
+    organs = copy.deepcopy(_ORGANS)
+    organs["organs"]["camera"]["retired_acts"] = {"vision.old": {"last": date(2026, 12, 24), "why": "renamed"}}
+    today = date(2026, 12, 25)
+    assert not ll.evaluate_organ_acts([*_LIVE, ("vision.old", 665, _SEEN)], organs, today).red
+    again = ll.evaluate_organ_acts([*_LIVE, ("vision.old", 666, _SEEN + timedelta(days=1))], organs, today)
+    assert again.red_keys() == ["organ_acts:retired_seen:vision.old"]
+
+
+def test_notify_forgets_an_organ_act_card_once_its_actor_is_off_the_list(tmp_path):
+    cli = _load_cli()
+    state = tmp_path / "s.json"
+    state.write_text(json.dumps({"notified_keys": ["organ_acts:never_seen:gone.actor", "rung:x"]}))
+    report = ll.LadderReport(organ_acts=ll.evaluate_organ_acts(_LIVE, _ORGANS, date(2026, 12, 24)))
+    esc = cli.notify(report, state_file=str(state), base_url="http://none", token=None, client=SimpleNamespace())
+    assert esc.sent is None and json.loads(state.read_text())["notified_keys"] == ["rung:x"]
+
+
+def test_an_unowned_act_sends_one_warning_card_and_not_a_second(tmp_path):
+    cli = _load_cli()
+    sent = []
+    client = SimpleNamespace(attention_request=lambda **kw: sent.append(kw) or SimpleNamespace(ok=True, notification_id="n"))
+    report = ll.LadderReport(organ_acts=ll.evaluate_organ_acts([*_LIVE, ("mystery", 3, _SEEN)], _ORGANS, date(2026, 12, 24)))
+    for _ in range(2):
+        cli.notify(report, state_file=str(tmp_path / "s.json"), base_url="http://none", token=None, client=client)
+    assert len(sent) == 1 and sent[0]["severity"] == "warning" and "mystery: 3 act(s)" in sent[0]["message"]
+
+
+class _ActsCursor(_AbsenceCursor):
+    def execute(self, sql, params=None):
+        self.executed.append((sql, params))
+        if self.fail and "grammar_acts" in sql:
+            raise RuntimeError("permission denied for table grammar_acts")
+
+
+def test_cli_organ_acts_reads_the_repos_list_and_a_failed_read_is_cannot_check(tmp_path):
+    cli = _load_cli()
+    cur = _ActsCursor(rows=[("mystery", 3, _SEEN)])
+    result, errors = cli.read_organ_acts(SimpleNamespace(cursor=lambda: cur), str(REPO), _SEEN)
+    assert errors == [] and "organ_acts:unowned:mystery" in result.red_keys()
+    assert "organ_acts:never_seen:prime" in result.red_keys()  # from the real organs.yaml
+    assert cur.executed[-1][0] == ll.ORGAN_ACTS_SQL
+
+    failing = _ActsCursor(fail=True)
+    result, errors = cli.read_organ_acts(SimpleNamespace(cursor=lambda: failing), str(REPO), _SEEN)
+    assert result is None and errors[0].startswith("organ_acts: RuntimeError")
+    result, errors = cli.read_organ_acts(SimpleNamespace(cursor=lambda: cur), str(tmp_path), _SEEN)
+    assert result is None and "FileNotFoundError" in errors[0]
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_the_report_runs_the_organ_acts_read(monkeypatch, fail):
+    cli = _load_cli()
+    conn = SimpleNamespace(cursor=lambda: _ActsCursor(rows=[("mystery", 3, _SEEN)], fail=fail),
+                           set_session=lambda **kw: None, close=lambda: None)
+    monkeypatch.setitem(sys.modules, "psycopg2", SimpleNamespace(connect=lambda *a, **kw: conn))
+    monkeypatch.setattr(cli, "read_freshness", lambda *a: ({}, []))
+    monkeypatch.setattr(cli, "read_alarm_pe_absence", lambda *a: (None, []))
+    monkeypatch.setattr(cli, "read_detection_rates", lambda *a: ([], []))
+    report = cli.build_report(SimpleNamespace(skip_db=False, dsn="x", lookback_hours=1, skip_migrations=True, skip_docker=True, repo=str(REPO)))
+    if fail:
+        assert report.organ_acts is None and any(c.startswith("organ_acts:") for c in report.cannot_check)
+    else:
+        assert "organ_acts:unowned:mystery" in report.red_keys() and report.cannot_check == []
 
 
 # ----------------------------------------------------------------- freshness

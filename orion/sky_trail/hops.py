@@ -650,7 +650,21 @@ def body_change_review_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
     return out
 
 
+def choice_sitting_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    """One sitting is several personality_choice rows, so there is no single source row: each pick opens by its own ref."""
+    out = HopResult()
+    out.trail, out.gaps = corr_hop(ev.get("correlation_id"), str(ev.get("event_id") or ""), db)
+    out.trail += related_hops(ev.get("related_refs"))
+    payload = ev.get("payload_json") if isinstance(ev.get("payload_json"), Mapping) else {}
+    ids = payload.get("choice_ids")
+    named = sum(1 for h in out.trail if str(h.ref or "").startswith("personality_choice:"))
+    if isinstance(ids, list) and len(ids) > named:
+        out.gaps.append(f"this sitting has {len(ids)} stored choices; {named} are linked here, the rest are in payload choice_ids")
+    return out
+
+
 HOPS: dict[str, Hop] = {
+    "personality_choice": choice_sitting_hop,
     "gpu_pool_events": gpu_pool_hop,
     "body_change_review_event": body_change_review_hop,
     "orion_metacog": metacog_hop,

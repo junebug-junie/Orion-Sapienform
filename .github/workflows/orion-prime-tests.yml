@@ -99,6 +99,11 @@ on:
       - "orion/schemas/dream_day.py"
       # Intentions Prime takes on (choice-as-EFE Step -1) order and deliver through this contract.
       - "orion/schemas/intention.py"
+      # Prime's gate: what it tells Hub, and the migration and the test-id file its tests read.
+      - "orion/schemas/prime_gate.py"
+      - "services/orion-sql-db/manual_migration_prime_gate_v1.sql"
+      - "services/orion-sql-db/manual_migration_prime_gate_v2_run_now.sql"
+      - "config/attention_win_test.json"
       # Prime's choice point publishes this contract (personality rev 4).
       - "orion/schemas/personality.py"
       - ".github/workflows/orion-prime-tests.yml"
@@ -194,6 +199,11 @@ on:
       - "orion/schemas/dream_day.py"
       # Intentions Prime takes on (choice-as-EFE Step -1) order and deliver through this contract.
       - "orion/schemas/intention.py"
+      # Prime's gate: what it tells Hub, and the migration and the test-id file its tests read.
+      - "orion/schemas/prime_gate.py"
+      - "services/orion-sql-db/manual_migration_prime_gate_v1.sql"
+      - "services/orion-sql-db/manual_migration_prime_gate_v2_run_now.sql"
+      - "config/attention_win_test.json"
       # Prime's choice point publishes this contract (personality rev 4).
       - "orion/schemas/personality.py"
       - ".github/workflows/orion-prime-tests.yml"
@@ -262,6 +272,8 @@ jobs:
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/attention/tests/test_concern_contest.py
       - name: Concern contest replay 11-17..11-24 (#3574 patch 2, #3656; threads held, no promise lost, no churn)
         run: PYTHONPATH=${{ github.workspace }} python orion/prime/evals/run_concern_contest_replay.py
+      - name: Two-hour rule replay 11-17..11-24 (cleared in time, nothing unseen, wakes a day, one notice a promise)
+        run: PYTHONPATH=${{ github.workspace }} python orion/prime/evals/run_concern_decide_replay.py
       - name: Take-on replay on the live promise concern d8db9d7b1bba4cf7 (frame, decision, adapter, request, ages out)
         run: PYTHONPATH=${{ github.workspace }} python -m orion.prime.evals.run_intention_take_on_replay
       - name: orion-mind (resident loop + every existing Mind test)

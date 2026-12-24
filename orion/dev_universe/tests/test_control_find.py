@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import os
@@ -132,8 +133,14 @@ class FakeClient:
         self.view = {"live_status": live_status, "sessions": sessions, "map_built_at": built,
                      "map_links_ok": True}
         self.prime, self.posts, self.answer = prime or {}, [], answer or {"delivered": True}
+        self.asked, self.fails = [], None
 
-    def call(self, method, path, body=None):
+    def call(self, method, path, body=None, timeout=60):
+        if path == "/events":
+            if self.fails:
+                raise self.fails
+            self.asked.append(body)
+            return {}
         if method == "POST":
             self.posts.append((path, body))
             return self.answer
@@ -228,4 +235,37 @@ def test_when_links_may_be_written_in_a_new_way_the_owner_is_not_trusted(tmp_pat
     c.view.update(answer)
     assert _tell(tmp_path, monkeypatch, c, "5769")[0] == 1 and "new way" in capsys.readouterr().err
     assert c.posts == []
-    assert _tell(tmp_path, monkeypatch, c, "letter")[0] == 0 and len(c.posts) == 1  # words use no PR links
+    # Words match PR titles through the links, and the handoff rule reads last_work_at, so they ask too.
+    assert _tell(tmp_path, monkeypatch, c, "letter")[0] == 1 and "new way" in capsys.readouterr().err
+    assert c.posts == []
+
+
+def test_words_do_not_send_to_a_guest_when_the_owners_link_is_missing(tmp_path, monkeypatch):
+    """The words match a PR title. With links in a new format only an old guest still has one, so it matches alone."""
+    title = {"bodies": [{"kind": "pr", "number": 5769, "title": "Daily letter chore"}]}
+    (tmp_path / "snapshot.json").write_text(json.dumps(title))
+    c = FakeClient([_s("owner", "busy", ws="prime"), _s("guest", prs=[5769], ws="camera")])
+    c.view["map_links_ok"] = False
+    assert _tell(tmp_path, monkeypatch, c, "letter chore")[0] == 1 and c.posts == []
+
+
+@pytest.mark.parametrize("fails", [None, cli.CliError("kind must be one of ..."), cli.ControlDown("x"), http.client.IncompleteRead(b"")])
+def test_a_tell_that_asks_is_counted_and_an_old_control_plane_changes_nothing(tmp_path, monkeypatch, capsys, fails):
+    c = FakeClient([_s("p", ws="letter"), _s("q", ws="letter")])
+    c.fails = fails
+    assert _tell(tmp_path, monkeypatch, c, "letter")[0] == 1 and c.posts == []
+    assert "2 live sessions match" in capsys.readouterr().err
+    assert [(b["kind"], b["query"], b["named"]) for b in c.asked] == ([] if fails else [("tell_asked", "letter", ["p", "q"])])
+    assert all(b["session_id"] is None for b in c.asked)  # the seat has a new id after /clear
+    assert _tell(tmp_path, monkeypatch, c, "cc-p")[0] == 0 and len(c.asked) == (0 if fails else 1)  # a send is no ask
+
+
+def test_words_on_an_old_map_do_not_send_to_a_successor_while_the_first_session_still_works(tmp_path, monkeypatch):
+    """An old map has no last_work_at, so nothing in it shows that the first session went on after its handoff."""
+    new = [_s("a", ws="letter", worked=T + 9 * H), _s("b", ws="letter", frm="a", handed=T, worked=T + H)]
+    assert _ids(find(new, "letter")) == (["a", "b"], [])
+    old = [{k: v for k, v in s.items() if k != "last_work_at"} for s in new]
+    c = FakeClient(old)
+    c.view["map_links_ok"] = False
+    assert _tell(tmp_path, monkeypatch, c, "letter")[0] == 1 and c.posts == []
+    assert _tell(tmp_path, monkeypatch, c, "cc-b")[0] == 0 and c.posts[0][0] == "/sessions/b/message"  # an address still works

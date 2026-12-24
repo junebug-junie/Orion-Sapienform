@@ -81,12 +81,21 @@ def test_from_the_offer_to_the_closed_act(ref, who, source):
     assert next(c for c in rt.state.concerns if c.concern_id == A).graded == "settled"
 
 
-def test_a_second_general_take_on_waits_and_a_not_before_past_a_day_is_refused():
+def test_a_second_general_take_on_is_taken_on_and_waits_its_turn_and_a_not_before_past_a_day_is_refused():
+    """Over the limit means waits, not no (2026-12-23-prime-gate-and-email-design.md)."""
     rt = rt_with(concern(A, "orion_day_letter:2026-12-19#thread1"), concern(B, "dream_day:2026-12-19#new0"),
                  answer=take(A), source="own_choice")
     asyncio.run(rt.tick())
     think(rt, T0 + timedelta(minutes=10), take(B))
-    assert [o.concern_id for o in rt.orders] == [A] and any("one at a time" in x for x in rt.state.recent_outcomes)
+    assert [o.concern_id for o in rt.orders] == [A] and [o.concern_id for o in rt.intentions.open] == [A, B]
+    waits = rt.intentions.open[1].order_detail
+    assert waits.startswith("waiting: ") and A in waits and "one thing of this kind at a time" in waits
+    assert not any("my move was not sent" in x for x in rt.state.recent_outcomes)
+    rt.pages[f"http://dr:8121/runs/{intention_run_id(A)}"] = {"status": "completed"}
+    for minutes in (20, 22):
+        rt.clock_box["now"] = T0 + timedelta(minutes=minutes)
+        asyncio.run(rt._intention_upkeep(rt.clock_box["now"]))
+    assert [o.concern_id for o in rt.orders] == [A, B] and rt.intentions.done[0].outcome == "carried"  # by itself, with no new thought
     late = rt_with(concern(A, None), answer=take(A, not_before=(T0 + timedelta(days=5)).isoformat()), source="own_choice")
     asyncio.run(late.tick())
     assert late.orders == [] and make_acts(late) == [] and any("too close" in x for x in late.state.recent_outcomes)
@@ -292,15 +301,32 @@ def let_go(*, first=LETTER, second=DREAM, starting=False, **kw):
 
 
 def refused(rt, minutes):
-    """Whether Prime's own check holds B back at that minute, in its words."""
+    """Why B could not start at that minute, or None: Prime's own check holds it back, or it would be taken on and wait."""
     from orion.prime import intention as it
 
-    return it.take_on_refusal(B, rt.state, rt.intentions, T0 + timedelta(minutes=minutes), enabled=True)
+    now = T0 + timedelta(minutes=minutes)
+    refusal = it.take_on_refusal(B, rt.state, rt.intentions, now, enabled=True)
+    if refusal is not None:
+        return refusal
+    c = next(c for c in rt.state.concerns if c.concern_id == B)
+    act = it.make_act(B, source="own_choice", horizon_sec=3600)
+    st = it.take_on(rt.intentions, c, why="w", thought_id="t", act=act, horizon_sec=3600, not_before=None, now=now)
+    return it.general_wait(st, st.open[-1], now)
 
 
-@pytest.mark.parametrize("first,second", [(LETTER, DREAM), (WIN_A, WIN_B)])
-def test_a_cancel_that_failed_is_asked_again_and_a_second_take_on_waits_for_it(first, second):
-    rt = let_go(first=first, second=second, cancel=AWAY)
+def test_a_general_take_on_waits_until_the_one_before_it_is_known_to_have_stopped():
+    rt = let_go(cancel=AWAY)
+    think(rt, T0 + timedelta(minutes=12), take(B))
+    assert [o.concern_id for o in rt.orders] == [A] and "not confirmed yet" in rt.intentions.open[0].order_detail
+    assert "the next one of this kind waits until it is" in rt.llm.calls[-1]["user_prompt"]
+    rt.cancel = None
+    check(rt, 14)
+    check(rt, 16)
+    assert [o.concern_id for o in rt.orders] == [A, B] and rt.intentions.done[0].cancel_until is None
+
+
+def test_a_cancel_that_failed_is_asked_again_and_a_second_win_is_refused_until_then():
+    rt = let_go(first=WIN_A, second=WIN_B, cancel=AWAY)
     assert rt.intentions.done[0].cancel_until == T0 + timedelta(hours=24) and len(rt.cancels) == 1
     assert "not confirmed yet" in refused(rt, 11) and A in refused(rt, 11)
     think(rt, T0 + timedelta(minutes=12), take(B))

@@ -54,7 +54,10 @@ JUNIPER_DAILY_CAP = 6
 # never write an outreach decision row. Read by Hub's daily cap and the body's attention:juniper line.
 # A game line (``retro_commentary``, game company patch 3) is said to whoever holds the controller during a sitting,
 # not a message that spends Juniper's day: its rate control is its own tier 1 bid and the 2-minute line gap.
-CAP_EXEMPT_SOURCES = ("strain_report", "retro_commentary")
+# An email about something Orion started, or a message Prime wrote her (``prime_gate``, 2026-12-23): Juniper asked for no limit on
+# these, so they leave the chat messages and their pacing alone. Prime's frame shows both counts.
+# The view prime_gate_daily (scripts/sql/2026-12-24_grant_orion_readonly_prime_gate.sql) names this list too: a test keeps them equal.
+CAP_EXEMPT_SOURCES = ("strain_report", "retro_commentary", "prime_gate")
 # Sends whose decision row says Juniper asked for them (``result_json.door_policy``): a curiosity run she
 # queued in chat (door policy, 2026-11-10). A send she triggered is not Orion spending her attention.
 CAP_EXEMPT_DOOR_POLICIES = ("asked_by_juniper",)

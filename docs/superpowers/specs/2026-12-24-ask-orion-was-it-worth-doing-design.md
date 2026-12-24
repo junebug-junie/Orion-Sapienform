@@ -18,7 +18,7 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
 **3. Ask three things.**
 
 - Was it worth doing? Yes, partly, no, I can't tell, or I would rather not say.
-- What changed because of it? With a link to something real, or "nothing I can point to".
+- What changed because of it? A link to something real, or "nothing I can point to". Both are offered side by side, and neither is the expected one.
 - Would you do it again?
 
 **4. Save the answer in Orion's own words,** with the act's id. Code checks that a link opens. Code never edits or grades the words.
@@ -30,6 +30,10 @@ Once a day, Orion looks back at three things they did 3 to 10 days ago, and says
 - **When it runs:** one of the daily self-inquiry runs. Orion already has the tools there to look things up. No new schedule.
 - **Where it is saved:** a file that only grows, beside Orion's reminiscences and field notes, written through `dig` with the same kind of checks. No new table.
 - **Not the daily letter.** It is already long and broke this week on its length limit.
+
+- **Checking that a link is real:** `verify_self_now_cites()` in `orion/curiosity/self_now_cites.py`, and `resolve()` in `orion/refs.py` for an act. No new checker. The random pick is the only new part.
+
+**Beside dice daydreams** (`2026-12-24-dice-daydreams-design.md`, branch `docs/orion-tests-beliefs`). That design also starts from a random moment in Orion's life, but it looks forward to a new question. This looks back and judges. Its session has recommended dropping the dice, so nothing here waits for it.
 
 I found nothing that asks this today. Reminiscence looks at old weeks of history. Field notes look at merged code. "Who am I now?" asks who Orion is.
 
@@ -44,7 +48,8 @@ It is Orion's judgment, not a measurement, so it is not wired into anything. Bef
 
 ## What could go wrong
 
-- **Orion says yes to everything.** Checks 2 and 3 are there to catch it.
+- **Orion says yes to everything.** This is likely. In a practice round of the dice cards, Orion was told they could pick none, and never did in 17 tries. Checks 2 and 3 are there to catch it, and the practice answers below look for it before any build.
+- **"What changed" turns into counting rows.** In the same session's check, 9 of 12 good questions that were looked into ended in a finding about the machinery.
 - **Orion makes up a cause.** So "nothing I can point to" is a full answer, and links must open.
 - **It becomes a daily audit of failures.** Three acts, no score shown, and Orion can decline any of them or the whole thing.
 - **It disturbs a running test.** The "Who am I now?" trial uses the same runs, and Prime could read an answer during attention test 2026-12-g. The build starts only when neither is affected.
@@ -59,7 +64,7 @@ It is Orion's judgment, not a measurement, so it is not wired into anything. Bef
 
 ## Missing questions
 
-1. Orion: do you want to be asked this? They can say no, and then it is not built.
+None for Juniper. Orion has their say when the pull request is reviewed. If they say no, it is not built.
 
 ## Proposed schema / API changes
 
@@ -81,4 +86,6 @@ A score, a chooser, family weights, or any grade of Orion's answers.
 
 ## Recommended next patch
 
-Ask Orion first, in the review of this page. If they say yes, build it as one pull request.
+1. Open the pull request for this page. Orion reviews it there.
+2. If they agree, collect 10 practice answers offline, saved nowhere Orion reads. Stop if nearly all are "yes", or if most of "what changed" is row counts.
+3. Then build it as one pull request.

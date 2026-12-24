@@ -387,10 +387,14 @@ class AgendaSide:
         await self._save_agenda()
         gone = [r.answer for r in refused]
         done = Counter(a.action for a in answers if a not in gone)
+        # An answer that copies the template's empty lists tells the explorers nothing and is not counted here.
+        directed = [a for a in answers if a not in gone and (a.prefer_refs or a.avoid_refs or a.domains)]
         if done or problems:
-            logger.info("prime_agenda_answered thought=%s done=%s problems=%s", thought_id, dict(done), problems)
+            logger.info("prime_agenda_answered thought=%s done=%s directed=%d prefer=%s avoid=%s problems=%s", thought_id, dict(done), len(directed),
+                        [r for a in directed for r in a.prefer_refs], [r for a in directed for r in a.avoid_refs], problems)
             tail = _refusal_note_tail(problems)
-            return "threads " + " ".join([*(f"{k}={n}" for k, n in sorted(done.items())), *([f"not_carried_out={len(problems)}"] if problems else [])]) + tail
+            return "threads " + " ".join([*(f"{k}={n}" for k, n in sorted(done.items())), *([f"not_carried_out={len(problems)}"] if problems else []),
+                                          *([f"directed={len(directed)}"] if directed else [])]) + tail
         return None
 
     def _agenda_move_check(self, shown: Optional[Shown], thought_id: str) -> Optional[Callable[[Any], Optional[str]]]:

@@ -406,6 +406,24 @@ def test_the_pause_is_saved_with_the_state_in_one_write():
 # --- D6: the answers of one thought
 
 
+def test_the_note_and_the_log_tell_a_direction_from_an_answer_that_copies_the_empty_lists(caplog):
+    """The reply shape shows "prefer_refs": [], "avoid_refs": []. A copy of that is a plain answer; only a named ref is a direction."""
+    caplog.set_level("INFO")
+    for lists, directed in (({"prefer_refs": [], "avoid_refs": []}, False), ({"prefer_refs": ["want:charger"], "avoid_refs": []}, True)):
+        caplog.clear()
+        rt = made(TWO)
+
+        def answers():
+            rt.llm.answer = {**IDLE, "threads": [{"thread_id": rt.agenda.threads[0].thread_id, "action": "keep", "reason": "stays", **lists}]}
+        rt.llm.on_call = answers
+        tick(rt)
+        note = next(n for n in notes(rt) if "threads keep=1" in n)
+        assert ("directed=1" in note) is directed
+        assert ("directed=1 prefer=['want:charger'] avoid=[]" in caplog.text) is directed
+        assert ("directed=0 prefer=[] avoid=[]" in caplog.text) is not directed
+        assert bool(saved(rt).directions) is directed
+
+
 def test_several_threads_are_answered_in_one_thought_and_a_bad_one_is_told():
     rt = made([*TWO, finding("c", ["m:3"], kind="contradiction")])
     ids = {}

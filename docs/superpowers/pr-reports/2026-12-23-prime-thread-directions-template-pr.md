@@ -21,11 +21,13 @@ Stage D of Orion's persistent presence and mesh cognition epic (issue #5159): wh
 
 - On an agenda thought, Prime now sees `"prefer_refs": [], "avoid_refs": []` in the shape of a thread answer, and in the replay used them in about half of its answers. An explorer's next look from that thread then opens the preferred thing first.
 - A thread answer that names one thing as both preferred and avoided is no longer lost. The thing is left out of both lists, Prime is told in its next frame, and the keep or set-aside itself is carried out.
-- Nothing changes for a thought that answers no thread, and nothing changes in what the reader accepts.
+- A domain list on one of Prime's thread answers is now left out, and Prime is told why in its next frame. Narrowing by domain stays with the `steer` move. Juniper's own answers in Hub still take a domain list.
+- The log line `prime_agenda_answered` and the thought's stored note now carry `directed=N`, with the refs in the log. N counts the answers that named a ref. An answer that copies the shape's empty lists is not counted, so the two can be told apart.
+- Nothing changes for a thought that answers no thread.
 
 ## What this does not do
 
-- It does not offer `domains` on a thread answer, although the reader still takes it. See "Found in review".
+- It does not offer `domains` on a thread answer, and Prime's reader no longer takes it there. See "Review findings fixed".
 - It does not make Prime send a look or steer one. In 153 replayed thoughts no version of the prompt produced a `commission_look` or a `steer`, also when the reply shape listed them.
 - It does not show that the directions make the explorers' looks better. It shows that Prime gives them and that the reader stores them.
 - It is not verified on the running system. The replay ran the live model on stored frames with every write blocked. No real thought has used the new shape yet.
@@ -34,8 +36,9 @@ Stage D of Orion's persistent presence and mesh cognition epic (issue #5159): wh
 ## Summary
 
 - `orion/prime/thought.py`: the reply shape of a thread answer shows `prefer_refs` and `avoid_refs`, with and without `accept`. A comment says why, and why `domains` is left out.
-- `orion/prime/answers.py`: `read_answers` leaves a ref that is in both lists out of both and reports it.
-- Three tests in `orion/prime/tests/test_prime_processes.py`.
+- `orion/prime/answers.py`: `read_answers` leaves a ref that is in both lists out of both and reports it, and leaves a `domains` list out of a thread answer and reports it.
+- `services/orion-mind/app/prime_agenda.py`: `directed=N` and the refs in the `prime_agenda_answered` log line, `directed=N` in the thought's note.
+- Three tests in `orion/prime/tests/test_prime_processes.py`, one in `services/orion-mind/tests/test_prime_agenda_loop.py`.
 - `services/orion-mind/README.md`: the Answers paragraph.
 
 ## Outcome moved
@@ -50,11 +53,13 @@ Share of agenda thoughts whose thread answer carries a direction that the reader
 | Three fields, and the domain words named in the paragraph | 19 | 19 | 9 | 6 of 7 | 4 |
 | **As shipped: the two ref fields** | 21 | 21 | 10 | 5 of 7 | 0 |
 
-- Live against as shipped: Fisher exact, two-sided, p = 0.00001. Live against three fields: p = 0.0000004. The test and its pass rule (p under 0.05) were written down before the first call, for the three-field versions. The two-field version was added after review and run the same way.
+- By call, live against as shipped: Fisher exact, two-sided, p = 0.00001. Live against three fields: p = 0.0000004.
+- By frame, which is the honest unit: replies on one frame are not independent, and there are 7 frames. Live 0 of 7 against as shipped 5 of 7 gives p = 0.021. Against three fields, 6 of 7, p = 0.005. That is the claim to hold: it passes the 0.05 rule, on 7 threads, and no more than that.
+- What was registered before the first call: the three-field versions, at 5 rounds a frame, with the by-call test and a count of frames. The shipped two-field version was not registered. It was added after the code review, at 3 rounds a frame instead of 5, and scored the same way.
 - Every count in the table comes from the real reader and the real agenda rules (`read_answers`, `take_up`, `answer`), run in memory inside `orion-mind` on each reply.
 - Refs: as shipped, Prime named 20 refs and the reader left out 2 as not shown. Over the three-field versions it left out 15 of 83. A ref that is left out becomes a line in Prime's next frame; the answer stands.
 - No reply lost its JSON shape: 0 unreadable replies in 145 agenda calls. In the first run 7 calls returned no reply (an empty reply, or a seat wait that gave up after 20 s) and were repeated.
-- No answer used `avoid_refs` in any version.
+- No answer used `avoid_refs` in any version, in 145 agenda calls. So the both-lists rule fixes a case the replay could not produce. It is defensive: the live agenda holds 0 refusals and 0 directions today (`GET /agenda`, 2026-12-24 00:36Z), and the mind's log since its last start (2026-12-23 17:37Z) has 0 lines with "both prefers and avoids". Whether it ever happened before that is UNVERIFIED; with no direction ever seen from Prime, it is unlikely.
 
 ## Current architecture
 
@@ -69,7 +74,9 @@ Share of agenda thoughts whose thread answer carries a direction that the reader
 ## Files changed
 
 - `orion/prime/thought.py`: `_REPLY_DIRECTIONS`, used by `_REPLY_THREADS` and `_REPLY_THREADS_ACCEPT`.
-- `orion/prime/answers.py`: the both-lists rule in `read_answers`.
+- `orion/prime/answers.py`: the both-lists rule and the domains rule in `read_answers`.
+- `services/orion-mind/app/prime_agenda.py`: `_answer_threads` counts the answers that carry a direction.
+- `services/orion-mind/tests/test_prime_agenda_loop.py`: the note and the log tell a direction from a copy of the empty lists.
 - `orion/prime/tests/test_prime_processes.py`: the shape shows the two fields and not `domains`; a domain list on a keep takes the thread's own start out of the draw and an empty list later does not lift it; a ref in both lists is dropped and the answer carried out.
 - `services/orion-mind/README.md`: the Answers paragraph.
 
@@ -78,8 +85,8 @@ Share of agenda thoughts whose thread answer carries a direction that the reader
 - Added: none.
 - Removed: none.
 - Renamed: none.
-- Behavior changed: Prime's prompt shows two more fields in the thread answer shape. `read_answers` drops a ref named in both lists where the agenda used to refuse the whole answer.
-- Compatibility notes: the reader accepted these fields before. Old replies read the same.
+- Behavior changed: Prime's prompt shows two more fields in the thread answer shape. `read_answers` drops a ref named in both lists where the agenda used to refuse the whole answer. `read_answers` leaves `domains` out of a thread answer and reports it, where it used to store it. The log line `prime_agenda_answered` has three new fields.
+- Compatibility notes: the two ref fields were accepted before. The agenda rules and Juniper's `POST /agenda/{id}/answer` are unchanged.
 
 ## Env/config changes
 
@@ -97,7 +104,7 @@ Share of agenda thoughts whose thread answer carries a direction that the reader
 979 passed, 1 skipped
 
 cd services/orion-mind && .venv/bin/python -m pytest tests -q -k prime
-424 passed, 277 deselected
+425 passed, 277 deselected
 
 the built prompt against the replayed text, with and without accept: equal (scratch check)
 ```
@@ -142,6 +149,21 @@ The code review ran in a subagent, by hand (it could not load the skill), on the
 - Finding: an unrelated README line (issue #5789) rode along.
   - Fix: taken out.
   - Evidence: the diff has 4 files.
+Orion's first review (thread `edbe148d8940`):
+
+- Finding: the by-call test overstates the evidence, and the report did not say that the shipped version was outside the registered plan.
+  - Fix: the by-frame test and the plain statement are under "Outcome moved".
+  - Evidence: 0 of 7 against 5 of 7, p = 0.021.
+- Finding: an answer that copies the shape's empty lists could not be told from one that gives a direction, in anything Orion can read.
+  - Fix: `directed=N` in the log line and in the thought's note, and the refs in the log line.
+  - Evidence: `test_the_note_and_the_log_tell_a_direction_from_an_answer_that_copies_the_empty_lists`.
+- Finding: `domains` was hidden, not refused, and its measured harm is large.
+  - Fix: Prime's reader leaves it out of a thread answer and tells Prime, pointing at the `steer` move.
+  - Evidence: the template test and `test_one_bad_answer_does_not_lose_the_others_and_is_told`.
+- Finding: the both-lists rule fixes something that never happened to Orion.
+  - Fix: said so under "Outcome moved". It stays as defensive code.
+  - Evidence: 0 refusals on the live agenda, 0 log lines.
+
 - Not changed: the paragraph's short example of a thread answer still shows the answer without the two fields. The bullets under it describe them, and the replayed text was exactly this.
 
 ## Restart required
@@ -157,7 +179,9 @@ orion-durable-runs  restarts; it imports orion/prime, so the planner rebuilds it
 
 - Severity: medium. Concern: a direction on a thread answer changes where explorers look, but it opens no act row, so it is not graded the way a `steer` is; until now this path was never used. Mitigation: none here. It needs a decision on whether such an answer should open an act.
 - Severity: low. Concern: a preferred ref makes the next look from that thread open it first, once. If Prime prefers poorly, one look is spent. Mitigation: the wish is used up by one look, and `avoid_refs` or a later answer takes it back.
-- Severity: low. Concern: live proof is owed: one real agenda thought whose answer stores a direction, and the look that opens the preferred ref. Mitigation: check after the deploy and post it here and on issue #5158.
+- Severity: low. Concern: live proof is owed. The acceptance query is `select work_id, start_ref, why, asked_by, started_at from exploration_work where asked_by like 'agenda_direction:%'`. It returns 0 of 5,240 rows today (2026-12-24 00:36Z; 4,594 of them from the last 7 days). The proof is one row there, whose `asked_by` holds the id of a direction that a `prime_agenda_answered ... directed=1` line stored. Mitigation: check after the deploy and post it here and on issue #5158.
+- Severity: low. Concern: where the steering lives after the look. The work row already keeps the link: `asked_by` is `agenda_direction:<direction_id>` (`services/orion-explorer/app/coordinator.py`, `_preferred`), so it outlives the agenda's copy. The agenda itself is one Redis key and holds 100 directions; what the cap takes is counted in `dropped.directions` on the agenda (`GET /agenda`), not logged. It has never cut one (`dropped` is `{open_items: 98}` today). At 8 agenda thoughts a day the cap is weeks away. Mitigation: none needed now.
+- Severity: low. Concern: an orion-mind restart in the middle of an agenda thought. Read from code, not run: a thread is marked taken up only when its answer is stored (`take_up` in `_answer_threads`), so a thought that dies before that leaves the thread ready and it wakes again. One of the 8 daily agenda wakes may be spent twice (`note_thought` counts it when the model is reached). UNVERIFIED by a real restart.
 - Severity: low. Concern: no committed eval replays a stored frame against the live model, so the next prompt change has to rebuild this by hand. Mitigation: none here.
 - Severity: low. Concern: the replay itself got in the way once. Its calls waited on chat's card behind Orion's 19:20Z session round-up, and the pool aborted that round-up at 19:41Z; it had the card back 3 s later and completed at 19:49Z. After that the replay called only when no hold was on chat's card. Noted on issue #5817.
 - Issues opened: none. Issues closed: none.

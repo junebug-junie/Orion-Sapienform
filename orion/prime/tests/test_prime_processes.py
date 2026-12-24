@@ -238,6 +238,9 @@ def test_the_reply_template_shows_a_thread_answers_ref_fields_and_they_are_read(
         # Not "domains": Prime is not shown the domain of a thread's starts, and a domain list takes the starts outside it out of the draw
         # (see the next test). In the same replay 23 of the 37 answers that gave domains cut a start of their own thread.
         assert '"domains"' not in line
+    # So the reader leaves a domain list out of a thread answer and says so. The answer itself stands.
+    [a], problems = read_answers([{"thread_id": "t1", "action": "keep", "reason": "stays", "domains": ["memory"]}], SHOWN, thought_id="th", at=T0)
+    assert (a.action, a.domains) == ("keep", []) and len(problems) == 1 and "domains is not taken on a thread answer" in problems[0]
     # An answer shaped like the template is read with its directions. A ref that was not shown is left out and told; the answer stands.
     raw = [{"thread_id": "t1", "action": "keep", "reason": "stays", "prefer_refs": ["m:1", "made:up"], "avoid_refs": []}]
     [a], problems = read_answers(raw, SHOWN, thought_id="th", at=T0)
@@ -249,7 +252,8 @@ def test_the_reply_template_shows_a_thread_answers_ref_fields_and_they_are_read(
 
 
 def test_a_domain_list_on_a_keep_takes_the_threads_own_start_out_of_the_draw():
-    """Why the template does not offer "domains" on a thread answer: the limit is on the starts too, and an empty list later does not lift it."""
+    """Why Prime's thread answers carry no "domains": the limit is on the starts too, and an empty list later does not lift it. The agenda rule
+    itself stays, for Juniper's answers and for the steer move."""
     from orion.exploration.direction import Start, allowed_starts
     a = admit(finding("a"))
     t = thread(a, "a")
@@ -294,9 +298,10 @@ def test_one_bad_answer_does_not_lose_the_others_and_is_told():
     raw = ["keep it", {"thread_id": "t1", "action": "love"}, {"thread_id": "t1", "action": "stop", "reason": "x"}, {"thread_id": "t1", "action": "split", "item_ids": ["i1", 7]},
            {"thread_id": "t2", "action": "set-aside", "reason": "known", "avoid_refs": ["m:1", "made:up"], "domains": ["Memory", "moon"]}]
     [a], problems = read_answers(raw, SHOWN, thought_id="th", at=T0)
-    assert (a.action, a.avoid_refs, a.domains) == ("set_aside", ["m:1"], ["memory"])
+    assert (a.action, a.avoid_refs, a.domains) == ("set_aside", ["m:1"], [])
     assert len(problems) == 6
-    for word in ("could not be read", "'keep', 'set_aside'".replace("'", ""), "a move of its own", "a finding that could not be read", "made:up", "moon"):
+    for word in ("could not be read", "'keep', 'set_aside'".replace("'", ""), "a move of its own", "a finding that could not be read", "made:up",
+                 "domains is not taken on a thread answer"):
         assert any(word in p for p in problems), word
 
 

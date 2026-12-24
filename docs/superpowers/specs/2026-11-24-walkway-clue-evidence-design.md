@@ -148,14 +148,18 @@ Read the same way as the age band: each stored SigLIP body vector against "a wor
   mail carrier, is not fixed by this.
 - **Who wears one is learned** from the median of each person's own album days. No list of names or jobs.
 - **Replay on her answered "Is this X?" cards** (`evals/run_uniform_veto_replay_eval.py`, 404 answers, 118 yes and
-  286 no): with every album day it drops 21, all "no". With only album days from before each card it drops 23, all
-  "no". No right guess was lost either way. That is about 1 in 13 of the wrong questions.
-- **The rule was changed twice after seeing replays,** so expect live to be somewhat worse. A rough script without
+  286 no): it drops 23, all "no", and loses no right guess. That is the same with every album day and with only album days
+  from before each card. Picking 23 cards at random would do that 3 times in 10,000. It is about 1 in 12 of the wrong questions.
+- **10 of the 11 "no uniform" drops are about one person** (9 of 11 with only earlier days). So that half rests mostly on one uniform wearer.
+- **The rule was changed after seeing replays,** so expect live to be somewhat worse. A rough script without
   the final guards dropped 32 (31 "no", 1 "yes"). The first version of the shipped code asked for three other
   uniform wearers. Only two exist besides the person asked about, so that half never spoke. Now two are enough, and what is normal in a
-  person's own album is never held against them.
-- **What it costs in the album:** held against the right person on 1 to 3% of days for people in street clothes, 2 of 34 for one
+  person's own album is never held against them. The honest check is `--since 2026-12-25`, once there are 10 or more drops.
+- **A person near the line goes silent.** Above -0.02 is a uniform wearer, -0.03 or lower is not. One wearer reads -0.017, so
+  without the gap a few odd days would have turned the rule around on them.
+- **What it costs in the album:** held against the right person on 1 to 3% of days for people in street clothes, 2 of 35 for one
   uniform wearer and 3 of 17 for another. The last has too few days on that camera for the guard.
+- **Guesses standing on 2026-12-24:** it would drop 27 of 754. Nobody has judged those.
 
 Also measured the same day, with today's albums:
 

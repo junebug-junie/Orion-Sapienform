@@ -11,7 +11,9 @@ the live cycle does. Two ways of choosing what it may learn from:
 - ``before the ask``: only album days before the ask's own day. Closer to live. The labels themselves may
   still have been given later.
 
-Gate: the one of run_clue_veto_replay_eval.py, and it must hold for BOTH ways.
+Gate, for BOTH ways: at least ``MIN_VETOED`` dropped, at most ``MAX_YES_COST`` of her "yes" answers lost, and
+dropping that many at random would lose so few "yes" answers with a chance under ``MAX_CHANCE``.
+The rule was tuned on answers up to 2026-12-24, so ``--since 2026-12-25`` is the honest check once there are some.
 
 READ ONLY. Names are printed to the terminal only.
 
@@ -37,9 +39,25 @@ sys.path.insert(0, str(HERE.parents[1]))
 sys.path.insert(0, str(HERE.parents[3]))
 
 from app import vision_person_model as pm  # noqa: E402
-from run_clue_veto_replay_eval import DEFAULT_PG, gate  # noqa: E402
+from run_clue_veto_replay_eval import DEFAULT_PG  # noqa: E402
 
 WAYS = ("all days", "before the ask")
+MIN_VETOED, MAX_YES_COST, MAX_CHANCE = 10, 0.02, 0.01
+
+
+def gate(table: Dict[str, Counter]) -> dict:
+    """{"vetoed"|"kept": Counter(yes=.., no=..)} -> verdict. ``chance``: hypergeometric P(this few "yes" or fewer
+    among the dropped, if the dropped cards were picked at random)."""
+    from math import comb
+
+    yes = table["vetoed"]["yes"] + table["kept"]["yes"]
+    total = yes + table["vetoed"]["no"] + table["kept"]["no"]
+    lost, vetoed = table["vetoed"]["yes"], table["vetoed"]["yes"] + table["vetoed"]["no"]
+    chance = sum(comb(yes, k) * comb(total - yes, vetoed - k) for k in range(lost + 1)) / comb(total, vetoed)
+    cost = lost / yes if yes else 0.0
+    return {"answered": total, "yes": yes, "vetoed": vetoed, "vetoed_yes": lost, "vetoed_no": vetoed - lost,
+            "yes_cost": round(cost, 4), "chance": float(f"{chance:.2g}"),
+            "passed": vetoed >= MIN_VETOED and cost <= MAX_YES_COST and chance <= MAX_CHANCE}
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -50,18 +68,18 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--live", default=os.getenv("ORION_EVAL_PG_URI", DEFAULT_PG))
     ap.add_argument("--tz", default="America/Denver")
+    ap.add_argument("--since", default="2026-01-01", help="only cards asked from this day on")
     args = ap.parse_args(argv)
     cfg, tz, priors = pm.PersonModelConfig(local_tz=args.tz), ZoneInfo(args.tz), load_camera_priors()
     with create_engine(args.live).connect() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        rows, _stats = pm.desired_exemplars(conn, tz)
-        ex = [(r["person"], r["crop_id"], r["polarity"]) for r in rows]
-        album = pm.build_album(ex, pm.load_crops_by_id(conn, (r[1] for r in ex), tz))
+        album, _fingerprint = pm.load_album(conn, tz)          # the one the live cycle uses
         not_people = pm.not_a_person_names(conn)
         asks = conn.execute(text(
             "SELECT split_part(source_ref, '|', 1), split_part(source_ref, '|', 2), lower(btrim(answer)), created_at "
             "FROM orion_ask WHERE source_kind = 'vision_person_confirm' AND status = 'answered' "
-            "AND lower(btrim(answer)) IN ('yes', 'no')")).fetchall()
+            "AND lower(btrim(answer)) IN ('yes', 'no') AND created_at >= CAST(:since AS timestamptz)"),
+            {"since": args.since}).fetchall()
         # The pictures the group had when the question was asked, newest first.
         seen: Dict[tuple, List[str]] = {}
         for i, (cid, _name, _answer, at) in enumerate(asks):

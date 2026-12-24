@@ -574,6 +574,14 @@ def test_the_live_cycle_applies_the_uniform_veto_and_survives_its_failure(pg, mo
     s, guesses = cycle(CFG, 20)
     assert guesses == without and s["person_uniform_veto_error"] == "text vectors are stale"
 
+    # A failing QUERY must not poison the transaction for the guesses after it.
+    def broken_sql(conn):
+        conn.execute(text("SELECT nothing FROM no_such_table"))
+
+    monkeypatch.setattr(pm, "not_a_person_names", broken_sql)
+    s, guesses = cycle(replace(CFG, alpha_split_people_only=False), 30)
+    assert guesses == without and "no_such_table" in s["person_uniform_veto_error"]
+
 
 @needs_pg
 def test_a_rename_revokes_and_the_refit_moves(pg) -> None:
@@ -1647,6 +1655,15 @@ def test_uniform_bar_never_cuts_what_is_normal_for_the_person_and_own_days_never
     assert pm.uniform_against("A", "walkway", 0.005, WORLD + steady) is None
 
 
+def test_uniform_against_claims_nothing_about_somebody_between_the_two_kinds() -> None:
+    between = _days("a", [-0.025] * 20)
+    assert pm.uniform_against("A", "walkway", 0.05, WORLD + between) is None
+    assert pm.uniform_against("A", "walkway", -0.09, WORLD + between) is None
+    # Nor do they count as somebody to compare with: the drivers' bar needs two others.
+    one_driver = [d for d in WORLD if d[0] != "driver two"]
+    assert pm.uniform_against("driver one", "walkway", -0.09, one_driver + between) is None
+
+
 def _uniform_crop(cid: str, cluster: str, day: str, key: str, stream: str = "walkway") -> pm.Crop:
     import json
 
@@ -1691,6 +1708,20 @@ def test_uniform_veto_turns_an_accept_into_unsure_with_the_same_name() -> None:
     bars[("A", "body")] = pm.Bar("A", "body", 0.0, None, 19, 19)
     (on,) = pm.attribute(cl, album, bars, {}, CFG, uniforms=({"x": -0.06}, WORLD + _days("a", _UP)))
     assert (on["person_label"], on["band"], on["uniform_veto"]) == ("A", "unsure", "no_uniform")
+
+
+def test_uniform_veto_beside_two_accepts_and_beside_the_clue_veto() -> None:
+    album, bars, cl = _two_people()
+    cl = _on_walkway(cl)
+    against_a = ({"x": -0.06}, WORLD + _days("a", _UP))
+    both = {k: pm.Bar(b.person, b.channel, 0.0, None, 19, 19) for k, b in bars.items()}
+    assert pm.attribute(cl, album, both, {}, CFG)[0]["band"] == "unsure"          # accepted for two people
+    assert pm.attribute(cl, album, both, {}, CFG, uniforms=against_a) == []        # so it was a question: dropped
+    only_a = {**bars, ("A", "body"): pm.Bar("A", "body", 0.0, None, 19, 19)}
+    trace: dict = {}
+    (g,) = pm.attribute(cl, album, only_a, {}, CFG, uniforms=against_a, clue_trace=trace,
+                        clues=_clues({"A": {"stroller": (0, 189)}}))
+    assert (g["person_label"], g["band"], g["uniform_veto"]) == ("A", "unsure", "no_uniform") and "clue_veto" in g
 
 
 def test_uniform_veto_is_off_on_a_camera_with_a_prior() -> None:

@@ -766,6 +766,7 @@ def attribute(clusters: Dict[str, List[Crop]], album: Dict[str, Dict[int, List[C
             best = max(by_prior, key=lambda x: x[1])
             basis = "prior"
         b = "unsure" if max(len(accepted), pre_accepts) > 1 else best[4]
+        before_vetoes = b
         # Clue veto on the chosen guess only, after it is chosen: it can drop the
         # question or weaken "probably" to "ask", never change the name or raise a band.
         if cc is not None and best[2] in person_clues:
@@ -781,7 +782,7 @@ def attribute(clusters: Dict[str, List[Crop]], album: Dict[str, Dict[int, List[C
         if why is not None:
             if uniform_trace is not None:
                 uniform_trace[cid] = (best[2], why)
-            if b != "accept":
+            if before_vetoes != "accept":     # an accept two vetoes speak against is still asked about
                 continue
             b = "unsure"
         g = {"individual_id": cid, "person_label": best[2], "channel": best[3],
@@ -850,8 +851,11 @@ def clue_llr(cluster: ClueCounts, person: ClueCounts, street: ClueCounts, min_pa
 # One day of one album group on one camera: (casefolded name, camera, day, mean uniform_score of its crops).
 UniformDay = Tuple[str, str, str, float]
 # A person wears a uniform when the median of their album days reads above this. Measured 2026-12-24:
-# the three uniform wearers read -0.017 to +0.019, the eleven other people with enough days -0.035 or lower.
+# the three uniform wearers read -0.017 to +0.019, the other people with enough days -0.035 or lower.
 UNIFORM_WEARER_AT = -0.02
+# At or below this they wear street clothes. Between the two nothing is claimed: a person who drifts over one line
+# goes silent, and is never suddenly held to the opposite rule. (One uniform wearer reads -0.017.)
+STREET_WEARER_AT = -0.03
 # Fewer album days than this: nothing is known about what this person wears.
 UNIFORM_MIN_DAYS = 5
 # A bar needs this many OTHER people of the same kind on that camera, and this many of their days.
@@ -904,7 +908,8 @@ def uniform_against(person: str, stream: str, read: Optional[float], days: Seque
     by: Dict[str, List[float]] = {}
     for name, _stream, _day, v in days:
         by.setdefault(name, []).append(v)
-    wears = {n: float(np.median(v)) > UNIFORM_WEARER_AT for n, v in by.items() if len(v) >= UNIFORM_MIN_DAYS}
+    medians = {n: float(np.median(v)) for n, v in by.items() if len(v) >= UNIFORM_MIN_DAYS}
+    wears = {n: m > UNIFORM_WEARER_AT for n, m in medians.items() if m > UNIFORM_WEARER_AT or m <= STREET_WEARER_AT}
     me = person.strip().casefold()
     if me not in wears:
         return None
@@ -1552,11 +1557,15 @@ def run_person_model(conn, now: datetime, cfg: PersonModelConfig) -> dict:
     if cfg.uniform_veto_enabled and not priors_ok:
         uniform_veto_error = "camera priors failed to load: uniform veto off (office exemption unknown)"
     elif cfg.uniform_veto_enabled:
-        # Fails open, like the two above. No query: it reads vectors already loaded.
+        # Fails open, like the two above. It reads vectors already loaded; the one possible query is in a savepoint.
         try:
+            things = not_people
+            if not cfg.alpha_split_people_only:        # not loaded above
+                with conn.begin_nested():
+                    things = not_a_person_names(conn)
             reads = {cid: uniform_mean(cs) for cid, cs in street.items()}
             uniforms = ({cid: r for cid, r in reads.items() if r is not None},
-                        uniform_days(album, not_people or not_a_person_names(conn)))
+                        uniform_days(album, things))
         except Exception as exc:  # noqa: BLE001
             uniforms, uniform_veto_error = None, str(exc)[:200]
             logger.warning("person_uniform_veto_skipped error=%s", exc)

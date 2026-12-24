@@ -26,7 +26,8 @@ Hub tick (scheduling, material, worldview, prompt)
 ## Resume semantics
 
 - A thread is unfinished when the compiled graph's state snapshot still has a
-  `next` node. On boot and every `DURABLE_RUNS_RESUME_SWEEP_SEC` the runner re-invokes
+  `next` node, or a step whose results are saved while the checkpoint after it is not
+  (`pending_node` in `app/runner.py`, issue #5801). That step is not run again. On boot and every `DURABLE_RUNS_RESUME_SWEEP_SEC` the runner re-invokes
   every such thread with `None` input; LangGraph continues from the next node with
   every earlier node's result intact.
 - `harness_turn` is the one node whose *work* is not resumable: Hub runs an FCC

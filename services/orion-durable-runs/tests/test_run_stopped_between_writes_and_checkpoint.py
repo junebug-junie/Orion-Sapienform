@@ -26,8 +26,15 @@ sys.path[:0] = [str(REPO_ROOT), str(SERVICE_ROOT), str(Path(__file__).resolve().
 
 from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
 
-from orion.schemas.durable_run import CURIOSITY_NODES  # noqa: E402
+from orion.schemas.durable_run import (  # noqa: E402
+    CURIOSITY_NODES, SELF_SENSE_EVAL_NODES, CuriosityRunBriefV1, DurableRunRequestV1,
+)
+from orion.schemas.self_sense import SELF_SENSE_QUESTIONS  # noqa: E402
 
+from app.runner import SELF_SENSE_EVAL_WORKFLOW, WorkflowSpec  # noqa: E402
+from app.self_sense_graph import build_self_sense_graph, finish_detail as self_sense_finish_detail  # noqa: E402
+
+import test_self_sense_graph as self_sense  # noqa: E402
 from test_curiosity_graph_resume import _World, _request, _swap_fake_graph  # noqa: E402
 
 RUN = "run-between"
@@ -102,6 +109,15 @@ async def _killed_there(monkeypatch, runner, saver):
     return after, events, world
 
 
+def _use_self_sense(runner, world, saver) -> DurableRunRequestV1:
+    runner._workflows[SELF_SENSE_EVAL_WORKFLOW] = WorkflowSpec(
+        workflow=SELF_SENSE_EVAL_WORKFLOW, graph=build_self_sense_graph(world.deps(), saver),
+        nodes=list(SELF_SENSE_EVAL_NODES), finish_detail=self_sense_finish_detail)
+    return DurableRunRequestV1(run_id=RUN, workflow=SELF_SENSE_EVAL_WORKFLOW,
+                               correlation_id="7dcc3944-29bb-5d8f-915f-90f4e6968d47",
+                               brief=CuriosityRunBriefV1(**self_sense._brief()))
+
+
 @pytest.mark.parametrize("node", CURIOSITY_NODES)
 def test_a_run_that_died_in_the_gap_is_found_and_finished_without_redoing_the_step(monkeypatch, node) -> None:
     async def scenario():
@@ -170,7 +186,7 @@ def test_a_save_that_fails_while_the_process_lives_does_not_redo_the_step(monkey
         saver.armed = False
         assert (await runner.resume_unfinished())["resumed"] == 1
         await _settle(runner)
-        assert world.calls.count("turn:1") == 1 and "turn:2" not in world.calls
+        assert world.calls == ["turn:1", "read", "row", "journal"]     # each once, before or after the outage
         assert (await _snap(runner)).values["status"] == "completed" and events[-1] == ("finish", "completed")
         assert await runner.unfinished_threads() == []
 
@@ -178,8 +194,8 @@ def test_a_save_that_fails_while_the_process_lives_does_not_redo_the_step(monkey
 
 
 @pytest.mark.parametrize("node", CURIOSITY_NODES)
-def test_one_lost_save_does_not_run_a_finished_run_again(monkeypatch, node) -> None:
-    """LangGraph raises the lost save at the end, after the later saves went through: the run can be finished by then."""
+def test_one_lost_save_does_not_send_the_run_back_to_its_first_step(monkeypatch, node) -> None:
+    """The database is back when the failure is handled, so a wrong "new attempt" stamp would go through."""
     async def scenario():
         saver, world = _StopsBetween(node, raises=True), _World()
         runner, events = _runner(monkeypatch, saver, world)
@@ -211,5 +227,122 @@ def test_a_run_that_ends_while_the_sweep_is_listing_is_not_called_resumed(monkey
         monkeypatch.setattr(runner, "unfinished_threads", stale)
         assert await runner.resume_unfinished() == {"resumed": 0, "abandoned": 0, "active": 0}
         assert events == [] and runner._active == {}
+
+    asyncio.run(scenario())
+
+
+def test_a_failure_with_an_unreadable_thread_does_not_send_it_back_either(monkeypatch) -> None:
+    """The save fails and the read that asks where the run stands fails too. Unknown is not "at the first step"."""
+    async def scenario():
+        saver, world = _StopsBetween("journal", raises=True), _World()
+        runner, events = _runner(monkeypatch, saver, world)
+        graph = runner._spec_for("curiosity.investigate").graph
+        real, failed = graph.aget_state, []
+
+        async def reads(config):
+            if saver.reached.is_set() and not failed:
+                failed.append(1)
+                raise ConnectionError("still down")
+            return await real(config)
+
+        monkeypatch.setattr(graph, "aget_state", reads)
+        await runner.start_run(_request(RUN))
+        await _settle(runner)
+        assert failed and events[-1][1] == "failed"
+        assert (await runner.resume_unfinished())["resumed"] == 1
+        await _settle(runner)
+        assert world.calls == ["turn:1", "read", "row", "journal"] and events[-1] == ("finish", "completed")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("answers", [True, False])
+def test_a_run_that_ended_before_its_end_was_reported_is_reported_as_what_it_was(monkeypatch, answers) -> None:
+    async def scenario():
+        saver = InMemorySaver()
+        world = self_sense._World(fail_keys=set() if answers else {k for k, _ in SELF_SENSE_QUESTIONS})
+        runner, events = _runner(monkeypatch, saver, _World())
+        request = _use_self_sense(runner, world, saver)
+        graph = runner._spec_for(SELF_SENSE_EVAL_WORKFLOW).graph
+        real, failed = graph.aget_state, []
+
+        async def reads(config):
+            snap = await real(config)
+            if snap.values and not snap.next and not snap.tasks and not failed:
+                failed.append(1)
+                raise ConnectionError("the read after the last step is lost")
+            return snap
+
+        monkeypatch.setattr(graph, "aget_state", reads)
+        await runner.start_run(request)
+        await _settle(runner)
+        assert failed and events[-1] == ("finish", "completed" if answers else "failed")
+        assert len([e for e in events if e[0] == "finish"]) == 1
+        assert await runner.unfinished_threads() == [] and len(world.turn_calls) == len(SELF_SENSE_QUESTIONS)
+
+    asyncio.run(scenario())
+
+
+def test_a_run_whose_last_step_is_done_ends_completed_however_old_it_is(monkeypatch) -> None:
+    async def scenario():
+        saver, world = _StopsBetween("finish"), _World()
+        first, _ = _runner(monkeypatch, saver, world)
+        await _drive_into_the_gap(first, saver)
+        runner, events, world = await _killed_there(monkeypatch, first, saver)
+        monkeypatch.setattr(runner._settings, "max_age_hours", -1.0)
+        assert await runner.resume_unfinished() == {"resumed": 1, "abandoned": 0, "active": 0}
+        await _settle(runner)
+        assert events[-1] == ("finish", "completed") and world.calls == []
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("workflow", ["curiosity.investigate", SELF_SENSE_EVAL_WORKFLOW])
+def test_a_run_killed_with_only_its_input_saved_starts_in_its_own_graph(monkeypatch, workflow) -> None:
+    """The first checkpoint has the input under ``__start__``, so ``workflow`` is not where later ones have it. A
+    self-sense run read there as curiosity's was driven through the wrong graph and ended with nothing done."""
+    async def scenario():
+        saver, curiosity, sense = InMemorySaver(), _World(), self_sense._World()
+        runner, events = _runner(monkeypatch, saver, curiosity)
+        request = _use_self_sense(runner, sense, saver)
+        if workflow != SELF_SENSE_EVAL_WORKFLOW:
+            request = _request(RUN)
+        await runner.start_run(request)
+        await _settle(runner)
+        saved = saver.storage[RUN][""]
+        for checkpoint_id in sorted(saved)[1:]:
+            del saved[checkpoint_id]
+        curiosity.calls.clear(), sense.turn_calls.clear(), events.clear()
+
+        nodes = runner._spec_for(workflow).nodes
+        assert [(t, n, w) for t, n, _ts, w in await runner.unfinished_threads()] == [(RUN, nodes[0], workflow)]
+        assert (await runner.resume_unfinished())["resumed"] == 1
+        await _settle(runner)
+        assert events[0] == (nodes[0], "resumed") and events[-1] == ("finish", "completed")
+        asked = 0 if workflow != SELF_SENSE_EVAL_WORKFLOW else len(SELF_SENSE_QUESTIONS)
+        assert len(sense.turn_calls) == asked and bool(curiosity.calls) == (asked == 0)
+
+    asyncio.run(scenario())
+
+
+def test_a_request_that_arrives_while_the_sweep_picks_the_run_up_does_not_drive_it_twice(monkeypatch) -> None:
+    async def scenario():
+        saver, world = InMemorySaver(), _World(fail_journal_once=True)
+        runner, events = _runner(monkeypatch, saver, world)
+        await runner.start_run(_request(RUN))
+        await _settle(runner)
+        recorded, asked = runner._emit_state, []
+
+        async def emit(state, **kw):
+            await recorded(state, **kw)
+            if kw["status"] == "resumed" and not asked:
+                asked.append(1)
+                await runner.start_run(_request(RUN))      # the same run asked for while the receipt goes out
+
+        runner._emit_state = emit
+        await runner.resume_unfinished()
+        await _settle(runner)
+        assert asked and world.calls.count("journal") == 2 and len(world.journal_entries) == 1
+        assert events.count(("finish", "completed")) == 1
 
     asyncio.run(scenario())

@@ -93,6 +93,8 @@ from orion.schemas.self_sense import CHANNEL_SELF_SENSE_EVAL_WRITE, KIND_SELF_SE
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.evals.self_sense_runner import envelope_correlation_id as self_sense_envelope_correlation_id
 
+from langgraph.graph import START
+
 from app.graph import CuriosityRunState, Deps, build_curiosity_graph, failed_turn_correlation_id, finish_detail
 from app.self_sense_graph import Deps as SelfSenseDeps
 from app.self_sense_graph import build_self_sense_graph, finish_detail as self_sense_finish_detail
@@ -258,21 +260,29 @@ class _SweepHead:
     finished: bool = False
 
 
-def pending_node(snap: Any) -> str | None:
+def _head_values(checkpoint: dict[str, Any]) -> dict[str, Any]:
+    """A raw checkpoint's channels. LangGraph's first checkpoint holds the whole input under ``__start__`` and nothing
+    else, so a run killed right there would read as having no ``workflow`` and be driven through curiosity's graph."""
+    values = checkpoint.get("channel_values") or {}
+    first = values.get(START)
+    return {**first, **values} if isinstance(first, dict) else values
+
+
+def pending_node(snap: Any, nodes: list[str]) -> str | None:
     """The node a thread still has to get past, None when its graph has ended (or it has no checkpoint).
 
     ``next`` alone does not say that. LangGraph saves a node's writes first and the next checkpoint after, and between
     the two the node is off ``next`` but still in ``tasks``. A run that stopped there is not finished: resuming it
-    applies the saved writes, without running the node again, and goes on (issue #5801; issue #4816 for admitted runs)."""
+    applies the saved writes, without running the node again, and goes on (issue #5801; issue #4816 for admitted runs).
+    A thread that holds only its input is at its first node."""
     if not snap:
         return None
-    if snap.next:
-        return str(snap.next[0])
-    return str(snap.tasks[0].name) if snap.tasks else None
+    name = snap.next[0] if snap.next else (snap.tasks[0].name if snap.tasks else None)
+    return nodes[0] if name == START else name
 
 
 def _read_head(ns: str, checkpoint_id: str, checkpoint: dict[str, Any]) -> _SweepHead:
-    values = checkpoint.get("channel_values") or {}
+    values = _head_values(checkpoint)
     workflow_raw = values.get("workflow")
     if values.get("admission") or workflow_raw in SELF_DRIVEN_WORKFLOWS:
         # The admission runtime owns admitted threads (including workflows this runner never registers, e.g.
@@ -375,7 +385,7 @@ class DurableRunner:
             return None
         if tup is None or not tup.checkpoint:
             return None
-        values = tup.checkpoint.get("channel_values") or {}
+        values = _head_values(tup.checkpoint)
         workflow = values.get("workflow")
         return str(workflow) if isinstance(workflow, str) and workflow else DEFAULT_WORKFLOW
 
@@ -996,7 +1006,7 @@ class DurableRunner:
             return
         snapshot = await spec.graph.aget_state(self._config(run_id))
         if snapshot and snapshot.values:
-            node = pending_node(snapshot)
+            node = pending_node(snapshot, spec.nodes)
             if node is None or snapshot.values.get("admission"):
                 return
             logger.info("durable_run_request_for_existing_thread run=%s -> resume", run_id)
@@ -1014,6 +1024,10 @@ class DurableRunner:
     def _spawn(
         self, spec: WorkflowSpec, run_id: str, initial: CuriosityRunState | None, *, resumed_from: str | None
     ) -> None:
+        if run_id in self._active:
+            # Both callers await something after their own check, so the other one can get here first.
+            logger.info("durable_run_already_active run=%s", run_id)
+            return
         if resumed_from:
             self._resumed_from[run_id] = resumed_from
         task = asyncio.create_task(self._drive(spec, run_id, initial), name=f"durable-run-{run_id}")
@@ -1025,19 +1039,18 @@ class DurableRunner:
         graph = spec.graph
         nodes = spec.nodes
         last_state: CuriosityRunState = initial or {}
-        end_reported = False
         try:
             # astream with stream_mode="updates" yields one item per completed
             # node: {node_name: {returned keys}}. The checkpoint for that node
-            # is written by the compiled graph before the next node starts.
-            async for update in graph.astream(initial, config, stream_mode="updates"):
+            # is written by the compiled graph before the next node starts: durability="sync". LangGraph's default saves
+            # in the background, so after a refused save the later steps still ran, and ran again on the resume.
+            async for update in graph.astream(initial, config, stream_mode="updates", durability="sync"):
                 for node, delta in (update or {}).items():
                     if node.startswith("__"):
                         continue   # LangGraph's own note, e.g. __metadata__ beside a step applied from saved writes
                     snap = await graph.aget_state(config)
                     last_state = dict(snap.values) if snap and snap.values else last_state
                     if node == nodes[-1]:
-                        end_reported = True
                         await self._emit_end(spec, last_state)
                     else:
                         status = "resumed" if run_id in self._resumed_from else "running"
@@ -1048,26 +1061,24 @@ class DurableRunner:
                 snap = await graph.aget_state(config)
             except Exception:  # noqa: BLE001
                 pass
-            node = pending_node(snap)
+            node = pending_node(snap, nodes)
             if node is None and snap and snap.values:
-                # The graph ended and something after it raised. LangGraph saves in the background, and a save that
-                # failed is raised at the end even when the later ones went through. Nothing is left to resume;
-                # stamping a new attempt here would run a finished run again from its first node.
+                # The graph ended and the read after it raised, so the end was not reported yet. Nothing is left to
+                # resume; stamping a new attempt here would run a finished run again from its first node.
                 logger.warning("durable_run_error_after_end run=%s err=%s", run_id, exc)
-                if not end_reported:
-                    await self._emit_end(spec, dict(snap.values))
+                await self._emit_end(spec, dict(snap.values))
                 return
+            # Only a first node that is still to run gets a new attempt. Not one whose results are saved (it is off
+            # `next`), and not a thread that could not be read: "unknown" is not "at the first node".
+            stamp = bool(snap and snap.values and snap.next and node == nodes[0])
             node = node or nodes[0]
-            saved = bool(snap and snap.tasks and not snap.next)   # the node ran; only the checkpoint after it is missing
             state = dict(snap.values) if snap and snap.values else (initial or {"run_id": run_id, "correlation_id": ""})
-            if node == nodes[0] and not saved:
+            if stamp:
                 # A failed harness turn cannot record its own attempt (the node
                 # raised before returning), so stamp it on the thread as if
                 # START had written it: `next` stays harness_turn, the sweep
                 # re-issues the turn as attempt+1. Verified against the saver.
                 try:
-                    from langgraph.graph import START
-
                     attempt = int(state.get("attempt") or 0) + 1
                     await graph.aupdate_state(config, {"attempt": attempt}, as_node=START)
                     state["attempt"] = attempt
@@ -1166,7 +1177,7 @@ class DurableRunner:
                                thread_id, head.workflow)
                 continue
             snap = await spec.graph.aget_state(self._config(thread_id))
-            node = pending_node(snap)
+            node = pending_node(snap, spec.nodes)
             if node is None:
                 # Kept against the LISTED id: if the thread moved meanwhile, its new id is read next time. Pending
                 # writes that land on this same id later cannot bring a node back: LangGraph works out the tasks from
@@ -1197,9 +1208,10 @@ class DurableRunner:
             assert spec is not None, f"unfinished_threads returned an unregistered workflow: {workflow}"
             # Read again: the listing can be minutes old, and a run that ended since has nothing to resume or abandon.
             snap = await spec.graph.aget_state(self._config(thread_id))
-            next_node = pending_node(snap)
+            next_node = pending_node(snap, spec.nodes)
             if next_node is None or thread_id in self._active:
                 continue
+            only_the_end_unsaved = next_node == spec.nodes[-1] and not snap.next
             state = dict(snap.values) if snap.values else {"run_id": thread_id, "correlation_id": ""}
             # An unparseable/missing checkpoint timestamp is UNKNOWN age, not
             # zero age -- treating it as brand new disabled the one guard that
@@ -1208,7 +1220,8 @@ class DurableRunner:
             # abandonment (bounded by max_age_hours), never toward a silent
             # immediate resume.
             age_h = ((now - ts).total_seconds() / 3600.0) if ts is not None else float("inf")
-            if age_h > self._settings.max_age_hours:
+            # A run whose last step is done has no work left to do on the wrong day: let it end as what it is.
+            if age_h > self._settings.max_age_hours and not only_the_end_unsaved:
                 await self._emit_state(
                     state, spec=spec, node=next_node, status="abandoned", detail={"age_hours": round(age_h, 1)}
                 )

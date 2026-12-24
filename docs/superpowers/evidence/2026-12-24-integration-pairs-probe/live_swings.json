@@ -1,0 +1,13 @@
+{
+ "windows": 400,
+ "real_window_scored": false,
+ "reads_as_one_system": {
+  "no link": 0.0,
+  "no link, shared level, all day, 0.2": 0.013,
+  "no link, shared level, all day, 0.4": 0.255,
+  "no link, shared level, all day, 0.7": 0.835,
+  "no link, shared level, daytime, 0.4": 0.03,
+  "no link, shared level, daytime, 0.7": 0.375,
+  "no link, shared level, daytime, edges move, 0.7": 0.422
+ }
+}

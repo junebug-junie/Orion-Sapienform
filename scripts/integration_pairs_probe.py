@@ -47,11 +47,12 @@ def day_orders(n: int, days: int, draws: int, rng: np.random.Generator) -> np.nd
 
 
 def day_sums(counts: np.ndarray, grid: ir.Grid, causes: np.ndarray | None, orders: np.ndarray, *, again: bool = True,
-             daily: bool = True) -> list[tuple]:
+             daily: bool = True, waves: int = 0) -> list[tuple]:
     """The same sums with days moved as blocks. Steps across midnight are not scored, in the real order either, so a moved day has
     no false edge. ``again``: every copy has the shared causes taken out again after its days moved (Freedman and Lane). Taking
     the same causes out of two parts leaves the same small error in both, and a copy without it is too easy to beat.
-    ``daily``: each day's own mean is taken out of every part, and of the causes, first, and weekends get a time of day of their own."""
+    ``daily``: each day's own mean is taken out of every part, and of the causes, first, and weekends get a time of day of their own.
+    ``waves``: this many slow half-waves are taken out of every day too, so a daytime that is busier on some days than others goes as well."""
     per, days, n = grid.per_day, grid.n // grid.per_day, counts.shape[1]
     X = np.eye(per)[np.arange(grid.n) % per]
     X = X if causes is None else np.concatenate([X, causes], axis=1)
@@ -60,9 +61,12 @@ def day_sums(counts: np.ndarray, grid: ir.Grid, causes: np.ndarray | None, order
         weekend = ir.slow_causes(grid)[:, :1]
         X = np.concatenate([X, weekend * np.eye(per)[np.arange(grid.n) % per]], axis=1)
 
+        slow = np.stack([np.cos(np.pi * k * (np.arange(per) + 0.5) / per) for k in range(waves + 1)], axis=1)
+        slow /= np.linalg.norm(slow, axis=0)
+
         def level_out(v: np.ndarray) -> np.ndarray:
             v = v.reshape(days, per, -1)
-            return (v - v.mean(1, keepdims=True)).reshape(grid.n, -1)
+            return (v - np.einsum("hq,gq,dgk->dhk", slow, slow, v)).reshape(grid.n, -1)
         y, X = level_out(y), level_out(X)
 
     def left_out(v: np.ndarray) -> np.ndarray:
@@ -220,7 +224,7 @@ def _one(job) -> np.ndarray:
 
 
 def bar_for(no_link: list[np.ndarray]) -> float:
-    """The lowest bar that at most 5% of windows pass, in the worst of the cases with no link."""
+    """The lowest bar that at most 3% of windows (WRONG) pass, in the worst of the cases with no link."""
     return max(float(np.quantile(p.max(1), 1 - WRONG, method="higher")) for p in no_link)
 
 
@@ -237,17 +241,99 @@ def hint(world: ic.World, X: np.ndarray, runs: int) -> dict:
     return {"real_cuts": len(cuts), "real_highest_cut": max(cuts.values()), "windows": runs, "every_cut_below_zero": out}
 
 
+WAVES = (0, 1, 2, 3, 4, 6)
+
+
+def shared_swings(name: str, size: float, seed: int, steps: int) -> np.ndarray:
+    """A level every part shares and that is drawn afresh each Denver day: all day, 08:00 to 20:00, or from and to a different hour each day."""
+    rng, t = np.random.default_rng([seed, 55]), np.arange(steps)
+    day, hour = (t + 17) // 24, (t + 17) % 24  # step 0 is midnight UTC, 17:00 in Denver in winter
+    level = size * rng.normal(size=steps // 24 + 3)
+    if name == "daytime":
+        on = (hour >= 8) & (hour < 20)
+    elif name == "daytime, edges move":
+        begins, ends = rng.uniform(6, 11, len(level)), rng.uniform(18, 24, len(level))
+        on = (hour >= begins[day]) & (hour < ends[day])
+    elif name == "ten quieter daytimes":
+        level, on = np.full(len(level), -size), (day >= 3) & (day < 13) & (hour >= 8) & (hour < 20)
+    else:
+        on = np.ones(steps, dtype=bool)
+    return np.repeat((level[day] * on)[:, None], 4, axis=1)
+
+
+def _one_swing(job) -> np.ndarray:
+    """(waves, groups): is each group named, with days that start at midnight in Denver."""
+    seed, spec, swing = job
+    world, X, _, orders = _AT["at"]
+    if swing:
+        spec = {**spec, "drive": shared_swings(*swing, seed, world.grid.n)}
+    counts, cut = simulate(world, np.random.default_rng([seed, 31337]), **spec), slice(7, 7 + 24 * orders.shape[2])
+    start = (datetime.fromisoformat(world.grid.start) + timedelta(hours=7)).isoformat()
+    grid = ir.Grid(hours=1.0, n=cut.stop - cut.start, start=start)
+    return np.stack([family(group_costs(*losses(day_sums(counts[cut], grid, X[cut], orders, waves=w)))[0]) >= ir.ABOVE for w in WAVES])
+
+
+def swings(world: ic.World, X: np.ndarray, runs: int, workers: int) -> dict:
+    """How often a shared level that changes from day to day passes for a link, and what taking it out costs."""
+    jobs = {"no link": ({}, None)}
+    for name, sizes in (("all day", (0.4, 0.7)), ("daytime", (0.2, 0.4, 0.7)), ("daytime, edges move", (0.2, 0.4, 0.7)), ("ten quieter daytimes", (0.8,))):
+        jobs |= {f"no link, shared level, {name}, {s}": ({}, (name, s)) for s in sizes}
+    jobs["no link, all answer her turns, one_after_another"] = ({"drive": 0.4 * ic.response(world.turns, world.grid, "one_after_another", 4)}, None)
+    for a, b in PAIRS:
+        jobs[f"{world.names[a]}+{world.names[b]} linked both ways, 1.5 times, half of each spread lasts a day"] = (
+            {"pushes": [(a, b, 0.4), (b, a, 0.4)], "days": 0.5}, None)
+    orders, out = day_orders(4, world.grid.n // 24 - 1, DAY_ORDERS, np.random.default_rng(1)), {}
+    with multiprocessing.get_context("fork").Pool(workers, _start, (world, X, None, orders)) as pool:
+        for label, (spec, swing) in jobs.items():
+            seen = np.stack(pool.map(_one_swing, [(r, spec, swing) for r in range(runs)], chunksize=5))
+            pair = {tuple(sorted(p[:2])) for p in spec.get("pushes", ())}
+            v = seen[:, :, GROUPS.index(pair.pop())] if pair else seen.any(2)
+            out[label] = dict(zip(map(str, WAVES), v.mean(0).round(3).tolist()))
+            print(label, out[label], flush=True)
+    return {"windows": runs, "real_window_scored": False, "days_start": "midnight in Denver", "slow_waves_taken_out": out}
+
+
+def _live_one(job) -> bool:
+    seed, swing = job
+    world, X, shifts, _ = _AT["at"]
+    counts = simulate(world, np.random.default_rng([seed, 31337]), drive=shared_swings(*swing, seed, world.grid.n) if swing else None)
+    two = [p for p in demon.set_partitions(4) if len(p) == 2]
+    size = np.maximum(ir.cut_costs(ir.prepare(counts, world.grid, causes=X), shifts, two)[0].min(1), 0.0)
+    return bool((size[1:] < size[0]).mean() >= ir.ABOVE)
+
+
+def live_swings(world: ic.World, X: np.ndarray, shifts: np.ndarray, runs: int, workers: int) -> dict:
+    """The same shared levels, read by the score that is live each week: all four parts, its main pass, its whole-day shifts."""
+    out = {}
+    with multiprocessing.get_context("fork").Pool(workers, _start, (world, X, shifts, None)) as pool:
+        for swing in (None, ("all day", 0.2), ("all day", 0.4), ("all day", 0.7), ("daytime", 0.4), ("daytime", 0.7), ("daytime, edges move", 0.7)):
+            label = "no link" if swing is None else f"no link, shared level, {swing[0]}, {swing[1]}"
+            out[label] = round(float(np.mean(pool.map(_live_one, [(r, swing) for r in range(runs)], chunksize=5))), 3)
+    return {"windows": runs, "real_window_scored": False, "reads_as_one_system": out}
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--runs", type=int, default=120)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--hint", action="store_true", help="only what the published four-part result already hints about pairs")
+    ap.add_argument("--swings", action="store_true", help="only a shared level that changes from day to day, with days that start at midnight in Denver")
+    ap.add_argument("--live-swings", action="store_true", help="only how the live four-part score reads the same shared levels")
     args = ap.parse_args()
     from scripts.integration_rung_limits import main_world
 
     world = main_world()
     X, names = ir.causes_for(ir.HEADLINE, world.causes), ["+".join(world.names[i] for i in g) for g in GROUPS]
+    if args.live_swings:
+        args.out.mkdir(parents=True, exist_ok=True)
+        shifts = np.concatenate([np.zeros((1, 4), dtype=int), ir.draw_shifts(4, ir.EVERY_SHIFT, np.random.default_rng(0))])
+        (args.out / "live_swings.json").write_text(json.dumps(live_swings(world, X, shifts, args.runs, args.workers), indent=1) + "\n")
+        return 0
+    if args.swings:
+        args.out.mkdir(parents=True, exist_ok=True)
+        (args.out / "swings.json").write_text(json.dumps(swings(world, X, args.runs, args.workers), indent=1) + "\n")
+        return 0
     if args.hint:
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / "hint.json").write_text(json.dumps(hint(world, X, args.runs), indent=1) + "\n")

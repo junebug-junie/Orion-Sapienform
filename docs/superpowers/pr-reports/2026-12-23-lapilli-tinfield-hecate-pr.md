@@ -78,6 +78,7 @@ GPU pool config and discovery, gateway request shaping, the announce-only mode o
 
 ```text
 First commit, full suites: 866 pool + lapilli + compose, 772 gateway, 16 announcer, 57 vllm, 259 gpu-pool service (15 skipped): passed
+After Orion's review: 33 passed (deep thinker + lapilli)
 After the review fixes, touched suites only: 21 lapilli, 11 gateway image tests, 58 vllm, 48 lane door: passed
 ```
 
@@ -93,6 +94,7 @@ None yet. The evals are runs A and B of the spec. They need vLLM stopped, which 
 - Image `orion-lapilli-host:255981e` built on hecate in about 30 minutes, pinned to CPU socket 0.
 - Model pack built on hecate: 115,250,943,691 bytes, SHA-256 equal to Lapilli's published pack, 1,224 of 1,224 tensors checked, 0 differ.
 - `--gpu-plan` in the built image, through Lapilli's own config loader: both configs accepted (peer mode, cards 0 and 1, 262,144 context). The same config changed to three cards was refused, as it should be with two cards in the machine. This loads no model.
+- Thinking effort, checked with Lapilli's own code and this pack's chat template: `high`, `xhigh` and `max` become `xhigh`, `low` and `medium` are kept, an unknown word is a 400. No model was loaded.
 - vLLM answered health checks throughout and its card memory did not move.
 
 ## Review findings fixed
@@ -114,6 +116,20 @@ None yet. The evals are runs A and B of the spec. They need vLLM stopped, which 
   - Fix: both do now.
   - Evidence: sampler test.
 
+From Orion's first review (3 questions):
+
+- Finding: nobody had said what happens to a deep thinker turn during the window, or how long it is.
+  - Fix: the runbook says both. A named turn waits, then ends as deferred; nothing catches it. About 3 hours (estimate), with a hard stop.
+  - Evidence: pool simulation, and the gateway's wait settings.
+- Finding, met while checking that: both hecate cards are lent today, and the private pool config does not un-lend them. Orion's ordinary work would have run on the untested model.
+  - Fix: the runbook un-lends them first.
+  - Evidence: new test in `test_deep_thinker.py` shows both cases.
+- Finding: the way back relied on an image that never served, and the next step after it was written nowhere. The runbook even said to delete the file it needs.
+  - Fix: three ways back, in order. The first is the stopped container that serves today.
+  - Evidence: the third one's compose command was rendered, not run.
+- Finding: "finishes" did not say how `effort: high` was handled.
+  - Fix: the acceptance check now asks for the effort Lapilli applied.
+
 ## Restart required
 
 The new service starts only by hand. The usual pull rebuilds what shares the changed files (from `scripts/rebuild_affected_services.py --plan`):
@@ -128,7 +144,7 @@ hecate: pulled by hand only; do not run its generic rebuild
 
 - Severity: medium
 - Concern: the first test window takes the deep thinker lane down, and the rollback image has not served a request.
-- Mitigation: the old image stays on hecate under its own tag. The window needs its own yes from Juniper.
+- Mitigation: the container that serves today is kept stopped and is the first way back. The old image stays under its own tag. The window needs its own yes from Juniper.
 
 - Severity: low
 - Concern: Lapilli is young software from one author, and its published speeds are not ours.

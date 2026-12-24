@@ -104,7 +104,7 @@ Why these values:
 
 `deep_grant_ready` in `services/orion-llm-gateway/app/pool_placement.py:98` accepts a grant only when its model and profile are both named `deep.thinker.v1` and it holds exactly two cards. Lapilli reports its pack's file name, so it fails on the name at any card count.
 
-- **During the test window this is what we want.** Named deep thinker calls get a 503 (`deep_thinker_not_ready`) and never reach an unproven model. The tests use the `operator_agent_deep` lane, as the Strata runs did.
+- **During the test window this is what we want,** as a second lock. The first is the private pool config: with both cards un-lent, only `operator_agent_deep` gets a seat, so a named deep thinker call waits (60 s over HTTP, 300 s on the bus) and fails without reaching the unproven model. **Both cards were lent on 2026-12-24.** While they are lent the private config does not hold: borrowed work would run on Tinfield. The runbook un-lends them first.
 - **At promotion it must change first.** It should compare the grant with the role's configured cards and the promoted profile. Without this, promoting Tinfield makes every deep thinker turn fail.
 
 ## The build
@@ -189,13 +189,13 @@ For each run record: writing speed, time to first word at 8K, 32K, 132K and 245K
 1. The pack has the exact size above and verifies. **Passed 2026-12-23.**
 2. `--gpu-plan` accepts the config. **Passed 2026-12-23 for both configs.** This checks card selection only; it does not catch a bad `peer-exclusive`.
 3. **vLLM can come back as it is now. Today it would not.** The live container gets its DFlash2 drafter from a file mounted by hand (`.orion/hecate-dflash-profiles.yaml` on hecate). The image `deep-1cat-1.5.3` has no drafter in its built-in profile (checked 2026-12-23), and the compose file that mounted it is no longer on main. Recreating the container the documented way would return the slow version (38-48 tokens/s). Fix first: rebuild the image from current main, keep the old one under another tag, and check that the new image's profile has `method: dflash` under `deep.thinker.v1`. **Built 2026-12-23** as `deep-1cat-1.5.3-dflash`: same packages and same vLLM command line as the live container. The name swap (runbook) is still to do.
-4. Juniper has said yes to that window. It takes the deep thinker lane down until rollback.
+4. Juniper has said yes to that window, knowing its length: about 3 hours for runs A and B with rollback (estimate, hard stop at 3 hours). It takes the deep thinker lane down until rollback. The 30 paired tasks need their own window.
 
 **Two cards work**
 
 5. The pool shows the role `confirmed`: Tinfield pack, one slot, 262,144 context.
 6. The start log shows experts on both cards. Run B is within 15% of the published 103 and 147 tokens/s.
-7. Context 36/36, quality 12/12, the operations checks, and one JSON-schema request all pass. A real Claude Code turn with tools finishes on the operator lane, including how `effort: high` is handled. `check_deep_protocol.py` tests vLLM's own request checks, so it says nothing about Lapilli.
+7. Context 36/36, quality 12/12, the operations checks, and one JSON-schema request all pass. A real Claude Code turn with tools finishes on the operator lane, and its record shows the effort Lapilli applied, not only that the turn ended. Checked offline on 2026-12-24 with Lapilli's own code and this pack's template: `high`, `xhigh` and `max` all become `xhigh`, the same as the gateway's map for the 27B; `low` and `medium` are kept; an unknown word is a 400. `check_deep_protocol.py` tests vLLM's own request checks, so it says nothing about Lapilli.
 8. Rollback works: vLLM confirmed again, with one real deep thinker turn.
 
 **Three cards work**
@@ -214,7 +214,7 @@ For each run record: writing speed, time to first word at 8K, 32K, 132K and 245K
 
 ## Rollback
 
-After acceptance check 3 is done: stop Lapilli, start vLLM with `hecate-deep.sh up -d --no-build`, then restart the pool and gateway from their base config. Release the hold only after the pool confirms the 27B.
+Stop Lapilli, then start the stopped vLLM container again: it is the one proven today. The rebuilt image is the second way and the old image with the drafter file mounted is the third. All three are written out in the runbook, "Lapilli challenger", step 4. Then restart the pool and gateway from their base config, and release the hold only after the pool confirms the 27B.
 
 ## Recommended next patch
 

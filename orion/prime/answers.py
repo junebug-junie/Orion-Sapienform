@@ -65,6 +65,11 @@ def _domains(raw: Any, problems: list[str], about: str) -> list[str]:
     return list(dict.fromkeys(w for w in words if w in DOMAINS))
 
 
+def left_out(problem: str) -> bool:
+    """One of the lines of ``read_answers``: a field was trimmed and the answer still stands. Any other line is an answer that was lost."""
+    return "left out" in problem
+
+
 def _entries(raw: Any) -> Iterable[Any]:
     """The answers as a list: a list, one answer, ``{"answers": [...]}``, or ``{"<thread_id>": {...}}``."""
     if isinstance(raw, dict) and not {"thread_id", "action"} & set(raw):
@@ -157,4 +162,4 @@ def read_steer(move: SteerMoveV1, shown: Shown, *, thought_id: str, at: datetime
         domains=_domains(move.domains, problems, "the steer"), at=at, by="prime", thought_id=thought_id), None, problems
 
 
-__all__ = ["ANSWERS", "read_answers", "read_look", "read_steer"]
+__all__ = ["ANSWERS", "left_out", "read_answers", "read_look", "read_steer"]

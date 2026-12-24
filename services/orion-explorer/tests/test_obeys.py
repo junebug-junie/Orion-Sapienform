@@ -267,6 +267,70 @@ def test_a_preferred_start_that_can_not_be_read_is_not_tried_for_ever():
     play(go)
 
 
+def test_a_preferred_thing_that_is_no_start_is_looked_at_from_the_threads_own_start_once():
+    """Live 2026-12-24 (PR #5853): Prime's first direction preferred a project step. A step is not a start, so no look opened and nothing said
+    so. Now the look starts from the thread's own start, goes to the step first, and carries the direction's id."""
+    async def go(co, world, clock, presence):
+        world.add("project:p1", "project_step:far")
+        world.add("project_step:far")
+        world.add("project_step:s1")
+        world.start("project:p1", "intention")
+        put(world, said(about=["project:p1", "work_chain:c9"], prefer_refs=["project_step:s1"]))
+        await run(co, clock, 2)
+        first = (await all_work(co))[0]
+        assert (first.start_ref, first.mode, first.asked_by) == ("project:p1", "request", "agenda_direction:d1")
+        assert "an answer says to look at project_step:s1 first" in first.why
+        assert first.opened_refs[:2] == ["project:p1", "project_step:s1"]      # the preferred step, before the one the start is joined to
+        assert co.health()["agenda"]["directions_no_look"] == {}
+        assert (await co.report(hide=True))["direction_looks"] == {"looks": 1, "by_state": {"done": 1}, "findings": 0}
+        for _ in range(3):
+            clock.on(hours=25)
+            co._direction_asked, co._opened = {}, {}        # as after a restart: what was read about the answer is gone
+            await run(co, clock, 2)
+        assert [w.asked_by for w in await all_work(co)].count("agenda_direction:d1") == 1
+        assert co.health()["agenda"]["directions_no_look"] == {}
+    play(go)
+
+
+def test_a_preferred_thing_waits_for_the_threads_start_and_says_so_until_then(caplog):
+    async def go(co, world, clock, presence):
+        caplog.set_level("INFO")
+        world.add("project:p1")
+        world.add("project_step:s1")
+        world.start("project:p1", "intention")
+        await co._open_chain(ExplorationRequestV1(start_ref="project:p1", why="t"), NOW, root_kind="thing", domain="intention", mode="coverage")
+        put(world, said(about=["project:p1"], prefer_refs=["project_step:s1"], at=clock()))
+        await co.read_agenda()
+        assert await co._preferred(clock()) is None
+        assert co.health()["agenda"]["directions_no_look"] == {"thread_start_not_free": 1}
+        assert "direction_no_look direction=agenda_direction:d1 why=thread_start_not_free" in caplog.text
+        # The look in line is not this answer's. Once it has ended without opening the step, the answer's own look is made.
+        await co.store._do("UPDATE exploration_work SET state = 'done', finished_at = %(t)s", {"t": NOW})
+        clock.on(minutes=1)
+        await run(co, clock)
+        assert [w.asked_by for w in await all_work(co)] == [None, "agenda_direction:d1"]
+    play(go)
+
+
+@pytest.mark.parametrize("about, prefer, why", [
+    (["want:nowhere"], ["project_step:s1"], "no_thread_start"),
+    (["want:nowhere"], ["nonsense:x"], "not_openable"),
+])
+def test_a_direction_that_opens_no_look_says_why(about, prefer, why, caplog):
+    async def go(co, world, clock, presence):
+        caplog.set_level("INFO")
+        world.add("project:p1")
+        world.add("project_step:s1")
+        world.start("project:p1", "intention")
+        put(world, said(about=about, prefer_refs=prefer))
+        await run(co, clock, 3)
+        assert not [w for w in await all_work(co) if w.asked_by]
+        assert co.health()["agenda"]["directions_no_look"] == {why: 1}
+        assert caplog.text.count(f"direction_no_look direction=agenda_direction:d1 why={why}") == 1     # once, not on every pass
+        assert (await co.report(hide=True))["direction_looks"] == {"looks": 0, "by_state": {}, "findings": 0}
+    play(go)
+
+
 # --- looks Prime asks for --------------------------------------------------------------------------------------------------------
 
 

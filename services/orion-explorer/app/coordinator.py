@@ -16,7 +16,7 @@ import re
 import time
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 from uuid import uuid4
 
 from app.agenda_page import check_readable
@@ -31,7 +31,7 @@ from orion.exploration.findings import Draft, EvidenceNotOpened, Touch
 from orion.exploration.rules import ChainLimits, Start
 from orion.exploration.trail import HUB_OVER, Trail
 from orion.refs import ref_kind
-from orion.schemas.agenda import REASON_CAP, REQUEST_REF
+from orion.schemas.agenda import REASON_CAP, REQUEST_REF, AgendaDirectionV1, PrimeAgendaV1
 from orion.schemas.exploration import HIDDEN_WORK_FIELDS as HIDDEN
 from orion.schemas.exploration import (ExplorationFindingV1, ExplorationLimitsV1, ExplorationOptionV1, ExplorationPickAnswerV1, ExplorationPickRequestV1,
                                        ExplorationRequestV1, ExplorationStepV1, ExplorationWorkV1, PICK_OPTIONS_MAX, PickThingV1, StepPickV1,
@@ -112,6 +112,8 @@ class Coordinator:
         self.last_error: Optional[str] = None
         self.asked_waiting: dict[str, str] = {}     # request_id -> its start, where another look has not ended yet
         self.asked_error: Optional[str] = None      # a look Prime asked for that could not be stored
+        self.direction_held: dict[str, str] = {}    # direction -> why its preferred thing opened no look on the last pass
+        self._direction_asked: dict[str, str] = {}  # direction -> "made", "refused", "met" (another look opened it), "" (none yet)
 
     def nudge(self) -> None:
         self._nudge.set()
@@ -277,6 +279,7 @@ class Coordinator:
         agenda = self.agenda.agenda
         said = [d for d in (agenda.directions if agenda else ()) if d.prefer_refs]
         if not said:
+            self.direction_held = {}
             return None
         await self._load_starts(now)
         # The same rule as for a look Prime asked for. One of those that waits for the same start goes before the wish.
@@ -286,7 +289,7 @@ class Coordinator:
         opened = await self._opened_at({s.ref: wished[s.ref] for s in free if s.ref in wished})
         start = preferred_start(agenda, free, opened)
         if start is None:
-            return None
+            return await self._from_the_threads_start(agenda, said, free, now)
         by = [d for d in said if start.ref in d.prefer_refs]
         newest = max(by, key=lambda d: d.at)
         # A named thing is memory's too: without the graph user a graph look would only fail.
@@ -295,6 +298,66 @@ class Coordinator:
                                       root_kind="thing", domain=domain, mode="request",
                                       asked_by=rules.DIRECTION_REF + (newest.direction_id or newest.at.isoformat()),
                                       started_by_prime=any(d.by == "prime" for d in by))  # what Prime started never supports itself
+
+    async def _from_the_threads_start(self, agenda: PrimeAgendaV1, said: Sequence[AgendaDirectionV1], free: Sequence[Start],
+                                      now: datetime) -> Optional[ExplorationWorkV1]:
+        """A preferred thing no look can start from (a project step, a chat turn): the look starts from the thread's own start, and its first
+        step goes there, since a look takes what an answer names before anything else. Once for each answer, newest first. Live 2026-12-24:
+        Prime's first direction preferred a project step, no look opened, and nothing said so. Why none opened is kept for health and logged
+        when it changes. Nothing is read from the database until a look could be opened, and what was read about an answer is kept."""
+        known, at_hand, held = {s.ref for s in self.starts}, {s.ref: s for s in free}, {}
+        names = {rules.DIRECTION_REF + (d.direction_id or d.at.isoformat()) for d in said}
+        self._direction_asked = {k: v for k, v in self._direction_asked.items() if k in names}
+        for d in sorted(said, key=lambda d: d.at, reverse=True):
+            name = rules.DIRECTION_REF + (d.direction_id or d.at.isoformat())
+            things = [r for r in d.prefer_refs if r not in known]      # a start is ``preferred_start``'s
+            if not things or self._direction_asked.get(name) in ("made", "met"):
+                continue
+            if self._direction_asked.get(name) == "refused":
+                held[name] = "look_refused"
+            elif not any(openable(r) for r in things):
+                held[name] = "not_openable"
+            elif not any(n in known for n in d.applies_to):
+                held[name] = "no_thread_start"
+            else:
+                if name not in self._direction_asked:       # read once: a look an earlier process made for it
+                    made = await self.store.work("asked_by = %(a)s", {"a": name}, limit=1)
+                    self._direction_asked[name] = "" if not made else "refused" if made[0].state == "refused" else "made"
+                    if made:
+                        if made[0].state == "refused":
+                            held[name] = "look_refused"
+                        continue
+                took = None
+                for s in (at_hand[n] for n in d.applies_to if n in at_hand):
+                    look = direction_for(agenda, look_names(s.ref))
+                    ref = next((r for r in things if openable(r) and r in look.prefer and look.allows(in_domain(r, look))), None)
+                    if ref is not None and look.stop is None and s.ref not in look.avoid and look.allows(s.domain):
+                        took = (s, ref)
+                        break
+                if took is None:
+                    held[name] = "ruled_out" if any(n in at_hand for n in d.applies_to) else "thread_start_not_free"
+                    continue
+                start, ref = took
+                if (at := (await self._opened_at({ref: d.at})).get(ref)) is not None and at > d.at:
+                    self._direction_asked[name] = "met"     # another look opened what it named
+                    continue
+                domain = "memory" if start.domain == "graph" and self.readers.graph is None else start.domain
+                self._tell_held({**{k: v for k, v in self.direction_held.items() if k != name and k in names}, **held})
+                work = await self._open_chain(ExplorationRequestV1(start_ref=start.ref, why=f"{domain}: an answer says to look at {ref} first"[:300]),
+                                              now, root_kind="thing", domain=domain, mode="request", asked_by=name,
+                                              started_by_prime=d.by == "prime")   # what Prime started never supports itself
+                self._direction_asked[name] = "made" if work is not None else "refused"
+                if work is not None:
+                    return work
+                held[name] = "look_refused"
+        self._tell_held(held)
+        return None
+
+    def _tell_held(self, held: dict[str, str]) -> None:
+        for name, why in held.items():
+            if self.direction_held.get(name) != why:
+                logger.info("direction_no_look direction=%s why=%s", name, why)
+        self.direction_held = held
 
     async def _free_starts(self) -> list[Start]:
         """The starts no answer rules out."""
@@ -765,8 +828,13 @@ class Coordinator:
     def _agenda_health(self) -> dict[str, Any]:
         """``error``: why the newest read gave nothing; the looks then go by the last one read, at ``read_at``."""
         a = self.agenda
+        no_look: dict[str, int] = {}
+        for why in self.direction_held.values():
+            no_look[why] = no_look.get(why, 0) + 1
         return {"known": a.known, "read_at": a.read_at, "error": a.error, "epoch": a.agenda.epoch if a.agenda else None,
-                "seq": a.agenda.seq if a.agenda else None, "directions": len(a.agenda.directions) if a.agenda else 0}
+                "seq": a.agenda.seq if a.agenda else None, "directions": len(a.agenda.directions) if a.agenda else 0,
+                # Directions that name something to look at first and opened no look on the last pass, by reason.
+                "directions_no_look": no_look}
 
     async def report(self, *, hide: bool) -> dict[str, Any]:
         """GET /exploration/now."""
@@ -776,7 +844,8 @@ class Coordinator:
         things = {d: sum(s.domain == d for s in self.starts) for d in rules.DOMAINS}
         pace = {r["domain"]: r["looks"] / max(1.0, (now - r["since"]) / DAY) for r in cost}
         return {
-            "state": self.health(), "last_24h": await self.store.counts(now - DAY), "sentinel_changes": await self.store.sentinel_changes(), "in_line": [rules.public_work(w.model_dump(mode="json"), HIDDEN, hide=hide) for w in lined],
+            "state": self.health(), "last_24h": await self.store.counts(now - DAY), "direction_looks": await self.store.direction_looks(),
+            "sentinel_changes": await self.store.sentinel_changes(), "in_line": [rules.public_work(w.model_dump(mode="json"), HIDDEN, hide=hide) for w in lined],
             "cost_of_a_look": cost, "things": things,
             # How long one visit to everything takes at the pace measured over the same days.
             "full_pass_days": {d: rules.full_pass_days(n, pace.get(d, 0.0)) for d, n in things.items()}, "db_seconds_per_day": self.s.db_seconds_per_day, "fields_hidden": list(HIDDEN) if hide else [],

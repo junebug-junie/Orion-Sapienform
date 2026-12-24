@@ -31,7 +31,7 @@ from orion.prime.acts import thought_act
 from orion.prime.agenda import (ITEM_TTL, LOOK_BACK, admit, answer as answer_agenda, commission, hear_looks, new_agenda, pick_agenda_wake, refresh,
                                 ripe_threads, stop_agenda_clocks, take_up, wake_held_by)
 from orion.prime.agenda_acts import (COMMISSION_COMPONENT, STEER_COMPONENT, commission_act, look_outcome, steer_act, steer_outcome, steers)
-from orion.prime.answers import read_answers, read_look, read_steer
+from orion.prime.answers import left_out, read_answers, read_look, read_steer
 from orion.prime.processes import ProcessInputs, Shown, process_lines
 from orion.prime.state import touch_concern
 from orion.prime.thought import CommissionLookMoveV1, FrameInputs, SteerMoveV1
@@ -379,6 +379,9 @@ class AgendaSide:
             return "agenda unread" if raw else None
         now = self.clock()
         answers, problems = read_answers(raw, shown, thought_id=thought_id, at=now)
+        # A trimmed field is not a lost answer: the keep or set_aside was still carried out. Counted apart, so the note does not call it a failure.
+        trimmed = sum(left_out(p) for p in problems)
+        before = {d.direction_id for d in self.agenda.directions}
         agenda = take_up(self.agenda, shown.threads, shown_at=shown.at, now=now)
         self.agenda, refused = answer_agenda(agenda, answers, shown_threads=shown.threads, shown_items=shown.items, now=now, ttl=self._agenda_ttl())
         problems += [f"the answer {r.answer.action} for thread {r.answer.thread_id} was not carried out: {r.why}" for r in refused]
@@ -389,12 +392,17 @@ class AgendaSide:
         done = Counter(a.action for a in answers if a not in gone)
         # An answer that copies the template's empty lists tells the explorers nothing and is not counted here.
         directed = [a for a in answers if a not in gone and (a.prefer_refs or a.avoid_refs)]
+        # The ids the explorer writes on the look it opens (asked_by = agenda_direction:<id>): in the note, so the pairing outlives the log.
+        ids = [d.direction_id for d in self.agenda.directions if d.direction_id and d.direction_id not in before and (d.prefer_refs or d.avoid_refs)]
+        lost = len(problems) - trimmed
         if done or problems:
-            logger.info("prime_agenda_answered thought=%s done=%s directed=%d prefer=%s avoid=%s problems=%s", thought_id, dict(done), len(directed),
-                        [r for a in directed for r in a.prefer_refs], [r for a in directed for r in a.avoid_refs], problems)
+            logger.info("prime_agenda_answered thought=%s done=%s directed=%d directions=%s prefer=%s avoid=%s left_out=%d problems=%s", thought_id,
+                        dict(done), len(directed), ids, [r for a in directed for r in a.prefer_refs], [r for a in directed for r in a.avoid_refs],
+                        trimmed, problems)
             tail = _refusal_note_tail(problems)
-            return "threads " + " ".join([*(f"{k}={n}" for k, n in sorted(done.items())), *([f"not_carried_out={len(problems)}"] if problems else []),
-                                          *([f"directed={len(directed)}"] if directed else [])]) + tail
+            return "threads " + " ".join([*(f"{k}={n}" for k, n in sorted(done.items())), *([f"not_carried_out={lost}"] if lost else []),
+                                          *([f"left_out={trimmed}"] if trimmed else []),
+                                          *([f"directed={len(directed)}" + (":" + ",".join(ids) if ids else "")] if directed else [])]) + tail
         return None
 
     def _agenda_move_check(self, shown: Optional[Shown], thought_id: str) -> Optional[Callable[[Any], Optional[str]]]:

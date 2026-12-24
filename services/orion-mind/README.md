@@ -218,7 +218,11 @@ explorers and sentinels found, grouped into threads that Prime can answer. orion
   is left out and told: it takes every start outside it out of the draw until a widen, Prime is not shown the domain of a start, and in that
   replay 23 of the 37 answers that gave domains cut a start of their own thread. Narrowing by domain is the `steer` move's (and Juniper's
   `POST /agenda/{id}/answer` still takes it). A ref named in both lists is left out of both and told. The log line `prime_agenda_answered`
-  and the thought's note carry `directed=N`: the answers that named a ref, not the ones that copied the template's empty lists. Two
+  and the thought's note carry `directed=N`: the answers that named a ref, not the ones that copied the template's empty lists. The note
+  adds the direction ids (`directed=1:<id>`), which orion-explorer writes on the look it opens (`asked_by = agenda_direction:<id>`), so
+  the two can be paired from the act ledger alone. `not_carried_out=N` counts answers that were lost; `left_out=N` counts fields that
+  were trimmed from an answer that stood. In the frame, a look that an answer opened is marked "opened because an answer said to look
+  somewhere first" and is listed before other looks. Two
   larger moves: `commission_look` and `steer`, both verb `look` in the act ledger. No share of them is held back at random.
 - **`commission_look` runs through cortex** (`skills.exploration.commission_look.v1`). orion-mind waits up to 20 s for orion-cortex-exec, whose verb posts
   the look back to `POST /agenda/looks`. Only a look this process waits for is taken. No answer in time is not a yes and is not tried again.

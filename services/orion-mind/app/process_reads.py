@@ -23,7 +23,8 @@ WARM_ASKED = 2 * WARM_SHOWN     # some of them may not open
 LOOKS_SQL = """
 SELECT work_id, domain, start_ref, state, reason, CASE WHEN jsonb_typeof(steps_json) = 'array' THEN jsonb_array_length(steps_json) ELSE 0 END AS steps,
        (limits_json->>'steps')::int AS steps_max,
-       CASE WHEN jsonb_typeof(result_json->'findings') = 'array' THEN jsonb_array_length(result_json->'findings') END AS found
+       CASE WHEN jsonb_typeof(result_json->'findings') = 'array' THEN jsonb_array_length(result_json->'findings') END AS found,
+       starts_with(coalesce(asked_by, ''), 'agenda_direction:') AS by_direction    -- opened because an answer said to look somewhere first
 FROM exploration_work
 WHERE state IN ('requested', 'admitted', 'running') OR finished_at > %(since)s
 ORDER BY coalesce(finished_at, requested_at) DESC

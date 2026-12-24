@@ -419,9 +419,29 @@ def test_the_note_and_the_log_tell_a_direction_from_an_answer_that_copies_the_em
         tick(rt)
         note = next(n for n in notes(rt) if "threads keep=1" in n)
         assert ("directed=1" in note) is directed
-        assert ("directed=1 prefer=['want:charger'] avoid=[]" in caplog.text) is directed
-        assert ("directed=0 prefer=[] avoid=[]" in caplog.text) is not directed
+        assert ("prefer=['want:charger'] avoid=[]" in caplog.text) is directed
+        assert ("directed=0 directions=[] prefer=[] avoid=[]" in caplog.text) is not directed
         assert bool(saved(rt).directions) is directed
+        if directed:
+            # The id the explorer writes on the look it opens is in the note and in the log, so the two can be paired after a restart.
+            [d] = saved(rt).directions
+            assert d.direction_id and f"directed=1:{d.direction_id}" in note and f"directions=['{d.direction_id}']" in caplog.text
+
+
+def test_a_trimmed_field_is_not_counted_as_an_answer_that_was_lost():
+    """Live question from Orion (PR #5853): a kept thread whose answer carried a domain list read as not_carried_out=1 in the thought's note."""
+    rt = made(TWO)
+
+    def answers():
+        rt.llm.answer = {**IDLE, "threads": [{"thread_id": rt.agenda.threads[0].thread_id, "action": "keep", "reason": "stays", "domains": ["memory"],
+                                             "prefer_refs": ["made:up"]},
+                                            {"thread_id": "gone", "action": "keep"}]}
+    rt.llm.on_call = answers
+    tick(rt)
+    note = next(n for n in notes(rt) if "threads keep=1" in n)
+    # Two fields were trimmed from an answer that stood, and one answer (a thread that was not shown) was lost.
+    assert "threads keep=1 not_carried_out=1 left_out=2" in note and "directed=" not in note
+    assert all(i.outcome == "kept" for i in saved(rt).items)
 
 
 def test_several_threads_are_answered_in_one_thought_and_a_bad_one_is_told():

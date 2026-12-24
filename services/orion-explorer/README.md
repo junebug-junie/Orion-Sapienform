@@ -34,7 +34,11 @@ start. The rules are in `orion/exploration/direction.py`.
 - **Not here.** The thing is out of the options of every later look from that start, until a newer record names it. A thought of Prime's
   or a finding is no such record.
 - **Here first.** It is taken first, once. A start chosen this way is stored as a request with `asked_by = agenda_direction:<id>`. Its
-  chain is marked `started_by_prime` when the answer was Prime's, so what it finds can not support itself.
+  chain is marked `started_by_prime` when the answer was Prime's, so what it finds can not support itself. A thing no look can start from
+  (a project step, a chat turn) is looked at from the thread's own start: that look carries the same `agenda_direction:<id>`, its `why`
+  names the thing, and its first step goes there. One such look for each answer. When an answer names something and no look opens, the
+  log says why once (`direction_no_look direction=… why=…`), and `/health` counts them in `agenda.directions_no_look`:
+  `not_openable`, `no_thread_start`, `thread_start_not_free`, `ruled_out`, `look_refused`.
 - **Only these domains.** A named thing belongs to memory and to the graph.
 - **Stop.** The look ends as `stopped` with Prime's reason. It keeps what it found and asks for nothing more. What its chain has in line
   ends at its first step.
@@ -80,7 +84,8 @@ Not built here: `POST /exploration/work/{id}/steps` (step 7b). It has nobody at 
 - `GET /health`: presence, what runs, the last error, and which sources cannot be read. `graph` is how the newest graph read ended:
   `failing since ...` after a FalkorDB restart took the login away (issue #5267). `scouts_shadow`: whether sentinel findings are held.
 - `GET /exploration/now`: what is in line and why it waits, the last 24 h by outcome, what a look costs by domain, and how long one
-  visit to everything takes at this pace. `sentinel_changes` counts the sentinels' changes, and how many closed without a finding
+  visit to everything takes at this pace. `direction_looks` counts every look an answer's direction opened, ever: `looks`, `by_state`,
+  and the `findings` of their chains. `sentinel_changes` counts the sentinels' changes, and how many closed without a finding
   (in shadow: all of them).
 - `GET /exploration/findings?since=<iso with a zone>&limit=<1 to 500, default 200>`: what was found after `since`, oldest first, as
   `AgendaFindingsPageV1` (`orion/schemas/agenda.py`). `more`: ask again with the last `found_at`. `regions` and `looks` are null when they

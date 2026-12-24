@@ -300,6 +300,15 @@ def _read_head(ns: str, checkpoint_id: str, checkpoint: dict[str, Any]) -> _Swee
     return _SweepHead(ns, checkpoint_id, ts, workflow)
 
 
+def _asked_at(state: dict[str, Any]) -> datetime | None:
+    """When the run was asked for. None on a run saved before this was kept."""
+    try:
+        asked = datetime.fromisoformat(str(state.get("requested_at") or ""))
+    except ValueError:
+        return None
+    return asked if asked.tzinfo else asked.replace(tzinfo=timezone.utc)
+
+
 class DurableRunner:
     _corr_for_admission = staticmethod(_corr_uuid)
     def __init__(self, settings: Settings, *, bus: OrionBusAsync | None, checkpointer: Any,
@@ -351,6 +360,8 @@ class DurableRunner:
         self.last_sweep: dict[str, int] = {}
         # Old runs whose last step is done, given one try in this process to save their end (`resume_unfinished`).
         self._end_tried: set[str] = set()
+        # Runs reported `abandoned` by this process: one row each, even while the mark that ends them cannot be saved.
+        self._abandoned_told: set[str] = set()
         self._active: dict[str, asyncio.Task[None]] = {}
         # thread_id -> node the resume picked up at; consumed by the first
         # state event after a resume so `resumed_from_node` is stamped once.
@@ -1020,6 +1031,7 @@ class DurableRunner:
             "workflow": spec.workflow,
             "brief": request.brief.model_dump(mode="json"),
             "attempt": 0,
+            "requested_at": request.requested_at.isoformat(),
         }
         self._spawn(spec, run_id, initial, resumed_from=None)
 
@@ -1226,7 +1238,11 @@ class DurableRunner:
             # material. Unknown is the unsafe case, so it fails toward
             # abandonment (bounded by max_age_hours), never toward a silent
             # immediate resume.
-            age_h = ((now - ts).total_seconds() / 3600.0) if ts is not None else float("inf")
+            # A run is as old as its request: every failed first step writes a new checkpoint, so the checkpoint's
+            # own time alone would let a first step that always fails be retried with no end.
+            asked = _asked_at(state)
+            born = min(ts, asked) if ts is not None and asked is not None else ts
+            age_h = ((now - born).total_seconds() / 3600.0) if born is not None else float("inf")
             # A run whose last step is done has no work left to do on the wrong day: let it end as what it is. Once
             # per process: an end that still cannot be saved is abandoned like any other old run.
             too_old = age_h > self._settings.max_age_hours
@@ -1234,12 +1250,20 @@ class DurableRunner:
                 self._end_tried.add(thread_id)
                 too_old = False
             if too_old:
-                await self._emit_state(
-                    state, spec=spec, node=next_node, status="abandoned", detail={"age_hours": round(age_h, 1)}
-                )
+                if thread_id not in self._abandoned_told:
+                    await self._emit_state(
+                        state, spec=spec, node=next_node, status="abandoned", detail={"age_hours": round(age_h, 1)}
+                    )
+                    self._abandoned_told.add(thread_id)
                 # Mark terminal so the sweep stops seeing it: drive the thread
                 # to END by updating state to a terminal status and clearing next.
-                await spec.graph.aupdate_state(self._config(thread_id), {"status": "abandoned"}, as_node=spec.nodes[-1])
+                try:
+                    await spec.graph.aupdate_state(
+                        self._config(thread_id), {"status": "abandoned"}, as_node=spec.nodes[-1])
+                except Exception as exc:  # noqa: BLE001 -- one run that cannot be marked must not end the sweep for the rest
+                    logger.warning("durable_run_abandon_unsaved run=%s err=%s", thread_id, exc)
+                    continue
+                self._abandoned_told.discard(thread_id)
                 counts["abandoned"] += 1
                 continue
             logger.info("durable_run_resume run=%s from=%s age_h=%.1f", thread_id, next_node, age_h)

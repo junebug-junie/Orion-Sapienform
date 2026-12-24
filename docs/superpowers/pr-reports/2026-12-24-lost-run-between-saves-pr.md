@@ -25,8 +25,8 @@ A run killed in that gap is found at the next sweep and goes on, without repeati
 
 - It probably changes nothing Orion will notice today. Since 2026-09-25, when the run-state records start, every curiosity and self-sense run on record booked a GPU, and the sweep does not drive those. `GET /runs/unfinished` was empty on 2026-12-24.
 - It covers only the runs the resume sweep drives: 50 saved threads of 14,887 at the last boot, all of them read as finished. The rest belong to the GPU-booking path or have their own writer.
-- Old runs lost this way are not counted exactly. There are at most 50, because those 50 threads are all the sweep can ever call lost. After a deploy each lost one gets one `abandoned` row, or a normal end if only its last step was unsaved. The checkpoint tables are closed to Orion's read login, so the exact count needs Juniper's yes.
-- It is not live.
+- Old runs lost this way are not counted exactly. There are at most 50, because those 50 threads are all the sweep can ever call lost. (That 50 is from the boot log: 14,887 saved threads, 14,837 not the sweep's. It has nothing to do with the 14,887 booked runs counted below; the two totals are equal by chance.) After a deploy each lost one gets one `abandoned` row, or a normal end if only its last step was unsaved. The checkpoint tables are closed to Orion's read login, so the exact count needs Juniper's yes.
+- It is not live. A clean start after the deploy does not prove it: until a `durable_run_resume` line or an `abandoned` row appears for a run in the gap, the fix stays UNVERIFIED live.
 
 ## Summary
 
@@ -36,12 +36,14 @@ A run killed in that gap is found at the next sweep and goes on, without repeati
 - Checkpoints of these runs are saved before the next step starts, as GPU-booked runs already do.
 - The same run cannot be started twice at once.
 - A run whose last step is done ends as what it was, however old it is.
+- A run's age counts from when it was asked for, so a first step that always fails is retried for at most `DURABLE_RUNS_MAX_AGE_HOURS` (24 h).
+- An abandoned run that cannot be marked as ended is reported once per process, and no longer stops the sweep for the runs after it.
 
 ## Outcome moved
 
 Failure mode: a run that stops in the gap, at any of the five curiosity steps, went from never resumed to resumed. Shown in tests, not on the live service.
 
-Live count, read only, 2026-12-24 11:20Z, from `durable_admission_runs`: 14,887 runs since 2026-09-14, 4 without an ending, the oldest from 09:59Z that day. In `substrate_durable_run_state` since 2026-09-25, the only runs not in that table were 78 `situation.update` runs, which the sweep skips. (That second table gets only the last row of a GPU-booked run, so it cannot show one that never ended.)
+Live count, read only, 2026-12-24 11:20Z, from `durable_admission_runs`: 14,887 runs since 2026-09-14, 4 without an ending (`terminal is null`), the oldest of the 4 created at 09:59Z on 2026-12-24. Read again at 13:34Z: 14,934 runs, 7 without an ending, the oldest created at 12:08Z on 2026-12-24. So no old run is open there. In `substrate_durable_run_state` since 2026-09-25, the only runs not in that table were 78 `situation.update` runs, which the sweep skips. (That second table gets only the last row of a GPU-booked run, so it cannot show one that never ended.)
 
 ## Current architecture
 
@@ -70,9 +72,9 @@ None.
 ## Tests run
 
 ```text
-orion-durable-runs, whole tests folder, throwaway Postgres 16: 2154 passed, 3 skipped
+orion-durable-runs, whole tests folder, throwaway Postgres 16: 2158 passed, 1 skipped
 The first version of the new tests on the old code: 9 of 10 failed
-12 deliberate breaks of the fix: each fails at least one test
+12 deliberate breaks of the fix, and 4 of the round 2 changes: each fails at least one test
 ```
 
 The gap was made at each of the five curiosity steps on real Postgres, after the pruner ran over it, with langgraph 1.2.11 as in the image. Saves were refused there; no process was killed.
@@ -116,6 +118,12 @@ None. No dependency or Docker file changed.
 - Finding (Orion): a run with only its input saved wrote rows with no correlation id.
   - Fix: the id comes from the saved input.
   - Evidence: `test_a_run_killed_with_only_its_input_saved_starts_in_its_own_graph`
+- Finding (Orion, round 2): an abandoned run whose end cannot be saved got a new `abandoned` row at every sweep. The same error also ended that sweep, so runs after it were not reached.
+  - Fix: one row per process, a `durable_run_abandon_unsaved` log line per sweep, and the sweep goes on.
+  - Evidence: `test_an_abandoned_run_that_cannot_be_marked_is_reported_once_and_the_rest_are_still_reached`
+- Finding (Orion, round 2): a first step that always fails was retried with no end.
+  - Fix: the run's age counts from its request.
+  - Evidence: `test_a_first_step_that_always_fails_is_abandoned_by_the_age_of_its_request`
 - Finding: four deliberate breaks went unnoticed by the tests.
   - Fix: tests added for three. The fourth guarded a flag that is gone.
 
@@ -129,8 +137,8 @@ Needs Juniper's yes. After the merge, on the primary checkout, `orion-durable-ru
 - Concern: each step now waits for its checkpoint to be saved, so a slow database slows these runs.
 - Mitigation: GPU-booked runs, which are all the recorded curiosity and self-sense runs, already work this way.
 
-- Severity: low, existed before
-- Concern: a first step that fails every time is retried at every sweep with no end, because each new attempt also resets the run's age. No recorded run takes this path today.
+- Severity: low
+- Concern: a run saved before this change has no request time, so a first step that always fails there still has no end. No recorded run takes this path today.
 - Mitigation: none here.
 
 - Severity: low, existed before

@@ -16,6 +16,7 @@ import copy
 import os
 import sys
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -382,6 +383,54 @@ def test_an_old_end_that_cannot_be_saved_is_tried_once_then_abandoned(monkeypatc
         saver.armed = False
         assert await runner.resume_unfinished() == {"resumed": 0, "abandoned": 1, "active": 0}
         assert await runner.unfinished_threads() == []
+
+    asyncio.run(scenario())
+
+
+def test_an_abandoned_run_that_cannot_be_marked_is_reported_once_and_the_rest_are_still_reached(monkeypatch, caplog) -> None:
+    other = "run-after-it"
+
+    async def scenario():
+        saver, world = InMemorySaver(), _World(turn_ok=False)
+        runner, events = _runner(monkeypatch, saver, world)
+        for run_id in (RUN, other):
+            await runner.start_run(_request(run_id))
+        await _settle(runner)
+        monkeypatch.setattr(runner._settings, "max_age_hours", -1.0)
+        real, refused = saver.aput, {RUN, other}
+
+        async def aput(config, *args, **kw):
+            if config["configurable"]["thread_id"] in refused:
+                raise ConnectionError("the save is refused")
+            return await real(config, *args, **kw)
+
+        monkeypatch.setattr(saver, "aput", aput)
+        events.clear()
+        for _ in range(3):
+            assert (await runner.resume_unfinished())["abandoned"] == 0
+        assert events == [("harness_turn", "abandoned")] * 2          # one row per run, not one per sweep
+        assert caplog.text.count("durable_run_abandon_unsaved") == 6
+        refused.clear()
+        assert (await runner.resume_unfinished())["abandoned"] == 2
+        assert len(events) == 2 and await runner.unfinished_threads() == []
+
+    asyncio.run(scenario())
+
+
+def test_a_first_step_that_always_fails_is_abandoned_by_the_age_of_its_request(monkeypatch) -> None:
+    async def scenario():
+        saver, world = InMemorySaver(), _World(turn_ok=False)
+        runner, events = _runner(monkeypatch, saver, world)
+        young = _request(RUN)
+        old = _request("run-old").model_copy(update={"requested_at": datetime.now(timezone.utc) - timedelta(hours=25)})
+        for request in (young, old):
+            await runner.start_run(request)
+        await _settle(runner)                       # both failed just now, so both checkpoints are seconds old
+        events.clear()
+        assert await runner.resume_unfinished() == {"resumed": 1, "abandoned": 1, "active": 0}
+        await _settle(runner)
+        assert [t for t, *_ in await runner.unfinished_threads()] == [RUN]
+        assert world.calls == ["turn:1", "turn:1", "turn:2"]
 
     asyncio.run(scenario())
 

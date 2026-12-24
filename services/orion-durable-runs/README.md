@@ -35,7 +35,9 @@ Hub tick (scheduling, material, worldview, prompt)
   Resume saves the daily-cap slot, the continuation, and everything after the turn --
   not the FCC minutes.
 - A thread older than `DURABLE_RUNS_MAX_AGE_HOURS` is abandoned (one `abandoned` state
-  event), never resumed into a different day's material.
+  event), never resumed into a different day's material. Its age counts from the request, so a first
+  step that always fails is not retried for longer than that. If the mark that ends it cannot be saved, the log
+  says `durable_run_abandon_unsaved` at each sweep; the event is written once per process.
 
 ### Checkpoint pruning (2026-11-12)
 

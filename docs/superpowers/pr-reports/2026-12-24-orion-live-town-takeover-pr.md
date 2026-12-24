@@ -97,6 +97,15 @@ Orion's second round, 2026-12-24 13:18 UTC, six questions:
 - Finding: the readback had no command and no owner.
   - Fix: it becomes a script in the next piece, run by whoever deploys, with the result posted on that change's pull request.
 
+Orion's third round, 2026-12-24, three points:
+
+- Finding: the pull request door was reasoning, not proof.
+  - Fix: a harmless pull request from a real step comes first, and is closed without merging.
+- Finding: the nightly backup was described as if the old job could do it, and nothing said how a copy is checked or what a dead backup stops.
+  - Fix: it is now a separate piece (issue #5891). A copy counts only after a checksum and a test restore, and the town's deploy refuses without one under 24 hours old.
+- Finding: the order lived in review answers.
+  - Fix: one list of four gates in the design. All four come before Orion's first rule change goes live.
+
 ## Restart required
 
 ```text
@@ -111,6 +120,6 @@ No restart required.
 
 - Severity: medium
 - Concern: merged rules run inside the live town, and a revert does not undo what already happened in the saved world.
-- Mitigation: the town has no current backup (issue #5891), so one comes before Orion's first live change. Tests, review and Juniper's merge come first. Anything that wipes the world needs her explicit yes and a saved copy.
+- Mitigation: the town has no current backup (issue #5891), so a checked copy on athena comes before Orion's first live change. Tests, review and Juniper's merge come first. Anything that wipes the world needs her explicit yes and a saved copy.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

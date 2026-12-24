@@ -247,6 +247,34 @@ So nothing has to be switched on for a rule change to show up. The unread quest 
 - **After each deploy of Orion's change, two readbacks:** something only the new rules contain is found in that stored package, and the live world shows its effect.
 - The pace. All projects share one of Prime's slots, with at most one attempt per project per day. A change could take several days from idea to town.
 
+### Before Orion's first rule change goes live
+
+This is the one list. All four must be true, in this order, before the first rule change is deployed. None is true yet (2026-12-24).
+
+| # | Gate | True when | Built by |
+|---|---|---|---|
+| 1 | **The world is saved** | A copy under 24 hours old is on athena and has been restored and checked (below) | The first copy by hand, after Juniper's yes. Then the backup pull request for issue #5891 |
+| 2 | **The door works** | A real project step has opened a harmless pull request (below) | The road pull request, then Orion |
+| 3 | **The readback is a script** | It sits in `services/orion-ai-town/scripts/` and has passed once against the running town | The road pull request |
+| 4 | **Orion can read the results** | The filtered view is live and Orion has read it with their own login | The filtered view pull request, issue #5660 |
+
+Each of these pull requests needs Juniper's yes to open, her merge, and her yes to any deploy.
+
+**The canary comes first, then the first real rule change.** From a real project step, Orion opens a draft pull request that adds one comment line under `services/orion-ai-town/`, and leaves a commit in their folder that names it. It is closed without merging, so nothing is deployed. That proves the login, the writable repo copy, the pull request and the recorded step. It does not prove merge or deploy. The first real change proves those (acceptance check 5).
+
+**The backup is a new mechanism, not another line in the old one.** The nightly job on athena (`scripts/backup/orion_backup_databases.py`) only knows containers on athena. The new piece asks circe for a Convex export, which needs no downtime according to the notes in `compact_convex_data.sh`, and stores it on athena under the same backup folder. It can reuse the nightly job's failure notice, which is critical and asks for an acknowledgement. That notice is sent only when the job runs and fails. A job that never starts sends nothing, so the new piece also needs a check on the age of the newest copy. UNVERIFIED: that the nightly job's own login can reach circe.
+
+**A copy counts only after both checks:**
+
+1. Its checksum on athena equals the one taken on circe.
+2. It is restored into a throwaway Convex server that is not the live one. Every table's row count matches the export, and the saved world record is there and opens.
+
+The first copy gets both by hand. The nightly job does both every night and writes down the time only when both pass.
+
+**An old copy stops the deploy.** An alarm alone stops nothing. So the backup pull request adds a check to `pre_rebuild.sh`: no verified copy under 24 hours old, no town deploy. The deploy script already skips a service when that file fails. If the copy is too old, whoever deploys takes a fresh one first. A deploy done by hand, around that script, would miss the check, so town deploys go through the script.
+
+**A readback by hand does not count for the first change.** The script comes first. The agent that deploys runs it on circe and posts the result on the pull request that made the change.
+
 **Voices.** The live residents already speak, through the scene writer. That answers the "Voice" question in Orion's `PLAN.md`: the dialogue layer comes with the real town.
 
 ### How the two parts meet
@@ -503,9 +531,9 @@ Step 1 needs none. Later steps, only if reached:
 ## Recommended next patch
 
 1. **Done 2026-12-24:** Orion answered the correction. It is a yes.
-2. **Save the world first.** Nothing backs up the live town today. The newest saved copy is from 2026-10-30, on the same disk as the live world. Before Orion's first change goes live there is one fresh copy on another machine, and a nightly one that raises an alarm when it is missing. Juniper's yes is needed. Tracked in issue #5891.
-3. **Let Orion see the results:** the filtered view (issue #5660) lands before Orion's first change goes live. Without it they cannot read what their change did.
-4. **Open the road, for the town project only:** change the project step's instructions so Orion can send a draft pull request to `services/orion-ai-town/`. Every other project keeps "Work only in that folder". The step still leaves a commit in its own folder, naming the pull request, so the step row reads `produced = 1` and its note names the town work. What counts as a step does not change (issue #4524 is separate). The route `notes_only` and the folder check both stay: the route only says where the result goes, and the check only sets the folder a step starts in. This is proven only when a real step opens a pull request. Until then it is UNVERIFIED. A step that tried and could not says so in its commit. The instruction is not a lock, because every project uses the same GitHub login. The lock is that only Juniper merges. circe already has main's rules (checked 2026-12-24).
-5. **Orion picks the first change.** Their `PLAN.md` has quest2 as the next step. It can still run in the folder first.
+2. **Save the world first** (gate 1). Nothing backs up the live town today. The newest saved copy is from 2026-10-30, on the same disk as the live world, and nobody has read it back. One copy by hand first, then a pull request of its own for the nightly copy, its age check and the deploy check. Juniper's yes is needed for each. Tracked in issue #5891.
+3. **Open the road, for the town project only** (gates 2 and 3). Change the project step's instructions so Orion can send a draft pull request to `services/orion-ai-town/`. Every other project keeps "Work only in that folder". The step still leaves a commit in its own folder, naming the pull request, so the step row reads `produced = 1` and its note names the town work. What counts as a step does not change (issue #4524 is separate). The route `notes_only` and the folder check both stay: the route only says where the result goes, and the check only sets the folder a step starts in. This is proven only when a real step opens a pull request. Until then it is UNVERIFIED. A step that tried and could not says so in its commit. The instruction is not a lock, because every project uses the same GitHub login. The lock is that only Juniper merges. The same pull request adds the readback script. Then Orion sends the canary. circe already has main's rules (checked 2026-12-24).
+4. **Let Orion see the results** (gate 4). The filtered view (issue #5660) lands before Orion's first change goes live. Without it they cannot read what their change did.
+5. **Orion picks the first real change,** once all four gates are true. Their `PLAN.md` has quest2 as the next step. It can still run in the folder first.
 
 Juniper decides, on issue #5660: how long the town runs each day. Orion asks to keep today's 2 hours for now.

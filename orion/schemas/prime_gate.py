@@ -18,7 +18,8 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validato
 PRIME_GATE_PATH = "/api/prime/gate"
 PRIME_GATE_TODAY_PATH = "/api/prime/gate/today"
 
-GateState = Literal["waiting", "starting", "needs_juniper", "refused", "done", "did_not_work", "lost", "stopped"]
+GateState = Literal["waiting", "starting", "needs_juniper", "refused", "done", "did_not_work", "lost", "stopped",
+                    "undecided", "promise_left"]
 GateStep = Literal["starting", "waiting", "needs_juniper", "did_not_work", "message"]
 TAKE_ON, CURIOSITY_NOW, TELL_JUNIPER = "take_on", "curiosity_now", "tell_juniper"
 # What the gate can answer for. ``curiosity_now`` is declared and nothing offers it to Prime yet (the design's next patch).

@@ -177,3 +177,15 @@ def test_a_delivery_tells_the_gate():
     gate = Gate()
     d = desk(gate, run=None)
     assert asyncio.run(d.deliver(deliver_req())).status == "failed" and gate.calls == [("delivered", "failed", deliver_req().run_id)]
+
+
+def test_every_state_has_words_and_the_table_takes_every_state():
+    from pathlib import Path
+    from typing import get_args
+
+    from orion.schemas.prime_gate import GateState
+    from scripts.prime_gate_routes import STATE_WORDS
+
+    sql = (Path(__file__).resolve().parents[3] / "services/orion-sql-db/manual_migration_prime_gate_v1.sql").read_text()
+    allowed = sql.split("state text NOT NULL CHECK (state IN (", 1)[1].split("))", 1)[0]
+    assert set(get_args(GateState)) == set(STATE_WORDS) == {s.strip().strip("'") for s in allowed.split(",")}

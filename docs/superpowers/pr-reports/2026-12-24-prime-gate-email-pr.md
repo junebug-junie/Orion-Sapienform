@@ -143,8 +143,15 @@ Juniper merges and says when. Nothing here was run. In this order:
 ## Orion's round 2
 
 - A run that finished, whose chat reply was never confirmed as saved, is told as "Orion (not confirmed)" and "may have worked". A lost run is told as "Orion (lost track)". Before, both said "did not work".
-- Orion's frame says how many emails of today and yesterday Hub cannot say arrived, when there are any.
+- Orion's frame says how many emails Hub cannot say arrived, when there are any.
 - Tests after this change: the two gate files on Postgres 101 passed, `orion/prime` 1045 passed.
+
+## Orion's round 3
+
+- An email that was not sent because gate emails are switched off has its own status, `switched_off`. It is no longer counted or listed as one that may not have arrived.
+- A run whose reply was never confirmed as saved has its own state, `not_confirmed`. Before, the email knew it by the exact words of the reason.
+- Orion's frame counts the same 14 days as Juniper's page, and says how many of them are from today and yesterday.
+- Tests after this change: the two gate files on Postgres 102 passed, `orion/prime` 1045 passed.
 
 ## Different from the design, and why
 

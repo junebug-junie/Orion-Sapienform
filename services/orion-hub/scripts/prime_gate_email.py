@@ -35,7 +35,7 @@ def _one_line(text: Any) -> str:
 
 
 def _unconfirmed(row: Row) -> bool:
-    return row.get("state") == "did_not_work" and row.get("reason") == gate.UNCONFIRMED
+    return row.get("state") == "not_confirmed"
 
 
 def title(row: Row, step: str) -> str:

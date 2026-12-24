@@ -183,7 +183,8 @@ def carry_text(run: Mapping[str, Any]) -> str:
     return clean(step.get("text"))
 
 
-# The run did its work; only the saving of its reply is not known. The email and the page say that and not "did not work".
+# The run did its work; only the saving of its reply is not known. It has a state of its own, so the email and the page
+# do not depend on these words.
 UNCONFIRMED = "the reply was sent to the chat, and it was never confirmed that it was saved there"
 
 
@@ -229,7 +230,7 @@ def end_of_run(source: Optional[str], run: Optional[Mapping[str, Any]], *, now: 
         return End("done", detail or "the reply is where it belongs")
     if answer == "published":
         # On its way, and not proof (IntentionDeliverResultV1). Prime asks again until the row is there, and gives up at its deadline.
-        return End("did_not_work", UNCONFIRMED) if late else None
+        return End("not_confirmed", UNCONFIRMED) if late else None
     # Finished, and Prime has not asked Hub to put the reply anywhere yet.
     # Never told as a failure: a delivery whose record was lost looks the same.
     return End("done", "the run finished; there is no record of where its reply went") if late else None
@@ -273,7 +274,7 @@ def frame_lines(today: Optional[PrimeGateTodayV1], error: Optional[str]) -> list
     if today is None:
         return [f"(unavailable: {error or 'not read'})"]
     return [f"emails about your acts and from you: {today.emails_sent} (no limit, and they do not count on the chat limit)",
-            *([f"emails to Juniper, today and yesterday, that Hub can not say arrived: {today.emails_unclear}"] if today.emails_unclear else []),
+            *([f"emails to Juniper in the last 14 days that Hub can not say arrived: {today.emails_unclear}, of which today and yesterday: {today.emails_unclear_recent}"] if today.emails_unclear else []),
             f"chat messages that count on the daily limit: {today.chat_sends_on_the_cap}"]
 
 

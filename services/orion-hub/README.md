@@ -4410,13 +4410,13 @@ Juniper. It never decides whether an act may run, and an act never waits for its
 database away or orion-notify down, every take-on works as before.
 
 - **What is written.** One `prime_gate_event` row for each act: Orion's words, why, the thought, the run, and the state
-  (`starting`, `waiting`, `needs_juniper`, `refused`, `done`, `did_not_work`, `lost`, `stopped`, `undecided`, `promise_left`). Take-ons arrive on the existing order
+  (`starting`, `waiting`, `needs_juniper`, `refused`, `done`, `did_not_work`, `not_confirmed`, `lost`, `stopped`, `undecided`, `promise_left`). Take-ons arrive on the existing order
   call (`IntentionOrderV1.gate`) and are recorded in `IntentionDesk.order` after the answer, for every kind of take-on. Everything
   else Prime tells Hub comes to `POST /api/prime/gate`: a message with no take-on, a refused move, a start Orion put off, an end.
 - **What is emailed.** A start, a wait, a failure, a lost run, a need, and a message. A refused move and work that ends well are not
   emailed. A chore's block is not either: its own desk sends that email when the reply is delivered, and the gate does it only when
   no delivery came. The same need is emailed once in 24 h. A reply that was only `published` leaves the act open: it is `done` when
-  the chat row is there, and `did_not_work` when that never happened by the deadline. An order answered too late writes no row.
+  the chat row is there, and `not_confirmed` when that never happened by the deadline. An order answered too late writes no row.
 - **Needs Juniper.** A carry turn may end its reply with `NEEDS_JUNIPER: <what it needs>`. The email quotes it, and adds what the Docker
   door refused in that turn.
 - **Never two emails.** One `prime_gate_email` row for each act and step, claimed and committed before the send. An email that may

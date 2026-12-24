@@ -105,7 +105,7 @@ EXPIRE_SQL = """
 UPDATE prime_gate_email SET status = 'expired', detail = 'not sent in 24 hours: ' || coalesce(detail, 'no answer')
  WHERE status = 'pending' AND created_at <= $1 RETURNING gate_id, step
 """
-SWITCHED_OFF_SQL = "UPDATE prime_gate_email SET status = 'skipped', detail = 'gate emails are switched off' WHERE status = 'pending'"
+SWITCHED_OFF_SQL = "UPDATE prime_gate_email SET status = 'switched_off', detail = 'gate emails are switched off' WHERE status = 'pending'"
 DUE_SQL = """
 SELECT m.gate_id AS email_gate_id, m.step, m.tries, m.combined, e.* FROM prime_gate_email m JOIN prime_gate_event e USING (gate_id)
  WHERE m.status = 'pending' AND coalesce(m.next_try_at, m.created_at) <= $1 ORDER BY m.created_at, m.gate_id, m.step
@@ -147,9 +147,13 @@ SELECT count(*) AS n, array_agg(DISTINCT method || ' ' || path || ' (' || reason
 EMAILS_TODAY_SQL = """
 SELECT count(DISTINCT notification_ids[cardinality(notification_ids)]) FROM prime_gate_email WHERE status = 'sent' AND sent_at >= $1
 """
-# From yesterday on: an email expires 24 hours after it was written, so by its own day it would never be counted.
-EMAILS_UNCLEAR_SQL = """
-SELECT count(*) FROM prime_gate_email WHERE status IN ('unknown', 'expired', 'skipped') AND created_at >= $1::timestamptz - interval '1 day'
+# The page's list and Orion's frame count the same rows. An email that was switched off is no fault and is in neither.
+UNCLEAR = "status IN ('unknown', 'expired', 'skipped')"
+UNCLEAR_FOR = timedelta(days=14)
+# recent: from yesterday on, because an email expires 24 hours after it was written.
+EMAILS_UNCLEAR_SQL = f"""
+SELECT count(*) AS n, count(*) FILTER (WHERE created_at >= $1::timestamptz - interval '1 day') AS recent
+  FROM prime_gate_email WHERE {UNCLEAR} AND created_at > $2
 """
 # The same rows Hub's daily cap counts (scripts/endogenous_outreach_decisions.py count_sent_on).
 CHAT_TODAY_SQL = """
@@ -380,7 +384,7 @@ class PrimeGate:
     async def _close(self, conn: Any, row: Mapping[str, Any], end: gate.End, now: datetime, *, door: Optional[str] = None) -> Any:
         """The first end wins. Writes the end and, when Juniper should hear of it, its email row, in the caller's transaction."""
         closed = await conn.fetchrow(CLOSE_SQL, row["gate_id"], end.state, end.reason, end.ask, door, now)
-        if closed is None or end.state not in ("needs_juniper", "did_not_work", "lost"):
+        if closed is None or end.state not in ("needs_juniper", "did_not_work", "not_confirmed", "lost"):
             return closed
         step = "needs_juniper" if end.state == "needs_juniper" else "did_not_work"
         status, detail = "pending", None
@@ -631,9 +635,9 @@ class PrimeGate:
         start = gate.day_start(self._clock())
         async with self._pool().acquire() as conn:
             emails = await conn.fetchval(EMAILS_TODAY_SQL, start)
-            unclear = await conn.fetchval(EMAILS_UNCLEAR_SQL, start)
+            unclear = await conn.fetchrow(EMAILS_UNCLEAR_SQL, start, self._clock() - UNCLEAR_FOR)
             chat = await conn.fetchval(CHAT_TODAY_SQL, start, list(CAP_EXEMPT_SOURCES), list(CAP_EXEMPT_DOOR_POLICIES))
-        return PrimeGateTodayV1(day=f"{start:%Y-%m-%d}", emails_sent=int(emails or 0), emails_unclear=int(unclear or 0),
+        return PrimeGateTodayV1(day=f"{start:%Y-%m-%d}", emails_sent=int(emails or 0), emails_unclear=unclear["n"], emails_unclear_recent=unclear["recent"],
                                 chat_sends_on_the_cap=int(chat or 0))
 
     async def record(self, gate_id: str) -> Optional[dict[str, Any]]:
@@ -649,8 +653,8 @@ class PrimeGate:
         """(the newest acts, every email of the last 14 days that Hub cannot say reached her)."""
         async with self._pool().acquire() as conn:
             acts = await conn.fetch("SELECT * FROM prime_gate_event ORDER BY decided_at DESC LIMIT $1", limit)
-            bad = await conn.fetch("SELECT * FROM prime_gate_email WHERE status IN ('skipped', 'unknown', 'expired') AND created_at > $1 "
-                                   "ORDER BY created_at DESC", self._clock() - timedelta(days=14))
+            bad = await conn.fetch("SELECT * FROM prime_gate_email WHERE " + UNCLEAR + " AND created_at > $1 "
+                                   "ORDER BY created_at DESC", self._clock() - UNCLEAR_FOR)
         return [dict(a) for a in acts], [dict(b) for b in bad]
 
 

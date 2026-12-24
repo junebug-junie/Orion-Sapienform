@@ -104,7 +104,7 @@ def test_primes_requests_are_strict_and_a_hub_that_is_starting_says_so():
     assert client(Gate()).post(PRIME_GATE_PATH, json=body).json()["to_juniper_chars"] == 4
     assert client(Gate()).post(PRIME_GATE_PATH, json={**body, "to_junper": {"text": "x"}}).status_code == 422
     assert client(None).post(PRIME_GATE_PATH, json=body).json()["status"] == "unavailable"
-    assert client(Gate()).get(PRIME_GATE_TODAY_PATH).json() == {"day": "2026-12-23", "emails_sent": 2, "emails_unclear": 0, "chat_sends_on_the_cap": 1}
+    assert client(Gate()).get(PRIME_GATE_TODAY_PATH).json() == {"day": "2026-12-23", "emails_sent": 2, "emails_unclear": 0, "emails_unclear_recent": 0, "chat_sends_on_the_cap": 1}
     assert client(None).get(PRIME_GATE_TODAY_PATH).status_code == 503
 
 
@@ -204,8 +204,10 @@ def test_every_state_has_words_and_the_table_takes_every_state():
     from typing import get_args
 
     from orion.schemas.prime_gate import GateState
-    from scripts.prime_gate_routes import STATE_WORDS
+    from scripts.prime_gate_routes import EMAIL_WORDS, STATE_WORDS
 
     sql = (Path(__file__).resolve().parents[3] / "services/orion-sql-db/manual_migration_prime_gate_v1.sql").read_text()
     allowed = sql.split("state text NOT NULL CHECK (state IN (", 1)[1].split("))", 1)[0]
+    mails = sql.split("status text NOT NULL CHECK (status IN (", 1)[1].split("))", 1)[0]
+    assert set(EMAIL_WORDS) == {s.strip().strip("'") for s in mails.split(",")}
     assert set(get_args(GateState)) == set(STATE_WORDS) == {s.strip().strip("'") for s in allowed.split(",")}

@@ -32,9 +32,9 @@ logger = logging.getLogger("orion-hub.prime_gate")
 
 STATE_WORDS = {"waiting": "waiting", "starting": "started, or trying to start", "needs_juniper": "ended, and needs Juniper", "refused": "refused",
                "done": "done", "did_not_work": "did not work", "lost": "lost", "stopped": "stopped",
-               "undecided": "left undecided when its time ran out, which is not a no", "promise_left": "left what Orion holds, and was not kept"}
-UNCONFIRMED_WORDS = "ran to its end and may have worked: its reply was not confirmed as saved"
-EMAIL_WORDS = {"pending": "waiting to be sent", "sending": "being sent", "sent": "sent", "skipped": "not sent: orion-notify's rules, or gate emails are off",
+               "undecided": "left undecided when its time ran out, which is not a no", "promise_left": "left what Orion holds, and was not kept",
+               "not_confirmed": "ran to its end and may have worked: its reply was not confirmed as saved"}
+EMAIL_WORDS = {"pending": "waiting to be sent", "sending": "being sent", "sent": "sent", "skipped": "not sent: orion-notify's rules", "switched_off": "not sent: gate emails are switched off",
                "unknown": "not known: orion-notify gave no clear answer", "expired": "never sent: tried for 24 hours",
                "empty": "nothing to send", "already_told": "not sent again: already told"}
 _STYLE = ("body{font-family:sans-serif;max-width:46rem;margin:1.5rem auto;padding:0 1rem;background:#111;color:#ddd;line-height:1.45;"
@@ -68,15 +68,9 @@ def _page(title: str, body: str) -> HTMLResponse:
                         headers={"Cache-Control": "no-store"})
 
 
-def _state_words(rec: dict[str, Any]) -> str:
-    if rec["state"] == "did_not_work" and rec["reason"] == gate.UNCONFIRMED:
-        return UNCONFIRMED_WORDS
-    return STATE_WORDS.get(rec["state"], rec["state"])
-
-
 def record_page(rec: dict[str, Any]) -> HTMLResponse:
     rows: list[tuple[str, Any, bool]] = [
-        ("Now", _state_words(rec), False), ("Kind", str(rec["kind"]).replace("_", " "), False),
+        ("Now", STATE_WORDS.get(rec["state"], rec["state"]), False), ("Kind", str(rec["kind"]).replace("_", " "), False),
         ("What it is about, in Orion's words", rec["concern_name"], True), ("Orion wrote to Juniper", rec["to_juniper"], True),
         ("Orion's reason", rec["why"], True), ("What the reply says it needs, in Orion's words", rec["ask"], True),
         ("Recorded reason", rec["reason"], True), ("The Docker door", rec["door_fact"], False),
@@ -116,9 +110,9 @@ def list_page(acts: list[dict[str, Any]], bad: list[dict[str, Any]]) -> HTMLResp
            "<h2>What Orion did</h2><ul>"]
     for a in acts:
         what = a["subject"] or a["concern_name"] or str(a["kind"]).replace("_", " ")
-        reason = f" <q>{escape(a['reason'])}</q>" if a["reason"] and a["state"] in ("waiting", "refused", "did_not_work", "lost", "stopped", "undecided", "promise_left") else ""
+        reason = f" <q>{escape(a['reason'])}</q>" if a["reason"] and a["state"] in ("waiting", "refused", "did_not_work", "lost", "stopped", "undecided", "promise_left", "not_confirmed") else ""
         out.append(f'<li><a href="/prime/gate/{escape(a["gate_id"], quote=True)}">{escape(str(what))}</a><br>{escape(_at(a["decided_at"]))}: '
-                   f"{escape(_state_words(a))}{reason}</li>")
+                   f"{escape(STATE_WORDS.get(a['state'], a['state']))}{reason}</li>")
     return _page("Orion's acts", "".join(out) + ("</ul>" if acts else "<li>none yet</li></ul>"))
 
 

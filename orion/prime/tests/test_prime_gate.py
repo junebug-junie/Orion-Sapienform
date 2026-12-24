@@ -123,7 +123,7 @@ def test_a_reply_that_was_only_sent_stays_open_and_is_told_when_nobody_confirmed
     """``published`` is no proof (IntentionDeliverResultV1): Prime asks again, and closes the act as not carried at its deadline."""
     end = {after: gate.end_of_run("turn_promise", run(), now=T0 + gate.LOST_AFTER - timedelta(seconds=after), deadline_at=T0, delivered=("published", ""))
            for after in (1, 0)}
-    assert end[1] is None and end[0].state == "did_not_work" and "never confirmed" in end[0].reason
+    assert end[1] is None and end[0].state == "not_confirmed" and "never confirmed" in end[0].reason
 
 
 HALF, OTHER_HALF, MARK, WHOLE = chr(0xD83D), chr(0xDE00), chr(0xFFFD), chr(0x1F600)
@@ -262,8 +262,8 @@ def test_the_frame_shows_both_counts_and_says_when_it_could_not_read_them():
     told = gate.frame_lines(PrimeGateTodayV1(day="2026-12-23", emails_sent=7, chat_sends_on_the_cap=2), None)
     frame = build_frame(PrimeStateV1(), FrameInputs(now=T0, told_juniper=told))
     assert "WHAT YOU TOLD JUNIPER TODAY (Denver day):" in frame and ": 7 (no limit" in frame and "daily limit: 2" in frame
-    assert "can not say arrived" not in frame and "can not say arrived: 2" in " ".join(
-        gate.frame_lines(PrimeGateTodayV1(day="2026-12-23", emails_sent=7, emails_unclear=2, chat_sends_on_the_cap=2), None))
+    assert "can not say arrived" not in frame and "can not say arrived: 2, of which today and yesterday: 1" in " ".join(
+        gate.frame_lines(PrimeGateTodayV1(day="2026-12-23", emails_sent=7, emails_unclear=2, emails_unclear_recent=1, chat_sends_on_the_cap=2), None))
     assert gate.frame_lines(None, "Hub is away") == ["(unavailable: Hub is away)"]
     assert "WHAT YOU TOLD JUNIPER" not in build_frame(PrimeStateV1(), FrameInputs(now=T0))
 

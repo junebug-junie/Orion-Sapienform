@@ -5,7 +5,8 @@ Juniper turns the camera off with the button on Hub's "Orion's Vision" card. Hub
 stores one ``camera_switch`` row in ``temporal_self_event``: the note to Orion. The same for turning it back on.
 
 The row is read in two places: Orion's now (orion/temporal_self/sources.py) and the camera line of the chat brief
-(orion/situational/camera_eyes.py), which then says that she turned it off, not only that no frames arrive.
+(orion/situational/camera_eyes.py), which then says that it was turned off, not only that no frames arrive. Both name the
+button, not a person: Hub has no login, so the route cannot prove who pressed.
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ STATES = ("off", "on")
 # The only camera with an off switch (docs/operations/carbon-webcam.md).
 LAPTOP_STREAM_ID = "carbon"
 CAMERA_WORDS = {LAPTOP_STREAM_ID: "the laptop camera"}
+BUTTON_WORDS = "with Juniper's button in Hub"
 
 REQUEST_CHANNEL = "orion:exec:request:RetinaCameraSwitchService"
 REPLY_PREFIX = "orion:retina:camera_switch:reply"
@@ -41,7 +43,8 @@ def event_id(stream_id: str, state: str, at: datetime) -> str:
 
 
 def label(stream_id: str, state: str) -> str:
-    return f"Juniper turned {CAMERA_WORDS.get(stream_id, f'camera {stream_id}')} {state}"
+    camera = CAMERA_WORDS.get(stream_id, f"camera {stream_id}")
+    return f"{camera[0].upper()}{camera[1:]} was turned {state} {BUTTON_WORDS}"
 
 
 def state_of(body: Any) -> Optional[tuple[str, str]]:

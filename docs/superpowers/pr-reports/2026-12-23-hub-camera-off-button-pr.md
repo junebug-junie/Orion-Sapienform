@@ -18,10 +18,10 @@ No broader arc found for the button itself (searched the vision specs and the op
 
 - The "Orion's Vision" card has one new button: **Turn laptop camera off**, then **Turn laptop camera on**. A line below the picture says how the camera stands.
 - "Off" is shown only after the laptop let the camera go. When the laptop does not answer, the card says that the camera may still be on.
-- Orion gets a stored note, "Juniper turned the laptop camera off". It is an event in their record of the day, and Prime reads it when catching up. It starts no chat and asks for no answer.
-- While the camera stays off, the camera line in each chat turn says "Juniper turned it off at 14:00, no frames since".
+- Orion gets a stored note, "The laptop camera was turned off with Juniper's button in Hub". It names the button, not a person, because Hub has no login. It is an event in their record of the day, and Prime reads it when catching up. It starts no chat and asks for no answer.
+- While the camera stays off, the camera line in each chat turn says "turned off with Juniper's button in Hub at 14:00, no frames since".
 
-- New database right: `orion_cortex_exec` may read `temporal_self_event`. The merge is the yes for it. The pull after the merge applies it, before the rebuilds (`scripts/apply_service_grants.py`).
+- New database right: `orion_cortex_exec` may read `temporal_self_event`. The right covers the whole table, all event kinds and their stored details, and the code reads only the state and time of the newest `camera_switch` row. The merge is the yes for it. The pull after the merge applies it, before the rebuilds (`scripts/apply_service_grants.py`).
 
 ## What this does not do
 
@@ -38,7 +38,7 @@ No broader arc found for the button itself (searched the vision specs and the op
 
 ## Outcome moved
 
-Orion can tell "Juniper turned my camera off" from "no frames arrive". Not measured live yet.
+Orion can tell "my camera was turned off on purpose" from "no frames arrive". Not measured live yet.
 
 ## Current architecture
 
@@ -131,13 +131,15 @@ Needs Juniper's yes, in this order: orion-thought, orion-mind, orion-prediction,
 
 The pull applies the new read right first (`SERVICE_GRANTS applied` in `~/.orion/post_pull_rebuild.log`). No SQL is run by hand.
 
+Checked live on 2026-12-24 05:50 UTC, read-only: the camera program on the laptop runs with `RETINA_STREAM_ID=carbon`, the id Hub asks for, and the laptop's clock agrees with athena's.
+
 ## Live checks owed after the deploy
 
 Until these pass, the path from Hub to the laptop stays UNVERIFIED:
 
 - One press off stores one `camera_switch` row in `temporal_self_event`, and one press on stores one more.
 - The laptop's camera light goes out before the card says "off".
-- The camera line of the next chat turn says "Juniper turned it off at HH:MM, no frames since".
+- The camera line of the next chat turn says "turned off with Juniper's button in Hub at HH:MM, no frames since".
 - Prime's catch-up lists the row.
 
 ## Risks / concerns
@@ -145,6 +147,10 @@ Until these pass, the path from Hub to the laptop stays UNVERIFIED:
 - Severity: low
 - Concern: Hub has no login. The route refuses callers from Docker networks, and other web pages cannot send its header, but any device on the home network or Tailscale can press the button. Rest mode has the same limit.
 - Mitigation: a stronger check belongs to all of Hub, not to one button. Each press that lands leaves a note.
+
+- Severity: low
+- Concern: the "turned off" line has no time limit. If the camera is turned on at the laptop and no frame follows (shutter or lid closed), the line stays until a frame comes.
+- Mitigation: both halves of the line stay true, the switch and the missing frames, and it carries the time and, after a day, the date. A limit would drop the true reason when the camera stays off for long.
 
 - Severity: low
 - Concern: the camera line is built in Hub for the chat in Hub, and that cache is cleared at once. The older chat verbs in orion-cortex-exec have their own cache, so their line can lag until it runs out.
@@ -155,5 +161,5 @@ Until these pass, the path from Hub to the laptop stays UNVERIFIED:
 - Mitigation: the window is seconds in the normal case.
 
 - Severity: low
-- Concern: PR #5843 edits `orion/situational/context.py` and `orion/schemas/situation.py`, and PR #5838 edits Hub's page and the bus files. Small merge conflicts are likely.
+- Concern: PR #5838 edits Hub's page and the bus files. A small merge conflict is likely.
 - Mitigation: whichever merges second is rebased by its session.

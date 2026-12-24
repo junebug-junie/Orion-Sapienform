@@ -225,7 +225,7 @@ def test_a_camera_switch_hub_stored_is_read_by_its_own_query():
                     (event_id, event_id, T0, json.dumps(body)))
         _, events = await SourceReader(pool, TZ).read(T0, T0 + timedelta(minutes=1), ticks=False, kinds=["camera_switch"])
         assert [(e.event_id, e.label) for e in events if e is not None] == [
-            ("camera_switch:carbon:off:20261010T000000", "Juniper turned the laptop camera off")]
+            ("camera_switch:carbon:off:20261010T000000", "The laptop camera was turned off with Juniper's button in Hub")]
 
     with_db(scenario_fn)
 

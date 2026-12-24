@@ -31,10 +31,10 @@ M = timedelta(minutes=1)
 
 
 @pytest.mark.parametrize("notes, last_frame, says", [
-    ([("off", 30 * M)], 30 * M, "Juniper turned it off at 14:00, no frames since"),
-    ([("off", M / 2)], M / 2, "Juniper turned it off at 14:29"),  # its last frames are still fresh
-    ([("off", 30 * M)], 29.5 * M, "turned it off at 14:00"),  # a frame that was already on its way
-    ([("off", 24 * 60 * M)], 24 * 60 * M, "turned it off at 2026-12-22 14:30"),
+    ([("off", 30 * M)], 30 * M, "turned off with Juniper's button in Hub at 14:00, no frames since"),
+    ([("off", M / 2)], M / 2, "turned off with Juniper's button in Hub at 14:29"),  # its last frames are still fresh
+    ([("off", 30 * M)], 29.5 * M, "turned off with Juniper's button in Hub at 14:00"),  # a frame that was already on its way
+    ([("off", 24 * 60 * M)], 24 * 60 * M, "turned off with Juniper's button in Hub at 2026-12-22 14:30"),
     ([("off", 60 * M), ("on", 30 * M)], 20 * M, "no frames arriving"),
     ([("off", 60 * M)], 10 * M, "no frames arriving"),  # turned on at the laptop since, then closed
     ([("off", 60 * M)], M / 2, "receiving frames"),
@@ -43,7 +43,7 @@ M = timedelta(minutes=1)
 def test_the_line_says_who_turned_it_off_only_while_that_is_still_true(notes, last_frame, says):
     line = _line(notes=notes, last_frame=last_frame)
     assert says in line
-    assert ("turned it off" in says) == ("turned it off" in line)
+    assert ("turned off with" in says) == ("turned off with" in line)
 
 
 def test_an_unreadable_note_table_costs_only_the_reason():

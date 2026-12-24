@@ -48,7 +48,7 @@ from datetime import datetime, timezone, tzinfo
 from typing import Any, Mapping, Optional, Sequence
 
 from orion.schemas.situation import CameraSenseV1
-from orion.vision.camera_switch import CAMERA_WORDS, last_switch
+from orion.vision.camera_switch import BUTTON_WORDS, CAMERA_WORDS, last_switch
 from orion.vision.walkway_rollup import person_count_range, range_phrase
 
 logger = logging.getLogger(__name__)
@@ -145,7 +145,7 @@ class CameraEye:
     people_today: Optional[Mapping[str, Any]] = None
     # When that range was counted through (the rollup's covered_until).
     people_through: Optional[datetime] = None
-    # When Juniper turned it off from Hub, if that is the newest note about it.
+    # When it was turned off with Hub's button, if that is the newest note about it.
     turned_off_at: Optional[datetime] = None
 
 
@@ -419,7 +419,7 @@ def eye_phrase(sense: CameraSenseV1) -> str:
             f"last time {age_phrase(sense.last_frame_age_seconds)}"
         )
     if sense.turned_off_at:
-        return f"{head}: Juniper turned it off at {sense.turned_off_at}, no frames since"
+        return f"{head}: turned off {BUTTON_WORDS} at {sense.turned_off_at}, no frames since"
     if sense.status == "no_frames" or sense.last_frame_age_seconds is None:
         return f"{head}: no frames yet"
     if sense.status == "not_seeing":

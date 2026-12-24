@@ -431,7 +431,7 @@ class CameraSenseV1(BaseModel):
     people_today_low: Optional[int] = None
     people_today_high: Optional[int] = None
     people_today_through: Optional[str] = None
-    # Set only when Juniper turned this camera off with Hub's button and it has not sent a frame since
+    # Set only when this camera was turned off with Hub's button and it has not sent a frame since
     # (orion/vision/camera_switch.py): local "HH:MM", with the date when it was not today.
     turned_off_at: Optional[str] = None
 

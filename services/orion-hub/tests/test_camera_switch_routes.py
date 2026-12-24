@@ -102,7 +102,7 @@ def test_off_then_on_leaves_orion_two_notes_the_chronicle_can_read(world):
     assert (out["state"], out["note"], out["error"]) == ("off", "stored", None)
     assert not situation._SITUATION_CACHE
     assert world.press("on")["state"] == "on"
-    assert [r["label"] for r in world.rows] == ["Juniper turned the laptop camera off", "Juniper turned the laptop camera on"]
+    assert [r["label"] for r in world.rows] == ["The laptop camera was turned off with Juniper's button in Hub", "The laptop camera was turned on with Juniper's button in Hub"]
     for row in world.rows:
         read = ADAPTERS[cs.KIND]({**row, "payload_json": row["payload"]})
         assert (read.event_id, read.source_ref, read.day_id, read.label) == (

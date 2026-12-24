@@ -79,6 +79,14 @@ def test_other_cameras_keep_their_pace(stream) -> None:
     assert not _look(d, [PERSON], 1000.0, stream)
 
 
+def test_somebody_who_never_stops_moving_cannot_keep_it_fast() -> None:
+    d, _ = _make()
+    fast = [_look(d, [_walker(100.0 * (i % 90))], 1000.0 + i) for i in range(400)]     # a new place every second
+    assert all(fast[:59])
+    longest = max(len(run) for run in "".join("x" if f else " " for f in fast).split())
+    assert longest <= 60 and sum(fast) <= 280          # 60 s fast, 30 s rest
+
+
 def _decide(d, now: float):
     return d.policy.decide(_frame_env(), d.state, now=now, image_path_exists=True)
 

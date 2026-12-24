@@ -11,6 +11,7 @@
     sitting_no_access: "The Hub is not allowed to read or write these answers yet. Its database permission is missing. Nothing was lost.",
     ask_store_unavailable: "The database did not answer. Please try again in a moment.",
     postgres_pool_unavailable: "The Hub has no database connection right now. Please try again in a moment.",
+    sitting_not_finished: "One of your answers was taken back on another device. Go on to answer that card again.",
     nothing_to_check: "There is nothing to check right now.",
     that_is_who_orion_said: "That is the name on the card. If it is them, go back and press Yes.",
     name_empty: "Please type a name first.",
@@ -94,7 +95,11 @@
       } catch (_e) {
         throw new Error("The Hub did not answer. Check the connection and try again.");
       }
-      if (!resp.ok || !data || !data.ok) throw new Error(problem(data && data.detail));
+      if (!resp.ok || !data || !data.ok) {
+        const e = new Error(problem(data && data.detail));
+        e.detail = data && data.detail;
+        throw e;
+      }
       return data;
     }
 
@@ -154,6 +159,23 @@
       cards = s.cards;
       people = s.people;
       await next();
+    }
+
+    // Back on this page: she may have answered or undone cards on another device meanwhile. Reads first, because a start with
+    // no unfinished sitting would make a new one.
+    async function catchUp() {
+      if (busy || picking || at < 0) return;
+      busy = true;
+      try {
+        const state = await call("/api/sitting");
+        if (!state.open || state.open.sitting_id !== sitting.sitting_id) return await result(sitting.sitting_id);
+        if (state.open.answered === sitting.answered && state.open.last_answered === sitting.last_answered) return;
+        await start();
+      } catch (e) {
+        say(e.message);
+      } finally {
+        busy = false;
+      }
     }
 
     async function next() {
@@ -300,6 +322,12 @@
       try {
         r = await call("/api/sitting/" + encodeURIComponent(sittingId) + "/result");
       } catch (e) {
+        if (e.detail === "sitting_not_finished") {
+          show(el(doc, "h1", "", "One card is open again."), errorLine(),
+            button("wide yes", "Go on", function () { run(start); }, "start"));
+          say(e.message);
+          return;
+        }
         show(el(doc, "h1", "", "All your answers are saved."), errorLine(),
           button("wide", "Show how it went", function () { run(function () { return result(sittingId); }); }, "retry"));
         say(e.message);
@@ -334,6 +362,10 @@
       parts.push(home);
       show.apply(null, parts);
     }
+
+    doc.addEventListener("visibilitychange", function () {
+      if (doc.visibilityState === "visible") catchUp();
+    });
 
     doc.addEventListener("keydown", function (e) {
       if (e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;

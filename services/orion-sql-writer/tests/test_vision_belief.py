@@ -89,6 +89,12 @@ def test_only_enlarged_faces_make_the_enlarged_clue():
     assert vb.decide(small + [look(1, 5)], album(1)).clue == "face"
 
 
+def test_a_name_from_saved_copies_is_never_the_live_clue():
+    saved = [look(1, k, recipe="5pt-flipsum-savedcopy-v1") for k in range(2)]
+    assert vb.decide(saved, album(1)).clue == "face_saved"
+    assert vb.decide(saved + [look(1, 5)], album(1)).clue == "face_saved"
+
+
 def test_a_small_saved_copy_and_a_doubtful_face_are_not_used():
     assert not vb.usable(look(1, 1, px=40.0, recipe="5pt-flipsum-savedcopy-v1"))
     assert vb.usable(look(1, 1, px=20.0)) and not vb.usable(look(1, 1, prob=0.7))
@@ -190,6 +196,83 @@ def test_a_room_visit_holds_two_people_and_a_shrunk_one_is_revoked(conn):
     conn.execute(text("DELETE FROM vision_crop_observation WHERE crop_id LIKE 'c2-%'"))
     vb.run_beliefs(conn, T0 + timedelta(minutes=7), TZ)
     assert {b.person_label for b in rows(conn).values()} == {"p1"}
+
+
+@needs_pg
+def test_a_live_look_is_used_before_a_saved_copy(conn):
+    from sqlalchemy import text
+
+    ids = [crop(conn, look(1, 1)), crop(conn, look(2, 2))]
+    conn.execute(text("UPDATE vision_crop_observation SET adaface_model_id = replace(adaface_model_id, 'fullframe-v1', 'savedcopy-v1') WHERE crop_id = 'c2-2'"))
+    visit = vb.Visit("s", "story", "walkway", T0, T0 + timedelta(minutes=1), tuple(ids))
+    assert [[f.crop_id for f in g] for g in vb.visit_people(conn, visit)] == [["c1-1"]]
+    assert [[f.crop_id for f in g] for g in vb.visit_people(conn, vb.Visit("s", "story", "walkway", T0, T0, ("c2-2",)))] == [["c2-2"]]
+
+
+@needs_pg
+def test_a_checked_visit_is_settled_however_early_it_was_picked(conn):
+    label(conn, 1), label(conn, 2)
+    story(conn, "s1", [crop(conn, look(1, 1))])
+    vb.run_beliefs(conn, T0 + timedelta(minutes=5), TZ)
+    _check(conn, "s1#0", "right")
+    assert vb.run_beliefs(conn, T0 + timedelta(hours=9), TZ) == {"beliefs_visits": 0}
+
+
+@needs_pg
+def test_two_names_she_merged_are_one_album(conn):
+    from sqlalchemy import text
+
+    label(conn, 1), label(conn, 2)
+    # p2's pictures are of the same face: before the merge the two names tie.
+    conn.execute(text("UPDATE vision_crop_observation SET adaface_embedding = (SELECT adaface_embedding FROM vision_crop_observation WHERE crop_id = 'album1-0') "
+                      "WHERE crop_id LIKE 'album%'"))
+    undo = conn.begin_nested()             # the person table is other tests' too
+    conn.execute(text("CREATE TABLE IF NOT EXISTS person (person_id text PRIMARY KEY, display_name text, role text, status text, merged_into text)"))
+    conn.execute(text("TRUNCATE person CASCADE"))
+    before = vb.album_version(conn)
+    assert set(vb.load_album(conn, frozenset()).faces) == {"p1", "p2"}
+    conn.execute(text("INSERT INTO person (person_id, display_name, role, status, merged_into) VALUES ('a', 'p1', 'other', 'active', NULL), "
+                      "('b', 'P2', 'other', 'active', 'a')"))
+    assert set(vb.load_album(conn, frozenset()).faces) == {"p1"} and vb.album_version(conn) != before
+    conn.execute(text("INSERT INTO person (person_id, display_name, role, status) VALUES ('c', 'p2', 'other', 'active')"))
+    assert vb.kept_names(conn) == {}, "somebody else still has that name"
+    undo.rollback()
+
+
+@needs_pg
+def test_a_name_she_called_wrong_is_not_told_again(conn):
+    from sqlalchemy import text
+
+    from orion.situational.face_names import NAMES_SQL
+
+    label(conn, 1), label(conn, 2)
+    story(conn, "s1", [crop(conn, look(1, 1))])
+    vb.run_beliefs(conn, T0 + timedelta(minutes=2), TZ)
+    conn.execute(text("UPDATE vision_visit_belief SET shadow = false"))
+    told = lambda: [r.person_label for r in conn.execute(NAMES_SQL, {"since": T0 - timedelta(hours=1), "now": T0 + timedelta(minutes=30)})]  # noqa: E731
+    assert told() == ["p1"]
+    conn.execute(text("INSERT INTO vision_name_correction (correction_id, check_id, stream_id, said_label, was_told, seen_at, corrected_at) "
+                      "SELECT 'n', 'k', stream_id, person_label, true, started_at, now() FROM vision_visit_belief"))
+    assert told() == []
+    conn.execute(text("UPDATE vision_name_correction SET withdrawn_at = now()"))
+    assert told() == ["p1"]
+    conn.execute(text("DELETE FROM vision_name_correction"))
+
+
+@needs_pg
+def test_no_name_starts_in_the_middle_of_a_sitting(conn):
+    from sqlalchemy import text
+
+    from orion.vision.belief_gate import CHECKS_SQL, gate
+
+    for n in range(61):
+        conn.execute(text("INSERT INTO vision_belief_check (check_id, sitting_id, source, stream_id, clue, said_label, was_told, model_version, seen_at, "
+                          "picked_at, verdict, answered_at) VALUES (:i, 'sit', 'belief', 'walkway', 'face', :p, false, 'm', now(), now(), :v, now())"),
+                     {"i": f"k{n}", "p": f"p{n % 8}", "v": "right" if n < 60 else None})
+    passed = lambda: [k for k, g in gate([dict(r._mapping) for r in conn.execute(text(CHECKS_SQL), {"model": "m"})]).items() if g.passed]  # noqa: E731
+    assert passed() == []
+    conn.execute(text("UPDATE vision_belief_check SET verdict = 'unsure' WHERE verdict IS NULL"))
+    assert passed() == [("face", "walkway")]
 
 
 def _check(conn, belief: str, verdict: str, true=None) -> None:
@@ -325,29 +408,37 @@ def test_the_ladder_watch_sees_a_visit_nobody_wrote_down(conn):
 
 
 @needs_pg
-def test_orion_reads_the_beliefs_and_not_what_would_spoil_a_sitting(conn):
+def test_orion_reads_the_beliefs_and_no_name_before_a_camera_passed(conn):
     from sqlalchemy import text
     from sqlalchemy.exc import ProgrammingError
 
     if not conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = 'orion_readonly'")).scalar():
         conn.execute(text("CREATE ROLE orion_readonly"))
-    tables = ("vision_visit_belief", "vision_belief_check", "vision_name_correction")
-    conn.execute(text(f"REVOKE ALL ON {', '.join(tables)} FROM orion_readonly"))
+    conn.execute(text("DROP VIEW IF EXISTS orion_scope.vision_visit_belief, orion_scope.vision_belief_check") if conn.execute(
+        text("SELECT to_regnamespace('orion_scope') IS NOT NULL")).scalar() else text("SELECT 1"))
     sql = (SERVICE.parents[1] / "scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql").read_text()
-    for stmt in sql[sql.index("GRANT"):sql.index("COMMIT;")].split(";"):
+    for stmt in sql[sql.index("CREATE SCHEMA"):sql.index("COMMIT;")].split(";"):
         if stmt.strip():
-            conn.execute(text(stmt))
-    closed = {t: {r[0] for r in conn.execute(text(
-        "SELECT attname FROM pg_attribute WHERE attrelid = CAST(:t AS regclass) AND attnum > 0 AND NOT attisdropped "
-        "AND NOT has_column_privilege('orion_readonly', attrelid, attnum, 'SELECT')"), {"t": t})} for t in tables}
-    assert closed == {
-        "vision_visit_belief": {"crop_ids"},
-        "vision_belief_check": {"source", "clue", "belief_id", "individual_id", "model_version", "was_told", "crop_ids", "picked_at", "true_label"},
-        "vision_name_correction": set(),
-    }
+            conn.execute(text(stmt.replace(":", "\\:")))
+    label(conn, 1), label(conn, 2)
+    story(conn, "s1", [crop(conn, look(1, 1))])
+    story(conn, "s2", [crop(conn, look(2, 1))], start=T0 + timedelta(minutes=1))
+    vb.run_beliefs(conn, T0 + timedelta(minutes=2), TZ)
+    conn.execute(text("UPDATE vision_visit_belief SET shadow = false WHERE belief_id = 's2#0'"))
+    conn.execute(text("INSERT INTO vision_belief_check (check_id, sitting_id, source, stream_id, clue, said_label, was_told, seen_at, picked_at, verdict, true_label) "
+                      "VALUES ('a', 's', 'belief', 'walkway', 'face', 'p1', false, now(), now(), NULL, NULL), "
+                      "('b', 's', 'belief', 'walkway', 'face', 'p1', false, now(), now(), 'unsure', NULL), "
+                      "('c', 's', 'belief', 'walkway', 'face', 'p1', false, now(), now(), 'wrong', 'typed')"))
     conn.execute(text("SET LOCAL ROLE orion_readonly"))
-    conn.execute(text("SELECT stream_id, answer_kind, person_label, shadow FROM vision_visit_belief"))
-    with pytest.raises(ProgrammingError):
-        with conn.begin_nested():
-            conn.execute(text("SELECT true_label FROM vision_belief_check"))
+    got = {r.belief_id: r for r in conn.execute(text("SELECT * FROM orion_scope.vision_visit_belief"))}
+    assert (got["s1#0"].answer_kind, got["s1#0"].person_label, got["s1#0"].name_is_proven) == ("known", None, False)
+    assert (got["s2#0"].person_label, got["s2#0"].name_is_proven) == ("p2", True) and got["s1#0"].best > 0.5
+    assert "p1" not in str(tuple(got["s1#0"])), "the nearest album is a name too"
+    checks = {r.check_id: r for r in conn.execute(text("SELECT * FROM orion_scope.vision_belief_check"))}
+    assert [checks[k].said_label for k in "abc"] == [None, None, "p1"] and "typed" not in str(list(checks.values()))
+    assert set(checks["a"]._fields) == {"check_id", "sitting_id", "stream_id", "said_label", "verdict", "seen_at", "answered_at"}
+    for closed in ("SELECT person_label FROM public.vision_visit_belief", "SELECT source FROM public.vision_belief_check"):
+        with pytest.raises(ProgrammingError):
+            with conn.begin_nested():
+                conn.execute(text(closed))
     conn.execute(text("RESET ROLE"))

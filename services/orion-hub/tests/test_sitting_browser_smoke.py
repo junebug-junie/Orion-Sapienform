@@ -60,6 +60,8 @@ class Api:
             self.last = m.group(1) if card["answered"] else None
             return send({"ok": True, **self.progress()})
         if path == "/api/sitting/s1/result":
+            if self.progress()["answered"] < len(self.cards):
+                return send({"detail": "sitting_not_finished"}, 409)
             row = {"camera": "Walkway", "clue": "Face", "right": 2, "wrong": 1, "unsure": 1}
             return send({"ok": True, **self.progress(), "cameras": [
                 {**row, "passed": False, "why": "3 of 60 checks over all cameras"}, {**row, "camera": "Laptop", "passed": True, "why": "passed"}],
@@ -190,3 +192,34 @@ def test_missing_tables_are_said_in_words(opened):
     expect(page.locator(".error")).to_contain_text("its database tables have not been added")
     expect(page.locator("[data-action=retry]")).to_be_visible()
     assert page.locator("[data-action=start]").count() == 0
+
+
+def test_answers_from_another_device_are_picked_up(opened):
+    from playwright.sync_api import expect
+
+    page, api, _ = opened
+    page.locator("[data-action=start]").click()
+    count = page.locator("#sittingCount")
+    expect(count).to_have_text("1 of 4")
+    back = lambda: page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # noqa: E731
+    # Two cards answered on the phone: coming back here goes on with the third, and nothing is asked twice.
+    for c in api.cards[:2]:
+        c["answered"] = True
+    api.last = api.cards[1]["check_id"]
+    back()
+    expect(count).to_have_text("3 of 4")
+    expect(page.locator(".card")).to_have_attribute("data-check-id", api.cards[2]["check_id"])
+    assert api.posts == []
+    # The first one is undone over there while this page answers the rest: it comes up again, not "all saved".
+    api.cards[0]["answered"] = False
+    for _ in range(2):
+        page.wait_for_timeout(SETTLE)
+        page.locator("[data-action=right]").click()
+    expect(page.locator("h1")).to_have_text("One card is open again.")
+    page.locator("[data-action=start]").click()
+    expect(page.locator(".card")).to_have_attribute("data-check-id", api.cards[0]["check_id"])
+    # Finished elsewhere: the result, and no new sitting.
+    api.cards[0]["answered"] = True
+    api.started = True
+    back()
+    expect(page.locator("h1")).to_have_text("Done. Thank you.")

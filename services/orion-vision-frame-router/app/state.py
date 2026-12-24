@@ -33,6 +33,9 @@ class CameraState(BaseModel):
     # one of them moved (moving_person.py, policy.note_people).
     person_places: list[SeenPlace] = Field(default_factory=list)
     burst_until: float = 0.0
+    burst_began: float = 0.0
+    # A burst that ran its full length is followed by a rest at the ordinary pace.
+    burst_rest_until: float = 0.0
     inflight: set[str] = Field(default_factory=set)
     last_skip_reason: str | None = None
 

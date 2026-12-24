@@ -34,7 +34,7 @@ ADMIN_DSN = os.environ.get("ORION_MEMORY_EPISODE_TEST_DATABASE_URL")
 SQL = REPO_ROOT / "services" / "orion-sql-db"
 MIGRATIONS = [SQL / f"manual_migration_{f}.sql" for f in (
     "walkway_camera_v1", "walkway_privacy_v2", "vision_confirm_asks_v1", "vision_ask_names_v1", "person_record_v1",
-    "person_merge_v1", "vision_visit_belief_v1")]
+    "person_merge_v1", "vision_office_session_v1", "vision_visit_belief_v1")]
 needs_pg = pytest.mark.skipif(not ADMIN_DSN, reason="ORION_MEMORY_EPISODE_TEST_DATABASE_URL not set")
 T0 = datetime(2026, 12, 20, 4, 12, tzinfo=timezone.utc)      # 9:12 PM on the 19th in Denver
 
@@ -76,7 +76,8 @@ def test_cameras_that_can_reach_twenty_do_and_the_next_sitting_fills_the_others(
     first = _cameras(sr.pick_beliefs(rows, random.Random(1)))
     assert sum(first.values()) == 70 and sorted(first.values())[1] >= 20        # three of the four can pass now
     short = min(first, key=first.get)
-    then = _cameras(sr.pick_beliefs(rows, random.Random(2), {("face", c): 20 for c in cams if c != short}))
+    checks = [{"clue": "face", "stream_id": c, "said_label": f"P{i % 8}", "verdict": "right"} for c in cams if c != short for i in range(20)]
+    then = _cameras(sr.pick_beliefs(rows, random.Random(2), checks))
     assert then[short] >= 20
 
 
@@ -86,6 +87,24 @@ def test_a_camera_that_cannot_reach_twenty_waits_and_enlarged_faces_come_last() 
     small = [r for i in range(9) for r in _rows("walkway", f"Q{i}", 9, "face_enlarged")]
     got = sr.pick_beliefs(rows + small, random.Random(1))
     assert len(got) == 70 and sum("enlarged" in g for g in got) == 20           # enough of them to be judged, and no more
+
+
+def test_the_picker_counts_like_the_gate_so_a_regular_cannot_use_up_the_sitting() -> None:
+    """One regular with many visits, and a few others with one each: the regular's visits past ten add nothing at that camera."""
+    from orion.vision.belief_gate import gate
+
+    checks: list[dict] = []
+    for sitting in range(4):
+        rows = _rows("carbon", "Ana", 40) + [r for i in range(8) for r in _rows("carbon", f"P{i}", 2)]
+        got = sr.pick_beliefs(rows, random.Random(sitting), checks)
+        checks += [{"clue": "face", "stream_id": "carbon", "said_label": g.split("/")[1], "verdict": "right"} for g in got]
+        assert sum(c["said_label"] == "Ana" for c in checks) == 10
+    assert gate(checks)[("face", "carbon")].checked == len(checks)      # nothing she checked was for nothing
+
+
+def test_ten_at_one_camera_still_leaves_room_at_another() -> None:
+    checks = [{"clue": "face", "stream_id": "carbon", "said_label": "Ana", "verdict": "right"}] * 10
+    assert len(sr.pick_beliefs(_rows("carbon", "Ana", 30) + _rows("walkway", "Ana ", 5), random.Random(1), checks)) == 5
 
 
 def test_a_short_supply_gives_what_there_is() -> None:
@@ -216,7 +235,41 @@ def test_only_named_unchecked_visits_with_a_picture_are_picked() -> None:
 
 
 @needs_pg
-def test_todays_rule_gives_only_visits_a_body_look_named() -> None:
+def test_a_visit_still_going_on_or_named_from_saved_copies_is_not_picked() -> None:
+    async def body(pool, client):
+        now = datetime.now(timezone.utc)
+        for sid, last in (("open", now), ("over", now - timedelta(hours=1))):
+            bid = await _belief(pool, "Ana", at=now - timedelta(hours=2), stream="carbon")
+            await pool.execute("UPDATE vision_visit_belief SET visit_id = $1 WHERE belief_id = $2", sid, bid)
+            await pool.execute("INSERT INTO vision_office_session (session_id, stream_id, status, started_at, last_seen_at) "
+                               "VALUES ($1, 'carbon', 'open', $2, $3)", sid, now - timedelta(hours=3), last)
+        await _belief(pool, "Ana", at=now - timedelta(minutes=5))
+        await _belief(pool, "Ana", clue="face_saved")
+        await _start(client)
+        assert await pool.fetch("SELECT b.visit_id FROM vision_belief_check JOIN vision_visit_belief b USING (belief_id)") == [("over",)]
+
+    _run(body)
+
+
+@needs_pg
+def test_a_body_card_is_never_from_a_day_without_a_named_one() -> None:
+    async def body(pool, client):
+        await _named_group(pool, "g-bo", "Bo")
+        for hour in (1, 5, 9):
+            await _sighting(pool, "g-bo", at=T0 + timedelta(hours=hour))
+        await _belief(pool, "Ana", at=T0 + timedelta(hours=4))
+        await _belief(pool, "Ana", at=T0 + timedelta(hours=6))
+        await _start(client)
+        rows = await pool.fetch("SELECT seen_at FROM vision_belief_check WHERE source = 'body_join'")
+        assert [r["seen_at"] for r in rows] == [T0 + timedelta(hours=5)]
+
+    _run(body)
+
+
+@needs_pg
+def test_todays_rule_gives_only_visits_a_body_look_named(monkeypatch) -> None:
+    monkeypatch.setattr(sr, "BODY_JOIN_DAYS", timedelta(days=36500))         # no named visit here to take the days from
+
     async def body(pool, client):
         await _named_group(pool, "g-ana", "Ana")
         await _named_group(pool, "g-dog", "Rex", kind="dog")
@@ -252,7 +305,7 @@ def test_the_page_cannot_tell_the_two_kinds_of_card_apart() -> None:
     async def body(pool, client):
         await _people(pool)
         for i in range(6):
-            await _belief(pool, "Ana", at=T0 + timedelta(minutes=i))
+            await _belief(pool, "Ana", at=T0 + timedelta(hours=1.5 * i))
         await _named_group(pool, "g-bo", "Bo")
         for i in range(1, 7):
             await _sighting(pool, "g-bo", at=T0 + timedelta(hours=i))
@@ -421,7 +474,7 @@ def test_the_result_counts_this_sitting_and_asks_the_real_gate_about_all_of_them
         for i in range(24):
             await _belief(pool, f"Q{i}", stream="walkway" if i < 21 else "cam0", at=T0 + timedelta(minutes=i))
         await _named_group(pool, "g-bo", "Bo")
-        await _sighting(pool, "g-bo", at=T0 + timedelta(hours=1))
+        await _sighting(pool, "g-bo", at=T0 + timedelta(minutes=10))
         s = await _start(client)
         kinds = {r["check_id"]: (r["source"], r["stream_id"]) for r in await pool.fetch(
             "SELECT check_id, source, stream_id FROM vision_belief_check WHERE sitting_id = $1", s["sitting_id"])}

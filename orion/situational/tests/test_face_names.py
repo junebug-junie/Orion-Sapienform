@@ -19,7 +19,7 @@ def test_names_say_where_when_and_how():
 def test_a_correction_says_what_was_told_and_what_is_true_and_counts_the_rest():
     row = {"said_label": "Rowan", "true_label": "Ash", "stream_id": "doorbell", "seen_at": NOW - timedelta(days=3)}
     line = fn.corrections_line([row, {**row, "true_label": None}] + [row] * 4, NOW, TZ)
-    assert "at 7:00 pm on December 21 at the door you were told it was Rowan. Juniper says it was Ash" in line
+    assert "at 7:00 pm on December 21 at the door your cameras took somebody for Rowan. Juniper says it was Ash" in line
     assert "Juniper says it was somebody else" in line and "and 3 more" in line
 
 
@@ -45,5 +45,6 @@ def test_a_failed_read_is_not_a_quiet_one():
 
 
 def test_a_silent_camera_and_a_name_never_told_stay_out_of_the_query():
-    assert "NOT shadow" in str(fn.NAMES_SQL) and "revoked_at IS NULL" in str(fn.NAMES_SQL)
+    assert "NOT b.shadow" in str(fn.NAMES_SQL) and "revoked_at IS NULL" in str(fn.NAMES_SQL)
+    assert "vision_name_correction" in str(fn.NAMES_SQL)      # behaviour: test_vision_belief.py, on real Postgres
     assert "was_told" in str(fn.CORRECTIONS_SQL) and "withdrawn_at IS NULL" in str(fn.CORRECTIONS_SQL)

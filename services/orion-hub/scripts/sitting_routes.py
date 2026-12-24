@@ -14,7 +14,7 @@ static/js/sitting.js, linked from "People Orion knows".
 **What is picked.** Up to 70 visits a clue named (``vision_visit_belief``): 60 count, the rest is for "can't tell". At most 10 per
 person. A camera is judged by its own 20 checks, so cameras that can reach 20 are filled to 20 first; an even split over four
 would leave every one of them short. Plus up to 30 plain random visits named by today's rule: a body look alone at or above 0.90 put the visit in a group that
-already had a name. How we know it was the body: the visit's first picture had no usable face, and the lane for "somebody who was
+already had a name, on the same days as the visits above: an older date would tell her which kind a card is. How we know it was the body: the visit's first picture had no usable face, and the lane for "somebody who was
 here a moment ago" cannot open a new visit. Visits from before she named the group, and pictures she already judged, are left out.
 
 **Blind.** The page never learns which of the two a card is. Card order is the random check_id.
@@ -29,7 +29,7 @@ import logging
 import random
 import uuid
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
@@ -37,7 +37,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from orion.vision.belief_gate import CAMERA_CHECKED, CHECKED, CHECKS_SQL, gate
+from orion.vision.belief_gate import CAMERA_CHECKED, CHECKED, CHECKS_SQL, gate, person_key
 
 from scripts import ask_routes
 
@@ -53,6 +53,8 @@ router = APIRouter(tags=["sitting"])
 BELIEFS, PER_PERSON, BODY_JOINS = CHECKED + 10, 10, 30
 FACES, PICTURES = 4, 6      # on one card: face pictures first, then the whole person
 BODY_JOIN = "body_join"
+BODY_JOIN_DAYS = timedelta(days=14)     # without a named visit to take the days from
+PICK_TIMEOUT_SEC = 20
 PEOPLE_KINDS = ["person", "man", "woman", "child", "kid"]
 LOCAL_TZ = ZoneInfo("America/Denver")
 CAMERAS = {"doorbell": "Front door", "walkway": "Walkway", "cam0": "Office", "carbon": "Laptop"}
@@ -61,14 +63,19 @@ CLUES = {"face": "Face", "face_enlarged": "Small face, enlarged", BODY_JOIN: "Bo
 _HAS_PICTURE = "coalesce(c.face_thumb_ref, c.thumb_ref) LIKE 'thumb:%'"
 
 _MODEL_SQL = "SELECT model_version FROM vision_visit_belief ORDER BY decided_at DESC LIMIT 1"
+# Only visits that are over: a picked visit is never decided again (app/vision_belief.py), so a room visit picked while somebody is
+# still there would leave out whoever comes in later. Names from saved copies ('face_saved') say nothing about a live camera.
 _BELIEFS_SQL = f"""
-SELECT b.belief_id AS id, b.stream_id, b.person_label, b.top_clue FROM vision_visit_belief b
+SELECT b.belief_id AS id, b.stream_id, b.person_label, b.top_clue, b.started_at FROM vision_visit_belief b
 WHERE b.answer_kind = 'known' AND b.revoked_at IS NULL AND b.model_version = ({_MODEL_SQL})
+  AND b.top_clue <> 'face_saved' AND b.ended_at < now() - interval '30 minutes'
+  AND NOT EXISTS (SELECT 1 FROM vision_office_session o WHERE o.session_id = b.visit_id
+                  AND coalesce(o.ended_at, o.last_seen_at) > now() - interval '30 minutes')
   AND NOT EXISTS (SELECT 1 FROM vision_belief_check k WHERE k.belief_id = b.belief_id)
   AND EXISTS (SELECT 1 FROM unnest(b.crop_ids) AS u(crop_id) JOIN vision_crop_observation c USING (crop_id) WHERE {_HAS_PICTURE})
 """
 
-# One row per visit of a named group, with its pictures. See "What is picked" above.
+# One row per visit of a named group, with its pictures, between $2 and $3. See "What is picked" above.
 _JOINED = f"""
 SELECT s.sighting_id AS id, s.individual_id, s.stream_id, btrim(i.label) AS person_label, s.started_at,
        array_agg(c.crop_id ORDER BY c.observed_at, c.crop_id) AS crop_ids
@@ -76,7 +83,7 @@ FROM vision_individual_sighting s
 JOIN vision_individual i ON i.individual_id = s.individual_id
 JOIN vision_crop_observation c ON c.individual_id = s.individual_id AND c.stream_id = s.stream_id
                               AND c.observed_at BETWEEN s.started_at AND s.ended_at
-WHERE i.kind = ANY($1::text[]) AND btrim(i.label) <> '' AND s.started_at > i.labeled_at
+WHERE i.kind = ANY($1::text[]) AND btrim(i.label) <> '' AND s.started_at > i.labeled_at AND s.started_at BETWEEN $2 AND $3
   AND NOT s.stationary AND NOT s.zone_no_embed
   AND NOT EXISTS (SELECT 1 FROM vision_belief_check k WHERE k.source = 'body_join' AND k.individual_id = s.individual_id
                   AND k.crop_ids && ARRAY(SELECT x.crop_id FROM vision_crop_observation x WHERE x.individual_id = s.individual_id
@@ -99,8 +106,8 @@ WHERE b.answer_kind = 'known'
 _INSERT_JOINED = f"""
 INSERT INTO vision_belief_check (check_id, sitting_id, source, individual_id, stream_id, clue, said_label, was_told, crop_ids,
                                  seen_at, picked_at)
-SELECT p.check_id, $4, 'body_join', j.individual_id, j.stream_id, 'body_join', j.person_label, true, j.crop_ids, j.started_at, now()
-FROM unnest($2::text[], $3::text[]) AS p(id, check_id) JOIN ({_JOINED}) j USING (id)
+SELECT p.check_id, $6, 'body_join', j.individual_id, j.stream_id, 'body_join', j.person_label, true, j.crop_ids, j.started_at, now()
+FROM unnest($4::text[], $5::text[]) AS p(id, check_id) JOIN ({_JOINED}) j USING (id)
 """
 
 _OPEN_SQL = """
@@ -153,24 +160,32 @@ class AnswerBody(BaseModel):
     who: Optional[Who] = None
 
 
-def pick_beliefs(rows: Iterable[Mapping[str, Any]], rng: random.Random, done: Mapping[tuple[str, str], int] = {}) -> list[str]:
-    """Ids, random within a person. ``done``: (clue, camera) -> checks that already count. First every camera that can reach
+def pick_beliefs(rows: Iterable[Mapping[str, Any]], rng: random.Random, checks: Iterable[Mapping[str, Any]] = ()) -> list[str]:
+    """Ids, random within a person. ``checks``: the answers the gate reads. The gate counts at most PER_PERSON right ones of one
+    person at a camera, and over all cameras, so a visit that could add to neither is not picked. First every camera that can reach
     CAMERA_CHECKED is filled to it, the nearest first, then the cameras in turn. Within a camera the people take turns: the gate
     wants many people, not many visits of one. Enlarged faces are judged apart, so they come after the plain ones."""
-    rows = list(rows)
+    rows, checks = list(rows), list(checks)
     rng.shuffle(rows)
+    done = {key: g.checked for key, g in gate(checks).items()}
+    here: Counter = Counter()          # (clue, camera), person -> right answers, and picks of this sitting
+    overall: Counter = Counter()       # clue, person -> the same over all cameras
+    for r in checks:
+        if r["verdict"] == "right":
+            here[(r["clue"], r["stream_id"]), person_key(r["said_label"])] += 1
+            overall[r["clue"], person_key(r["said_label"])] += 1
     queues: dict[tuple[str, str], list] = {}
     for r in rows:
-        queues.setdefault((r["top_clue"], r["stream_id"]), []).append((r["id"], r["person_label"].strip().casefold()))
+        queues.setdefault((r["top_clue"], r["stream_id"]), []).append((r["id"], person_key(r["person_label"])))
     need, supply = {}, {}
     for key, q in queues.items():
-        nth: Counter = Counter()
+        nth: Counter = Counter({who: here[key, who] for _, who in q})      # whoever was checked least goes first
         turn = []
         for item in q:
             nth[item[1]] += 1
             turn.append(nth[item[1]])
         queues[key] = [item for _, item in sorted(zip(turn, q), key=lambda x: -x[0])]      # popped from the end
-        supply[key] = sum(min(n, PER_PERSON) for n in nth.values())
+        supply[key] = sum(max(0, min(n, PER_PERSON) - here[key, who]) for who, n in nth.items())
         need[key] = max(0, CAMERA_CHECKED - done.get(key, 0))
     people: Counter = Counter()
     out: list[str] = []
@@ -178,16 +193,20 @@ def pick_beliefs(rows: Iterable[Mapping[str, Any]], rng: random.Random, done: Ma
     def take(key: tuple[str, str]) -> bool:
         while queues[key]:
             visit, who = queues[key].pop()
-            if people[who] < PER_PERSON:
+            counts_here = here[key, who] < PER_PERSON
+            if people[who] < PER_PERSON and counts_here and (need[key] > 0 or overall[key[0], who] < PER_PERSON):
                 people[who] += 1
+                here[key, who] += 1
+                overall[key[0], who] += 1
+                need[key] -= 1
                 out.append(visit)
                 return True
         return False
 
     for key in sorted((k for k in queues if 0 < need[k] <= supply[k]), key=lambda k: (k[0] != "face", need[k])):
         if len(out) + need[key] <= BELIEFS:
-            for _ in range(need[key]):
-                take(key)
+            while need[key] > 0 and take(key):
+                pass
     for plain in (True, False):
         live = [k for k in queues if (k[0] == "face") is plain]
         while live and len(out) < BELIEFS:
@@ -212,11 +231,18 @@ def _when(at: datetime) -> str:
     return f"{local:%A} {local.day} {local:%B}, {local.hour % 12 or 12}:{local:%M %p}"
 
 
-async def _pick(conn: Any) -> tuple[list[str], list[str]]:
+async def _pick(conn: Any) -> tuple[list[str], list[str], tuple[datetime, datetime]]:
+    """Beliefs, body joins, and the days the body joins were taken from."""
     rng = random.SystemRandom()
-    done = Counter((r["clue"], r["stream_id"]) for r in await conn.fetch(CHECKS_SQL.replace(":model", "$1"), await conn.fetchval(_MODEL_SQL)))
-    return (pick_beliefs(await conn.fetch(_BELIEFS_SQL), rng, done),
-            pick_joined(await conn.fetch(f"SELECT id FROM ({_JOINED}) j", PEOPLE_KINDS), rng))
+    checks = [dict(r) for r in await conn.fetch(CHECKS_SQL.replace(":model", "$1"), await conn.fetchval(_MODEL_SQL))]
+    rows = await conn.fetch(_BELIEFS_SQL)
+    beliefs = pick_beliefs(rows, rng, checks)
+    picked = set(beliefs)
+    days = [r["started_at"] for r in rows if r["id"] in picked]
+    now = datetime.now(timezone.utc)
+    span = (min(days), max(days)) if days else (now - BODY_JOIN_DAYS, now)
+    joined = await conn.fetch(f"SELECT id FROM ({_JOINED}) j", PEOPLE_KINDS, *span, timeout=PICK_TIMEOUT_SEC)
+    return beliefs, pick_joined(joined, rng), span
 
 
 async def _progress(conn: Any, sitting_id: str) -> dict[str, Any]:
@@ -241,7 +267,7 @@ async def sitting_state(request: Request) -> dict[str, Any]:
             current = await conn.fetchval(_OPEN_SQL)
             if current:
                 return {"ok": True, "open": await _progress(conn, current)}
-            beliefs, joined = await _pick(conn)
+            beliefs, joined, _ = await _pick(conn)
             last = await conn.fetchval("SELECT sitting_id FROM vision_belief_check ORDER BY picked_at DESC LIMIT 1")
     except Exception as exc:
         _fail(exc)
@@ -259,13 +285,13 @@ async def start_sitting(request: Request) -> dict[str, Any]:
                 await conn.execute("SELECT pg_advisory_xact_lock(hashtext('vision_belief_sitting'))")
                 sitting_id = await conn.fetchval(_OPEN_SQL)
                 if sitting_id is None:
-                    beliefs, joined = await _pick(conn)
+                    beliefs, joined, span = await _pick(conn)
                     if not beliefs and not joined:
                         raise HTTPException(status_code=409, detail="nothing_to_check")
                     sitting_id = uuid.uuid4().hex
                     ids = lambda picked: [uuid.uuid4().hex for _ in picked]  # noqa: E731
                     await conn.execute(_INSERT_BELIEFS, beliefs, ids(beliefs), sitting_id)
-                    await conn.execute(_INSERT_JOINED, PEOPLE_KINDS, joined, ids(joined), sitting_id)
+                    await conn.execute(_INSERT_JOINED, PEOPLE_KINDS, *span, joined, ids(joined), sitting_id)
                     logger.info("sitting_started sitting_id=%s beliefs=%d body_joins=%d", sitting_id, len(beliefs), len(joined))
             pictures: dict[str, list[str]] = {}
             for r in await conn.fetch(_PICTURES_SQL, sitting_id, FACES, PICTURES):

@@ -307,6 +307,10 @@ streams:
     moving_person:
       enabled: true
       seconds: 8
+      # The longest one run of fast looks, then a rest at the ordinary pace: somebody who
+      # paces for an hour, or a box that jitters, must not keep the camera fast.
+      max_seconds: 60
+      rest_seconds: 30
       min_seconds_between_tasks: 0.9
       leave_free_slots: 1
       min_score: 0.25

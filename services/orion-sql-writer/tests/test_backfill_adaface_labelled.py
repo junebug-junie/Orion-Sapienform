@@ -142,6 +142,40 @@ def test_apply_fills_only_the_empty_rows_and_undo_puts_back_what_was_there(world
 
 
 @needs_pg
+def test_a_run_that_dies_keeps_what_it_wrote_and_its_folder_is_private(world, monkeypatch) -> None:
+    monkeypatch.setattr(bf, "CHUNK", 1)
+    before = world.table()
+    calls = []
+
+    def embedder(job):
+        calls.append(1)
+        if len(calls) == 2:
+            raise RuntimeError("timeout")
+        return _face(job)
+
+    with pytest.raises(RuntimeError, match="timeout"):
+        bf.run(world.engine, "labelled", [], True, world.job, world.thumbs, embedder)
+    assert world.job.stat().st_mode & 0o777 == 0o700
+    done = {k for k, v in world.table().items() if v != before[k]}
+    assert len(done) == 1
+    assert bf.run(world.engine, "labelled", [], True, world.thumbs / "job2", world.thumbs, _face) == 0
+    assert {k for k, v in world.table().items() if v != before[k]} == {"yes", "yes-looked"}
+    with world.engine.begin() as c:
+        for job in (world.job, world.thumbs / "job2"):
+            c.exec_driver_sql((job / "undo.sql").read_text())
+    assert world.table() == before
+
+
+def test_the_vectors_do_not_stay_in_the_folder(tmp_path, monkeypatch) -> None:
+    def docker(*a, **k):
+        (tmp_path / "vectors.json").write_text('[{"vector": [1.0]}]')
+
+    monkeypatch.setattr(bf.subprocess, "run", docker)
+    assert bf.embed_in_host_image(tmp_path) == [{"vector": [1.0]}]
+    assert not (tmp_path / "vectors.json").exists()
+
+
+@needs_pg
 def test_a_wrong_picture_folder_stops_before_anything_is_written(world, tmp_path) -> None:
     empty = tmp_path / "empty"
     empty.mkdir()

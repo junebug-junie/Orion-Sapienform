@@ -31,3 +31,8 @@ def test_unsure_counts_for_nothing_and_clues_are_apart():
     assert out[("face", "doorbell")].checked == 60
     assert not out[("face_enlarged", "doorbell")].passed
     assert gate([]) == {}
+
+
+def test_one_name_in_two_spellings_is_one_person():
+    rows = [{**r, "said_label": r["said_label"].upper() + " " if i % 2 else r["said_label"]} for i, r in enumerate(checks(60, people=7))]
+    assert gate(rows)[("face", "doorbell")].people == 7

@@ -15,7 +15,9 @@ What it does: lists the rows, saves what is there now, reads the pictures with t
 The vector's id is MODEL_ID: a saved 160 px copy, so adaface_face_px is in pixels of that copy.
 
 Run it on athena from the primary checkout's .venv, as orion_sql_writer (export the login as DSN, never type it as an argument).
-Each run has its own folder /tmp/adaface-savedcopy-<scope>-<time>/: snapshot.csv, progress.log, before_after.csv, report.md,
+It reads and writes CHUNK pictures at a time: a run that dies keeps the chunks it wrote, and the next run takes up the rest.
+Each run has its own folder /tmp/adaface-savedcopy-<scope>-<time>/, readable by its owner only. The vectors themselves are deleted
+from it at the end: the delete button for a person's pictures does not reach this folder. It holds snapshot.csv, progress.log, before_after.csv, report.md,
 undo.sql. A dry run reads every picture too, so its counts are what --apply would write. About half a second a picture.
 
 Downstream: orion-sql-writer's visit beliefs (app/vision_belief.py) read these vectors. Labelled ones join the albums. Unlabelled
@@ -40,6 +42,7 @@ THUMBS = Path(os.environ.get("VISION_CROP_THUMB_DIR", "/mnt/telemetry/orion-visi
 IMAGE = "orion-vision-host-vision-host"
 WEIGHTS = "/app/models/adaface"
 MODEL_ID = "adaface_ir101_webface12m:5pt-flipsum-savedcopy-v1:2ea535a43877"
+CHUNK = 2_000               # about 20 minutes of pictures
 MAX_ROWS = 100_000          # backfills.md: past this, stop and ask Juniper
 SCOPES = ("labelled", "unlabelled")
 NEEDS_YES = "The unlabelled pictures need their own yes from Juniper. Her yes to the labelled ones does not cover them."
@@ -111,7 +114,10 @@ def embed_in_host_image(job: Path) -> list[dict]:
                     "--user", f"{os.getuid()}:{os.getgid()}", "-e", "PYTHONDONTWRITEBYTECODE=1",
                     "-v", f"{REPO}:/repo:ro", "-v", f"{THUMBS}:/thumbs:ro", "-v", f"{job}:/job", "--entrypoint", "python3", IMAGE,
                     f"/repo/{HERE.relative_to(REPO)}", "--embed", "/job"], check=True)
-    return json.loads((job / "vectors.json").read_text())
+    try:
+        return json.loads((job / "vectors.json").read_text())
+    finally:
+        (job / "vectors.json").unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- the job
@@ -136,7 +142,7 @@ def undo_sql(rows: list[dict]) -> str:
 
 
 def apply(engine, job: Path, rows: list[dict], answers: list[dict]) -> int:
-    """Fill the empty columns, all in one transaction. Returns how many rows changed."""
+    """Fill the empty columns of one chunk, in one transaction. Returns how many rows changed."""
     from sqlalchemy import text
 
     todo = [(r, a) for r, a in zip(rows, answers) if "vector" in a]
@@ -166,18 +172,24 @@ def run(engine, scope: str, streams: list[str], do_apply: bool, job: Path, thumb
     if listed and not rows:
         print(f"none of the {len(listed)} pictures are under {thumbs}: wrong folder (VISION_CROP_THUMB_DIR)")
         return 2
-    job.mkdir(parents=True)
+    job.mkdir(parents=True, mode=0o700)
     print(f"tail -f {job}/progress.log", flush=True)
     write_csv(job / "snapshot.csv", ["crop_id", "stream_id", "observed_at", "face_thumb_ref", "adaface_model_id"],
               [[r["crop_id"], r["stream_id"], r["observed_at"], r["face_thumb_ref"], r["adaface_model_id"]] for r in rows])
-    (job / "pictures.json").write_text(json.dumps([picture(r["face_thumb_ref"]) for r in rows]))
-    answers = embedder(job) if rows else []
-    if len(answers) != len(rows):
-        raise RuntimeError(f"{len(answers)} answers for {len(rows)} pictures")
-    found, errors = [(r, a) for r, a in zip(rows, answers) if "vector" in a], sum("error" in a for a in answers)
-    if found:
-        (job / "undo.sql").write_text(undo_sql([r for r, _ in found]))
-    changed = apply(engine, job, rows, answers) if do_apply else 0
+    answers, changed = [], 0
+    for at in range(0, len(rows), CHUNK):
+        part = rows[at:at + CHUNK]
+        print(f"pictures {at + 1} to {at + len(part)} of {len(rows)}", flush=True)
+        (job / "pictures.json").write_text(json.dumps([picture(r["face_thumb_ref"]) for r in part]))
+        got = embedder(job)
+        if len(got) != len(part):
+            raise RuntimeError(f"{len(got)} answers for {len(part)} pictures")
+        if any("vector" in a for a in got):
+            with (job / "undo.sql").open("a") as f:
+                f.write(undo_sql([r for r, a in zip(part, got) if "vector" in a]))
+        changed += apply(engine, job, part, got) if do_apply else 0
+        answers += [{k: v for k, v in a.items() if k != "vector"} | ({"found": True} if "vector" in a else {}) for a in got]
+    found, errors = [(r, a) for r, a in zip(rows, answers) if "found" in a], sum("error" in a for a in answers)
     write_csv(job / "before_after.csv", ["crop_id", "stream_id", "before_model_id", "after_model_id", "norm", "face_px", "face_prob"],
               [[r["crop_id"], r["stream_id"], r["adaface_model_id"], MODEL_ID, a["norm"], a["px"], a["prob"]] for r, a in found])
 

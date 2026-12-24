@@ -2,7 +2,8 @@
 
 * Names come from ``vision_visit_belief`` rows with ``shadow = false``: the camera and the clue have passed Juniper's checks
   (``orion/vision/belief_gate.py``). Until then this says no name.
-* Corrections come from ``vision_name_correction`` (issue #5788), only for a name Orion had been told. Nothing rewrites what they
+* Corrections come from ``vision_name_correction`` (issue #5788), only for a name that could reach Orion (a visit named by the
+  body alone may have passed without a turn, so the line says what the cameras took it for, not what Orion was told). Nothing rewrites what they
   remember: they read the correction and decide.
 
 Read only. A failed read is no line and a word in the diagnostics, never an error in the turn.
@@ -25,9 +26,13 @@ PLACES = {"cam0": "in the office", "carbon": "at the laptop", "walkway": "on the
 HOW = {"face": "from the face", "face_enlarged": "from a small face"}
 
 NAMES_SQL = text(
-    "SELECT DISTINCT ON (person_label, stream_id) person_label, stream_id, top_clue, ended_at FROM vision_visit_belief "
-    "WHERE NOT shadow AND answer_kind = 'known' AND revoked_at IS NULL AND ended_at > CAST(:since AS timestamptz) "
-    "AND ended_at <= CAST(:now AS timestamptz) ORDER BY person_label, stream_id, ended_at DESC")
+    "SELECT DISTINCT ON (b.person_label, b.stream_id) b.person_label, b.stream_id, b.top_clue, b.ended_at FROM vision_visit_belief b "
+    "WHERE NOT b.shadow AND b.answer_kind = 'known' AND b.revoked_at IS NULL AND b.ended_at > CAST(:since AS timestamptz) "
+    "AND b.ended_at <= CAST(:now AS timestamptz) "
+    # Juniper said this one is wrong. seen_at is the belief's started_at, and a checked belief never changes.
+    "AND NOT EXISTS (SELECT 1 FROM vision_name_correction n WHERE n.withdrawn_at IS NULL AND n.stream_id = b.stream_id "
+    "AND n.said_label = b.person_label AND n.seen_at = b.started_at) "
+    "ORDER BY b.person_label, b.stream_id, b.ended_at DESC")
 CORRECTIONS_SQL = text(
     "SELECT said_label, true_label, stream_id, seen_at FROM vision_name_correction "
     "WHERE was_told AND withdrawn_at IS NULL AND corrected_at > CAST(:since AS timestamptz) ORDER BY corrected_at DESC, seen_at DESC")
@@ -60,7 +65,7 @@ def names_line(rows: Sequence[Mapping[str, Any]], now: datetime, tz: Any) -> Opt
 def corrections_line(rows: Sequence[Mapping[str, Any]], now: datetime, tz: Any) -> Optional[str]:
     if not rows:
         return None
-    said = [f"at {_clock(r['seen_at'], now, tz)} {_place(r['stream_id'])} you were told it was {r['said_label']}. Juniper says it was "
+    said = [f"at {_clock(r['seen_at'], now, tz)} {_place(r['stream_id'])} your cameras took somebody for {r['said_label']}. Juniper says it was "
             + (r["true_label"] if r["true_label"] else "somebody else") for r in rows[:MAX_CORRECTIONS]]
     more = len(rows) - len(said)
     return ("Names your cameras got wrong: " + "; ".join(said) + (f"; and {more} more" if more > 0 else "")

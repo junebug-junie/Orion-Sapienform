@@ -37,6 +37,9 @@ logger = logging.getLogger("sql-writer.vision_belief")
 MODEL_VERSION = "face-belief-v1"
 KNOWN, FAMILIAR, NEW, UNCLEAR = "known", "familiar", "new", "unclear"
 FACE, FACE_ENLARGED = "face", "face_enlarged"
+# Named from saved copies of old pictures (the backfill), not from what a camera sees live. A clue of its own that no sitting picks,
+# so a live camera can never pass on them.
+FACE_SAVED = "face_saved"
 # On labelled visits, other days only (2026-12-24, evals/face_model_trial): at 0.50 with a lead of 0.05 it names 27 of 102 right,
 # 1 wrong, and 1 of 124 when the person's own album is hidden. At 0.45: 45 right, 2 wrong, 4 of 124.
 KNOWN_AT, KNOWN_LEAD = 0.50, 0.05
@@ -147,7 +150,8 @@ def decide(faces: Sequence[Face], album: Album, unnamed: Sequence[Tuple[Any, np.
     ranked = score_people(faces, album)
     if not ranked:
         return Belief(UNCLEAR, scores={"why": "no album to compare with"})
-    clue = FACE_ENLARGED if all(ENLARGED in f.recipe for f in faces) else FACE
+    clue = (FACE_SAVED if any(SAVED in f.recipe for f in faces) else
+            FACE_ENLARGED if all(ENLARGED in f.recipe for f in faces) else FACE)
     (person, best), second = ranked[0], ranked[1][1] if len(ranked) > 1 else 0.0
     scores = {"best": round(best, 3), "lead": round(best - second, 3), "faces": len(faces), "nearest": person,
               "face_px": round(float(np.median([f.px for f in faces])), 1)}
@@ -172,6 +176,26 @@ def _face(row: Sequence[Any]) -> Face:
     return Face(row[0], row[1], unit(np.asarray(row[2], dtype=np.float32)), float(row[3] or 0), float(row[4] or 0), row[5] or "")
 
 
+def kept_names(conn) -> Dict[str, str]:
+    """casefolded name -> the name of the person Juniper merged it into ("same person as"). Two names of one person would tie, and
+    every visit of theirs would be unclear. A name somebody else still carries is left alone."""
+    from sqlalchemy import text
+
+    if conn.execute(text("SELECT to_regclass('person') IS NULL")).scalar():
+        return {}
+    people = {r[0]: (r[1].strip(), r[2]) for r in conn.execute(text("SELECT person_id, display_name, merged_into FROM person"))}
+    own = {name.casefold() for name, into in people.values() if into is None}
+    out: Dict[str, str] = {}
+    for name, into in people.values():
+        seen = set()
+        while into in people and into not in seen:
+            seen.add(into)
+            target, into = people[into]
+            if into is None and name.casefold() not in own:
+                out[name.casefold()] = target
+    return out
+
+
 def load_album(conn, not_people: FrozenSet[str]) -> Album:
     """Juniper's labelled pictures that have a face vector. A picture under two names, or refused for its name, teaches nobody."""
     from sqlalchemy import text
@@ -180,13 +204,14 @@ def load_album(conn, not_people: FrozenSet[str]) -> Album:
 
     rows = conn.execute(text(f"SELECT e.person_label, e.polarity, {_FACE_COLUMNS} FROM vision_person_exemplar e "
                              f"JOIN vision_crop_observation c USING (crop_id) WHERE e.revoked_at IS NULL AND {_HAS_FACE}")).fetchall()
-    names = canonical_names(r[0] for r in rows)
+    names, kept = canonical_names(r[0] for r in rows), kept_names(conn)
     said: Dict[str, Dict[int, set]] = defaultdict(lambda: {1: set(), -1: set()})
     face: Dict[str, Face] = {}
     for label, polarity, *rest in rows:
-        key = label.strip().casefold()
+        label = kept.get(label.strip().casefold(), label.strip())
+        key = label.casefold()
         if key not in not_people:
-            said[rest[0]][int(polarity)].add(names.get(key, label.strip()))
+            said[rest[0]][int(polarity)].add(names.get(key, label))
             face[rest[0]] = _face(rest)
     album = Album()
     for crop_id, by in said.items():
@@ -202,14 +227,14 @@ def load_album(conn, not_people: FrozenSet[str]) -> Album:
 
 
 def album_version(conn) -> str:
-    """Changes when somebody gets an album, when one doubles, or when a refused picture is added for somebody: not with every
+    """Changes when somebody gets an album, when one doubles, or when a refused picture is added for somebody, or two names become one: not with every
     new picture, or every past visit would be decided again all day."""
     from sqlalchemy import text
 
     rows = conn.execute(text(f"SELECT lower(btrim(e.person_label)), e.polarity, count(DISTINCT e.crop_id) FROM vision_person_exemplar e "
                              f"JOIN vision_crop_observation c USING (crop_id) WHERE e.revoked_at IS NULL AND {_HAS_FACE} GROUP BY 1, 2")).fetchall()
     size = sorted((name, int(pol), int(n).bit_length()) for name, pol, n in rows if pol == -1 or n >= MIN_ALBUM_FACES)
-    return hashlib.md5(json.dumps(size).encode()).hexdigest()[:12]
+    return hashlib.md5(json.dumps([size, sorted(kept_names(conn).items())]).encode()).hexdigest()[:12]
 
 
 @dataclass(frozen=True)
@@ -223,10 +248,10 @@ class Visit:
 
 
 # A visit is decided again while it is young: a room visit grows, and a late picture can still join a pass. Later only when the
-# albums changed, and never once it was told or picked for a sitting.
-_SETTLED = """EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.visit_id = {visit} AND b.model_version = :model
-                  AND b.decided_at > {end} + interval '30 minutes'
-                  AND (NOT b.shadow OR b.clues->>'album' = :album
+# albums changed, and never once it was told or picked for a sitting. The Hub picks only visits that are over (sitting_routes.py).
+_SETTLED = """EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.visit_id = {visit}
+                  AND ((b.model_version = :model AND b.decided_at > {end} + interval '30 minutes'
+                        AND (NOT b.shadow OR b.clues->>'album' = :album))
                        OR EXISTS (SELECT 1 FROM vision_belief_check k WHERE k.belief_id = b.belief_id)))"""
 _STORIES_SQL = f"""
 SELECT s.story_id, s.stream_id, s.started_at, s.ended_at, s.crop_ids FROM vision_motion_story s
@@ -258,16 +283,21 @@ def visit_people(conn, v: Visit) -> List[List[Face]]:
     if v.kind == "story":
         rows = conn.execute(text(f"SELECT {_FACE_COLUMNS} FROM vision_crop_observation c WHERE c.crop_id = ANY(:ids) AND {_HAS_FACE} "
                                  "ORDER BY c.observed_at"), {"ids": list(v.crop_ids)}).fetchall()
-        # a plain look and an enlarged one are different recipes with bars of their own: never averaged together
+        # a plain look, an enlarged one and a saved copy are different recipes with bars of their own: never averaged together
         faces = [f for f in map(_face, rows) if usable(f)]
-        return [[f for f in faces if ENLARGED not in f.recipe] or faces]
+        live = [f for f in faces if SAVED not in f.recipe]
+        return [[f for f in live if ENLARGED not in f.recipe] or live or faces]
     rows = conn.execute(text(f"SELECT {_FACE_COLUMNS} FROM vision_crop_observation c WHERE c.stream_id = :s AND c.label = 'person' "
                              f"AND c.observed_at BETWEEN :lo AND :hi AND {_HAS_FACE} ORDER BY c.observed_at, c.crop_id"),
                         {"s": v.stream, "lo": v.start, "hi": v.end}).fetchall()
-    faces = [f for f in map(_face, rows) if usable(f) and ENLARGED not in f.recipe]
-    if len(faces) > MAX_ROOM_FACES:
-        faces = [faces[int(i)] for i in np.linspace(0, len(faces) - 1, MAX_ROOM_FACES)]
-    return [g for g in split_people(faces) if len(g) >= MIN_ROOM_FACES] or [[]]
+    plain = [f for f in map(_face, rows) if usable(f) and ENLARGED not in f.recipe]
+    for faces in ([f for f in plain if SAVED not in f.recipe], [f for f in plain if SAVED in f.recipe]):
+        if len(faces) > MAX_ROOM_FACES:
+            faces = [faces[int(i)] for i in np.linspace(0, len(faces) - 1, MAX_ROOM_FACES)]
+        people = [g for g in split_people(faces) if len(g) >= MIN_ROOM_FACES]
+        if people:
+            return people
+    return [[]]
 
 
 def unnamed_faces(conn, now: datetime, tz) -> List[Tuple[str, Any, np.ndarray]]:

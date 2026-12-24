@@ -369,7 +369,14 @@ class FrameDispatchPolicy:
         if not moving:
             return False
         began = now >= cam.burst_until
-        cam.burst_until = now + float(cfg.get("seconds", 8))
+        if began:
+            if now < cam.burst_rest_until:
+                return False
+            cam.burst_began = now
+        end = cam.burst_began + float(cfg.get("max_seconds", 60))
+        cam.burst_until = min(now + float(cfg.get("seconds", 8)), end)
+        if cam.burst_until == end:
+            cam.burst_rest_until = end + float(cfg.get("rest_seconds", 30))
         return began
 
     def decide_identity(

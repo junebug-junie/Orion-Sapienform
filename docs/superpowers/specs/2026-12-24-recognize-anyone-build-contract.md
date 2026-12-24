@@ -32,16 +32,24 @@ Tables: `services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql`.
   `5pt-flipsum-fullframe-headx3-v1` (new: the head enlarged 3 times, only where the plain look found no face),
   `5pt-flipsum-savedcopy-v1` (the backfill of labelled saved face pictures). `adaface_face_px` is always in real frame pixels, never enlarged ones
   (for the backfill: pixels of the saved copy).
-- **Belief id** = `<visit_id>#<n>`, n from 0, largest face group first. Clue names: `face`, `outfit`.
+- **Belief id** = `<visit_id>#<n>`, n from 0, largest face group first. Clue names: `face`,
+  `face_enlarged`, and `face_saved` (a name from saved copies of old pictures; no sitting picks it, so a live camera cannot pass on it).
 - **A sitting** is started from the Hub: the Hub picks from `vision_visit_belief` rows with `answer_kind = 'known'`, not revoked, not checked before,
   up to 70 at random (60 must count, the rest is for "can't tell"), at most 10 per person; plus up to 30 sightings named by today's body join
   (`source = 'body_join'`, `was_told = true`). Order is shuffled, and the page does not say which source a card is from.
   Cameras that can reach 20 are filled to 20 first. An even split over four cameras would leave each at about 15, and none could pass.
-- **An answer teaches the albums.** "right" makes the visit's pictures that person's (`visit_right`). "wrong" makes them not that person's
+  The picker counts as the gate does: a visit that could add nothing (a person with 10 right answers there) is not picked. Only
+  visits that are over for 30 minutes are picked, because a picked visit is never decided again. The body-only sightings come from
+  the same days as the picked visits: an older date would tell her which kind a card is.
+- **An answer teaches the albums.** "right" makes the visit's pictures that person's (`visit_right`); that does not make a laptop picture live
+  past its 30 days. "wrong" makes them not that person's
   (`visit_wrong`), and the person's she picked from the list. Undo takes them back at the next person-model pass. A name she typed teaches only the "not".
 - **Past visits are decided again** when the albums grow (up to 14 days back), only while the belief is silent and not picked for a sitting. So the
   order of the deploy and the backfills does not matter for them. A belief decided over an hour after its visit was never told.
 - **An answer** sets `verdict`, `true_label`, `answered_at`. `wrong` also writes one `vision_name_correction` row. Changing the answer back sets `withdrawn_at`.
 - **The gate** (`orion/vision/belief_gate.py`) reads answered checks. A clue may speak on a camera when, over that clue and the current
-  `model_version`: 60 checked, 8 people or more, at most 1 wrong, and that camera has 20 or more with at most 1 wrong. "unsure" does not count.
-- **Orion reads a correction** when `was_told` is true: "At 9:12 on the walkway I took this for X. Juniper says it was Y."
+  `model_version`, in finished sittings only: 60 checked, 8 people or more, at most 1 wrong, and that camera has 20 or more with at most 1 wrong. "unsure" does not count.
+- **Orion reads a correction** when `was_told` is true: "At 9:12 on the walkway your cameras took
+  somebody for X. Juniper says it was Y." A name she called wrong is not told again.
+- **What Orion can read** (`scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql`): two views that leave a name empty until its camera has
+  passed, and the corrections.

@@ -5,6 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from app.bus_listener import _hydrated_definition_kwargs
+from orion.schemas.harness_finalize import HarnessRunV1
 
 
 def test_a_motor_stamp_is_copied_onto_the_run() -> None:
@@ -75,3 +76,11 @@ def test_a_degraded_definition_read_is_copied_onto_the_run_and_a_healthy_one_add
     assert _hydrated_definition_kwargs(SimpleNamespace(
         self_definition_status=None, self_definition_read_error=None,
     )) == {}
+
+
+def test_the_cap_a_letter_ran_under_is_copied_onto_the_run_and_other_turns_have_none() -> None:
+    cap = {"cap": 32768, "window": 262144, "window_known": True, "lane": "agent-deep"}
+    stamped = _hydrated_definition_kwargs(SimpleNamespace(reply_cap=cap))
+    assert HarnessRunV1(correlation_id="c", final_text="x", finalize_ran=False, step_count=1, compliance_verdict="completed",
+                        grounding_status="grounded", **stamped).model_dump(mode="json")["reply_cap"] == cap
+    assert "reply_cap" not in _hydrated_definition_kwargs(SimpleNamespace(reply_cap=None))

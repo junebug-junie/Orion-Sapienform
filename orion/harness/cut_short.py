@@ -115,6 +115,11 @@ def is_cut_short_code(code: str | None) -> bool:
     return str(code or "").strip() in CUT_SHORT_CODES
 
 
+def is_cut_short_reply(text: str | None, grounding_status: str | None = None) -> bool:
+    """A finished turn whose reply is the cut-short draft (its code, or the marker in any case or dash): no answer."""
+    return is_cut_short_code(grounding_status) or _MARKER_RE.match(str(text or "")) is not None
+
+
 def _raw(step: dict[str, Any]) -> dict[str, Any]:
     raw = step.get("raw") if isinstance(step.get("raw"), dict) else step
     return raw if isinstance(raw, dict) else {}

@@ -511,6 +511,9 @@ def _hydrated_definition_kwargs(motor: Any) -> dict[str, Any]:
     kept = stored_continuation(getattr(motor, "session_continuation", None))
     if kept is not None:
         out["session_continuation"] = kept
+    cap = getattr(motor, "reply_cap", None)
+    if isinstance(cap, dict) and cap:
+        out["reply_cap"] = dict(cap)
     return out
 
 

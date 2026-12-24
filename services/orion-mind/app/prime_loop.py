@@ -1656,7 +1656,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
         missed = dl.missed_for(self.day_letter, op.letter_date)
         order = OrionDayLetterOrderV1(
             letter_date=op.letter_date, run_id=op.run_id, correlation_id=op.correlation_id, prime_act_id=op.act_id,
-            missed_letters=missed, deadline_at=op.deadline_at, timeout_sec=self._letter_cfg("TURN_TIMEOUT_SEC", 1800.0))
+            missed_letters=missed, deadline_at=op.deadline_at, timeout_sec=self._letter_cfg("TURN_TIMEOUT_SEC", 3600.0))
         data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}{ORION_DAY_ORDER_PATH}",
                                      order.model_dump(mode="json"))
         result: Optional[OrionDayLetterOrderResultV1] = None

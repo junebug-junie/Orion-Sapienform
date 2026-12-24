@@ -228,4 +228,17 @@ def test_when_links_may_be_written_in_a_new_way_the_owner_is_not_trusted(tmp_pat
     c.view.update(answer)
     assert _tell(tmp_path, monkeypatch, c, "5769")[0] == 1 and "new way" in capsys.readouterr().err
     assert c.posts == []
-    assert _tell(tmp_path, monkeypatch, c, "letter")[0] == 0 and len(c.posts) == 1  # words use no PR links
+    # Words match PR titles through the links, and the handoff rule reads last_work_at, so they ask too.
+    assert _tell(tmp_path, monkeypatch, c, "letter")[0] == 1 and "new way" in capsys.readouterr().err
+    assert c.posts == []
+
+
+def test_words_on_an_old_map_do_not_send_to_a_successor_while_the_first_session_still_works(tmp_path, monkeypatch):
+    """An old map has no last_work_at, so nothing in it shows that the first session went on after its handoff."""
+    new = [_s("a", ws="letter", worked=T + 9 * H), _s("b", ws="letter", frm="a", handed=T, worked=T + H)]
+    assert _ids(find(new, "letter")) == (["a", "b"], [])
+    old = [{k: v for k, v in s.items() if k != "last_work_at"} for s in new]
+    c = FakeClient(old)
+    c.view["map_links_ok"] = False
+    assert _tell(tmp_path, monkeypatch, c, "letter")[0] == 1 and c.posts == []
+    assert _tell(tmp_path, monkeypatch, c, "cc-b")[0] == 0 and c.posts[0][0] == "/sessions/b/message"  # an address still works

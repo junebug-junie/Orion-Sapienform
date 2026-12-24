@@ -82,11 +82,11 @@ def fetch_admission_snapshot(*, window_s: float, engine: Any = None) -> Dict[str
     AI Town NPC dialogue over the OpenAI passthrough), not Orion. Raises on any failure so the
     caller degrades to "unknown". Calls made inside a hold are left out: since #4217 they read
     'background' like their run, but they wait only for the run's own previous call (Orion's review
-    of #4265, round 2).
+    of #4265, round 2). So are the waits of the understanding shadow (``not_a_shadow_run_sql``).
     """
     from sqlalchemy import text
 
-    from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql
+    from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql, not_a_shadow_run_sql
 
     sql = text(
         """
@@ -100,6 +100,7 @@ def fetch_admission_snapshot(*, window_s: float, engine: Any = None) -> Dict[str
           AND holder NOT LIKE 'http:%'
           AND generated_at >= now() - (:window_s * interval '1 second')
           AND """ + not_a_hold_child_sql() + """
+          AND """ + not_a_shadow_run_sql() + """
         """
     )
     with (engine or _engine()).connect() as conn:

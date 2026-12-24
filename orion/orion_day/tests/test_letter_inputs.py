@@ -59,3 +59,10 @@ def test_a_reply_written_without_looking_says_so_in_the_letter():
     assert "That run looked nothing up" in said[0] and "Tool calls in that run: 13." in said[13]
     assert "Not known whether that run looked anything up." in said[None] and "looked nothing up" not in said[None]
     assert letter_input_lines([ROW]) == said[None]
+
+
+def test_the_letter_names_every_kind_of_take_on_in_plain_words():
+    for source, words in (("own_choice", "I took on something I had been holding in mind"),
+                          ("turn_promise", "I took on something I had said I would do"),
+                          ("attention_win", "I took on something that won my attention")):
+        assert words in letter_input_lines([{**ROW, "source": source}])

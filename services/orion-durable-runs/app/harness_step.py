@@ -36,6 +36,7 @@ HARD CONSTRAINTS of the Hub path today (read before building a workflow on this 
 from __future__ import annotations
 
 import uuid
+from datetime import datetime
 from typing import Any, Awaitable, Callable, Literal
 
 from app.graph import HARNESS_META_DETAIL_KEYS, _gpu_lease, timed_turn
@@ -143,6 +144,7 @@ async def run_harness_step(
     chat_caller_outside_docker: bool | None = None,
     chat_user_message: str | None = None,
     chat_retry_remains: bool | None = None,
+    chat_sent_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Run one harness turn under the run's hold; the step's result record.
 
@@ -174,6 +176,7 @@ async def run_harness_step(
         chat_caller_outside_docker=chat_caller_outside_docker,
         chat_user_message=chat_user_message,
         chat_retry_remains=chat_retry_remains,
+        chat_sent_at=chat_sent_at,
     )
     result, meta = await timed_turn(run_turn, request)
     if result.run_id != request.run_id or result.correlation_id != request.correlation_id:

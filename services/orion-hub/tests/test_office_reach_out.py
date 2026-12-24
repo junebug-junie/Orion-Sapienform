@@ -91,6 +91,12 @@ def test_the_camera_notes_quote_what_was_seen_with_local_times():
     assert "from 18:24 to 18:31, America/Denver time" in prompt
     assert "- 18:26 reaching into a cabinet" in prompt
     assert "did NOT recognize her" in prompt and "ONE question" in prompt
+    # A face that fits her labelled pictures (2026-12-23) is a look at her: not a guess, and never "not you".
+    from scripts.office_reach_out import who_line
+
+    face = who_line(_session(basis="face"))
+    assert face.startswith("Who: you (your face fits") and "guess" not in face and "not you" not in face
+    assert "did NOT recognize" not in build_prompt(_session(basis="face"), TZ, now=T0)
     # A matched visit does not carry the "did not recognize" instruction.
     assert "did NOT recognize" not in build_prompt(_session(basis="matched"), TZ, now=T0)
 

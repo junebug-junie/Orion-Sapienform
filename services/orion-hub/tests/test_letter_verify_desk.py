@@ -316,6 +316,34 @@ def test_a_run_that_already_exists_is_stored_as_taken_and_told(world):
     assert world.last()[0] == "verify_taken" and world.rows[-1]["occurred_at"] == NOW and len(world.out.offers) == 1
 
 
+def test_a_run_whose_check_is_no_longer_open_is_still_followed_and_told(world):
+    """Prime sends the order again because the answer was lost. The run says its own route, so nothing here refuses it."""
+    world.status()
+    world.add("not_deployed", 1, NOW)  # attempt 1 has ended, so Hub's own row for it is gone
+    world.run = {"status": "running", "created_at": NOW.isoformat(),
+                 "carry": {"route": "letter_verify_chat", "route_target": SESSION}}
+    result = go(world.intentions().order(order()))
+    assert (result.status, result.route_target) == ("exists", SESSION) and world.kicked == [] and len(world.out.offers) == 1
+
+
+def test_a_run_that_exists_waits_for_hubs_store_before_its_start_is_said(world, monkeypatch):
+    """``exists`` ends the asking, so an answer given while the store is away would lose the yes and the notice for good."""
+    from scripts.letter_chore_desk import LetterChoreUnavailable
+
+    world.status()
+    world.run = {"status": "running", "created_at": NOW.isoformat(),
+                 "carry": {"route": "letter_verify_chat", "route_target": SESSION}}
+
+    async def away(*a, **k):
+        raise LetterChoreUnavailable("the store is away")
+
+    with monkeypatch.context() as m:
+        m.setattr("scripts.letter_verify_desk.LetterVerifyDesk._stand", away)
+        assert go(world.intentions().order(order())).status == "unavailable" and world.out.offers == []
+    assert go(world.intentions().order(order())).status == "exists"
+    assert world.last()[0] == "verify_taken" and len(world.out.offers) == 1
+
+
 def test_a_held_start_notice_is_written_to_the_chat_and_a_refused_one_is_not(world):
     world.out.sent, world.out.reason = False, "quiet_hours"
     running(world)

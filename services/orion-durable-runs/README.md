@@ -709,7 +709,9 @@ completes with that labelled text and `cut_short=cut_short_unsaved`, also when t
 waiting, resume failures: `AdmissionRuntime._fail_run`). The Patch 2 delivery must save that text, but only after
 checking that no reply is saved for the chat id: a Hub can save a later reply and die before answering. Deploy order: orion-sql-writer, orion-hub,
 orion-actions, orion-cortex-orch, then this service; the Hub submit (Patch 2) comes last. Hub refuses a chat turn
-without a live GPU hold held by that run. `admission.deadline_at` is required: it is the only thing that ends a chat
+without a live GPU hold held by that run. The brief's `sent_at` (when the message reached Hub, with a time zone) is
+required and goes to Hub on every attempt as `chat_sent_at`, so a retry saves her message at the time she sent it
+(issue #5805). `admission.deadline_at` is required: it is the only thing that ends a chat
 run that is accepted but never gets a GPU. `run.accepted` in `durable_resource_events` carries `workflow` and
 `priority`, so pending runs can be counted by priority without reading `request`.
 
@@ -1783,7 +1785,12 @@ Orion's choices set what Orion values. `app/personality_values.py` (reads) + `or
   embed failure: care exactly 0, reason on the decision.
 - **Holdback.** 20% of want ids (sha256, deterministic) bid with care 0 and the weights WITHOUT (c). Binding.
 - **Runaway guard.** A tendency matched by > 60% of shown options on each of the last 7 days has its care scaled
-  by 0.6/share; logged `personality_values_tendency_capped`. Producers set `care_promoted` with
+  by 0.6/share; logged `personality_values_tendency_capped`. The shown options are embedded by one background fill,
+  one text at a time, most shown first; a refresh waits 20 s for it and judges what is read. While more than 20% of
+  shown options are unread the previous caps stand (`caps_kept`). Caps live in memory, so after a restart nothing is
+  capped until 80% is read. `care_text_cached` and `care_text_new` in the market's `/health` count bids whose text was
+  already read, and not. Below 20% unread, a previous cap stands while the unread options could still decide it.
+  The fill stops after 3 failures in a row until the next refresh (`personality_values_guard_fill`). Producers set `care_promoted` with
   `personality_values.care_promoted_keys(with, without, k)`, reading the "without" score off a decision with
   `personality_values.net_without_care(decision.warnings, decision.net)`.
 - **Trace.** `want_ledger.decision.warnings`: `personality:arm=care|holdback`, `personality:care=<c>:tendency=<id>:cos=<x>`
@@ -2468,6 +2475,30 @@ Needs `manual_migration_model_call_budget_v3.sql`, `manual_migration_model_call_
 ## Rest mode
 
 Each rest and wake is copied into `temporal_self_event` as `rest_transition`. A job whose deadline passes during a rest still ends `workflow_deadline`. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.
+
+## Understanding shadow (Step 1a)
+
+One run at a time writes what recent events mean for Orion, as claims that each cite stored events (`mind.understanding`, issue #5159). Design: `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`; its "Found while building" sections win. **Shadow: nothing of Orion's reads it.** No `temporal_self_event` or `experience_use` row is written, and Prime's prompt is untouched.
+
+| Loop | Every | What it does |
+|---|---|---|
+| `app/understanding_poll.py` | 60 s | Starts a run for Juniper's newest message since the last run read the world, once it is a minute old. When the last look is over 6 h old and a thought won Orion's attention since, it starts one for that part of the day. At most 6 runs an hour and 40 a day. Prime off or a cap reached: one `understanding_miss` row, no run. A failed run, or one whose model failed, is tried 3 times, 20 min apart; after that the message no longer holds up an away run. |
+| `app/understanding_grade.py` | after each run, and on a timer | A second model checks each version on route `understanding_judge` (priority `system`, gpu1), against its own evidence and against wrong events. Not while a call of a turn is live, or a turn's own judge, or for 2 minutes after one (read from `gpu_pool_leases`; a turn is known by its `interactive` call, and its later `agent` calls count too); a judge that comes while a grade waits for its seat or runs waits for that one grade. A useless answer is asked again after 10, then 20 min, 3 answers per version and 40 a day in all. When Redis or the database is away before the judge is asked, the reason is `read_failed` and no try is used. |
+| `app/understanding_health.py` | 10 min | Counts from the stored rows and tells Hub, in the app only and once each: no picture for 24 h, one run that lost most of the picture, a kind of event that lost its words, three failed checks in a row. |
+
+The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> finish` (`app/understanding_graph.py`) and stores exactly one version or one miss, also after a restart. It waits for its seat as `background` on `metacog_background`.
+
+**Tables** (append-only, this service is the only writer): `understanding_version`, `understanding_claim`, `understanding_miss`, `understanding_version_grade`, `understanding_grader_check`. The picture is the newest version's claims without those a later miss names in `dropped_claims`. Orion's read grant is applied by hand after the pull: `scripts/sql/2026-12-23_grant_orion_readonly_understanding.sql`.
+
+**Blind:** an attention winner's id never appears in a trigger, a log or `/understanding/health`. `attention_win_offer` is closed to Orion while its test runs, and Orion reads all three. An away trigger is `away:<start of the 6 hours>`.
+
+**Routes** (503 when the switch is off): `GET /understanding/latest` (the picture, how old, its grade; 404 when there is none), `GET /understanding/health?days=14` (all figures, for up to 60 days back), `GET /understanding/grades/{version_id}` (every pair the judge saw, in today's words).
+
+**Status** in `/understanding/health`: `ok`, `unchanged` (it looked and the picture still held), `emptied` (it looked and ended every claim that was left; ending only some is not this; it lasts until a new version, as long as runs still look), `quiet` (nothing happened that would start a run), `presence_off`, `starting` (first 24 h), `waiting` (something happened under 6 h ago, or longer ago while Prime was off and the first run for it has not ended yet), `dark` (something did happen and no picture came).
+
+**Switch and rollback:** `UNDERSTANDING_SHADOW_ENABLED=false` and restart stops all three loops. A run that is already on its way still finishes. The rows stay.
+
+**What Orion can still notice of it:** its GPU waits are left out of the `gpu_wait` events and of the metacog cue (`not_a_shadow_run_sql`, `orion/gpu_pool/priority_ceiling.py`). The time it holds a card does count in the physiology report, because that measures the cards.
 
 ## Feeling shadow node (Patch 1)
 

@@ -84,11 +84,12 @@ def card_title(board: dict[str, Any], issue: int) -> str:
     return ""
 
 
-def chore_is_open(state: Any, intentions: Any) -> bool:
+def chore_is_open(state: Any, intentions: Any, now: datetime) -> bool:
+    """Prime holds one, has one waiting, has one running, or ended one whose run is not known to have stopped."""
     held = list(getattr(state, "concerns", None) or []) + list(getattr(state, "waiting", None) or [])
     if any((getattr(c, "event_ref", None) or "").startswith(PREFIX) for c in held):
         return True
-    return any(getattr(op, "source", None) == "chore" for op in (getattr(intentions, "open", None) or []))
+    return intentions.counts_as_open("chore", now)
 
 
 def decide(board: Any, *, today: str, chore_open: bool) -> Optional[int]:

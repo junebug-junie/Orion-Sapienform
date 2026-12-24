@@ -56,12 +56,12 @@ from orion.integration.organs import load_organs  # noqa: E402
 from orion.understanding.evidence import ALLOWED_KINDS, EVIDENCE_RULES, evidence_text  # noqa: E402
 from orion.understanding.gather import gather  # noqa: E402
 from orion.understanding.prompt import (  # noqa: E402
-    PICTURE_AIM, Concern, ParsedReply, PromptInputs, UnderstandingReplyError, build_prompt, parse_reply,
+    PICTURE_AIM, Concern, PromptInputs, UnderstandingReplyError, build_prompt, judge_reply, parse_reply,
 )
 from orion.understanding.sql import (  # noqa: E402
-    ARC_SUBJECTS_SQL, BODY_SQL, EVENTS_BY_ID_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params,
+    ARC_SUBJECTS_SQL, BODY_SQL, EVENTS_BY_ID_SQL, JUNIPER_TURNS_SQL, WINDOW_EVENTS_SQL, bodies_by_event, body_params,
 )
-from orion.understanding.verify import NOT_RETURNED, Verified, as_candidate, standing_text, verify  # noqa: E402
+from orion.understanding.verify import NOT_RETURNED, Verified, standing_text  # noqa: E402
 
 CALLER = "understanding-bench"  # gpu_pool_events records it as holder http:openai/understanding-bench
 FIRST_WINDOW = timedelta(hours=24)  # what a run with no earlier version looks back on
@@ -72,12 +72,6 @@ SELECT e.* FROM unnest(%(kinds)s::text[]) AS k(kind)
 CROSS JOIN LATERAL (
   SELECT event_id, source_kind, occurred_at, label, verdict, payload_json, source_ref, correlation_id
   FROM temporal_self_event WHERE source_kind = k.kind ORDER BY occurred_at DESC LIMIT %(n)s) e
-"""
-# Juniper's own turns. Orion's messages to her are chat_turn events too, with another speaker and a blank prompt.
-TURNS_SQL = """
-SELECT e.event_id, e.ingested_at FROM temporal_self_event e JOIN chat_history_log h ON h.id = e.source_ref
-WHERE e.source_kind = 'chat_turn' AND e.payload_json->>'speaker' = 'juniper' AND btrim(coalesce(h.prompt, '')) <> ''
-ORDER BY e.ingested_at DESC LIMIT %(n)s
 """
 # A seat ends in one of three ways, and each end row carries held_ms. A seat that expired or was aborted and was not
 # granted again gets a 'released' row right after, with (nearly) the same held_ms: 159 leases in the 7 days to
@@ -156,6 +150,7 @@ class Run:
     refused_citations_by_kind: dict[str, int] = field(default_factory=dict)
     refused_drops: dict[str, int] = field(default_factory=dict)
     concern_restatements: int = 0
+    copied: int = 0  # shown claims written out again word for word (prompt.ParsedReply)
     unread_names: int = 0  # entries of keep, replaces or dropped that name no claim the model was shown, and concerns after the first
     kept: int = 0  # claims in the version this run stored
     left: int = 0  # claims in the picture after the run, stored or not
@@ -167,23 +162,6 @@ class Run:
     error: Optional[str] = None
     prompt: str = ""
     reply: str = ""
-
-
-def judge_reply(parsed: ParsedReply, **checks: Any) -> tuple[str, Verified, int, dict[str, int]]:
-    """(outcome, what verify stored, claims the model wrote, why the refused ones of those were refused)."""
-    verified = verify(parsed.candidates, model_drops=parsed.drops, **checks)
-    if parsed.candidates is None:
-        return verified.outcome, verified, 0, {}
-    carried = {as_candidate(c) for c in checks["previous"]}
-    fresh = sum(c not in carried for c in parsed.candidates)
-    # A kept claim that lost its evidence is refused too, and is not counted against the model.
-    refused = Counter(verified.refused_claims_by_reason)
-    refused.subtract(verified.refused_carried_by_reason)
-    refused_new = {reason: n for reason, n in refused.items() if n > 0}
-    # Wording only: something the model wrote passed, and the picture is still the same. When every claim it wrote was
-    # refused, the picture is the same too, but for another reason; those claims are counted under refused_new.
-    wording = verified.outcome == "nothing_changed" and fresh > sum(refused_new.values())
-    return ("wording_only" if wording else verified.outcome), verified, fresh, refused_new
 
 
 def percentile(values: Sequence[float], q: float) -> Optional[float]:
@@ -271,6 +249,7 @@ def summarize(runs: Sequence[Run], seats: Mapping[str, Mapping[str, Any]]) -> di
         "refused_by_reason": dict(refused),
         "dropped_by_reason": dict(Counter(str(d.get("reason")) for r in runs for d in r.dropped)),
         "refused_drops": dict(sum((Counter(r.refused_drops) for r in runs), Counter())),
+        "copied": sum(r.copied for r in runs),
         "unread_names": sum(r.unread_names for r in runs),
         # The share of the picture one stored version lost only because the model left the claims out.
         "not_returned_share": {"n": len(silent), "median": percentile(silent, 0.5), "max": max(silent, default=None)},
@@ -374,7 +353,7 @@ def _ask_and_verify(conn: Any, run: Run, shown: PromptInputs, ask: Callable[[str
     run.outcome, verified, run.new_claims, run.refused_new = judge_reply(
         parsed, events={str(r["event_id"]): r for r in rows}, bodies=read_bodies(conn, rows), **checks)
     run.refused_citations_by_kind = verified.refused_citations_by_kind
-    run.refused_drops, run.unread_names = verified.refused_drops_by_reason, parsed.unread
+    run.refused_drops, run.unread_names, run.copied = verified.refused_drops_by_reason, parsed.unread, parsed.copied
     run.concern_restatements = verified.concern_restatements
     run.kept = len(verified.claims)
     run.picture = [c.model_dump(mode="json") for c in verified.claims]
@@ -471,7 +450,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             failed = [k["kind"] for k in kinds if not k["ok"]]
             print(f"\n{len(kinds)} kinds, {len(failed)} failed{': ' + ', '.join(failed) if failed else ''}")
             if args.turns:
-                turns = list(reversed(conn.execute(TURNS_SQL, {"n": args.turns}).fetchall()))
+                turns = list(reversed(conn.execute(JUNIPER_TURNS_SQL, {"since": "-infinity", "until": "infinity", "n": args.turns}).fetchall()))
                 print(f"\nreplaying {len(turns)} turns on {args.route}" + (" (no model call)" if args.no_model else ""))
 
                 def ask(prompt: str, corr: str) -> dict[str, Any]:

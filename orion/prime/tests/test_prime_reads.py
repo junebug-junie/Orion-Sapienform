@@ -83,7 +83,7 @@ def test_the_number_of_slots_changes_the_list(monkeypatch):
 def test_a_new_thing_to_take_on_changes_the_list(monkeypatch):
     """An attention win became something Prime can take on (PR #5629's build). It opened no section and no move, so nothing named it."""
     now = set(prime_reads(ALL))
-    assert "take on: attention_win" in now
+    assert {"take on: attention_win", "take on: own_choice"} <= now
     monkeypatch.delitem(reads.ADAPTERS, "attention_win:")
     assert now - set(prime_reads(ALL)) == {"take on: attention_win"}
     off = prime_reads(SimpleNamespace(**{**vars(ALL), "PRIME_INTENTION_TAKE_ON_ENABLED": False}))

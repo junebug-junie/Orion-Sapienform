@@ -29,6 +29,8 @@ from __future__ import annotations
 from collections import OrderedDict
 from typing import Any, Mapping, Optional, Sequence
 
+from orion.schemas.understanding import UNDERSTANDING_RUN_PREFIX
+
 # The only priority a call that LEAVES its hold can lose (the turn path). Juniper's turn (interactive),
 # the senses (perception), urgent work and Prime (starved) are never lowered by a turn-id match, even
 # if some caller reused a held run's correlation id for one of them (code review, 2026-12-02). A child
@@ -66,6 +68,17 @@ def not_a_hold_child_sql(events: str = "gpu_pool_events") -> str:
     both psycopg (%(x)s) and SQLAlchemy text() (:x) queries. Index: idx_gpu_pool_events_lease."""
     return (f"NOT EXISTS (SELECT 1 FROM gpu_pool_events ha WHERE ha.lease_id = {events}.lease_id "
             "AND ha.event = 'admitted' AND ha.detail->>'hold_lease_id' IS NOT NULL)")
+
+
+def not_a_shadow_run_sql(events: str = "gpu_pool_events") -> str:
+    """SQL: the event is not a wait of the ``mind.understanding`` shadow (Understanding Step 1a, issue #5159).
+
+    Until Step 1b nothing of the shadow may reach what Orion reads about themself, so the two readers that tell Orion
+    "I was made to wait" (the gpu_wait events, the admission cue) leave it out. The physiology rhythm keeps it on purpose:
+    that one measures how long the cards were held, and this run holds one like any other. Same rules as above: no %, and
+    no colon that SQLAlchemy text() would read as a parameter."""
+    prefix = "durable-runs:" + UNDERSTANDING_RUN_PREFIX
+    return f"left({events}.holder, {len(prefix)}) <> '{prefix}'"
 
 
 def is_hold_child(row) -> bool:

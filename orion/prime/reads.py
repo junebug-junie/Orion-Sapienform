@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from orion.prime.intention import ADAPTERS
+from orion.prime.intention import ADAPTERS, FALLBACK
 from orion.prime.state import MAX_CONCERNS, PrimeStateV1
 from orion.prime.thought import MOVE_KINDS, FrameInputs, frame_sections
 
@@ -141,6 +141,7 @@ def prime_reads(settings: Any, state: PrimeStateV1, shown: Sequence[str] = ()) -
     names.update(f"move: {kind}" for kind in MOVE_KINDS)
     if _on(settings, "PRIME_INTENTION_TAKE_ON_ENABLED"):  # a new source changes what Prime can do about a concern, and opens no section
         names.update(f"take on: {prefix.rstrip(':')}" for prefix in ADAPTERS)
+        names.add(f"take on: {FALLBACK.SOURCE}")  # every concern no prefix claims
     names.update(f"{name}={_amount(settings, name)}" for name in AMOUNTS)
     names.add(f"MAX_CONCERNS={MAX_CONCERNS}")
     names.add(f"route: {_text(settings, 'PRIME_LLM_ROUTE') or 'unset'}")

@@ -136,6 +136,7 @@ async def vision_individuals_loop(settings: Settings) -> None:
     while True:
         await asyncio.sleep(backoff or interval)
         try:
+            started = time.monotonic()
             run_person = person_cfg is not None and time.monotonic() - person_last >= person_every
             summary, opened = await asyncio.to_thread(
                 run_one_individuals_cycle, postgres_uri=postgres_uri, cfg=cfg, zones_by_stream=zones,
@@ -146,6 +147,7 @@ async def vision_individuals_loop(settings: Settings) -> None:
             for ask in opened:
                 logger.info("[ORION_ASK] opened ask_id=%s source_ref=%s question=%r",
                             ask.get("ask_id"), ask.get("source_ref"), ask.get("question"))
+            summary["cycle_sec"] = round(time.monotonic() - started, 1)
             logger.info("[VISION_INDIVIDUALS] tick_complete %s", summary)
         except asyncio.CancelledError:
             raise

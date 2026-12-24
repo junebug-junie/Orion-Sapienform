@@ -227,3 +227,12 @@ def test_the_carry_view_keeps_the_step_facts_and_drops_the_prompt():
     assert view["head_before"] == "abc1234" and view["source"] == "project_step"
     assert view["head_before_ok"] is False
     assert intention_carry_view(None) == {}
+
+
+def test_the_carry_view_says_where_the_reply_goes_and_the_runs_first_deadline():
+    """Hub answers a re-sent order with these when the adapter can no longer read the source."""
+    from app.harness_smoke_graph import intention_carry_view
+
+    view = intention_carry_view({"source": "turn_promise", "route": "chat_thread", "route_target": "chat-1",
+                                 "horizon_at": "2026-12-24T09:00:00Z", "prompt": "a long task"})
+    assert view == {"source": "turn_promise", "route": "chat_thread", "route_target": "chat-1", "horizon_at": "2026-12-24T09:00:00Z"}

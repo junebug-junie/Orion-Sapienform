@@ -56,6 +56,7 @@ from tests.test_urgent_preemption import bare_runtime
 CHAT_CORR = "9f138a84-9520-4abc-8def-0123456789ab"
 RUN_ID = chat_turn_run_id(CHAT_CORR)
 CFG = {"configurable": {"thread_id": RUN_ID}}
+SENT_AT = datetime(2026, 12, 22, 11, 0, tzinfo=timezone.utc)
 REPLY = "Here is what I found after checking the logs."
 CUT_TEXT = "[Cut short - not a finished answer.] I stopped after 40 steps. Found so far: ..."
 
@@ -83,6 +84,7 @@ def _initial(*, attachments=None):
         "chat_correlation_id": CHAT_CORR,
         "session_id": "sess-juniper",
         "message": "Check what happened to the walkway camera.",
+        "sent_at": SENT_AT.isoformat(),
         "mode": "orion",
         "fcc_model_label": "llamacpp:chat",
         "client_meta": {"in_reply_to": "msg-0", "in_reply_to_source": "outreach"},
@@ -129,6 +131,7 @@ def test_schema_contract_and_deterministic_run_id():
             chat_correlation_id=CHAT_CORR,
             session_id="sess-juniper",
             message="Look at this screenshot.",
+            sent_at=SENT_AT,
             attachments=[att],
             timeout_sec=900.0,
         ),
@@ -154,6 +157,7 @@ def test_schema_contract_and_deterministic_run_id():
                 chat_correlation_id=CHAT_CORR,
                 session_id="sess-juniper",
                 message="hi",
+                sent_at=SENT_AT,
                 timeout_sec=900.0,
             ),
             admission=ResourceRequirementV1(
@@ -180,6 +184,7 @@ def test_schema_contract_and_deterministic_run_id():
                 chat_correlation_id=CHAT_CORR,
                 session_id="sess-juniper",
                 message="hi",
+                sent_at=SENT_AT,
                 timeout_sec=900.0,
             ),
         )
@@ -198,6 +203,7 @@ def test_curiosity_turn_request_omits_unset_chat_fields_on_the_wire():
     assert "chat_correlation_id" not in dumped
     assert "chat_attachments" not in dumped
     assert "chat_user_message" not in dumped
+    assert "chat_sent_at" not in dumped
 
     with pytest.raises(ValidationError, match="chat_correlation_id"):
         CuriosityTurnRequestV1(
@@ -215,10 +221,22 @@ def test_only_the_chat_run_of_that_message_may_write_chat_rows(change):
     """A round-up, consult or curiosity run must never save as Juniper's chat (Orion, PR #5657 question 1)."""
     chat_corr = "00000000-0000-4000-8000-000000000001"
     ok = {"run_id": f"chat-{chat_corr}", "correlation_id": "c1", "prompt": "hi", "timeout_sec": 300.0,
-          "source_tag": "chat", "persist_as": "chat", "chat_correlation_id": chat_corr}
+          "source_tag": "chat", "persist_as": "chat", "chat_correlation_id": chat_corr,
+          "chat_sent_at": SENT_AT.isoformat()}
     CuriosityTurnRequestV1(**ok)
     with pytest.raises(ValidationError, match="only for the chat.orion_turn run"):
         CuriosityTurnRequestV1(**{**ok, **change})
+
+
+@pytest.mark.parametrize("sent_at", [None, "2026-12-22T11:00:00"])
+def test_a_chat_turn_without_a_real_send_time_is_refused(sent_at):
+    """Without it a retry saves her message at the attempt's start (issue #5805). A time with no zone is refused too."""
+    brief = {**_initial()["brief"], "sent_at": sent_at}
+    with pytest.raises(ValidationError, match="sent_at"):
+        ChatOrionTurnBriefV1.model_validate({k: v for k, v in brief.items() if v is not None})
+    with pytest.raises(ValidationError, match="chat_sent_at"):
+        CuriosityTurnRequestV1(run_id=RUN_ID, correlation_id="c1", prompt="hi", timeout_sec=300.0, source_tag="chat",
+                               persist_as="chat", chat_correlation_id=CHAT_CORR, chat_sent_at=sent_at)
 
 
 def test_a_chat_retry_is_told_juniper_never_saw_the_cut_attempt():
@@ -333,6 +351,7 @@ def test_cut_short_chat_turn_retries_and_preserves_original_user_message():
         assert second.prompt.startswith(CUT_SHORT_CONTINUE_NOTE)
         assert CUT_TEXT in second.prompt
         assert second.chat_user_message == "Check what happened to the walkway camera."
+        assert first.chat_sent_at == second.chat_sent_at == SENT_AT    # not the attempt's start (issue #5805)
         assert result["steps"][CHAT_ORION_TURN_STEP_KEY]["text"] == REPLY
 
     asyncio.run(scenario())

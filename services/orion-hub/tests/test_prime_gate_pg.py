@@ -360,7 +360,8 @@ async def test_emails_switched_off_leaves_the_record_and_a_row_that_says_so(w):
     w.new(email_enabled=False)
     await w.take_on()
     [mail] = await w.emails()
-    assert mail["status"] == "skipped" and "switched off" in mail["detail"] and w.notify.got == [] and (await w.row("act_000001"))["state"] == "starting"
+    assert (await w.gate.today()).emails_unclear == 0      # no fault: somebody turned it off
+    assert mail["status"] == "switched_off" and "switched off" in mail["detail"] and w.notify.got == [] and (await w.row("act_000001"))["state"] == "starting"
 
 
 # --- one email, whatever happens -----------------------------------------------------------------------------------------------------
@@ -439,7 +440,15 @@ async def test_a_record_that_comes_late_settles_an_unclear_email(w):
     w.later(hours=5)
     await w.gate.sweep()
     assert await w.states() == {"starting": "unknown"}
-    assert (await w.gate.today()).emails_unclear == 1    # past midnight in Denver, and still counted
+    today = await w.gate.today()
+    assert (today.emails_unclear, today.emails_unclear_recent) == (1, 1)    # past midnight in Denver, and still counted
+    before = w.now
+    w.later(hours=24 * 4)
+    today = await w.gate.today()
+    assert (today.emails_unclear, today.emails_unclear_recent) == (1, 0)    # as long as it is on her page
+    w.later(hours=24 * 11)
+    assert (await w.gate.today()).emails_unclear == 0
+    w.now = before
     await w.said(0, "sent")
     await w.gate.sweep()
     assert (await w.gate.today()).emails_unclear == 0
@@ -655,11 +664,16 @@ async def test_a_reply_only_sent_to_the_chat_is_open_until_it_is_there_or_too_la
     w.later(hours=26)
     await w.gate.sweep()
     row = await w.row("act_000003")
-    assert row["state"] == "did_not_work" and row["reason"] == rules.UNCONFIRMED and w.notify.got[-1].title.startswith("Orion (not confirmed)")
+    assert row["state"] == "not_confirmed" and w.notify.got[-1].title.startswith("Orion (not confirmed)")
     assert "may have worked" in w.notify.got[-1].body_text and "did not work" not in w.notify.got[-1].body_text
-    from scripts.prime_gate_routes import _state_words
+    from scripts.prime_gate_routes import STATE_WORDS
 
-    assert "may have worked" in _state_words(row) and _state_words({**row, "reason": "the run ended failed"}) == "did not work"
+    assert "may have worked" in STATE_WORDS[row["state"]]
+    async with w.pool.acquire() as conn:      # a row from before the words were changed
+        await conn.execute("UPDATE prime_gate_event SET reason = 'older words' WHERE gate_id = 'act_000003'")
+    from scripts.prime_gate_email import title
+
+    assert title(await w.row("act_000003"), "did_not_work").startswith("Orion (not confirmed)")
 
 
 async def test_a_failure_is_told_once_whoever_sees_it_first(w):

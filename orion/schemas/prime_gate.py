@@ -19,7 +19,7 @@ PRIME_GATE_PATH = "/api/prime/gate"
 PRIME_GATE_TODAY_PATH = "/api/prime/gate/today"
 
 GateState = Literal["waiting", "starting", "needs_juniper", "refused", "done", "did_not_work", "lost", "stopped",
-                    "undecided", "promise_left"]
+                    "undecided", "promise_left", "not_confirmed"]
 GateStep = Literal["starting", "waiting", "needs_juniper", "did_not_work", "message"]
 TAKE_ON, CURIOSITY_NOW, TELL_JUNIPER = "take_on", "curiosity_now", "tell_juniper"
 # What the gate can answer for. ``curiosity_now`` is declared and nothing offers it to Prime yet (the design's next patch).
@@ -115,8 +115,10 @@ class PrimeGateTodayV1(_Model):
 
     day: str
     emails_sent: int = Field(ge=0)
-    # Today's and yesterday's: no clear answer, never sent in 24 hours, or held by orion-notify's rules.
+    # Of the last 14 days, as on Juniper's page: no clear answer, never sent in 24 hours, or held by orion-notify's rules. Not the ones
+    # that were not sent because gate emails are switched off.
     emails_unclear: int = Field(default=0, ge=0)
+    emails_unclear_recent: int = Field(default=0, ge=0)   # of these, today's and yesterday's
     chat_sends_on_the_cap: int = Field(ge=0)
 
 

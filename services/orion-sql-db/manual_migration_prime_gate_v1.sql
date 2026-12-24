@@ -15,6 +15,7 @@
 --   delivery       what became of the finished run's reply, as Hub's deliver route answered Prime. NULL: not delivered, or not recorded.
 --   state          'undecided' (time ran out, which is not Orion's no) and 'promise_left' (a promise Orion let go of, which is not a failed run)
 --                  are written by the 2-hour rule (docs/superpowers/pr-reports/2026-12-24-prime-two-hour-rule-pr.md). Nothing writes them before it.
+--                  'not_confirmed': the run ran to its end, and its chat reply was never confirmed as saved. It may have worked.
 --   stop_asked_at  when Juniper pressed "stop this". Nothing starts for this act after that.
 -- prime_gate_email: one row for each email, one for each act and step.
 --   notification_ids  one for each try; the last is the newest try's.
@@ -34,7 +35,7 @@ CREATE TABLE IF NOT EXISTS prime_gate_event (
     kind text NOT NULL,
     beside_move boolean NOT NULL DEFAULT false,
     state text NOT NULL CHECK (state IN ('waiting', 'starting', 'needs_juniper', 'refused', 'done', 'did_not_work', 'lost', 'stopped',
-                                          'undecided', 'promise_left')),
+                                          'undecided', 'promise_left', 'not_confirmed')),
     reason text,
     why text,
     to_juniper text,
@@ -59,7 +60,8 @@ CREATE INDEX IF NOT EXISTS idx_prime_gate_event_open ON prime_gate_event (run_id
 CREATE TABLE IF NOT EXISTS prime_gate_email (
     gate_id text NOT NULL REFERENCES prime_gate_event (gate_id),
     step text NOT NULL CHECK (step IN ('starting', 'waiting', 'needs_juniper', 'did_not_work', 'message')),
-    status text NOT NULL CHECK (status IN ('pending', 'sending', 'sent', 'skipped', 'unknown', 'expired', 'empty', 'already_told')),
+    status text NOT NULL CHECK (status IN ('pending', 'sending', 'sent', 'skipped', 'unknown', 'expired', 'empty', 'already_told',
+                                            'switched_off')),
     notification_ids uuid[] NOT NULL DEFAULT '{}',
     tries integer NOT NULL DEFAULT 0,
     created_at timestamptz NOT NULL,

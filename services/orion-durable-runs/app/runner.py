@@ -4,10 +4,11 @@ attention surface, so the sequencing is observable on the same table as the
 processes it belongs to).
 
 Resume rule, stated once: a thread is unfinished when the compiled graph's
-state snapshot still has a `next` node. That is LangGraph's own signal, not a
-status we keep separately, so a crash between two nodes and a node that
-raised look the same to the sweep -- both are "re-invoke with `None` input on
-this thread", which continues from the next node with every earlier node's
+state snapshot still has a `next` node, or a task whose results are saved while
+the checkpoint after it is not (`pending_node`, issue #5801). That is LangGraph's
+own signal, not a status we keep separately, so a crash between two nodes and a
+node that raised look the same to the sweep -- both are "re-invoke with `None`
+input on this thread", which continues from there with every earlier node's
 result intact. A thread older than `max_age_hours` is abandoned instead
 (one `abandoned` state event), never resumed into a different day's material.
 
@@ -248,13 +249,26 @@ SELECT thread_id, checkpoint_ns, max(checkpoint_id) AS checkpoint_id
 @dataclass
 class _SweepHead:
     """A thread's newest checkpoint as the sweep read it. ``workflow`` "": not this sweep's to resume.
-    ``finished``: the graph had no next node there, so there is nothing to ask until the thread moves."""
+    ``finished``: the graph had no node left there (``pending_node``), so there is nothing to ask until it moves."""
 
     checkpoint_ns: str
     checkpoint_id: str
     ts: datetime | None
     workflow: str
     finished: bool = False
+
+
+def pending_node(snap: Any) -> str | None:
+    """The node a thread still has to get past, None when its graph has ended (or it has no checkpoint).
+
+    ``next`` alone does not say that. LangGraph saves a node's writes first and the next checkpoint after, and between
+    the two the node is off ``next`` but still in ``tasks``. A run that stopped there is not finished: resuming it
+    applies the saved writes, without running the node again, and goes on (issue #5801; issue #4816 for admitted runs)."""
+    if not snap:
+        return None
+    if snap.next:
+        return str(snap.next[0])
+    return str(snap.tasks[0].name) if snap.tasks else None
 
 
 def _read_head(ns: str, checkpoint_id: str, checkpoint: dict[str, Any]) -> _SweepHead:
@@ -982,10 +996,11 @@ class DurableRunner:
             return
         snapshot = await spec.graph.aget_state(self._config(run_id))
         if snapshot and snapshot.values:
-            if not snapshot.next or snapshot.values.get("admission"):
+            node = pending_node(snapshot)
+            if node is None or snapshot.values.get("admission"):
                 return
             logger.info("durable_run_request_for_existing_thread run=%s -> resume", run_id)
-            self._spawn(spec, run_id, None, resumed_from=snapshot.next[0] if snapshot.next else None)
+            self._spawn(spec, run_id, None, resumed_from=node)
             return
         initial: CuriosityRunState = {
             "run_id": run_id,
@@ -1010,22 +1025,20 @@ class DurableRunner:
         graph = spec.graph
         nodes = spec.nodes
         last_state: CuriosityRunState = initial or {}
+        end_reported = False
         try:
             # astream with stream_mode="updates" yields one item per completed
             # node: {node_name: {returned keys}}. The checkpoint for that node
             # is written by the compiled graph before the next node starts.
             async for update in graph.astream(initial, config, stream_mode="updates"):
                 for node, delta in (update or {}).items():
+                    if node.startswith("__"):
+                        continue   # LangGraph's own note, e.g. __metadata__ beside a step applied from saved writes
                     snap = await graph.aget_state(config)
                     last_state = dict(snap.values) if snap and snap.values else last_state
                     if node == nodes[-1]:
-                        # A graph whose last node says it failed (self_sense_eval with no answers)
-                        # is reported failed; every other graph's finish returns "completed".
-                        final = "failed" if last_state.get("status") == "failed" else "completed"
-                        await self._emit_state(
-                            last_state, spec=spec, node=node, status=final, detail=spec.finish_detail(last_state),
-                            terminal=True,
-                        )
+                        end_reported = True
+                        await self._emit_end(spec, last_state)
                     else:
                         status = "resumed" if run_id in self._resumed_from else "running"
                         await self._emit_state(last_state, spec=spec, node=node, status=status)
@@ -1035,9 +1048,19 @@ class DurableRunner:
                 snap = await graph.aget_state(config)
             except Exception:  # noqa: BLE001
                 pass
-            node = (snap.next[0] if snap and snap.next else nodes[0])
+            node = pending_node(snap)
+            if node is None and snap and snap.values:
+                # The graph ended and something after it raised. LangGraph saves in the background, and a save that
+                # failed is raised at the end even when the later ones went through. Nothing is left to resume;
+                # stamping a new attempt here would run a finished run again from its first node.
+                logger.warning("durable_run_error_after_end run=%s err=%s", run_id, exc)
+                if not end_reported:
+                    await self._emit_end(spec, dict(snap.values))
+                return
+            node = node or nodes[0]
+            saved = bool(snap and snap.tasks and not snap.next)   # the node ran; only the checkpoint after it is missing
             state = dict(snap.values) if snap and snap.values else (initial or {"run_id": run_id, "correlation_id": ""})
-            if node == nodes[0]:
+            if node == nodes[0] and not saved:
                 # A failed harness turn cannot record its own attempt (the node
                 # raised before returning), so stamp it on the thread as if
                 # START had written it: `next` stays harness_turn, the sweep
@@ -1052,6 +1075,13 @@ class DurableRunner:
                     logger.warning("durable_run_attempt_stamp_failed run=%s", run_id, exc_info=True)
             logger.warning("durable_run_node_failed run=%s node=%s err=%s -- resumable", run_id, node, exc)
             await self._emit_state(state, spec=spec, node=node, status="failed", detail=self._failed_detail(spec, node, state, exc))
+
+    async def _emit_end(self, spec: WorkflowSpec, state: CuriosityRunState) -> None:
+        """A graph whose last node says it failed (self_sense_eval with no answers) is reported failed; every other
+        graph's finish returns "completed"."""
+        final = "failed" if state.get("status") == "failed" else "completed"
+        await self._emit_state(state, spec=spec, node=spec.nodes[-1], status=final, detail=spec.finish_detail(state),
+                               terminal=True)
 
     @staticmethod
     def _failed_detail(spec: WorkflowSpec, node: str, state: dict[str, Any], exc: BaseException) -> dict[str, Any]:
@@ -1100,8 +1130,8 @@ class DurableRunner:
 
     async def _unfinished_threads(self) -> list[tuple[str, str, datetime | None, str]]:
         """(thread_id, next_node, checkpoint_ts, workflow) for every thread whose newest checkpoint still has a
-        next node. Only threads that moved since the last call are read (``_sweep_heads``), one checkpoint each.
-        `workflow` comes off the raw checkpoint, strictly BEFORE any graph-specific `aget_state` call; see the
+        node to get past (``pending_node``). Only threads that moved since the last call are read (``_sweep_heads``),
+        one checkpoint each. `workflow` comes off the raw checkpoint, strictly BEFORE any graph-specific `aget_state` call; see the
         module docstring for why that ordering matters."""
         # MATERIALISE the listing before asking for any state: the saver serialises its cursor use behind one
         # asyncio.Lock, and a saver call made inside an open `alist` deadlocked the runner at boot (live,
@@ -1136,15 +1166,16 @@ class DurableRunner:
                                thread_id, head.workflow)
                 continue
             snap = await spec.graph.aget_state(self._config(thread_id))
-            if not snap or not snap.next:
+            node = pending_node(snap)
+            if node is None:
                 # Kept against the LISTED id: if the thread moved meanwhile, its new id is read next time. Pending
-                # writes that land on this same id later cannot bring a next node back: LangGraph works out the next
-                # nodes from the checkpoint alone, and a write only takes its own node off that list.
+                # writes that land on this same id later cannot bring a node back: LangGraph works out the tasks from
+                # the checkpoint alone, and a write only takes its own node off `next`, never adds one to `tasks`.
                 head.finished = True
                 continue
             if snap.values.get("admission"):
                 continue  # admission runtime owns these graph interrupts
-            out.append((thread_id, str(snap.next[0]), head.ts, head.workflow))
+            out.append((thread_id, node, head.ts, head.workflow))
         stats["unfinished"] = len(out)
         return out
 
@@ -1154,7 +1185,7 @@ class DurableRunner:
         self.last_sweep = {}
         threads = await self.unfinished_threads()
         self.last_sweep = dict(self._sweep_stats)   # this sweep's own; a later GET /runs/unfinished starts new ones
-        for thread_id, next_node, ts, workflow in threads:
+        for thread_id, _listed_node, ts, workflow in threads:
             if thread_id in self._active:
                 counts["active"] += 1
                 continue
@@ -1164,6 +1195,12 @@ class DurableRunner:
             # silent `continue` (review finding, 2026-09-21).
             spec = self._spec_for(workflow)
             assert spec is not None, f"unfinished_threads returned an unregistered workflow: {workflow}"
+            # Read again: the listing can be minutes old, and a run that ended since has nothing to resume or abandon.
+            snap = await spec.graph.aget_state(self._config(thread_id))
+            next_node = pending_node(snap)
+            if next_node is None or thread_id in self._active:
+                continue
+            state = dict(snap.values) if snap.values else {"run_id": thread_id, "correlation_id": ""}
             # An unparseable/missing checkpoint timestamp is UNKNOWN age, not
             # zero age -- treating it as brand new disabled the one guard that
             # stops a stale checkpoint from resuming into a different day's
@@ -1172,8 +1209,6 @@ class DurableRunner:
             # immediate resume.
             age_h = ((now - ts).total_seconds() / 3600.0) if ts is not None else float("inf")
             if age_h > self._settings.max_age_hours:
-                snap = await spec.graph.aget_state(self._config(thread_id))
-                state = dict(snap.values) if snap and snap.values else {"run_id": thread_id, "correlation_id": ""}
                 await self._emit_state(
                     state, spec=spec, node=next_node, status="abandoned", detail={"age_hours": round(age_h, 1)}
                 )
@@ -1183,8 +1218,6 @@ class DurableRunner:
                 counts["abandoned"] += 1
                 continue
             logger.info("durable_run_resume run=%s from=%s age_h=%.1f", thread_id, next_node, age_h)
-            snap = await spec.graph.aget_state(self._config(thread_id))
-            state = dict(snap.values) if snap and snap.values else {"run_id": thread_id, "correlation_id": ""}
             # Receipt at the moment of pickup -- a resumed harness_turn takes
             # 10-40 minutes to complete, and the table should say "resumed"
             # before then, not after.

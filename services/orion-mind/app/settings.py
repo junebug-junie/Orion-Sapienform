@@ -214,7 +214,7 @@ class Settings(BaseSettings):
     # Runs ordered for one day at most: a run that wrote nothing is ordered again while the deadline holds.
     PRIME_DAY_LETTER_MAX_ATTEMPTS: int = Field(default=3, ge=1, le=10, alias="PRIME_DAY_LETTER_MAX_ATTEMPTS")
     # The letter turn's budget per attempt (the run's timeout_sec).
-    PRIME_DAY_LETTER_TURN_TIMEOUT_SEC: float = Field(default=1800.0, ge=60.0, le=3600.0,
+    PRIME_DAY_LETTER_TURN_TIMEOUT_SEC: float = Field(default=3600.0, ge=60.0, le=3600.0,
                                                      alias="PRIME_DAY_LETTER_TURN_TIMEOUT_SEC")
     # The letter runs' shared admission deadline, counted from the act's open (every attempt must finish by it).
     PRIME_DAY_LETTER_RUN_DEADLINE_HOURS: float = Field(default=12.0, gt=0.0, le=48.0,

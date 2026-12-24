@@ -1988,7 +1988,7 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
 
     from orion.integration.organs import load_organs
     from orion.schemas.temporal_self import NOW_MAX_ITEMS, NOW_MAX_PER_ORGAN
-    from orion.temporal_self.now import NO_CHOICE_ORGANS, build_now
+    from orion.temporal_self.now import HELD_FROM_READERS, NO_CHOICE_ORGANS, build_now
 
     store = _now_store()
     registry = load_organs()
@@ -2005,7 +2005,7 @@ async def temporal_self_now(organ: str, since: Optional[str] = None, run_ref: Op
     else:
         lo = await _now_read(store.last_shown(organ)) or as_of - timedelta(hours=NOW_DEFAULT_LOOKBACK_HOURS)
     lo = max(lo.astimezone(timezone.utc), as_of - timedelta(days=NOW_MAX_LOOKBACK_DAYS))
-    excluded_kinds = [*registry.kinds_of(organ), *sorted(SHADOW_NOW_EXCLUDED_KINDS)]
+    excluded_kinds = [*registry.kinds_of(organ), *sorted(SHADOW_NOW_EXCLUDED_KINDS | HELD_FROM_READERS.get(organ, frozenset()))]
     rows, total = await _now_read(store.candidates(since=lo, as_of=as_of, own_kinds=excluded_kinds,
                                                    per_kind=NOW_MAX_PER_ORGAN))
     from orion.temporal_self.now import NOW_MAX_PINNED

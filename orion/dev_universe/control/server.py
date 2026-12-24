@@ -1252,7 +1252,7 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
                                                                         actor=a, cls=c, command_id=i))
 
     event_class = {"blocked": "propose", "scope_change": "propose", "message_sent": "coordinate",
-                   "prime_read": "observe"}
+                   "prime_read": "observe", "tell_asked": "observe"}
 
     async def post_events(request):
         def fn(body, actor, cls, cid):
@@ -1279,6 +1279,12 @@ def make_app(control: Control, *, token: Callable[[], str], prime_token: Callabl
                 if not isinstance(cur, int) or isinstance(cur, bool) or cur < 0:
                     raise Refused(400, "prime_read needs an integer cursor")
                 return control._append("prime_read", actor, cls, cid, cursor=cur)
+            if kind == "tell_asked":  # a tell that sent nothing; a later message_delivered shows what came of it
+                q, why, named = body.get("query"), body.get("why"), body.get("named")
+                if not isinstance(q, str) or not isinstance(why, str) or not isinstance(named, list):
+                    raise Refused(400, "tell_asked needs query, why and named")
+                return control._append("tell_asked", actor, cls, cid, session_id=sid, query=q[:200], why=why[:500],
+                                       named=[str(x)[:64] for x in named[:20]])
             raise Refused(400, f"kind must be one of {sorted(event_class)}")
         return await command(request, lambda b: event_class.get(b.get("kind"), "execute"), fn)
 

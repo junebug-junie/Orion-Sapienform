@@ -93,6 +93,11 @@ class SourceQuery:
     waits_for_grant: bool = False
 
 
+# Which sitting a personality_choice row ``c`` belongs to. reading:<seed id>:<option> (orion/world_pulse_read/next_read_choice.py),
+# curiosity:<run id>:<prior id> (orion/personality/choices.py; a prior id may hold colons), outreach:<want id> (one row each).
+CHOICE_SITTING_KEY = r"""CASE c.lane WHEN 'reading' THEN regexp_replace(c.choice_id, ':[^:]*$', '')
+  WHEN 'curiosity' THEN 'curiosity:' || split_part(c.choice_id, ':', 2) ELSE c.choice_id END"""
+
 # %(lo)s / %(hi)s are the superset bounds (already widened by ``slack``); timestamptz params.
 
 @functools.lru_cache(maxsize=1)
@@ -609,6 +614,21 @@ FROM personality_evidence e LEFT JOIN personality_disposition d ON d.disposition
 WHERE e.lane = 'prime' AND e.occurred_at >= %(lo)s
   AND e.created_at >= %(lo)s::timestamptz + interval '3 days' AND e.created_at < %(hi)s
 """, slack=timedelta(days=3), optional_table="personality_evidence", also_requires=("personality_disposition",)),
+    # Issue #5348: one sitting in which Orion chose outside Prime. ``fresh`` finds sittings with a row stored in the
+    # window, then every row of each is read, so a sitting cut by a window's edge comes out once and whole, in the
+    # window its last row lands in (sources.choice_sitting available_at). Rows of one sitting share occurred_at.
+    # slack: a sitting short of a row is offered SITTING_GRACE (10 min) after its last one.
+    SourceQuery("choice_sitting", f"""
+WITH fresh AS (
+  SELECT DISTINCT c.lane, c.occurred_at, {CHOICE_SITTING_KEY} AS sitting FROM personality_choice c
+  WHERE c.lane IN ('reading', 'curiosity', 'outreach') AND c.created_at >= %(lo)s AND c.created_at < %(hi)s)
+SELECT f.sitting, f.lane, f.occurred_at, max(c.created_at) AS last_row_at, bool_or(c.declined_all) AS declined_all,
+  max(c.picks_in_decision)::int AS picks_expected, max(c.correlation_id) AS correlation_id,
+  max(CASE WHEN jsonb_typeof(c.alternatives) = 'array' THEN jsonb_array_length(c.alternatives) ELSE 0 END)::int AS turned_down,
+  json_agg(json_build_object('choice_id', c.choice_id, 'text', c.chosen->>'text') ORDER BY c.choice_id) AS picks
+FROM fresh f JOIN personality_choice c ON c.lane = f.lane AND c.occurred_at = f.occurred_at AND {CHOICE_SITTING_KEY} = f.sitting
+GROUP BY f.sitting, f.lane, f.occurred_at
+""", slack=timedelta(minutes=15), optional_table="personality_choice"),
     # Act consequence bets Patch 2 (#3953): a goal episode that got its verdict, available at verdict_at (the
     # sql-writer grader writes it once every serving act settled; partial index ix_field_goal_episode_verdict_at).
     # verdict_at is written once and never moves, so the window is exact (no slack). optional_table only checks the

@@ -129,6 +129,6 @@ docker compose --env-file .env --env-file services/orion-sql-writer/.env -f serv
 
 ## PR link
 
-(added after opening)
+https://github.com/junebug-junie/Orion-Sapienform/pull/5906
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

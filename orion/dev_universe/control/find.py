@@ -76,6 +76,8 @@ class _Map:
             return heirs
         if not heirs:
             return {sid}
+        if not self.by_id[sid].get("last_work_at"):  # it handed off, so it worked: the map lost when. Name both.
+            return heirs | {sid}
         # A successor that has just started has done no work the map knows; its handoff counts.
         worked = {x: max(ts(self.by_id[x].get("last_work_at")), ts(self.by_id[x].get("handoff_at")))
                   for x in heirs | {sid}}

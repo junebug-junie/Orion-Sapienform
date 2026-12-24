@@ -125,6 +125,23 @@ def main() -> int:
                   f" ({(by.get(last) or {}).get('tmux') or 'not live'}); {got['unsure'] or ''}")
         elif len(by[named[0]]["prs"]) > MISC_PRS:
             print(f"PR {pr}: right, and its session touched {len(by[named[0]]['prs'])} PRs")
+    # The same question by words: the name of the workstream whose session committed last. Measured, no pass mark yet.
+    titles = {b["number"]: b.get("title") or "" for b in s.get("bodies") or [] if b.get("kind") == "pr" and b.get("number")}
+    words: Counter[str] = Counter()
+    asked: set[str] = set()
+    for pr in prs:  # newest first, so the first PR of a workstream holds its last commit
+        who = [sid for _, sid in sorted(truth.get(pr) or []) if not (by.get(sid) or {}).get("helper")]
+        name = (by.get(who[-1]) or {}).get("workstream") if who else None
+        if not name or name in asked:
+            continue
+        asked.add(name)
+        got = find(sessions, name, titles)
+        named = [x["session_id"] for x in got["live"]]
+        kind = ("asks, nobody live" if not named else "asks, several" if len(named) > 1 or got["unsure"]
+                else "sends, right" if from_(named[0], who[-1]) else "sends, WRONG")
+        words[kind] += 1
+        if kind in ("sends, WRONG", "asks, several"):
+            print(f"words {name!r}: {kind}; named {[by[x].get('tmux') for x in named]}; committer {who[-1]}")
     judged = sum(count[k] for k in ("sends, right", "sends, to an earlier committer", "sends, WRONG"))
     share = touches / max(touches + copies, 1)
     # A send whose committer was not found proves nothing, so it does not help the floor.
@@ -132,7 +149,7 @@ def main() -> int:
     checks = {"named_share_ok": named_share >= MIN_NAMED_SHARE,
               "wrong_share_ok": judged > 0 and count["sends, WRONG"] / judged <= MAX_WRONG_SHARE,
               "touch_share_ok": share > 0 and server.links_ok(s["sessions"])}
-    print(json.dumps({"prs": len(prs), "counts": count, "named_share": round(named_share, 2), "link_touches": touches, "link_copies": copies,
+    print(json.dumps({"prs": len(prs), "counts": count, "by_words": words, "named_share": round(named_share, 2), "link_touches": touches, "link_copies": copies,
                       "touch_share": round(share, 3), "checks": checks}, indent=1))
     return 0 if all(checks.values()) else 1
 

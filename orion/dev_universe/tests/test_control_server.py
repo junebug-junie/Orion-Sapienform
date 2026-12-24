@@ -454,6 +454,21 @@ def test_a_map_with_too_few_links_or_no_touch_at_all_is_not_called_fine(tmp_path
         assert control.sessions_view()["map_links_ok"] is False
 
 
+def test_a_trusted_map_that_lost_one_sessions_work_time_still_names_both(tmp_path):
+    """The flag is about the whole map. One session with a work time keeps it true while another has none."""
+    control = _control(tmp_path, Fakes(tmp_path))
+    control.snapshot_source = lambda: {"sessions": [
+        {"id": A, "workstream": "letter", "pr_link_hours": {"2026-12-24T03": [13, 117]}},
+        {"id": B, "workstream": "letter", "last_work_at": "2026-12-24T03:10:00.000Z"}]}
+    view = control.sessions_view()
+    assert view["map_links_ok"] is True
+    for s in view["sessions"]:
+        s.update(state="idle", tmux=f"cc-{s['session_id'][:4]}")
+        if s["session_id"] == B:
+            s.update(handoff_from=A, handoff_at="2026-12-24T03:00:00Z")
+    assert {s["session_id"] for s in S.find_mod.find(view["sessions"], "letter")["live"]} == {A, B}
+
+
 def test_only_the_seats_own_token_can_type_a_line_from_prime(tmp_path):
     fakes = Fakes(tmp_path)
 

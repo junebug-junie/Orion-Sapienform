@@ -236,7 +236,7 @@ def pick_one(client: Client, state: Path, query: str, own: str | None = None) ->
     lines = [f"nothing sent: {got['unsure']}." if got["unsure"] else f"nothing sent: {len(live)} live sessions match "
              f"{query!r}." if live else f"nothing sent: no live session matches {query!r}."]
     if live:
-        lines += ["To send anyway, repeat with the first name on the right line:", _shown(live)]
+        lines += ["Ask Juniper which one it is. Then repeat with the first name on that line:", _shown(live)]
     if got["ended"]:
         lines.append(_ended(got["ended"]))
     raise CliError("\n".join(lines))

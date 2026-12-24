@@ -1007,11 +1007,10 @@ async def _write_turn_end_record(request: Any) -> None:
     for reviewed kinds (Juniper chat, which always runs in the shared checkout).
     """
     from orion.fcc.turn_end_review_hook import (
-        REVIEWED_KINDS, build_turn_record, git_dirty_paths, review_mode, write_turn_record,
+        REVIEWED_KINDS, build_turn_record, git_dirty_paths, write_turn_record,
     )
 
-    if review_mode() == "off":
-        return
+    # Written with the review off too: the check on Orion's GitHub writes reads her message from it.
     corr = str(getattr(request, "correlation_id", "") or "")
     if not corr:
         return

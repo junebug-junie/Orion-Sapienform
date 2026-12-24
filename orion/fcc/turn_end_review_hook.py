@@ -98,6 +98,9 @@ class TurnRecordV1(BaseModel):
     correlation_id: str
     turn_kind: str | None = None
     juniper_text: str = Field(default="", max_length=1500)
+    # Her whole message. The check on Orion's GitHub writes reads it (``heard_this_turn``): the chat log gets it only
+    # after the turn, too late for a write made during it.
+    heard: str = ""
     budget_sec: float | None = None
     deadline_epoch: float | None = None
     cwd: str | None = None
@@ -195,7 +198,7 @@ def build_turn_record(
     *,
     correlation_id: str,
     turn_kind: str | None,
-    juniper_text: str | None,
+    juniper_text: str | None,   # what she typed, whole
     budget_sec: float | None,
     cwd: str | None,
     shared_checkout: bool,
@@ -208,6 +211,7 @@ def build_turn_record(
         correlation_id=str(correlation_id),
         turn_kind=turn_kind,
         juniper_text=str(juniper_text or "")[:1500],
+        heard=str(juniper_text or ""),
         budget_sec=budget_sec,
         deadline_epoch=(t + budget_sec) if budget_sec else None,
         cwd=cwd,
@@ -360,6 +364,18 @@ def turn_correlation_id(env: Optional[dict] = None) -> str | None:
     if direct:
         return direct
     return _env_file_value(env.get("CLAUDE_ENV_FILE"), CORRELATION_ENV)
+
+
+def heard_this_turn(env: Optional[dict] = None, *, root: Path | None = None) -> str | None:
+    """What Juniper typed to start this turn. "" outside a turn, or in one she did not start; None when the turn's
+    record cannot be read, so nobody can say."""
+    corr = turn_correlation_id(env)
+    if not corr:
+        return ""
+    try:
+        return TurnRecordV1.model_validate_json(_record_path(corr, root or state_dir()).read_text(encoding="utf-8")).heard
+    except (OSError, ValueError):
+        return None
 
 
 def _load_record(correlation_id: str | None, root: Path, now: float) -> TurnRecordV1 | None:

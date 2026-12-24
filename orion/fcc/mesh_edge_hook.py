@@ -10,6 +10,7 @@ quotes a core-page or lived-memory sentence verbatim, or repeats a run of 8+ of 
 is blocked (exit 2; stderr goes back to the
 model). Reads (``gh pr view``, ``gh api`` GET) pass untouched.
 
+A run of words from Juniper's chat, or a topic read out of it, blocks the write too (``MeshEdgeGuard.public_hits``).
 The same writes are blocked when they hold a private name: a word on the repo's hashed list or the name of a
 person Orion knows (``orion/privacy/public_text.py``). Text this hook cannot read before the command runs is a refusal
 too (``body_files``). Not seen: a GitHub write inside a script file, or
@@ -1510,7 +1511,22 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
                 "GIT_CONFIG_...). GitHub is public. Push without that; if the check refuses, it says where the name is.")
     if not any(map(is_github_write, commands)):
         return None
-    from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
+    from orion.memory.mesh_edge import note_public_write
+
+    refusal = _judge_write(commands, cwd, guard_loader)
+    note_public_write("gh", _why_held(refusal))
+    return refusal
+
+
+def _why_held(refusal: Optional[str]) -> str:
+    """The kind of refusal, for the count (``note_public_write``). Read from its fixed start: the end can quote chat."""
+    start = (refusal or "")[:len(BLOCK_MARKER) + 60]
+    return "" if not refusal else "chat" if "repeats words from" in start else "unchecked" if "could not be checked" in start else "other"
+
+
+def _judge_write(commands: List[str], cwd: Optional[str], guard_loader: Optional[Callable[[], Any]]) -> Optional[str]:
+    """Why this GitHub write may not go out, or None."""
+    from orion.memory.mesh_edge import MeshEdgeUnavailable, chat_sources, load_guard, with_this_turn
     from orion.privacy.public_text import lines_with_names, load_hashes, unescaped
 
     if any(hidden_body(c) for c in commands if is_github_write(c)):
@@ -1534,12 +1550,12 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
                 "Write the file in one command, then make the GitHub write in the next, with --body-file <full path>.")
     text = "\n".join(parts.values())
     try:
-        guard = (guard_loader or load_guard)()
+        guard = with_this_turn((guard_loader or load_guard)())
+        hits = guard.public_hits(text)
     except MeshEdgeUnavailable as exc:
         return (f"{BLOCK_MARKER} Blocked: this GitHub write could not be checked for private memory "
                 f"text ({exc}). GitHub is public. Do not retry this write in this turn; say that it was "
                 "held and why.")
-    hits = guard.find(text)
     if not hits:
         hashes = load_hashes()   # a list that cannot load raises: main() holds the write
         named = [f"{where} (line {', '.join(map(str, lines[:5]))})" for where, body in parts.items()
@@ -1549,6 +1565,10 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
         return (f"{BLOCK_MARKER} Blocked: this GitHub write holds a private name or contact detail in "
                 f"{'; '.join(named)}. GitHub is public. Say who it is without the name (\"a child\", \"a visitor\"), "
                 "then write again. Juniper's name is fine.")
+    if all(h.source.startswith("chat_") for h in hits):
+        where = "; ".join(f'"{q}"' for q in guard.chat.quoted(text))
+        return (f"{BLOCK_MARKER} Blocked: this GitHub write repeats words from {chat_sources(hits)}: {where}. "
+                "GitHub is public and chat is not. Say it without those words, or leave it out, then write again.")
     kinds = sorted({h.source.split(":", 1)[0] for h in hits})
     verbatim = sum(1 for h in hits if h.kind == "verbatim")
     near = len(hits) - verbatim
@@ -1557,7 +1577,7 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
         f"repeats a run of {guard.shingle_n}+ words from {near} sentence(s)" if near else "",
     ) if part)
     return (f"{BLOCK_MARKER} Blocked: this GitHub write {what} from your core pages or stored "
-            f"memories ({', '.join(kinds)}). GitHub is public and those lines stay inside your mesh. "
+            f"memories, or Juniper's chat ({', '.join(kinds)}). GitHub is public and those lines stay inside your mesh. "
             "Rewrite the text in your own words without quoting them, then write again.")
 
 
@@ -1692,6 +1712,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         message = decide(payload, gh_read_only=gh_read_only)
     except Exception as exc:  # noqa: BLE001
         message = _error_path_message(payload, exc, gh_read_only=gh_read_only)
+        if message and not gh_read_only:
+            try:
+                from orion.memory.mesh_edge import note_public_write
+
+                note_public_write("gh", "unchecked")
+            except Exception:  # noqa: BLE001 -- the write is held either way
+                pass
     if message is None:
         return 0
     sys.stderr.write(message + "\n")

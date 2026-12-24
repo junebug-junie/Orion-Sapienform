@@ -83,6 +83,13 @@ def test_the_words_she_reads() -> None:
     assert "1 file stays because another saved picture uses it" in shared
 
 
+def test_more_deleted_than_she_confirmed_is_said() -> None:
+    more, same = _node("""[7, 5].map((went) => api.doneText(
+      {crops_deleted: went, pictures_deleted: went, face_vectors_deleted: 0}, {crops: 5}))""")
+    assert "That includes 2 sightings saved after you saw the count." in more
+    assert "saved after" not in same
+
+
 @pytest.mark.parametrize("error", [
     "saved_pictures_delete_no_answer_yet", "saved_pictures_delete_not_running", "busy", "not_found",
     "picture_files_not_deleted:no_confirmation:TimeoutError", "rows_not_deleted:OperationalError", "missing_grant:x", "",

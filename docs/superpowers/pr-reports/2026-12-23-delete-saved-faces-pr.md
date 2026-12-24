@@ -164,6 +164,8 @@ tests that read the role, writer registry and migration files             870 pa
 ```text
 No eval covers deletion. Timing on made-up data (220,000 crops, about nine times the 24,400 in the ticket):
 one picture 0.9 s; one unnamed person 4.5 s; a person with 10,000 crops 17 s; one expiry batch of 200 2.8 s. File removal not included.
+File removal alone, the real delete_thumbs on 4 KB made-up files in /tmp on athena (not the camera disk, no bus):
+200 files 0.01 s; 2,000 files 0.06 s; 20,000 files 0.7 s.
 ```
 
 ## Docker/build/smoke checks
@@ -202,6 +204,8 @@ Two review rounds by a separate agent.
     pass when the group has no label, so the label is what lasts.
 - Finding (third review round): with exact times, the receipts themselves would log when somebody stood at the camera.
   - Fix: days only, and the expiry works in whole days, so its own run time says nothing.
+- Finding (Orion): the delete can remove more than the confirm step counted, and the page did not say so.
+  - Fix: it now says how many sightings were saved after the count.
 - Finding (third review round): an outage of orion-vision-host would write 288 receipts a day.
   - Fix: after a refusal the expiry waits an hour.
 
@@ -222,9 +226,12 @@ orion-vision-host, then orion-sql-writer, then orion-hub. Each needs Juniper's y
   a minute: they copy camera frames that live about 60 seconds, and that copying waits too. How long the largest live group
   takes: not measured.
 - Severity: medium. A delete can remove more than the confirm step counted, when a new picture was sorted into that person in
-  between. The page then shows the number really deleted.
+  between. The page then says how many were added after the count.
 - Severity: low. A row whose file was already removed, after a crash part way, shows a missing picture until Delete is pressed again.
   Nothing sweeps for these; the receipt left at `started` shows it.
+- Severity: medium. Nothing limits pictures of people from the other cameras. They stay until Juniper deletes them by hand or
+  adds a camera to the setting. She chose this on 2026-12-23 (issue #5753). The folder of all crop pictures held 224,010 files,
+  946 MB, on 2026-12-24; the disk has 295 GB free. So privacy is the reason to limit it, not space.
 - Severity: low. Receipts are never removed. They hold ids, counts and days.
 - Severity: low. A frame kept from a moment with two people goes when either of them is deleted.
 - Severity: low. Unnamed individuals with an unsorted old crop now stay in the matcher past 90 days. How many: not measured.

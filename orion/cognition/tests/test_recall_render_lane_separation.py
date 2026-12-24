@@ -19,11 +19,6 @@ if str(RECALL_ROOT / "app") not in sys.path:
 sys.modules.setdefault("loguru", types.SimpleNamespace(logger=logging.getLogger("test")))
 
 from fusion import fuse_candidates  # noqa: E402
-from orion.cognition.recall_query import (  # noqa: E402
-    recall_ctx_merge_from_reply,
-    recall_profile_prompt_flags,
-)
-from orion.core.contracts.recall import MemoryBundleV1, MemoryItemV1, RecallReplyV1  # noqa: E402
 
 
 def _load_verb(name: str) -> dict:
@@ -65,10 +60,6 @@ def test_journal_daily_grounded_profile_is_not_strict_by_default() -> None:
     assert prof.get("strict_prompt_budget") is not True
     assert not int(prof.get("render_char_budget") or 0)
     assert not int(prof.get("max_render_snippet_chars") or 0)
-    assert prof.get("prompt_safe_ctx") is not True
-    flags = recall_profile_prompt_flags("journal.daily.grounded.v1")
-    assert flags.get("strict_prompt_budget") is False
-    assert flags.get("prompt_safe_ctx") is False
 
 
 def test_journal_daily_grounded_not_capped_at_1280_without_explicit_config() -> None:
@@ -91,21 +82,3 @@ def test_journal_daily_grounded_not_capped_at_1280_without_explicit_config() -> 
     assert default_bundle.rendered
     assert strict_bundle.rendered
     assert len(default_bundle.rendered) > len(strict_bundle.rendered)
-
-
-def test_recall_merge_prompt_safe_ctx_is_opt_in() -> None:
-    reply = RecallReplyV1(
-        bundle=MemoryBundleV1(
-            items=[MemoryItemV1(id="1", source="sql_timeline", snippet="raw snippet body")],
-            rendered="digest text",
-        )
-    )
-    default_merge = recall_ctx_merge_from_reply(reply)
-    assert "items" in default_merge["memory_bundle"]
-    assert "recall_memory_bundle_debug" not in default_merge
-    assert "recall_prompt_safe_ctx" not in default_merge
-
-    safe_merge = recall_ctx_merge_from_reply(reply, prompt_safe_ctx=True)
-    assert safe_merge["memory_bundle"] == {"rendered": "digest text"}
-    assert safe_merge["recall_memory_bundle_debug"]["items"]
-    assert safe_merge["recall_prompt_safe_ctx"] is True

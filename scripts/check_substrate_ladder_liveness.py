@@ -90,7 +90,6 @@ if sys.path and sys.path[0] == _SCRIPT_DIR:
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from orion import ladder_watch_record as watch_record  # noqa: E402
 from orion import schema_skew_discovery as ssd  # noqa: E402
 from orion import sql_migration_drift as drift  # noqa: E402
 from orion import substrate_ladder_liveness as ll  # noqa: E402
@@ -787,6 +786,22 @@ def report_escalation(esc: Escalation, *, red: bool) -> bool:
     return esc.failed
 
 
+def record_run(report: ll.LadderReport, checked_at: datetime, repo: str) -> None:
+    """Publish this run's row, and say on stderr whether it went out. Never raises.
+
+    Imported here, not at the top: the row needs pydantic and the bus client, and a host python
+    without them must still run the watch and raise its card.
+    """
+    try:
+        from orion import ladder_watch_record
+
+        ok, detail = ladder_watch_record.record(report, checked_at, repo)
+    except Exception as exc:  # noqa: BLE001 - recording must never mask the watch's result
+        ok, detail = False, f"{exc.__class__.__name__}: {exc}"
+    print(f"watch run recorded {detail}" if ok else f"LADDER WATCH RECORD FAILED: {detail}. "
+          "This run has no row in orion_ladder_watch_run.", file=sys.stderr)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dsn", default=None, help="Postgres DSN (default $POSTGRES_URI, else localhost:55432)")
@@ -850,11 +865,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     else:
         print_human(report, verbose=args.verbose)
 
-    if args.record:
-        # Clock after the reads: the row says when the verdict was known.
-        ok, detail = watch_record.record(report, datetime.now(timezone.utc), args.repo)
-        print(f"watch run recorded {detail}" if ok else f"LADDER WATCH RECORD FAILED: {detail}. "
-              "This run has no row in orion_ladder_watch_run.", file=sys.stderr)
+    # Clock after the reads: the row says when the verdict was known, not when the card went out.
+    checked_at = datetime.now(timezone.utc)
 
     escalation_failed = False
     if args.notify:
@@ -872,6 +884,10 @@ def main(argv: Optional[list[str]] = None) -> int:
                 base_url=args.notify_base_url, token=args.notify_api_token, client=None,
             )
         escalation_failed = report_escalation(esc, red=report.red)
+
+    if args.record:
+        # After the card, so a bus that does not answer cannot delay a red one.
+        record_run(report, checked_at, args.repo)
 
     if escalation_failed:
         return EXIT_ESCALATION_FAILED

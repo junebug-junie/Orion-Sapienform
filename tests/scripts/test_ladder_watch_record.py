@@ -146,14 +146,37 @@ def test_only_the_record_flag_publishes_and_a_failed_publish_is_loud(monkeypatch
     cli = _cli()
     calls = []
     monkeypatch.setattr(cli, "build_report", lambda args: ll.LadderReport(organ_acts=_acts()))
-    monkeypatch.setattr(cli.watch_record, "record", lambda report, at, repo: calls.append(at) or (False, "TimeoutError: bus"))
+    monkeypatch.setattr(rec, "record", lambda report, at, repo: calls.append(at) or (False, "TimeoutError: bus"))
     assert cli.main([]) == cli.EXIT_OK and calls == []  # a hand run writes no row
     assert cli.main(["--record"]) == cli.EXIT_OK  # the watch's own result stands
     assert len(calls) == 1 and calls[0].tzinfo is not None
     assert "LADDER WATCH RECORD FAILED: TimeoutError: bus" in capsys.readouterr().err
-    monkeypatch.setattr(cli.watch_record, "record", lambda report, at, repo: (True, "run_id=r1"))
+    monkeypatch.setattr(rec, "record", lambda report, at, repo: (True, "run_id=r1"))
     cli.main(["--record"])
     assert "watch run recorded run_id=r1" in capsys.readouterr().err
+
+
+def test_the_card_goes_out_before_the_row(monkeypatch):
+    """A bus that does not answer costs up to 10 s. That must not delay a red card."""
+    cli = _cli()
+    order = []
+    monkeypatch.setattr(cli, "build_report", lambda args: ll.LadderReport(organ_acts=_acts()))
+    monkeypatch.setattr(cli, "notify", lambda *a, **k: order.append("card") or cli.Escalation())
+    monkeypatch.setattr(cli, "report_escalation", lambda esc, *, red: False)
+    monkeypatch.setattr(rec, "record", lambda report, at, repo: order.append("row") or (True, "run_id=r1"))
+    cli.main(["--notify", "--record"])
+    assert order == ["card", "row"]
+
+
+def test_a_python_that_cannot_import_the_recorder_still_runs_the_watch(monkeypatch, capsys):
+    cli = _cli()
+    monkeypatch.setattr(cli, "build_report", lambda args: ll.LadderReport(organ_acts=_acts()))
+    import orion
+
+    monkeypatch.delattr(orion, "ladder_watch_record", raising=False)
+    monkeypatch.setitem(sys.modules, "orion.ladder_watch_record", None)
+    assert cli.main(["--record"]) == cli.EXIT_OK
+    assert "LADDER WATCH RECORD FAILED" in capsys.readouterr().err
 
 
 def test_cron_is_the_only_caller_of_the_record_flag():

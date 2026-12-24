@@ -9,7 +9,7 @@
 - dispatching scheduled workflow runs back into the normal Orch workflow lane,
 - schedule lifecycle management operations,
 - operational notifications (including recurring-schedule attention notifications),
-- bounded operational side effects (daily pulse/metacog, journaling triggers, collapse-response dispatch).
+- bounded operational side effects (daily pulse, journaling triggers, collapse-response dispatch).
 
 **Juniper Collapse Mirror chat reply:** when Juniper writes a Collapse Mirror, Actions publishes `collapse.mirror.chat_reply.request.v1` on `orion:hub:collapse_mirror:chat_reply` (`ACTIONS_COLLAPSE_MIRROR_CHAT_REPLY_CHANNEL`). Hub owns generation and the live chat You-bubble. Actions keeps the Juniper observer gate and `event_id` dedupe only.
 
@@ -576,7 +576,7 @@ gates this: it fails if any `trigger_kind` in
 ## LLM route selection
 
 Actions names an upstream lane per workload, via `ACTIONS_LLM_ROUTE` (fallback),
-`ACTIONS_DAILY_LLM_ROUTE` (daily pulse/metacog plans), and `ACTIONS_JOURNAL_LLM_ROUTE`
+`ACTIONS_DAILY_LLM_ROUTE` (daily pulse plans), and `ACTIONS_JOURNAL_LLM_ROUTE`
 (`journal.compose`). The value is passed to orion-cortex-exec as an `llm_route` override; the
 executor honours it verbatim rather than applying its own verb-based default.
 

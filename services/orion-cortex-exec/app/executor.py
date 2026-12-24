@@ -1227,27 +1227,6 @@ def _format_message_history_for_chat_prompt(messages: Any) -> str:
     return "\n".join(lines)
 
 
-_PROMPT_BLOAT_CTX_KEYS = frozenset(
-    {
-        "recall_memory_bundle_debug",
-        "recall_fragments",
-    }
-)
-
-
-def _prompt_render_ctx(ctx: Dict[str, Any]) -> Dict[str, Any]:
-    """Strip debug-only recall blobs, only when the recall profile opted in (prompt_safe_ctx)."""
-    render_ctx = ctx.copy()
-    if not bool(ctx.get("recall_prompt_safe_ctx")):
-        return render_ctx
-    for key in _PROMPT_BLOAT_CTX_KEYS:
-        render_ctx.pop(key, None)
-    bundle = render_ctx.get("memory_bundle")
-    if isinstance(bundle, dict) and set(bundle.keys()) - {"rendered"}:
-        render_ctx["memory_bundle"] = {"rendered": str(bundle.get("rendered") or "")}
-    return render_ctx
-
-
 def _metacog_ctx_section_sizes(ctx: Dict[str, Any], keys: tuple[str, ...]) -> Dict[str, int]:
     sizes: Dict[str, int] = {}
     for key in keys:
@@ -1522,7 +1501,7 @@ def _render_prompt(template_str: str, ctx: Dict[str, Any]) -> str:
     env = prompt_environment()
 
     # [FIX] Defensive coding: Prevent Jinja crash on missing globals
-    render_ctx = _prompt_render_ctx(ctx)
+    render_ctx = ctx.copy()
     defaults = {
         "prompt_templates": {},
         "collapse_entry": {"event_id": "unknown_missing_draft"},
@@ -2848,17 +2827,12 @@ async def run_recall_step(
                     pcr_dbg = recall_dbg.get("pcr")
                     if isinstance(pcr_dbg, dict) and isinstance(pcr_dbg.get("continuity_authorship"), dict):
                         debug["continuity_authorship"] = pcr_dbg["continuity_authorship"]
-        from orion.cognition.recall_query import recall_ctx_merge_from_reply, recall_profile_prompt_flags
+        from orion.cognition.recall_query import recall_ctx_merge_from_reply
 
         memory_digest = bundle.rendered if hasattr(bundle, "rendered") else ""
         debug["memory_digest"] = memory_digest
         debug["memory_digest_chars"] = len(memory_digest or "")
-        profile_flags = recall_profile_prompt_flags(req.profile)
-        recall_merge = recall_ctx_merge_from_reply(
-            res,
-            prompt_safe_ctx=bool(profile_flags.get("prompt_safe_ctx")),
-        )
-        ctx.update(recall_merge)
+        ctx.update(recall_ctx_merge_from_reply(res))
         ctx["recall_fragments"] = [i.model_dump(mode="json") for i in bundle.items]
         ctx["memory_used"] = True
         recall_fragments = list((ctx.get("recall_bundle") or {}).get("fragments") or [])

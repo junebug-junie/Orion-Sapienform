@@ -117,4 +117,3 @@ def test_journal_daily_grounded_profile_keeps_legacy_render_semantics() -> None:
     prof = get_profile("journal.daily.grounded.v1")
     assert prof.get("strict_prompt_budget") is not True
     assert not int(prof.get("render_char_budget") or 0)
-    assert prof.get("prompt_safe_ctx") is not True

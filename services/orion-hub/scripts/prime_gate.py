@@ -449,7 +449,8 @@ class PrimeGate:
         if row is None or not row["n"]:
             return None
         what = list(row["what"] or [])
-        return f"The Docker door refused {row['n']} call(s) in that run: {'; '.join(what[:3])}{'; and others' if len(what) > 3 else ''}."
+        return (f"The Docker door's record shows {row['n']} refused call(s) in that run: {'; '.join(what[:3])}"
+                f"{'; and others' if len(what) > 3 else ''}. The record can miss some, and they may have nothing to do with what is needed.")
 
     # --- "stop this" ----------------------------------------------------------------------------------------------------
 

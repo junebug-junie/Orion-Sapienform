@@ -712,7 +712,8 @@ async def test_a_need_is_told_with_the_door_fact_and_once_a_day_for_the_same_thi
     await asyncio.gather(*(w.ends(n, **reply(f"Done as far as I can.\nNEEDS_JUNIPER: {ask}")) for n in (1, 2, 3)))
     needs = [m for m in w.notify.got if m.title.startswith("Orion (needs you)")]
     assert len(needs) == 2 and f"> {ask}" in needs[0].body_text
-    assert "The Docker door refused 1 call(s) in that run: POST /containers/x/restart (restart is not allowed)" in plain(needs[0])
+    assert "The Docker door's record shows 1 refused call(s) in that run: POST /containers/x/restart (restart is not allowed)" in plain(needs[0])
+    assert "they may have nothing to do with what is needed" in plain(needs[0])
     states = sorted([(await w.states(f"act_{n:06d}"))["needs_juniper"] for n in (1, 2, 3)])
     assert states == ["already_told", "sent", "sent"]
     [row] = [e for e in await w.emails() if e["status"] == "already_told"]

@@ -133,6 +133,9 @@ Juniper merges and says when. Nothing here was run. In this order:
 - Severity: medium. Hub mails about take-ons as soon as Hub is deployed, also those of the older orion-mind. Those emails carry the reason Orion gave for the act, because the older one can not write to Juniper yet. If orion-mind goes first, no take-on starts until Hub is up to date. Mitigation: the order above.
 - Severity: low. Earlier, a letter fix was settled as "sends no email" (`2026-12-20-daily-letter-chore-and-prime-slots-design.md`). The new design says every take-on is told, so a letter fix now emails too. Juniper can say if she wants it left out.
 - Severity: low. Only one thing that won Orion's attention is open at a time, as before: the second is refused and not told as waiting. The design's budget names only the free take-on.
+- Severity: low. There is no daily limit on Orion's own emails, only 20 separate ones an hour, after which they are combined. Juniper decided there is no limit. `prime_gate_daily` shows the real number from the first day.
+- Severity: low. Orion can read the record and the emails with a query. No `dig` command shows them yet, and what Orion told Juniper is not in the daily letter's material.
+- Severity: low. If Redis lost Prime's saved state, a take-on that was waiting would not resume. Its record would then end as "it never started" one hour after its deadline.
 
 ## Different from the design, and why
 

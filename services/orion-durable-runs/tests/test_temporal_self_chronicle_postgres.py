@@ -796,6 +796,54 @@ def test_a_late_ack_revises_the_stored_drive_through_the_chronicle():
     with_db(scenario_fn)
 
 
+def test_a_pick_saved_late_takes_back_the_not_saved_note():
+    """Issue #5348 (Orion's review of PR #5876, round 2): the sitting is stored one pick short, then the row lands."""
+    from app.temporal_self_chronicle import ChronicleConfig
+    from app.temporal_self_store import INSERT_EVENT_SQL, event_row
+    from orion.temporal_self import ReducerConfig
+    from orion.temporal_self.sources import choice_sitting
+
+    def sitting(n, stored_at):
+        return {"sitting": "reading:reading:s1", "lane": "reading", "occurred_at": T0 + timedelta(minutes=5),
+                "last_row_at": stored_at, "declined_all": False, "picks_expected": 2, "turned_down": 3,
+                "correlation_id": "turn-1", "picks": [{"choice_id": f"reading:reading:s1:{i}", "text": f"page {i}"} for i in range(n)]}
+
+    async def scenario_fn(pool):
+        w = scenario()
+        short = sitting(1, T0 + timedelta(minutes=5))
+        w.add("choice_sitting", short)
+        eid = choice_sitting(short, TZ).event_id
+        ch = Chronicler(store=ChronicleStore(pool), reader=FakeReader(w), now=lambda: w.now,
+                        cfg=ChronicleConfig(reducer=ReducerConfig(tz_name=TZ), read_lag_sec=300.0, backfill_days=0))
+
+        async def until(t):
+            while w.now < t:
+                w.now += STEP
+                assert (await ch.step())["error"] is None
+
+        async def row():
+            async with pool.connection() as conn:
+                return await (await conn.execute(
+                    "SELECT label, payload_json AS p FROM temporal_self_event WHERE event_id = %s", (eid,))).fetchone()
+
+        await until(T0 + timedelta(minutes=40))
+        first = await row()
+        assert "(1 not saved)" in first["label"] and first["p"]["not_saved"] == 1
+        w.rows = [r for r in w.rows if r.kind != "choice_sitting"]
+        w.add("choice_sitting", sitting(2, T0 + timedelta(minutes=50)))
+        await until(T0 + timedelta(hours=1, minutes=30))
+        after = await row()
+        assert after["label"] == "chose 2 links to read next, passed on 3: page 0; page 1"
+        assert after["p"]["not_saved"] == 0 and len(after["p"]["choice_ids"]) == 2
+        assert [s["label"] for s in after["p"]["supersedes"]] == [first["label"]]
+        assert ch.moved_total == 0 and ch.revision_candidates_total == 1
+        async with pool.connection() as conn:  # a shorter copy never replaces a fuller one
+            await conn.execute(INSERT_EVENT_SQL, event_row(choice_sitting(short, TZ)))
+        assert (await row()) == after
+
+    with_db(scenario_fn)
+
+
 def test_a_chronicle_revised_oldest_lowest_drive_keeps_a_seat_in_the_now():
     """PR #4797 review round 2, question 4, chronicle to store: three embodied_action rows. The drive the chronicle
     revises is the oldest and has the lowest stored salience (0.1); two newer drives were felt after it with 0.8 and

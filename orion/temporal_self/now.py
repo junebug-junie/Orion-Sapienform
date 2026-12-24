@@ -467,7 +467,7 @@ def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], pa
             text = source_kind.replace("_", " ")
     if verdict and source_kind != "feeling_transition" and str(verdict) not in text:
         text = f"{text} [{verdict}]"
-    # The store rewrote this row (embodied_action only, temporal_self_store.INSERT_EVENT_SQL) and kept the old words
+    # The store rewrote this row (embodied_action or choice_sitting, temporal_self_store.INSERT_EVENT_SQL) and kept the old words
     # in payload.supersedes: say it is a revision of an experience already shown, not a second one.
     sup = (payload or {}).get("supersedes")
     if isinstance(sup, list) and sup:
@@ -571,7 +571,7 @@ def _recency(c: Mapping[str, Any]) -> float:
 
 
 def _revised(c: Mapping[str, Any]) -> bool:
-    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action only, issue #4788).
+    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action or choice_sitting, issue #4788).
     A candidate is only offered when its ingested_at is after the reader's ``since``, and a revision moves ingested_at,
     so a revised candidate's latest revision is inside the reader's window: for a reader whose cursor moves, one it
     has not seen. A reader that re-reads an old window (no cursor move) sees it lead its kind again, like every row

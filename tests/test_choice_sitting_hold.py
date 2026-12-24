@@ -32,6 +32,12 @@ def test_the_who_am_i_now_sitting_is_not_shown_them():
     assert KIND in HELD_FROM_READERS["curiosity"]
 
 
+def test_the_trials_own_pass_comment_says_to_lift_curiositys_hold():
+    # The trial ends on counts, not on a date, and the count was paused on 2026-12-24. So the daily check that posts the pass says it.
+    says = "choice_sitting" in (REPO / "scripts/post_self_now_gate_changes.py").read_text(encoding="utf-8")
+    assert says == (KIND in HELD_FROM_READERS.get("curiosity", ())), "lift the hold and drop the reminder together"
+
+
 def test_the_letters_roundup_is_the_same_with_and_without_a_sitting():
     from datetime import date
 

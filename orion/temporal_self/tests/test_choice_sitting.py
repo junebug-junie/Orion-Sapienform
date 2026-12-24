@@ -20,7 +20,7 @@ def sitting(n=5, **kw):
 
 def test_five_picks_are_one_experience_with_the_turn_it_was_made_in():
     e = choice_sitting(sitting())
-    assert e.event_id == "choice_sitting:reading:reading:s1" and e.correlation_id == "turn-1" and e.verdict == "chose"
+    assert e.event_id == f"choice_sitting:reading:reading:s1:t{int(T.timestamp())}" and e.correlation_id == "turn-1" and e.verdict == "chose"
     assert e.label == "chose 5 links to read next, passed on 7: page 0; page 1; page 2; and 2 more"
     assert e.related_refs[:2] == ["world_pulse_read_seed:reading:s1", "personality_choice:reading:reading:s1:0"]
     assert e.occurred_at == T and event_available_at(e) == T + timedelta(seconds=3)
@@ -35,6 +35,12 @@ def test_a_sitting_short_of_a_row_waits_and_says_what_was_not_saved():
     assert "(1 not saved)" in choice_sitting(sitting(n=3, picks_expected=4, picks=long)).label
     assert choice_sitting(sitting()).payload["not_saved"] == 0
     assert event_available_at(e) == T + timedelta(minutes=10, seconds=3)
+
+
+def test_the_same_reading_done_again_is_a_second_sitting():
+    again = choice_sitting(sitting(occurred_at=T + timedelta(hours=3), last_row_at=T + timedelta(hours=3)))
+    assert again.event_id != choice_sitting(sitting()).event_id
+    assert again.related_refs[0] == "world_pulse_read_seed:reading:s1"
 
 
 def test_curiosity_names_its_run_and_outreach_only_its_choice():

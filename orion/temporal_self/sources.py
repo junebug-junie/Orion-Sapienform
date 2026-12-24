@@ -1712,12 +1712,13 @@ SITTING_GRACE = timedelta(minutes=10)  # a sitting with fewer rows than it said 
 def choice_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One sitting in which Orion chose what to read next, what to test, or what to tell Juniper (issue #5348): every
     ``personality_choice`` row of one decision, as one experience. A sitting is one reading, one curiosity run, or one
-    composed message (temporal_self_sources.CHOICE_SITTING_KEY). Time: when Orion chose. Available: when the last of
+    composed message (temporal_self_sources.CHOICE_SITTING_KEY). Time: when Orion chose, also in the id, so
+    a reading done again is a second sitting and not a write that vanishes. Available: when the last of
     its rows was stored; a sitting missing a row it announced waits SITTING_GRACE. Verdict: chose | declined_all.
     Never carries ``situation`` or a market rank (orion/sky_trail/blind.py), nor the options' stored order."""
     lane, sitting = str(row.get("lane") or ""), row.get("sitting")
-    last = as_utc(row.get("last_row_at"))
-    if lane not in SITTING_OPTIONS or not sitting or last is None:
+    last, chose_at = as_utc(row.get("last_row_at")), as_utc(row.get("occurred_at"))
+    if lane not in SITTING_OPTIONS or not sitting or last is None or chose_at is None:
         return None
     declined = row.get("declined_all") is True
     picks = [] if declined else [p for p in (_json(row.get("picks")) or []) if isinstance(p, Mapping)]
@@ -1740,7 +1741,7 @@ def choice_sitting(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     # Outreach has none: its act_id is the want's id, which names no row on the act ledger.
     source = {"reading": f"world_pulse_read_seed:{key}", "curiosity": f"curiosity_run:{key}"}.get(lane)
     return _event(
-        kind="choice_sitting", table="personality_choice", ref=sitting, at=row.get("occurred_at"), tz_name=tz_name,
+        kind="choice_sitting", table="personality_choice", ref=f"{sitting}:t{int(chose_at.timestamp())}", at=row.get("occurred_at"), tz_name=tz_name,
         subject_ref=None, correlation_id=row.get("correlation_id") or None,
         related_refs=([source] if source else []) + [f"personality_choice:{i}" for i in ids[:SITTING_PICKS_KEPT]],
         label=clip(label), verdict="declined_all" if declined else "chose",

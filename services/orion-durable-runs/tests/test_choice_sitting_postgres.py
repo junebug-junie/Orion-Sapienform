@@ -35,6 +35,8 @@ ROWS = [
     ("curiosity:run1:self:x:y", "curiosity", LO - 5 * 60 * MIN, LO + 9 * MIN, 2, None, False),
     ("curiosity:run1:self:z", "curiosity", LO - 5 * 60 * MIN, LO + 9 * MIN, 2, None, False),
     ("outreach:w1", "outreach", LO + 3 * MIN, LO + 4 * MIN, 1, "turn-5", False),
+    # the same seed read again: its own sitting
+    ("reading:reading:s1:c", "reading", LO + 20 * MIN, LO + 21 * MIN, 1, "turn-6", False),
     ("prime:t1", "prime", LO + 3 * MIN, LO + 4 * MIN, 1, None, False),
 ]
 
@@ -71,10 +73,11 @@ def test_one_event_per_sitting_across_a_window_edge():
                 await admin.execute(f'DROP SCHEMA "{schema}" CASCADE')
 
     first, second = asyncio.run(go())
-    assert sorted(e.event_id for e in first) == ["choice_sitting:" + s for s in (
-        "curiosity:run1", "outreach:w1", "reading:reading:s1", "reading:reading:s4")]
-    assert sorted(e.event_id for e in second) == ["choice_sitting:reading:reading:s2", "choice_sitting:reading:reading:s3"]
-    by = {e.source_ref: e for e in first + second}
+    sitting = lambda e: e.source_ref.rsplit(":t", 1)[0]  # noqa: E731
+    assert sorted(map(sitting, first)) == ["curiosity:run1", "outreach:w1", "reading:reading:s1", "reading:reading:s1", "reading:reading:s4"]
+    assert sorted(map(sitting, second)) == ["reading:reading:s2", "reading:reading:s3"]
+    assert len({e.event_id for e in first + second}) == 7
+    by = {sitting(e): e for e in sorted(first + second, key=lambda e: e.occurred_at, reverse=True)}  # the earlier s1 wins
     assert by["reading:reading:s1"].label == "chose 2 links to read next, passed on 3: a; b"
     assert by["reading:reading:s1"].correlation_id == "turn-1" and by["outreach:w1"].correlation_id == "turn-5"
     assert by["reading:reading:s2"].payload["choice_ids"] == ["reading:reading:s2:a", "reading:reading:s2:b"]

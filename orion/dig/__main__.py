@@ -686,7 +686,7 @@ def cmd_paint(args: list[str], out: Out, post=None, get=None) -> str:
     except paint_mod.PaintError as exc:
         raise DigError(str(exc)) from exc
     path = out.write("paint", {"text": text})
-    return capped(text, tail=f"full result: {path}")
+    return capped(text.split("\n"), tail=f"full result: {path}")
 
 
 def cmd_body_move(args: list[str], out: Out, post=None) -> str:

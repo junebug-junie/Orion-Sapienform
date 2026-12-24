@@ -25,7 +25,7 @@ sys.path[:0] = [str(ROOT), str(Path(__file__).resolve().parents[1])]
 from app.admitted_graph import GRANTED, WAITING, AdmissionDeps, HoldLost
 from app.harness_step import harness_step_correlation_id
 from app.orion_day_graph import (
-    LETTER_STEP_KEY, MIN_NOTE_CHARS, OrionDayDeps, build_orion_day_graph, finish_detail, slim_brief,
+    LETTER_STEP_KEY, MIN_NOTE_CHARS, OrionDayDeps, build_orion_day_graph, check_note, finish_detail, slim_brief,
 )
 from orion.orion_day.letter_turn import MAX_THREADS, NO_THREADS_MD, THREADS_HEADING
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1
@@ -528,6 +528,8 @@ def test_only_the_end_of_a_letter_is_a_retried_attempt_never_stored():
         snap = await drive(world.graph(saver), world)
         assert snap.values["status"] == "completed" and len(world.turns) == 2
         assert [r["note_md"] for r in world.rows.values()] == [NOTE]
+    whole = f"# Threads I followed on Wednesday\n\n{NOTE}"   # a title of its own is not the closing section
+    assert check_note(whole, make_brief())["note_md"] == whole
     for end in (bullet * 3, bullet * 60, f"{THREADS_HEADING}\n\n{bullet * 60}", "It was a day of measuring. " * 28):
         asyncio.run(scenario(end))
 

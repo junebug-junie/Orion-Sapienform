@@ -73,7 +73,7 @@ logger = logging.getLogger(__name__)
 # attempt. The shortest whole letter of the first 86 days has 6,118 characters.
 MIN_NOTE_CHARS = 3000
 # A letter never opens with a list item or its own closing section: only its end came back.
-_ONLY_THE_END_RE = re.compile(r"\s*(?:[-*•]\s|\d+[.)]\s|#{1,6}\s*threads\s+i\b)", re.IGNORECASE)
+_ONLY_THE_END_RE = re.compile(r"\s*(?:[-*•]\s|#{1,6}\s*threads\s+i\s*(?:am|'m)\s+carrying\b)", re.IGNORECASE)
 LETTER_STEP_KEY = "letter"
 # Journal publish attempts once the letter row exists (never fails the run).
 JOURNAL_MAX_ATTEMPTS = 8

@@ -111,7 +111,7 @@ from orion.dig.project_plan import (
     stop_block,
 )
 from orion.dig.project_now import read_project_now
-from orion.prime.intention import MIN_RUN_ROOM_SEC, OBJECT_PREFIX, adapter_for, carry_prompt
+from orion.prime.intention import WAITING_PREFIX, MIN_RUN_ROOM_SEC, OBJECT_PREFIX, adapter_for, carry_prompt
 from orion.prime.intention_sources import letter_chore as letter_adapter
 from orion.prime.intention_sources import letter_verify as check_adapter
 from orion.prime.intention_sources import own_choice as own_choice_adapter
@@ -369,7 +369,6 @@ def _contract_words(exc: ValueError) -> str:
     return "; ".join(f"{'.'.join(map(str, e.get('loc') or ())) or '-'}: {e.get('type')}" for e in errors())[:300]
 
 
-# How the answer to an order that only waits begins (orion/prime/intention.py reads it: no run can have started).
 TOO_LATE = "the order waited too long in Hub, so no run was started: send it again"
 
 

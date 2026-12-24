@@ -2500,6 +2500,7 @@ prime_gate = PrimeGate(
     durable=DurableRunsClient(settings.HUB_CURIOSITY_DURABLE_RUNS_URL),
     notify=NotifyClient(settings.NOTIFY_BASE_URL, settings.NOTIFY_API_TOKEN or None, timeout=settings.HUB_ORION_DAY_NOTIFY_TIMEOUT_SEC),
     outreach_provider=lambda: endogenous_outreach,
+    curiosity_provider=lambda: curiosity_investigation,
     public_base=settings.HUB_CHAT_ATTACHMENT_PUBLIC_BASE,
 )
 app.include_router(build_prime_gate_router(lambda: prime_gate))

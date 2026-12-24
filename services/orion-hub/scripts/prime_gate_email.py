@@ -34,7 +34,8 @@ def _one_line(text: Any) -> str:
 
 
 def title(row: Row, step: str) -> str:
-    said = _one_line(row.get("subject")) or _one_line(row.get("concern_name")) or _WHAT.get(str(row.get("source")), "a message")
+    said = (_one_line(row.get("subject")) or _one_line(row.get("concern_name")) or _one_line(row.get("question"))
+            or _WHAT.get(str(row.get("source")), "a curiosity run" if row.get("kind") == "curiosity_now" else "a message"))
     return f"{PREFIX[step]}: {said if len(said) <= SUBJECT_MAX else said[:SUBJECT_MAX - 3].rstrip() + '...'}"
 
 
@@ -55,6 +56,9 @@ def _facts(row: Row, step: str) -> list[Part]:
     if step == "starting":
         if began:
             out.append((None, f"Orion is starting this: {what}. {began} The run can still wait for the GPU before it works.", False))
+        elif row.get("kind") == "curiosity_now":
+            out.append((None, f"Orion is trying to start this: {what}. Hub handed it over and has no receipt yet, so it may already be on its way. "
+                              f"Orion decided it {gate.denver(row['decided_at'])}.", False))
         else:
             out.append((None, f"Orion is trying to start this: {what}. The run has not been accepted yet. The order is sent again until it is. "
                               f"Orion decided it {gate.denver(row['decided_at'])}.", False))
@@ -91,6 +95,8 @@ def _parts(row: Row, step: str) -> list[Part]:
         out.append(("Orion wrote, as the reason" if first else "Orion's reason when it began", why, True))
     else:
         out.append((None, "Orion gave no reason.", False))
+    if gate.clean(row.get("question")):
+        out.append(("The question, in Orion's words", gate.clean(row["question"]), True))
     if _one_line(row.get("concern_name")) and step != "message":
         out.append(("What it is about, in Orion's words", _one_line(row["concern_name"]), True))
     return out

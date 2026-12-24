@@ -58,6 +58,7 @@ from orion.prime.attention_line import HEADER as ATTENTION_SCHEMA_HEADER
 from orion.prime.gate import FRAME_HEADER as TOLD_JUNIPER_HEADER
 from orion.prime.intention import can_take_on
 from orion.prime.processes import HEADER as PROCESSES_HEADER
+from orion.prime.run_now import NORMAL_WAY, PROMPT as RUN_NOW_PROMPT, RunNowView, frame_lines as run_now_lines
 from orion.prime.slots import queue
 from orion.prime.sitting import UNREAD_PREFIX as SITTING_UNREAD_PREFIX
 from orion.prime.stretch import SECTION_HEADER as STRETCH_HEADER, STRETCH_PROMPT, stretch_lines
@@ -116,6 +117,12 @@ class CuriosityFocusMoveV1(BaseModel):
     concern_id: Optional[str] = None
     # Raw [{kind, id}], read as it comes: apply_answer drops what it cannot use, so no shape of refs loses the move.
     refs: Any = Field(default_factory=list)
+    # true: a run of its own now (orion/prime/run_now.py). Anything else is the normal way, so no shape of it loses the move.
+    now: Any = None
+
+    @property
+    def wants_now(self) -> bool:
+        return self.now is True or (isinstance(self.now, str) and self.now.strip().lower() == "true")
 
     @field_validator("concern_id", mode="before")
     @classmethod
@@ -318,6 +325,7 @@ hold it. One move per thought:
 # in 6 of 15 answers (invalid JSON); the template's own "}}" ending stays as it was.
 _REPLY_MOVE = '\n "move": null | {"kind": "curiosity_focus"'
 assert SYSTEM_PROMPT.count(_REPLY_MOVE) == 1, "the reply template's move line moved; update _REPLY_MOVE"
+_REPLY_NOW = '{"kind": "curiosity_focus", "now": false | true'
 _REPLY_CITES_THEN_MOVE = ('\n "refs": [] | [{"kind": "experience", "id": "<the id after experience:>"}],' + _REPLY_MOVE)
 
 
@@ -424,7 +432,7 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
                   organ_replies: bool = False, take_on: bool = False, experiences: bool = False,
                   needs: bool = False, evidence_clock: bool = False, contest: bool = False,
                   stretch: bool = False, processes: bool = False, accept_threads: bool = False,
-                  to_juniper: bool = False) -> str:
+                  to_juniper: bool = False, run_now: bool = False) -> str:
     """The base prompt, plus the regulate move only when regulation is on and some family receives it, plus
     the organ-replies paragraph when that section is in the frame, plus the take-on move when it is on
     (PRIME_INTENTION_TAKE_ON_ENABLED). ``events``: concerns come from funded event wants (event_id), not arcs.
@@ -435,7 +443,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
     ``stretch``: the frame lists unread episodes in order (orion/prime/stretch.py), citable like the now's.
     ``processes``: the frame has WHAT YOUR PROCESSES ARE DOING with an agenda that can be answered (orion/prime/processes.py).
     ``accept_threads``: at least one shown finding has a ``region_id``, so the ``accept`` action can succeed.
-    ``to_juniper``: the gate is on (PRIME_GATE_ENABLED), so the answer may carry words for Juniper."""
+    ``to_juniper``: the gate is on (PRIME_GATE_ENABLED), so the answer may carry words for Juniper.
+    ``run_now``: Hub said a curiosity run can be asked for now (orion/prime/run_now.py)."""
     base = SYSTEM_PROMPT
     receptors_on = bool(receptors and any(receptors.values()))
     if evidence_clock:
@@ -454,6 +463,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
         reply_threads = _REPLY_THREADS_ACCEPT if accept_threads else _REPLY_THREADS
         base = base.replace(_STEP_4_END, _STEP_4_END + step5, 1)
         base = base.replace(_REPLY_MOVE, _REPLY_MOVE.replace('"move"', reply_threads + '"move"', 1), 1)
+    if run_now:  # after every swap that looks for the template's move line
+        base = base.replace('{"kind": "curiosity_focus"', _REPLY_NOW, 1)
     move_kinds = ["curiosity_focus"]
     if receptors_on:
         move_kinds.append("regulate")
@@ -470,6 +481,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
         base += TAKE_ON_PROMPT
     if to_juniper:
         base += TELL_JUNIPER_PROMPT
+    if run_now:
+        base += RUN_NOW_PROMPT
     if organ_replies:
         base += ORGAN_REPLIES_PROMPT
     if experiences:
@@ -571,6 +584,8 @@ class FrameInputs:
     # Today's gate emails beside the chat messages that count on the cap (orion/prime/gate.py ``frame_lines``). None: the gate is off
     # and the section is not shown.
     told_juniper: Optional[list[str]] = None
+    # A curiosity run Prime may ask for now (orion/prime/run_now.py). None: the gate is off and nothing is said about it.
+    run_now: Optional[RunNowView] = None
 
 
 def now_items(inputs: "FrameInputs") -> list[dict[str, Any]]:
@@ -730,15 +745,21 @@ def _curiosity_lines(inputs: FrameInputs, state: Optional[PrimeStateV1] = None) 
         blocked = "that one takes the next run"
     else:
         line, blocked = "no focus is waiting for the next run", None
-    if state is not None and state.open_nominations:
+    view, nominations = inputs.run_now, state.open_nominations if state is not None else []
+    # One that only waits for its own run is not in the way: the next question takes its place.
+    other_open = any(view is None or n.focus_id not in view.waiting for n in nominations)
+    now_lines = [] if view is None else run_now_lines(view, questions={n.focus_id: n.question for n in nominations}, other_open=other_open)
+    if other_open:
         blocked = "a question of yours is still open"
     if blocked is None:
-        return [line]
+        return [line, *now_lines]
     can = f"You cannot send a question now: {blocked}. A curiosity_focus move would not be sent."
+    if view is not None and not view.closed and not nominations:
+        can = f"You cannot send a question {NORMAL_WAY}: {blocked}. One you ask for now would leave that one where it is."
     if state is not None and any(_offers_take_on(c, take_on=inputs.take_on, no_take_on=frozenset(inputs.no_take_on))
                                  for c in state.concerns):
         can += f' A concern marked "{TAKE_ON_MARK}" can be taken on instead (take_on).'
-    return [line, can]
+    return [line, can, *now_lines]
 
 
 def _num_or_none(value: Any) -> Optional[float]:
@@ -1314,6 +1335,8 @@ def apply_answer(
     evidence_clock: bool = False,
     contest: bool = False,
     agenda_move_check: Optional[Callable[[Union[CommissionLookMoveV1, SteerMoveV1]], Optional[str]]] = None,
+    run_now_closed: Optional[str] = "it is not offered",
+    waits_for_now: frozenset[str] = frozenset(),
 ) -> Applied:
     """Concern edits, then the move check. Never trusts an id the frame did not show.
     ``receptors``: family -> directions it receives; None = regulation off (a regulate move is refused).
@@ -1328,6 +1351,9 @@ def apply_answer(
 
     ``focus_pending``: None = unknown, and an ask move is refused (never fail open). ``focus_unread``: the
     refusal sentence for that case when the runtime knows why (a timed-out read says "timed out", #3366).
+
+    ``run_now_closed``: why a question with ``now`` cannot have a run of its own, None when it can. Such a question needs no free slot.
+    ``waits_for_now``: focus ids of open questions no run has yet. A question sent the normal way takes their place.
 
     ``shown_experience``: the event ids this frame showed under WHAT YOUR ORGANS LIVED (None: the now was not
     read). Experience cites (the answer's top-level refs, and any inside a move's refs) are kept only when shown,
@@ -1442,8 +1468,11 @@ def apply_answer(
         warnings.extend(mended)
         if refusal is not None:
             malformed = True
-        elif state.open_nominations:
+        elif any(move.wants_now or n.focus_id not in waits_for_now for n in state.open_nominations):
             refusal = "one of my questions to curiosity is still open"
+        elif move.wants_now:
+            if run_now_closed:
+                refusal = f"a curiosity run now is not open: {run_now_closed}. The question can still be queued {NORMAL_WAY}"
         elif focus_pending is None:
             refusal = focus_unread or "could not read whether curiosity already has a focus waiting"
         elif focus_pending:
@@ -1516,7 +1545,7 @@ def summary_note(applied: Applied, *, now_use: Optional[str] = None, slots: Opti
         parts.append(f"move steer {m.action} {str(m.thread_id or m.request_id)[:60]}: {str(m.reason or '')[:120]!r}")
     elif applied.move is not None:
         cites = f" refs {', '.join(f'{r.kind}:{r.id}' for r in applied.refs)}" if applied.refs else ""
-        parts.append(f"move curiosity_focus {applied.move.question[:120]!r}{cites}")
+        parts.append(f"move curiosity_focus {applied.move.question[:120]!r}{cites}" + (", a run now" if applied.move.wants_now else ""))
     elif applied.move_refusal:
         parts.append(f"move refused: {applied.move_refusal}")
     else:

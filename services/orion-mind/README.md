@@ -643,6 +643,12 @@ first, where it was refused before. Deploy orion-hub first: an older Hub refuses
 take-ons wait until it is upgraded. If only Hub has to be rolled back, set `PRIME_GATE_ENABLED=false` too. Logs:
 `prime_gate_unstored`, `prime_gate_dropped`, `prime_gate_words_mismatch`. Hub's half: `services/orion-hub/README.md`, "Prime's gate".
 
+**A curiosity run now** (`app/prime_run_now_side.py`, rules in `orion/prime/run_now.py`; the same switch). A `curiosity_focus` move with
+`"now": true` goes to Hub's gate and not to the waiting slot, so a question that waits there does not block it. CURIOSITY in the frame says
+how many are left today, what one would wait for, and why none can be asked for when that is so. An older Hub answers 404 and the move is
+not offered. A question held back as a control is not sent. An ask that waits keeps its question open; a question sent the normal way takes
+its place, after Hub has said that no run has started. Saved in `orion:prime:gate:run_now`. Logs: `prime_nomination_now`, `prime_run_now_unstored`.
+
 **One fix from a daily letter** (`PRIME_LETTER_CHORE_ENABLED`, default true; `orion/chores/letter_chore.py`). Every 15 min
 Prime asks Hub (`GET /api/chores/letter/status`) for the latest letter written for one of the last two Denver days, never
 today's. Each letter is offered once, as concern `letter_fix:<date>`, and holds at most one slot. Dropping it without

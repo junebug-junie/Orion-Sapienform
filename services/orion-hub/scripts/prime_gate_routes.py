@@ -2,6 +2,7 @@
 
 - ``POST /api/prime/gate``: Prime's requests. Always HTTP 200 with ``stored`` or ``unavailable``, 422 for an invalid body.
 - ``GET /api/prime/gate/today``: today's two counts for Prime's frame.
+- ``GET /api/prime/gate/curiosity``: whether a curiosity run can start now, and what became of the ones Prime asked for.
 - ``GET /prime/gate/<id>``: the record of one act, whole. ``GET /prime/gate``: the newest acts, and the emails Hub can not say arrived.
 - ``POST /api/prime/gate/<id>/stop``: "stop this". Only this changes anything: opening a page, or a mail program that opens links,
   does not. It needs the header and the JSON body only a Hub page sends, like the other control routes.
@@ -21,7 +22,9 @@ from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict
 
 from orion.prime import gate
-from orion.schemas.prime_gate import PRIME_GATE_PATH, PRIME_GATE_TODAY_PATH, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateTodayV1
+from orion.schemas.prime_gate import (
+    PRIME_GATE_CURIOSITY_PATH, PRIME_GATE_PATH, PRIME_GATE_TODAY_PATH, PrimeGateCuriosityV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateTodayV1,
+)
 from scripts.prime_presence_routes import _client
 from scripts.rest_mode_routes import CSRF_HEADER_VALUE
 
@@ -72,6 +75,11 @@ def record_page(rec: dict[str, Any]) -> HTMLResponse:
         ("Decided", _at(rec["decided_at"]), False), ("Accepted", _at(rec["started_at"]), False), ("Ended", _at(rec["ended_at"]), False),
         ("Stop asked", _at(rec["stop_asked_at"]) if rec["stop_asked_at"] else None, False), ("Run", rec["run_id"], False),
         ("Thought", rec["thought_id"], False), ("Record", rec["gate_id"], False)]
+    if rec.get("asked"):
+        asked = rec["asked"]
+        rows[2:2] = [("The question, in Orion's words", rec["question"], True),
+                     ("What the run did with the question", asked["disposition"] or asked["disposition_raw"], True)]
+        rows.append(("Question", asked["focus_id"], False))
     out = ["<dl>"]
     for name, value, quoted in rows:
         if value:
@@ -133,6 +141,10 @@ def build_prime_gate_router(provider: Callable[[], Any]) -> APIRouter:
     @router.get(PRIME_GATE_TODAY_PATH, response_model=PrimeGateTodayV1)
     async def prime_gate_today() -> PrimeGateTodayV1:
         return await read(ready().today())
+
+    @router.get(PRIME_GATE_CURIOSITY_PATH, response_model=PrimeGateCuriosityV1)
+    async def prime_gate_curiosity() -> PrimeGateCuriosityV1:
+        return await read(ready().run_now.view())
 
     @router.get("/prime/gate", response_class=HTMLResponse)
     async def prime_gate_list(request: Request) -> HTMLResponse:

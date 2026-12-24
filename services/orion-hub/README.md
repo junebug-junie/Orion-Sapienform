@@ -1499,7 +1499,7 @@ again after a run has it is held as `question_already_asked`, with that run's id
 orion-durable-runs never registered that run (`durable_admission_runs`), the kickoff was lost, so the question starts.
 A run that never left Hub gives back its question, its daily slot, the cooldown and any offer it had claimed. If the question cannot be recorded
 (focus switched off, graph or table unreadable), the run is held as `question_not_recorded` and does not start.
-Prime's gate (`docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md`) will be the first caller.
+Prime's gate (`docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md`) is the first caller (`scripts/prime_gate_run_now.py`).
 
 Two limits, both deliberate:
 
@@ -4426,11 +4426,20 @@ database away or orion-notify down, every take-on works as before.
   run in orion-durable-runs. Opening a page changes nothing. Links use `HUB_CHAT_ATTACHMENT_PUBLIC_BASE`; empty means no links.
 - **The shared history.** Each email that went writes one `endogenous_outreach_decisions` row, source `prime_gate`. That source is in
   `CAP_EXEMPT_SOURCES`, so it uses up no chat message and starts no cooldown.
+- **A curiosity run now** (`scripts/prime_gate_run_now.py`, rules in `orion/prime/run_now.py`). Prime's `curiosity_focus` with `"now": true` is one
+  row of kind `curiosity_now`, answered at once; the run is started beside it through `CuriosityInvestigation.tick(carry=..., skip=...)`, which
+  skips the cooldown and the daily cap and nothing else. At most 2 start in one Denver day. Any other hold, or a third one, leaves the row at
+  `waiting` with the reason in plain words; the sweep asks again every 5 minutes, and after 48 hours it ends as `did_not_work`. A run with no
+  receipt stays at `starting`, counts, and is started again only when curiosity itself has freed the question. A question that waits in the
+  slot is not touched. The stop button works on it. `GET /api/prime/gate/curiosity` says what would hold one now and what became of the
+  last ones. A good end sends nothing: a finished curiosity run is in the next daily letter anyway.
+- **One read from the thought to what the run did:** `prime_gate_event e LEFT JOIN curiosity_focus_request f USING (focus_id)` gives the
+  thought (`e.thought_id`), the question (`f.question`), the run (`e.run_id`) and its end (`f.disposition`). Orion can read both tables.
 - **Settings:** `HUB_PRIME_GATE_ENABLED` (the record) and `HUB_PRIME_GATE_EMAIL_ENABLED` (the emails), both true.
-- **Deploy order:** `manual_migration_prime_gate_v1.sql` (the pull applies it), `scripts/sql/2026-12-11_create_role_orion_hub.sql` grants,
+- **Deploy order:** `manual_migration_prime_gate_v1.sql` and `manual_migration_prime_gate_run_now_v1.sql` (the pull applies them), `scripts/sql/2026-12-11_create_role_orion_hub.sql` grants,
   orion-hub, orion-durable-runs (the cap list), then orion-mind. `scripts/sql/2026-12-24_grant_orion_readonly_prime_gate.sql` adds the
   view `prime_gate_daily` and lets Orion read all three.
-- **Checks:** `tests/test_prime_gate_pg.py` (needs `ORION_TEST_PG_URI`), `tests/test_prime_gate_routes.py`, `orion/prime/tests/test_prime_gate.py`.
+- **Checks:** `tests/test_prime_gate_pg.py` and `tests/test_prime_gate_run_now_pg.py` (need `ORION_TEST_PG_URI`), `tests/test_prime_gate_routes.py`, `orion/prime/tests/test_prime_gate.py`.
 
 ### Reading findings reach Juniper (`scripts/reading_finding_outreach.py`)
 

@@ -32,10 +32,11 @@ from orion.schemas.intention import (
     INTENTION_CARRY_STEP_KEY, INTENTION_CARRY_WORKFLOW, IntentionDeliverResultV1, IntentionDeliverV1, IntentionOrderResultV1, IntentionOrderV1,
 )
 from orion.schemas.prime_gate import (
-    GATE_KINDS, TAKE_ON, TELL_JUNIPER, PrimeGateAnswerV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateTodayV1,
+    CURIOSITY_NOW, GATE_KINDS, TAKE_ON, TELL_JUNIPER, PrimeGateAnswerV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateTodayV1,
 )
 
 from scripts import prime_gate_email as mail
+from scripts import prime_gate_run_now as run_now
 
 logger = logging.getLogger("orion-hub.prime_gate")
 
@@ -142,7 +143,7 @@ SELECT count(*) FROM endogenous_outreach_decisions
 
 class PrimeGate:
     def __init__(self, *, enabled: bool, email_enabled: bool, pool_provider: Callable[[], Any], durable: Any, notify: Any,
-                 outreach_provider: Callable[[], Any] = lambda: None, public_base: str = "",
+                 outreach_provider: Callable[[], Any] = lambda: None, curiosity_provider: Callable[[], Any] = lambda: None, public_base: str = "",
                  clock: Callable[[], datetime] | None = None) -> None:
         self.enabled, self.email_enabled = bool(enabled), bool(email_enabled)
         self._pool_provider, self._durable, self._notify = pool_provider, durable, notify
@@ -152,6 +153,7 @@ class PrimeGate:
         self._send_lock = asyncio.Lock()
         self._task: Optional[asyncio.Task] = None
         self._background: set[asyncio.Task] = set()
+        self.run_now = run_now.RunNow(self, curiosity_provider)
 
     # --- lifecycle -----------------------------------------------------------------------------------------------
 
@@ -304,6 +306,10 @@ class PrimeGate:
         return PrimeGateResultV1(gate_id=req.gate_id, status="stored", state=state, to_juniper_chars=chars)
 
     async def _ask(self, req: PrimeGateRequestV1) -> tuple[Optional[str], int]:
+        if req.kind == CURIOSITY_NOW and req.what == "ended":
+            return await self.run_now.take_back(req)
+        if req.kind == CURIOSITY_NOW and req.what == "start" and req.curiosity is not None:
+            return await self.run_now.ask(req)
         now = self._clock()
         text = gate.clean(req.to_juniper.text) if req.to_juniper is not None else ""
         subject = gate.clean(req.to_juniper.subject) if req.to_juniper is not None else ""
@@ -370,9 +376,10 @@ class PrimeGate:
 
     async def on_run_state(self, state: Any) -> None:
         """Hook for Hub's durable run-state listener. Never blocks it."""
-        if not self.enabled or getattr(state, "workflow", None) != INTENTION_CARRY_WORKFLOW or getattr(state, "status", None) not in gate.TERMINAL:
+        if (not self.enabled or getattr(state, "workflow", None) not in (INTENTION_CARRY_WORKFLOW, run_now.WORKFLOW)
+                or getattr(state, "status", None) not in gate.TERMINAL):
             return
-        self._later("check", self.check_run(str(state.run_id)))
+        self._later("check", self.check_run(str(state.run_id), detail=getattr(state, "detail", None)))
 
     async def delivered(self, req: IntentionDeliverV1, result: IntentionDeliverResultV1) -> None:
         """The deliver route answered. Stored before Prime hears it, because Prime then closes the act and never asks again. Never
@@ -390,17 +397,22 @@ class PrimeGate:
             logger.warning("prime_gate_delivery_unrecorded run=%s err=%s: %s", req.run_id, type(exc).__name__, exc)
         self._later("check", self.check_run(req.run_id, delivered=answer))
 
-    async def check_run(self, run_id: str, *, delivered: Optional[tuple[str, str]] = None) -> None:
+    async def check_run(self, run_id: str, *, delivered: Optional[tuple[str, str]] = None, detail: Optional[Mapping[str, Any]] = None) -> None:
         async with self._pool().acquire() as conn:
             rows = await conn.fetch(f"SELECT * FROM prime_gate_event WHERE run_id = $1 AND {_OPEN}", run_id)
         for row in rows:
-            await self._check(row, delivered=delivered)
+            await self._check(row, delivered=delivered, detail=detail)
 
-    async def _check(self, row: Mapping[str, Any], *, delivered: Optional[tuple[str, str]] = None) -> None:
+    async def _check(self, row: Mapping[str, Any], *, delivered: Optional[tuple[str, str]] = None, detail: Optional[Mapping[str, Any]] = None) -> None:
+        if row["kind"] == CURIOSITY_NOW and row["started_at"] is None:
+            return self.run_now.kick(row["gate_id"])
         run = await self._durable.get_run(row["run_id"]) if row["run_id"] else None  # raises when it cannot be read: asked again later
         now = self._clock()
         delivered = delivered or ((row["delivery"], row["delivery_detail"] or "") if row["delivery"] else None)
-        end = gate.end_of_run(row["source"], run, now=now, deadline_at=row["deadline_at"], delivered=delivered)
+        if row["kind"] == CURIOSITY_NOW:
+            end, run = await self.run_now.end_of(row, run, now, detail=detail)
+        else:
+            end = gate.end_of_run(row["source"], run, now=now, deadline_at=row["deadline_at"], delivered=delivered)
         if end is not None and end.state == "stopped" and row["stop_asked_at"] is not None:
             end = gate.End("stopped", STOPPED)
         if end is not None and end.state == "lost" and row["started_at"] is None:
@@ -592,7 +604,8 @@ class PrimeGate:
             if row is None:
                 return None
             emails = await conn.fetch("SELECT * FROM prime_gate_email WHERE gate_id = $1 ORDER BY created_at, step", gate_id)
-        return {**dict(row), "emails": [dict(e) for e in emails]}
+        asked = await self.run_now.joined(gate_id) if row["kind"] == CURIOSITY_NOW else None
+        return {**dict(row), "emails": [dict(e) for e in emails], **({"asked": asked} if asked else {})}
 
     async def recent(self, limit: int = 100) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """(the newest acts, every email of the last 14 days that Hub cannot say reached her)."""

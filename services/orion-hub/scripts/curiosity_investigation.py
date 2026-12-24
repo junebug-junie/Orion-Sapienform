@@ -3017,6 +3017,48 @@ class CuriosityInvestigation:
                     self._last_investigation_monotonic, self._done_today = run.previous_in_process
         return run.result(reason)
 
+    async def _scheduling_inputs(self, now: datetime) -> SchedulingGateInputs:
+        since_last, done_today = await self._read_persisted_state(now)
+        return SchedulingGateInputs(
+            enabled=self.enabled,
+            seconds_since_last=since_last,
+            min_cooldown_sec=self.effective_cooldown_sec,
+            rest_drive_cooldown_sec=self._rest_drive_cooldown(self.effective_cooldown_sec, now),
+            arousal_level=self._arousal_level(self.arousal_pacing_enabled, now),
+            arousal_engaged_cooldown_sec=self._arousal_engaged_cooldown(self.effective_cooldown_sec, now),
+            done_today=done_today,
+            daily_cap=self.daily_cap,
+            # `None` disables the window for this tick. A zone that failed
+            # to load means every local hour is a guess, and a guessed
+            # window is worse than none: it would run Orion at the wrong
+            # hours while the config insists it is bounded.
+            local_hour=(
+                now.astimezone(self._tz).hour
+                if (self.window_configured and self._tz_loaded)
+                else None
+            ),
+            window_start_hour=self.window_start_hour,
+            window_end_hour=self.window_end_hour,
+        )
+
+    async def carried_hold_now(self) -> Optional[str]:
+        """What would hold a run that carries its own question if it were asked for now, or None. The quick checks of
+        `tick(carry=...)` only, in its order: starting one can still meet a later hold. Starts, spends and publishes nothing."""
+        now = datetime.now(timezone.utc)
+        self._roll_daily_counter(now)
+        if self.rest_drive_reader is not None:
+            await self.rest_drive_reader.refresh(self._bus, now)
+        if self.arousal_reader is not None:
+            await self.arousal_reader.refresh(self._bus, now)
+        if LLM_HOST in await self._rest.refresh(lambda: self._bus.redis):
+            return "host_resting"
+        if self._run_lock.locked():
+            return "already_running"
+        hold = scheduling_block_reason(await self._scheduling_inputs(now), ignore=PACING_ONLY_REASONS)
+        if hold is None and await self._queue_backlog_blocks():
+            return QUEUE_BACKLOG_BLOCK_REASON
+        return hold
+
     async def _tick(
         self, *, force: bool = False, skip: frozenset = frozenset(), carried: Optional[_CarriedRun] = None,
     ) -> Optional[str]:
@@ -3074,28 +3116,8 @@ class CuriosityInvestigation:
             logger.info("curiosity_investigation_blocked reason=already_running")
             return "already_running"
 
-        since_last, done_today = await self._read_persisted_state(now)
-        gate = SchedulingGateInputs(
-            enabled=self.enabled,
-            seconds_since_last=since_last,
-            min_cooldown_sec=self.effective_cooldown_sec,
-            rest_drive_cooldown_sec=self._rest_drive_cooldown(self.effective_cooldown_sec, now),
-            arousal_level=self._arousal_level(self.arousal_pacing_enabled, now),
-            arousal_engaged_cooldown_sec=self._arousal_engaged_cooldown(self.effective_cooldown_sec, now),
-            done_today=done_today,
-            daily_cap=self.daily_cap,
-            # `None` disables the window for this tick. A zone that failed
-            # to load means every local hour is a guess, and a guessed
-            # window is worse than none: it would run Orion at the wrong
-            # hours while the config insists it is bounded.
-            local_hour=(
-                now.astimezone(self._tz).hour
-                if (self.window_configured and self._tz_loaded)
-                else None
-            ),
-            window_start_hour=self.window_start_hour,
-            window_end_hour=self.window_end_hour,
-        )
+        gate = await self._scheduling_inputs(now)
+        since_last, done_today = gate.seconds_since_last, gate.done_today
         reason = scheduling_block_reason(gate, ignore=FORCE_OVERRIDABLE_REASONS if force else skip)
         skipped = scheduling_block_reason(gate) if reason is None else None
         if force and skipped is not None:

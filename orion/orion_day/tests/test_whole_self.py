@@ -340,6 +340,8 @@ def test_the_refusals_of_an_attention_win_reach_the_letter_in_words():
     assert "following up something else I held" in ws.refused_words("I am already carrying something I chose to follow up (concern x)")
     assert "was not known to have stopped yet" in ws.refused_words("the run was told to stop and that is not confirmed yet")
     assert "not a kind of concern" in ws.refused_words("nothing can carry that concern out: ...")
+    assert "none could be asked for" in ws.refused_words("a curiosity run now is not open: curiosity is switched off. The question can still be queued")
+    assert "could be taken back" in ws.refused_words("Hub did not say whether my waiting question could be taken back")
 
 
 def test_closings_with_no_line_are_counted_but_never_a_test_questions():

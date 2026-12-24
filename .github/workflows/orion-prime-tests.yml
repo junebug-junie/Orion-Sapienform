@@ -99,6 +99,10 @@ on:
       - "orion/schemas/dream_day.py"
       # Intentions Prime takes on (choice-as-EFE Step -1) order and deliver through this contract.
       - "orion/schemas/intention.py"
+      # Prime's gate: what it tells Hub, and the migration and the test-id file its tests read.
+      - "orion/schemas/prime_gate.py"
+      - "services/orion-sql-db/manual_migration_prime_gate_v1.sql"
+      - "config/attention_win_test.json"
       # Prime's choice point publishes this contract (personality rev 4).
       - "orion/schemas/personality.py"
       - ".github/workflows/orion-prime-tests.yml"
@@ -194,6 +198,10 @@ on:
       - "orion/schemas/dream_day.py"
       # Intentions Prime takes on (choice-as-EFE Step -1) order and deliver through this contract.
       - "orion/schemas/intention.py"
+      # Prime's gate: what it tells Hub, and the migration and the test-id file its tests read.
+      - "orion/schemas/prime_gate.py"
+      - "services/orion-sql-db/manual_migration_prime_gate_v1.sql"
+      - "config/attention_win_test.json"
       # Prime's choice point publishes this contract (personality rev 4).
       - "orion/schemas/personality.py"
       - ".github/workflows/orion-prime-tests.yml"

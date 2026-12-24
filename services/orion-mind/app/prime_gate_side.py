@@ -24,6 +24,7 @@ from orion.schemas.prime_gate import (
 logger = logging.getLogger("orion.mind.prime_gate")
 
 GATE_RETRY_SEC = 60.0
+FAILURES_PER_PASS = 3  # each can take as long as Hub waits for its database, and Prime's tick waits with it
 
 
 class GateSide:
@@ -67,7 +68,7 @@ class GateSide:
         await self._send_told(list(self.told.pending))
 
     async def _send_told(self, reqs: list[PrimeGateRequestV1]) -> None:
-        done = []
+        done, failed = [], 0
         for req in reqs:
             data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}{PRIME_GATE_PATH}", req.model_dump(mode="json", exclude_none=True))
             result = None
@@ -78,8 +79,10 @@ class GateSide:
                     err = f"unreadable answer: {str(exc)[:120]}"
             if result is None or result.status != "stored":
                 logger.warning("prime_gate_unstored gate=%s what=%s err=%s (sent again)", req.gate_id, req.what, err if result is None else result.detail)
-                if result is None:
-                    break  # Hub is away: the rest wait for the next try
+                # One Hub can not read must not hold the others back. One that Hub has no room for, or no Hub: the rest wait.
+                failed += 0 if "HTTP Error 422" in (err or "") else 1 if result is not None else FAILURES_PER_PASS
+                if failed >= FAILURES_PER_PASS:
+                    break
                 continue
             self._check_stored(req.gate_id, req.to_juniper, result.to_juniper_chars)
             done.append((req.gate_id, req.what))
@@ -139,6 +142,8 @@ class GateSide:
                                                         deadline_at=result.horizon_at or op.horizon_at))
         elif result.status == "refused":
             # No email comes of a refused take-on, and what Orion wrote to her still goes.
+            if got is None or not got.stored:
+                await self._tell_gate(self._take_on_request(op, "refused", now, reason=(result.detail or "no reason given")[:1000]))
             await self._words_alone(op, now)
 
     async def _words_alone(self, op: it.PrimeIntentionOpenV1, now: datetime) -> None:

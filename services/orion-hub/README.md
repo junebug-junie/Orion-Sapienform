@@ -4382,6 +4382,35 @@ order and emails the result. Hub's old letter timer is retired.
   `tests/test_orion_day_what_i_read.py`; eval
   `python services/orion-hub/evals/run_orion_day_email_eval.py [--material m.json]`.
 
+### Prime's gate: one record and one email for each thing Orion starts (`scripts/prime_gate.py`, 2026-12-24)
+
+Design: `docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md`. The gate writes down what Prime decided and tells
+Juniper. It never decides whether an act may run, and an act never waits for its email. With `prime_gate_event` missing, the
+database away or orion-notify down, every take-on works as before.
+
+- **What is written.** One `prime_gate_event` row for each act: Orion's words, why, the thought, the run, and the state
+  (`starting`, `waiting`, `needs_juniper`, `refused`, `done`, `did_not_work`, `lost`, `stopped`). Take-ons arrive on the existing order
+  call (`IntentionOrderV1.gate`) and are recorded in `IntentionDesk.order` after the answer, for every kind of take-on. Everything
+  else Prime tells Hub comes to `POST /api/prime/gate`: a message with no take-on, a refused move, a start Orion put off, an end.
+- **What is emailed.** A start, a wait, a failure, a lost run, a need, and a message. A refused move and work that ends well are not
+  emailed. A chore's failure is not either: its own desk sends that email. The same need is emailed once in 24 h.
+- **Needs Juniper.** A carry turn may end its reply with `NEEDS_JUNIPER: <what it needs>`. The email quotes it, and adds what the Docker
+  door refused in that turn.
+- **Never two emails.** One `prime_gate_email` row for each act and step, claimed and committed before the send. An email that may
+  have gone is `unknown` and is not sent again; `notify_requests` settles it when it can, and after an hour one later email says
+  that the earlier one was not confirmed. Only an email that surely did not go is tried again: after 1 minute, after 5, then every
+  30, for 24 h. More than 20 emails in an hour go out as one.
+- **Pages** (this host and the tailnet only): `/prime/gate` lists the acts and the emails that did not go, `/prime/gate/<id>` shows one.
+  Its button calls `POST /api/prime/gate/<id>/stop` (needs the `X-Requested-With: orion-hub` header and a JSON body), which cancels the
+  run in orion-durable-runs. Opening a page changes nothing. Links use `HUB_CHAT_ATTACHMENT_PUBLIC_BASE`; empty means no links.
+- **The shared history.** Each email that went writes one `endogenous_outreach_decisions` row, source `prime_gate`. That source is in
+  `CAP_EXEMPT_SOURCES`, so it uses up no chat message and starts no cooldown.
+- **Settings:** `HUB_PRIME_GATE_ENABLED` (the record) and `HUB_PRIME_GATE_EMAIL_ENABLED` (the emails), both true.
+- **Deploy order:** `manual_migration_prime_gate_v1.sql` (the pull applies it), `scripts/sql/2026-12-11_create_role_orion_hub.sql` grants,
+  orion-hub, orion-durable-runs (the cap list), then orion-mind. `scripts/sql/2026-12-24_grant_orion_readonly_prime_gate.sql` adds the
+  view `prime_gate_daily` and lets Orion read all three.
+- **Checks:** `tests/test_prime_gate_pg.py` (needs `ORION_TEST_PG_URI`), `tests/test_prime_gate_routes.py`, `orion/prime/tests/test_prime_gate.py`.
+
 ### Reading findings reach Juniper (`scripts/reading_finding_outreach.py`)
 
 **What it does.** When a read changes Orion -- a link it made is accepted and projected

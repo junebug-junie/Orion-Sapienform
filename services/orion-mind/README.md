@@ -633,6 +633,15 @@ and its finalize reserve (`HUB_CURIOSITY_HELD_TURN_FINALIZE_RESERVE_SEC`, 330 s 
 carried, attempt 2 needed 317 s more, ~1,757 s in all. A cut attempt is still retried on the durable run with what it
 found (`retry_cut_short`).
 
+**What Juniper is told** (`PRIME_GATE_ENABLED`, default true; `app/prime_gate_side.py`, rules in `orion/prime/gate.py`). Prime's answer may
+carry `to_juniper: {subject, text}` beside any move or with none. With a take-on the words travel on its order, so Hub emails them with
+the start; otherwise they go to Hub's gate alone (`POST /api/prime/gate`). Prime also tells the gate which moves were refused, which
+starts Orion put off, and which take-ons ended without their run ending. All of it is saved in Redis (`orion:prime:gate`) before it is
+sent, and sent again every minute until Hub has it. An answer that could not be read (a bad id) is not a refusal and is not recorded.
+The frame shows today's emails beside the chat messages that count on the cap. A second general take-on is taken on and waits for the
+first, where it was refused before. Deploy orion-hub first: an older Hub refuses an order that carries `gate`. Logs:
+`prime_gate_unstored`, `prime_gate_dropped`, `prime_gate_words_mismatch`. Hub's half: `services/orion-hub/README.md`, "Prime's gate".
+
 **One fix from a daily letter** (`PRIME_LETTER_CHORE_ENABLED`, default true; `orion/chores/letter_chore.py`). Every 15 min
 Prime asks Hub (`GET /api/chores/letter/status`) for the latest letter written for one of the last two Denver days, never
 today's. Each letter is offered once, as concern `letter_fix:<date>`, and holds at most one slot. Dropping it without

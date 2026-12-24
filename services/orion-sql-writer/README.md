@@ -600,7 +600,12 @@ person crops older than 30 days on that camera. It counts in whole UTC days, so 
 refusal it waits an hour. Named = a label on the individual, a live `person_link` (the person
 record takes back the link of a group with no label on its next pass, so the label is what lasts), or a live
 `vision_person_exemplar` for the crop that says who it is (not "not X"). An old crop with no individual, taken
-while someone named was there, also stays. A camera not listed keeps its pictures: person learning trains on them
+while someone named was there, also stays. On the laptop camera nobody can be named: it opens no cards (`asks: false` in
+`config/vision_zones.yaml`), and every label, link and example starts from a card. So there every person picture goes, Juniper's
+own too. Each pass takes the 200 oldest due pictures, one pass every 5 minutes; when the camera reader holds the lock
+(`busy`) it tries again on the next pass, not an hour later. To see what went and when:
+`SELECT asked_by, target_id, first_day, last_day, crops, status, finished_at FROM vision_saved_delete_receipt ORDER BY started_at DESC`.
+A camera not listed keeps its pictures: person learning trains on them
 (Juniper 2026-10-20). `VISION_CROP_RETENTION_KEEP_LABELS` still protects person crops from the 7-day prune; this
 is the one exception. Tests: `tests/test_vision_saved_delete_pg.py`.
 

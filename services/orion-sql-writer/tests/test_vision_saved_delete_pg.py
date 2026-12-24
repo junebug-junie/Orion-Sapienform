@@ -846,6 +846,35 @@ def test_an_outage_is_one_receipt_an_hour(world) -> None:
     assert out.ok and [r.status for r in world.receipts()] == ["not_done", "done"]
 
 
+@needs_pg
+def test_a_backlog_goes_oldest_first_one_batch_a_pass_and_busy_only_skips_that_pass(world, monkeypatch) -> None:
+    from sqlalchemy import text
+
+    from app.vision_individuals import INDIVIDUALS_LOCK_KEY
+
+    monkeypatch.setattr(vsl, "EXPIRY_BATCH", 2)
+    monkeypatch.setattr(vsl, "EXPIRY_LOCK_WAIT_SEC", 0.0)
+    for n in range(5):
+        world.crop(f"c{n}", None, NOW - timedelta(days=40 - n), stream="carbon", thumb=world.pic(f"c{n}"))
+    d = vsl.SavedPicturesDeleter(engine=world.engine, bus=None, rpc_bus=None, service=None,
+                                 strip_dir=str(world.strips), files_timeout_sec=1)
+    d.delete_files = world.owner
+
+    def tick(minutes: int):
+        out = asyncio.run(d.expire({"carbon": 30.0}, now=NOW + timedelta(minutes=minutes)))
+        return out, {r[0] for r in world.x("SELECT crop_id FROM vision_crop_observation")}
+
+    assert tick(0)[1] == {"c2", "c3", "c4"}
+    with world.engine.connect() as reader:
+        reader.execute(text("SELECT pg_advisory_lock(:k)"), {"k": INDIVIDUALS_LOCK_KEY})
+        (out,), left = tick(5)
+        reader.execute(text("SELECT pg_advisory_unlock_all()"))
+    assert out.error == "busy" and left == {"c2", "c3", "c4"} and len(world.receipts()) == 1
+    assert tick(10)[1] == {"c4"}        # five minutes later, not an hour
+    assert tick(15)[1] == set()
+    assert tick(20)[0] == []
+
+
 # --- over the bus -------------------------------------------------------------------------------------------
 
 

@@ -233,6 +233,9 @@ def resolve_targets(conn, scope: str, target_id: str) -> Targets:
 # second guard: the person record takes back the link of a group with no label on its next pass, so a link
 # alone does not keep pictures for long. Only people: other labels are pruned
 # by VISION_CROP_RETENTION_DAYS already.
+# On the laptop camera (``carbon``) nobody can be named while ``asks: false`` stands in config/vision_zones.yaml:
+# every label, link and example starts from a card. So there these guards spare nothing and every person
+# picture goes, Juniper's own too. They matter for a camera that opens cards.
 UNNAMED_EXPIRED_SQL = """
 SELECT c.crop_id FROM vision_crop_observation c
 LEFT JOIN vision_individual i ON i.individual_id = c.individual_id

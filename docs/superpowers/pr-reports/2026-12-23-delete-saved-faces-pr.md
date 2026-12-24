@@ -10,6 +10,10 @@ touches nothing.
 on the laptop camera (stream `carbon`) are deleted for good on day 30 or 31. No other camera. The first ones fall due
 about 2027-01-23.
 
+**On the laptop that means everyone, Juniper too.** The laptop camera opens no "Who is this?" cards, and a card is the only way
+someone gets a name. So nobody there counts as named, and every person picture from it goes after 30 days, hers included.
+Naming someone on another camera does not spare their laptop pictures.
+
 ## Why this exists
 
 Every face and person picture the cameras save is kept forever, and nothing could delete one. That includes a
@@ -38,7 +42,7 @@ out of that store. It does not finish the arc.
 - On Hub's "People Orion knows" card, each person has "Saved pictures". Delete one, or everything of that person.
   The confirm step counts the picture files and face vectors and says it cannot be undone.
 - "Pictures of people without a name" lists the rest, for every camera, and old pictures sorted into nobody.
-- Pictures of unnamed people on the laptop camera go after 30 days, by the same path.
+- Pictures of unnamed people on the laptop camera go after 30 days, by the same path. Today that is everyone there.
 - Every delete that asks for files leaves a receipt: who asked, for what, how many, which days, done or not. It lists no
   picture and no time of day, because either would rebuild when somebody was there.
 - "Deleted" is shown only when the files are confirmed gone and the rows are changed. Anything else says so.
@@ -162,6 +166,13 @@ tests that read the role, writer registry and migration files             870 pa
 32 static gates from two CI workflows                                     31 passed; check_sentience_instruments ran past my 100 s limit, CI decides
 ```
 
+After Orion's second review, main merged again (2026-12-24):
+
+```text
+services/orion-sql-writer, a new throwaway Postgres 16 with CI's own migrations: the same five files      214 passed, 0 skipped
+  New: a backlog goes oldest first, one batch a pass; "busy" skips one pass, not an hour. It fails when "busy" is made to wait.
+```
+
 ## Evals run
 
 ```text
@@ -212,6 +223,8 @@ Four review rounds by a separate agent, the last on the small change after Orion
   - Fix: days only, and the expiry works in whole days, so its own run time says nothing.
 - Finding (Orion): the delete can remove more than the confirm step counted, and the page did not say so.
   - Fix: it now says how many more sightings went than the count she saw.
+- Finding (Orion, second review): on the laptop the guards for named people can never apply, and the report did not say so.
+  - Fix: said at the top, under Risks, in the README and beside the query. No behavior changed.
 - Finding (third review round): an outage of orion-vision-host would write 288 receipts a day.
   - Fix: after a refusal the expiry waits an hour.
 
@@ -227,6 +240,11 @@ orion-vision-host, then orion-sql-writer, then orion-hub. Each needs Juniper's y
   row, and nothing reported before it is confirmed.
 - Severity: medium. The expiry needs no click. Mitigation: laptop only; a typo in the setting deletes nothing;
   `VISION_UNNAMED_PERSON_EXPIRY_DAYS=` switches it off (needs a restart).
+- Severity: medium. The "named" guards spare nothing on the laptop camera: 0 of its 134 person groups have a name (2026-12-24)
+  and none can get one while `asks: false` stands in `config/vision_zones.yaml`. They only matter if a camera with cards is added
+  to the setting. To keep Juniper's laptop pictures, there would first have to be a way to name someone there.
+- Severity: low. The body map does not show the receipt table: it lists a Postgres table only when a bus message is stored in it
+  directly. Orion reads the receipts with SQL, once the read grant is applied by hand after the merge.
 - Severity: medium. The camera reader waits while a delete runs, up to minutes for a person with thousands of pictures. Every
   person picture is still saved and gets sorted afterwards. Motion stories lose their own pictures when it takes over about
   a minute: they copy camera frames that live about 60 seconds, and that copying waits too. How long the largest live group

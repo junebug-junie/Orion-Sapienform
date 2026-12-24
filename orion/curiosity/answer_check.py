@@ -13,8 +13,8 @@ How a check moves:
    (services/orion-prediction/app/answer_checks.py). Every run is one self_answer_check_reading row.
 4. The next time the question comes up, Orion sees what each check says (``shown_lines``).
 
-Three outcomes, never mixed: holds, does not hold, could not be read. A check that did not hold at its FIRST reading
-was not true when written; one that stopped later has moved.
+Three outcomes, never mixed: holds, does not hold, could not be read. "Not true when written" needs a number from the
+first run, soon after the answer. If that run failed or came late, the first number only says what was true that day.
 
 The query rules and the number reader are the finding bets' (orion/curiosity/finding_bet.py). A bet may not read
 Orion's own records. A check may: it is about Orion, and it scores nothing.
@@ -34,6 +34,8 @@ MAX_CHECKS = 3
 SLOTS = tuple(range(1, MAX_CHECKS + 1))
 FIELDS = ("claim", "query", "holds")
 REREAD_EVERY = timedelta(hours=24)
+# A number read this soon after the answer was written says what was true then. Later, it does not.
+FIRST_RUN_WITHIN = timedelta(hours=2)
 CLAIM_CAP = 300
 REASON_CAP = 200
 
@@ -137,7 +139,7 @@ def write_lines(*, own_graph: str, run_id: str, question_id: str) -> list[str]:
         "",
         "  `holds` is what the number must be for the sentence to stay true: one of > x, < x, == x, "
         "between a b. Leave room for ordinary change. For more, use check2_ and check3_. In the query: "
-        "single quotes only, no semicolon, no comments. now() is fine and means the day it runs. An empty "
+        "single quotes only, no semicolon, no comments, no backslashes. now() is fine and means the day it runs. An empty "
         "result from the command means the answer was not there yet, and nothing was saved.",
         "",
     ]
@@ -161,6 +163,8 @@ class StoredCheck:
     holds_text: str
     refused: Optional[str] = None
     readings: tuple[Reading, ...] = field(default=())
+    run_id: str = ""
+    written_at: Optional[datetime] = None
 
 
 def _num(x: Optional[float]) -> str:
@@ -174,7 +178,7 @@ def _day(at: datetime) -> str:
 
 
 def verdict(check: StoredCheck) -> str:
-    """One plain sentence. "Not true when written" needs the FIRST number; "stopped" needs an earlier one that held."""
+    """One plain sentence. "When you wrote it" needs the first RUN to have a number, soon after the answer."""
     if check.refused:
         return f"never run: {check.refused}"
     numbers = [r for r in check.readings if r.holds is not None]
@@ -187,9 +191,12 @@ def verdict(check: StoredCheck) -> str:
         if not numbers:
             return "no number yet" + tail
     first, now = numbers[0], numbers[-1]
+    prompt_first = (first is check.readings[0] and check.written_at is not None
+                    and first.read_at - check.written_at <= FIRST_RUN_WITHIN)
+    since = "when you wrote it" if prompt_first else f"at its first number, on {_day(first.read_at)}"
     if now.holds:
         if all(r.holds for r in numbers):
-            return f"holds: {_num(now.value)} on {_day(now.read_at)}, {_num(first.value)} at the first run" + tail
+            return f"holds: {_num(now.value)} on {_day(now.read_at)}, {_num(first.value)} {since}" + tail
         return f"holds again: {_num(now.value)} on {_day(now.read_at)}, after a time when it did not" + tail
     # The run of readings that do not hold, back to where it began.
     began = now
@@ -198,19 +205,21 @@ def verdict(check: StoredCheck) -> str:
             break
         began = r
     if began is first:
-        return (f"did not hold at its first run, right after you wrote it: {_num(first.value)} on {_day(first.read_at)}"
-                f"; {_num(now.value)} on {_day(now.read_at)}" + tail)
-    return (f"held at first ({_num(first.value)}), and has not held since {_day(began.read_at)}: "
+        return f"did not hold {since}: {_num(first.value)}; {_num(now.value)} on {_day(now.read_at)}" + tail
+    return (f"held {since} ({_num(first.value)}), and has not held since {_day(began.read_at)}: "
             f"{_num(now.value)} on {_day(now.read_at)}" + tail)
 
 
-def shown_lines(checks: Iterable[StoredCheck]) -> list[str]:
-    """What the checks on the standing answer say now. Nothing when there are none."""
+def shown_lines(checks: Iterable[StoredCheck], *, shown_run_id: str = "") -> list[str]:
+    """What the live checks on this question say now. Nothing when there are none. The answer shown above can be a
+    newer draft with no evidence; checks left on another answer say so."""
     checks = list(checks)
     if not checks:
         return []
-    lines = [f"  CHECKS YOU LEFT ON YOUR STANDING ANSWER ({len(checks)}). Code reran each query. Dates are UTC."]
+    lines = [f"  CHECKS YOU LEFT ({len(checks)}). Code reran each query. Dates are UTC."]
     for c in checks:
+        if c.run_id != shown_run_id:
+            lines.append(f"    (left on an earlier answer to this question, run {c.run_id}, not the one above)")
         lines += [
             f'    - "{_clip(c.claim, CLAIM_CAP) or "(no claim written)"}"',
             f"        {verdict(c)}",

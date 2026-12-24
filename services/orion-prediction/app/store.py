@@ -932,6 +932,9 @@ class PostgresStore:
                         conn.execute("SET LOCAL ROLE orion_readonly")
                 except Exception as exc:  # noqa: BLE001
                     raise ReadUnavailable(f"role: {type(exc).__name__}: {exc}"[:200]) from exc
+                # Orion's own login has this path; SET ROLE does not bring it. Without it a table Orion reads through
+                # an orion_scope view (grammar_acts, harness_turn_trace) answers "permission denied" here.
+                conn.execute("SET LOCAL search_path = orion_scope, public")
                 plan_row = conn.execute("EXPLAIN (FORMAT JSON) " + query, prepare=True).fetchone()
                 plan = next(iter(plan_row.values())) if isinstance(plan_row, dict) else plan_row
                 reason = refuse(plan)

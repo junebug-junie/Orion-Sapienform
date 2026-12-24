@@ -387,7 +387,7 @@ def _previous_lived_section(previous: Optional[PreviousLivedAnswer]) -> list[str
         "say what you checked. Rewriting it without looking is not.",
         "",
     ]
-    return lines + shown_lines(previous.checks)
+    return lines + shown_lines(previous.checks, shown_run_id=previous.run_id)
 
 
 VOICE_NOTE_TARGET_CHARS = 400

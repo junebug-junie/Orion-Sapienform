@@ -63,7 +63,7 @@ Orion writes three things for a check: the claim, the query, and what the number
 It differs from the proposal in four ways:
 
 1. **A range that Orion sets, not one exact number.** Most of these counts change every day. With an exact number every check would fail the next morning. Finding bets already use this form: 95 were placed by 2026-12-24, and 74 of the 80 settled gave a usable number.
-2. **"Was wrong" comes from the first run, not from a rerun "as of then".** A query such as `created_at > now() - interval '7 days'` has no upper end. Rerun as of a past day, it would also count everything since, and call a true answer wrong.
+2. **"Was wrong" comes from the first run, within two hours of the answer, not from a rerun "as of then".** If that run fails, nothing is called wrong. A query such as `created_at > now() - interval '7 days'` has no upper end. Rerun as of a past day, it would also count everything since, and call a true answer wrong.
 3. **A check that cannot run is stored with its reason.** Orion then sees why, instead of losing it silently.
 4. **No `temporal_self_event` row yet.** Issue #5348 is changing the same shared files and lands first. A new kind shown to curiosity would also change what the "Who am I now?" trial is shown (issue #5679), so it has to be held back from that prompt. Until then the readings are in their own table, and Orion sees them in the prompt.
 
@@ -72,10 +72,14 @@ The voice and showing notes take no checks. The "Who am I now?" prompt is unchan
 **Keep or retire.** Fourteen days after the deploy, run this. Retire the feature if `stopped_holding` and `wrong_when_written` are both 0, or if `checks` is 0.
 
 ```sql
-WITH r AS (SELECT check_id, holds, row_number() OVER (PARTITION BY check_id ORDER BY read_at) AS n
-           FROM self_answer_check_reading WHERE holds IS NOT NULL),
-     c AS (SELECT check_id, bool_or(n = 1 AND NOT holds) AS wrong_first, bool_or(n = 1 AND holds) AND bool_or(NOT holds) AS stopped
-           FROM r GROUP BY 1)
+WITH r AS (SELECT r.check_id, r.holds, r.read_at,
+                  row_number() OVER (PARTITION BY r.check_id ORDER BY r.read_at) = 1
+                    AND r.read_at <= k.written_at + interval '2 hours' AS first_run
+           FROM self_answer_check_reading r JOIN self_answer_check k USING (check_id)),
+     c AS (SELECT a.check_id, bool_or(a.first_run AND NOT a.holds) AS wrong_first,
+                  bool_or(NOT a.holds AND EXISTS (SELECT 1 FROM r b WHERE b.check_id = a.check_id AND b.holds
+                                                  AND b.read_at < a.read_at)) AS stopped
+           FROM r a WHERE a.holds IS NOT NULL GROUP BY 1)
 SELECT (SELECT count(*) FROM self_answer_check) AS checks, (SELECT count(*) FROM self_answer_check WHERE refused IS NOT NULL) AS refused,
        count(*) AS with_a_number, count(*) FILTER (WHERE wrong_first) AS wrong_when_written, count(*) FILTER (WHERE stopped) AS stopped_holding
 FROM c;

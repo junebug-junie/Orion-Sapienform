@@ -6884,6 +6884,9 @@ class CuriosityInvestigation:
             if await self._self_concept_entry_exists(
                 f"self-lived:{answer.run_id}:{answer.question_id}"
             ):
+                # Its checks may still be unstored (a stop between the two writes). Repeating this changes nothing.
+                await store_answer_checks(self._pool_provider(), self._reader, run_id=run_id,
+                                          question_id=answer.question_id, written_at_ms=answer.written_at)
                 continue
             if await self._mirror_lived_answer(
                 answer, run_id=run_id, correlation_id=correlation_id, per_question=True

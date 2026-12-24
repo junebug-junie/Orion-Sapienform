@@ -23,7 +23,7 @@ def _r(day: int, value=None, holds=None, reason=None) -> Reading:
 
 
 def _c(*readings, refused=None) -> StoredCheck:
-    return StoredCheck("I journal most days", "SELECT 1", "between 4 40", refused, tuple(readings))
+    return StoredCheck("I journal most days", "SELECT 1", "between 4 40", refused, tuple(readings), "ff00", T0)
 
 
 def _lived_prompt(question_id="lived.work", **kw) -> str:
@@ -69,10 +69,10 @@ def test_which_questions_take_checks():
 def test_wrong_when_written_moved_and_unreadable_are_told_apart():
     assert verdict(_c()) == "not run yet"
     assert verdict(_c(refused="read only")) == "never run: read only"
-    assert verdict(_c(_r(0, 12, True), _r(1, 14, True))).startswith("holds: 14 on 2026-12-25, 12 at the first run")
-    assert verdict(_c(_r(0, 2, False), _r(1, 3, False))).startswith("did not hold at its first run")
+    assert verdict(_c(_r(0, 12, True), _r(1, 14, True))).startswith("holds: 14 on 2026-12-25, 12 when you wrote it")
+    assert verdict(_c(_r(0, 2, False), _r(1, 3, False))).startswith("did not hold when you wrote it: 2; 3 on")
     moved = verdict(_c(_r(0, 12, True), _r(1, 3, False), _r(2, 1, False)))
-    assert moved.startswith("held at first (12), and has not held since 2026-12-25: 1 on 2026-12-26")
+    assert moved.startswith("held when you wrote it (12), and has not held since 2026-12-25: 1 on 2026-12-26")
     assert verdict(_c(_r(0, 12, True), _r(1, 3, False), _r(2, 9, True))).startswith("holds again")
     # An error is never "does not hold", and never hides the last number.
     err = verdict(_c(_r(0, 12, True), _r(1, reason="permission denied")))
@@ -80,12 +80,24 @@ def test_wrong_when_written_moved_and_unreadable_are_told_apart():
     assert verdict(_c(_r(0, reason="too slow"))).startswith("no number yet; could not be read")
 
 
+@pytest.mark.parametrize("readings", [(_r(0, reason="too slow"), _r(3, 2, False)), (_r(3, 2, False),)])
+def test_a_failed_or_late_first_run_never_says_the_answer_was_wrong_when_written(readings):
+    text = verdict(_c(*readings))
+    assert text.startswith("did not hold at its first number, on 2026-12-27") and "wrote" not in text
+
+
+def test_checks_left_on_another_answer_say_so():
+    """The answer shown can be a newer draft with no evidence. The checks belong to the one before it."""
+    assert not any("earlier answer" in line for line in shown_lines([_c()], shown_run_id="ff00"))
+    assert any("earlier answer to this question, run ff00" in line for line in shown_lines([_c()], shown_run_id="ee11"))
+
+
 def test_the_prompt_shows_the_checks_of_the_standing_answer():
     plain = _lived_prompt(previous_lived=PreviousLivedAnswer("I write daily.", ["journal_entries:1"], "ff00"))
     text = _lived_prompt(previous_lived=PreviousLivedAnswer(
         "I write daily.", ["journal_entries:1"], "ff00", checks=(_c(_r(0, 12, True), _r(1, 3, False)),)))
     assert "CHECKS YOU LEFT" not in plain
-    assert "CHECKS YOU LEFT ON YOUR STANDING ANSWER (1)" in text and "has not held since 2026-12-25" in text
+    assert "CHECKS YOU LEFT (1)" in text and "earlier answer" not in text and "has not held since 2026-12-25" in text
     assert shown_lines(()) == []
 
 

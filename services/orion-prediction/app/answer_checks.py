@@ -21,6 +21,14 @@ logger = logging.getLogger("orion-prediction.answer_checks")
 PER_PASS = 5   # the settle loop is shared: at most 5 x 10 s of slow queries a minute
 
 
+def _own_fault(exc: ReadUnavailable) -> bool:
+    """True when the query itself ran the server out of something (SQLSTATE 53 and 54: disk, memory, limits), not the
+    connection. read_observable reports both as unavailable. A check that waited on this would be first in line on every
+    pass, and no other check would ever run. 53300 is "too many connections"."""
+    state = str(getattr(exc.__cause__, "sqlstate", None) or "")
+    return state[:2] in ("53", "54") and state != "53300"
+
+
 def read_one(store, check: dict, now: datetime) -> dict:
     """One reading. Raises ReadUnavailable when nothing could be read."""
     def unread(reason: str) -> dict:
@@ -37,7 +45,9 @@ def read_one(store, check: dict, now: datetime) -> dict:
         return unread(f"refused: {exc}")
     try:
         rows, refused = store.read_observable(sql, fb.STATEMENT_TIMEOUT_MS, refuse)
-    except ReadUnavailable:
+    except ReadUnavailable as exc:
+        if _own_fault(exc):
+            return unread(str(exc))
         raise
     except Exception as exc:  # noqa: BLE001 -- the query's own error
         name = type(exc).__name__

@@ -68,7 +68,7 @@ How it stays one run:
 - `services/orion-hub/scripts/curiosity_investigation.py`: `_scheduling_inputs` split out, `carried_hold_now` added
 - `services/orion-mind/app/prime_run_now_side.py`: Prime's side. Hooks in `prime_loop.py`
 - `orion/prime/thought.py`, `orion/curiosity/focus.py`, `orion/orion_day/whole_self.py`: the move, the kickoff line for a need, the letter's words for a refusal
-- `services/orion-sql-db/manual_migration_prime_gate_run_now_v1.sql`
+- `services/orion-sql-db/manual_migration_prime_gate_v2_run_now.sql`
 - `config/physiology/contract.yaml`, two workflows, two READMEs, tests
 
 ## Schema / bus / API changes
@@ -141,7 +141,7 @@ One subagent review of the diff. It found no way to a second run for one ask, an
 In this order. The pull applies the migration.
 
 ```text
-1. manual_migration_prime_gate_v1.sql, then manual_migration_prime_gate_run_now_v1.sql
+1. manual_migration_prime_gate_v1.sql, then manual_migration_prime_gate_v2_run_now.sql
 2. orion-hub
 3. orion-mind
 ```

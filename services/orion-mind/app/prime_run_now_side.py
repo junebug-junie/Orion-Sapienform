@@ -3,7 +3,7 @@ docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md).
 
 Hub starts the run, or lets it wait, and writes the one record. This side keeps what was asked in Redis (``orion:prime:gate:run_now``)
 before it is sent, sends it again until Hub has it, and settles the question when Hub says that no run came of it. A question held
-back as a control is not sent, like any other. An older Hub has no route for it, and then it is not offered.
+back as a control is not sent, like any other, and leaves a waiting one where it is. An older Hub has no route for it, and then it is not offered.
 """
 
 from __future__ import annotations
@@ -23,6 +23,11 @@ from orion.schemas.prime_gate import (
 from .prime_gate_side import GATE_RETRY_SEC
 
 logger = logging.getLogger("orion.mind.prime_run_now")
+
+
+def _still_open(state: Optional[str]) -> str:
+    now = "its run is starting" if state == "starting" else "Hub is trying to start it right now"
+    return f"one of my questions to curiosity is still open: {now}"
 
 
 class RunNowSide:
@@ -95,17 +100,35 @@ class RunNowSide:
     def _waits_for_now(self) -> frozenset[str]:
         return frozenset(a.focus_id for a in self.run_now.asks if a.waits)
 
+    async def _waiting_blocks(self, inputs: Any) -> Optional[str]:
+        """Why a question sent the normal way can not take the waiting one's place now, or None. The model may have thought for minutes,
+        so the ask and the slot are read again. Asked before the holdback arm is drawn, so both arms are refused alike."""
+        waited = self._waits_for_now()
+        if not waited:
+            return None
+        view = await self._read_run_now()
+        if view is not None and view.error:
+            return "Hub did not say whether my waiting question could be taken back"
+        gone = [a for a in self.run_now.asks if a.focus_id in waited and not a.waits and a.state not in run_now.FAILED_STATES]
+        if gone:
+            return _still_open(gone[0].state)
+        taken, unread = await self._read_pending_focus(inputs)
+        if taken is not False:
+            return f"my waiting question keeps its place: {unread or 'another question took the next run'}"
+        return None
+
     async def _take_back_waiting(self, thought_id: str, now: datetime) -> Optional[str]:
         """Let the waiting asks go. Returns why the new question cannot be sent, or None. Hub answers at once, so both never run."""
         for ask in [a for a in self.run_now.asks if a.waits]:
-            reason = "I sent a question the normal way instead"
+            reason = "I asked another question instead"
             result = await self._post_gate(PrimeGateRequestV1(gate_id=ask.gate_id, what="ended", kind=CURIOSITY_NOW, thought_id=thought_id,
                                                               act_id=ask.gate_id, reason=reason, let_go=True, at=now))
             if result is None:
                 return "Hub did not say whether my waiting question could be taken back"
-            await self._update_ask(ask.gate_id, stored=True, state=result.state, reason=reason)
             if result.state not in run_now.FAILED_STATES:
-                return "one of my questions to curiosity is still open: its run is starting"
+                await self._update_ask(ask.gate_id, stored=True, state=result.state)
+                return _still_open(result.state)
+            await self._update_ask(ask.gate_id, stored=True, state=result.state, reason=reason)
         return None
 
     # --- what became of them ----------------------------------------------------------------------------

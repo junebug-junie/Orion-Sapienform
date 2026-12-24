@@ -240,6 +240,30 @@ import threading  # noqa: E402
 import time  # noqa: E402
 
 
+_GATE_FILES = ["manual_migration_prime_gate_v1.sql", "manual_migration_prime_gate_v2_run_now.sql"]
+
+
+@pytest.mark.parametrize("live_first", [False, True])
+def test_primes_gate_files_land_in_one_pull_and_on_a_table_already_live(scratch, live_first):
+    """The real files. The second one must sort after the one that makes its table, and hold nothing a pull refuses on a live table."""
+    texts = [(REPO_ROOT / MIG_DIR / name).read_text() for name in _GATE_FILES]
+    try:
+        if live_first:
+            p, _ = scratch.pull([scratch.add(_GATE_FILES[0], texts[0])])
+            assert p.returncode == 0, p.stdout + p.stderr
+            paths = [scratch.add(_GATE_FILES[1], texts[1])]
+        else:
+            (scratch.repo / MIG_DIR / _GATE_FILES[1]).write_text(texts[1])  # one commit brings both
+            paths = [f"{MIG_DIR}/{_GATE_FILES[1]}", scratch.add(_GATE_FILES[0], texts[0])]
+        p, _ = scratch.pull(paths)
+        assert p.returncode == 0, p.stdout + p.stderr
+        assert f"verified: {MIG_DIR}/{_GATE_FILES[1]} is APPLIED" in p.stdout, p.stdout
+        assert _q(scratch.pg, "SELECT count(*) FROM information_schema.columns WHERE table_name = 'prime_gate_event' "
+                              "AND column_name IN ('focus_id', 'question', 'refs')") == [(3,)]
+    finally:
+        _q(scratch.pg, "DROP TABLE IF EXISTS prime_gate_email, prime_gate_event CASCADE")
+
+
 def _load_applier():
     spec = importlib.util.spec_from_file_location("apply_post_pull_migrations_pg",
                                                   REPO_ROOT / "scripts" / "apply_post_pull_migrations.py")

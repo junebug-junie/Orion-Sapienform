@@ -90,13 +90,16 @@ STOP_SQL = f"UPDATE prime_gate_event SET stop_asked_at = coalesce(stop_asked_at,
 STOP_AGAIN_SQL = "SELECT run_id FROM prime_gate_event WHERE stop_asked_at > $1 AND state = 'stopped' AND run_id IS NOT NULL"
 STOP_ASKED_SQL = "SELECT stop_asked_at IS NOT NULL AS stopped FROM prime_gate_event WHERE gate_id = $1"
 
-# One email in order: an earlier step that is still unsent is not sent after a later one. Every email carries Orion's words and when
+# One email in order: an earlier step that is still unsent is not sent after a later one. A run that was lost can be told as waiting
+# after it was told as starting (scripts/prime_gate_run_now.py), so of those two the newer one counts. Every email carries Orion's words and when
 # the act was accepted, so the later one says it all.
 FOLD_SQL = """
 UPDATE prime_gate_email m SET status = 'already_told', detail = 'the email about the next step carries this'
  WHERE m.status = 'pending' AND m.step IN ('waiting', 'starting') AND EXISTS (
    SELECT 1 FROM prime_gate_email n WHERE n.gate_id = m.gate_id AND n.status IN ('pending', 'sending', 'sent', 'unknown')
-      AND (n.step IN ('needs_juniper', 'did_not_work') OR (n.step = 'starting' AND m.step = 'waiting')))
+      AND (n.step IN ('needs_juniper', 'did_not_work')
+           OR (n.step IN ('waiting', 'starting') AND n.step <> m.step
+               AND (n.created_at > m.created_at OR (n.created_at = m.created_at AND n.step = 'starting')))))
 """
 EXPIRE_SQL = """
 UPDATE prime_gate_email SET status = 'expired', detail = 'not sent in 24 hours: ' || coalesce(detail, 'no answer')

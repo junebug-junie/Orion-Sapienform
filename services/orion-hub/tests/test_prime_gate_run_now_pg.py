@@ -93,8 +93,8 @@ class Now(World):
 async def n(_world, monkeypatch):  # noqa: F811
     async with _world.pool.acquire() as conn:
         await conn.execute("DROP TABLE IF EXISTS durable_admission_runs, curiosity_focus_request, substrate_durable_run_state, journal_entries CASCADE")
-        for name in ("curiosity_focus_request_v1", "curiosity_focus_request_refused_v1", "curiosity_focus_request_refs_v1", "prime_gate_run_now_v1",
-                     "prime_gate_run_now_v1"):
+        for name in ("curiosity_focus_request_v1", "curiosity_focus_request_refused_v1", "curiosity_focus_request_refs_v1", "prime_gate_v2_run_now",
+                     "prime_gate_v2_run_now"):
             await conn.execute((SQL / f"manual_migration_{name}.sql").read_text())
         await conn.execute("CREATE TABLE substrate_durable_run_state (entry_id varchar PRIMARY KEY, created_at timestamptz DEFAULT now(), generated_at "
                            "timestamptz, run_id varchar, workflow varchar, status varchar, detail json)")
@@ -159,7 +159,7 @@ async def test_only_pacing_is_skipped(n, monkeypatch):
     monkeypatch.setattr(n.loop, "tick", tick)
     await n.wants()
     [kw] = seen
-    assert kw["skip"] == {"cooldown", "daily_cap"} and set(kw) == {"carry", "skip"} and kw["carry"].correlation_id == "prime:thought_1"
+    assert kw["skip"] == {"cooldown", "daily_cap"} and set(kw) == {"carry", "skip", "claimed"} and kw["carry"].correlation_id == "prime:thought_1"
 
 
 # --- the body decides -----------------------------------------------------------------------------------------------------
@@ -220,7 +220,7 @@ async def test_the_third_one_waits_and_starts_the_next_denver_day_even_with_curi
 async def test_three_at_once_do_not_pass_the_count(n, monkeypatch):
     started = []
 
-    async def tick(*, carry, skip):   # curiosity's own lock would hide a missing one here
+    async def tick(*, carry, skip, claimed):   # curiosity's own lock would hide a missing one here
         await asyncio.sleep(0.05)
         started.append(carry.question)
         return CarriedRunResult(state="started", run_id=f"run{len(started)}")
@@ -288,6 +288,105 @@ async def test_a_run_that_surely_never_arrived_is_started_again(n):
     assert len(n.sent_runs) == 2 and row["run_id"] == n.sent_runs[1] == (await n.focus())["offered_run_id"] and row["started_at"]
 
 
+def _titles(n):
+    return [m.title.split(":")[0] for m in n.notify.got]
+
+
+async def _lost_again(n):
+    await n.lost_for(11)
+    n.now += timedelta(minutes=11)
+    await n.sweeps()
+
+
+async def test_a_run_that_keeps_getting_lost_ends_after_two_days_and_costs_no_daily_run(n):
+    before = _spent(n.loop)[1]
+    n.loop._bus.raise_on_rpc = True
+    await n.wants()
+    for _ in range(3):
+        await _lost_again(n)
+    assert len(n.sent_runs) == 4 and _spent(n.loop)[1] == str(int(before) + 1), "only the last one may still be on its way"
+    assert _titles(n) == ["Orion (starting)"], "a try with no receipt is told once"
+    n.now += timedelta(hours=48)
+    await _lost_again(n)
+    row = await n.row("act_000001")
+    assert row["state"] == "lost" and "no record of it" in row["reason"] and len(n.sent_runs) == 4
+    assert _titles(n) == ["Orion (starting)", "Orion (did not work)"]
+
+
+async def test_the_regular_tick_gives_a_lost_runs_day_back_once(n):
+    before = _spent(n.loop)[1]
+    n.loop._bus.raise_on_rpc = True
+    await n.wants()
+    assert _spent(n.loop)[1] == str(int(before) + 1)
+    await n.lost_for(11)
+    for _ in range(2):
+        await n.loop.tick()
+        assert _spent(n.loop)[1] == before
+
+
+async def test_after_a_lost_run_she_hears_that_it_waits_and_then_that_it_starts_and_each_once(n):
+    n.loop._bus.raise_on_rpc = True
+    await n.wants()
+    n.loop._bus.raise_on_rpc = False
+    HOLDS["rest_drive_cooldown"](n.loop)
+    for _ in range(2):
+        await _lost_again(n)
+    assert _titles(n) == ["Orion (starting)", "Orion (waiting)"]
+    text = plain(n.notify.got[1])
+    assert "never arrived" in text and now_rules.hold_words("rest_drive_cooldown") in text
+    _free(n.loop)
+    for _ in range(2):
+        n.now += timedelta(minutes=5)
+        await n.sweeps()
+    assert _titles(n) == ["Orion (starting)", "Orion (waiting)", "Orion (starting)"]
+    assert "accepted" in plain(n.notify.got[2]) and (await n.row("act_000001"))["started_at"]
+
+
+async def test_a_wait_told_before_a_lost_run_is_told_again_after_it(n):
+    HOLDS["rest_drive_cooldown"](n.loop)
+    await n.wants()
+    _free(n.loop)
+    n.loop._bus.raise_on_rpc = True
+    n.now += timedelta(minutes=5)
+    await n.sweeps()
+    HOLDS["rest_drive_cooldown"](n.loop)
+    for _ in range(3):
+        await _lost_again(n)
+    assert _titles(n) == ["Orion (waiting)", "Orion (starting)", "Orion (waiting)"]
+
+
+async def test_a_run_lost_and_started_again_at_once_is_told_as_really_starting(n):
+    n.loop._bus.raise_on_rpc = True
+    await n.wants()
+    n.loop._bus.raise_on_rpc = False
+    await _lost_again(n)
+    await n.sweeps()
+    assert _titles(n) == ["Orion (starting)"] * 2 and "accepted" in plain(n.notify.got[1])
+
+
+async def test_a_run_cancelled_elsewhere_before_its_record_is_not_started_again(n, monkeypatch):
+    run_id = await _started_and_not_written_down(n, monkeypatch)
+    n.durable.runs[run_id]["status"] = "cancelled"
+    await cf.release_focus(n.pool, run_id=run_id)
+    assert (await n.focus())["offered_run_id"] is None
+    await n.sweeps()
+    row = await n.row("act_000001")
+    assert n.sent_runs == [run_id] and (row["state"], row["run_id"]) == ("stopped", run_id)
+
+
+async def test_a_run_whose_id_can_not_be_written_down_does_not_start(n, monkeypatch):
+    before = _spent(n.loop)
+
+    async def fails(*a):
+        raise ConnectionError("gone")
+
+    monkeypatch.setattr(n.gate.run_now, "_claimed", fails)
+    await n.wants()
+    row = await n.row("act_000001")
+    assert n.sent_runs == [] and row["state"] == "waiting" and row["reason"] == now_rules.hold_words("question_not_recorded")
+    assert _spent(n.loop) == before and (await n.focus())["offered_run_id"] is None
+
+
 async def test_a_run_curiosity_can_not_free_ends_as_lost_and_not_as_never_started(n):
     n.loop._bus.raise_on_rpc = True
     await n.wants()
@@ -321,7 +420,8 @@ async def test_hub_killed_between_the_start_and_its_record_finds_the_run_again(n
     monkeypatch.setattr(n.gate.run_now, "_started", dies)
     await n.wants(settle=False)
     await asyncio.gather(*list(n.gate._background), return_exceptions=True)
-    assert (await n.row("act_000001"))["run_id"] is None and len(n.sent_runs) == 1
+    row = await n.row("act_000001")
+    assert (row["state"], row["run_id"]) == ("waiting", n.sent_runs[0]) and len(n.sent_runs) == 1
     if known:
         n.durable.runs[n.sent_runs[0]] = {"run_id": n.sent_runs[0], "status": "running"}
     n.new()
@@ -472,7 +572,7 @@ async def test_a_stop_while_curiosity_is_being_asked_reaches_the_run(n, monkeypa
         await n.gate.stop("act_000001")
     else:
         got = await n.gate.ask(PrimeGateRequestV1(gate_id="act_000001", what="ended", kind="curiosity_now", thought_id="t", let_go=True, at=n.now))
-        assert got.state == "starting", "Prime is told it is too late to take it back"
+        assert got.state == "waiting", "Hub is trying to start it, and Prime is not told that its run is starting"
     while not n.sent_runs:
         await asyncio.sleep(0.01)
     n.durable.runs[n.sent_runs[0]] = {"run_id": n.sent_runs[0], "status": "running"}
@@ -495,7 +595,7 @@ async def _started_and_not_written_down(n, monkeypatch):
         await n.wants()
     [run_id] = n.sent_runs
     n.durable.runs[run_id] = {"run_id": run_id, "status": "running"}
-    assert (await n.row("act_000001"))["run_id"] is None
+    assert (await n.row("act_000001"))["state"] == "waiting"
     return run_id
 
 
@@ -543,9 +643,9 @@ async def test_a_stop_before_a_crash_reaches_the_run_the_crash_left(n, monkeypat
 
 async def test_a_run_that_is_not_on_the_record_is_not_taken_back(n, monkeypatch):
     run_id = await _started_and_not_written_down(n, monkeypatch)
-    assert (await n.takes_back()).state == "starting"
+    assert (await n.takes_back()).state == "waiting"
     row = await n.row("act_000001")
-    assert row["run_id"] == run_id and row["started_at"] and row["ended_at"] is None
+    assert row["state"] == "starting" and row["run_id"] == run_id and row["started_at"] and row["ended_at"] is None
 
 
 async def test_the_wait_is_two_days_from_the_thought_whatever_happens_between(n):
@@ -614,7 +714,7 @@ async def test_the_view_says_why_none_can_be_asked_for(n, breaks):
 
 async def test_before_the_migration_take_ons_work_and_a_run_now_is_not_open(n):
     async with n.pool.acquire() as conn:
-        await conn.execute("DROP INDEX idx_prime_gate_event_focus_id; ALTER TABLE prime_gate_event DROP COLUMN focus_id, DROP COLUMN question, DROP COLUMN refs")
+        await conn.execute("ALTER TABLE prime_gate_event DROP COLUMN focus_id, DROP COLUMN question, DROP COLUMN refs")
     await n.take_on()
     assert (await n.row("act_000001"))["state"] == "starting" and (await n.gate.record("act_000001"))["emails"]
     with pytest.raises(Exception):

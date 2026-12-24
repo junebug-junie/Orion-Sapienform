@@ -26,6 +26,7 @@ on:
       - 'scripts/check_postgres_live_drift.py'
       - 'scripts/pg_scram_verifier.py'
       - 'orion/postgres/**'
+      - 'services/orion-sql-db/manual_migration_prime_gate_v*.sql'
       - 'config/integration/postgres_table_writers.yaml'
       - 'tests/test_d1_role_sql_postgres.py'
       - '.github/workflows/post-pull-migrations.yml'

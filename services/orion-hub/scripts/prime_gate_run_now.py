@@ -51,6 +51,8 @@ SELECT e.gate_id, f.offered_run_id AS run_id, f.offered_at < $1 AS settled
   FROM prime_gate_event e JOIN curiosity_focus_request f USING (focus_id)
  WHERE e.kind = '{CURIOSITY_NOW}' AND e.state = 'stopped' AND e.run_id IS NULL AND f.offered_run_id IS NOT NULL
 """
+# Written with the question's claim, before the run leaves Hub: a run that is cancelled elsewhere takes its id off the question.
+CLAIMED_SQL = "UPDATE prime_gate_event SET run_id = $2 WHERE gate_id = $1 AND ended_at IS NULL"
 RUN_ID_SQL = "UPDATE prime_gate_event SET run_id = $2 WHERE gate_id = $1 AND run_id IS NULL"
 WAIT_SQL = """
 UPDATE prime_gate_event SET state = 'waiting', reason = $2, run_id = NULL, deadline_at = decided_at + $3::interval
@@ -60,11 +62,19 @@ UPDATE prime_gate_event SET state = 'waiting', reason = $2, run_id = NULL, deadl
 START_SQL = """
 UPDATE prime_gate_event
    SET run_id = $2, started_at = coalesce(started_at, $4),
-       deadline_at = CASE WHEN run_id = $2 AND $4::timestamptz IS NULL THEN deadline_at ELSE $5 END,
+       deadline_at = CASE WHEN run_id = $2 AND state = 'starting' AND $4::timestamptz IS NULL THEN deadline_at ELSE $5 END,
        state = CASE WHEN ended_at IS NULL THEN 'starting' ELSE state END,
        reason = CASE WHEN ended_at IS NULL THEN $3 ELSE reason END,
        stop_asked_at = CASE WHEN ended_at IS NULL THEN stop_asked_at ELSE $6 END
  WHERE gate_id = $1 RETURNING *
+"""
+# An email that was already told goes again, as a new one, only when the last word to her was the other one (a run she was told of was
+# lost), or ``$4``: another run starts than the one she was told of. In the normal path neither is ever so.
+TELL_AGAIN_SQL = """
+UPDATE prime_gate_email m SET status = 'pending', created_at = $3, next_try_at = NULL, combined = false, detail = 'an earlier run was lost'
+ WHERE m.gate_id = $1 AND m.step = $2 AND ($4 OR EXISTS (
+   SELECT 1 FROM prime_gate_email n WHERE n.gate_id = m.gate_id AND n.step IN ('waiting', 'starting') AND n.step <> m.step
+      AND n.created_at > m.created_at))
 """
 RECENT_SQL = f"""
 SELECT gate_id, focus_id::text AS focus_id, state, reason, run_id FROM prime_gate_event
@@ -117,7 +127,7 @@ class RunNow:
         return str(row["state"]), len(row["to_juniper"] or "")
 
     async def take_back(self, req: PrimeGateRequestV1) -> tuple[str, int]:
-        """Prime lets a waiting ask go. Only one with no run: the state in the answer says which it was."""
+        """Prime lets a waiting ask go. Only one with no run and none on its way: the state in the answer says which it was."""
         from scripts.prime_gate import INSERT_SQL, LOCK_SQL
 
         now, why = self.gate._clock(), gate.clean(req.reason) or "no reason given"
@@ -130,7 +140,8 @@ class RunNow:
                 if (req.gate_id in self._busy or row["run_id"] is not None or row["started_at"] is not None
                         or await conn.fetchval(TAKEN_BY_SQL, row["focus_id"])):
                     self.kick(req.gate_id)
-                    return "starting", len(row["to_juniper"] or "")
+                    # "waiting": Hub is trying to start it right now, and whether a run comes of it is not known yet.
+                    return ("starting" if row["state"] == "starting" else "waiting"), len(row["to_juniper"] or "")
                 row = await self.gate._close(conn, row, gate.End("stopped", f"Orion let it go: {why}"), now) or row
         return str(row["state"]), len(row["to_juniper"] or "")
 
@@ -163,11 +174,13 @@ class RunNow:
             if await self.gate._durable.get_run(run_id) is not None:  # raises when it can not be read: asked again later
                 return await self._started(row, run_id, ACCEPTED, now, accepted=True)
             if row["taken_by"] and row["taken_at"] is not None and now - row["taken_at"] < UNREGISTERED_AFTER:
-                if row["run_id"] is None:
+                if row["state"] != "starting":
                     await self._started(row, run_id, UNCONFIRMED, now, accepted=False)
                 return
             # It never arrived. Curiosity frees the question itself, and only then can another run have it.
-        if row["deadline_at"] is not None and now >= row["deadline_at"]:
+        # However many runs were lost, an ask is not older than a question can wait: it is not tried for ever.
+        limit = row["decided_at"] + run_now.WAIT_FOR
+        if now >= min(row["deadline_at"] or limit, limit):
             end = (gate.End("lost", "Hub handed the run over, and orion-durable-runs has no record of it") if row["run_id"] else
                    gate.End("did_not_work", f"it never started: {row['reason'] or 'no reason recorded'}"))
             async with self.gate._pool().acquire() as conn, conn.transaction():
@@ -178,7 +191,7 @@ class RunNow:
             try:
                 result = await self._curiosity().tick(carry=CarriedQuestion(
                     question=row["question"], why=row["why"], correlation_id=chat_correlation_id(row["thought_id"]),
-                    refs=tuple(_json(row["refs"]) or ())), skip=PACING_ONLY_REASONS)
+                    refs=tuple(_json(row["refs"]) or ())), skip=PACING_ONLY_REASONS, claimed=lambda run_id: self._claimed(gate_id, run_id))
             except Exception as exc:  # noqa: BLE001 -- nothing was handed over, so it can be asked again
                 logger.exception("prime_gate_run_now_failed gate=%s", gate_id)
                 hold = f"curiosity could not be asked ({type(exc).__name__})"
@@ -193,12 +206,19 @@ class RunNow:
                 hold = run_now.hold_words(result.hold)
         await self._waits(row, hold, now)
 
+    async def _claimed(self, gate_id: str, run_id: str) -> None:
+        async with self.gate._pool().acquire() as conn:
+            await conn.execute(CLAIMED_SQL, gate_id, run_id)
+
     async def _waits(self, row: Mapping[str, Any], hold: str, now: datetime) -> None:
         from scripts.prime_gate import EMAIL_SQL
 
+        if row["run_id"]:
+            hold = f"the run Hub handed over never arrived, so it waits again: {hold}"
         async with self.gate._pool().acquire() as conn, conn.transaction():
             kept = await conn.fetchrow(WAIT_SQL, row["gate_id"], hold, run_now.WAIT_FOR)
             if kept is not None and kept["stop_asked_at"] is None:
+                await conn.execute(TELL_AGAIN_SQL, row["gate_id"], "waiting", now, False)
                 await conn.execute(EMAIL_SQL, row["gate_id"], "waiting", "pending", now, None)
         self.gate._later("send", self.gate.send_due())
 
@@ -210,6 +230,8 @@ class RunNow:
                                        now + timedelta(seconds=RUN_HORIZON_SEC), now)
             stopped = kept["stop_asked_at"] is not None
             if kept["ended_at"] is None and not stopped:
+                if accepted:  # a try with no receipt is not told again: it can be lost as well, for two days
+                    await conn.execute(TELL_AGAIN_SQL, row["gate_id"], "starting", now, row["run_id"] not in (None, run_id))
                 await conn.execute(EMAIL_SQL, row["gate_id"], "starting", "pending", now, None)
         if stopped:  # pressed, or taken back, while curiosity was being asked
             self.gate._later("cancel", self.gate._cancel(dict(kept)))

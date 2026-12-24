@@ -44,8 +44,12 @@ def test_a_finished_run_with_no_text_yet_waits_and_is_never_a_failure():
 
 def test_a_long_reply_is_judged_by_the_part_the_record_does_not_hold():
     long = "x" * (run_now.KEPT_REPLY_CHARS - 20) + "\nNEEDS_JUNIPER: half a"
-    assert end({"status": "completed"}, done(long), rest=" line\nand more").state == "done"
+    assert end({"status": "completed"}, done(long), rest=" line\nand more").ask == "half a line"
     assert end({"status": "completed"}, done(long), rest=" line\nNEEDS_JUNIPER: a cable").ask == "a cable"
+    whole = "I looked.\n" + "x" * run_now.KEPT_REPLY_CHARS + "\nNEEDS_JUNIPER: a cable"
+    for at in range(run_now.KEPT_REPLY_CHARS + 10, len(whole) + 1):   # wherever the cut falls: in the mark, in the need, or right before the line
+        assert end({"status": "completed"}, done(whole[:at]), rest=whole[at:]).ask == "a cable", whole[at:]
+    assert end({"status": "completed"}, done("NEEDS_JUNIPER: old\n" + "x" * run_now.KEPT_REPLY_CHARS), rest=" y").state == "done"
     assert end({"status": "completed"}, done(long), rest=None) is None
     assert end({"status": "completed"}, done(long), rest=None, now=DUE + timedelta(hours=2)).state == "done"
 
@@ -72,6 +76,15 @@ def test_the_frame_says_what_is_left_and_what_would_hold_it():
     assert "0 of 2 left today" in lines and "tomorrow" in lines
     lines = " ".join(run_now.frame_lines(view(hold="Orion is tired"), questions={}, other_open=True))
     assert "still open" in lines and "tired" not in lines
+
+
+def test_no_count_while_a_question_is_open_so_the_frame_never_shows_which_one_was_held_back():
+    for started in (0, 1, 2):
+        assert run_now.frame_lines(view(started), questions={}, other_open=True) == run_now.frame_lines(view(), questions={}, other_open=True)
+    waits = run_now.RunNowView(info=view(1).info, waiting={"f1": "Orion is tired"})
+    lines = " ".join(run_now.frame_lines(waits, questions={"f1": "Q?"}, other_open=False))
+    assert "left today" not in lines and "Orion is tired" in lines and "still queue" in lines
+    assert "still queue" not in " ".join(run_now.frame_lines(waits, questions={"f1": "Q?"}, other_open=True))
 
 
 def test_not_read_is_closed():

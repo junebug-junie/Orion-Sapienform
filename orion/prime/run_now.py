@@ -20,6 +20,7 @@ from typing import Any, Literal, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from orion.chores.turn import last_line
 from orion.curiosity.focus import FOCUS_TTL
 from orion.prime import gate
 from orion.schemas.prime_gate import GateState, PrimeGateCuriosityV1, PrimeGateRequestV1
@@ -72,7 +73,9 @@ def end_of_run(run: Optional[Mapping[str, Any]], record: Optional[Mapping[str, A
         late = deadline_at is not None and now >= deadline_at + gate.LOST_AFTER
         return gate.End("done", "the run finished; Hub has no whole copy of its reply") if late else None
     if cut:
-        ask = next((a for line in reversed(rest.splitlines()) if (a := gate.needs_juniper(line))), None)
+        # The cut can be in the middle of the line, or right after it.
+        end = last_line(text) + kept[len(kept.rstrip()):] + rest
+        ask = next((a for line in reversed(end.splitlines()) if (a := gate.needs_juniper(line))), None)
     else:
         ask = gate.needs_juniper(text)
     if ask:
@@ -150,17 +153,21 @@ NORMAL_WAY = 'the normal way (no "now")'
 
 def frame_lines(view: RunNowView, *, questions: Mapping[str, str], other_open: bool, slot_free: bool = True) -> list[str]:
     """What is left today, and why a run is not open when it is not. ``questions``: focus id -> the open question's words.
+    The count is left out while a question of Prime's is open: it moves only for one that was not held back.
     ``slot_free``: a question sent the normal way would be taken; else nothing here says that it would."""
     info, left = view.info, 0
+    slot_free = slot_free and not other_open
+    out: list[str] = []
     if view.closed:
         out = [f"A run of its own now is not open: {view.closed}."]
     else:
         left = max(0, info.per_day - info.started_today)
-        out = [f'Runs you can start now ("now": true): {left} of {info.per_day} left today (Denver day).']
+        if not other_open and not view.waiting:
+            out = [f'Runs you can start now ("now": true): {left} of {info.per_day} left today (Denver day).']
     for focus_id, why in view.waiting.items():
         out.append(f"Your question {questions.get(focus_id, '')!r} waits for a run of its own: {why}. It starts by itself when that is over, "
                    f"within {WAIT_FOR.total_seconds() / 3600:.0f} hours of when you asked."
-                   + (f" You can still queue a question {NORMAL_WAY}; that takes its place." if slot_free else ""))
+                   + (f" You can still queue a question {NORMAL_WAY}; that can take its place." if slot_free else ""))
     if view.closed:
         return out
     if other_open:

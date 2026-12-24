@@ -4440,7 +4440,7 @@ database away or orion-notify down, every take-on works as before.
 - **One read from the thought to what the run did:** `prime_gate_event e LEFT JOIN curiosity_focus_request f USING (focus_id)` gives the
   thought (`e.thought_id`), the question (`f.question`), the run (`e.run_id`) and its end (`f.disposition`). Orion can read both tables.
 - **Settings:** `HUB_PRIME_GATE_ENABLED` (the record) and `HUB_PRIME_GATE_EMAIL_ENABLED` (the emails), both true.
-- **Deploy order:** `manual_migration_prime_gate_v1.sql` and `manual_migration_prime_gate_run_now_v1.sql` (the pull applies them), `scripts/sql/2026-12-11_create_role_orion_hub.sql` grants,
+- **Deploy order:** `manual_migration_prime_gate_v1.sql` and `manual_migration_prime_gate_v2_run_now.sql` (the pull applies them), `scripts/sql/2026-12-11_create_role_orion_hub.sql` grants,
   orion-hub, orion-durable-runs (the cap list), then orion-mind. `scripts/sql/2026-12-24_grant_orion_readonly_prime_gate.sql` adds the
   view `prime_gate_daily` and lets Orion read all three.
 - **Checks:** `tests/test_prime_gate_pg.py` and `tests/test_prime_gate_run_now_pg.py` (need `ORION_TEST_PG_URI`), `tests/test_prime_gate_routes.py`, `orion/prime/tests/test_prime_gate.py`.

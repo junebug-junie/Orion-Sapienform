@@ -153,8 +153,10 @@ def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, has
             return True
         return path.lower().endswith(PROSE) and holds_name(text, set(), people)
 
-    def from_chat(lines: Iterable[str]) -> bool:
-        return bool(chat and chat.find("\n".join(lines)))
+    def from_chat(lines: Iterable[str]) -> str:
+        """The first words that match, for the message to Orion; "" when none do."""
+        text = "\n".join(lines)
+        return (chat.quoted(text, 1) or ["?"])[0] if chat and chat.find(text) else ""
 
     def new_signer(who: Iterable[str], have: Sequence[str]) -> bool:
         nonlocal signed
@@ -184,13 +186,15 @@ def names_in_push(remote: str, refs: Sequence[Tuple[str, str, str, str]], *, has
                 found[f"the message or author of tag {local_ref.rsplit('/', 1)[-1]}"] = None
             at = header.partition("\n")[0].removeprefix("object ")
         for short, who, message, added in _commits(at, have):
-            if any(holds_name(line, hashes, people) for line in message.split("\n")) or from_chat([message]):
+            if any(holds_name(line, hashes, people) for line in message.split("\n")):
                 found[f"the message of commit {short}"] = None
+            if words := from_chat([message]):
+                found[f'the message of commit {short} (chat: "{words}")'] = None
             if new_signer(who, have):
                 found[f"the author of commit {short}"] = None
             for prose in {p for p, line in added if line is not None and p.lower().endswith(PROSE)}:
-                if from_chat(line for p, line in added if p == prose and line is not None):
-                    found[f"{prose} in commit {short}"] = None
+                if words := from_chat(line for p, line in added if p == prose and line is not None):
+                    found[f'{prose} in commit {short} (chat: "{words}")'] = None
             for path, line in added:
                 if line is None:
                     if bad(path, path) or holds_name(path, set(), people, any_case=True) or from_chat([path]):

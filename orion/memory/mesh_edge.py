@@ -89,7 +89,9 @@ PERSON_NAMES_SQL = ("SELECT display_name AS text FROM person WHERE role IS DISTI
 
 # Juniper's own chat (2026-12-24): read by the GitHub writers only (``public_hits``), never by email or the consult.
 # A "review PR ..." she types in Hub starts no chat turn, so her words are only in the thread's note.
-CHAT_MESSAGES_SQL = "SELECT prompt AS text FROM chat_history_log WHERE prompt IS NOT NULL"
+# A rest note is Hub's own fixed text, sent when she presses a button. Rows without a source stay in: some are hers.
+CHAT_MESSAGES_SQL = ("SELECT prompt AS text FROM chat_history_log WHERE prompt IS NOT NULL "
+                     "AND source IS DISTINCT FROM 'hub_rest_note'")
 REVIEW_ASKS_SQL = ("SELECT substring(body from 'Her words: \"(.*)\"') AS text FROM orion_session_turn "
                    "WHERE strpos(body, 'Juniper asked in Hub chat at ') = 1 AND strpos(body, 'Her words: \"') > 0")
 # The short topics the turn read out of her messages ("a trip to X"), which Orion's timeline shows by name. Same rule as
@@ -273,6 +275,21 @@ class MeshEdgeGuard:
                 covered.setdefault(src, set()).update(range(i, i + self.shingle_n))
         hits.extend(LeakHit(source=src, words=len(idx), kind="shingle") for src, idx in covered.items())
         return hits
+
+    def quoted(self, text: str, limit: int = 3) -> List[str]:
+        """The runs of words in ``text`` that matched, cut to twelve words, as they are compared ("the" reads as "a"). For the writer of ``text`` only, so they can
+        find the place: never for a log or anything public."""
+        folded = fold_words(normalize(text))
+        hay = " " + " ".join(folded) + " "
+        spans = [(hay[:hay.index(f" {p} ") + 1].count(" ") - 1, len(p.split())) for p in self.phrases if f" {p} " in hay]
+        spans += [(i, self.shingle_n) for i, _ in self._shingle_positions(folded)]
+        out: List[str] = []
+        end = -1
+        for start, n in sorted(spans, key=lambda s: (s[0], -s[1])):
+            if start >= end:
+                out.append(" ".join(folded[start:start + min(n, 12)]))
+            end = max(end, start + n)
+        return out[:limit]
 
     def public_hits(self, text: str) -> List[LeakHit]:
         """``find``, and Juniper's chat words as well: for text about to be public on GitHub."""

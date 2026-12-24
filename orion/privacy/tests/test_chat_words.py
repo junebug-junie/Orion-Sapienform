@@ -46,11 +46,12 @@ def test_short_topics_and_ordinary_words_pass(text):
     assert not guard().public_hits(text)
 
 
-def test_a_github_write_is_held_and_her_words_are_not_echoed(tmp_path):
+def test_a_github_write_is_held_and_says_which_words(tmp_path, caplog):
     (tmp_path / "b.md").write_text("Fine.\nIt was about the drive to Quillville.\n")
     for cmd in ("gh pr comment 5 --body 'about the drive to Quillville'", "gh issue create --title t --body-file b.md"):
         msg = hook.decide(_bash(cmd, tmp_path), guard_loader=guard)
-        assert msg.startswith(hook.BLOCK_MARKER) and "Juniper's chat" in msg and "uillville" not in msg
+        assert msg.startswith(hook.BLOCK_MARKER) and "Juniper's chat" in msg and '"a drive to quillville"' in msg
+        assert "uillville" not in caplog.text      # Orion is told; no log is
     assert hook.decide(_bash("gh pr comment 5 --body 'The curiosity run failed.'"), guard_loader=guard) is None
     assert hook.decide(_bash("gh pr view 5"), guard_loader=guard) is None
 
@@ -78,9 +79,9 @@ def test_a_push_is_held_for_a_message_and_for_prose_but_not_for_code(monkeypatch
                                       people=(), chat=guard().chat)
 
     assert pushed("fix: the cap") == []
-    assert pushed("fix: after the drive to Quillville") == ["the message of commit abc1234"]
+    assert pushed("fix: after the drive to Quillville") == ['the message of commit abc1234 (chat: "a drive to quillville")']
     wrapped = [("notes.md", "my cousin is moving"), ("notes.md", "to Quillville next week")]     # over two lines
-    assert pushed("docs", *wrapped) == ["notes.md in commit abc1234"]
+    assert pushed("docs", *wrapped) == ['notes.md in commit abc1234 (chat: "my cousin is moving to quillville next week")']
     assert pushed("test", ("test_x.py", "the drive to Quillville")) == []
 
 
@@ -104,7 +105,7 @@ def test_the_message_orion_is_answering_counts_before_the_chat_log_has_it(turn):
     turn(late)
     write = _bash("gh issue create --title t --body 'about how my brother lost the boat keys on Sunday'")
     msg = hook.decide(write, guard_loader=guard)
-    assert msg and "Juniper's chat" in msg and "boat" not in msg
+    assert msg and "Juniper's chat" in msg and "my brother lost a boat keys" in msg
     assert hook.decide(_bash("gh pr comment 5 --body 'The cap is right.'"), guard_loader=guard) is None
 
 
@@ -150,7 +151,7 @@ def test_a_real_push_is_read_from_git(tmp_path, monkeypatch, capsys, turn):
                  ("the-drive-to-quillville.md", "fine\n", "docs: cap"),
                  ("a.md", "fine\n", "docs: cap", "refs/heads/docs/the-drive-to-quillville")):
         code, err = push(*held)
-        assert code == 1 and "Juniper's chat" in err and "boat" not in err
+        assert code == 1 and "Juniper's chat" in err
 
 
 def _database(monkeypatch, rows):

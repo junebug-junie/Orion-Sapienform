@@ -1551,7 +1551,8 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
                 f"{'; '.join(named)}. GitHub is public. Say who it is without the name (\"a child\", \"a visitor\"), "
                 "then write again. Juniper's name is fine.")
     if all(h.source.startswith("chat_") for h in hits):
-        return (f"{BLOCK_MARKER} Blocked: this GitHub write repeats words from {len(hits)} of Juniper's chat messages or topics. "
+        where = "; ".join(f'"{q}"' for q in guard.chat.quoted(text))
+        return (f"{BLOCK_MARKER} Blocked: this GitHub write repeats words from {len(hits)} of Juniper's chat messages or topics: {where}. "
                 "GitHub is public and her chat is not. Say it without her words, or leave it out, then write again.")
     kinds = sorted({h.source.split(":", 1)[0] for h in hits})
     verbatim = sum(1 for h in hits if h.kind == "verbatim")

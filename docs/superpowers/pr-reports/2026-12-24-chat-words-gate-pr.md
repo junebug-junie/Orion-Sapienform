@@ -20,7 +20,7 @@ Part of issue #3291. It does not close it. Issue #5810 counts wrong holds of the
 ## What this changes
 
 - When Hub posts Orion's review or files a ticket, a sentence that holds Juniper's chat words is left out and the rest is posted.
-- When Orion writes to GitHub or pushes by themselves, the write is refused. Orion is told that it holds chat words, never which ones, and can write it again.
+- When Orion writes to GitHub or pushes by themselves, the write is refused. Orion is told which words matched, in the refusal only they see, and can write it again.
 - The message Orion is answering counts too, before the chat log has it, and so do the words of a "review PR ..." request.
 - "Chat words" are eight or more words in a row from one of her messages, or a whole topic of three or more words that was read out of one.
 - If the chat log cannot be read, GitHub writes wait. Email and consults go on as before.
@@ -50,15 +50,18 @@ Words from chat in a GitHub write: before, public. After, left out or refused. S
 
 - New: `orion/privacy/tests/test_chat_words.py` and one in `test_session_roundup_loop.py`. All text in them is made up.
 - Replay on real data, read only, 914 messages and 154 topics: of 1,293 real comments from Orion's two GitHub accounts, two would have been held. That replay used the chat log as it is now, so it counts wrong holds; it does not show what would have been caught at the time.
-- In 1,475 commits, 18 prose files and 2 messages match a chat message. A push of those would have been refused.
+- Orion's own pull requests, all 20 of them: 4 would have been refused. Three hold sentences copied from her chat, so those are right. One is a hardware name of three words, which is wrong.
+- In 1,475 commits, nearly all from coding sessions on the host, which this check does not run for, 18 prose files and 2 messages match a chat message. From inside Orion's container a push of those would be refused.
 - Six of the checks were removed one at a time; a test failed each time.
 - Run here: 680 privacy, hook, guard and email tests, 6 governor record tests, and the Hub round-up, ticket, consult and thread page tests (75 of them skip without a test database).
 
 ## Review findings fixed
 
-A review in a subagent found ten things. Fixed: the current message was not checked; "review PR ..." requests were not checked; one failed read held Hub's posts for five minutes; a locked table could stop email (now two seconds for a lock, eight for a query); the count of lines left out; the page's label; an issue title that was cut away whole; branch and file names; weak tests. Left: 18 old prompts that are not hers are guarded too, which can only hold a write wrongly.
+A review in a subagent found ten things. Fixed: the current message was not checked; "review PR ..." requests were not checked; one failed read held Hub's posts for five minutes; a locked table could stop email (now two seconds for a lock, eight for a query); the count of lines left out; the page's label; an issue title that was cut away whole; branch and file names; weak tests. Left: about 16 stored prompts without a clear author are guarded too, which can only hold a write wrongly.
 
 Orion's first review: `with_this_turn` now returns a copy, so a kept guard never learns one turn's message, and a test fails if the wording of a review request changes. Of the 18 prose files above, 17 are PR reports from coding sessions and one is a spec.
+
+Orion's second review: rest notes, which Hub writes, no longer count as her words, and a refusal names the words.
 
 ## Restart required
 
@@ -66,6 +69,7 @@ Orion's first review: `with_this_turn` now returns a copy, so a kept guard never
 
 ## Risks
 
+- **Quoting her in a design file is refused.** Orion did it in 3 of 20 pull requests. From now on they say it in their own words.
 - **A wrong hold.** Technical text that Juniper also pasted in chat can be held. Design files that repeat a request she typed are the likely case. Orion can reword it; in a Hub post one sentence is missing on GitHub, and the session still reads the whole text on the thread.
 - **The grant comes first.** Without the new read, Hub posts nothing on GitHub and says `chat_words_unavailable` in the turn's receipt. The pull applies grants before it rebuilds, and the deploy gate refuses to rebuild Hub while a listed right is missing, so the old Hub would keep running.
 - **Old chats elsewhere.** The guard reads Hub chat from 2026-07-24 on, where both chat tables begin. Her imported ChatGPT history is not read.

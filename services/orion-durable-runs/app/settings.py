@@ -424,6 +424,9 @@ class Settings(BaseSettings):
     # cited claims, each version checked by a second model. Nothing reads it yet. false + restart: no run, no grade, no alert,
     # and GET /understanding/* answers 503. The stored rows stay.
     understanding_shadow_enabled: bool = Field(True, alias="UNDERSTANDING_SHADOW_ENABLED")
+    # Lets the picture rest on what the explorers found, said in the words of the stored things a finding is about (issue #5744). false:
+    # a finding supports no claim, and nothing is read for it. A claim that rests on one leaves the picture at the next run.
+    understanding_findings_enabled: bool = Field(False, alias="UNDERSTANDING_FINDINGS_ENABLED")
     # Hecate project sessions (spec 2026-12-16 section 5, part 3): periodic loop checking wake,
     # readiness, cabinet/closet heat, 150/180-min deadlines, and closing lease checks.
     hecate_project_sessions_enabled: bool = Field(True, alias="ORION_HECATE_PROJECT_SESSIONS_ENABLED")

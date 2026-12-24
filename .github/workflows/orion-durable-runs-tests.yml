@@ -80,6 +80,7 @@ on:
       - "orion/schemas/working_context.py"
       - "orion/refs.py"
       - "orion/exploration/call_budget.py"   # the model-call sweeper (tests/test_call_budget_sweeper.py, issue #5619)
+      - "orion/exploration/words.py"   # what a finding says (tests/test_understanding_findings_postgres.py, issue #5744)
       - "services/orion-sql-db/manual_migration_model_call_budget_v*.sql"
       - "scripts/sql/2026-12-2*_grant_*model_call_budget*.sql"   # granted for real in tests/test_call_budget_sweeper.py
       - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
@@ -320,6 +321,7 @@ on:
       - "orion/schemas/working_context.py"
       - "orion/refs.py"
       - "orion/exploration/call_budget.py"   # the model-call sweeper (tests/test_call_budget_sweeper.py, issue #5619)
+      - "orion/exploration/words.py"   # what a finding says (tests/test_understanding_findings_postgres.py, issue #5744)
       - "services/orion-sql-db/manual_migration_model_call_budget_v*.sql"
       - "scripts/sql/2026-12-2*_grant_*model_call_budget*.sql"   # granted for real in tests/test_call_budget_sweeper.py
       - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"

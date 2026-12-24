@@ -33,10 +33,18 @@ def test_blank_row_of_every_allowed_kind_is_unreadable(kind):
     assert evidence_text(ev(kind)).readable is False
 
 
-@pytest.mark.parametrize("kind", sorted(k for k, r in EVIDENCE_RULES.items() if r.source == "none"))
+@pytest.mark.parametrize("kind", sorted(k for k, r in EVIDENCE_RULES.items() if r.source in ("none", "finding")))
 def test_kinds_with_no_content_never_support_a_claim_even_with_a_label(kind):
     got = evidence_text(ev(kind, label="pressure"))
     assert (got.readable, got.reason) == (False, "no_content")
+
+
+def test_a_finding_supports_a_claim_only_with_the_words_of_what_it_is_about():
+    event = ev("exploration_finding", label="memory_episode:1 and want:2 are joined through referent:3")
+    assert evidence_text(event).reason == "no_content"  # the label is ids: UNDERSTANDING_FINDINGS_ENABLED is off
+    assert evidence_text(event, {"words": "", "why": "replaced: memory_episode:1"}).reason == "body_missing"
+    got = evidence_text(event, {"words": 'the memory "a" corrects the memory "b"', "why": None})
+    assert (got.readable, got.text) == (True, 'exploration finding: the memory "a" corrects the memory "b"')
 
 
 @pytest.mark.parametrize("event, words", [

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Mapping, Tuple
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 CHECKED, PEOPLE, CAMERA_CHECKED, WRONG, PER_PERSON = 60, 8, 20, 1, 10
 
@@ -20,6 +20,8 @@ CHECKS_SQL = ("SELECT k.clue, k.stream_id, k.said_label, k.verdict, k.model_vers
               "WHERE k.source = 'belief' AND k.verdict IN ('right', 'wrong') AND k.model_version = :model "
               "AND NOT EXISTS (SELECT 1 FROM vision_belief_check o WHERE o.sitting_id = k.sitting_id AND o.verdict IS NULL) "
               "ORDER BY k.answered_at, k.check_id")
+
+PEOPLE_SQL = "SELECT person_id, display_name, merged_into FROM person"
 
 
 @dataclass(frozen=True)
@@ -33,6 +35,27 @@ class Gate:
 
 def person_key(label: str) -> str:
     return label.strip().casefold()
+
+
+def kept_names(people: Iterable[Tuple[str, str, Optional[str]]]) -> Dict[str, str]:
+    """casefolded name -> the name of the person Juniper merged it into ("same person as"). Rows: PEOPLE_SQL. A name somebody else
+    still carries is left alone, and so is one that was merged into two different people."""
+    by_id = {pid: (name.strip(), into) for pid, name, into in people}
+    own = {person_key(name) for name, into in by_id.values() if into is None}
+    out: Dict[str, set] = {}
+    for name, into in by_id.values():
+        seen = set()
+        while into in by_id and into not in seen:
+            seen.add(into)
+            target, into = by_id[into]
+            if into is None and person_key(name) not in own:
+                out.setdefault(person_key(name), set()).add(target)
+    return {name: next(iter(targets)) for name, targets in out.items() if len(targets) == 1}
+
+
+def under_kept_names(rows: Iterable[Mapping[str, Any]], kept: Mapping[str, str], field: str = "said_label") -> List[Dict[str, Any]]:
+    """The same rows, each under the name that person is kept as: two names of one person are one person to the gate and the picker."""
+    return [{**r, field: kept.get(person_key(r[field]), r[field])} for r in rows]
 
 
 def _capped(rows: Iterable[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
@@ -49,7 +72,7 @@ def _capped(rows: Iterable[Mapping[str, Any]]) -> List[Mapping[str, Any]]:
 
 
 def gate(checks: Iterable[Mapping[str, Any]]) -> Dict[Tuple[str, str], Gate]:
-    """(clue, camera) -> may it speak there. Rows: clue, stream_id, said_label, verdict."""
+    """(clue, camera) -> may it speak there. Rows: clue, stream_id, said_label, verdict, after ``under_kept_names``."""
     rows = [r for r in checks if r.get("verdict") in ("right", "wrong")]
     out: Dict[Tuple[str, str], Gate] = {}
     for clue in sorted({r["clue"] for r in rows}):

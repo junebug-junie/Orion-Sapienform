@@ -40,7 +40,11 @@ Tables: `services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql`.
   Cameras that can reach 20 are filled to 20 first. An even split over four cameras would leave each at about 15, and none could pass.
   The picker counts as the gate does: a visit that could add nothing (a person with 10 right answers there) is not picked. Only
   visits that are over for 30 minutes are picked, because a picked visit is never decided again. The body-only sightings come from
-  the same days as the picked visits: an older date would tell her which kind a card is.
+  the same days as the picked visits, whole local days: an older date would tell her which kind a card is. "Over for 30 minutes" is
+  measured from when the visit was decided, so a visit decided half way in an outage waits until the writer has decided it again.
+- **Two names she merged are one person** to the gate and the picker (`kept_names` and `under_kept_names` in `orion/vision/belief_gate.py`),
+  in the writer, the picker and the result page alike. A name that was merged into two different people is left as it is.
+- **Going on with a sitting** names that sitting. If it was finished on another device, the page shows its result and nothing new is picked.
 - **An answer teaches the albums.** "right" makes the visit's pictures that person's (`visit_right`); that does not make a laptop picture live
   past its 30 days. "wrong" makes them not that person's
   (`visit_wrong`), and the person's she picked from the list. Undo takes them back at the next person-model pass. A name she typed teaches only the "not".
@@ -52,4 +56,5 @@ Tables: `services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql`.
 - **Orion reads a correction** when `was_told` is true: "At 9:12 on the walkway your cameras took
   somebody for X. Juniper says it was Y." A name she called wrong is not told again.
 - **What Orion can read** (`scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql`): two views that leave a name empty until its camera has
-  passed, and the corrections.
+  passed and once Juniper called it wrong, and the corrections. `was_told` says that a name was told, not that the camera is good today. The time of
+  a sitting's card is empty until she has answered it, because it would tell which kind of card it is.

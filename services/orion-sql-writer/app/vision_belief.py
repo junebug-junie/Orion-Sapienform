@@ -30,7 +30,8 @@ from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequ
 
 import numpy as np
 
-from orion.vision.belief_gate import CHECKS_SQL, gate
+from orion.vision import belief_gate
+from orion.vision.belief_gate import CHECKS_SQL, gate, under_kept_names
 
 logger = logging.getLogger("sql-writer.vision_belief")
 
@@ -177,23 +178,12 @@ def _face(row: Sequence[Any]) -> Face:
 
 
 def kept_names(conn) -> Dict[str, str]:
-    """casefolded name -> the name of the person Juniper merged it into ("same person as"). Two names of one person would tie, and
-    every visit of theirs would be unclear. A name somebody else still carries is left alone."""
+    """belief_gate.kept_names from the person table. Two names of one person would tie, and every visit of theirs would be unclear."""
     from sqlalchemy import text
 
     if conn.execute(text("SELECT to_regclass('person') IS NULL")).scalar():
         return {}
-    people = {r[0]: (r[1].strip(), r[2]) for r in conn.execute(text("SELECT person_id, display_name, merged_into FROM person"))}
-    own = {name.casefold() for name, into in people.values() if into is None}
-    out: Dict[str, str] = {}
-    for name, into in people.values():
-        seen = set()
-        while into in people and into not in seen:
-            seen.add(into)
-            target, into = people[into]
-            if into is None and name.casefold() not in own:
-                out[name.casefold()] = target
-    return out
+    return belief_gate.kept_names(tuple(r) for r in conn.execute(text(belief_gate.PEOPLE_SQL)))
 
 
 def load_album(conn, not_people: FrozenSet[str]) -> Album:
@@ -360,7 +350,7 @@ def run_beliefs(conn, now: datetime, tz, lookback: timedelta = LOOKBACK) -> Dict
         return {"beliefs_visits": 0}
     album = load_album(conn, not_a_person_names(conn))
     checks = [dict(r._mapping) for r in conn.execute(text(CHECKS_SQL), {"model": MODEL_VERSION})]
-    may_speak = frozenset(k for k, g in gate(checks).items() if g.passed)
+    may_speak = frozenset(k for k, g in gate(under_kept_names(checks, kept_names(conn))).items() if g.passed)
     unnamed = unnamed_faces(conn, now, tz)
     said: Dict[str, int] = defaultdict(int)
     for v in sorted(visits, key=lambda x: x.start):

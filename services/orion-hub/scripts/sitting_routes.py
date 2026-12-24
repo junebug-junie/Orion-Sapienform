@@ -5,7 +5,8 @@ static/js/sitting.js, linked from "People Orion knows".
 
 - ``GET  /sitting``: the page.
 - ``GET  /api/sitting``: an unfinished sitting's progress, or how many visits a new one would hold. Writes nothing.
-- ``POST /api/sitting/start``: resumes the unfinished sitting, or picks a new one. All its cards.
+- ``POST /api/sitting/start``: resumes the unfinished sitting, or picks a new one. All its cards. With a ``sitting_id`` it gives that
+  sitting, finished or not, and never picks.
 - ``POST /api/sitting/checks/{check_id}/answer``: right | wrong (with who it was) | unsure.
 - ``POST /api/sitting/checks/{check_id}/undo``: back to unanswered. Any correction it wrote is withdrawn.
 - ``GET  /api/sitting/{sitting_id}/result``: per camera, how it went and whether it passed (orion/vision/belief_gate.py).
@@ -29,7 +30,7 @@ import logging
 import random
 import uuid
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
@@ -37,7 +38,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from orion.vision.belief_gate import CAMERA_CHECKED, CHECKED, CHECKS_SQL, gate, person_key
+from orion.vision.belief_gate import CAMERA_CHECKED, CHECKED, CHECKS_SQL, PEOPLE_SQL, gate, kept_names, person_key, under_kept_names
 
 from scripts import ask_routes
 
@@ -63,14 +64,14 @@ CLUES = {"face": "Face", "face_enlarged": "Small face, enlarged", BODY_JOIN: "Bo
 _HAS_PICTURE = "coalesce(c.face_thumb_ref, c.thumb_ref) LIKE 'thumb:%'"
 
 _MODEL_SQL = "SELECT model_version FROM vision_visit_belief ORDER BY decided_at DESC LIMIT 1"
-# Only visits that are over: a picked visit is never decided again (app/vision_belief.py), so a room visit picked while somebody is
-# still there would leave out whoever comes in later. Names from saved copies ('face_saved') say nothing about a live camera.
+# Only visits that were over for 30 minutes when they were decided: a picked visit is never decided again (app/vision_belief.py), so a
+# visit decided half way (somebody still in the room, or the writer stopped) would leave out whoever came later. Names from saved copies ('face_saved') say nothing about a live camera.
 _BELIEFS_SQL = f"""
 SELECT b.belief_id AS id, b.stream_id, b.person_label, b.top_clue, b.started_at FROM vision_visit_belief b
 WHERE b.answer_kind = 'known' AND b.revoked_at IS NULL AND b.model_version = ({_MODEL_SQL})
-  AND b.top_clue <> 'face_saved' AND b.ended_at < now() - interval '30 minutes'
+  AND b.top_clue <> 'face_saved' AND b.decided_at > b.ended_at + interval '30 minutes'
   AND NOT EXISTS (SELECT 1 FROM vision_office_session o WHERE o.session_id = b.visit_id
-                  AND coalesce(o.ended_at, o.last_seen_at) > now() - interval '30 minutes')
+                  AND coalesce(o.ended_at, o.last_seen_at) + interval '30 minutes' >= b.decided_at)
   AND NOT EXISTS (SELECT 1 FROM vision_belief_check k WHERE k.belief_id = b.belief_id)
   AND EXISTS (SELECT 1 FROM unnest(b.crop_ids) AS u(crop_id) JOIN vision_crop_observation c USING (crop_id) WHERE {_HAS_PICTURE})
 """
@@ -155,6 +156,10 @@ class Who(BaseModel):
     name: str = Field(default="", max_length=ask_routes.MAX_ANSWER_CHARS)
 
 
+class StartBody(BaseModel):
+    sitting_id: str = Field(default="", max_length=64)
+
+
 class AnswerBody(BaseModel):
     verdict: Literal["right", "wrong", "unsure"]
     who: Optional[Who] = None
@@ -231,16 +236,33 @@ def _when(at: datetime) -> str:
     return f"{local:%A} {local.day} {local:%B}, {local.hour % 12 or 12}:{local:%M %p}"
 
 
+async def _checks(conn: Any, kept: Mapping[str, str]) -> list[dict[str, Any]]:
+    """The rows orion-sql-writer asks the same gate about: every finished sitting, the running model only."""
+    rows = await conn.fetch(CHECKS_SQL.replace(":model", "$1"), await conn.fetchval(_MODEL_SQL))
+    return under_kept_names(map(dict, rows), kept)
+
+
+async def _kept(conn: Any) -> dict[str, str]:
+    return kept_names(tuple(r) for r in await conn.fetch(PEOPLE_SQL))
+
+
+def whole_days(times: Sequence[datetime], now: datetime) -> tuple[datetime, datetime]:
+    """From the start of the first local day to the end of the last one, and never into a visit that may still be going on."""
+    first, last = min(times).astimezone(LOCAL_TZ).date(), max(times).astimezone(LOCAL_TZ).date()
+    midnight = lambda day: datetime.combine(day, time(), LOCAL_TZ)  # noqa: E731
+    return midnight(first), min(midnight(last + timedelta(days=1)) - timedelta(microseconds=1), now - timedelta(minutes=30))
+
+
 async def _pick(conn: Any) -> tuple[list[str], list[str], tuple[datetime, datetime]]:
     """Beliefs, body joins, and the days the body joins were taken from."""
     rng = random.SystemRandom()
-    checks = [dict(r) for r in await conn.fetch(CHECKS_SQL.replace(":model", "$1"), await conn.fetchval(_MODEL_SQL))]
-    rows = await conn.fetch(_BELIEFS_SQL)
-    beliefs = pick_beliefs(rows, rng, checks)
+    kept = await _kept(conn)
+    rows = under_kept_names(map(dict, await conn.fetch(_BELIEFS_SQL)), kept, "person_label")
+    beliefs = pick_beliefs(rows, rng, await _checks(conn, kept))
     picked = set(beliefs)
     days = [r["started_at"] for r in rows if r["id"] in picked]
     now = datetime.now(timezone.utc)
-    span = (min(days), max(days)) if days else (now - BODY_JOIN_DAYS, now)
+    span = whole_days(days, now) if days else (now - BODY_JOIN_DAYS, now)
     joined = await conn.fetch(f"SELECT id FROM ({_JOINED}) j", PEOPLE_KINDS, *span, timeout=PICK_TIMEOUT_SEC)
     return beliefs, pick_joined(joined, rng), span
 
@@ -276,14 +298,14 @@ async def sitting_state(request: Request) -> dict[str, Any]:
 
 
 @router.post("/api/sitting/start")
-async def start_sitting(request: Request) -> dict[str, Any]:
+async def start_sitting(request: Request, body: Optional[StartBody] = None) -> dict[str, Any]:
     pool = ask_routes._pool(request)
     try:
         async with pool.acquire() as conn:
             async with conn.transaction():
                 # Two tabs, or a double tap: the second one waits and finds the first one's sitting.
                 await conn.execute("SELECT pg_advisory_xact_lock(hashtext('vision_belief_sitting'))")
-                sitting_id = await conn.fetchval(_OPEN_SQL)
+                sitting_id = (body.sitting_id if body else "") or await conn.fetchval(_OPEN_SQL)
                 if sitting_id is None:
                     beliefs, joined, span = await _pick(conn)
                     if not beliefs and not joined:
@@ -303,6 +325,8 @@ async def start_sitting(request: Request) -> dict[str, Any]:
                      for r in await conn.fetch(_CARDS_SQL, sitting_id)]
             people = [dict(r) for r in await conn.fetch(_KNOWN_PEOPLE_SQL)]
             progress = await _progress(conn, sitting_id)
+            if not cards:
+                raise HTTPException(status_code=404, detail="sitting_not_found")
     except HTTPException:
         raise
     except Exception as exc:
@@ -395,9 +419,7 @@ async def sitting_result(request: Request, sitting_id: str) -> dict[str, Any]:
             if progress["answered"] < progress["total"]:
                 raise HTTPException(status_code=409, detail="sitting_not_finished")
             mine = await conn.fetch("SELECT source, clue, stream_id, verdict FROM vision_belief_check WHERE sitting_id = $1", sitting_id)
-            model = await conn.fetchval(_MODEL_SQL)
-            # The rows orion-sql-writer asks the same gate about: every sitting, the running model only.
-            gates = gate([dict(r) for r in await conn.fetch(CHECKS_SQL.replace(":model", "$1"), model)])
+            gates = gate(await _checks(conn, await _kept(conn)))
     except HTTPException:
         raise
     except Exception as exc:

@@ -17,6 +17,7 @@
     name_empty: "Please type a name first.",
     name_too_long: "That name is too long.",
     person_not_known: "That person is no longer in the list. Please reload the page.",
+    sitting_not_found: "These cards are gone. Please reload the page.",
   };
 
   function thumbUrl(ref) {
@@ -42,6 +43,10 @@
     return "There " + (state.ready === 1 ? "is " : "are ") + visits(state.ready) + " to check." + few;
   }
 
+  function answeredKeys(cards) {
+    return cards.map(function (c) { return c.answered ? 1 : 0; }).join("");
+  }
+
   function nextCard(cards) {
     return cards.findIndex(function (c) { return !c.answered; });
   }
@@ -65,7 +70,7 @@
 
   function mount(doc, fetchFn) {
     const root = doc.getElementById("sittingRoot");
-    let cards = [], people = [], sitting = null, at = -1, picking = false, busy = false, shownAt = 0, error = null;
+    let cards = [], people = [], sitting = null, at = -1, picking = false, busy = false, done = false, shownAt = 0, error = null;
 
     function button(cls, text, onClick, action) {
       const b = el(doc, "button", cls, text);
@@ -108,14 +113,14 @@
       if (busy) return;
       busy = true;
       say("");
-      const buttons = root.querySelectorAll("button");
+      const buttons = Array.from(root.querySelectorAll("button")).filter(function (b) { return !b.disabled; });
       buttons.forEach(function (b) { b.disabled = true; });
       try {
         await work();
       } catch (e) {
-        buttons.forEach(function (b) { b.disabled = false; });
         say(e.message);
       } finally {
+        buttons.forEach(function (b) { b.disabled = false; });
         busy = false;
       }
     }
@@ -145,7 +150,9 @@
         el(doc, "p", "", introText(state)),
         el(doc, "p", "quiet", "“Can't tell” is a good answer too. Every answer is saved at once, so you can stop at any time and go on later, on your phone as well."),
         errorLine(),
-        canStart ? button("wide yes", state.open ? "Go on" : "Start", function () { run(start); }, "start") : null,
+        canStart ? button("wide yes", state.open ? "Go on" : "Start", function () {
+          run(function () { return start(state.open && state.open.sitting_id); });
+        }, "start") : null,
         !state.open && state.last_sitting ? button("wide", "How it went last time", function () {
           run(function () { return result(state.last_sitting); });
         }, "last") : null,
@@ -153,29 +160,33 @@
       );
     }
 
-    async function start() {
-      const s = await call("/api/sitting/start", {});
+    // With an id: the cards of that sitting as the server has them, even if it was finished elsewhere. Only without one can this
+    // make a new sitting.
+    function load(id) {
+      return call("/api/sitting/start", id ? { sitting_id: id } : {});
+    }
+
+    function take(s) {
       sitting = s;
       cards = s.cards;
       people = s.people;
+      done = false;
+    }
+
+    async function start(id) {
+      take(await load(id));
       await next();
     }
 
-    // Back on this page: she may have answered or undone cards on another device meanwhile. Reads first, because a start with
-    // no unfinished sitting would make a new one.
-    async function catchUp() {
-      if (busy || picking || at < 0) return;
-      busy = true;
-      try {
-        const state = await call("/api/sitting");
-        if (!state.open || state.open.sitting_id !== sitting.sitting_id) return await result(sitting.sitting_id);
-        if (state.open.answered === sitting.answered && state.open.last_answered === sitting.last_answered) return;
-        await start();
-      } catch (e) {
-        say(e.message);
-      } finally {
-        busy = false;
-      }
+    // Back on this page: she may have answered or undone cards on another device meanwhile.
+    function catchUp() {
+      if (busy || picking || !sitting || done) return;
+      return run(async function () {
+        const s = await load(sitting.sitting_id);
+        if (at >= 0 && answeredKeys(s.cards) === answeredKeys(cards)) return;
+        take(s);
+        await next();
+      });
     }
 
     async function next() {
@@ -297,6 +308,8 @@
         const got = await call("/api/sitting/checks/" + encodeURIComponent(c.check_id) + "/answer", { verdict: verdict, who: who });
         c.answered = true;
         Object.assign(sitting, { answered: got.answered, total: got.total, last_answered: c.check_id });
+        // Another count than ours: cards were answered or undone on another device.
+        if (got.answered !== cards.filter(function (x) { return x.answered; }).length) take(await load(sitting.sitting_id));
         await next();
       });
     }
@@ -306,25 +319,26 @@
       const id = sitting && sitting.last_answered;
       if (!id) return;
       return run(async function () {
-        const got = await call("/api/sitting/checks/" + encodeURIComponent(id) + "/undo", {});
-        const i = cards.findIndex(function (c) { return c.check_id === id; });
-        cards[i].answered = false;
-        Object.assign(sitting, { answered: got.answered, total: got.total, last_answered: null });
+        await call("/api/sitting/checks/" + encodeURIComponent(id) + "/undo", {});
+        take(await load(sitting.sitting_id));   // ours can be old: this page may have ended on answers from another device
+        sitting.last_answered = null;
         picking = false;
-        at = i;
+        at = cards.findIndex(function (c) { return c.check_id === id && !c.answered; });
+        if (at < 0) return next();
         card();
       });
     }
 
     // ---- the end ----
     async function result(sittingId) {
+      at = -1;      // no card is shown from here on, so a key must not answer one
       let r;
       try {
         r = await call("/api/sitting/" + encodeURIComponent(sittingId) + "/result");
       } catch (e) {
         if (e.detail === "sitting_not_finished") {
           show(el(doc, "h1", "", "One card is open again."), errorLine(),
-            button("wide yes", "Go on", function () { run(start); }, "start"));
+            button("wide yes", "Go on", function () { run(function () { return start(sittingId); }); }, "start"));
           say(e.message);
           return;
         }
@@ -333,7 +347,8 @@
         say(e.message);
         return;
       }
-      at = -1;
+      done = true;
+      if (sitting) sitting.last_answered = r.last_answered;
       const parts = [el(doc, "h1", "", "Done. Thank you."), el(doc, "p", "", "You checked " + visits(r.total) + ".")];
       if (r.cameras.length) {
         parts.push(el(doc, "h2", "", "The new way of recognizing people"));

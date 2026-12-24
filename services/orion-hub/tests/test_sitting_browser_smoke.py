@@ -25,11 +25,19 @@ class Api:
                        "pictures": [f"thumb:{i * 10 + k:064x}" for k in range(1, 7)], "answered": False} for i in range(n)]
         self.posts: list[tuple[str, dict]] = []
         self.started = False
-        self.last = None
+        self.order: list[str] = []     # answered cards, oldest first
         self.fail_next = False
+        self.new_sittings = 0
+        self.before_result = lambda: None
+
+    def elsewhere(self, i: int, answered: bool) -> None:
+        """Her phone answers a card, or takes its answer back."""
+        cid = self.cards[i]["check_id"]
+        self.cards[i]["answered"] = answered
+        self.order = [c for c in self.order if c != cid] + [cid] * answered
 
     def progress(self) -> dict:
-        return {"sitting_id": "s1", "total": len(self.cards), "answered": sum(c["answered"] for c in self.cards), "last_answered": self.last}
+        return {"sitting_id": "s1", "total": len(self.cards), "answered": sum(c["answered"] for c in self.cards), "last_answered": self.order[-1] if self.order else None}
 
     def __call__(self, route):
         path = route.request.url.split("http://hub.test", 1)[1].split("?", 1)[0]
@@ -46,6 +54,9 @@ class Api:
                 return send({"ok": True, "open": self.progress()})
             return send({"ok": True, "open": None, "ready": len(self.cards), "named_visits": 3, "goal": 60, "last_sitting": None})
         if path == "/api/sitting/start":
+            if not (route.request.post_data_json or {}).get("sitting_id") and (
+                    not self.started or self.progress()["answered"] == len(self.cards)):
+                self.new_sittings += 1
             self.started = True
             return send({"ok": True, **self.progress(), "cards": self.cards, "people": [
                 {"person_id": "p-ana", "name": "Ana <b>x</b>"}, {"person_id": "p-bo", "name": "Bo"}]})
@@ -55,11 +66,10 @@ class Api:
                 self.fail_next = False
                 return send({"detail": "ask_store_unavailable"}, 503)
             self.posts.append((m.group(2), route.request.post_data_json))
-            card = next(c for c in self.cards if c["check_id"] == m.group(1))
-            card["answered"] = m.group(2) == "answer"
-            self.last = m.group(1) if card["answered"] else None
+            self.elsewhere([c["check_id"] for c in self.cards].index(m.group(1)), m.group(2) == "answer")
             return send({"ok": True, **self.progress()})
         if path == "/api/sitting/s1/result":
+            self.before_result()
             if self.progress()["answered"] < len(self.cards):
                 return send({"detail": "sitting_not_finished"}, 409)
             row = {"camera": "Walkway", "clue": "Face", "right": 2, "wrong": 1, "unsure": 1}
@@ -203,23 +213,93 @@ def test_answers_from_another_device_are_picked_up(opened):
     expect(count).to_have_text("1 of 4")
     back = lambda: page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")  # noqa: E731
     # Two cards answered on the phone: coming back here goes on with the third, and nothing is asked twice.
-    for c in api.cards[:2]:
-        c["answered"] = True
-    api.last = api.cards[1]["check_id"]
+    api.elsewhere(0, True), api.elsewhere(1, True)
     back()
     expect(count).to_have_text("3 of 4")
     expect(page.locator(".card")).to_have_attribute("data-check-id", api.cards[2]["check_id"])
     assert api.posts == []
-    # The first one is undone over there while this page answers the rest: it comes up again, not "all saved".
-    api.cards[0]["answered"] = False
-    for _ in range(2):
-        page.wait_for_timeout(SETTLE)
-        page.locator("[data-action=right]").click()
-    expect(page.locator("h1")).to_have_text("One card is open again.")
-    page.locator("[data-action=start]").click()
+    # The first one is undone over there while this page answers the third: it comes up again, before the fourth.
+    api.elsewhere(0, False)
+    page.wait_for_timeout(SETTLE)
+    page.locator("[data-action=right]").click()
     expect(page.locator(".card")).to_have_attribute("data-check-id", api.cards[0]["check_id"])
+    expect(count).to_have_text("3 of 4")
     # Finished elsewhere: the result, and no new sitting.
-    api.cards[0]["answered"] = True
-    api.started = True
+    api.elsewhere(0, True), api.elsewhere(3, True)
     back()
     expect(page.locator("h1")).to_have_text("Done. Thank you.")
+    # "Undo my last answer" takes back the last one she gave anywhere, and asks nothing else again.
+    page.locator("[data-action=undo]").click()
+    expect(page.locator(".question")).to_be_visible()
+    expect(page.locator(".card")).to_have_attribute("data-check-id", api.cards[3]["check_id"])
+    expect(count).to_have_text("4 of 4")
+    page.wait_for_timeout(SETTLE)
+    page.locator("[data-action=right]").click()
+    expect(page.locator("h1")).to_have_text("Done. Thank you.")
+    assert api.new_sittings == 1
+
+
+def _answer(page, times: int) -> None:
+    for _ in range(times):
+        page.wait_for_timeout(SETTLE)
+        page.locator("[data-action=right]").click()
+
+
+def test_going_on_with_a_card_answered_elsewhere_starts_no_new_sitting(opened):
+    from playwright.sync_api import expect
+
+    page, api, _ = opened
+    page.locator("[data-action=start]").click()
+    _answer(page, 3)
+    expect(page.locator("#sittingCount")).to_have_text("4 of 4")
+    api.before_result = lambda: api.elsewhere(0, False)              # undone on the phone at the very last moment
+    _answer(page, 1)
+    expect(page.locator("h1")).to_have_text("One card is open again.")
+    api.before_result = lambda: None
+    api.elsewhere(0, True)
+    page.locator("[data-action=start]").click()
+    expect(page.locator("h1")).to_have_text("Done. Thank you.")
+    assert api.new_sittings == 1
+
+    # The same screen, and she comes back to it instead of pressing "Go on".
+    page.locator("[data-action=undo]").click()
+    api.before_result = lambda: api.elsewhere(1, False)
+    _answer(page, 1)
+    expect(page.locator("h1")).to_have_text("One card is open again.")
+    api.before_result = lambda: None
+    api.elsewhere(1, True)
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(page.locator("h1")).to_have_text("Done. Thank you.")
+    assert api.new_sittings == 1
+
+
+def test_a_key_answers_nothing_when_no_card_is_shown(opened):
+    from playwright.sync_api import expect
+
+    page, api, _ = opened
+    page.locator("[data-action=start]").click()
+    expect(page.locator("#sittingCount")).to_have_text("1 of 4")
+    for i in range(4):
+        api.elsewhere(i, True)
+    page.context.route("**/api/sitting/s1/result", lambda r: r.fulfill(status=503, body='{"detail": "x"}', content_type="application/json"))
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(page.locator("h1")).to_have_text("All your answers are saved.")
+    page.wait_for_timeout(SETTLE)
+    page.keyboard.press("y")
+    page.wait_for_timeout(200)
+    assert api.posts == []
+
+
+def test_nothing_can_be_pressed_while_the_page_catches_up(opened):
+    from playwright.sync_api import expect
+
+    page, api, _ = opened
+    page.locator("[data-action=start]").click()
+    expect(page.locator("#sittingCount")).to_have_text("1 of 4")
+    held = []
+    page.context.route("**/api/sitting/start", lambda r: held.append(r))
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(page.locator("[data-action=right]")).to_be_disabled()
+    api(held[0])
+    expect(page.locator("[data-action=right]")).to_be_enabled()
+    assert page.locator("[data-action=undo]").is_disabled()          # nothing to undo yet: that has not changed

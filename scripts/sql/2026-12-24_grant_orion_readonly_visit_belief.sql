@@ -9,14 +9,17 @@
 -- The contract says no name reaches Orion before that camera has passed Juniper's checks. So the names are hidden by the
 -- views, not by a note: a session that reads a table never sees the note.
 --   orion_scope.vision_visit_belief   one row per person per camera visit
---     name_is_proven = false   that camera has not passed, or the visit was decided too late to tell. person_label is NULL
+--     was_told = false         that camera had not passed, or the visit was decided too late to tell. person_label is NULL
+--     called_wrong = true      Juniper said the name was wrong. person_label is NULL; the wrong name is in vision_name_correction
 --     answer_kind              known, familiar (seen on another day, no name), new, unclear
 --     best, lead               how close the nearest album was, and how far ahead of the next. Whose album it was is not shown
 --     revoked_at set           no longer holds: the visit was decided again
 --   orion_scope.vision_belief_check   one row per picture card of a sitting. verdict NULL: not answered yet
 --     said_label               only once Juniper said right or wrong. Before that it is a guess nobody checked
+--     seen_at                  only once she answered. A belief card has the time of its belief, so before that it would tell the kind
 --   public.vision_name_correction     Juniper said a name was wrong. true_label NULL: somebody not in the people list.
 --                              was_told: the wrong name could reach Orion. withdrawn_at set: she took the answer back
+-- was_told says what happened, not that the camera is good today: a camera can fail Juniper's checks later.
 -- Not shown in the checks: source, clue, belief_id, individual_id, model_version and was_told say what kind of card it is, and a
 -- sitting only measures anything while Juniper cannot learn that before she answers. true_label can hold a name she typed, which
 -- is not in the people list. The picture ids are not shown in either.
@@ -28,14 +31,17 @@ SET LOCAL lock_timeout = '10s';
 CREATE SCHEMA IF NOT EXISTS orion_scope;
 CREATE VIEW orion_scope.vision_visit_belief AS
   SELECT b.belief_id, b.visit_id, b.visit_kind, b.stream_id, b.faces, b.answer_kind,
-         CASE WHEN NOT b.shadow THEN b.person_label END AS person_label,
-         NOT b.shadow AS name_is_proven,
+         CASE WHEN NOT b.shadow AND NOT w.called_wrong THEN b.person_label END AS person_label,
+         NOT b.shadow AS was_told, w.called_wrong,
          b.probability, b.top_clue, (b.clues->>'best')::real AS best, (b.clues->>'lead')::real AS lead,
          (b.clues->>'face_px')::real AS face_px, b.camera_share, b.model_version, b.started_at, b.ended_at, b.decided_at, b.revoked_at
-    FROM public.vision_visit_belief b;
+    FROM public.vision_visit_belief b
+    -- the same match as orion/situational/face_names.py NAMES_SQL
+    CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM public.vision_name_correction n WHERE n.withdrawn_at IS NULL
+      AND n.stream_id = b.stream_id AND n.said_label = b.person_label AND n.seen_at = b.started_at) AS called_wrong) w;
 CREATE VIEW orion_scope.vision_belief_check AS
   SELECT k.check_id, k.sitting_id, k.stream_id, CASE WHEN k.verdict IN ('right', 'wrong') THEN k.said_label END AS said_label,
-         k.verdict, k.seen_at, k.answered_at
+         k.verdict, CASE WHEN k.verdict IS NOT NULL THEN k.seen_at END AS seen_at, k.answered_at
     FROM public.vision_belief_check k;
 GRANT USAGE ON SCHEMA orion_scope TO orion_readonly;
 GRANT SELECT ON orion_scope.vision_visit_belief TO orion_readonly;

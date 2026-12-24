@@ -1,4 +1,4 @@
-from orion.vision.belief_gate import gate
+from orion.vision.belief_gate import gate, kept_names, under_kept_names
 
 
 def checks(n, cam="doorbell", clue="face", people=8, verdict="right", start=0):
@@ -36,3 +36,20 @@ def test_unsure_counts_for_nothing_and_clues_are_apart():
 def test_one_name_in_two_spellings_is_one_person():
     rows = [{**r, "said_label": r["said_label"].upper() + " " if i % 2 else r["said_label"]} for i, r in enumerate(checks(60, people=7))]
     assert gate(rows)[("face", "doorbell")].people == 7
+
+
+def test_two_names_she_merged_are_one_person():
+    kept = kept_names([("a", "Ana", None), ("b", " Annie", "a"), ("c", "Anita", "b")])
+    assert kept == {"annie": "Ana", "anita": "Ana"}
+    rows = [{"clue": "face", "stream_id": "doorbell", "said_label": n, "verdict": "right"}
+            for n in ("Ana", "ANNIE ", "p1", "p2", "p3", "p4", "p5", "p6") for _ in range(10)]
+    assert gate(rows)[("face", "doorbell")].passed
+    one = gate(under_kept_names(rows, kept))[("face", "doorbell")]
+    assert not one.passed and (one.people, one.checked) == (7, 70)
+
+
+def test_a_merged_name_that_does_not_say_who_is_left_alone():
+    two = [("a", "Ana", None), ("b", "Bo", None), ("c", "Sam", "a"), ("d", "sam", "b")]
+    assert kept_names(two) == kept_names(two[::-1]) == {}
+    assert kept_names([("a", "Ana", None), ("c", "Sam", "a"), ("d", "Sam", None)]) == {}, "somebody else still has that name"
+    assert kept_names([("a", "Ana", "b"), ("b", "Bo", "a"), ("c", "Cy", "gone")]) == {}

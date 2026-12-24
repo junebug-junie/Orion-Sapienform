@@ -172,13 +172,13 @@ async def _crop(pool, *, at, stream="walkway", face=True, picture=True, individu
 
 
 async def _belief(pool, person, *, at=T0, stream="walkway", kind="known", shadow=True, revoked=None, crops=None, clue="face",
-                  model="m1") -> str:
+                  model="m1", decided=None) -> str:
     crops = crops if crops is not None else [await _crop(pool, at=at, stream=stream)]
     bid = f"v{next(_N)}#0"
     await pool.execute(
         "INSERT INTO vision_visit_belief (belief_id, visit_id, visit_kind, stream_id, crop_ids, answer_kind, person_label, top_clue, "
         "model_version, shadow, started_at, ended_at, decided_at, revoked_at) VALUES ($1, $1, 'story', $2, $3, $4, $5, $6, $7, $8, "
-        "$9, $9, $9, $10)", bid, stream, crops, kind, person, clue, model, shadow, at, revoked)
+        "$9, $9, coalesce($11, now()), $10)", bid, stream, crops, kind, person, clue, model, shadow, at, revoked, decided)
     return bid
 
 
@@ -244,6 +244,12 @@ def test_a_visit_still_going_on_or_named_from_saved_copies_is_not_picked() -> No
             await pool.execute("INSERT INTO vision_office_session (session_id, stream_id, status, started_at, last_seen_at) "
                                "VALUES ($1, 'carbon', 'open', $2, $3)", sid, now - timedelta(hours=3), last)
         await _belief(pool, "Ana", at=now - timedelta(minutes=5))
+        # Over for days, but decided half way: the writer stopped before the visit had been over for 30 minutes.
+        await _belief(pool, "Ana", decided=T0 + timedelta(minutes=10))
+        bid = await _belief(pool, "Ana", stream="carbon", decided=T0 + timedelta(minutes=40))
+        await pool.execute("UPDATE vision_visit_belief SET visit_id = 'long' WHERE belief_id = $1", bid)
+        await pool.execute("INSERT INTO vision_office_session (session_id, stream_id, status, started_at, last_seen_at) "
+                           "VALUES ('long', 'carbon', 'open', $1, $2)", T0, T0 + timedelta(hours=1))
         await _belief(pool, "Ana", clue="face_saved")
         await _start(client)
         assert await pool.fetch("SELECT b.visit_id FROM vision_belief_check JOIN vision_visit_belief b USING (belief_id)") == [("over",)]
@@ -255,13 +261,57 @@ def test_a_visit_still_going_on_or_named_from_saved_copies_is_not_picked() -> No
 def test_a_body_card_is_never_from_a_day_without_a_named_one() -> None:
     async def body(pool, client):
         await _named_group(pool, "g-bo", "Bo")
-        for hour in (1, 5, 9):
+        for hour in (1, 5, 9, 27):              # Denver: 10 PM on the 19th, 2 AM and 6 AM on the 20th, midnight of the 21st
             await _sighting(pool, "g-bo", at=T0 + timedelta(hours=hour))
-        await _belief(pool, "Ana", at=T0 + timedelta(hours=4))
-        await _belief(pool, "Ana", at=T0 + timedelta(hours=6))
+        await _belief(pool, "Ana", at=T0 + timedelta(hours=6))              # one named visit is a whole day, not one moment
         await _start(client)
-        rows = await pool.fetch("SELECT seen_at FROM vision_belief_check WHERE source = 'body_join'")
-        assert [r["seen_at"] for r in rows] == [T0 + timedelta(hours=5)]
+        rows = await pool.fetch("SELECT seen_at FROM vision_belief_check WHERE source = 'body_join' ORDER BY seen_at")
+        assert [r["seen_at"] for r in rows] == [T0 + timedelta(hours=5), T0 + timedelta(hours=9)]
+
+    _run(body)
+
+
+def test_the_days_end_before_a_visit_that_may_still_go_on() -> None:
+    assert sr.whole_days([T0], T0 + timedelta(hours=1))[1] == T0 + timedelta(minutes=30)
+
+
+@needs_pg
+def test_two_names_she_merged_are_one_person_to_the_picker_and_the_result() -> None:
+    async def body(pool, client):
+        await _people(pool)                                                  # Annie was merged into Ana
+        for i in range(60):
+            await pool.execute(
+                "INSERT INTO vision_belief_check (check_id, sitting_id, source, stream_id, clue, said_label, was_told, model_version, "
+                "seen_at, picked_at, verdict, answered_at) VALUES ($1, 'old', 'belief', 'walkway', 'face', $2, false, 'm1', $3, $3, 'right', $3)",
+                f"old{i}", ("Ana", "Annie", *(f"P{n}" for n in range(6)))[i % 8], T0)
+        for name in ("Ana", "Annie", "Bo"):
+            for i in range(3):
+                await _belief(pool, name, at=T0 + timedelta(minutes=i))
+        got = await _start(client)
+        assert sorted(c["name"] for c in got["cards"]) == ["Bo"] * 3         # Ana has her ten already
+        for c in got["cards"]:
+            await client.post(f"/api/sitting/checks/{c['check_id']}/answer", json={"verdict": "unsure"})
+        (cam,) = (await client.get(f"/api/sitting/{got['sitting_id']}/result")).json()["cameras"]
+        assert not cam["passed"] and "7 of 8 people" in cam["why"]
+
+    _run(body)
+
+
+@needs_pg
+def test_going_on_with_a_finished_sitting_never_picks_a_new_one() -> None:
+    async def body(pool, client):
+        await _belief(pool, "Ana")
+        got = await _start(client)
+        cid = got["cards"][0]["check_id"]
+        await client.post(f"/api/sitting/checks/{cid}/answer", json={"verdict": "right"})
+        await _belief(pool, "Ana", at=T0 + timedelta(hours=1))
+        again = (await client.post("/api/sitting/start", json={"sitting_id": got["sitting_id"]})).json()
+        assert (again["sitting_id"], again["answered"], again["last_answered"]) == (got["sitting_id"], 1, cid)
+        assert [c["answered"] for c in again["cards"]] == [True]
+        assert await pool.fetchval("SELECT count(*) FROM vision_belief_check") == 1
+        r = await client.post("/api/sitting/start", json={"sitting_id": "nope"})
+        assert (r.status_code, r.json()["detail"]) == (404, "sitting_not_found")
+        assert (await _start(client))["sitting_id"] != got["sitting_id"]     # "Start" still makes the next one
 
     _run(body)
 

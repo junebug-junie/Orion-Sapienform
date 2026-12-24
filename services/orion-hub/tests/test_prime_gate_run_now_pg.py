@@ -21,6 +21,7 @@ from orion.curiosity import focus as cf
 from orion.prime import gate as rules
 from orion.prime import run_now as now_rules
 from orion.schemas.prime_gate import PrimeGateQuestionV1, PrimeGateRequestV1
+from scripts.curiosity_investigation import CarriedRunResult
 from scripts.prime_gate_run_now import JOINED_SQL
 from test_curiosity_carried_question import HOLDS, _carrying_loop, _spent
 from test_curiosity_investigation import _CortexBus
@@ -216,9 +217,17 @@ async def test_the_third_one_waits_and_starts_the_next_denver_day_even_with_curi
     assert len(n.sent_runs) == 3 and (await n.row("act_000003"))["state"] == "starting"
 
 
-async def test_three_at_once_do_not_pass_the_count(n):
+async def test_three_at_once_do_not_pass_the_count(n, monkeypatch):
+    started = []
+
+    async def tick(*, carry, skip):   # curiosity's own lock would hide a missing one here
+        await asyncio.sleep(0.05)
+        started.append(carry.question)
+        return CarriedRunResult(state="started", run_id=f"run{len(started)}")
+
+    monkeypatch.setattr(n.loop, "tick", tick)
     await asyncio.gather(*(n.wants(i, question=f"{Q} ({i})") for i in (1, 2, 3)))
-    assert len(n.sent_runs) == 2
+    assert len(started) == 2
 
 
 async def test_a_wait_ends_after_two_days_and_says_it_never_started(n):
@@ -490,7 +499,13 @@ async def _started_and_not_written_down(n, monkeypatch):
     return run_id
 
 
-async def test_a_stop_reaches_a_run_that_is_not_on_the_record(n, monkeypatch):
+async def test_a_stop_cancels_a_run_that_is_not_on_the_record_at_once(n, monkeypatch):
+    run_id = await _started_and_not_written_down(n, monkeypatch)
+    assert (await n.gate.stop("act_000001"))[0] == "stopped" and n.durable.cancelled == [run_id]
+    assert (await n.row("act_000001"))["run_id"] == run_id
+
+
+async def test_a_stop_that_can_not_reach_it_is_asked_again(n, monkeypatch):
     run_id = await _started_and_not_written_down(n, monkeypatch)
     n.durable.away = True
     await n.gate.stop("act_000001")

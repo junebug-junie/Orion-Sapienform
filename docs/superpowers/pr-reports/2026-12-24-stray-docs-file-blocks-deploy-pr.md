@@ -16,19 +16,20 @@ No broader arc found. I searched the open pull requests for the deploy scripts a
 
 ## What this changes
 
-A new, uncommitted file under `docs/` no longer stops a deploy. The rebuild prints its name and goes on. The unit test that made the stub now writes to a temporary folder, so running it in the main checkout leaves nothing behind. This affects deploy and coding tools only.
+A new, uncommitted file under `docs/superpowers/` (reports, designs, evidence) no longer stops a deploy. The rebuild prints its name, writes it to the deploy log, and goes on. The unit test that made the stub now writes to a temporary folder, so running it in the main checkout leaves nothing behind. After a deploy with such a file present, Orion's sandbox is still brought up to date. Otherwise this affects deploy and coding tools only.
 
 ## What this does not do
 
-- An edited tracked file still stops a deploy, also under `docs/`. So does a stray file anywhere else.
+- An edited tracked file still stops a deploy, also under `docs/superpowers/`. So does a stray file anywhere else: the rest of `docs/`, and `.agents/`, on purpose.
 - It does not remove stray files.
 - It is not verified on a real pull. That needs the next deploy that happens with a stray docs file present.
 
 ## Summary
 
 - `test_main_defaults_days_by_mode` ran the real save code against the real checkout. It now uses `tmp_path`, and asserts the file lands there.
-- The four clean-checkout checks ignore untracked paths under `docs/`, including names git puts in quotes.
-- The rebuild names those files on stderr.
+- The four clean-checkout checks ignore untracked paths under `docs/superpowers/`, including names git puts in quotes. The three shell checks now treat a failed `git status` as unclean; before, they read it as clean.
+- The rebuild names those files on stderr and in one `STRAY_DOCS` line in `~/.orion/post_pull_rebuild.log`.
+- A test fails when the four checks stop agreeing. The CI job that runs the culprit test now fails when its tests leave a file in the checkout.
 - The deploy page in the wiki states the rule.
 
 ## Outcome moved
@@ -41,13 +42,14 @@ A stray docs file: 38 services and 6 migrations blocked before, 0 after (shown i
 
 ## Architecture touched
 
-Those four scripts only. Why `docs/` is safe: the rebuild planner already skips it (`scripts/service_rebuild_paths.yaml`), the only image that copies from it takes one named, tracked file (`services/orion-hub/Dockerfile:86`), and services that mount the repo see the file already, deploy or not.
+Those four scripts only. Why `docs/superpowers/` is safe: the rebuild planner already skips `docs/` (`scripts/service_rebuild_paths.yaml`), no image copies it, and no service code reads that folder from disk. The rest of `docs/` is not exempt, because Hub reads `docs/charter/` live from the mounted repo.
 
 ## Files changed
 
 - `scripts/safe_docker_build.sh`, `scripts/rebuild_services_from_git_diff.sh`, `scripts/apply_post_pull_migrations.py`, `scripts/sync_fcc_sandbox_after_deploy.sh`: the rule
 - `services/orion-cortex-exec/tests/test_lived_relevance_evals.py`: writes to `tmp_path`
 - four deploy test files: one or more new tests each
+- `.github/workflows/core-memory-pages-tests.yml`: the left-the-checkout-clean step
 - `.agents/wiki/deployments.md`: the rule in words
 
 ## Schema / bus / API changes
@@ -61,7 +63,7 @@ None.
 ## Tests run
 
 ```text
-deploy, migration, sandbox-sync, rebuild-log and wiki tests: 471 passed
+deploy, migration, sandbox-sync, rebuild-log and wiki tests: 476 passed
 services/orion-cortex-exec tests/test_lived_relevance_evals.py: 23 passed, checkout clean afterwards
 Old scripts with the first version of the new tests: 4 failed, as they should
 Old lived-relevance test: passes, and leaves the stub file in the checkout (the incident, reproduced)
@@ -81,8 +83,21 @@ None run. The scripts were run against scratch repositories with a fake docker.
   - Fix: the pattern accepts the quoted form in all four scripts.
   - Evidence: each deploy test now uses a name with a space.
 - Finding: a comment and the wiki said no container sees a docs file, but five services mount the repo.
-  - Fix: both now give the true reason.
+  - Fix: both now give the true reason, and the exemption is narrower (next finding).
   - Evidence: the comment in `scripts/safe_docker_build.sh` and `.agents/wiki/deployments.md`.
+
+- Finding (Orion): Hub reads the bill of rights live from `docs/charter/`, so all of `docs/` was too wide.
+  - Fix: only `docs/superpowers/` is exempt.
+  - Evidence: a stray charter file stops the run in two tests.
+- Finding (Orion): nothing recorded that a deploy ran past a stray file.
+  - Fix: the `STRAY_DOCS` log line.
+  - Evidence: `test_an_untracked_report_or_evidence_file_is_named_but_does_not_stop_the_run`.
+- Finding (Orion): the same rule sat in four scripts with only comments tying them together.
+  - Fix: a test compares them.
+  - Evidence: `test_the_four_clean_checkout_checks_ignore_the_same_files`.
+- Finding (Orion): the shell checks read a failed `git status` as clean.
+  - Fix: it counts as unclean.
+  - Evidence: one test for each of the three scripts.
 
 ## Restart required
 
@@ -91,5 +106,8 @@ No restart is needed for this change to work. The planner lists these for the pu
 ## Risks / concerns
 
 - Severity: low
-- Concern: if a service later copies all of `docs/` into its image, an untracked file could enter that image.
-- Mitigation: no image does this today; the comment in `scripts/safe_docker_build.sh` states the assumption.
+- Concern: if a service later copies or reads `docs/superpowers/`, an untracked file there could reach it.
+- Mitigation: none does today; the comment in `scripts/safe_docker_build.sh` states the assumption.
+- Severity: low
+- Concern: the clean-checkout CI step covers one job. Other test jobs can still write into the checkout, and nothing checks that an evidence path cited in a report was committed.
+- Mitigation: not fixed here.

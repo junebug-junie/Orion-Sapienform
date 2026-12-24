@@ -145,14 +145,22 @@ def test_dirty_checkout_skips(tmp_path: Path) -> None:
 
 def test_an_untracked_docs_file_does_not_skip(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
-    (repo / "docs").mkdir(exist_ok=True)
-    (repo / "docs" / "kept.md").write_text("tracked")
-    _g("add", "docs/kept.md", cwd=repo)
+    docs = repo / "docs" / "superpowers"
+    docs.mkdir(parents=True)
+    (docs / "kept.md").write_text("tracked")
+    _g("add", "docs", cwd=repo)
     _g("commit", "-qm", "doc", cwd=repo)
     _g("push", "-q", "origin", "main", cwd=repo)
-    (repo / "docs" / "a stub.json").write_text("{}")  # git quotes this name
+    (docs / "a stub.json").write_text("{}")  # git quotes this name
     _, execs = _run(tmp_path, repo)
     assert len(execs) == 1
+
+
+def test_a_failed_git_status_skips(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    (repo / ".git" / "index").write_text("")
+    completed, execs = _run(tmp_path, repo)
+    assert completed.stdout.strip() == "skipped reason=dirty_checkout" and execs == []
 
 
 def test_main_ahead_of_origin_skips(tmp_path: Path) -> None:

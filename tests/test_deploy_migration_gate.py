@@ -353,26 +353,45 @@ def test_wrapper_refuses_live_deploy_from_dirty_main(tmp_path):
     assert not marker.exists()
 
 
-def test_wrapper_deploys_past_an_untracked_docs_file_only(tmp_path):
-    """2026-12-24: one stub evidence file refused 38 services. A changed tracked doc, or a stray file elsewhere, still refuses."""
+def test_wrapper_deploys_past_an_untracked_report_or_evidence_file_only(tmp_path):
+    """2026-12-24: one stub evidence file refused 38 services."""
     primary, _, _, env = _wrapper_repo(tmp_path, 0)
-    (primary / "docs").mkdir()
-    (primary / "docs" / "kept.md").write_text("tracked\n")
+    evidence = primary / "docs" / "superpowers" / "evidence"
+    evidence.mkdir(parents=True)
+    (evidence / "kept.md").write_text("tracked\n")
     _git(primary, "add", "-A")
     _git(primary, "commit", "-qm", "doc")
     _git(primary, "push", "-q", "origin", "main")
-    (primary / "docs" / "stub.json").write_text("{}\n")
-    (primary / "docs" / "a stub.json").write_text("{}\n")  # git quotes this name
+    (evidence / "stub.json").write_text("{}\n")
+    (evidence / "a stub.json").write_text("{}\n")  # git quotes this name
     p = _run(primary, env, "up", "-d")
     assert p.returncode == 0 and "fake-docker" in p.stdout, p.stderr
-    (primary / "docs" / "kept.md").write_text("edited\n")
+    (evidence / "kept.md").write_text("edited\n")
     p = _run(primary, env, "up", "-d")
     assert p.returncode == 1 and "dirty main" in p.stderr and "fake-docker" not in p.stdout
-    _git(primary, "checkout", "--", "docs/kept.md")
-    (primary / "services" / "docs").mkdir()
-    (primary / "services" / "docs" / "stub.json").write_text("{}\n")
+    _git(primary, "checkout", "--", "docs")
+    charter = primary / "docs" / "charter" / "new.md"  # Hub reads docs/charter/ live from the mounted repo
+    charter.parent.mkdir()
+    charter.write_text("x\n")
     p = _run(primary, env, "up", "-d")
-    assert p.returncode == 1 and "dirty main" in p.stderr
+    assert p.returncode == 1 and "docs/charter/" in p.stderr
+
+
+def test_wrapper_refuses_when_git_status_fails(tmp_path):
+    primary, _, _, env = _wrapper_repo(tmp_path, 0)
+    (primary / ".git" / "index").write_text("")
+    p = _run(primary, env, "up", "-d")
+    assert p.returncode == 1 and "git status failed" in p.stderr and "fake-docker" not in p.stdout
+
+
+def test_the_four_clean_checkout_checks_ignore_the_same_files():
+    scripts = WRAPPER.parent
+    for name in ("safe_docker_build.sh", "rebuild_services_from_git_diff.sh", "sync_fcc_sandbox_after_deploy.sh"):
+        text = (scripts / name).read_text()
+        assert text.count("""grep -vE '^\\?\\? "?docs/superpowers/'""") == 1, name
+        assert text.count("status --porcelain") == 1 and "!! git status failed" in text, name
+    assert """startswith(("?? docs/superpowers/", '?? "docs/superpowers/'))""" in (
+        scripts / "apply_post_pull_migrations.py").read_text()
 
 
 def test_wrapper_refuses_live_deploy_from_non_main_primary_branch(tmp_path):

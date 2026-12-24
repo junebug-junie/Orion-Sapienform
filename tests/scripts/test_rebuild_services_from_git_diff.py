@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import importlib.util
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import time
+from pathlib import Path
 
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "rebuild_services_from_git_diff.sh"
@@ -141,6 +142,9 @@ def _run(
     fake_root = tmp_path / "repo"
     fake_scripts = fake_root / "scripts"
     fake_scripts.mkdir(parents=True)
+    # Tracked, as in the real repo: git shows a folder with no tracked file as one line.
+    (fake_root / "docs/superpowers/evidence").mkdir(parents=True)
+    (fake_root / "docs/superpowers/evidence/kept.json").write_text("{}")
 
     script = fake_scripts / SCRIPT.name
     shutil.copy2(SCRIPT, script)
@@ -1462,34 +1466,25 @@ def test_a_stray_file_stops_the_run_once_before_the_first_service(tmp_path: Path
     assert not (tmp_path / "post_pull_deployed_head").exists()
 
 
-def test_an_untracked_docs_file_is_named_but_does_not_stop_the_run(tmp_path: Path) -> None:
+@pytest.mark.parametrize("name", ["stub.json", "a stub.json"])  # git quotes the second
+def test_an_untracked_report_or_evidence_file_is_named_but_does_not_stop_the_run(tmp_path: Path, name: str) -> None:
     """2026-12-24: one stub evidence file stopped 38 services and 6 migrations."""
-    stray = "docs/superpowers/evidence/stub.json"
+    stray = f"docs/superpowers/evidence/{name}"
     completed, calls = _run(tmp_path, plan="orion-a,build;orion-b,build", init_git=True, stray_file=stray)
     assert completed.returncode == 0, completed.stderr
     assert [c.split()[0] for c in calls] == ["orion-a", "orion-b"]
-    assert "untracked docs file(s)" in completed.stderr and "?? docs/" in completed.stderr
-    assert not any("REFUSED" in line for line in _log_lines(tmp_path))
+    assert "not a reason to stop" in completed.stderr and stray in completed.stderr
+    [line] = [ln for ln in _log_lines(tmp_path) if "STRAY_DOCS" in ln]
+    assert "count=1 files=" in line and stray in line
+    assert _undeployed_report(tmp_path / "post_pull_rebuild.log") == []
 
 
-def test_a_docs_file_with_a_space_in_its_name_does_not_stop_the_run(tmp_path: Path) -> None:
-    completed, calls = _run(tmp_path, plan="orion-a,build", init_git=True, stray_file="docs/a stub.json")
-    # A new docs/ folder is shown whole, so track one file there and git names (and quotes) the stray one.
-    repo = tmp_path / "repo"
-    (repo / "docs" / "kept.md").write_text("tracked")
-    for args in (("add", "docs/kept.md"), ("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "doc")):
-        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
-    status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True).stdout
-    assert '?? "docs/a stub.json"' in status
-    env = {**os.environ, "REBUILD_TEST_CAPTURE": str(tmp_path / "again"), "FAKE_PLAN": "orion-a,build", "FAKE_PROFILES": "",
-           "FAKE_EXTRA": "", "FAKE_POOL": "", "FAKE_POOL_CALLS": str(tmp_path / "pool"), "FAKE_BUILD_RC": "0",
-           "FAKE_MIGRATIONS": "", "ORION_REBUILD_LOG": str(tmp_path / "again.log"), "ORION_POST_PULL_GH_SHIM": "0",
-           "ORION_DEPLOY_PERMISSION_LOG": str(tmp_path / "permission.jsonl")}
-    env.pop("ORION_DEPLOY_PINNED_HEAD", None)
-    second = subprocess.run([str(repo / "scripts" / SCRIPT.name)], cwd=repo, env=env, text=True, capture_output=True)
-    assert "REFUSED" not in (tmp_path / "again.log").read_text(), second.stderr
-    assert 'docs/a stub.json' in second.stderr and "not a reason to stop" in second.stderr
-    assert (tmp_path / "again").read_text().startswith("orion-a")
+# The charter: Hub reads it live from the mounted repo. .git/index: an empty one makes git status fail.
+@pytest.mark.parametrize("stray, named", [("docs/charter/new.md", "docs/charter/"), (".git/index", "git status failed")])
+def test_a_stray_charter_file_or_a_failed_git_status_still_stops_the_run(tmp_path: Path, stray: str, named: str) -> None:
+    completed, calls = _run(tmp_path, plan="orion-a,build", init_git=True, stray_file=stray)
+    assert completed.returncode == 1 and calls == []
+    assert "REFUSED reason=dirty_main" in _log_lines(tmp_path)[-1] and named in _log_lines(tmp_path)[-1]
 
 
 def _undeployed_report(log: Path) -> list[str]:

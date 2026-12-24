@@ -472,12 +472,13 @@ def test_only_the_clean_synchronized_main_checkout_writes(world, spoil, fragment
 def test_an_untracked_docs_file_does_not_hold_migrations(world):
     """2026-12-24: one stub evidence file held 6 migrations and 38 services."""
     a = world.add("manual_migration_a.sql", HDR + "CREATE TABLE ta (id int);")
-    (world.repo / "docs").mkdir(exist_ok=True)
-    (world.repo / "docs" / "kept.md").write_text("tracked")
-    _git(world.repo, "add", "docs/kept.md")
+    docs = world.repo / "docs" / "superpowers"
+    docs.mkdir(parents=True)
+    (docs / "kept.md").write_text("tracked")
+    _git(world.repo, "add", "docs")
     _git(world.repo, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "doc")
     _git(world.repo, "push", "-q", "origin", "main")
-    (world.repo / "docs" / "a stub.json").write_text("{}")  # git quotes this name
+    (docs / "a stub.json").write_text("{}")  # git quotes this name
     assert world.run([a]) == 0, world.lines
     assert len(world.called()) == 1
 

@@ -142,10 +142,13 @@ if [ "$IS_DEPLOY" = "1" ]; then
         exit 1
     fi
 
-    # A new, untracked file under docs/ does not count: no image copies it, and services that mount the repo see it
-    # already, deploy or not. One such file refused 38 services on 2026-12-24. git quotes odd names. Same rule in
-    # rebuild_services_from_git_diff.sh, apply_post_pull_migrations.py and sync_fcc_sandbox_after_deploy.sh.
-    _DIRTY=$(git status --porcelain 2>/dev/null | grep -vE '^\?\? "?docs/' || true)
+    # A new, untracked file under docs/superpowers/ does not count: no image copies it, no service code reads it.
+    # One such file refused 38 services on 2026-12-24. The rest of docs/ counts: Hub reads docs/charter/ live from the
+    # mounted repo. git quotes odd names. A failed git status counts as dirty. Same rule in
+    # rebuild_services_from_git_diff.sh, apply_post_pull_migrations.py and sync_fcc_sandbox_after_deploy.sh;
+    # tests/test_deploy_migration_gate.py checks that the four agree.
+    _STATUS=$(git status --porcelain 2>/dev/null) || _STATUS="!! git status failed"
+    _DIRTY=$(printf '%s\n' "$_STATUS" | grep -vE '^\?\? "?docs/superpowers/' || true)
     if [ -n "$_DIRTY" ]; then
         refused "dirty_main files=$(printf '%s\n' "$_DIRTY" | head -n 10 | cut -c4- | paste -sd, -)"
         echo "safe_docker_build.sh: REFUSING live deployment from dirty main." >&2

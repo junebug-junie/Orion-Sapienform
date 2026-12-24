@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import os
 import subprocess
@@ -7,6 +8,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "scripts" / "rebuild_affected_services.py"
@@ -91,6 +93,75 @@ def test_pr2684_shared_code_rebuilds_its_importers() -> None:
     # Importers only -- not the 60+ COPY-orion fleet.
     assert len(payload["services"]) < 10, payload["services"]
     assert "orion/schemas/situation.py" not in payload["skipped"]
+
+
+def test_a_service_whose_only_change_is_a_test_is_not_rebuilt() -> None:
+    """2026-12-24: one cortex-exec test file (PR #5865) restarted cortex-exec and cortex-orch."""
+    paths = [
+        "services/orion-cortex-exec/tests/test_lived_relevance_evals.py",
+        "services/orion-hub/tests/fixtures/prime_agenda_state.json",
+        "services/orion-hub/evals/conftest.py",
+    ]
+    payload = _resolve(paths, ROOT, host="athena")
+    assert payload["services"] == []
+    for path in paths:
+        assert payload["reasons"][path] == "service tests (no auto rebuild)"
+    # Real code next to it still rebuilds.
+    assert "orion-cortex-exec" in _resolve([*paths, "services/orion-cortex-exec/app/main.py"], ROOT, host="athena")["services"]
+
+
+def test_another_services_folder_copy_does_not_count_its_tests(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    for name, copy in (("a", "services/a"), ("b", "services/a"), ("c", "services/c/tests")):
+        folder = root / "services" / name
+        folder.mkdir(parents=True)
+        (folder / "docker-compose.yml").write_text(
+            f"services:\n  {name}:\n    build:\n      context: ../..\n      dockerfile: services/{name}/Dockerfile\n"
+        )
+        (folder / "Dockerfile").write_text(f"FROM x\nCOPY {copy} /app\n")
+    assert _resolve(["services/a/app/main.py"], root)["services"] == ["a", "b"]
+    assert _resolve(["services/a/tests/test_x.py"], root)["services"] == []
+    # An image that copies the tests by name gets them.
+    assert _resolve(["services/c/tests/test_x.py"], root)["services"] == ["c"]
+
+
+def _reads_tests(source: str) -> bool:
+    """Code that names a tests folder in a string, or imports from one. Docstrings and comments do not count."""
+    tree = ast.parse(source)
+    prose = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in prose:
+            if "tests" in node.value.split("/"):
+                return True
+        names = [a.name for a in node.names] if isinstance(node, ast.Import) else (
+            [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+        if any("tests" in n.split(".") for n in names):
+            return True
+    return False
+
+
+def test_the_tests_reader_check_sees_a_reader() -> None:
+    assert _reads_tests('p = root / "tests" / "x.json"')
+    assert _reads_tests('p = open("tests/fixtures/x.json")')
+    assert _reads_tests("from tests.pool import x")
+    assert not _reads_tests('"""See tests/test_x.py."""\n# tests/x\nn = "contests"')
+
+
+def test_every_service_that_reads_its_tests_live_is_listed() -> None:
+    """The planner skips service tests because no running service reads them. This keeps that true."""
+    listed = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text())["service_tests_read_live"]
+    readers = set()
+    for path in (ROOT / "services").glob("*/**/*.py"):
+        rel = path.relative_to(ROOT)
+        if {"tests", "evals", "node_modules", ".venv"} & set(rel.parts):
+            continue
+        if _reads_tests(path.read_text(encoding="utf-8", errors="replace")):
+            readers.add(rel.parts[1])
+    assert readers == {p.split("/")[1] for p in listed}
+    for prefix in listed:
+        assert (ROOT / prefix).is_dir()
+    fixture = "services/orion-world-pulse/tests/fixtures/rss_items.json"
+    assert _resolve([fixture], ROOT, host="athena")["services"] == ["orion-world-pulse"]
 
 
 def test_orion_tests_select_nothing() -> None:

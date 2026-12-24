@@ -876,6 +876,7 @@ def resolve_affected_services(
     skip_exact = set(mapping.get("skip_exact") or [])
     migration_globs: list[str] = list(mapping.get("hand_applied_migration_globs") or [])
     rebuild_only: dict[str, list[str]] = mapping.get("service_rebuild_only") or {}
+    tests_read_live: list[str] = list(mapping.get("service_tests_read_live") or [])
     script_services: dict[str, list[str]] = mapping.get("script_services") or {}
     orion_extra: dict[str, list[str]] = mapping.get("orion_package_extra_services") or {}
     start_before: dict[str, list[str]] = mapping.get("start_before") or {}
@@ -897,6 +898,15 @@ def resolve_affected_services(
         # rules: config/ is skipped for the generic rule but is exactly what
         # Dockerfiles COPY (config/vision_zones.yaml, PR #2677).
         hits = [d for d in dependency_hits(path, dep_sources) if d.service in known_services]
+        # A folder COPY such as `COPY services/<svc> /app` puts the tests in the image, but no running service reads
+        # them. Only a source that names the tests themselves counts (2026-12-24: one test file restarted two services).
+        is_service_test = (
+            path.startswith(f"{_SERVICES_DIR}/")
+            and _is_test_path(tuple(path.split("/")))
+            and not any(_path_matches_prefix(path, p) for p in tests_read_live)
+        )
+        if is_service_test:
+            hits = [d for d in hits if _is_test_path(tuple(d.prefix.split("/")))]
         dep_reason = ""
         if hits:
             for dep in hits:
@@ -937,6 +947,12 @@ def resolve_affected_services(
             continue
 
         owner = _service_from_path(path)
+        if is_service_test and not any(
+            d.service == owner and _is_test_path(tuple(d.prefix.split("/")))
+            for d in dependency_hits(path, own_dep_sources)
+        ):
+            note("service tests (no auto rebuild)", skip=True)
+            continue
         is_migration = any(_glob_match(path, g) for g in migration_globs)
         only = rebuild_only.get(owner or "")
         outside_only = (

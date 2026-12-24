@@ -57,6 +57,7 @@ from orion.curiosity.self_inquiry import (
 )
 from orion.curiosity.worldview import WorldviewSnapshot, _clip
 from orion.personality.voice_habits import HABITS_BY_NAME, MIN_REPLY_CHARS
+from orion.curiosity.answer_check import shown_lines, takes_checks, write_lines
 from orion.personality.voice_mirror import CHOICE_VALUES, MIN_RATE_N, NO_CHOICE, VoiceReadout, habit_property
 from orion.text_fit import fit_to_budget
 from orion.harness.task_anchor import render_task_header
@@ -77,6 +78,8 @@ class PreviousLivedAnswer:
     run_id: str = ""
     # Voice question only: Orion's habit choices in that answer (``habit_<name>`` on the node).
     habits: dict = field(default_factory=dict)
+    # Checks left on the standing answer, with their readings (orion/curiosity/answer_check.StoredCheck).
+    checks: tuple = ()
 
 
 def _question_section(question: Optional[SelfQuestion]) -> list[str]:
@@ -368,7 +371,7 @@ def _previous_lived_section(previous: Optional[PreviousLivedAnswer]) -> list[str
         "say what you checked. Rewriting it without looking is not.",
         "",
     ]
-    return lines
+    return lines + shown_lines(previous.checks, shown_run_id=previous.run_id)
 
 
 VOICE_NOTE_TARGET_CHARS = 400
@@ -658,6 +661,10 @@ def _self_write_section(
             "conversation from then on. So this is not a summary for a log. "
             "It is the thing you will be reminded that you said.",
             "",
+            *(
+                write_lines(own_graph=own_graph, run_id=run_id, question_id=question_id)
+                if takes_checks(question_id) else []
+            ),
             "  MINTING A NEW LIVED QUESTION -- optional, only when this run "
             "surfaces a question worth keeping in the pool for a future turn. "
             "Use a stable `question_id` you would recognize again "

@@ -38,6 +38,14 @@ on:
       - "orion/introspect/**"
       - "services/orion-sql-db/manual_migration_self_now_story_v1.sql"
       - "scripts/sql/2026-12-24_grant_orion_readonly_self_now_story.sql"
+      - "orion/curiosity/answer_check.py"
+      - "orion/curiosity/self_inquiry_prompt.py"
+      - "orion/curiosity/tests/test_answer_check.py"
+      - "services/orion-hub/scripts/curiosity_answer_checks.py"
+      - "services/orion-hub/tests/test_curiosity_answer_checks*.py"
+      - "services/orion-prediction/app/store.py"
+      - "services/orion-sql-db/manual_migration_self_answer_check_v1.sql"
+      - "scripts/sql/2026-12-24_grant_orion_readonly_self_answer_check.sql"
       - "scripts/check_self_now_gate.py"
       - "tests/test_check_self_now_gate.py"
       - "scripts/post_self_now_gate_changes.py"
@@ -99,6 +107,7 @@ jobs:
             orion/introspect/tests/test_withdraw_self_answer_tool.py \
             orion/curiosity/tests/test_returned_bets.py orion/curiosity/tests/test_finding_bet.py \
             orion/curiosity/tests/test_finding_bet_deny_set.py \
+            orion/curiosity/tests/test_answer_check.py \
             tests/test_orion_readonly_curiosity_finding_bet_grant_sql.py
           cd services/orion-hub
           python -m pytest -q -p no:cacheprovider \
@@ -113,6 +122,8 @@ jobs:
             tests/test_curiosity_finding_register.py \
             tests/test_curiosity_finding_bets.py \
             tests/test_curiosity_lost_bets_pg.py \
+            tests/test_curiosity_answer_checks.py \
+            tests/test_curiosity_answer_checks_pg.py \
             tests/test_curiosity_introspect_listener.py
       - name: Door replay eval (fixture)
         env:

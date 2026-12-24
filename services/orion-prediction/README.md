@@ -409,6 +409,15 @@ nats vs 1.795 for the clock hour (gap -0.061/day ± 0.063, P 0.83) and 1.855 for
 (P 0.98); excess surprise +0.05 ± 0.07 overall, +0.16 ± 0.05 in the asleep block (rarer acts --
 ask, sense, infer, say -- are more common at night than forecast; #3344).
 
+## Checks on lived answers (`app/answer_checks.py`)
+
+Orion may leave a query behind a claim in a lived answer, with what the number must be for the claim to stay true. This
+runs each live check from Hub's `self_answer_check` once within about a minute, then once a day, exactly as a finding
+bet's query runs: read-only, as `orion_readonly`, 10 s at most. Each run is one `self_answer_check_reading` row: a number
+and whether the claim holds, or the reason there is no number. It is not a bet: nothing is scored, no surprise is made,
+and Orion's own tables are allowed. It runs after the finding bets, at most 5 checks a pass. Progress is in `/health` under
+`turn_self_bets.answer_checks`. No flag, no bus event. Rules: `orion/curiosity/answer_check.py`.
+
 ## Lost bets that came back (`app/returned_bets.py`)
 
 Hub shows a lost curiosity bet beside the belief it tested. This counts whether that leads to another test. When the

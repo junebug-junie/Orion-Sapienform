@@ -30,4 +30,4 @@ def test_turn_tracker_cases_pass_under_node() -> None:
     # A node --test run over a file with no tests also exits 0, so pin that the
     # cases actually ran.
     assert "# fail 0" in result.stdout, result.stdout
-    assert "# pass 19" in result.stdout, result.stdout
+    assert "# pass 20" in result.stdout, result.stdout

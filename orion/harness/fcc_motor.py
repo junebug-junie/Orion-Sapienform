@@ -1629,7 +1629,9 @@ async def _resume_held_final(
             yield _with_metadata(held_final, **{skipped_key: {
                 "reason": "resume_failed", "need": reason, "error_code": frame.get("error_code")}})
             continue
-        frame = _with_metadata(frame, **{record_key: resume_record,
+        # The turn is both runs: a second one that was refused at once does not undo that a model answered the first.
+        served = (frame.get("metadata") or {}).get("fcc_served_model") or held_meta.get("fcc_served_model")
+        frame = _with_metadata(frame, **{record_key: resume_record, "fcc_served_model": served,
                                          "duration_ms": int((time.monotonic() - started) * 1000)})  # both runs
         yield frame
 

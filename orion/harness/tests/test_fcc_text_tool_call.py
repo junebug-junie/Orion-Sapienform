@@ -172,6 +172,31 @@ async def test_a_resume_that_fails_on_its_own_keeps_the_held_final(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_resume_the_gpu_pool_refused_still_says_a_model_answered_the_first_run(monkeypatch):
+    """Without it the whole turn counts as never begun, and a durable chat message repeats it for free."""
+    refused = "API Error: 503 GPU pool could not place route 'agent': hold_not_granted:released"
+    spawned = _patch_common(monkeypatch)
+
+    def _says(model: str, text: str) -> str:
+        return json.dumps({"type": "assistant", "session_id": "s1",
+                           "message": {"model": model, "content": [{"type": "text", "text": text}]}})
+
+    async def fake_exec(*args: Any, **_kw: Any) -> _FakeProc:
+        spawned.append(args)
+        if len(spawned) == 1:
+            return _FakeProc([_says("qwen", "I looked."), _result(CTX_FILE, "s1")], hang=False, returncode=0)
+        return _FakeProc([json.dumps({"type": "system", "subtype": "init", "session_id": "s1"}),
+                          _says("<synthetic>", refused), _result(refused, "s1")], hang=False, returncode=1)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    frames = [f async for f in motor.run_fcc_turn(
+        prompt="p", correlation_id="corr-resume-refused", workspace="/tmp", fcc_server_url="http://127.0.0.1:8082",
+        auth_token="tok", claude_bin="claude", timeout_sec=300.0)]
+    last = [f for f in frames if f["type"] in ("final", "error")][-1]
+    assert (last["error_code"], last["metadata"]["fcc_served_model"]) == ("gpu_pool_unavailable", "qwen")
+
+
+@pytest.mark.asyncio
 async def test_a_killed_resume_of_a_durable_run_stays_resumable(monkeypatch, tmp_path):
     """The session end is recorded on the resume's frame, not the held one: a SIGKILLed resume
     reads `interrupted`, so the durable retry picks the same session back up."""

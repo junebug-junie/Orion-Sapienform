@@ -23,11 +23,17 @@ CLAIM_TEXT_MIN = 12
 CLAIM_TEXT_MAX = 280
 CITATION_LABEL_MAX = 280
 
+UNDERSTANDING_WORKFLOW = "mind.understanding"
+UNDERSTANDING_RUN_PREFIX = "mind-understanding-"
+# The graph's node order, admitted shell included (services/orion-durable-runs/app/understanding_graph.py).
+UNDERSTANDING_NODES: tuple[str, ...] = ("gather", "resource_request", "resource_wait", "synthesize", "verify_and_persist",
+                                        "schedule_grade", "finish")
+
 UnderstandingTriggerKind = Literal["chat_turn", "away_winner"]
 UnderstandingGradeStatus = Literal["not_checked_yet", "graded", "never_checked", "thrown_out"]
 UnderstandingDropReason = Literal["evidence_expired", "evidence_unreadable", "superseded", "contradicted", "resolved",
                                   "not_returned"]  # the model left the claim out, or named it in no way code can read
-UnderstandingDropRefusal = Literal["no_reason", "bad_reason"]  # a drop needs one of the model's own three reasons
+UnderstandingDropRefusal = Literal["no_reason", "bad_reason"]  # a drop needs one of the two reasons the model can give
 UnderstandingMissOutcome = Literal["nothing_changed", "no_valid_claims", "model_error", "capped", "skipped_presence_off"]
 UnderstandingRefusalReason = Literal[
     "unresolved_ref",  # a citation of an event that does not exist, or no citation at all
@@ -47,6 +53,19 @@ class _Forbid(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class UnderstandingRunBriefV1(_Forbid):
+    """One run's whole input. Everything else is read when the run gathers, before it waits for its seat.
+
+    ``understanding`` is a required literal: it keeps this brief from matching another workflow's in the request union."""
+
+    understanding: Literal["mind.understanding"]
+    trigger_kind: UnderstandingTriggerKind
+    trigger_ref: str = Field(min_length=1, max_length=300)  # a temporal_self_event id, or away:<start of the 6 hours>; never a winner's id (blind)
+    trigger_at: AwareDatetime  # when the trigger was stored: the poller's cursor
+    llm_route: Literal["metacog_background"] = "metacog_background"
+    timeout_sec: float = Field(gt=0)
+
+
 class UnderstandingCitationV1(_Forbid):
     event_id: str = Field(min_length=1)
     source_kind: str = Field(min_length=1)
@@ -62,6 +81,8 @@ class UnderstandingClaimV1(_Forbid):
     open_thread_ref: Optional[str] = None
     carried_from_claim_id: Optional[str] = None
     released_concern_id: Optional[str] = None  # the concern it was about, once Prime let go of it; cleared by a new link
+    # The words of that concern (either one) as Prime last held it. Its state is only in Redis, so nothing else keeps them.
+    concern_text: Optional[str] = None
 
 
 class UnderstandingDroppedClaimV1(_Forbid):

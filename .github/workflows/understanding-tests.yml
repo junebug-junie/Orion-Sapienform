@@ -7,6 +7,9 @@ on:
       - 'orion/schemas/registry.py'
       # A new source kind must be allowed or excluded by name (test_understanding_kind_partition).
       - 'orion/schemas/temporal_self.py'
+      # test_readonly_grant_sql: the grant names every column of the tables.
+      - 'scripts/sql/2026-12-23_grant_orion_readonly_understanding.sql'
+      - 'services/orion-sql-db/manual_migration_understanding_v1.sql'
       - 'orion/temporal_self/now.py'
       - 'orion/integration/organs.py'
       - 'config/integration/organs.yaml'

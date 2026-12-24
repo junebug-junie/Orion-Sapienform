@@ -141,6 +141,7 @@ from orion.schemas.understanding import (
     UNDERSTANDING_MISS_KIND,
     UNDERSTANDING_VERSION_KIND,
     UnderstandingMissV1,
+    UnderstandingRunBriefV1,
     UnderstandingVersionV1,
 )
 from orion.schemas.rest_mode import RestModeStateV1
@@ -1795,6 +1796,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # Understanding Step 1a (2026-12-22): shadow standing picture. Stored by orion-durable-runs, no bus channel.
     "UnderstandingVersionV1": UnderstandingVersionV1,
     "UnderstandingMissV1": UnderstandingMissV1,
+    "UnderstandingRunBriefV1": UnderstandingRunBriefV1,
     # Rest mode (2026-12-15): Redis orion:mesh:rest_mode only, read by every alarm; no bus channel.
     "RestModeStateV1": RestModeStateV1,
     # Prime's presence (issue #5156): the event goes on orion:prime:presence; the value and the switch are Redis only.
@@ -2643,6 +2645,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     # Understanding Step 1a (2026-12-22): shadow standing picture. No bus channel.
     "UnderstandingVersionV1": SchemaRegistration(model=UnderstandingVersionV1, kind=UNDERSTANDING_VERSION_KIND),
     "UnderstandingMissV1": SchemaRegistration(model=UnderstandingMissV1, kind=UNDERSTANDING_MISS_KIND),
+    "UnderstandingRunBriefV1": SchemaRegistration(model=UnderstandingRunBriefV1, kind="mind.understanding.brief.v1"),
 }
 
 

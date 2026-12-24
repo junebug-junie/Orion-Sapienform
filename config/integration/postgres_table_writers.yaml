@@ -346,6 +346,7 @@ services:
     - public.gpu_pool_state_history
     - public.grammar_acts
     - public.harness_turn_trace
+    - public.journal_entries
     - public.llm_call_usage
     - public.memory_consolidation_windows
     - public.memory_crystallizations
@@ -653,6 +654,21 @@ services:
     - name: public.temporal_self_state
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.understanding_claim
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_store.py
+    - name: public.understanding_grader_check
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_grade.py
+    - name: public.understanding_miss
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_store.py
+    - name: public.understanding_version
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_store.py
+    - name: public.understanding_version_grade
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_grade.py
     - name: public.working_context_snapshot
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-durable-runs/app/experience_graph.py

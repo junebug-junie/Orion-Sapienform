@@ -385,6 +385,16 @@ organs:
     temporal_sources: [feeling_transition]
     reads_now: null
     exempt_read: "Patch 1 shadow runtime: deterministic interoceptive/appraisal reducer over physiology_state, grammar_acts, chat_history_log, and temporal_self_event; does not read GET /temporal-self/now or alter live cognition until Patch 2 (after attention winner test 2026-12-c and issue #5625)"
+  understanding:
+    # Understanding Step 1a (docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md): one durable run
+    # after Juniper's turns, or every 6 h when she is away, writes what recent events mean for Orion as cited claims.
+    # Shadow: nothing of Orion's reads it yet.
+    temporal_sources: []
+    exempt_emit: "Step 1a shadow: versions, claims and misses go to their own tables (understanding_version, understanding_claim, understanding_miss). A temporal_self_event row would reach Prime's hunger and the now while the attention winner test runs, so it waits for Step 1b (issue #5159)"
+    families: [durable.understanding]
+    workflows: [mind.understanding]
+    reads_now: null
+    exempt_read: "Step 1a shadow: it does rank other organs' events, with build_now, the now's own ranking, but it writes no experience_shown or experience_use row, because a use row settles an open act as used and would change what Prime sees. What it cited is in understanding_claim.citations_json (issue #5743)"
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:

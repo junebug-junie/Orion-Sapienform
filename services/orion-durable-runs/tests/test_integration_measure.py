@@ -405,6 +405,33 @@ def test_a_failed_tick_shows_in_health_and_the_clock_goes_on():
     asyncio.run(main())
 
 
+def test_a_missing_table_spends_no_run_id_and_the_week_is_asked_for_once_it_is_there(monkeypatch):
+    """Orion, review 2 of PR #5852: a late migration must not cost the week. The clock reads the table before it asks."""
+    import psycopg
+
+    import app.integration_measure_store as store
+
+    real, asked = store.has_measure, []
+
+    async def ask(payload):
+        asked.append(payload)
+        return {"ok": True, "status": "success"}
+
+    async def no_table(*_):
+        raise psycopg.errors.UndefinedTable('relation "integration_measure" does not exist')
+
+    async def main():
+        c = clock.IntegrationMeasureClock(settings=SimpleNamespace(integration_measure_first_window_end=END, integration_measure_start_hour_utc=9),
+                                          pool=Pool(), ask=ask, now=lambda: NOW)
+        monkeypatch.setattr(store, "has_measure", no_table)
+        with pytest.raises(psycopg.errors.UndefinedTable):
+            await c.tick_once()
+        assert asked == []
+        monkeypatch.setattr(store, "has_measure", real)
+        assert (await c.tick_once())["did"] == "asked" and len(asked) == 1
+    asyncio.run(main())
+
+
 def test_the_settings_ship_on_and_low_in_every_place():
     from app.settings import Settings
 

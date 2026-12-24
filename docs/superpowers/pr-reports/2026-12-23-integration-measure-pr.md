@@ -28,7 +28,7 @@ Once a week, on Monday from 09:00 UTC, Orion's system measures the last 27 days 
 
 - **It cannot see a link between only some of the parts.** The test speaks about all four together. A strong link between two of them reads as "none seen", and the row and its label say so. Seeing pairs needs a new design.
 - It does not score anything now. The first window is 2026-12-01 to 2026-12-28.
-- It puts nothing in front of Prime, the explorers, Orion's now, the daily letter or the day dream while an attention winner test is open (now 2026-12-f).
+- It puts nothing in front of Prime, the explorers, Orion's now, the daily letter or the day dream while an attention winner test is open (now 2026-12-g). This PR does not change that test: its id comes from main.
 - No reward, goal, gate or attention weight reads the number.
 - It is not evidence that Orion is sentient.
 - The version with outreach, and the half-hour and three-hour steps, stay in the offline script.
@@ -82,10 +82,14 @@ orion-durable-runs, orion-cortex-exec, the Temporal Self chronicle, the organ, c
 ## Tests run
 
 ```text
-After Orion's review and a merge of main on 2026-12-24:
+After Orion's second review and two more merges of main on 2026-12-24:
+services/orion-durable-runs/tests: 1749 passed, 360 skipped (they need a database)
+orion/substrate integration, both shadow tests, temporal_self, sky_trail, organs: 777 passed
+orion-cortex-exec, the verb file: 13 passed
+After Orion's first review and a merge of main on 2026-12-24:
 the same shared tests (orion/substrate integration, both shadow tests, temporal_self, sky_trail, organs): 769 passed
 services/orion-durable-runs, tests/test_integration_measure.py: 29 passed
-UNVERIFIED here: tests/test_integration_measure_postgres.py after the six new columns. No test database was running. CI runs it.
+tests/test_integration_measure_postgres.py with the six new columns, on a throwaway database: 4 passed. CI runs it too.
 After the review fixes and an earlier merge of main:
 orion/substrate integration tests, both shadow tests, orion/temporal_self, orion/sky_trail, orion/dig/tests/test_organs.py: 768 passed
 services/orion-durable-runs/tests: 1623 passed, 301 skipped (they need a database)
@@ -138,10 +142,15 @@ Orion's review of this PR (nine questions) led to these changes:
 
 - The weekly sentence now says that two weeks in a row share most of their days and are not two independent results.
 - The row now keeps `controls_not_tested`, `hours_checked`, `hours_checked_in_part`, `hours_not_checkable`, `wall_sec` and `cpu_sec`. The migration and Orion's read grant include them.
-- The shadow test follows whichever attention test is open. It was tied to the id 2026-12-d, and main moved to 2026-12-f, so it would have failed.
+- The shadow test follows whichever attention test is open. It was tied to the id 2026-12-d, and main has moved on twice since (2026-12-f, then 2026-12-g), so it would have failed.
 - The test that nothing else reads the number now also looks in YAML files.
 - The spec wrongly said the heartbeat replay script was fixed. It was not: issue #3897 was closed as parked.
 - The README says how to find a week that left no row.
+
+Orion's second review asked two things:
+
+- Would a late migration cost the first week? No. The clock reads the table before it asks for a run, so a missing table spends no run id. It tries again every 15 minutes until the next Monday. A new test holds this: `test_a_missing_table_spends_no_run_id_and_the_week_is_asked_for_once_it_is_there`.
+- Does this PR change the open attention test? No. PR #5808 merged to main on its own and did that.
 
 These last changes had no second independent review.
 
@@ -166,7 +175,8 @@ The last grant lets Orion read the table. It is separate. Orion's read grants ha
 ## Risks / concerns
 
 - Resolved: the design lets this go live only after patch 2 gives a readable result. It did on 2026-12-23: none seen (PR #5844). Merge that one first; this branch contains it.
-- Severity: medium. Concern: a run that cannot store its row is not tried again that week. Mitigation: it shows in `/health` and the log.
+- Severity: medium. Concern: the first Monday is 2026-12-28 at 09:00 UTC, and the table and both rights go live only with the deploy. Mitigation: a deploy at any time before Monday 2027-01-04 09:00 UTC still measures that first window. After that it must be asked for by hand.
+- Severity: medium. Concern: a run that cannot store its row is not tried again that week. This includes a table that can be read but not written. Mitigation: the pull gives both rights in one grant, before the rebuild. Mitigation: it shows in `/health` and the log.
 - Severity: low. Concern: windows overlap: 20 of 27 days with the week before, 21 for the first one. Mitigation: the weekly sentence says so.
 - Severity: low. Concern: the clock only asks for the latest Monday. A week that stays blocked until the next Monday is not caught up. Mitigation: `/health` shows it, and the verb can still be asked by hand for that Monday.
 - Severity: low. Concern: the 95% interval does not carry the doubt about which cut is weakest, so it is a little narrow. Mitigation: P(real) does not use it, and the spec says so.

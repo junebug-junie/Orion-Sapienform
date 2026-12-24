@@ -33,7 +33,7 @@ from typing import Any, Callable, Optional, Sequence
 from uuid import uuid4
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
-from orion.curiosity.focus import is_prime_focus, read_pending
+from orion.curiosity.focus import is_letter_verify_focus, is_prime_focus, read_pending
 from orion.curiosity.replica.candidates import build_candidates, last_moves
 from orion.curiosity.replica.plan import (
     REASON_MALFORMED_REPLY,
@@ -91,8 +91,11 @@ async def _pending_focus(pool: Any, *, enabled: bool) -> Optional[CuriosityPendi
         return None
     if row is None or row.origin not in ("self", "juniper") or not str(row.question or "").strip():
         return None
+    checked = row.origin == "self" and is_letter_verify_focus(row)
     return CuriosityPendingFocusV1(focus_id=str(row.focus_id), origin=row.origin, question=row.question,
-                                   from_prime=row.origin == "self" and is_prime_focus(row))
+                                   from_prime=row.origin == "self" and is_prime_focus(row),
+                                   from_letter_check=checked,
+                                   check_act_id=next((r["id"] for r in row.refs if r.get("kind") == "act"), None) if checked else None)
 
 
 async def live_signal_id(bus: Any, now: datetime) -> Optional[str]:

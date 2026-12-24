@@ -9,6 +9,8 @@ from datetime import timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
+
 from app.replica_loop import (
     FOCUS_REFUSED_SQL, PENDING_FOCUS_SQL, REPLY_RETRY_SEC, ReplicaRuntime, reply_close_note,
 )
@@ -455,6 +457,18 @@ def test_a_plan_that_refuses_primes_focus_refuses_it_before_answering_hub():
     assert 1.0 <= timeout <= 10.0
     [rec] = rt.state.answers
     assert (rec.source, rec.stance, rec.delivered, rec.prime_act_id) == ("plan", "refuse", True, question_act_id(FOCUS_ID))
+
+
+@pytest.mark.parametrize("act", ["act_0123456789abcdef01234567", None])
+def test_a_focus_from_a_letter_check_can_be_refused_as_an_answer_to_the_act_behind_it(act):
+    rt = answers_runtime({**PLAN, "focus_stance": {"stance": "refuse", "reason": "no belief of mine rested on that bug"}})
+    env = plan_request(from_prime=False)
+    assert "from_letter_check" not in env.payload["pending_focus"]  # an older orion-mind still reads every other focus
+    env.payload["pending_focus"].update(from_letter_check=True, check_act_id=act)
+    rt.accept(env)
+    asyncio.run(rt.tick())
+    assert "live check Prime took on" in rt.llm.calls[0]["user_prompt"]
+    assert [a.prime_act_id for a in rt.state.answers] == ([act] if act else []) and len(rt.bus.rpcs) == (1 if act else 0)
 
 
 def test_a_plan_stance_on_juniper_focus_is_recorded_on_the_plan_row_only():

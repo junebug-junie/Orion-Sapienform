@@ -122,6 +122,12 @@ class OrionDayCorrectionListener:
         in_chat = binding.invocation_context == "unified_chat"
         turn = turn_pictures.running(binding.parent_trace_id) if in_chat else None
         agreed = args.agreed_with_juniper and turn is not None and turn.from_juniper
+        if args.agreed_with_juniper:
+            # Orion says she agreed. Why that was or was not stored: a missing turn entry is a Hub gap, not a guest.
+            why = ("not_a_chat_turn" if not in_chat else "no_running_turn_entry" if turn is None
+                   else "she_wrote_the_message" if turn.from_juniper else "someone_else_wrote_the_message")
+            logger.log(logging.WARNING if why == "no_running_turn_entry" else logging.INFO,
+                       "orion_day_correction_agreement trace=%s stored=%s reason=%s", binding.parent_trace_id, agreed, why)
         parsed = parse_ref(args.ref)
         if parsed is None:  # the contract's pattern already holds; kept for a hand-built request
             raise RefusedError(f"ref {args.ref!r} is not a letter part id like '2026-10-09 ¶3' or '2026-10-09 carry 5'")
@@ -197,7 +203,8 @@ class OrionDayCorrectionListener:
                 "prior_ids": list(args.prior_ids),
                 "chat_correlation_id": chat_corr,
                 "recorded_alone": not agreed,
-                **({"agreement_not_stored": "this turn is not a chat message from Juniper"}
+                **({"agreement_not_stored": "Hub has no record of this turn running, so it could not check who wrote it"
+                    if in_chat and turn is None else "this turn is not a chat message from Juniper"}
                    if args.agreed_with_juniper and not agreed else {}),
                 "already_recorded": inserted is None,
                 "what_happens_next": (

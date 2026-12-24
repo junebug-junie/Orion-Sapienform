@@ -364,7 +364,7 @@ def _day_correction_record(row: Mapping[str, Any]) -> NowRecord:
     claim = str(row["claim"] or "").strip()
     corr = str(row["correction"] or "").strip()
     head = f"Letter correction ({ref})" if ref else "Letter correction"
-    how = "Agreed wrong" if row["agreed"] else "You alone recorded it as wrong"
+    how = "You recorded that Juniper agreed it was wrong" if row["agreed"] else "You alone recorded it as wrong"
     text = f'{head}. {how}: "{claim}" Correction: "{corr}"'
     return NowRecord(f"orion_day_correction:{row['correction_id']}", _day(row["at"]), text)
 

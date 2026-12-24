@@ -45,8 +45,8 @@ from orion.curiosity.worldview import (
 logger = logging.getLogger("orion.orion_day.corrections")
 
 MIGRATION = "services/orion-sql-db/manual_migration_orion_day_correction_v1.sql"
-# Oldest first, at most this many per run: a backlog drains over several runs instead of
-# burying one kickoff.
+# At most this many per run: a backlog drains over several runs instead of burying one kickoff.
+# Those Juniper agreed to go first, then oldest first, so Orion's own cannot crowd hers out.
 MAX_CORRECTIONS_PER_RUN = 5
 
 _ID_NS = uuid5(NAMESPACE_URL, "orion.orion_day.correction.v1")
@@ -82,7 +82,7 @@ UPDATE orion_day_correction
  WHERE correction_id IN (
         SELECT correction_id FROM orion_day_correction
          WHERE offered_at IS NULL
-         ORDER BY created_at, correction_id
+         ORDER BY (chat_correlation_id IS NULL), created_at, correction_id
          LIMIT $2
          FOR UPDATE SKIP LOCKED)
 RETURNING correction_id, letter_date, ref, claim, correction, evidence, prior_ids, created_at,
@@ -212,7 +212,7 @@ def read_named_priors_or_reason(
 async def take_corrections(
     pool: Any, *, run_id: str, limit: int = MAX_CORRECTIONS_PER_RUN,
 ) -> tuple[OfferedCorrection, ...]:
-    """Claim up to ``limit`` unoffered corrections, oldest first, for one run. () on any failure:
+    """Claim up to ``limit`` unoffered corrections (agreed ones first, then oldest) for one run. () on any failure:
     a missing table (migration not applied) or a down pool must not break the kickoff."""
     if pool is None or not run_id or limit <= 0:
         return ()
@@ -322,7 +322,8 @@ async def stamp_correction_outcome(
 # --- the kickoff section ----------------------------------------------------------------------
 
 CORRECTIONS_HEADER = "CORRECTIONS TO YOUR LETTERS"
-AGREED_LINE = "Recorded in a conversation with Juniper: you both established it was wrong."
+# Her agreement is Orion's report of it: Hub checks that she wrote that message, not what she meant.
+AGREED_LINE = "You recorded that Juniper agreed, in a chat with her."
 ALONE_LINE = "Recorded by you alone: Juniper has not agreed to it."
 
 

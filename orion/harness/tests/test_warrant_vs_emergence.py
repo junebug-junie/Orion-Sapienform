@@ -149,7 +149,7 @@ def test_emergence_with_self_check_is_ordered_not_stacked() -> None:
     assert "Before you answer that claim" not in instruction
     assert HARNESS_SELF_REPORT_TOOL_DISCIPLINE.strip() not in instruction
     # How to check is intact: command and timeout.
-    assert 'psql "$ORION_CURIOSITY_PG_DSN" -At --set=statement_timeout=5s -c \'SELECT ...\'' in instruction
+    assert 'PGOPTIONS=\'-c statement_timeout=5s\' psql "$ORION_CURIOSITY_PG_DSN" -At -c \'SELECT ...\'' in instruction
     assert instruction.index("needs no check") < instruction.index("The command is:")
     assert is_self_report_turn(thought) is True
     assert motor_discipline_name(thought) == "emergence+self_report"

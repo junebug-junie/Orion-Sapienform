@@ -124,7 +124,7 @@ def _correction_parts(c: OrionDayCorrectionV1) -> list:
         "What is actually true:", _Body(c.correction),
         f"Evidence: {evidence}.",
         "I recorded this alone; Juniper has not agreed to it." if c.recorded_alone
-        else "Juniper and I established this in a conversation.",
+        else "I recorded that Juniper agreed to this, in a chat with her.",
         correction_outcome_text(c),
     ]
 

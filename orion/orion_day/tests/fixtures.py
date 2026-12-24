@@ -402,7 +402,7 @@ class CorrectionTable:
         if sql == oc.TAKE_CORRECTIONS_SQL:
             run_id, limit = args
             free = sorted((r for r in self.rows if r["offered_at"] is None),
-                          key=lambda r: (r["created_at"], str(r["correction_id"])))[:limit]
+                          key=lambda r: (r["chat_correlation_id"] is None, r["created_at"], str(r["correction_id"])))[:limit]
             for r in free:
                 r["offered_at"], r["offered_run_id"] = self._tick(), run_id
             return [dict(r) for r in reversed(free)]  # RETURNING has no order

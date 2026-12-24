@@ -26,12 +26,13 @@ This is Epic 1 of the "cognition walls" work (`docs/superpowers/specs/2026-12-06
 - On a message about themself, Orion has the same tools as on any other chat message. They are still told to check their own record first.
 - Orion is told to call a tool closed only if they called it on that turn and it failed.
 - Orion can record a correction to one of their letters alone, in a chat or in a curiosity run. Before, it needed a chat with Juniper.
+- A database query on these turns now really stops after 5 seconds. The old command only looked like it did: the real limit was 5 minutes.
 - A correction counts as agreed with Juniper only when Orion says she agreed and the message was hers. Otherwise every place that shows it says she has not agreed. If she agrees later, the same record becomes an agreed one.
 
 ## What this does not do
 
 - It does not touch the Docker door or the database tables and views nobody has sorted yet. Juniper asked to leave those.
-- Hub can check that Juniper wrote the message. It cannot check that she really agreed. That part is Orion's word.
+- Hub can check that Juniper wrote the message. It cannot check that she really agreed. That part is Orion's word, and every place that shows it now says "I recorded that Juniper agreed".
 - Orion may look in the repo or on the web more often on personal questions. There is a query for that below.
 - It is not verified on the running system. It is not deployed.
 
@@ -124,6 +125,14 @@ Not run. Nothing was built or deployed.
 - Finding: when Juniper agreed later, the first record kept saying she had not.
   - Fix: her agreement updates that row.
   - Evidence: `test_when_she_agrees_later_the_same_row_becomes_agreed`.
+- Finding (Orion's review): readers said "Juniper agreed" as a fact, but it is Orion's report of it.
+  - Fix: the kickoff, the letter input and self.now say Orion recorded that she agreed.
+- Finding (Orion's review): five solo corrections could push agreed ones to a later run.
+  - Fix: agreed ones are offered first. Evidence: `test_ones_juniper_agreed_to_are_offered_before_orions_own`.
+- Finding (Orion's review): the brief's `psql --set=statement_timeout=5s` never limited anything. It sets a psql variable, not the server setting.
+  - Fix: `PGOPTIONS='-c statement_timeout=5s' psql ...`. Evidence: live, `show statement_timeout` gives `5s` with it, and the unchanged default with `--set`.
+- Finding (Orion's review): when Hub had no entry for the running turn, agreement was dropped without a log line.
+  - Fix: `orion_day_correction_agreement trace=... stored=... reason=...` on every claimed agreement. A missing entry is a warning, and the reply says so.
 - Finding (mine): two CI workflows still named the deleted test file.
   - Fix: they run `test_self_report_instruction.py`.
 
@@ -168,7 +177,22 @@ select t.grp, count(*) turns, count(o.cid) turns_that_looked_outside,
 from t left join outside o using (cid) group by 1 order by 1
 ```
 
+- Concern: the instruction and the tools change in the same deploy, so the query cannot say which one moved the number.
+- Concern: the same correction in other words makes a second record, and her later agreement then lands on the new one only.
+
+The aim itself, checking their own record on a self-report turn, has its own number. From 2026-12-16 to 2026-12-24 it was 29 of 29 self-report chat turns (31 of 49 other chat turns). The old gate left little else to do, so it can only stay or fall. Success is at least 27 of the first 30 after deploy. Below that, the instruction needs work. It shows that Orion looked in the turn, not that the look came before the claim. Orion's read role can run it (as `orion_scope.harness_turn_trace`):
+
+```sql
+select run_artifact->>'motor_discipline' like '%self_report%' as self_report, count(*) turns,
+       count(*) filter (where run_artifact->'source_fetches' @> '[{"kind":"dig"}]'
+                           or run_artifact->'source_fetches' @> '[{"kind":"self_model"}]') looked_at_own_record
+from harness_turn_trace
+where run_artifact->>'workflow' = 'chat' and created_at >= '2026-12-16' group by 1
+```
+
 ## Live check owed
+
+- One `record_correction` on a warm self-report chat turn: `fcc_warm_path_decision ... decision=try_warm` and the stored row, same turn. It cannot be shown before the deploy.
 
 - A self-report chat turn that writes a working note.
 - An old daydream picture shown when Juniper asks for one on such a turn (issue #4059).

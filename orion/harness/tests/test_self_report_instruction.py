@@ -21,6 +21,7 @@ from orion.harness.operator_brief import (
     is_self_report_stance,
     is_self_report_turn,
 )
+from orion.harness.reading_receipts import internal_bash_reads
 from orion.harness.runner import HarnessRunner
 from orion.harness.tests.fixtures import make_thought
 from orion.schemas.cognition.answer_contract import AnswerContract
@@ -50,7 +51,10 @@ def test_self_report_says_check_first_and_closes_nothing(emergence: bool) -> Non
     assert HARNESS_RELATIONAL_TOOL_DISCIPLINE.strip() not in text
     assert "python -P -m orion.dig" in text
     assert "self_concept_history" in text and "self_sense_eval_log" in text
-    assert "--set=statement_timeout=5s" in text
+    # The limit must reach the server; psql's --set only names a client variable.
+    assert "PGOPTIONS='-c statement_timeout=5s' psql" in text and "--set=statement_timeout" not in text
+    command = next(line for line in text.splitlines() if line.startswith("The command is: ")).removeprefix("The command is: ")
+    assert [kind for kind, _ in internal_bash_reads(command)] == ["self_model"]  # still leaves a receipt
     assert "Your usual tools are open on this turn" in text
     for name in ("record_correction", "queue_curiosity_focus", "working notes", "daydream pictures"):
         assert name in text

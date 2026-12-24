@@ -352,5 +352,5 @@ def test_a_correction_has_its_own_section_and_says_whether_juniper_agreed():
     assert f"correction:{fx.CORRECTION_ID}" in view.included_refs and view.source_chars["corrections"] > 0
 
     agreed = render_day_input(_material(corrections=fx.CORRECTIONS)).digest_md
-    assert "Juniper and I established this in a conversation." in agreed
+    assert "I recorded that Juniper agreed to this, in a chat with her." in agreed
     assert "I recorded this alone" not in agreed

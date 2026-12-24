@@ -188,22 +188,25 @@ def test_an_oversized_graph_says_so_rather_than_unreadable():
     assert out.ok is False and out.error == cl.WORLDVIEW_TRUNCATED and conn.rows == []
 
 
-@pytest.mark.parametrize("binding, args, from_juniper, where", [
+@pytest.mark.parametrize("binding, args, from_juniper, where, reason", [
     # A curiosity run: no Juniper, whatever Orion claims.
-    ({"invocation_context": "curiosity", "parent_run_id": "run-7"}, {}, True, "curiosity run run-7"),
+    ({"invocation_context": "curiosity", "parent_run_id": "run-7"}, {}, True, "curiosity run run-7", "not_a_chat_turn"),
     # Orion's own check in the middle of a chat with her: she has not agreed.
-    ({}, {"agreed_with_juniper": False}, True, "chat turn chat-corr-1"),
+    ({}, {"agreed_with_juniper": False}, True, "chat turn chat-corr-1", None),
     # A chat turn someone else wrote (a social-room guest): Orion cannot store her agreement.
-    ({}, {}, False, "chat turn chat-corr-1"),
+    ({}, {}, False, "chat turn chat-corr-1", "someone_else_wrote_the_message"),
     # No running turn known by that id.
-    ({"parent_trace_id": "gone"}, {}, True, "chat turn gone"),
+    ({"parent_trace_id": "gone"}, {}, True, "chat turn gone", "no_running_turn_entry"),
 ])
-def test_without_junipers_agreement_it_is_orions_alone_for_every_reader(binding, args, from_juniper, where):
+def test_without_junipers_agreement_it_is_orions_alone_for_every_reader(binding, args, from_juniper, where, reason, caplog):
+    caplog.set_level(logging.INFO, logger="orion-hub.orion_day_correction")
     turn_pictures.begin("chat-corr-1", can_show=False, from_juniper=from_juniper)
     listener, conn = _listener()
     out = _ask(listener, {**ARGS, **args}, binding=CHAT.model_copy(update=binding))
     assert out.ok and out.items[0].extra["recorded_alone"] is True
     assert ("agreement_not_stored" in out.items[0].extra) is (args.get("agreed_with_juniper", True))
+    lines = [r.getMessage() for r in caplog.records if "orion_day_correction_agreement" in r.getMessage()]
+    assert [line.rsplit("stored=", 1)[1] for line in lines] == ([f"False reason={reason}"] if reason else [])
     [row] = conn.rows
     assert row["chat_correlation_id"] is None
     assert f"recorded by Orion alone in {where}; Juniper has not agreed to it" in row["evidence"]

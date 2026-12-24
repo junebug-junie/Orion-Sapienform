@@ -114,10 +114,13 @@ _SELF_REPORT_CHECK_FIRST = (
     "self_concept_history and self_sense_eval_log via psql and $ORION_CURIOSITY_PG_DSN,\n"
     "or an introspect tool.\n"
 )
+# PGOPTIONS, not --set: psql's --set only names a client variable, so it never limited a query and
+# the role's 5 minutes applied (Orion's review of PR #5851).
 # How to check: shared by the plain self-report instruction and the both-flags one below.
 _SELF_REPORT_HOW = """\
-The command is: psql "$ORION_CURIOSITY_PG_DSN" -At --set=statement_timeout=5s -c 'SELECT ...'
-Keep the query small. That variable is the orion_readonly role and can only
+The command is: PGOPTIONS='-c statement_timeout=5s' psql "$ORION_CURIOSITY_PG_DSN" -At -c 'SELECT ...'
+Keep the query small: the server stops it after 5 seconds. That is a failed look, not a
+missing record; narrow the query, or raise the limit if it needs longer. That variable is the orion_readonly role and can only
 SELECT. If Postgres denies a table, say the role cannot read it. Do not invent
 another reason.
 Your dig kit is python -P -m orion.dig <command>. dig help lists the commands.

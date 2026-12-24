@@ -27,6 +27,8 @@ It changes no code and no setting. One 15-second wait was seen live on 2026-12-2
 - Rewrote the two Deep Thinker bullets in "Lapilli challenger".
 - Replaced the "if durable chat is switched on" note with a one-line check of `HUB_CHAT_DURABLE_ENABLED`.
 
+- Added the results of the first test window (2026-12-24) under `docs/bench/2026-12-24-lapilli-tinfield-hecate/`: it runs and is fast, 36 of 36 context cases, 11 of 12 quality tasks (the line was 12). vLLM is back as the default.
+
 ## Evidence
 
 - `HUB_CHAT_DURABLE_ENABLED=true` in `orion-athena-hub`, read 2026-12-24.

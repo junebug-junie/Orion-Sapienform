@@ -1,6 +1,6 @@
 # Tinfield-1 on Lapilli, on hecate: two V100s now, three soon
 
-Status: Patch 1 written, image and model pack built on hecate and verified 2026-12-23. Not deployed, no request served yet. Asked for by Juniper, 2026-12-23.
+Status: Patch 1 written, image and model pack built on hecate and verified 2026-12-23. First test window 2026-12-24: `docs/bench/2026-12-24-lapilli-tinfield-hecate/README.md`. vLLM is still the default. Asked for by Juniper, 2026-12-23.
 Sources: Lapilli `255981e` (v0.16), read in full source; hecate, read live 2026-12-23.
 Every speed below is someone else's measurement unless it says "ours". Lapilli has never run on hecate.
 

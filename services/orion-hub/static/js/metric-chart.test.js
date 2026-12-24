@@ -116,3 +116,126 @@ test("nearestIndex picks the reading closest in time to the pointer", () => {
   assert.equal(chart.nearestIndex(series, 0, 1000, 0.12), 1);
   assert.equal(chart.nearestIndex(series, 0, 1000, 0.9), 2);
 });
+
+// --- DOM: what render() draws, and the pointer / touch readout ---------------------------
+// jsdom is installed by CI (orion-static-gates.yml); without it these report as skipped.
+
+let JSDOM;
+try {
+  ({ JSDOM } = require("jsdom"));
+} catch (err) {
+  JSDOM = null;
+}
+const domTest = JSDOM ? test : test.skip;
+
+function mountChart(series, options) {
+  const dom = new JSDOM('<!doctype html><body><div id="host"></div><div id="elsewhere"></div></body>');
+  const saved = { window: global.window, document: global.document };
+  global.window = dom.window;
+  global.document = dom.window.document;
+  delete require.cache[require.resolve("./metric-chart.js")];
+  delete require.cache[require.resolve("./chart-hover.js")];
+  require("./chart-hover.js"); // sets window.OrionChartHover, as index.html's script order does
+  const live = require("./metric-chart.js");
+  const doc = dom.window.document;
+  const host = doc.getElementById("host");
+  live.render(host, series, options);
+  const plot = host.querySelector(".cursor-crosshair");
+  if (plot) plot.getBoundingClientRect = () => ({ left: 0, top: 0, width: 400, height: 112 });
+  const fire = (target, type, props) => {
+    const evt = new dom.window.Event(type, { bubbles: true });
+    Object.assign(evt, props || {});
+    target.dispatchEvent(evt);
+  };
+  const tip = () => host.querySelector(".whitespace-nowrap.rounded");
+  const restore = () => {
+    global.window = saved.window;
+    global.document = saved.document;
+    delete require.cache[require.resolve("./metric-chart.js")];
+    delete require.cache[require.resolve("./chart-hover.js")];
+  };
+  return { doc, host, plot, fire, tip, restore };
+}
+
+const SERIES = [
+  { ms: Date.parse("2026-12-24T11:00:00Z"), v: 41, peak: null },
+  { ms: Date.parse("2026-12-24T11:00:30Z"), v: 44, peak: null },
+  { ms: Date.parse("2026-12-24T11:01:00Z"), v: 47, peak: null },
+];
+const TEMP = { label: "Temperature", unit: "°C", digits: 0, color: "#fb923c", minSpan: 10 };
+
+domTest("render draws the value now, the low and high, a scale and a line", () => {
+  const c = mountChart(SERIES, TEMP);
+  try {
+    const text = c.host.textContent;
+    assert.match(text, /Temperature/);
+    assert.match(text, /47 °C/);
+    assert.match(text, /low 41 · high 47 °C/);
+    assert.ok(c.host.querySelector("svg path[stroke='#fb923c']"), "a line in the series colour");
+    assert.equal(c.host.querySelector("svg").getAttribute("aria-label"), "Temperature, now 47 °C");
+  } finally {
+    c.restore();
+  }
+});
+
+domTest("a history chart says its head value is the latest average, not the reading now", () => {
+  const c = mountChart(SERIES, Object.assign({ lastIsAverage: true }, TEMP));
+  try {
+    assert.match(c.host.textContent, /latest avg47 °C/);
+    assert.equal(c.host.querySelector("svg").getAttribute("aria-label"), "Temperature, latest average 47 °C");
+  } finally {
+    c.restore();
+  }
+});
+
+domTest("an empty series draws no line and says why", () => {
+  const c = mountChart([], Object.assign({ emptyText: "history unavailable" }, TEMP));
+  try {
+    assert.equal(c.host.querySelector("svg"), null);
+    assert.match(c.host.textContent, /history unavailable/);
+    assert.match(c.host.textContent, /—/);
+  } finally {
+    c.restore();
+  }
+});
+
+domTest("a label is written as text, never as markup", () => {
+  const c = mountChart(SERIES, Object.assign({}, TEMP, { label: "<img src=x onerror=alert(1)>" }));
+  try {
+    assert.equal(c.host.querySelector("img"), null);
+    assert.match(c.host.textContent, /<img src=x/);
+  } finally {
+    c.restore();
+  }
+});
+
+domTest("a mouse shows the nearest reading and leaving hides it", () => {
+  const c = mountChart(SERIES, TEMP);
+  try {
+    assert.ok(c.tip().classList.contains("hidden"));
+    c.fire(c.plot, "pointermove", { clientX: 200, pointerType: "mouse" });
+    assert.ok(!c.tip().classList.contains("hidden"));
+    assert.match(c.tip().textContent, /Temperature 44 °C$/); // the middle sample
+    c.fire(c.plot, "pointermove", { clientX: 399, pointerType: "mouse" });
+    assert.match(c.tip().textContent, /Temperature 47 °C$/);
+    c.fire(c.plot, "pointerleave", { pointerType: "mouse" });
+    assert.ok(c.tip().classList.contains("hidden"));
+  } finally {
+    c.restore();
+  }
+});
+
+domTest("a tap on a phone keeps its readout after the finger lifts, until a tap elsewhere", () => {
+  const c = mountChart(SERIES, TEMP);
+  try {
+    c.fire(c.plot, "pointerdown", { clientX: 0, pointerType: "touch" });
+    assert.match(c.tip().textContent, /Temperature 41 °C$/);
+    c.fire(c.plot, "pointerleave", { pointerType: "touch" }); // the finger lifts
+    c.fire(c.plot, "pointercancel", { pointerType: "touch" }); // or the page starts to scroll
+    assert.ok(!c.tip().classList.contains("hidden"), "still showing");
+    c.fire(c.doc.getElementById("elsewhere"), "pointerdown", { pointerType: "touch" });
+    assert.ok(c.tip().classList.contains("hidden"), "closed by the tap elsewhere");
+  } finally {
+    c.restore();
+  }
+});

@@ -88,7 +88,9 @@ PRIME_ROLE = (
     "`scripts/universe tell \"<PR number or words>\" 'Juniper says: \"<her exact words>\"'`. It finds the one "
     "session that owns the work now and types to that session only. When it names several sessions or none, "
     "show her those lines and ask which one; never tell them all, and do not use ListAgents to search. "
-    "Add nothing to her words: a deploy she did not ask for is not approved by news of a merge. Then tell her "
+    "Add nothing to her words: a deploy she did not ask for is not approved by news of a merge. You may pass on her "
+    "yes to a deploy only as her exact words, and only when they name the service; if they do not, ask her which "
+    "service first. Then tell her "
     "in one line which session got it. When a session answers you, its line starts '[from session:<id>'. "
     "For a longer conversation use Claude Code's SendMessage and record it with `scripts/universe log message`."
 )

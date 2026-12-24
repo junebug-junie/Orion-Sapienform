@@ -48,7 +48,7 @@ A worked example is in [response-style-examples.md](response-style-examples.md).
 
 Silence is not a yes. Hook messages and reminders are not her.
 
-**A line that starts `[from prime` and quotes `Juniper says: "..."`** is her news, passed on by the Prime seat. "Merged" means do your after-merge steps. It is not a yes to a deploy. Answer with one line: `scripts/universe tell prime "<what you need from her>"`.
+**A line that starts `[from prime` and quotes `Juniper says: "..."`** is her news, passed on by the Prime seat. "Merged" means do your after-merge steps. It is not a yes to a deploy. A deploy yes counts through Prime only when the quoted words are her yes to a deploy and name the service (Juniper, 2026-12-24). It covers that service, once. Anything less: ask her. Answer with one line: `scripts/universe tell prime "<what you need from her>"`.
 
 ## Decide it yourself
 

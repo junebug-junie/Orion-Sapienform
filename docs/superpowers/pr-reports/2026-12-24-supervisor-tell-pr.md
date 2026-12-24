@@ -23,7 +23,7 @@ This only affects coding tools. Juniper can say "PR 5769 merged, awaiting deploy
 ## What this does not do
 
 - Prime does not notice a merge by itself. Juniper still says it.
-- A passed-on "merged" is not a yes to a deploy.
+- A passed-on "merged" is not a yes to a deploy. Juniper's yes to a deploy counts through Prime only when Prime quotes her exact words and they name the service (her decision, 2026-12-24). This is a written rule for the sessions; no code checks it.
 - It cannot type into a session outside tmux, or into one that ended. It says so and prints how to reopen it.
 - It is not live. A real Prime seat has never run.
 

@@ -348,5 +348,5 @@ Juniper asked for this on 2026-12-23. She had about 30 terminal windows open, an
 - **Finding costs no model call.** The owner is the session that touched the PR last, or its newest live successor when the handoff came after that touch. Following every handoff was tried first and was wrong for about one PR in four, because sessions hand off and then keep working. More than one match, none, or a last toucher that cannot be told sends nothing and shows her the candidates.
 - **Typing is guarded.** Never into a dialog, never onto a draft, and Enter goes separately, because Claude Code reads an Enter that arrives with long text as part of a paste. The box must hold exactly the message before Enter and be empty after it. All were seen on real sessions on 2026-12-23.
 - **A parked tangent no longer pings Prime.** It was 421 of the first 487 flags, and each ping is a full model turn. It stays in the digest.
-- **Prime passes on her exact words and adds nothing.** News of a merge is not a yes to a deploy.
+- **Prime passes on her exact words and adds nothing.** News of a merge is not a yes to a deploy. Her yes to a deploy may go through Prime when it is her exact words and names the service (her decision, 2026-12-24). It covers that service, once.
 - **Not built:** Prime noticing a merge by itself.

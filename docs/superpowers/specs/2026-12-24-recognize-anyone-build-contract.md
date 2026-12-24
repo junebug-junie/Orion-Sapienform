@@ -1,0 +1,42 @@
+# Recognize anyone: the build contract
+
+Builds parts A, B and C of `2026-12-24-recognize-anyone-one-push-design.md` together. Method: `2026-12-23-face-teaches-body-person-learning-design.md`.
+Juniper asked for the big version on 2026-12-24. Nothing here is told to Orion as a name until a camera passes the sitting.
+
+## Why now
+
+AdaFace vectors of live laptop visits against the labelled album (saved copies), 2026-12-24, read only:
+
+| Visit | Best album match | Next |
+|---|---|---|
+| Laptop, 596 faces | 0.64 | 0.33 |
+| Laptop, 763 faces | 0.50 | 0.26 |
+| Laptop, 15 faces, a second labelled person (Juniper confirmed both were there) | 0.45 | 0.17 |
+| Walkway, one face 20 px wide | 0.61 | 0.24 |
+
+The old face model had these near 0.60 against 0.64. One evening and few people: this says the clue is strong, not what the wrong-name rate is.
+
+## Parts and who owns which files
+
+| Part | Files |
+|---|---|
+| 1. Eyes | `services/orion-vision-host/`, `services/orion-vision-retina/`, `services/orion-sql-writer/scripts/backfill_adaface_labelled.py` |
+| 2. Belief | `services/orion-sql-writer/app/vision_belief.py`, the individuals loop, `orion/vision/belief_gate.py`, `orion/situational/`, `orion/vision/room_visit.py` |
+| 3. Sitting | `services/orion-hub/` |
+
+Tables: `services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql`.
+
+## Contract between them
+
+- **Vector ids.** `adaface_model_id` = `adaface_ir101_webface12m:<recipe>:2ea535a43877`. Recipes: `5pt-flipsum-fullframe-v1` (live today),
+  `5pt-flipsum-fullframe-headx3-v1` (new: the head enlarged 3 times, only where the plain look found no face),
+  `5pt-flipsum-savedcopy-v1` (the backfill of labelled saved face pictures). `adaface_face_px` is always in real frame pixels, never enlarged ones
+  (for the backfill: pixels of the saved copy).
+- **Belief id** = `<visit_id>#<n>`, n from 0, largest face group first. Clue names: `face`, `outfit`.
+- **A sitting** is started from the Hub: the Hub picks from `vision_visit_belief` rows with `answer_kind = 'known'`, not revoked, not checked before,
+  60 at random, at most 10 per person, spread over cameras; plus up to 50 sightings named by today's body join
+  (`source = 'body_join'`, `was_told = true`). Order is shuffled, and the page does not say which source a card is from.
+- **An answer** sets `verdict`, `true_label`, `answered_at`. `wrong` also writes one `vision_name_correction` row. Changing the answer back sets `withdrawn_at`.
+- **The gate** (`orion/vision/belief_gate.py`) reads answered checks. A clue may speak on a camera when, over that clue and the current
+  `model_version`: 60 checked, 8 people or more, at most 1 wrong, and that camera has 20 or more with at most 1 wrong. "unsure" does not count.
+- **Orion reads a correction** when `was_told` is true: "At 9:12 on the walkway I took this for X. Juniper says it was Y."

@@ -8,6 +8,9 @@
 --              question, the run and what the run did with it (JOINED_SQL in prime_gate_run_now.py).
 --   question   the question, in Orion's words, whole. refs: what it cites, [{kind, id}].
 --
+-- "Held back from" in the first migration's comment means a hold of the body or a used-up count: the row waits. A question that the random
+-- comparison holds back is never sent to Hub, so it has no row here, and it is never counted as refused.
+--
 -- The readers' grants on prime_gate_event are for the whole table, so they cover these. Additive and idempotent.
 ALTER TABLE prime_gate_event ADD COLUMN IF NOT EXISTS focus_id uuid;
 ALTER TABLE prime_gate_event ADD COLUMN IF NOT EXISTS question text;

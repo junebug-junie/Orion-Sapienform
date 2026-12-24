@@ -30,7 +30,7 @@ from orion.schemas.notify import NotificationAccepted
 from orion.schemas.prime_gate import PrimeGateNoticeV1, PrimeGateRequestV1, PrimeGateWordsV1
 from scripts.orion_day_order import DurableUnavailable
 from orion.physiology.attention_pacing import CAP_EXEMPT_DOOR_POLICIES, CAP_EXEMPT_SOURCES
-from scripts.prime_gate import CHAT_TODAY_SQL, PrimeGate
+from scripts.prime_gate import CHAT_TODAY_SQL, EMAIL_SQL, NEED_LOCK_SQL, PrimeGate
 
 PG = os.getenv("ORION_TEST_PG_URI", "")
 pytestmark = [pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)"), pytest.mark.asyncio]
@@ -631,6 +631,22 @@ async def test_a_need_is_told_with_the_door_fact_and_once_a_day_for_the_same_thi
     await w.take_on(4)
     await w.ends(4, **reply(f"NEEDS_JUNIPER: {ask}"))
     assert (await w.states("act_000004"))["needs_juniper"] == "sent"
+
+
+async def test_two_runs_that_need_the_same_thing_at_once_ask_her_once(w):
+    """The second waits for the first one's email row, also while that row is not committed yet."""
+    for n in (1, 2):
+        await w.take_on(n)
+    async with w.pool.acquire() as conn:
+        first = conn.transaction()
+        await first.start()
+        await conn.execute(NEED_LOCK_SQL, "dream_day:2026-12-23#new0")
+        await conn.execute(EMAIL_SQL, "act_000001", "needs_juniper", "sent", w.now, None)
+        second = asyncio.create_task(w.ends(2, **reply("NEEDS_JUNIPER: a merge")))
+        await asyncio.sleep(0.3)
+        await first.commit()
+        await second
+    assert (await w.states("act_000002"))["needs_juniper"] == "already_told"
 
 
 async def test_a_door_record_that_can_not_be_read_costs_nothing(w):

@@ -282,6 +282,14 @@ def test_a_newer_notice_never_overtakes_an_older_one_of_the_same_act():
     assert rt.hub.asked == [] and len(rt.told.pending) == 2
 
 
+def test_a_new_notice_takes_the_waiting_one_of_the_same_act_with_it():
+    rt = world(answer=SAY)
+    waiting, ended = (PrimeGateRequestV1(gate_id="act_000001", what=what, kind="take_on", thought_id="t", at=T0) for what in ("waiting", "ended"))
+    rt.told, _ = gate.queue(rt.told, waiting)
+    asyncio.run(rt._tell_gate(ended))
+    assert [r.what for r in rt.hub.asked] == ["waiting", "ended"] and rt.told.pending == []
+
+
 def test_letting_go_tells_the_reason_before_the_run_is_cancelled():
     rt = world(concern(A, LETTER), answer=take(A))
     tick(rt)

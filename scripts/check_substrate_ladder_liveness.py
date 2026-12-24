@@ -28,6 +28,12 @@ means an old substrate image is filing alarms as prediction errors again, where
 no reader looks. Needs the cron role's read on that table; a failed read is
 CANNOT CHECK, never green.
 
+Organ acts: every actor in ``grammar_acts`` is claimed by an organ's ``acts`` in
+``config/integration/organs.yaml`` (read from ``--repo``), and every claimed actor has
+filed an act, or has an ``unproven_acts`` entry whose date has not passed. An actor
+that no code builds any more keeps its old rows under its organ's ``retired_acts``.
+The code half is ``scripts/check_integration_seam.py`` rule 7. Warning, never critical.
+
 Alerting (``--notify``): one Hub Pending Attention card per new failing
 rung/container via orion-notify ``/attention/request`` -- the same path
 disk-threshold-watchdog and postgres-headroom-watch already use from host cron,
@@ -140,6 +146,20 @@ def read_alarm_pe_absence(conn) -> tuple[Optional[ll.AlarmPeAbsenceResult], list
             return ll.evaluate_alarm_pe_absence(cur.fetchall()), []
         except Exception as exc:  # noqa: BLE001 - must not hide the rungs
             return None, [f"{ll.ALARM_PE_ABSENCE_KEY}: {exc.__class__.__name__}: {str(exc).strip()}"]
+
+
+def read_organ_acts(conn, repo: str, now: datetime) -> tuple[Optional[ll.OrganActsResult], list[str]]:
+    """Acts in the database against the organ list. A failed read of either is CANNOT CHECK, never green."""
+    try:
+        import yaml
+
+        registry = yaml.safe_load((Path(repo) / "config/integration/organs.yaml").read_text(encoding="utf-8"))
+        with conn.cursor() as cur:
+            cur.execute(f"SET statement_timeout = {STATEMENT_TIMEOUT_MS}")
+            cur.execute(ll.ORGAN_ACTS_SQL)
+            return ll.evaluate_organ_acts(cur.fetchall(), registry, now.date()), []
+    except Exception as exc:  # noqa: BLE001 - must not hide the rungs
+        return None, [f"{ll.ORGAN_ACTS_KEY}: {exc.__class__.__name__}: {str(exc).strip()}"]
 
 
 def read_detection_rates(
@@ -480,7 +500,8 @@ def notify(report: ll.LadderReport, *, state_file: str, base_url: str, token: Op
         state = _load_state(state_file)
         red = report.red_keys()
         # Forget keys that verifiably recovered, so a recurrence alerts again.
-        notified = carry_notified(list(state.get("notified_keys", [])), report.green_keys())
+        delivered = list(state.get("notified_keys", []))
+        notified = carry_notified(delivered, report.green_keys(delivered))
         new = keys_to_notify(red, notified)
         sent: Optional[bool] = None
         notify_error: Optional[str] = None
@@ -565,6 +586,8 @@ def build_report(args) -> ll.LadderReport:
                 report.cannot_check += errors
                 report.alarm_pe_absence, absence_errors = read_alarm_pe_absence(conn)
                 report.cannot_check += absence_errors
+                report.organ_acts, act_errors = read_organ_acts(conn, args.repo, now)
+                report.cannot_check += act_errors
                 camera_fresh = {
                     r.rung.split(":", 1)[1]: not r.red
                     for r in report.rungs if r.rung.startswith("camera_input:")
@@ -692,6 +715,10 @@ def print_human(report: ll.LadderReport, verbose: bool = False) -> None:
         print(f"{'RED ' if r.red else 'ok  '}{r.summary()}")
     if report.alarm_pe_absence is not None:
         print(f"{'RED ' if report.alarm_pe_absence.red else 'ok  '}{report.alarm_pe_absence.summary()}")
+    if report.organ_acts is not None:
+        print(f"{'RED ' if report.organ_acts.red else 'ok  '}{report.organ_acts.summary()}")
+        for p in report.organ_acts.problems:
+            print(f"     {p.text}")
     for name, retired_on, replaced_by in ll.RETIRED_RUNGS:
         print(f"retired {name} ({retired_on}): {replaced_by}")
     for d in report.detection_rates:

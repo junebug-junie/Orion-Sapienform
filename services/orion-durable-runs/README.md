@@ -807,7 +807,7 @@ Contract: `orion/schemas/orion_day.py`. Graph (`app/orion_day_graph.py`):
   self-sense, reveries, the trimmed tail) and a closing `## Threads I am carrying` section. The turn's
   own prefix adds the Prime block (Part 1). The reply is split: the letter is `note_md`, the threads
   `carry_forward_md`. Same failure policy as `harness_smoke_graph`: a lost/recalled hold replays the
-  node; a refusal, timeout, empty reply, transport error or a letter under 400 chars is one attempt
+  node; a refusal, timeout, empty reply, transport error or a letter under 3,000 chars or one that opens in its middle (a lowercase word, a bullet, its threads list) is one attempt
   (`DURABLE_RUNS_RETRY_MAX_ATTEMPTS`, backoff in `retry_wait`); past the budget the run fails with
   no row. A checkpointed letter is never regenerated. A worker that dies mid-turn has that turn
   cancelled by its checkpoint-derived id.

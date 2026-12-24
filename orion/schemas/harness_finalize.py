@@ -666,3 +666,7 @@ class HarnessRunV1(BaseModel):
     # Query run_artifact->'session_continuation'->>'continued'.
     # No consumer validates this model with extra="forbid", so old readers drop the key.
     session_continuation: dict[str, Any] | None = None
+    # The output cap one model reply ran under, on a turn with its own cap (the day letter): {cap, window, window_known,
+    # lane}, failed turns included, but not one a governor restart cut or one refused before the CLI starts. window_known false = the pool gave no window and the governor's own ceiling was used.
+    # None on every other turn. Query run_artifact->'reply_cap'->>'cap'.
+    reply_cap: dict[str, Any] | None = None

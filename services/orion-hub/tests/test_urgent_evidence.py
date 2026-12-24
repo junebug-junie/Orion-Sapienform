@@ -242,6 +242,42 @@ def test_an_oversized_bundle_is_trimmed_under_the_seed_cap(readers) -> None:
     assert len(json.dumps(seed.evidence, separators=(",", ":")).encode()) <= URGENT_EVIDENCE_MAX_BYTES
 
 
+def test_a_live_sized_bundle_keeps_every_section(readers) -> None:
+    """Sizes from the live bundle of 2026-12-24 (17,191 bytes): 119 trend points, 2 + 4 cards, 16 leases,
+    about 45 measurements per node. Every card also lists its most processes (live: none)."""
+    async def history(*, node, hours):
+        return [{"t": NOW - timedelta(seconds=30 * i), "temp_c": 33.123} for i in range(119, 0, -1)]
+
+    async def snapshot(node):
+        payload = _snapshot(node)
+        payload["nodes"][node]["summary"]["measurements"] = {f"gpu{i}_mem_total_mb": 32768.123 for i in range(45)}
+        return payload
+
+    async def raw_recent(node, *, limit=10):
+        payload = _raw_recent(node)
+        card = {
+            "name": " Tesla V100-SXM2-32GB", "utilization_gpu": " 97", "memory_used_mb": " 30000",
+            "memory_total_mb": " 32768", "power_draw_watts": " 240.12", "power_limit_watts": " 300.00",
+            "temperature_gpu_c": " 71",
+            "processes": [{"pid": 1234567, "process_name": "/opt/venv/bin/python3.12-service", "used_memory_mb": "30000"}] * 12,
+        }
+        payload["items"][0]["raw"]["gpu"]["gpus"] = [{**card, "gpu_index": str(i)} for i in range(2 if node == "athena" else 4)]
+        return payload
+
+    lease = {**_POOL_STATE["leases"][0], "lease_id": "l" * 36, "holder": "curiosity:" + "a" * 32}
+    readers.setattr(ue.cabinet_sensors_routes, "_history_query", history)
+    readers.setattr(ue.biometrics_node_client, "fetch_snapshot", snapshot)
+    readers.setattr(ue.biometrics_node_client, "fetch_raw_recent", raw_recent)
+    readers.setattr(ue.gpu_pool_routes, "feed", _Feed({**_POOL_STATE, "leases": [lease] * 16}))
+    bundle = asyncio.run(ue.collect_evidence())
+
+    assert 17_000 < ue.encoded_size(bundle) < URGENT_EVIDENCE_MAX_BYTES  # at least the live size
+    assert "trimmed" not in json.dumps(bundle)
+    assert [len(bundle["gpus"][n]) for n in ("athena", "circe")] == [2, 4]
+    assert bundle["gpus"]["circe"][3]["temperature_c"] == 71.0
+    assert len(bundle["gpus"]["circe"][3]["processes"]) == ue.MAX_PROCESSES_PER_GPU
+
+
 def test_trim_drops_whole_sections_when_the_trend_is_not_enough() -> None:
     bundle = {
         "cooling": {"ok": True},

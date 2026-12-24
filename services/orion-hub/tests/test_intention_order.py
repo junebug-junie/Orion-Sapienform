@@ -612,7 +612,7 @@ def test_an_order_that_waited_too_long_in_hub_starts_no_run(waited, status):
 
 
 def test_a_brief_that_breaks_its_contract_does_not_quote_what_orion_wrote(monkeypatch):
-    _patch_desk_global(monkeypatch, "carry_prompt", lambda cid, body: body * 20)   # over the brief's 20,000 characters
+    _patch_desk_global(monkeypatch, "carry_prompt", lambda cid, body, source: body * 20)   # over the brief's 20,000 characters
     d, _ = _letter_desk(None)
     res = asyncio.run(d.order(order(event_ref="dream_day:2026-11-12#new0", concern_text="a private line about the fan")))
     assert res.status == "refused" and "does not fit its contract" in res.detail

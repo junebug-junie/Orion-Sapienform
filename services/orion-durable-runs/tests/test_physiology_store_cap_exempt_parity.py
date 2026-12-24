@@ -22,9 +22,10 @@ def test_one_exempt_list_read_by_both_sides() -> None:
     assert "NOT IN ('curiosity_outreach'" not in text   # no second, hand-kept copy
 
 
-def test_every_door_counts_except_the_strain_report_and_game_lines() -> None:
-    # Game lines (retro_commentary, game company patch 3) are said to whoever holds the controller.
-    assert attention_pacing.CAP_EXEMPT_SOURCES == ("strain_report", "retro_commentary")
+def test_every_door_counts_except_the_strain_report_game_lines_and_gate_emails() -> None:
+    # Game lines (retro_commentary, game company patch 3) are said to whoever holds the controller. Juniper asked for no limit on the
+    # emails about what Prime starts (prime_gate, 2026-12-23).
+    assert attention_pacing.CAP_EXEMPT_SOURCES == ("strain_report", "retro_commentary", "prime_gate")
     for door in ("curiosity_outreach", "reading_finding_outreach", "office_reach_out"):
         assert door not in attention_pacing.CAP_EXEMPT_SOURCES
 

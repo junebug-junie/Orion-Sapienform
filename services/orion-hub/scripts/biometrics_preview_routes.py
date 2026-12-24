@@ -20,8 +20,11 @@ forced this.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import math
 import os
+import re
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -33,7 +36,7 @@ from orion.substrate.metacog_trend_signals import latest_biometrics_induction_by
 
 from . import biometrics_node_client, gpu_pool_routes
 from .biometrics_node_client import BiometricsNodeClientError, LIVE_NODES
-from .cabinet_ambient_routes import downsample_points, parse_window
+from .cabinet_ambient_routes import _parse_db_timestamp, downsample_points, parse_window
 from .rest_mode_routes import hosts_at_rest
 from .settings import settings
 
@@ -669,7 +672,9 @@ async def api_biometrics_preview_induction(node: str = Query(...)) -> Dict[str, 
 
 
 @router.get("/gpu")
-async def api_biometrics_preview_gpu(node: str = Query(...), limit: int = Query(40, ge=1, le=60)) -> Dict[str, Any]:
+async def api_biometrics_preview_gpu(node: str = Query(...), limit: int = Query(40, ge=1, le=100)) -> Dict[str, Any]:
+    """Each node keeps 120 raw samples (one per 30 s) and its own API returns at most 100, so
+    ``limit=100`` is about the last 50 minutes."""
     nid = _validate_node(node)
     try:
         payload = await biometrics_node_client.fetch_raw_recent(nid, limit=limit)
@@ -682,10 +687,23 @@ async def api_biometrics_preview_gpu(node: str = Query(...), limit: int = Query(
     return {"ok": bool(cards), "node": nid, "gpus": cards}
 
 
+def _gpu_num(value: Any) -> Optional[float]:
+    """nvidia-smi text (``" 44"``, ``"[N/A]"``) as a float. None when it is absent, not a number
+    or negative: a missing reading is never zero."""
+    try:
+        number = float(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) and number >= 0.0 else None
+
+
 def gpu_cards_from_raw_recent(
     payload: Any, lane_map: Mapping[str, str], lane_default: str = LANE_UNASSIGNED
 ) -> list[dict[str, Any]]:
-    """Per-GPU cards (newest sample + utilization trend) from a node's `/raw/recent` payload.
+    """Per-GPU cards (newest sample + trend of every charted reading) from a node's `/raw/recent` payload.
+
+    The card's own fields are passed through as nvidia-smi wrote them (text). ``temperature_c``,
+    ``power_limit_watts`` and the trend's temperature / memory / power are numbers or None.
 
     ``lane`` is the pool-derived label for the card's index (``pool_lane_map``), else
     ``lane_default``; ``lane_assigned`` says which. Shared with the urgent-curiosity evidence bundle
@@ -705,7 +723,13 @@ def gpu_cards_from_raw_recent(
         for gpu in gpus:
             idx = str(gpu.get("index") if gpu.get("index") is not None else gpu.get("gpu_index", ""))
             trend_by_index.setdefault(idx, []).append(
-                {"t": ts, "utilization_gpu": gpu.get("utilization_gpu")}
+                {
+                    "t": ts,
+                    "utilization_gpu": gpu.get("utilization_gpu"),
+                    "temperature_c": _gpu_num(gpu.get("temperature_gpu_c")),
+                    "memory_used_mb": _gpu_num(gpu.get("memory_used_mb")),
+                    "power_draw_watts": _gpu_num(gpu.get("power_draw_watts")),
+                }
             )
         if not latest_gpus:
             latest_gpus = gpus  # first item encountered is the most recent
@@ -723,8 +747,185 @@ def gpu_cards_from_raw_recent(
                 "memory_used_mb": gpu.get("memory_used_mb"),
                 "memory_total_mb": gpu.get("memory_total_mb"),
                 "power_draw_watts": gpu.get("power_draw_watts"),
+                "power_limit_watts": _gpu_num(gpu.get("power_limit_watts")),
+                "temperature_c": _gpu_num(gpu.get("temperature_gpu_c")),
                 "processes": gpu.get("processes") or [],
                 "trend": list(reversed(trend_by_index.get(idx, []))),
             }
         )
     return cards
+
+
+# --- /gpu_history ---------------------------------------------------------
+# Per-card temperature, power and memory over 24h / 3d / 7d, from the keys every node already
+# writes into orion_biometrics_summary.measurements (gpu{index}_temp_c, _watts, _mem_used_mb,
+# _mem_total_mb: orion/telemetry/biometrics_pipeline.py). Utilization is not stored per card, so
+# it has no history here: the live window (/gpu) is its only source.
+
+#: measurements key suffix -> the name the GPU cards and the live trend use for that reading.
+GPU_HISTORY_METRICS: dict[str, str] = {
+    "temp_c": "temperature_c",
+    "watts": "power_draw_watts",
+    "mem_used_mb": "memory_used_mb",
+}
+_GPU_HISTORY_KEY_PATTERN = r"^gpu([0-9]+)_(temp_c|watts|mem_used_mb|mem_total_mb)$"
+_GPU_HISTORY_KEY_RE = re.compile(_GPU_HISTORY_KEY_PATTERN)
+#: Points per series. A chart is a few hundred pixels wide; more points than that draw a solid
+#: block. 288 is one point per 5 minutes over 24h.
+GPU_HISTORY_MAX_POINTS = 288
+#: Nodes publish a summary about every 30 s; a bucket is never narrower than that.
+GPU_HISTORY_MIN_BUCKET_SEC = 30.0
+#: How far ahead of Hub's clock a node's stamp may run and still count as "just now". Without it
+#: a node a few seconds fast would lose its newest reading. Further ahead is a broken clock: the
+#: row is left out and logged.
+GPU_HISTORY_CLOCK_AHEAD_OK_SEC = 120.0
+
+_gpu_history_query: Callable[..., Awaitable[Sequence[Mapping[str, Any]]]] | None = None
+
+
+async def query_gpu_history_rows(*, node: str, hours: int) -> Sequence[Mapping[str, Any]]:
+    """One row per summary: its time and only the per-card GPU keys of ``measurements``.
+
+    Same TEXT-timestamp cutoff as query_channel_history_rows (see its docstring)."""
+    from .cabinet_ambient_routes import biometrics_summary_cutoff
+
+    cutoff = biometrics_summary_cutoff(_now_utc() - timedelta(hours=hours))
+    pool = await _pg_pool()
+    async with pool.acquire(timeout=POOL_ACQUIRE_TIMEOUT_SEC) as connection:
+        rows = await connection.fetch(
+            """
+            SELECT
+              timestamp AS t,
+              (SELECT jsonb_object_agg(e.key, e.value)
+                 FROM jsonb_each(measurements) e
+                WHERE e.key ~ $3) AS m
+            FROM orion_biometrics_summary
+            WHERE node = $1
+              AND timestamp >= $2
+            ORDER BY timestamp ASC
+            """,
+            node,
+            cutoff,
+            _GPU_HISTORY_KEY_PATTERN,
+        )
+    return [{"t": row["t"], "m": row["m"]} for row in rows]
+
+
+def gpu_history_from_rows(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    hours: int,
+    now: datetime,
+    max_points: int = GPU_HISTORY_MAX_POINTS,
+) -> tuple[list[dict[str, Any]], float, int]:
+    """Per-card series from summary rows, averaged into equal time buckets.
+
+    Returns ``(cards, bucket_sec, rows_too_far_ahead)``. Each point is ``{"t", "v", "max"}``: the middle of the
+    bucket (never later than ``now``), its average value and its highest value (an average alone
+    would hide a heat spike). Buckets are counted from the epoch, not from ``now``, so a hole
+    stays where it is from one refresh to the next. A bucket with no reading has no point: an
+    outage is a gap in the series and never a zero. A row stamped slightly after ``now`` counts as
+    ``now``; one further ahead than GPU_HISTORY_CLOCK_AHEAD_OK_SEC is left out,
+    logged and counted in the third value, so the page can say so.
+    ``stats`` holds the raw low and high over the whole window."""
+    bucket_sec = max(hours * 3600.0 / max_points, GPU_HISTORY_MIN_BUCKET_SEC)
+    now_sec = now.timestamp()
+    last_bucket = int(now_sec // bucket_sec)
+    first_bucket = last_bucket - max(int(hours * 3600.0 / bucket_sec), 1) + 1
+    too_far_ahead = 0
+    # cells[card][suffix][bucket] = [value sum, count, max, min]
+    cells: dict[int, dict[str, dict[int, list[float]]]] = {}
+    totals: dict[int, float] = {}
+    for row in rows:
+        measurements = row.get("m")
+        if isinstance(measurements, str):  # asyncpg hands jsonb back as text
+            try:
+                measurements = json.loads(measurements)
+            except ValueError:
+                continue
+        if not isinstance(measurements, Mapping):
+            continue
+        try:
+            at = _parse_db_timestamp(row.get("t"))
+        except Exception:  # noqa: BLE001 -- one unreadable timestamp must not blank the chart
+            continue
+        at_sec = at.timestamp()
+        if at_sec - now_sec > GPU_HISTORY_CLOCK_AHEAD_OK_SEC:
+            too_far_ahead += 1
+            continue
+        bucket = int(min(at_sec, now_sec) // bucket_sec)
+        if bucket < first_bucket:
+            continue
+        for key, raw in measurements.items():
+            match = _GPU_HISTORY_KEY_RE.match(str(key))
+            value = _gpu_num(raw)
+            if match is None or value is None:
+                continue
+            card, suffix = int(match.group(1)), match.group(2)
+            if suffix == "mem_total_mb":
+                totals[card] = value  # rows are oldest first: the newest total wins
+                continue
+            cell = cells.setdefault(card, {}).setdefault(suffix, {}).get(bucket)
+            if cell is None:
+                cells[card][suffix][bucket] = [value, 1.0, value, value]
+            else:
+                cell[0] += value
+                cell[1] += 1.0
+                cell[2] = max(cell[2], value)
+                cell[3] = min(cell[3], value)
+
+    if too_far_ahead:
+        logger.warning("GPU history left out %d row(s) stamped after now: a node's clock runs ahead", too_far_ahead)
+
+    cards: list[dict[str, Any]] = []
+    for card in sorted(cells):
+        series: dict[str, list[dict[str, Any]]] = {}
+        stats: dict[str, dict[str, float]] = {}
+        for suffix, name in GPU_HISTORY_METRICS.items():
+            buckets = cells[card].get(suffix)
+            if not buckets:
+                continue
+            series[name] = [
+                {
+                    "t": datetime.fromtimestamp(min((bucket + 0.5) * bucket_sec, now_sec), tz=timezone.utc)
+                    .isoformat().replace("+00:00", "Z"),
+                    "v": round(cell[0] / cell[1], 2),
+                    "max": cell[2],
+                }
+                for bucket, cell in sorted(buckets.items())
+            ]
+            stats[name] = {
+                "min": min(cell[3] for cell in buckets.values()),
+                "max": max(cell[2] for cell in buckets.values()),
+            }
+        if series:
+            cards.append(
+                {"index": str(card), "memory_total_mb": totals.get(card), "series": series, "stats": stats}
+            )
+    return cards, bucket_sec, too_far_ahead
+
+
+@router.get("/gpu_history")
+async def api_biometrics_preview_gpu_history(
+    node: str = Query(...), window: str = Query("24h")
+) -> Dict[str, Any]:
+    nid = _validate_node(node)
+    try:
+        hours = parse_window(window)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    base = {"node": nid, "window": window}
+    query = _gpu_history_query or query_gpu_history_rows
+    try:
+        rows = await query(node=nid, hours=hours)
+        # A week of circe is ~20,000 rows and ~0.85 s of plain Python to bucket: off the event
+        # loop, or every other Hub request (chat streams included) waits behind it.
+        cards, bucket_sec, clock_ahead_rows = await asyncio.to_thread(
+            gpu_history_from_rows, rows, hours=hours, now=_now_utc()
+        )
+    except Exception as exc:  # noqa: BLE001 -- the tab says "history unavailable", it does not 500
+        logger.warning("Biometrics preview GPU history unavailable for %s: %s", nid, exc)
+        return {"ok": False, **base, "cards": [], "error": "history_unavailable"}
+    # ok means the read worked. No cards then means nothing was recorded in the window, which
+    # is a different fact from "history unavailable" (the error above).
+    return {"ok": True, **base, "bucket_sec": bucket_sec, "clock_ahead_rows": clock_ahead_rows, "cards": cards}

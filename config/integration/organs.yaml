@@ -7,6 +7,8 @@
 #     reader's own organ", and the integration metric's per-organ split;
 #   * orion-durable-runs' chronicle -- salience per kind (salience_magnitude) at insert;
 #   * scripts/check_integration_seam.py (CI, the integration gate in CLAUDE.md);
+#   * orion/grammar/act_links.py -- which organ an act belongs to (acts);
+#   * scripts/check_substrate_ladder_liveness.py -- the live half of the act rule (acts, unproven_acts);
 #   * scripts/report_integration_coverage.py (the live coverage report);
 #   * orion/dig/organs.py (`dig organs <date>`, the daily roundup in the day letter, integration patch 4).
 #
@@ -25,6 +27,15 @@
 #                       citing_ref thought_decision:<corr>|arc:<id>). Matched exactly, then on the part before ":",
 #                       then as a prefix ("curiosity" covers curiosity_investigation); the longest key wins. A label
 #                       no organ claims is refused, never filed under chat. Each key belongs to one organ.
+#   acts                The grammar_acts actors this organ files its own acts under. An actor belongs to one organ. An act
+#                       is something Orion chose to do, with a result that can be checked. Each organ has exactly one of
+#                       acts, exempt_acts and owed_acts (gate rule 7). orion/grammar/act_links.py reads this list to tell
+#                       which organ an act belongs to. (orion/grammar/output_used.py finds an act's output kinds through families.)
+#   exempt_acts         Why this organ never acts: it measures, folds or feels, and chooses nothing.
+#   owed_acts           What this organ does that should be an act and is not yet. Only shrinks: CI refuses it on an organ
+#                       that did not already owe acts at the merge base, so a new organ starts with acts or exempt_acts.
+#   retired_acts        actor -> {last: YYYY-MM-DD, why}: an actor this organ used to file acts under. No code builds it
+#                       any more, and its old rows still belong here. last is the last day it can file one.
 #   channels            orion/bus/channels.yaml channels that carry this organ's output. Only channels
 #                       ADDED since the merge base with origin/main are checked (exempt_channels otherwise).
 #
@@ -33,6 +44,7 @@
 
 organs:
   reverie:
+    owed_acts: "asks a question each time it runs, and files no act for the asking (issue #5543)"
     # Reveries that ask (2026-11-24, docs/superpowers/specs/2026-11-18-reverie-questions-design.md): one
     # reverie_question experience per reverie (a question, a none_reason or a code refusal). No magnitude
     # rule yet: salience NULL. reverie_chain and expectation_verdict are RETIRED (no producer since
@@ -45,6 +57,7 @@ organs:
     families: [thought.reverie]
     reads_now: services/orion-thought/app/temporal_self_cue.py
   painting:
+    acts: [thought.painting, thought.dream_hop]
     temporal_sources: [visual_run, visual_deferral]
     families: [thought.painting, thought.dream_hop]
     workflows: [reverie.visual]
@@ -56,6 +69,7 @@ organs:
     # (thought.dream_hop) are the dream's prompt verbatim and never read.
     reads_now: services/orion-thought/app/temporal_self_cue.py
   dream:
+    acts: [dream.cycle]
     # Stance arc cites (patch 7d): the day dream turn. When their stance cites a day arc, the experiences behind it
     # count as dream's use (shown rows reader_organ=dream, run ref thought_decision:<corr>).
     stance_workflows: [dream_day]
@@ -79,6 +93,7 @@ organs:
     workflows: [dream.carry, dream.day]
     reads_now: services/orion-durable-runs/app/dream_day_store.py
   curiosity:
+    acts: [durable.curiosity_investigate, durable.self_inquiry, curiosity.replica, curiosity.replica.answer]
     # Stance arc cites (patch 7d): curiosity runs (investigation, self-inquiry, self-fit) and a run's own outreach step. When their stance cites a day arc, the experiences behind it
     # count as curiosity's use (shown rows reader_organ=curiosity, run ref thought_decision:<corr>).
     stance_workflows: [curiosity, curiosity_outreach]
@@ -96,6 +111,7 @@ organs:
     workflows: [curiosity.investigate, curiosity.compaction]
     reads_now: services/orion-hub/scripts/curiosity_now.py
   reading:
+    acts: [hub.world_pulse_read]
     # Stance arc cites (patch 7d): reading turns (world_pulse_read and its _stage2). When their stance cites a day arc, the experiences behind it
     # count as reading's use (shown rows reader_organ=reading, run ref thought_decision:<corr>).
     stance_workflows: [reading, world_pulse_read]
@@ -108,6 +124,7 @@ organs:
     reads_now: null
     exempt_read: "no read-back planned in the spec yet (#3457)"
   camera:
+    acts: [orion.look, orion.look_check, vision.ask, vision.room_arrival]
     temporal_sources: [vision_percept, presence_transition, street_event, room_arrival, office_session, camera_switch]
     # vision_percept has no magnitude: entity count stepped from 1 to 4-5 per percept on 2026-11-09 (a
     # producer change), so against its 30-day history every ordinary scene read >= 0.9 (88% live, 11-15).
@@ -119,6 +136,7 @@ organs:
     # Integration patch 7b looked and kept this exempt: no camera model step should cite other organs' experiences.
     exempt_read: "no model step of its own that could cite: a look (orion.look, orion.look_check) is a dig command inside a chat or curiosity turn that copies a frame or files a check, so its read of the now is that turn's organ's; vision.council and perception describe frames, and mixing other organs' experiences into perception would corrupt it; camera asks (vision.ask) are opened by rules in sql-writer. A cite here would be another organ's cite under the camera's name (#3429)"
   body:
+    owed_acts: "sheds load to protect itself, and that owes an act (issue #5544). The rest is readings and reflexes and owes none"
     # rest_transition (rest mode, 2026-12-15): a host of Orion's went to rest, is waking, or is awake again. No
     # magnitude: a change of state has no size.
     temporal_sources: [body_binding, gpu_wait, arousal_transition, rest_transition]
@@ -128,6 +146,7 @@ organs:
     reads_now: null
     exempt_read: "a reflex organ: regulation and the body economy act on sensor state, not on other organs' experiences (design call, #3457)"
   prediction:
+    owed_acts: "runs experiments it chose to run, and those owe an act (issue #5545). Its routine sensor forecasts are not choices and owe none"
     # action_outcome: the act ledger's predicted-vs-observed outcome rows (substrate_action_outcomes),
     # one per closed act of any organ. Scoring a prediction is this organ's work, whoever acted.
     # action_outcome has no magnitude: like reading_turn, the ledger's surprisal falls with each family
@@ -154,6 +173,7 @@ organs:
     reads_now: null
     exempt_read: "orion-prediction forecasts sensor series; no forecast reads experiences yet (design call, #3457). The experiment runner (prediction.experiment) must not read experience: a randomised arm that depends on Orion's state is no longer randomised; its stop rules read sensors and the pool only"
   metacognition:
+    acts: [durable.self_sense_eval, actions.daily_metacog]
     # Stance arc cites (patch 7d): self-sense evals (durable.self_sense_eval), though Hub labels them curiosity_*. When their stance cites a day arc, the experiences behind it
     # count as metacognition's use (shown rows reader_organ=metacognition, run ref thought_decision:<corr>).
     stance_workflows: [curiosity_self_sense_eval]
@@ -172,6 +192,7 @@ organs:
     reads_now: null
     exempt_read: "no read-back planned in the spec yet (#3457)"
   memory:
+    acts: [actions.journal, durable.journal_compose, durable.pr_field_note, durable.reminiscence, topic_foundry.run]
     # Stance arc cites (patch 7d): PR field notes and every reminiscence hop. When their stance cites a day arc, the experiences behind it
     # count as memory's use (shown rows reader_organ=memory, run ref thought_decision:<corr>).
     stance_workflows: [pr_field_note, reminiscence]
@@ -193,6 +214,7 @@ organs:
     # conversation, a trigger or a PR, and other organs' experiences would mix into it.
     reads_now: services/orion-durable-runs/app/reminiscence_now.py
   chat:
+    acts: [hub.chat_reply, hub.outreach, hub.promise, durable.consult_orion_turn, durable.session_roundup]
     # Stance arc cites (patch 7d): Juniper's chat, consult turns, session roundups and outreach (hub.outreach is a chat family). When their stance cites a day arc, the experiences behind it
     # count as chat's use (shown rows reader_organ=chat, run ref thought_decision:<corr>).
     stance_workflows: [chat, consult_orion_turn, session_roundup, endogenous_outreach]
@@ -204,6 +226,7 @@ organs:
     reads_now: null
     exempt_read: "the chat turn does not read the now: its stance reads the day frame's arcs, and those arc cites are stored as experience_use under each turn's own organ through POST /temporal-self/arcs/use (patch 7d). OPEN GAP: the Prime block shows the chat turn the now's top lines and nothing stores whether the reply used them (orion/hub/turn_orchestrator.py _log_prime_citations logs only; #4121)."
   play:
+    acts: [hub.retro_coplay, hub.retro_leisure, hub.retro_watch, hub.retro_commentary, orion.watch_choice, aitown.session]
     # Stance arc cites (patch 7d): retro commentary turns. When their stance cites a day arc, the experiences behind it
     # count as play's use (shown rows reader_organ=play, run ref thought_decision:<corr>).
     stance_workflows: [retro_commentary]
@@ -241,6 +264,7 @@ organs:
     # cites with POST /temporal-self/now/use (closes the play part of #3457).
     reads_now: services/orion-hub/scripts/retro_commentary.py
   prime:
+    acts: [prime]
     # prime_thought has no magnitude yet: the act ledger's surprisal for a Prime thought drifts by
     # 1e-6 per thought (0.000454 -> 0.000443 over 11-14..15) whatever the thought did, so it ranks by
     # nothing. Unscored items rank after scored ones, newest first. Part B (hunger, orion/prime/hunger.py):
@@ -250,6 +274,7 @@ organs:
     families: [prime]
     reads_now: services/orion-mind/app/prime_loop.py
   intention:
+    acts: [durable.intention]
     # Stance arc cites (patch 7d): intention carry turns. When their stance cites a day arc, the experiences behind it
     # count as intention's use (shown rows reader_organ=intention, run ref thought_decision:<corr>).
     stance_workflows: [intention_carry]
@@ -266,6 +291,7 @@ organs:
     reads_now: null
     exempt_read: "a carry turn reads its own source only: the promise's thread, the one attention win, or the one concern it was taken on for (intention design; design call, #3457)"
   day_letter:
+    owed_acts: "writes a letter each day. The act exists but Prime files it under the actor prime (orion/prime/day_letter.py), so the letter has no act under its own name (issue #5546)"
     # Stance arc cites (patch 7d): the day letter turn. When their stance cites a day arc, the experiences behind it
     # count as day_letter's use (shown rows reader_organ=day_letter, run ref thought_decision:<corr>).
     stance_workflows: [orion_day_letter]
@@ -281,6 +307,7 @@ organs:
     # writes no experience_shown row a cite could be checked against.
     exempt_read: "reads the daily organ roundup, not GET /temporal-self/now; cites counted in finish detail note_roundup_refs, not as experience_use (integration patch 4)"
   personality:
+    exempt_acts: "Prime makes the choices, under its own acts. This organ only folds them into leanings (issue #5547)"
     # personality_choice (integration patch 7a, #3429): one experience per Prime choice the personality loop
     # folded (personality_evidence lane prime), with the leaning it joined. No magnitude: salience NULL.
     # Live, every Prime choice is a prime/infer act, so a fold repeats that act's prime_thought ~10-20 min later. Kept
@@ -292,6 +319,7 @@ organs:
     reads_now: null
     exempt_read: "choices are made by Prime, reading, curiosity and outreach; the personality loop folds them and reads no other organ (design call, #3457)"
   field_goals:
+    exempt_acts: "keeps track of goals that other organs' acts serve. It does nothing itself"
     # Act consequence bets Patch 2 (#3953): goal_episode is one goal episode (a run of Orion wanting one field
     # target, orion-sql-writer field_goal_episode) that got its verdict from the acts that served it
     # (config/goals/act_targets.yaml): completed / failed / void, with the target's failure discount after it.
@@ -306,6 +334,7 @@ organs:
     temporal_sources: [goal_episode]
     reads_now: services/orion-attention-runtime/app/goal_now.py
   projects:
+    owed_acts: "a project step is a choice with a result. Its act is filed as durable.intention: all 10 steps on record join to one by correlation id (live, 2026-12-24)"
     # Swing B slice 2 (2026-12-06): one closed orion_project_step is one experience. Verdict produced when
     # the step left a commit (produced column 1), not_produced when HEAD did not move. No magnitude: salience
     # NULL. Before a step, Hub reads GET /temporal-self/now?organ=projects and closes that read with
@@ -321,6 +350,7 @@ organs:
     temporal_sources: [project_step]
     reads_now: orion/dig/project_now.py
   wants:
+    owed_acts: "Orion says, changes or drops a want with dig want. Each is stored in orion_want_event and none is an act"
     # Orion's wants (issue #4693, docs/superpowers/specs/2026-12-09-orions-wants-design.md). Orion writes a want
     # in their own words with `dig want` (spoke / changed / dropped), from inside the turn that said it. Each act
     # is one orion_want experience (orion_want_event, insert-only via orion:dig:want). No magnitude: salience
@@ -330,6 +360,7 @@ organs:
     reads_now: null
     exempt_read: "organ wants only writes (one dig want act inside a turn); it has no reader of its own, so a cite by it would be fake. A want reaches a later turn two ways. (1) Orion asks: dig wants / dig want <id> read orion_want_event directly; that read is not a now read and stores no cite. (2) A want act lands in another organ's now read (experience_shown): wants is its own organ, and the now seats every emitting organ once before any second seat (24 seats, #4752), so an act inside a read's window is seated. It is credited to that reader in experience_use only when the reader records cites of its now read; chat does not (its uses are day-arc cites, and orion_want is experience-only, never in an arc; issue #4121), so a want a chat turn sees in Prime's lines is shown but not credited. Live check after deploy: scripts/check_want_reached_now.py."
   rhythm:
+    exempt_acts: "only measures how often things happen"
     # Layer A1 close (#4503): one experience per daily measure pass, so the now shows that the
     # clocks were counted and what rate, spread, and phase each one had. No magnitude: salience
     # NULL. The pass is a census reducer. It does not choose from other organs' experiences.
@@ -341,6 +372,7 @@ organs:
     reads_now: null
     exempt_read: "the daily pass counts clock rows, and the weekly integration measure counts rows per hour; neither chooses from other organs' experiences, so a cite would be fake. Measure rows already exist (46 clocks as of 2026-12-06); the wait is now-reader rebuilds that know TemporalSourceKind.rhythm_measure (#4503, Orion r2 on PR #4528)"
   physical_body:
+    acts: [orion-body-runtime]
     # Hermes car / orion-body-runtime (embodiment architecture v2 §16 / §21 Phase 1).
     # Distinct from organ `body` (cabinet reflex: body_binding, gpu_wait, arousal_transition).
     # Phase 4 (docs/superpowers/specs/2026-12-08-body-car-phase4-experience-spec.md section 4.3): orion-sql-writer
@@ -357,6 +389,7 @@ organs:
     exempt_read: "The Pi never reads the now (architecture v2 §16). The Cortex verb has no model, so a now read could cite nothing, and build_now hides an organ's own items, so a physical_body read cannot hold body trouble. The trouble guard is the Pi lease (Phase 6 spec 6.2 step 3). The choice to move is made in the chat turn. This exemption covers the Pi and the verb only: the chat turn reads the now as its own organ and does see physical_body items, body trouble included."
     channels: ["orion:physical_body:state", "orion:physical_body:outcome", "orion:physical_body:stored", "orion:physical_body:action_request"]
   exploration:
+    owed_acts: "goes and looks along stored links. Its family explore.step closes no act (config/physiology/families.yaml)"
     # Prime presence Stage C (issue #5157, docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md): orion-explorer follows
     # stored links between Prime's thoughts and keeps what it finds in its own tables. Stage D (issue #5158): a finding that came on
     # Prime's agenda is one experience, its id and label (orion/temporal_self/sources.py exploration_finding).
@@ -366,6 +399,7 @@ organs:
     exempt_read: "Code would pick the cite: no model reads the list. A use row is not harmless: the first one settles an open output_used act as used (orion/grammar/output_used.py), so a chance meeting of a look and a shown row would grade Orion's real acts. It comes once such a use is kept out of that grade (issue #5266)."
     channels: ["orion:exploration:finding"]
   chores:
+    acts: [durable.letter_chore]
     # Daily chore (docs/superpowers/specs/2026-12-18-orion-chores-design.md). Hub writes one
     # temporal_self_event of kind chore (source_table hub) when an issue is offered, refused,
     # taken, in review, or blocked. No magnitude: salience NULL. Prime reads the now before
@@ -382,6 +416,7 @@ organs:
     families: [durable.letter_chore]
     reads_now: orion/chores/now_read.py
   feeling:
+    exempt_acts: "Orion does not choose to feel. It works out a state from readings"
     # Feeling Patch 1 shadow runtime (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md).
     # Deterministic interoceptive/appraisal reducer running inside orion-durable-runs on the temporal_self.update
     # cadence (~120 s + on Juniper chat turns), caching orion:feeling:latest and writing budgeted feeling_transition
@@ -392,6 +427,7 @@ organs:
     reads_now: null
     exempt_read: "Patch 1 shadow runtime: deterministic interoceptive/appraisal reducer over physiology_state, grammar_acts, chat_history_log, and temporal_self_event; does not read GET /temporal-self/now or alter live cognition until Patch 2 (after attention winner test 2026-12-c and issue #5625)"
   understanding:
+    owed_acts: "writes what recent events mean. It must wait for Step 1b: a closed act becomes an action_outcome experience, which would reach Prime while the attention winner test runs (run_act_family in services/orion-durable-runs/app/run_acts.py)"
     # Understanding Step 1a (docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md): one durable run
     # after Juniper's turns, or every 6 h when she is away, writes what recent events mean for Orion as cited claims.
     # Shadow: nothing of Orion's reads it yet.
@@ -401,6 +437,15 @@ organs:
     workflows: [mind.understanding]
     reads_now: null
     exempt_read: "Step 1a shadow: it does rank other organs' events, with build_now, the now's own ranking, but it writes no experience_shown or experience_use row, because a use row settles an open act as used and would change what Prime sees. What it cited is in understanding_claim.citations_json (issue #5743)"
+
+# Actors that are claimed above and have no row in grammar_acts yet. Until the date it is a note in the ladder watch
+# (scripts/check_substrate_ladder_liveness.py); after it, a card that quotes the why. So the why says what has to happen
+# first, and whether Orion could act and has not, or cannot yet. Remove the entry once the first row is there: the watch
+# notes it. A new act gets an entry here in the change that builds it.
+unproven_acts:
+  orion.watch_choice: {until: 2027-01-31, why: "Orion's own switch for watching a game (dig watch). They can use it and have not, which is their choice and no fault. On the date, move the date (0 rows, 2026-12-24)"}
+  vision.room_arrival: {until: 2027-01-31, why: "the look when someone comes into the room. It starts only when an arrival is seen and that arrival wins attention. Orion cannot do it yet: the arrival has fired once ever (2026-12-18), and the code that starts the look after a win fails (issue #5119). Every switch is on (0 rows, 2026-12-24)"}
+  actions.daily_metacog: {until: 2027-01-31, why: "the nightly job is off on purpose (ACTIONS_DAILY_METACOG_ENABLED=false). By the date, turn it on or delete the act (0 rows, 2026-12-24)"}
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:

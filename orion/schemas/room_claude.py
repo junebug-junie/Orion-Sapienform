@@ -30,6 +30,18 @@ from pydantic import BaseModel, ConfigDict, Field, model_serializer
 from orion.schemas.social_bridge import ParticipantKind, RoomPlatform
 
 
+# The room of Orion's own help requests to Claude (orion-curiosity-peer). orion-sql-writer keeps its replies in
+# chat_message only: they are not chat with Juniper, and chat_history_log readers would take them for Orion's words.
+CONTRACTOR_PEER_ROOM_ID = "curiosity-contractor-peer"
+
+
+def is_help_reply(client_meta: Any) -> bool:
+    """Is this stored message Claude's reply to one of Orion's own help requests? Hub writes the room id
+    (room_claude_relay._publish_history) and orion-sql-writer reads it, both through this one rule."""
+    room = client_meta.get("external_room") if isinstance(client_meta, dict) else None
+    return isinstance(room, dict) and room.get("room_id") == CONTRACTOR_PEER_ROOM_ID
+
+
 def _utcnow_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 

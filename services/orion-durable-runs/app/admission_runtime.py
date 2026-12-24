@@ -769,6 +769,8 @@ class AdmissionRuntime:
         corr = recorded_turn_correlation_id(state)
         if corr:
             detail["turn_correlation_id"] = corr
+        if workflow == ORION_DAY_WORKFLOW:   # the day with no letter is the one whose tries matter most
+            detail["letter_failures"] = list(state.get("letter_failures") or [])
         if urgent is not None:
             detail["urgent"] = urgent
         return detail

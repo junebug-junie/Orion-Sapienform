@@ -99,7 +99,8 @@ def test_a_project_whose_concern_already_ended_can_open_another():
     old = _held(PID, concern_id=old_id)
     ended = close_concern(PrimeStateV1(concerns=[old]), old, end="faded", now=NOW, note="faded")
     ended = ended.model_copy(update={"concerns": []})
-    state, added = open_missing_project_concerns(ended, [_row()], NOW)
+    assert open_missing_project_concerns(ended, [_row()], NOW)[1] == []  # not on the day it ended: a no would mean nothing
+    state, added = open_missing_project_concerns(ended, [_row()], NOW + timedelta(days=1))
     assert added and added[0] != old_id
     assert state.concerns[0].event_ref == f"project:{PID}"
 

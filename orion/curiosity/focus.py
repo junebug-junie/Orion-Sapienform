@@ -764,8 +764,18 @@ def format_focus_section(focus: Optional[FocusRow]) -> list[str]:
         '    focus_disposition: "set_aside: <why not, in plain words>"   // if you did not',
         "Hub reads that back onto the focus, and Juniper and your curiosity tool show it. If you "
         "write no focus_disposition, it is recorded as unknown, not as explored.",
+        *_needs_lines(focus),
         "",
     ]
+
+
+def _needs_lines(focus: FocusRow) -> list[str]:
+    """How a run Prime asked for says that it needs Juniper (orion/prime/gate.py). Only these runs have a gate record to read it."""
+    if not was_carried(focus) or not is_prime_focus(focus):
+        return []
+    from orion.prime.gate import NEEDS_INSTRUCTION
+
+    return ["", NEEDS_INSTRUCTION]
 
 
 def _refs_lines(focus: FocusRow) -> list[str]:

@@ -9,7 +9,7 @@ Who can reach what, and through which door. This repo is public: no passwords, t
 | Look at containers and logs | yes, through the Docker door | yes | not through `docker` | yes |
 | Start, stop, build or restart a live service | no | only after her yes to that one | no | yes |
 | Read the live database | as `orion_readonly` | yes | `scripts/orion_sql_read.py` | yes |
-| Write the live database by hand | no | only after her yes | no | yes |
+| Write the live database by hand | no | only after her yes. She gave a standing one for [Orion's read grants](#grants-to-orion_readonly) | no | yes |
 | Open a pull request | yes | as a draft | as a draft | yes |
 | Merge a pull request | no | **no** | **no** | yes |
 | Run `sudo` | no | no, print it for her | no | yes |
@@ -38,15 +38,49 @@ Last checked live: 2026-12-16 UTC (the circe, carbon-x1 and pan-1 logins and pat
 - **"Permission denied"** means Orion cannot see that table. Report it as "cannot check" and name the grant that would open it. Do not switch to a wider role to get around it.
 - **New stored data** goes over the bus to `orion-sql-writer`. A service that writes to Postgres directly needs a stated reason.
 
-- **A service's own login** gets its missing rights from the pull, from the merged registry (`scripts/apply_service_grants.py`). Juniper's merge is the yes. Everything below is about Orion's own read login, where a merge is not a yes.
+- **A service's own login** gets its missing rights from the pull, from the merged registry (`scripts/apply_service_grants.py`). Juniper's merge is the yes. Everything below is about Orion's own read login. The pull never grants to it: a coding session applies the merged file.
 
-### Before any grant to `orion_readonly`
+### Grants to `orion_readonly`
 
-1. Search `scripts/sql` for the table and read the "NOT granted" notes.
-2. Check `BLIND_FORBIDDEN_COLUMNS` in `orion/dream/introspect_sql.py`, and `orion/sky_trail/blind.py`.
+Juniper gave a standing yes on 2026-12-23: a coding session applies merged read grants for Orion without asking her each time. It covers a header that says only "WAITS FOR JUNIPER'S YES". Any other condition in the header still holds, such as "apply after" another file. If the header gives a reason to wait for her, ask. The checks still come first.
+
+1. Search `scripts/sql` for the table. Look for a note or a `REVOKE` that keeps it closed ("NOT granted", "stays closed").
+2. Check that it is not blind. No single list is complete, so read all of these: `BLIND_FORBIDDEN_COLUMNS` in `orion/dream/introspect_sql.py`, `orion/sky_trail/blind.py`, `ARM_COLUMNS_SQL` in `scripts/check_orion_readonly_blind_live.py`, `scripts/sql/2026-11-18_blind_experiment_arms_orion_readonly.sql` and `scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql`.
 3. Grant named columns, not the whole table.
-4. Get Juniper's yes. A ticket's table list is not a review.
-5. Afterward run `python3 scripts/check_orion_readonly_blind_live.py`.
+4. Wait until the file is merged. Then apply it: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/<file>.sql`. A ticket's table list is not a review.
+5. Read the next line of the full blind check. It runs every 2 hours from cron and at each deploy; its lines are `BLIND_GATE ...` in `/mnt/scripts/Orion-Sapienform/logs/orion-readonly-blind-gate.log`, and in `~/.orion/post_pull_rebuild.log`. What the line means is below. A newest line over 2.5 hours old means the check is not running. If a line says `failed`, read what that means below, and tell Juniper. Taking the grant back is a separate write and needs her yes. Do not run the full check by hand while she chats: it reads the whole database and may slow the GPU pool.
+6. Tell Juniper what Orion can read now.
+
+`.venv/bin/python scripts/apply_service_grants.py --readonly-report`, in the primary checkout, lists the merged files that are not live, however old.
+
+**Stop and ask her first** when the file:
+
+- touches a blind experiment: its arms, or anything step 2 names. If you are not sure whether it is blind, ask;
+- opens something that a note or a `REVOKE` keeps closed;
+- does more than let `orion_readonly` read. A new view with named columns, made only for this read, is fine. Replacing a view that exists, a whole-table grant, a write right, a grant to another login, or any other statement is not.
+
+The apply script refuses the third kind by itself. It also refuses anything that reads a table on the first three lists in step 2, directly or through a view, even an `orion_scope` view that hides the blind part. It does not see a blind column under a new name (issue #5248), or a note that keeps something closed, so read the file. It goes by table on purpose: columns nobody listed have given the arm away before. When an experiment ends, take its table off the list.
+
+For a refused file, first run it without the flag: that prints the reason and changes nothing. Then ask her through the prompt: `ORION_DEPLOY_ASK="<what Orion could read, and why it was refused>" python3 scripts/apply_orion_readonly_grant.py <file> --ask-juniper`. The deploy permission hook then shows her a yes/no question, as for a deploy. A question counts for one run: the script refuses unless the hook can read the file and the sentence in the command that is running, so an earlier question does not carry over. Outside a Claude session she types `yes` at a terminal; a session never types it for her. A cron job or any other runner is refused. Her yes runs the file as written, with two limits. A file that would let Orion select a listed blind column under its own name is still undone. So is one that opens a table whole: name the columns. Three things are not caught: a view that renames a blind column; a view that shows a column only `orion/sky_trail/blind.py` lists under another view name; and a view that stops hiding an arm inside a JSON column (`meta`, `payload_json`, `features_at_close`). Say so in the question when the file makes or replaces a view. Leave `$` and backticks out of the sentence: the shell changes them, and the script then refuses. Some files are refused even with her yes, because the script cannot keep them in one transaction it can undo: psql commands, their own transaction control beyond one `BEGIN;` and `COMMIT;`, and quoting it cannot follow. A file that takes a read away from Orion is refused too.
+
+The standing yes covers nothing else: no other database write, migration, merge or deploy. An unattended session does not use it.
+
+#### What a `BLIND_GATE` line means
+
+`ok` means: no blind column or arm key **with a name the check knows** is readable, and every grant is written in a file. It does not mean that nothing blind is readable. A blind value under another name (issue #5248), and a new column on a table that is open whole (issue #5869), do not turn it red. It also skips JSON kept in text columns.
+
+`known_open` counts names that are listed as blind and that a view shows today, waiting on a decision of Juniper's. There is one: `frame_dispatch_count`, which gives away the arm of the cooling experiment (issue #4039). So `ok known_open=1` is not a clean bill for that experiment. When she decides, take the name off `KNOWN_OPEN` in the script.
+
+- `columns`: JSON columns Orion can read, searched for arm keys. `rows_read`: rows searched, a sample and not the whole table.
+- `hidden`: columns of closed tables that no read view shows. `uncovered`: closed tables a view uses only as a filter. Both are known gaps in what Orion sees, not leaks, and neither fails the check.
+- `retried`: columns that needed a second try. `assessed`: view definitions it could read.
+
+`failed` stops the standing yes. The apply script refuses while the newest line says a label may be readable, or that the check could not tell (`unswept`, `db_unreadable`), and while that line is over 2.5 hours old. Other kinds, such as `grant_missing`, do not stop it, because a grant may be the fix. The next run is at most 2 hours away.
+
+- `arm_column`, `arm_key`, `table_reopened`, `view_unstripped`, `blind_mark` or `fallback_text` anywhere in `kinds`: Orion may be reading a label now. The next session start reports it after one line. Tell Juniper at once.
+- `unswept`: a column was not finished in time, twice. It says nothing about a leak. Session start reports it after two such lines in a row. One alone reaches nobody unless a session reads the log.
+
+A table over 1 GB gets a smaller sample (600 rows, up to 75 seconds) instead of up to 7,000 rows in 20 seconds. So growth makes the check thinner, not red: `rows_read` drops.
 
 A whole-table grant on 2026-12-09 showed Orion the hidden arms of the dream experiment (issue #4914). That cannot be undone.
 

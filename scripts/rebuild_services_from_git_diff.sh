@@ -601,7 +601,7 @@ apply_service_grants() {
 apply_service_grants
 
 # Grant files for orion_readonly that are merged and not live. Printed, and
-# counted in the log; each needs Juniper's own yes.
+# counted in the log. A coding session applies them (.agents/wiki/access.md).
 report_readonly_grants() {
     [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
     [ -n "$ORION_DEPLOY_PINNED_HEAD" ] && [ -f "$REPO_ROOT/scripts/apply_service_grants.py" ] || return 0

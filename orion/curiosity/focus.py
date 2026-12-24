@@ -195,7 +195,7 @@ REFUSE_SQL = f"""
 UPDATE curiosity_focus_request
    SET status = 'cleared', status_at = now(), refused_by = $2, refused_reason = $3, refused_act_id = $4
  WHERE focus_id = $1 AND status = 'pending' AND expires_at > now()
-   AND origin = 'self' AND chat_correlation_id LIKE 'prime:%'
+   AND origin = 'self' AND (chat_correlation_id LIKE 'prime:%' OR chat_correlation_id LIKE 'letter_verify:%')
 RETURNING {_COLS}, 'refused_by_organ' AS effective_status
 """
 
@@ -342,9 +342,12 @@ async def queue_focus(
             if current is not None and current["origin"] == ORIGIN_JUNIPER and origin == ORIGIN_SELF:
                 # Raising inside the transaction rolls back the expiry sweep too: nothing written.
                 raise FocusRefused(JUNIPER_PROTECTED + f" (pending: {str(current['question'])[:200]!r})")
-            if current is not None and keep_pending and not _is_door_correlation(current["chat_correlation_id"]):
+            if current is not None and keep_pending and not (
+                    _is_door_correlation(current["chat_correlation_id"])
+                    and not str(chat_correlation_id or "").startswith(LETTER_VERIFY_CORRELATION_PREFIX)):
                 # A focus the self-question door queued is the one pending focus that a question chosen
-                # alone (Prime) may replace: the door only borrows a free slot, it never holds Prime out.
+                # alone (Prime) may replace: the door only borrows a free slot, it never holds Prime out. Hub's note
+                # that a fix is confirmed is no question Orion chose, so it waits for the door's too.
                 raise FocusRefused(PENDING_KEPT + f" (pending: {str(current['question'])[:200]!r})")
             if current is not None:
                 await conn.execute(REPLACE_SQL, current["focus_id"], focus_id)
@@ -435,7 +438,7 @@ def organ_refusal_blocker(focus: Optional[FocusRow]) -> Optional[str]:
         return "no such focus"
     if focus.origin == ORIGIN_JUNIPER:
         return "Juniper asked for this focus; the organ can challenge it but never refuse it"
-    if not is_prime_focus(focus):
+    if not (is_prime_focus(focus) or is_letter_verify_focus(focus)):
         return "Orion chose this focus in a conversation, not Prime; only Prime's focus can be refused"
     if focus.status != PENDING:
         return f"the focus is {focus.status}, not waiting in the slot; only a pending focus can be refused"
@@ -556,6 +559,7 @@ def read_disposition(reader: Any, run_id: str) -> tuple[Optional[str], Optional[
 # --- plain words, shared by the kickoff, the read tool and Hub --------------------------------
 
 FOCUS_HEADER = "THE FOCUS YOU QUEUED FOR THIS RUN"
+LETTER_VERIFY_HEADER = "A FOCUS HUB PUT HERE FOR THIS RUN"
 
 
 # Prime's resident loop (services/orion-mind/app/prime_loop.py) stores "prime:<thought_id>" as the
@@ -581,6 +585,15 @@ def is_door_focus(focus: FocusRow) -> bool:
     return _is_door_correlation(focus.chat_correlation_id)
 
 
+# Hub (services/orion-hub/scripts/letter_verify_desk.py) stores "letter_verify:<pull request>" when Orion's live check of a
+# merged fix confirmed it. Hub wrote the words from Orion's own verdict, so no reader may say Orion chose the question.
+LETTER_VERIFY_CORRELATION_PREFIX = "letter_verify:"
+
+
+def is_letter_verify_focus(focus: FocusRow) -> bool:
+    return str(focus.chat_correlation_id or "").startswith(LETTER_VERIFY_CORRELATION_PREFIX)
+
+
 def format_focus_section(focus: Optional[FocusRow]) -> list[str]:
     if focus is None:
         return []
@@ -592,14 +605,18 @@ def format_focus_section(focus: Optional[FocusRow]) -> list[str]:
     elif is_door_focus(focus):
         who = ("You wrote this question for your own self-inquiry. The self-question door sent it to this line, "
                "to be dug into here instead of sat with there")
+    elif is_letter_verify_focus(focus):
+        who = ("You checked a merged fix on the running system and found that it works. Hub put this here because of "
+               "that; you did not choose the question")
     else:
         who = "In a conversation with Juniper you chose this as what your next curiosity run should look at"
     return [
-        f"{FOCUS_HEADER} (shown to you once).",
+        f"{LETTER_VERIFY_HEADER if is_letter_verify_focus(focus) else FOCUS_HEADER} (shown to you once).",
         f"{who}:",
         "",
         f"    {' '.join(focus.question.split())}",
         (f"    Why the door sent it (Hub's words, not yours): {' '.join(focus.why.split())}" if is_door_focus(focus)
+         else f"    Why Hub put it here: {' '.join(focus.why.split())}" if is_letter_verify_focus(focus)
          else f"    Why, in your words then: {' '.join(focus.why.split())}"),
         "",
         *_refs_lines(focus),
@@ -636,6 +653,7 @@ def focus_story(focus: FocusRow) -> str:
     who = ("Juniper asked" if focus.origin == ORIGIN_JUNIPER
            else "you chose it between conversations" if is_prime_focus(focus)
            else "you wrote it for self-inquiry; the door sent it here" if is_door_focus(focus)
+           else "Hub put it here after your live check of a merged fix" if is_letter_verify_focus(focus)
            else "you chose it")
     parts = [f"queued {at(focus.created_at)} ({who})"]
     status = focus.status

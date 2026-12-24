@@ -5,7 +5,12 @@ READ ONLY on the database. Writes <bundle>/meta.json and <bundle>/vec.npz. The b
 picture paths and face vectors of real people: keep it on the host, never commit it. People are
 stored as numbers, not names.
 
-    DSN=postgresql://... python3 evals/face_model_trial/export.py <bundle dir>
+    DSN=postgresql://... python3 evals/face_model_trial/export.py <bundle dir> [--live]
+
+--live: crops AdaFace looked at that have a face vector of either model, named or not. Crops it did not look at (off, no
+graphics memory) are left out for both models and counted in "coverage", per camera and day. Then the
+strangers are real: groups in no album. ada.npz is written here too, from the database. A group is left out when it has a
+label, or when any label speaks about any of its pictures, old or new, with or without a face.
 
 Run it on athena, from services/orion-sql-writer: it needs the vision host's picture folder. Use the
 orion_sql_writer role, which can read every table below; the transaction is read only. orion_readonly cannot run
@@ -17,6 +22,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -29,8 +35,27 @@ from app import vision_person_model as pm  # noqa: E402
 
 THUMBS = Path(os.environ.get("VISION_CROP_THUMB_DIR", "/mnt/telemetry/orion-vision-host/crop_thumbs"))
 COLUMNS = {"body": 5, "face": 6}
-QUERY = text("SELECT crop_id, camera_id, observed_at, individual_id, face_thumb_ref, embedding, face_embedding "
+QUERY = text("SELECT crop_id, stream_id, observed_at, individual_id, face_thumb_ref, embedding, face_embedding "
              "FROM vision_crop_observation WHERE crop_id = ANY(:ids)")
+
+# One recipe at a time: vectors and lengths from two model ids are never compared. The newest one is used.
+# A face only one model found stays in, so neither model's misses are hidden.
+LIVE_MODEL = text("SELECT adaface_model_id FROM vision_crop_observation WHERE adaface_embedding IS NOT NULL "
+                  "ORDER BY observed_at DESC LIMIT 1")
+TOUCHED_GROUPS = text("SELECT DISTINCT individual_id FROM vision_crop_observation "
+                      "WHERE crop_id = ANY(:ids) AND individual_id IS NOT NULL")
+LIVE_QUERY = text("SELECT c.crop_id, c.stream_id, c.observed_at, c.individual_id, c.face_thumb_ref, c.embedding, c.face_embedding, "
+                  "c.adaface_embedding, c.adaface_norm, c.adaface_face_px, i.label "
+                  "FROM vision_crop_observation c LEFT JOIN vision_individual i USING (individual_id) "
+                  "WHERE c.adaface_model_id = :model AND (c.face_embedding IS NOT NULL OR c.adaface_embedding IS NOT NULL)")
+# The clock and the yield: per camera and day, person crops since the model's first look, how many it looked at, faces found.
+COVERAGE = text("SELECT stream_id, CAST((observed_at AT TIME ZONE :tz)::date AS text), count(*), count(*) FILTER (WHERE adaface_model_id = :model), "
+                "count(*) FILTER (WHERE adaface_model_id = :model AND adaface_embedding IS NOT NULL), "
+                "count(*) FILTER (WHERE adaface_model_id = :model AND face_embedding IS NOT NULL), "
+                "count(*) FILTER (WHERE adaface_model_id = 'failed:' || :model), count(*) FILTER (WHERE adaface_model_id IS NULL) "
+                "FROM vision_crop_observation WHERE label = 'person' "
+                "AND observed_at >= (SELECT min(observed_at) FROM vision_crop_observation WHERE adaface_model_id = :model) "
+                "GROUP BY 1, 2 ORDER BY 1, 2")
 
 # desired_exemplars leaves out the answers to "Is this X?" cards (confirm_no and friends), which live only here.
 CARD_ANSWERS = text("SELECT person_label, crop_id, polarity FROM vision_person_exemplar "
@@ -69,7 +94,34 @@ def face_file(ref, files: dict):
     return files.get(ref.split(":")[-1]) if ref else None
 
 
+CLOCK_DAYS, CLOCK_LOOKED, RUN_DAYS = 14, 0.9, 28
+
+
+def clock(coverage: list, today: date) -> dict:
+    """Per camera: days that count (AdaFace looked at 90% of the person crops) of the 14 needed. A day with no person
+    crop has no row and does not count. The run ends 28 calendar days after the first look, ready or not (README)."""
+    if not coverage:
+        return {}
+    days: dict = {}
+    for c in coverage:
+        days.setdefault(c["cam"], 0)
+        days[c["cam"]] += c["looked"] >= CLOCK_LOOKED * c["person_crops"]
+    ends = date.fromisoformat(min(c["day"] for c in coverage)) + timedelta(days=RUN_DAYS)
+    return {"ends_on": ends.isoformat(), "past_end": today >= ends,
+            "cameras": {cam: {"counted_days": n, "ready": n >= CLOCK_DAYS} for cam, n in sorted(days.items())}}
+
+
+def live_rows(rows: list, person: dict, touched_groups: set) -> list:
+    """Album pictures, plus groups that are in no album and carry no label: the real strangers.
+    ``touched_groups``: groups holding any picture a label speaks about, so a refused visitor is not a stranger."""
+    known_groups = touched_groups | {r[3] for r in rows if r[3] and r[10]}
+    return [r for r in rows if r[0] in person or (r[3] and r[3] not in known_groups)]
+
+
 def main() -> int:
+    live = "--live" in sys.argv
+    if live:
+        sys.argv.remove("--live")
     if len(sys.argv) != 2:
         print(__doc__)
         return 2
@@ -81,20 +133,38 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     tz = ZoneInfo(pm.PersonModelConfig().local_tz)
     rows: list = []
+    coverage: list = []
     with create_engine(os.environ["DSN"]).connect() as conn:
         conn.execute(text("SET TRANSACTION READ ONLY"))
-        person, two_names = album_people(labels(conn, tz), pm.not_a_person_names(conn))
-        ids = list(person)
+        said = labels(conn, tz)
+        person, two_names = album_people(said, pm.not_a_person_names(conn))
+        if live:
+            model = conn.execute(LIVE_MODEL).scalar()
+            print(f"live vectors from {model}")
+            asked = sorted({r["crop_id"] for r in said})
+            touched = {g for i in range(0, len(asked), 1000)
+                       for (g,) in conn.execute(TOUCHED_GROUPS, {"ids": asked[i:i + 1000]})}
+            coverage = [dict(zip(("cam", "day", "person_crops", "looked", "adaface_faces", "facenet_faces", "failed", "off"), r))
+                        for r in conn.execute(COVERAGE, {"model": model, "tz": pm.PersonModelConfig().local_tz})]
+            for c in coverage:
+                print("coverage", c)
+            print("clock", clock(coverage, datetime.now(tz).date()))
+            rows = live_rows(conn.execute(LIVE_QUERY, {"model": model}).fetchall(), person, touched)
+        ids = [] if live else list(person)
         for i in range(0, len(ids), 1000):
             rows += conn.execute(QUERY, {"ids": ids[i:i + 1000]}).fetchall()
     if not rows:
-        print("no labelled crops")
+        print("no live AdaFace vectors yet" if live else "no labelled crops")
         return 2
     code = {name: i for i, name in enumerate(sorted(set(person.values())))}
-    meta = [{"p": code[person[r[0]]], "cam": r[1], "day": r[2].astimezone(tz).date().isoformat(), "ind": r[3],
-             "fref": bool(r[4]), "fthumb": face_file(r[4], files)} for r in rows]
+    meta = [{"p": code[person[r[0]]] if r[0] in person else -1, "cam": r[1], "day": r[2].astimezone(tz).date().isoformat(), "ind": r[3],
+             "fref": bool(r[4]), "fthumb": face_file(r[4], files),
+             **({"px": r[9]} if live else {})} for r in rows]
     np.savez(out / "vec.npz", **{k: _stack(rows, c) for k, c in COLUMNS.items()})
-    (out / "meta.json").write_text(json.dumps({"meta": meta}))
+    (out / "ada_saved.npz").unlink(missing_ok=True)   # embed.py made it for the rows of an earlier export
+    if live:
+        np.savez(out / "ada.npz", emb=_stack(rows, 7), qual=np.array([r[8] if r[8] is not None else np.nan for r in rows], np.float32))
+    (out / "meta.json").write_text(json.dumps({"meta": meta, "live": live, "coverage": coverage}))
     found, lost = (sum(m["fref"] and (m["fthumb"] is None) is gone for m in meta) for gone in (False, True))
     print(f"{len(meta)} crops, {len(code)} people, {found} face pictures; {two_names} crops dropped for carrying two names; "
           f"{lost} face pictures named in the database but not on disk")

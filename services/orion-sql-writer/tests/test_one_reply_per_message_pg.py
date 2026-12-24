@@ -320,6 +320,7 @@ def test_claudes_reply_to_a_help_request_is_kept_as_a_message_and_never_as_a_cha
                 "room_claude": {"request_id": "room-claude-req-1", "help_id": "self-now-effector-hunt"}}})
 
     assert room_reply("utt-help", "help-1", CONTRACTOR_PEER_ROOM_ID) is True
+    assert room_reply("utt-help", "help-1", CONTRACTOR_PEER_ROOM_ID) is True    # delivered twice: still one row
     assert room_reply("utt-room", "room-1", "hub-direct") is True    # Juniper asked Claude in the chat: unchanged
     with chat.engine.connect() as conn:
         turns = conn.execute(text("SELECT id FROM chat_history_log")).scalars().all()
@@ -327,5 +328,7 @@ def test_claudes_reply_to_a_help_request_is_kept_as_a_message_and_never_as_a_cha
             "SELECT content, metadata->'client_meta'->'room_claude'->>'help_id', "
             "metadata->'client_meta'->'external_responder'->>'participant_name' "
             "FROM chat_message WHERE id = 'utt-help'")).one()
+        copies = conn.execute(text("SELECT count(*) FROM chat_message WHERE correlation_id = 'help-1'")).scalar()
     assert turns == ["room-1"]
+    assert copies == 1
     assert tuple(kept) == ("what Claude found", "self-now-effector-hunt", "Claude")

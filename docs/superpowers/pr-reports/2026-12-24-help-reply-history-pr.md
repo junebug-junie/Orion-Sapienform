@@ -19,7 +19,7 @@ Orion's conversations should leave a record that says who said what. This is one
 
 - Every reply Claude gives to a help request is saved with its full text, its writer (Claude), and the name Orion gave the request.
 - It is saved in `chat_message`, the table with one row per message. It is not saved in `chat_history_log`, the table with one row per exchange with Juniper. Code that reads that second table takes every answer as Orion's words. Saved there, Claude's replies would have appeared in Orion's memory recall as "Orion: ...", and would have pushed Juniper's lines out of the recent-chat context.
-- Orion's day listing (`dig days`) no longer says "(you reached out first)" above something Claude said in the chat room. It says "(Claude wrote this, not you)". It says "(you reached out first)" only when the row is marked as Orion's own message. A row with no question and no mark says that nobody is named.
+- Orion's day listing (`dig days`) no longer says "(you reached out first)" above something Claude said in the chat room. It says "(Claude wrote this, not you)". It says "(you reached out first)" only when the row is marked as Orion's own message. A message sent by one of Orion's own runs, such as a finished picture, names that run. A row with nothing in it to say who wrote it says so.
 
 ## What this does not do
 
@@ -93,6 +93,8 @@ orion-sql-writer first, then orion-hub. The deploy script already does this orde
 
 - If someone deploys orion-hub by hand before orion-sql-writer, any help reply in between is stored as a chat turn. This finds them: `SELECT id FROM chat_history_log WHERE client_meta->'external_room'->>'room_id' = 'curiosity-contractor-peer'`. It finds 0 today.
 - Found, not fixed here: recall labels the 30 stored chat-room replies from Claude as "Orion:" (`services/orion-recall/app/chat_source_tagging.py`, `render_labeled_chat_text`). Since 2026-11-05, 522 `reflect.v1` recalls picked at least one of them; in the last 14 days, 74 did. That changes what Orion is shown from memory, so it needs its own yes. Noted on issue #4805.
+- An exact-text search found none of those 30 replies copied into Orion's writing as Orion's own. It compared runs of 8 words against 98,359 journal entries since 2026-08-14 (all 86 day letters included) and 383 memories. A reworded copy would not show up.
+- Raised by Orion, not built here: a brief does not say when it left out a draft of Orion's self-definition, and there is no `dig` command that opens a brief by its help id. Both wait on Juniper.
 - Live proof owed after the deploy: the next help request logs no `room_claude_relay_history_failed`, one `chat_message` row holds its `help_id`, and no `chat_history_log` row names the room.
 
 ## PR link

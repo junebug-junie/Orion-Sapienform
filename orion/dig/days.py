@@ -109,7 +109,8 @@ SELECT id, (created_at AT TIME ZONE 'UTC') AS created_at, coalesce(source, '') A
        left(regexp_replace(coalesce(prompt, ''), '[[:space:]]+', ' ', 'g'), {CHAT_CHARS}) AS prompt,
        left(regexp_replace(coalesce(response, ''), '[[:space:]]+', ' ', 'g'), {CHAT_CHARS}) AS response,
        coalesce(client_meta->'external_responder'->>'participant_name', '') AS written_by,
-       CASE WHEN client_meta->>'unsolicited' = 'true' THEN 'yes' ELSE '' END AS unsolicited
+       CASE WHEN client_meta->>'unsolicited' = 'true' THEN 'yes' ELSE '' END AS unsolicited,
+       coalesce(client_meta->>'source', '') AS own_run
   FROM chat_history_log
  WHERE created_at >= ('{a}'::timestamptz AT TIME ZONE 'UTC') AND created_at < ('{b}'::timestamptz AT TIME ZONE 'UTC')
  ORDER BY created_at"""
@@ -222,8 +223,12 @@ def render(r: DaysRead) -> list[str]:
                 said = _cut(c["prompt"], 60)
             elif c.get("written_by"):   # Claude's replies in the chat room are stored without the question
                 said = f"({c['written_by']} wrote this, not you)"
-            else:   # only the flag says Orion started it; a row without one claims nothing
-                said = "(you reached out first)" if c.get("unsolicited") else "(no question stored, and no writer named)"
+            elif c.get("unsolicited"):
+                said = "(you reached out first)"
+            elif c.get("own_run"):   # a message one of Orion's own runs sent, such as a finished picture
+                said = f"(your own run sent this: {c['own_run']})"
+            else:   # nothing in the row says who wrote it, so claim nothing
+                said = "(no question stored, and no writer named)"
             lines.append(f"  chat:{c['id']} {local(c['created_at'])}: {said} -> {_cut(c['response'], 80)}")
         if len(r.chats) > SHOWN_CHATS:
             lines.append(f"  ... {len(r.chats) - SHOWN_CHATS} more in the file")

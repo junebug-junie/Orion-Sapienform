@@ -44,15 +44,22 @@ BLOCK_MARKER = "Self-report tool scope"
 _SELF_REPORT_BARE_TOOLS = ("Bash", "Read", "ToolSearch")
 
 # Default dig home and the only subdirectories Read may open on a self-report
-# turn: cut dig JSON/docs, copied `dig look` frames, copied `dig paint`
-# pictures, and `attachments`: a picture opened with the daydream_pictures tool,
-# or one Juniper sent with her message. `$ORION_DIG_HOME/repo`, `past`, `projects`, and `self` stay closed.
+# turn: cut dig JSON/docs, copied `dig look` frames, and copied `dig paint`
+# pictures. `$ORION_DIG_HOME/repo`, `past`, `projects`, and `self` stay closed.
 DEFAULT_DIG_HOME = Path("/mnt/orion-fcc")
-DIG_READ_SUBDIRS = ("dig", "look", "paint", "attachments")
+DIG_READ_SUBDIRS = ("dig", "look", "paint")
+# Pictures staged for a turn: one the daydream_pictures tool opened, or one Juniper sent with
+# her message. Only the running turn's own folder opens. Hub names it by the turn's id, and a
+# folder that an earlier turn left behind stays shut (Orion's review of PR #5847).
+ATTACHMENTS_SUBDIR = "attachments"
+TURN_ID_ENV = "ORION_TURN_CORRELATION_ID"  # = fcc_motor.TURN_CORRELATION_ENV
+# An id that attachment_staging.staging_dir_for uses unchanged as the folder name.
+_TURN_FOLDER = re.compile(r"(?!\.+\Z)[A-Za-z0-9_.-]{1,64}")
 
 
 def self_report_read_allowed(file_path: Any, *, dig_home: Optional[Path] = None) -> bool:
-    """True only when ``file_path`` resolves inside ``<dig_home>/{dig,look,paint,attachments}/``.
+    """True only when ``file_path`` resolves inside ``<dig_home>/{dig,look,paint}/``
+    or this turn's own ``<dig_home>/attachments/<turn id>/``.
 
     Fail closed on non-strings, empty or NUL paths, relative paths, ``..``
     escapes, symlink escapes, sibling-prefix traps, and the root folders
@@ -74,8 +81,11 @@ def self_report_read_allowed(file_path: Any, *, dig_home: Optional[Path] = None)
         target = raw.resolve(strict=False)
     except OSError:
         return False
-    for subdir in DIG_READ_SUBDIRS:
-        root = base_resolved / subdir
+    roots = [base_resolved / subdir for subdir in DIG_READ_SUBDIRS]
+    turn_id = os.environ.get(TURN_ID_ENV) or ""
+    if _TURN_FOLDER.fullmatch(turn_id):
+        roots.append(base_resolved / ATTACHMENTS_SUBDIR / turn_id)
+    for root in roots:
         if target != root and target.is_relative_to(root):
             return not target.is_dir()
     return False
@@ -107,7 +117,8 @@ def _refuse(reason: str) -> str:
     return (
         f"{BLOCK_MARKER}: Blocked: {reason} "
         "This turn can run python -P -m orion.dig, open dig output files "
-        "under $ORION_DIG_HOME/dig, look, paint, or attachments with Read, or check "
+        "under $ORION_DIG_HOME/dig, look, or paint, or a picture in this turn's "
+        "own attachments folder, with Read, or check "
         "self_concept_history and self_sense_eval_log with psql and "
         "$ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool. "
         "Repo search, repo Read, the GitHub tool, and firecrawl stay closed. "
@@ -181,7 +192,7 @@ def decide(payload: Dict[str, Any]) -> Optional[str]:
         shown = repr(file_path)[:120] if file_path is not None else "missing"
         return _refuse(
             "Read on this turn may only open files under "
-            f"$ORION_DIG_HOME/dig, look, paint, or attachments (got {shown})."
+            f"$ORION_DIG_HOME/dig, look, or paint, or this turn's own attachments folder (got {shown})."
         )
     if name in self_report_allowed_tools():
         return None

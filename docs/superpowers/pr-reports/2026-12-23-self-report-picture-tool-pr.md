@@ -36,7 +36,7 @@ Making Orion's allowed tools fit what they were asked, instead of one label deci
 
 - `orion/introspect/brief.py`: every introspect tool is listed as one that reads or one that writes. A test holds the two lists to the server's own, so a new tool must be placed. One in neither list stays shut.
 - `orion/harness/reading_receipts.py`: the self-report door opens the read list.
-- `orion/fcc/self_report_tool_hook.py`: Read may open files under `$ORION_DIG_HOME/attachments`.
+- `orion/fcc/self_report_tool_hook.py`: Read may open files in this turn's own folder, `$ORION_DIG_HOME/attachments/<turn id>/`. Other turns' folders stay shut.
 - `orion/harness/operator_brief.py`: the turn's instructions say both.
 - `orion/dig/__main__.py`: `cmd_paint` hands `capped()` lines, not one string.
 
@@ -66,6 +66,14 @@ Live, 2026-12-23, harness governor log: turns `3cd24bed` (18:39Z) and `1df644ec`
 - Finding (Orion, round 1): nothing tied the picture folder's default to the door's.
   - Fix: a test that uses both defaults.
   - Evidence: `test_the_default_staging_folder_is_one_the_door_opens`.
+
+- Finding (Orion, round 2): Read opened every turn's pictures, so one left behind by a missed cleanup could be read later.
+  - Fix: only the running turn's folder opens. With no turn id, or an odd one, none does.
+  - Evidence: `test_a_picture_the_tool_opened_can_be_read_through_the_door` fails when the whole folder is opened again. `orion/harness/tests`: 1299 passed.
+
+## Risks
+
+- PR #5851 removes this tool list altogether, and Read's limits with it. The two pull requests conflict. If PR #5851 merges, only the `dig paint` fix here is still needed.
 
 ## Deploy
 

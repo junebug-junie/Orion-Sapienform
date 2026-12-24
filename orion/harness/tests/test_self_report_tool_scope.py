@@ -25,7 +25,7 @@ from orion.fcc.self_report_tool_hook import (
     self_report_allowed_tools,
     self_report_read_allowed,
 )
-from orion.harness.fcc_motor import build_claude_argv
+from orion.harness.fcc_motor import TURN_CORRELATION_ENV, build_claude_argv
 from orion.harness.operator_brief import (
     HARNESS_INSTRUMENTAL_TOOL_DISCIPLINE,
     HARNESS_RELATIONAL_TOOL_DISCIPLINE,
@@ -138,7 +138,8 @@ def test_relational_self_report_uses_the_third_discipline() -> None:
     assert "came back empty" in instruction
     assert "there is no record" in instruction
     assert "open that printed path with Read" in instruction
-    assert "$ORION_DIG_HOME/dig, look, paint, or attachments" in instruction
+    assert "$ORION_DIG_HOME/dig, look, or paint" in instruction
+    assert "this turn's own attachments folder" in instruction
     assert "repo files" in instruction
     assert "Do not Read whole files over 200 lines — use Read offset/limit." in instruction
     assert "rg/Grep" not in instruction
@@ -217,6 +218,7 @@ def test_a_picture_the_tool_opened_can_be_read_through_the_door(
     from orion.harness.attachment_staging import stage_picture_bytes
 
     monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    monkeypatch.setenv(TURN_CORRELATION_ENV, "1df644ec-8beb-460d-9c03-f318abcb0069")
     (tmp_path / "attachments").mkdir()
     png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + (2).to_bytes(4, "big") * 2 + b"\x08\x02\x00\x00\x00"  # a 2x2 header
     staged = stage_picture_bytes(
@@ -224,7 +226,27 @@ def test_a_picture_the_tool_opened_can_be_read_through_the_door(
         root=tmp_path, write_root=tmp_path / "attachments",
     )
     assert staged is not None and Path(staged.path).is_file()
-    assert decide({"tool_name": "Read", "tool_input": {"file_path": staged.path}}) is None
+    call = {"tool_name": "Read", "tool_input": {"file_path": staged.path}}
+    assert decide(call) is None
+    # The same file, still there on a later turn because its cleanup was missed (Orion's review).
+    monkeypatch.setenv(TURN_CORRELATION_ENV, "3cd24bed-0b4d-4b1e-9145-aca82d664922")
+    assert Path(staged.path).is_file() and decide(call) is not None
+    monkeypatch.delenv(TURN_CORRELATION_ENV)
+    assert decide(call) is not None
+
+
+@pytest.mark.parametrize("turn_id", ["", ".", "..", "../repo", "/", "a/b", "t1\n", "x" * 65])
+def test_an_odd_turn_id_opens_no_attachments_folder(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, turn_id: str) -> None:
+    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path))
+    monkeypatch.setenv(TURN_CORRELATION_ENV, turn_id)
+    for rel in ("attachments/a.png", "attachments/t1/a.png", "repo/CLAUDE.md", "a.png"):
+        assert self_report_read_allowed(str(tmp_path / rel)) is False
+
+
+def test_the_door_reads_the_turn_id_the_spawn_sets() -> None:
+    from orion.fcc.self_report_tool_hook import TURN_ID_ENV
+
+    assert TURN_ID_ENV == TURN_CORRELATION_ENV
 
 
 def test_the_default_staging_folder_is_one_the_door_opens(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -233,6 +255,7 @@ def test_the_default_staging_folder_is_one_the_door_opens(monkeypatch: pytest.Mo
 
     monkeypatch.delenv("ORION_DIG_HOME", raising=False)
     monkeypatch.delenv("HARNESS_ATTACHMENT_SANDBOX_ROOT", raising=False)
+    monkeypatch.setenv(TURN_CORRELATION_ENV, "1df644ec")
     assert self_report_read_allowed(str(staging_dir_for("1df644ec") / "a.png")) is True
 
 
@@ -321,7 +344,6 @@ def test_hook_closed_tool_is_not_a_shape_miss(command: str) -> None:
     "dig/2026-12-19/field-note-5494-docs.md",
     "look/2026-12-19/cam0-1734567890000.jpg",
     "paint/2026-12-19/abc123def456.png",
-    "attachments/1df644ec-8beb-460d-9c03-f318abcb0069/abc123def456.png",
 ])
 def test_hook_allows_read_of_dig_look_and_paint_outputs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, rel_path: str
@@ -362,7 +384,7 @@ def test_hook_refuses_read_outside_dig_outputs(
     assert self_report_read_allowed(bad_path) is False
     refused = decide({"tool_name": "Read", "tool_input": {"file_path": bad_path}})
     assert refused is not None and BLOCK_MARKER in refused
-    assert "$ORION_DIG_HOME/dig, look, paint, or attachments" in refused
+    assert "$ORION_DIG_HOME/dig, look, or paint" in refused
 
 
 def test_hook_refuses_read_non_string_or_missing_path() -> None:

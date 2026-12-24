@@ -1785,6 +1785,7 @@ async def _resolve_presence_and_identity_ask(
             who = visit.basis or "unknown_person"
             # Hub keeps each turn's brief (cockpit_turn_sighting): which row, of which minute, the words came from.
             diagnostics.provider_status["perception_who_row"] = visit.ref
+            diagnostics.provider_status["perception_who_people"] = "several" if visit.several else "one"
             if visit.reading:   # and how near a tie it was: the row itself is rewritten a minute later
                 diagnostics.provider_status["perception_who_face"] = visit.reading
             if visit.face_fit:
@@ -1834,9 +1835,9 @@ async def _resolve_presence_and_identity_ask(
         # atomic call (review finding, 2026-08-26: a separate check-then-set
         # let two concurrent cortex-exec replicas both read "not in cooldown"
         # and both ask).
-        # A near-tie can flip between the two per-camera reasons from one turn to the next, and each has its own
-        # slot. It always takes the unmatched-face one, or the same "is that you?" could come twice in one pause.
-        slot = "unmatched_face" if someone_present and visit is not None and visit.near_tie else reason
+        # Both per-camera reasons ask the same "is that you?" and a sitting flips between them from turn to turn (a
+        # face that fits, then only "(probably)"; a live check that comes and goes). One slot, or it is asked twice.
+        slot = reason if reason == "no_visual_confirmation" else "unmatched_face"
         if await try_claim_identity_ask(key_scope, reason=slot, ttl_seconds=ttl):
             identity_ask = reason
 

@@ -190,7 +190,8 @@ class Whereabouts:
         return kept_day != day or n < FULL_CROPS_PER_DAY
 
     def count_full(self, stream_id: str) -> int:
-        """Counts one full-size picture that was written, and returns how many this day (24 hours from the start)."""
+        """Counts one full-size picture, before it is written: a folder that refuses them must reach the cap too, or
+        nothing holds the small ones back. Returns how many this day (24-hour spans from the start)."""
         day = int(self._clock() // 86400)
         with self._lock:
             kept_day, n = self._kept.get(stream_id, (day, 0))
@@ -518,12 +519,13 @@ def attach_crop_embeddings(
             if obj["thumb_ref"]:
                 stats["thumbs"] += 1
                 if full and room and still < STILL_FULL_SEC:
+                    n = whereabouts.count_full(stream_id) if whereabouts is not None else 0
                     try:
                         full_crop_fn(crops[row], obj["thumb_ref"])
                         stats["full_crops"] = stats.get("full_crops", 0) + 1
-                        if whereabouts is not None:   # one line each, about 40 a day: a quiet day and a dead writer differ
-                            logger.info(f"[CROP] {stream_id}: full-size person crop {whereabouts.count_full(stream_id)} "
-                                        f"of at most {FULL_CROPS_PER_DAY}, {crops[row].width}x{crops[row].height}")
+                        # One line each, about 40 a day: a quiet day and a dead writer look different.
+                        logger.info(f"[CROP] {stream_id}: full-size person crop {n} of at most {FULL_CROPS_PER_DAY}, "
+                                    f"{crops[row].width}x{crops[row].height}")
                     except Exception as exc:
                         logger.warning(f"[CROP] full-size crop write failed: {exc}")
 

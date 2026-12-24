@@ -105,7 +105,18 @@ def test_each_full_size_picture_leaves_one_log_line_and_a_failed_one_none(tmp_pa
 
     for full_fn, left in ((None, 0.0), (boom, 200.0), (None, 400.0)):
         _run(ThumbStore(tmp_path), full_fn=full_fn, where=where, left=left, shade=int(left / 4))
-    assert [ln.split(" of at most")[0] for ln in lines] == [f"[CROP] walkway: full-size person crop {n}" for n in (1, 2)]
+    assert [ln.split(" of at most")[0] for ln in lines] == [f"[CROP] walkway: full-size person crop {n}" for n in (1, 3)]
+
+
+def test_a_folder_that_refuses_full_size_pictures_does_not_open_the_gate_for_small_ones(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(ce, "FULL_CROPS_PER_DAY", 2)
+
+    def boom(_crop, _ref):
+        raise OSError("read-only")
+
+    store, where, slot = ThumbStore(tmp_path), Whereabouts(), ThumbRateLimiter(1000.0)
+    got = [_run(store, full_fn=boom, where=where, limiter=slot, shade=i, left=100.0 * i)[0]["thumb_ref"] for i in range(9)]
+    assert sum(map(bool, got)) == 3                       # two by the cap, one by the slot
 
 
 def test_other_cameras_keep_only_the_small_copy(tmp_path) -> None:

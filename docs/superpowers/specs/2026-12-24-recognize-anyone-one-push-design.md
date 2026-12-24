@@ -109,7 +109,8 @@ As in the method page, plus:
    minute and the 20-minute pause between asks, that is 41 asks, against 31 today. **On real chat turns the effect is larger:** of the 17
    that night whose face said Juniper, 4 stay silent. The other 13 may ask, and the 20-minute pause lets about 4 of them through in 70
    minutes. That was a night with a second labelled person there.
-   A near-tie always uses one pause per camera, whichever reason it falls under. Each turn stores `perception_face_fit`: `clear`,
+   All ways of asking who is at one camera now share one pause. Before, "a face that does not match" and "somebody there, no face read"
+   each had their own, so one sitting could be asked twice in 20 minutes. Each turn stores `perception_face_fit`: `clear`,
    `near_tie`, or `unmeasured` when a number is missing.
    When Orion does ask, the text says the face fits Juniper but does not settle it, so it no longer denies the Room line. When the live face
    check did not recognize her, the text says that too.
@@ -177,33 +178,34 @@ Hub cannot delete them.
 
 - After the deploy, a person passes the walkway or doorbell. `<thumb dir>/full` holds a file with the name of that row's `thumb_ref`, and
   its size equals the row's box. Anybody who can read the container's log sees the line `[CROP] walkway: full-size person crop N`.
-  Person rows in `vision_crop_observation` for that camera and no such line means the writing is broken, not that the day was quiet.
+  Person rows in `vision_crop_observation` for somebody new or moving, and no such line, means the writing is broken and not that the
+  day was quiet. A write that fails also logs `full-size crop write failed`.
 - Juniper deletes one outdoor picture in the Hub, and both files are gone.
 - **The question, counted.** Fixed before the deploy. Window: from the deploy until 30 chat turns with a face reading on at least 3
-  different days, or 14 days, whichever is first. Each turn now stores `perception_identity_ask` (reason, and asked or held back) beside
-  `perception_who_face`. The query:
+  different days, or 14 days, whichever is first. Each turn now stores `perception_identity_ask` (reason, and asked or held back) and
+  `perception_face_fit`. The query:
 
   ```sql
-  SELECT ask, face_lead >= 0.05 AS clear_lead, count(DISTINCT correlation_id) FROM (
-    SELECT correlation_id,
-           (regexp_match(raw::text || summary::text, 'perception_identity_ask[\\": ]+([a-z_:]+)'))[1] AS ask,
-           (regexp_match(raw::text || summary::text, 'perception_who_face[\\": ]+fits [^"]*?\ylead=(-?[0-9.]+)'))[1]::float AS face_lead
-    FROM cockpit_turn_sighting WHERE created_at >= :deployed_at) t
-  WHERE ask IS NOT NULL AND face_lead IS NOT NULL GROUP BY 1, 2;
+  SELECT p->>'perception_identity_ask' AS ask, p->>'perception_face_fit' AS face_fit, count(DISTINCT correlation_id)
+  FROM (SELECT correlation_id, summary->'provider_status' AS p FROM cockpit_turn_sighting
+        WHERE stage = 'situation' AND created_at >= :deployed_at) t
+  WHERE p ? 'perception_face_fit' GROUP BY 1, 2;
   ```
 
-  Good: no turn is `none` with a lead under 0.05, unless the live face check had confirmed Juniper. Too much: more than 2 asks in one
-  sitting with Juniper alone there. Then the pause for this case gets longer. A sitting is one visit row. The coding session that
+  Good: no turn is `none` with a fit other than `clear`, unless the live face check had confirmed Juniper. Too much: more than 2 asks in one
+  sitting with Juniper alone there. Then the pause for this case gets longer. A sitting is one visit row, and the table cannot say "alone" beyond what the camera saw. The coding session that
   follows this design runs both queries at the end of the window. Nothing alarms by itself:
 
   ```sql
-  SELECT sitting, face_fit, count(DISTINCT correlation_id) AS asked FROM (
-    SELECT correlation_id,
-           (regexp_match(raw::text || summary::text, 'perception_who_row[\\": ]+([A-Za-z0-9_-]+)@'))[1] AS sitting,
-           (regexp_match(raw::text || summary::text, 'perception_face_fit[\\": ]+([a-z_]+)'))[1] AS face_fit,
-           (regexp_match(raw::text || summary::text, 'perception_identity_ask[\\": ]+([a-z_:]+)'))[1] AS ask
-    FROM cockpit_turn_sighting WHERE created_at >= :deployed_at) t
-  WHERE ask LIKE '%:asked' AND sitting IS NOT NULL GROUP BY 1, 2 ORDER BY 3 DESC;
+  SELECT split_part(p->>'perception_who_row', '@', 1) AS sitting,
+         count(DISTINCT correlation_id) FILTER (WHERE p->>'perception_identity_ask' LIKE '%:asked') AS asked,
+         count(DISTINCT correlation_id) FILTER (WHERE p->>'perception_identity_ask' LIKE '%:asked'
+                                                AND p->>'perception_face_fit' = 'near_tie') AS asked_near_tie,
+         count(DISTINCT correlation_id) FILTER (WHERE p->>'perception_who_people' = 'several') AS turns_with_several_people,
+         count(DISTINCT correlation_id) AS turns
+  FROM (SELECT correlation_id, summary->'provider_status' AS p FROM cockpit_turn_sighting
+        WHERE stage = 'situation' AND created_at >= :deployed_at) t
+  WHERE p ? 'perception_who_row' GROUP BY 1 ORDER BY 2 DESC;
   ```
 
 ## Recommended next patch

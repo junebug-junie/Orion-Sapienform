@@ -95,6 +95,23 @@ def test_a_near_tie_is_said_but_never_silences_the_question(room):
     assert "not a name match" in room(visits=visit("Juniper (probably)", "prior"))[1]
 
 
+def test_one_pause_covers_every_way_of_asking_who_is_at_this_camera(room, monkeypatch):
+    taken = set()
+
+    async def slots(key, *, reason, ttl_seconds):
+        fresh = (key, reason) not in taken
+        taken.add((key, reason))
+        return fresh
+
+    monkeypatch.setattr(situation_mod, "try_claim_identity_ask", slots)
+    assert "is it?" in room(visits=visit(near_tie=True), uncertain=False)[1]
+    for kw in (dict(visits=visit("Juniper (probably)", "prior"), uncertain=False), dict(visits=visit(near_tie=True)),
+               dict(visits=visit("someone I don't know", None))):
+        text = room(**kw)[1]
+        assert "is it?" not in text and "is that you" not in text
+    assert "is that you" in room(visits=visit(), row_age=3600)[1]          # a dark camera is another question
+
+
 def test_the_turn_keeps_which_reason_asked(room, monkeypatch):
     kept, fits = [], []
     real = situation_mod._resolve_presence_and_identity_ask

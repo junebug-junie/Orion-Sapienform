@@ -25,6 +25,7 @@ Orion should recognize anyone Juniper has labelled, at every camera. The plan is
 - Deleting a picture in the Hub removes both files.
 - Orion may ask "is that you?" again when Juniper's face barely leads somebody else's, or when the newest minutes fit somebody else better. The words "Juniper (from the face)" stay.
 - When Orion asks in that case, the text they get says the face fits Juniper but does not settle it. The old text said they had no identity read, right beside a line that named her.
+- All ways of asking who is at one camera share one 20-minute pause. Before, one sitting could be asked twice in it.
 
 ## What this does not do
 
@@ -89,10 +90,10 @@ Before: one 160-pixel picture per camera and label every 10 seconds, only on the
 
 ```text
 pytest orion/vision/tests/test_room_visit.py orion/situational/tests services/orion-cortex-exec/tests/test_situation_perception_context.py
-  424 passed, 19 skipped. test_age_boundary_is_inclusive_of_the_threshold failed on main whenever a run took a second to reach it,
+  425 passed, 19 skipped. test_age_boundary_is_inclusive_of_the_threshold failed on main whenever a run took a second to reach it,
   because it took its clock when the file was loaded. It now takes it at the read.
 orion-vision-host tests, inside its own image, without network
-  450 passed, 5 skipped, 6 failed. The same 6 fail on origin/main in the same image (one needs huggingface.co, five are in
+  451 passed, 5 skipped, 6 failed. The same 6 fail on origin/main in the same image (one needs huggingface.co, five are in
   test_run_identity_face.py).
 pytest tests/test_adaface_is_silent.py services/orion-sql-writer/tests -k "face or adaface or visit"
   134 passed, 31 skipped
@@ -133,12 +134,14 @@ docker compose config renders VISION_FULL_CROP_STREAMS. No image was built, noth
 - Finding (Orion, round 2): after a deploy nobody could count near-ties, and a missing number looked like one.
   - Fix: each turn stores `perception_face_fit`: clear, near_tie or unmeasured. The design has a query that counts asks per sitting.
   - Evidence: `test_the_turn_keeps_which_reason_asked`, `test_a_face_that_barely_leads_is_a_near_tie`
-- Finding (from Orion's round 2): a near-tie could flip between two reasons, each with its own 20-minute pause, and so ask twice in one.
-  - Fix: a near-tie always uses the same pause.
-  - Evidence: `test_a_near_tie_is_said_but_never_silences_the_question`
+- Finding (from Orion's round 2 and a second review): "is that you?" had two reasons, each with its own 20-minute pause, so one sitting could be asked twice in one pause.
+  - Fix: both reasons share one pause per camera. The question for a dark camera keeps its own.
+  - Evidence: `test_one_pause_covers_every_way_of_asking_who_is_at_this_camera`
 - Finding (Orion, round 2): the daily cap did not hold back small pictures of a person whose box wobbles.
-  - Fix: after the cap, small pictures go through the 10-second limit again. Only pictures really written count.
-  - Evidence: `test_a_camera_has_a_daily_share`
+  - Fix: after the cap, small pictures go through the 10-second limit again. Failed full-size writes count too.
+  - Evidence: `test_a_camera_has_a_daily_share`, `test_a_folder_that_refuses_full_size_pictures_does_not_open_the_gate_for_small_ones`
+- Finding (second review): the acceptance query ran into the 60-second limit and could hide a third ask.
+  - Fix: rewritten, and run on the live table.
 - Finding (Orion, round 2): a day with no writes looked the same as a quiet day.
   - Fix: one log line per full-size picture, with the count so far.
   - Evidence: `test_each_full_size_picture_leaves_one_log_line_and_a_failed_one_none`

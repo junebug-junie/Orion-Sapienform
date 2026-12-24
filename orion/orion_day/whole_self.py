@@ -146,6 +146,7 @@ _REFUSED = (  # (a mark in the refusal, the words for it): the refusal itself is
     ("already carrying something that won my attention", "I was already carrying something that won my attention, and I carry one at a time"),
     ("already carrying something I chose to follow up", "I was already following up something else I held, and I carry one at a time"),
     ("was told to stop and that is not confirmed", "a run I had ended was not known to have stopped yet, and I carry one at a time"),
+    ("about this same thing, and that is not over", "I was already carrying something about the same thing"),
     ("about this same thing, and that ended", "I had taken on the same thing a short while before"),
     ("no words left once the ids", "my question had no words left once the references in it were taken out"),
     ("nothing can carry that concern out", "what I wanted to take on is not a kind of concern I can take on"),

@@ -236,6 +236,10 @@ readers:
     role: display
     reason: SHADOW bids (the painting trigger's hunger bid, and the dream-hop generate step) logged beside the real gate; never obeyed.
     note: Patch C3b; becomes the bid site when Patch D cuts each producer over
+  - module: services/orion-hub/scripts/prime_gate.py
+    role: display
+    reason: today's count for Prime's frame uses the shared exempt lists (orion.physiology.attention_pacing CAP_EXEMPT_SOURCES / CAP_EXEMPT_DOOR_POLICIES) -- constants, not price state. The gate vetoes nothing on it.
+    note: 2026-12-24, the emails about what Prime starts
   - module: services/orion-hub/scripts/reading_event_wants.py
     role: display
     reason: SHADOW event wants (one per finished read, salience = links made) posted to the market; nothing in Hub obeys the decision.

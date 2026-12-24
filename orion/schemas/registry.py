@@ -934,6 +934,9 @@ from orion.schemas.harness_step_run import HarnessEchoSmokeBriefV1
 from orion.schemas.consult_turn_run import ConsultOrionTurnBriefV1
 from orion.schemas.session_roundup_run import SessionRoundupBriefV1
 from orion.schemas.chat_turn_run import ChatOrionTurnBriefV1
+from orion.schemas.prime_gate import (
+    PrimeGateAnswerV1, PrimeGateNoticeV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateTodayV1, PrimeGateWordsV1,
+)
 from orion.schemas.intention import (
     IntentionCarryBriefV1, IntentionDeliverResultV1, IntentionDeliverV1, IntentionOrderResultV1, IntentionOrderV1,
     IntentionSourceV1,
@@ -1226,6 +1229,13 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "IntentionDeliverV1": IntentionDeliverV1,
     "IntentionDeliverResultV1": IntentionDeliverResultV1,
     "IntentionSourceV1": IntentionSourceV1,
+    # The gate between Prime and Hub (orion/schemas/prime_gate.py). HTTP only, no bus kind, so they live here alone.
+    "PrimeGateAnswerV1": PrimeGateAnswerV1,
+    "PrimeGateNoticeV1": PrimeGateNoticeV1,
+    "PrimeGateRequestV1": PrimeGateRequestV1,
+    "PrimeGateResultV1": PrimeGateResultV1,
+    "PrimeGateTodayV1": PrimeGateTodayV1,
+    "PrimeGateWordsV1": PrimeGateWordsV1,
     "PrFieldNoteBriefV1": PrFieldNoteBriefV1,
     # Code-review body-change briefs (orion/schemas/pr_review_brief_run.py): the run brief nested in
     # DurableRunRequestV1. Hub submits it; durable-runs writes the dig line.

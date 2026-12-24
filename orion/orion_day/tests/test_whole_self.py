@@ -323,15 +323,22 @@ def test_the_refusals_of_an_attention_win_reach_the_letter_in_words():
     stuck = it.finish(ended, ended.open[0].model_copy(update={"event_ref": "dream_day:2026-12-18#new0"}), outcome="let_go", note="x",
                       now=now, cancel_until=now + timedelta(hours=1))
     ended = it.finish(ended, ended.open[0], outcome="let_go", note="x", now=now)
-    for reason, words in ((it.take_on_refusal("d" * 16, state, busy, now, enabled=True), "following up something else I held"),
+    # A second general take-on waits for its turn since 2026-12-24, so nothing about it is refused. Two about the same thing are.
+    alone = state.model_copy(update={"concerns": [own2]})
+    assert it.take_on_refusal("d" * 16, state, busy, now, enabled=True) is None
+    assert it.take_on_refusal("d" * 16, alone, stuck, now, enabled=True) is None
+    same = own2.model_copy(update={"concern_id": "9" * 16})
+    for reason, words in ((it.take_on_refusal("9" * 16, state.model_copy(update={"concerns": [own2, same]}),
+                                              it.take_on(it.PrimeIntentionsStateV1(), own2, why="w", thought_id="t", act=act, horizon_sec=3600,
+                                                         not_before=None, now=now), now, enabled=True), "carrying something about the same thing"),
                           (it.take_on_refusal("e" * 16, state, busy, now, enabled=True), "already doing something I took on"),
-                          (it.take_on_refusal("d" * 16, state.model_copy(update={"concerns": [own2]}), ended, now, enabled=True),
+                          (it.take_on_refusal("d" * 16, alone, ended, now, enabled=True),
                            "the same thing a short while before"),
-                          (it.take_on_refusal("d" * 16, state.model_copy(update={"concerns": [own2]}), stuck, now, enabled=True),
-                           "was not known to have stopped yet"),
                           (NO_WORDS_LEFT, "no words left")):
         assert words in ws.refused_words(reason), reason
     # Older days' records still read.
+    assert "following up something else I held" in ws.refused_words("I am already carrying something I chose to follow up (concern x)")
+    assert "was not known to have stopped yet" in ws.refused_words("the run was told to stop and that is not confirmed yet")
     assert "not a kind of concern" in ws.refused_words("nothing can carry that concern out: ...")
 
 

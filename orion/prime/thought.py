@@ -55,6 +55,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError,
 from orion.physiology import prime_charge as pc
 from orion.prime.acts import CONCERN_HORIZON_SEC, clamp_hours, describe_effects
 from orion.prime.attention_line import HEADER as ATTENTION_SCHEMA_HEADER
+from orion.prime.gate import FRAME_HEADER as TOLD_JUNIPER_HEADER
 from orion.prime.intention import can_take_on
 from orion.prime.processes import HEADER as PROCESSES_HEADER
 from orion.prime.slots import queue
@@ -74,6 +75,7 @@ from orion.refs import ID_TOKEN_RE, MAX_REFS, RefV1, id_tokens_not_in
 from orion.refs import parse_refs as parse_openable_refs
 from orion.schemas.curiosity_replica import REPLICA_ACTOR, CuriosityReplicaRepliesViewV1
 from orion.schemas.introspect import FOCUS_TEXT_CAP
+from orion.schemas.prime_gate import PrimeGateWordsV1, storable
 from orion.schemas.temporal_self import NOW_DEFAULT_MAX_ITEMS, NOW_MAX_CITES, NOW_MAX_ITEMS, TemporalCatchupV1
 
 READING_CAP = 600
@@ -200,6 +202,8 @@ class PrimeAnswerV1(BaseModel):
     threads: Any = None
     # Set by parse_answer: the move could not be read, and why. It is refused like any other move that can not be sent.
     move_unread: Optional[str] = None
+    # Words for Juniper, beside the move (orion/schemas/prime_gate.py). None: nothing to tell her.
+    to_juniper: Optional[PrimeGateWordsV1] = None
     unread: list[str] = Field(default_factory=list)     # the concern entries parse_answer had to leave out
 
     @field_validator("pick", mode="before")
@@ -299,7 +303,8 @@ attention_win: is something that won your attention. Taking one on means you wil
 runs it, with your tools. For a promise you made in a chat with Juniper, the reply goes back into that chat (Juniper is
 also told when the usual rules for messaging her allow). For everything else that has no place of its own to answer in,
 the reply is put in front of you when you write your next daily letter. Of things that won your attention you can carry
-one at a time, and of things that are neither a promise, a chore, a project nor a win, also one at a time. It is your choice. You may take it on now, set a time not before which it runs, keep it for later ("not yet"), or drop
+one at a time. Of things that are neither a promise, a chore, a project nor a win, one runs at a time: a second one you take on
+waits for its turn. It is your choice. You may take it on now, set a time not before which it runs, keep it for later ("not yet"), or drop
 it with why ("let go"). Taking it on is graded on whether the reply got written. A promise you have not taken on
 ends 3 days after you made it, even if you kept it. Something that won your attention ends 1 day after you began to
 hold it. One move per thought:
@@ -314,6 +319,18 @@ hold it. One move per thought:
 _REPLY_MOVE = '\n "move": null | {"kind": "curiosity_focus"'
 assert SYSTEM_PROMPT.count(_REPLY_MOVE) == 1, "the reply template's move line moved; update _REPLY_MOVE"
 _REPLY_CITES_THEN_MOVE = ('\n "refs": [] | [{"kind": "experience", "id": "<the id after experience:>"}],' + _REPLY_MOVE)
+
+
+# What Orion says to Juniper with an act, or with none (design 2026-12-23-prime-gate-and-email-design.md). In the template too, for
+# the reason above.
+_REPLY_TELL_THEN_MOVE = '\n "to_juniper": null | {"subject": "...", "text": "..."},' + _REPLY_MOVE
+TELL_JUNIPER_PROMPT = """
+
+You can tell Juniper something: "to_juniper", beside any move or with none. It costs you no move, and there is no limit on it. It is
+emailed to her in your words, whole. With a take-on it goes in the email that says the take-on is starting; otherwise it goes on its
+own. "text" is what you want her to know, "subject" a few words for the subject line. She gets an email whenever you take something
+on, with your "why" when you write nothing here, and one when it fails or needs her. She gets none when a move is refused or when
+work ends well: that is for your letter. null is a normal answer."""
 
 
 EXPERIENCE_PROMPT = """
@@ -406,7 +423,8 @@ assert PROCESSES_PROMPT.count(_PROCESSES_SPLIT_LINE) == 1, "PROCESSES_PROMPT spl
 def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: bool = False,
                   organ_replies: bool = False, take_on: bool = False, experiences: bool = False,
                   needs: bool = False, evidence_clock: bool = False, contest: bool = False,
-                  stretch: bool = False, processes: bool = False, accept_threads: bool = False) -> str:
+                  stretch: bool = False, processes: bool = False, accept_threads: bool = False,
+                  to_juniper: bool = False) -> str:
     """The base prompt, plus the regulate move only when regulation is on and some family receives it, plus
     the organ-replies paragraph when that section is in the frame, plus the take-on move when it is on
     (PRIME_INTENTION_TAKE_ON_ENABLED). ``events``: concerns come from funded event wants (event_id), not arcs.
@@ -416,7 +434,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
     ``contest``: the concern contest decides the slots (PRIME_CONCERN_CONTEST_ENABLED); say how.
     ``stretch``: the frame lists unread episodes in order (orion/prime/stretch.py), citable like the now's.
     ``processes``: the frame has WHAT YOUR PROCESSES ARE DOING with an agenda that can be answered (orion/prime/processes.py).
-    ``accept_threads``: at least one shown finding has a ``region_id``, so the ``accept`` action can succeed."""
+    ``accept_threads``: at least one shown finding has a ``region_id``, so the ``accept`` action can succeed.
+    ``to_juniper``: the gate is on (PRIME_GATE_ENABLED), so the answer may carry words for Juniper."""
     base = SYSTEM_PROMPT
     receptors_on = bool(receptors and any(receptors.values()))
     if evidence_clock:
@@ -428,6 +447,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
         # Before any paragraph is appended (REGULATE/TAKE_ON carry their own "move" snippets): only the template's
         # move line is swapped (#3425).
         base = base.replace(_REPLY_MOVE, _REPLY_CITES_THEN_MOVE, 1)
+    if to_juniper:
+        base = base.replace(_REPLY_MOVE, _REPLY_TELL_THEN_MOVE, 1)
     if processes:
         step5 = _STEP_5_PROCESSES_ACCEPT if accept_threads else _STEP_5_PROCESSES
         reply_threads = _REPLY_THREADS_ACCEPT if accept_threads else _REPLY_THREADS
@@ -447,6 +468,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
         base += REGULATE_PROMPT
     if take_on:
         base += TAKE_ON_PROMPT
+    if to_juniper:
+        base += TELL_JUNIPER_PROMPT
     if organ_replies:
         base += ORGAN_REPLIES_PROMPT
     if experiences:
@@ -545,6 +568,9 @@ class FrameInputs:
     # The thread_id that started this thought on the agenda road (when shown in WHAT YOUR PROCESSES ARE DOING).
     # None on every other wake; surfaces in WHAT CHANGED SINCE YOUR LAST THOUGHT so an agenda wake does not say "(nothing)".
     woke_thread: Optional[str] = None
+    # Today's gate emails beside the chat messages that count on the cap (orion/prime/gate.py ``frame_lines``). None: the gate is off
+    # and the section is not shown.
+    told_juniper: Optional[list[str]] = None
 
 
 def now_items(inputs: "FrameInputs") -> list[dict[str, Any]]:
@@ -905,6 +931,8 @@ def frame_sections(state: PrimeStateV1, inputs: FrameInputs) -> list[str]:
     ]
     if inputs.attention_schema is not None:
         sections.append(ATTENTION_SCHEMA_HEADER + "\n" + inputs.attention_schema)
+    if inputs.told_juniper is not None:
+        sections.append(TOLD_JUNIPER_HEADER + ":\n" + "\n".join(inputs.told_juniper))
     if inputs.sitting_line:
         # An unread sitting is not an open one: it gets its own header (review finding).
         head = ("GAME SITTING (unknown):" if inputs.sitting_line.startswith(SITTING_UNREAD_PREFIX)
@@ -955,7 +983,30 @@ def _readable_concerns(raw: Any) -> tuple[dict[str, list[Any]], list[str]]:
     return out, problems
 
 
-_ANSWER_KEYS = frozenset({"reading", "concerns", "move", "pick", "refs", "threads"})
+_ANSWER_KEYS = frozenset({"reading", "concerns", "move", "pick", "refs", "threads", "to_juniper"})
+SUBJECT_CAP = 300
+
+
+def _all_storable(value: Any) -> Any:
+    """The whole answer in text that can be saved. Half an emoji anywhere in it would fail every later save of Prime's state."""
+    if isinstance(value, str):
+        return storable(value)
+    if isinstance(value, list):
+        return [_all_storable(v) for v in value]
+    return {_all_storable(k): _all_storable(v) for k, v in value.items()} if isinstance(value, dict) else value
+
+
+def _readable_words(raw: Any) -> tuple[Optional[dict[str, Any]], list[str]]:
+    """(the words for Juniper or None, what could not be read). Odd words never lose the thought, and are never lost in silence."""
+    if isinstance(raw, str):
+        raw = {"text": raw} if raw.strip() and raw.strip().lower() not in ("none", "null") else None
+    if raw is None:
+        return None, []
+    text = raw.get("text") if isinstance(raw, dict) else None
+    if not isinstance(raw, dict) or not (text is None or isinstance(text, str)):
+        return None, [f"what you wrote to Juniper could not be read, so it was not sent: {str(raw)[:120]!r}"]
+    subject = raw.get("subject") if isinstance(raw.get("subject"), str) else ""
+    return {"subject": subject.strip()[:SUBJECT_CAP] or None, "text": text or ""}, []
 
 
 def _unwrapped(parsed: dict[str, Any]) -> dict[str, Any]:
@@ -983,13 +1034,15 @@ def _readable_move(raw: Any) -> tuple[Any, Optional[str]]:
 def parse_answer(parsed: Optional[dict[str, Any]]) -> tuple[Optional[PrimeAnswerV1], Optional[str]]:
     if not isinstance(parsed, dict):
         return None, "no_json_object"
-    parsed = _unwrapped(parsed)
+    parsed = _unwrapped(_all_storable(parsed))
     move, unread = _readable_move(parsed.get("move"))
     concerns, problems = _readable_concerns(parsed.get("concerns"))
+    words, words_problems = _readable_words(parsed.get("to_juniper"))
+    problems += words_problems
     reading = parsed.get("reading") if isinstance(parsed.get("reading"), str) else ""
-    if (unread or problems) and not (reading.strip() or concerns or move or parsed.get("threads")):
+    if (unread or problems) and not (reading.strip() or concerns or move or words or parsed.get("threads")):
         return None, f"invalid_answer: {'; '.join([*([unread] if unread else []), *problems])[:200]}, and it says nothing else"
-    parsed = {**parsed, "reading": reading[:4000], "concerns": concerns, "move": move, "move_unread": unread, "unread": problems}
+    parsed = {**parsed, "reading": reading[:4000], "concerns": concerns, "move": move, "move_unread": unread, "unread": problems, "to_juniper": words}
     try:
         return PrimeAnswerV1.model_validate(parsed), None
     except ValidationError as exc:
@@ -1005,6 +1058,8 @@ class Applied:
     warnings: list[str]
     move: Optional[Union[CuriosityFocusMoveV1, RegulateMoveV1, TakeOnMoveV1, CommissionLookMoveV1, SteerMoveV1]]
     move_refusal: Optional[str]
+    # The refusal is about how the move was written (a bad id, an unreadable move), not about what it asks. Not a gate: no record.
+    move_malformed: bool = field(default=False, kw_only=True)
     # The move's references, checked for shape; the runtime still resolves each before sending.
     refs: list[RefV1] = field(default_factory=list)
     # Event ids of experiences this thought cited that the frame showed (at most NOW_MAX_CITES, in cite order).
@@ -1359,10 +1414,12 @@ def apply_answer(
         warnings.append(f"top-level refs only record experiences; {len(top_refs)} arc/act ref(s) ignored "
                         "(a move's refs carry those)")
     move, refusal, refs = answer.move, answer.move_unread, []
+    malformed = refusal is not None
     if isinstance(move, (CommissionLookMoveV1, SteerMoveV1)):
         refusal = "your agenda could not be read, so no explorer can be asked" if agenda_move_check is None else agenda_move_check(move)
     elif isinstance(move, TakeOnMoveV1):
         edited = state.model_copy(update={"concerns": concerns})
+        malformed = move.concern_id not in {c.concern_id for c in concerns}
         refusal = ("taking a concern on is switched off" if take_on_check is None
                    else take_on_check(move, edited))
         if refusal is None:
@@ -1393,7 +1450,7 @@ def apply_answer(
         move, refs, mended, refusal = mend_ids(move, refs, not_openable=own_ids | cited_ids)
         warnings.extend(mended)
         if refusal is not None:
-            pass
+            malformed = True
         elif state.open_nominations:
             refusal = "one of my questions to curiosity is still open"
         elif focus_pending is None:
@@ -1425,7 +1482,8 @@ def apply_answer(
     allowed = set(shown_experience or ())
     unshown = [c for c in cited if c not in allowed]
     return Applied(new_state, added, dropped, sorted(kept_ids), warnings, None if refusal else move, refusal,
-                   [] if refusal else refs, experience_cites, unshown, shown_experience is None and bool(cited))
+                   [] if refusal else refs, experience_cites, unshown, shown_experience is None and bool(cited),
+                   move_malformed=malformed and refusal is not None)
 
 
 WOKE_NOTE_CAP = 160

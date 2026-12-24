@@ -190,7 +190,7 @@ class Whereabouts:
             n = n + 1 if kept_day == day else 1
             self._kept[stream_id] = (day, n)
         if n == FULL_CROPS_PER_DAY + 1:
-            logger.warning(f"[CROP] {stream_id}: {FULL_CROPS_PER_DAY} full-size person crops today, no more until tomorrow")
+            logger.warning(f"[CROP] {stream_id}: {FULL_CROPS_PER_DAY} full-size person crops, no more for up to 24 hours")
         return n <= FULL_CROPS_PER_DAY
 
 

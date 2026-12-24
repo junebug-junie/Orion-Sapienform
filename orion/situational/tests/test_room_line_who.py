@@ -93,6 +93,28 @@ def test_a_near_tie_is_said_but_never_silences_the_question(room):
     assert "not a name match" in room(visits=visit("Juniper (probably)", "prior"))[1]
 
 
+def test_the_turn_keeps_which_reason_asked(room, monkeypatch):
+    kept = []
+    real = situation_mod._resolve_presence_and_identity_ask
+
+    async def spy(cfg, diagnostics, **kw):
+        out = await real(cfg, diagnostics, **kw)
+        kept.append(diagnostics.provider_status["perception_identity_ask"])
+        return out
+
+    monkeypatch.setattr(situation_mod, "_resolve_presence_and_identity_ask", spy)
+    room(visits=visit())
+    room(visits=visit(near_tie=True))
+    room(visits=visit(near_tie=True), uncertain=False)
+
+    async def cooling(_key, *, reason, ttl_seconds):
+        return False
+
+    monkeypatch.setattr(situation_mod, "try_claim_identity_ask", cooling)
+    room(visits=visit(near_tie=True))
+    assert kept == ["none", "unmatched_face:asked", "identity_unread:asked", "unmatched_face:held_back"]
+
+
 def test_after_they_left_nobody_is_said_to_be_the_one_who_left(room):
     line = room(visits=visit("Juniper (from the face) and someone I don't know", "face", True), state="recent")[0]
     assert "Someone stepped out of view 37 minutes ago. In the minutes before: Juniper (from the face) and someone I don't know." in line

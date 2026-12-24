@@ -1835,6 +1835,10 @@ async def _resolve_presence_and_identity_ask(
         if await try_claim_identity_ask(key_scope, reason=reason, ttl_seconds=ttl):
             identity_ask = reason
 
+    # Kept with the turn (cockpit_turn_sighting), so which reason drove an ask can be counted afterwards.
+    diagnostics.provider_status["perception_identity_ask"] = (
+        "none" if reason is None else f"{reason}:{'asked' if identity_ask else 'held_back'}")
+
     return _PresenceReading(
         stream_id=stream_id,
         presence=presence,

@@ -47,7 +47,8 @@ Orion should recognize anyone Juniper has labelled, at every camera. The plan is
 ## Outcome moved
 
 - Outdoor person pictures that a better model can read later: from none to every picture of a passing person.
-- In a replay of 12 laptop visits, a face silenced the question in 507 minutes. With the 0.05 lead that is 306. The newest-minutes rule came after that replay and is not in the count.
+- Replay of the whole rule over 13 laptop visits: a face on the full bar silenced the question in 542 minutes before, and in 295 now. With a turn every minute that is 41 asks against 31.
+- On the 17 real chat turns of 2026-12-24 whose face said Juniper, 13 could now ask. The 20-minute pause would let about 4 through in 70 minutes.
 
 ## Current architecture
 
@@ -88,8 +89,8 @@ Before: one 160-pixel picture per camera and label every 10 seconds, only on the
 
 ```text
 pytest orion/vision/tests/test_room_visit.py orion/situational/tests services/orion-cortex-exec/tests/test_situation_perception_context.py
-  422 passed, 19 skipped, 1 failed: test_age_boundary_is_inclusive_of_the_threshold. It is a one-second clock race in code
-  this change does not touch. Its file passed 5 of 5 times on its own afterwards (56 passed each).
+  422 passed, 19 skipped, 1 failed: test_age_boundary_is_inclusive_of_the_threshold. The test takes its clock when the file is
+  loaded, so it fails whenever the run takes a second to reach it. Shown on origin/main: a 2-second wait before the tests fails it there too.
 orion-vision-host tests, inside its own image, without network
   453 passed, 1 skipped, 6 failed. The same 6 fail on origin/main in the same image (one needs huggingface.co, five are in
   test_run_identity_face.py).
@@ -149,6 +150,10 @@ By the rebuild plan: orion-vision-host, orion-cortex-exec, orion-sql-writer, ori
 - Severity: medium
 - Concern: full-size pictures of visitors and children are kept until Juniper deletes them.
 - Mitigation: same rules as the small ones, only on athena, not served by the Hub. The delete was tested on files, not yet live.
+
+- Severity: medium
+- Concern: Orion may ask "is that you?" several times in one long sitting when two faces are close.
+- Mitigation: 20 minutes between asks. Each turn now stores the reason, and the design fixes beforehand what counts as too much.
 
 ## PR link
 

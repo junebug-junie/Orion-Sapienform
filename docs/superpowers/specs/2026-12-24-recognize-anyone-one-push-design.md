@@ -99,8 +99,11 @@ As in the method page, plus:
    - **A cap:** 5,000 full-size pictures per camera and day, with one warning in the log.
 2. **A clear lead before a face may silence the question.** The words stay. A face takes away the question "is that you?" only when
    Juniper's face leads the next person by 0.05 or more, and leads in the newest 2 to 5 minutes too. A name Juniper gave, an album match
-   and the live face check work as before. In a replay of the 12 laptop visits, 306 of the 507 minutes that reached the full bar had the
-   0.05 lead (the newest-minutes part was added later and is not in that count). The rest may now ask, at most once every 20 minutes.
+   and the live face check work as before. Replay of the whole rule over 13 laptop visits (823 minutes, 2026-12-24 12:05Z):
+   the face said Juniper in 567 minutes, 542 of them on the full bar. 295 of the 542 still silence the question. With a chat turn every
+   minute and the 20-minute pause between asks, that is 41 asks, against 31 today. **On real chat turns the effect is larger:** of the 17
+   that night whose face said Juniper, 4 stay silent. The other 13 may ask, and the 20-minute pause lets about 4 of them through in 70
+   minutes. That was a night with a second labelled person there.
    When Orion does ask, the text says the face fits Juniper but does not settle it, so it no longer denies the Room line.
 3. **The trial script** for enlarging small faces.
 
@@ -166,8 +169,21 @@ Hub cannot delete them.
 - After the deploy, a person passes the walkway or doorbell. `<thumb dir>/full` holds a file with the name of that row's `thumb_ref`, and
   its size equals the row's box.
 - Juniper deletes one outdoor picture in the Hub, and both files are gone.
-- A chat turn whose stored `perception_who_face` shows a lead under 0.05 may carry the question. Before and after counts are read from
-  `cockpit_turn_sighting`.
+- **The question, counted.** Fixed before the deploy. Window: from the deploy until 30 chat turns with a face reading on at least 3
+  different days, or 14 days, whichever is first. Each turn now stores `perception_identity_ask` (reason, and asked or held back) beside
+  `perception_who_face`. The query:
+
+  ```sql
+  SELECT ask, face_lead >= 0.05 AS clear_lead, count(DISTINCT correlation_id) FROM (
+    SELECT correlation_id,
+           (regexp_match(raw::text || summary::text, 'perception_identity_ask[\\": ]+([a-z_:]+)'))[1] AS ask,
+           (regexp_match(raw::text || summary::text, 'perception_who_face[\\": ]+fits [^"]*?\ylead=(-?[0-9.]+)'))[1]::float AS face_lead
+    FROM cockpit_turn_sighting WHERE created_at >= :deployed_at) t
+  WHERE ask IS NOT NULL AND face_lead IS NOT NULL GROUP BY 1, 2;
+  ```
+
+  Good: no turn is `none` with a lead under 0.05, unless the live face check had confirmed Juniper. Too much: more than 2 asks in one
+  sitting with Juniper alone there. Then the pause for this case gets longer.
 
 ## Recommended next patch
 

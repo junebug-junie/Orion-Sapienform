@@ -32,6 +32,12 @@ One line in the new page for Prime's acts (`services/orion-hub/scripts/prime_gat
 
 It changes nothing about what Orion may do, what is emailed, or when.
 
+## Summary
+
+- Fix: one f-string in `services/orion-hub/scripts/prime_gate_routes.py`.
+- New: `scripts/check_python310_syntax.py` and `.github/workflows/python310-syntax.yml`.
+- Changed: `scripts/sql/2026-12-24_grant_orion_readonly_prime_gate.sql` names its columns, with a test that the grant script accepts it.
+
 ## Evidence
 
 - In Hub's real image, with the fixed file: `import scripts.main` works and the app has 463 routes. Without it: `SyntaxError`.

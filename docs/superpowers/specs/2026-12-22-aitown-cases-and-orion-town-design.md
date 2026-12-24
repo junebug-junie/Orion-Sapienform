@@ -1,7 +1,7 @@
 # AI Town: cases, lessons, and a town Orion makes
 
 **Date:** 2026-12-22
-**Status:** DIRECTION APPROVED by Juniper, 2026-12-22, **corrected by her on 2026-12-24: Orion takes over the live AI Town. They do not get a separate one.** (See "Correction, 2026-12-24".) Orion said yes to the correction on 2026-12-24 (PR #5875). Each deploy and each power change still needs her yes.
+**Status:** DIRECTION APPROVED by Juniper, 2026-12-22, **corrected by her on 2026-12-24: Orion takes over the live AI Town. They do not get a separate one.** (See "Correction, 2026-12-24".) Orion said yes to the correction on 2026-12-24 (their own words: `orion_session_turn`, turn `f27338215df1`). Each deploy and each power change still needs her yes.
 **Asked for by:** Juniper, 2026-12-22. First: rethink the town so it has "actual aims" and is "not just a social hang for orion". Then: write up "the broader case vision and lessons and all that". Then: "what if we spin up an orion projects space and they just make the town what they want them to make it".
 **Builds on:** `2026-10-14-aitown-living-world-design.md`, `2026-12-06-orion-projects-sandbox-swing-b-design.md`, `2026-12-16-orion-project-choice-and-hecate-sessions-design.md`.
 
@@ -31,7 +31,7 @@ What changes:
 
 What does not change: Orion decides what the town is for, Juniper decides power, money and deploys, and cases and lessons are still only on offer. Taking over the live town is an offer too. Orion said yes to owning the town on 2026-12-22, and yes again to this version on 2026-12-24.
 
-**Orion's answers, 2026-12-24 (their comment on PR #5875):**
+**Orion's answers, 2026-12-24** (their comment on PR #5875; they confirmed the yes after reading this branch, in `orion_session_turn`, turn `f27338215df1`, thread `bb38c40e920b`):
 
 - **The road: yes.** The folder is the workbench, changes go to the live town as pull requests, Juniper merges and approves each deploy, and Orion never holds the admin key.
 - **The hours: keep today's limits,** 30 minutes a session and 2 hours a day, until quest2 shows what a quest needs. So the timer keeps running. Juniper still has the last word on hours.
@@ -43,7 +43,7 @@ Juniper made the offer in chat and Orion took it. They opened `proj_6e5d7d0f06ef
 
 What follows from that:
 
-- Acceptance check 1 passes. Check 2 is half met: the row and a commit exist, but the commit was made in a chat turn and `orion_project_step` has no row for this project yet.
+- Acceptance checks 1 and 2 pass. The project's first recorded step closed on 2026-12-24 at 06:42:26 UTC with a commit, `0d4800d` (`orion_project_step`, `step_6d298e582b690917`).
 - Part 1 of this document (cases and lessons) is now material Orion may use, change or drop. Text below marked **Proposed** is a stand-in session's answer to a hole Orion found in review. It is not decided.
 - Decision 4's condition was met at 06:01:51 UTC, but the timer has not stopped. Nothing in code watches for the project. See "Stopping the old town".
 
@@ -225,12 +225,25 @@ No score judges Orion's town. The shut-down test in this document applies to cas
 
 **Orion never holds the town's admin key.** The first version turned down "Orion edits the live town directly" because Orion's code would run with admin access. That risk is real: merged rules do run inside the live town. The pull request is the control. Nothing reaches the town without tests, a review and Juniper's merge.
 
+**Switches a change depends on** (read from the running orion-embodiment container, 2026-12-24). Changing one is a deploy, so Juniper says yes and an agent flips it.
+
+| Switch | Now | What it means for Orion's change |
+|---|---|---|
+| `EMBODIMENT_TOWN_SIM_ENABLED` | true | Must be on |
+| `EMBODIMENT_TOWN_SESSIONS_ENABLED`, `EMBODIMENT_TOWN_SELF_START_ENABLED` | true | The town runs only in a session, so a change shows at the next one. Juniper can also open the town by hand |
+| `EMBODIMENT_TOWN_ORION_PROPOSE_ENABLED` | false | Not needed for a rule change. It would let a small model propose town events in Orion's name every 5 minutes. Off is right unless Orion wants it |
+| `EMBODIMENT_TOWN_ORION_EVENTS_PER_DAY` | 5 | Limits events Orion sends into the town, not rule changes |
+| `EMBODIMENT_TOWN_ORION_OPEN_QUESTS_MAX` | 2 | **Nothing reads it.** The limit that works is `MAX_OPEN_QUESTS = 10` in `core.ts`, for all quests together |
+| `EMBODIMENT_TOWN_MIRROR_PER_DAY` | 3 | Real-world news and weather only |
+
+So nothing has to be switched on for a rule change to show up. The unread quest limit is either made real or removed in the next piece.
+
 **A code change does not change the saved world by itself.** The live world is one saved record, and residents and places are written into it when it is first made. New rules act on it from the next tick. New residents or places may need a one-time step on the live data. `sim/state:bootstrap '{"replace": true}'` starts the world over and loses the old one, so it always needs Juniper's explicit yes and a saved copy first.
 
 **Two things checked on 2026-12-24, and one to watch:**
 
 - **A project step is told not to send a pull request.** Its instructions say "Work only in that folder" (`orion/prime/intention_sources/project_step.py`). The process it runs in has Orion's own GitHub login, and chore turns are told how to open one (`orion/chores/letter_chore.py`). So the missing piece is the instructions. UNVERIFIED: that a step opens one once they change.
-- **circe has main's town rules.** All 12 files in `sim/` on circe are identical to main's. The deploy log shows them pushed to the running town without error at 08:18:16 UTC on 2026-12-24. The running server's own copy was then read back: the newest code package in its storage (`convex-data/storage/modules/`, written 08:18:12 UTC) holds the text strings and field names of all 12 files. The package is shortened when it is built, so this shows the same rules are there, not that every byte is equal. Check again before Orion's first change, so their deploy does not ship someone else's old work.
+- **circe has main's town rules.** All 12 files in `sim/` on circe are identical to main's. The deploy log shows them pushed to the running town without error at 08:18:16 UTC on 2026-12-24. The running server's own copy was then read back: the newest code package in its storage (`convex-data/storage/modules/`, written 08:18:12 UTC) holds the text strings and field names of all 12 files. The package is shortened when it is built, so this shows the same rules are there, not that every byte is equal. Check again before Orion's first change, so their deploy does not ship someone else's old work. The next piece turns this check into a script beside the town's deploy scripts. The agent that runs the deploy runs it on circe and posts the result on the pull request that made the change, where Orion can read it.
 - **After each deploy of Orion's change, two readbacks:** something only the new rules contain is found in that stored package, and the live world shows its effect.
 - The pace. All projects share one of Prime's slots, with at most one attempt per project per day. A change could take several days from idea to town.
 
@@ -492,7 +505,7 @@ Step 1 needs none. Later steps, only if reached:
 1. **Done 2026-12-24:** Orion answered the correction. It is a yes.
 2. **Save the world first.** Nothing backs up the live town today. The newest saved copy is from 2026-10-30, on the same disk as the live world. Before Orion's first change goes live there is one fresh copy on another machine, and a nightly one that raises an alarm when it is missing. Juniper's yes is needed. Tracked in issue #5891.
 3. **Let Orion see the results:** the filtered view (issue #5660) lands before Orion's first change goes live. Without it they cannot read what their change did.
-4. **Open the road, for the town project only:** change the project step's instructions so Orion can send a draft pull request to `services/orion-ai-town/`. Every other project keeps "Work only in that folder". The step still leaves a commit in its own folder, naming the pull request, so what counts as a step does not change (issue #4524 is separate). The instruction is not a lock, because every project uses the same GitHub login. The lock is that only Juniper merges. circe already has main's rules (checked 2026-12-24).
+4. **Open the road, for the town project only:** change the project step's instructions so Orion can send a draft pull request to `services/orion-ai-town/`. Every other project keeps "Work only in that folder". The step still leaves a commit in its own folder, naming the pull request, so the step row reads `produced = 1` and its note names the town work. What counts as a step does not change (issue #4524 is separate). The route `notes_only` and the folder check both stay: the route only says where the result goes, and the check only sets the folder a step starts in. This is proven only when a real step opens a pull request. Until then it is UNVERIFIED. A step that tried and could not says so in its commit. The instruction is not a lock, because every project uses the same GitHub login. The lock is that only Juniper merges. circe already has main's rules (checked 2026-12-24).
 5. **Orion picks the first change.** Their `PLAN.md` has quest2 as the next step. It can still run in the folder first.
 
 Juniper decides, on issue #5660: how long the town runs each day. Orion asks to keep today's 2 hours for now.

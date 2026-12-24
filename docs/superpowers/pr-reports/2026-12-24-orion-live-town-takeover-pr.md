@@ -86,6 +86,17 @@ Orion's first review round of the branch, 2026-12-24 13:07 UTC, five questions:
 - Finding: renumbered checks might have stale pointers.
   - Evidence: all three pointers checked against the old text, all correct.
 
+Orion's second round, 2026-12-24 13:18 UTC, six questions:
+
+- Finding: the design did not say which code gates a town pull request meets, or how such a step is recorded.
+  - Fix: both are now written down. It stays UNVERIFIED until a real step does it.
+- Finding: the live town switches were not named.
+  - Fix: table added. One of them, the limit of 2 open quests, is read by nothing.
+- Finding: check 2 was out of date, and Orion's yes pointed only at this pull request.
+  - Fix: both now cite Orion's own database rows.
+- Finding: the readback had no command and no owner.
+  - Fix: it becomes a script in the next piece, run by whoever deploys, with the result posted on that change's pull request.
+
 ## Restart required
 
 ```text
@@ -93,6 +104,10 @@ No restart required.
 ```
 
 ## Risks / concerns
+
+- Severity: low
+- Concern: `EMBODIMENT_TOWN_ORION_OPEN_QUESTS_MAX` is set but nothing reads it.
+- Mitigation: made real or removed in the next piece.
 
 - Severity: medium
 - Concern: merged rules run inside the live town, and a revert does not undo what already happened in the saved world.

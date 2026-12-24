@@ -32,6 +32,8 @@ would send to the model and checks it is something a mind could act on honestly:
 * starved_try  -- after a try that never reached the model, the next frame says so in Prime's own outcome
                lines, and that line is not a change (it cannot wake Prime by itself).
 * processes    -- the most that WHAT YOUR PROCESSES ARE DOING can show stays under PROCESSES_CHAR_CAP, and says how much is left out;
+* decide       -- (the 2-hour rule) 7 held concerns that are due each offer take on now or later, curiosity, and let go; no and later are full
+               answers in the prompt; the frame stays under the cap;
 * now          -- (integration patch 3) a full now (NOW_MAX_ITEMS items, 32 since #5637, TemporalNowV1-valid, labels at the 200-char cap) adds
                the WHAT YOUR ORGANS LIVED section with every item's [experience:<id>], the frame stays under
                NOW_FRAME_CHAR_CAP, the dashboard's runs are not in the frame, and apply_answer keeps only shown cites, at most 3;
@@ -322,8 +324,30 @@ def _processes_check() -> tuple[str, bool, str]:
                              f"{len(shown.requests)} of {LOOKS_OPEN_MAX} looks Prime asked for")
 
 
+def _decide_check() -> tuple[str, bool, str]:
+    """The 2-hour rule on the recorded inputs: every concern due offers all three decisions, "later" and "no" are named as full
+    answers, age is named as no reason, nothing ranks letting go first, and the frame stays under its cap with 7 held."""
+    from orion.prime import decide
+    from orion.prime.intention import PrimeIntentionsStateV1
+
+    data = json.loads(FIXTURE.read_text())
+    inputs = _inputs(data)
+    old = inputs.now - timedelta(minutes=65)
+    state = PrimeStateV1(concerns=[PrimeConcernV1(concern_id=f"{n:016x}", text="t" * 200, event_ref=f"orion_day_letter:2026-10-29#thread{n}",
+                                                  opened_at=old, last_evidence_at=old) for n in range(7)])
+    rule, work = decide.Rule.of(2), PrimeIntentionsStateV1()
+    inputs.decide = decide.frame_lines(state, work, rule, inputs.now)
+    frame = build_frame(state, inputs)
+    lines = [ln for ln in frame.splitlines() if "DECIDE IN THIS THOUGHT" in ln]
+    prompt = " ".join(system_prompt(None, events=True, take_on=True, evidence_clock=True, decide_in=rule.words).split())
+    ways = ("take it on, now or later (not_before)", "ask curiosity about it", "let it go with why")
+    ok = (len(lines) == 7 and all(ln.index(ways[0]) < ln.index(ways[1]) < ln.index(ways[2]) for ln in lines) and len(frame) <= FRAME_CHAR_CAP
+          and all(s in prompt for s in ("No is a full answer, and so is later", "Its age is no reason to let something go", "None of the three is the better one")))
+    return "decide", ok, f"{len(lines)} of 7 due concerns offer the three decisions; {len(frame)} chars (cap {FRAME_CHAR_CAP})"
+
+
 def main() -> int:
-    results = [*run(), _processes_check()]
+    results = [*run(), _processes_check(), _decide_check()]
     for name, ok, detail in results:
         print(f"{'PASS' if ok else 'FAIL'} {name}: {detail}")
     return 0 if all(ok for _, ok, _ in results) else 1

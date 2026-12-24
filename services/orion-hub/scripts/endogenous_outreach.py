@@ -3324,6 +3324,16 @@ class EndogenousOutreach:
         finally:
             self._last_result = previous
 
+    def record_gate_email(self, *, notification_id: str, gate_ids: list[str]) -> Dict[str, Any]:
+        """One row for one email the gate sent (scripts/prime_gate.py), so what Orion told her is in one history. Its source is in
+        ``CAP_EXEMPT_SOURCES``: it uses up none of the day's chat messages. Like ``record_blocked``, not this loop's last result."""
+        previous = self._last_result
+        try:
+            return self._record({"outreach": True, "reason": "sent", "source": "prime_gate", "correlation_id": notification_id,
+                                 "gate_ids": gate_ids[:50]}, forced=False)
+        finally:
+            self._last_result = previous
+
     async def already_told(self, finding_key: str) -> bool:
         """True when a ``sent`` decision row already names ``finding_key`` (door policy,
         2026-11-10: a finding Juniper already got is not sent again). Unknown (log off, DB

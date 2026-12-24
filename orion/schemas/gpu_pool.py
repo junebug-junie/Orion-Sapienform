@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 GPU_POOL_LEASE_REQUEST_CHANNEL = "orion:gpu_pool:lease:request"
 GPU_POOL_EVENT_CHANNEL = "orion:gpu_pool:event"
@@ -67,11 +67,37 @@ TERMINAL_STATUSES = frozenset({"released", "unavailable", "dead_letter"})
 ReleaseOutcome = Literal["ok", "upstream_error", "timeout", "cancelled"]
 
 
+# The engines the pool can discover (RoleSpec.backend; what each means: orion/gpu_pool/config.py).
+EngineBackend = Literal["llamacpp", "vllm", "strata", "lapilli"]
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-class GpuLeaseRequestV1(BaseModel):
+class _OmitUnset(BaseModel):
+    """Fields added after a model's readers were deployed. These models are extra="forbid", so an older reader refuses a
+    message that carries a field it does not know, even as null: an unset one is left out of the message."""
+
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler):
+        data = handler(self)
+        for name in _OMIT_WHEN_UNSET.get(type(self).__name__, ()):
+            if data.get(name) is None:
+                data.pop(name, None)
+        return data
+
+
+# The debug lanes' fields (orion/gpu_pool/debug_lane.py, 2026-12-24).
+_OMIT_WHEN_UNSET = {
+    "GpuLeaseRequestV1": ("debug_session", "debug_proof"),
+    "GpuLeaseGrantV1": ("backend",),
+    "GpuLeaseRefV1": ("debug_proof",),
+    "GpuPoolControlV1": ("role", "debug", "debug_accept"),
+}
+
+
+class GpuLeaseRequestV1(_OmitUnset):
     """One verb against the pool. ``acquire`` is idempotent on ``request_id``.
 
     Stage 4 (docs/superpowers/specs/2026-09-25-gpu-pool-stage4-durable-runs-and-actuation.md):
@@ -122,6 +148,10 @@ class GpuLeaseRequestV1(BaseModel):
     # route is in the pool's own `routes` table and maps to the exempt class. Optional and left off the
     # wire when unset (orion/gpu_pool/client.py OPTIONAL_WIRE_FIELDS), so old callers are unchanged.
     route: str | None = Field(None, min_length=1, max_length=128)
+    # A seat in an open debug lane: the session it belongs to and the proof of its key (acquire, holds only). On
+    # attach the proof alone, for the hold it names (orion/gpu_pool/debug_lane.py).
+    debug_session: str | None = Field(None, min_length=1, max_length=64)
+    debug_proof: str | None = Field(None, min_length=64, max_length=64)
 
     @model_validator(mode="after")
     def _stage4_verb_shapes(self):
@@ -135,12 +165,16 @@ class GpuLeaseRequestV1(BaseModel):
                 raise ValueError("attach needs request_id (idempotency) and work_class")
         elif has_hold:
             raise ValueError(f"hold_lease_id/hold_generation are only valid on attach, not {self.verb}")
+        if self.debug_session is not None and (self.verb != "acquire" or self.kind != "hold" or self.debug_proof is None):
+            raise ValueError("debug_session is only valid on acquire of a hold, with debug_proof")
+        if self.debug_proof is not None and self.debug_session is None and self.verb != "attach":
+            raise ValueError("debug_proof needs debug_session, or verb=attach")
         if self.verb == "status" and self.lease_id is None:
             raise ValueError("status needs lease_id")
         return self
 
 
-class GpuLeaseGrantV1(BaseModel):
+class GpuLeaseGrantV1(_OmitUnset):
     model_config = ConfigDict(extra="forbid")
 
     lease_id: str
@@ -152,6 +186,7 @@ class GpuLeaseGrantV1(BaseModel):
     model_file: str | None = None  # llama.cpp basename; vLLM exact /v1/models served id
     ctx_per_slot: int | None = None
     served_by: str
+    backend: EngineBackend | None = None   # set only in a debug lane whose test engine is not the role's own
 
 
 class GpuLeaseReplyV1(BaseModel):
@@ -178,6 +213,8 @@ class GpuPoolEventV1(BaseModel):
         "actuation_paused", "actuation_resumed",
         # attention patch 3b: a later background want was served before an earlier one, by value
         "pool_queue_reordered",
+        # gated debug lanes (orion/gpu_pool/debug_lane.py): holder = who, reason = purpose / why it closed
+        "debug_opened", "debug_closed",
     ]
     lease_id: str | None = None
     holder: str | None = None
@@ -301,7 +338,35 @@ class GpuPoolStateRequestV1(BaseModel):
     history_for: str | None = Field(None, max_length=128)
 
 
-class GpuPoolControlV1(BaseModel):
+class GpuPoolDebugOpenV1(BaseModel):
+    """Open a gated debug lane (orion/gpu_pool/debug_lane.py). ``proof`` signs every other field and the control
+    message's ``actor`` with the lanes' key; the key itself is never sent."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: str = Field(min_length=1, max_length=64)
+    purpose: str = Field(min_length=3, max_length=300)   # shown on Hub for as long as the lane is out of use
+    minutes: int = Field(ge=1, le=1440)
+    backend: EngineBackend | None = None   # the test engine's, when it is not the role's own
+    signed_at: AwareDatetime
+    nonce: str = Field(min_length=16, max_length=64)
+    proof: str = Field(min_length=64, max_length=64)
+
+
+class GpuPoolDebugAcceptV1(BaseModel):
+    """After a debug session ended: ``profile``, the model loaded there now, is the role's normal one from here on.
+    Signed like an open, because it decides what model does Orion's work."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: str = Field(min_length=1, max_length=64)
+    profile: str = Field(min_length=1, max_length=200)
+    signed_at: AwareDatetime
+    nonce: str = Field(min_length=16, max_length=64)
+    proof: str = Field(min_length=64, max_length=64)
+
+
+class GpuPoolControlV1(_OmitUnset):
     """Operator verbs. No token (Juniper, 2026-09-24): the pool trusts the bus like every other Orion
     service does. Every verb is logged with its ``actor`` and published as a pool event."""
 
@@ -311,13 +376,18 @@ class GpuPoolControlV1(BaseModel):
     # actuator (`status`) and adopts what it reports; with no answer it settles from discovery.
     # pause_actuation / resume_actuation (stage 5.7): the one emergency stop for every model load and
     # unload, persisted on gpu_pool_cards. An action already in flight finishes; nothing new starts.
+    # debug_open (needs the key, see `debug`) / debug_close (`role`; no key: it only ends a test) /
+    # debug_accept (needs the key, see `debug_accept`: another model than the usual one takes Orion's work there).
     verb: Literal["lend", "unlend", "replay", "cancel", "backfill", "hold", "release", "clear_fault",
-                  "pause_actuation", "resume_actuation"]
+                  "pause_actuation", "resume_actuation", "debug_open", "debug_close", "debug_accept"]
     card: str | None = None
     lease_id: str | None = None
     backfill: dict[str, Any] | None = None
     actor: str = "operator"
     work_class: str | None = None   # verb=hold: an operator hold (e.g. the multi-card experiment seat)
+    role: str | None = Field(None, min_length=1, max_length=64)   # verb=debug_close
+    debug: GpuPoolDebugOpenV1 | None = None                       # verb=debug_open
+    debug_accept: GpuPoolDebugAcceptV1 | None = None              # verb=debug_accept
 
 
 class GpuPoolControlReplyV1(BaseModel):
@@ -379,7 +449,7 @@ class GpuPoolShedResultV1(BaseModel):
     detail: dict[str, Any] = Field(default_factory=dict)
 
 
-class GpuLeaseRefV1(BaseModel):
+class GpuLeaseRefV1(_OmitUnset):
     """A pool lease a caller carries on each LLM call made under it (stage 4: a durable run's
     hold). The gateway turns it into ``attach`` instead of taking a lease of its own -- a call
     whose run already holds the role's only slot would otherwise queue behind itself forever.
@@ -391,6 +461,7 @@ class GpuLeaseRefV1(BaseModel):
     generation: int = Field(ge=1)
     role: str = Field(min_length=1, max_length=64)
     holder: str = Field(min_length=1, max_length=256)
+    debug_proof: str | None = Field(None, min_length=64, max_length=64)   # a hold in a debug lane only
 
 
 ActuateAction = Literal["load", "unload", "status"]

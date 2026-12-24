@@ -370,7 +370,7 @@ def test_invalid_graph_run_id_is_not_spliced_into_revises():
     assert "bad'id\"" not in text.split("to revise it:")[1]
 
 
-def test_redelivered_completion_does_not_republish_mirrored_answers():
+def test_redelivered_completion_does_not_republish_mirrored_answers(monkeypatch):
     published: list = []
     answer = LivedAnswer(RUN, "lived.a", "lived", "x", ["journal:1"], "", 1)
 
@@ -383,12 +383,19 @@ def test_redelivered_completion_does_not_republish_mirrored_answers():
 
     stub = SimpleNamespace(
         _reader=_Reader(rows=[]), _self_concept_entry_exists=exists, _mirror_lived_answer=mirror,
+        _pool_provider=lambda: None,
     )
-    import scripts.curiosity_investigation as ci
-    orig = ci.read_lived_answers_for_run
-    ci.read_lived_answers_for_run = lambda reader, run_id: [answer]
-    try:
-        n = asyncio.run(CuriosityInvestigation._mirror_investigation_lived_answers(stub, RUN, "c"))
-    finally:
-        ci.read_lived_answers_for_run = orig
+    checked: list = []
+
+    async def store(pool, reader, *, run_id, question_id, written_at_ms):
+        checked.append((run_id, question_id, written_at_ms))
+
+    # The method's own globals: in the full suite another test re-imports the module, and a patch on
+    # `scripts.curiosity_investigation` would then land on a copy this method does not use.
+    method = CuriosityInvestigation._mirror_investigation_lived_answers
+    monkeypatch.setitem(method.__globals__, "read_lived_answers_for_run", lambda reader, run_id: [answer])
+    monkeypatch.setitem(method.__globals__, "store_answer_checks", store)
+    n = asyncio.run(method(stub, RUN, "c"))
     assert n == 0 and published == []
+    # A stop between the two writes can leave the answer's checks unstored; the redelivery stores them.
+    assert checked == [(RUN, "lived.a", 1)]

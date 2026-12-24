@@ -59,8 +59,16 @@ services:
       - NOTIFY_BASE_URL=${NOTIFY_BASE_URL:-http://${PROJECT}-notify:7140}
       - NOTIFY_API_TOKEN=${NOTIFY_API_TOKEN:-}
       - GPU_POOL_SHORT_SYSTEM_CAP_ARMED=${GPU_POOL_SHORT_SYSTEM_CAP_ARMED:-false}
+      - GPU_POOL_DEBUG_KEY_PATH=${GPU_POOL_DEBUG_KEY_PATH:-/run/secrets/gpu-debug/key}
+      - GPU_POOL_DEBUG_LANES=${GPU_POOL_DEBUG_LANES:-agent:14400,agent-deep:43200}
+      - GPU_POOL_DEBUG_IDLE_SEC=${GPU_POOL_DEBUG_IDLE_SEC:-1800}
       - GPU_POOL_CONFIG_PATH=/app/config/gpu_pool.yaml
       - GPU_POOL_PROFILES_PATH=/app/config/llm_profiles.yaml
+    volumes:
+      # The debug lanes' key: this container only, and never under the checkout, which Orion's turns can read. The directory,
+      # not the file, so a key made later counts without a new container. A missing directory must not stop the pool:
+      # docker makes an empty one, no lane opens, and init-key says how to fix its owner.
+      - ${GPU_POOL_DEBUG_KEY_HOST_DIR:-/home/athena/.orion/secrets/gpu-debug}:/run/secrets/gpu-debug:ro
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8127/health', timeout=3)\""]
       interval: 30s

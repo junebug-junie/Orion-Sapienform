@@ -59,7 +59,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta
-from typing import Any, Literal, Optional
+from typing import Any, Collection, Literal, Optional
 from uuid import uuid4
 
 from pydantic import (AwareDatetime, BaseModel, ConfigDict, Field, GetJsonSchemaHandler, SerializerFunctionWrapHandler,
@@ -92,6 +92,12 @@ CONCERN_OUTCOME_SETTLED_PREFIX = "settled:"
 CONCERN_OUTCOME_DROPPED_PREFIX = "dropped unresolved:"
 CONCERN_OUTCOME_DISPLACED_PREFIX = "displaced:"
 CONCERN_OUTCOME_FADED_PREFIX = "faded:"
+# A concern that left with no decision (orion/prime/decide.py). It is a fade with a reason of its own; ``{}`` is how long it was held.
+UNDECIDED_END = "with no decision"
+UNDECIDED_NOTE = CONCERN_OUTCOME_FADED_PREFIX + " held {} " + UNDECIDED_END
+# Orion did decide in that time, and what they chose was refused.
+COULD_NOT_END = "and what I chose for it was refused"
+COULD_NOT_NOTE = CONCERN_OUTCOME_FADED_PREFIX + " held {} " + COULD_NOT_END
 CONCERN_OUTCOME_PREFIXES: tuple[str, ...] = (
     CONCERN_OUTCOME_SETTLED_PREFIX,
     CONCERN_OUTCOME_DROPPED_PREFIX,
@@ -125,6 +131,9 @@ MAX_PENDING_CHANGES = 20
 MAX_RECENT_OUTCOMES = 10
 # How many closed concerns Prime's frame summarises as its track record ("last 20").
 MAX_CONCERN_RECORD = 20
+# How many closes the saved state keeps. The frame counts the last MAX_CONCERN_RECORD; the rest is there so that what ended today is not
+# opened again (``slots.known_ids``, orion/prime/project_concerns.py). At two hours a concern, 20 closes can be less than a day.
+CONCERN_RECORD_KEPT = 60
 # "Dropped within an hour" in the track record: the live problem (2026-10-30) was concerns replaced
 # each time attention moved, most of them inside an hour.
 QUICK_DROP = timedelta(hours=1)
@@ -594,10 +603,10 @@ def close_concern(state: PrimeStateV1, concern: PrimeConcernV1, *, end: ConcernE
 
 
 def trim_record(records: list[PrimeConcernRecordV1]) -> list[PrimeConcernRecordV1]:
-    """The newest MAX_UNPUBLISHED unpublished records (the outbox) and the newest MAX_CONCERN_RECORD
+    """The newest MAX_UNPUBLISHED unpublished records (the outbox) and the newest CONCERN_RECORD_KEPT
     published ones, in order. The outbox only outgrows its cap if the bus is down for hundreds of concern
     ends; an act whose close is dropped then is closed 0 by the ledger at its horizon (``expired``)."""
-    pub = [r for r in records if r.published][-MAX_CONCERN_RECORD:]
+    pub = [r for r in records if r.published][-CONCERN_RECORD_KEPT:]
     unpub = [r for r in records if not r.published][-MAX_UNPUBLISHED:]
     keep = {id(r) for r in (*pub, *unpub)}
     return [r for r in records if id(r) in keep]
@@ -609,18 +618,22 @@ def track_record(state: PrimeStateV1) -> str:
     if not recs:
         return "(no concern has ended yet)"
     n = {k: sum(1 for r in recs if r.end == k) for k in ("settled", "dropped", "faded", "lapsed", "displaced")}
+    undecided = sum(1 for r in recs if r.end == "faded" and r.note.endswith(UNDECIDED_END))
+    could_not = sum(1 for r in recs if r.end == "faded" and r.note.endswith(COULD_NOT_END))
     quick = sum(1 for r in recs if r.end == "dropped" and r.closed_at - r.opened_at <= QUICK_DROP)
     return (f"last {len(recs)} concerns: {n['settled']} settled (a question about it got a run that wrote "
             f"something), {n['dropped']} dropped ({quick} of them within an hour of opening), "
-            f"{n['faded']} faded (nothing renewed it for a day, or 3 days for a promise), {n['lapsed']} lapsed "
+            f"{n['faded'] - undecided - could_not} faded (nothing renewed it for a day, or 3 days for a promise), {n['lapsed']} lapsed "
             f"(held past the horizon with no "
             f"question about it settling)"
             + (f", {n['displaced']} displaced (a waiting concern or a new promise took its slot)"
-               if n["displaced"] else ""))
+               if n["displaced"] else "")
+            + (f", {undecided} left undecided (their time to decide ran out, and that is not a no)" if undecided else "")
+            + (f", {could_not} whose time ran out because what I chose for them was refused" if could_not else ""))
 
 
-def observe(state: PrimeStateV1, snap: PrimeSnapshotV1, now: datetime) -> PrimeStateV1:
-    """One tick: record what moved since the last one. Unknown reads change nothing."""
+def observe(state: PrimeStateV1, snap: PrimeSnapshotV1, now: datetime, *, keep: Collection[str] = ()) -> PrimeStateV1:
+    """One tick: record what moved since the last one. Unknown reads change nothing. ``keep``: held concerns that do not fade yet."""
     if state.last_thought_at is None and not state.pending_changes:
         state = note_change(state, "first wake: I have not thought yet", code="first_wake", ref=None, at=now)
 
@@ -632,7 +645,7 @@ def observe(state: PrimeStateV1, snap: PrimeSnapshotV1, now: datetime) -> PrimeS
     kept: list[PrimeConcernV1] = []
     for concern in state.concerns:
         ttl = concern_ttl(concern)
-        if now - concern.last_evidence_at > ttl:
+        if now - concern.last_evidence_at > ttl and concern.concern_id not in keep:
             words = _ttl_words(ttl)
             state = note_change(state, f"concern faded, nothing renewed it for {words}: {concern.text!r}",
                                 code="concern_faded", ref=f"prime_concern:{concern.concern_id}", at=now)

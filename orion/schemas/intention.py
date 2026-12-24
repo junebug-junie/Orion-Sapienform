@@ -29,6 +29,8 @@ from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_serializer
 
+from orion.schemas.prime_gate import PrimeGateAnswerV1, PrimeGateNoticeV1
+
 INTENTION_CARRY_WORKFLOW = "intention.carry"
 # The want family (config/physiology/families.yaml, tier 1) and act-ledger actor of the run's own act.
 INTENTION_FAMILY = "durable.intention"
@@ -142,6 +144,9 @@ class IntentionOrderV1(_Model):
     # Hub starts no run after this. Without it an order stuck in Hub could start one after Prime had closed the take-on and
     # read "no such run" as the end of it. Sent with every order: an older orion-hub answers 422, which Prime retries.
     start_by: Optional[AwareDatetime] = None
+    # What Juniper is told about this take-on (orion/schemas/prime_gate.py). An older orion-hub answers 422 to it, which Prime
+    # retries: deploy orion-hub first.
+    gate: Optional[PrimeGateNoticeV1] = None
 
 
 IntentionOrderStatus = Literal["submitted", "exists", "refused", "unavailable"]
@@ -161,6 +166,16 @@ class IntentionOrderResultV1(_Model):
     horizon_at: Optional[AwareDatetime] = None
     route: Optional[IntentionRoute] = None
     route_target: Optional[str] = Field(default=None, max_length=200)
+    # What the gate stored. Only on the answer to an order with ``gate``, and left off the wire otherwise, so a Prime from before
+    # the gate still reads the answer.
+    gate: Optional[PrimeGateAnswerV1] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_gate(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and data.get("gate") is None:
+            data.pop("gate", None)
+        return data
 
 
 class IntentionCarryBriefV1(_Model):

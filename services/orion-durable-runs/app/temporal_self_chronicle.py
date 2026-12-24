@@ -49,7 +49,8 @@ LATE_PROBE_SEC = 1800.0       # rows written up to 30 min after their window was
 # Kinds whose stored event may be revised in place when its source row changes (issue #4788): a re-read with a moved
 # available time is not folded again, but it still goes to the store, whose INSERT_EVENT_SQL revision branch decides
 # whether the words changed. Every other kind keeps the moved-row guard (dropped, counted in moved_total).
-REVISABLE_KINDS = frozenset({"embodied_action"})
+# choice_sitting (issue #5348): a pick stored after its sitting was, so the sitting is whole now.
+REVISABLE_KINDS = frozenset({"embodied_action", "choice_sitting"})
 LATE_PROBE_OVERRIDES = {
     # episode_memory needs none: it is read by its write time and folds when it lands (#3400).
     # A visual attempt reads `active` until it finishes; `abandoned` lands a median 5,398 s

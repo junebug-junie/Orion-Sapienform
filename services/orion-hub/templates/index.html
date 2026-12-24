@@ -518,6 +518,11 @@
             title="What Orion's explorers and sentinels found, and what Prime made of it"
             aria-haspopup="dialog"
           >Prime's findings <span id="primeAgendaPill" class="rounded-full bg-emerald-700 px-1.5 text-[10px] text-white" hidden></span></button>
+              <a
+            href="/prime/gate"
+            class="inline-flex items-center gap-1.5 rounded-lg border border-gray-600 bg-gray-700/80 px-2.5 py-1 text-[11px] font-semibold text-gray-200 hover:bg-gray-600"
+            title="What Prime started, waited for or was refused, and the emails about it"
+          >Orion's acts</a>
               <button
             type="button"
             id="restModeOpenBtn"
@@ -3533,19 +3538,36 @@
           <div id="biometricsHecateInduction" class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs"></div>
         </div>
         <div id="biometricsSubviewGpu" class="hidden flex-col gap-4">
-          <div class="flex items-center gap-2 text-xs">
+          <div class="flex flex-wrap items-center gap-2 text-xs">
             <span class="text-gray-400">Node:</span>
             <button type="button" data-biometrics-gpu-node="athena" class="px-2 py-1 rounded border border-indigo-500 bg-indigo-950/60 text-[11px] font-mono text-indigo-200">athena</button>
             <button type="button" data-biometrics-gpu-node="circe" class="px-2 py-1 rounded border border-gray-700 bg-gray-900 text-[11px] font-mono text-gray-400 hover:text-gray-200">circe</button>
+            <button type="button" data-biometrics-gpu-node="hecate" class="px-2 py-1 rounded border border-gray-700 bg-gray-900 text-[11px] font-mono text-gray-400 hover:text-gray-200">hecate</button>
+            <span class="text-gray-400 sm:ml-3">Charts show:</span>
+            <button type="button" data-biometrics-gpu-window="live" class="px-2 py-1 rounded border border-indigo-500 bg-indigo-950/60 text-[11px] font-mono text-indigo-200" title="About the last 50 minutes, one reading every 30 seconds">now</button>
+            <button type="button" data-biometrics-gpu-window="24h" class="px-2 py-1 rounded border border-gray-700 bg-gray-900 text-[11px] font-mono text-gray-400 hover:text-gray-200">24h</button>
+            <button type="button" data-biometrics-gpu-window="3d" class="px-2 py-1 rounded border border-gray-700 bg-gray-900 text-[11px] font-mono text-gray-400 hover:text-gray-200">3d</button>
+            <button type="button" data-biometrics-gpu-window="7d" class="px-2 py-1 rounded border border-gray-700 bg-gray-900 text-[11px] font-mono text-gray-400 hover:text-gray-200">7d</button>
           </div>
           <div class="flex flex-wrap items-center gap-3 text-[11px]">
-            <span class="inline-flex items-center gap-1 text-emerald-200 font-semibold">● good</span>
-            <span class="inline-flex items-center gap-1 text-amber-200 font-semibold">▲ warning</span>
-            <span class="inline-flex items-center gap-1 text-red-200 font-semibold">■ critical</span>
-            <span class="text-gray-400">util/mem thresholds</span>
+            <span class="text-gray-400">Colour on busy and memory:</span>
+            <span class="inline-flex items-center gap-1 text-emerald-200 font-semibold">● under half</span>
+            <span class="inline-flex items-center gap-1 text-amber-200 font-semibold">▲ half or more</span>
+            <span class="inline-flex items-center gap-1 text-red-200 font-semibold">■ three quarters or more</span>
           </div>
+          <details class="text-[11px] text-gray-400">
+            <summary class="cursor-pointer text-gray-300 hover:text-gray-100">What these numbers mean</summary>
+            <ul class="mt-2 max-w-3xl list-disc space-y-1 pl-4">
+              <li><span class="text-gray-200">Temperature</span>: how hot the chip is, in °C. It climbs when the card works and falls when it idles.</li>
+              <li><span class="text-gray-200">Busy</span>: the share of the time the card is computing. 0% is idle, 100% is flat out. Only the last 50 minutes are kept.</li>
+              <li><span class="text-gray-200">Memory</span>: how much of the card's own memory is in use. A loaded model sits there even while idle, so this stays high on a card that holds one.</li>
+              <li><span class="text-gray-200">Power</span>: the electricity the card draws right now, in watts, next to the most it is allowed to draw.</li>
+              <li><span class="text-gray-200">The badge</span> on each card names what Orion runs on it right now (chat, agent, ...). Grey means the GPU pool does not manage that card.</li>
+              <li>Move the pointer over a chart, or tap it, to read the exact value and time. On 24h, 3d and 7d each point is an average, and the readout adds the peak inside it.</li>
+            </ul>
+          </details>
           <div id="biometricsGpuStatus" class="text-[11px] text-gray-400 min-h-[1rem]">Open this subview to load GPU data.</div>
-          <div id="biometricsGpuGrid" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3"></div>
+          <div id="biometricsGpuGrid" class="grid grid-cols-1 xl:grid-cols-2 gap-4"></div>
         </div>
         <!-- Cabinet's subview panel IS #cabinet itself (no extra wrapper div) --
              cabinet-sensors.js's poll-guard (bindElements/startPolling) checks
@@ -5234,6 +5256,7 @@
   <script src="/static/js/office-env.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/cabinet-climate-overlay.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/energy-strip.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/metric-chart.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/biometrics-view.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/self_observability.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub_surface_tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

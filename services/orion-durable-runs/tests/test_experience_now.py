@@ -635,3 +635,29 @@ def test_an_organ_that_never_closes_sees_a_rolling_day_not_an_ever_growing_windo
     w.now += timedelta(days=60)  # closed once, then stopped closing for two months
     far = read()
     assert _span(far) == timedelta(days=main.NOW_MAX_LOOKBACK_DAYS)
+
+
+def test_choice_sittings_are_kept_from_prime_what_feeds_it_and_curiosity(routes, monkeypatch):
+    """Issue #5348: the attention test's Prime and the "Who am I now?" trial (issue #5679) must not see them yet."""
+    from datetime import datetime, timezone
+
+    import app.temporal_self_store as store_mod
+
+    main, client = routes
+    now = datetime.now(timezone.utc)
+    db = MemDB(World(now))
+    at = now - timedelta(minutes=10)
+    for eid in ("choice_sitting:reading:reading:s1", "reading_turn:r1"):
+        db.meta[eid] = {"event_id": eid, "source_kind": eid.split(":")[0], "occurred_at": at, "ingested_at": at, "label": eid,
+                        "verdict": None, "payload": "{}", "related_refs": ["world_pulse_read_seed:reading:s1"], "salience": None,
+                        "surprise_nats": None, "correlation_id": None, "subject_ref": None, "source_ref": eid.split(":", 1)[1]}
+    monkeypatch.setattr(store_mod, "ExperienceStore", lambda _pool: db)
+    since = (now - timedelta(hours=1)).isoformat()
+
+    def shown(organ):
+        body = client.get("/temporal-self/now", params={"organ": organ, "since": since}).json()
+        return {i["source_kind"] for i in body["items"]} & {"choice_sitting", "reading_turn"}
+
+    assert shown("field_goals") == {"choice_sitting", "reading_turn"}
+    for held in ("curiosity", "prime", "dream", "memory"):
+        assert shown(held) == {"reading_turn"}, held

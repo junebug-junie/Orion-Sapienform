@@ -16,10 +16,12 @@ import itertools
 import pytest
 
 from scripts.curiosity_investigation import (
+    PACING_ONLY_REASONS,
     CuriosityInvestigation,
     SchedulingGateInputs,
     scheduling_block_reason,
 )
+from scripts.curiosity_self_inquiry_request import CHAT_FORCE_REASONS
 from scripts.endogenous_outreach import OutreachGateInputs, outreach_block_reason
 
 AROUSAL = (None, "engaged", "idle", "strained", "unknown")
@@ -96,6 +98,19 @@ def test_curiosity_arousal_never_loosens_any_decision():
                     assert got == without, (base, extra)
                 else:
                     assert got is None or got in ADDED_BY_AROUSAL, (base, extra, got)
+
+
+def test_the_only_run_that_may_skip_an_arousal_hold_is_the_one_juniper_asks_for():
+    """The one exception to "arousal is never ignored" (Juniper, 2026-12-24): typing "reflect on yourself" is itself a
+    conversation, so that phrase skips `arousal_engaged`. It never skips strain, and Prime's own runs skip neither.
+    (The operator's run-now buttons skip every pacing hold; test_curiosity_carried_question.py pins them.)"""
+    assert CHAT_FORCE_REASONS & ADDED_BY_AROUSAL == {"arousal_engaged"}
+    assert not PACING_ONLY_REASONS & ADDED_BY_AROUSAL
+    base = dict(enabled=True, seconds_since_last=60.0, min_cooldown_sec=1800.0, done_today=7, daily_cap=7,
+                arousal_idle_only=True)
+    for level, hold in (("strained", "arousal_strained"), ("engaged", None), ("idle", None)):
+        got = scheduling_block_reason(SchedulingGateInputs(**base, arousal_level=level), ignore=CHAT_FORCE_REASONS)
+        assert got == hold, level
 
 
 def test_outreach_arousal_never_loosens_any_decision():

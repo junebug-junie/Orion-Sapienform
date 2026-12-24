@@ -22,6 +22,8 @@ scripts/.state/
 # ignoring -- happened for real (.claude/worktrees/feat+substrate-signal-
 # bridge-v1, cleaned up in the same commit that adds this line).
 .claude/worktrees/
+# One person's Claude Code settings. athena's own git config ignores it; Orion's containers do not have that config.
+.claude/settings.local.json
 
 # === Python ===
 __pycache__/

@@ -14,7 +14,8 @@
  * Same activate()/deactivate() + wireOnce() idempotency-guard + loaded.*
  * lazy-load lifecycle contract as reverie-tab.js and cabinet-sensors.js.
  * Backed by services/orion-hub/scripts/biometrics_preview_routes.py
- * (/api/biometrics/preview/{snapshot,history,induction,gpu}).
+ * (/api/biometrics/preview/{snapshot,history,induction,gpu,gpu_history}).
+ * The GPU subview's charts are drawn by metric-chart.js (window.OrionMetricChart).
  */
 (function () {
   "use strict";
@@ -43,9 +44,10 @@
   var cardView = "brain"; // "brain" | "biometrics"
   var modalOpen = false;
   var modalSubview = "athena"; // "athena" | "circe" | "hecate" | "gpu" | "cabinet"
-  var gpuNode = "athena"; // "athena" | "circe"
+  var gpuNode = "athena"; // "athena" | "circe" | "hecate"
+  var gpuWindow = "live"; // "live" (about the last 50 minutes) | "24h" | "3d" | "7d"
 
-  var loaded = { cardPreview: false, athena: false, circe: false, hecate: false, gpu: { athena: false, circe: false } };
+  var loaded = { cardPreview: false, athena: false, circe: false, hecate: false, gpu: { athena: false, circe: false, hecate: false } };
   var cardPollTimer = null;
   var gpuPollTimer = null;
 
@@ -807,48 +809,146 @@
     };
   }
 
-  function gpuCard(gpu) {
+  // metric-chart.js loads first (index.html); under node:test it is required directly.
+  var chartLib =
+    typeof window !== "undefined" && window.OrionMetricChart
+      ? window.OrionMetricChart
+      : typeof require === "function"
+        ? require("./metric-chart.js")
+        : null;
+
+  // The four readings charted for each card. key is the field on a live trend sample and
+  // the series name in /gpu_history. Busy % is not stored per card, so it has no history:
+  // it only exists in the live window.
+  var GPU_METRICS = [
+    { key: "temperature_c", label: "Temperature", unit: "°C", digits: 0, color: "#fb923c", minSpan: 10 },
+    { key: "utilization_gpu", label: "Busy", unit: "%", digits: 0, color: "#818cf8", fixed: [0, 100], liveOnly: true },
+    { key: "memory_used_mb", label: "Memory", unit: "GB", digits: 1, color: "#7dd3fc", scale: 1 / 1024, floor: 0, minSpan: 1 },
+    { key: "power_draw_watts", label: "Power", unit: "W", digits: 0, color: "#2dd4bf", floor: 0, minSpan: 20 },
+  ];
+  // A node keeps 120 raw samples (one per 30 s) and its API returns at most 100: ~50 minutes.
+  var GPU_LIVE_SAMPLES = 100;
+  var GPU_HISTORY_REFRESH_MS = 60000;
+  var GPU_HISTORY_TIMEOUT_MS = 20000;
+
+  // The four tiles at the top of a card: the reading now, and what it is in plain words.
+  // Pure, so it is unit-tested without a DOM. A missing reading is a dash, never a zero.
+  function gpuTileModel(gpu) {
+    var num = chartLib.toNumber;
+    var temp = num(gpu.temperature_c);
+    var util = num(gpu.utilization_gpu);
+    var used = num(gpu.memory_used_mb);
+    var total = num(gpu.memory_total_mb);
+    var watts = num(gpu.power_draw_watts);
+    var limit = num(gpu.power_limit_watts);
+    var memFraction = used !== null && total !== null && total > 0 ? used / total : null;
+    var gb = function (mb) {
+      return mb === null ? "—" : (mb / 1024).toFixed(1);
+    };
+    return [
+      { label: "temperature", value: temp === null ? "—" : temp.toFixed(0) + " °C", sub: "how hot the chip is" },
+      {
+        label: "busy",
+        value: util === null ? "—" : util.toFixed(0) + "%",
+        sub: "share of the time it is computing",
+        tone: toneForPressure(util === null ? null : util / 100),
+      },
+      {
+        label: "memory",
+        value: gb(used) + " / " + gb(total) + " GB",
+        sub: (memFraction === null ? "" : Math.round(memFraction * 100) + "% full · ") + "loaded models sit here",
+        tone: toneForPressure(memFraction),
+      },
+      {
+        label: "power",
+        value: watts === null ? "—" : watts.toFixed(0) + " W",
+        sub: limit === null ? "electricity it draws now" : "drawn now, of a " + limit.toFixed(0) + " W limit",
+      },
+    ];
+  }
+
+  // What one chart draws: the series and the options for OrionMetricChart.render. Pure.
+  // win "live" reads the card's own trend; a history window reads historyCard (one entry
+  // of /gpu_history's cards), whose points are bucket averages with a peak.
+  // historyFailed: the history read itself failed (as opposed to: it worked, and this card
+  // recorded nothing in the window).
+  function gpuChartModel(metric, gpu, historyCard, win, bucketSec, historyFailed) {
+    var options = {
+      label: metric.label,
+      unit: metric.unit,
+      digits: metric.digits,
+      color: metric.color,
+      fixed: metric.fixed,
+      floor: metric.floor,
+      minSpan: metric.minSpan,
+    };
+    var scale = metric.scale || 1;
+    if (metric.key === "memory_used_mb") {
+      var total = chartLib.toNumber(gpu.memory_total_mb);
+      if (total === null && historyCard) total = chartLib.toNumber(historyCard.memory_total_mb);
+      if (total !== null && total > 0) options.ceil = total * scale;
+    }
+    if (win === "live") {
+      return { series: chartLib.toSeries(gpu.trend || [], metric.key, { scale: scale }), options: options };
+    }
+    if (metric.liveOnly) {
+      options.emptyText = "only kept for the last 50 minutes: pick “now”";
+      return { series: [], options: options };
+    }
+    var points = historyCard && historyCard.series ? historyCard.series[metric.key] : null;
+    var stats = historyCard && historyCard.stats ? historyCard.stats[metric.key] : null;
+    if (stats) options.stats = { min: stats.min * scale, max: stats.max * scale };
+    // Points sit one bucket apart. Half a bucket as the expected spacing puts the break at
+    // 1.5 buckets (metric-chart.js breaks at 3x), so one empty bucket breaks the line.
+    if (bucketSec) options.gapMs = (bucketSec * 1000) / 2;
+    options.lastIsAverage = true;
+    if (historyFailed) options.emptyText = "history unavailable";
+    return { series: chartLib.toSeries(points || [], "v", { scale: scale, peakField: "max" }), options: options };
+  }
+
+  function gpuCard(gpu, historyCard, win, bucketSec, historyFailed) {
     var box = document.createElement("div");
-    box.className = "rounded-xl border border-gray-800 bg-gray-950/40 p-3 flex flex-col gap-2";
+    box.className = "rounded-xl border border-gray-800 bg-gray-950/40 p-4 flex flex-col gap-3";
 
     var head = document.createElement("div");
-    head.className = "flex items-center justify-between";
+    head.className = "flex items-center justify-between gap-2";
     var title = document.createElement("div");
     title.className = "text-sm font-semibold text-gray-100";
-    title.textContent = "#" + gpu.index + " " + (gpu.name || "?");
+    title.textContent = "#" + gpu.index + " " + String(gpu.name || (gpu.historyOnly ? "not answering now" : "?")).trim();
     var badge = laneBadge(gpu);
     var lane = document.createElement("span");
     lane.className = badge.className;
     lane.textContent = badge.text;
-    lane.title = "From the GPU pool's live state (roles on this card now)";
+    lane.title = "What Orion runs on this card right now, from the GPU pool's live state";
     head.appendChild(title);
-    head.appendChild(lane);
+    if (!gpu.historyOnly) head.appendChild(lane);
     box.appendChild(head);
 
-    var memFraction =
-      gpu.memory_used_mb !== null && gpu.memory_used_mb !== undefined &&
-      gpu.memory_total_mb !== null && gpu.memory_total_mb !== undefined && Number(gpu.memory_total_mb) > 0
-        ? Number(gpu.memory_used_mb) / Number(gpu.memory_total_mb)
-        : null;
-    var utilFraction =
-      gpu.utilization_gpu !== null && gpu.utilization_gpu !== undefined ? Number(gpu.utilization_gpu) / 100 : null;
+    if (!gpu.historyOnly) {
+      var grid = document.createElement("div");
+      grid.className = "grid grid-cols-2 lg:grid-cols-4 gap-2";
+      gpuTileModel(gpu).forEach(function (t) {
+        grid.appendChild(tile(t.label, t.value, t.sub, t.tone ? { tone: t.tone } : null));
+      });
+      box.appendChild(grid);
+    }
 
-    var grid = document.createElement("div");
-    grid.className = "grid grid-cols-3 gap-2";
-    grid.appendChild(tile("util", fmt(gpu.utilization_gpu, 0) + "%", null, { tone: toneForPressure(utilFraction) }));
-    grid.appendChild(
-      tile("mem", fmt(gpu.memory_used_mb, 0) + " / " + fmt(gpu.memory_total_mb, 0) + " MB", null, {
-        tone: toneForPressure(memFraction),
-      })
-    );
-    grid.appendChild(tile("power", fmt(gpu.power_draw_watts, 1) + " W"));
-    box.appendChild(grid);
+    var charts = document.createElement("div");
+    charts.className = "grid grid-cols-1 sm:grid-cols-2 gap-3";
+    GPU_METRICS.forEach(function (metric) {
+      var host = document.createElement("div");
+      host.className = "rounded-lg border border-gray-800 bg-gray-950/60 p-2.5";
+      var model = gpuChartModel(metric, gpu, historyCard, win, bucketSec, historyFailed);
+      model.options.key = [gpuNode, win, gpu.index, metric.key].join("|");
+      chartLib.render(host, model.series, model.options);
+      charts.appendChild(host);
+    });
+    box.appendChild(charts);
 
-    box.appendChild(sparkline(gpu.trend || []));
-
+    if (gpu.historyOnly) return box;
     var procHeader = document.createElement("div");
     procHeader.className = "text-[11px] uppercase tracking-wide text-gray-400 mt-1";
-    procHeader.textContent = "processes";
+    procHeader.textContent = "programs using this card";
     box.appendChild(procHeader);
     var procs = gpu.processes || [];
     if (!procs.length) {
@@ -867,37 +967,93 @@
     return box;
   }
 
+  // "node|window" -> { at, promise }. One read a minute per node and window: the history
+  // query walks up to a week of summary rows, and the tab polls every 10 s.
+  var gpuHistoryCache = {};
+  // What the grid currently shows. A poll that brings nothing new leaves the DOM alone. One that
+  // does (a node publishes about every 30 s) redraws it, and restoreReadout puts back the
+  // readout Juniper was looking at.
+  var gpuRenderKey = "";
+
+  function loadGpuHistory(node, win) {
+    var key = node + "|" + win;
+    var cached = gpuHistoryCache[key];
+    if (cached && Date.now() - cached.at < GPU_HISTORY_REFRESH_MS) return cached.promise;
+    var entry = { at: Date.now(), promise: null };
+    entry.promise = fetchJson("/api/biometrics/preview/gpu_history?node=" + node + "&window=" + win, GPU_HISTORY_TIMEOUT_MS)
+      .then(function (payload) {
+        // A failure is held for the minute too: retrying on every poll would lean on a database
+        // that is already slow.
+        return { payload: payload || { ok: false, cards: [] }, stamp: entry.at };
+      })
+      .catch(function () {
+        return { payload: { ok: false, cards: [], error: "history_unavailable" }, stamp: entry.at };
+      });
+    gpuHistoryCache[key] = entry;
+    return entry.promise;
+  }
+
+  // The cards to draw. Normally the node's live cards. When the node is not answering
+  // (powered down, or resting) a history window still shows what it recorded.
+  function gpuCardsToDraw(liveGpus, historyCards) {
+    if (liveGpus && liveGpus.length) return liveGpus;
+    return (historyCards || []).map(function (card) {
+      return { index: card.index, name: null, historyOnly: true, memory_total_mb: card.memory_total_mb };
+    });
+  }
+
+  // history: the /gpu_history answer, or null in the live window.
+  function gpuStatusText(node, win, payload, shown, history) {
+    var ahead = (history && history.clock_ahead_rows) || 0;
+    var clock = ahead ? " · " + ahead + " readings left out: this node's clock runs fast" : "";
+    if (payload.ok) return shown + " GPU(s) on " + node + " · updated " + new Date().toLocaleTimeString() + clock;
+    var why = payload.status === "RESTING" ? node + " is resting (powered down on purpose)" : node + " is not answering";
+    if (shown) return why + " · showing what it recorded over the last " + win + clock;
+    // No cards at all: say why, and never "nothing recorded" when the read itself failed.
+    if (history && !history.ok) return why + " · history unavailable";
+    if (clock) return why + clock;
+    return why + (win === "live" ? " · pick 24h, 3d or 7d to see what it recorded" : " · nothing recorded in the last " + win);
+  }
+
   async function loadGpu(node) {
     var status = el("biometricsGpuStatus");
     var grid = el("biometricsGpuGrid");
     if (!grid) return;
+    var win = gpuWindow;
     if (status && !grid.firstChild) status.textContent = "Loading…";
-    // limit=40 (endpoint max is 60): the default 5-sample buffer read made
-    // the "realtime trend" sparkline look almost flat/empty -- 40 samples at
-    // orion-biometrics' collection cadence gives a real trend to look at.
-    var payload = await fetchJson("/api/biometrics/preview/gpu?node=" + node + "&limit=40", GPU_POLL_MS).catch(function () {
+    var livePromise = fetchJson("/api/biometrics/preview/gpu?node=" + node + "&limit=" + GPU_LIVE_SAMPLES, GPU_POLL_MS).catch(function () {
       return { ok: false, gpus: [] };
     });
-    // The user switched node (or a newer poll owns the grid) while this was in flight --
-    // never draw one node's cards under the other node's active button.
-    if (node !== gpuNode) return;
-    var cards = document.createDocumentFragment();
-    (payload.gpus || []).forEach(function (gpu) {
-      cards.appendChild(gpuCard(gpu));
+    var historyPromise = win === "live" ? Promise.resolve(null) : loadGpuHistory(node, win);
+    var payload = await livePromise;
+    var history = await historyPromise;
+    // The user switched node or window (or a newer poll owns the grid) while this was in
+    // flight -- never draw one node's cards under the other node's active button.
+    if (node !== gpuNode || win !== gpuWindow) return;
+    var historyPayload = history ? history.payload : null;
+    var historyByIndex = {};
+    ((historyPayload && historyPayload.cards) || []).forEach(function (card) {
+      historyByIndex[String(card.index)] = card;
     });
-    replaceChildren(grid, cards);
-    if (status) {
-      status.textContent = payload.ok
-        ? (payload.gpus || []).length + " GPU(s) on " + node
-        : "GPU data unavailable for " + node;
+    var gpus = gpuCardsToDraw(payload.gpus, historyPayload && historyPayload.cards);
+    var historyFailed = !!historyPayload && !historyPayload.ok;
+    var renderKey = node + "|" + win + "|" + (history ? history.stamp : "") + "|" + historyFailed + "|" + JSON.stringify(gpus);
+    if (renderKey !== gpuRenderKey) {
+      var cards = document.createDocumentFragment();
+      gpus.forEach(function (gpu) {
+        cards.appendChild(gpuCard(gpu, historyByIndex[String(gpu.index)], win, historyPayload && historyPayload.bucket_sec, historyFailed));
+      });
+      replaceChildren(grid, cards);
+      chartLib.restoreReadout(grid);
+      gpuRenderKey = renderKey;
     }
+    if (status) status.textContent = gpuStatusText(node, win, payload, gpus.length, historyPayload);
     loaded.gpu[node] = true;
   }
 
-  function setGpuNode(node) {
-    gpuNode = node;
-    document.querySelectorAll("[data-biometrics-gpu-node]").forEach(function (btn) {
-      var active = btn.getAttribute("data-biometrics-gpu-node") === node;
+  function markActiveButtons(attribute, value) {
+    document.querySelectorAll("[" + attribute + "]").forEach(function (btn) {
+      var active = btn.getAttribute(attribute) === value;
       btn.classList.toggle("border-indigo-500", active);
       btn.classList.toggle("bg-indigo-950/60", active);
       btn.classList.toggle("text-indigo-200", active);
@@ -905,9 +1061,22 @@
       btn.classList.toggle("bg-gray-900", !active);
       btn.classList.toggle("text-gray-400", !active);
     });
+  }
+
+  function setGpuNode(node) {
+    gpuNode = node;
+    markActiveButtons("data-biometrics-gpu-node", node);
     var status = el("biometricsGpuStatus");
     if (status) status.textContent = "Loading " + node + "…";
     loadGpu(node);
+  }
+
+  function setGpuWindow(win) {
+    gpuWindow = win;
+    markActiveButtons("data-biometrics-gpu-window", win);
+    var status = el("biometricsGpuStatus");
+    if (status) status.textContent = "Loading…";
+    loadGpu(gpuNode);
   }
 
   // --- Modal subview switching --------------------------------------------
@@ -1036,6 +1205,11 @@
         setGpuNode(btn.getAttribute("data-biometrics-gpu-node"));
       });
     });
+    document.querySelectorAll("[data-biometrics-gpu-window]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        setGpuWindow(btn.getAttribute("data-biometrics-gpu-window"));
+      });
+    });
 
     // Coming back to a tab that has been hidden for a while, the on-screen
     // numbers are as stale as the hidden interval was long. Refresh whatever
@@ -1077,6 +1251,12 @@
     boardTempFor,
     loadCardPreview,
     laneBadge,
+    gpuTileModel,
+    gpuChartModel,
+    gpuCardsToDraw,
+    gpuStatusText,
+    loadGpuHistory,
+    GPU_METRICS,
     tirednessModel,
   };
 

@@ -1378,8 +1378,8 @@ once per tick; each loop decides what a level means for its own dial:
 
 Every arousal hold is checked last, so it only ever adds a hold after every other
 gate has passed. Daily caps, the curiosity hour window, quiet hours, recent-chat,
-turn-in-flight, urgent runs and Door-A never read it, and forced curiosity runs
-override it (`tests/test_regulation_must_not_readers.py` checks this per branch).
+turn-in-flight, urgent runs and Door-A never read it, and the operator's forced curiosity runs
+override it (the chat phrase only skips `arousal_engaged` on self-inquiry) (`tests/test_regulation_must_not_readers.py` checks this per branch).
 A state older than `ORION_REGULATION_READER_MAX_AGE_SEC` (360), a missing key,
 the producer's own `unknown`, or a Redis error changes nothing. Off switches:
 `HUB_CURIOSITY_AROUSAL_ENABLED`, `HUB_CURIOSITY_SELF_INQUIRY_AROUSAL_ENABLED`,
@@ -1481,6 +1481,27 @@ Equal values or `-1` disable the window, the same convention as
 A manual run (`POST /curiosity/api/run-now`) overrides the window along with
 the cooldown and the cap.
 
+**Which holds a run may skip.** `scheduling_block_reason(gate, ignore=...)` leaves the skipped holds out
+before the check and answers the first hold that is left.
+
+| Who asks | Skips | Still held by |
+|---|---|---|
+| The operator's run-now (`force=True`), every line | every pacing hold: cooldown, daily cap, window, rest drive, arousal | `enabled`, a turn already running, the health gates |
+| "Reflect on yourself" in chat (`CHAT_FORCE_REASONS`, self-inquiry) | cooldown, daily cap, `arousal_engaged` (typing it is a conversation; Juniper, 2026-12-24) | the above, plus window, rest drive, `arousal_strained` |
+| A question carried by its own run (`tick(carry=..., skip=...)`, investigate) | at most cooldown and daily cap; a wider set raises | the above, plus a resting model host, the queue backlog, the energy hold. Strain does not hold this line; its bid does |
+
+**A run that carries its question (2026-12-24).** `tick(carry=CarriedQuestion(...), skip=...)` starts
+one investigate run for one question and answers a `CarriedRunResult`: `started` with the run id, `unconfirmed` with
+the run id (handed over, no receipt), or `held` with the hold. The question's row in `curiosity_focus_request` is
+written as `taken` by that run, so a pending focus is not replaced, shown, taken, or offered to the planner. The run
+stamps the cooldown and the daily count. A hold writes nothing, so the caller can ask again. The same question asked
+again after a run has it is held as `question_already_asked`, with that run's id. After ten minutes, if
+orion-durable-runs never registered that run (`durable_admission_runs`), the kickoff was lost, so the question starts,
+and the lost run's daily slot is given back on the day it was counted. `claimed` is called with the run's id before the run leaves Hub.
+A run that never left Hub gives back its question, its daily slot, the cooldown and any offer it had claimed. If the question cannot be recorded
+(focus switched off, graph or table unreadable), the run is held as `question_not_recorded` and does not start.
+Prime's gate (`docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md`) is the first caller (`scripts/prime_gate_run_now.py`).
+
 Two limits, both deliberate:
 
 - **A disabled cap disables the pacing.** With `DAILY_CAP=-1` there is no
@@ -1564,6 +1585,15 @@ or 7 days after the grade. The first run that showed it is written on the bet's 
 `returned_at`, `returned_prior_ids`). Every miss gets one turn before any repeats; within that, the biggest surprise goes first. One still waiting after 7 days is counted as never shown. Every listed belief also shows how its bets went ("bets: 3 held, 1 missed"). Code:
 `orion/curiosity/returned_bets.py`, `select_priors`, `scripts/curiosity_finding_bets.py`. Log lines:
 `curiosity_lost_bets_returned`, `curiosity_belief_bets_unreadable`, `curiosity_lost_bets_mark_failed`.
+
+**Checks on a lived answer.** With a lived answer, a self-inquiry run may leave up to three checks: a claim, the query
+behind it, and what the number must be for the claim to stay true (`check1_claim`, `check1_query`, `check1_holds` on the
+`:LivedAnswer`). Hub stores them in `self_answer_check` once the answer is mirrored; a newer answer to the same question
+retires them. orion-prediction runs each one within about a minute and then once a day. The next time the question comes
+up, the prompt says which hold, which never did, which stopped, and which could not be read. No model judges them and
+nothing edits an answer. The voice and showing notes and "Who am I now?" take none. Code:
+`orion/curiosity/answer_check.py`, `scripts/curiosity_answer_checks.py`. Log lines: `curiosity_answer_checks`,
+`curiosity_answer_checks_unread`, `curiosity_answer_checks_failed`, `curiosity_answer_checks_unreadable`.
 
 **What Orion can reach inside the turn.** Real credentials against real stores,
 named in the prompt as possible and never as required:
@@ -3746,6 +3776,23 @@ from `OFFICE_ENV_NODE` (default `pan-1`); `OFFICE_ENV_STALE_AFTER_SEC` (default 
 while `#cabinet` is visible). Tests: `tests/test_office_env_routes.py`,
 `tests/test_office_env_panel.py`, `static/js/office-env.test.js` (`node --test`).
 
+**GPU cards** (Biometrics → *GPU*): one card per GPU on athena, circe or hecate. Each card shows
+the reading now (temperature in °C, busy %, memory in GB, power in W against the card's limit)
+with a line saying what it is, and a chart of each. The **now** window is the node's own raw
+buffer, about the last 50 minutes at one reading per 30 s (`GET /api/biometrics/preview/gpu?node=&limit=100`).
+**24h / 3d / 7d** read the per-card keys every node already writes into
+`orion_biometrics_summary.measurements` (`gpu{index}_temp_c`, `_watts`, `_mem_used_mb`,
+`_mem_total_mb`) through `GET /api/biometrics/preview/gpu_history?node=&window=`: at most 288
+points per series on a fixed time grid, each the average of its bucket plus the bucket's peak, and
+the raw low and high for the window. The number at a history chart's top right is the latest
+bucket's average ("latest avg"); the tiles hold the reading now. Busy % is not stored per card, so it has no history. A bucket with no reading
+has no point: the line breaks, it never drops to zero. A node that is not answering (powered
+down, say) still shows what it recorded in a history window. Moving the pointer over a chart, or
+tapping it, shows the exact value and time. Code: `scripts/biometrics_preview_routes.py`,
+`static/js/metric-chart.js` (the chart), `static/js/biometrics-view.js`. Tests:
+`tests/test_biometrics_preview_api.py`, `tests/test_biometrics_view_ui.py`,
+`static/js/metric-chart.test.js`, `static/js/biometrics-view.test.js`.
+
 The office strip also shows particulates (PM1 / PM2.5 / PM10, µg/m³, PMSA003I) and windowsill
 light (lux, TSL2591). Light reads "too bright to measure" when the sensor saturates in direct sun
 (`state.light_saturated`; lux is then absent, not 0). Deploy-order safety: these four readings and
@@ -4381,6 +4428,52 @@ order and emails the result. Hub's old letter timer is retired.
 - Checks: `tests/test_orion_day_order.py`, `tests/test_orion_day_mailer.py`,
   `tests/test_orion_day_what_i_read.py`; eval
   `python services/orion-hub/evals/run_orion_day_email_eval.py [--material m.json]`.
+
+### Prime's gate: one record and one email for each thing Orion starts (`scripts/prime_gate.py`, 2026-12-24)
+
+Design: `docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md`. The gate writes down what Prime decided and tells
+Juniper. It never decides whether an act may run, and an act never waits for its email. With `prime_gate_event` missing, the
+database away or orion-notify down, every take-on works as before.
+
+- **What is written.** One `prime_gate_event` row for each act: Orion's words, why, the thought, the run, and the state
+  (`starting`, `waiting`, `needs_juniper`, `refused`, `done`, `did_not_work`, `not_confirmed`, `lost`, `stopped`, `undecided`, `promise_left`). Take-ons arrive on the existing order
+  call (`IntentionOrderV1.gate`) and are recorded in `IntentionDesk.order` after the answer, for every kind of take-on. Everything
+  else Prime tells Hub comes to `POST /api/prime/gate`: a message with no take-on, a refused move, a start Orion put off, an end.
+- **What is emailed.** A start, a wait, a failure, a lost run, a need, and a message. A refused move and work that ends well are not
+  emailed. A chore's block is not either: its own desk sends that email when the reply is delivered, and the gate does it only when
+  no delivery came. The same need is emailed once in 24 h. A reply that was only `published` leaves the act open: it is `done` when
+  the chat row is there, and `not_confirmed` when that never happened by the deadline. An order answered too late writes no row.
+- **Needs Juniper.** A carry turn may end its reply with `NEEDS_JUNIPER: <what it needs>`. The email quotes it, and adds what the Docker
+  door refused in that turn.
+- **Never two emails.** One `prime_gate_email` row for each act and step, claimed and committed before the send. An email that may
+  have gone is `unknown` and is not sent again; `notify_requests` settles it when it can, and after an hour one later email says
+  that the earlier one was not confirmed. Only an email that surely did not go is tried again: after 1 minute, after 5, then every
+  30, for 24 h. A start or a wait that is still unsent when a later step is due is not sent (`already_told`): the later email carries
+  Orion's words. More than 20 emails in an hour go out as one, and that one goes before any newer email.
+- **Pages** (this host and the tailnet only): `/prime/gate` lists the acts and the emails that did not go, `/prime/gate/<id>` shows one.
+  Its button calls `POST /api/prime/gate/<id>/stop` (needs the `X-Requested-With: orion-hub` header and a JSON body), which cancels the
+  run in orion-durable-runs. Opening a page changes nothing. Links use `HUB_CHAT_ATTACHMENT_PUBLIC_BASE`; empty means no links.
+- **The shared history.** Each email that went writes one `endogenous_outreach_decisions` row, source `prime_gate`. That source is in
+  `CAP_EXEMPT_SOURCES`, so it uses up no chat message and starts no cooldown.
+- **A curiosity run now** (`scripts/prime_gate_run_now.py`, rules in `orion/prime/run_now.py`). Prime's `curiosity_focus` with `"now": true` is one
+  row of kind `curiosity_now`, answered at once; the run is started beside it through `CuriosityInvestigation.tick(carry=..., skip=...)`, which
+  skips the cooldown and the daily cap and nothing else. At most 2 start in one Denver day. Any other hold, or a third one, leaves the row at
+  `waiting` with the reason in plain words; the sweep asks again every 5 minutes, and after 48 hours it ends as `did_not_work`. A run with no
+  receipt stays at `starting`, counts, and is started again only when curiosity itself has freed the question. However many runs get lost, 48 hours
+  after the thought it ends as `lost`. After a lost run she gets a new "waiting" or "starting" email, on the same `prime_gate_email` row (its
+  `notification_ids` keep both; the first `sent_at` is replaced). The run's id is on the row before the run leaves Hub, so a run cancelled
+  elsewhere is found and not started again. A question that waits in the
+  slot is not touched. The stop button works on it. `GET /api/prime/gate/curiosity` says what would hold one now and what became of the
+  last ones. A good end sends nothing: a finished curiosity run is in the next daily letter anyway.
+- **Rolling Hub back** past `prime_gate_run_now.py`: the older sweep reads a finished curiosity run as "no reply" and emails that. End the open rows
+  first: `UPDATE prime_gate_event SET state = 'stopped', reason = 'Hub was rolled back', ended_at = now() WHERE kind = 'curiosity_now' AND ended_at IS NULL`.
+- **One read from the thought to what the run did:** `prime_gate_event e LEFT JOIN curiosity_focus_request f USING (focus_id)` gives the
+  thought (`e.thought_id`), the question (`f.question`), the run (`e.run_id`) and its end (`f.disposition`). Orion can read both tables.
+- **Settings:** `HUB_PRIME_GATE_ENABLED` (the record) and `HUB_PRIME_GATE_EMAIL_ENABLED` (the emails), both true.
+- **Deploy order:** `manual_migration_prime_gate_v1.sql` and `manual_migration_prime_gate_v2_run_now.sql` (the pull applies them), `scripts/sql/2026-12-11_create_role_orion_hub.sql` grants,
+  orion-hub, orion-durable-runs (the cap list), then orion-mind. `scripts/sql/2026-12-24_grant_orion_readonly_prime_gate.sql` adds the
+  view `prime_gate_daily` and lets Orion read all three.
+- **Checks:** `tests/test_prime_gate_pg.py` and `tests/test_prime_gate_run_now_pg.py` (need `ORION_TEST_PG_URI`), `tests/test_prime_gate_routes.py`, `orion/prime/tests/test_prime_gate.py`.
 
 ### Reading findings reach Juniper (`scripts/reading_finding_outreach.py`)
 
@@ -5281,7 +5374,7 @@ A board of open GitHub issues, the card above People Orion knows (`#choresCard`,
 
 - `GET /api/chores`: the 100 most recently updated open issues in `HUB_SESSION_ROUNDUP_GITHUB_REPO` (GitHub's issue API, same token as the pull-request reader; pull requests are left out), plus the two saved orders. The order Prime would see puts Orion's whole ranked list first, not interleaved with Juniper's. `prime_chose` is the issue taken today, or null. `taken_today` is true when that Denver day is today. `not_running` says Prime is offered one open issue a day, a yes gets up to two hours then a draft pull request, and a block sends one email. Card columns come from `orion:chores:board:progress`. A review card with a stored pull request is checked on this read. GitHub `merged_at` moves it to Done and writes one chore row, verdict `done`. A miss, or no answer within 2 seconds, leaves it In review and the next read asks again. A pull request URL in another repo stays In review and is not asked. A closed issue still appears in Done. Prime reads this route every 15 minutes while intention take-on is on (`PRIME_INTENTION_TAKE_ON_ENABLED`) and waits up to 8 seconds, which is the other time a merge is noticed. A submitted chore order writes Orion's Redis string to that one issue. The page still cannot. If GitHub stops answering after the first page, the issues already read stay up and `issues_error` says the list is only part of it. A saved issue number that is not in this window stays stored and is named in `outside_window`. It is not shown as a card. The open modal asks again once a minute. A closed modal does not. If take-on is off and the modal is closed, a merge stays unwritten until one of those reads happens. There is no chore period loop.
 - `PUT /api/chores/order` `{"actor": "juniper", "issue_numbers": [int, ...]}`: replaces Juniper's Redis string `orion:chores:board:juniper` and returns `{saved, juniper_order, orion_order}`. It does not read GitHub again. Any other actor is 422. Orion's list is the separate string `orion:chores:board:orion`, read when something else has written it, never written by this route. A down bus still returns the issues and refuses the save (503).
-- `GET /api/chores/letter/status` and `POST /api/chores/letter/lived` `{"verb": "offered"|"refused"|"never_ran", "day", "concern_id", "seated"}`: one fix from a written daily letter (`scripts/letter_chore_desk.py`). Prime calls both; there is no card. State is the Redis string `orion:chores:letter:progress`; each moment is a `temporal_self_event` row of kind `letter_chore`. The run is started through Cortex (`scripts/cortex_kickoff.py`). At delivery Hub reads the turn's own command receipts (`harness_turn_trace`): "nothing to fix" counts only when every part of the letter (`dig day-letter <date> <part>`) came back whole. A reason is checked for private names before it is stored. No email.
+- `GET /api/chores/letter/status` and `POST /api/chores/letter/lived` `{"verb": "offered"|"refused"|"never_ran", "day", "concern_id", "seated"}`: one fix from a written daily letter (`scripts/letter_chore_desk.py`). Prime calls both; there is no card. State is the Redis string `orion:chores:letter:progress`; each moment is a `temporal_self_event` row of kind `letter_chore`. The run is started through Cortex (`scripts/cortex_kickoff.py`). At delivery Hub reads the turn's own command receipts (`harness_turn_trace`): "nothing to fix" counts only when every part of the letter (`dig day-letter <date> <part>`) came back whole. A reason is checked for private names before it is stored. The desk sends no email; Prime's gate does, as for every take-on.
 - **The live check of a merged letter fix** (`scripts/letter_verify_desk.py`, rules in `orion/chores/letter_verify.py`) uses the same two routes. `status` also sees the merge on GitHub (2 s at most, verdict `done`) and answers `"verify"`: the reference of the one check to offer, or null. `lived` takes `verify_offered`, `verify_refused` and `verify_ended`, with that `"ref"` in place of `day`. How a check stands is worked out from its `letter_chore` rows; the Redis card holds only what no row says. The reply goes to Juniper's chat first, and the verdict is stored after that: `verified_fixed` needs a dig or a query this turn ran with output, or a stored id it looked up that is newer than the containers that run the fix, never the check's own record or a letter. Only the id form is dated: for a query or another dig Hub checks that it ran as named, reads a table and gave output, and nothing more. In no form does Hub check that the record shows what the fix changed. Every touched service must run a build from after the pull that brought the merge (a new container is enough for a mounted file or a compose change); otherwise the yes is stored as `not_deployed`. `still_broken` ends it and opens no second pull request. `not_deployed` is offered again after six hours, then waits until the touched services run new images (`git`, `rebuild_affected_services.py --plan` and `docker inspect`, in one background task). An unclear end that came only from how the reply or its evidence was written (`SLIPS`) is offered once more after six hours, and the order says what was wrong; every other unclear end is final. There are five tries at most. The order tells Orion to leave a `:Prior` about the bug alone, because Hub judges the evidence after the reply. After 14 days with no yes it ends as `unverified_expired`. A confirmed fix queues one Curiosity focus that says how the evidence was checked; while another focus holds the slot it is asked again for 48 hours, then dropped (`letter_verify_curiosity_untold`; a dropped one has no `curiosity_focus_request` row for `letter_verify:<pull request>`). A row that ends unclear or never ran stores `payload_json.cause` (`CAUSES` in `orion/chores/letter_chore.py`); a `not_deployed` row has one only when Hub decided it against a yes. When a check that was announced ends with no answer, or its 14 days end, one line in the same chat says so. Limits: Hub sees only this machine's containers, so a yes for a service that neither runs here nor is in this machine's rebuild plan ends as `verify_unclear`. A change only to shared files (`orion/`, `config/`) that the rebuild plan places in no service ends a yes as `verify_unclear` (cause `no_known_service`); a script or a migration counts as running once it is pulled. A pull request that changes only comments in some service lists it, but the deploy does not rebuild it, so that fix reads as not deployed until something else does. Logs: `letter_verify_merged`, `letter_verify_settled`, `letter_verify_rearmed`, `letter_verify_deploy_unread`, `letter_verify_expired`, `letter_verify_curiosity`, `letter_verify_curiosity_slot_taken`, `letter_verify_end_notice`, `letter_verify_end_untold`. Tests: `tests/test_letter_verify_desk.py`, and `tests/test_letter_verify_pg.py` through the real table (needs `ORION_TEST_PG_URI`).
 - `POST /api/chores/lived` `{"verb": "offered"|"refused", "issue": int, "day": "YYYY-MM-DD", "concern_id": str, "seated": bool}`: Prime calls it, the page does not. It writes the chore row. `concern_id` and `seated` are optional, come with an offer, and are kept in the row's payload. `seated` false means the chore was on Prime's waiting list. Unknown fields are refused (422), so Hub is deployed before an `orion-mind` that sends a new one.
 

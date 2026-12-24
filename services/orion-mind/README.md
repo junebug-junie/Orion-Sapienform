@@ -218,7 +218,12 @@ explorers and sentinels found, grouped into threads that Prime can answer. orion
   is left out and told: it takes every start outside it out of the draw until a widen, Prime is not shown the domain of a start, and in that
   replay 23 of the 37 answers that gave domains cut a start of their own thread. Narrowing by domain is the `steer` move's (and Juniper's
   `POST /agenda/{id}/answer` still takes it). A ref named in both lists is left out of both and told. The log line `prime_agenda_answered`
-  and the thought's note carry `directed=N`: the answers that named a ref, not the ones that copied the template's empty lists. Two
+  and the thought's note carry `directed=N`: the answers that named a ref, not the ones that copied the template's empty lists. And
+  the act's close note carries the direction ids after its 500 characters (` | directions: <id>, <id>`, whole ids only, a steer's too).
+  orion-explorer writes the same id on the look it opens (`asked_by = agenda_direction:<id>`), so the two can be paired from the act
+  ledger alone. `not_carried_out=N` counts answers that were lost; `left_out=N` counts fields that were trimmed from an answer that
+  stood, and the lost ones are listed first. In the frame, a look that an answer opened is marked "opened because an answer said to look
+  somewhere first" and is listed before other looks. Two
   larger moves: `commission_look` and `steer`, both verb `look` in the act ledger. No share of them is held back at random.
 - **`commission_look` runs through cortex** (`skills.exploration.commission_look.v1`). orion-mind waits up to 20 s for orion-cortex-exec, whose verb posts
   the look back to `POST /agenda/looks`. Only a look this process waits for is taken. No answer in time is not a yes and is not tried again.
@@ -421,6 +426,32 @@ the hand-back's one turn-concern slot 24 h after it opened, while it stays held 
 false = a keep renews, as before. No state migration: the field keeps its name and type. Replay (11-14..11-17 on
 the live state): `python orion/prime/evals/run_concern_evidence_clock_replay.py`. Spec:
 docs/superpowers/specs/2026-11-17-prime-concerns-decided-by-attention-design.md (patch 1).
+
+### What Prime holds is decided in about 2 hours (2026-12-24)
+
+`PRIME_CONCERN_DECIDE_ENABLED` (default true) and `PRIME_CONCERN_DECIDE_HOURS` (default 2). Rules: `orion/prime/decide.py`. Loop:
+`app/prime_decide_side.py`. Spec: docs/superpowers/specs/2026-12-24-prime-two-hour-rule-design.md.
+
+- A held concern has 2 hours from its slot, or from when something last happened about it. Orion takes it on (now, or later with a
+  `not_before`), asks curiosity about it, or lets it go with a why. There is no "keep holding".
+- The clock stands still while something taken on about it is open (also one that waits), while a question about it is open, while another
+  carry holds it back, and on the waiting list. The 24 h and 72 h lives stay as they were for those.
+- After 30 minutes a thought is told DECIDE IN THIS THOUGHT. After 60 minutes with no such thought, one wake for all that wait
+  (`concern_undecided`), outside the daily limit of 24. At 2 hours it leaves the list as undecided, only if a finished thought was told to
+  decide: never after an outage, a restart or presence OFF alone, however long. The act closes `faded: held 2 hours with no decision`, or
+  `... and what I chose for it was refused` when Orion did decide and could not have it (one more try in each clock).
+- Two answers in a row that can not be read: the decision wake rests 30 minutes.
+- One answer can carry any number of take-ons (`"take_on": [...]`), beside one other move.
+- A promise from a chat with Juniper that leaves the list unkept, by any road, is one email through Hub's gate (`what: promise_left`). It is
+  owed in Redis `orion:prime:decide` until Hub has stored it, and Hub finds a second one by its id. Kept means that its reply was stored or a
+  chat with her answered it. A curiosity run that looked into it is not that.
+- A start that can not read `orion:prime:decide` tries again each tick and does not write over it. One that can not be understood is kept
+  under `orion:prime:decide:unread`.
+- A project whose concern Orion let go of, or left undecided, does not open again the same UTC day. This part has no switch.
+- `GET /decisions`: for each day how the concerns left, the share taken on or asked about, and how long a decision took.
+
+Deploy orion-hub before orion-mind: an older Hub answers 422 to `promise_left`, and Prime sends it again until it is stored. Rollback: the flag to
+false. An older image does not read `orion:prime:decide` and leaves it alone.
 
 ### Prime's concern contest (2026-11-24, #3574 patch 2, #3656)
 
@@ -632,6 +663,24 @@ and its finalize reserve (`HUB_CURIOSITY_HELD_TURN_FINALIZE_RESERVE_SEC`, 330 s 
 1800 the first live carry (a "lazy browse" dig on the agent lane) was cut at 1,440 s of motor time; with its findings
 carried, attempt 2 needed 317 s more, ~1,757 s in all. A cut attempt is still retried on the durable run with what it
 found (`retry_cut_short`).
+
+**What Juniper is told** (`PRIME_GATE_ENABLED`, default true; `app/prime_gate_side.py`, rules in `orion/prime/gate.py`). Prime's answer may
+carry `to_juniper: {subject, text}` beside any move or with none. With a take-on the words travel on its order, so Hub emails them with
+the start; otherwise they go to Hub's gate alone (`POST /api/prime/gate`). Prime also tells the gate which moves were refused, which
+starts Orion put off, and which take-ons ended without their run ending. All of it is saved in Redis (`orion:prime:gate`) before it is
+sent, and sent again every minute until Hub has it. An answer that could not be read (a bad id) is not a refusal and is not recorded.
+The frame shows today's emails beside the chat messages that count on the cap. A second general take-on is taken on and waits for the
+first, where it was refused before. Deploy orion-hub first: an older Hub refuses every order that carries `gate`, so
+take-ons wait until it is upgraded. If only Hub has to be rolled back, set `PRIME_GATE_ENABLED=false` too. Logs:
+`prime_gate_unstored`, `prime_gate_dropped`, `prime_gate_words_mismatch`. Hub's half: `services/orion-hub/README.md`, "Prime's gate".
+
+**A curiosity run now** (`app/prime_run_now_side.py`, rules in `orion/prime/run_now.py`; the same switch). A `curiosity_focus` move with
+`"now": true` goes to Hub's gate and not to the waiting slot, so a question that waits there does not block it. CURIOSITY in the frame says
+how many are left today (not while a question of Prime's is open: the count would show which one was held back), what one would wait for,
+and why none can be asked for when that is so. An older Hub answers 404 and the move is
+not offered. A question held back as a control is not sent. An ask that waits keeps its question open; a question sent the normal way takes
+its place, after the slot was read as free and Hub has said that no run has started or is being started. One held back as a control leaves
+the waiting one where it is. Saved in `orion:prime:gate:run_now`. Logs: `prime_nomination_now`, `prime_run_now_unstored`.
 
 **One fix from a daily letter** (`PRIME_LETTER_CHORE_ENABLED`, default true; `orion/chores/letter_chore.py`). Every 15 min
 Prime asks Hub (`GET /api/chores/letter/status`) for the latest letter written for one of the last two Denver days, never

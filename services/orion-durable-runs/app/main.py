@@ -539,7 +539,8 @@ def _build_self_monitor() -> dict:
 
     async def collect(now):
         results = await self_monitor_store.read_sources(_checkpointer_cm, now, WINDOW_DAYS)
-        return build_state(results, now=now, window_days=WINDOW_DAYS)
+        # A thread: folding 30 days of rows held the main loop for up to 2 s (issue #5219).
+        return await asyncio.to_thread(build_state, results, now=now, window_days=WINDOW_DAYS)
 
     async def publish(state) -> None:
         if rpc_bus is None:
@@ -1261,9 +1262,14 @@ async def lifespan(app: FastAPI):
     else:
         logger.info("durable_runs disabled (DURABLE_RUNS_ENABLED=false)")
 
+    from app.loop_stall import LoopStallWatch
+
+    stall_watch = LoopStallWatch()
+    stall_task = asyncio.create_task(stall_watch.run_forever(), name="loop-stall-watch")
     try:
         yield
     finally:
+        stall_task.cancel()
         _stop.set()
         if _sweep_task is not None:
             _sweep_task.cancel()
@@ -2583,10 +2589,11 @@ async def body_map_preview(pr_number: int):
     """
     if pr_number < 1:
         raise HTTPException(400, "pr_number must be >= 1")
+    from app.body_map_pool import for_hub
     from app.pr_review_brief_preview import preview_pr, publish_atlas_env
 
     publish_atlas_env(_settings.falkordb_uri, _settings.falkordb_bus_graph)
-    result = await asyncio.to_thread(
+    result = await for_hub(
         preview_pr, pr_number, repo=_settings.field_note_github_repo, root=_settings.review_brief_now_root,
         enabled=_settings.review_brief_enabled)
     if result.get("error"):

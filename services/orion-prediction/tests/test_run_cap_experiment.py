@@ -165,6 +165,83 @@ def test_analyzing_before_the_ledger_settles_is_refused():
         fx.analyze_experiment(eid)
 
 
+def _slow_guard(runner, clock, seconds, when):
+    """The guard answers ``seconds`` of clock time after it was asked, for every ask while ``when()`` holds."""
+    async def to_thread(fn, *a):
+        if fn is runner._guard and when():
+            until = clock() + timedelta(seconds=seconds)
+            while (before := clock()) < until:
+                for _ in range(5):
+                    await asyncio.sleep(0)
+                if clock() == before:   # nothing ticks beside this guard: the run is waiting for it
+                    clock.t = until
+        return fn(*a)
+    runner._to_thread = to_thread
+
+
+def test_a_guard_slower_than_the_key_does_not_end_the_hold():
+    """Issue #5831: on 2026-12-23 a guard of up to 161 s let the 90 s key lapse, and the run was lost."""
+    runner, _, store, _, clock, design, held = _world()
+    _slow_guard(runner, clock, 161, lambda: runner.state is not None)
+    asyncio.run(_run(runner))
+    assert runner.status()["status"] == "completed" and len(store.effect_rows) == 1
+    for b in design["blocks"]:
+        seen = {active for t, active, _ in held if _ts(b["start"]) <= t < _ts(b["end"])}
+        assert seen == {b["arm"] == "off"}, (b["index"], b["arm"])
+    slowest = [json.loads(r["notes"])["guard_slowest_sec"] for r in store.ivs if r["arm"]]
+    assert len(slowest) == 8 and all(161 <= s <= 240 for s in slowest)   # judged at the next tick
+    # The stored result repeats them in block order: Orion may read that table, but not the block notes.
+    by_start = [json.loads(r["notes"])["guard_slowest_sec"] for r in sorted(store.ivs, key=lambda r: r["started_at"]) if r["arm"]]
+    assert store.effect_rows[0]["details"]["guard_slowest_sec"] == by_start
+
+
+@pytest.mark.parametrize("notes", [None, "", "started by hand", "[1]", "{}"])
+def test_a_block_logged_without_a_guard_timing_reads_as_none(notes):
+    from app.effects import _guard_slowest
+    assert _guard_slowest({"notes": notes}) is None
+
+
+def test_a_block_no_guard_answered_in_says_so():
+    runner, _, store, _, clock, design, _ = _world()
+    asked = []
+
+    async def to_thread(fn, *a):
+        if fn is runner._guard and runner.state is not None:
+            asked.append(clock())
+            if len(asked) == 1:                       # the first block's only guard outlasts that block
+                end = _ts(design["blocks"][0]["end"])
+                while clock() <= end:
+                    await asyncio.sleep(0)
+        return fn(*a)
+    runner._to_thread = to_thread
+    runner.guard_every = 3600.0
+    asyncio.run(_run(runner))
+    notes = [json.loads(r["notes"])["guard_slowest_sec"] for r in store.ivs if r["arm"]]
+    assert notes[0] is None and notes[1] > 0
+
+
+@pytest.mark.parametrize("arm", ["off", "on"])
+def test_a_guard_that_never_answers_ends_the_run_and_the_hold(arm):
+    runner, _, store, redis, clock, design, _ = _world()
+    _slow_guard(runner, clock, 10**6, lambda: runner.state is not None and runner.state.arm == arm)
+    eid = asyncio.run(_run(runner))["experiment"]["experiment_id"]
+    st = runner.status()
+    assert st["status"] == "aborted" and "gave no answer in 300 s" in st["abort_reason"]
+    first = next(b for b in design["blocks"] if b["arm"] == arm)
+    assert clock() <= _ts(first["start"]) + timedelta(seconds=300 + 60)
+    assert store.exps[eid]["status"] == "cancelled" and not {KEY, LOCK_KEY, ACTIVE_KEY} & set(redis.data)
+
+
+def test_heat_ends_the_run_while_a_slow_guard_is_still_running():
+    design = _world()[5]
+    off = _ts(next(b for b in design["blocks"] if b["arm"] == "off")["start"])
+    runner, _, _, redis, clock, *_ = _world(hot_at=off)   # its first hot reading lands inside the guard's 280 s
+    _slow_guard(runner, clock, 280, lambda: runner.state is not None and runner.state.arm == "off")
+    asyncio.run(_run(runner))
+    assert "hot line" in runner.status()["abort_reason"] and KEY not in redis.data
+    assert clock() < off + timedelta(seconds=280)
+
+
 def test_heat_during_an_off_block_clears_the_hold():
     design = _world()[5]
     off = next(b for b in design["blocks"] if b["arm"] == "off")

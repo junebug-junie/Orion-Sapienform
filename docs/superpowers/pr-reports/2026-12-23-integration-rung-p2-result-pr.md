@@ -51,6 +51,7 @@ The fixed sentence, chosen by code:
 - **A size below zero is normal with no link.** Across the weakest split, using the other side made the forecast slightly worse in total.
 - **P(real) 0.000 does not mean "surely unlinked".** A size below zero counts as zero. The real data and almost every shifted copy came out at zero, so the real data beat none of them.
 - **Every scored pass says the same,** at 1 hour and at 30 minutes. That includes pass 1, where nothing is taken out. Passes 1 and 2 are the same numbers, because there was no shared job to take out.
+- **Little of the window could be checked for outages:** 219 of 648 hours in full, 28 in part. "0 hours missing" means none were found.
 - **Not measured:** 3 hours, the pass for weekends and slow drift, and the version with outreach. Outreach failed its 1 hour controls, so the code refused that whole version, 30 minutes included.
 - **The window** was 2026-11-25 to 2026-12-22. The real score uses the first 21 days. The last 6 only feed the comparison.
 
@@ -90,7 +91,7 @@ None.
 ## Tests run
 
 ```text
-orion/substrate/tests/test_integration_rung.py: 85 passed
+orion/substrate/tests/test_integration_rung.py: 86 passed
 ```
 
 ## Evals run
@@ -121,6 +122,9 @@ An independent review and Orion's review found these. All are fixed:
 - (Orion) The new clause was not in the design's table of allowed sentences. It is now, with its date.
 - (Orion) Nothing had tested the conversation check. It has been run on simulated windows with no link now, and the numbers are above.
 - (Orion) Nothing beside the recorded result said what it leaves out. `docs/superpowers/evidence/2026-12-23-integration-rung/README.md` does now.
+- (Orion, round 2) The sentence said outreach was "printed beside it" when it was never run. It says "was not run" now, and a test covers it.
+- (Orion, round 2) The fast and the plain road were compared in a test at a small size only. The test now also covers the size of the real main score.
+- (Orion, round 2) The README beside the result now says which code made it, how much could be checked, and that no side check is a finding.
 - The faster code would have read another part's data for a shift out of range. No caller does that, and it is refused now. Three breaks in its cache were not caught by a test; a test covers them now.
 
 ## How many times the real run was started

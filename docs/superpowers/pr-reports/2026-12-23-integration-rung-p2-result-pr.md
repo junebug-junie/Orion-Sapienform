@@ -34,6 +34,7 @@ There is now a real answer, saved with its controls and its limits. The report a
 - `orion/substrate/integration_rung.py`: same numbers, about a fifth of the CPU
 - `scripts/integration_rung_replay.py`: 4 workers by default, was 16
 - `scripts/integration_rung_limits.py` and `docs/superpowers/evidence/2026-12-23-integration-rung-limits/results.json`: what the test cannot see, on simulated parts
+- `scripts/integration_rung_scorer_check.py` and `docs/superpowers/evidence/2026-12-23-integration-rung-scorer-check/results.json`: the faster scorer against the plain one, score by score, on simulated windows
 - `docs/superpowers/evidence/2026-12-23-integration-rung-controls/results.json` and the PR #5804 report: corrected
 
 ## Outcome moved
@@ -81,7 +82,7 @@ As in the summary, plus tests in `orion/substrate/tests/test_integration_rung.py
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: from now on the "none seen" sentence says that a link between only some parts would read the same. The recorded result keeps the sentence it was given. New scores also save the shifted copies' sizes before the cut at zero. `--workers` defaults to 4.
+- Behavior changed: from now on the "none seen" sentence says that a link between only some parts would read the same. A sentence that reports a link also says how many checks for a shared cause say nothing. The recorded result keeps the sentence it was given. New scores also save the shifted copies' sizes before the cut at zero. `--workers` defaults to 4.
 - Compatibility notes: none
 
 ## Env/config changes
@@ -97,8 +98,10 @@ orion/substrate/tests/test_integration_rung.py: 86 passed
 ## Evals run
 
 ```text
-old scorer against new, 1,104 simulated scores: 0 different verdicts, largest size difference 4.5e-13
-whole run, estimated from its parts: about 9 CPU-hours, was about 44
+plain scorer against fast, 960 simulated scores (236 of them links): 0 different verdicts, P(real) or weakest cuts
+  largest difference at any cut: 4.5e-13 in the windows, 5.9e-13 in their shifted copies; the code of this branch gives the same
+  CPU in that check: 307 s plain, 93 s fast (3.3 times less, with 200 shifted copies each)
+whole run, estimated from its parts, not measured: about 9 CPU-hours, was about 44
 limits, 100 simulated windows a case: all four linked 91% seen; two or three linked 0% to 10% seen
 all six control sets of the real run: identical to the control run made with the old scorer
 real window scored: True; runtime 6837.0 s with 4 workers
@@ -125,6 +128,9 @@ An independent review and Orion's review found these. All are fixed:
 - (Orion, round 2) The sentence said outreach was "printed beside it" when it was never run. It says "was not run" now, and a test covers it.
 - (Orion, round 2) The fast and the plain road were compared in a test at a small size only. The test now also covers the size of the real main score.
 - (Orion, round 2) The README beside the result now says which code made it, how much could be checked, and that no side check is a finding.
+- (Orion, round 3) The comparison of the fast and the plain scorer was only a claim in this report. It is a script and a result file now. The old claim said 1,104 scores: 144 of those were the same score counted twice, and only the size and the verdict were compared. The new check compares every cut of every shifted copy.
+- (Orion, round 3) The sentence said nothing about controls that prove nothing. When it reports a link, it gives their number now. "None seen" does not, because those controls only ask whether a link could be false.
+- (Review of round 3) "Could not be tested" was read as "did not run". The 20 controls ran. Their cause showed in under half of the simulated windows, so they prove nothing. The README beside the result says so now.
 - The faster code would have read another part's data for a shift out of range. No caller does that, and it is refused now. Three breaks in its cache were not caught by a test; a test covers them now.
 
 ## How many times the real run was started
@@ -158,6 +164,10 @@ No restart required.
 - Severity: medium
 - Concern: work on this server slows all of Orion's parts at once, and the test does not take slowness out. The real run was on 12-23, after its window ended, so it could not touch its own result. Test runs of 12-22 and 12-23 do fall in the first weekly window.
 - Mitigation: the weekly run starts after its window ends, uses 2 workers at the lowest priority for about an hour, and so touches about one hour in each later window. Not tested as a control.
+
+- Severity: low
+- Concern: four things belong to the weekly run in PR #5852 and are not changed here. Its sentence does not pass on the number of controls that say nothing, so a reported link would say "not known" (the row does list them). A run killed at its time limit stores no wall or CPU time. The 12 hour limit is a guess: no weekly run has been timed end to end. Every failure has the outcome `could_not_measure`, and only `why` tells them apart.
+- Mitigation: the first is one argument, to be added in PR #5852 once this is on main. The first live run gives the real time.
 
 - Severity: low
 - Concern: inside the checkable hours, an hour in which nothing at all was published counts as "cannot be checked", not as down. A service renamed out of the list of ten would mark hours as missing, and past 25% of the window the run stops.

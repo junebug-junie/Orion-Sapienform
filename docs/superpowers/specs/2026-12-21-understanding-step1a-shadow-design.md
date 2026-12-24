@@ -163,7 +163,7 @@ The pure rules and the benchmark differ from the text above in these ways. Where
 
 - `exploration_finding` is allowed but never readable for now. All 223 of its labels in 14 days were ids and joining words. So four kinds have content `none`: `dream_cycle`, `consolidation_window_close`, `visual_run` and `exploration_finding`.
 - The lost-label alert covers 21 kinds, not 19: `day_letter` and `exploration_finding` are added.
-- 16 kinds are excluded, not 15: `letter_chore` (PR #5802) was added after the design. New kinds start excluded, and it had no live row yet.
+- 17 kinds are excluded, not 15: `letter_chore` (PR #5802) and `integration_measure` (PR #5852, a number nothing may use) were added after the design. New kinds start excluded, and `letter_chore` had no live row yet.
 - `camera_switch` (PR #5856) is allowed since 2026-12-24, as World & perception. It started excluded, and was allowed once its first live row was read. So 36 kinds are allowed.
 - A chat turn whose message and reply hold no letter is unreadable.
 - An event with a hole in its words ("room presence None -> absent", 3 rows in 14 days) is unreadable. A label with words in it does not make up for a missing field.

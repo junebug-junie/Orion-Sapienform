@@ -53,6 +53,10 @@ class Settings(BaseSettings):
     # raises it: at 0 code always picks.
     pick_url: str = Field("http://orion-athena-durable-runs:8121", alias="EXPLORER_PICK_URL")
 
+    # The record of the investigations Prime asks for (issue #5159, step 7b; app/investigations.py). false: its routes answer 503 and nothing is
+    # stored. The run is in orion-durable-runs, behind its own switch.
+    investigations_enabled: bool = Field(False, alias="EXPLORER_INVESTIGATIONS_ENABLED")
+
     falkordb_uri: str = Field("redis://orion-athena-falkordb:6379", alias="EXPLORER_FALKORDB_URI")
     falkordb_graph: str = Field("orion_substrate", alias="EXPLORER_FALKORDB_GRAPH")
     # The read-only graph user (config/falkordb/orion_explorer.acl.md). Without it every graph read is unavailable.

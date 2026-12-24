@@ -28,10 +28,13 @@ from orion.rhythm.registry import load_clock_registry
 from orion.schemas.agenda import (EXPLORATION_FINDING_CHANNEL, EXPLORATION_FINDING_KIND, FINDINGS_PAGE_MAX, PRIME_AGENDA_CHANNEL,
                                   PRIME_AGENDA_KEY, AgendaFindingsPageV1, ExplorationFindingStoredV1)
 from orion.schemas.exploration import HIDDEN_WORK_FIELDS, ExplorationFindingV1, ExplorationPickAnswerV1, ExplorationPickRequestV1
+from orion.schemas.exploration_commission import (EvidencePageV1, FINDINGS_MAX, InvestigationEndV1, InvestigationOpenV1, InvestigationPageV1,
+                                                  InvestigationStepV1)
 from orion.schemas.presence import PRIME_PRESENCE_CHANNEL, PRIME_PRESENCE_KEY, parse_presence, presence_now
 
 from app.agenda_page import findings_page
 from app.coordinator import PICK_WALL_SEC, Coordinator
+from app.investigations import Investigations, NotThere, Refused
 from app.proposer import Proposer
 from app.readers import Readers
 from app.settings import Settings, get_settings
@@ -43,6 +46,7 @@ logging.basicConfig(level=getattr(logging, _settings.log_level.upper(), logging.
 logger = logging.getLogger("orion-explorer.main")
 
 coordinator: Optional[Coordinator] = None
+investigations: Optional[Investigations] = None
 
 
 class Presence:
@@ -123,7 +127,7 @@ def build(s: Settings, pool: Any, presence: Any, agenda: Any) -> Coordinator:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global coordinator
+    global coordinator, investigations
     s, stop = _settings, asyncio.Event()
     cfg = ChassisConfig(service_name=s.service_name, service_version=s.service_version, node_name=s.node_name, bus_url=s.orion_bus_url,
                         bus_enabled=s.orion_bus_enabled, heartbeat_interval_sec=s.heartbeat_interval_sec)
@@ -137,6 +141,7 @@ async def lifespan(_: FastAPI):
     async with pool.connection() as conn:
         require_role((await (await conn.execute("SELECT current_user AS u")).fetchone())["u"], ROLE)
     coordinator = build(s, pool, Presence(redis), Agenda(redis))
+    investigations = Investigations(Store(pool), coordinator.readers) if s.investigations_enabled else None
     if s.orion_bus_enabled:
         # It also sends this service's heartbeat. The message only says "look now": the stored value is read on every pass.
         async def told(_env: Any) -> None:
@@ -213,3 +218,47 @@ async def exploration_chain(chain_id: str) -> dict[str, Any]:
     chain, work, found = got
     return {"chain": chain.model_dump(mode="json"), "work": [public_work(w.model_dump(mode="json"), HIDDEN_WORK_FIELDS, hide=hide) for w in work],
             "findings": [f.model_dump(mode="json") for f in found], "fields_hidden": list(HIDDEN_WORK_FIELDS) if hide else []}
+
+
+# --- investigations Prime asked for (app/investigations.py). Only orion-durable-runs calls these ------------------------------------------
+
+
+async def _investigation(call: Any) -> Any:
+    """``call`` gets the object. 503: switched off or a read failed, so it may be asked again. 404 and 409 are final."""
+    if investigations is None:
+        raise HTTPException(503, "investigations are switched off (EXPLORER_INVESTIGATIONS_ENABLED)")
+    try:
+        return await call(investigations)
+    except NotThere as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except Refused as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("investigation_failed err=%s", f"{type(exc).__name__}: {str(exc)[:300]}")
+        raise HTTPException(503, f"it could not be read or stored: {type(exc).__name__}") from exc
+
+
+@app.get("/exploration/evidence", response_model=EvidencePageV1)
+async def exploration_evidence(finding_id: list[str] = Query(min_length=1, max_length=FINDINGS_MAX)) -> EvidencePageV1:
+    """What these findings say and rest on, in words. No record is opened by this."""
+    return await _investigation(lambda i: i.evidence(finding_id))
+
+
+@app.post("/exploration/investigations", response_model=InvestigationPageV1)
+async def investigation_open(ask: InvestigationOpenV1) -> InvestigationPageV1:
+    return await _investigation(lambda i: i.open(ask))
+
+
+@app.get("/exploration/investigations/{work_id}", response_model=InvestigationPageV1)
+async def investigation_page(work_id: str) -> InvestigationPageV1:
+    return await _investigation(lambda i: i.page(work_id))
+
+
+@app.post("/exploration/investigations/{work_id}/steps", response_model=InvestigationPageV1)
+async def investigation_step(work_id: str, step: InvestigationStepV1) -> InvestigationPageV1:
+    return await _investigation(lambda i: i.step(work_id, step))
+
+
+@app.post("/exploration/investigations/{work_id}/end", response_model=InvestigationPageV1)
+async def investigation_end(work_id: str, end: InvestigationEndV1) -> InvestigationPageV1:
+    return await _investigation(lambda i: i.end(work_id, end))

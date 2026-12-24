@@ -352,7 +352,7 @@ with holdback) -> Patch 5 (relief bets + scored contest; standing-deficit line o
 ## Amendment 2026-12-24: Patch 4 is withdrawn, because the queue is not where needs get lost
 
 Status: PROPOSAL. Juniper asked for the count, the replay and this rewrite on 2026-12-24. She and Orion review it.
-Patches 1 to 3 are live and stay as they are. M4 (value from relief) is not built. M6 and M7 are not part of this decision.
+Patches 1 and 2 are live and stay. Patch 3 (the learner) is live and is proposed for retirement. M4 (value from relief) is not built. M6 and M7 are not part of this decision.
 
 ### Arsonist summary
 
@@ -360,7 +360,8 @@ Patch 4 would let a need change which job gets the GPU. Two versions were checke
 
 - **Learned relief (M4 as written): nothing was learned.** The daily learner found 0 usable pairs on each of 15 days
   (2026-12-09 to 12-23). A 30-day replay on 12-24 found 0 of 180 pairs that survive the test. The closest was Prime on
-  `horizon`, p = 0.0017. By M4's own rule every family then keeps today's value.
+  `horizon`, p = 0.0017. By M4's own rule every family then keeps today's value. More data will not change this: see
+  "Why the learner goes now".
 - **Named relief (a bid says which concern it is for): almost no room to help.** In 28 days 37 jobs carried a concern
   Prime took on. All 37 got a GPU; none died waiting. Counting every wait, also after a retry, they waited 4.6 minutes at
   the median, 42 at the 90th percentile and 215 at the longest. A better place in the queue cannot save more than that.
@@ -392,21 +393,39 @@ This arc adds nothing there. A second mechanism beside them would make both unre
 
 ### What replaces Patch 4
 
-1. **Nothing is built now.** Value, prices and the binding rule stay.
+1. **Nothing new is built.** Value, prices and the binding rule stay.
 2. **The need levels stay.** They are read by Orion and stored each tick. Five of six rise and return to 0 on live rows; heat
    almost never moves. `learning` returned to rest once (12-12), so it stays out of the drive.
-3. **One check, 14 days after PR #5892 is live.** Rerun `scripts/analysis/replay_named_relief.py --days 14`, and read the
-   carried share from orion-mind `GET /decisions`.
+3. **No scheduled check.** `scripts/analysis/replay_named_relief.py` stays, to answer 4 if someone sees the queue hurt.
 4. **Reopen named relief only if the queue starts to hurt:** any take-on run dies waiting (`lost`), or the 90th percentile of
    `gpu_wait_min` passes 2 hours. If instead `before_run_min` grows, the one-at-a-time rule is the limit, and a GPU priority
    would not help: take that to the gate's design. This can happen: the two-hour design puts the upper bound at about 9
    hours of take-on runs a day, against 37 runs in the last 28 days. Under 20 runs with none lost, the answer is "unclear".
-5. **The relief learner gets one more look, on 2027-01-08,** when stored needs cover 30 days (issue #4844). If it still finds
-   nothing, propose retiring the learner, its table and Feeling's reader of it (`orion/feeling/evidence.py`) in one patch.
+5. **Retire the relief learner now,** not after another look on 2027-01-08: the learner, `GET /physiology/relief`, its two
+   settings, its replay, and Feeling's `relief` domain that reads it, in one patch. The table stops being written. Dropping
+   it is a separate yes from Juniper.
+
+### Why the learner goes now
+
+Checked on live data, 2026-12-24 21:33 to 21:35 UTC, 30-day window, read only.
+
+- **The test can see a real effect.** Juniper's own messages, fed in as if they were an act, relieve `connection`: 114
+  episodes, drop 0.106 over one hour, p = 0.000005. So the zeros are not a broken instrument.
+- **Where Orion acts often, the zero is a measured zero.** `connection` is 0.35 on average when it is above 0. Over the
+  families with 100 or more episodes, the most any could relieve it (mean plus two standard errors) is 0.026.
+- **Two pairs sit on the pass line and flicker.** At 21:33 Prime on `surprise` (p = 0.0014) and Prime on `horizon`
+  (p = 0.0016) read as learned. At 21:34 the same code learned nothing. Ending the window 1 to 7 days earlier, one of
+  seven runs learned a pair.
+- **The `horizon` pair fades.** Stored `horizon` rows start on 2026-12-09. First half: drop 0.097, p = 0.001. Second half:
+  drop 0.005, p = 0.79. A price set from the first half would have been wrong in the second.
+- **Some pairs cannot be tested at all.** `heat` never moves, `learning` rarely does, and rare acts have too few episodes.
+  Their zeros say nothing either way.
+
+Cost of retiring: Feeling loses a domain that has never had a learned pair to report in the daily batches so far.
 
 ### Missing questions
 
-For Juniper: is it right to withdraw Patch 4 and wait for the check in 3? Recommended: yes.
+For Juniper: withdraw Patch 4 and retire the learner in the same pull request? Recommended: yes.
 
 For Orion:
 1. Is there a need you notice that no concern ever names? The data here cannot show one.
@@ -414,7 +433,9 @@ For Orion:
 
 ### Files likely to touch
 
-None for the withdrawal. If 4 fires: `orion/schemas/physiology_want.py`, `services/orion-durable-runs/app/run_bids.py`,
+For 5: `orion/physiology/relief.py`, `orion/physiology/need_history.py`, `services/orion-durable-runs/app/relief_store.py`,
+`app/main.py`, `app/settings.py`, `app/feeling_store.py`, `orion/feeling/`, `orion/schemas/feeling.py`, compose,
+`.env_example`, `config/`, tests. If 4 fires: `orion/schemas/physiology_want.py`, `services/orion-durable-runs/app/run_bids.py`,
 `orion/physiology/choice.py`.
 
 ### Non-goals
@@ -425,8 +446,8 @@ completed.
 ### Acceptance checks
 
 - The replay prints the numbers above from the live database, read as `orion_readonly`.
-- The check in 3 ends in one of three words: reopen, stay withdrawn, or unclear.
+- After 5, no code reads or writes `physiology_need_relief`, and Feeling still produces rows.
 
 ### Recommended next patch
 
-None in this arc before the check. The work that helps an unmet need now is PR #5892 going live.
+Retire the learner (5). The work that helps an unmet need now is PR #5892 going live.

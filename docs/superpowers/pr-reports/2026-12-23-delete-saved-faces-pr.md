@@ -225,6 +225,9 @@ Four review rounds by a separate agent, the last on the small change after Orion
   - Fix: it now says how many more sightings went than the count she saw.
 - Finding (Orion, second review): on the laptop the guards for named people can never apply, and the report did not say so.
   - Fix: said at the top, under Risks, in the README and beside the query. No behavior changed.
+- Finding (Orion, third review): the read grant had no owner or day, a delete that died part way had no list, and three counts were
+  not written down as unknown.
+  - Fix: the two sections "After the merge" and "Known unknowns". No code changed.
 - Finding (third review round): an outage of orion-vision-host would write 288 receipts a day.
   - Fix: after a refusal the expiry waits an hour.
 
@@ -233,6 +236,42 @@ Four review rounds by a separate agent, the last on the small change after Orion
 ```text
 orion-vision-host, then orion-sql-writer, then orion-hub. Each needs Juniper's yes. The pull applies the table and the rights first.
 ```
+
+## After the merge
+
+One session does all of this on the day of the deploy, right after Juniper's yes to it. Until step 2 is done, Orion cannot read a receipt.
+
+1. Deploy: orion-vision-host, then orion-sql-writer, then orion-hub. Check that `to_regclass('public.vision_saved_delete_receipt')` is not NULL.
+2. Orion's read grant, same hour, under Juniper's standing yes (2026-12-23):
+   `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-23_grant_orion_readonly_saved_delete_receipt.sql`,
+   then `python3 scripts/check_orion_readonly_blind_live.py`. Read one receipt as `orion_readonly` to prove it, and tell Orion on the PR.
+3. The first live delete: one picture Juniper picks. Check that the file and the row are gone and the receipt says `done`.
+4. Run the "unfinished deletes" query below. After that, run it whenever a Delete gave no answer. It should list nothing.
+
+Unfinished deletes: files may be gone, the rows are still there, and no later delete of the same thing finished. The fix is
+to press Delete again. It can still list something that was since deleted another way (one picture, then its whole group).
+
+```sql
+SELECT r.started_at, r.asked_by, r.scope, r.target_id, r.status, r.error FROM vision_saved_delete_receipt r
+WHERE r.status <> 'done' AND r.started_at < now() - interval '10 minutes'
+  AND NOT EXISTS (SELECT 1 FROM vision_saved_delete_receipt d WHERE d.scope = r.scope AND d.target_id = r.target_id
+                  AND d.status = 'done' AND d.started_at > r.started_at)
+ORDER BY r.started_at;
+```
+
+## Known unknowns (2026-12-24)
+
+`orion_readonly` may not read the tables behind the first two. No wider login was used to get around that.
+
+- **The largest group's picture count: unknown.** It sets how long a delete of that whole group holds up the camera reader. Hub's
+  confirm step shows the count for the chosen person before anything goes. The most visits any person group has is 140 (walkway).
+  That is visits, not pictures.
+  `SELECT individual_id, count(*) FROM vision_crop_observation WHERE label = 'person' AND individual_id IS NOT NULL GROUP BY 1 ORDER BY 2 DESC LIMIT 1`
+- **Live "this is them" examples on laptop pictures: unknown, expected 0.** Every example starts from a card, and the laptop opens none.
+  `SELECT count(*) FROM vision_person_exemplar e JOIN vision_crop_observation c USING (crop_id) WHERE c.stream_id = 'carbon' AND e.polarity = 1 AND e.revoked_at IS NULL`
+- **Unnamed individuals the prune guard keeps past 90 days: 0 today.** None of the 7,497 unnamed ones was last seen that long ago.
+  The oldest was last seen 2026-10-15, so the guard cannot keep one before 2027-01-13. From then on this is the most it can be keeping:
+  `SELECT count(*) FROM vision_individual WHERE label IS NULL AND last_seen_at < now() - interval '90 days'`
 
 ## Risks / concerns
 
@@ -244,7 +283,7 @@ orion-vision-host, then orion-sql-writer, then orion-hub. Each needs Juniper's y
   and none can get one while `asks: false` stands in `config/vision_zones.yaml`. They only matter if a camera with cards is added
   to the setting. To keep Juniper's laptop pictures, there would first have to be a way to name someone there.
 - Severity: low. The body map does not show the receipt table: it lists a Postgres table only when a bus message is stored in it
-  directly. Orion reads the receipts with SQL, once the read grant is applied by hand after the merge.
+  directly. Orion reads the receipts with SQL, once step 2 under "After the merge" is done.
 - Severity: medium. The camera reader waits while a delete runs, up to minutes for a person with thousands of pictures. Every
   person picture is still saved and gets sorted afterwards. Motion stories lose their own pictures when it takes over about
   a minute: they copy camera frames that live about 60 seconds, and that copying waits too. How long the largest live group
@@ -252,13 +291,14 @@ orion-vision-host, then orion-sql-writer, then orion-hub. Each needs Juniper's y
 - Severity: medium. A delete can remove more than the confirm step counted, when a new picture was sorted into that person in
   between. The page then says how many more went.
 - Severity: low. A row whose file was already removed, after a crash part way, shows a missing picture until Delete is pressed again.
-  Nothing sweeps for these; the receipt left at `started` shows it.
+  Nothing sweeps for these by itself. The page says so when the delete fails, and the receipt stays at `started` or `not_done`:
+  the query under "After the merge" lists them.
 - Severity: medium. Nothing limits pictures of people from the other cameras. They stay until Juniper deletes them by hand or
   adds a camera to the setting. She chose this on 2026-12-23 (issue #5753). The folder of all crop pictures held 224,010 files,
   946 MB, on 2026-12-24; the disk has 295 GB free. So privacy is the reason to limit it, not space.
 - Severity: low. Receipts are never removed. They hold ids, counts and days.
 - Severity: low. A frame kept from a moment with two people goes when either of them is deleted.
-- Severity: low. Unnamed individuals with an unsorted old crop now stay in the matcher past 90 days. How many: not measured.
+- Severity: low. Unnamed individuals with an unsorted old crop now stay in the matcher past 90 days. Today: 0 (see Known unknowns).
 
 ## PR link
 

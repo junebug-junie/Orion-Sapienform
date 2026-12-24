@@ -605,6 +605,8 @@ while someone named was there, also stays. On the laptop camera nobody can be na
 own too. Each pass takes the 200 oldest due pictures, one pass every 5 minutes; when the camera reader holds the lock
 (`busy`) it tries again on the next pass, not an hour later. To see what went and when:
 `SELECT asked_by, target_id, first_day, last_day, crops, status, finished_at FROM vision_saved_delete_receipt ORDER BY started_at DESC`.
+A receipt older than 10 minutes that is not `done`, with no later `done` one for the same `scope` and `target_id`, is a delete
+that died part way: files may be gone, the rows are still there. Press Delete again; the expiry retries by itself.
 A camera not listed keeps its pictures: person learning trains on them
 (Juniper 2026-10-20). `VISION_CROP_RETENTION_KEEP_LABELS` still protects person crops from the 7-day prune; this
 is the one exception. Tests: `tests/test_vision_saved_delete_pg.py`.

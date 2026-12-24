@@ -97,7 +97,7 @@ def unlisted(want: list[str], have: set[str]) -> list[str]:
 
 
 # Columns the view must never show live (the blind-arm rule; see the grant file's header).
-NEVER = ("arm",)
+NEVER = ("arm", "frame_dispatch_count")  # the count is 0 on every held-back cooling act (issue #4039)
 
 
 def apply_grant_file() -> None:

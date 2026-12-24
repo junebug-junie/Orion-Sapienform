@@ -58,7 +58,10 @@ def test_the_town_hold_plan_and_the_nested_curiosity_arm_are_closed():
     """#4278, #4302."""
     assert "REVOKE ALL ON public.prediction_experiment FROM orion_readonly;" in BODY
     assert "orion_scope.strip_arm_keys(meta) AS meta" in _view("personality_evidence")
-    assert "orion_scope.strip_arm_keys(features_at_close) AS features_at_close" in _view("attention_loop_outcome")
+    loops = _view("attention_loop_outcome")
+    assert loops.count("orion_scope.strip_arm_keys(features_at_close)") == 2 and "END AS features_at_close" in loops
+    hidden = {n.split(".", 1)[1] for n in _gate().REGISTRY.hidden_names()["attention_loop_outcome"]}
+    assert set(re.search(r"ARRAY\[(.+?)\]", loops)[1].replace("'", "").split(", ")) == hidden - {"arm"}  # issue #4039
     assert "WHERE k !~ '^([A-Za-z0-9]+_)*arms?$'" in BODY  # the same name rule as the gate's KEY_RE
     mig = (ROOT / "services/orion-sql-db/manual_migration_prediction_v1.sql").read_text()
     grants = " ".join(_gate().granted_relations(mig))

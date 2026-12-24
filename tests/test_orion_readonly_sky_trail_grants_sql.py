@@ -60,11 +60,11 @@ def _migration_columns() -> set[str]:
     return cols - drops
 
 
-def test_view_lists_every_table_column_but_arm():
+def test_view_lists_every_table_column_but_the_two_that_tell_the_arm():
     """Drift gate: a migration that adds a column fails here until the view decides about it."""
     table = _migration_columns()
     assert len(table) >= 20, "parser found too few columns; the migration layout changed"
-    assert set(_view_columns()) == table - {"arm"}
+    assert set(_view_columns()) == table - {"arm", "frame_dispatch_count"}  # the count gives the arm away (issue #4039)
 
 
 def test_live_view_check_names_the_missing_column(capsys):
@@ -157,6 +157,14 @@ def test_deploy_step_never_applies_when_the_blind_arm_shows():
     mod = _check_module()
     live = _Live(set(_view_columns()) - {"surprise_kind"} | {"arm"})
     assert mod.deploy_step(live.read, live.apply, live.can).startswith("failed reason=view_shows_blind_column arm")
+    assert live.applied == 0
+
+
+def test_the_deploy_step_leaves_the_old_view_to_a_human():
+    """Issue #4039: until 2026-12-24_hide_cooling_arm_markers.sql is applied, the live view still shows the count."""
+    mod = _check_module()
+    live = _Live(set(_view_columns()) | {"frame_dispatch_count"})
+    assert mod.deploy_step(live.read, live.apply, live.can).startswith("failed reason=view_shows_blind_column frame_dispatch_count")
     assert live.applied == 0
 
 

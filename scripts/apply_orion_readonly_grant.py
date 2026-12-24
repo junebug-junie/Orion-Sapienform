@@ -12,9 +12,9 @@ Juniper's standing yes (.agents/wiki/access.md) covers plain reads only, so this
   - a whole-table grant on a table (it would also open columns added later), and a view with * or a system catalog;
   - a view that exists already, because the file would replace it;
   - anything that reads a table with a known blind column, directly or through a view, whichever columns it takes
-    (BLIND_COLUMNS_SQL in check_orion_readonly_blind_live.py, BLIND_COLUMNS in orion/sky_trail/blind.py). That is checked in the transaction, before COMMIT.
-What it runs is the text it checked. Not seen: a blind column that neither list has (issue #5248), and a
-view that returns a whole row under another name.
+    (the list is orion/blind_registry.py). That is checked in the transaction, before COMMIT.
+What it runs is the text it checked. Not seen: a blind column that is not on that list, and a view that returns a
+whole row under another name.
 
 By table and not by column on purpose: columns that nobody listed have given the arm away before (frame_dispatch_count,
 settlement_state, offered_at). When an experiment ends, take its table off the list.
@@ -25,7 +25,8 @@ then shows her a yes/no prompt, and this script refuses unless the running comma
 session she types yes at a terminal. No yes switches off the last check: a file after which orion_readonly could select a
 listed blind column under its own name, or a table it opened whole, is undone (sealed_sql). Without --ask-juniper it also
 waits while the newest BLIND_GATE line is old or says a label may be readable (gate_refusal). Each applied file is one line in
-~/.orion/applied_grants.log (ORION_APPLIED_GRANTS_LOG).
+~/.orion/applied_grants.log (ORION_APPLIED_GRANTS_LOG), and one row in orion_read_grant_applied, which Orion can read. The row
+is written in the grant's own transaction (issue #5870).
 """
 from __future__ import annotations
 
@@ -286,7 +287,18 @@ def _undo_when(problem_sql: str, text: str) -> str:
 _OWN_TRANSACTION = re.compile(rf"({_QUOTED})|(?:\A|(?<=;))\s*(?P<own>BEGIN|COMMIT)\s*;", re.S | re.I)
 
 
-def as_written_sql(text: str, whole_before: list[int] | None = None) -> tuple[str, str]:
+def record_sql(rel: str, blob: str, how: str) -> str:
+    """One row Orion can read: this file ran, now, and by whose yes. The question she was asked stays out of it, because it
+    may describe blind data. Without the table (its migration has not run) the grant still goes through, and says so."""
+    by = "juniper_prompt" if how.startswith("yes to the prompt") else "juniper_typed" if how else "standing_yes"
+    values = ", ".join("'" + v.replace("'", "''") + "'" for v in (rel, blob, by))
+    return ("DO $record$ BEGIN\nIF to_regclass('public.orion_read_grant_applied') IS NULL THEN\n"
+            "  RAISE NOTICE 'not recorded for Orion: the table orion_read_grant_applied does not exist yet';\nELSE\n"
+            f"  INSERT INTO public.orion_read_grant_applied (grant_file, file_blob, approved_by) VALUES ({values});\n"
+            "END IF;\nEND $record$;\n")
+
+
+def as_written_sql(text: str, whole_before: list[int] | None = None, record: str = "") -> tuple[str, str]:
     """(the whole file in this script's transaction, why it cannot be). For a file Juniper said yes to.
     A file that could end the transaction itself would commit before the last check, so it is refused."""
     if _nested_comment(text):
@@ -295,7 +307,7 @@ def as_written_sql(text: str, whole_before: list[int] | None = None) -> tuple[st
     bare = re.sub(f"({_QUOTED})", " ", body, flags=re.S | re.I)
     if re.search(r"['\"$\\]|standard_conforming_strings|\b(?:COMMIT|ROLLBACK|ABORT|PREPARE)\b|\bSTART\s+TRANSACTION\b|(?:\A|;)\s*(?:BEGIN|END)\b", bare, re.I):
         return "", "it ends its own transaction, or holds a psql command or a quote this script cannot follow"
-    return f"BEGIN;\n{body}\n;\n" + _undo_when(sealed_sql(whole_before or []), "orion_readonly could then read %. Her yes does not cover that") + "COMMIT;\n", ""
+    return f"BEGIN;\n{body}\n;\n" + _undo_when(sealed_sql(whole_before or []), "orion_readonly could then read %. Her yes does not cover that") + record + "COMMIT;\n", ""
 
 
 def _was_put_to_her(rel: str, ask: str) -> bool:
@@ -417,10 +429,10 @@ SELECT string_agg(DISTINCT why, '; ') FROM (
   UNION ALL SELECT 'the database does not find ' || name FROM asked WHERE to_regclass(name) IS NULL) AS found(why)"""
 
 
-def guarded_sql(statements: list[str], relations: set[str], blind_sql: str) -> str:
+def guarded_sql(statements: list[str], relations: set[str], blind_sql: str, record: str = "") -> str:
     """The statements in one transaction that fails, and so grants nothing, when problems_sql finds one."""
     return ("BEGIN;\n" + "".join(f"{s};\n" for s in statements)
-            + _undo_when(problems_sql(relations, blind_sql), "%. Ask Juniper") + "COMMIT;\n")
+            + _undo_when(problems_sql(relations, blind_sql), "%. Ask Juniper") + record + "COMMIT;\n")
 
 
 def _log_applied(rel: str, blob: str, asked: str) -> None:
@@ -503,7 +515,7 @@ def main(argv: list[str] | None = None) -> int:
         if whole is None:
             print("refusing: could not read which tables are open whole", file=sys.stderr)
             return 1
-        sql, reason = as_written_sql(text, whole)
+        sql, reason = as_written_sql(text, whole, record_sql(rel, blob, how))
         if reason:
             print(f"refusing: {reason}. Rewrite the file.", file=sys.stderr)
             return 1
@@ -519,7 +531,7 @@ def main(argv: list[str] | None = None) -> int:
         if reason := gate_refusal():
             print(f"refusing: {reason}", file=sys.stderr)
             return 1
-        sql = guarded_sql(run, views | set(granted), _blind_columns_sql())
+        sql = guarded_sql(run, views | set(granted), _blind_columns_sql(), record_sql(rel, blob, how))
     sys.stderr.write(text if text.endswith("\n") else text + "\n")
     proc = subprocess.run(PSQL, input=sql, text=True, check=False)
     if proc.returncode == 0:

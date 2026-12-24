@@ -3,8 +3,9 @@
 
 Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks, in order:
 
-1. Arm columns: no relation orion_readonly can SELECT shows a column that holds an arm (by name, plus the known
-   proxies: dream_day.material, substrate_world_action_episodes.settlement_state, prediction_experiment.design).
+1. Arm columns: no relation orion_readonly can SELECT shows a column that holds an arm or gives one away. The list is
+   orion/blind_registry.py (issue #5248). A column on a table that is open whole must also be in
+   config/orion_readonly_open_columns.txt, so a new one is looked at first (issue #5869).
 2. Arm keys in stored JSON (#4279): every json/jsonb column orion_readonly can read is swept for a key named
    `arm`, `arms` or `<anything>_arm(s)` at any depth (also inside JSON stored as a string), over the last day of
    rows plus a 2000-row sample of the whole table (--full: every row, no time limit). The one allowed arm is a
@@ -45,7 +46,7 @@ The line counts those columns as retried=<n>, including zero. --full does not re
 assessed=<n> is how many of those view trees parsed, including zero. It is not a failure.
 assessed=0 means the fold added nothing: no target-list rows, or every tree failed to parse,
 so the extra columns fall back to the paired path and the line still says ok.
---grants skips that sweep and prints only a relation the role can read that no grant file names.
+--grants skips that sweep and prints only a relation the role can read that no grant file on origin/main names.
 Neither line is a failure.
 An orion_scope view orion_readonly cannot select does not count as showing its columns, and it fails the gate.
 Four live views are pinned by shape, not only by presence: bus_fallback_log_meta, personality_choice,
@@ -700,6 +701,39 @@ def named_anywhere(root: Path = ROOT) -> set[str]:
     return {r for f in files for r in granted_relations(f.read_text(errors="ignore"))}
 
 
+GIT_TIMEOUT_S = 4   # each of two calls: with CENSUS_TIMEOUT_S, less than the session-start hook's own limit
+_GRANT_PATH = re.compile(r"scripts/sql/[^/]+\.sql|services/[^/]+/[^/]+\.sql")
+
+
+class MainUnread(RuntimeError):
+    """git could not read the grant files on origin/main. That is no answer, not a clean one."""
+
+
+def named_on_main(root: Path = ROOT) -> set[str]:
+    """named_anywhere() for the files on origin/main. The database is live, and a worktree is as old as its branch, so the
+    worktree's files called a grant unnamed that main had named (issue #5873). As fresh as the last fetch in any worktree."""
+    def git(*args: str, stdin: bytes = b"") -> bytes:
+        return subprocess.run(["git", "-C", str(root), *args], input=stdin, capture_output=True, check=True, timeout=GIT_TIMEOUT_S).stdout
+
+    try:
+        listing = git("ls-tree", "-r", "-z", "--full-tree", "refs/remotes/origin/main", "--", "scripts/sql", "services")
+        entries = [e.partition("\t") for e in listing.decode("utf-8", "replace").split("\0")]
+        blobs = [meta.split()[2] for meta, _, path in entries if _GRANT_PATH.fullmatch(path)]
+        data = git("cat-file", "--batch", stdin="\n".join(blobs).encode() + b"\n") if blobs else b""
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise MainUnread(_failure_text(exc)) from exc
+    if not blobs:
+        raise MainUnread("origin/main has no grant files")
+    named: set[str] = set()
+    at = 0
+    for _ in blobs:                             # "<id> blob <size>\n<text>\n", one after the other
+        head_end = data.index(b"\n", at)
+        size = int(data[at:head_end].split()[2])
+        named |= set(granted_relations(data[head_end + 1:head_end + 1 + size].decode("utf-8", "ignore")))
+        at = head_end + size + 2
+    return named
+
+
 def rule_for(full_name: str) -> tuple[str, str]:
     """(rule name, pattern) a column is swept with."""
     if full_name in TRANSCRIPT_COLUMNS:
@@ -1065,14 +1099,14 @@ def _failure_text(exc: BaseException) -> str:
 
 
 def unnamed_grant_texts(read: Callable[[str], list[str]] | None = None, named: set[str] | None = None) -> list[str]:
-    """Relations the role can read that no grant file names. No content sweep.
+    """Relations the role can read that no grant file on origin/main names. No content sweep.
 
     The live read gives up at CENSUS_TIMEOUT_S. A caller that passes read keeps its own.
     """
     if read is None:
         read = lambda query: _psql(query, timeout=CENSUS_TIMEOUT_S)
     readable = set(read(READABLE_SQL))
-    named = named_anywhere() if named is None else named
+    named = named_on_main() if named is None else named
     return [f"orion_readonly can read {r}, but no grant file names it"
             for r in sorted(readable - named - PUBLIC_BY_EXTENSION)]
 
@@ -1087,6 +1121,9 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
             gaps = unnamed_grant_texts(read, named)
         except (subprocess.SubprocessError, OSError) as exc:
             print(f"failed reason=db_unreadable {_failure_text(exc)}")
+            return 2
+        except MainUnread as exc:
+            print(f"failed reason=main_unreadable {exc}")
             return 2
         if not gaps:
             print("ok grants")

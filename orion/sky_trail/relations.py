@@ -61,6 +61,8 @@ def scoped_views_in_sql(sql_dir: Path) -> set[str]:
     for path in sorted(sql_dir.glob("*.sql")):
         body = "\n".join(line for line in path.read_text(encoding="utf-8").splitlines()
                          if not line.lstrip().startswith("--"))
-        made |= set(_VIEW_RE.findall(body))
-        made -= set(_DROP_RE.findall(body))
+        # In file order: a file may drop a view to make it again without a column.
+        for _, name, stays in sorted([(m.start(), m[1], True) for m in _VIEW_RE.finditer(body)]
+                                     + [(m.start(), m[1], False) for m in _DROP_RE.finditer(body)]):
+            (made.add if stays else made.discard)(name)
     return made

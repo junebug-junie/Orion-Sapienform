@@ -35,10 +35,10 @@
 --   The other 12 tables: no arm column, no "arm" key -> plain GRANT.
 -- The vision tables are in that list: this is Juniper's answer to #3390 for the ones the sky names.
 --
--- WHAT THIS DOES NOT COVER. A column can still give the arm away by proxy (#4039 found one in substrate_action_outcomes).
--- attention_loop_outcome: only treated cooling acts produce a loop outcome, so the 8 rows tell Orion an act ran (the
--- same nominal mask as #4039). orion_scope.strip_arm_keys() drops arm-shaped keys at any depth, but only in the two
--- jsonb views; an arm in a text column, or under a key with another name, is not stripped.
+-- WHAT THIS DOES NOT COVER. Only treated cooling acts leave a loop outcome, and only those rows had five extra keys in
+-- features_at_close. The view drops the keys too (issue #4039). The rows themselves still tell Orion that an act ran.
+-- orion_scope.strip_arm_keys() drops arm-shaped keys at any depth, but only in the two jsonb views; an arm in a text
+-- column, or under a key with another name, is not stripped. orion/blind_registry.py is the list of what is blind.
 --
 -- Not a migration: GRANT / REVOKE / CREATE VIEW are not on the post-pull auto-apply allowlist. Idempotent; safe to re-run.
 --
@@ -96,7 +96,10 @@ SELECT evidence_id, lane, source_ref, occurred_at, excerpt, disposition_id, simi
 FROM public.personality_evidence;
 
 CREATE OR REPLACE VIEW orion_scope.attention_loop_outcome AS
-SELECT outcome_id, loop_id, theme_key, verdict, actor, note, salience_at_close, weights_version, orion_scope.strip_arm_keys(features_at_close) AS features_at_close, created_at, enqueued_at
+SELECT outcome_id, loop_id, theme_key, verdict, actor, note, salience_at_close, weights_version,
+       CASE WHEN jsonb_typeof(features_at_close) = 'object'
+            THEN orion_scope.strip_arm_keys(features_at_close) - ARRAY['episode_id', 'next_tick_salience', 'observed_delta', 'overlap', 'terminal']
+            ELSE orion_scope.strip_arm_keys(features_at_close) END AS features_at_close, created_at, enqueued_at
 FROM public.attention_loop_outcome;
 
 CREATE OR REPLACE VIEW orion_scope.dream_day AS

@@ -1,0 +1,141 @@
+## Why this exists
+
+Prime told its explorers where to look next, and nothing happened. On 2026-12-24 at 08:45Z, in the first agenda thought after PR #5853 went live, Prime kept a thread and named one project step as the thing to look at first. Prime's note said `directed=1`. The explorer opened no look, and logged nothing about why. The cause: the explorer only acted on a preferred thing that is one of its own starting points, and a project step is not one. The same would happen for a chat turn.
+
+## The broader arc
+
+Stage D of Orion's persistent presence and mesh cognition epic (issue #5159): what the explorers find reaches Prime, Prime answers, and the next look changes because of that answer. The design is `docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md`, sections 7 to 9.
+
+## What came before
+
+- PR #5316 built Stage D: the agenda, the thread answers with their directions, and explorers that obey a stored direction. This closes a gap in the obeying part.
+- PR #5853 put the two direction fields into Prime's reply shape, so Prime started to give directions. Its first live one is the case this fixes.
+- Orion's third review round on PR #5853 came after the merge and named three things that were not fixed there: a direction whose preferred thing is not a start opens no look and logs nothing, the note counts a trimmed field as a failed answer, and there is no number for what the directions did. This is those three.
+
+## Related tickets
+
+- Stage D is done when one live chain shows a finding, Prime's answer to it, and a next look that behaves differently because of the answer; this makes the last step happen for a thing that is not a start, and does not close the ticket: issue #5158.
+- The parent epic for Prime's presence and its explorers: issue #5159.
+
+## What this changes
+
+- When an answer names a thing that no look can start from, the explorer now opens one look from the thread's own starting point, and that look goes to the named thing first. The look carries the answer's id (`asked_by = agenda_direction:<id>`), as a look from a preferred start already does.
+- When an answer names such a thing and it is not opened, the explorer says why: one log line when the reason changes (`direction_no_look`), and a count by reason in `/health`.
+- Orion can read what their directions did. `GET /exploration/now` counts every look a direction opened, how each ended, and the findings of their chains. In Prime's frame, such a look is marked "opened because an answer said to look somewhere first" and listed before other looks.
+- The note of a thought no longer calls a trimmed field a failed answer. `not_carried_out=N` counts answers that were lost. `left_out=N` counts fields that were trimmed while the answer stood.
+- The act's close note carries the direction ids (` | directions: <id>`), so a direction and the look it opened can be paired from the act ledger after the container log is gone.
+
+## What this does not do
+
+- It is not verified on the running system. It runs in tests on a real Postgres, and two read-only checks on live data are below.
+- It does not change the rule that a look Prime's direction opened adds no support to the thread. That decision waits on Juniper on issue #5158.
+- It does not report a preferred starting point that stays busy. That one is taken when it is free, as before.
+- It does not retry. An answer gets one look for its named thing. If that look fails or ends without reaching the thing, health says so and no second look is made.
+- It does not make Prime send a look or steer one (`commission_look`, `steer`): 0 of 153 in the replay, unchanged.
+
+## Summary
+
+- `services/orion-explorer/app/coordinator.py`: `_from_the_threads_start`, called by `_preferred` when no preferred start is free. `_look_ended` reads the answer's look once when it has ended. `direction_held` feeds `health()["agenda"]["directions_no_look"]`.
+- `services/orion-explorer/app/store.py`: `direction_looks()` for `/exploration/now`.
+- `orion/prime/answers.py`: `LeftOut`, a class of problem line for a trimmed field, with the thread it belongs to.
+- `services/orion-mind/app/prime_agenda.py`: the split count, lost lines first, `direction_note`, a steer's id.
+- `services/orion-mind/app/prime_loop.py`: the close note gains the `directions:` part after its 500 characters; `note_cap` grows by 123.
+- `services/orion-mind/app/process_reads.py`, `orion/prime/processes.py`: `by_direction` on a look row, and the mark in the frame.
+
+## Outcome moved
+
+Live before this change (2026-12-24, read-only):
+
+```
+08:45:04Z prime_agenda_answered thought=49c145aef48a46b2 done={'keep': 1} directed=1 prefer=['project_step:step_35adbb113a76fbc9'] avoid=[] problems=[]
+select count(*) from exploration_work where asked_by like 'agenda_direction:%'   -> 0
+```
+
+The same direction (`eceee8286f3348d7`, still on the agenda at 10:15Z) run through the new rule inside the explorer container, with the explorer's real starts, writing nothing:
+
+```
+thread_start organ:project_step        domain organ      would_look_at_first project_step:step_35adbb113a76fbc9  stop None
+thread_start project:proj_cd9565849021 domain intention  would_look_at_first project_step:step_35adbb113a76fbc9  stop None
+```
+
+No look has opened that step since the answer (the last one that did ended 08:44Z, before it). So after the deploy the expected live result is one row in `exploration_work` with `asked_by = agenda_direction:eceee8286f3348d7`, if the direction is still held (it is kept 72 h, until 2026-12-27 08:45Z).
+
+## Current architecture
+
+Prime's answer to a thread is stored on the agenda as a direction with `applies_to` (the thread's starts, chains and requests) and `prefer_refs`. The explorer reads the agenda. Before this change a preferred ref took effect in two ways: `_preferred` opened a look from it if it was a free start, and inside any look on the thread `next_tied` took it before other options. A preferred ref that is not a start had only the second way, which needs some other look on the thread to happen and leaves no mark.
+
+## Architecture touched
+
+`one_pass` order is unchanged: `_preferred` still runs after looks Prime asked for and before due looks. Inside it, the new path runs only when no preferred start is free. No bus channel, no schema, no table, no env key.
+
+## Files changed
+
+- `services/orion-explorer/app/coordinator.py`, `store.py`, `README.md`, `tests/test_obeys.py`
+- `orion/prime/answers.py`, `processes.py`, `tests/test_prime_processes.py`
+- `services/orion-mind/app/prime_agenda.py`, `prime_loop.py`, `process_reads.py`, `README.md`, `tests/test_prime_agenda_loop.py`, `tests/test_prime_loop.py`
+
+## Schema / bus / API changes
+
+- `GET /health` on orion-explorer: `agenda.directions_no_look`, a count by reason. Reasons: `not_openable`, `no_thread_start`, `thread_start_not_free`, `ruled_out`, `look_refused`, `look_failed`, `look_ended_without_it`.
+- `GET /exploration/now`: `direction_looks` = `{looks, by_state, findings}`, over all time.
+- Prime's act close note: a part ` | directions: <id>, <id>` after the first 500 characters, before `shown_episodes:`. Nothing in the repo reads the note by position (searched).
+- The thought's note: `left_out=N` is new; `not_carried_out=N` no longer counts trimmed fields.
+- No table or column changes. No bus channel changes.
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```
+services/orion-explorer/tests (Postgres 16, throwaway)      139 passed
+orion/prime/tests + orion/exploration/tests                 1093 passed, 1 skipped
+services/orion-mind/tests                                   762 passed
+services/orion-durable-runs/tests                           1758 passed, 365 skipped, 1 deselected
+```
+
+The one deselected durable-runs test (`test_the_real_command_starts_and_a_database_that_is_away_is_a_failure_not_a_row`) starts a child process that needs the repo on `PYTHONPATH`. It passes with `PYTHONPATH` set, and it fails the same way on the main checkout when run the way I first ran it. It is not touched by this change.
+
+New tests: a thing that is no start is looked at from the thread's start, once, also after a restart; the look waits for a busy thread start and says so; a look that never got to the thing says so and is not made again; a thread start that can not be read gives `look_failed`; an answer that names a start and a thing gets a look for each; an older answer's thing opened by a newer answer's look is not called waiting; four reasons for no look; the frame mark; the note split; the ids past the note's cut.
+
+## Evals run
+
+No model call changes, so no eval. Two read-only checks on live data:
+
+- The new frame query (`LOOKS_SQL`) run inside `orion-mind` with its own database role: 276 rows, `by_direction` true on 0, no error.
+- `openable()` on the live refs inside `orion-athena-explorer`: the project step, the project and the organ come back in the same form; `promise:abc` comes back as `act:abc`, which is why that form is now `not_openable`.
+
+## Docker/build/smoke checks
+
+Not built. `python3 scripts/rebuild_affected_services.py --plan` names three services: orion-durable-runs, orion-explorer, orion-mind.
+
+## Review findings fixed
+
+Code review by a subagent, by hand (the review skill could not load there). Fixed in `7c9beec2f3`:
+
+1. An answer naming a start and a thing lost the thing without a word: the look from the start carries the same id and was taken for the thing's look. The lookup now leaves out looks that start from a preferred ref.
+2. A ref in another form than a look stores (`promise:` for `act:`) opened a look that could never find it. Now `not_openable`.
+3. The longer note pushed the one lost answer past the note's cut. Lost lines now go first, and the ids moved past the cut.
+4. `left_out()` matched the words "left out", so a lost answer whose text said that was counted as trimmed. Now a class of line. What was trimmed from an answer that is then refused is counted in neither number.
+5. A look whose start can not be read failed with nothing in health. Now `look_failed`; a look that ends without the thing is `look_ended_without_it`.
+6. An older answer read `thread_start_not_free` for a day after a newer answer's look had opened its thing. Now marked met when that look ends.
+7. Test gaps: the restart test passed for the wrong reason. A test now covers the stored-look path alone.
+8. Nits: the shadowed name, the hardcoded prefix in SQL, a steer's id in the note.
+
+Not fixed, by choice: a preferred start that stays busy gets no reason (an honest count needs a database read on every pass); `thread_start_not_free` can stay up to a day after an ordinary look opened the thing. Both are in the explorer README.
+
+## Restart required
+
+orion-explorer, orion-mind, orion-durable-runs (it imports `orion/prime`). No migration. No order between them matters for this change. The pull rebuilds them.
+
+## Risks / concerns
+
+- **One look at deploy, by design.** The live agenda holds one answer with a preferred thing that is not a start. Expect one look from its thread start soon after the explorer restarts. With several such answers each gets one look, one a pass, ahead of the daily due looks.
+- **Juniper's answers take the same path.** A thing she names that is not a start now opens a look too. Hers count as support; Prime's do not.
+- **The no-support rule is unchanged.** A look Prime's direction opens can not make its thread ripe again (issue #5158, waiting on Juniper).
+- **Not verified live.** The acceptance check after deploy: `select work_id, start_ref, why, state, opened_refs from exploration_work where asked_by like 'agenda_direction:%'` shows a row whose `opened_refs` holds the named step, and `/exploration/now` `direction_looks.looks` is 1.
+
+## PR link
+
+(added after the pull request is opened)

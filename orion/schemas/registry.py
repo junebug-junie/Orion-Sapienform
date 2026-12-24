@@ -33,7 +33,7 @@ from orion.core.contracts.recall import (
     RecallVectorPolicyV1,
 )
 from orion.core.verbs.models import VerbEffectV1, VerbRequestV1, VerbResultV1
-from orion.schemas.actions.daily import DailyMetacogV1, DailyPulseV1
+from orion.schemas.actions.daily import DailyPulseV1
 from orion.schemas.affectgpt import (
     AffectGptAssessRequestPayload,
     AffectGptAssessResultPayload,
@@ -1626,7 +1626,6 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "SelfConceptHistoryV1": SelfConceptHistoryV1,
     "SelfSenseEvalV1": SelfSenseEvalV1,
     "ChatStanceBeliefLogV1": ChatStanceBeliefLogV1,
-    "DailyMetacogV1": DailyMetacogV1,
     "MeshNodeStatusV1": MeshNodeStatusV1,
     "MeshStatusSnapshotV1": MeshStatusSnapshotV1,
     "DiskHealthDeviceV1": DiskHealthDeviceV1,

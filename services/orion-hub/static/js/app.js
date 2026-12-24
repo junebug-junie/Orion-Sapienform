@@ -444,7 +444,6 @@ document.addEventListener("DOMContentLoaded", () => {
   const selfExperimentsFilterSkill = document.getElementById('selfExperimentsFilterSkill');
   const selfExperimentsApplyFilters = document.getElementById('selfExperimentsApplyFilters');
   const selfExperimentsTriggerPulse = document.getElementById('selfExperimentsTriggerPulse');
-  const selfExperimentsTriggerMetacog = document.getElementById('selfExperimentsTriggerMetacog');
   const selfExperimentsActionStatus = document.getElementById('selfExperimentsActionStatus');
   const selfExperimentsModalRoot = document.getElementById('selfExperimentsModalRoot');
   const selfExperimentsModalBackdrop = document.getElementById('selfExperimentsModalBackdrop');
@@ -11395,15 +11394,6 @@ document.addEventListener("DOMContentLoaded", () => {
     selfExperimentsTriggerPulse.addEventListener('click', async () => {
       try {
         await triggerSelfExperimentsDaily('pulse');
-      } catch (err) {
-        if (selfExperimentsActionStatus) selfExperimentsActionStatus.textContent = `Trigger failed: ${String(err.message || err)}`;
-      }
-    });
-  }
-  if (selfExperimentsTriggerMetacog) {
-    selfExperimentsTriggerMetacog.addEventListener('click', async () => {
-      try {
-        await triggerSelfExperimentsDaily('metacog');
       } catch (err) {
         if (selfExperimentsActionStatus) selfExperimentsActionStatus.textContent = `Trigger failed: ${String(err.message || err)}`;
       }

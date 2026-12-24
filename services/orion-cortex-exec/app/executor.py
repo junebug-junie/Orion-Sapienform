@@ -1227,13 +1227,6 @@ def _format_message_history_for_chat_prompt(messages: Any) -> str:
     return "\n".join(lines)
 
 
-def _estimate_prompt_tokens(text: str) -> int:
-    stripped = (text or "").strip()
-    if not stripped:
-        return 0
-    return max(len(stripped.split()), (len(stripped) + 3) // 4, 1)
-
-
 _PROMPT_BLOAT_CTX_KEYS = frozenset(
     {
         "recall_memory_bundle_debug",
@@ -1243,7 +1236,7 @@ _PROMPT_BLOAT_CTX_KEYS = frozenset(
 
 
 def _prompt_render_ctx(ctx: Dict[str, Any]) -> Dict[str, Any]:
-    """Strip debug-only recall blobs for prompt-safe metacog lanes only."""
+    """Strip debug-only recall blobs, only when the recall profile opted in (prompt_safe_ctx)."""
     render_ctx = ctx.copy()
     if not bool(ctx.get("recall_prompt_safe_ctx")):
         return render_ctx
@@ -1521,47 +1514,6 @@ async def _publish_metacog_firebreak_diagnostic(
             "metacog_publish_firebreak_diagnostic_publish_failed corr_id=%s error=%s",
             correlation_id,
             exc,
-        )
-
-
-def _enforce_daily_metacog_prompt_budget(
-    *,
-    prompt: str,
-    ctx: Dict[str, Any],
-    correlation_id: str,
-    verb_name: str,
-    step_name: str,
-) -> None:
-    if verb_name != "daily_metacog_v1":
-        return
-    section_keys = (
-        "memory_digest",
-        "skills_catalog_compact",
-        "context_summary",
-        "spark_state_json",
-        "collapse_json",
-    )
-    section_sizes = {
-        key: len(value)
-        for key in section_keys
-        if isinstance((value := ctx.get(key)), str)
-    }
-    total_chars = len(prompt or "")
-    est_tokens = _estimate_prompt_tokens(prompt)
-    logger.info(
-        "daily_metacog_prompt_preflight corr_id=%s step=%s section_sizes=%s total_prompt_chars=%s estimated_prompt_tokens=%s limit_chars=%s",
-        correlation_id,
-        step_name,
-        section_sizes,
-        total_chars,
-        est_tokens,
-        settings.daily_metacog_prompt_max_chars,
-    )
-    if total_chars > int(settings.daily_metacog_prompt_max_chars):
-        raise RuntimeError(
-            "daily_metacog_prompt_over_limit "
-            f"chars={total_chars} limit={settings.daily_metacog_prompt_max_chars} "
-            f"section_sizes={section_sizes} estimated_prompt_tokens={est_tokens}"
         )
 
 
@@ -4622,13 +4574,6 @@ async def call_step_services(
                 req_model = ctx.get("model") or ctx.get("llm_model") or None
                 memory_digest = memory_digest_for_prompt(ctx)
                 prompt = _append_memory_digest(prompt, memory_digest)
-                _enforce_daily_metacog_prompt_budget(
-                    prompt=prompt,
-                    ctx=ctx,
-                    correlation_id=correlation_id,
-                    verb_name=str(step.verb_name or ""),
-                    step_name=str(step.step_name or ""),
-                )
                 effective_max_tokens, max_tokens_source, requested_max_tokens = _resolve_llm_max_tokens(ctx=ctx, step=step)
                 if diagnostic:
                     logger.info(

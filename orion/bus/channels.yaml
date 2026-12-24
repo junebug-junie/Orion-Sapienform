@@ -960,15 +960,6 @@ channels:
     stability: "experimental"
     since: "2026-02-15"
 
-  - name: "orion:actions:trigger:daily_metacog.v1"
-    kind: "event"
-    schema_id: "GenericPayloadV1"
-    producer_services: ["orion-actions"]
-    consumer_services: ["orion-actions"]
-    stability: "experimental"
-    since: "2026-02-15"
-
-
   - name: "orion:actions:trigger:journal.v1"
     kind: "event"
     schema_id: "JournalTriggerV1"
@@ -3163,8 +3154,7 @@ channels:
     # source_service="orion-bus" on rpc_transport_timeout markers published from
     # whichever service's bus client timed out.
     producer_services:
-      # act ledger (body economy A5): daily_metacog_v1 attempts (`infer`) and in-process journal
-      # composes (`make`) publish act_opened/act_closed (services/orion-actions/app/act_emit.py),
+      # act ledger (body economy A5): in-process journal composes (`make`) publish act_opened/act_closed (services/orion-actions/app/act_emit.py),
       # gated by ACTIONS_ACT_EMIT_ENABLED. Durable journal.compose runs are left to orion-durable-runs (its act producer is not shipped yet).
       - orion-actions
       - orion-biometrics

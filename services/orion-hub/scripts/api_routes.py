@@ -1300,7 +1300,7 @@ def api_debug_self_experiments_status(
 
 
 class SelfExperimentsTriggerRequest(BaseModel):
-    action: Literal["pulse", "metacog"] = "pulse"
+    action: Literal["pulse"] = "pulse"
     date: str | None = None
 
 
@@ -1584,12 +1584,8 @@ def api_debug_autonomy_goal_archive(req: AutonomyGoalArchiveRequest) -> Dict[str
 @router.post("/api/debug/self-experiments/trigger-daily")
 async def api_debug_self_experiments_trigger_daily(req: SelfExperimentsTriggerRequest) -> Dict[str, Any]:
     corr_id = str(uuid4())
-    if req.action == "pulse":
-        channel = "orion:actions:trigger:daily_pulse.v1"
-        kind = "orion.actions.trigger.daily_pulse.v1"
-    else:
-        channel = "orion:actions:trigger:daily_metacog.v1"
-        kind = "orion.actions.trigger.daily_metacog.v1"
+    channel = "orion:actions:trigger:daily_pulse.v1"
+    kind = "orion.actions.trigger.daily_pulse.v1"
     env = BaseEnvelope(
         kind=kind,
         source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION, node=settings.NODE_NAME),

@@ -203,7 +203,7 @@ def test_one_lost_save_does_not_send_the_run_back_to_its_first_step(monkeypatch,
         await _settle(runner)
         await runner.resume_unfinished()
         await _settle(runner)
-        assert "turn:2" not in world.calls
+        assert world.calls == ["turn:1", "read", "row", "journal"]
         assert (await _snap(runner)).values["status"] == "completed"
         assert events.count(("finish", "completed")) == 1 and events[-1] == ("finish", "completed")
 

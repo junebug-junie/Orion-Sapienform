@@ -143,8 +143,38 @@ def _world(right: bool, days: int = 40, per_day: int = 4) -> list[rx.Pair]:
 
 def test_the_verdict_sees_a_picture_that_knows_and_one_that_does_not():
     assert rx.score(_world(True))["verdict"].startswith("yes")
-    assert rx.score(_world(False))["verdict"].startswith("no")
+    assert not rx.score(_world(False))["verdict"].startswith("yes")
     assert rx.score(_world(True, days=10))["verdict"].startswith("unclear")
+
+
+def test_a_picture_that_only_makes_the_model_say_less_is_not_a_yes():
+    import random
+    first_alone = yes = 0
+    for seed in range(40):
+        rng = random.Random(seed)
+        pairs = [rx.Pair(T, item(f"k{k}", happened=rng.random() < 0.5, opened=T + d * D),
+                         "more" if rng.random() < 0.03 else "none", rng.choice(["much more", "much less", "none"]))
+                 for d in range(40) for k in range(4)]
+        got = rx.score(pairs)
+        first_alone += got["main"]["test1_picture_against_no_picture"]["p"] <= rx.ALPHA
+        yes += got["verdict"].startswith("yes")
+    assert first_alone > 30 and yes <= 3  # chance alone gives about 1 in 20
+
+
+@pytest.mark.parametrize("first, second, says", [
+    ((0.01, 0.05), (0.01, 0.05), "yes"), ((0.01, 0.05), (0.30, 0.05), "unclear"), ((0.30, 0.05), (0.01, 0.05), "unclear"),
+    ((0.60, 0.01), (0.30, 0.05), "no"), ((0.01, 0.05), (0.70, 0.01), "no")])
+def test_a_weak_test_is_unclear_and_only_a_ruled_out_gain_is_a_no(first, second, says):
+    block = lambda x: {"p": x[0], "gain_at_most": x[1]}  # noqa: E731
+    main = {"counted": 300, "test1_picture_against_no_picture": block(first), "test2_picture_against_usual": block(second)}
+    assert rx.verdict(main).startswith(says)
+
+
+def test_a_saved_run_scores_the_same_again(tmp_path):
+    pairs = _world(True)
+    path = tmp_path / "run.json"
+    path.write_text(json.dumps({"pairs": [rx.asdict(p) for p in pairs]}, default=str))
+    assert rx.rescore(str(path)) == rx.score(pairs)
 
 
 def test_a_failed_call_and_an_unknown_result_never_count():

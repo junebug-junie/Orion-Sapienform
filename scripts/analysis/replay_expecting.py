@@ -20,16 +20,17 @@ THE RULES, fixed before any result was looked at (constants below and "verdict")
 * A thing is not offered again while its last window is open. Results of one family whose windows overlap count as one.
 * A pair counts when at least one of the two answers gave a word. If one of the two calls failed, neither counts.
 * Paired difference by Denver day, one-sided p <= 0.05, with the prediction service's own overlap-aware test.
-* Under 100 counted results: "unclear".
+* Yes: better than without the picture, AND better than the usual rate, each at p <= 0.05. The first alone is not enough: a picture
+  that only makes the model say less beats a rival that talks too much (30% false passes in the review's simulation).
+* No: one of the two gains is shown to be below MIN_USEFUL_GAIN (95% one-sided bound). Under 100 counted results, or anything
+  else: "unclear".
 * The main answer has the reason written before the word. In a trial of 10 moments, read for form only, the word came first and often
   contradicted its own reason. "--word-first" is that first form, run on the same pictures as a side check. It never replaces the
   main answer; if the two disagree, the report says so.
 * A thing is offered only if its whole window, and the wait for late rows, is over by now. Offering an act because it has already
   closed would offer mostly the ones that came true.
 
-Limits, printed with the result: Prime's concerns are only partly known for past moments; the picture prompt was tuned on some of the
-same weeks; the forecasts of the prediction service are not on the menu; before 2026-12-23 a message of Juniper's carries
-the time Orion's reply to it ended (median 4 minutes later).
+The limits are in LIMITS, and are printed with the result. "--rescore FILE" scores a saved run again, and calls nothing.
 
 "--out" is written owner-only (mode 600), after every moment: it holds private text. Stdout never shows a claim, a topic or a name."""
 from __future__ import annotations
@@ -69,7 +70,20 @@ USUAL_MIN, USUAL_MAX = 0.10, 0.90
 MENU_MAX, CAN_CAUSE_MAX, TOPICS_MAX = 8, 2, 3
 MIN_COUNTED = 100
 ALPHA = 0.05
+# In nats per counted result. A right "more" on an even chance is worth 0.06; this is that, on one thing in three. A smaller gain would
+# not be worth building on, so a test that rules out this much is a "no". One that cannot is "unclear".
+MIN_USEFUL_GAIN = 0.02
 TEST_LAG_DAYS = 2  # a 48 h window started on one day reaches two days on
+
+LIMITS = (
+    "Prime's concerns are only partly known for past moments, so most pictures formed without them.",
+    "The picture prompt was tuned on some of the same weeks.",
+    "The forecasts of the prediction service are not on the menu.",
+    "Only the picture shows which topics came up lately, so a gain on topics may be recency and not understanding.",
+    "Before 2026-12-23 a message of Juniper's carries the time Orion's reply ended: about 1 in 10 'Juniper writes' results were settled "
+    "by a message already on its way. Both answers share this.",
+    "The office item counts any visitor.",
+)
 
 MOMENT_GAP = timedelta(hours=3)  # two moments are at least this far apart
 AWAY_AFTER = timedelta(hours=6)  # the live rule: the world is read again after 6 quiet hours
@@ -407,8 +421,12 @@ def _day_test(better: Mapping[str, list[float]], worse: Mapping[str, list[float]
     a, b = (np.array([sum(x[d]) / len(x[d]) for d in days], dtype=float) for x in (better, worse))
     p, n = paired_win_p(a, b, TEST_LAG_DAYS)
     gap, se, _ = paired_gap(a, b, TEST_LAG_DAYS)
-    return {"days": n, "gain_per_result": None if gap is None else round(-gap, 4), "se": None if se is None else round(se, 4),
-            "p": None if p is None else round(p, 4)}
+    if gap is None or se is None or p is None:
+        return {"days": n, "gain_per_result": None, "se": None, "p": None, "gain_at_most": None}
+    from scipy import stats
+
+    return {"days": n, "gain_per_result": round(-gap, 4), "se": round(se, 4), "p": round(p, 4),
+            "gain_at_most": round(-gap + float(stats.t.ppf(1 - ALPHA, df=n - 1)) * se, 4)}
 
 
 def _loss(item: Item, word: str, size: float = 1.0) -> float:
@@ -437,12 +455,14 @@ def score(pairs: Sequence[Pair]) -> dict[str, Any]:
     out: dict[str, Any] = {
         "asked": len(pairs), "a_call_failed": len(failed), "unknown": len(unknown), "both_said_none": len(good) - len(said),
         "answers_differ": sum(p.with_picture != p.without for p in main), "results": len(main)}
-    for name, part in (("main", main), ("things_orion_can_cause", own)):
+    for name, part in (("main", main), ("main_without_topics", [p for p in main if not p.item.key.startswith("topic:")]),
+                       ("things_orion_can_cause", own)):
         groups = groups_of(part)
-        loss: dict[str, dict[str, list[float]]] = {k: defaultdict(list) for k in ("with", "without", "usual")}
+        loss: dict[str, dict[str, list[float]]] = {k: defaultdict(list) for k in ("with", "without", "usual", "always_more")}
         for g in groups:
             day = g[0].item.opened.astimezone(DENVER).date().isoformat()
-            for arm, of in (("with", lambda p: p.with_picture), ("without", lambda p: p.without), ("usual", lambda p: "none")):
+            for arm, of in (("with", lambda p: p.with_picture), ("without", lambda p: p.without), ("usual", lambda p: "none"),
+                            ("always_more", lambda p: "more")):
                 loss[arm][day].append(sum(_loss(p.item, of(p)) for p in g) / len(g))
         block: dict[str, Any] = {"counted": len(groups), "with_picture": _arm(part, lambda p: str(p.with_picture)),
                                  "without": _arm(part, lambda p: str(p.without))}
@@ -450,6 +470,7 @@ def score(pairs: Sequence[Pair]) -> dict[str, Any]:
             block["test1_picture_against_no_picture"] = _day_test(loss["with"], loss["without"])
             block["test2_picture_against_usual"] = _day_test(loss["with"], loss["usual"])
             block["no_picture_against_usual"] = _day_test(loss["without"], loss["usual"])
+            block["always_more_against_usual"] = _day_test(loss["always_more"], loss["usual"])  # the usual rates may run low
         out[name] = block
     kinds: dict[str, list[Pair]] = defaultdict(list)
     for p in main:
@@ -465,11 +486,15 @@ def verdict(main: Mapping[str, Any]) -> str:
     if main["counted"] < MIN_COUNTED or "test1_picture_against_no_picture" not in main:
         return f"unclear: {main['counted']} counted results, {MIN_COUNTED} needed"
     first, second = main["test1_picture_against_no_picture"], main["test2_picture_against_usual"]
-    if first["p"] is None or first["p"] > ALPHA:
-        return "no: guesses made with the picture are not shown to be better than guesses made without it"
-    if not (second["gain_per_result"] or 0) > 0:
-        return "no: better than without the picture, but no better than saying the usual will happen"
-    return "yes: the picture knows something about what happens next"
+    if first["p"] is None or second["p"] is None:
+        return "unclear: too few days"
+    if first["p"] <= ALPHA and second["p"] <= ALPHA:
+        return "yes: on this menu the model guessed better with the picture than without it, and better than the usual rate"
+    if first["gain_at_most"] < MIN_USEFUL_GAIN:
+        return "no: a useful gain over guessing without the picture is ruled out"
+    if second["gain_at_most"] < MIN_USEFUL_GAIN:
+        return "no: a useful gain over the usual rate is ruled out"
+    return "unclear: neither shown nor ruled out"
 
 
 # ----------------------------------------------------------------------------------------------- the reads and the run
@@ -503,6 +528,12 @@ def read_past(conn: Any, state: Mapping[str, Any]) -> Past:
                 acts=acts, act_words=about)
 
 
+def rescore(path: str) -> dict[str, Any]:
+    when = lambda row, *keys: {**row, **{k: datetime.fromisoformat(row[k]) for k in keys}}  # noqa: E731
+    saved = json.loads(Path(path).expanduser().read_text())["pairs"]
+    return score([Pair(**{**when(p, "moment"), "item": Item(**when(p["item"], "opened", "deadline", "settled_at"))}) for p in saved])
+
+
 def pictures(runs: Sequence[Mapping[str, Any]]) -> list[list[str]]:
     """The claims in force after each run: the stored version's, or the ones before it without those the run dropped."""
     out, standing = [], []
@@ -523,6 +554,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--no-model", action="store_true", help="count moments and menus, call nothing")
     ap.add_argument("--no-score", action="store_true", help="a trial run: report time and format, never the score")
     ap.add_argument("--word-first", action="store_true", help="the side check: the word before its reason")
+    ap.add_argument("--rescore", help="score this earlier --out file with today's rules, and stop")
     ap.add_argument("--now", help="settle and pick moments as of this time, so two runs see the same menus")
     ap.add_argument("--pictures", help="take the pictures from this earlier --out file, instead of writing them again")
     ap.add_argument("--route", default="metacog_background")
@@ -532,6 +564,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--queue-wait", type=float, default=1800.0, help="how long one call keeps asking for a busy seat")
     ap.add_argument("--out", help="save everything as JSON (mode 600)")
     args = ap.parse_args(argv)
+    if args.rescore:
+        print(json.dumps(rescore(args.rescore), indent=2))
+        print("Limits:\n- " + "\n- ".join(LIMITS))
+        return 0
     if not args.bus_url:
         raise SystemExit("Prime's concerns are needed: set ORION_BUS_URL or --bus-url")
     call_gateway, default_dsn = bench._live_tools()
@@ -619,6 +655,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     else:
         result["score"] = score(pairs)
         print(json.dumps(result["score"], indent=2))
+        print("Limits:\n- " + "\n- ".join(LIMITS))
     save()
     return 0
 

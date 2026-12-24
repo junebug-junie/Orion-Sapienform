@@ -886,6 +886,15 @@ QUEUED_INVESTIGATIONS_SQL = (
     "AND NOT EXISTS (SELECT 1 FROM durable_resource_events e "
     "WHERE e.run_id = r.run_id AND e.event = 'run.admitted')"
 )
+# A self-inquiry run that was accepted and has not ended: waiting for a GPU hold, or running. `_run_lock` covers only the kickoff.
+OPEN_SELF_INQUIRY_SQL = (
+    "SELECT r.run_id FROM durable_admission_runs r "
+    "WHERE r.request->>'workflow' = 'curiosity.investigate' "
+    f"AND r.request->'brief'->>'line' = '{LINE_SELF_INQUIRY}' "
+    "AND r.terminal IS NULL "
+    "AND r.control IS DISTINCT FROM 'cancelled' "
+    "AND r.created_at > now() - interval '24 hours' LIMIT 1"
+)
 # Reasons an operator's forced run overrides: pacing, never "can this work".
 # Arousal's holds are pacing too: an operator asking for a run on purpose has made that call.
 FORCE_OVERRIDABLE_REASONS = frozenset({
@@ -2807,6 +2816,19 @@ class CuriosityInvestigation:
         except Exception as exc:  # noqa: BLE001
             logger.warning("curiosity_queue_backlog_unreadable err=%s", str(exc)[:200])
             return None
+
+    async def open_self_inquiry_run(self) -> Optional[str]:
+        """The self-inquiry run that is waiting or running, or None: there is none, or it could not be read."""
+        pool = self._pool_provider()
+        if pool is None:
+            return None
+        try:
+            async with pool.acquire() as conn:
+                run_id = await conn.fetchval(OPEN_SELF_INQUIRY_SQL)
+        except Exception as exc:  # noqa: BLE001 -- an unreadable count must not silence Juniper's request
+            logger.warning("curiosity_open_self_inquiry_unreadable err=%s", str(exc)[:200])
+            return None
+        return str(run_id) if run_id else None
 
     async def _queue_backlog_blocks(self) -> bool:
         """True when admitting a new brief would put it behind the cap.

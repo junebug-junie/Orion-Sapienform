@@ -52,4 +52,3 @@ jobs:
       - name: orion-cortex-exec reverie glimpse (legacy chat_general stance)
         working-directory: services/orion-cortex-exec
         run: python -m pytest -q -p no:cacheprovider tests/test_chat_stance_reverie_glimpse_projection.py
-# trial run, taken back in the next commit

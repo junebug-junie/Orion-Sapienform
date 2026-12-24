@@ -168,4 +168,3 @@ jobs:
             /tmp/retro-play-panel-ci/play-panel.json
             /tmp/retro-play-panel-ci/server.log
             /tmp/retro-snes-ci/result.json
-# trial run, taken back in the next commit

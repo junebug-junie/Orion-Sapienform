@@ -381,4 +381,3 @@ jobs:
           python -m pip install -r services/orion-world-model/requirements.txt pytest pytest-asyncio numpy
       - name: world-model suite (lease around the forward pass, gpu_contended mapping, settings parity)
         run: cd services/orion-world-model && python -m pytest tests -q -p no:cacheprovider
-# trial run, taken back in the next commit

@@ -96,4 +96,3 @@ jobs:
         run: |
           PYTHONPATH=services/orion-exo-exploration python -m pytest -q -m integration \
             services/orion-exo-exploration/tests/test_dedup_upsert_pg.py
-# trial run, taken back in the next commit

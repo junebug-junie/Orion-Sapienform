@@ -79,4 +79,3 @@ jobs:
         run: python -m pytest -q -rs tests/test_post_pull_apply_migrations_postgres.py
       - name: Role files and the deploy gate's grant check against real Postgres
         run: python -m pytest -q -rs tests/test_d1_role_sql_postgres.py
-# trial run, taken back in the next commit

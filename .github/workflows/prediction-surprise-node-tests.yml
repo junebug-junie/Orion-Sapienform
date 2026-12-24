@@ -141,4 +141,3 @@ jobs:
         run: |
           PYTHONPATH=.:services/orion-substrate-runtime python -m pytest -q -p no:cacheprovider \
             services/orion-substrate-runtime/tests/test_attention_broadcast_upsert_postgres.py
-# trial run, taken back in the next commit

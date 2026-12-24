@@ -141,4 +141,3 @@ jobs:
       - name: Hub call-site table + chat builder mark
         working-directory: services/orion-hub
         run: PYTHONPATH=${{ github.workspace }}/services/orion-hub:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_mind_tier_by_caller.py
-# trial run, taken back in the next commit

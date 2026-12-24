@@ -72,4 +72,3 @@ jobs:
         run: cd services/orion-thought && python -m pytest -q -p no:cacheprovider tests/test_stance_self_readings.py tests/test_reverie_thin_import_boundary.py
       - name: Truth-to-rows eval
         run: cd services/orion-thought && python -m pytest -q -p no:cacheprovider evals/test_self_readings_truth_eval.py
-# trial run, taken back in the next commit

@@ -107,4 +107,3 @@ jobs:
         with:
           python-version: "3.12"
           cache-dependency-path: services/orion-biometrics/requirements.txt
-# trial run, taken back in the next commit

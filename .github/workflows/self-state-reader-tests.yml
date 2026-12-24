@@ -204,4 +204,3 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-cortex-exec
         run: python -m pytest -q -p no:cacheprovider services/orion-cortex-exec/tests/test_chat_general_stance_plumbing.py
-# trial run, taken back in the next commit

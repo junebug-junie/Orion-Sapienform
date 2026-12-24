@@ -34,4 +34,3 @@ jobs:
       - run: python -m pytest services/orion-hub/tests/test_dream_routes.py tests/test_dream_hypotheses.py -q
       - run: node --check services/orion-hub/static/js/dream-tab.js
       - run: node --check services/orion-hub/evals/dream_browser.cjs
-# trial run, taken back in the next commit

@@ -43,4 +43,3 @@ jobs:
         run: PYTHONPATH=. python -m pytest -q orion/energy/tests
       - name: Service tests + eval
         run: PYTHONPATH=.:services/orion-energy python -m pytest -q services/orion-energy/tests services/orion-energy/evals
-# trial run, taken back in the next commit

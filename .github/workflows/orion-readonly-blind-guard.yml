@@ -171,4 +171,3 @@ jobs:
       # share against a hand count on a throwaway database, as orion_readonly.
       - name: Cortex routing census view against real Postgres
         run: python -m pytest -q -rsP -p no:cacheprovider tests/test_cortex_routing_census_view_pg.py
-# trial run, taken back in the next commit

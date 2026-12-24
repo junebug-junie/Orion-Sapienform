@@ -103,4 +103,3 @@ jobs:
       - name: sql-writer hourly row shape
         working-directory: services/orion-sql-writer
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_transport_baseline_hourly_sql_shape.py
-# trial run, taken back in the next commit

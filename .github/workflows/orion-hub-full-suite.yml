@@ -65,4 +65,3 @@ jobs:
           python -m pytest -q -p no:cacheprovider --durations=20
           --timeout=180 --timeout-method=thread
           services/orion-hub/tests
-# trial run, taken back in the next commit

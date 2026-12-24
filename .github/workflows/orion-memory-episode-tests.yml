@@ -210,4 +210,3 @@ jobs:
             echo "Postgres-backed memory episode tests skipped -- the service/env wiring is broken" >&2
             exit 1
           fi
-# trial run, taken back in the next commit

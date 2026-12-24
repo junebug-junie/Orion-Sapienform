@@ -148,4 +148,3 @@ jobs:
         run: >-
           PYTHONPATH=${{ github.workspace }}:${{ github.workspace }}/services/orion-hub python -m pytest -q -p no:cacheprovider
           tests/test_turn_orchestrator_ws_frames.py -k "hold_ref or sends_the_hold"
-# trial run, taken back in the next commit

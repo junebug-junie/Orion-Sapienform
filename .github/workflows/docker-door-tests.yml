@@ -30,4 +30,3 @@ jobs:
             services/orion-docker-door/requirements.txt
             requirements-dev.txt
       - run: python -m pytest services/orion-docker-door/tests -q
-# trial run, taken back in the next commit

@@ -43,4 +43,3 @@ jobs:
         env:
           PYTHONPATH: .:../..
         run: python -m pytest -q -p no:cacheprovider tests/test_cuda_watchdog.py tests/test_main_startup_cuda_gating.py
-# trial run, taken back in the next commit

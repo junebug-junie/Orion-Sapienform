@@ -88,4 +88,3 @@ jobs:
           set -o pipefail
           python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_gpu_history_pg.py | tee /tmp/gpu_history_pg.out
           if grep -q "SKIPPED" /tmp/gpu_history_pg.out; then echo "GPU history Postgres test skipped" >&2; exit 1; fi
-# trial run, taken back in the next commit

@@ -45,4 +45,3 @@ jobs:
         run: >-
           PYTHONPATH=. python -m pytest -q -p no:cacheprovider tests/test_action_warrant.py
           tests/test_field_pressure_dimensions.py orion/mood_arc/tests/test_corpus_enrichment.py
-# trial run, taken back in the next commit

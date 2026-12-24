@@ -57,4 +57,3 @@ jobs:
         run: cd services/orion-vision-window && PYTHONPATH=../..:. python -m pytest tests -q -p no:cacheprovider
       - name: office person eval (cut-off + room prop rule)
         run: python services/orion-vision-host/evals/office_person_cutoff_eval.py
-# trial run, taken back in the next commit

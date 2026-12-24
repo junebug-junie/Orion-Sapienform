@@ -167,4 +167,3 @@ jobs:
       - name: Metacog upstream names the page version, never copies its text
         working-directory: services/orion-equilibrium-service
         run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_metacog_gate_core_pages.py
-# trial run, taken back in the next commit

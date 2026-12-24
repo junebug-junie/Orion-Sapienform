@@ -53,4 +53,3 @@ jobs:
             requirements-dev.txt
       - name: Producer tests
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider services/orion-cocreation-signals/tests
-# trial run, taken back in the next commit

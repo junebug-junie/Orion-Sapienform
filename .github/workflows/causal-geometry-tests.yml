@@ -80,4 +80,3 @@ jobs:
             orion/schemas/tests/test_causal_geometry.py \
             tests/test_causal_geometry_report.py \
             tests/test_coupling_metric_definitions.py
-# trial run, taken back in the next commit

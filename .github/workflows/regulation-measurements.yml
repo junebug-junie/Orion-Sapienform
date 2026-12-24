@@ -30,4 +30,3 @@ jobs:
       - run: >-
           python -m pytest -q scripts/analysis/tests/test_regulation_measurements.py
           services/orion-attention-runtime/evals/test_focus_run_replay.py
-# trial run, taken back in the next commit

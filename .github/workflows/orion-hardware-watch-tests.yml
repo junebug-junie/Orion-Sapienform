@@ -86,4 +86,3 @@ jobs:
       - name: The disk rule's payload through build_exec_ctx -> _plan_request_from_step_ctx -> the skill's run mode
         working-directory: services/orion-cortex-exec
         run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_image_prune_hardware_watch_request.py tests/test_executor_docker_prune_skill_args.py
-# trial run, taken back in the next commit

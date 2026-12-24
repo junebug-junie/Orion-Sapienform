@@ -73,4 +73,3 @@ jobs:
       - name: Hub boot applies each schema independently and retries
         working-directory: services/orion-hub
         run: python -m pytest -q tests/test_memory_schema_bootstrap.py
-# trial run, taken back in the next commit

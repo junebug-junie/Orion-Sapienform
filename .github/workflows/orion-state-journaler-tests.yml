@@ -39,4 +39,3 @@ jobs:
           cache-dependency-path: services/orion-state-journaler/requirements.txt
       - name: Service tests
         run: PYTHONPATH=.:services/orion-state-journaler python -m pytest -q -p no:cacheprovider services/orion-state-journaler/tests
-# trial run, taken back in the next commit

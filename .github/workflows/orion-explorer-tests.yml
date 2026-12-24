@@ -109,4 +109,3 @@ jobs:
         run: cd services/orion-explorer && PYTHONPATH=../..:. python -m pytest tests -q -p no:cacheprovider
       - name: "Planted eval (a planted bridge and a planted convergence are found, shuffled time is not)"
         run: cd services/orion-explorer && PYTHONPATH=../..:. python evals/run_planted_eval.py
-# trial run, taken back in the next commit

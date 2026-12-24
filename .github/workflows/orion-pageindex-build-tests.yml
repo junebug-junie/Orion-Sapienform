@@ -28,4 +28,3 @@ jobs:
           python-version: "3.11"
           cache-dependency-path: .github/workflows/orion-pageindex-build-tests.yml
       - run: python -m pytest -q services/orion-pageindex/tests/test_dockerfile_dependency_isolation.py
-# trial run, taken back in the next commit

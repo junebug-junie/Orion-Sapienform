@@ -84,4 +84,3 @@ jobs:
             -q -p no:cacheprovider
       - name: Governor wiring
         run: cd services/orion-harness-governor && python -m pytest tests/test_fcc_warm_pool_wiring.py tests/test_turn_end_review_record.py -q -p no:cacheprovider
-# trial run, taken back in the next commit

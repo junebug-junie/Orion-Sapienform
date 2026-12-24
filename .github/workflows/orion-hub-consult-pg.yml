@@ -132,4 +132,3 @@ jobs:
           python -m pytest -q -rs -p no:cacheprovider --timeout=120 \
             tests/test_cards_scoring.py | tee /tmp/recall_cards_pg.out
           if grep -qi "skipped" /tmp/recall_cards_pg.out; then echo "Recall Cards Postgres test skipped" >&2; exit 1; fi
-# trial run, taken back in the next commit

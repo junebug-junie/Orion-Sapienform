@@ -125,4 +125,3 @@ jobs:
       - name: Real-path render, flag, lane, cut; lived lines still render (#4138)
         working-directory: services/orion-cortex-exec
         run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_voice_note_render.py tests/test_lived_answers_reach_motor_prompt.py tests/test_core_page_grounding.py
-# trial run, taken back in the next commit

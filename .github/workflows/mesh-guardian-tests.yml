@@ -31,4 +31,3 @@ jobs:
             services/orion-mesh-guardian/requirements.txt
             requirements-dev.txt
       - run: python -m pytest services/orion-mesh-guardian/tests services/orion-mesh-guardian/evals -q
-# trial run, taken back in the next commit

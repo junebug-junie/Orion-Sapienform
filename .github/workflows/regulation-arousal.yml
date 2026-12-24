@@ -83,4 +83,3 @@ jobs:
         run: |
           python scripts/check_env_key_single_source.py
           python -m pytest -q -p no:cacheprovider tests/test_env_key_single_source.py
-# trial run, taken back in the next commit

@@ -146,4 +146,3 @@ jobs:
       - name: recall causal fragments survive fusion
         working-directory: services/orion-recall
         run: PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_fusion_causal_fragment_survives.py
-# trial run, taken back in the next commit

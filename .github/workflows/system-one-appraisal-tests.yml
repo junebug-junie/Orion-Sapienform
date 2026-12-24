@@ -98,4 +98,3 @@ jobs:
             services/orion-substrate-runtime/tests/test_store_observability_writers.py \
             services/orion-substrate-runtime/tests/test_worker_attention_broadcast_tick.py \
             services/orion-kev/tests
-# trial run, taken back in the next commit

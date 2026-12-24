@@ -44,4 +44,3 @@ jobs:
           python-version: "3.12"
           cache-dependency-path: .github/workflows/understanding-tests.yml
       - run: python -m pytest -q -p no:cacheprovider orion/understanding scripts/analysis/tests/test_benchmark_understanding_prompt.py
-# trial run, taken back in the next commit

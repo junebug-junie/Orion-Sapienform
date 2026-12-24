@@ -82,4 +82,3 @@ jobs:
         run: |
           PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -p no:cacheprovider \
             services/orion-sql-writer/tests/test_claude_tool_call_log.py
-# trial run, taken back in the next commit

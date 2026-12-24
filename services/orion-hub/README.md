@@ -4815,7 +4815,7 @@ section 4.
   so a retried call returns the same id with `already_recorded=true` instead of
   a second row. The same words recorded alone in two runs are one row too, and it names
   the first run. If Juniper agrees later to one recorded alone (same words), that row becomes
-  the agreed one; other words make a second row. `chat_correlation_id` is the chat turn's correlation id
+  the agreed one and counts as new: the next letter reports it and one run is offered it again. Other words make a second row. `chat_correlation_id` is the chat turn's correlation id
   (`binding.parent_trace_id`) when Juniper agreed in it: Orion sent
   `agreed_with_juniper=true` and the running turn is a chat message she wrote
   (`orion/hub/turn_pictures.py`). Otherwise it is NULL: Orion recorded it alone.

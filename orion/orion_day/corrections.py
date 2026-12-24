@@ -68,11 +68,19 @@ ON CONFLICT (correction_id) DO NOTHING
 RETURNING correction_id
 """
 
-# Juniper agreed later to one Orion had recorded alone: that row becomes the agreed one. The second
-# test makes a retried call hit the same row again.
+SELECT_CORRECTION_SQL = """
+SELECT evidence, prior_ids, chat_correlation_id, created_at, offered_run_id
+  FROM orion_day_correction WHERE correction_id = $1
+"""
+
+# Juniper agreed later to one Orion had recorded alone. That row becomes the agreed one and counts as new
+# from now: the next letter reports it, and a run is offered it as agreed. merge_agreed keeps what it was before.
 AGREE_CORRECTION_SQL = """
-UPDATE orion_day_correction SET chat_correlation_id = $2, evidence = $3::jsonb
- WHERE correction_id = $1 AND (chat_correlation_id IS NULL OR chat_correlation_id = $2)
+UPDATE orion_day_correction
+   SET chat_correlation_id = $2, evidence = $3::jsonb, prior_ids = $4::text[], created_at = now(),
+       offered_at = NULL, offered_run_id = NULL, priors_retested = NULL, priors_moved = NULL,
+       outcome_stamped_at = NULL
+ WHERE correction_id = $1 AND chat_correlation_id IS NULL
 RETURNING correction_id
 """
 
@@ -109,7 +117,7 @@ UPDATE orion_day_correction
 """
 
 
-def _json_list(raw: Any) -> list:
+def json_list(raw: Any) -> list:
     if isinstance(raw, (str, bytes)):
         try:
             raw = json.loads(raw)
@@ -123,6 +131,19 @@ def evidence_records(evidence: Sequence[str], record_refs: Mapping[str, Any]) ->
     that letter's day (``budget.material_ref_records``). Free text ("Juniper said so") is kept
     and marked False; it is evidence of a different kind, not an error."""
     return [{"text": e, "in_letter_records": e in record_refs} for e in evidence]
+
+
+def merge_agreed(
+    stored: Mapping[str, Any], evidence: Sequence[dict[str, Any]], prior_ids: Sequence[str],
+) -> tuple[list[dict[str, Any]], list[str]]:
+    """Evidence and priors for a row Orion recorded alone (``stored``) that Juniper has now agreed to:
+    both records' items, and one line saying when it was recorded alone and which run saw it."""
+    kept = [e for e in json_list(stored["evidence"]) if isinstance(e, dict) and not e.get("recorded_alone")]
+    kept += [e for e in evidence if e not in kept]
+    seen = f"; curiosity run {stored['offered_run_id']} was shown it then" if stored["offered_run_id"] else ""
+    kept.append({"text": f"first recorded by Orion alone on {stored['created_at']:%Y-%m-%d}{seen}",
+                 "in_letter_records": False})
+    return kept, list(dict.fromkeys([*(str(p) for p in stored["prior_ids"] or ()), *prior_ids]))
 
 
 @dataclass(frozen=True)
@@ -143,7 +164,7 @@ class OfferedCorrection:
 
 
 def _offered(row: Any) -> OfferedCorrection:
-    evidence = tuple(e for e in _json_list(row["evidence"]) if isinstance(e, dict))
+    evidence = tuple(e for e in json_list(row["evidence"]) if isinstance(e, dict))
     return OfferedCorrection(
         correction_id=str(row["correction_id"]),
         letter_date=row["letter_date"],

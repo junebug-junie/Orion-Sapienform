@@ -372,15 +372,21 @@ class CorrectionTable:
         self.now += timedelta(seconds=1)
         return self.now
 
+    def stored(self, cid: Any) -> dict | None:
+        """SELECT_CORRECTION_SQL."""
+        return next((dict(r) for r in self.rows if r["correction_id"] == cid), None)
+
     async def fetchval(self, sql: str, *args: Any):
         from orion.orion_day import corrections as oc
 
         self.statements.append(sql)
         if sql == oc.AGREE_CORRECTION_SQL:
-            cid, chat, evidence = args
+            cid, chat, evidence, prior_ids = args
             for r in self.rows:
-                if r["correction_id"] == cid and r["chat_correlation_id"] in (None, chat):
-                    r["chat_correlation_id"], r["evidence"] = chat, evidence
+                if r["correction_id"] == cid and r["chat_correlation_id"] is None:
+                    r.update(chat_correlation_id=chat, evidence=evidence, prior_ids=list(prior_ids),
+                             created_at=self._tick(), offered_at=None, offered_run_id=None,
+                             priors_retested=None, priors_moved=None, outcome_stamped_at=None)
                     return cid
             return None
         assert sql == oc.INSERT_CORRECTION_SQL, sql[:60]

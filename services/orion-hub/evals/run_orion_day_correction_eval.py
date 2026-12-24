@@ -81,6 +81,8 @@ def main(argv: list[str] | None = None) -> int:  # noqa: C901 -- one linear scen
 
     class Conn(fx.CorrectionTable):
         async def fetchrow(self, sql, *args):
+            if sql == oc.SELECT_CORRECTION_SQL:
+                return self.stored(args[0])
             if sql == store.SELECT_LETTER_SQL:
                 return (letter.model_dump(mode="json") | {"letter_date": letter.letter_date}
                         if args[0] == letter.letter_date else None)

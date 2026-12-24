@@ -56,6 +56,8 @@ class _Conn(fx.CorrectionTable):
 
     async def fetchrow(self, sql, *args):
         self.statements.append(sql)
+        if sql == oc.SELECT_CORRECTION_SQL:
+            return self.stored(args[0])
         assert sql == store.SELECT_LETTER_SQL, sql[:60]
         letter = self.letters.get(args[0])
         return (letter.model_dump(mode="json") | {"letter_date": letter.letter_date}) if letter else None
@@ -224,6 +226,34 @@ def test_when_she_agrees_later_the_same_row_becomes_agreed():
         assert agreed.id == alone.id and agreed.extra["recorded_alone"] is False
     [row] = conn.rows
     assert row["chat_correlation_id"] == "chat-corr-1" and "recorded_alone" not in row["evidence"]
+
+
+def test_her_later_agreement_is_a_fresh_record_that_a_run_and_the_next_letter_see():
+    """The row had already gone to a run as Orion's alone, with one prior and one record ref."""
+    listener, conn = _listener()
+    pool = fx.TablePool(conn)
+    first = {**ARGS, "agreed_with_juniper": False, "evidence": ["chat_compactor:d5f4c123"]}
+    cid = _ask(listener, first).items[0].id
+    asyncio.run(oc.take_corrections(pool, run_id="run-a"))
+    asyncio.run(oc.stamp_correction_outcome(pool, correction_id=cid, run_id="run-a", retested=[], moved=[]))
+    recorded = conn.rows[0]["created_at"]
+
+    extra = _ask(listener, {**ARGS, "evidence": ["Juniper said so"], "prior_ids": [fx.UNTOUCHED_PRIOR]}).items[0].extra
+    [row] = conn.rows
+    assert row["prior_ids"] == extra["prior_ids"] == [fx.CORRECTION_PRIOR, fx.UNTOUCHED_PRIOR]
+    assert [e["text"] for e in extra["evidence"]] == [
+        "chat_compactor:d5f4c123", "Juniper said so",
+        f"first recorded by Orion alone on {recorded:%Y-%m-%d}; curiosity run run-a was shown it then"]
+    assert row["created_at"] > recorded and row["priors_retested"] is None and row["outcome_stamped_at"] is None
+    [offered] = asyncio.run(oc.take_corrections(pool, run_id="run-b"))
+    assert offered.agreed is True and offered.prior_ids == (fx.CORRECTION_PRIOR, fx.UNTOUCHED_PRIOR)
+
+    # The same words again, alone (the default) or agreed: the reply says what is stored, nothing is offered twice.
+    for again in ({**ARGS, "agreed_with_juniper": False}, ARGS):
+        item = _ask(listener, again).items[0]
+        assert item.id == cid and item.extra["recorded_alone"] is False and item.extra["already_recorded"] is True
+        assert "run-b was already shown this" in item.extra["what_happens_next"]
+    assert asyncio.run(oc.take_corrections(pool, run_id="run-c")) == ()
 
 
 def test_agreement_defaults_to_false():

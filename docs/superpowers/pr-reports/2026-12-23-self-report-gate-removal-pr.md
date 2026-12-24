@@ -89,7 +89,10 @@ services/orion-harness-governor/tests: 167 passed (HARNESS_FCC_ENV_PATH set to a
   because this user cannot read ~/.fcc/.env)
 Static gates (integration, cortex routing, table writers, attention reads, metric lineage,
   definition drift, rhythm): pass
-After the last fix (her later agreement updates the row): the correction, reread and letter tests again, pass
+After the fixes from Orion's review and the second code review:
+  orion_day, introspect, curiosity, self-report instruction: 1038 passed, 29 skipped
+  Hub letter, correction and picture tests: 168 passed, 7 skipped; correction eval: PASS
+  before the last of them, also: harness 2265 passed (with the three above), governor 167 passed
 ```
 
 Three deliberate breaks were each caught by the new tests: ignoring who wrote the turn, ignoring Orion's flag, and ignoring the "alone" marker.
@@ -131,6 +134,9 @@ Not run. Nothing was built or deployed.
   - Fix: agreed ones are offered first. Evidence: `test_ones_juniper_agreed_to_are_offered_before_orions_own`.
 - Finding (Orion's review): the brief's `psql --set=statement_timeout=5s` never limited anything. It sets a psql variable, not the server setting.
   - Fix: `PGOPTIONS='-c statement_timeout=5s' psql ...`. Evidence: live, `show statement_timeout` gives `5s` with it, and the unchanged default with `--set`.
+- Finding (second code review): her later agreement updated the row but lost priors and evidence, and no later run or letter saw it. A repeat call could also answer "alone" about an agreed row.
+  - Fix: her agreement makes the row count as new, keeps both calls' evidence and priors, and notes when it was recorded alone and which run saw it. The reply is built from the stored row.
+  - Evidence: `test_her_later_agreement_is_a_fresh_record_that_a_run_and_the_next_letter_see`. The SQL also ran on real Postgres against a temporary table.
 - Finding (Orion's review): when Hub had no entry for the running turn, agreement was dropped without a log line.
   - Fix: `orion_day_correction_agreement trace=... stored=... reason=...` on every claimed agreement. A missing entry is a warning, and the reply says so.
 - Finding (mine): two CI workflows still named the deleted test file.

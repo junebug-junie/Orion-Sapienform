@@ -227,3 +227,4 @@ def test_when_links_may_be_written_in_a_new_way_the_owner_is_not_trusted(tmp_pat
     c.view.update(answer)
     assert _tell(tmp_path, monkeypatch, c, "5769")[0] == 1 and "new way" in capsys.readouterr().err
     assert c.posts == []
+    assert _tell(tmp_path, monkeypatch, c, "letter")[0] == 0 and len(c.posts) == 1  # words use no PR links

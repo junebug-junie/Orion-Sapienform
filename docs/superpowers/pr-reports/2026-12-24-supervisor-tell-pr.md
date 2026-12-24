@@ -65,7 +65,7 @@ The dev-universe control plane (user unit `orion-dev-universe-control`), its com
 - Added: `pr_touched`, `last_work_at`, `pr_link_hours` on snapshot sessions (parser version 8); `handoff_at`, `pr_touched`, `last_work_at`, `helper`, `map_built_at`, `map_links_ok` on `GET /sessions`; `repeat` and `delivered: null` on a message answer.
 - Removed / renamed: none.
 - Behavior changed: a message to a session with an open dialog or a draft is refused with 409.
-- Compatibility notes: until the map server restarts, the snapshot has no touch times, so `tell` asks when several sessions linked the pull request.
+- Compatibility notes: until the map server restarts and rebuilds the map, it has no link counts, so `tell` asks for every pull request number. Words and exact names still work.
 
 ## Env/config changes
 
@@ -98,7 +98,7 @@ No container is touched. UNVERIFIED: tell through the running control plane, and
 
 ## Review findings fixed
 
-Four review rounds by a subagent (10, 11, 3 and 4 findings). All are fixed. The ones that mattered:
+Five review rounds by a subagent (10, 11, 3, 4 and 2 findings). All are fixed. The ones that mattered:
 
 - Finding: naming two pull requests hid a doubt about one of them, so a window that only helped could be told alone.
   - Fix: when either may have more than one owner, it asks.

@@ -123,13 +123,13 @@ def _owners(m: _Map, pr: int, own: str | None) -> tuple[set[str], str | None]:
 def find(sessions: list[Session], query: str, pr_titles: dict[int, str] | None = None,
          skip: frozenset[str] = frozenset(), own: str | None = None) -> dict[str, Any]:
     """{"live": sessions to tell, "ended": matches when nobody live carries them on, "unsure": why the live
-    ones may be the wrong ones, or None}. Input order. `own` is the caller, who is never named."""
+    ones may be the wrong ones, or None, "by_pr": whether PR touches decided}. Input order. `own` is the caller, who is never named."""
     sessions = [s for s in sessions if s["session_id"] not in skip]
     q = query.strip()
     exact = [s for s in sessions if q and q in (s["session_id"], s.get("tmux"))]
     if exact:  # an exact address means that session, not its successor
         return {"live": [s for s in exact if s.get("state") != "ended"],
-                "ended": [s for s in exact if s.get("state") == "ended"], "unsure": None}
+                "ended": [s for s in exact if s.get("state") == "ended"], "unsure": None, "by_pr": False}
     prs = sorted({int(n) for n in _PR_RE.findall(q)}
                  | {int(w) for w in _PR_RE.sub(" ", q).split() if w.isdigit() and len(w) >= 3})
     words = [w for w in _PR_RE.sub(" ", q).lower().split() if not (w.isdigit() and len(w) >= 3)]
@@ -164,7 +164,7 @@ def find(sessions: list[Session], query: str, pr_titles: dict[int, str] | None =
         found = set().union(*map(m.forward, hits)) - {own}
     return {"live": [s for s in sessions if s["session_id"] in found],
             "ended": [m.by_id[x] for x in hits if not m.live(x) and x != own] if not found or why else [],
-            "unsure": why}
+            "unsure": why, "by_pr": bool(prs)}
 
 
 def render(s: Session) -> str:

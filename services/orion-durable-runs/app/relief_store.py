@@ -36,6 +36,7 @@ logger = logging.getLogger("orion-durable-runs.relief_store")
 WINDOW = timedelta(days=30)
 RETRY_AFTER_ERROR_SEC = 3600.0   # a failed run retries in an hour, not a whole interval later
 STATEMENT_TIMEOUT = "120s"
+READ_BATCH = 200   # rows decoded before the main loop gets a turn
 
 TICKS_SQL = """
 SELECT p.generated_at,
@@ -106,7 +107,15 @@ def _utc(v: Any) -> Optional[datetime]:
 
 
 async def _rows(conn: Any, sql: str, args: Mapping[str, Any]) -> list[dict]:
-    return [dict(r) for r in await (await conn.execute(sql, dict(args))).fetchall()]
+    """Every row, decoded READ_BATCH at a time. One fetchall() over 30 days of physiology_state decoded ~20,000 JSON
+    rows in a single step and held the main loop for up to 2.2 s (issue #5219). The rows are already in this process
+    when execute() returns, so fetchmany() never waits by itself: the sleep(0) is what lets the loop run."""
+    cur = await conn.execute(sql, dict(args))
+    out: list[dict] = []
+    while batch := await cur.fetchmany(READ_BATCH):
+        out.extend(dict(r) for r in batch)
+        await asyncio.sleep(0)
+    return out
 
 
 async def read_inputs(pool: Any, *, lo: datetime, hi: datetime, own_kinds: Sequence[str],

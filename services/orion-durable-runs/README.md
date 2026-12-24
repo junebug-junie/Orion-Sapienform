@@ -515,10 +515,11 @@ runs the automatic half.
   `python3 services/orion-durable-runs/scripts/pr_field_note_cost.py`. An act the ledger could not
   attribute (`wh_by_host: null`) reads as UNREAD for that run; it does not fail the report.
 - **Surfaces.** `/health` -> `field_note_poll` (the last tick). `POST /pr-field-notes/poll` runs one tick
-  now. `?since=<iso>` re-polls a longer window after an outage over the lookback. When nothing has run
-  for longer than the lookback, a tick searches the stretch the lookback lost and logs
-  `field_note_poll_gap_possible` naming the merges with no record and no run (it never backfills them
-  itself). A `since` before `PR_FIELD_NOTES_NOT_BEFORE` is refused.
+  now. `?since=<iso>` re-polls a longer window after an outage over the lookback. Every tick also
+  searches the stretch just before the lookback and logs `field_note_poll_gap_possible` naming the merges
+  that aged out with no note (it never backfills them itself). The tick log and `/health` also name
+  `gave_up` (both runs failed: no note will come) and `paused` (an operator paused the run; it no longer
+  holds up the other PRs). A `since` before `PR_FIELD_NOTES_NOT_BEFORE` is refused.
   `GET /runs/<id>` shows `pr_field_note` (pr, outcome, note id) and `harness_steps`.
 - **Deploy order:** `pr.field_note` is an additive `DurableWorkflowV1` value. Deploy orion-sql-writer,
   orion-hub, orion-actions and orion-cortex-orch before orion-durable-runs.
@@ -543,6 +544,24 @@ Deploy order: `TemporalNowItemV1` refuses unknown fields and kinds, so deploy th
 orion-hub, orion-mind, orion-prediction) before this service writes the first `body_change_review` event.
 Available time is when the mirror row turned written (`updated_at`), because a retried run passes the ledger's first
 `written_at` back.
+
+### Slow work stays off the main loop (issue #5219, 2026-12-23)
+
+One main loop answers `/health`, bids and run control, so a job that computes on it, or that makes Python stop every
+thread, freezes all of them.
+
+- **Body map** (`GET /body-map-preview/<pr>` and the review-brief writer): `orion/dig/body_map.py` rebuilds the live
+  atlas in a spawned child process, about 75-120 s and up to 2 GB, then the child exits. One rebuild at a time; later
+  callers wait for it and get the same answer, on threads of their own (`app/body_map_pool.py`: four for Hub, four for briefs), so a backlog of
+  briefs cannot fill the shared thread pool. Kept 30 minutes from when it is ready. A child that dies, or passes 200 s and is killed, reads
+  as `atlas_unavailable`. After a kill no new rebuild starts for 10 minutes, after any other
+  failure for 1 minute (`body_map_rebuild_refused`). There is no fallback to a thread. Hub waits up to 240 s per round-up for its maps, and 30 s
+  when Juniper asked for the review in chat, because her reply waits on it.
+- **Self-monitor**: `build_state` runs in a thread. **Relief learner**: rows are decoded 200 at a time.
+- **Stall log** (`app/loop_stall.py`): one `event_loop_stalled held_sec= gc_sec= loop_cpu_sec= process_cpu_sec=` line each
+  time the loop is held for over 1 s. `gc_sec` near `held_sec`: garbage collection. `loop_cpu_sec` near it with little
+  gc: something computed on the loop. Only `process_cpu_sec` large: another thread was busy. All small: a blocking
+  call, or the host gave the process no CPU.
 
 ### The day dream: night tick + `dream.day` (2026-11-18, Patch 2a)
 
@@ -716,6 +735,8 @@ orion-sql-writer, orion-hub, orion-actions and orion-cortex-orch before this ser
 A carry whose brief source is `letter_chore` (one fix from a daily letter) is its own family, `durable.letter_chore`,
 tier 2 (`background`, prior weight 0.7): it bids behind board chores and promises, and its bid binds too. Its act is 1
 whenever the run completes; the verdict is in Prime's act note and in the `letter_chore` experience row.
+A carry whose brief source is `letter_verify` is the live check of such a fix after its merge (`orion/chores/letter_verify.py`).
+Deploy this service and orion-cortex-orch before orion-hub: an older one refuses the brief.
 
 ### Admitted Orion's Day letter (`orion_day.letter`): Prime's end-of-day turn (2026-11-12)
 

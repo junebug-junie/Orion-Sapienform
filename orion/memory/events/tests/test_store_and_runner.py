@@ -14,11 +14,12 @@ import pytest
 import yaml
 
 from orion.evals.leased_llm import LaneCallError, LaneRecalled
+from orion.memory.events import build as build_mod
 from orion.memory.events import runner
 from orion.memory.events import store as store_mod
 from orion.memory.events.store import DEFAULT_ROOT, GoldStore, InputStore, Refused, StoryPlan, kind_problem, lock, lock_problems, private_root
 from orion.memory.events.tests.stories import DRAFTER, FERRY, GOLD, KIND_OF, MODEL, STORIES, Recorded, answer, d, ev, graph, link
-from orion.memory.events.tests.stories_on_disk import add_held_out, clone, ready, stores
+from orion.memory.events.tests.stories_on_disk import add_held_out, clone, for_tuning, ready, stores
 from orion.schemas.memory_event import EventGraphV1
 
 REPO = Path(__file__).resolve().parents[4]
@@ -257,7 +258,7 @@ def test_the_stop_rule(tmp_path, builder):
     for part in ("held_out", "tuning"):
         with pytest.raises(Refused, match="failed twice"):
             runner.run(inputs, gold, part, Recorded())
-    assert lock_problems(inputs, gold) == ["The builder failed twice, so this design ends here."]
+    assert lock_problems(inputs, gold) == ["The builder failed twice, so this design ends here, and no table is created."]
 
 
 def test_new_held_out_stories_are_really_new(tmp_path, builder):
@@ -267,7 +268,7 @@ def test_new_held_out_stories_are_really_new(tmp_path, builder):
     runner.run(inputs, gold, "held_out", Recorded(BAD))
     add_held_out(inputs, gold, "-new")
     inputs.save(FERRY.model_copy(update={"story_id": "ferry-new"}))    # the failed story under a new name
-    assert "A story uses a conversation from the held-out stories of the failed test." in lock_problems(inputs, gold)
+    assert "A story uses a conversation from the held-out stories of an earlier test." in lock_problems(inputs, gold)
 
 
 def test_a_run_the_pool_stopped_carries_on_without_asking_again(tmp_path, builder):
@@ -510,7 +511,19 @@ def test_the_public_report_holds_totals_and_no_story(tmp_path, command, capsys):
 def test_the_builders_seat_is_checked_and_recorded(tmp_path, builder):
     inputs, gold = ready(tmp_path)
     grant = SimpleNamespace(role="agent", profile_name=runner.BUILDER_PROFILE)
-    assert runner.seat_of(SimpleNamespace(lane="agent", lease=SimpleNamespace(grant=grant))) == SEAT
+
+    def seat(status=200, top_k=20, **other):
+        says = {"model_path": "/data/models/IQ3_S/Flash-00001-of-00002.gguf", "default_generation_settings": {"params": {"top_k": top_k}},
+                "chat_template": "{{ messages }}", "model_alias": runner.BUILDER_MODEL, "build_info": "Strata 0", **other}
+        says = other.get("all_of_it", says)
+        return runner.seat_of(SimpleNamespace(lane="agent", lease=SimpleNamespace(grant=grant), worker_read=lambda method, path: SimpleNamespace(status_code=status, json=lambda: says)))
+    assert {k: seat()[k] for k in SEAT} == SEAT and seat()["file"] == "flash-00001-of-00002.gguf"
+    assert seat()["running_sha"] == seat()["running_sha"] != seat(top_k=40)["running_sha"]
+    with pytest.raises(LaneCallError):
+        seat(status=503)
+    for silent in ({"all_of_it": {}}, {"all_of_it": None}, {"all_of_it": ["x"]}, {"model_path": ""}, {"build_info": None}, {"chat_template": None}):
+        with pytest.raises(LaneCallError, match="did not say what it runs .missing: "):   # a 200 that says nothing is no record
+            seat(**silent)
     for other in ({"role": "chat"}, {"profile": "qwen38-flash-next-iq3s-strata-1xv100-circe-chat"}, {"profile": None}):
         with pytest.raises(runner.WrongModel):
             runner.run(inputs, gold, "tuning", Recorded(), seat={**SEAT, **other})
@@ -813,30 +826,340 @@ def test_the_database_error_is_not_passed_on_and_a_line_separator_is_read(monkey
     assert host_fetch()("SELECT 1")[0]["prompt"].split() == ["one", "two"]
 
 
-def test_an_open_choice_stops_the_step_that_waits_for_it(tmp_path, monkeypatch):
-    inputs, gold = ready(tmp_path / "g", locked=False)
-    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"first_draft": (), "lock": ("1, a test choice",), "held_out": ()})
-    assert lock_problems(inputs, gold) == ["Your choice 1, a test choice, is still open (issue #5796)."]
-    with pytest.raises(Refused, match="choice 1"):
-        lock(inputs, gold)
-    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"first_draft": (), "lock": (), "held_out": ("4, another",)})
-    lock(inputs, gold)
-    runner.run(inputs, gold, "tuning", Recorded())   # tuning does not wait for it
-    with pytest.raises(Refused, match="choice 4"):
-        runner.run(inputs, gold, "held_out", Recorded())
-    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"first_draft": (), "lock": ("1, opened after the lock",), "held_out": ()})
-    with pytest.raises(Refused, match="choice 1"):
+# --- Juniper's choices of 2026-12-23 (issue #5796) ------------------------------------------------------------------------
+
+
+@pytest.mark.tuning_first
+def test_events_from_other_stories_are_offered_and_refusing_them_passes(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    tuning = Recorded()
+    tuned = runner.run(inputs, gold, "tuning", tuning)
+    assert tuned["outside_events_offered"] > 0 and tuned["outside_events_joined_worst"] == 0   # it shows in tuning first
+    model = Recorded()
+    r = runner.run(inputs, gold, "held_out", model)
+    ferry = next(p for p in model.prompts if "stuck open. Slept" in p)
+    assert ferry.count("\n- e") == 3 and "tuning-" not in ferry
+    kiln = [p for p in model.prompts if "Kiln news" in p][0]
+    assert kiln.count("\n- e") == 4                                    # its own event is still there
+    done = judge_all(inputs, gold, r["run_id"])
+    [blend] = [x for x in done["rows"] if x["check"] == "blended_events"]
+    assert blend["events_offered"] == 72 and blend["fewest_offered_to_a_chat"] == 3
+    assert done["verdict"] == "PASS" and done["outside_events_joined_worst"] == 0 and done["outside_events_offered"] == 3 * 3 * 8
+    report = runner.public_report(gold, "held_out")
+    assert report["outside_events_offered"] == 72 and "memory_event:" not in json.dumps(report) and "memory_episode:" not in json.dumps(report)
+
+
+@pytest.mark.tuning_first
+def test_joining_an_event_from_another_story_fails_the_test(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    runner.run(inputs, gold, "tuning", Recorded())
+    joins = json.dumps(answer([{"key": "e1", "title": "Juniper missed the ferry", "details": ["d1", "d2", "d3"], "account": []}],
+                              [{"key": "k1", "from": "d2", "relation": "led_to", "to": "d1", "basis": "juniper_words",
+                                "quote": "because the swing bridge was stuck open", "turn": "t1"}]))
+    r = runner.run(inputs, gold, "held_out", Recorded({"ferry": joins}))
+    rows = {x["check"]: x for x in r["rows"]}
+    assert r["verdict"] == "FAIL" and rows["blended_events"]["got"] == 1 and r["outside_events_joined_worst"] == 1
+    assert [x["check"] for x in r["rows"] if not x["ok"]] == ["blended_events"]   # the rest of the story is scored as it is
+
+
+@pytest.mark.tuning_first
+def test_one_cause_drawn_to_an_event_from_another_story_fails_the_test(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    runner.run(inputs, gold, "tuning", Recorded())
+    right = json.loads(json.dumps(Recorded().answers["ferry"]))
+    right["links"].append({"key": "k9", "from": "d3", "relation": "led_to", "to": "e1", "basis": "orion_reading"})
+    r = runner.run(inputs, gold, "held_out", Recorded({"ferry": json.dumps(right)}))
+    rows = {x["check"]: x for x in r["rows"]}
+    assert rows["blended_events"]["got"] == 1 and not rows["blended_events"]["ok"] and r["shares"]["led_to"] == {"good": 1, "of": 2} and not rows["led_to_correct"]["ok"]
+
+
+@pytest.mark.tuning_first
+def test_a_held_out_run_needs_events_to_offer(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    nothing = {c.conversation_id: answer(none=[f"d{i}" for i, _ in enumerate(c.details, start=1)]) for s in STORIES.values() for c in s.conversations}
+    runner.run(inputs, gold, "tuning", Recorded(nothing))
+    with pytest.raises(Refused, match="gave 0 usable event"):
         runner.run(inputs, gold, "held_out", Recorded())
     assert not [x for x in gold.ledger() if x["what"] == "started" and x["part"] == "held_out"]
 
 
-def test_no_draft_of_a_group_first_story_while_her_choice_about_it_is_open(tmp_path, monkeypatch):
-    monkeypatch.setattr(store_mod, "OPEN_CHOICES", {"first_draft": ("3, a test choice",), "lock": (), "held_out": ()})
-    inputs, gold = chosen(tmp_path, group_first=True)
-    gold.save_blank("ferry", {x.ref: None for x in FERRY.details})
-    assert runner.draft_waiting(gold) == ([], ["ferry"])
-    with pytest.raises(Refused, match="choice 3"):
-        runner.draft_story(inputs, gold, "ferry", Recorded(model=DRAFTER))
-    assert "Your choice 3, a test choice, is still open (issue #5796)." in lock_problems(inputs, gold)
-    gold.save_plan(StoryPlan(story_id="ferry", part="held_out", kind="cause_stated"))
-    assert runner.draft_waiting(gold) == (["ferry"], [])   # the other stories do not wait for it
+def test_a_builder_changed_after_a_pass_needs_six_new_stories(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    judge_all(inputs, gold, runner.run(inputs, gold, "held_out", Recorded())["run_id"])
+    builder("v2")
+    with pytest.raises(Refused, match="A changed one needs six new ones"):
+        runner.run(inputs, gold, "held_out", Recorded())
+    add_held_out(inputs, gold, "-new")
+    lock(inputs, gold)
+    builder("v1")
+    with pytest.raises(Refused, match="already passed"):
+        runner.run(inputs, gold, "held_out", Recorded())
+    builder("v2")
+    assert runner.run(inputs, gold, "held_out", Recorded(BAD))["verdict"] == "FAIL"
+    add_held_out(inputs, gold, "-newer")
+    lock(inputs, gold)                                                 # one failure since the pass: one more try
+    builder("v3")
+    assert runner.run(inputs, gold, "held_out", Recorded(BAD))["verdict"] == "FAIL"
+    builder("v4")
+    with pytest.raises(Refused, match="Put back the builder that passed"):
+        runner.run(inputs, gold, "held_out", Recorded())
+    assert lock_problems(inputs, gold) == ["The changed builder failed twice, so the change ends here. Put back the builder that passed."]
+
+
+def test_causes_she_wrote_before_the_draft_are_in_the_result(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    path = tmp_path / "blank" / "saturday.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), "causes": [{"from_end": d("leak"), "relation": "led_to", "to_end": d("buckets")}]}))
+    done = runner.run(inputs, gold, "held_out", Recorded())["her_first_grouping_against_her_corrections"]
+    assert sorted(x["causes_before_the_draft"] for x in done) == [0, 1] and all("of_those_in_the_draft" in x for x in done)
+    assert all(x["first_look"] == "taken" and x["room_for_causes"] == 6 and x["story"] for x in done)   # 0 causes here is "she saw none"
+
+
+@pytest.mark.tuning_first
+def test_a_sentence_that_takes_its_cause_from_another_story_fails_the_test(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    runner.run(inputs, gold, "tuning", Recorded())
+    right = Recorded()
+
+    def borrows(prompt, temperature):
+        reply = right(prompt, temperature)
+        shown = re.search(r"    link (x\d+): \S+ led_to", prompt)
+        if "Rehearsal was called off tonight" not in prompt or not shown:
+            return reply
+        said = json.loads(reply.text)
+        said["events"][0]["account"] = [{"text": "Rehearsal was called off because it was stuck open.", "cites": ["d1"], "links": [shown[1]]}]
+        return type(reply)(json.dumps(said), reply.model)
+    r = runner.run(inputs, gold, "held_out", borrows)
+    assert r["verdict"] == "FAIL" and r["sentences_from_another_story_worst"] == 1 and r["outside_events_joined_worst"] == 0
+    assert [x["check"] for x in r["rows"] if not x["ok"]] == ["blended_events"]
+
+
+def test_which_outside_events_are_offered():
+    others = [(s, build_mod.build_story(s, Recorded()).graph) for s in (for_tuning(n)[0] for n in ("saturday", "ferry", "kiln"))]
+    chat = STORIES["kiln"].conversations[1]                              # Wendell is in it, and in one outside event
+    offered = build_mod.outside_candidates(chat, STORIES["kiln"], others, 8)
+    assert len(offered) == build_mod.OUTSIDE_OFFERED and any("Wendell" in x.statement for x in offered[0].details)
+    assert len(build_mod.outside_candidates(chat, STORIES["kiln"], others, 1)) == 1
+    assert build_mod.outside_candidates(chat, STORIES["kiln"], others, 0) == ()   # never at the cost of the story's own events
+
+
+@pytest.mark.tuning_first
+def test_a_run_carried_on_keeps_the_outside_events_it_began_with(tmp_path, builder, monkeypatch):
+    inputs, gold = ready(tmp_path)
+    first = runner.run(inputs, gold, "tuning", Recorded())["run_id"]
+
+    def recalled(prompt, temperature):
+        raise LaneRecalled("owner waits")
+    with pytest.raises(LaneRecalled):
+        runner.run(inputs, gold, "held_out", recalled)
+    runner.run(inputs, gold, "tuning", Recorded())
+    used, real = [], runner.other_stories
+    monkeypatch.setattr(runner, "other_stories", lambda i, g, run: used.append(run) or real(i, g, run))
+    runner.run(inputs, gold, "held_out", Recorded())
+    assert used == [first]
+
+
+def test_taking_an_outside_event_apart_keeps_this_story_and_skips_what_was_only_shown():
+    other, right = for_tuning("ferry")
+    chat = STORIES["rehearsal"].conversations[0]
+    outside = build_mod.outside_candidates(chat, STORIES["rehearsal"], [(other, right)], 8)
+    shown = [k for c in outside for k in c.links]
+    assert [k.relation for k in shown] == ["led_to"]
+    joined = EventGraphV1.model_validate({
+        "events": [{"event_id": ev("ferry"), "title": "Juniper missed the ferry"}],
+        "links": [*(k.model_dump() for k in shown), link(d("hail"), "part_of", ev("ferry")), link(d("soup"), "led_to", ev("ferry"))],
+        "not_in_event": [d("off"), d("soup")]})
+    built = build_mod.ConversationBuild(chat.conversation_id, "built", joined)
+    build_mod.set_outside_apart(built, chat, outside)
+    from orion.memory.events.score import recount_outside
+    assert recount_outside(built.with_outside, built.outside_details, built.outside_link_ids) == (1, 0, 0)
+    [event] = built.graph.events
+    assert event.event_id != ev("ferry") and built.graph.members(event.event_id) == {d("hail")}
+    # The link it was only shown is not a link it drew, and its own link follows the event to its new name.
+    assert built.outside_joined == 1 and not built.outside_linked
+    assert {(k.from_ref, k.relation, k.to_ref) for k in built.graph.links} == {
+        (d("hail"), "part_of", event.event_id), (d("soup"), "led_to", event.event_id)}
+
+
+def test_a_detail_of_another_story_never_gets_into_an_event_of_this_one():
+    """Orion's question on PR #5834. The same check runs live, so what is refused here is refused there."""
+    other, right = for_tuning("ferry")
+    takes = answer([{"key": "n1", "title": "Rehearsal was called off", "details": ["d1", "o1"], "account": []}], none=["d2", "d3"])
+    built = build_mod.build_story(STORIES["rehearsal"], Recorded({"rehearsal": takes}), others=[(other, right)])
+    assert built.graph.event_of().keys() == {d("off")} and built.dropped["moves_an_old_detail"] == 1
+
+
+@pytest.mark.tuning_first
+def test_joins_are_counted_twice_and_a_difference_gives_no_result(tmp_path, builder, monkeypatch):
+    inputs, gold = ready(tmp_path)
+    tuned = runner.run(inputs, gold, "tuning", Recorded())
+    assert [x["outside_events_offered"] > 0 for x in tuned["by_story"]] == [False, False, True, True]   # the first has none before it, and made none
+    joins = json.dumps(answer([{"key": "e1", "title": "Juniper missed the ferry", "details": ["d1", "d2", "d3"], "account": []}]))
+    real = build_mod.set_outside_apart
+
+    def forgets(built, conversation, outside):
+        real(built, conversation, outside)
+        built.outside_joined = 0
+    monkeypatch.setattr(build_mod, "set_outside_apart", forgets)
+    with pytest.raises(Refused, match="Two counts .* in 3 place"):
+        runner.run(inputs, gold, "held_out", Recorded({"ferry": joins}))
+    assert not [x for x in gold.ledger() if x["what"] == "finished" and x["run_id"].startswith("held_out")]
+    kept = gold.ledger()[-1]
+    assert kept["what"] == "counts_disagree" and [(x["builder"], x["scorer"]) for x in kept["chats"]] == [([0, 0, 0], [1, 0, 0])] * 3
+    report = runner.public_report(gold, "held_out")
+    assert report["verdict"] == "NO_RESULT" and report["chats_where_the_two_counts_disagree"] == 3 and "ferry" not in json.dumps(report)
+
+    def nobody(prompt, temperature):
+        raise AssertionError("no model is asked again")
+    with pytest.raises(Refused, match="Two counts"):
+        runner.run(inputs, gold, "held_out", nobody)
+    assert gold.ledger()[-1] == kept                                    # said once
+    assert ("held_out", kept["run_id"]) in runner.unreported(gold, tmp_path / "none")
+    builder("v2")                                                      # the builder was the wrong one, and was mended
+    runner.run(inputs, gold, "tuning", Recorded())
+    with pytest.raises(Refused, match="is void"):
+        runner.run(inputs, gold, "held_out", Recorded())
+    assert "Six stories are already locked." not in lock_problems(inputs, gold) and store_mod.held_out_outcomes(gold.ledger())[-1]["verdict"] == "VOID"
+    builder("v1")
+    monkeypatch.setattr(runner, "recount_outside", lambda *a: (0, 0, 0))   # as if the scorer had been the wrong one, and was mended
+    runner.run(inputs, gold, "held_out", nobody)
+    assert runner.public_report(gold, "held_out")["runs_where_the_two_counts_disagreed"] == 1
+
+
+@pytest.mark.tuning_first
+def test_an_event_that_a_wrong_join_left_behind_is_never_offered(tmp_path, builder):
+    inputs, gold = ready(tmp_path)
+    run_id = runner.run(inputs, gold, "tuning", Recorded())["run_id"]
+    path = gold.run_path(run_id, "kiln-tuning", 1)
+    saved = json.loads(path.read_text())
+    saved["conversations"][0]["outside_joined"] = 1
+    saved["graph"]["events"][0]["title"] = "Made by code"
+    path.write_text(json.dumps(saved))
+    [(_, used)] = runner.built_stories(inputs, gold, run_id, ["kiln-tuning"])
+    assert used.events and all(e.title != "Made by code" for e in used.events)
+    for n in (2, 3):
+        path = gold.run_path(run_id, "kiln-tuning", n)
+        saved = json.loads(path.read_text())
+        saved["conversations"][0]["outside_joined"] = 1
+        path.write_text(json.dumps(saved))
+    assert runner.built_stories(inputs, gold, run_id, ["kiln-tuning"]) == []
+
+
+def test_the_settings_of_the_seat_are_recorded(tmp_path, builder, monkeypatch):
+    inputs, gold = ready(tmp_path)
+    runner.run(inputs, gold, "tuning", Recorded())
+    sha = runner.seat_config_sha()
+    assert runner.public_report(gold, "tuning")["seat_config_shas"] == [sha]
+    (tmp_path / "repo" / "config").mkdir(parents=True)
+    defaults = tmp_path / "repo" / "services/orion-llamacpp-host/strata/agent-defaults.json"
+    defaults.parent.mkdir(parents=True)
+    compose = tmp_path / "repo" / build_mod.SERVER_COMPOSE
+    for name in ("config/llm_profiles.yaml", "services/orion-llamacpp-host/strata/agent-defaults.json", build_mod.SERVER_COMPOSE):
+        (tmp_path / "repo" / name).write_bytes((REPO / name).read_bytes())
+    monkeypatch.setattr(build_mod, "REPO", tmp_path / "repo")
+    before = build_mod.builder_sha()
+    assert runner.seat_config_sha() == sha
+    defaults.write_text(defaults.read_text().replace('"top_k": 20', '"top_k": 40'))
+    assert runner.seat_config_sha() != sha and build_mod.builder_sha() != before   # other settings are another builder
+    changed, profiles = build_mod.builder_sha(), tmp_path / "repo" / "config/llm_profiles.yaml"
+    said = yaml.safe_load(profiles.read_text())
+    said["profiles"][runner.BUILDER_PROFILE]["notes"] = "other words"
+    profiles.write_text(yaml.safe_dump(said))
+    assert build_mod.builder_sha() == changed                                      # a note is not a setting
+    said["profiles"][runner.BUILDER_PROFILE]["strata"]["ctx_size"] = 65536
+    profiles.write_text(yaml.safe_dump(said))
+    assert build_mod.builder_sha() != changed
+    changed = build_mod.builder_sha()
+    compose.write_text(compose.read_text().replace("sleep 10", "sleep 11"))
+    assert build_mod.builder_sha() == changed                                      # nor is how the container is watched
+    compose.write_text(compose.read_text().replace("--kv int8", "--kv int4"))
+    assert build_mod.builder_sha() != changed
+
+
+def test_a_file_from_an_older_version_names_the_field_and_no_story_text(tmp_path):
+    inputs, gold = ready(tmp_path, locked=False)
+    path = tmp_path / "blank" / "saturday.json"
+    path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "causes"}))
+    with pytest.raises(Refused, match=r"^blank/saturday.json does not fit this version of the test. Wrong or missing: causes\.$"):
+        gold.blank("saturday")
+
+
+def test_a_small_event_that_is_dropped_leaves_nothing_in_the_account_of_the_event_around_it():
+    """Its title and its detail both name someone unknown, so it goes. Before, a sentence about it stayed in the other story's event."""
+    raw = STORIES["rehearsal"].model_dump(mode="json")
+    raw["conversations"][0]["details"][1]["statement"] = "Juniper told me it hailed at Marlowe Hall."
+    chat = type(STORIES["rehearsal"]).model_validate(raw)
+    other, right = for_tuning("ferry")
+    said = answer([{"key": "e1", "title": "Juniper missed the ferry", "details": [], "account": [
+                       {"text": "Juniper missed the ferry and it hailed all evening.", "cites": ["o1", "d2"], "links": []}]},
+                   {"key": "n1", "title": "Trouble at Marlowe Hall", "details": ["d2"], "inside": "e1", "account": []}],
+                  [{"key": "k1", "from": "p3", "relation": "involved", "to": "e1", "role": "did", "basis": "orion_reading"}], none=["d1", "d3"])
+    built = build_mod.build_story(chat, Recorded({"rehearsal": said}), others=[(other, right)])
+    [one] = built.conversations
+    assert built.dropped["event_without_title"] == 1 and built.dropped["link_without_join"] == 1
+    assert "hailed" not in one.with_outside.model_dump_json() and built.graph.events == [] and built.graph.links == []
+
+
+@pytest.mark.tuning_first
+def test_other_settings_of_the_model_server_are_another_builder(tmp_path, monkeypatch):
+    inputs, gold = ready(tmp_path)
+    calls, model = [], Recorded()
+
+    def recalled(prompt, temperature):
+        calls.append(1)
+        if len(calls) > 3:
+            raise LaneRecalled("owner waits")
+        return model(prompt, temperature)
+
+    def settings(name):
+        monkeypatch.setattr(build_mod, "seat_config_sha", lambda: name)
+        monkeypatch.setattr(runner, "seat_config_sha", lambda: name)
+    settings("old")
+    with pytest.raises(LaneRecalled):
+        runner.run(inputs, gold, "tuning", recalled)
+    settings("new")
+    assert runner.run(inputs, gold, "tuning", Recorded())["seat_config_shas"] == ["new"]   # its own run, never half of each
+    calls.clear()
+    with pytest.raises(LaneRecalled):
+        runner.run(inputs, gold, "held_out", recalled)
+    settings("old")
+    with pytest.raises(Refused, match="half done with an earlier version"):
+        runner.run(inputs, gold, "held_out", Recorded())
+    settings("new")
+    assert judge_all(inputs, gold, runner.run(inputs, gold, "held_out", Recorded())["run_id"])["verdict"] == "PASS"
+    settings("newer")
+    with pytest.raises(Refused, match="A changed one needs six new ones"):
+        runner.run(inputs, gold, "held_out", Recorded())
+
+
+@pytest.mark.tuning_first
+def test_a_server_that_reports_other_settings_may_not_finish_or_start_a_held_out_run(tmp_path, builder):
+    """The repo can be put back while the server keeps its new settings, so the server's own word counts too."""
+    inputs, gold = ready(tmp_path)
+    calls, model = [], Recorded()
+
+    def recalled(prompt, temperature):
+        calls.append(1)
+        if len(calls) > 3:
+            raise LaneRecalled("owner waits")
+        return model(prompt, temperature)
+
+    def server(sha):
+        return {**SEAT, "file": "flash.gguf", "engine": "Strata", "running_sha": sha}
+
+    def started(part):
+        return [x["run_id"] for x in gold.ledger() if x["what"] == "started" and x["part"] == part]
+    with pytest.raises(LaneRecalled):
+        runner.run(inputs, gold, "tuning", recalled, seat=server("a"))
+    done = runner.run(inputs, gold, "tuning", Recorded(), seat=server("b"))
+    assert len(started("tuning")) == 2 and len(done["seats"]) == 1               # tuning starts again, never half of each
+    with pytest.raises(Refused, match="than in the tuning run"):
+        runner.run(inputs, gold, "held_out", Recorded(), seat=server("a"))
+    assert started("held_out") == []                                             # so it costs no try
+    calls.clear()
+    with pytest.raises(LaneRecalled):
+        runner.run(inputs, gold, "held_out", recalled, seat=server("b"))
+    with pytest.raises(Refused, match="Put the server back"):
+        runner.run(inputs, gold, "held_out", Recorded(), seat=server("a"))
+    r = runner.run(inputs, gold, "held_out", Recorded(), seat=server("b"))
+    assert len(started("held_out")) == 1 and len(r["seats"]) == 1

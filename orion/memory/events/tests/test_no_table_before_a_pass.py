@@ -1,6 +1,6 @@
 """The design's own rule as a check: no event table is created until the builder in this repo has passed the held-out test.
-A pass counts only for the builder that got it: after a change to the prompt, the checks, the model, its lane or which profile it names, this fails again.
-What the profile says in config/llm_profiles.yaml is not seen.
+A pass counts only for the builder that got it: after a change to the prompt, the checks, the model, its lane, its profile in
+config/llm_profiles.yaml, the server defaults that profile names or the line the server is launched with, this fails again. The model's weights and the engine's version are not seen.
 It reads the migrations in services/orion-sql-db, where this repo's tables are made. A table made from Python is not seen."""
 
 from __future__ import annotations

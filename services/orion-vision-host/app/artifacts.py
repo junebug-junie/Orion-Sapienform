@@ -72,6 +72,12 @@ def build_artifact_payload(res: VisionResult) -> Optional[VisionArtifactPayload]
                 embedding_model_id=obj.get("embedding_model_id"),
                 osnet_embedding=obj.get("osnet_embedding"),
                 osnet_model_id=obj.get("osnet_model_id"),
+                # Shadow AdaFace vector and how good the face was (app/adaface_shadow.py).
+                adaface_embedding=obj.get("adaface_embedding"),
+                adaface_model_id=obj.get("adaface_model_id"),
+                adaface_norm=obj.get("adaface_norm"),
+                adaface_face_px=obj.get("adaface_face_px"),
+                adaface_face_prob=obj.get("adaface_face_prob"),
             ))
 
     if "caption" in artifacts and isinstance(artifacts["caption"], dict):

@@ -362,10 +362,10 @@ Patch 4 would let a need change which job gets the GPU. Two versions were checke
   (2026-12-09 to 12-23). A 30-day replay on 12-24 found 0 of 180 pairs that survive the test. The closest was Prime on
   `horizon`, p = 0.0017. By M4's own rule every family then keeps today's value.
 - **Named relief (a bid says which concern it is for): almost no room to help.** In 28 days 37 jobs carried a concern
-  Prime took on. All 37 started, all before their deadline. From first bid to start they waited 3.7 minutes at the median, 38
-  at the 90th percentile and 215 at the longest. No priority rule can save more than that wait.
-- **They already rise with age.** `durable.intention` counts its hunger from the promise's own time (#3640) and bids in
-  Tier 1. Naming the concern would add a second name for that.
+  Prime took on. All 37 got a GPU; none died waiting. Counting every wait, also after a retry, they waited 4.6 minutes at
+  the median, 42 at the 90th percentile and 215 at the longest. A better place in the queue cannot save more than that.
+- **36 of the 37 already rise with age.** `durable.intention` counts its hunger from the promise's own time (#3640) and bids
+  in Tier 1. Naming the concern would add a second name for that. The other one is `durable.letter_chore`, Tier 2.
 
 So a need is not lost while a job waits for the GPU. If it is lost, that is earlier, when Prime holds a concern and does not
 decide on it. That step already has an owner.
@@ -373,19 +373,20 @@ decide on it. That step already has an owner.
 ### What the evidence cannot say
 
 - Only take-on jobs can be tied to a concern. Other bids record none, so they may serve one without saying so.
-- The wait starts at the first bid. A general take-on that waits its turn (one runs at a time) has not bid yet.
-- The act ledger is throttled and misses most concerns. In it, 9 of 68 closed concerns were settled. That is a sample, not a
-  settle rate. The two-hour design estimates that about 20% are carried, also not a counted number.
+- A general take-on that waits its turn (one runs at a time, PR #5882) has no run yet. The replay shows that wait apart: at
+  most 8.5 minutes so far. It cannot separate a wait Orion chose with `not_before`.
+- The act ledger is throttled and misses most concerns. In it, of 68 closed concerns, 41 were displaced by another one and 9
+  were settled. That is a sample, not a rate. The two-hour design estimates that about 20% are carried, also not counted.
 - All of it is from before the changes of 2026-12-24 below.
 
 ### Who owns the step before the bid
 
-| Change | What it does to a need |
-|---|---|
-| PR #5769 | Prime holds 7 concerns, not 3, so fewer are pushed out |
-| PR #5845 | Prime can take on any concern it holds |
-| PR #5882, PR #5890 | one logged gate; Prime can start a curiosity run now |
-| PR #5892 | Prime decides on each held concern within about 2 hours |
+| Change | What it does to a need | Live at 2026-12-24 21:20 UTC? |
+|---|---|---|
+| PR #5769 | Prime holds 7 concerns, not 3. Meant to push out fewer; its effect is not measured | yes |
+| PR #5845 | Prime can take on nearly any concern it holds. Some are still refused, such as a second attention win | yes |
+| PR #5882, PR #5890 | one logged gate; Prime can start a curiosity run now | merged, not deployed |
+| PR #5892 | Prime is asked to decide on each held concern within about 2 hours. One it was shown and did not decide on leaves the list | merged, not deployed |
 
 This arc adds nothing there. A second mechanism beside them would make both unreadable.
 
@@ -396,9 +397,10 @@ This arc adds nothing there. A second mechanism beside them would make both unre
    almost never moves. `learning` returned to rest once (12-12), so it stays out of the drive.
 3. **One check, 14 days after PR #5892 is live.** Rerun `scripts/analysis/replay_named_relief.py --days 14`, and read the
    carried share from orion-mind `GET /decisions`.
-4. **Reopen named relief only if the queue starts to hurt:** any take-on job starts after its deadline, or the 90th
-   percentile wait passes 2 hours, over at least 20 jobs. This can happen. The two-hour design puts the upper bound at about 9
-   hours of take-on runs a day, against 1.6 take-ons a day now. Under 20 jobs the answer is "unclear".
+4. **Reopen named relief only if the queue starts to hurt:** any take-on run dies waiting (`lost`), or the 90th percentile of
+   `gpu_wait_min` passes 2 hours. If instead `before_run_min` grows, the one-at-a-time rule is the limit, and a GPU priority
+   would not help: take that to the gate's design. This can happen: the two-hour design puts the upper bound at about 9
+   hours of take-on runs a day, against 37 runs in the last 28 days. Under 20 runs with none lost, the answer is "unclear".
 5. **The relief learner gets one more look, on 2027-01-08,** when stored needs cover 30 days (issue #4844). If it still finds
    nothing, propose retiring the learner, its table and Feeling's reader of it (`orion/feeling/evidence.py`) in one patch.
 

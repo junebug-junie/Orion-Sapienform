@@ -6,16 +6,17 @@ Read-only, as orion_readonly (scripts/orion_sql_read.py). Three questions:
 1. COVERAGE. How many jobs that bid carry a concern Prime took on? Counted as the families whose run IS a take-on
    (``TAKE_ON_FAMILIES``, run id ``intention-<concern_id>``). Other bids record no concern, so this is what the ledger can
    show, not proof that the others serve none.
-2. HEADROOM. A better place in the queue can save a job at most the time it waited between its first bid and its start.
-   That is an upper bound for ANY priority rule, so no simulated queue is needed. A job matters more if it started after
-   its deadline, or never started.
+2. HEADROOM. How long take-on runs waited for a GPU, over EVERY wait: from the run's creation to its first grant, and again
+   after each release that a new grant followed (a retry, a preemption, a lost lease; retry backoff is included). A better
+   place in the queue cannot save more than this. A run that ended with no grant is ``lost``: a run past its deadline is
+   failed before it starts, so it would never show up as a late start. One with no grant and no end is ``still_waiting``.
+   ``before_run_min`` is the time from Prime's take-on act to the run: where a general take-on waits its turn (PR #5882). It
+   includes waits Orion chose with ``not_before``, which no readable table holds.
 3. FATE, a biased sample. Of the concerns the act ledger holds, how many ever got a take-on act? The ledger is throttled
    (about one concern bet every 6 h) and promises from a conversation place no bet, so most concerns are missing: do not
    quote this as a settle rate. The counted share comes from orion-mind GET /decisions
    (2026-12-24-prime-two-hour-rule-design.md). "settled" is close to "had a take-on" by construction, so it is never
    evidence that acting helped.
-
-The wait in 2 starts at the first bid. A general take-on that waits its turn has not bid yet, so that wait is not in it.
 
 Usage: python3 scripts/analysis/replay_named_relief.py [--days 28] [--json out.json]
 """
@@ -33,6 +34,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
 TAKE_ON_FAMILIES = ("durable.intention", "durable.letter_chore")
+TAKE_ON_WORKFLOW = "intention.carry"
+GRANTED, RELEASED = "run.resource_granted", "resource.lease_released"
 
 
 def _t(v: Any) -> Optional[datetime]:
@@ -49,20 +52,39 @@ def quantile(xs: Iterable[float], q: float) -> Optional[float]:
     return s[lo] + (s[hi] - s[lo]) * (pos - lo)
 
 
-def headroom(jobs: Iterable[Mapping[str, Any]]) -> dict:
-    """What a perfect queue could have saved these jobs. A job with no start is counted, never dropped."""
-    jobs = list(jobs)
-    waits, late, never = [], 0, 0
-    for j in jobs:
-        first, start, deadline = _t(j["first_bid"]), _t(j.get("started")), _t(j.get("deadline"))
-        if start is None:
-            never += 1
-            continue
-        waits.append(max(0.0, (start - first).total_seconds() / 60.0))
-        late += bool(deadline and start > deadline)
-    return {"jobs": len(jobs), "started": len(waits), "never_started": never, "started_after_deadline": late,
-            "wait_min_median": quantile(waits, 0.5), "wait_min_p90": quantile(waits, 0.9),
-            "wait_min_max": max(waits, default=None)}
+def waited_min(created: datetime, events: Iterable[Mapping[str, Any]]) -> Optional[float]:
+    """Minutes without a GPU that ended in a grant. None: never granted."""
+    total, since, granted = 0.0, created, False
+    for e in sorted(events, key=lambda e: _t(e["at"])):
+        if e["event"] == GRANTED and since is not None:
+            total += max(0.0, (_t(e["at"]) - since).total_seconds() / 60.0)
+            since, granted = None, True
+        elif e["event"] == RELEASED:
+            since = _t(e["at"])
+    return total if granted else None
+
+
+def _spread(xs: list[float]) -> dict:
+    return {"n": len(xs), "median": quantile(xs, 0.5), "p90": quantile(xs, 0.9), "max": max(xs, default=None)}
+
+
+def headroom(runs: Iterable[Mapping[str, Any]]) -> dict:
+    """Waits of the granted runs, with the never-granted ones counted beside them, never dropped."""
+    runs = list(runs)
+    waits, before, lost, waiting = [], [], [], 0
+    for r in runs:
+        created = _t(r["created_at"])
+        if r.get("taken_at"):
+            before.append(max(0.0, (created - _t(r["taken_at"])).total_seconds() / 60.0))
+        w = waited_min(created, r.get("events") or [])
+        if w is not None:
+            waits.append(w)
+        elif r.get("terminal"):
+            lost.append(r["run_id"])
+        else:
+            waiting += 1
+    return {"runs": len(runs), "lost": lost, "still_waiting": waiting, "gpu_wait_min": _spread(waits),
+            "before_run_min": _spread(before)}
 
 
 def fates(rows: Iterable[Mapping[str, Any]]) -> dict:
@@ -104,16 +126,17 @@ def main() -> int:
                  f"count(distinct want_id) filter (where producer in ({obeyed})) obeyed, "
                  f"count(distinct want_id) filter (where producer in ({obeyed}) and family in ({fam})) obeyed_take_on "
                  f"from want_ledger where decided_at > {since}")[0]
-    jobs = read(f"select w.want_id, w.first_bid, a.started, w.deadline from (select want_id, family, min(decided_at) first_bid, "
-                f"max(decision->'want'->'window'->>'latest') deadline from want_ledger where family in ({fam}) and "
-                f"decided_at > {since} group by 1, 2) w left join (select actor, object_ref, min(opened_at) started from "
-                f"grammar_acts where actor in ({fam}) group by 1, 2) a on a.actor = w.family and "
-                f"a.object_ref = 'durable_run:' || w.want_id")
+    runs = read(f"select w.run_id, w.created_at, w.terminal, (select min(p.opened_at) from grammar_acts p where "
+                f"p.actor = 'prime' and p.verb = 'make' and p.object_ref = 'intention:' || "
+                f"replace(w.run_id, 'intention-', '')) taken_at, (select json_agg(json_build_object('event', e.event, 'at', "
+                f"e.generated_at)) from durable_resource_events e where e.run_id = w.run_id and e.event in "
+                f"('{GRANTED}', '{RELEASED}')) events from durable_run_workflow w where w.workflow = '{TAKE_ON_WORKFLOW}' "
+                f"and w.created_at > {since}")
     concerns = read(f"select c.closed_at, c.outcome_note note, exists (select 1 from grammar_acts i where i.actor = 'prime' "
                     f"and i.verb = 'make' and i.object_ref = 'intention:' || split_part(c.object_ref, ':', 2)) had_take_on "
                     f"from grammar_acts c where c.actor = 'prime' and c.verb = 'predict' and "
                     f"c.object_ref like 'prime_concern:%' and c.opened_at > {since}")
-    rep = {"days": a.days, "coverage": cover, "headroom": headroom(jobs), "fate": fates(concerns)}
+    rep = {"days": a.days, "coverage": cover, "headroom": headroom(runs), "fate": fates(concerns)}
     print(json.dumps(rep, indent=2))
     if a.json:
         Path(a.json).write_text(json.dumps(rep, indent=2) + "\n")

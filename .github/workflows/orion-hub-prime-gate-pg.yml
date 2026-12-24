@@ -12,12 +12,18 @@ on:
       - "services/orion-hub/scripts/endogenous_outreach_decisions.py"
       - "services/orion-hub/tests/test_prime_gate_*.py"
       - "orion/prime/gate.py"
+      - "orion/prime/run_now.py"
+      - "orion/curiosity/focus.py"
+      - "services/orion-hub/scripts/curiosity_investigation.py"
+      - "services/orion-hub/tests/test_curiosity_carried_question.py"
       - "orion/prime/intention.py"
       - "orion/schemas/prime_gate.py"
       - "orion/schemas/intention.py"
       - "orion/schemas/notify.py"
       - "orion/notify/**"
       - "services/orion-sql-db/manual_migration_prime_gate_v1.sql"
+      - "services/orion-sql-db/manual_migration_prime_gate_v2_run_now.sql"
+      - "services/orion-sql-db/manual_migration_curiosity_focus_request*.sql"
       - "services/orion-sql-db/manual_migration_endogenous_outreach_decisions_v1.sql"
       - "scripts/sql/2026-12-24_grant_orion_readonly_prime_gate.sql"
       - ".github/workflows/orion-hub-prime-gate-pg.yml"
@@ -30,12 +36,18 @@ on:
       - "services/orion-hub/scripts/endogenous_outreach_decisions.py"
       - "services/orion-hub/tests/test_prime_gate_*.py"
       - "orion/prime/gate.py"
+      - "orion/prime/run_now.py"
+      - "orion/curiosity/focus.py"
+      - "services/orion-hub/scripts/curiosity_investigation.py"
+      - "services/orion-hub/tests/test_curiosity_carried_question.py"
       - "orion/prime/intention.py"
       - "orion/schemas/prime_gate.py"
       - "orion/schemas/intention.py"
       - "orion/schemas/notify.py"
       - "orion/notify/**"
       - "services/orion-sql-db/manual_migration_prime_gate_v1.sql"
+      - "services/orion-sql-db/manual_migration_prime_gate_v2_run_now.sql"
+      - "services/orion-sql-db/manual_migration_curiosity_focus_request*.sql"
       - "services/orion-sql-db/manual_migration_endogenous_outreach_decisions_v1.sql"
       - "scripts/sql/2026-12-24_grant_orion_readonly_prime_gate.sql"
       - ".github/workflows/orion-hub-prime-gate-pg.yml"
@@ -93,5 +105,5 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-hub
         run: |
           set -o pipefail
-          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_prime_gate_pg.py | tee /tmp/prime_gate_pg.out
+          python -m pytest -q -rs -p no:cacheprovider --timeout=180 tests/test_prime_gate_pg.py tests/test_prime_gate_run_now_pg.py | tee /tmp/prime_gate_pg.out
           if grep -q "SKIPPED" /tmp/prime_gate_pg.out; then echo "the gate's Postgres tests skipped" >&2; exit 1; fi

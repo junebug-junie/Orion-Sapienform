@@ -15,14 +15,19 @@ from typing import Literal, Optional
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator
 
+from orion.refs import MAX_REFS, RefV1
+from orion.schemas.curiosity_focus import FOCUS_QUESTION_MAX_CHARS
+
 PRIME_GATE_PATH = "/api/prime/gate"
 PRIME_GATE_TODAY_PATH = "/api/prime/gate/today"
+# Whether a curiosity run can start now, and what became of the ones Prime asked for. An older Hub answers 404: nothing is offered.
+PRIME_GATE_CURIOSITY_PATH = "/api/prime/gate/curiosity"
 
 GateState = Literal["waiting", "starting", "needs_juniper", "refused", "done", "did_not_work", "lost", "stopped",
                     "undecided", "promise_left", "not_confirmed"]
 GateStep = Literal["starting", "waiting", "needs_juniper", "did_not_work", "message"]
 TAKE_ON, CURIOSITY_NOW, TELL_JUNIPER = "take_on", "curiosity_now", "tell_juniper"
-# What the gate can answer for. ``curiosity_now`` is declared and nothing offers it to Prime yet (the design's next patch).
+# What the gate can answer for.
 GATE_KINDS = (TAKE_ON, CURIOSITY_NOW, TELL_JUNIPER)
 GATE_ID_PATTERN = r"^[A-Za-z0-9_.:-]{6,200}$"
 
@@ -71,8 +76,16 @@ class PrimeGateAnswerV1(_Model):
     detail: Optional[str] = Field(default=None, max_length=300)
 
 
+class PrimeGateQuestionV1(_Model):
+    """The one question a curiosity run is asked for, whole. The same bounds as a queued one (orion/curiosity/focus.py)."""
+
+    question: str = Field(min_length=1, max_length=FOCUS_QUESTION_MAX_CHARS)
+    why: str = Field(min_length=1, max_length=FOCUS_QUESTION_MAX_CHARS)
+    refs: list[RefV1] = Field(default_factory=list, max_length=MAX_REFS)
+
+
 class PrimeGateRequestV1(_Model):
-    """``what``: ``start`` an act (only ``tell_juniper`` starts here: a take-on is ordered at INTENTION_ORDER_PATH), or say that one
+    """``what``: ``start`` an act (``tell_juniper`` and ``curiosity_now``: a take-on is ordered at INTENTION_ORDER_PATH), or say that one
     was ``refused``, is ``waiting`` by Prime's own choice, has ``started`` while Hub could not record it (its order was answered with
     ``stored`` False), or ``ended`` before a run could say so."""
 
@@ -97,6 +110,8 @@ class PrimeGateRequestV1(_Model):
     deadline_at: Optional[AwareDatetime] = None
     # ``ended``: Orion let it go (no email), or it could not be carried out (one email).
     let_go: bool = False
+    # ``start`` of ``curiosity_now`` only. Left out of every other request, so an older Hub still reads those.
+    curiosity: Optional[PrimeGateQuestionV1] = None
     # When Prime decided it. A request can be sent again much later.
     at: AwareDatetime
 
@@ -108,6 +123,29 @@ class PrimeGateResultV1(_Model):
     state: Optional[GateState] = None
     to_juniper_chars: int = Field(default=0, ge=0)
     detail: Optional[str] = Field(default=None, max_length=300)
+
+
+class PrimeGateRunNowAskV1(_Model):
+    """One run Prime asked for, as Hub has it now."""
+
+    gate_id: str
+    # The question's id in curiosity_focus_request. None: it was taken back before Hub had it.
+    focus_id: Optional[str] = None
+    state: GateState
+    reason: Optional[str] = None
+    run_id: Optional[str] = None
+
+
+class PrimeGateCuriosityV1(_Model):
+    """Whether a curiosity run can start now. ``why_not``: it cannot be asked for at all. ``hold``: one asked for now would wait, in plain
+    words, as far as the quick checks can say. ``asks``: the ones of the last days, newest first."""
+
+    enabled: bool
+    why_not: Optional[str] = Field(default=None, max_length=300)
+    per_day: int = Field(ge=0)
+    started_today: int = Field(ge=0)
+    hold: Optional[str] = Field(default=None, max_length=300)
+    asks: list[PrimeGateRunNowAskV1] = Field(default_factory=list)
 
 
 class PrimeGateTodayV1(_Model):
@@ -122,6 +160,7 @@ class PrimeGateTodayV1(_Model):
     chat_sends_on_the_cap: int = Field(ge=0)
 
 
-__all__ = ["CURIOSITY_NOW", "GATE_ID_PATTERN", "GATE_KINDS", "GateState", "GateStep", "PRIME_GATE_PATH", "PRIME_GATE_TODAY_PATH",
-           "PrimeGateAnswerV1", "PrimeGateNoticeV1", "PrimeGateRequestV1", "PrimeGateResultV1", "PrimeGateTodayV1", "PrimeGateWordsV1",
-           "TAKE_ON", "TELL_JUNIPER", "storable"]
+__all__ = ["CURIOSITY_NOW", "GATE_ID_PATTERN", "GATE_KINDS", "GateState", "GateStep", "PRIME_GATE_CURIOSITY_PATH", "PRIME_GATE_PATH",
+           "PRIME_GATE_TODAY_PATH", "PrimeGateAnswerV1", "PrimeGateCuriosityV1", "PrimeGateNoticeV1", "PrimeGateQuestionV1", "PrimeGateRequestV1",
+           "PrimeGateResultV1", "PrimeGateRunNowAskV1", "PrimeGateTodayV1", "PrimeGateWordsV1", "TAKE_ON", "TELL_JUNIPER",
+           "storable"]

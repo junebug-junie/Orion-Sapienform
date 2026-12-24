@@ -32,10 +32,11 @@ from orion.schemas.intention import (
     INTENTION_CARRY_STEP_KEY, INTENTION_CARRY_WORKFLOW, IntentionDeliverResultV1, IntentionDeliverV1, IntentionOrderResultV1, IntentionOrderV1,
 )
 from orion.schemas.prime_gate import (
-    GATE_KINDS, TAKE_ON, TELL_JUNIPER, PrimeGateAnswerV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateTodayV1,
+    CURIOSITY_NOW, GATE_KINDS, TAKE_ON, TELL_JUNIPER, PrimeGateAnswerV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateTodayV1,
 )
 
 from scripts import prime_gate_email as mail
+from scripts import prime_gate_run_now as run_now
 
 logger = logging.getLogger("orion-hub.prime_gate")
 
@@ -89,13 +90,16 @@ STOP_SQL = f"UPDATE prime_gate_event SET stop_asked_at = coalesce(stop_asked_at,
 STOP_AGAIN_SQL = "SELECT run_id FROM prime_gate_event WHERE stop_asked_at > $1 AND state = 'stopped' AND run_id IS NOT NULL"
 STOP_ASKED_SQL = "SELECT stop_asked_at IS NOT NULL AS stopped FROM prime_gate_event WHERE gate_id = $1"
 
-# One email in order: an earlier step that is still unsent is not sent after a later one. Every email carries Orion's words and when
+# One email in order: an earlier step that is still unsent is not sent after a later one. A run that was lost can be told as waiting
+# after it was told as starting (scripts/prime_gate_run_now.py), so of those two the newer one counts. Every email carries Orion's words and when
 # the act was accepted, so the later one says it all.
 FOLD_SQL = """
 UPDATE prime_gate_email m SET status = 'already_told', detail = 'the email about the next step carries this'
  WHERE m.status = 'pending' AND m.step IN ('waiting', 'starting') AND EXISTS (
    SELECT 1 FROM prime_gate_email n WHERE n.gate_id = m.gate_id AND n.status IN ('pending', 'sending', 'sent', 'unknown')
-      AND (n.step IN ('needs_juniper', 'did_not_work') OR (n.step = 'starting' AND m.step = 'waiting')))
+      AND (n.step IN ('needs_juniper', 'did_not_work')
+           OR (n.step IN ('waiting', 'starting') AND n.step <> m.step
+               AND (n.created_at > m.created_at OR (n.created_at = m.created_at AND n.step = 'starting')))))
 """
 EXPIRE_SQL = """
 UPDATE prime_gate_email SET status = 'expired', detail = 'not sent in 24 hours: ' || coalesce(detail, 'no answer')
@@ -161,7 +165,7 @@ SELECT count(*) FROM endogenous_outreach_decisions
 
 class PrimeGate:
     def __init__(self, *, enabled: bool, email_enabled: bool, pool_provider: Callable[[], Any], durable: Any, notify: Any,
-                 outreach_provider: Callable[[], Any] = lambda: None, public_base: str = "",
+                 outreach_provider: Callable[[], Any] = lambda: None, curiosity_provider: Callable[[], Any] = lambda: None, public_base: str = "",
                  clock: Callable[[], datetime] | None = None) -> None:
         self.enabled, self.email_enabled = bool(enabled), bool(email_enabled)
         self._pool_provider, self._durable, self._notify = pool_provider, durable, notify
@@ -171,6 +175,7 @@ class PrimeGate:
         self._send_lock = asyncio.Lock()
         self._task: Optional[asyncio.Task] = None
         self._background: set[asyncio.Task] = set()
+        self.run_now = run_now.RunNow(self, curiosity_provider)
 
     # --- lifecycle -----------------------------------------------------------------------------------------------
 
@@ -323,6 +328,10 @@ class PrimeGate:
         return PrimeGateResultV1(gate_id=req.gate_id, status="stored", state=state, to_juniper_chars=chars)
 
     async def _ask(self, req: PrimeGateRequestV1) -> tuple[Optional[str], int]:
+        if req.kind == CURIOSITY_NOW and req.what == "ended":
+            return await self.run_now.take_back(req)
+        if req.kind == CURIOSITY_NOW and req.what == "start" and req.curiosity is not None:
+            return await self.run_now.ask(req)
         now = self._clock()
         text = gate.clean(req.to_juniper.text) if req.to_juniper is not None else ""
         subject = gate.clean(req.to_juniper.subject) if req.to_juniper is not None else ""
@@ -389,9 +398,10 @@ class PrimeGate:
 
     async def on_run_state(self, state: Any) -> None:
         """Hook for Hub's durable run-state listener. Never blocks it."""
-        if not self.enabled or getattr(state, "workflow", None) != INTENTION_CARRY_WORKFLOW or getattr(state, "status", None) not in gate.TERMINAL:
+        if (not self.enabled or getattr(state, "workflow", None) not in (INTENTION_CARRY_WORKFLOW, run_now.WORKFLOW)
+                or getattr(state, "status", None) not in gate.TERMINAL):
             return
-        self._later("check", self.check_run(str(state.run_id)))
+        self._later("check", self.check_run(str(state.run_id), detail=getattr(state, "detail", None)))
 
     async def delivered(self, req: IntentionDeliverV1, result: IntentionDeliverResultV1) -> None:
         """The deliver route answered. Stored before Prime hears it, because Prime can close the act on it and never ask again. Never
@@ -415,19 +425,24 @@ class PrimeGate:
             logger.warning("prime_gate_delivery_unrecorded run=%s err=%s: %s", run_id, type(exc).__name__, exc)
         self._later("check", self.check_run(run_id, delivered=answer))
 
-    async def check_run(self, run_id: str, *, delivered: Optional[tuple[str, str]] = None) -> None:
+    async def check_run(self, run_id: str, *, delivered: Optional[tuple[str, str]] = None, detail: Optional[Mapping[str, Any]] = None) -> None:
         async with self._pool().acquire() as conn:
             rows = await conn.fetch(f"SELECT * FROM prime_gate_event WHERE run_id = $1 AND {_OPEN}", run_id)
         for row in rows:
-            await self._check(row, delivered=delivered)
+            await self._check(row, delivered=delivered, detail=detail)
 
-    async def _check(self, row: Mapping[str, Any], *, delivered: Optional[tuple[str, str]] = None) -> None:
+    async def _check(self, row: Mapping[str, Any], *, delivered: Optional[tuple[str, str]] = None, detail: Optional[Mapping[str, Any]] = None) -> None:
+        if row["kind"] == CURIOSITY_NOW and row["started_at"] is None:
+            return self.run_now.kick(row["gate_id"])
         run = await self._durable.get_run(row["run_id"]) if row["run_id"] else None  # raises when it cannot be read: asked again later
         now = self._clock()
         if row["delivery"] == gate.BLOCK_TOLD:
             delivered = None  # the row knows better than a later answer
         delivered = delivered or ((row["delivery"], row["delivery_detail"] or "") if row["delivery"] else None)
-        end = gate.end_of_run(row["source"], run, now=now, deadline_at=row["deadline_at"], delivered=delivered)
+        if row["kind"] == CURIOSITY_NOW:
+            end, run = await self.run_now.end_of(row, run, now, detail=detail)
+        else:
+            end = gate.end_of_run(row["source"], run, now=now, deadline_at=row["deadline_at"], delivered=delivered)
         if end is not None and end.state == "stopped" and row["stop_asked_at"] is not None:
             end = gate.End("stopped", STOPPED)
         if end is not None and end.state == "lost" and row["started_at"] is None:
@@ -480,6 +495,8 @@ class PrimeGate:
 
     async def _cancel(self, row: Mapping[str, Any]) -> tuple[str, str]:
         run = None
+        if row["kind"] == CURIOSITY_NOW:
+            row = await self.run_now.with_run(row)
         if row["run_id"] and await self._durable.cancel(row["run_id"]):
             run = await self._durable.get_run(row["run_id"])
         if run is not None and str(run.get("status") or "") in gate.TERMINAL - {"cancelled"}:
@@ -501,6 +518,7 @@ class PrimeGate:
             await self._quietly("check", self._cancel(dict(row)) if row["stop_asked_at"] is not None else self._check(row))
         for row in again:
             await self._quietly("stop", self._durable.cancel(row["run_id"]))
+        await self._quietly("stop", self.run_now.cancel_stopped())
         await self._quietly("settle", self._settle_emails())
         await self.send_due()
 
@@ -624,7 +642,8 @@ class PrimeGate:
             if row is None:
                 return None
             emails = await conn.fetch("SELECT * FROM prime_gate_email WHERE gate_id = $1 ORDER BY created_at, step", gate_id)
-        return {**dict(row), "emails": [dict(e) for e in emails]}
+        asked = await self.run_now.joined(gate_id) if row["kind"] == CURIOSITY_NOW else None
+        return {**dict(row), "emails": [dict(e) for e in emails], **({"asked": asked} if asked else {})}
 
     async def recent(self, limit: int = 100) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """(the newest acts, every email of the last 14 days that Hub cannot say reached her)."""

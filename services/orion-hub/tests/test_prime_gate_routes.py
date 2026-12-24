@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
@@ -12,8 +13,8 @@ from fastapi.testclient import TestClient
 
 from orion.prime.intention import WAITING_PREFIX
 from orion.schemas.intention import IntentionOrderResultV1
-from orion.schemas.prime_gate import (PRIME_GATE_PATH, PRIME_GATE_TODAY_PATH, PrimeGateAnswerV1, PrimeGateNoticeV1, PrimeGateResultV1,
-                                      PrimeGateTodayV1, PrimeGateWordsV1)
+from orion.schemas.prime_gate import (PRIME_GATE_CURIOSITY_PATH, PRIME_GATE_PATH, PRIME_GATE_TODAY_PATH, PrimeGateAnswerV1, PrimeGateCuriosityV1,
+                                      PrimeGateNoticeV1, PrimeGateResultV1, PrimeGateTodayV1, PrimeGateWordsV1)
 from scripts.intention_order import IntentionDesk, build_intention_router
 from scripts.prime_gate_routes import build_prime_gate_router
 from test_intention_order import NOW, ROW, Conn, Durable, Pool, deliver_req, order
@@ -105,6 +106,25 @@ def test_primes_requests_are_strict_and_a_hub_that_is_starting_says_so():
     assert client(None).post(PRIME_GATE_PATH, json=body).json()["status"] == "unavailable"
     assert client(Gate()).get(PRIME_GATE_TODAY_PATH).json() == {"day": "2026-12-23", "emails_sent": 2, "emails_unclear": 0, "emails_unclear_recent": 0, "chat_sends_on_the_cap": 1}
     assert client(None).get(PRIME_GATE_TODAY_PATH).status_code == 503
+
+
+def test_a_run_now_has_its_own_read_and_its_page_shows_the_question_escaped():
+    gate = Gate()
+
+    async def view():
+        return PrimeGateCuriosityV1(enabled=True, per_day=2, started_today=1, hold="Orion is tired")
+
+    plain = gate.record
+
+    async def record(gate_id):
+        return {**await plain(gate_id), "kind": "curiosity_now", "question": EVIL, "asked": {
+            "focus_id": "11111111-0000-4000-8000-000000000000", "disposition": "explored", "disposition_raw": None}}
+
+    gate.run_now, gate.record = SimpleNamespace(view=view), record
+    got = client(gate).get(PRIME_GATE_CURIOSITY_PATH).json()
+    assert (got["per_day"], got["started_today"], got["hold"]) == (2, 1, "Orion is tired") and client(None).get(PRIME_GATE_CURIOSITY_PATH).status_code == 503
+    page = client(gate).get("/prime/gate/act_1").text
+    assert "The question, in Orion's words" in page.replace("&#x27;", "'") and "explored" in page and "11111111-0000" in page and "<script>alert" not in page
 
 
 # --- the desk ---------------------------------------------------------------------------------------------------------------

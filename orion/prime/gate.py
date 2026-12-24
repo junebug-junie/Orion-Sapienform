@@ -25,7 +25,7 @@ from orion.schemas.intention import INTENTION_CARRY_STEP_KEY
 from orion.schemas.prime_gate import GateState, PrimeGateRequestV1, PrimeGateTodayV1, PrimeGateWordsV1, storable
 
 DENVER = ZoneInfo("America/Denver")
-# Curiosity runs Prime may start now in one Denver day (Juniper, 2026-12-23). Nothing offers one to Prime yet.
+# Curiosity runs Prime may start now in one Denver day (Juniper, 2026-12-23). Their other rules: orion/prime/run_now.py.
 CURIOSITY_NOW_PER_DAY = 2
 # More gate emails than this in one hour is a fault, not a talkative Prime: the rest of that hour goes in one email.
 EMAILS_PER_HOUR = 20

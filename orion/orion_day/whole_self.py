@@ -133,6 +133,8 @@ def _held_words(h: PrimeHeldV1) -> str:
 
 
 _REFUSED = (  # (a mark in the refusal, the words for it): the refusal itself is the harness's prose, never shown
+    ("a curiosity run now is not open", "I wanted a curiosity run of my own right then, and none could be asked for"),
+    ("my waiting question could be taken back", "I could not tell whether an earlier question of mine that waited could be taken back"),
     ("could not read whether curiosity", "I could not tell whether my curiosity was free to take a question"),
     ("timed out reading", "I could not tell whether my curiosity was free to take a question"),
     ("outside refs", "I wrote a reference inside my question that a curiosity run cannot open"),

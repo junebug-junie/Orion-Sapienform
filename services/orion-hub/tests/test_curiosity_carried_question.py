@@ -218,10 +218,14 @@ def test_the_regular_tick_clears_a_question_whose_run_was_lost(monkeypatch):
     loop, table, pool = _carrying_loop(monkeypatch)
     loop.durable_admission_enabled = True
     asyncio.run(cf.carry_focus(pool, PRIME, run_id="a1a1a1a1a1a1"))
+    day = loop._daily_key(table.rows[-1]["offered_at"])
+    loop._bus.redis.values[day] = "2"
     asyncio.run(loop.tick())
-    assert table.rows[-1]["status"] == cf.TAKEN  # it may still be on its way
+    assert table.rows[-1]["status"] == cf.TAKEN and loop._bus.redis.values[day] == "2"  # it may still be on its way
     table.now += timedelta(minutes=11)
-    asyncio.run(loop.tick())
+    for _ in range(2):
+        asyncio.run(loop.tick())
+        assert str(loop._bus.redis.values[day]) == "1"  # nothing ran, so its day gets the run back, once
     assert table.rows[-1]["status"] == cf.EXPIRED and table.rows[-1]["offered_run_id"] is None
 
 

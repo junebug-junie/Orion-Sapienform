@@ -34,6 +34,7 @@ from orion.gpu_pool.client import WAIT_HOP_LABEL
 from orion.gpu_pool.priority_ceiling import (TURN_CAP_EXEMPT_CLASSES, TURN_CAPPABLE, TurnHoldIndex, cap_exempt_route,
                                              capped_priority, is_hold_child)
 from orion.gpu_pool.config import PoolConfig, launch_digest
+from orion.gpu_pool.debug_lane import DebugLanes, DebugSession
 from orion.gpu_pool.discovery import Probe, resolve_roles
 from orion.gpu_pool.lease_graph import FINAL, InvalidTransition, initial_state, transition
 from orion.embodiment.physical_body_freshness import newer as body_state_newer
@@ -195,7 +196,10 @@ class PoolRuntime:
                  value_order: ValueOrderConfig | None = None, operator_last: bool = True,
                  body_session_yield: bool = True,
                  event_stream: Callable[[BaseEnvelope], Awaitable[Any]] | None = None,
-                 short_system_cap_armed: bool = False):
+                 short_system_cap_armed: bool = False,
+                 debug_key: str | None = None, debug_lanes: dict[str, int] | None = None,
+                 debug_idle_sec: float = 1800.0, debug_not_back_alert_sec: float = 600.0,
+                 debug_alert: Callable[[str, str, dict[str, Any]], Awaitable[Any]] | None = None):
         if mode not in POOL_MODES:
             raise ValueError(f"GPU_POOL_MODE must be one of {POOL_MODES}, got {mode!r}")
 
@@ -304,6 +308,10 @@ class PoolRuntime:
         self.perception_alert = perception_alert
         self.perception_load = PerceptionLoad(perception_alert_held_sec_per_hour)
         self.perception_realert_sec = perception_realert_sec
+        # Gated debug lanes (orion/gpu_pool/debug_lane.py): closed unless a key opens one.
+        self.debug = DebugLanes(key=debug_key, caps=debug_lanes, idle_sec=debug_idle_sec, started_at=now())
+        self.debug_alert, self.debug_not_back_alert_sec = debug_alert, debug_not_back_alert_sec
+        self._debug_alerted_at: dict[str, datetime] = {}
         self._started = False
         self._recent_actions: dict[str, list[str]] = {}
         self._ctx_saved: dict[str, int] = {}
@@ -335,6 +343,12 @@ class PoolRuntime:
             for role, size in (_action((row or {}).get("seen_ctx")) or {}).items():
                 if role in self.cfg.roles and size:
                     self._ctx_seen.setdefault(role, int(size))
+            if (held := _action((row or {}).get("debug_session"))) and held.get("role") in self.cfg.roles \
+                    and held["role"] not in self.debug.sessions:
+                # Loaded whatever the key and the lanes list say now: a lane that was open must still be closed properly.
+                self.debug.load(held, self.now())
+                logger.warning("gpu_pool_debug_lane_at_boot role=%s state=%s actor=%s", held["role"],
+                               "open" if self.debug.sessions[held["role"]].is_open else "closed", held.get("actor"))
         self._ctx_saved = dict(self._ctx_seen)
         await self._rebuild_turn_holds()
         # Residents' quiet clocks start at boot (in memory only): nothing says what ran on a card
@@ -478,12 +492,13 @@ class PoolRuntime:
         before = {d.role: d.status for d in self.discovered}
         self.discovered, self.roles, self.unclaimed = resolve_roles(
             self.cfg, self.profiles, self.announcements, self.probes, self.cards, self.now(),
-            self.announce_stale_sec, resting_hosts=self.resting_hosts)
+            self.announce_stale_sec, resting_hosts=self.resting_hosts,
+            backends={r: b for r in self.debug.sessions if (b := self.debug.backend(r))})
         # Remember each role's last-seen context size. A role that is restarting reports none;
         # forgetting it would make its class look smaller and wrongly refuse big prompts
         # ("min_ctx_exceeds_class") while the one role that fits them is briefly away.
         for name, live in self.roles.items():
-            if live.ctx_per_slot:
+            if live.ctx_per_slot and name not in self.debug.sessions:   # a test engine's size is not the lane's
                 self._ctx_seen[name] = live.ctx_per_slot
         self._discovery_changes = [
             d for d in self.discovered
@@ -513,6 +528,12 @@ class PoolRuntime:
                     # A run re-asking for its hold (e.g. after a pool restart) re-teaches the turn index.
                     self._turn_holds.put(existing.get("turn_correlation_id"), existing.get("lease_id"))
                 return await self._reply_for(existing)
+            if req.debug_session is not None and (why := self.debug.acquire_refusal(
+                    session_id=req.debug_session, proof=req.debug_proof, request_id=request_id,
+                    holder=req.holder or "", work_class=req.work_class, roles=roles)):
+                logger.warning("gpu_pool_debug_acquire_refused holder=%s class=%s reason=%s", req.holder,
+                               req.work_class, why)
+                return GpuLeaseReplyV1(status="unavailable", reason=why)
             if req.replay_payload is not None and \
                     len(json.dumps(req.replay_payload)) > self.replay_payload_max_bytes:
                 return GpuLeaseReplyV1(status="unavailable", reason="replay_payload_too_large")
@@ -559,7 +580,7 @@ class PoolRuntime:
                     return GpuLeaseReplyV1(status="unavailable", reason=why)
             lease_id = uuid.uuid4().hex
             now = self.now()
-            request = {**req.model_dump(mode="json", exclude={"verb", "lease_id", "outcome", "detail"}),
+            request = {**req.model_dump(mode="json", exclude={"verb", "lease_id", "outcome", "detail", "debug_proof"}),
                        "request_id": request_id, "holder": req.holder or "unknown", "operator": operator}
             if req.kind == "request" and not operator:
                 request["priority"] = await self._turn_ceiling(lease_id, request)
@@ -677,11 +698,15 @@ class PoolRuntime:
             if int(hold.get("generation") or 0) != req.hold_generation:
                 return GpuLeaseReplyV1(status="unavailable",
                                        reason=f"stale_hold_generation:{hold.get('generation')}")
+            if hold.get("debug_session") and (why := self.debug.attach_refusal(hold, req.debug_proof)):
+                logger.warning("gpu_pool_debug_attach_refused hold=%s reason=%s", hold["lease_id"], why)
+                return GpuLeaseReplyV1(status="unavailable", reason=why)
             if req.replay_payload is not None and \
                     len(json.dumps(req.replay_payload)) > self.replay_payload_max_bytes:
                 return GpuLeaseReplyV1(status="unavailable", reason="replay_payload_too_large")
             lease_id = uuid.uuid4().hex
-            request = {**req.model_dump(mode="json", exclude={"verb", "lease_id", "outcome", "detail"}),
+            request = {**req.model_dump(mode="json", exclude={"verb", "lease_id", "outcome", "detail", "debug_proof"}),
+                       "debug_session": hold.get("debug_session"),
                        # never retryable: a re-grant after the caller left would sit in the run's slot
                        "kind": "request", "retryable": False, "holder": req.holder or hold["holder"],
                        "operator": False}
@@ -754,6 +779,8 @@ class PoolRuntime:
                 row = await self.store.lease(ctl.lease_id or "")
                 if row is None:
                     return GpuPoolControlReplyV1(ok=False, reason="unknown_lease")
+                if ctl.verb == "replay" and row.get("debug_session"):
+                    return GpuPoolControlReplyV1(ok=False, reason="debug_lease_not_replayable")   # it would need the key
                 event = {"type": "replay" if ctl.verb == "replay" else "cancel", "reason": f"operator:{ctl.actor}"}
                 new = await self._resume(row["lease_id"], event)
                 if new is None:
@@ -780,6 +807,11 @@ class PoolRuntime:
             return await self._backfill(ctl)
         if ctl.verb == "clear_fault":
             return await self._clear_fault(ctl)
+        if ctl.verb == "debug_open":
+            return await self._debug_open(ctl)
+        if ctl.verb == "debug_close":
+            async with self._locked("control"):
+                return await self._debug_close(ctl.role or "", by=ctl.actor, reason="closed_by_hand")
         return GpuPoolControlReplyV1(ok=False, reason="unknown_verb")
 
     async def _backfill(self, ctl: GpuPoolControlV1) -> GpuPoolControlReplyV1:
@@ -796,8 +828,8 @@ class PoolRuntime:
             for parent in rows:
                 snap = await self.graph.aget_state(self._thread(parent["lease_id"]))
                 request = dict((snap.values or {}).get("request") or {})
-                if not request:
-                    # history pruned (GPU_POOL_LEASE_RETENTION_HOURS): say so, don't drop it
+                if not request or request.get("debug_session"):
+                    # a debug lane's lease (a new one needs the key), or history pruned (GPU_POOL_LEASE_RETENTION_HOURS): say so, don't drop it
                     skipped.append(parent["lease_id"])
                     continue
                 request.update(request_id=uuid.uuid4().hex, parent_lease_id=parent["lease_id"],
@@ -824,9 +856,12 @@ class PoolRuntime:
                 self.probes.update(probed)
                 self._probes_asked_at, self._last_probe = asked, now
             self.resting_hosts = resting
+            for role, why in self.debug.due(now):
+                await self._debug_close(role, by="pool", reason=why, reschedule=False)
             t = time.monotonic()
             self._resolve()
             self._phase("resolve", t)
+            await self._check_debug_lanes()
             self._report_hold_caps()
             for d in self._discovery_changes:
                 await self._emit(GpuPoolEventV1(
@@ -969,6 +1004,7 @@ class PoolRuntime:
                 await self._resume(row["lease_id"], {"type": "cancel", "reason": "config_removed"})
                 continue
             rows.append(row)
+        self.debug.note_leases(rows, self.now())
         try:
             await self.orion_shed.expire_due()
         except Exception:  # noqa: BLE001 -- bookkeeping must never stop the pool
@@ -979,7 +1015,8 @@ class PoolRuntime:
                              seen_ctx=self._ctx_seen, guards=self.guard_states, shed=shed.blocked,
                              frozen=(self.actuated if self.paused is not None else frozenset()) | set(self._reconciling),
                              value=self.value_order, operator_last=self.operator_last,
-                             resting=self._resting_roles(), body_session=body_session)
+                             resting=self._resting_roles(), body_session=body_session,
+                             debug=self.debug.schedule_map())
         self._phase("schedule", t)
         self._phases["decisions"] = self._phases.get("decisions", 0) + len(decisions)
         swaps: set[tuple] = set()
@@ -1761,6 +1798,101 @@ class PoolRuntime:
         return GpuPoolControlReplyV1(ok=True, reason="paused" if pause else "resumed",
                                      detail={**self._paused_detail(), "in_flight": in_flight})
 
+    # --- gated debug lanes (orion/gpu_pool/debug_lane.py) ------------------------------------
+    async def _save_debug(self, role: str, session: DebugSession | None, by: str) -> bool:
+        try:
+            for card in self.cfg.roles[role].cards:
+                await self.store.upsert_card({"card": card, "debug_session": session.to_row() if session else None,
+                                              "updated_at": self.now(), "updated_by": by})
+        except Exception:  # noqa: BLE001 -- the caller decides what an unsaved session means
+            logger.exception("gpu_pool_debug_lane_not_persisted role=%s", role)
+            return False
+        return True
+
+    async def _debug_open(self, ctl: GpuPoolControlV1) -> GpuPoolControlReplyV1:
+        if ctl.debug is None:
+            return GpuPoolControlReplyV1(ok=False, reason="debug_block_missing")
+        role = ctl.debug.role
+        async with self._locked("control"):
+            now = self.now()
+            disc = next((d for d in self.discovered if d.role == role and d.status == "confirmed"), None)
+            session, reason = self.debug.open(ctl.debug, ctl.actor, profile=disc.profile_name if disc else None, now=now)
+            if session is None:
+                logger.warning("gpu_pool_debug_open_refused role=%s actor=%s reason=%s", role, ctl.actor, reason)
+                return GpuPoolControlReplyV1(ok=False, reason=reason)
+            # Saved first: a session the rows do not know would lose its time limit in a restart.
+            if not await self._save_debug(role, session, ctl.actor):
+                return GpuPoolControlReplyV1(ok=False, reason="not_persisted")
+            self.debug.put(session)
+            await self._debug_changed(session, "debug_opened", session.purpose, extended=reason == "extended")
+            self._fire_debug_alert(role, "opened", {**session.view(), "extended": reason == "extended"})
+            await self._schedule_and_apply()
+            await self.publish_state()
+        return GpuPoolControlReplyV1(ok=True, reason=reason, detail=session.view())
+
+    async def _debug_close(self, role: str, *, by: str, reason: str, reschedule: bool = True) -> GpuPoolControlReplyV1:
+        """Caller holds the lock. Memory first: a close that could not be saved still closes (the time limit in the
+        rows closes it again after a restart)."""
+        session, what = self.debug.close(role, by=by, reason=reason, now=self.now())
+        if session is None:
+            return GpuPoolControlReplyV1(ok=False, reason=what)
+        self.debug.put(session)
+        saved = await self._save_debug(role, session, by)
+        await self._debug_changed(session, "debug_closed", reason if what == "closed" else what, saved=saved)
+        if reschedule:
+            await self._schedule_and_apply()
+            await self.publish_state()
+        return GpuPoolControlReplyV1(ok=True, reason=what if saved else f"{what}:not_persisted", detail=session.view())
+
+    async def _debug_changed(self, session: DebugSession, event: str, reason: str, **extra: Any) -> None:
+        self._resolve()   # the engine this role is expected to run may just have changed
+        logger.warning("gpu_pool_%s role=%s actor=%s until=%s reason=%s", event, session.role, session.actor,
+                       session.expires_at.isoformat(), reason)
+        await self._emit(GpuPoolEventV1(event=event, role=session.role, cards=list(self.cfg.roles[session.role].cards),
+                                        holder=session.actor, reason=reason, detail={**session.view(), **extra}))
+
+    async def _check_debug_lanes(self) -> None:
+        """A closed lane goes back to Orion's work only when it serves its normal model again. Until then it takes
+        nobody's, and past debug_not_back_alert_sec Juniper hears about it, again every fault_realert_sec."""
+        now = self.now()
+        for role, s in list(self.debug.sessions.items()):
+            if s.is_open:
+                continue
+            disc = next((d for d in self.discovered if d.role == role), None)
+            if self.debug.is_back(role, probes_asked_at=self._probes_asked_at, status=disc.status if disc else None,
+                                  profile=disc.profile_name if disc else None):
+                if not await self._save_debug(role, None, "pool"):
+                    continue   # next tick
+                self.debug.drop(role)
+                self._debug_alerted_at.pop(role, None)
+                logger.warning("gpu_pool_debug_lane_back role=%s profile=%s", role, disc.profile_name)
+                await self._emit(GpuPoolEventV1(event="discovery_confirmed", role=role, cards=disc.cards,
+                                                reason="debug_lane_back", detail={"session_id": s.session_id,
+                                                                                  "profile_name": disc.profile_name}))
+                self._fire_debug_alert(role, "back", {**s.view(), "profile_name": disc.profile_name})
+                continue
+            last = self._debug_alerted_at.get(role)
+            if (now - s.closed_at).total_seconds() >= self.debug_not_back_alert_sec \
+                    and (last is None or (now - last).total_seconds() >= self.fault_realert_sec):
+                self._debug_alerted_at[role] = now
+                self._fire_debug_alert(role, "not_back", {
+                    **s.view(), "status": disc.status if disc else None, "profile_name": disc.profile_name if disc else None,
+                    "minutes": round((now - s.closed_at).total_seconds() / 60)})
+
+    def _fire_debug_alert(self, role: str, state: str, view: dict[str, Any]) -> None:
+        if self.debug_alert is None:
+            return
+
+        async def send() -> None:
+            try:
+                await self.debug_alert(role, state, view)
+            except Exception:  # noqa: BLE001
+                logger.exception("gpu_pool_debug_alert_failed role=%s state=%s", role, state)
+
+        task = asyncio.create_task(send())
+        self._alert_tasks.add(task)
+        task.add_done_callback(self._alert_tasks.discard)
+
     def hold_limits(self) -> dict[str, dict[str, Any]]:
         """Stage 7.3: each role configured above one hold (or with a one-off reserve), as the
         scheduler applies it right now: configured max_holds, discovered slots, the limit in force,
@@ -2023,7 +2155,7 @@ class PoolRuntime:
             "hold_lease_id": request.get("hold_lease_id"),
             "reason": values.get("reason"), "updated_at": self.now(),
             "want_id": request.get("want_id"), "want_net": request.get("want_net"),
-            "want_family": request.get("want_family"),
+            "want_family": request.get("want_family"), "debug_session": request.get("debug_session"),
         }
 
     @staticmethod
@@ -2038,6 +2170,7 @@ class PoolRuntime:
             operator=bool(row.get("operator")), retryable=bool(row.get("retryable")),
             kind=row.get("kind") or "request", hold_lease_id=row.get("hold_lease_id"),
             reason=row.get("reason"), want_net=row.get("want_net"), want_family=row.get("want_family"),
+            debug_session=row.get("debug_session"),
         )
 
     # --- replies ------------------------------------------------------------------------
@@ -2050,7 +2183,7 @@ class PoolRuntime:
             ctx_per_slot=disc.ctx_per_slot if disc else None,
             # "{node}-worker-{role}": cortex-exec reads the node before "-worker" to attribute
             # reasoning_load (executor._normalize_served_by_to_node); any other shape loses it.
-            served_by=f"{self.cfg.role_host(role)}-worker-{role}")
+            served_by=f"{self.cfg.role_host(role)}-worker-{role}", backend=self.debug.backend(role))
 
     async def _reply_for(self, row: dict) -> GpuLeaseReplyV1:
         status = row["status"]
@@ -2115,7 +2248,7 @@ class PoolRuntime:
             actuation_paused=self._paused_detail() if self.paused is not None else None,
             shed={**self.shed_board.view(self.now(), self.shed_enabled).as_dict(),
                   "orion_self_shed": self.orion_shed.health(),
-                  "resting_classes": self._resting_classes()},
+                  "resting_classes": self._resting_classes(), "debug_sessions": self.debug.view()},
             config=self.cfg.model_dump(mode="json", by_alias=True, exclude={"digest"}) if include_config else None,
             config_yaml=self.cfg.source_text if include_config else None,
             history_lease_id=history_for,

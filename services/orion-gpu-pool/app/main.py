@@ -23,6 +23,7 @@ from orion.core.bus.work_queue import RedisStreamWorkQueue
 from redis import asyncio as aioredis
 from orion.gpu_pool.value_order import ValueOrderConfig
 from orion.gpu_pool.config import SWAP_GUARDS, PoolConfig, load_pool_config, ready_body_ok
+from orion.gpu_pool.debug_lane import key_ready, parse_debug_lanes
 from orion.gpu_pool.discovery import Probe, load_profiles
 from orion.gpu_pool.lease_graph import build_lease_graph
 from orion.schemas.gpu_pool import (
@@ -42,7 +43,7 @@ from orion.schemas.hardware_watch import (
 from orion.gpu_pool.body_session import BODY_STATE_CHANNEL
 from orion.schemas.physical_body import PhysicalBodyStateV1
 
-from app.controller_alert import build_fault_request, build_perception_request, make_notify_alert
+from app.controller_alert import build_debug_request, build_fault_request, build_perception_request, make_notify_alert
 from app.guards import GuardReader
 from app.orion_shed_store import PostgresOrionShedLedger
 from app.runtime import SLOW_LOCK_MS, PoolRuntime
@@ -113,12 +114,23 @@ async def _probe(client: httpx.AsyncClient, role: str, url: str, kind: str, heal
         return Probe(False, error=f"{type(exc).__name__}: {exc}"[:300], checked_at=now)
 
 
-def make_prober(client: httpx.AsyncClient, cfg: PoolConfig):
+def debug_lanes(text: str, cfg: PoolConfig) -> dict[str, int]:
+    """GPU_POOL_DEBUG_LANES, or no lanes at all when it does not parse: a typo here must not stop the pool, which every
+    model call needs. tests/test_debug_lane_runtime.py parses the value that ships."""
+    try:
+        return parse_debug_lanes(text, cfg)
+    except ValueError as exc:
+        logger.error("gpu_pool_debug_lanes_invalid value=%r err=%s -- no debug lane can open", text, exc)
+        return {}
+
+
+def make_prober(client: httpx.AsyncClient, cfg: PoolConfig, engine_of=lambda role: None):
     """The runtime's prober: each role's backend, and the strict ready contract for a
-    launch-managed service (the runtime passes RoleSpec.discovery_path as ``health``)."""
+    launch-managed service (the runtime passes RoleSpec.discovery_path as ``health``). ``engine_of(role)`` names the
+    engine a debug session put there, if any."""
     async def prober(role, url, kind, health):
         spec = cfg.roles[role]
-        return await _probe(client, role, url, kind, health, spec.backend, strict=spec.discovery_strict)
+        return await _probe(client, role, url, kind, health, engine_of(role) or spec.backend, strict=spec.discovery_strict)
     return prober
 
 
@@ -350,7 +362,7 @@ async def lifespan(app: FastAPI):
 
     client = httpx.AsyncClient(timeout=_settings.probe_timeout_sec)
 
-    prober = make_prober(client, cfg)
+    prober = make_prober(client, cfg, lambda role: runtime.debug.backend(role))   # only the runtime calls it
 
     # #3920: the durable copy of every pool event (see app/runtime.py _stream_event). Its own quiet
     # logger: RedisStreamWorkQueue logs every enqueue at INFO, ~33k lines a day here.
@@ -403,7 +415,13 @@ async def lifespan(app: FastAPI):
         perception_realert_sec=_settings.perception_realert_sec,
         event_stream=event_sink,
         short_system_cap_armed=_settings.short_system_cap_armed,
-        body_session_yield=_settings.body_session_yield)
+        body_session_yield=_settings.body_session_yield,
+        debug_key=_settings.debug_key, debug_lanes=debug_lanes(_settings.debug_lanes, cfg),
+        debug_idle_sec=_settings.debug_idle_sec,
+        debug_alert=make_notify_alert(_settings.notify_base_url, _settings.notify_api_token,
+                                      source=_settings.service_name, builder=build_debug_request))
+    logger.info("gpu_pool_debug_lanes key_set=%s lanes=%s idle_sec=%s", key_ready(_settings.debug_key),
+                runtime.debug.caps or "none", _settings.debug_idle_sec)
     # Stage 5.7: every swap seat with a launch block is actuated; pause_actuation is the only stop.
     logger.info("gpu_pool_actuation mode=%s seats=%s", _settings.mode, sorted(runtime.actuated) or "none")
     from orion.gpu_pool.short_system_cap import below_system_hold_floor, SYSTEM_MAX_HOLD_FLOOR_SEC
@@ -526,6 +544,8 @@ async def health() -> dict[str, Any]:
             # Stage 7.3: roles above one hold -- configured max_holds, discovered slots, the limit in
             # force and why it is lower (scheduler.hold_cap). Pool state/Hub get holds/max_holds in 7.4.
             "holds": runtime.hold_limits() if runtime else None,
+            # Gated debug lanes: which roles are out of Orion's work now, who opened them and until when.
+            "debug_sessions": runtime.debug.view() if runtime else None,
             "shed": ({**runtime.shed_board.view(runtime.now(), runtime.shed_enabled).as_dict(),
                       "orion_self_shed": runtime.orion_shed.health()} if runtime else None)}
 

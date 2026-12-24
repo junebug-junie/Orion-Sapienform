@@ -19,11 +19,11 @@ LEASE_COLUMNS = (
     "attempt", "generation", "operator", "min_ctx_tokens", "needs_vision", "retryable", "created_at",
     "queued_since", "granted_at", "recall_by", "not_before", "deadline_at", "expires_at",
     "turn_correlation_id", "parent_lease_id", "hold_lease_id", "reason", "updated_at",
-    "want_id", "want_net", "want_family",
+    "want_id", "want_net", "want_family", "debug_session",
 )
 CARD_COLUMNS = ("card", "lent", "swapped_in", "swap_state", "cooldown_until", "last_active_at",
                 "swap_role", "swap_generation", "swap_action", "residency_until", "loaded_at",
-                "seen_ctx", "actuation_paused_at", "actuation_paused_by", "updated_at", "updated_by")
+                "seen_ctx", "actuation_paused_at", "actuation_paused_by", "debug_session", "updated_at", "updated_by")
 TABLE_KEYS = {"gpu_pool_leases": "lease_id", "gpu_pool_cards": "card"}
 REQUIRED_COLUMNS = {"gpu_pool_leases": LEASE_COLUMNS, "gpu_pool_cards": CARD_COLUMNS}
 
@@ -49,6 +49,7 @@ class AdditiveColumn:
 _V2 = "manual_migration_gpu_pool_v2_holds.sql"             # stage 4.3
 _V3 = "manual_migration_gpu_pool_v3_actuation_pause.sql"   # stage 5.7: the emergency stop
 _V4 = "manual_migration_gpu_pool_v4_value_order.sql"       # attention patch 3b: the queue by value
+_V5 = "manual_migration_gpu_pool_v5_debug_lane.sql"        # gated debug lanes
 BOOT_ADDITIVE_COLUMNS = (
     AdditiveColumn("gpu_pool_leases", "hold_lease_id", "text", None, _V2),
     AdditiveColumn("gpu_pool_cards", "swap_role", "text", None, _V2),
@@ -62,6 +63,8 @@ BOOT_ADDITIVE_COLUMNS = (
     AdditiveColumn("gpu_pool_leases", "want_id", "text", None, _V4),
     AdditiveColumn("gpu_pool_leases", "want_net", "double precision", None, _V4),
     AdditiveColumn("gpu_pool_leases", "want_family", "text", None, _V4),
+    AdditiveColumn("gpu_pool_leases", "debug_session", "text", None, _V5),
+    AdditiveColumn("gpu_pool_cards", "debug_session", "jsonb", None, _V5),
 )
 _BOOT_BY_KEY = {(c.table, c.column): c for c in BOOT_ADDITIVE_COLUMNS}
 # Boot: nothing is serving yet, so a few seconds of queueing behind the ALTER costs no RPC. While

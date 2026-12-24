@@ -97,6 +97,33 @@ def build_perception_request(name: str, state: str, view: dict[str, Any], *, sou
                                 context=context, require_ack=require_ack)
 
 
+def build_debug_request(role: str, state: str, view: dict[str, Any], *, source: str) -> ChatAttentionRequest:
+    """A gated debug lane (orion/gpu_pool/debug_lane.py): opened, not back after it closed, back."""
+    who = f"{view.get('actor')} ({view.get('purpose')})"
+    severity, require_ack = "info", False
+    if state == "opened":
+        reason = f"[GPU pool] {role} is a debug lane until {view.get('expires_at')}"
+        message = (f"{'Extended' if view.get('extended') else 'Opened'} by {who}. Orion's work does not run on {role} "
+                   "while it is open. Hub's GPU panel shows it, with a button that ends it.")
+    elif state == "not_back":
+        reason = f"[GPU pool] {role} has had no normal model for {view.get('minutes')} min after a debug session"
+        message = "\n".join([
+            f"The debug session of {who} ended ({view.get('close_reason')}, {view.get('closed_at')}). {role} gets no work until "
+            f"it serves {view.get('normal_profile') or 'a confirmed model'} again.",
+            f"It reads: status {view.get('status')}, model {view.get('profile_name')}.",
+            "Start the normal model again. If the model was changed on purpose, press the button on Hub's GPU panel to "
+            "accept the one that is loaded.",
+        ])
+        severity, require_ack = "error", True
+    else:
+        reason = f"[GPU pool] {role} is back in normal use"
+        message = f"The debug session of {who} is over and {role} serves {view.get('profile_name')} again."
+    context = {"source_service": source, "event_kind": "orion.gpu_pool.debug_lane.v1", "event": f"debug_lane_{state}",
+               **view, "role": role, "reason": reason}
+    return ChatAttentionRequest(source_service=source, reason=reason, severity=severity, message=message,
+                                context=context, require_ack=require_ack)
+
+
 def make_notify_alert(base_url: str, token: str | None, *, source: str, timeout: float = 10.0,
                       builder: Callable[..., ChatAttentionRequest] = build_request,
                       ) -> Callable[[str, str, dict[str, Any]], Awaitable[bool]]:

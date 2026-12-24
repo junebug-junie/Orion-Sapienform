@@ -137,7 +137,10 @@ def gh_pr_commands(command: str) -> list[dict[str, Any]]:
 
 
 def _is_help(args: list[str]) -> bool:
-    return any(a in ("--help", "-h") for a in args)
+    """A help request. ``-h`` right after a flag with no "=" may be that flag's value, and gh then runs the command
+    (``gh pr merge 5 --subject -h`` merges), so it does not count: scripts/gh_shim.sh has the same rule (#4247)."""
+    return any(a in ("--help", "-h") and not (i and args[i - 1].startswith("-") and "=" not in args[i - 1])
+               for i, a in enumerate(args))
 
 
 def is_draft(args: list[str]) -> bool:

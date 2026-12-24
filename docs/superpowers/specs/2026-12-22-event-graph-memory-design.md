@@ -382,7 +382,7 @@ Patch 3 adds a test that fails when a reader of `confirmation_state` or `resolut
 ### The stories
 
 1. Ten real stories from Juniper's chats. A **local** model drafts a graph for each. It is a different model from the one the builder uses, and no outside model (Claude included) drafts, labels or judges them. Juniper corrects each draft. **Her corrected version is the authority, and the only thing the score is measured against.** Orion can comment on any of them.
-   - For two of the held-out stories, Juniper groups the details before she sees any draft. If her blank grouping differs much from how she corrects drafts, the drafts are steering her, and the report says so.
+   - For two of the held-out stories, Juniper groups the details, and writes down the causes and meanings she sees, before any draft is made. If her blank grouping differs much from how she corrects drafts, the drafts are steering her, and the report says so. It also counts the causes that only appeared after the draft, and how many of those the draft had.
    - The builder is never shown a gold graph, for tuning or held-out stories, in its prompt or its examples. A test checks that nothing in its input comes from the gold folder.
    - If no second local model is good enough to draft, a plain script lists the details and Juniper groups them. The builder's own model is never used to draft.
 2. Four are for tuning. **Six are held out:** the prompt is never tuned on them, and they are fixed before the builder's first run. (Drafts come earlier, and another model makes them.) A story used for tuning is never held out later.
@@ -395,7 +395,8 @@ Each held-out story runs three times. The worst run counts.
 
 | Check | Needed |
 |---|---|
-| Two different events blended into one | 0 |
+| Two different events blended into one, an event from another story joined, or a cause or meaning drawn to one | 0 |
+| An event made in the story that has none | 0 |
 | A quote that is not in the chat, kept after the checks | 0 |
 | Wrong name or wrong pronoun in a title or account | 0 |
 | An inferred link or account sentence shown as Juniper's words, or an unlabelled cause in an account | 0 |
@@ -405,17 +406,23 @@ Each held-out story runs three times. The worst run counts.
 | Causes and meanings in the drawing that were found | at least 60% |
 | Beats "one conversation = one event" at grouping | yes |
 
+Juniper decided these things about this table on 2026-12-23 (issue #5796 and PR #5834):
+
+- **Events from other stories.** Each chat is also offered up to 3 events that the same builder made from the tuning stories. The held-out run does not start with fewer than 3 such events. Joining one is a blend, and so is a sentence that rests on a link of one. One cause (`led_to`) or meaning (`meant`) drawn to one also fails the test. Any other new link to one is a wrong link.
+- **Details she left out.** In the story with no event, making one fails the test. In the other stories, a left-out detail that lands in an event is reported and decides nothing by itself.
+- **Wrong times** are reported and decide nothing.
+
 Finding every link matters less than inventing none, so the found rate is lower than the correct rate.
 
 **Six stories is a small test.** It can show that the builder is bad. It cannot prove that it is good. That is why a shadow period follows.
 
 **Stop rule.** If it fails, the prompt may be fixed once using the tuning stories, then it runs on six *new* held-out stories. A second failure ends this design. The four tables are never created, and the report says why.
 
-**A pass belongs to the builder that got it.** Once the tables are in the repo, CI fails after any change to the prompt, the checks, the event contracts, the model, its lane or the profile it names, until a held-out pass of the changed builder is in the repo. It does not see a change to what that profile says, or to the server's own defaults. Patch 2 therefore puts its own row contracts in another file. After a pass the runner refuses every further held-out run, so today a passed builder is frozen. What a later change needs is choice 5 in issue #5796.
+**A pass belongs to the builder that got it.** Once the tables are in the repo, CI fails after any change to the prompt, the checks, the event contracts, the model, its lane, its profile, the server defaults that profile names or the line the server is launched with, until a held-out pass of the changed builder is in the repo. Juniper decided on 2026-12-23 that other server settings are another builder. The check reads the settings in the repo. It does not see the model's weights, the engine's version, or what a running server has loaded. The test itself compares what the server reports: a held-out run is refused when the server reports another file, engine or settings than in the tuning run, or than when the run began. Patch 2 therefore puts its own row contracts in another file. A builder changed after a pass needs six new held-out stories and a new pass, with the same two tries. If both fail, the change is dropped and the builder that passed stays.
 
 ### Shadow period
 
-Fourteen days live, writing the new tables, read by nothing that talks to Juniper. Then Juniper and Orion each look at 20 events, or all of them if there are fewer. Any blended pair of events stops the rollout. It also reports GPU time per conversation, how often `failed` happened, and how many conversations got `none`.
+Fourteen days live, writing the new tables, read by nothing that talks to Juniper. Then Juniper and Orion each look at 20 events, or all of them if there are fewer. Any blended pair of events stops the rollout. It also reports GPU time per conversation, how often `failed` happened, and how many conversations got `none`. The test offers a chat at most 3 events from other stories, and live it can be offered 8 from other conversations. So the report also counts, over every conversation and not only the 20 that are read: how many events from other conversations were offered, how many were joined, and how many got another link. A join is not wrong by itself here, so the 20 events that are read start with joined ones. Before the shadow starts, `seats` in the report that passed (what the running server said about itself) is compared with what it says that day.
 
 ### Metric gate
 

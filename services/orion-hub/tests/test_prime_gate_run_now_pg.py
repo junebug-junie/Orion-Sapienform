@@ -412,7 +412,7 @@ async def test_a_need_is_told_with_what_the_door_refused(n):
         await conn.execute("INSERT INTO orion_docker_call VALUES ('c', 'POST', '/containers', 'refuse', 'not named', 'turn-9')")
     await n.finishes(n.sent_runs[0], "I looked.\nNEEDS_JUNIPER: a look at the sensor cable")
     row = await n.row("act_000001")
-    assert row["state"] == "needs_juniper" and row["ask"] == "a look at the sensor cable" and "refused 1 call" in row["door_fact"]
+    assert row["state"] == "needs_juniper" and row["ask"] == "a look at the sensor cable" and "1 refused call" in row["door_fact"]
     assert "needs" in n.notify.got[1].title.lower()
 
 

@@ -11,7 +11,7 @@ The design is `docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md`
 ## What came before
 
 - PR #5836 merged the design this builds.
-- The gate and its emails (branch `feat/prime-gate-email`, report `2026-12-24-prime-gate-email-pr.md`) and the run that carries its own question (branch `fix/curiosity-skip-holds`, report `2026-12-24-curiosity-skip-holds-pr.md`) are both in this branch and not on main yet. **Merge those two first.**
+- The gate and its emails (branch `feat/prime-gate-email`, report `2026-12-24-prime-gate-email-pr.md`) and the run that carries its own question (branch `fix/curiosity-skip-holds`, report `2026-12-24-curiosity-skip-holds-pr.md`) are both in this branch and not on main yet. **Merge those two first:** PR #5872, then PR #5882. Until then this pull request shows their changes too.
 - PR #2735 gave Orion the queue of one question. This leaves that queue alone.
 
 ## Related tickets

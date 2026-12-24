@@ -312,17 +312,89 @@ def test_a_preferred_thing_waits_for_the_threads_start_and_says_so_until_then(ca
     play(go)
 
 
-@pytest.mark.parametrize("about, prefer, why", [
-    (["want:nowhere"], ["project_step:s1"], "no_thread_start"),
-    (["want:nowhere"], ["nonsense:x"], "not_openable"),
+def test_a_look_that_never_got_to_the_thing_says_so_and_is_not_made_again(caplog):
+    """The answer's one look ended and the thing was not in it. No second look, also after a restart, and health says why."""
+    async def go(co, world, clock, presence):
+        caplog.set_level("INFO")
+        world.add("project:p1")                     # project_step:s1 is no record: the step is asked for and not found
+        world.start("project:p1", "intention")
+        put(world, said(about=["project:p1"], prefer_refs=["project_step:s1"]))
+        await run(co, clock, 2)
+        assert [(w.asked_by, w.state) for w in await all_work(co)] == [("agenda_direction:d1", "done")]
+        assert co.health()["agenda"]["directions_no_look"] == {"look_ended_without_it": 1}
+        for _ in range(2):
+            clock.on(hours=25)
+            co._direction_asked, co._opened, co.direction_held = {}, {}, {}     # as after a restart: only the stored look says it was made
+            await run(co, clock, 2)
+        assert [w.asked_by for w in await all_work(co)].count("agenda_direction:d1") == 1
+        assert co.health()["agenda"]["directions_no_look"] == {"look_ended_without_it": 1}
+        assert caplog.text.count("direction_no_look direction=agenda_direction:d1 why=look_ended_without_it") == 3     # once a process
+    play(go)
+
+
+def test_a_look_whose_start_can_not_be_read_says_the_look_failed():
+    async def go(co, world, clock, presence):
+        world.add("project:p1", status="failed")
+        world.add("project_step:s1")
+        world.start("project:p1", "intention")
+        put(world, said(about=["project:p1"], prefer_refs=["project_step:s1"]))
+        await run(co, clock, 2)
+        assert [(w.asked_by, w.state) for w in await all_work(co)] == [("agenda_direction:d1", "failed")]
+        assert co.health()["agenda"]["directions_no_look"] == {"look_failed": 1}
+        assert (await co.report(hide=True))["direction_looks"]["by_state"] == {"failed": 1}
+    play(go)
+
+
+def test_an_answer_that_names_a_start_and_a_thing_gets_a_look_for_each():
+    """The look from the preferred start carries the answer's id too. It is not taken for the look that goes to the thing."""
+    async def go(co, world, clock, presence):
+        world.add("project:p1")
+        world.add("project_step:s1")
+        world.add("want:charger")
+        world.start("project:p1", "intention")
+        world.start("want:charger", "intention")
+        put(world, said(about=["project:p1"], prefer_refs=["want:charger", "project_step:s1"]))
+        await run(co, clock, 4)
+        mine = [w for w in await all_work(co) if w.asked_by == "agenda_direction:d1"]
+        assert [w.start_ref for w in mine] == ["want:charger", "project:p1"]
+        assert "project_step:s1" in mine[1].opened_refs and co.health()["agenda"]["directions_no_look"] == {}
+        co._direction_asked, co._opened = {}, {}
+        clock.on(hours=25)
+        await run(co, clock, 3)
+        assert len([w for w in await all_work(co) if w.asked_by == "agenda_direction:d1"]) == 2
+    play(go)
+
+
+def test_an_older_answers_thing_that_a_newer_answers_look_opened_is_not_called_waiting():
+    async def go(co, world, clock, presence):
+        world.add("project:p1")
+        world.add("project_step:s1")
+        world.add("project_step:s2")
+        world.start("project:p1", "intention")
+        older = said(about=["project:p1"], prefer_refs=["project_step:s1"], at=NOW - timedelta(minutes=5))
+        newer = said(about=["project:p1"], prefer_refs=["project_step:s2"]).model_copy(update={"direction_id": "d2"})
+        put(world, older, newer)
+        await run(co, clock, 3)
+        [only] = [w for w in await all_work(co) if w.asked_by]
+        assert only.asked_by == "agenda_direction:d2" and {"project_step:s1", "project_step:s2"} <= set(only.opened_refs)
+        assert co.health()["agenda"]["directions_no_look"] == {}
+    play(go)
+
+
+@pytest.mark.parametrize("about, prefer, kw, why", [
+    (["want:nowhere"], ["project_step:s1"], {}, "no_thread_start"),
+    (["want:nowhere"], ["nonsense:x"], {}, "not_openable"),
+    # promise:abc is the record act:abc. A look stores what it opened as act:abc, so the wish would be asked for and never found.
+    (["project:p1"], ["promise:abc"], {}, "not_openable"),
+    (["project:p1"], ["project_step:s1"], {"avoid_refs": ["project:p1"]}, "ruled_out"),
 ])
-def test_a_direction_that_opens_no_look_says_why(about, prefer, why, caplog):
+def test_a_direction_that_opens_no_look_says_why(about, prefer, kw, why, caplog):
     async def go(co, world, clock, presence):
         caplog.set_level("INFO")
         world.add("project:p1")
         world.add("project_step:s1")
         world.start("project:p1", "intention")
-        put(world, said(about=about, prefer_refs=prefer))
+        put(world, said(action="keep", about=about, prefer_refs=prefer, **kw))
         await run(co, clock, 3)
         assert not [w for w in await all_work(co) if w.asked_by]
         assert co.health()["agenda"]["directions_no_look"] == {why: 1}

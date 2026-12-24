@@ -36,9 +36,13 @@ start. The rules are in `orion/exploration/direction.py`.
 - **Here first.** It is taken first, once. A start chosen this way is stored as a request with `asked_by = agenda_direction:<id>`. Its
   chain is marked `started_by_prime` when the answer was Prime's, so what it finds can not support itself. A thing no look can start from
   (a project step, a chat turn) is looked at from the thread's own start: that look carries the same `agenda_direction:<id>`, its `why`
-  names the thing, and its first step goes there. One such look for each answer. When an answer names something and no look opens, the
-  log says why once (`direction_no_look direction=… why=…`), and `/health` counts them in `agenda.directions_no_look`:
-  `not_openable`, `no_thread_start`, `thread_start_not_free`, `ruled_out`, `look_refused`.
+  names the thing, and its first step goes there. One such look for each answer, on top of the one from a preferred start. When an
+  answer names such a thing and it is not opened, the log says why once (`direction_no_look direction=… why=…`), and `/health` counts
+  the answers in `agenda.directions_no_look`. No look opened: `not_openable` (also a ref in another form than a look stores, as
+  `promise:` for `act:`), `no_thread_start`, `thread_start_not_free`, `ruled_out`, `look_refused`. The look opened and did not get
+  there: `look_failed`, `look_ended_without_it`. It is not made again. A preferred start that stays busy is not counted here: it is
+  taken when it is free. `thread_start_not_free` can stay up to a day after an ordinary look opened the thing, until the start is free
+  and the look ledger is read again.
 - **Only these domains.** A named thing belongs to memory and to the graph.
 - **Stop.** The look ends as `stopped` with Prime's reason. It keeps what it found and asks for nothing more. What its chain has in line
   ends at its first step.

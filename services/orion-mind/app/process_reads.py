@@ -13,6 +13,7 @@ from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Iterable, Optional
 
 from orion.exploration.labels import LABELS_SQL
+from orion.exploration.rules import DIRECTION_REF
 from orion.prime.processes import WARM_SHOWN, WINDOW_HOURS, ProcessInputs, refs_to_open
 
 CONNECT_TIMEOUT_SEC = 3
@@ -24,7 +25,7 @@ LOOKS_SQL = """
 SELECT work_id, domain, start_ref, state, reason, CASE WHEN jsonb_typeof(steps_json) = 'array' THEN jsonb_array_length(steps_json) ELSE 0 END AS steps,
        (limits_json->>'steps')::int AS steps_max,
        CASE WHEN jsonb_typeof(result_json->'findings') = 'array' THEN jsonb_array_length(result_json->'findings') END AS found,
-       starts_with(coalesce(asked_by, ''), 'agenda_direction:') AS by_direction    -- opened because an answer said to look somewhere first
+       starts_with(coalesce(asked_by, ''), %(direction)s) AS by_direction    -- opened because an answer said to look somewhere first
 FROM exploration_work
 WHERE state IN ('requested', 'admitted', 'running') OR finished_at > %(since)s
 ORDER BY coalesce(finished_at, requested_at) DESC
@@ -74,7 +75,7 @@ async def read_processes(inputs: ProcessInputs, *, now: datetime, last_thought_a
         return await read(f"{prediction_url.rstrip('/')}{path}") if prediction_url.strip() else (None, "there is no address for the sentinels")
 
     looks, body, census, regions = await asyncio.gather(
-        sql(LOOKS_SQL, {"since": last_thought_at or now - timedelta(hours=24)}), sql(BODY_SQL, {"now": now}),
+        sql(LOOKS_SQL, {"since": last_thought_at or now - timedelta(hours=24), "direction": DIRECTION_REF}), sql(BODY_SQL, {"now": now}),
         scouts(f"/scouts/census?hours={WINDOW_HOURS}"), scouts("/scouts/regions"))
     (inputs.looks, inputs.looks_error), (inputs.body, inputs.body_error), (inputs.census, inputs.census_error) = looks, body, census
     if isinstance((regions[0] or {}).get("regions"), list):

@@ -52,6 +52,7 @@ TELL_SEC = 2.0
 NAMED_KEPT = timedelta(minutes=5)   # how long "no newer record names it" is believed before it is read again, in database time
 NUL = re.compile(r"(?<!\\)((?:\\\\)*)\\u0000")    # the one character a text column can not hold, as JSON writes it
 PRESENCE_OFF, DATABASE_TIME, A_WORKER, AGENDA_UNREAD = "presence_off", "database_time", "a_worker", "agenda_unread"
+LOOK_OUT, MET = "look:", "met"      # what is kept about an answer's preferred thing: "look:<work_id>" while its look is out, "met" once opened
 GRAPH_THINGS = ("referent", "graph_node")
 PICK_WALL_SEC = 150.0               # a look with less wall time left than one model pick may take does not ask for one
 START_WORDLESS = "start_wordless: the start has no words"     # true for the whole look, so the look does not read words again
@@ -73,6 +74,11 @@ class Around:
     named_at: Mapping[str, datetime]
     opened_at: Mapping[str, datetime]
     too_far: tuple[str, ...]
+
+
+def _direction_name(d: AgendaDirectionV1) -> str:
+    """What a look that an answer opened carries in ``asked_by``."""
+    return rules.DIRECTION_REF + (d.direction_id or d.at.isoformat())
 
 
 def in_domain(ref: str, said: Direction) -> str:
@@ -113,7 +119,7 @@ class Coordinator:
         self.asked_waiting: dict[str, str] = {}     # request_id -> its start, where another look has not ended yet
         self.asked_error: Optional[str] = None      # a look Prime asked for that could not be stored
         self.direction_held: dict[str, str] = {}    # direction -> why its preferred thing opened no look on the last pass
-        self._direction_asked: dict[str, str] = {}  # direction -> "made", "refused", "met" (another look opened it), "" (none yet)
+        self._direction_asked: dict[str, str] = {}  # direction -> "" (no look yet), "look:<work_id>", "met", or why its look never got there
 
     def nudge(self) -> None:
         self._nudge.set()
@@ -296,62 +302,88 @@ class Coordinator:
         domain = "memory" if start.domain == "graph" and self.readers.graph is None else start.domain
         return await self._open_chain(ExplorationRequestV1(start_ref=start.ref, why=f"{domain}: an answer says to look here first"), now,
                                       root_kind="thing", domain=domain, mode="request",
-                                      asked_by=rules.DIRECTION_REF + (newest.direction_id or newest.at.isoformat()),
+                                      asked_by=_direction_name(newest),
                                       started_by_prime=any(d.by == "prime" for d in by))  # what Prime started never supports itself
 
     async def _from_the_threads_start(self, agenda: PrimeAgendaV1, said: Sequence[AgendaDirectionV1], free: Sequence[Start],
                                       now: datetime) -> Optional[ExplorationWorkV1]:
         """A preferred thing no look can start from (a project step, a chat turn): the look starts from the thread's own start, and its first
-        step goes there, since a look takes what an answer names before anything else. Once for each answer, newest first. Live 2026-12-24:
-        Prime's first direction preferred a project step, no look opened, and nothing said so. Why none opened is kept for health and logged
-        when it changes. Nothing is read from the database until a look could be opened, and what was read about an answer is kept."""
-        known, at_hand, held = {s.ref for s in self.starts}, {s.ref: s for s in free}, {}
-        names = {rules.DIRECTION_REF + (d.direction_id or d.at.isoformat()) for d in said}
+        step goes there, since a look takes what an answer names before anything else. One such look for each answer, newest answer first.
+        Live 2026-12-24: Prime's first direction preferred a project step, no look opened, and nothing said so. Why none opened, or why the
+        one that did never got there, is kept for health and logged when it changes. What was read about an answer is kept, so a pass on
+        which nothing can open reads nothing."""
+        known, at_hand, held, opening = {s.ref for s in self.starts}, {s.ref: s for s in free}, {}, None
+        names = {_direction_name(d): d for d in said}
         self._direction_asked = {k: v for k, v in self._direction_asked.items() if k in names}
-        for d in sorted(said, key=lambda d: d.at, reverse=True):
-            name = rules.DIRECTION_REF + (d.direction_id or d.at.isoformat())
-            things = [r for r in d.prefer_refs if r not in known]      # a start is ``preferred_start``'s
-            if not things or self._direction_asked.get(name) in ("made", "met"):
+        for name, d in sorted(names.items(), key=lambda kv: kv[1].at, reverse=True):
+            # Only the form a look stores when it opens a thing: another form (promise: for act:) would be asked for and never found.
+            things = [r for r in d.prefer_refs if r not in known and openable(r) == r]      # a start is ``preferred_start``'s
+            if all(r in known for r in d.prefer_refs):
                 continue
-            if self._direction_asked.get(name) == "refused":
-                held[name] = "look_refused"
-            elif not any(openable(r) for r in things):
+            was = self._direction_asked.get(name)
+            if was is not None and was.startswith(LOOK_OUT):
+                was = self._direction_asked[name] = await self._look_ended(was, things, names)
+            if was == MET or (was or "").startswith(LOOK_OUT):
+                continue
+            if was:
+                held[name] = was
+            elif not things:
                 held[name] = "not_openable"
             elif not any(n in known for n in d.applies_to):
                 held[name] = "no_thread_start"
             else:
-                if name not in self._direction_asked:       # read once: a look an earlier process made for it
-                    made = await self.store.work("asked_by = %(a)s", {"a": name}, limit=1)
-                    self._direction_asked[name] = "" if not made else "refused" if made[0].state == "refused" else "made"
-                    if made:
-                        if made[0].state == "refused":
-                            held[name] = "look_refused"
+                if was is None:     # read once: the look an earlier process made for it. A look from a preferred start is not this one.
+                    made = await self.store.work("asked_by = %(a)s AND NOT (start_ref = ANY(%(p)s))", {"a": name, "p": list(d.prefer_refs)}, limit=1)
+                    was = self._direction_asked[name] = await self._look_ended(LOOK_OUT + made[0].work_id, things, names) if made else ""
+                    if was:
+                        if was != MET and not was.startswith(LOOK_OUT):
+                            held[name] = was
                         continue
+                if opening is not None:
+                    continue        # one look a pass; this answer's turn is next
                 took = None
                 for s in (at_hand[n] for n in d.applies_to if n in at_hand):
                     look = direction_for(agenda, look_names(s.ref))
-                    ref = next((r for r in things if openable(r) and r in look.prefer and look.allows(in_domain(r, look))), None)
+                    ref = next((r for r in things if r in look.prefer and look.allows(in_domain(r, look))), None)
                     if ref is not None and look.stop is None and s.ref not in look.avoid and look.allows(s.domain):
                         took = (s, ref)
                         break
                 if took is None:
                     held[name] = "ruled_out" if any(n in at_hand for n in d.applies_to) else "thread_start_not_free"
-                    continue
-                start, ref = took
-                if (at := (await self._opened_at({ref: d.at})).get(ref)) is not None and at > d.at:
-                    self._direction_asked[name] = "met"     # another look opened what it named
-                    continue
-                domain = "memory" if start.domain == "graph" and self.readers.graph is None else start.domain
-                self._tell_held({**{k: v for k, v in self.direction_held.items() if k != name and k in names}, **held})
-                work = await self._open_chain(ExplorationRequestV1(start_ref=start.ref, why=f"{domain}: an answer says to look at {ref} first"[:300]),
-                                              now, root_kind="thing", domain=domain, mode="request", asked_by=name,
-                                              started_by_prime=d.by == "prime")   # what Prime started never supports itself
-                self._direction_asked[name] = "made" if work is not None else "refused"
-                if work is not None:
-                    return work
-                held[name] = "look_refused"
+                elif (at := (await self._opened_at({took[1]: d.at})).get(took[1])) is not None and at > d.at:
+                    self._direction_asked[name] = MET       # another look opened what it named
+                else:
+                    opening = (name, d, *took)
+        if opening is None:
+            self._tell_held(held)
+            return None
+        name, d, start, ref = opening
+        domain = "memory" if start.domain == "graph" and self.readers.graph is None else start.domain
+        work = await self._open_chain(ExplorationRequestV1(start_ref=start.ref, why=f"{domain}: an answer says to look at {ref} first"[:300]),
+                                      now, root_kind="thing", domain=domain, mode="request", asked_by=name,
+                                      started_by_prime=d.by == "prime")   # what Prime started never supports itself
+        self._direction_asked[name] = LOOK_OUT + work.work_id if work is not None else "look_refused"
+        if work is None:
+            held[name] = "look_refused"
         self._tell_held(held)
-        return None
+        return work
+
+    async def _look_ended(self, was: str, things: Sequence[str], names: Mapping[str, AgendaDirectionV1]) -> str:
+        """How the look an answer opened came out: still out, the thing was opened, or why it was not. Read once, when it has ended."""
+        work_id = was.removeprefix(LOOK_OUT)
+        if work_id in self._running:
+            return was
+        rows = await self.store.work("work_id = %(w)s", {"w": work_id}, limit=1)
+        if not rows or rows[0].state in ("requested", "admitted", "running"):
+            return was if rows else "look_failed"
+        work = rows[0]
+        # An older answer on the same thread may have named a thing this look opened too.
+        for other, d in names.items():
+            if not self._direction_asked.get(other) and work.finished_at and work.finished_at > d.at and set(d.prefer_refs) & set(work.opened_refs):
+                self._direction_asked[other] = MET
+        if set(things) & set(work.opened_refs):
+            return MET
+        return {"refused": "look_refused", "failed": "look_failed"}.get(work.state, "look_ended_without_it")
 
     def _tell_held(self, held: dict[str, str]) -> None:
         for name, why in held.items():

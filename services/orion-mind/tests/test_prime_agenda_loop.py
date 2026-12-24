@@ -423,9 +423,14 @@ def test_the_note_and_the_log_tell_a_direction_from_an_answer_that_copies_the_em
         assert ("directed=0 directions=[] prefer=[] avoid=[]" in caplog.text) is not directed
         assert bool(saved(rt).directions) is directed
         if directed:
-            # The id the explorer writes on the look it opens is in the note and in the log, so the two can be paired after a restart.
+            # The id the explorer writes on the look it opens is in the log and on the act's close note, after the note's 500 characters, so
+            # the two can be paired after a restart and a long note does not cut it.
             [d] = saved(rt).directions
-            assert d.direction_id and f"directed=1:{d.direction_id}" in note and f"directions=['{d.direction_id}']" in caplog.text
+            assert d.direction_id and f"directions=['{d.direction_id}']" in caplog.text
+            assert note.endswith(f" | directions: {d.direction_id}") or f" | directions: {d.direction_id} | " in note
+            assert f" | directions: {d.direction_id}" in rt._thought_close_note("w", "n" * 600)[500:]      # past the cut of a long note
+        else:
+            assert "directions: " not in note
 
 
 def test_a_trimmed_field_is_not_counted_as_an_answer_that_was_lost():
@@ -435,12 +440,16 @@ def test_a_trimmed_field_is_not_counted_as_an_answer_that_was_lost():
     def answers():
         rt.llm.answer = {**IDLE, "threads": [{"thread_id": rt.agenda.threads[0].thread_id, "action": "keep", "reason": "stays", "domains": ["memory"],
                                              "prefer_refs": ["made:up"]},
-                                            {"thread_id": "gone", "action": "keep"}]}
+                                            # Lost answers whose words say "left out": counted by what they are, not by their words.
+                                            {"thread_id": "left out", "action": "ponder"}, "I left out the second thread",
+                                            # Lost by the agenda (a thread that was not shown): what was trimmed from it first is no news.
+                                            {"thread_id": "gone", "action": "keep", "domains": ["memory"]}]}
     rt.llm.on_call = answers
     tick(rt)
     note = next(n for n in notes(rt) if "threads keep=1" in n)
-    # Two fields were trimmed from an answer that stood, and one answer (a thread that was not shown) was lost.
-    assert "threads keep=1 not_carried_out=1 left_out=2" in note and "directed=" not in note
+    assert "threads keep=1 not_carried_out=3 left_out=2" in note and "directed=" not in note
+    # The lost answers are told before the trimmed fields, so the note's cut takes a trimmed field first.
+    assert note.index("ponder") < note.index("domains") if "domains" in note else "ponder" in note
     assert all(i.outcome == "kept" for i in saved(rt).items)
 
 

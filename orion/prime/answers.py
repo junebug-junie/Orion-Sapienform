@@ -8,7 +8,7 @@ for Juniper. Nothing here guesses what an unreadable answer meant.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Collection, Iterable, Optional, get_args
+from typing import Any, Callable, Collection, Iterable, Optional, get_args
 
 from pydantic import ValidationError
 
@@ -47,12 +47,24 @@ def _ref(raw: Any, shown: Shown) -> Optional[str]:
     return next((r for r in (raw, canonical_ref(raw)) if r in shown.refs), None)
 
 
-def _refs(raw: Any, shown: Shown, problems: list[str], about: str) -> list[str]:
+class LeftOut(str):
+    """A line of ``read_answers`` about a field that was trimmed from a thread's answer. The answer itself still stands, unless the
+    agenda refuses it afterwards. Every other line is an answer that was lost."""
+    thread: Optional[str] = None
+
+    @classmethod
+    def of(cls, text: str, thread: Optional[str]) -> "LeftOut":
+        line = cls(text)
+        line.thread = thread
+        return line
+
+
+def _refs(raw: Any, shown: Shown, problems: list[str], about: str, line: Callable[[str], str] = str) -> list[str]:
     good = []
     for x in _listed(raw):
         ref = _ref(x, shown)
         if ref is None:
-            problems.append(f"{about}: {str(x)[:80]!r} is not a ref that WHAT YOUR PROCESSES ARE DOING showed, so it was left out")
+            problems.append(line(f"{about}: {str(x)[:80]!r} is not a ref that WHAT YOUR PROCESSES ARE DOING showed, so it was left out"))
         elif ref not in good:
             good.append(ref)
     return good[:THINGS_MAX]
@@ -63,11 +75,6 @@ def _domains(raw: Any, problems: list[str], about: str) -> list[str]:
     if bad := [w for w in words if w not in DOMAINS]:
         problems.append(f"{about}: {bad[0][:40]!r} is not a domain ({', '.join(DOMAINS)})")
     return list(dict.fromkeys(w for w in words if w in DOMAINS))
-
-
-def left_out(problem: str) -> bool:
-    """One of the lines of ``read_answers``: a field was trimmed and the answer still stands. Any other line is an answer that was lost."""
-    return "left out" in problem
 
 
 def _entries(raw: Any) -> Iterable[Any]:
@@ -101,20 +108,22 @@ def read_answers(raw: Any, shown: Shown, *, thought_id: str, at: datetime) -> tu
         if len(items) != len(_listed(x.get("item_ids"))):
             problems.append(f"{about} was not carried out: it names a finding that could not be read")
             continue
+        trims, trimmed = len(problems), lambda text: LeftOut.of(text, thread)
         if _listed(x.get("domains")):
             # A domain list here takes every start outside it out of the draw until a widen, and Prime is not shown the domain of a start:
             # in the replay of 2026-12-23, 23 of 37 such answers cut a start of their own thread. The steer move narrows by domain.
-            problems.append(f"{about}: domains is not taken on a thread answer, so it was left out; the steer move narrows by domain")
-        prefer, avoid = _refs(x.get("prefer_refs"), shown, problems, about), _refs(x.get("avoid_refs"), shown, problems, about)
+            problems.append(trimmed(f"{about}: domains is not taken on a thread answer, so it was left out; the steer move narrows by domain"))
+        prefer, avoid = _refs(x.get("prefer_refs"), shown, problems, about, trimmed), _refs(x.get("avoid_refs"), shown, problems, about, trimmed)
         if both := [r for r in prefer if r in avoid]:
             # The agenda refuses a whole answer that prefers and avoids one thing. The keep or set_aside itself is still meant.
-            problems.append(f"{about}: {both[0][:80]!r} is in both prefer_refs and avoid_refs, so it was left out of both")
+            problems.append(trimmed(f"{about}: {both[0][:80]!r} is in both prefer_refs and avoid_refs, so it was left out of both"))
             prefer, avoid = [r for r in prefer if r not in both], [r for r in avoid if r not in both]
         try:
             out.append(AgendaAnswerV1(
                 action=action, thread_id=thread, with_thread_id=_id(x.get("with_thread_id")), item_ids=items, reason=_text(x.get("reason") or x.get("why")),
                 prefer_refs=prefer, avoid_refs=avoid, at=at, by="prime", thought_id=thought_id))
         except ValidationError as exc:
+            del problems[trims:]    # the whole answer is lost, so what was trimmed from it first is no news
             problems.append(f"{about} was not carried out: {exc.errors()[0]['loc'][0]} could not be read")
     return out, problems
 
@@ -162,4 +171,4 @@ def read_steer(move: SteerMoveV1, shown: Shown, *, thought_id: str, at: datetime
         domains=_domains(move.domains, problems, "the steer"), at=at, by="prime", thought_id=thought_id), None, problems
 
 
-__all__ = ["ANSWERS", "left_out", "read_answers", "read_look", "read_steer"]
+__all__ = ["ANSWERS", "LeftOut", "read_answers", "read_look", "read_steer"]

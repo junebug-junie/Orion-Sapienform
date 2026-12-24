@@ -76,21 +76,22 @@ Prime ordered a take-on from Hub, Hub started one durable run, and the reply wen
 ## Env/config changes
 
 - Added: `HUB_PRIME_GATE_ENABLED=true`, `HUB_PRIME_GATE_EMAIL_ENABLED=true` (orion-hub), `PRIME_GATE_ENABLED=true` (orion-mind). `.env_example` and settings carry them, and the defaults are true.
-- Local `.env`: **not synced.** The sync script writes the primary checkout's files, which was outside this task. The defaults give the same values until it is run.
+- Local `.env`: synced. The three keys were added to the live files with the sync script; nothing reads them until the deploy.
 - `config/attention_win_test.json`: the test id moves from 2026-12-g to 2026-12-h, because Prime's frame has a new section.
 
 ## Tests run
 
 All with the repo's .venv.
 
-- Hub's whole test folder, as CI runs it: 6986 passed, 491 skipped, 1 failed. The failure (`test_energy_bill_routes.py::test_pdf_fills_fields_and_saves_nothing`) is on the base commit too.
-- The gate against a real Postgres 18: 68 passed, 0 skipped. CI uses Postgres 16.
-- orion-mind: 789 passed.
-- `orion/prime`, `physiology`, `chores`, `notify`, `mindloop`, `orion_day`: 1848 passed in the worktree. In a scratch clone `test_prime_handback.py::test_live_12_08_the_chat_promise_takes_a_dead_promises_slot_in_the_hand_back` fails, with the base commit's code as well, so watch it in CI.
-- orion-durable-runs: 1759 passed, 365 skipped. orion-notify: 73 passed.
+- Hub's whole test folder, as CI runs it: 6992 passed, 501 skipped, 1 failed. The failure (`test_energy_bill_routes.py::test_pdf_fills_fields_and_saves_nothing`) is on the base commit too.
+- The gate against a real Postgres 18: 78 passed, 0 skipped. CI uses Postgres 16.
+- orion-mind: 791 passed.
+- `orion/prime`, `physiology`, `chores`, `notify`, `mindloop`, `orion_day`: 1856 passed in the worktree. In a scratch clone `test_prime_handback.py::test_live_12_08_the_chat_promise_takes_a_dead_promises_slot_in_the_hand_back` fails, with the base commit's code as well, so watch it in CI.
+- The static gates in CI that touch this change: all 21 pass.
+- Not run again after the second review, because it changed nothing they cover: orion-durable-runs 1759 passed, 365 skipped; orion-notify 73 passed; and the next line.
 - Repo contract tests: 2588 passed, 61 skipped, 5 failed. Four fail on the base commit too. The fifth (`test_pe_cameras_scene_change.py`) passes on its own and fails only in this mix of files.
-- On the base commit's code the new and changed tests fail: 37 in orion-mind, 50 in `orion/prime` and `physiology`, 7 for the mail client, 1 in the order desk. The Postgres and route tests cannot load there, because the gate does not exist.
-- 52 deliberate breaks, one for each rule: every one turns at least one test red. Two were missed at first and got tests of their own.
+- On the base commit's code the new and changed tests failed, counted before the second review: 37 in orion-mind, 50 in `orion/prime` and `physiology`, 7 for the mail client, 1 in the order desk. The Postgres and route tests cannot load there, because the gate does not exist.
+- 71 deliberate breaks, one for each rule, 19 of them for the second review: every one turns at least one test red. Five were missed at first and got tests of their own.
 
 ## Evals run
 
@@ -108,6 +109,17 @@ None. Nothing was built, deployed, applied or emailed.
 - A database connection that hangs could hold every take-on. It now costs five seconds at each of two steps.
 - The words of a start that was put off and then let go went out twice. A newer notice could overtake an older one. A blocked chore could go untold when its reply was never delivered. `NEEDS_JUNIPER: none` counted as a need. A stop pressed after a run had finished could throw its reply away. All fixed, each with a test.
 
+A second independent review found seven more. Each is fixed, and each fix has a test that fails without it.
+
+- With a steady flow of more than 20 emails an hour, the held ones could wait until they were too old to send. They now go first. The test runs a full day at 30 an hour: nothing expires, each message goes once, none later than two hours.
+- Half an emoji in Orion's words broke the save and the insert, so nothing was told and the request came back for ever. It is now replaced by a mark, everywhere in Prime's answer. Three requests that Hub can never store no longer hold back the ones behind them.
+- A reply that was only sent to the chat closed the act as done. It now stays open until the chat has it. If that never happens by the deadline, the act ends as "did not work", as it does for Prime.
+- "Did not work" could arrive before "starting" when the first email was waiting for a retry. The later email now carries both, with Orion's words, and the earlier one is not sent.
+- A blocked chore could be mailed by the chore and by the gate when storing its event kept failing. The gate now hears as soon as the chore's own email is accepted.
+- An order answered too late, after Prime let the act go, made a record and two emails. It now makes no record.
+- This report said that nothing changes between the two deploys. Corrected below.
+- Found on the way: a stop that could not reach a run was given up after an hour when the act had been closed meanwhile. It is now asked again for 24 hours.
+
 ## Restart required
 
 Juniper merges and says when. Nothing here was run. In this order:
@@ -118,9 +130,12 @@ Juniper merges and says when. Nothing here was run. In this order:
 
 ## Risks / concerns
 
-- Severity: medium. Between Hub's deploy and orion-mind's, nothing changes. If orion-mind goes first, no take-on starts until Hub is up to date. Mitigation: the order above.
+- Severity: medium. Hub mails about take-ons as soon as Hub is deployed, also those of the older orion-mind. Those emails carry the reason Orion gave for the act, because the older one can not write to Juniper yet. If orion-mind goes first, no take-on starts until Hub is up to date. Mitigation: the order above.
 - Severity: low. Earlier, a letter fix was settled as "sends no email" (`2026-12-20-daily-letter-chore-and-prime-slots-design.md`). The new design says every take-on is told, so a letter fix now emails too. Juniper can say if she wants it left out.
 - Severity: low. Only one thing that won Orion's attention is open at a time, as before: the second is refused and not told as waiting. The design's budget names only the free take-on.
+- Severity: low. There is no daily limit on Orion's own emails, only 20 separate ones an hour, after which they are combined. Juniper decided there is no limit. `prime_gate_daily` shows the real number from the first day.
+- Severity: low. Orion can read the record and the emails with a query. No `dig` command shows them yet, and what Orion told Juniper is not in the daily letter's material.
+- Severity: low. If Redis lost Prime's saved state, a take-on that was waiting would not resume. Its record would then end as "it never started" one hour after its deadline.
 
 ## Different from the design, and why
 
@@ -136,6 +151,6 @@ A real email arriving, the pages on a phone, the stop reaching a real run, the m
 
 ## PR link
 
-Not opened.
+PR #5882, a draft: https://github.com/junebug-junie/Orion-Sapienform/pull/5882
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

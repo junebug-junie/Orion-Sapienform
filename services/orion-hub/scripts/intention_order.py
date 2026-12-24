@@ -119,6 +119,7 @@ from orion.prime.intention_sources import project_choice as project_choice_adapt
 from orion.prime.intention_sources import project_step as project_step_adapter
 from orion.projects.hecate_session import plan_has_next_step
 from orion.prime.intention_sources.chore import record_orion_rank
+from orion.schemas.prime_gate import PrimeGateAnswerV1
 from orion.schemas.intention import (
     INTENTION_CARRY_STEP_KEY,
     INTENTION_CARRY_TAG,
@@ -426,7 +427,11 @@ class IntentionDesk:
                 result = self._result(order, "unavailable", detail=f"{WAITING_PREFIX}{waits}")
             else:
                 result = await self._order_locked(order)
-            if gate is not None:
+            if gate is not None and result.detail == TOO_LATE:
+                # Prime stopped waiting for this answer and may have let the act go. It sends the order again when it still wants it.
+                if order.gate is not None:
+                    result = result.model_copy(update={"gate": PrimeGateAnswerV1(stored=False, detail=TOO_LATE)})
+            elif gate is not None:
                 # After the answer, on every path that has one: ``_accepted`` alone would miss a run whose first answer was
                 # lost, an act that waits, and one that was refused. It never raises and never changes the answer.
                 told = await gate.record_take_on(order, result, waiting=self._held(waits, result))
@@ -1228,6 +1233,12 @@ class IntentionDesk:
             return self._deliver_result(req, "not_ready", detail=done["not_ready"])
         return self._deliver_result(req, "already_delivered", stored=True, detail=done["detail"])
 
+    async def _block_told(self, req: IntentionDeliverV1) -> None:
+        """One block, one email: the gate hears of the chore's own at once, because what follows it can fail until the deadline."""
+        gate = self._gate_provider() if self._gate_provider is not None else None
+        if gate is not None:
+            await gate.block_told(req.run_id)
+
     async def _deliver_chore(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
         """A pull request, one blocker email, or an unclear ending. No second runner."""
         try:
@@ -1267,6 +1278,7 @@ class IntentionDesk:
             if not await self._email_chore_block(number, str(reply.get("reason") or ""), day):
                 return self._deliver_result(req, "unavailable", detail="the blocker email was not sent")
             emailed = True
+            await self._block_told(req)
             # Store the flag before the temporal row. A lost event must not send a second email,
             # and the column stays put so the retry still writes the row.
             progress = mark_emailed(progress, number)
@@ -1274,6 +1286,8 @@ class IntentionDesk:
                 await redis.set(PROGRESS_KEY, dump_progress(progress))
             except Exception as exc:  # noqa: BLE001
                 return self._deliver_result(req, "unavailable", detail=f"chore progress: {type(exc).__name__}")
+        elif reply.get("kind") == "blocked":
+            await self._block_told(req)  # emailed on an earlier try, when the gate may not have heard it
         progress, event = apply_reply(progress, number, reply, emailed=emailed)
         if event is not None:
             wrote = write_chore_event(

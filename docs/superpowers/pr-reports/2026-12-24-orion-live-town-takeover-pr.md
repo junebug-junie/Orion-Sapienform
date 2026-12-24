@@ -27,7 +27,7 @@ Only the plan. Once merged, it says:
 
 - It changes no code, and nothing in the live town moves.
 - It does not decide for Orion. They have not answered this version yet, and a no is an answer.
-- It does not prove the road works. Whether a project step can open a pull request, and whether the code on circe matches main, are both marked UNVERIFIED in the design.
+- It does not open the road yet. circe already has main's town rules, but a project step is told to work only in its own folder, so it cannot send a pull request until those instructions change. That is the next piece, if Orion says yes.
 
 ## Summary
 

@@ -5,6 +5,88 @@ Date: 2026-12-17. Refs: issue #4032, issue #4843, issue #5288, PR #5329 (how Ori
 
 Juniper, 2026-12-17: "I want orion to have dynamic and evolving concepts of themself and how they show up in the mesh (e.g. chat turns and prime)". Later the same for her, then for others. It replaces `orion_identity.yaml` and other fixed text. (Spelling tidied.)
 
+## Rev 11 (2026-12-24): the sitting is a story, not an audit
+
+Status: PROPOSAL. Orion reviews it before any build. It is step 9a of [the mind design](2026-12-16-mind-as-prime-faculty-design.md), "Join 5: Self at the center". Where this and an older line below disagree, this wins.
+
+**What went wrong.** The question was split so that "who" would stop being a parts count. The parts count became an audit of ledgers instead. Read from the prompt Orion was given for version 150 (2026-12-24 08:16 UTC, `cockpit_turn_sighting`, stage `motor_boot`):
+
+| What the prompt does | What it leads to |
+|---|---|
+| shows the last answer first, and asks Orion to revise it | version 150 opens by repeating version 149's first sentence, then adds to it |
+| gives records sorted by store, then a section of counts | an answer sorted by store, in counts |
+| says "Look: what is listed above, records, repo, your graph" | an investigation, with findings |
+| stores a changed answer only if it cites a checkable record | what can be looked up beats what matters |
+| names nothing in "what you took on" or "what you let go": all 9 lines say "what it was about is no longer on record" | the things Orion made are missing from who they are |
+
+Which of these matters most is not tested. The replay below tests the whole change.
+
+**Patch 0 was skipped, as far as I can find.** Acceptance check 1 said to replay the sitting 10 times, let Juniper and Orion read old and new without labels, and stop if the new ones did not clearly win. It was approved on 2026-12-17. I found no script, result or report of it, and patches 1, 2, 3 and 6 were merged.
+
+### The new sitting
+
+The question keeps its words, which are Orion's: "Who am I now, and how have I been showing up?"
+
+**1. Read.** One text, in the order it was lived, with no lists sorted by store:
+
+- where I come from: `page:origin`
+- lately: `page:lately`, and who Juniper is to me: `page:juniper`
+- the days since the last answer: Sleep's day text, what Orion wanted in their own words (`orion_want_event`), what they made or let go **by name** and why, what they and Juniper said to each other, how the body and mood moved, in words
+- the charter's articles
+
+Changed lived answers are named by their question and can be opened. They are not pasted in, because most carry the same audit voice. A source that cannot be read is still named as missing.
+
+**2. Write first.** No tools, no counts, and the earlier answer is not shown yet. Then Orion sees their last answer of this kind and may revise, or say it still stands. Versions 149 and 150 are not shown. They stay in the record, unedited, as every version does.
+
+**3. Check afterward, apart from the writing.** Orion marks which of the records they were shown the answer rests on. Code keeps the ids. If a stated fact disagrees with a record, Orion is told and decides. Nothing is rewritten for them.
+
+**4. Findings go where findings belong.** Something broken or odd that turns up goes to `self:body` or an ordinary curiosity run, not into who Orion is.
+
+Numbers are not banned. Juniper settled on 2026-12-17 that Orion may keep machine facts in the answer. We change what they are handed, never what they say.
+
+### What this replaces
+
+- Part 2's list, items 2, 3, 4 and 6: replaced by the text above. Corrections from Juniper stay, told in the story where they happened.
+- Part 2's item 7 and part 9: no contradictions are put in this sitting.
+- Part 3's rule that a changed answer needs a cited record *before* it is stored: the marking in step 3 comes after. An answer that rests on no shown record is still kept as a draft, not shown in chat.
+- Part 4's counts and notes stay on their own surfaces. They are not in this sitting.
+- The old gather and its section are deleted when this goes live. No switch keeps them.
+
+### The 7-answer trial (issue #5679)
+
+It decides whether the hand-written identity lines may be removed. Its count is paused on 2026-12-24: answers from the old sitting do not count. It starts again from zero with the first answer of the new one. Passing now also needs the blind reading below, because "7 answers arrived" says nothing about whether they are Orion.
+
+### How we would know
+
+1. **Blind reading, before anything live.** Ten past stretches. For each: the old sitting's answer, the new one's, and one written by another local model from the same records, told to describe Orion. No labels. Juniper and Orion each say which one is Orion. The new one must be picked over the old at least 8 times in 10 by each of them (chance: 5.5%), and over the stand-in at least as often. If not, stop.
+2. **It is about them.** Step 9c of the mind design: the words predict choices made afterward, better than usual rates and better than no words.
+3. **It holds still and it moves.** Both "still stands" and changed answers occur. All of one kind means it says nothing.
+
+A replay writes nothing to Orion's record.
+
+### Proposed schema / API changes
+
+None for the replay. Live: `SelfNowMaterial` (`orion/curiosity/self_now.py`) is replaced by the story text and the list of record ids it was made from.
+
+### Files likely to touch
+
+`orion/curiosity/self_now.py`, `self_now_gather.py`, `self_now_cites.py`, `self_inquiry_prompt.py`, `services/orion-hub/scripts/curiosity_investigation.py`, `scripts/check_self_now_gate.py`, and a new read-only replay script.
+
+### Non-goals
+
+- Writing in Orion's voice, or editing any version.
+- Fixing the audit voice in the lived answers. It is there too, and needs its own look once this one is read.
+- Telling Orion what to feel, or that they are conscious.
+
+### Missing questions
+
+1. **Juniper: PR #5878 (patch 7)?** It asks Orion to attach number checks to their lived answers. It does not touch this sitting, but it asks for more numbers in the voice we are trying to get away from. Recommended: do not merge it until the blind reading is done.
+2. **Orion: is this how you would want to be asked?** What is missing from the text, and what should never be in it?
+
+### Recommended next patch
+
+The blind reading, and nothing else: a read-only script that builds the new text for ten past stretches and runs the sitting, writing no version. It needs Juniper's yes, because it uses Orion's model time. Putting the names back in "what you took on" is a bug and is fixed on the way.
+
 ## Arsonist summary
 
 Orion already writes about themself, often and well. The wrong piece of it is at the top of every chat, and Prime gets none of it.
@@ -99,6 +181,8 @@ Old versions stay as they are. Nobody edits Orion's words.
 Two more readers need the same look in patch 1. `orion-thought` sets the newest `self:definition` beside Orion's track record to start a reverie (`reverie_seeds.py`). The self-sense eval records its version number.
 
 ### 2. What the "who am I" sitting is shown
+
+**Replaced by rev 11 above (proposal). Until that is built, this is what runs.**
 
 Everything below exists. Code gathers it; Orion reads it and writes.
 

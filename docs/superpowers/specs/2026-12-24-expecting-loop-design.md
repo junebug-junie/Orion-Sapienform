@@ -263,7 +263,7 @@ Nothing Juniper was told about is left out. Two parts are smaller than they may 
 
 Patch 0, the replay. The question everything else rests on is: does Orion's picture know anything about what happens next? The past can answer that without waiting weeks and without touching anything live. Each past moment needs one picture call (21 and 35 seconds in the two live runs) and two shorter guess calls. If those take about 15 seconds each, 200 moments is roughly 3 to 4 hours of background GPU time.
 
-Its limits: Prime's concerns at past moments were not stored, so those pictures form without them. And the prompt was tuned on some of the same weeks. So a good replay allows Patch 1. It does not replace the live test. A clear "no" stops the build and sends us back to how claims are written.
+Its limits: Prime's concerns at past moments are only partly known. The saved state holds the ones held now and the last ones that closed, so the oldest pictures form with few or none. And the prompt was tuned on some of the same weeks. So a good replay allows Patch 1. It does not replace the live test. A clear "no" stops the build and sends us back to how claims are written.
 
 ## What the review changed
 

@@ -770,15 +770,16 @@ def _build_market():
             payload=decision.model_dump(mode="json")))
 
     # Personality rev 4 Move 2: source (c) + care, binding (PHYSIOLOGY_PERSONALITY_VALUES).
-    from app.personality_values import PersonalityValues
+    from app.personality_values import EMBED_HTTP_TIMEOUT_SEC, PersonalityValues
 
     values_on = str(getattr(s, "physiology_personality_values", "off")).strip().lower() == "on"
     embed = None
     if values_on:
         from app.personality_driver import http_embedder
 
-        embed, close_embed = http_embedder(s.personality_embed_url,
-                                           timeout_sec=s.physiology_personality_embed_timeout_sec)
+        # Not the bid's wait (embed_timeout_sec below): with one short timeout for both, a slow vector-host never
+        # filled the cache and the guard asked for the same texts forever (issue #5829).
+        embed, close_embed = http_embedder(s.personality_embed_url, timeout_sec=EMBED_HTTP_TIMEOUT_SEC)
     personality = PersonalityValues(enabled=values_on, pool_getter=lambda: _checkpointer_cm, embed=embed,
                                     # Read once per market refresher cycle (it is the only caller of kick,
                                     # issue #3382); a TTL equal to the history TTL skipped every other cycle.

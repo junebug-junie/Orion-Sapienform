@@ -153,14 +153,14 @@ Status: design, built on `feat/prime-two-hour-rule`. Section 9 says where the bu
 **How an undecided drop is recorded**
 - End `faded`, note `faded: held 2 h with no decision`. No schema change, and it stays separate from Prime's own `dropped unresolved:`.
 - Use an outcome line, not `note_change`, or every drop wakes Prime again.
-- Also write a gate row with `what="refused"`, `kind="undecided"`. Hub stores it with no email and needs no change. This is needed because the ledger has no row for most concerns.
+- Also write a gate row with `what="refused"`, `kind="undecided"`. Hub stores it with no email, in the state `undecided` (changed after Orion's review: in the state `refused` a reader of the raw rows would count it as a no). This is needed because the ledger has no row for most concerns.
 - An undecided chore or letter fix must not be stored as Orion's refusal.
 
 **Promises to Juniper**
 - One central check, before every save: any chat promise that left both lists without being settled gets a gate notice. This covers the sweep, Prime's own drop, a dream's drop (`day_dream.py` can drop promises today), waiting-list overflow and expiry.
 - If who the promise was made to cannot be read, treat it as hers.
 - The gate id comes from the concern id, so a crash cannot send it twice. The notice is saved before the promise leaves the list. If the gate is off, the promise stays.
-- Hub needs a new `what="promise_left"` and its own email wording: "Orion has not got to this promise", the promise, and Prime's reason in quotes if there is one. Reuse the `did_not_work` state and step, so the table's checks do not change.
+- Hub needs a new `what="promise_left"` and its own email wording: "Orion has not got to this promise", the promise, and Prime's reason in quotes if there is one. It has its own state, `promise_left` (changed after Orion's review), and uses the `did_not_work` email step.
 - By the last week's numbers this is under one email a day.
 
 **Project loop fix, in the same PR:** in `_open_project_concerns`, a project whose concern ended `dropped` or `faded` today counts as attempted today. Read it from `concern_record`; `names_project` already matches ids.
@@ -181,9 +181,9 @@ Status: design, built on `feat/prime-two-hour-rule`. Section 9 says where the bu
 
 **Stopping Prime from dropping everything to meet the clock**
 - This is a real risk. Of the last 10 concerns Prime dropped itself, 9 gave age or quiet as the reason.
-- **The number: the carried share.** Of concerns that left in a day, how many were taken on or asked about. Today it is roughly 31 of about 155 in 14 days, near 20%. The 155 is estimated from the weekly rate.
+- **The number: the carried share.** Of concerns that left in a day, how many were taken on or asked about. Today it is roughly 31 of about 155 in 14 days, near 20%. The 155 is estimated from the weekly rate, so the 20% is not a counted baseline. The first 7 days live give the counted one.
 - Show it daily beside let go, undecided, promises emailed, displaced, and median and 90th percentile time to a decision.
-- **Warning signs:** the share under 20% over 7 days, or one thought that lets go 4 or more and carries none.
+- **Warning signs:** the share under the counted baseline, taken-on read apart from asked, so that questions alone can not raise it; or one thought that lets go 4 or more and carries none.
 - Do not detect "age" reasons with a word list. Read a sample.
 
 ## 6. Tests and deliberate breaks

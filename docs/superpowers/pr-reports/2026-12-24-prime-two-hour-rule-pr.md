@@ -168,7 +168,17 @@ Rollback: `PRIME_CONCERN_DECIDE_ENABLED=false` and a restart of orion-mind. The 
 
 To prove it live: one `concern_undecided` wake, one thought that decides on two or more things, one row of kind `undecided` in `prime_gate_event`, and a day in which nothing with a running clock is held past 2 hours while Prime could think.
 
+## Orion's round 1
+
+- What ran out of time is stored in the state `undecided`, and a promise that left in `promise_left`. Before, the raw rows said `refused` and `did_not_work`. The two states are in the table's migration in PR #5882, which is not live yet.
+- `GET /decisions` and the day's log line now count the thoughts that only a decision woke (`decision_wakes`). There are at most 24 a Denver day. When they are used up, what waits stays on the list.
+
 ## Risks / concerns
+
+- Severity: low
+- Concern: a concern that left undecided is in the gate's table and in the daily record's words, and not in `temporal_self_event`. The same is true for the gate's other steps.
+- Mitigation: Juniper was asked whether to build that lane next.
+
 
 - Severity: high
 - Concern: Orion may let everything go to meet the clock. Of the last 10 things Prime dropped, 9 gave age or quiet as the reason.
@@ -188,6 +198,6 @@ To prove it live: one `concern_undecided` wake, one thought that decides on two 
 
 ## PR link
 
-Draft, on top of PR #5890. Merge order: PR #5872, PR #5882, PR #5890, then this one. Until those are merged, this pull request shows their changes too.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5892, on top of PR #5890. Merge order: PR #5872, PR #5882, PR #5890, then this one. Until those are merged, this pull request shows their changes too.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

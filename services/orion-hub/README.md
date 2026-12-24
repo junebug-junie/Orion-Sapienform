@@ -4410,7 +4410,7 @@ Juniper. It never decides whether an act may run, and an act never waits for its
 database away or orion-notify down, every take-on works as before.
 
 - **What is written.** One `prime_gate_event` row for each act: Orion's words, why, the thought, the run, and the state
-  (`starting`, `waiting`, `needs_juniper`, `refused`, `done`, `did_not_work`, `lost`, `stopped`). Take-ons arrive on the existing order
+  (`starting`, `waiting`, `needs_juniper`, `refused`, `done`, `did_not_work`, `lost`, `stopped`, `undecided`, `promise_left`). Take-ons arrive on the existing order
   call (`IntentionOrderV1.gate`) and are recorded in `IntentionDesk.order` after the answer, for every kind of take-on. Everything
   else Prime tells Hub comes to `POST /api/prime/gate`: a message with no take-on, a refused move, a start Orion put off, an end.
 - **What is emailed.** A start, a wait, a failure, a lost run, a need, and a message. A refused move and work that ends well are not

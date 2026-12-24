@@ -56,7 +56,7 @@ def ids(rt):
 
 
 def left(rt):
-    return {k: v for k, v in decide.day_facts(rt.decisions.days["2026-10-30"]).items() if v} if rt.decisions.days else {}
+    return {k: v for k, v in decide.day_facts(rt.decisions.days["2026-10-30"]).items() if v and k != "decision_wakes"} if rt.decisions.days else {}
 
 
 def test_seven_old_things_make_one_wake_and_one_thought_and_what_stays_undecided_leaves_with_no_email():
@@ -363,6 +363,23 @@ def test_answers_nobody_can_read_do_not_wake_prime_every_five_minutes():
     rt.llm.request_json = ask
     run(rt, *range(420, 460, 5))
     assert len(rt.llm.calls) == 1 and rt._decide_tries == 0 and ids(rt) == []
+
+
+def test_decision_wakes_are_counted_and_have_a_daily_end_that_loses_nothing(monkeypatch):
+    monkeypatch.setattr(decide, "WAKES_A_DAY", 3)
+    rt = rule(concern(A, LETTER))
+    calls = []
+
+    def junk(**kw):
+        calls.append(1)
+        return "not a dict", None, {}
+    ask, rt.llm.request_json = rt.llm.request_json, junk
+    run(rt, *range(60, 60 + 5 * 60, 5))
+    [day] = rt.decide_view()["days"]
+    assert len(calls) == day["decision_wakes"] == 3 and ids(rt) == [A] and rt.hub.asked == []
+    rt.llm.request_json = ask
+    run(rt, *range(60 * 24, 60 * 26, 5))            # the next Denver day has its own count
+    assert len(rt.llm.calls) >= 1 and ids(rt) == []
 
 
 def test_a_week_with_no_model_ends_nothing_unseen():

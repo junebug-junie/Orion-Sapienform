@@ -31,7 +31,7 @@ CREATE OR REPLACE VIEW public.prime_gate_daily AS
            FROM public.prime_gate_event WHERE length(btrim(coalesce(to_juniper, ''))) > 0 GROUP BY 1),
        refused AS (
          SELECT (decided_at AT TIME ZONE 'America/Denver')::date AS day, count(*) AS n
-           FROM public.prime_gate_event WHERE state = 'refused' AND kind <> 'undecided' GROUP BY 1),
+           FROM public.prime_gate_event WHERE state = 'refused' GROUP BY 1),
        by_status AS (
          SELECT (created_at AT TIME ZONE 'America/Denver')::date AS day, status, count(*) AS n
            FROM public.prime_gate_email GROUP BY 1, 2),

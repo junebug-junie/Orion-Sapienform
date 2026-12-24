@@ -607,7 +607,20 @@ async def test_a_promise_that_left_is_one_email_with_orions_why_however_often_it
     assert '> a promise I made in chat: "I will look at the fan"' in mail.body_text and "no record says it was kept" in mail.body_text
     assert "Orion gave no reason" not in mail.body_text and not re.search(r"\bI\b", plain(mail))
     row = await w.row("promise_000001")
-    assert (row["state"], row["kind"], row["ended_at"], row["deadline_at"]) == ("did_not_work", "promise", T0, None) and len(await w.emails()) == 1
+    assert (row["state"], row["kind"], row["ended_at"], row["deadline_at"]) == ("promise_left", "promise", T0, None) and len(await w.emails()) == 1
+
+
+async def test_one_query_says_what_happened_to_a_promise_whose_run_failed_and_that_then_left(w):
+    await w.take_on(1, words={"subject": "the fan", "text": "off I go"})
+    await w.ends(1, status="failed", error="harness_step_failed")
+    await w.ask(**{**_left(), "concern_id": f"{1:016x}"})
+    async with w.pool.acquire() as conn:
+        rows = await conn.fetch(
+            "SELECT e.gate_id, e.kind, e.state, e.reason, e.why, m.step, m.status AS email FROM prime_gate_event e "
+            "LEFT JOIN prime_gate_email m USING (gate_id) WHERE e.concern_id = $1 ORDER BY e.decided_at, e.kind DESC, m.created_at, m.step DESC", f"{1:016x}")
+    assert [(r["gate_id"], r["state"], r["step"], r["email"]) for r in rows] == [
+        ("act_000001", "did_not_work", "starting", "sent"), ("act_000001", "did_not_work", "did_not_work", "sent"),
+        ("promise_000001", "promise_left", "did_not_work", "sent")]
 
 
 async def test_a_promise_that_left_undecided_says_so_and_an_unsent_one_is_tried_again(w):
@@ -622,7 +635,7 @@ async def test_a_promise_that_left_undecided_says_so_and_an_unsent_one_is_tried_
 
 async def test_a_concern_left_undecided_is_a_row_and_no_email(w):
     await w.ask(gate_id="undecided_1", what="refused", kind="undecided", reason="That is not a no.")
-    assert (await w.row("undecided_1"))["state"] == "refused" and await w.emails() == [] and w.notify.got == []
+    assert (await w.row("undecided_1"))["state"] == "undecided" and await w.emails() == [] and w.notify.got == []
 
 
 async def test_a_start_orion_put_off_is_told_as_waiting_and_then_as_starting(w):

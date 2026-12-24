@@ -41,6 +41,7 @@ DECIDE_KEY = "orion:prime:decide"
 CODE = "concern_undecided"
 UNDECIDED = "undecided"
 DAYS_KEPT = 90
+WAKES_A_DAY = 24         # they count on no other limit. The replay had at most 7, so this one is for a fault
 MASS_DROP = 4            # a thought that lets go of this many and carries none is counted
 DREAM_NOTE = "dropped: dream "
 NO_REASON = "no reason given"   # what the close note says when Prime gave none (orion/prime/thought.py apply_answer)
@@ -111,6 +112,8 @@ class DayV1(BaseModel):
     minutes: list[float] = Field(default_factory=list)
     promises_told: int = 0
     mass_drops: int = 0
+    # Thoughts that only a decision woke.
+    wakes: int = 0
     # Counted as carried above, and then left with their time run out: the work ended and nothing more was decided.
     carried_then_ran_out: int = 0
 
@@ -387,13 +390,24 @@ def note_mass_drop(ds: PrimeDecideStateV1, now: datetime) -> PrimeDecideStateV1:
     return ds.model_copy(update={"days": {**ds.days, gate.denver_day(now): d.model_copy(update={"mass_drops": d.mass_drops + 1})}})
 
 
+def note_wake(ds: PrimeDecideStateV1, now: datetime) -> PrimeDecideStateV1:
+    d = ds.days.get(gate.denver_day(now)) or DayV1()
+    return ds.model_copy(update={"days": {**ds.days, gate.denver_day(now): d.model_copy(update={"wakes": d.wakes + 1})}})
+
+
+def no_wakes_left(ds: PrimeDecideStateV1, now: datetime) -> bool:
+    """What waits stays on the list: nothing leaves that no thought was told to decide on."""
+    d = ds.days.get(gate.denver_day(now))
+    return d is not None and d.wakes >= WAKES_A_DAY
+
+
 def day_facts(d: DayV1) -> dict[str, Any]:
     """One day's numbers for a reader. ``carried_share`` None: nothing had to be decided."""
     share, mins = d.share(), sorted(d.minutes)
     return {"left": sum(d.left.values()), **{k: d.left.get(k, 0) for k in Outcome.__args__},
             "carried_share": round(share, 3) if share is not None else None,
             "median_min": median(mins) if mins else None, "p90_min": mins[min(len(mins) - 1, int(0.9 * len(mins)))] if mins else None,
-            "promises_told": d.promises_told, "mass_drops": d.mass_drops, "carried_then_ran_out": d.carried_then_ran_out}
+            "promises_told": d.promises_told, "mass_drops": d.mass_drops, "decision_wakes": d.wakes, "carried_then_ran_out": d.carried_then_ran_out}
 
 
 # --- the frame and the prompt -----------------------------------------------------------------------------------------
@@ -483,5 +497,5 @@ def rule_prompt(rule_words: str, *, tells_juniper: bool) -> str:
 __all__ = [
     "CARRIED", "CODE", "CONTEST_PROMPT", "DECIDE_KEY", "DayV1", "HeldV1", "KEEP_WORDS", "MASS_DROP", "PrimeDecideStateV1", "REPLY_TAKE_ON", "RULE_PROMPT",
     "Report", "Rule", "TAKE_ON_PROMPT", "UNDECIDED", "WAITING_HEAD", "ask", "clock_start", "day_facts", "drop_settled", "due", "frame_lines", "hold",
-    "is_chat_promise", "mark_thought", "not_shown", "note_mass_drop", "outlasts_the_day", "reconcile", "rule_prompt", "stopped", "sweep",
+    "is_chat_promise", "mark_thought", "not_shown", "no_wakes_left", "note_mass_drop", "note_wake", "outlasts_the_day", "reconcile", "rule_prompt", "stopped", "sweep",
 ]

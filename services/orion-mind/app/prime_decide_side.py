@@ -99,7 +99,7 @@ class DecideSide:
             return
         self.state = decide.drop_settled(self.state, self.intentions, now)
         self.state, self.decisions, gone = decide.sweep(self.state, self.decisions, self.intentions, rule, now, can_tell=self._gate_on())
-        if self._decide_rest_until is not None and now < self._decide_rest_until:
+        if (self._decide_rest_until is not None and now < self._decide_rest_until) or decide.no_wakes_left(self.decisions, now):
             self.state = self.state.model_copy(update={"pending_changes": [c for c in self.state.pending_changes if c.code != decide.CODE]})
         else:
             self.state = decide.ask(self.state, self.decisions, self.intentions, rule, now)
@@ -172,7 +172,9 @@ class DecideSide:
                 and all(c.code == decide.CODE for c in changes))
 
     def _note_decision_wake(self, started_at: datetime) -> None:
-        """An answer nobody can read leaves the wake standing, and this wake counts on no limit. After two in a row it rests."""
+        """An answer nobody can read leaves the wake standing, and this wake counts on no limit. After two in a row it rests, and
+        there are at most WAKES_A_DAY."""
+        self.decisions = decide.note_wake(self.decisions, started_at)
         self._decide_tries += 1
         if self._decide_tries >= FAILS_BEFORE_REST:
             self._decide_rest_until = started_at + REST

@@ -32,7 +32,7 @@ from orion.schemas.intention import (
     INTENTION_CARRY_STEP_KEY, INTENTION_CARRY_WORKFLOW, IntentionDeliverResultV1, IntentionDeliverV1, IntentionOrderResultV1, IntentionOrderV1,
 )
 from orion.schemas.prime_gate import (
-    CURIOSITY_NOW, GATE_KINDS, PROMISE, TAKE_ON, TELL_JUNIPER, PrimeGateAnswerV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateTodayV1,
+    CURIOSITY_NOW, GATE_KINDS, PROMISE, TAKE_ON, TELL_JUNIPER, UNDECIDED, PrimeGateAnswerV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateTodayV1,
 )
 
 from scripts import prime_gate_email as mail
@@ -349,9 +349,9 @@ class PrimeGate:
                 email = "pending" if text else "empty"
             elif left:
                 # Ended as it is written down, so the email is not tied to the row being open. The id is the concern's: a second send adds nothing.
-                state, reason, step = "did_not_work", why_not, "did_not_work"
+                state, reason, step = "promise_left", why_not, "did_not_work"
             elif req.what == "refused":
-                state, reason = "refused", why_not
+                state, reason = ("undecided" if req.kind == UNDECIDED else "refused"), why_not   # time that ran out is not Orion's no
             elif req.what == "waiting" and req.kind == TAKE_ON:
                 state, reason, step, ended = "waiting", why_not, "waiting", None
             elif req.what == "started" and req.kind == TAKE_ON and req.run_id:

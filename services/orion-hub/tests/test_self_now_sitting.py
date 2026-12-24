@@ -74,7 +74,8 @@ def _sit(monkeypatch, conn, gathered) -> tuple[str | None, list[dict], object]:
         return "stopped_by_test", "", {}
 
     monkeypatch.setattr(type(loop), "_self_now_pool", _pick)
-    monkeypatch.setattr(ci, "gather_self_now", _gather)
+    # The loop's own module: another test file may have loaded a second copy of it.
+    monkeypatch.setitem(type(loop)._self_now_sit.__globals__, "gather_self_now", _gather)
     monkeypatch.setattr(type(loop), "_run_self_turn", _turn)
     return asyncio.run(loop._self_inquire(now=NOW, run_id=RUN, correlation_id="c", done_today=0)), sent, loop
 

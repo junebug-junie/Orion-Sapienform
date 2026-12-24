@@ -161,6 +161,8 @@ async def _old_answer(db, entry_id: str = "self-definition:v149", words: str = "
         await conn.execute(
             "INSERT INTO self_concept_history (entry_id, created_at, concept_id, version, content, produced_by, change_note) "
             "VALUES ($1, $2, 'self:definition', 149, $3, 'curiosity_self_inquiry', 'moved')", entry_id, T0 - timedelta(days=9), words)
+        await conn.execute("INSERT INTO self_now_sitting (run_id, started_at, unreadable, outcome, entry_id) "  # as v150 has live
+                           "VALUES ($1, $2, '{}', 'stored', $3)", entry_id.split(":")[1], T0 - timedelta(days=9), entry_id)
 
 
 # --- the first answer -----------------------------------------------------------
@@ -324,6 +326,21 @@ async def test_two_attempts_at_once_keep_the_first_words_and_one_version() -> No
         row, versions = await _row(db, "second"), await _versions(db)
         assert [v["entry_id"] for v in versions] == ["self-definition:first", "self-definition:second"]
         assert versions[-1]["content"] == row["answer_text"] == row["written_text"]
+
+
+async def test_a_late_attempt_never_overwrites_a_saved_step() -> None:
+    async with _database() as db:
+        await _start(db, "r")
+        async with db.pool.acquire() as conn:
+            for sql, first, late in (
+                (st.SAVE_WRITTEN_SQL, ("one",), ("two",)), (st.SAVE_ANSWER_SQL, ("one",), ("two",)),
+                (st.SAVE_CHOICE_SQL, ("new", "e1"), ("earlier", "e2")), (st.SAVE_MARKS_SQL, ('["a"]', "[]"), ('["b"]', "[]")),
+                (st.SAVE_CHANGE_SQL, ("mine",), ("other",)),
+            ):
+                assert await conn.execute(sql, "r", *first) == "UPDATE 1"
+                assert await conn.execute(sql, "r", *late) == "UPDATE 0", sql
+        row = await _row(db, "r")
+        assert (row["written_text"], row["choice"], row["changed_text"]) == ("one", "new", "mine")
 
 
 # --- taking an answer back ------------------------------------------------------------
@@ -566,9 +583,6 @@ async def test_the_trial_counts_only_the_new_kind_and_reads_as_orion_does() -> N
 
         try:
             await _old_answer(db)
-            async with db.pool.acquire() as conn:  # an old sitting that a not yet restarted Hub wrote
-                await conn.execute("INSERT INTO self_now_sitting (run_id, started_at, unreadable, outcome, entry_id) "
-                                   "VALUES ('old', $1, '{}', 'stored', 'self-definition:v149')", T0 - timedelta(days=9))
             got = await check(T0)
             assert (got["old_kind"], got["whole"], got["started_at"], got["unmarked"]) == (1, 0, None, 0)
 

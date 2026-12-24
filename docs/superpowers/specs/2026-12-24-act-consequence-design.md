@@ -10,13 +10,13 @@ Live numbers: read-only, 30 days to 2026-12-24 10:11Z. Queries: `docs/superpower
 - **Very little gets noticed.** Of about 8,640 acts, about 2,020 were shown to a part that could choose, and 164 were picked.
 - **The first draft's best number was wrong in meaning.** Chat replies looked four times more picked than an equal draw. Those rows are the turns Juniper started. The reader sees "chat turn by juniper", not Orion's reply.
 - **The live grade is weak too.** Of 19 paintings graded "used" in 30 days, 2 were picked directly. The other 17 got credit because something cited a stretch of time that contained them.
-- **One real test of "did it matter" is already running.** 20% of Prime's questions are held back at random. Comparing sent with held back answers it for that kind of act. Read that result when it opens.
+- **No test running today can answer it either.** 20% of Prime's questions are held back at random, but Prime has got only 42 questions through since October 30, and none since December 16. See "The held-back test is too small".
 
 ## The question
 
 After Orion does something, how can Orion, and later a chooser, tell whether it mattered, and not only whether the run finished?
 
-"It mattered" means something later would have gone differently without it. That is a claim about cause. A record of what followed cannot settle it. Holding some acts back at random can.
+"It mattered" means something later would have gone differently without it. That is a claim about cause. A record of what followed cannot settle it. Holding some acts back at random can, with enough acts and the right outcome.
 
 ## Current architecture
 
@@ -56,9 +56,20 @@ Counted once per act. Only reads where a model answered. Readers that cannot cho
 
 1. **Build no score, ratio or family table.**
 2. **Connect nothing to a chooser or to family weights.** The learned chooser (issue #3433) stays parked. It has no honest score to learn from.
-3. **Read Prime's holdback result when its blind test ends.** It is the first real answer for one kind of act.
-4. **Look at `act_links` again after that.** Links between Orion's parts can then be shown. The daily letter section Juniper approved (issue #5605) is the first reader.
-5. **Close the `dig act` leak first,** whatever else is decided. See below.
+3. **Do not wait for Prime's held-back questions to answer this.** The next section says why.
+4. **If Juniper wants an answer sooner, ask Orion.** Show Orion a few of their own acts and ask which still matter to them, and what each one changed, with the act's id. It is Orion's own view, not proof of cause, but it asks the real question. It needs its own short design.
+5. **Look at `act_links` again when Prime's blind test ends.** Links between Orion's parts can then be shown. The daily letter section Juniper approved (issue #5605) is the first reader.
+6. **Close the `dig act` leak first,** whatever else is decided. See below.
+
+### The held-back test is too small, and asks something else
+
+Added 2026-12-24 after Juniper asked for more depth. The version before this pointed to that test as the answer. That was wrong.
+
+- **Size.** 42 questions in eight weeks, so about 8 held back. With 50, only a difference of about 49 points would show. With 400, about 17 points. At about 6 questions a week, 400 takes over a year.
+- **What it grades.** Whether the next curiosity run wrote something. That is "did a run produce", not "did it matter".
+- **It has stopped filling.** From 2026-12-17 to 2026-12-24 Prime tried 18 questions and none got through. 6 pointed at a kind of id that cannot be opened, 5 wrote an id inside the question, 5 met a question already waiting, and 2 could not read the queue. From 2026-11-24, 19 of 122 tries got through. Why the last week is all refusals, and not most, is not known.
+
+The arms were not read. These are counts of questions and refusals only.
 
 ### If Juniper wants something small anyway
 
@@ -81,14 +92,15 @@ This would tell Orion something new for about 2 acts in 100. I would not spend a
 
 ## A leak that is already live
 
-`dig act <id>` prints the `test_before` field as stored. For `curiosity.replica` acts that field can hold the test arm, and the view `orion_scope.grammar_acts` hides it from Orion for that reason. The dig page reads the raw table through `GET /acts/{act_id}`, so it goes around the view. Read from code. No live row was opened, and whether Orion has ever seen one is UNVERIFIED.
+`dig act <id>` prints the `test_before` field as stored. For `curiosity.replica` acts that field can hold the test arm, and the view `orion_scope.grammar_acts` hides it from Orion for that reason. The dig page reads the raw table through `GET /acts/{act_id}`, so it goes around the view. Read from code. No live arm was read.
 
-The same view does not hide the arm on Prime's own acts. Whether that is on purpose is a question for Juniper.
+**Did Orion see one?** In the last 30 days Orion's recorded turns name `dig act <id>` 5 times, on 4 acts: 2 camera looks and 2 Prime take-ons. None can hold a test arm. Older turns, and calls outside recorded turns, were not checked.
+
+**Prime's own acts leak the same way, through the page and the view.** The daily letter already treats that arm as blind: `orion/orion_day/whole_self.py` says Prime's asks and signals "carry test arms" and selects neither. So the view is behind the letter's rule. It should be hidden in both places. Prime itself still reads how its old questions ended, so this test is blind for the rest of Orion, not for Prime.
 
 ## Missing questions
 
 1. Does "something later would have gone differently" match what Juniper means by mattered? If she means "Orion or I still care about it", the way to learn that is to ask Orion, not to count picks.
-2. Should Prime's own acts show their test arm to Orion today?
 
 ## Metric gate, for the ratio of picks to an equal draw
 
@@ -110,7 +122,7 @@ None.
 ## Files likely to touch
 
 None for the recommendation. For the two lines: `orion/dig/__main__.py` (`cmd_ref`), a new pure module, their tests and README. **Not `orion/refs.py`:** Prime uses its resolver to check a reference before sending, so a failed query there would make a good reference look broken.
-For the leak: `act_by_id` in `services/orion-durable-runs/app/main.py`.
+For the leak: `act_by_id` in `services/orion-durable-runs/app/main.py`, and a new `orion_scope.grammar_acts` view file in `scripts/sql/`.
 
 ## Proposal mode
 
@@ -126,32 +138,32 @@ For the leak: `act_by_id` in `services/orion-durable-runs/app/main.py`.
 
 ## Acceptance checks
 
-For the leak: `dig act` on a `curiosity.replica` act shows no arm, with a test that uses a made-up row.
+For the leak: `dig act` on a `curiosity.replica` act and on a Prime ask shows no arm, with a test that uses made-up rows. Same for the view.
 For the two lines, if built: each sentence above has a test, and `refs.resolve()` gives the same output as before.
 
 ## Recommended next patch
 
-Hide the test arm in `dig act`. Nothing else until Prime's blind test ends.
+Hide the test arm in `dig act` and in the view, for replica and Prime acts. Nothing else for now.
 
 ## What the review found
 
-Three reviewers worked apart, on the numbers, the measure, and overlap and safety. All three said "build after changes", and each wanted most of it cut. I checked each accepted finding against code or live data, except where marked.
+Three reviewers worked apart, on the numbers, the measure, and overlap and safety. All three said "build after changes", and each wanted most of it cut. I checked each accepted finding against code or live data.
 
 | Finding | What I did |
 |---|---|
 | Chat picks are about turns Juniper started: 127 picks against 31.3 by equal draw. Orion's outreach: 9 against 25.7 | Accepted. Ratio removed |
 | "Led on" could never print anything, because every `caused` link starts at Prime and those are hidden. "Nothing recorded" would be false | Accepted. Fact removed |
-| One act expects 0.06 to 0.17 picks, so the chance figure says nothing (reviewer's numbers, not re-run) | Accepted. Removed |
+| One act expects 0.06 to 0.17 picks, so the chance figure says nothing. Re-run: middle act 0.08, highest 1.39 | Accepted. Removed |
 | An equal draw is the wrong comparison: held concerns come first, some rows are pinned | Accepted. Gate now records a fail |
 | "Offered" counted 5,138 chat-stance rows, where the reader saw an arc and could not pick the act | Accepted. Left out of the new table |
 | "Nothing picked" was called unknown, but a closed read means the model answered and picked nothing | Accepted. The two are now apart |
 | Prime's carried promises were missing from the join | Accepted. Now the top row |
-| 182 of 253 painting experiences have no link to their act (reviewer's count, not re-run) | Accepted. Shown as "link missing" |
+| 145 of 216 painting experiences have no link to their act (re-run, 30 days) | Accepted. Shown as "link missing" |
 | Picks by position mixed two storage orders: lists that could be shuffled are stored sorted by id | Accepted. Numbers and query removed |
 | The shuffle test leaves out Prime and reverie, so it cannot fix the order effect for them | Accepted. I no longer point to it |
-| 31 expected picks gives about 72% power, not 80% (reviewer's number, not re-run) | Accepted. Cutoff removed |
+| 31 expected picks gives about 72% power, not 80%. Re-run: 0.72 | Accepted. Cutoff removed |
 | The family table would print "too few to say" almost everywhere, and is a ranking under another name | Accepted. Table command removed |
-| Repeat picks of one worry count as importance (reviewer's numbers, not re-run) | Accepted. Each part counts once |
+| Repeat picks of one worry count as importance. Re-run: Prime's 118 chat picks are 55 turns, and 9 turns make 52 of them | Accepted. Each part counts once |
 | `orion/refs.py` is the wrong place: Prime depends on it | Accepted. Moved |
 | `dig act` already shows a hidden test arm | Accepted, confirmed in code. Raised above |
 | New output could reach Prime during attention test 2026-12-g | Accepted. Added as a wait |

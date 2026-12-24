@@ -383,12 +383,21 @@ def test_redelivered_completion_does_not_republish_mirrored_answers():
 
     stub = SimpleNamespace(
         _reader=_Reader(rows=[]), _self_concept_entry_exists=exists, _mirror_lived_answer=mirror,
+        _pool_provider=lambda: None,
     )
+    checked: list = []
+
+    async def store(pool, reader, *, run_id, question_id, written_at_ms):
+        checked.append((run_id, question_id, written_at_ms))
+
     import scripts.curiosity_investigation as ci
-    orig = ci.read_lived_answers_for_run
+    orig, orig_store = ci.read_lived_answers_for_run, ci.store_answer_checks
     ci.read_lived_answers_for_run = lambda reader, run_id: [answer]
+    ci.store_answer_checks = store
     try:
         n = asyncio.run(CuriosityInvestigation._mirror_investigation_lived_answers(stub, RUN, "c"))
     finally:
-        ci.read_lived_answers_for_run = orig
+        ci.read_lived_answers_for_run, ci.store_answer_checks = orig, orig_store
     assert n == 0 and published == []
+    # A stop between the two writes can leave the answer's checks unstored; the redelivery stores them.
+    assert checked == [(RUN, "lived.a", 1)]

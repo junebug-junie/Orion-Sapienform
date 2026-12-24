@@ -18,30 +18,31 @@ No ticket asks for this. Juniper asked for it directly on 2026-12-24.
 
 ## What this changes
 
+- The key is a file outside the repo, mounted only into the GPU pool's container.
 - Someone with the key can take circe's second card (up to 4 hours) or hecate's two cards (up to 12 hours) out of Orion's work and run a test engine there. No shared service is restarted.
 - While a lane is open, Hub's GPU panel shows who opened it, why and until when, with a button that ends it. Juniper gets a notice when it opens, and an alarm if the normal model is not back 10 minutes after it ends.
 - Orion's work waits or goes to other cards. Orion reads those models as closed by the operator, not as the test model.
 
 ## What this does not do
 
-- It opens nothing by itself. The key is empty, and an empty key opens nothing.
+- It opens nothing by itself. There is no key file yet, and without one nothing opens.
 - It does not start or stop a model. A person still stops the normal one and starts it again.
-- It is not a wall against someone who goes looking for the key. Any program running as the owner of the pool's `.env`, coding sessions included, can read it. So can Hub's container, which holds the docker socket. A call sent straight to a model's port goes around the pool.
+- It is not a wall against someone who goes looking for the key. Orion's own turns run in containers that do not mount it. Any program running as the owner of the file, coding sessions included, can read it. So can any container that holds the docker socket (Hub, cortex-exec, mesh-guardian, the docker door). A call sent straight to a model's port goes around the pool.
 - **UNVERIFIED on the running system.** Nothing is deployed and no lane has been opened on real cards.
 
 ## Summary
 
 - Four scheduler rules (G1 to G4, `orion/gpu_pool/scheduler.py`): a debug role takes only its own session's work, everything else leaves first, a closed role stays shut until the normal model is back, and a small test engine never makes Orion's prompts look too big.
 - Sessions, proofs and limits in `orion/gpu_pool/debug_lane.py`. Every open, seat and call carries a proof made from the key. The key is never sent, stored or logged.
-- `scripts/gpu_debug_lane.py`: make the key, open, status, run a test, close.
+- `scripts/gpu_debug_lane.py`: make the key, open, status, run a test, close, accept another model.
 - Tests get in through `orion/evals/leased_llm.py`. When the session is over they get no seat, never a normal one.
 - Hub's panel can end a session and cannot open one.
 
 Choices that are mine, for Juniper to overrule:
 
-- Closing needs no key. Accepting the loaded model as the new normal needs no key either.
+- Ending a test needs no key. Making another model the normal one there does, and Hub has no button for it.
 - An unused session closes after 30 minutes. The longest sessions are 4 hours and 12 hours.
-- Opening a lane again before the normal model is back starts a new time limit.
+- Opening a lane again before the normal model is back does not start a new time limit.
 - A lane does not open unless the pool sees its normal model running.
 
 ## Outcome moved
@@ -54,7 +55,7 @@ The GPU pool decides which work runs on which card. It knew one engine per card,
 
 ## Architecture touched
 
-GPU pool (scheduler, runtime, store, alerts), LLM gateway (reads the engine from the grant), Hub's GPU panel, the eval helper, the route view that Orion's self-state and harness read, and the env sync tool.
+GPU pool (scheduler, runtime, store, alerts), LLM gateway (reads the engine from the grant), Hub's GPU panel, the eval helper, the route view that Orion's self-state and harness read, and the start of hecate project sessions.
 
 ## Files changed
 
@@ -65,14 +66,14 @@ GPU pool (scheduler, runtime, store, alerts), LLM gateway (reads the engine from
 - `services/orion-llm-gateway/app/pool_placement.py`: the engine named by the grant
 - `services/orion-hub/`: panel and route
 - `orion/evals/leased_llm.py`, `scripts/gpu_debug_lane.py`: the way in
-- `scripts/sync_local_env_from_example.py`: the key is protected and masked
+- `services/orion-durable-runs/app/project_session_loop.py`: a hecate project session waits while a test has the lane
 - `services/orion-sql-db/manual_migration_gpu_pool_v5_debug_lane.sql`: two nullable columns
 - `docs/runbooks/hecate-deep-thinking.md`: the test window with a lane, marked not tried live
 - `.github/workflows/`: the script's path, and the panel test in Firefox and WebKit
 
 ## Schema / bus / API changes
 
-- Added: `debug_open` and `debug_close` control verbs; `debug_opened` and `debug_closed` events; `debug_session` and `debug_proof` on lease requests; `debug_proof` on lease references; `backend` on grants; `debug_sessions` in the pool state
+- Added: `debug_open`, `debug_close` and `debug_accept` control verbs; `debug_opened` and `debug_closed` events; `debug_session` and `debug_proof` on lease requests; `debug_proof` on lease references; `backend` on grants; `debug_sessions` in the pool state
 - Removed: none
 - Renamed: none
 - Behavior changed: none while no lane is open
@@ -80,12 +81,12 @@ GPU pool (scheduler, runtime, store, alerts), LLM gateway (reads the engine from
 
 ## Env/config changes
 
-- Added keys: `GPU_POOL_DEBUG_KEY` (empty), `GPU_POOL_DEBUG_LANES`, `GPU_POOL_DEBUG_IDLE_SEC`
+- Added keys: `GPU_POOL_DEBUG_KEY_HOST_DIR`, `GPU_POOL_DEBUG_KEY_PATH`, `GPU_POOL_DEBUG_LANES`, `GPU_POOL_DEBUG_IDLE_SEC`
 - Removed keys: none
 - Renamed keys: none
 - `.env_example` updated: yes
-- local `.env` synced: yes, with the key empty; the env parity check passes
-- skipped keys requiring operator action: `GPU_POOL_DEBUG_KEY`. `scripts/gpu_debug_lane.py init-key` writes it, before the pool's container is recreated
+- local `.env` synced: yes; it holds no key
+- skipped keys requiring operator action: none. The key file is made by `scripts/gpu_debug_lane.py init-key`, before or after the deploy
 
 ## Tests run
 
@@ -117,11 +118,11 @@ No image was built. The debug lane panel test passed in CI in Firefox and in Web
 ## Review findings fixed
 
 - Finding: a lane opened while its normal model was not running went back to Orion's work on the test engine.
-  - Fix: it does not open then, and accepting the loaded model is its own flag.
+  - Fix: it does not open then, and accepting another model is a separate, signed step.
   - Evidence: `test_a_lane_without_a_known_normal_model_does_not_open`
 - Finding: the env sync tool printed the key in plain text.
-  - Fix: the key is protected and masked.
-  - Evidence: `test_the_gpu_debug_key_is_never_printed_or_flattened`
+  - Fix: the key is no longer in any `.env` (see Orion's review below).
+  - Evidence: `test_the_script_writes_a_key_once_and_hands_it_only_to_the_command`
 - Finding: a seat was granted on the normal engine and labelled as the test engine.
   - Fix: the seat waits until the named engine answers.
   - Evidence: `test_a_seat_waits_for_the_engine_the_session_named`
@@ -138,6 +139,24 @@ No image was built. The debug lane panel test passed in CI in Firefox and in Web
   - Fix: all three corrected.
   - Evidence: tests for the first two; the README text
 
+## Orion's review, round 1
+
+- Finding: Orion's turns could read the key. The blank file laid over each `.env` in their containers comes off when that `.env` is replaced, and `init-key` replaced it.
+  - Fix: the key is a file outside the repo, mounted only into the pool.
+  - Evidence: `test_only_the_pool_mounts_the_key_and_it_is_not_in_the_checkout`
+- Finding: one call without a key could give Orion's work another model.
+  - Fix: it needs the key and names the model. The event keeps the old model, the new one and who said so.
+  - Evidence: `test_another_model_takes_orions_work_only_when_someone_with_the_key_names_it`
+- Finding: sessions opened one after another had no shared limit, and no alarm fired.
+  - Fix: one limit, counted from the first of them until the normal model has run again.
+  - Evidence: `test_sessions_opened_one_after_another_share_one_time_limit`
+- Finding: a run cut short by a lane read as if it had been slow.
+  - Fix: its record says `debug_session`.
+  - Evidence: `test_a_run_cut_short_by_a_debug_lane_says_so_in_its_record`
+- Finding: a hecate project session asked for during a lane would end as a failed wake, tell Juniper the machine did not answer, and close that concern for good.
+  - Fix: it is put off with the reason, and Prime asks again.
+  - Evidence: `test_a_debug_lane_defers_a_session_instead_of_a_failed_wake`
+
 ## CI findings fixed
 
 - Finding: the new browser step installed pytest after the pip cache was saved, which a repo gate forbids.
@@ -152,8 +171,8 @@ No image was built. The debug lane panel test passed in CI in Firefox and in Web
 A deploy, which needs Juniper's yes. Shared code changed, so the normal deploy script lists 31 services for it, Hub among them (`scripts/rebuild_services_from_git_diff.sh --list-only --base <merge-base>`). The lanes themselves need four:
 
 ```bash
-.venv/bin/python scripts/gpu_debug_lane.py init-key
 scripts/rebuild_services_from_git_diff.sh --services "orion-sql-writer orion-llm-gateway orion-gpu-pool orion-hub"
+.venv/bin/python scripts/gpu_debug_lane.py init-key
 ```
 
 ## Risks / concerns
@@ -161,6 +180,12 @@ scripts/rebuild_services_from_git_diff.sh --services "orion-sql-writer orion-llm
 - Severity: medium
   - Concern: while circe's second card is held, distilling, judging and most agent work wait.
   - Mitigation: the 4 hour limit. Waiting work is kept for 24 hours.
+- Severity: medium
+  - Concern: a run of Orion's that is taken back more than 12 times, or whose deadline passes while a lane is open, still counts as a missed try. Other recalls do the same today.
+  - Mitigation: rare (no act closed on its deadline in 14 days). Changing how acts are graded is Juniper's and Orion's call.
+- Severity: low
+  - Concern: while circe's lane is open Orion can read "agent operator closed" with no reason or end time. Hub's compute picker says "down".
+  - Mitigation: the GPU panel shows both.
 - Severity: medium
   - Concern: the key is readable by coding sessions on athena.
   - Mitigation: every opening is shown on Hub and sends a notice. Real separation would need a different user or host.

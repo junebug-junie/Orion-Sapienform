@@ -93,7 +93,7 @@ _OMIT_WHEN_UNSET = {
     "GpuLeaseRequestV1": ("debug_session", "debug_proof"),
     "GpuLeaseGrantV1": ("backend",),
     "GpuLeaseRefV1": ("debug_proof",),
-    "GpuPoolControlV1": ("role", "debug", "accept_loaded"),
+    "GpuPoolControlV1": ("role", "debug", "debug_accept"),
 }
 
 
@@ -340,7 +340,7 @@ class GpuPoolStateRequestV1(BaseModel):
 
 class GpuPoolDebugOpenV1(BaseModel):
     """Open a gated debug lane (orion/gpu_pool/debug_lane.py). ``proof`` signs every other field and the control
-    message's ``actor`` with GPU_POOL_DEBUG_KEY; the key itself is never sent."""
+    message's ``actor`` with the lanes' key; the key itself is never sent."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -348,6 +348,19 @@ class GpuPoolDebugOpenV1(BaseModel):
     purpose: str = Field(min_length=3, max_length=300)   # shown on Hub for as long as the lane is out of use
     minutes: int = Field(ge=1, le=1440)
     backend: EngineBackend | None = None   # the test engine's, when it is not the role's own
+    signed_at: AwareDatetime
+    nonce: str = Field(min_length=16, max_length=64)
+    proof: str = Field(min_length=64, max_length=64)
+
+
+class GpuPoolDebugAcceptV1(BaseModel):
+    """After a debug session ended: ``profile``, the model loaded there now, is the role's normal one from here on.
+    Signed like an open, because it decides what model does Orion's work."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    role: str = Field(min_length=1, max_length=64)
+    profile: str = Field(min_length=1, max_length=200)
     signed_at: AwareDatetime
     nonce: str = Field(min_length=16, max_length=64)
     proof: str = Field(min_length=64, max_length=64)
@@ -363,10 +376,10 @@ class GpuPoolControlV1(_OmitUnset):
     # actuator (`status`) and adopts what it reports; with no answer it settles from discovery.
     # pause_actuation / resume_actuation (stage 5.7): the one emergency stop for every model load and
     # unload, persisted on gpu_pool_cards. An action already in flight finishes; nothing new starts.
-    # debug_open (needs the key, see `debug`) / debug_close (`role`; no key: it only takes the lane away;
-    # `accept_loaded` on a session that has ended: give the lane back with whatever model is loaded).
+    # debug_open (needs the key, see `debug`) / debug_close (`role`; no key: it only ends a test) /
+    # debug_accept (needs the key, see `debug_accept`: another model than the usual one takes Orion's work there).
     verb: Literal["lend", "unlend", "replay", "cancel", "backfill", "hold", "release", "clear_fault",
-                  "pause_actuation", "resume_actuation", "debug_open", "debug_close"]
+                  "pause_actuation", "resume_actuation", "debug_open", "debug_close", "debug_accept"]
     card: str | None = None
     lease_id: str | None = None
     backfill: dict[str, Any] | None = None
@@ -374,7 +387,7 @@ class GpuPoolControlV1(_OmitUnset):
     work_class: str | None = None   # verb=hold: an operator hold (e.g. the multi-card experiment seat)
     role: str | None = Field(None, min_length=1, max_length=64)   # verb=debug_close
     debug: GpuPoolDebugOpenV1 | None = None                       # verb=debug_open
-    accept_loaded: bool | None = None                             # verb=debug_close
+    debug_accept: GpuPoolDebugAcceptV1 | None = None              # verb=debug_accept
 
 
 class GpuPoolControlReplyV1(BaseModel):

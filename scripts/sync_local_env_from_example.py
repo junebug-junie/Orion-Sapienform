@@ -139,9 +139,6 @@ NEVER_SYNC_KEYS = frozenset(
         # Orion's own GitHub identity (classic PAT, scope repo). Empty in
         # .env_example; --force must never wipe the live token.
         "ORION_GITHUB_TOKEN",
-        # Opens the GPU debug lanes (orion/gpu_pool/debug_lane.py). Made by scripts/gpu_debug_lane.py init-key,
-        # empty in .env_example; --force must never close the lanes, and no report may print it.
-        "GPU_POOL_DEBUG_KEY",
         # Mesh-edge read-only DSN (orion-harness-governor, issue #3567). The
         # template carries a CHANGE_ME password; the live value holds the real
         # orion_readonly password. --force must never flatten it to the
@@ -827,8 +824,7 @@ _SECRET_SEGMENTS = frozenset(
     {"TOKEN", "SECRET", "PASSWORD", "PASSWD", "PASS", "PWD", "DSN", "CREDENTIAL", "CREDENTIALS"}
 )
 _SECRET_SEGMENT_PAIRS = frozenset(
-    {("API", "KEY"), ("ACCESS", "KEY"), ("ADMIN", "KEY"), ("PRIVATE", "KEY"), ("SECRET", "KEY"),
-     ("DEBUG", "KEY")}
+    {("API", "KEY"), ("ACCESS", "KEY"), ("ADMIN", "KEY"), ("PRIVATE", "KEY"), ("SECRET", "KEY")}
 )
 _URL_USERINFO_RE = re.compile(r"(?P<head>[a-zA-Z][\w+.-]*://[^:/@\s]*:)[^@\s]+(?P<at>@)")
 

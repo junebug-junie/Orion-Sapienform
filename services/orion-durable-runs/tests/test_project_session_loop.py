@@ -196,6 +196,32 @@ async def test_start_heat_degraded_unavailable_and_hot_refused_and_fourth_sessio
 
 
 @pytest.mark.asyncio
+async def test_a_debug_lane_defers_a_session_instead_of_a_failed_wake():
+    store, notes = FakeStore(), []
+    lanes = [{"agent-deep": {"actor": "juniper", "purpose": "Tinfield tasks", "expires_at": "2026-12-20T23:00:00+00:00"}}]
+
+    async def notify(title: str, body: str) -> bool:
+        notes.append((title, body))
+        return True
+
+    loop = ProjectSessionLoop(
+        store=store,
+        redis_of=lambda: None,
+        pool_state_fetcher=lambda: _async({"leases": [], "shed": {"debug_sessions": lanes[0]}}),
+        notifier=notify,
+        clock=lambda: T0,
+        cfg=load_config(DEFAULT_CONFIG_PATH),
+    )
+    req = ProjectSessionStartRequestV1(project_id="proj_d", concern_id="c_d")
+    res = await loop.start_session(req)
+    assert not res.ok and res.status == "unavailable"
+    assert "Tinfield tasks" in res.detail and "2026-12-20T23:00" in res.detail
+    assert notes == [] and store.rows == {}
+    lanes[0] = {"agent": {"actor": "juniper"}}   # circe's lane is not hecate's
+    assert (await loop.start_session(req)).status == "opened"
+
+
+@pytest.mark.asyncio
 async def test_quiet_hours_defers_wake_and_wake_failed_stops_retry_spam():
     store = FakeStore()
     notes: list[tuple[str, str]] = []

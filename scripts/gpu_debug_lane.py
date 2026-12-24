@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Open, watch and close a gated GPU debug lane (orion/gpu_pool/debug_lane.py).
 
-An open lane takes one GPU role out of Orion's work, so a test engine can run there. Opening needs the key in the
-pool's .env, lasts a limited time, and shows on Hub's GPU panel until the normal model is back. This script does not
+An open lane takes one GPU role out of Orion's work, so a test engine can run there. Opening needs the key (a file
+outside the checkout, ~/.orion/secrets/gpu-debug/key), lasts a limited time, and shows on Hub's GPU panel until the normal model is back. This script does not
 start or stop any engine. Guide: services/orion-gpu-pool/README.md, "Debug lanes".
 
     .venv/bin/python scripts/gpu_debug_lane.py init-key
@@ -10,6 +10,7 @@ start or stop any engine. Guide: services/orion-gpu-pool/README.md, "Debug lanes
     .venv/bin/python scripts/gpu_debug_lane.py run agent-deep -- python my_eval.py
     .venv/bin/python scripts/gpu_debug_lane.py status
     .venv/bin/python scripts/gpu_debug_lane.py close agent-deep
+    .venv/bin/python scripts/gpu_debug_lane.py accept agent-deep PROFILE    # only when the usual model was changed on purpose
 
 Exit: 0 done, 1 refused, 2 the pool did not answer. ``run`` ends as its command does.
 """
@@ -31,15 +32,19 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef  # noqa: E402
-from orion.gpu_pool.debug_lane import KEY_ENV, ROLE_ENV, key_ready, open_proof  # noqa: E402
+from orion.gpu_pool.debug_lane import (  # noqa: E402
+    KEY_ENV, MIN_KEY_CHARS, ROLE_ENV, accept_proof, key_ready, open_proof, read_key,
+)
 from orion.gpu_pool.placement import fetch_pool_state  # noqa: E402
 from orion.schemas.gpu_pool import (  # noqa: E402
     GPU_POOL_CONTROL_KIND, GPU_POOL_CONTROL_REPLY_PREFIX, GPU_POOL_CONTROL_REQUEST_CHANNEL, GpuPoolControlReplyV1,
-    GpuPoolControlV1, GpuPoolDebugOpenV1,
+    GpuPoolControlV1, GpuPoolDebugAcceptV1, GpuPoolDebugOpenV1,
 )
 
 SOURCE = "operator:gpu-debug-lane"
 OK, REFUSED, NO_ANSWER = 0, 1, 2
+# The host side of GPU_POOL_DEBUG_KEY_HOST_DIR (services/orion-gpu-pool/docker-compose.yml).
+KEY_FILE = Path.home() / ".orion" / "secrets" / "gpu-debug" / "key"
 
 
 def pool_env_file() -> Path:
@@ -56,26 +61,18 @@ def env_value(path: Path, name: str) -> str | None:
 
 
 def init_key(path: Path) -> int:
-    if not path.is_file():
-        print(f"REFUSED: {path} does not exist")
-        return REFUSED
-    if env_value(path, KEY_ENV):
-        print(f"REFUSED: {path} already has a key. Empty the {KEY_ENV} line first to make a new one.")
-        return REFUSED
-    line, text = f"{KEY_ENV}={secrets.token_hex(32)}", path.read_text()
-    text, n = re.subn(rf"^{KEY_ENV}=.*$", line, text, flags=re.M)
-    if not n:
-        text = f"{text.rstrip(chr(10))}\n{line}\n"
-    # Written beside it and moved into place, readable by the owner only: the file now holds a secret.
-    tmp = path.with_name(f".env.{uuid.uuid4().hex}.tmp")
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
-        with os.fdopen(fd, "w") as out:
-            out.write(text)
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
-    print(f"A new key is in {path}. The pool uses it from the next time its container is created, which is a deploy.")
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        print(f"REFUSED: {path} already exists. Delete it first to make a new key; until then the old one works.")
+        return REFUSED
+    except PermissionError:
+        print(f"REFUSED: cannot write in {path.parent}. If docker made it, it belongs to root: sudo chown $USER {path.parent}")
+        return REFUSED
+    with os.fdopen(fd, "w") as out:
+        out.write(secrets.token_hex(max(32, MIN_KEY_CHARS // 2)) + "\n")
+    print(f"A new key is in {path}. The pool uses it from now on. Deleting the file ends its use.")
     return OK
 
 
@@ -85,6 +82,12 @@ def build_open(key: str, *, role: str, actor: str, purpose: str, minutes: int, b
               "signed_at": now or datetime.now(timezone.utc), "nonce": uuid.uuid4().hex}
     return GpuPoolControlV1(verb="debug_open", actor=actor,
                             debug=GpuPoolDebugOpenV1(**signed, proof=open_proof(key, actor=actor, **signed)))
+
+
+def build_accept(key: str, *, role: str, actor: str, profile: str, now: datetime | None = None) -> GpuPoolControlV1:
+    signed = {"role": role, "profile": profile, "signed_at": now or datetime.now(timezone.utc), "nonce": uuid.uuid4().hex}
+    return GpuPoolControlV1(verb="debug_accept", actor=actor,
+                            debug_accept=GpuPoolDebugAcceptV1(**signed, proof=accept_proof(key, actor=actor, **signed)))
 
 
 async def control(bus: Any, ctl: GpuPoolControlV1, timeout_sec: float) -> GpuPoolControlReplyV1 | None:
@@ -104,7 +107,7 @@ def describe(s: dict[str, Any]) -> str:
         return (f"{s['role']}: OPEN until {s['expires_at']} by {s['actor']}: {s['purpose']}"
                 + (f" (test engine: {s['backend']})" if s.get("backend") else ""))
     return (f"{s['role']}: closed ({s['close_reason']}, by {s['closed_by']}), and still out of Orion's work until it serves "
-            f"{'a confirmed model' if s.get('accepted') else s.get('normal_profile')} again")
+            f"{s.get('expected_profile')}")
 
 
 async def sessions(bus: Any, timeout_sec: float) -> dict[str, dict[str, Any]] | None:
@@ -114,14 +117,15 @@ async def sessions(bus: Any, timeout_sec: float) -> dict[str, dict[str, Any]] | 
 
 
 async def act(bus: Any, args: argparse.Namespace, key: str | None) -> int:
-    """open, close and status, and run's check that its lane is open."""
-    if args.action in ("open", "close"):
+    """open, close, accept and status, and run's check that its lane is open."""
+    if args.action in ("open", "close", "accept"):
         if args.action == "open":
             ctl = build_open(key or "", role=args.role, actor=args.actor, purpose=args.purpose, minutes=args.minutes,
                              backend=args.backend)
+        elif args.action == "accept":
+            ctl = build_accept(key or "", role=args.role, actor=args.actor, profile=args.profile)
         else:
-            ctl = GpuPoolControlV1(verb="debug_close", role=args.role, actor=args.actor,
-                                   accept_loaded=True if args.accept_loaded else None)
+            ctl = GpuPoolControlV1(verb="debug_close", role=args.role, actor=args.actor)
         reply = await control(bus, ctl, args.timeout_sec)
         if reply is None:
             print("NO ANSWER from the pool. Check with: status")
@@ -161,9 +165,10 @@ def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--actor", default=os.environ.get("USER") or "operator-shell")
     ap.add_argument("--timeout-sec", type=float, default=15.0)
-    ap.add_argument("--env-file", type=Path, help="the pool's .env (default: the primary checkout's)")
+    ap.add_argument("--env-file", type=Path, help="the pool's .env, for the bus address (default: the primary checkout's)")
+    ap.add_argument("--key-file", type=Path, default=KEY_FILE)
     sub = ap.add_subparsers(dest="action", required=True)
-    sub.add_parser("init-key", help="write a new key into the pool's .env; never prints it")
+    sub.add_parser("init-key", help="write a new key file; never prints the key")
     sub.add_parser("status", help="which lanes are out of Orion's work")
     p = sub.add_parser("open", help="open a lane, or extend your own")
     p.add_argument("role")
@@ -173,8 +178,10 @@ def parser() -> argparse.ArgumentParser:
                    help="the test engine's kind, when it is not the lane's own")
     p = sub.add_parser("close", help="end the session")
     p.add_argument("role")
-    p.add_argument("--accept-loaded", action="store_true",
-                   help="after it ended: give the lane back with the model that is loaded now, whatever it is")
+    p = sub.add_parser("accept", help="after it ended, and only when the usual model was changed on purpose: the model "
+                                      "loaded there now does Orion's work from here on")
+    p.add_argument("role")
+    p.add_argument("profile", help="the loaded model's name in config/llm_profiles.yaml, as Hub's GPU panel shows it")
     p = sub.add_parser("run", help="run a command with the key in its environment only")
     p.add_argument("role")
     p.add_argument("cmd", nargs=argparse.REMAINDER, help="-- command and its arguments")
@@ -185,10 +192,10 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     env_file = args.env_file or pool_env_file()
     if args.action == "init-key":
-        return init_key(env_file)
-    key = os.environ.get(KEY_ENV) or env_value(env_file, KEY_ENV)
-    if args.action in ("open", "run") and not key_ready(key):
-        print(f"REFUSED: no key in {env_file}. Make one with: init-key")
+        return init_key(args.key_file)
+    key = read_key(args.key_file)
+    if args.action in ("open", "accept", "run") and not key_ready(key):
+        print(f"REFUSED: no key in {args.key_file}. Make one with: init-key")
         return REFUSED
     url = os.environ.get("ORION_BUS_URL") or env_value(env_file, "ORION_BUS_URL")
     if not url:

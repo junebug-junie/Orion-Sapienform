@@ -19,12 +19,13 @@ from app.controller_alert import build_debug_request
 from app.runtime import PoolRuntime
 from app.store import MemoryStore
 from orion.gpu_pool.debug_lane import (
-    DebugLanes, DebugSession, acquire_proof, attach_proof, open_proof, parse_debug_lanes,
+    DebugLanes, DebugSession, accept_proof, acquire_proof, attach_proof, open_proof, parse_debug_lanes, read_key,
 )
 from orion.gpu_pool.discovery import Probe, profile_model_file
 from orion.gpu_pool.lease_graph import build_lease_graph
 from orion.schemas.gpu_pool import (
-    GpuLeaseGrantV1, GpuLeaseRefV1, GpuLeaseRequestV1, GpuPoolControlV1, GpuPoolDebugOpenV1, LlmWorkerAnnounceV1,
+    GpuLeaseGrantV1, GpuLeaseRefV1, GpuLeaseRequestV1, GpuPoolControlV1, GpuPoolDebugAcceptV1, GpuPoolDebugOpenV1,
+    LlmWorkerAnnounceV1,
 )
 from tests.test_runtime import CFG, LIVE, PROFILES, Clock, FakeBus, run
 
@@ -58,7 +59,7 @@ class World:
 
         self.rt = PoolRuntime(cfg=CFG, profiles=PROFILES, store=self.store, bus=self.bus, prober=prober, now=self.clock,
                               graph=build_lease_graph(lambda: CFG, self.saver), probe_interval_sec=0,
-                              debug_key=key, debug_lanes={"agent": 14400}, debug_idle_sec=1800, debug_alert=alert)
+                              debug_key=key if callable(key) else lambda: key, debug_lanes={"agent": 14400}, debug_idle_sec=1800, debug_alert=alert)
 
     async def boot(self):
         await self.rt.start()
@@ -90,8 +91,16 @@ class World:
         assert r.ok, r.reason
         return r.detail["session_id"]
 
-    async def close(self, **kw):
-        return await self.rt.control(GpuPoolControlV1(verb="debug_close", role="agent", actor="hub-operator", **kw))
+    async def close(self):
+        return await self.rt.control(GpuPoolControlV1(verb="debug_close", role="agent", actor="hub-operator"))
+
+    def accepting(self, profile, *, key=KEY, actor="juniper"):
+        f = {"role": "agent", "profile": profile, "signed_at": self.clock(), "nonce": uuid.uuid4().hex}
+        return GpuPoolControlV1(verb="debug_accept", actor=actor, debug_accept=GpuPoolDebugAcceptV1(
+            **f, proof=accept_proof(key, actor=actor, **f)))
+
+    async def accept(self, profile, **kw):
+        return (await self.rt.control(self.accepting(profile, **kw))).reason
 
     async def seat(self, session, *, key=KEY, work_class="operator_agent"):
         rid = uuid.uuid4().hex
@@ -304,8 +313,8 @@ def test_a_session_that_cannot_be_saved_does_not_open():
 
 def test_the_lane_is_back_only_on_a_later_probe_and_when_everyone_has_left():
     now = Clock()()
-    s = DebugSession(session_id="s", role="agent", actor="a", purpose="p", opened_at=now, expires_at=now, last_used_at=now,
-                     normal_profile="normal", closed_at=now)
+    s = DebugSession(session_id="s", role="agent", actor="a", purpose="p", opened_at=now, first_opened_at=now, expires_at=now,
+                     last_used_at=now, normal_profile="normal", closed_at=now)
     later = now + timedelta(seconds=1)
 
     def back(session=s, *, asked=later, status="confirmed", profile="normal", rows=()):
@@ -320,8 +329,10 @@ def test_the_lane_is_back_only_on_a_later_probe_and_when_everyone_has_left():
     assert not back(replace(s, closed_at=None))
     assert not back(rows=[{"status": "recalling", "role": "agent", "debug_session": "s"}])
     assert not back(rows=[{"status": "granted", "role": "agent", "debug_session": None}])
-    assert back(replace(s, accepted=True), profile="other")
-    assert not back(replace(s, normal_profile=None), profile="other"), "an unknown normal model accepted any engine"
+    accepted = replace(s, accepted_profile="other")
+    assert back(accepted, profile="other")
+    assert not back(accepted, profile="a third"), "accepting one model let any model in"
+    assert not back(replace(s, normal_profile=None), profile=None), "an unknown normal model accepted any engine"
 
 
 def test_a_debug_lease_cannot_be_replayed_without_the_key():
@@ -379,12 +390,13 @@ def test_the_migration_can_be_applied_by_the_post_pull_step():
     assert auto_apply_refusals(sql.read_text(), {"gpu_pool_leases", "gpu_pool_cards"}) == []
 
 
-def test_only_a_named_accept_takes_the_model_that_is_loaded():
+def test_another_model_takes_orions_work_only_when_someone_with_the_key_names_it():
     async def go():
         w = await World().boot()
         await w.open()
         w.engines["agent"] = (OTHER_STRATA, profile_model_file(PROFILES[OTHER_STRATA]), 1, 131072, "strata")
-        assert (await w.close(accept_loaded=True)).reason == "still_open"
+        await w.later(60)
+        assert await w.accept(OTHER_STRATA) == "still_open"
         await w.close()
         await w.later(60)
         assert "agent" in w.rt.debug.sessions
@@ -392,10 +404,93 @@ def test_only_a_named_accept_takes_the_model_that_is_loaded():
         assert (await w.close()).reason == "already_closed"
         await w.later(2)
         assert "agent" in w.rt.debug.sessions
-        assert (await w.close(accept_loaded=True)).reason == "current_model_accepted"
-        await w.later(2)
+        assert await w.accept(OTHER_STRATA, key="q" * 40) == "debug_proof_wrong"
+        assert (await w.rt.control(GpuPoolControlV1(verb="debug_accept", role="agent"))).reason == "debug_accept_block_missing"
+        ctl = w.accepting(OTHER_STRATA)
+        for change in ({"actor": "orion"}, {"debug_accept": ctl.debug_accept.model_copy(update={"profile": "x"})}):
+            assert (await w.rt.control(ctl.model_copy(update=change))).reason == "debug_proof_wrong"
+        assert await w.accept(LIVE["agent"][0]) == f"loaded_model_is:{OTHER_STRATA}"
+        assert (await w.rt.control(ctl)).reason == "model_accepted"
+        assert (await w.rt.control(ctl)).reason == "debug_proof_stale"
+        event = w.bus.events("debug_closed")[-1]
+        assert (event["reason"], event["holder"], event["detail"]["accepted_profile"], event["detail"]["accepted_by"],
+                event["detail"]["normal_profile"]) == ("model_accepted", "juniper", OTHER_STRATA, "juniper", LIVE["agent"][0])
+        # The model that was named, not whatever is loaded when the pool next looks.
+        w.engines["agent"] = (LAPILLI, *TEST_ENGINE[1:])
+        await w.later(60)
+        assert "agent" in w.rt.debug.sessions
+        w.engines["agent"] = (OTHER_STRATA, profile_model_file(PROFILES[OTHER_STRATA]), 1, 131072, "strata")
+        await w.later(60)
         assert w.rt.debug.sessions == {}
     run(go())
+
+
+def test_an_accept_that_cannot_be_saved_does_not_count():
+    async def go():
+        async def fail(rows):
+            raise OSError("no database")
+        w = await World().boot()
+        await w.open()
+        w.engines["agent"] = (OTHER_STRATA, profile_model_file(PROFILES[OTHER_STRATA]), 1, 131072, "strata")
+        await w.close()
+        await w.later(60)
+        w.store.upsert_cards = fail
+        assert await w.accept(OTHER_STRATA) == "not_persisted"
+        assert w.rt.debug.sessions["agent"].accepted_profile is None
+    run(go())
+
+
+def test_sessions_opened_one_after_another_share_one_time_limit():
+    """Orion, PR #5894: a new session before the normal model came back started a new limit, and no alarm ever fired."""
+    async def go():
+        w = await World().boot()
+        start = w.clock()
+        await w.open(minutes=60)
+        del w.engines["agent"]
+        await w.later(3600)
+        r = await w.rt.control(w.opening(minutes=600))
+        assert r.reason == "opened"
+        assert (r.detail["first_opened_at"], r.detail["expires_at"]) == (
+            start.isoformat(), (start + timedelta(seconds=14400)).isoformat())
+        await w.close()
+        w.clock.advance(14400 - 3600)
+        assert (await w.rt.control(w.opening())).reason == "debug_time_used_up"
+        await w.later(700)
+        await w.rt.drain_alerts()
+        assert "not_back" in [s for _, s, _ in w.alerts]
+        w.engines["agent"] = NORMAL["agent"]
+        await w.later(60)
+        await w.later(2)
+        assert w.rt.debug.sessions == {}
+        assert (await w.rt.control(w.opening())).ok, "the normal model ran again, and the lane still would not open"
+    run(go())
+
+
+def test_the_key_file_counts_as_soon_as_it_is_there_and_until_it_is_gone(tmp_path):
+    async def go():
+        path = tmp_path / "gpu-debug" / "key"
+        w = await World(key=lambda: read_key(path)).boot()
+        assert (await w.rt.control(w.opening())).reason == "debug_key_not_set"
+        path.parent.mkdir()
+        path.write_text(KEY + "\n")
+        assert (await w.rt.control(w.opening())).ok
+        path.unlink()
+        assert (await w.rt.control(w.opening())).reason == "debug_key_not_set"
+    run(go())
+
+
+def test_only_the_pool_mounts_the_key_and_it_is_not_in_the_checkout():
+    """Orion's turns run in containers that mount the checkout and could read a key kept there (Orion, PR #5894)."""
+    services = Path(__file__).resolve().parents[2]
+    env = (services / "orion-gpu-pool" / ".env_example").read_text()
+    host_dir = re.search(r"^GPU_POOL_DEBUG_KEY_HOST_DIR=(.*)$", env, re.M).group(1)
+    assert host_dir.startswith("/home/athena/.orion/secrets/") and host_dir == str(
+        _script().KEY_FILE.parent).replace(str(Path.home()), "/home/athena")
+    assert not re.search(r"^GPU_POOL_DEBUG_KEY=", env, re.M)
+    composes = {p: p.read_text() for p in services.glob("*/docker-compose*.yml")}
+    assert [p.parent.name for p, text in composes.items() if "gpu-debug" in text] == ["orion-gpu-pool"]
+    for wide in ("/home/athena:", "/home/athena/.orion:", "/home/athena/.orion/secrets:"):
+        assert [str(p) for p, text in composes.items() if wide in text] == []
 
 
 def test_the_time_limit_holds_through_extensions_and_a_restart():
@@ -441,7 +536,7 @@ def test_the_state_shows_the_session_and_old_readers_see_no_new_field():
     req = GpuLeaseRequestV1(verb="acquire", work_class="agent")
     ctl = GpuPoolControlV1(verb="lend", card="gpu0")
     for m, new in ((ref, "debug_proof"), (grant, "backend"), (req, "debug_session"), (req, "debug_proof"),
-                   (ctl, "debug"), (ctl, "role"), (ctl, "accept_loaded")):
+                   (ctl, "debug"), (ctl, "role"), (ctl, "debug_accept")):
         assert new not in m.model_dump(mode="json") and new not in json.loads(m.model_dump_json())
 
 
@@ -449,7 +544,6 @@ def test_the_lanes_that_ship_parse_and_a_swap_seat_is_refused():
     env = (Path(__file__).resolve().parents[1] / ".env_example").read_text()
     shipped = re.search(r"^GPU_POOL_DEBUG_LANES=(.*)$", env, re.M).group(1)
     assert parse_debug_lanes(shipped, CFG) == {"agent": 14400, "agent-deep": 43200}
-    assert re.search(r"^GPU_POOL_DEBUG_KEY=$", env, re.M), "a key was written into the example file"
     for bad in ("agent-gpu2:60", "diffusion:60", "world:60", "nope:60", "agent", "agent:0"):
         with pytest.raises(ValueError):
             parse_debug_lanes(bad, CFG)
@@ -483,7 +577,9 @@ def test_the_script_opens_shows_and_closes_a_lane_on_a_real_pool(monkeypatch, ca
 
     async def go():
         w = await World().boot()
-        monkeypatch.setattr(mod, "build_open", functools.partial(mod.build_open, now=w.clock()))
+        for build in ("build_open", "build_accept"):
+            monkeypatch.setattr(mod, build, functools.partial(getattr(mod, build), now=w.clock()))
+        usual = LIVE["agent"][0]
 
         async def cli(*argv, key=KEY):
             code = await mod.act(_PoolBus(w.rt), mod.parser().parse_args(["--actor", "juniper", *argv]), key)
@@ -499,30 +595,31 @@ def test_the_script_opens_shows_and_closes_a_lane_on_a_real_pool(monkeypatch, ca
         assert code == 0 and "agent: OPEN until" in said and "Tinfield tasks" in said and "lapilli" in said
         assert (await cli("run", "agent", "--", "true"))[0] == 0
         assert (await cli("run", "agent-deep", "--", "true"))[0] == 1, "another lane's session let a run through"
-        assert (await cli("close", "agent", "--accept-loaded")) == (1, "REFUSED: still_open\n")
+        assert await cli("accept", "agent", usual) == (1, "REFUSED: still_open\n")
         assert (await cli("close", "agent"))[0] == 0
         assert "still out of Orion's work" in (await cli("status"))[1]
         assert (await cli("run", "agent", "--", "true"))[0] == 1
-        assert (await cli("close", "agent", "--accept-loaded"))[0] == 0
+        assert (await cli("accept", "agent", usual, key="q" * 40)) == (1, "REFUSED: debug_proof_wrong\n")
+        code, said = await cli("accept", "agent", usual)
+        assert code == 0 and "model_accepted" in said and usual in said
     run(go())
 
 
 def test_the_script_writes_a_key_once_and_hands_it_only_to_the_command(tmp_path, monkeypatch, capsys):
-    mod, env = _script(), tmp_path / ".env"
-    env.write_text("ORION_BUS_URL=redis://x\nGPU_POOL_DEBUG_KEY=\nAFTER=1\n")
-    env.chmod(0o644)
-    monkeypatch.delenv("GPU_POOL_DEBUG_KEY", raising=False)
+    mod, env, key_file = _script(), tmp_path / ".env", tmp_path / "secrets" / "gpu-debug" / "key"
+    env.write_text("ORION_BUS_URL=redis://x\n")
     monkeypatch.delenv("ORION_BUS_URL", raising=False)
-    base, cmd = ["--env-file", str(env)], ["run", "agent", "--", "eval", "--x"]
+    base, cmd = ["--env-file", str(env), "--key-file", str(key_file)], ["run", "agent-deep", "--", "eval", "--x"]
     assert mod.main([*base, *cmd]) == 1 and "no key" in capsys.readouterr().out
     assert mod.main([*base, "init-key"]) == 0
-    key = mod.env_value(env, "GPU_POOL_DEBUG_KEY")
+    key = read_key(key_file)
     assert len(key) == 64 and key not in capsys.readouterr().out
-    assert env.read_text() == f"ORION_BUS_URL=redis://x\nGPU_POOL_DEBUG_KEY={key}\nAFTER=1\n"
-    assert env.stat().st_mode & 0o777 == 0o600 and [p.name for p in tmp_path.iterdir()] == [".env"]
-    assert mod.main([*base, "init-key"]) == 1 and mod.env_value(env, "GPU_POOL_DEBUG_KEY") == key
+    assert env.read_text() == "ORION_BUS_URL=redis://x\n", "the key went into the checkout's .env"
+    assert (key_file.stat().st_mode & 0o777, key_file.parent.stat().st_mode & 0o777) == (0o600, 0o700)
+    assert mod.main([*base, "init-key"]) == 1 and read_key(key_file) == key
 
     ran, lane_open = [], [1, 0]
+
     async def with_bus(url, args, key):
         return lane_open.pop(0)
     monkeypatch.setattr(mod, "with_bus", with_bus)
@@ -531,21 +628,15 @@ def test_the_script_writes_a_key_once_and_hands_it_only_to_the_command(tmp_path,
     mod.main([*base, *cmd])
     [(file, argv, given)] = ran
     assert (file, argv) == ("eval", ["eval", "--x"])
-    assert given["GPU_POOL_DEBUG_KEY"] == key and given["ORION_BUS_URL"] == "redis://x"
-    assert "GPU_POOL_DEBUG_KEY" not in mod.os.environ
+    assert (given["GPU_POOL_DEBUG_KEY"], given["GPU_POOL_DEBUG_ROLE"]) == (key, "agent-deep")
+    assert given["ORION_BUS_URL"] == "redis://x" and "GPU_POOL_DEBUG_KEY" not in mod.os.environ
 
 
-def test_run_hands_the_command_the_key_and_the_one_role_it_is_for(monkeypatch, tmp_path):
-    mod, started = _script(), []
-    env = tmp_path / ".env"
-    env.write_text(f"GPU_POOL_DEBUG_KEY={KEY}\nORION_BUS_URL=redis://x\n")
-    monkeypatch.delenv("GPU_POOL_DEBUG_KEY", raising=False)
+def test_init_key_says_what_to_do_when_docker_made_the_directory(tmp_path, monkeypatch, capsys):
+    mod = _script()
 
-    async def open_lane(url, args, key):
-        return 0
-    monkeypatch.setattr(mod, "with_bus", open_lane)
-    monkeypatch.setattr(mod.os, "execvpe", lambda file, args, env: started.append((args, env)))
-    mod.main(["--env-file", str(env), "run", "agent-deep", "--", "python", "x.py"])
-    (args, given), = started
-    assert args == ["python", "x.py"] and KEY not in args
-    assert (given["GPU_POOL_DEBUG_KEY"], given["GPU_POOL_DEBUG_ROLE"]) == (KEY, "agent-deep")
+    def denied(*a, **kw):
+        raise PermissionError
+    monkeypatch.setattr(mod.os, "open", denied)
+    assert mod.main(["--env-file", str(tmp_path / ".env"), "--key-file", str(tmp_path / "key"), "init-key"]) == 1
+    assert "sudo chown" in capsys.readouterr().out

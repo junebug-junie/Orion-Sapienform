@@ -197,7 +197,7 @@ class PoolRuntime:
                  body_session_yield: bool = True,
                  event_stream: Callable[[BaseEnvelope], Awaitable[Any]] | None = None,
                  short_system_cap_armed: bool = False,
-                 debug_key: str | None = None, debug_lanes: dict[str, int] | None = None,
+                 debug_key: Callable[[], str | None] = lambda: None, debug_lanes: dict[str, int] | None = None,
                  debug_idle_sec: float = 1800.0, debug_not_back_alert_sec: float = 600.0,
                  debug_alert: Callable[[str, str, dict[str, Any]], Awaitable[Any]] | None = None):
         if mode not in POOL_MODES:
@@ -817,8 +817,9 @@ class PoolRuntime:
             return await self._debug_open(ctl)
         if ctl.verb == "debug_close":
             async with self._locked("control"):
-                return await self._debug_close(ctl.role or "", by=ctl.actor, reason="closed_by_hand",
-                                               accept_loaded=bool(ctl.accept_loaded))
+                return await self._debug_close(ctl.role or "", by=ctl.actor, reason="closed_by_hand")
+        if ctl.verb == "debug_accept":
+            return await self._debug_accept(ctl)
         return GpuPoolControlReplyV1(ok=False, reason="unknown_verb")
 
     async def _backfill(self, ctl: GpuPoolControlV1) -> GpuPoolControlReplyV1:
@@ -1828,9 +1829,7 @@ class PoolRuntime:
             if getattr(self.store, "schema_degraded", False):
                 # A write would land in memory only: a restart would forget the session and hand the lane to Orion's work.
                 return GpuPoolControlReplyV1(ok=False, reason="schema_degraded")
-            now = self.now()
-            disc = next((d for d in self.discovered if d.role == role and d.status == "confirmed"), None)
-            session, reason = self.debug.open(ctl.debug, ctl.actor, profile=disc.profile_name if disc else None, now=now)
+            session, reason = self.debug.open(ctl.debug, ctl.actor, profile=self._confirmed_profile(role), now=self.now())
             if session is None:
                 logger.warning("gpu_pool_debug_open_refused role=%s actor=%s reason=%s", role, ctl.actor, reason)
                 return GpuPoolControlReplyV1(ok=False, reason=reason)
@@ -1844,16 +1843,35 @@ class PoolRuntime:
             await self.publish_state()
         return GpuPoolControlReplyV1(ok=True, reason=reason, detail=session.view())
 
-    async def _debug_close(self, role: str, *, by: str, reason: str, reschedule: bool = True,
-                           accept_loaded: bool = False) -> GpuPoolControlReplyV1:
+    def _confirmed_profile(self, role: str) -> str | None:
+        return next((d.profile_name for d in self.discovered if d.role == role and d.status == "confirmed"), None)
+
+    async def _debug_accept(self, ctl: GpuPoolControlV1) -> GpuPoolControlReplyV1:
+        if ctl.debug_accept is None:
+            return GpuPoolControlReplyV1(ok=False, reason="debug_accept_block_missing")
+        role = ctl.debug_accept.role
+        async with self._locked("control"):
+            session, what = self.debug.accept(ctl.debug_accept, ctl.actor, profile=self._confirmed_profile(role),
+                                              now=self.now())
+            if session is None:
+                logger.warning("gpu_pool_debug_accept_refused role=%s actor=%s reason=%s", role, ctl.actor, what)
+                return GpuPoolControlReplyV1(ok=False, reason=what)
+            if not await self._save_debug(role, session, ctl.actor):
+                return GpuPoolControlReplyV1(ok=False, reason="not_persisted")
+            self.debug.put(session)
+            await self._debug_changed(session, "debug_closed", what, actor=ctl.actor)
+            await self.publish_state()
+        return GpuPoolControlReplyV1(ok=True, reason=what, detail=session.view())
+
+    async def _debug_close(self, role: str, *, by: str, reason: str, reschedule: bool = True) -> GpuPoolControlReplyV1:
         """Caller holds the lock. Memory first: a close that could not be saved still closes (the time limit in the
         rows closes it again after a restart)."""
-        session, what = self.debug.close(role, by=by, reason=reason, now=self.now(), accept_loaded=accept_loaded)
+        session, what = self.debug.close(role, by=by, reason=reason, now=self.now())
         if session is None:
             return GpuPoolControlReplyV1(ok=False, reason=what)
         self.debug.put(session)
         saved = await self._save_debug(role, session, by)
-        await self._debug_changed(session, "debug_closed", reason if what == "closed" else what, saved=saved)
+        await self._debug_changed(session, "debug_closed", reason, saved=saved)
         if reschedule:
             await self._schedule_and_apply()
             await self.publish_state()

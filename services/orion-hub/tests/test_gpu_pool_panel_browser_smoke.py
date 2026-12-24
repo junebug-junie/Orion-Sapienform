@@ -307,15 +307,15 @@ def test_gpu_pool_panel_emergency_stop_and_hold_refusal():
 
 
 def test_gpu_pool_panel_shows_debug_lanes_and_ends_them():
-    """A gated debug lane is on the page for as long as Orion's work is kept off it: who, why, until when, and a button.
-    Accepting a model that is not the usual one is a separate request, with its own question."""
+    """A gated debug lane is on the page for as long as Orion's work is kept off it: who, why, until when, and a button
+    that ends it. Accepting a model that is not the usual one needs the key, so the page offers no button for it."""
     pytest.importorskip("playwright.sync_api")
     from playwright.sync_api import sync_playwright
 
     opened = {"role": "chat", "state": "open", "actor": "juniper", "purpose": "Tinfield <b>tasks</b>", "backend": "lapilli",
               "opened_at": "2026-12-24T19:00:00Z", "expires_at": "2026-12-24T23:00:00Z"}
     ended = {**opened, "state": "waiting_for_normal_model", "closed_at": "2026-12-24T20:00:00Z", "closed_by": "pool",
-             "close_reason": "idle", "normal_profile": "chat-profile"}
+             "close_reason": "idle", "normal_profile": "chat-profile", "expected_profile": "other-profile", "accepted_by": "juniper"}
     template = (HUB / "templates" / "gpu_pool.html").read_text().replace("{{HUB_UI_ASSET_VERSION}}", "t")
     script = (HUB / "static" / "js" / "gpu_pool.js").read_text()
     current: dict = {"session": opened}
@@ -338,7 +338,7 @@ def test_gpu_pool_panel_shows_debug_lanes_and_ends_them():
             return route.fulfill(body=json.dumps(state()), content_type="application/json")
         if "/api/gpu-pool/control" in url:
             posted.append(json.loads(route.request.post_data))
-            current["session"] = None if posted[-1].get("accept_loaded") else ended
+            current["session"] = ended
             return route.fulfill(body=json.dumps({"ok": True, "reason": "closed", "detail": {}}),
                                  content_type="application/json")
         return route.fulfill(status=404, body="")
@@ -360,14 +360,11 @@ def test_gpu_pool_panel_shows_debug_lanes_and_ends_them():
         assert box["x"] >= 0 and box["x"] + box["width"] <= 390, "the panel runs off a phone's screen"
 
         page.click("#debugLanes button")
-        page.wait_for_selector('#debugLanes [data-debug-open="false"] button')   # the next state frame
+        page.wait_for_selector('#debugLanes [data-debug-open="false"]')   # the next state frame
         assert posted == [{"verb": "debug_close", "role": "chat"}]
         text = page.inner_text("#debugLanes")
-        assert "Orion's work stays off it until chat-profile is loaded there" in text and "idle" in text
-
-        page.click("#debugLanes button")
-        page.wait_for_selector("#debugPanel", state="hidden")
-        assert posted[1:] == [{"verb": "debug_close", "role": "chat", "accept_loaded": True}]
-        assert "End the debug session" in asked[0] and "even if it is not the usual one" in asked[1]
+        assert "Orion's work stays off it until other-profile is loaded there (accepted as its model by juniper)" in text and "idle" in text
+        assert page.locator("#debugLanes button").count() == 0
+        assert len(asked) == 1 and "End the debug session" in asked[0]
         assert errors == [], errors
         browser.close()

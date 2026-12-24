@@ -316,6 +316,21 @@ class ProjectSessionLoop:
                 budget=budget,
             )
 
+        # A test has the lane (orion/gpu_pool/debug_lane.py). Not a failed wake: that would tell Juniper the machine did not
+        # answer, and close this concern for good. Prime asks again later.
+        pool_state = await self._pool_state_fetcher() or {}
+        lane = ((pool_state.get("shed") or {}).get("debug_sessions") or {}).get(HECATE_LANE)
+        if lane:
+            return ProjectSessionStartResultV1(
+                ok=False,
+                status="unavailable",
+                detail=(
+                    f"hecate session deferred: {HECATE_LANE} is out of use for a test by {lane.get('actor')} "
+                    f"({lane.get('purpose')}) until {lane.get('expires_at')}, or until its normal model is back"
+                ),
+                budget=budget,
+            )
+
         prev_state, temp_c, age_sec = await self._store.read_cabinet_heat(
             now=now, max_age_sec=self._cfg.max_reading_age_sec
         )

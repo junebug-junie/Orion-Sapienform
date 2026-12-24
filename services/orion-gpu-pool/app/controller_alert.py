@@ -109,10 +109,10 @@ def build_debug_request(role: str, state: str, view: dict[str, Any], *, source: 
         reason = f"[GPU pool] {role} has had no normal model for {view.get('minutes')} min after a debug session"
         message = "\n".join([
             f"The debug session of {who} ended ({view.get('close_reason')}, {view.get('closed_at')}). {role} gets no work until "
-            f"it serves {'a confirmed model' if view.get('accepted') else view.get('normal_profile')} again.",
+            f"it serves {view.get('expected_profile')}.",
             f"It reads: status {view.get('status')}, model {view.get('profile_name')}.",
-            "Start the normal model again. If the model was changed on purpose, press the button on Hub's GPU panel to "
-            "accept the one that is loaded.",
+            "Start the normal model again. If the model was changed on purpose, someone with the key accepts it on athena: "
+            f"scripts/gpu_debug_lane.py accept {role} {view.get('profile_name')}",
         ])
         severity, require_ack = "error", True
     else:

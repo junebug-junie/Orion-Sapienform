@@ -107,9 +107,9 @@ class Settings(BaseSettings):
     # smoke holders may acquire. Default false so a forgotten short edit cannot admit sittings.
     short_system_cap_armed: bool = Field(False, alias="GPU_POOL_SHORT_SYSTEM_CAP_ARMED")
 
-    # Gated debug lanes (orion/gpu_pool/debug_lane.py): a role taken out of Orion's work for a test. Empty key = none can
-    # open. scripts/gpu_debug_lane.py init-key writes one into the service's .env. Lanes: role:longest session in seconds.
-    debug_key: str | None = Field(None, alias="GPU_POOL_DEBUG_KEY", repr=False)
+    # Gated debug lanes (orion/gpu_pool/debug_lane.py): a role taken out of Orion's work for a test. No key file =
+    # none can open. scripts/gpu_debug_lane.py init-key writes one, outside the checkout. Lanes: role:longest session in sec.
+    debug_key_path: str = Field("/run/secrets/gpu-debug/key", alias="GPU_POOL_DEBUG_KEY_PATH")
     debug_lanes: str = Field("agent:14400,agent-deep:43200", alias="GPU_POOL_DEBUG_LANES")
     debug_idle_sec: float = Field(1800.0, gt=0, alias="GPU_POOL_DEBUG_IDLE_SEC")
 

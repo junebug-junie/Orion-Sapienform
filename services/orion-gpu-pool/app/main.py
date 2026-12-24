@@ -23,7 +23,7 @@ from orion.core.bus.work_queue import RedisStreamWorkQueue
 from redis import asyncio as aioredis
 from orion.gpu_pool.value_order import ValueOrderConfig
 from orion.gpu_pool.config import SWAP_GUARDS, PoolConfig, load_pool_config, ready_body_ok
-from orion.gpu_pool.debug_lane import key_ready, parse_debug_lanes
+from orion.gpu_pool.debug_lane import key_ready, parse_debug_lanes, read_key
 from orion.gpu_pool.discovery import Probe, load_profiles
 from orion.gpu_pool.lease_graph import build_lease_graph
 from orion.schemas.gpu_pool import (
@@ -416,11 +416,11 @@ async def lifespan(app: FastAPI):
         event_stream=event_sink,
         short_system_cap_armed=_settings.short_system_cap_armed,
         body_session_yield=_settings.body_session_yield,
-        debug_key=_settings.debug_key, debug_lanes=debug_lanes(_settings.debug_lanes, cfg),
+        debug_key=lambda: read_key(_settings.debug_key_path), debug_lanes=debug_lanes(_settings.debug_lanes, cfg),
         debug_idle_sec=_settings.debug_idle_sec,
         debug_alert=make_notify_alert(_settings.notify_base_url, _settings.notify_api_token,
                                       source=_settings.service_name, builder=build_debug_request))
-    logger.info("gpu_pool_debug_lanes key_set=%s lanes=%s idle_sec=%s", key_ready(_settings.debug_key),
+    logger.info("gpu_pool_debug_lanes key_set=%s lanes=%s idle_sec=%s", key_ready(read_key(_settings.debug_key_path)),
                 runtime.debug.caps or "none", _settings.debug_idle_sec)
     # Stage 5.7: every swap seat with a launch block is actuated; pause_actuation is the only stop.
     logger.info("gpu_pool_actuation mode=%s seats=%s", _settings.mode, sorted(runtime.actuated) or "none")

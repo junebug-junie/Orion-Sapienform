@@ -791,7 +791,7 @@ def schedule(
             else:
                 backlogged.append(lease)
         elif lease.status == "recalling" and lease.recall_by is not None and lease.recall_by <= now:
-            out.append(Abort(lease.lease_id, lease.reason) if lease.reason in (PREEMPT, BODY_SESSION)
+            out.append(Abort(lease.lease_id, lease.reason) if lease.reason in (PREEMPT, BODY_SESSION, DEBUG_SESSION)
                        else Abort(lease.lease_id))
         elif lease.status in ACTIVE and lease.expires_at is not None and lease.expires_at <= now:
             out.append(Expire(lease.lease_id))

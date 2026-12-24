@@ -7,7 +7,7 @@ import pytest
 
 from orion.gpu_pool.config import load_pool_config
 from orion.gpu_pool.scheduler import (
-    DEBUG_CLOSED, DEBUG_SESSION, CardLive, Grant, LeaseView, Recall, Reordered, RoleLive, Unavailable, schedule,
+    DEBUG_CLOSED, DEBUG_SESSION, Abort, CardLive, Grant, LeaseView, Recall, Reordered, RoleLive, Unavailable, schedule,
 )
 from orion.gpu_pool.value_order import ValueOrderConfig
 
@@ -73,6 +73,13 @@ def test_open_recalls_what_runs_there_and_waits_for_it_to_leave():
     ds = run([running, debug_hold()], debug={"agent": SID}, roles=two)
     assert recalls(ds)["o"].reason == DEBUG_SESSION
     assert not grants(ds)   # a slot is free, but a test does not share the card with Orion's run
+
+
+def test_a_run_cut_short_by_a_debug_lane_says_so_in_its_record():
+    """Orion, PR #5894: past its grace it read recall_grace_exceeded, as if the run had been slow."""
+    late = lease("o", "agent", status="recalling", role="agent", kind="hold", retryable=True, reason=DEBUG_SESSION,
+                 recall_by=NOW - timedelta(seconds=1))
+    assert [d for d in run([late], debug={"agent": SID}) if isinstance(d, Abort)] == [Abort("o", DEBUG_SESSION)]
 
 
 def test_a_debug_seat_waits_for_borrowed_work_to_leave_too():

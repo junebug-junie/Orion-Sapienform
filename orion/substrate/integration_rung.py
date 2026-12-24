@@ -700,6 +700,7 @@ def sentence(
     scores: Mapping[str, Score] | None, *, copies: Mapping | None = None, detectable: str = "",
     refused: str | None = None, strict_finds: float | None = None, outage_reads: float | None = None,
     noticing: str = "", second: str = "", beside: str = "The version with outreach is printed beside it.",
+    untested: int | None = None,
 ) -> dict:
     """The one sentence the spec's table allows, chosen by code, with everything that must travel with it.
     A pass missing from ``scores`` was not measured, because its own controls showed it is blind.
@@ -739,6 +740,9 @@ def sentence(
         text += " Short outages nobody marked " + (
             "were not tested." if outage_reads is None else
             f"read as a link in {outage_reads:.0%} of simulated runs with no link.")
+    if a.above:  # these controls ask whether a shared cause can fake a link, so they weaken a yes and not a "none seen"
+        text += (" How many checks for a shared cause say nothing is not known." if untested is None else
+                 f" {untested} checks for a shared cause say nothing, because the cause showed in under half of the simulated windows.")
     if a.above and SLOW not in scores:
         text += (" Taking weekends and slow drift out too was not measured, because that pass cannot see a link of the size "
                  "these parts leave room for. A weekly rhythm or a lasting change that all of them share is not ruled out.")

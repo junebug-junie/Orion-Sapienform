@@ -572,6 +572,10 @@ def test_the_sentence_says_what_is_not_ruled_out():
     assert "is not known" in ir.sentence(both)["sentence"]
     assert "read as a link in 7% of simulated runs" in ir.sentence(both, outage_reads=0.07)["sentence"]
     assert "outage" not in ir.sentence(scores(), outage_reads=0.07)["sentence"]
+    assert " 20 checks for a shared cause say nothing" in ir.sentence(both, untested=20)["sentence"]
+    assert " 0 checks for a shared cause say nothing" in ir.sentence(both, untested=0)["sentence"]
+    assert "shared cause say nothing is not known" in ir.sentence(both)["sentence"]
+    assert "checks for a shared cause" not in ir.sentence(scores(), untested=20)["sentence"]
     assert "Noticing: 5,236 rows" in ir.sentence(both, noticing=ir.noticing_text(5236, 2157, 32))["sentence"]
     beside = ir.sentence(both, second="Second version.")["sentence"]
     assert beside.startswith("Second version. ") and "printed beside it" not in beside

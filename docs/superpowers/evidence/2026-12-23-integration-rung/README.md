@@ -12,9 +12,11 @@ four parts together. Three things to know when reading it:
 Three facts about how it was made:
 
 - **Code.** Commit `32f31ab0e`, the faster scorer, with 4 workers. So the recorded number already came from the fast road.
+  It was compared with the plain road on 960 simulated scores: `../2026-12-23-integration-rung-scorer-check/results.json`.
 - **Coverage.** `missing.missing_hours` is 0, but only 219 of 648 hours could be checked in full and 28 in part. 401 could not be checked at all.
   "0 missing" here means "none found", not "none happened". Compare a later window with this one only with that in mind.
-- **Controls.** At 1 hour none failed, and 20 could not be tested, 14 of them pairs. The lists are under `failures` and `not_tested`.
+- **Controls.** At 1 hour none failed, and 20 say nothing, 14 of them pairs: they ran, but the cause showed in under half of the
+  simulated windows, so taking it out proves nothing. The lists are under `failures` and `not_tested`.
 
 No side check may be reported as a finding. There are seven, each read alone, with no shared false-alarm limit. Only the conversation check has had its
 false-alarm rate measured. A side check that looks interesting needs its own design, its own control and a new window first.

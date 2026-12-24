@@ -241,7 +241,7 @@ def score_real(out: dict, worlds: Mapping, down: np.ndarray, to_grid: Callable, 
                     scores, copies=rec["pass_2"], detectable=ic.detectable_text(controls),
                     strict_finds=controls["2_one_system"]["strict_pass_finds_it_when_own_jobs_fill_the_queue"],
                     outage_reads=ic.outage_reads(controls), noticing=noticing,
-                    second="" if version == "main" else SECOND, **beside)
+                    second="" if version == "main" else SECOND, untested=len(controls.get("not_tested", ())), **beside)
                 todo.append((version, rec, world, rows, missing, scores[ir.HEADLINE]))
     # Only the main version ever gives the sentence.
     out["sentence"] = out["versions"]["main"]["result"]

@@ -369,6 +369,8 @@ scores only the longest unbroken run. Fixing that was planned here and was not d
 "Above" is defined under Null. It only picks the sentence. Every sentence carries the pass 2 count: how many job ids were
 shared and how many rows came out. Every sentence also says that talk, memory, body and noticing were not measured in it, and
 points to the version with outreach.
+From 2026-12-24 on, a sentence that reports a link also says how many checks for a shared cause say nothing, because the
+cause showed in under half of the simulated windows. Those checks ask whether a shared cause can fake a link, so "none seen" does not carry them.
 For noticing it carries the counts Orion asked for: 5,236 rows, 2,157 summed over whole routes, 32 sharing an id with a
 part or a chat turn. No sentence blames talk: Juniper's turns are named as hers. The numbers are always
 printed. **A negative result is published the same way as a positive one.** Changing a part, pass or

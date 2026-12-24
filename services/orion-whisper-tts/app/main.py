@@ -14,8 +14,8 @@ from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
 
 from .settings import settings
-from .tts_worker import listener_worker
-from .stt_worker import stt_listener_worker
+from .tts_worker import listener_worker, warm_tts
+from .stt_worker import stt_listener_worker, warm_stt
 from .cuda_watchdog import cuda_watchdog_loop, gpu_opens_in_a_new_process, restart_process
 
 logging.basicConfig(
@@ -30,6 +30,7 @@ app = FastAPI(title="Orion Whisper/TTS Service")
 bus: Optional[OrionBusAsync] = None
 listener_task: Optional[asyncio.Task] = None
 stt_task: Optional[asyncio.Task] = None
+warm_task: Optional[asyncio.Task] = None
 cuda_watchdog_task: Optional[asyncio.Task] = None
 heartbeat_chassis: Optional[HeartbeatOnly] = None
 
@@ -123,9 +124,15 @@ def build_heartbeat_chassis() -> HeartbeatOnly:
     return chassis
 
 
+async def _warm_models() -> None:
+    """Whisper first: it is quick, and a voice message needs it first."""
+    await warm_stt()
+    await warm_tts()
+
+
 @app.on_event("startup")
 async def startup() -> None:
-    global bus, listener_task, stt_task, heartbeat_chassis, cuda_watchdog_task
+    global bus, listener_task, stt_task, warm_task, heartbeat_chassis, cuda_watchdog_task
     logger.info(
         "Starting Whisper/TTS service %s v%s",
         settings.service_name,
@@ -174,6 +181,8 @@ async def startup() -> None:
     # Start the bus listener as an async task
     listener_task = asyncio.create_task(listener_worker(bus))
     stt_task = asyncio.create_task(stt_listener_worker(bus))
+    # Not awaited: the listeners and /health answer while the models load.
+    warm_task = asyncio.create_task(_warm_models())
     # A heartbeat failure is logged, never fatal: TTS/STT keep serving.
     try:
         chassis = build_heartbeat_chassis()
@@ -218,7 +227,7 @@ async def shutdown() -> None:
             logger.warning("system_health_heartbeat_stop_error error=%s", exc)
         heartbeat_chassis = None
 
-    for task in (listener_task, stt_task, cuda_watchdog_task):
+    for task in (listener_task, stt_task, warm_task, cuda_watchdog_task):
         if task:
             task.cancel()
             try:

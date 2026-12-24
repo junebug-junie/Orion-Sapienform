@@ -11,7 +11,8 @@
 -- One column of the view needs care: chat_sends_on_the_cap leaves out the sources and the door policy named in
 -- orion/physiology/attention_pacing.py. A test keeps the two lists equal.
 -- messages_*: a message counts when Prime wrote one, and an empty one does not. thoughts is NULL on days before
--- prime_thought_attention began (2026-12-16). acts_started counts an act on the day it started.
+-- prime_thought_attention began (2026-12-16). moves_refused leaves out kind 'undecided': a concern whose time to decide ran out is no
+-- refused move. acts_started counts an act on the day it started.
 -- Idempotent.
 BEGIN;
 SET LOCAL lock_timeout = '10s';
@@ -30,7 +31,7 @@ CREATE OR REPLACE VIEW public.prime_gate_daily AS
            FROM public.prime_gate_event WHERE length(btrim(coalesce(to_juniper, ''))) > 0 GROUP BY 1),
        refused AS (
          SELECT (decided_at AT TIME ZONE 'America/Denver')::date AS day, count(*) AS n
-           FROM public.prime_gate_event WHERE state = 'refused' GROUP BY 1),
+           FROM public.prime_gate_event WHERE state = 'refused' AND kind <> 'undecided' GROUP BY 1),
        by_status AS (
          SELECT (created_at AT TIME ZONE 'America/Denver')::date AS day, status, count(*) AS n
            FROM public.prime_gate_email GROUP BY 1, 2),

@@ -249,6 +249,17 @@ def project_ids_attempted_today(intentions: Any, projects: Any, now: datetime) -
     return out
 
 
+# How a concern of this family ends when Orion had its turn with it. Not ``displaced`` (something else took its place) and not
+# ``lapsed``.
+_HAD_ITS_TURN = ("dropped", "faded", "settled")
+
+
+def _ended_today(state: PrimeStateV1, now: datetime) -> list[str]:
+    """Concern ids that ended on ``now``'s UTC day after Orion let them go, left them undecided, or had their answer."""
+    return [r.concern_id for r in state.concern_record
+            if r.end in _HAD_ITS_TURN and (_as_utc(r.closed_at) or now).date() == _utc_day(now)]
+
+
 def _born(row: Any, now: datetime) -> datetime:
     at = _as_utc(_field(row, "opened_at"))
     return at or now
@@ -280,10 +291,14 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
     A project that already has a held or waiting concern on ``project:<id>``, or an open
     intention for that ref, is not a candidate. A project whose latest step closed today (UTC),
     or whose id is in ``attempted_today``, is also skipped (one attempt per project per day,
-    until issue #4524). ``used_ids`` are ids already carried out.
+    until issue #4524). So is one whose concern Orion let go of today: opened again at once, the same way, a no would mean
+    nothing. The same holds for the choosing turn. ``used_ids`` are ids already carried out.
     """
     if family_holding(state.concerns, state.waiting):
         return state, []
+    ended_today = _ended_today(state, now)
+    if any(cid.startswith(CHOICE_HALF) for cid in ended_today):
+        choice = None
     seen: set[str] = set()
     chosen: list[tuple[str, str, str, Any]] = []
     for row in projects or []:
@@ -302,7 +317,8 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
         ref = event_ref_for(pid)
         if ref in blocking:
             continue
-        if _step_closed_today(row, now) or pid in (attempted_today or set()):
+        if (_step_closed_today(row, now) or pid in (attempted_today or set())
+                or any(names_project(cid, pid) for cid in ended_today)):
             continue
         eligible.append((pid, title, why, row))
     halves = {project_half(pid): event_ref_for(pid) for pid, _t, _w, _r in eligible}

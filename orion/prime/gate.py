@@ -79,6 +79,16 @@ def refused_id(thought_id: str) -> str:
     return _id("refused", thought_id)
 
 
+def undecided_id(concern_id: str, opened_at: datetime) -> str:
+    """One row for each time a concern was held."""
+    return _id("undecided", f"{concern_id}@{opened_at.isoformat()}")
+
+
+def promise_id(concern_id: str) -> str:
+    """The one email about a promise that left what Orion holds. From the concern alone, so a second send finds the first."""
+    return _id("promise", concern_id)
+
+
 def clean(text: Any) -> str:
     """What every store takes (``storable``), without the space around it."""
     return storable(str(text or "")).strip()
@@ -94,6 +104,10 @@ def needs_juniper(text: str) -> Optional[str]:
 def denver(at: datetime) -> str:
     local = at.astimezone(DENVER)
     return f"{local:%a} {local:%b} {local.day}, {local:%I:%M %p} Denver time".replace(", 0", ", ")
+
+
+def denver_day(at: datetime) -> str:
+    return at.astimezone(DENVER).date().isoformat()
 
 
 def day_start(now: datetime) -> datetime:

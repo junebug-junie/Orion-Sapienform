@@ -25,7 +25,7 @@ ChangeCode = Literal[
     "promise_made", "promise_took_slot", "concern_answered", "concern_lapsed", "question_settled", "act_settled",
     "taken_on_moved", "project_step", "concern_displaced", "concern_faded", "concern_slot_expired", "waiting_list_full",
     "letter_written", "letter_named_thread", "dream_reviewed_concerns", "sitting_open", "sitting_ended", "first_wake",
-    "project_choice",
+    "project_choice", "concern_undecided",
 ]
 CHANGE_CODES: frozenset[str] = frozenset(ChangeCode.__args__)  # type: ignore[attr-defined]
 NEED_CODES: frozenset[str] = frozenset({"need:horizon", "need:surprise", "need:connection", "need:learning"})

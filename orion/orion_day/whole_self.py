@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 from orion.grammar.acts import RESTING_VOID_NOTE
 from orion.orion_day.budget import _REF_RE, _water_fill_cap, body_review_words
 from orion.prime.readings import PrimeHeldV1, PrimeReadingV1
+from orion.prime.state import UNDECIDED_END
 from orion.prime.wake import split_wake
 from orion.schemas.orion_day import (
     BuiltDayV1, OrionDayMaterialV1, PrimeDayV1, PrimeEventDayV1, PrimeThoughtDayV1, ReminiscenceDayV1,
@@ -105,7 +106,7 @@ _WOKE = (  # first match wins; the text after it is never shown
 _WOKE_CODES = {  # orion/prime/wake.py ChangeCode
     "promise_made": "I had made a promise", "promise_took_slot": "a promise of mine took a place among what I hold",
     "concern_answered": HELD_CHANGED, "concern_lapsed": HELD_CHANGED, "concern_displaced": HELD_CHANGED,
-    "concern_faded": HELD_CHANGED,
+    "concern_faded": HELD_CHANGED, "concern_undecided": "something I held was waiting for my decision",
     "taken_on_moved": "something I took on had moved", "project_step": "a project of mine was waiting for a step",
     "letter_written": "I had just written my daily letter", "letter_named_thread": "my letter had named a thread to keep",
     "dream_reviewed_concerns": "my night's dream had gone over what I hold", "sitting_open": "a game was under way",
@@ -197,6 +198,8 @@ def _closing_words(note: str, held: str | None) -> str | None:
     what = f'"{held}"' if held else "something I was holding"
     if note.startswith("displaced:"):
         return f"I set {what} aside to make room for something else."
+    if note.startswith("faded:") and note.endswith(UNDECIDED_END):
+        return f"I held {what} and did not decide on it in time."
     if note.startswith("faded:"):
         return f"I let {what} fade: nothing renewed it for a day."
     if note.startswith("settled: answered in"):

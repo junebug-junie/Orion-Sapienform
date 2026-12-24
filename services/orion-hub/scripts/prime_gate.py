@@ -32,7 +32,7 @@ from orion.schemas.intention import (
     INTENTION_CARRY_STEP_KEY, INTENTION_CARRY_WORKFLOW, IntentionDeliverResultV1, IntentionDeliverV1, IntentionOrderResultV1, IntentionOrderV1,
 )
 from orion.schemas.prime_gate import (
-    CURIOSITY_NOW, GATE_KINDS, TAKE_ON, TELL_JUNIPER, PrimeGateAnswerV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateTodayV1,
+    CURIOSITY_NOW, GATE_KINDS, PROMISE, TAKE_ON, TELL_JUNIPER, PrimeGateAnswerV1, PrimeGateRequestV1, PrimeGateResultV1, PrimeGateTodayV1,
 )
 
 from scripts import prime_gate_email as mail
@@ -335,10 +335,14 @@ class PrimeGate:
                 closed = await self._close(conn, row, end, now)
                 return str((closed or row)["state"]), len(row["to_juniper"] or "")
             message = req.what == "start" and req.kind == TELL_JUNIPER
+            left = req.what == "promise_left" and req.kind == PROMISE
             step, email, ended = None, "pending", now
             if message:
                 state, reason, step = "done", "a message to Juniper" if text else "the message was empty, so nothing was sent", "message"
                 email = "pending" if text else "empty"
+            elif left:
+                # Ended as it is written down, so the email is not tied to the row being open. The id is the concern's: a second send adds nothing.
+                state, reason, step = "did_not_work", why_not, "did_not_work"
             elif req.what == "refused":
                 state, reason = "refused", why_not
             elif req.what == "waiting" and req.kind == TAKE_ON:
@@ -357,7 +361,7 @@ class PrimeGate:
             row = await conn.fetchrow(LOCK_SQL, req.gate_id)
             if step == "starting" and row["ended_at"] is None:
                 await conn.execute(FOLLOW_SQL, req.gate_id, state, reason, req.at, req.run_id, req.source, req.deadline_at, text or None, subject or None)
-            if step is not None and (message or row["ended_at"] is None) and not (step == "waiting" and row["started_at"] is not None):
+            if step is not None and (message or left or row["ended_at"] is None) and not (step == "waiting" and row["started_at"] is not None):
                 await conn.execute(EMAIL_SQL, req.gate_id, step, email, now, None)
             row = await conn.fetchrow(LOCK_SQL, req.gate_id)
         if step == "starting":  # it may have ended already

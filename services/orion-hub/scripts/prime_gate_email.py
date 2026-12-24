@@ -13,6 +13,7 @@ from uuid import UUID
 
 from orion.prime import gate
 from orion.schemas.notify import NotificationRequest
+from orion.schemas.prime_gate import PROMISE
 
 EVENT_KIND = "prime_gate"
 SUBJECT_MAX = 80
@@ -36,7 +37,9 @@ def _one_line(text: Any) -> str:
 def title(row: Row, step: str) -> str:
     said = (_one_line(row.get("subject")) or _one_line(row.get("concern_name")) or _one_line(row.get("question"))
             or _WHAT.get(str(row.get("source")), "a curiosity run" if row.get("kind") == "curiosity_now" else "a message"))
-    return f"{PREFIX[step]}: {said if len(said) <= SUBJECT_MAX else said[:SUBJECT_MAX - 3].rstrip() + '...'}"
+    # A promise let go of is not a failure.
+    head = "Orion (a promise)" if row.get("kind") == PROMISE else PREFIX[step]
+    return f"{head}: {said if len(said) <= SUBJECT_MAX else said[:SUBJECT_MAX - 3].rstrip() + '...'}"
 
 
 def _what(row: Row) -> str:
@@ -84,7 +87,21 @@ def _facts(row: Row, step: str) -> list[Part]:
     return out
 
 
+def _promise_parts(row: Row) -> list[Part]:
+    out: list[Part] = [(None, f"Orion has not kept this promise, and it is no longer on the list of what Orion holds. It left {gate.denver(row['decided_at'])}.", False)]
+    if _one_line(row.get("concern_name")):
+        out.append(("The promise, from Orion's record", _one_line(row["concern_name"]), True))
+    why = gate.clean(row.get("why"))
+    if why:
+        out.append(("Orion's reason for letting it go", why, True))
+    out.append(("What was recorded about how it left", gate.clean(row.get("reason")) or "nothing", True))
+    out.append((None, "If it still matters to you, you can say so in chat. Orion may promise it again, or not.", False))
+    return out
+
+
 def _parts(row: Row, step: str) -> list[Part]:
+    if row.get("kind") == PROMISE:
+        return _promise_parts(row)
     out = _facts(row, step)
     words = gate.clean(row.get("to_juniper"))
     why = gate.clean(row.get("why"))

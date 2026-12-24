@@ -92,6 +92,9 @@ CONCERN_OUTCOME_SETTLED_PREFIX = "settled:"
 CONCERN_OUTCOME_DROPPED_PREFIX = "dropped unresolved:"
 CONCERN_OUTCOME_DISPLACED_PREFIX = "displaced:"
 CONCERN_OUTCOME_FADED_PREFIX = "faded:"
+# A concern that left with no decision (orion/prime/decide.py). It is a fade with a reason of its own; ``{}`` is how long it was held.
+UNDECIDED_END = "with no decision"
+UNDECIDED_NOTE = CONCERN_OUTCOME_FADED_PREFIX + " held {} " + UNDECIDED_END
 CONCERN_OUTCOME_PREFIXES: tuple[str, ...] = (
     CONCERN_OUTCOME_SETTLED_PREFIX,
     CONCERN_OUTCOME_DROPPED_PREFIX,
@@ -125,6 +128,9 @@ MAX_PENDING_CHANGES = 20
 MAX_RECENT_OUTCOMES = 10
 # How many closed concerns Prime's frame summarises as its track record ("last 20").
 MAX_CONCERN_RECORD = 20
+# How many closes the saved state keeps. The frame counts the last MAX_CONCERN_RECORD; the rest is there so that what ended today is not
+# opened again (``slots.known_ids``, orion/prime/project_concerns.py). At two hours a concern, 20 closes can be less than a day.
+CONCERN_RECORD_KEPT = 60
 # "Dropped within an hour" in the track record: the live problem (2026-10-30) was concerns replaced
 # each time attention moved, most of them inside an hour.
 QUICK_DROP = timedelta(hours=1)
@@ -594,10 +600,10 @@ def close_concern(state: PrimeStateV1, concern: PrimeConcernV1, *, end: ConcernE
 
 
 def trim_record(records: list[PrimeConcernRecordV1]) -> list[PrimeConcernRecordV1]:
-    """The newest MAX_UNPUBLISHED unpublished records (the outbox) and the newest MAX_CONCERN_RECORD
+    """The newest MAX_UNPUBLISHED unpublished records (the outbox) and the newest CONCERN_RECORD_KEPT
     published ones, in order. The outbox only outgrows its cap if the bus is down for hundreds of concern
     ends; an act whose close is dropped then is closed 0 by the ledger at its horizon (``expired``)."""
-    pub = [r for r in records if r.published][-MAX_CONCERN_RECORD:]
+    pub = [r for r in records if r.published][-CONCERN_RECORD_KEPT:]
     unpub = [r for r in records if not r.published][-MAX_UNPUBLISHED:]
     keep = {id(r) for r in (*pub, *unpub)}
     return [r for r in records if id(r) in keep]
@@ -609,14 +615,16 @@ def track_record(state: PrimeStateV1) -> str:
     if not recs:
         return "(no concern has ended yet)"
     n = {k: sum(1 for r in recs if r.end == k) for k in ("settled", "dropped", "faded", "lapsed", "displaced")}
+    undecided = sum(1 for r in recs if r.end == "faded" and r.note.endswith(UNDECIDED_END))
     quick = sum(1 for r in recs if r.end == "dropped" and r.closed_at - r.opened_at <= QUICK_DROP)
     return (f"last {len(recs)} concerns: {n['settled']} settled (a question about it got a run that wrote "
             f"something), {n['dropped']} dropped ({quick} of them within an hour of opening), "
-            f"{n['faded']} faded (nothing renewed it for a day, or 3 days for a promise), {n['lapsed']} lapsed "
+            f"{n['faded'] - undecided} faded (nothing renewed it for a day, or 3 days for a promise), {n['lapsed']} lapsed "
             f"(held past the horizon with no "
             f"question about it settling)"
             + (f", {n['displaced']} displaced (a waiting concern or a new promise took its slot)"
-               if n["displaced"] else ""))
+               if n["displaced"] else "")
+            + (f", {undecided} left undecided (their time to decide ran out, and that is not a no)" if undecided else ""))
 
 
 def observe(state: PrimeStateV1, snap: PrimeSnapshotV1, now: datetime) -> PrimeStateV1:

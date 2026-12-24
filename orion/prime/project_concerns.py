@@ -15,11 +15,19 @@ When that concern has left both lists and no intention is open for it, the next 
 projects are considered. Seating uses ``seat_or_wait``, so a full concern list waits instead of
 growing past ``MAX_CONCERNS``.
 
-Until issue #4524, a project is skipped for the rest of the UTC day after one attempt.
-A completed step counts (``last_step_closed_at``, the latest ``orion_project_step.closed_at``).
-A settled or failed ``project_step`` intention counts too, even when no step row was written
-(an empty harness reply). The caller passes those project ids as ``attempted_today``, from
-``intentions.done``. A row with neither can still open.
+A project is skipped once it has used ``attempts_per_day`` attempts on the UTC day (issue #4524
+asked for that number; Prime's setting ``PRIME_PROJECT_ATTEMPTS_PER_DAY`` ships at 2, this module's
+own default stays 1, so a caller that never reads a setting keeps the old pace). Three lanes record an attempt, and the count used is the
+LARGEST of them, never the sum -- a step row and the intention that wrote it are one attempt:
+
+1. step rows closed today (``recent_step_closed_at``: this project's newest ``STEP_WINDOW`` closes,
+   falling back to ``last_step_closed_at`` when the read has no array, which can report at most 1);
+2. finished ``project_step`` intentions closed today, whatever their outcome, so an empty harness
+   reply with no step row still counts -- the caller passes those counts from ``intentions.done``;
+3. project concerns that got their answer today (ended ``settled`` in ``concern_record``).
+
+A concern Prime let go of today (``dropped`` or ``faded``) is not an attempt and blocks the rest of
+the day whatever the cap: opened again at once, the same way, a no would mean nothing.
 
 An id names its project: its first 8 characters come from the project, its last 8 from the project and
 the moment the concern opened (issue #5263). Before that, ids came from a fixed list per project, and an
@@ -49,13 +57,25 @@ from orion.prime.state import (
 
 PREFIX = PROJECT_EVENT_PREFIX
 
-# last_step_closed_at is the completed-step half of the daily cap (one attempt per project per UTC day, until
-# issue #4524); a failed intention with no step row is the other half (``project_ids_attempted_today``).
-# last_verdict is the newest recorded review, however old: a later step without a review does not clear it.
+# The daily cap counts attempts, not "has it run today". ``recent_step_closed_at`` is the step lane: the
+# newest STEP_WINDOW closes, so the count is exact up to STEP_WINDOW attempts in a day and understates
+# beyond it (a setting above STEP_WINDOW is refused in ``attempts_per_day``, so it cannot happen live).
+# A row without that column (the bare read in prime_loop, or an older caller) falls back to
+# ``last_step_closed_at``, which can report at most one attempt. last_verdict is the newest recorded
+# review, however old: a later step without a review does not clear it.
+STEP_WINDOW = 6
+# What ``attempts_per_day`` may be set to at most: past the step lane's window the count is not exact.
+MAX_ATTEMPTS_PER_DAY = STEP_WINDOW
+# This module's own default: the pace before issue #4524, for a caller that passes nothing.
+DEFAULT_ATTEMPTS_PER_DAY = 1
+
 ACTIVE_PROJECTS_SQL = (
     "SELECT p.project_id, p.title, p.why, p.status, "
     "(SELECT MAX(s.closed_at) FROM orion_project_step s WHERE s.project_id = p.project_id) "
     "AS last_step_closed_at, "
+    f"(SELECT (array_agg(s.closed_at ORDER BY s.closed_at DESC))[1:{STEP_WINDOW}] "
+    "FROM orion_project_step s WHERE s.project_id = p.project_id AND s.closed_at IS NOT NULL) "
+    "AS recent_step_closed_at, "
     f"{newest_review_sql('review_verdict', 'p.project_id')} AS last_verdict, "
     f"{newest_review_sql('closed_at', 'p.project_id')} AS last_verdict_at "
     "FROM orion_project p "
@@ -164,6 +184,60 @@ def _step_closed_today(row: Any, now: datetime) -> bool:
     return closed.date() == _utc_day(now)
 
 
+def _times(raw: Any) -> list[Any]:
+    """An array column as a list. psycopg2 hands back a list; a text dump gives ``{a,b}``."""
+    if raw is None:
+        return []
+    if isinstance(raw, (list, tuple)):
+        return list(raw)
+    text = str(raw).strip()
+    if not text:
+        return []
+    if text.startswith("{") and text.endswith("}"):
+        inner = text[1:-1].strip()
+        return [part.strip().strip('"') for part in inner.split(",")] if inner else []
+    return [text]
+
+
+def steps_closed_today(row: Any, now: datetime) -> int:
+    """How many of this project's steps closed on ``now``'s UTC calendar day.
+
+    Reads the newest ``STEP_WINDOW`` closes (``recent_step_closed_at``), so the count is exact up to
+    ``STEP_WINDOW``. With no array on the row -- the bare read, or a hand-built row -- it falls back
+    to the single latest close and can report only 0 or 1. The array is newest-first, so a first entry
+    outside the day means no step closed today either way.
+    """
+    times = _times(_field(row, "recent_step_closed_at"))
+    if not times:
+        return 1 if _step_closed_today(row, now) else 0
+    day = _utc_day(now)
+    return sum(1 for raw in times if (closed := _as_utc(raw)) is not None and closed.date() == day)
+
+
+def _attempts_cap(raw: Any) -> int:
+    """The cap as an int in 1..MAX_ATTEMPTS_PER_DAY. Unset, unread or out of range falls back."""
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        value = DEFAULT_ATTEMPTS_PER_DAY
+    return max(1, min(MAX_ATTEMPTS_PER_DAY, value))
+
+
+def _attempt_counts(value: Any) -> dict[str, int]:
+    """Per-project attempt counts. A plain set of ids (an older caller) counts as one attempt each."""
+    if not value:
+        return {}
+    if isinstance(value, dict):
+        return {str(k): max(0, int(v or 0)) for k, v in value.items()}
+    try:
+        from collections.abc import Mapping
+    except ImportError:  # pragma: no cover - stdlib
+        Mapping = dict  # type: ignore[assignment]
+    if isinstance(value, Mapping):
+        return {str(k): max(0, int(v or 0)) for k, v in value.items()}
+    return {str(pid): 1 for pid in value}
+
+
 def concern_ids_for(project_id: str) -> set[str]:
     """Every id the fixed list before issue #5263 could give this project. Read only, never minted.
 
@@ -220,16 +294,16 @@ def end_reused_id_concerns(state: PrimeStateV1, now: datetime, *, finished: dict
     return state, ended
 
 
-def project_ids_attempted_today(intentions: Any, projects: Any, now: datetime) -> set[str]:
-    """Project ids whose ``project_step`` intention closed on ``now``'s UTC day.
+def project_attempts_today(intentions: Any, projects: Any, now: datetime) -> dict[str, int]:
+    """project id -> how many of its ``project_step`` intentions closed on ``now``'s UTC day.
 
     Counts every outcome (carried, failed, let go, expired). A failed deliver writes
-    no step row; this set is what still blocks a reopen that day. ``done`` keeps the
+    no step row; these counts are what still block a reopen that day. ``done`` keeps the
     last 30 intentions, so an attempt older than that window is not seen here.
     """
     done = getattr(intentions, "done", None) or []
     day = _utc_day(now)
-    closed_ids: set[str] = set()
+    closed_ids: list[str] = []
     for item in done:
         if str(_field(item, "source") or "") != "project_step":
             continue
@@ -238,26 +312,43 @@ def project_ids_attempted_today(intentions: Any, projects: Any, now: datetime) -
             continue
         cid = str(_field(item, "concern_id") or "").strip()
         if cid:
-            closed_ids.add(cid)
+            closed_ids.append(cid)
     if not closed_ids:
-        return set()
-    out: set[str] = set()
+        return {}
+    out: dict[str, int] = {}
     for row in projects or []:
         pid = str(_field(row, "project_id") or "").strip()
-        if pid and any(names_project(cid, pid) for cid in closed_ids):
-            out.add(pid)
+        if not pid:
+            continue
+        hits = sum(1 for cid in closed_ids if names_project(cid, pid))
+        if hits:
+            out[pid] = hits
     return out
 
 
 # How a concern of this family ends when Orion had its turn with it. Not ``displaced`` (something else took its place) and not
 # ``lapsed``.
 _HAD_ITS_TURN = ("dropped", "faded", "settled")
+# Of those, the ends that mean Orion got its answer: that attempt is spent.
+_ANSWERED = ("settled",)
+# And the ends that mean Prime let it go or could not decide: no answer, so the day is closed to it.
+_DECLINED = ("dropped", "faded")
 
 
-def _ended_today(state: PrimeStateV1, now: datetime) -> list[str]:
-    """Concern ids that ended on ``now``'s UTC day after Orion let them go, left them undecided, or had their answer."""
-    return [r.concern_id for r in state.concern_record
-            if r.end in _HAD_ITS_TURN and (_as_utc(r.closed_at) or now).date() == _utc_day(now)]
+def _ended_today(state: PrimeStateV1, now: datetime) -> tuple[list[str], list[str]]:
+    """(answered ids, declined ids) among concerns that ended on ``now``'s UTC day.
+
+    ``answered`` is one whose run got its answer (``settled``): it counts as an attempt.
+    ``declined`` is one Prime let go of (``dropped`` or ``faded``): it is not an attempt, and it
+    blocks the rest of the day at any cap.
+    """
+    answered: list[str] = []
+    declined: list[str] = []
+    for r in state.concern_record:
+        if r.end not in _HAD_ITS_TURN or (_as_utc(r.closed_at) or now).date() != _utc_day(now):
+            continue
+        (answered if r.end in _ANSWERED else declined).append(r.concern_id)
+    return answered, declined
 
 
 def _born(row: Any, now: datetime) -> datetime:
@@ -278,7 +369,8 @@ def choice_concern(offer: ChoiceOffer, now: datetime, taken: set[str]) -> PrimeC
 
 def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datetime,
                                   *, open_event_refs: Optional[set[str]] = None,
-                                  attempted_today: Optional[set[str]] = None,
+                                  attempts_today: Optional[Any] = None,
+                                  attempts_per_day: Optional[int] = None,
                                   used_ids: Optional[set[str]] = None,
                                   choice: Optional[ChoiceOffer] = None,
                                   ) -> tuple[PrimeStateV1, list[str]]:
@@ -289,15 +381,23 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
     A family concern already held or waiting keeps the slot: nothing else opens beside it.
 
     A project that already has a held or waiting concern on ``project:<id>``, or an open
-    intention for that ref, is not a candidate. A project whose latest step closed today (UTC),
-    or whose id is in ``attempted_today``, is also skipped (one attempt per project per day,
-    until issue #4524). So is one whose concern Orion let go of today: opened again at once, the same way, a no would mean
-    nothing. The same holds for the choosing turn. ``used_ids`` are ids already carried out.
+    intention for that ref, is not a candidate. Neither is one that has used up its
+    ``attempts_per_day`` attempts on ``now``'s UTC day (issue #4524; unset means this module's
+    own default, 1 -- the pace before the cap was a number). The count for a project is the
+    LARGEST of its step rows closed today, the finished ``project_step`` intentions closed today
+    (``attempts_today``: per-project counts, or a plain set of ids for an older caller, which
+    counts as one each), and its concerns that got their answer today -- never the sum, because a
+    step row and the intention that wrote it are one attempt. A project whose concern Prime let go
+    of today (``dropped`` or ``faded``) is skipped whatever the cap: opened again at once, the same
+    way, a no would mean nothing. The same holds for the choosing turn. ``used_ids`` are ids already
+    carried out.
     """
     if family_holding(state.concerns, state.waiting):
         return state, []
-    ended_today = _ended_today(state, now)
-    if any(cid.startswith(CHOICE_HALF) for cid in ended_today):
+    cap = _attempts_cap(attempts_per_day)
+    counts = _attempt_counts(attempts_today)
+    answered_today, declined_today = _ended_today(state, now)
+    if any(cid.startswith(CHOICE_HALF) for cid in (*answered_today, *declined_today)):
         choice = None
     seen: set[str] = set()
     chosen: list[tuple[str, str, str, Any]] = []
@@ -317,8 +417,9 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
         ref = event_ref_for(pid)
         if ref in blocking:
             continue
-        if (_step_closed_today(row, now) or pid in (attempted_today or set())
-                or any(names_project(cid, pid) for cid in ended_today)):
+        used = max(steps_closed_today(row, now), counts.get(pid, 0),
+                   sum(1 for cid in answered_today if names_project(cid, pid)))
+        if used >= cap or any(names_project(cid, pid) for cid in declined_today):
             continue
         eligible.append((pid, title, why, row))
     halves = {project_half(pid): event_ref_for(pid) for pid, _t, _w, _r in eligible}
@@ -360,8 +461,9 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
 
 
 __all__ = [
-    "ACTIVE_PROJECTS_SQL", "PREFIX", "concern_id_for", "concern_ids_for", "concern_text",
+    "ACTIVE_PROJECTS_SQL", "DEFAULT_ATTEMPTS_PER_DAY", "MAX_ATTEMPTS_PER_DAY", "PREFIX",
+    "STEP_WINDOW", "choice_concern", "concern_id_for", "concern_ids_for", "concern_text",
     "end_reused_id_concerns", "event_ref_for", "finished_ids", "names_project", "project_half",
-    "choice_concern", "open_intention_project_refs", "open_missing_project_concerns",
-    "project_ids_attempted_today",
+    "open_intention_project_refs", "open_missing_project_concerns", "project_attempts_today",
+    "steps_closed_today",
 ]

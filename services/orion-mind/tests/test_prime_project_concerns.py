@@ -29,6 +29,8 @@ def test_an_empty_dsn_reads_no_projects():
 def test_active_project_read_passes_the_latest_step_time_and_falls_back_without_the_table():
     assert "last_step_closed_at" in ACTIVE_PROJECTS_SQL
     assert "orion_project_step" in ACTIVE_PROJECTS_SQL
+    # The daily cap counts attempts, so the read carries this project's newest step closes, not only the latest.
+    assert "recent_step_closed_at" in ACTIVE_PROJECTS_SQL and "array_agg" in ACTIVE_PROJECTS_SQL
 
     class _Cur:
         def __init__(self):
@@ -135,6 +137,44 @@ def test_opener_counts_a_failed_project_intention_closed_today(monkeypatch):
     )])
     asyncio.run(rt._open_project_concerns(now))
     assert rt.state.concerns == []
+
+
+def test_the_tick_opens_a_second_attempt_when_the_key_says_two(monkeypatch):
+    """issue #4524: PRIME_PROJECT_ATTEMPTS_PER_DAY is the number. Settings ships 2; the tick passes it down."""
+    from datetime import timedelta
+
+    from app.settings import Settings
+    from orion.prime.intention import PrimeIntentionDoneV1, PrimeIntentionsStateV1
+    from orion.prime.project_concerns import DEFAULT_ATTEMPTS_PER_DAY, concern_id_for
+
+    bounds = Settings.model_fields["PRIME_PROJECT_ATTEMPTS_PER_DAY"].metadata
+    assert [b.le for b in bounds if hasattr(b, "le")] == [6]               # the widest count the read can see
+    assert [b.ge for b in bounds if hasattr(b, "ge")] == [1]
+    assert Settings.model_fields["PRIME_PROJECT_ATTEMPTS_PER_DAY"].default == 2
+    assert DEFAULT_ATTEMPTS_PER_DAY == 1                                     # the pace before the key existed
+
+    monkeypatch.setenv(ENABLED_ENV, "true")
+    now = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
+    first = PrimeIntentionDoneV1(concern_id=concern_id_for(PID, now, set()), source="project_step",
+                                 outcome="carried", taken_at=now, closed_at=now, act_id="act-1")
+    second = PrimeIntentionDoneV1(
+        concern_id=concern_id_for(PID, now + timedelta(minutes=1), {first.concern_id}),
+        source="project_step", outcome="carried", taken_at=now, closed_at=now, act_id="act-2")
+
+    def tick(cap, done):
+        rt = runtime(answer={})
+        rt.s = SimpleNamespace(**{**vars(rt.s), "PRIME_INTENTION_TAKE_ON_ENABLED": True,
+                                  "PRIME_PROJECT_ATTEMPTS_PER_DAY": cap})
+        rt.state = PrimeStateV1()
+        rt.read_active_projects = lambda: [ROW]
+        rt.intentions = PrimeIntentionsStateV1(done=done)
+        asyncio.run(rt._open_project_concerns(now))
+        return [c.event_ref for c in rt.state.concerns]
+
+    assert tick(1, [first]) == []                      # one attempt used up the day, as before
+    assert tick(2, [first]) == [f"project:{PID}"]      # the shipped cap: a second attempt opens today
+    assert tick(2, [first, second]) == []              # and both are spent
+    assert tick(None, [first]) == []                   # no number in settings is not a free pass: the old pace
 
 
 def test_the_tick_frees_a_project_stuck_on_an_id_already_carried_out(monkeypatch):

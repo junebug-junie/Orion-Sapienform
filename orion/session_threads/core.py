@@ -419,6 +419,7 @@ def thread_section(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]],
             no_questions=NO_QUESTIONS,
             atlas_unavailable=bool(thread.get("body_change_atlas_unavailable")),
             prior_reason=thread.get("body_change_prior_reason"),
+            map_error=thread.get("body_change_map_error"),
         ))
     return "\n".join(out)
 

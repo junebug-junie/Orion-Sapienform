@@ -1712,7 +1712,7 @@ async def _resolve_presence_and_identity_ask(
     * the read itself failed          -> no ask at all
     * fresh row, identity confirmed   -> stay silent, this is Juniper
     * the visit's faces fit Juniper's labelled pictures (or an album match, or a name Juniper gave)
-      -> stay silent: the brief already says "Juniper (from the face)". "(probably)" does not count,
+      -> stay silent: the brief already says "Juniper (from the face)". "(probably)" does not count, nor does a face that leads the next person by under room_visit.CLEAR_LEAD,
       and only the visit's own faces outweigh a live "this face is unmatched"
     * fresh row, identity_uncertain   -> `"unmatched_face"`
     * fresh row, someone present      -> `"identity_unread"`
@@ -1795,7 +1795,7 @@ async def _resolve_presence_and_identity_ask(
             who = "no_fresh_row"
         diagnostics.provider_status["perception_who"] = who
 
-    if confirmed or (someone_present and visit is not None and visit.seen and not visit.several
+    if confirmed or (someone_present and visit is not None and visit.seen and not visit.several and not visit.near_tie
                      and ((visit.basis == "face" and not visit.held) or not identity_uncertain)):
         reason = None
     elif identity_uncertain:

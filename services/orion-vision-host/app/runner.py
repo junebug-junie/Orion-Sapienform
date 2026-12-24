@@ -1107,6 +1107,8 @@ class VisionRunner:
             osnet_model_id=OSNET_MODEL_ID,
             adaface_fn=adaface_fn,
             adaface_model_id=ADAFACE_MODEL_ID,
+            full_crop_fn=thumb_store.put_full if thumb_store is not None else None,
+            full_crop_streams=settings.full_crop_streams,
         )
 
     def _crop_face_fn(self, p: ProfileDef, device: str):

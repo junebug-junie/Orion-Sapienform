@@ -30,6 +30,10 @@ FRESH = timedelta(minutes=5)
 # "Now" is the last ten minutes, for the writer's ``who.now`` and for the caption quoted beside it. People can
 # change places without the camera ever seeing an empty chair.
 LOOK = timedelta(minutes=10)
+# "(from the face)" may be said on any lead over the next person. To take away Orion's question "is that you?" the lead
+# must be this clear: on 2026-12-24 the first live chat turns went quiet on leads of 0.005 to 0.048, on a night when
+# somebody else Juniper had labelled was in the room too.
+CLEAR_LEAD = 0.05
 # Before the words on an open day arc: they are about now, the arc's times are about the whole stretch.
 NOW_PREFIX = "now: "
 
@@ -50,6 +54,7 @@ class RoomVisit:
     held: bool = False       # "face" carried over a small dip: said, but no ground to skip a question
     ref: str = ""            # the row and the minute the words came from: "<session_id>@<updated_at>"
 
+    near_tie: bool = False   # "face", but somebody else in the album fits nearly as well: said, never a reason not to ask
     reading: str = ""        # the face numbers behind the words, so a near-tie can be told from a clean fit
 
     @property
@@ -117,6 +122,11 @@ def face_reading(face: Any) -> str:
     return " ".join([str(face["verdict"]), *numbers, *(["held"] if face.get("held") else [])])
 
 
+def _clear(face: Any) -> bool:
+    lead = face.get("lead") if isinstance(face, Mapping) else None
+    return isinstance(lead, (int, float)) and lead >= CLEAR_LEAD
+
+
 def current_visits(rows: Iterable[Mapping[str, Any]], now: datetime) -> dict[str, RoomVisit]:
     """stream -> the visit going on there now. A row the writer stopped refreshing is left out."""
     out: dict[str, RoomVisit] = {}
@@ -129,7 +139,8 @@ def current_visits(rows: Iterable[Mapping[str, Any]], now: datetime) -> dict[str
             face = _now_part(r.get("who")).get("face")
             held = isinstance(face, Mapping) and bool(face.get("held"))
             out[stream] = RoomVisit(stream, _aware(r.get("started_at")), words, basis, several, held,
-                                    f"{r.get('session_id') or ''}@{updated.isoformat(timespec='seconds')}", face_reading(face))
+                                    f"{r.get('session_id') or ''}@{updated.isoformat(timespec='seconds')}",
+                                    basis == "face" and not _clear(face), face_reading(face))
     return out
 
 

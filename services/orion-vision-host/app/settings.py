@@ -191,6 +191,9 @@ class Settings(BaseSettings):
     VISION_CROP_THUMB_RETENTION_DAYS: float = 0.0
     # At most one thumbnail per stream AND label per this many seconds.
     VISION_CROP_THUMB_MIN_INTERVAL_SEC: float = 10.0
+    # Cameras whose person crops are also kept at full size, every one of them (<thumb dir>/full, app/crop_embeddings.py
+    # put_full, 2026-12-24): people outside pass in seconds and their faces are too small in a 160 px copy. Empty = none.
+    VISION_FULL_CROP_STREAMS: str = "doorbell,walkway"
     # orion-sql-writer asks here for saved pictures to be deleted (app/picture_files.py, issue #5753).
     # Off by default: only the instance whose compose sets it owns the folder (never the qwen lane).
     VISION_PICTURE_FILES_DELETE_ENABLED: bool = False
@@ -215,6 +218,10 @@ class Settings(BaseSettings):
     @property
     def enabled_profiles(self) -> List[str]:
         return _split_csv(self.VISION_ENABLED_PROFILES)
+
+    @property
+    def full_crop_streams(self) -> List[str]:
+        return _split_csv(self.VISION_FULL_CROP_STREAMS)
 
     @property
     def devices(self) -> List[str]:

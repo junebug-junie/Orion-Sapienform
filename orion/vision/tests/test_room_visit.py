@@ -61,6 +61,15 @@ def test_a_visit_carries_how_near_a_tie_the_face_was():
     assert current_visits([row()], NOW)["carbon"].reading == ""
 
 
+@pytest.mark.parametrize("lead, near", [(0.005, True), (0.048, True), (0.05, False), (0.2, False), (None, True)])
+def test_a_face_that_barely_leads_is_a_near_tie(lead, near):
+    w = who(("Juniper", "face"))
+    w["now"]["face"] = {"verdict": "fits", "score": 0.67, "lead": lead}
+    assert current_visits([row(w=w)], NOW)["carbon"].near_tie is near
+    w["now"]["people"][0]["basis"] = "named"          # a name Juniper gave does not lean on the face
+    assert current_visits([row(w=w)], NOW)["carbon"].near_tie is False
+
+
 def test_a_row_without_now_says_nothing():
     whole = {k: v for k, v in who(("Juniper", "face")).items() if k != "now"}
     assert who_words(whole) == ("", None, False) and current_visits([row(w=whole)], NOW) == {}

@@ -19,8 +19,8 @@ COUNCIL = "A person wearing clothing is observed in the scene."
 CAPTION = "The person in the image is wearing glasses and a jacket."
 
 
-def visit(words="Juniper (from the face)", basis="face", several=False, held=False):
-    return {"carbon": RoomVisit("carbon", None, words, basis, several, held, "carbon-1@2026-12-23T19:00:00+00:00")}
+def visit(words="Juniper (from the face)", basis="face", several=False, held=False, near_tie=False):
+    return {"carbon": RoomVisit("carbon", None, words, basis, several, held, "carbon-1@2026-12-23T19:00:00+00:00", near_tie)}
 
 
 @pytest.fixture
@@ -82,6 +82,12 @@ def test_a_held_face_is_said_but_does_not_silence_an_unmatched_face_now(room):
     line, _, asked = room(visits=visit(held=True))
     assert "In view now: Juniper (from the face)." in line and asked == ["unmatched_face"]
     assert room(visits=visit(held=True), uncertain=False)[2] == []
+
+
+def test_a_near_tie_is_said_but_never_silences_the_question(room):
+    for uncertain, reason in ((True, "unmatched_face"), (False, "identity_unread")):
+        line, _, asked = room(visits=visit(near_tie=True), uncertain=uncertain)
+        assert "In view now: Juniper (from the face)." in line and asked == [reason]
 
 
 def test_after_they_left_nobody_is_said_to_be_the_one_who_left(room):

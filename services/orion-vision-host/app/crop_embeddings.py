@@ -116,6 +116,11 @@ ThumbFn = Callable[[Image.Image], Optional[str]]
 THUMB_REF_PREFIX = "thumb:"
 THUMB_MAX_SIDE = 160
 THUMB_QUALITY = 70
+# The same crop at its own size, ``<root>/full/<the thumbnail's hash>.jpg``. No field and no row names it: whoever has the
+# thumbnail's reference has this one, and deleting the thumbnail deletes both (app/picture_files.py).
+FULL_CROP_DIR = "full"
+FULL_CROP_QUALITY = 92
+FULL_CROP_LABEL = "person"
 DEFAULT_THUMB_RETENTION_DAYS = 0.0  # 0 = keep forever
 # A ``.tmp`` left by a crash mid-write is removed after this, even when photos are kept forever.
 STALE_TMP_SEC = 86400.0
@@ -218,13 +223,26 @@ class ThumbStore:
             os.replace(tmp, path)
         return f"{THUMB_REF_PREFIX}{digest}"
 
+    def put_full(self, crop: Image.Image, thumb_ref: str) -> None:
+        """The crop at full size beside its thumbnail. A 160 px copy of a body has a face of about 20 px: too small to
+        read again with a better model."""
+        folder = self.root / FULL_CROP_DIR
+        folder.mkdir(parents=True, exist_ok=True)
+        digest = thumb_ref.split(":", 1)[1]
+        now = self._clock()
+        tmp = folder / f".{digest}.{os.getpid()}.tmp"
+        crop.convert("RGB").save(tmp, format="JPEG", quality=FULL_CROP_QUALITY)
+        os.utime(tmp, (now, now))
+        os.replace(tmp, folder / f"{digest}.jpg")
+
     def prune(self, now: Optional[float] = None) -> int:
         now = self._clock() if now is None else now
         if not self.root.is_dir():
             return 0
         keep_forever = self.retention_sec <= 0
         removed = 0
-        for p in self.root.iterdir():
+        full = self.root / FULL_CROP_DIR
+        for p in [*self.root.iterdir(), *(full.iterdir() if full.is_dir() else ())]:
             is_tmp = p.name.endswith(".tmp")
             if not (p.name.endswith(".jpg") or is_tmp):
                 continue
@@ -334,6 +352,8 @@ def attach_crop_embeddings(
     osnet_model_id: Optional[str] = None,
     adaface_fn: Optional[Callable[[List[Image.Image]], List[Optional[Any]]]] = None,
     adaface_model_id: Optional[str] = None,
+    full_crop_fn: Optional[Callable[[Image.Image, str], None]] = None,
+    full_crop_streams: Sequence[str] = (),
 ) -> Dict[str, int]:
     """Mutates ``objects`` in place: sets ``zone`` on every tracked-label box and
     ``embedding``/``embedding_ref`` (and ``thumb_ref``, when ``thumb_fn`` is
@@ -420,8 +440,13 @@ def attach_crop_embeddings(
     tier = str(request.get("dispatch_tier") or "").strip()
     thumb_allowed = not tier or tier == "triggered"
 
+    # A person walks past an outdoor camera in seconds: every picture of them is kept, small and full size. The slot
+    # below exists for parked cars.
+    keep_full = full_crop_fn is not None and stream_id in full_crop_streams
+
     for row, i in enumerate(to_embed):
         obj = objects[i]
+        full = keep_full and _norm_label(obj.get("label")) == FULL_CROP_LABEL
         obj["embedding"] = [float(x) for x in vecs[row].tolist()]
         obj["embedding_ref"] = _crop_ref(frame_key, obj["box_xyxy"], model_id, embed_profile)
         obj["embedding_model_id"] = body_model_id
@@ -430,13 +455,19 @@ def attach_crop_embeddings(
         # made from. A thumbnail failure costs the picture, not the vector.
         obj["thumb_ref"] = None
         if thumb_fn is not None and thumb_allowed and (
-                thumb_limiter is None or thumb_limiter.take(thumb_slot_key(stream_id, obj.get("label")))):
+                full or thumb_limiter is None or thumb_limiter.take(thumb_slot_key(stream_id, obj.get("label")))):
             try:
                 obj["thumb_ref"] = thumb_fn(crops[row])
             except Exception as exc:
                 logger.warning(f"[CROP] thumbnail write failed: {exc}")
             if obj["thumb_ref"]:
                 stats["thumbs"] += 1
+                if full:
+                    try:
+                        full_crop_fn(crops[row], obj["thumb_ref"])
+                        stats["full_crops"] = stats.get("full_crops", 0) + 1
+                    except Exception as exc:
+                        logger.warning(f"[CROP] full-size crop write failed: {exc}")
 
     if osnet_fn is not None:
         _attach_osnet(objects, to_embed, crops, osnet_fn=osnet_fn, model_id=osnet_model_id, stats=stats)

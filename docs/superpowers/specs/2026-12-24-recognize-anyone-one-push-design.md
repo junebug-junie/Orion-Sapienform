@@ -1,0 +1,142 @@
+# Recognize anyone Juniper has labelled, in one push
+
+Status, 2026-12-24: Juniper said yes to this design and to a first build in the same pull request. She also said yes to storing new
+face readings for her saved labelled pictures, once a trial looks right. Everything that changes what Orion believes comes in the
+next pull request, and stays silent until she has checked real visits.
+
+Builds on `2026-12-23-face-teaches-body-person-learning-design.md` ("the method"). Its method stays. This page changes the order,
+adds the outdoor pictures and answers what was unknown there.
+
+## Arsonist summary
+
+Orion has the clue that works (the newer face model, AdaFace) and does not use it. The plan was to wait 14 days per camera for live
+rows, then ask Juniper about 4 visits a day. That takes months, and the walkway may never get there: almost no face is readable.
+
+So, in one push:
+
+1. **Keep the pixels.** Outdoors we find a person at full size, look for a face, and save a 160-pixel copy. Then the good picture is
+   gone. From now on every outdoor person crop is also kept at its own size. **(built here)**
+2. **Get more and larger faces outdoors.** More pictures per pass, and the head enlarged before the face finder looks.
+3. **Use the labels we have.** Read every saved labelled face with AdaFace, so the albums exist today and not in 14 days.
+4. **One belief per visit,** for every camera and every labelled person.
+5. **A correction reaches Orion** (issue #5788) before any new name is spoken.
+6. **One sitting.** Juniper checks about 60 past visits at once.
+
+## What we know now
+
+**The room camera has its first confirmed second person.** On the night of 2026-12-23 to 24 Juniper confirmed who was at the laptop.
+
+| Visit (Denver) | What the old face model said | What was true |
+|---|---|---|
+| 24th, 1:33 to 1:44 am | another labelled person 0.60, Juniper 0.43. The row: "Juniper (probably) and someone I don't know" | Both were there |
+| 24th, 12:01 to 12:37 am | the same person 0.55, Juniper 0.49 | Both were there |
+| 23rd, 4:56 to 6:24 pm | a third person 0.70, Juniper 0.64 | Juniper, and that person came by once |
+
+- The faces told two people apart in one visit. But the visit has one line for both. A belief must be per person, not per visit row.
+- **Near-ties are the normal case with the old model.** Every chat turn after the deploy that rested on a face had a lead under 0.05,
+  and each one took away Orion's question "is that you?".
+
+**Outdoors, almost nothing is readable.** Person crops of the last 14 days:
+
+| Camera | Person crops | A face the old model could use | Half the bodies are shorter than |
+|---|---|---|---|
+| Walkway | 569 | 1 | 226 pixels (frame 2560 x 1920) |
+| Doorbell | 564 | 84 | 349 pixels (frame 1920 x 1920) |
+
+A body of 226 pixels has a face of about 20 to 30. In the saved 160-pixel copy it is about 15 to 20. So old outdoor body pictures
+cannot be rescued. Only pictures taken from now on can.
+
+**Does enlarging help?** `evals/face_model_trial/small_faces.py` shrinks labelled face pictures to walkway size and reads them as they
+are, 2 times and 3 times enlarged. RESULT PENDING: the run had not finished when this page was written. The next build may turn
+enlarging on only if it finds more faces and names more of them right, with no more wrong names.
+
+**May saved copies and live faces share one album?** PENDING. The laptop now has live AdaFace vectors and saved copies of the same
+faces (303 pairs on 2026-12-24), so `export.py --live` and `embed.py` can measure how far apart they are. If the pairs are close, saved
+labelled faces may join the live album under one bar. If not, the two recipes keep separate bars. Until then nothing mixes them.
+
+## Current architecture
+
+As in the method page, plus:
+
+| Part | Where | Today |
+|---|---|---|
+| Outdoor crop | `services/orion-vision-host/app/crop_embeddings.py` | Cut at full size, searched for a face, saved at 160 pixels, at most one per camera and label every 10 seconds |
+| Laptop and office check | `services/orion-sql-writer/app/visit_faces.py` | Asks only "is this the usual person?", with the old model |
+| Chat words | `orion/vision/room_visit.py`, `orion/situational/context.py` | "(from the face)" on any lead, and that also silenced the question |
+| Delete | `services/orion-vision-host/app/picture_files.py` | Removes a picture's file when Juniper deletes it in the Hub |
+
+## Built in this pull request
+
+1. **Full-size outdoor crops.** Every person crop at the doorbell and the walkway is saved at its own size beside its small copy, as
+   `<thumb dir>/full/<same name>.jpg`. The 10-second limit no longer applies to them: a pass lasts seconds. No new column or message
+   field: the small picture's reference leads to the big one. Deleting or pruning the small one removes both.
+2. **A clear lead before a face may silence the question.** The words stay. The question "is that you?" goes away only when Juniper's
+   face leads the next person by 0.05 or more. In a replay of the 12 laptop visits, 306 of the 507 minutes that reached the full bar
+   had that lead. The other 201 may now ask, at most once every 20 minutes.
+3. **The trial script** for enlarging small faces.
+
+## The next pull requests
+
+**A. Better outdoor faces, and the albums.**
+- The host enlarges the head part of a body crop when the first look finds no face, if the trial supports it. Those vectors get their
+  own model id, so they are never mixed with others by accident.
+- The walkway reader hands out more pictures while a person is in view (it gets 30 a second and passes on 2). The graphics card's
+  time per picture (`run_ms_mean_last_100`) decides how many.
+- A backfill reads the saved labelled face pictures (about 210 outdoors and in the office) with AdaFace and stores the result in the
+  empty `adaface_*` columns, under a model id of its own. It follows `.agents/wiki/backfills.md`: list, snapshot, dry run, run. To
+  undo it, clear the rows with that model id. No label changes.
+- An alarm when the job that writes room visits stops. Today a dead job looks like a quiet room.
+
+**B. One belief per visit, silent.** As in the method page (table `vision_visit_belief`, `shadow = true`), with two changes:
+- a room visit is split into people first, so two people at the laptop get two beliefs
+- the laptop compares with everybody's album, not only Juniper's
+
+**C. The sitting, then speech.** One Hub page with about 60 past visits, picked at random from those Orion would have named. The
+method page's bar stays: at most 1 wrong of 60 per clue, at least 20 on a camera, or that camera stays silent. A correction reaches
+Orion as "At 9:12 I took this for X. Juniper says it was not" (issue #5788). Then the old rule is deleted in the same change.
+
+**D. The walk.** Clips are recorded silently as in the method page. Not before A shows what faces can do outdoors.
+
+## Missing questions
+
+- Does enlarging help, and may saved and live faces share an album? Both are measured before A is built.
+- How many of the room camera's near-ties go away with AdaFace? It named more people right in the trial, but no room visit with two
+  known people has been scored with it. The night above is the first test.
+
+## Proposed schema / API changes
+
+- This pull request: one env key, `VISION_FULL_CROP_STREAMS`. No schema, channel or table change.
+- A: a new model id string in existing columns. B: `vision_visit_belief` and `vision_clue_calibration`, as in the method page.
+
+## What goes through cortex
+
+Nothing here. Cameras seeing people is always-on perception. When Orion asks somebody a question, that is their chat turn.
+
+## Files likely to touch
+
+- A: vision-host `adaface_shadow.py`, `crop_embeddings.py`; vision-retina `sources.py`; a backfill script and the visit loop in orion-sql-writer
+- B and C: the step 2 list in the method page. Past 20 files, so B and C are separate
+
+## Privacy
+
+Full-size pictures of people passing the house, visitors and children too, stay on athena beside the small ones, under the same
+rules: kept until Juniper deletes them, or for `VISION_CROP_THUMB_RETENTION_DAYS`. No zone that forbids pictures gets one. The Hub does
+not serve them. At today's traffic that is about 40 pictures a day per camera.
+
+## Non-goals
+
+- Rescuing old 160-pixel body pictures.
+- Any new name spoken to Orion before B, C and issue #5788 are done.
+- Full-size pictures from the laptop or the office. Faces there are large enough already.
+
+## Acceptance checks
+
+- After the deploy, a person passes the walkway or doorbell. `<thumb dir>/full` holds a file with the name of that row's `thumb_ref`, and
+  its size equals the row's box.
+- Juniper deletes one outdoor picture in the Hub, and both files are gone.
+- A chat turn whose stored `perception_who_face` shows a lead under 0.05 may carry the question. Before and after counts are read from
+  `cockpit_turn_sighting`.
+
+## Recommended next patch
+
+A, once both pending measurements are on this page.

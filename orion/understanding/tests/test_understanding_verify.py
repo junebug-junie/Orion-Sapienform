@@ -7,6 +7,7 @@ import pytest
 from orion.schemas.understanding import UnderstandingClaimV1
 from orion.understanding.verify import CandidateClaim as C
 from orion.understanding.verify import MERGED, NOT_RETURNED, ModelDrop, claim_id_for, restates, standing_text, verify
+from orion.vision import camera_switch
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
 TEXT = "Juniper is waiting on the cabinet fan before the next run."
@@ -67,6 +68,18 @@ def test_refusals(candidate, reason, kind):
     assert got.outcome == "no_valid_claims" and not got.claims
     assert got.refused_claims_by_reason == {reason: 1}
     assert got.refused_citations_by_kind == ({kind: 1} if kind else {})
+
+
+def test_a_camera_note_supports_a_claim_that_says_more_than_the_note():
+    """The copy is refused, as for every kind. With a second event, or with words of its own, the claim stands."""
+    note = ev("cam", camera_switch.KIND, camera_switch.label("carbon", "off"), stream_id="carbon", state="off")
+    events = {**EVENTS, "cam": note}
+    copy = "The laptop camera was turned off with Juniper's button in Hub."
+    assert run([C(copy, ("cam",))], events=events).refused_claims_by_reason == {"restatement_only": 1}
+    for claim in (C("The laptop camera was turned off, so I will not see the desk from there for now.", ("cam",)),
+                  C("The laptop camera was turned off while I was still asking about the fan.", ("cam", "chat"))):
+        got = run([claim], events=events)
+        assert got.outcome == "version" and got.claims[0].citations[0].source_kind == camera_switch.KIND
 
 
 def test_length_bounds_are_inclusive():

@@ -14,7 +14,9 @@ for _var in ("OPENBLAS_NUM_THREADS", "OMP_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ[_var] = "1"
 
 import json  # noqa: E402
+import resource  # noqa: E402
 import sys  # noqa: E402
+import time  # noqa: E402
 from datetime import date  # noqa: E402
 from typing import Any  # noqa: E402
 
@@ -47,6 +49,7 @@ def reader(dsn: str, connect: Any = None):
 
 def main() -> int:
     os.nice(NICE)  # the workers are forked from here and keep it
+    began = time.monotonic()
     asked = json.load(sys.stdin)
     from orion.substrate import integration_measure as im
     from orion.substrate.integration_rung_load import pool_runner
@@ -54,6 +57,8 @@ def main() -> int:
     workers = int(asked["workers"])
     row = im.measure(reader(asked["dsn"]), date.fromisoformat(asked["window_end"]), runner=lambda world: pool_runner(world, workers),
                      say=lambda text: print(f"integration_measure window_end={asked['window_end']} {text}", file=sys.stderr, flush=True))
+    used = [resource.getrusage(who) for who in (resource.RUSAGE_SELF, resource.RUSAGE_CHILDREN)]  # the workers have ended by now
+    row |= {"wall_sec": round(time.monotonic() - began, 1), "cpu_sec": round(sum(u.ru_utime + u.ru_stime for u in used), 1)}
     json.dump(row, sys.stdout, allow_nan=False)
     return 0
 

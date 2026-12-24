@@ -64,7 +64,7 @@ def test_the_event_names_window_size_and_strength_and_carries_the_numbers():
         assert part in event.label
     assert event.verdict == "none_seen" and event.payload["sentence"].startswith("No integration seen")
     assert event.payload["parts_used"] == ["prime", "inquiry", "imagining", "seeing"] and event.payload["p_real"] == 0.61
-    assert event.payload["shifted_copies_lowest_cut"]["p50"] == -0.03 and "passes" not in event.payload
+    assert event.payload["null_lowest_cut_raw"]["p50"] == -0.03 and "passes" not in event.payload
     assert event_available_at(event) == datetime(2026, 12, 28, 14, 5, tzinfo=timezone.utc)
     # After the attention test the now shows it, cut at 200 characters: the numbers must be inside the cut.
     from orion.temporal_self.now import now_label

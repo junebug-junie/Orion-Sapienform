@@ -115,7 +115,14 @@ class IntegrationMeasureV1(BaseModel):
     passes_not_measured: dict[str, str] = Field(default_factory=dict)
     controls_runs: int | None = Field(default=None, ge=1)
     controls_failures: list[str] = Field(default_factory=list)
+    controls_not_tested: list[str] = Field(default_factory=list)  # a control whose cause never shows here proves nothing
     missing_hours: int | None = Field(default=None, ge=0)
+    # How much of the window the health record could speak about. Without these, "0 missing" may mean "nothing could be checked".
+    hours_checked: int | None = Field(default=None, ge=0)  # all twelve five-minute buckets usable
+    hours_checked_in_part: int | None = Field(default=None, ge=0)
+    hours_not_checkable: int | None = Field(default=None, ge=0)
+    wall_sec: float | None = Field(default=None, ge=0.0)  # what the measuring process cost, its workers included
+    cpu_sec: float | None = Field(default=None, ge=0.0)
 
     spec_revision: str = Field(min_length=1)
     parts_hash: str = Field(min_length=1)

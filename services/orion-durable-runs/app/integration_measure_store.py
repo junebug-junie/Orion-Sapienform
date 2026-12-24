@@ -11,7 +11,7 @@ from psycopg.types.json import Jsonb
 from orion.schemas.integration_measure import IntegrationMeasureV1
 
 JSON_COLUMNS = frozenset({"parts_used", "dropped_parts", "left_out_kinds", "rows_by_part", "rows_dropped", "passes",
-                          "passes_not_measured", "controls_failures"})
+                          "passes_not_measured", "controls_failures", "controls_not_tested"})
 COLUMNS: tuple[str, ...] = tuple(IntegrationMeasureV1.model_fields)
 INSERT_SQL = (f"INSERT INTO integration_measure ({', '.join(COLUMNS)}) VALUES ({', '.join(f'%({c})s' for c in COLUMNS)}) "
               "ON CONFLICT (run_id) DO NOTHING")

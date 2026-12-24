@@ -82,7 +82,8 @@ def measure(read: load.Reader, window_end: date, *, runner: Runner, runs: int = 
         down, missing_rec = load.missing_hours(read, window)
     except load.CannotMeasure as exc:
         return could_not(str(exc), **found)
-    found["missing_hours"] = missing_rec["missing_hours"]
+    found |= {"missing_hours": missing_rec["missing_hours"], "hours_checked": missing_rec["hours_checked_for_health"],
+              "hours_checked_in_part": missing_rec["hours_checked_in_part"], "hours_not_checkable": missing_rec["hours_that_cannot_be_checked"]}
     rows = load.load_rows(read, window)
     waits, ms, owner, _ = load.load_waits(read, window)
     turns, seen = load.her_times(rows)
@@ -109,7 +110,8 @@ def measure(read: load.Reader, window_end: date, *, runner: Runner, runs: int = 
     controls = ic.run_controls(world, runner(world), runs=runs)
     blind = dict(controls["passes_not_measured"])
     strict_finds = controls["2_one_system"]["strict_pass_finds_it_when_own_jobs_fill_the_queue"]
-    found |= {"controls_runs": runs, "controls_failures": list(controls["failures"]), "passes_not_measured": blind,
+    found |= {"controls_runs": runs, "controls_failures": list(controls["failures"]), "controls_not_tested": list(controls["not_tested"]),
+              "passes_not_measured": blind,
               "strict_pass_finds_rate": strict_finds, "outage_reads_rate": ic.outage_reads(controls)}
     can_see = controls["2_one_system"]["one_system"]["what_this_test_can_see"].get(ir.HEADLINE)
     if can_see:

@@ -119,7 +119,9 @@ def test_the_child_lowers_its_priority_and_hands_the_worker_count_on(monkeypatch
     monkeypatch.setattr(im, "measure", lambda read, end, *, runner, say: (runner("world"), {"window": end.isoformat()})[1])
     monkeypatch.setattr(sys, "stdin", StringIO(json.dumps({"dsn": "x", "window_end": "2026-12-28", "workers": 2})))
     assert child.main() == 0
-    assert seen == {"nice": 19, "workers": 2} and json.loads(capsys.readouterr().out) == {"window": "2026-12-28"}
+    said = json.loads(capsys.readouterr().out)
+    assert said.pop("wall_sec") >= 0 and said.pop("cpu_sec") > 0
+    assert seen == {"nice": 19, "workers": 2} and said == {"window": "2026-12-28"}
 
 
 def test_the_reader_is_read_only_and_answers_like_psql():

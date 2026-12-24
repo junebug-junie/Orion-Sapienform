@@ -14,8 +14,9 @@ GRANT SELECT (
     grain_hours, size_bits_per_step, size_low, size_high, weakest_cut, p_real, strict_size_bits_per_step,
     strict_p_real, detectable, detectable_multiplier, detectable_bits_per_step, strict_pass_finds_rate,
     outage_reads_rate, parts_used, dropped_parts, left_out_kinds, rows_by_part, rows_dropped, passes,
-    passes_not_measured, controls_runs, controls_failures, missing_hours, spec_revision, parts_hash, code_revision,
-    stored_at
+    passes_not_measured, controls_runs, controls_failures, controls_not_tested, missing_hours,
+    hours_checked, hours_checked_in_part, hours_not_checkable, wall_sec, cpu_sec, spec_revision, parts_hash,
+    code_revision, stored_at
 ) ON public.integration_measure TO orion_readonly;
 COMMIT;
 -- Undo: REVOKE ALL ON public.integration_measure FROM orion_readonly;

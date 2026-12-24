@@ -25,7 +25,7 @@ KINDS = {p: ks[0] for p, ks in ir.PARTS.items()}
 
 def controls(**over) -> dict:
     seen = {ir.HEADLINE: {"strength": 0.4, "bits_per_step": 0.03}}
-    return {"passed": True, "failures": [], "passes_not_measured": {},
+    return {"passed": True, "failures": [], "not_tested": ["8 pair prime+seeing: the cause never shows"], "passes_not_measured": {},
             "2_one_system": {"one_system": {"what_this_test_can_see": seen}, "strict_pass_finds_it_when_own_jobs_fill_the_queue": 0.2},
             "5_outage": {"short_unmarked": {ir.HEADLINE: {"above": 0.03}}}} | over
 
@@ -84,6 +84,8 @@ def test_a_window_that_passes_its_controls_gets_a_whole_row(monkeypatch):
     assert out["_controls_ran"] == [100] and row.outcome != "could_not_measure" and row.why is None
     assert row.size_low < row.size_bits_per_step < row.size_high
     assert row.parts_used == list(ir.PARTS) and row.missing_hours == 2 and set(row.passes) == set(ir.PASSES)
+    assert row.hours_checked + row.hours_checked_in_part + row.hours_not_checkable == ir.WINDOW_HOURS
+    assert row.controls_not_tested == ["8 pair prime+seeing: the cause never shows"] and row.controls_failures == []
     assert row.passes[ir.HEADLINE]["distinct_null_draws"] == 840 and row.passes[ir.HEADLINE]["bits_per_step"] == round(row.size_bits_per_step, 5)
     assert (row.strict_pass_finds_rate, row.outage_reads_rate, row.controls_runs) == (0.2, 0.03, 100)
     assert "The version with outreach was not run." in row.sentence and "printed beside it" not in row.sentence

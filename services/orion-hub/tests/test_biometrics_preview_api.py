@@ -50,6 +50,7 @@ def client(monkeypatch):
     monkeypatch.setenv("POSTGRES_URI", "postgresql://test:test@localhost/test")
     monkeypatch.setattr(biometrics_preview_routes, "_history_query", None)
     monkeypatch.setattr(biometrics_preview_routes, "_history_multi_query", None)
+    monkeypatch.setattr(biometrics_preview_routes, "_gpu_history_query", None)
     monkeypatch.setattr(biometrics_preview_routes, "_induction_engine_factory", None)
     app = FastAPI()
     app.include_router(biometrics_preview_routes.router)
@@ -875,3 +876,158 @@ def test_history_board_temp_reads_from_measurements_column(client, monkeypatch):
     r = client.get("/api/biometrics/preview/history?node=circe&channel=board_temp_c_max")
     assert r.status_code == 200
     assert r.json()["series"][0]["v"] == pytest.approx(45.0)
+
+
+# --- /gpu: temperature and a trend of every charted reading ---------------------------------
+
+
+def _live_shaped_items() -> dict[str, Any]:
+    """Two /raw/recent samples shaped like athena's on 2026-12-24: nvidia-smi text with a leading
+    space, `gpu_index` / `gpu_name` / `temperature_gpu_c`, newest first."""
+    def card(util: str, mem: str, watts: str, temp: str) -> dict[str, Any]:
+        return {
+            "gpu_index": "1", "gpu_name": " Tesla T10", "utilization_gpu": util,
+            "memory_used_mb": mem, "memory_total_mb": " 16384", "power_draw_watts": watts,
+            "temperature_gpu_c": temp, "power_limit_watts": " 150.00", "processes": [],
+        }
+    return {
+        "items": [
+            {"timestamp": "2026-12-24T11:40:28Z", "raw": {"gpu": {"gpus": [card(" 98", " 12505", " 100.52", " 78")]}}},
+            {"timestamp": "2026-12-24T11:39:58Z", "raw": {"gpu": {"gpus": [card(" 5", " 12000", " 31.00", "[N/A]")]}}},
+        ]
+    }
+
+
+def test_gpu_card_carries_temperature_and_power_limit_as_numbers():
+    card = biometrics_preview_routes.gpu_cards_from_raw_recent(_live_shaped_items(), {})[0]
+    assert card["index"] == "1"
+    assert card["temperature_c"] == pytest.approx(78.0)
+    assert card["power_limit_watts"] == pytest.approx(150.0)
+
+
+def test_gpu_trend_holds_every_charted_reading_oldest_first_and_absent_is_not_zero():
+    trend = biometrics_preview_routes.gpu_cards_from_raw_recent(_live_shaped_items(), {})[0]["trend"]
+    assert [p["t"] for p in trend] == ["2026-12-24T11:39:58Z", "2026-12-24T11:40:28Z"]
+    assert trend[1]["temperature_c"] == pytest.approx(78.0)
+    assert trend[1]["memory_used_mb"] == pytest.approx(12505.0)
+    assert trend[1]["power_draw_watts"] == pytest.approx(100.52)
+    # nvidia-smi could not read the temperature on the older sample: absent, never 0
+    assert trend[0]["temperature_c"] is None
+
+
+def test_gpu_route_serves_hecate_and_the_full_fifty_minute_window(client, monkeypatch):
+    asked: dict[str, Any] = {}
+
+    async def fake_raw_recent(node, *, limit=10):
+        asked.update(node=node, limit=limit)
+        return _live_shaped_items()
+
+    monkeypatch.setattr(
+        biometrics_preview_routes.biometrics_node_client, "fetch_raw_recent", fake_raw_recent
+    )
+    _set_pool_state(monkeypatch, None)
+    r = client.get("/api/biometrics/preview/gpu?node=hecate&limit=100")
+    assert r.status_code == 200
+    assert asked == {"node": "hecate", "limit": 100}
+    assert r.json()["gpus"][0]["temperature_c"] == pytest.approx(78.0)
+    assert client.get("/api/biometrics/preview/gpu?node=hecate&limit=101").status_code == 422
+
+
+# --- /gpu_history ---------------------------------------------------------------------------
+
+_HIST_NOW = datetime(2026, 12, 24, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def _summary_row(minutes_ago: float, **measurements: Any) -> dict[str, Any]:
+    at = _HIST_NOW - timedelta(minutes=minutes_ago)
+    # sql-writer's TEXT form: space separator, "+00"
+    return {"t": at.strftime("%Y-%m-%d %H:%M:%S.%f") + "+00", "m": measurements}
+
+
+def test_gpu_history_averages_a_bucket_and_keeps_its_peak():
+    # 24h / 288 points = 300 s buckets: the two rows at 60 s and 30 s ago share the last bucket
+    rows = [
+        _summary_row(1.0, gpu0_temp_c=60.0, gpu0_watts=100.0, gpu0_mem_used_mb=1024.0, gpu0_mem_total_mb=32768.0),
+        _summary_row(0.5, gpu0_temp_c=80.0, gpu0_watts=200.0, gpu0_mem_used_mb=3072.0, gpu0_mem_total_mb=32768.0),
+    ]
+    cards, bucket_sec = biometrics_preview_routes.gpu_history_from_rows(rows, hours=24, now=_HIST_NOW)
+    assert bucket_sec == pytest.approx(300.0)
+    assert [c["index"] for c in cards] == ["0"]
+    card = cards[0]
+    assert card["memory_total_mb"] == pytest.approx(32768.0)
+    assert set(card["series"]) == {"temperature_c", "power_draw_watts", "memory_used_mb"}
+    (point,) = card["series"]["temperature_c"]
+    assert point["v"] == pytest.approx(70.0)
+    assert point["max"] == pytest.approx(80.0)
+    assert point["t"] == "2026-12-24T11:59:15Z"  # the average time of the two rows
+    assert card["stats"]["temperature_c"] == {"min": 60.0, "max": 80.0}
+    assert card["series"]["memory_used_mb"][0]["v"] == pytest.approx(2048.0)
+
+
+def test_gpu_history_leaves_a_gap_for_an_outage_and_never_writes_a_zero():
+    rows = [
+        _summary_row(600.0, gpu0_temp_c=50.0),
+        _summary_row(1.0, gpu0_temp_c=55.0),
+        # this row has no temperature for card 0 at all, and a value that is not a number
+        _summary_row(300.0, gpu0_watts="[N/A]", gpu1_temp_c=None),
+    ]
+    cards, _ = biometrics_preview_routes.gpu_history_from_rows(rows, hours=24, now=_HIST_NOW)
+    assert [c["index"] for c in cards] == ["0"]  # card 1 never had a usable reading
+    temps = cards[0]["series"]["temperature_c"]
+    assert [p["v"] for p in temps] == [50.0, 55.0]  # two points ten hours apart, nothing between
+    assert "power_draw_watts" not in cards[0]["series"]
+    assert cards[0]["memory_total_mb"] is None
+
+
+def test_gpu_history_reads_jsonb_handed_back_as_text_and_splits_cards():
+    rows = [
+        {"t": "2026-12-24 11:59:00.000000+00", "m": '{"gpu0_temp_c": 47, "gpu1_temp_c": 44, "gpu10_watts": 9}'},
+        {"t": "2026-12-24 11:58:00.000000+00", "m": "not json"},
+        {"t": "garbage", "m": {"gpu0_temp_c": 99}},
+        {"t": "2026-12-24 11:57:00.000000+00", "m": None},
+    ]
+    cards, _ = biometrics_preview_routes.gpu_history_from_rows(rows, hours=24, now=_HIST_NOW)
+    assert [c["index"] for c in cards] == ["0", "1", "10"]
+    assert cards[0]["stats"]["temperature_c"] == {"min": 47.0, "max": 47.0}
+
+
+def test_gpu_history_route_happy_path(client, monkeypatch):
+    seen: dict[str, Any] = {}
+
+    async def fake_query(*, node, hours):
+        seen.update(node=node, hours=hours)
+        return [_summary_row(1.0, gpu0_temp_c=61.0, gpu0_mem_total_mb=32768.0)]
+
+    monkeypatch.setattr(biometrics_preview_routes, "_gpu_history_query", fake_query)
+    monkeypatch.setattr(biometrics_preview_routes, "_now_utc", lambda: _HIST_NOW)
+    r = client.get("/api/biometrics/preview/gpu_history?node=hecate&window=7d")
+    assert r.status_code == 200
+    body = r.json()
+    assert seen == {"node": "hecate", "hours": 168}
+    assert body["ok"] is True
+    assert body["node"] == "hecate" and body["window"] == "7d"
+    assert body["bucket_sec"] == pytest.approx(168 * 3600 / 288)
+    assert body["cards"][0]["series"]["temperature_c"][0]["v"] == pytest.approx(61.0)
+
+
+def test_gpu_history_route_says_unavailable_instead_of_failing(client, monkeypatch):
+    async def boom(*, node, hours):
+        raise RuntimeError("postgres down")
+
+    monkeypatch.setattr(biometrics_preview_routes, "_gpu_history_query", boom)
+    body = client.get("/api/biometrics/preview/gpu_history?node=circe").json()
+    assert body == {"ok": False, "node": "circe", "window": "24h", "cards": [], "error": "history_unavailable"}
+
+
+def test_gpu_history_route_with_no_rows_is_not_ok(client, monkeypatch):
+    async def empty(*, node, hours):
+        return []
+
+    monkeypatch.setattr(biometrics_preview_routes, "_gpu_history_query", empty)
+    body = client.get("/api/biometrics/preview/gpu_history?node=athena&window=3d").json()
+    assert body["ok"] is False and body["cards"] == []
+
+
+def test_gpu_history_route_rejects_a_bad_window_and_an_unknown_node(client):
+    assert client.get("/api/biometrics/preview/gpu_history?node=athena&window=1y").status_code == 400
+    assert client.get("/api/biometrics/preview/gpu_history?node=atlas").status_code == 404

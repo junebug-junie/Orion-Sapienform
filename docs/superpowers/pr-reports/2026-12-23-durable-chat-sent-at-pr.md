@@ -60,6 +60,10 @@ Not urgent. orion-hub, orion-cortex-orch and orion-durable-runs, before anything
 
 - `orion/grammar/reply_base_rate.py` reads `chat_history_log.created_at`, the save time, and an outreach act is graded against it. A retried message would be saved later still. Not changed here.
 - Nothing in a saved row marks a send time that fell back to the turn's start; only the log warning `unified_turn_send_time_missing` does. A durable turn can not fall back: it is refused without the time.
+- The send time is when the message reached Hub, not when she pressed send. The page waits up to 15 s for its connection (5 s for voice) and never re-sends an old message, so the gap is about that wait plus the upload.
+- For the switch: a message whose brief is refused goes to live chat with only the log warning `durable_chat_not_a_brief`. After the switch, compare durable and live replies with `chat_history_log.reply_run_id` (empty means live).
+- For the switch: Orion can not read the run's stored `sent_at` or `chat_message.id`, so the exact proof below is closed to them. The switch should store `sent_at` on `chat_turn_path` and grant that column and `chat_message.id`.
+- The goal verdict's 0.1 cut reads the same save times. At the 30-minute horizon 1 of 24 hours sits within 0.02 of it (2026-12-24), so one late save can move that hour across.
 - UNVERIFIED live until the switch is deployed. The proof is a message answered on attempt 2 or later whose `chat_message` time equals the run's stored `sent_at`.
 
 ## Review findings fixed

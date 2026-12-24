@@ -12,7 +12,7 @@ want a backdoor we forget about"). Four rules:
 This module is pure (no bus, no clock of its own). The placement rules are G1 to G4 in orion/gpu_pool/scheduler.py;
 services/orion-gpu-pool/app/runtime.py persists the record and applies it.
 
-What it does not stop: a process with root on the pool's host can read the key, and a model server's own port still
+What it does not stop: whoever owns the pool's .env, or root on its host, can read the key, and a model server's own port still
 answers a caller that goes around the pool on purpose (services/orion-lane-door says the same of itself).
 """
 from __future__ import annotations

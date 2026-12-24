@@ -75,6 +75,17 @@ def test_open_recalls_what_runs_there_and_waits_for_it_to_leave():
     assert not grants(ds)   # a slot is free, but a test does not share the card with Orion's run
 
 
+def test_a_debug_seat_waits_for_borrowed_work_to_leave_too():
+    """An owner's run would hold the seat back anyway (``owner_active``). A borrower's is held back only by G2."""
+    assert not CFG.owns("agent", "agent-deep")
+    two = {"agent-deep": RoleLive("agent-deep", True, 2, 131072)}
+    for status in ("granted", "recalling"):
+        running = lease("o", "agent", status=status, role="agent-deep", kind="hold", retryable=True,
+                        recall_by=NOW + timedelta(seconds=60) if status == "recalling" else None)
+        assert not grants(run([running, debug_hold(role="agent-deep")], debug={"agent-deep": SID}, roles=two))
+    assert grants(run([debug_hold(role="agent-deep")], debug={"agent-deep": SID}, roles=two)) == {"d": "agent-deep"}
+
+
 def test_no_owner_unlend_clock_car_session_or_urgent_work_recalls_a_debug_hold():
     hold = debug_hold(role="agent-deep", status="granted", age=40000)
     hold = LeaseView(**{**hold.__dict__, "role": "agent-deep"})

@@ -466,7 +466,8 @@ confirmed, run one real deep thinker turn, lend the cards again if they were len
 lanes"), the pool and gateway keep their normal config and are not recreated, and the cards do not need un-lending. **Not
 tried live yet.** On athena, in the primary checkout, `P` being `.venv/bin/python scripts/gpu_debug_lane.py`:
 
-1. `P open agent-deep --minutes 240 --backend lapilli --purpose "Tinfield tasks"`. Deep Thinker chat waits from here on.
+1. With vLLM still running: `P open agent-deep --minutes 240 --backend lapilli --purpose "Tinfield tasks"`. Deep Thinker
+   chat waits from here on.
 2. Wait until the query in step 2 prints nothing, up to 10 minutes. Then stop vLLM and start Lapilli as in step 3, without
    the candidate pool config. If loading takes longer than about 15 minutes, run the `open` command again: a session with
    no seat held for 30 minutes ends by itself.

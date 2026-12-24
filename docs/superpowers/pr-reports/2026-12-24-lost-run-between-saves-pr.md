@@ -24,7 +24,8 @@ A run killed in that gap is found at the next sweep and goes on, without repeati
 ## What this does not do
 
 - It probably changes nothing Orion will notice today. Since 2026-09-25, when the run-state records start, every curiosity and self-sense run on record booked a GPU, and the sweep does not drive those. `GET /runs/unfinished` was empty on 2026-12-24.
-- It does not bring back runs lost before 2026-09-25, and I could not count them. The checkpoint tables are closed to Orion's read login. If any exist, the first sweep after a deploy abandons each one, once, with one event each, unless only its last step was unsaved, which then ends normally.
+- It covers only the runs the resume sweep drives: 50 saved threads of 14,887 at the last boot, all of them read as finished. The rest belong to the GPU-booking path or have their own writer.
+- Old runs lost this way are not counted exactly. There are at most 50, because those 50 threads are all the sweep can ever call lost. After a deploy each lost one gets one `abandoned` row, or a normal end if only its last step was unsaved. The checkpoint tables are closed to Orion's read login, so the exact count needs Juniper's yes.
 - It is not live.
 
 ## Summary
@@ -40,7 +41,7 @@ A run killed in that gap is found at the next sweep and goes on, without repeati
 
 Failure mode: a run that stops in the gap, at any of the five curiosity steps, went from never resumed to resumed. Shown in tests, not on the live service.
 
-Live count, read only, 2026-12-24 10:17Z, from `substrate_durable_run_state`: 14,761 runs since 2026-09-25, none whose last row leaves it without an ending. The only runs not in `durable_admission_runs` were 78 `situation.update` runs, which the sweep skips.
+Live count, read only, 2026-12-24 11:20Z, from `durable_admission_runs`: 14,887 runs since 2026-09-14, 4 without an ending, the oldest from 09:59Z that day. In `substrate_durable_run_state` since 2026-09-25, the only runs not in that table were 78 `situation.update` runs, which the sweep skips. (That second table gets only the last row of a GPU-booked run, so it cannot show one that never ended.)
 
 ## Current architecture
 
@@ -69,12 +70,14 @@ None.
 ## Tests run
 
 ```text
-orion-durable-runs, whole tests folder: 1785 passed, 365 skipped (the Postgres half needs a test database)
+orion-durable-runs, whole tests folder, throwaway Postgres 16: 2154 passed, 3 skipped
 The first version of the new tests on the old code: 9 of 10 failed
 12 deliberate breaks of the fix: each fails at least one test
 ```
 
-The gap itself was tested with LangGraph's in-memory saver, version 1.2.11 as in the image. It was not reproduced on Postgres.
+The gap was made at each of the five curiosity steps on real Postgres, after the pruner ran over it, with langgraph 1.2.11 as in the image. Saves were refused there; no process was killed.
+
+Cost of saving before the next step, on that local Postgres with a 20,000-character turn text: 3.1 ms per save (median), 32.5 ms against 29.3 ms for a whole run of fake steps. Not measured on the live database.
 
 ## Evals run
 
@@ -104,6 +107,15 @@ None. No dependency or Docker file changed.
 - Finding: a GPU-booked self-sense run in the gap after publishing failed at its deadline.
   - Fix: the exception looks at the saved step too.
   - Evidence: `test_driver_resumes_self_sense_publish_past_deadline`
+- Finding (Orion): the gap was never shown on the real saver, nor that the pruner leaves it alone.
+  - Fix: a Postgres test at every step, with the pruner run first.
+  - Evidence: `test_on_postgres_the_gap_has_the_same_shape_survives_the_prune_and_is_resumed`
+- Finding (Orion): an end that can never be saved would be retried forever.
+  - Fix: one try per process, then abandoned.
+  - Evidence: `test_an_old_end_that_cannot_be_saved_is_tried_once_then_abandoned`
+- Finding (Orion): a run with only its input saved wrote rows with no correlation id.
+  - Fix: the id comes from the saved input.
+  - Evidence: `test_a_run_killed_with_only_its_input_saved_starts_in_its_own_graph`
 - Finding: four deliberate breaks went unnoticed by the tests.
   - Fix: tests added for three. The fourth guarded a flag that is gone.
 
@@ -116,6 +128,14 @@ Needs Juniper's yes. After the merge, on the primary checkout, `orion-durable-ru
 - Severity: low
 - Concern: each step now waits for its checkpoint to be saved, so a slow database slows these runs.
 - Mitigation: GPU-booked runs, which are all the recorded curiosity and self-sense runs, already work this way.
+
+- Severity: low, existed before
+- Concern: a first step that fails every time is retried at every sweep with no end, because each new attempt also resets the run's age. No recorded run takes this path today.
+- Mitigation: none here.
+
+- Severity: low, existed before
+- Concern: a process killed after the last checkpoint is saved and before the end is published leaves a finished run with no end row.
+- Mitigation: none here.
 
 ## PR link
 

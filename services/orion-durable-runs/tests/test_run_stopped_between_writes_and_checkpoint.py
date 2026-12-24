@@ -13,8 +13,11 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import os
 import sys
+from contextlib import asynccontextmanager
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 
@@ -42,24 +45,33 @@ RUN = "run-between"
 CALLS = {"harness_turn": "turn:1", "read_turn_result": "read", "publish_attention_row": "row", "journal": "journal"}
 
 
-class _StopsBetween(InMemorySaver):
-    def __init__(self, node: str, *, raises: bool = False, outage: bool = False) -> None:
-        super().__init__()
+class _Stops:
+    def stop_at(self, node: str, *, raises: bool = False, outage: bool = False) -> None:
         self.node, self.raises, self.outage = node, raises, outage
-        self.armed, self.reached, self.go_on = True, asyncio.Event(), asyncio.Event()
+        self.armed, self.started, self.reached, self.go_on = True, asyncio.Event(), asyncio.Event(), asyncio.Event()
 
     async def aput_writes(self, config, writes, task_id, task_path=""):
+        ours = self.armed and self.node in task_path and any(ch != "__error__" for ch, _ in writes)
+        if ours:
+            self.started.set()
         await super().aput_writes(config, writes, task_id, task_path)
-        if self.armed and self.node in task_path and any(ch != "__error__" for ch, _ in writes):
+        if ours:
             self.reached.set()
 
     async def aput(self, config, checkpoint, metadata, new_versions):
-        if self.armed and self.reached.is_set():
+        if self.armed and self.started.is_set():
+            await self.reached.wait()       # LangGraph does not wait for the results before it starts this save
             if self.raises:
                 self.armed = self.outage     # False: one lost save, the later ones go through
                 raise ConnectionError("the connection is lost")
             await self.go_on.wait()
         return await super().aput(config, checkpoint, metadata, new_versions)
+
+
+class _StopsBetween(_Stops, InMemorySaver):
+    def __init__(self, node: str, **how) -> None:
+        super().__init__()
+        self.stop_at(node, **how)
 
 
 def _runner(monkeypatch, saver, world):
@@ -183,6 +195,7 @@ def test_a_save_that_fails_while_the_process_lives_does_not_redo_the_step(monkey
         await runner.start_run(_request(RUN))
         await _settle(runner)
         assert (await _snap(runner)).next == () and events[-1] == (node, "failed")
+        assert ("finish", "completed") not in events                   # an end is reported only once it is saved
         saver.armed = False
         assert (await runner.resume_unfinished())["resumed"] == 1
         await _settle(runner)
@@ -314,10 +327,18 @@ def test_a_run_killed_with_only_its_input_saved_starts_in_its_own_graph(monkeypa
             del saved[checkpoint_id]
         curiosity.calls.clear(), sense.turn_calls.clear(), events.clear()
 
+        recorded, correlations = runner._emit_state, set()
+
+        async def emit(state, **kw):
+            correlations.add(state["correlation_id"])
+            await recorded(state, **kw)
+
+        runner._emit_state = emit
         nodes = runner._spec_for(workflow).nodes
         assert [(t, n, w) for t, n, _ts, w in await runner.unfinished_threads()] == [(RUN, nodes[0], workflow)]
         assert (await runner.resume_unfinished())["resumed"] == 1
         await _settle(runner)
+        assert correlations == {request.correlation_id}
         assert events[0] == (nodes[0], "resumed") and events[-1] == ("finish", "completed")
         asked = 0 if workflow != SELF_SENSE_EVAL_WORKFLOW else len(SELF_SENSE_QUESTIONS)
         assert len(sense.turn_calls) == asked and bool(curiosity.calls) == (asked == 0)
@@ -344,5 +365,107 @@ def test_a_request_that_arrives_while_the_sweep_picks_the_run_up_does_not_drive_
         await _settle(runner)
         assert asked and world.calls.count("journal") == 2 and len(world.journal_entries) == 1
         assert events.count(("finish", "completed")) == 1
+
+    asyncio.run(scenario())
+
+
+def test_an_old_end_that_cannot_be_saved_is_tried_once_then_abandoned(monkeypatch) -> None:
+    async def scenario():
+        saver, world = _StopsBetween("finish", raises=True, outage=True), _World()
+        runner, events = _runner(monkeypatch, saver, world)
+        await runner.start_run(_request(RUN))
+        await _settle(runner)
+        monkeypatch.setattr(runner._settings, "max_age_hours", -1.0)
+        assert (await runner.resume_unfinished())["resumed"] == 1
+        await _settle(runner)
+        assert events[-1] == ("finish", "failed")                      # still refused
+        saver.armed = False
+        assert await runner.resume_unfinished() == {"resumed": 0, "abandoned": 1, "active": 0}
+        assert await runner.unfinished_threads() == []
+
+    asyncio.run(scenario())
+
+
+def test_a_step_that_raised_stays_on_next_with_its_error_saved(monkeypatch) -> None:
+    """The other shape. A step that raised keeps its place on ``next``: LangGraph saves the error against the task and
+    does not count it as a result, and no checkpoint follows a raise, so there is none to lose."""
+    async def scenario():
+        saver, world = InMemorySaver(), _World(turn_ok=False)
+        runner, _events = _runner(monkeypatch, saver, world)
+        with pytest.raises(Exception):
+            async for _ in runner._spec_for("curiosity.investigate").graph.astream(
+                    {"run_id": RUN, "correlation_id": "c", "workflow": "curiosity.investigate", "attempt": 0,
+                     "brief": _request(RUN).brief.model_dump(mode="json")}, runner._config(RUN), durability="sync"):
+                pass
+        snap = await _snap(runner)
+        assert snap.next == ("harness_turn",) and [(t.name, bool(t.error)) for t in snap.tasks] == [("harness_turn", True)]
+
+    asyncio.run(scenario())
+
+
+DSN = os.getenv("ORION_ADMISSION_TEST_DSN")
+
+
+@asynccontextmanager
+async def _postgres():
+    pytest.importorskip("langgraph.checkpoint.postgres")
+    from psycopg import AsyncConnection
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+
+    schema = "gap_test_" + uuid4().hex[:10]
+    async with await AsyncConnection.connect(DSN, autocommit=True) as conn:
+        await conn.execute(f'CREATE SCHEMA "{schema}"')
+    try:
+        async with AsyncConnectionPool(DSN, min_size=1, max_size=4, open=False, kwargs={
+                "autocommit": True, "prepare_threshold": 0, "row_factory": dict_row,
+                "options": f"-c search_path={schema}"}) as pool:
+            yield pool, schema
+    finally:
+        async with await AsyncConnection.connect(DSN, autocommit=True) as conn:
+            await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
+
+
+@pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
+@pytest.mark.parametrize("node", CURIOSITY_NODES)
+def test_on_postgres_the_gap_has_the_same_shape_survives_the_prune_and_is_resumed(monkeypatch, node) -> None:
+    async def scenario():
+        async with _postgres() as (pool, schema):
+            import psycopg
+            from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+            from psycopg.rows import dict_row
+
+            from app.checkpoint_prune import apply_plan, build_plan
+            from app.main import _sweep_saver
+
+            class Stops(_Stops, AsyncPostgresSaver):
+                pass
+
+            saver = Stops(pool)
+            await saver.setup()
+            saver.stop_at(node, raises=True, outage=True)
+            first, _ = _runner(monkeypatch, saver, _World())
+            await first.start_run(_request(RUN))
+            await _settle(first)
+
+            def prune() -> int:
+                with psycopg.connect(DSN, row_factory=dict_row, options=f"-c search_path={schema}") as conn:
+                    plan = build_plan(conn)
+                    conn.commit()
+                    return apply_plan(conn, plan)["checkpoints"]
+
+            # A new process on what the database holds, after the pruner has been over it.
+            pruned = await asyncio.to_thread(prune)
+            assert pruned > 0 or node == CURIOSITY_NODES[0]
+            left, world = AsyncPostgresSaver(pool), _World()
+            runner, events = _runner(monkeypatch, left, world)
+            runner._sweep_checkpointer = _sweep_saver(left)
+            snap = await _snap(runner)
+            assert snap.next == () and [t.name for t in snap.tasks] == [node]
+            assert (await runner.resume_unfinished())["resumed"] == 1
+            await _settle(runner)
+            later = CURIOSITY_NODES[CURIOSITY_NODES.index(node) + 1:]
+            assert world.calls == [CALLS[n] for n in later if n in CALLS]
+            assert events[-1] == ("finish", "completed") and await runner.unfinished_threads() == []
 
     asyncio.run(scenario())

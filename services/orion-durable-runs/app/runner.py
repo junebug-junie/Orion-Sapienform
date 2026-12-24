@@ -349,6 +349,8 @@ class DurableRunner:
         # the memory is wrong, not that all is quiet (Orion, PR #5757 r2 Q5). Empty: the listing failed.
         self._sweep_stats: dict[str, int] = {}
         self.last_sweep: dict[str, int] = {}
+        # Old runs whose last step is done, given one try in this process to save their end (`resume_unfinished`).
+        self._end_tried: set[str] = set()
         self._active: dict[str, asyncio.Task[None]] = {}
         # thread_id -> node the resume picked up at; consumed by the first
         # state event after a resume so `resumed_from_node` is stamped once.
@@ -1190,6 +1192,11 @@ class DurableRunner:
         stats["unfinished"] = len(out)
         return out
 
+    async def _input_of(self, thread_id: str) -> dict[str, Any]:
+        """What a run that holds only its input was asked for, so its rows carry its own correlation id."""
+        tup = await self._checkpointer.aget_tuple(self._config(thread_id))
+        return {"run_id": thread_id, "correlation_id": "", **(_head_values(tup.checkpoint) if tup else {})}
+
     async def resume_unfinished(self) -> dict[str, int]:
         counts = {"resumed": 0, "abandoned": 0, "active": 0}
         now = datetime.now(timezone.utc)
@@ -1212,7 +1219,7 @@ class DurableRunner:
             if next_node is None or thread_id in self._active:
                 continue
             only_the_end_unsaved = next_node == spec.nodes[-1] and not snap.next
-            state = dict(snap.values) if snap.values else {"run_id": thread_id, "correlation_id": ""}
+            state = dict(snap.values) or await self._input_of(thread_id)
             # An unparseable/missing checkpoint timestamp is UNKNOWN age, not
             # zero age -- treating it as brand new disabled the one guard that
             # stops a stale checkpoint from resuming into a different day's
@@ -1220,8 +1227,13 @@ class DurableRunner:
             # abandonment (bounded by max_age_hours), never toward a silent
             # immediate resume.
             age_h = ((now - ts).total_seconds() / 3600.0) if ts is not None else float("inf")
-            # A run whose last step is done has no work left to do on the wrong day: let it end as what it is.
-            if age_h > self._settings.max_age_hours and not only_the_end_unsaved:
+            # A run whose last step is done has no work left to do on the wrong day: let it end as what it is. Once
+            # per process: an end that still cannot be saved is abandoned like any other old run.
+            too_old = age_h > self._settings.max_age_hours
+            if too_old and only_the_end_unsaved and thread_id not in self._end_tried:
+                self._end_tried.add(thread_id)
+                too_old = False
+            if too_old:
                 await self._emit_state(
                     state, spec=spec, node=next_node, status="abandoned", detail={"age_hours": round(age_h, 1)}
                 )

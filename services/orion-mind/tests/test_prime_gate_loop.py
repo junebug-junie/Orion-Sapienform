@@ -243,6 +243,45 @@ def test_the_second_general_take_on_tells_hub_what_it_waits_for():
     assert [bool(o.gate.waits_for) for o in rt.hub.orders] == [False, True] and A in rt.hub.orders[1].gate.waits_for
 
 
+def test_a_second_take_on_whose_waiting_answer_was_lost_still_waits():
+    rt = world(concern(A, LETTER), concern(B, DREAM), answer=take(A))
+    tick(rt)
+    rt.hub.order = ConnectionError("hub is away")
+    think(rt, T0 + timedelta(minutes=10), take(B))
+    assert rt.intentions.open[1].order_detail.startswith("waiting: ")
+    rt.hub.order = "submitted"
+    rt.clock_box["now"] = T0 + timedelta(minutes=20)
+    asyncio.run(rt._intention_upkeep(rt.clock_box["now"]))
+    assert rt.hub.orders[-1].concern_id == B and rt.hub.orders[-1].gate.waits_for        # sent again, and it still says that it waits
+
+
+PUT_OFF = {**take(A, not_before=(T0 + timedelta(hours=3)).isoformat()), "to_juniper": WORDS}
+
+
+@pytest.mark.parametrize("away", [False, True])
+def test_the_words_of_a_start_put_off_go_once_when_it_is_let_go(away):
+    rt = world(concern(A, LETTER), answer=PUT_OFF)
+    rt.hub.gate = "unavailable" if away else "stored"
+    tick(rt)
+    rt.hub.gate = "stored"
+    think(rt, T0 + timedelta(minutes=10), drop(A))
+    assert [(r.what, r.to_juniper is not None) for r in rt.hub.asked] == [("waiting", True), ("ended", False)]     # and the older one first
+    assert rt.told.words == {} and rt.told.pending == []
+
+
+def test_a_newer_notice_never_overtakes_an_older_one_of_the_same_act():
+    rt = world(answer=SAY)
+    for what in ("waiting", "ended"):
+        rt.told, _ = gate.queue(rt.told, PrimeGateRequestV1(gate_id="act_000001", what=what, kind="take_on", thought_id="t", at=T0))
+
+    def picky(req):
+        if req.what == "waiting" and not rt.hub.asked:
+            raise urllib.error.HTTPError("u", 422, "Unprocessable", None, None)
+    rt.hub.gate = picky
+    upkeep(rt, 1)
+    assert rt.hub.asked == [] and len(rt.told.pending) == 2
+
+
 def test_letting_go_tells_the_reason_before_the_run_is_cancelled():
     rt = world(concern(A, LETTER), answer=take(A))
     tick(rt)
@@ -272,4 +311,4 @@ def test_a_day_that_can_not_be_read_is_said_as_that():
     del rt.pages["http://hub:8080/api/prime/gate/today"]
     tick(rt)
     part = rt.llm.calls[0]["user_prompt"].split("WHAT YOU TOLD JUNIPER TODAY")[1][:300]
-    assert "404" in part and "0 emails" not in part
+    assert "(unavailable: " in part and "404" in part and "emails about your acts" not in part

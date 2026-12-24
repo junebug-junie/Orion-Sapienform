@@ -100,7 +100,7 @@ def list_page(acts: list[dict[str, Any]], bad: list[dict[str, Any]]) -> HTMLResp
            "<h2>What Orion did</h2><ul>"]
     for a in acts:
         what = a["subject"] or a["concern_name"] or str(a["kind"]).replace("_", " ")
-        reason = f" ({escape(a['reason'])})" if a["reason"] and a["state"] in ("waiting", "refused", "did_not_work", "lost", "stopped") else ""
+        reason = f" <q>{escape(a['reason'])}</q>" if a["reason"] and a["state"] in ("waiting", "refused", "did_not_work", "lost", "stopped") else ""
         out.append(f'<li><a href="/prime/gate/{escape(a["gate_id"], quote=True)}">{escape(str(what))}</a><br>{escape(_at(a["decided_at"]))}: '
                    f"{escape(STATE_WORDS.get(a['state'], a['state']))}{reason}</li>")
     return _page("Orion's acts", "".join(out) + ("</ul>" if acts else "<li>none yet</li></ul>"))

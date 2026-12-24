@@ -639,7 +639,8 @@ the start; otherwise they go to Hub's gate alone (`POST /api/prime/gate`). Prime
 starts Orion put off, and which take-ons ended without their run ending. All of it is saved in Redis (`orion:prime:gate`) before it is
 sent, and sent again every minute until Hub has it. An answer that could not be read (a bad id) is not a refusal and is not recorded.
 The frame shows today's emails beside the chat messages that count on the cap. A second general take-on is taken on and waits for the
-first, where it was refused before. Deploy orion-hub first: an older Hub refuses an order that carries `gate`. Logs:
+first, where it was refused before. Deploy orion-hub first: an older Hub refuses every order that carries `gate`, so
+take-ons wait until it is upgraded. If only Hub has to be rolled back, set `PRIME_GATE_ENABLED=false` too. Logs:
 `prime_gate_unstored`, `prime_gate_dropped`, `prime_gate_words_mismatch`. Hub's half: `services/orion-hub/README.md`, "Prime's gate".
 
 **One fix from a daily letter** (`PRIME_LETTER_CHORE_ENABLED`, default true; `orion/chores/letter_chore.py`). Every 15 min

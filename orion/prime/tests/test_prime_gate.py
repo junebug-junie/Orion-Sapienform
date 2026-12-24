@@ -63,7 +63,8 @@ def test_the_tries_are_one_five_and_then_every_thirty_minutes():
 @pytest.mark.parametrize("text,ask", [
     ("did it\nNEEDS_JUNIPER: a deploy of orion-hub, so the fix runs", "a deploy of orion-hub, so the fix runs"),
     ("x\n**NEEDS_JUNIPER:** merge PR #1\n\n", "merge PR #1"), ("NEEDS_JUNIPER: a\nand then I finished", None),
-    ("x\nNEEDS_JUNIPER:", None), ("I think this needs Juniper to deploy it", None), ("", None),
+    ("x\nNEEDS_JUNIPER:", None), ("I think this needs Juniper to deploy it", None), ("", None), ("x\nNEEDS_JUNIPER: none", None),
+    ("NEEDS_JUNIPER: N/A.", None), ("NEEDS_JUNIPER: nothing.", None), ("NEEDS_JUNIPER: no merge is possible without her", "no merge is possible without her"),
     ("the docs say NEEDS_JUNIPER: means a deploy", None)])
 def test_only_the_last_line_says_it(text, ask):
     assert gate.needs_juniper(text) == ask
@@ -89,7 +90,7 @@ def run(status="completed", text="done", **kw):
     ("own_choice", run(text="x\nNEEDS_JUNIPER: a merge"), None, "needs_juniper"),
     ("own_choice", run(), None, None), ("own_choice", run(), ("already_delivered", ""), "done"), ("turn_promise", run(), ("published", ""), "done"),
     ("own_choice", run(), ("failed", "empty"), "did_not_work"), ("own_choice", run(), ("refused", "x"), "did_not_work"),
-    ("chore", run(text="x\nBLOCKED: a secret"), None, "did_not_work"), ("chore", run(text="just words"), None, "did_not_work"),
+    ("chore", run(text="x\nBLOCKED: a secret"), None, None), ("chore", run(text="x\nBLOCKED: a secret"), ("already_delivered", ""), "did_not_work"), ("chore", run(text="just words"), None, "did_not_work"),
     ("chore", run(text="https://github.com/a/b/pull/7"), ("already_delivered", "pull request x"), "done"),
     ("letter_chore", run(), ("already_delivered", "blocked: x"), "did_not_work"), ("letter_chore", run(), ("already_delivered", "unclear: x"), "did_not_work"),
     ("letter_chore", run(), ("already_delivered", "nothing to fix: x"), "done"),
@@ -101,14 +102,19 @@ def test_every_run_gets_the_end_its_own_record_says(source, the_run, delivered, 
 
 
 def test_a_blocked_chore_already_emails_her_so_the_gate_does_not():
-    end = gate.end_of_run("chore", run(text="x\nBLOCKED: a secret"), now=T0, deadline_at=None)
+    blocked = run(text="x\nBLOCKED: a secret")
+    end = gate.end_of_run("chore", blocked, now=T0, deadline_at=None, delivered=("already_delivered", ""))
     assert end.told_by and "a secret" in end.reason
+    # Its own email goes out with the delivery. Until then nobody was told, and with no delivery this one goes.
+    assert gate.end_of_run("chore", blocked, now=T0, deadline_at=T0) is None
+    assert gate.end_of_run("chore", blocked, now=T0 + gate.LOST_AFTER, deadline_at=T0).told_by is None
     assert gate.end_of_run("chore", run(text="just words"), now=T0, deadline_at=None).told_by is None
 
 
-@pytest.mark.parametrize("the_run,state", [(None, "lost"), (run("running"), "lost"), (run(), "did_not_work")])
-def test_a_run_with_no_recorded_end_past_its_deadline_is_lost_and_never_forgotten(the_run, state):
-    late = T0 + gate.LOST_AFTER
+@pytest.mark.parametrize("the_run,state,after", [(None, "lost", gate.LOST_AFTER), (run("running"), "lost", gate.LIVE_LOST_AFTER), (run(), "done", gate.LOST_AFTER)])
+def test_a_run_with_no_recorded_end_past_its_deadline_is_lost_and_never_forgotten(the_run, state, after):
+    """Finished with no word of a delivery is no failure: the record of the delivery may be what is missing."""
+    late = T0 + after
     assert gate.end_of_run("own_choice", the_run, now=late - timedelta(seconds=1), deadline_at=T0) is None
     assert gate.end_of_run("own_choice", the_run, now=late, deadline_at=T0).state == state
 

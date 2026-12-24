@@ -39,14 +39,17 @@ STUCK_AFTER = timedelta(minutes=10)
 DOUBT_AFTER = timedelta(hours=1)
 # One "needs you" email for one thing in this time.
 SAME_NEED = timedelta(hours=24)
-# Past the run's own deadline by this much with no recorded end: lost. The deadline itself ends a run on orion-durable-runs.
-LOST_AFTER = timedelta(minutes=15)
+# Past the run's own deadline by this much with no record of the run: lost. As long as Prime itself waits for it.
+LOST_AFTER = timedelta(hours=1)
+# orion-durable-runs still calls it live. A pause of the body moves a run's deadline later, so it gets a day.
+LIVE_LOST_AFTER = timedelta(hours=24)
 
 FAILED = frozenset({"failed", "abandoned"})
 TERMINAL = frozenset({"completed", "failed", "cancelled", "abandoned"})
 
 NEEDS_MARK = "NEEDS_JUNIPER:"
 _NEEDS = re.compile(r"^[\s>*_`#-]*NEEDS[_ ]JUNIPER\s*:[\s*_`]*(.*?)[\s*_`]*$")
+_NO_NEED = re.compile(r"^(?:none|nothing|no|n/?a|-+)[.!]?$", re.IGNORECASE)
 # These end their reply with a line of their own (a pull request, BLOCKED, a verdict), which one more last line would hide.
 OWN_LAST_LINE = frozenset({"chore", "letter_chore", "letter_verify"})
 # An error text of these runs is not checked for private names (services/orion-hub/scripts/intention_order.py).
@@ -82,7 +85,8 @@ def clean(text: Any) -> str:
 def needs_juniper(text: str) -> Optional[str]:
     """What the reply says it needs from Juniper, or None. Only the last line that is not empty counts, and it must say something."""
     found = _NEEDS.match(last_line(text))
-    return (found.group(1).strip() or None) if found else None
+    ask = found.group(1).strip() if found else ""
+    return ask if ask and not _NO_NEED.match(ask) else None
 
 
 def denver(at: datetime) -> str:
@@ -170,6 +174,7 @@ def end_of_run(source: Optional[str], run: Optional[Mapping[str, Any]], *, now: 
     late = deadline_at is not None and now >= deadline_at + LOST_AFTER
     status = str((run or {}).get("status") or "")
     if status not in TERMINAL:
+        late = late and (run is None or now >= deadline_at + LIVE_LOST_AFTER)
         said = "orion-durable-runs has no record of it" if run is None else f"its last recorded state is {status or 'unknown'}"
         return End("lost", f"the run is past its deadline and has no recorded end; {said}") if late else None
     if status == "cancelled":
@@ -184,13 +189,18 @@ def end_of_run(source: Optional[str], run: Optional[Mapping[str, Any]], *, now: 
         ask = needs_juniper(text)
         if ask:
             return End("needs_juniper", "the reply says it needs something from Juniper", ask=ask)
+    answer, detail = delivered or ("", "")
     if source == "chore":
         said = read_carry_reply(text)
         if said["kind"] == "blocked":
-            return End("did_not_work", f"the chore is blocked: {said['reason'] or 'no reason given'}", told_by="the chore's own email about the block")
+            # The chore's own email goes out as its reply is delivered. With no delivery there was none, and this one goes.
+            told = answer == "already_delivered"
+            if not (told or late or answer in ("failed", "refused")):
+                return None
+            return End("did_not_work", f"the chore is blocked: {said['reason'] or 'no reason given'}",
+                       told_by="the chore's own email about the block" if told else None)
         if said["kind"] == "unclear":
             return End("did_not_work", "the turn ended without a pull request or a block")
-    answer, detail = delivered or ("", "")
     if answer in ("failed", "refused"):
         return End("did_not_work", f"the reply could not be used: {detail or answer}")
     if source == "letter_chore" and answer and detail.startswith(("blocked:", "unclear:")):
@@ -198,7 +208,8 @@ def end_of_run(source: Optional[str], run: Optional[Mapping[str, Any]], *, now: 
     if answer in ("already_delivered", "published"):
         return End("done", detail or "the reply is where it belongs")
     # Finished, and Prime has not asked Hub to put the reply anywhere yet.
-    return End("did_not_work", "the run finished, and its reply was never put anywhere") if late else None
+    # Never told as a failure: a delivery whose record was lost looks the same.
+    return End("done", "the run finished; there is no record of where its reply went") if late else None
 
 
 # --- what Prime still has to tell Hub ------------------------------------------------------------------------------------

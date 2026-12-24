@@ -34,7 +34,7 @@ class Gate:
         self.calls.append((result.status, waiting, result.source))
         return PrimeGateAnswerV1(stored=self.stored, state="starting", to_juniper_chars=4)
 
-    def delivered(self, req, result):
+    async def delivered(self, req, result):
         self.calls.append(("delivered", result.status, req.run_id))
 
     async def ask(self, req):

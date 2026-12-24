@@ -2178,6 +2178,9 @@ class PrimeRuntime(GateSide, AgendaSide, MindLoopRuntime):
             await self._gate_ordered(op, result, now)
         if result is None or result.status == "unavailable":
             detail = (err if result is None else (result.detail or "unavailable")) or "unavailable"
+            if waits_for is not None and not detail.startswith(it.WAITING_PREFIX):
+                # This order said that it only waits, so no run can have started for it, whatever happened to the answer.
+                detail = f"{it.WAITING_PREFIX}{waits_for} ({detail})"
             self.intentions = it.update_open(self.intentions, op.model_copy(update={
                 "order_status": "unavailable", "order_detail": detail[:500]}))
             logger.info("prime_intention_order_unanswered concern=%s run=%s err=%s", op.concern_id, op.run_id, detail)

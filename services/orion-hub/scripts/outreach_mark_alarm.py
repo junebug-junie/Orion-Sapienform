@@ -37,12 +37,14 @@ CANNOT_CHECK = "outreach_mark_check_blind"
 
 # Marked is read the way the forecast reads it (orion-prediction store.ORION_OUTREACH_SQL): the mark, on Orion's own words.
 # outreach alone says it was sent: a door that names its reason something other than 'sent' is still watched.
+# A gate email (scripts/prime_gate.py) is no chat message and never gets a chat row. prime_gate_email says whether it went.
 UNMARKED_SENDS_SQL = """
 SELECT s.correlation_id, s.decided_at, s.source, count(l.correlation_id) > 0 AS has_row
 FROM (SELECT coalesce(correlation_id, result_json->>'correlation_id', 'decision:' || decision_id) AS correlation_id, decided_at,
              coalesce(result_json->>'source', 'endogenous_outreach') AS source
       FROM endogenous_outreach_decisions
-      WHERE outreach AND decided_at >= :since AND decided_at < :until) s
+      WHERE outreach AND decided_at >= :since AND decided_at < :until
+        AND coalesce(result_json->>'source', '') <> 'prime_gate') s
 LEFT JOIN chat_history_log l ON l.correlation_id = s.correlation_id
 GROUP BY 1, 2, 3
 HAVING coalesce(bool_or((l.client_meta->>'unsolicited') = 'true' AND coalesce(l.response, '') <> ''), false) = false
@@ -62,6 +64,7 @@ WHERE n.context->>'reason' IN ('outreach_mark_missing', 'outreach_row_missing', 
 
 SENDS_SQL = """
 SELECT count(*) FROM endogenous_outreach_decisions WHERE outreach AND decided_at >= :since AND decided_at < :until
+   AND coalesce(result_json->>'source', '') <> 'prime_gate'
 """
 
 

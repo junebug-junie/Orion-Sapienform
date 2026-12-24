@@ -59,7 +59,7 @@ class GateSide:
             logger.error("prime_gate_dropped gate=%s what=%s kind=%s: more than %d wait for Hub", old.gate_id, old.what, old.kind,
                          gate.MAX_PENDING)
         await self._save_told()
-        await self._send_told([req])
+        await self._send_told([p for p in self.told.pending if p.gate_id == req.gate_id])
 
     async def _gate_upkeep(self, now: datetime) -> None:
         if not self.told.pending or (self._told_tried_at is not None and (now - self._told_tried_at).total_seconds() < GATE_RETRY_SEC):
@@ -68,8 +68,10 @@ class GateSide:
         await self._send_told(list(self.told.pending))
 
     async def _send_told(self, reqs: list[PrimeGateRequestV1]) -> None:
-        done, failed = [], 0
+        done, failed, held = [], 0, set()
         for req in reqs:
+            if req.gate_id in held:  # an older one about the same act goes first
+                continue
             data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}{PRIME_GATE_PATH}", req.model_dump(mode="json", exclude_none=True))
             result = None
             if data is not None:
@@ -80,12 +82,16 @@ class GateSide:
             if result is None or result.status != "stored":
                 logger.warning("prime_gate_unstored gate=%s what=%s err=%s (sent again)", req.gate_id, req.what, err if result is None else result.detail)
                 # One Hub can not read must not hold the others back. One that Hub has no room for, or no Hub: the rest wait.
+                held.add(req.gate_id)
                 failed += 0 if "HTTP Error 422" in (err or "") else 1 if result is not None else FAILURES_PER_PASS
                 if failed >= FAILURES_PER_PASS:
                     break
                 continue
             self._check_stored(req.gate_id, req.to_juniper, result.to_juniper_chars)
             done.append((req.gate_id, req.what))
+            if req.what == "waiting" and req.to_juniper is not None:
+                # Hub has the words and emails them with the wait, so the order need not carry them.
+                self.told = self.told.model_copy(update={"words": {k: v for k, v in self.told.words.items() if k != req.gate_id}})
         if done:
             self.told = self.told.model_copy(update={"pending": [p for p in self.told.pending if (p.gate_id, p.what) not in done]})
             await self._save_told()
@@ -148,7 +154,8 @@ class GateSide:
 
     async def _words_alone(self, op: it.PrimeIntentionOpenV1, now: datetime) -> None:
         words = await self._drop_words(op.act_id)
-        if words is not None:
+        waits = any(p.gate_id == op.act_id and p.what == "waiting" and p.to_juniper is not None for p in self.told.pending)
+        if words is not None and not waits:  # else they go out with that notice
             await self._tell_gate(PrimeGateRequestV1(
                 gate_id=gate.tell_id(op.thought_id), what="start", kind=TELL_JUNIPER, thought_id=op.thought_id[:200] or "unknown",
                 concern_id=op.concern_id, concern_name=self._concern_name(op.concern_id), to_juniper=words, at=now))

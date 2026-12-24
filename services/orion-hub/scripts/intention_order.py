@@ -50,7 +50,7 @@ the order.
 A fix picked from a daily letter (``letter_chore``, route ``letter_chore_pr``) is started through Cortex
 (scripts/cortex_kickoff.py), not straight at orion-durable-runs. The registry is still asked first, so a re-sent order
 follows the run that exists. Its state, its events and the check that the whole letter was read are in
-scripts/letter_chore_desk.py. No email is ever sent for one.
+scripts/letter_chore_desk.py. The desk itself sends no email. Prime's gate tells Juniper about it as about every take-on.
 
 The live check of that fix once it is merged (``letter_verify``, route ``letter_verify_chat``) starts through Cortex too, at
 system priority, and reports into Juniper's chat like ``chat_thread``. Its start is told there once, under its own
@@ -691,7 +691,7 @@ class IntentionDesk:
             result = await self._deliver_locked(req)
         gate = self._gate_provider() if self._gate_provider is not None else None
         if gate is not None:
-            gate.delivered(req, result)
+            await gate.delivered(req, result)
         logger.info("intention_deliver concern=%s run=%s status=%s stored=%s pinged=%s ping_reason=%s detail=%s",
                     req.concern_id, req.run_id, result.status, result.stored, result.pinged, result.ping_reason,
                     (result.detail or "")[:200])

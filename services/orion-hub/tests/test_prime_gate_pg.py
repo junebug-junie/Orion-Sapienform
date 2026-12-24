@@ -29,7 +29,8 @@ from orion.schemas.intention import INTENTION_CARRY_STEP_KEY, IntentionDeliverRe
 from orion.schemas.notify import NotificationAccepted
 from orion.schemas.prime_gate import PrimeGateNoticeV1, PrimeGateRequestV1, PrimeGateWordsV1
 from scripts.orion_day_order import DurableUnavailable
-from scripts.prime_gate import PrimeGate
+from orion.physiology.attention_pacing import CAP_EXEMPT_DOOR_POLICIES, CAP_EXEMPT_SOURCES
+from scripts.prime_gate import CHAT_TODAY_SQL, PrimeGate
 
 PG = os.getenv("ORION_TEST_PG_URI", "")
 pytestmark = [pytest.mark.skipif(not PG, reason="ORION_TEST_PG_URI not set (throwaway Postgres only)"), pytest.mark.asyncio]
@@ -127,6 +128,11 @@ class World:
     async def ends(self, n=1, **run):
         self.durable.runs[f"intention-{n:016x}"] = {"status": "completed", **run}
         await self.gate.on_run_state(SimpleNamespace(workflow="intention.carry", status=run.get("status", "completed"), run_id=f"intention-{n:016x}"))
+        await self.gate.settle()
+
+    async def delivers(self, n=1, status="already_delivered"):
+        await self.gate.delivered(IntentionDeliverV1(concern_id=f"{n:016x}", run_id=f"intention-{n:016x}", correlation_id="c", route="next_letter"),
+                                  IntentionDeliverResultV1(concern_id=f"{n:016x}", status=status, stored=True))
         await self.gate.settle()
 
     async def ask(self, **kw):
@@ -282,8 +288,8 @@ async def test_nothing_the_gate_lacks_raises_or_holds_an_act(w, broken):
     res = await w.ask(to_juniper={"text": "x"})
     assert res.status == "unavailable" and res.gate_id == "tell_000001"      # Prime keeps it and asks again
     await g.on_run_state(SimpleNamespace(workflow="intention.carry", status="failed", run_id="r"))
-    g.delivered(IntentionDeliverV1(concern_id="1" * 16, run_id="intention-1", correlation_id="c", route="next_letter"),
-                IntentionDeliverResultV1(concern_id="1" * 16, status="already_delivered"))
+    await g.delivered(IntentionDeliverV1(concern_id="1" * 16, run_id="intention-1", correlation_id="c", route="next_letter"),
+                      IntentionDeliverResultV1(concern_id="1" * 16, status="already_delivered"))
     await g.settle()
     await g._quietly("sweep", g.sweep())
     assert w.notify.got == []
@@ -298,6 +304,32 @@ async def test_a_database_that_hangs_costs_the_act_at_most_the_wait(w, monkeypat
         assert await w.gate.stopped(order()) is False
         assert (await w.gate.record_take_on(order(), result())).stored is False
         await tx.rollback()
+
+
+class Hung:
+    """A connection that stopped answering: the query hangs, and so does its cleanup when it is cancelled."""
+
+    def acquire(self):
+        return self
+
+    async def __aenter__(self):
+        try:
+            await asyncio.sleep(3600)
+        except asyncio.CancelledError:
+            await asyncio.sleep(3600)
+
+    async def __aexit__(self, *a):
+        return False
+
+
+async def test_a_connection_that_hangs_even_when_cancelled_costs_the_wait_and_no_more(w, monkeypatch):
+    monkeypatch.setattr("scripts.prime_gate.DB_WAIT_SEC", 0.05)
+    g = w.new(pool_provider=Hung)
+
+    async def everything():
+        assert await g.stopped(order()) is False and (await g.record_take_on(order(), result())).stored is False
+        assert (await g.ask(PrimeGateRequestV1(gate_id="tell_000001", what="start", kind="tell_juniper", thought_id="t", at=w.now))).status == "unavailable"
+    await asyncio.wait_for(everything(), 2)
 
 
 async def test_with_notify_down_the_act_starts_and_the_email_goes_when_it_is_back(w):
@@ -473,7 +505,7 @@ async def test_a_message_alone_is_emailed_and_an_empty_one_sends_nothing(w):
 
 
 async def test_a_refused_move_and_an_act_hub_does_not_know_are_rows_and_nothing_runs(w):
-    await w.ask(gate_id="refused_01", what="refused", kind="curiosity_focus", reason="a question is still open", why="I wonder")
+    await w.ask(gate_id="refused_01", what="refused", kind="curiosity_focus", reason="a question is \x00still open", why="I wonder")
     await w.ask(gate_id="act_unknown", kind="fly_to_the_moon")
     await w.ask(gate_id="act_curious", kind="curiosity_now")
     for gate_id, words in (("refused_01", "still open"), ("act_unknown", "does not know the act 'fly_to_the_moon'"), ("act_curious", "does not start curiosity_now")):
@@ -501,7 +533,7 @@ async def test_a_start_hub_could_not_write_down_is_told_when_it_can(w):
     await w.ask(**req, at=at)
     row = await w.row("act_000001")
     assert row["started_at"] == T0 and row["state"] == "did_not_work" and await w.states() == {"starting": "sent", "did_not_work": "sent"}
-    assert "It has ended since then" in w.notify.got[0].body_text or len(w.notify.got) == 2
+    assert len(w.notify.got) == 2 and "accepted Wed Dec 23, 10:30 PM" in w.notify.got[0].body_text
 
 
 # --- the end -----------------------------------------------------------------------------------------------------------------------------
@@ -510,11 +542,28 @@ async def test_work_that_ends_well_sends_nothing_more(w):
     await w.take_on()
     await w.ends(**reply("I looked. It was the bearing."))
     assert (await w.row("act_000001"))["state"] == "starting"       # finished, and its reply is not in place yet
-    w.gate.delivered(IntentionDeliverV1(concern_id=f"{1:016x}", run_id="intention-0000000000000001", correlation_id="c", route="next_letter"),
-                     IntentionDeliverResultV1(concern_id=f"{1:016x}", status="already_delivered", stored=True))
-    await w.gate.settle()
+    await w.delivers()
     row = await w.row("act_000001")
     assert row["state"] == "done" and row["ended_at"] is not None and len(w.notify.got) == 1
+
+
+@pytest.mark.parametrize("lost", ["the check", "the row too"])
+async def test_a_delivery_hub_forgot_is_never_told_as_a_failure(w, lost):
+    """Hub dies, or orion-durable-runs is away, right after the reply was put in its place. Prime never asks again."""
+    await w.take_on()
+    await w.ends(**reply("I looked."))
+    w.durable.away = True
+    await w.delivers()
+    assert (await w.row("act_000001"))["state"] == "starting" and (await w.row("act_000001"))["delivery"] == "already_delivered"
+    if lost == "the row too":
+        async with w.pool.acquire() as conn:
+            await conn.execute("UPDATE prime_gate_event SET delivery = NULL")
+    w.durable.away = False
+    w.new()
+    w.later(hours=30)
+    await w.gate.sweep()
+    await w.gate.settle()
+    assert (await w.row("act_000001"))["state"] == "done" and len(w.notify.got) == 1
 
 
 async def test_a_failure_is_told_once_whoever_sees_it_first(w):
@@ -596,8 +645,19 @@ async def test_a_blocked_chore_sends_no_second_email(w):
     await w.take_on(event_ref="chore:4991")
     assert "GitHub issue #4991" in w.notify.got[0].body_text
     await w.ends(**reply("BLOCKED: a secret is missing"))
+    assert (await w.row("act_000001"))["state"] == "starting"        # the chore's email goes out with its delivery
+    await w.delivers()
     assert (await w.row("act_000001"))["state"] == "did_not_work" and len(w.notify.got) == 1
     assert (await w.states())["did_not_work"] == "already_told"
+
+
+async def test_a_blocked_chore_nobody_delivered_is_told_by_the_gate(w):
+    await w.take_on(event_ref="chore:4991")
+    await w.ends(**reply("BLOCKED: a secret is missing"))
+    w.later(hours=26)
+    await w.gate.sweep()
+    await w.gate.settle()
+    assert (await w.states())["did_not_work"] == "sent" and "a secret is missing" in w.notify.got[-1].body_text
 
 
 async def test_a_let_go_sends_nothing_and_one_that_ran_out_of_time_does(w):
@@ -658,6 +718,16 @@ async def test_a_run_that_had_finished_is_not_called_stopped(w):
     assert "already finished" in (await w.gate.stop("act_000001"))[1]
     await w.gate.settle()
     assert (await w.row("act_000001"))["state"] == "did_not_work"
+
+
+async def test_a_stop_that_came_after_the_run_finished_does_not_throw_its_reply_away(w):
+    await w.take_on()
+    w.durable.runs["intention-0000000000000001"] = {"status": "completed", **reply("I looked.")}
+    await w.gate.stop("act_000001")
+    await w.gate.settle()
+    assert await w.gate.stopped(order()) is False         # Prime's order may come again, and gets its run
+    await w.delivers()
+    assert (await w.row("act_000001"))["state"] == "done"
 
 
 # --- the words, the counts, the grant ---------------------------------------------------------------------------------------------------------
@@ -731,6 +801,28 @@ async def test_the_shared_history_gets_a_row_that_the_cap_leaves_out(w, monkeypa
     [(row, kw)] = rows
     assert (row["reason"], row["source"], row["outreach"], kw["forced"]) == ("sent", "prime_gate", True, False) and "door_policy" not in row
     assert real._last_result == {"reason": "the loop's own"}
+
+
+async def test_the_real_rows_move_neither_the_cap_nor_the_missing_message_alarm(w):
+    """Counted by the code that counts them, on rows the real writer made."""
+    import datetime as dt
+
+    from sqlalchemy import create_engine, text
+
+    from scripts import outreach_mark_alarm as alarm
+
+    async with w.pool.acquire() as conn:
+        await conn.execute("DROP TABLE IF EXISTS chat_history_log; CREATE TABLE chat_history_log (id varchar, correlation_id varchar, client_meta jsonb, response text)")
+        await _outreach_row(conn, T0, "prime_gate", correlation_id="m1", gate_ids=["act_000001:starting"])
+        counted = await conn.fetchval(CHAT_TODAY_SQL, T0 - timedelta(hours=1), list(CAP_EXEMPT_SOURCES), list(CAP_EXEMPT_DOOR_POLICIES))
+        await _outreach_row(conn, T0, "curiosity_outreach", correlation_id="m2")
+    window = {"since": T0 - dt.timedelta(days=1), "until": T0 + dt.timedelta(days=1)}
+    engine = create_engine(PG)
+    with engine.connect() as conn:
+        missing = conn.execute(text(alarm.UNMARKED_SENDS_SQL), window).mappings().all()
+        assert conn.execute(text(alarm.SENDS_SQL), window).scalar_one() == 1
+    engine.dispose()
+    assert counted == 0 and [m["correlation_id"] for m in missing] == ["m2"]
 
 
 async def test_the_record_and_the_list(w):

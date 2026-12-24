@@ -67,6 +67,7 @@ CLOSE_SQL = f"""
 UPDATE prime_gate_event SET state = $2, reason = $3, ask = $4, door_fact = $5, ended_at = $6
  WHERE gate_id = $1 AND {_OPEN} RETURNING *
 """
+DELIVERY_SQL = f"UPDATE prime_gate_event SET delivery = $2, delivery_detail = $3 WHERE run_id = $1 AND {_OPEN}"
 EMAIL_SQL = """
 INSERT INTO prime_gate_email (gate_id, step, status, created_at, detail) VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (gate_id, step) DO NOTHING
@@ -202,6 +203,22 @@ class PrimeGate:
             raise RuntimeError("no database pool")
         return pool
 
+    @staticmethod
+    async def _bounded(work: Any) -> Any:
+        """The answer within DB_WAIT_SEC, or TimeoutError. It does not wait for the cancelled work: a connection that hangs also hangs
+        its own cleanup, and an act would wait with it."""
+        task = asyncio.ensure_future(work)
+        try:
+            done, _ = await asyncio.wait({task}, timeout=DB_WAIT_SEC)
+        except asyncio.CancelledError:
+            task.cancel()
+            raise
+        if not done:
+            task.cancel()
+            task.add_done_callback(lambda t: t.cancelled() or t.exception())
+            raise TimeoutError(f"no answer from the database in {DB_WAIT_SEC:g} s")
+        return task.result()
+
     # --- take-ons (called by IntentionDesk) ------------------------------------------------------------------------
 
     async def stopped(self, order: IntentionOrderV1) -> bool:
@@ -212,7 +229,7 @@ class PrimeGate:
             async def read() -> Any:
                 async with self._pool().acquire() as conn:
                     return await conn.fetchval(STOP_ASKED_SQL, order.prime_act_id)
-            return bool(await asyncio.wait_for(read(), DB_WAIT_SEC))
+            return bool(await self._bounded(read()))
         except Exception as exc:  # noqa: BLE001
             logger.warning("prime_gate_stop_unread gate=%s err=%s: %s", order.prime_act_id, type(exc).__name__, exc)
             return False
@@ -222,7 +239,7 @@ class PrimeGate:
         if not self.enabled:
             return PrimeGateAnswerV1(stored=False, detail="the gate is switched off in Hub")
         try:
-            state, chars = await asyncio.wait_for(self._record_take_on(order, result, waiting), DB_WAIT_SEC)
+            state, chars = await self._bounded(self._record_take_on(order, result, waiting))
         except Exception as exc:  # noqa: BLE001 -- the act has started, or was answered, without this
             logger.warning("prime_gate_take_on_unrecorded gate=%s run=%s order=%s err=%s: %s", order.prime_act_id, order.run_id,
                            result.status, type(exc).__name__, exc)
@@ -278,7 +295,7 @@ class PrimeGate:
         if not self.enabled:
             return PrimeGateResultV1(gate_id=req.gate_id, status="unavailable", detail="the gate is switched off in Hub")
         try:
-            state, chars = await self._ask(req)
+            state, chars = await self._bounded(self._ask(req))
         except Exception as exc:  # noqa: BLE001 -- Prime kept the request and sends it again
             logger.warning("prime_gate_ask_failed gate=%s what=%s err=%s: %s", req.gate_id, req.what, type(exc).__name__, exc)
             return PrimeGateResultV1(gate_id=req.gate_id, status="unavailable", detail=f"{type(exc).__name__}: {exc}"[:300])
@@ -290,13 +307,14 @@ class PrimeGate:
         now = self._clock()
         text = gate.clean(req.to_juniper.text) if req.to_juniper is not None else ""
         subject = gate.clean(req.to_juniper.subject) if req.to_juniper is not None else ""
+        why_not = gate.clean(req.reason) or "no reason given"
         async with self._pool().acquire() as conn, conn.transaction():
             if req.what == "ended":
                 row = await conn.fetchrow(LOCK_SQL, req.gate_id)
                 if row is None:  # it never reached Hub, so nobody was told that it began
                     return None, 0
-                end = (gate.End("stopped", f"Orion let it go: {req.reason or 'no reason given'}") if req.let_go
-                       else gate.End("did_not_work", req.reason or "no reason given"))
+                end = (gate.End("stopped", f"Orion let it go: {why_not}") if req.let_go
+                       else gate.End("did_not_work", why_not))
                 closed = await self._close(conn, row, end, now)
                 return str((closed or row)["state"]), len(row["to_juniper"] or "")
             message = req.what == "start" and req.kind == TELL_JUNIPER
@@ -305,9 +323,9 @@ class PrimeGate:
                 state, reason, step = "done", "a message to Juniper" if text else "the message was empty, so nothing was sent", "message"
                 email = "pending" if text else "empty"
             elif req.what == "refused":
-                state, reason = "refused", req.reason or "no reason given"
+                state, reason = "refused", why_not
             elif req.what == "waiting" and req.kind == TAKE_ON:
-                state, reason, step, ended = "waiting", req.reason or "no reason given", "waiting", None
+                state, reason, step, ended = "waiting", why_not, "waiting", None
             elif req.what == "started" and req.kind == TAKE_ON and req.run_id:
                 # Hub accepted the order and could not record it then. The run is already on its way.
                 state, reason, step, ended = "starting", "orion-durable-runs accepted the run", "starting", None
@@ -356,10 +374,21 @@ class PrimeGate:
             return
         self._later("check", self.check_run(str(state.run_id)))
 
-    def delivered(self, req: IntentionDeliverV1, result: IntentionDeliverResultV1) -> None:
-        """The deliver route answered. Never blocks it."""
-        if self.enabled and result.status not in ("not_ready", "unavailable"):
-            self._later("check", self.check_run(req.run_id, delivered=(result.status, result.detail or "")))
+    async def delivered(self, req: IntentionDeliverV1, result: IntentionDeliverResultV1) -> None:
+        """The deliver route answered. Stored before Prime hears it, because Prime then closes the act and never asks again. Never
+        raises, and costs the answer at most DB_WAIT_SEC."""
+        if not self.enabled or result.status in ("not_ready", "unavailable"):
+            return
+        answer = (result.status, gate.clean(result.detail))
+
+        async def store() -> None:
+            async with self._pool().acquire() as conn:
+                await conn.execute(DELIVERY_SQL, req.run_id, *answer)
+        try:
+            await self._bounded(store())
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("prime_gate_delivery_unrecorded run=%s err=%s: %s", req.run_id, type(exc).__name__, exc)
+        self._later("check", self.check_run(req.run_id, delivered=answer))
 
     async def check_run(self, run_id: str, *, delivered: Optional[tuple[str, str]] = None) -> None:
         async with self._pool().acquire() as conn:
@@ -370,6 +399,7 @@ class PrimeGate:
     async def _check(self, row: Mapping[str, Any], *, delivered: Optional[tuple[str, str]] = None) -> None:
         run = await self._durable.get_run(row["run_id"]) if row["run_id"] else None  # raises when it cannot be read: asked again later
         now = self._clock()
+        delivered = delivered or ((row["delivery"], row["delivery_detail"] or "") if row["delivery"] else None)
         end = gate.end_of_run(row["source"], run, now=now, deadline_at=row["deadline_at"], delivered=delivered)
         if end is not None and end.state == "stopped" and row["stop_asked_at"] is not None:
             end = gate.End("stopped", STOPPED)
@@ -425,6 +455,8 @@ class PrimeGate:
         if row["run_id"] and await self._durable.cancel(row["run_id"]):
             run = await self._durable.get_run(row["run_id"])
         if run is not None and str(run.get("status") or "") in gate.TERMINAL - {"cancelled"}:
+            async with self._pool().acquire() as conn:  # there was nothing to stop, so its reply may still be used
+                await conn.execute("UPDATE prime_gate_event SET stop_asked_at = NULL WHERE gate_id = $1", row["gate_id"])
             await self.check_run(row["run_id"])
             return str(row["state"]), "Its run had already finished before the stop reached it."
         async with self._pool().acquire() as conn, conn.transaction():

@@ -56,7 +56,7 @@ def _facts(row: Row, step: str) -> list[Part]:
         if began:
             out.append((None, f"Orion is starting this: {what}. {began} The run can still wait for the GPU before it works.", False))
         else:
-            out.append((None, f"Orion is trying to start this: {what}. The run has not been accepted yet, and Hub keeps asking. "
+            out.append((None, f"Orion is trying to start this: {what}. The run has not been accepted yet. The order is sent again until it is. "
                               f"Orion decided it {gate.denver(row['decided_at'])}.", False))
     elif step == "waiting":
         out.append((None, f"This is waiting: {what}. It has waited since {gate.denver(row['decided_at'])}.", False))

@@ -12,6 +12,7 @@
 --   source, event_ref, deadline_at           what kind of take-on, what it is about, and the last moment its run can end.
 --   ask            what Orion's reply says it needs from Juniper (its NEEDS_JUNIPER line).
 --   door_fact      what the Docker door refused in that run, from the door's own record. NULL: nothing, or not read.
+--   delivery       what became of the finished run's reply, as Hub's deliver route answered Prime. NULL: not delivered, or not recorded.
 --   stop_asked_at  when Juniper pressed "stop this". Nothing starts for this act after that.
 -- prime_gate_email: one row for each email, one for each act and step.
 --   notification_ids  one for each try; the last is the newest try's.
@@ -41,6 +42,8 @@ CREATE TABLE IF NOT EXISTS prime_gate_event (
     run_id text,
     ask text,
     door_fact text,
+    delivery text,
+    delivery_detail text,
     deadline_at timestamptz,
     decided_at timestamptz NOT NULL,
     started_at timestamptz,

@@ -223,6 +223,13 @@ def test_two_same_blind_gate_failures_are_reported() -> None:
     assert crl.stuck_steps([_step("2026-12-02T09:00:00Z", f), _step("2026-12-02T10:00:00Z", "BLIND_GATE ok unswept=0")]) == []
 
 
+def test_a_readable_label_is_reported_after_one_blind_gate_line() -> None:
+    """Orion's review of PR #5864, round 3, question 5: a readable arm waited a second run, 2 hours, before anyone was told."""
+    leak = _step("2026-12-02T09:00:00Z", "BLIND_GATE failed reason=arm_column problems=1 kinds=arm_column first=x")
+    slow = _step("2026-12-02T09:00:00Z", "BLIND_GATE failed reason=unswept problems=2 kinds=unswept first=x")
+    assert len(crl.stuck_steps([leak])) == 1 and crl.stuck_steps([slow]) == [] and len(crl.stuck_steps([slow, slow])) == 1
+
+
 # --- a Claude session that deployed with no recorded yes (Orion's review of PR #5140, round 3) ---
 
 def _board(at: str, session: str | None, service: str = "orion-hub", verb: str = "up -d") -> str:

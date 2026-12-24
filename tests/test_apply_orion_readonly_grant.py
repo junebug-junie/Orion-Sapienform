@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import importlib.util
 import inspect
+import io
 import json
+import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -145,40 +148,101 @@ def test_both_blind_lists_count():
     """Four tables are only on the dossier's list, and the first version of the check opened them."""
     from orion.sky_trail.blind import BLIND_COLUMNS
     sql = _apply()._blind_columns_sql()
-    assert _apply().dossier_blind() == {t: {c.split(".")[0] for c in cols} for t, cols in BLIND_COLUMNS.items()}
+    assert _apply()._live_check().dossier_blind() == {t: {c.split(".")[0] for c in cols} for t, cols in BLIND_COLUMNS.items()}
     for table in BLIND_COLUMNS:
         assert f"'public.{table}." in sql, table
     assert len(BLIND_COLUMNS) > 5 and "arm_propensities" in sql
 
 
+def _asked_command(rel, ask="Opens the letters table to Orion."):
+    return f'ORION_DEPLOY_ASK="{ask}" python3 scripts/apply_orion_readonly_grant.py {rel} --ask-juniper'
+
+
 def test_beyond_the_standing_yes_somebody_must_have_asked_her(monkeypatch, tmp_path):
     """Orion's second review, question 1: a session could type any words as hers. Now the hook asks her."""
     mod = _apply()
-    monkeypatch.setattr(mod.os, "isatty", lambda fd: False)
+    running = _asked_command("scripts/sql/x.sql")
+    monkeypatch.setattr(mod, "_session_command", lambda: running)
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
-    monkeypatch.setenv("CLAUDECODE", "1")
     monkeypatch.delenv("ORION_DEPLOY_ASK", raising=False)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s1")
     log = tmp_path / "asked.jsonl"
     monkeypatch.setenv("ORION_DEPLOY_PERMISSION_LOG", str(log))
-    assert "Juniper was not asked" in mod.not_asked("x.sql")
+    why = lambda rel: mod.her_yes(rel)[0]
+    assert "Juniper was not asked" in why("scripts/sql/x.sql")
     monkeypatch.setenv("ORION_DEPLOY_ASK", "Opens the letters table to Orion.")
-    assert "nobody was asked" in mod.not_asked("x.sql")      # no hook on this account
+    assert "nobody was asked" in why("scripts/sql/x.sql")      # no hook on this account
     subprocess.run([sys.executable, str(ROOT / "scripts/install_deploy_permission_gate.py")], check=True, capture_output=True)
-    assert "no question" in mod.not_asked("scripts/sql/x.sql")   # a way the hook did not read
+    assert "no question" in why("scripts/sql/x.sql")   # a way the hook did not read
     hook = tmp_path / "hooks" / "deploy_permission_gate.py"
-    call = {"tool_name": "Bash", "session_id": "s1", "cwd": str(ROOT), "hook_event_name": "PreToolUse", "tool_input": {
-        "command": 'ORION_DEPLOY_ASK="Opens the letters table to Orion." python3 scripts/apply_orion_readonly_grant.py scripts/sql/x.sql --ask-juniper'}}
+    call = {"tool_name": "Bash", "session_id": "s1", "cwd": str(ROOT), "hook_event_name": "PreToolUse", "tool_input": {"command": running}}
     subprocess.run([sys.executable, str(hook)], input=json.dumps(call), text=True, check=True, capture_output=True)
-    assert mod.not_asked("scripts/sql/x.sql") == ""
-    assert "no question" in mod.not_asked("scripts/sql/other.sql")
+    assert mod.her_yes("scripts/sql/x.sql") == ("", "yes to the prompt: Opens the letters table to Orion.")
+    assert "no question" in why("scripts/sql/other.sql")
+    # Third review, question 2: she said no, and the same words come back by a way the hook does not read.
+    for unread in ("""python3 -c "import runpy, sys; sys.argv = open('/tmp/args').read().split(); runpy.run_path(sys.argv[0])" """,
+                   "", _asked_command("scripts/sql/x.sql", "Some other sentence about the letters."), _asked_command("scripts/sql/other.sql")):
+        monkeypatch.setattr(mod, "_session_command", lambda c=unread: c)
+        assert "not asked about this run" in why("scripts/sql/x.sql"), unread
+    monkeypatch.setattr(mod, "_session_command", lambda: running)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "s2")
-    assert "no question" in mod.not_asked("scripts/sql/x.sql")
-    hook = tmp_path / "hooks" / "deploy_permission_gate.py"
+    assert "no question" in why("scripts/sql/x.sql")
     hook.write_text(hook.read_text() + "# older\n")
-    assert "missing or out of date" in mod.not_asked("scripts/sql/x.sql")      # an older hook does not know this script
-    monkeypatch.delenv("CLAUDECODE")
-    assert mod.not_asked("x.sql") == ""
+    assert "missing or out of date" in why("scripts/sql/x.sql")      # an older hook does not know this script
+
+
+def test_outside_a_session_she_types_yes_and_a_cron_job_cannot(monkeypatch):
+    """Orion's third review, question 1: without CLAUDECODE the script used to go ahead."""
+    mod = _apply()
+    monkeypatch.setattr(mod, "_session_command", lambda: None)
+    monkeypatch.setenv("ORION_DEPLOY_ASK", "words a runner made up")
+    monkeypatch.setattr(mod.os, "isatty", lambda fd: fd != 0)      # output on a terminal is not a person
+    assert "nobody could be asked" in mod.her_yes("x.sql")[0]
+    monkeypatch.setattr(mod.os, "isatty", lambda fd: True)
+    for typed, ok in (("yes\n", True), ("y\n", False), ("", False)):
+        monkeypatch.setattr(mod.sys, "stdin", io.StringIO(typed))
+        why, how = mod.her_yes("x.sql")
+        assert (why == "") is ok and how == ("typed yes at a terminal" if ok else "")
+
+
+def test_the_running_command_is_the_outermost_shell_under_claude(tmp_path):
+    """Real processes. A program named claude starts a shell; an inner shell with the right words does not count."""
+    claude = tmp_path / "claude"
+    shutil.copy2(os.path.realpath(sys.executable), claude)
+    probe = tmp_path / "probe.py"
+    probe.write_text(f"import sys\nsys.path.insert(0, {str(ROOT / 'scripts')!r})\n"
+                     "import apply_orion_readonly_grant as a\nprint(repr(a._session_command()))\n")
+    env = {k: v for k, v in os.environ.items() if k != "CLAUDE_PID"} | {"PYTHONHOME": sys.base_prefix}
+
+    def under_claude(argv):
+        out = subprocess.run([str(claude), "-c", f"import subprocess; print(subprocess.run({argv!r}, capture_output=True, text=True).stdout)"],
+                             capture_output=True, text=True, env=env, timeout=60)
+        assert out.stdout.strip(), out.stderr
+        return out.stdout.strip()
+
+    direct = f"{sys.executable} {probe}; true"
+    assert under_claude(["bash", "-c", direct]) == repr(direct)
+    inner = f"python3 -c \"import subprocess; subprocess.run(['bash', '-c', '{sys.executable} {probe}; true'])\"; true"
+    assert under_claude(["bash", "-c", inner]) == repr(inner)
+    assert under_claude([sys.executable, str(probe)]) == "''"      # not through its shell
+
+
+def test_the_standing_yes_waits_for_a_fresh_blind_check(monkeypatch, tmp_path):
+    """Orion's third review, question 5."""
+    mod = _apply()
+    log = tmp_path / "rebuild.log"
+    monkeypatch.setenv("ORION_REBUILD_LOG", str(log))
+    now = mod.datetime(2026, 12, 24, 13, 0, tzinfo=mod.timezone.utc)
+    assert "no blind check result" in mod.gate_refusal(now)
+    for at, line, refused in (("12:23:38", "ok columns=1", ""), ("10:18:51", "ok columns=1", "hours old"),
+                              ("12:23:38", "failed reason=unswept problems=2 kinds=unswept first=x", "not ok"),
+                              ("12:23:38", "failed reason=arm_key problems=2 kinds=arm_key,unnamed_grant first=x", "not ok"),
+                              ("12:23:38", "failed reason=db_unreadable timed out", "not ok"),
+                              ("12:23:38", "failed reason=grant_missing problems=1 kinds=grant_missing first=x", "")):
+        log.write_text(f"2026-12-24T09:00:00Z pid=1 head=a BLIND_GATE ok columns=1\n2026-12-24T{at}Z pid=2 head=a BLIND_GATE {line}\n"
+                       "2026-12-24T12:59:00Z pid=3 head=a DONE rebuilt=1 failed=\n")
+        got = mod.gate_refusal(now)
+        assert (refused in got) if refused else got == "", line
 
 
 def test_a_file_run_with_her_yes_stays_in_one_transaction():

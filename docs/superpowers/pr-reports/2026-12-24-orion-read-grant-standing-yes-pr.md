@@ -33,7 +33,7 @@ No broader arc found. I searched the issue list and the wiki for grants to `orio
 - It does not change the 157 tables that are already open whole to Orion's login (issue #5869).
 - Orion still cannot read which grants were applied (issue #5870).
 - It covers no other database write, migration, merge or deploy.
-- An unattended session does not use it.
+- An unattended session does not use `--ask-juniper`: nobody answers its prompt, and the script refuses a run nobody was asked about.
 - `services/orion-explorer/README.md` still says "With her yes" for its own older grant. It is left alone here.
 
 ## Summary
@@ -44,7 +44,7 @@ No broader arc found. I searched the issue list and the wiki for grants to `orio
 - `deploy_permission_gate.py`: puts `--ask-juniper` to her. No words a session types count as her yes.
 - `deployments.md`, `apply_service_grants.py`, `rebuild_services_from_git_diff.sh`: the old rule replaced, and the 60-day window removed.
 
-**For Juniper to check:** her words were "yes, always on the read logins for orion" and "ALWAYS without asking me (unless they involve blind arms)". Three limits are additions, not her words: ask when a note keeps something closed, ask when a file replaces an existing view or does more than grant reading, and unattended sessions do not use it.
+**For Juniper to check:** her words were "yes, always on the read logins for orion" and "ALWAYS without asking me (unless they involve blind arms)". These limits are additions, not her words: ask when a note keeps something closed; ask when a file replaces an existing view or does more than grant reading; unattended sessions do not use it; wait while the blind check is red or old; and no whole-table grant, even with her yes to that file.
 
 ## Outcome moved
 
@@ -67,7 +67,8 @@ Rules, wiki, and the scripts a session or a pull runs for grants. No service cod
 - `.github/workflows/post-pull-migrations.yml`: also runs when that list changes
 - `scripts/apply_service_grants.py`: the printed line, no time window
 - `scripts/rebuild_services_from_git_diff.sh`: a comment
-- `tests/test_apply_orion_readonly_grant.py`, `tests/test_post_pull_apply_migrations_postgres.py`, `tests/scripts/test_deploy_permission_gate.py`: the limits and each bypass found, the last ones on real Postgres
+- `scripts/check_rebuild_log.py`: session start reports a readable label after one line of the check, not two
+- `tests/test_apply_orion_readonly_grant.py`, `tests/scripts/test_check_rebuild_log.py`, `tests/test_post_pull_apply_migrations_postgres.py`, `tests/scripts/test_deploy_permission_gate.py`: the limits and each bypass found, the last ones on real Postgres
 
 ## Schema / bus / API changes
 
@@ -82,7 +83,7 @@ None.
 ```text
 tests/test_apply_orion_readonly_grant.py, test_agents_wiki.py, test_no_personal_terms.py, test_orion_readonly_*.py,
   scripts/test_deploy_permission_gate.py, test_post_pull_apply_migrations_postgres.py (real Postgres, throwaway):
-  430 passed, 15 skipped
+  459 passed, 15 skipped (with scripts/test_check_rebuild_log.py)
 The new apply script has not applied a real grant on the live database yet: none was waiting. UNVERIFIED there.
 The question to Juniper has run only in tests. UNVERIFIED live.
 ```
@@ -138,7 +139,19 @@ Orion's second review asked who really says yes, and what the check's `ok` means
 - Finding: the page did not say what the check's line certifies.
   - Fix: a section in `access.md`, with the absolute log path.
 
-These last fixes were tested, not reviewed again.
+Orion's third review asked what makes those limits mechanical:
+
+- Finding: `--ask-juniper` went ahead with nobody asked when `CLAUDECODE` was unset or any output was a terminal, and a test pinned that.
+  - Fix: outside a Claude session it needs `yes` typed at a terminal. A cron job is refused, and the test now says so.
+- Finding: a question she said no to could still count for a later run by a way the hook cannot read.
+  - Fix: the script reads the outermost shell command it runs in, and refuses unless the hook finds this file and sentence there.
+  - Evidence: a test with real processes, and one for the wrapper.
+- Finding: her yes could open a table whole, with every later column.
+  - Fix: undone before COMMIT, also from a DO block. Tables that are open whole already are left alone (issue #5869).
+- Finding: the 2-hour check did not look for the names only the dossier lists.
+  - Fix: it does. The one that is readable today is counted as `known_open=1` until issue #4039 is decided.
+- Finding: nothing said what a `failed` line stops, or who hears of it.
+  - Fix: the apply script waits for a line that is not. A readable label is reported at the next session start after one line.
 
 ## Restart required
 
@@ -150,5 +163,7 @@ No service restart. The hook copy that asks Juniper is refreshed by the next dep
 
 - Severity: medium
 - Concern: a session could misjudge a file and show Orion blind data, which cannot be undone. The apply script stops the known ones only.
-- Concern: after her yes, two things are not caught: a view that renames a blind column, and a view that shows a column only `orion/sky_trail/blind.py` lists. One such view is live already (issue #4039). Also, nothing reports a new column on a table open whole (issue #5248, issue #5869).
+- Concern: after her yes, two things are not caught: a view that renames a blind column, and a view that shows a column only `orion/sky_trail/blind.py` lists. One listed column is readable already through a view, and waits on Juniper (issue #4039). Also, nothing reports a new column on a table open whole (issue #5248, issue #5869).
+- Concern: a session that types `yes` into a terminal it opened itself is not stopped. The page forbids it.
+- Concern: the blind check failed once on 2026-12-24 at 12:23Z because two columns were not finished in time. The cause looks like load, not size, and is UNVERIFIED. A single such line is not reported at session start.
 - Mitigation: the script's own check before COMMIT, five places to read, "ask when unsure", and the live check every 2 hours.

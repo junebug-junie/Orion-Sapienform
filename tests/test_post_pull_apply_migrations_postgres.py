@@ -700,6 +700,9 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
     monkeypatch.setattr(door, "PSQL", ["psql", "-X", "-h", pg["host"], "-p", str(pg["port"]), "-U", pg["user"], "-d", pg["dbname"], "-v", "ON_ERROR_STOP=1"])
     monkeypatch.setenv("PGPASSWORD", pg["password"])
     monkeypatch.setenv("ORION_APPLIED_GRANTS_LOG", str(log))
+    checked = hub.repo.parent / "blind_gate.log"
+    checked.write_text(f"{door.datetime.now(door.timezone.utc):%Y-%m-%dT%H:%M:%SZ} pid=1 head=a BLIND_GATE ok columns=1\n")
+    monkeypatch.setenv("ORION_REBUILD_LOG", str(checked))
     _q(pg, "ALTER TABLE pp_probe_a ADD COLUMN arm text; CREATE VIEW pp_probe_old AS SELECT id FROM pp_probe_a")
 
     def apply(sql, *extra):
@@ -740,8 +743,12 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
         beyond = f"GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; GRANT SELECT ON public.pp_probe_keep TO {OTHER};\n"
         assert apply(beyond) == 1 and not _can(pg, OTHER, "pp_probe_keep", "SELECT")
         # Her yes runs the file as written. It never opens a listed blind column (Orion's second review).
-        monkeypatch.delenv("CLAUDECODE", raising=False)
+        # Nobody to ask: no session, no terminal, and a sentence some runner made up (Orion's third review).
         monkeypatch.setenv("ORION_DEPLOY_ASK", "lets the reader role in too")
+        monkeypatch.setattr(door, "_session_command", lambda: None)
+        monkeypatch.setattr(door.os, "isatty", lambda fd: False)
+        assert apply(beyond + "-- nobody\n", "--ask-juniper") == 1 and not _can(pg, OTHER, "pp_probe_keep", "SELECT")
+        monkeypatch.setattr(door, "her_yes", lambda rel: ("", "yes to the prompt: lets the reader role in too"))
         assert apply(beyond, "--ask-juniper") == 0 and _can(pg, OTHER, "pp_probe_keep", "SELECT")
         for blind in ("GRANT SELECT ON public.pp_probe_a TO orion_readonly;", "GRANT SELECT (payload_json) ON public.temporal_self_event TO orion_readonly;",
                       "CREATE MATERIALIZED VIEW public.pp_probe_m AS SELECT id, arm FROM public.pp_probe_a; GRANT SELECT ON public.pp_probe_m TO orion_readonly;",
@@ -753,8 +760,24 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
             assert apply(f"BEGIN;\n{blind}\nCOMMIT;\n", "--ask-juniper") != 0, blind
             assert "Her yes does not cover that" in capfd.readouterr().err, blind
         assert not reads("pp_probe_a") and not reads("temporal_self_event")
+        # A whole table opens every later column too, so not even her yes does it. One that was whole already stays.
+        for whole in ("GRANT SELECT ON public.pp_probe_keep TO orion_readonly;",
+                      "GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.pp_probe_keep TO orion_readonly'; END $$;",
+                      "CREATE TABLE public.pp_probe_new (id int); GRANT SELECT ON public.pp_probe_new TO orion_readonly;"):
+            assert apply(whole, "--ask-juniper") != 0 and "as a whole table" in capfd.readouterr().err, whole
+        whole_sql = "SELECT has_table_privilege('orion_readonly', 'public.pp_probe_keep', 'SELECT')"
+        assert not _q(pg, whole_sql)[0][0]
+        # The live check sees a name only the dossier lists, on the table, and stays green on the one that waits for a decision.
+        gate = door._live_check()
+        shown = lambda: {r[0] for r in _q(pg, gate.ARM_COLUMNS_SQL)}
+        assert "public.temporal_self_event.payload_json" not in shown()
+        _q(pg, "GRANT SELECT (payload_json) ON temporal_self_event TO orion_readonly")
+        assert "public.temporal_self_event.payload_json" in shown() - set(gate.KNOWN_OPEN)
+        _q(pg, "REVOKE SELECT (payload_json) ON temporal_self_event FROM orion_readonly; GRANT SELECT ON pp_probe_keep TO orion_readonly")
+        assert apply(f"GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; GRANT SELECT ON public.pp_probe_keep TO {OTHER};", "--ask-juniper") == 0
+        _q(pg, "REVOKE SELECT ON pp_probe_keep FROM orion_readonly")
         lines = log.read_text().splitlines()
-        assert len(lines) == 2 and " GRANTED orion_readonly " in lines[0] and lines[1].endswith("juniper_was_asked='lets the reader role in too'")
+        assert len(lines) == 3 and " GRANTED orion_readonly " in lines[0] and lines[1].endswith("juniper_said='yes to the prompt: lets the reader role in too'")
     finally:
         _q(pg, "DROP VIEW IF EXISTS pp_probe_v, pp_probe_old; DROP SCHEMA IF EXISTS pp_other CASCADE")
         if not had_event:

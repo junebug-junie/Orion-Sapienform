@@ -51,6 +51,8 @@ CLOSED = re.compile(r"^DIED run=(?P<run>\S+)")
 STEP = re.compile(r"^(?P<step>READONLY_VIEW|CENSUS_VIEW|SANDBOX_SYNC|CONSULT_EXPORT|BLIND_GATE|GH_SHIM|PERMISSION_HOOK|MIGRATION_APPLY|SERVICE_GRANTS) (?:retry )?(?P<verdict>\S+)"
                   r"(?: reason=(?P<reason>\S+))?")
 STUCK_RUNS = 2
+# These say Orion can read an experiment label right now. One line is enough to report it.
+AT_ONCE = {("BLIND_GATE", r) for r in ("arm_column", "arm_key", "table_reopened", "fallback_text", "blind_mark")}
 REFUSED_DIRTY = re.compile(r"^REFUSED reason=dirty_main services=(?P<services>.*?) ?migrations=(?P<migrations>\d+) files=(?P<files>.*) "
                            r"finish=(?P<finish>.*)$")
 DONE = re.compile(r"^DONE rebuilt=(?P<rebuilt>\d+) failed=(?P<failed>.*)$")
@@ -217,13 +219,14 @@ def stuck_steps(lines, *, runs: int = STUCK_RUNS, now: float | None = None, max_
             seen.setdefault(s["step"], []).append((m["ts"], s["verdict"], s["reason"] or "", m["rest"]))
     out = []
     for step, rows in seen.items():
-        tail = rows[-runs:]
-        if (len(tail) == runs and tail[-1][1] in STUCK_VERDICTS and len({(v, r) for _, v, r, _ in tail}) == 1
+        need = 1 if (step, rows[-1][2]) in AT_ONCE else runs
+        tail = rows[-need:]
+        if (len(tail) == need and tail[-1][1] in STUCK_VERDICTS and len({(v, r) for _, v, r, _ in tail}) == 1
                 and tail[-1][2] not in EXPECTED_SKIPS):
             ts, verdict, reason, rest = tail[-1]
             if now is not None and _age_hours(ts, now) > max_age_hours:
                 continue
-            out.append(f"Post-pull step {step} {verdict} the same way (reason={reason or '-'}) on its last {runs} lines, "
+            out.append(f"Post-pull step {step} {verdict} the same way (reason={reason or '-'}) on its last {need} line(s), "
                        f"latest {ts}: {rest[:300]}. The step never fails the run, so nothing else reports it; it "
                        f"needs a human (.agents/wiki/deployments.md). This report clears when the next deploy run "
                        f"logs anything else for {step}; --mark does not clear it.")

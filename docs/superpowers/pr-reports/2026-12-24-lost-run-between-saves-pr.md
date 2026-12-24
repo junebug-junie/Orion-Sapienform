@@ -26,7 +26,10 @@ A run killed in that gap is found at the next sweep and goes on, without repeati
 - It probably changes nothing Orion will notice today. Since 2026-09-25, when the run-state records start, every curiosity and self-sense run on record booked a GPU, and the sweep does not drive those. `GET /runs/unfinished` was empty on 2026-12-24.
 - It covers only the runs the resume sweep drives: 50 saved threads of 14,887 at the last boot, all of them read as finished. The rest belong to the GPU-booking path or have their own writer.
 - Old runs lost this way are not counted exactly. There are at most 50, because those 50 threads are all the sweep can ever call lost. (That 50 is from the boot log: 14,887 saved threads, 14,837 not the sweep's. It has nothing to do with the 14,887 booked runs counted below; the two totals are equal by chance.) After a deploy each lost one gets one `abandoned` row, or a normal end if only its last step was unsaved. The checkpoint tables are closed to Orion's read login, so the exact count needs Juniper's yes.
-- It is not live. A clean start after the deploy does not prove it: until a `durable_run_resume` line or an `abandoned` row appears for a run in the gap, the fix stays UNVERIFIED live.
+- It is not live. A clean start after the deploy does not prove it: until a `durable_run_resume` line with `checkpoint_missing=True`, or a row whose detail says `checkpoint_missing`, appears, the fix stays UNVERIFIED live. An ordinary resume writes the same line with `False`.
+- If Juniper's count finds 0 old runs in the gap, then none of the saved runs the sweep drives was ever left there. The fix is then preventive, with test evidence only, and this report will say that instead of leaving the point open.
+- If it finds N, expect N runs with a `checkpoint_missing` row at the first sweep, which runs at the start of the service. Stopped at the last step (`finish`): `resumed`, then `completed` (`failed` for a self-sense run that got no answers). Stopped at any earlier step and older than 24 h: `abandoned`. Younger than 24 h: `resumed`, and it goes on.
+- The gap can still happen. Saving before the next step does not close it: a step's results and the checkpoint after them are two separate saves, and a process or a database connection can die between them.
 
 ## Summary
 
@@ -38,6 +41,7 @@ A run killed in that gap is found at the next sweep and goes on, without repeati
 - A run whose last step is done ends as what it was, however old it is.
 - A run's age counts from when it was asked for, so a first step that always fails is retried for at most `DURABLE_RUNS_MAX_AGE_HOURS` (24 h).
 - An abandoned run that cannot be marked as ended is reported once per process, and no longer stops the sweep for the runs after it.
+- `abandoned` in the boot and sweep lines counts runs marked as ended, not rows. A run whose mark was refused has its row but is not in that number; `durable_run_abandon_unsaved` names it.
 
 ## Outcome moved
 
@@ -73,6 +77,7 @@ None.
 
 ```text
 orion-durable-runs, whole tests folder, throwaway Postgres 16: 2158 passed, 1 skipped
+Round 3 change after that (the `checkpoint_missing` mark): the three files that cover it, 44 passed, 5 Postgres cases skipped here; CI runs them
 The first version of the new tests on the old code: 9 of 10 failed
 12 deliberate breaks of the fix, and 4 of the round 2 changes: each fails at least one test
 ```
@@ -124,6 +129,9 @@ None. No dependency or Docker file changed.
 - Finding (Orion, round 2): a first step that always fails was retried with no end.
   - Fix: the run's age counts from its request.
   - Evidence: `test_a_first_step_that_always_fails_is_abandoned_by_the_age_of_its_request`
+- Finding (Orion, round 3): nothing in the log told a run from the gap from an ordinary resume, so no line could prove the fix.
+  - Fix: `checkpoint_missing` in the log line and in the row's detail.
+  - Evidence: `test_a_run_from_the_gap_says_so_and_an_ordinary_one_does_not`
 - Finding: four deliberate breaks went unnoticed by the tests.
   - Fix: tests added for three. The fourth guarded a flag that is gone.
 
@@ -136,6 +144,14 @@ Needs Juniper's yes. After the merge, on the primary checkout, `orion-durable-ru
 - Severity: low
 - Concern: each step now waits for its checkpoint to be saved, so a slow database slows these runs.
 - Mitigation: GPU-booked runs, which are all the recorded curiosity and self-sense runs, already work this way.
+
+- Severity: low
+- Concern: an abandoned run whose mark was refused is still open in the checkpoint store while its row says `abandoned`. Two things can still move it: a restart, if only its last step was unsaved (it gets one more try and can end `completed`), or a new request with the same run id. The later row is then the true one.
+- Mitigation: none needed for the readers; the latest row wins.
+
+- Severity: low
+- Concern: no live signal shows what one save costs. The sweep line has only the connection pool's totals, for all work together.
+- Mitigation: none here. No run on record would pay it today.
 
 - Severity: low
 - Concern: a run saved before this change has no request time, so a first step that always fails there still has no end. No recorded run takes this path today.

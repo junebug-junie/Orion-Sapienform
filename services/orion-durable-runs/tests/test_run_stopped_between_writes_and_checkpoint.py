@@ -435,6 +435,39 @@ def test_a_first_step_that_always_fails_is_abandoned_by_the_age_of_its_request(m
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("max_age, status", [(24.0, "resumed"), (-1.0, "abandoned")])
+def test_a_run_from_the_gap_says_so_and_an_ordinary_one_does_not(monkeypatch, caplog, max_age, status) -> None:
+    async def told(runner) -> dict:
+        seen, real = [], runner._emit_state
+
+        async def emit(state, **kw):
+            seen.append((kw["status"], kw.get("detail") or {}))
+            await real(state, **kw)
+
+        runner._emit_state = emit
+        monkeypatch.setattr(runner._settings, "max_age_hours", max_age)
+        await runner.resume_unfinished()
+        await _settle(runner)
+        assert seen[0][0] == status
+        return seen[0][1]
+
+    async def scenario():
+        caplog.set_level("INFO")
+        saver = _StopsBetween("journal")
+        runner, _events = _runner(monkeypatch, saver, _World())
+        await _drive_into_the_gap(runner, saver)
+        after, _events, _world = await _killed_there(monkeypatch, runner, saver)
+        assert (await told(after)).get("checkpoint_missing") is True
+        plain, _events = _runner(monkeypatch, InMemorySaver(), _World(fail_journal_once=True))
+        await plain.start_run(_request(RUN))
+        await _settle(plain)
+        assert "checkpoint_missing" not in await told(plain)
+        if status == "resumed":
+            assert [caplog.text.count(f"checkpoint_missing={x}") for x in (True, False)] == [1, 1]
+
+    asyncio.run(scenario())
+
+
 def test_a_step_that_raised_stays_on_next_with_its_error_saved(monkeypatch) -> None:
     """The other shape. A step that raised keeps its place on ``next``: LangGraph saves the error against the task and
     does not count it as a result, and no checkpoint follows a raise, so there is none to lose."""

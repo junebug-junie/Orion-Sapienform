@@ -1230,7 +1230,10 @@ class DurableRunner:
             next_node = pending_node(snap, spec.nodes)
             if next_node is None or thread_id in self._active:
                 continue
-            only_the_end_unsaved = next_node == spec.nodes[-1] and not snap.next
+            # Issue #5801's shape, named wherever this run is reported: an ordinary resume looks the same otherwise.
+            in_the_gap = not snap.next
+            gap = {"checkpoint_missing": True} if in_the_gap else {}
+            only_the_end_unsaved = next_node == spec.nodes[-1] and in_the_gap
             state = dict(snap.values) or await self._input_of(thread_id)
             # An unparseable/missing checkpoint timestamp is UNKNOWN age, not
             # zero age -- treating it as brand new disabled the one guard that
@@ -1252,7 +1255,8 @@ class DurableRunner:
             if too_old:
                 if thread_id not in self._abandoned_told:
                     await self._emit_state(
-                        state, spec=spec, node=next_node, status="abandoned", detail={"age_hours": round(age_h, 1)}
+                        state, spec=spec, node=next_node, status="abandoned",
+                        detail={"age_hours": round(age_h, 1), **gap},
                     )
                     self._abandoned_told.add(thread_id)
                 # Mark terminal so the sweep stops seeing it: drive the thread
@@ -1266,11 +1270,13 @@ class DurableRunner:
                 self._abandoned_told.discard(thread_id)
                 counts["abandoned"] += 1
                 continue
-            logger.info("durable_run_resume run=%s from=%s age_h=%.1f", thread_id, next_node, age_h)
+            logger.info("durable_run_resume run=%s from=%s age_h=%.1f checkpoint_missing=%s",
+                        thread_id, next_node, age_h, in_the_gap)
             # Receipt at the moment of pickup -- a resumed harness_turn takes
             # 10-40 minutes to complete, and the table should say "resumed"
             # before then, not after.
-            await self._emit_state(state, spec=spec, node=next_node, status="resumed", resumed_from=next_node)
+            await self._emit_state(state, spec=spec, node=next_node, status="resumed", resumed_from=next_node,
+                                   detail=gap)
             self._spawn(spec, thread_id, None, resumed_from=next_node)
             counts["resumed"] += 1
         return counts

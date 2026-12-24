@@ -431,8 +431,8 @@ if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
     # New, untracked files under docs/ do not count (2026-12-24: one stub evidence file stopped 38 services). They are
     # named, so nobody has to find them later. An edited tracked doc still stops the run.
     STATUS=$(git -C "$REPO_ROOT" status --porcelain 2>/dev/null || true)
-    DIRTY=$(printf '%s\n' "$STATUS" | grep -v '^?? docs/' || true)
-    STRAY_DOCS=$(printf '%s\n' "$STATUS" | grep '^?? docs/' || true)
+    DIRTY=$(printf '%s\n' "$STATUS" | grep -vE '^\?\? "?docs/' || true)
+    STRAY_DOCS=$(printf '%s\n' "$STATUS" | grep -E '^\?\? "?docs/' || true)
     if [ -n "$STRAY_DOCS" ]; then
         echo "rebuild_services_from_git_diff.sh: untracked docs file(s) in this checkout, not a reason to stop. Commit, move or remove them:" >&2
         printf '%s\n' "$STRAY_DOCS" | head -n 10 | sed 's/^/  /' >&2

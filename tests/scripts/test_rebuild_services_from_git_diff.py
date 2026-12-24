@@ -1472,6 +1472,26 @@ def test_an_untracked_docs_file_is_named_but_does_not_stop_the_run(tmp_path: Pat
     assert not any("REFUSED" in line for line in _log_lines(tmp_path))
 
 
+def test_a_docs_file_with_a_space_in_its_name_does_not_stop_the_run(tmp_path: Path) -> None:
+    completed, calls = _run(tmp_path, plan="orion-a,build", init_git=True, stray_file="docs/a stub.json")
+    # A new docs/ folder is shown whole, so track one file there and git names (and quotes) the stray one.
+    repo = tmp_path / "repo"
+    (repo / "docs" / "kept.md").write_text("tracked")
+    for args in (("add", "docs/kept.md"), ("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "doc")):
+        subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+    status = subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True, text=True).stdout
+    assert '?? "docs/a stub.json"' in status
+    env = {**os.environ, "REBUILD_TEST_CAPTURE": str(tmp_path / "again"), "FAKE_PLAN": "orion-a,build", "FAKE_PROFILES": "",
+           "FAKE_EXTRA": "", "FAKE_POOL": "", "FAKE_POOL_CALLS": str(tmp_path / "pool"), "FAKE_BUILD_RC": "0",
+           "FAKE_MIGRATIONS": "", "ORION_REBUILD_LOG": str(tmp_path / "again.log"), "ORION_POST_PULL_GH_SHIM": "0",
+           "ORION_DEPLOY_PERMISSION_LOG": str(tmp_path / "permission.jsonl")}
+    env.pop("ORION_DEPLOY_PINNED_HEAD", None)
+    second = subprocess.run([str(repo / "scripts" / SCRIPT.name)], cwd=repo, env=env, text=True, capture_output=True)
+    assert "REFUSED" not in (tmp_path / "again.log").read_text(), second.stderr
+    assert 'docs/a stub.json' in second.stderr and "not a reason to stop" in second.stderr
+    assert (tmp_path / "again").read_text().startswith("orion-a")
+
+
 def _undeployed_report(log: Path) -> list[str]:
     spec = importlib.util.spec_from_file_location("check_rebuild_log", ROOT / "scripts" / "check_rebuild_log.py")
     mod = importlib.util.module_from_spec(spec)

@@ -142,10 +142,10 @@ if [ "$IS_DEPLOY" = "1" ]; then
         exit 1
     fi
 
-    # A new, untracked file under docs/ reaches no container through a deploy: the planner skips docs/ too, and
-    # images copy only named, tracked docs. One such file refused 38 services on 2026-12-24. Same rule in
+    # A new, untracked file under docs/ does not count: no image copies it, and services that mount the repo see it
+    # already, deploy or not. One such file refused 38 services on 2026-12-24. git quotes odd names. Same rule in
     # rebuild_services_from_git_diff.sh, apply_post_pull_migrations.py and sync_fcc_sandbox_after_deploy.sh.
-    _DIRTY=$(git status --porcelain 2>/dev/null | grep -v '^?? docs/' || true)
+    _DIRTY=$(git status --porcelain 2>/dev/null | grep -vE '^\?\? "?docs/' || true)
     if [ -n "$_DIRTY" ]; then
         refused "dirty_main files=$(printf '%s\n' "$_DIRTY" | head -n 10 | cut -c4- | paste -sd, -)"
         echo "safe_docker_build.sh: REFUSING live deployment from dirty main." >&2

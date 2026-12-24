@@ -362,6 +362,7 @@ def test_wrapper_deploys_past_an_untracked_docs_file_only(tmp_path):
     _git(primary, "commit", "-qm", "doc")
     _git(primary, "push", "-q", "origin", "main")
     (primary / "docs" / "stub.json").write_text("{}\n")
+    (primary / "docs" / "a stub.json").write_text("{}\n")  # git quotes this name
     p = _run(primary, env, "up", "-d")
     assert p.returncode == 0 and "fake-docker" in p.stdout, p.stderr
     (primary / "docs" / "kept.md").write_text("edited\n")

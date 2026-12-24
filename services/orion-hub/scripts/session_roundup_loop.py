@@ -121,6 +121,18 @@ _FINAL_RUN_STATUSES = ("completed", "failed", "cancelled", "abandoned")
 MIN_PROMPT_CHARS = 8000
 # How long Juniper's chat ask waits to read a round's run before it trusts the round as it is (PR #4817 r1 Q9).
 RUN_READ_FOR_ASK_SEC = 5.0
+# How long one round waits for body maps, all its threads together (the round holds the loop's lock meanwhile). A cold
+# map takes 75-120 s to build and is then kept half an hour, so the first thread pays and the rest are quick.
+BODY_MAP_WAIT_SEC = 240.0
+# The same for Juniper's chat ask: her reply waits on it. A cold map is not ready in time and that review goes without
+# it, but durable-runs keeps building, and a round in the next half hour has it.
+BODY_MAP_WAIT_FOR_ASK_SEC = 30.0
+# Why a thread has no body map, in the words Orion's prompt carries (Orion, PR #5837 r1 Q4).
+MAP_NOT_READY = "it was not ready when Hub's wait ran out"
+MAP_UNREACHABLE = "durable-runs, which builds it, did not answer"
+MAP_LOOKUP_FAILED = "the lookup failed in durable-runs"
+MAP_OFF = "body maps are switched off in durable-runs"
+MAP_NO_FILES = "GitHub's file list for it came back empty"
 BUDGET_RESTORE_SEC = 86400.0
 UNPARSED_REASON = "orion_reply_unparsed"
 CUT_SHORT_REASON = "orion_turn_cut_short"
@@ -1049,6 +1061,9 @@ class SessionRoundupLoop:
         # round-up id -> _diff_heads of the threads it took (this process only; a restart forgets it, and the round's
         # records then say the head was not recorded).
         self._round_heads: Dict[str, Dict[str, Dict[str, Any]]] = {}
+        # (round-up id, thread id) -> why that thread has no body map, for a round submitted again: the stored row keeps
+        # no reason (this process only; after a restart the prompt says there is no map, without why).
+        self._map_why: Dict[Tuple[str, str], str] = {}
         # A durable-runs outage: when it began, and the bucket it was last logged in (_durable_seen).
         self._durable_down_since: Optional[datetime] = None
         self._durable_down_warned: Optional[datetime] = None
@@ -1292,7 +1307,8 @@ class SessionRoundupLoop:
         await mark_round(pool, roundup_id, selection.thread_ids, [t["turn_id"] for t in cands[0][1]])
         logger.info("session_review_claim_force_started roundup=%s thread=%s in_flight=%s", roundup_id, thread_id,
                     len(in_flight))
-        return {"started": roundup_id, **await self._submit(pool, roundup_id)}
+        return {"started": roundup_id,
+                **await self._submit(pool, roundup_id, map_wait_sec=BODY_MAP_WAIT_FOR_ASK_SEC)}
 
     async def _ensure_pr_thread_for_claim(
         self, pool, pr_number: int, *, requested_by: str
@@ -1961,7 +1977,7 @@ class SessionRoundupLoop:
         cands.sort(key=lambda c: (c[1][0]["created_at"], c[0]["thread_id"]))
         return threads, cands
 
-    async def _with_body_change_previews(self, pool, roundup_id: str, cands):
+    async def _with_body_change_previews(self, pool, roundup_id: str, cands, *, wait_sec: float = BODY_MAP_WAIT_SEC):
         """Stamp ``body_change_organs`` on each diff thread and store the prompt-time map.
 
         The value is a list of organ ids, or None when the preview failed (the prompt then says
@@ -1969,46 +1985,63 @@ class SessionRoundupLoop:
         itself could not be read, so ``(none)`` is not "touches nothing." A prior fence or brief
         failure is ``body_change_prior_reason``. A row already stored for this round is reused, so a
         restart does not show Orion a different map than the one already sent.
+        ``wait_sec`` is for the whole round, not for each thread.
         """
         if not self.review_brief_enabled:
             return cands
         out = []
+        deadline = asyncio.get_running_loop().time() + wait_sec
         for thread, new, earlier in cands:
             turns = list(new) + list(earlier)
             if not thread.get("pr_number") or not core.turns_have_code_diff(turns):
                 out.append((thread, new, earlier))
                 continue
-            organs, atlas_down, prior = await self._ensure_brief_preview(pool, roundup_id, thread)
+            why: List[str] = []
+            organs, atlas_down, prior = await self._ensure_brief_preview(
+                pool, roundup_id, thread, deadline=deadline, why=why)
             out.append(({
                 **thread,
+                "body_change_map_error": why[0] if why else None,
                 "body_change_organs": organs,
                 "body_change_atlas_unavailable": atlas_down,
                 "body_change_prior_reason": prior,
             }, new, earlier))
         return out
 
-    async def _fetch_body_map_preview(self, pr_number: int) -> Optional[Dict[str, Any]]:
-        """The preview payload, or None when it failed. None is not an empty map."""
+    async def _fetch_body_map_preview(self, pr_number: int, *, deadline: float,
+                                      why: List[str]) -> Optional[Dict[str, Any]]:
+        """The preview payload, or None when it failed or ``deadline`` (loop time) passed. None is not an empty map.
+        On None, ``why`` gets the reason in plain words."""
         fn = getattr(self._durable, "body_map_preview", None)
         if fn is None:
             logger.warning("session_roundup_body_map_preview_failed pr=%s err=no_client", pr_number)
+            why.append(MAP_UNREACHABLE)
+            return None
+        left = deadline - asyncio.get_running_loop().time()
+        if left <= 0:
+            logger.warning("session_roundup_body_map_preview_failed pr=%s err=round_wait_used_up", pr_number)
+            why.append(MAP_NOT_READY)
             return None
         try:
-            data = await fn(int(pr_number))
+            data = await asyncio.wait_for(fn(int(pr_number)), timeout=left)
         except Exception as exc:  # noqa: BLE001 -- a failed preview still lets the round-up run
             logger.warning(
                 "session_roundup_body_map_preview_failed pr=%s err=%s detail=%s",
                 pr_number, type(exc).__name__, core.one_line(str(exc), 200),
             )
+            waited_out = isinstance(exc, asyncio.TimeoutError) or str(exc).startswith("ReadTimeout")
+            answered = str(exc).startswith("http_")   # DurableRunsClient: an error status, so it did answer
+            why.append(MAP_NOT_READY if waited_out else MAP_LOOKUP_FAILED if answered else MAP_UNREACHABLE)
             return None
         if not isinstance(data, dict) or data.get("error"):
             err = data.get("error") if isinstance(data, dict) else "bad_payload"
             logger.warning("session_roundup_body_map_preview_failed pr=%s err=%s", pr_number, core.one_line(err, 200))
+            why.append(MAP_OFF if err == "disabled" else MAP_LOOKUP_FAILED)
             return None
         return data
 
     async def _ensure_brief_preview(
-        self, pool, roundup_id: str, thread: Dict[str, Any],
+        self, pool, roundup_id: str, thread: Dict[str, Any], *, deadline: float, why: List[str],
     ) -> Tuple[Optional[List[str]], bool, Optional[str]]:
         """``(organ ids or None, atlas_unavailable, prior failure reason)``.
 
@@ -2032,8 +2065,10 @@ class SessionRoundupLoop:
         if row is not None:
             organs = row.get("prompt_organ_ids")
             shown = list(organs) if isinstance(organs, list) else None
+            if shown is None and (roundup_id, tid) in self._map_why:
+                why.append(self._map_why[(roundup_id, tid)])
             return shown, bool(row.get("atlas_unavailable")), prior
-        preview = await self._fetch_body_map_preview(pr)
+        preview = await self._fetch_body_map_preview(pr, deadline=deadline, why=why)
         if preview is None:
             organs = None
             body_map: Any = []
@@ -2058,6 +2093,7 @@ class SessionRoundupLoop:
                 organs = None
                 body_map = []
                 atlas_down = False
+                why.append(MAP_NO_FILES)
         try:
             await upsert_review_brief_pending(
                 pool, turn_id=_new_id(), pr_number=pr, thread_id=tid, roundup_id=roundup_id,
@@ -2067,6 +2103,10 @@ class SessionRoundupLoop:
         except Exception as exc:  # noqa: BLE001 -- the prompt still goes out; the answer path inserts again
             logger.warning("session_roundup_review_brief_upsert_failed roundup=%s thread=%s err=%s",
                            roundup_id, tid, type(exc).__name__)
+        if why:
+            while len(self._map_why) >= 200:
+                self._map_why.pop(next(iter(self._map_why)))
+            self._map_why[(roundup_id, tid)] = why[0]
         shown_n = "failed" if organs is None else str(len(organs))
         logger.info(
             "session_roundup_body_map_preview roundup=%s pr=%s organs=%s atlas_unavailable=%s",
@@ -2175,7 +2215,7 @@ class SessionRoundupLoop:
         logger.warning("session_roundup_review_brief_submit_failed roundup=%s thread=%s http=%s body=%s",
                        roundup_id, answer.thread_id, code, core.one_line(body, 200))
 
-    async def _submit(self, pool, roundup_id: str) -> Dict[str, Any]:
+    async def _submit(self, pool, roundup_id: str, *, map_wait_sec: float = BODY_MAP_WAIT_SEC) -> Dict[str, Any]:
         """Submit the round's one durable run. The prompt is built from what ``mark_round`` stored, plus
         the threads' PR states and this process's budget, so a resubmit after a restart may differ; a 409
         then adopts the run durable-runs already has. Never a retry queue here: durable-runs down is
@@ -2193,7 +2233,8 @@ class SessionRoundupLoop:
             return {"skipped": "round_has_no_turns", "roundup_id": roundup_id}
         nonce = fence_nonce(roundup_id)
         cands = await self._with_body_change_previews(
-            pool, roundup_id, await self._with_current_diffs(await self._with_pr_states(cands)))
+            pool, roundup_id, await self._with_current_diffs(await self._with_pr_states(cands)),
+            wait_sec=map_wait_sec)
         # Earlier cut-short rounds these threads continue from: the pointer is on the threads' Hub lines, the work
         # on that round's durable run (GET /runs/<id>). Its text comes out of this round's budget.
         # Capped so the threads always keep at least MIN_PROMPT_CHARS (the carry shrinks, never the floor rises).

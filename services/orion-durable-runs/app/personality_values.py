@@ -10,7 +10,9 @@ Pure math: ``orion.physiology.personality_values`` (care, holdback, runaway guar
   tendencies (``personality_disposition``, ``origin = 'choice'``, ``status = 'active'``) and the last 30 days
   of ``personality_choice`` rows. The rows become source (c)'s ``ChoiceRecord``s. The last 7 days' SHOWN
   options are embedded (cached by text) and each is matched to the tendency it most cares about: the
-  runaway guard's daily shares. A capped tendency is logged on every refresh
+  runaway guard's daily shares. The embedding is one background fill that outlives the refresh (issue #5829):
+  a refresh waits ``GUARD_WAIT_SEC`` for it and judges what is read, so an empty cache (a restart) or a slow
+  vector-host never holds back the tendencies. A capped tendency is logged on every refresh
   (``personality_values_tendency_capped``), never silent.
 * ``term`` (per bid): the want's arm (20% ``holdback``, deterministic per want id), and in the ``care`` arm
   its care: the want's object text embedded at vector-host (cached; at most ``embed_timeout_sec``) against
@@ -28,7 +30,7 @@ import hashlib
 import json
 import logging
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional, Sequence
@@ -44,9 +46,14 @@ EmbedFn = Callable[[str, str], Awaitable[list[float]]]
 
 CHOICE_WINDOW = timedelta(days=30)
 EMBED_CACHE_MAX = 4000
-GUARD_MAX_TEXTS = 2000           # shown options embedded per refresh (the cache keeps the rest)
+GUARD_MAX_TEXTS = 2000           # distinct shown options the guard reads (the cache keeps them between refreshes)
 MATCH_CHECK_TEXTS = 20           # about 1.6 ms each on the event loop
-GUARD_EMBED_CONCURRENCY = 2      # leaves vector-host room for the per-bid care embeds
+# The guard's reads (issue #5829). vector-host runs one text at a time and does not drop a request whose caller
+# gave up, so a short HTTP timeout on a slow day loses the vector and still costs the work. Hence: one request at
+# a time, a long HTTP timeout, a refresh that waits only so long, and a stop after a few failures in a row.
+EMBED_HTTP_TIMEOUT_SEC = 30.0    # the shared client's; a bid's own wait stays ``embed_timeout_sec`` (``_care``)
+GUARD_WAIT_SEC = 20.0            # below physiology_market.REFRESH_TIMEOUT_SEC: a refresh always lands inside it
+GUARD_MAX_FAILURES_IN_ROW = 3    # then the embedder is taken as down until the next refresh
 # More guard embeds failed than this share of shown options: the shares are unknown, so the last caps are kept
 # (a failed embed would otherwise read as "matched nothing" and silently lift every cap).
 GUARD_MAX_FAILED_SHARE = 0.2
@@ -163,12 +170,16 @@ class PersonalityValues:
 
     def __init__(self, *, enabled: bool, pool_getter: Callable[[], Any], embed: Optional[EmbedFn],
                  ttl_sec: float = 600.0, embed_timeout_sec: float = 1.0,
-                 holdback_fraction: float = pv.HOLDBACK_FRACTION) -> None:
+                 holdback_fraction: float = pv.HOLDBACK_FRACTION, guard_wait_sec: float = GUARD_WAIT_SEC) -> None:
         self.enabled = bool(enabled)
         self._pool_getter = pool_getter
         self._embed = embed
         self._ttl = ttl_sec
         self._embed_timeout = embed_timeout_sec
+        self._guard_wait = guard_wait_sec
+        self._fill: Optional[asyncio.Task] = None          # the one guard fill in flight
+        self._in_flight: dict[str, asyncio.Task] = {}      # text -> its one request at vector-host
+        self._fill_failures: Counter[str] = Counter()      # text -> failed reads, so a bad text goes last
         self.holdback_fraction = holdback_fraction
         self.snapshot: Optional[Snapshot] = None
         self._refreshing: Optional[asyncio.Task] = None
@@ -176,7 +187,7 @@ class PersonalityValues:
         self._close: Optional[Callable[[], Awaitable[None]]] = None
         self._vec: OrderedDict[str, tuple[float, ...]] = OrderedDict()
         self.counts = {"refresh_ok": 0, "refresh_failed": 0, "care": 0, "care_zero": 0, "holdback": 0,
-                       "embed_failed": 0}
+                       "embed_failed": 0, "care_text_cached": 0, "care_text_new": 0}
         self.last_error: Optional[str] = None
 
     # --- reads ---------------------------------------------------------------------------------------
@@ -239,8 +250,11 @@ class PersonalityValues:
         return snap
 
     async def _guard(self, snap: Snapshot, shown: Sequence[ShownChoice], now: datetime) -> None:
-        """The runaway guard's 7-day shares (module docstring). An option whose embed failed is still a
-        shown option (matched to nothing), so a failed embed can only lower a share, never raise it."""
+        """The runaway guard's 7-day shares (module docstring). An option not read yet (failed, or still waiting in
+        the fill) is still a shown option matched to nothing, so it can only lower a share, never raise it. So it
+        never makes a cap; above ``GUARD_MAX_FAILED_SHARE`` of them the previous caps stand, and below it a
+        previous cap stands while the unread options could still decide it. Caps live in memory: after a
+        restart there is none until enough is read."""
         if not snap.tendencies:
             return
         # The guard judges CAP_DAYS COMPLETE UTC days ending yesterday (pv.runaway_caps), so read from the
@@ -248,37 +262,43 @@ class PersonalityValues:
         today = now.astimezone(timezone.utc).date()
         since = datetime.combine(today - timedelta(days=pv.CAP_DAYS), datetime.min.time(), tzinfo=timezone.utc)
         recent = [s for s in shown if s.occurred_at >= since]
-        texts = list(dict.fromkeys(t for s in recent for t in s.texts))[:GUARD_MAX_TEXTS]
-        vecs = await self._embed_many(texts)
+        # The most shown first: they settle the most options per embed, so the guard can judge again soonest.
+        texts = [t for t, _n in Counter(t for s in recent for t in s.texts).most_common(GUARD_MAX_TEXTS)]
+        vecs = await self._read_guard_texts(texts)
         # One match per distinct text, all at once: a per-option Python loop here froze the event loop for
         # 9-12 s on 5.6k shown options (issue #5219).
-        read = [t for t in texts if vecs.get(t) is not None]
+        read = [t for t in texts if t in vecs]
         started = time.perf_counter()
         matched = dict(zip(read, match_uncapped([vecs[t] for t in read], snap.tendencies)))
         snap.match_ms = round((time.perf_counter() - started) * 1000)
-        # The newest few again, one at a time with the function the bids use: the log line then shows on live data
+        # A few again, one at a time with the function the bids use: the log line then shows on live data
         # that both name the same tendency.
         for t in read[-MATCH_CHECK_TEXTS:]:
             best, _cos, score = pv.best_tendency(vecs[t], snap.tendencies, with_cap=False)
             snap.match_checked += 1
             snap.match_differs += matched[t] != (best.disposition_id if best is not None and score > 0 else None)
-        entries = []
-        failed = 0
-        for s in recent:
-            d = s.occurred_at.astimezone(timezone.utc).date()
-            for t in s.texts:
-                if t not in matched:
-                    failed += 1
-                entries.append((d, matched.get(t)))
+        shown_texts = [(s.occurred_at.astimezone(timezone.utc).date(), t) for s in recent for t in s.texts]
+        entries = [(d, matched.get(t)) for d, t in shown_texts]
+        failed = sum(1 for _d, t in shown_texts if t not in matched)
         snap.shown_options = len(entries)
         snap.shown_matched = sum(1 for _d, tid in entries if tid)
         snap.guard_embed_failed = failed
         if entries and failed / len(entries) > GUARD_MAX_FAILED_SHARE:
             snap.caps_kept = True
-            logger.warning("personality_values_guard_unread failed=%d of %d shown options; previous caps kept",
-                           failed, len(entries))
+            logger.warning("personality_values_guard_unread failed=%d of %d shown options; previous caps kept (%d)",
+                           failed, len(entries), len(self.snapshot.caps) if self.snapshot is not None else 0)
             return
-        snap.caps = pv.runaway_caps(pv.daily_shown_shares(entries), now.astimezone(timezone.utc).date())
+        snap.caps = pv.runaway_caps(pv.daily_shown_shares(entries), today)
+        # A cap needs its share on EVERY day, so one unread day could lift it. A previous cap stands while the
+        # unread options could still be that tendency's own.
+        if failed and self.snapshot is not None:
+            live = {t.disposition_id for t in snap.tendencies}
+            for tid, cap in self.snapshot.caps.items():
+                if tid in snap.caps or tid not in live:
+                    continue
+                if_its = [(d, tid if t not in matched else matched[t]) for d, t in shown_texts]
+                if tid in pv.runaway_caps(pv.daily_shown_shares(if_its), today):
+                    snap.caps[tid] = cap
 
     # --- embedding -----------------------------------------------------------------------------------
 
@@ -288,6 +308,21 @@ class PersonalityValues:
             return self._vec[text]
         if self._embed is None:
             return None
+        # One request per text: a second bid, or the fill, waits on the one in flight. Shielded: a caller that
+        # gives up does not cancel it, so its vector still reaches the cache.
+        task = self._in_flight.get(text)
+        if task is None:
+            task = asyncio.create_task(self._request(text))
+            self._in_flight[text] = task
+
+            def done(t: asyncio.Task) -> None:
+                self._in_flight.pop(text, None)
+                if not t.cancelled():
+                    t.exception()       # retrieved here: every caller may have given up
+            task.add_done_callback(done)
+        return await asyncio.shield(task)
+
+    async def _request(self, text: str) -> Optional[tuple[float, ...]]:
         doc = "physiology-care-" + hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
         vec = pv.unit(await self._embed(doc, text))
         if vec is not None:
@@ -296,18 +331,47 @@ class PersonalityValues:
                 self._vec.popitem(last=False)
         return vec
 
-    async def _embed_many(self, texts: Sequence[str]) -> dict[str, Optional[tuple[float, ...]]]:
-        sem = asyncio.Semaphore(GUARD_EMBED_CONCURRENCY)
+    async def _read_guard_texts(self, texts: Sequence[str]) -> dict[str, tuple[float, ...]]:
+        """The vectors read so far. Starts the fill for the missing ones unless one is still running (it finishes
+        its own list; the next refresh picks up the rest), and waits for it at most ``guard_wait_sec``."""
+        if self._fill is None or self._fill.done():
+            missing = [t for t in texts if t not in self._vec]
+            if missing:
+                self._fill = asyncio.create_task(self._fill_guard_texts(missing))
+        if self._fill is not None and not self._fill.done():
+            # ``wait``, not ``wait_for``: running out of time must not cancel the fill.
+            await asyncio.wait({self._fill}, timeout=self._guard_wait)
+        out = {}
+        for t in texts:
+            if t in self._vec:
+                self._vec.move_to_end(t)
+                out[t] = self._vec[t]
+        return out
 
-        async def one(t: str) -> tuple[str, Optional[tuple[float, ...]]]:
-            async with sem:
-                try:
-                    return t, await self._embed_one(t)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning("personality_values_guard_embed_failed error=%s", type(exc).__name__)
-                    return t, None
-
-        return dict(await asyncio.gather(*(one(t) for t in texts)))
+    async def _fill_guard_texts(self, missing: Sequence[str]) -> None:
+        """Embed the missing texts, one at a time. Never raises. Texts that failed before go last, so a few the
+        embedder always refuses cannot stop every fill before it reaches the others."""
+        wanted = set(missing)
+        self._fill_failures = Counter({t: n for t, n in self._fill_failures.items() if t in wanted})
+        read = failed = in_row = 0
+        errors: Counter[str] = Counter()
+        for t in sorted(missing, key=lambda t: self._fill_failures[t]):
+            try:
+                error = None if await self._embed_one(t) is not None else "NoVector"
+            except Exception as exc:  # noqa: BLE001 -- counted and logged below; the text stays unread
+                error = type(exc).__name__
+            if error is None:
+                read, in_row = read + 1, 0
+                self._fill_failures.pop(t, None)
+                continue
+            failed, in_row = failed + 1, in_row + 1
+            errors[error] += 1
+            self._fill_failures[t] += 1
+            if in_row >= GUARD_MAX_FAILURES_IN_ROW:
+                break
+        logger.log(logging.WARNING if failed else logging.INFO,
+                   "personality_values_guard_fill asked=%d read=%d failed=%d not_tried=%d errors=%s",
+                   len(missing), read, failed, len(missing) - read - failed, dict(errors))
 
     # --- per bid -------------------------------------------------------------------------------------
 
@@ -336,13 +400,13 @@ class PersonalityValues:
             return pv.CareResult(0.0, pv.REASON_UNREAD)
         if not snap.tendencies:
             return pv.CareResult(0.0, pv.REASON_NO_TENDENCY)
+        # Do bids repeat texts? The ledger does not keep them, so only this says whether the cache helps a bid.
+        self.counts["care_text_cached" if text in self._vec else "care_text_new"] += 1
         try:
             wait = self._embed_timeout if wait is None else min(wait, self._embed_timeout)
-            # Shielded: a short wait gives up on THIS bid, but the embed finishes and fills the cache, so the
-            # same text's next bid has it (the embedder's own HTTP timeout bounds the background call).
-            task = asyncio.ensure_future(self._embed_one(text))
-            task.add_done_callback(lambda t: t.cancelled() or t.exception())
-            vec = await asyncio.wait_for(asyncio.shield(task), wait)
+            # A short wait gives up on THIS bid, but the request finishes and fills the cache, so the same
+            # text's next bid has it (``EMBED_HTTP_TIMEOUT_SEC`` bounds it).
+            vec = await asyncio.wait_for(self._embed_one(text), wait)
         except Exception as exc:  # noqa: BLE001 -- fail-open: care 0, said on the decision and in the log
             self.counts["embed_failed"] += 1
             logger.warning("personality_values_care_embed_failed error=%s", type(exc).__name__)
@@ -358,6 +422,10 @@ class PersonalityValues:
     async def aclose(self) -> None:
         if self._refreshing is not None and not self._refreshing.done():
             self._refreshing.cancel()
+        if self._fill is not None and not self._fill.done():
+            self._fill.cancel()
+        for t in list(self._in_flight.values()):
+            t.cancel()
         if self._close is not None:
             try:
                 await self._close()

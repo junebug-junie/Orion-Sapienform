@@ -6,6 +6,11 @@ WORKDIR /app
 COPY services/orion-sql-writer/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
+# One thread per matrix product (same as orion-heartbeat). On a 96-core host a threaded
+# OpenBLAS mostly spins on products this size: this service held about 15 cores
+# (measured 2026-12-23), most of it in the person model and the walkway reducers.
+ENV OPENBLAS_NUM_THREADS=1
+
 # Copy service code
 COPY services/orion-sql-writer/app ./app
 

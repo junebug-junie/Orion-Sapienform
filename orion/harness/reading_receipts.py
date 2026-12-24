@@ -102,7 +102,7 @@ class _PendingCall:
     # internal_read, url/fetch_kind above only mirror invocations[0]; rows are
     # built from this list.
     invocations: list[tuple[SourceFetchKind, str]] = field(default_factory=list)
-    # internal_read from Bash only: the one dig command was the whole call, so the output is its own.
+    # internal_read from Bash only: the one dig or psql command was the whole call, so the output is its own.
     sole_command: bool = False
 
 
@@ -249,6 +249,16 @@ def is_sole_dig_command(command: Any) -> bool:
         return False
     tokens = shell_tokens(command.strip())
     if not tokens or not is_direct_dig_argv(tokens):
+        return False
+    return _argv_end(tokens, 0) == len(tokens)
+
+
+def is_sole_psql_command(command: Any) -> bool:
+    """The same for one plain ``psql "$ORION_CURIOSITY_PG_DSN" ...``: the whole output is that query's own."""
+    if not isinstance(command, str) or _unquoted_shell_metachar(command) or "`" in command or "$(" in command:
+        return False
+    tokens = shell_tokens(command.strip())
+    if not tokens or not _PSQL_RE.fullmatch(tokens[0]) or _EXACT_DSN_TOKEN not in tokens:
         return False
     return _argv_end(tokens, 0) == len(tokens)
 
@@ -491,7 +501,8 @@ class ReadingReceiptTracker:
                     invocations=reads,
                     # A background call answers with a notice, not with the dig's output.
                     sole_command=own and not args.get("run_in_background")
-                    and len(reads) == 1 and is_sole_dig_command(args.get("command")),
+                    and len(reads) == 1 and (is_sole_dig_command(args.get("command"))
+                                             or is_sole_psql_command(args.get("command"))),
                 )
                 return
         if _is_self_model_introspect(name):

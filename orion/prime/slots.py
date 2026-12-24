@@ -13,11 +13,12 @@ orion/attention/concern_contest.py; this module applies them to ``PrimeStateV1``
 * **A new promise always gets a slot** (#3656, Juniper 2026-11-24). Live 11-17 21:55Z and six times on 11-23 a promise
   was refused with "already holding 3 concerns" and lost. It now pushes out the weakest held concern that is not a
   promise and was not taken on (``concern_contest.intake_victim``); no quiet rule. A promise never pushes out a
-  promise. One exception (issue #3777): a promise made in a chat with Juniper moves a promise Hub can never carry (made
-  in a curiosity run, consult, letter or game sitting; ``state.promise_never_carried``) back to waiting, before it
-  would push out a non-promise. That promise is not closed: its life keeps running and it opens again when it can.
+  promise. One exception (issue #3777): a promise made in a chat with Juniper moves a promise made outside one (in
+  a curiosity run, consult, letter or game sitting; ``state.promise_not_to_juniper``) back to waiting, before it
+  would push out a non-promise. That promise is not closed: its life keeps running and it opens again when it can. (Until 2026-12-23
+  the reason was that Hub could not carry such a promise. Now it can, on route ``next_letter``; the order Juniper chose stays.)
   If every slot holds a promise or something Prime took on, the promise waits, and the turn says so.
-* **A promise Hub can never carry never pushes out Orion's live project** (issue #4777, Juniper 2026-12-09). A held
+* **A promise made outside a chat with Juniper never pushes out Orion's live project** (issue #4777, Juniper 2026-12-09). A held
   project concern (``event_ref`` starts with ``project:``, not graded) is not an intake victim for such a promise: it
   takes the next weakest slot (never a promise or a taken-on concern), or it waits. A promise from a chat with Juniper still can, under the rule above.
 * **A waiting concern never pushes out Orion's live project either** (issue #4864, Juniper 2026-12-09). In the
@@ -25,7 +26,7 @@ orion/attention/concern_contest.py; this module applies them to ``PrimeStateV1``
   non-promise: the waiting concern takes the next weakest displaceable slot, or it waits, with one recent-outcomes line
   saying so. Only a promise from a chat with Juniper (rule above) or the project's own act closing or lapsing ends it.
 * **Waiting promises from a chat with Juniper open first.** Live 12-08, Orion's "I'm going to build it." waited 9th
-  of 9 behind promises the take-on always refuses.
+  of 9 behind promises made elsewhere.
 * **Every displacement is a close** (a concern whose act already closed, settled or lapsed, gets only the frame line):
   end ``displaced``, the note gives both scores and the reason, and Prime's next
   frame is told (``note_change``). A waiting concern that outlives its own life (24 h; 72 h for a promise) leaves
@@ -66,7 +67,7 @@ from orion.prime.state import (
     concern_turn_who,
     is_promise_concern,
     note_change,
-    promise_never_carried,
+    promise_not_to_juniper,
 )
 
 WAITING_MAX = 10
@@ -77,9 +78,9 @@ LETTER_GROUP_CAP = 2
 
 PromiseBound = Callable[[PrimeStateV1, PrimeConcernV1], Optional[str]]
 # The frame line when a promise from a chat with Juniper moves a never-carried promise back to waiting (issue #3777).
-DEAD_PROMISE_INTAKE = "took the slot of a promise Hub can never carry"
-# Why a live project is not an intake victim for a promise Hub can never carry (issue #4777).
-PROJECT_SPARED = "my live project, and that promise can never reach Juniper"
+OTHER_PROMISE_INTAKE = "took the slot of a promise I made outside a chat with Juniper"
+# Why a live project is not an intake victim for a promise I made outside a chat with Juniper (issue #4777).
+PROJECT_SPARED = "my live project, and that promise was not made to Juniper in a chat"
 # Why a live project is not a contest victim for a waiting non-promise (issue #4864).
 PROJECT_KEPT = ("my live project; only a promise from a chat with Juniper, its own act closing, or its own life "
                 "running out (it fades 24 h after its last evidence) ends it")
@@ -190,29 +191,29 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
     if contest:
         entries = [entry(c, state, now, taken_on=taken_on) for c in state.concerns]
         victim = intake_victim(entries, now)
-        # A promise Hub can never carry does not push out Orion's live project (issue #4777): the project is protected
+        # A promise made outside a chat with Juniper does not push out Orion's live project (issue #4777): the project is protected
         # for this intake only, so the promise takes the next weakest slot or waits.
         spared: Optional[PrimeConcernV1] = None
-        if victim is not None and promise_never_carried(promise):
+        if victim is not None and promise_not_to_juniper(promise):
             first = next(c for c in state.concerns if c.concern_id == victim.concern_id)
             if _live_project(first):
                 spared = first
                 entries = _spare_live_projects(state.concerns, entries, PROJECT_SPARED)
                 victim = intake_victim(entries, now)
-        # A promise from a chat with Juniper takes the slot of a promise Hub can never carry (issue #3777) before a live
+        # A promise from a chat with Juniper takes the slot of a promise I made outside a chat with Juniper (issue #3777) before a live
         # non-promise (it may be Orion's project). A held concern that is already done goes first. The promise it
         # moves is not closed: it goes back to waiting with its own life, since Orion's next run may still keep it.
-        dead = None if victim is not None and victim.done else _never_carried_to_move(
+        other = None if victim is not None and victim.done else _other_promise_to_move(
             state, promise, now, taken_on=taken_on)
-        if dead is not None:
-            age_h = max(0.0, (now - dead.last_evidence_at).total_seconds() / 3600.0)
-            state = state.model_copy(update={"concerns": [c for c in state.concerns if c.concern_id != dead.concern_id]})
+        if other is not None:
+            age_h = max(0.0, (now - other.last_evidence_at).total_seconds() / 3600.0)
+            state = state.model_copy(update={"concerns": [c for c in state.concerns if c.concern_id != other.concern_id]})
             # Seat first, so a promise that was itself waiting leaves the list before the moved one joins it: the other
             # order lets the list reach 11 for a moment, and queue then drops a waiter (Orion's review, PR #4770 round 3).
             state = _seat(state, promise, now)
-            state = note_change(queue(state, dead, now=now),
-                                f"a promise I made in a chat with Juniper ({promise.concern_id}) {DEAD_PROMISE_INTAKE}"
-                                f" ({dead.concern_id}, evidence {age_h:.1f} h old, the oldest of those); it waits "
+            state = note_change(queue(state, other, now=now),
+                                f"a promise I made in a chat with Juniper ({promise.concern_id}) {OTHER_PROMISE_INTAKE}"
+                                f" ({other.concern_id}, evidence {age_h:.1f} h old, the oldest of those); it waits "
                                 f"for a slot again and is not closed: my own next run may still keep it",
                                 code="promise_took_slot", ref=f"prime_concern:{promise.concern_id}", at=now)
             return state, True, None
@@ -222,17 +223,17 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
             if spared is not None:
                 # In the act's close note too (grammar_acts), so the sparing is readable after the fact, not only in
                 # recent_outcomes in Redis (Orion's review of PR #4851, round 2).
-                reason += f"; my live project ({spared.concern_id}) was spared for this promise Hub can never carry"
+                reason += f"; my live project ({spared.concern_id}) was spared for this promise, made outside a chat with Juniper"
             state = displace(state, held, promise, now=now, held_score=score(victim, now), by_score=None,
                              reason=reason)
             if spared is not None:
-                state = _outcome_line(state, f"a promise Hub can never carry ({promise.concern_id}) did not push my "
+                state = _outcome_line(state, f"a promise I made outside a chat with Juniper ({promise.concern_id}) did not push my "
                                              f"project out of its slot ({spared.concern_id}, {spared.text[:100]!r}); "
                                              f"it took the slot of my next weakest concern instead")
             return _seat(state, promise, now), True, None
         if spared is not None:
             why = (f"waiting: all {MAX_CONCERNS} concerns I hold are promises, taken on, or my live project, which a "
-                   f"promise Hub can never carry does not push out")
+                   f"promise made outside a chat with Juniper does not push out")
             # Once per promise: the waiting list retries every tick, and the line must not fill my recent outcomes. Keyed
             # on the lines already there, not on "not yet waiting": a promise the hand-back's loop guard queued first
             # reaches this rule only on a retry, and it must still get its line.
@@ -240,7 +241,7 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
             # would otherwise write 8 of my 10 recent-outcome lines.
             if not any(f"did not push my project out of its slot ({spared.concern_id}" in o
                        for o in state.recent_outcomes):
-                state = _outcome_line(state, f"a promise Hub can never carry ({promise.concern_id}) did not push my "
+                state = _outcome_line(state, f"a promise I made outside a chat with Juniper ({promise.concern_id}) did not push my "
                                              f"project out of its slot ({spared.concern_id}, {spared.text[:100]!r}); "
                                              f"it waits for a slot")
             return queue(state, promise, now=now), False, why
@@ -250,9 +251,9 @@ def seat_promise(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
     return queue(state, promise, now=now), False, why
 
 
-def _never_carried_to_move(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
+def _other_promise_to_move(state: PrimeStateV1, promise: PrimeConcernV1, now: datetime, *,
                            taken_on: frozenset[str]) -> Optional[PrimeConcernV1]:
-    """For a promise made in a chat with Juniper: the held promise Hub can never carry that goes back to waiting, or
+    """For a promise made in a chat with Juniper: the held promise made outside a chat with Juniper that goes back to waiting, or
     None (issue #3777). Only one the contest itself protects as "a promise" (``entry``: not done, not taken on), with no
     question in flight (moving it would orphan the answer). The oldest evidence goes: live promise concerns are
     unscored, so ``strength`` orders them by evidence age. Any other promise gets None: a promise never moves a
@@ -268,7 +269,7 @@ def _never_carried_to_move(state: PrimeStateV1, promise: PrimeConcernV1, now: da
     movable = []
     for c in state.concerns:
         e = entry(c, state, now, taken_on=taken_on)
-        if promise_never_carried(c) and e.never_displaced == "a promise" and e.in_flight is None:
+        if promise_not_to_juniper(c) and e.never_displaced == "a promise" and e.in_flight is None:
             movable.append((strength(e, now), c))
     if not movable:
         return None
@@ -280,7 +281,7 @@ class ContestReport:
     seated: list[str] = field(default_factory=list)
     # (held id, by id)
     displaced: list[tuple[str, str]] = field(default_factory=list)
-    # (held id, by id): a promise Hub can never carry, moved back to waiting by a chat promise (issue #3777); not closed.
+    # (held id, by id): a promise I made outside a chat with Juniper, moved back to waiting by a chat promise (issue #3777); not closed.
     moved: list[tuple[str, str]] = field(default_factory=list)
     expired: list[str] = field(default_factory=list)
     # (project id, waiting id): the contest's only victim was a live project, so the waiting concern waits (#4864).
@@ -407,7 +408,7 @@ def waiting_lines(state: PrimeStateV1, now: datetime) -> list[str]:
 
 __all__ = [
     "ContestReport",
-    "DEAD_PROMISE_INTAKE",
+    "OTHER_PROMISE_INTAKE",
     "LETTER_EVENT_PREFIX",
     "LETTER_GROUP_CAP",
     "WAITING_MAX",

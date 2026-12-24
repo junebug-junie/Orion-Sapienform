@@ -1,6 +1,6 @@
 """Intentions Orion takes on (Step -1 of docs/superpowers/specs/2026-11-13-choice-as-expected-free-energy-design.md).
 
-One primitive with one adapter per source. Prime holds a concern; with the ``take_on`` move it decides to carry the
+One primitive; a source with no adapter of its own goes through the general one (``own_choice``). Prime holds a concern; with the ``take_on`` move it decides to carry the
 concern through. Prime opens a ``make`` act (actor ``prime``, ``object_ref intention:<concern_id>``) and orders ONE
 durable run from Hub. Hub calls the source's adapter (orion/prime/intention.py ``ADAPTERS``), builds the brief and
 submits the run (workflow ``intention.carry``, family ``durable.intention``, tier 1 by Juniper's decision 2026-11-13).
@@ -45,10 +45,13 @@ INTENTION_DELIVER_PATH = "/api/intention/deliver"
 # into X" dig on the agent lane, Bonsai 2 27B) needed ~1,757 s of FCC work in total (attempt 1 cut at its 1,440 s
 # motor budget, attempt 2 finished in 317 s from the carried findings); consult turns on the same seam run at 3600.
 INTENTION_TURN_TIMEOUT_SEC = 3600.0
+# How long after an order leaves Prime Hub may still start its run (``IntentionOrderV1.start_by``). Prime itself waits 45 s for the
+# answer and then sends the order again, so a run started later than this answers nobody.
+ORDER_START_SEC = 120.0
 CONCERN_ID_PATTERN = r"^[0-9a-f]{16}$"
 
-# One value per adapter. ``letter_thread`` is declared so the letter adapter is one file plus one map entry
-# (acceptance check S-1.9). ``project_step`` is the Swing B project-folder carry (slice 2).
+# One value per adapter. ``letter_thread`` was declared for a letter adapter that was never built: a letter thread is an
+# ``own_choice`` take-on. It stays readable, nothing makes it. ``project_step`` is the Swing B project-folder carry (slice 2).
 # ``project_choice`` is the choosing turn (issue #5273).
 # ``chore`` is one open GitHub issue (orion/prime/intention_sources/chore.py). Route ``chore_pr``.
 # ``attention_win`` is something that won Orion's attention (orion/prime/intention_sources/attention_win.py). Route
@@ -62,9 +65,14 @@ CONCERN_ID_PATTERN = r"^[0-9a-f]{16}$"
 # ``letter_chore`` is one fix picked from a written daily letter (orion/chores/letter_chore.py), route
 # ``letter_chore_pr``. Its order goes through Cortex, so orion-cortex-orch validates the brief too: deploy
 # orion-durable-runs and orion-cortex-orch before orion-hub, and orion-mind (which offers it) last.
+# ``letter_verify`` is the live check of that fix once it is merged (orion/chores/letter_verify.py), route
+# ``letter_verify_chat``. Same order of deploy.
+# ``own_choice`` is every concern no adapter claims (orion/prime/intention_sources/own_choice.py), route ``next_letter``.
+# Same deploy rule: orion-durable-runs and orion-hub before orion-mind. An older Hub answers 422 to
+# ``IntentionOrderV1.concern_text``, and an older durable-runs 422 to the source; Prime sends the order again either way.
 IntentionSource = Literal["turn_promise", "letter_thread", "project_step", "project_choice", "chore",
-                          "letter_chore", "attention_win"]
-IntentionRoute = Literal["chat_thread", "next_letter", "notes_only", "chore_pr", "letter_chore_pr"]
+                          "letter_chore", "attention_win", "letter_verify", "own_choice"]
+IntentionRoute = Literal["chat_thread", "next_letter", "notes_only", "chore_pr", "letter_chore_pr", "letter_verify_chat"]
 
 def intention_run_id(concern_id: str) -> str:
     """One durable run per take-on (no retries in v1), so one per concern."""
@@ -124,15 +132,23 @@ class IntentionOrderV1(_Model):
     # Hub puts 7200 on the brief. Hub is last: it accepts the order and writes the row.
     timeout_sec: float = Field(default=INTENTION_TURN_TIMEOUT_SEC, ge=60.0, le=7200.0)
     # The latest deadline Prime's take-on act can wait for. Hub never gives the run a later one, so an order answered
-    # late cannot finish after its act closed. (A pause for a body session still moves a run's own deadline later.) Sent for a letter_chore only: an older orion-hub answers 422.
+    # late cannot finish after its act closed. (A pause for a body session still moves a run's own deadline later.) Sent for a letter_chore, an own_choice and an
+    # attention_win: an orion-hub from before PR #5769 answers 422, which Prime retries. orion-durable-runs never sees this key: the
+    # brief and the run's deadline carry the smaller of the two times, under the names they always had.
     horizon_at: Optional[AwareDatetime] = None
+    # What the concern says (PrimeConcernV1.text). Sent for ``own_choice`` only: Hub has no other way to know it, and an
+    # older orion-hub answers 422 to an unknown key.
+    concern_text: Optional[str] = Field(default=None, max_length=1000)
+    # Hub starts no run after this. Without it an order stuck in Hub could start one after Prime had closed the take-on and
+    # read "no such run" as the end of it. Sent with every order: an older orion-hub answers 422, which Prime retries.
+    start_by: Optional[AwareDatetime] = None
 
 
 IntentionOrderStatus = Literal["submitted", "exists", "refused", "unavailable"]
 
 
 class IntentionOrderResultV1(_Model):
-    """Hub's answer. ``submitted``/``exists``: follow ``run_id``. ``refused``: no adapter, the adapter refused
+    """Hub's answer. ``submitted``/``exists``: follow ``run_id``. ``refused``: the adapter refused
     (no promise record, a carry turn's own promise, past the horizon) or durable-runs answered 4xx; ``detail`` says
     which. ``unavailable``: transient (no Postgres pool, durable-runs down or 5xx): Prime sends it again."""
 

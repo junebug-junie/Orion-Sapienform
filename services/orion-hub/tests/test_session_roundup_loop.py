@@ -2770,7 +2770,7 @@ def test_no_questions_and_a_fence_is_posted_without_the_fence(monkeypatch):
         assert row["round_index"] == 0 and row["occurred_at"] is not None
         # A later prompt for the same round reuses the stored map. It does not preview again.
         again, atlas_down, prior = await w.loop._ensure_brief_preview(
-            w.pool, row["roundup_id"], {"thread_id": tid, "pr_number": 77})
+            w.pool, row["roundup_id"], {"thread_id": tid, "pr_number": 77}, deadline=0.0, why=[])
         assert again == [_ORGAN] and atlas_down is False and prior is None
         assert w.durable.preview_calls == [77]
 
@@ -2825,6 +2825,98 @@ def test_an_unparsed_reply_writes_no_brief(monkeypatch):
     run("fake", monkeypatch, scenario, review_brief_enabled=True)
 
 
+def _slow_map(w, sec):
+    """A cold body map: durable-runs answers only after ``sec``."""
+    real = w.durable.body_map_preview
+
+    async def slow(pr):
+        w.durable.preview_calls.append(pr)
+        await asyncio.sleep(sec)
+        w.durable.preview_calls.pop()
+        return await real(pr)
+
+    w.durable.body_map_preview = slow
+
+
+def test_her_chat_ask_does_not_wait_for_a_cold_body_map(monkeypatch):
+    """The claim holds her chat reply until the round is submitted (PR #5837 review): a short wait, then no map."""
+    monkeypatch.setattr(srl, "BODY_MAP_WAIT_FOR_ASK_SEC", 0.05)
+
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        _slow_map(w, 30)
+        await _open_code_diff(w)
+        w.durable.replies = [FakeDurable.PENDING]
+        result = await asyncio.wait_for(
+            w.loop.claim_pr_review(pr_number=77, requested_by="chat:test", asked_words="review PR #77"), timeout=10)
+        assert result["outcome"] == "started"
+        assert _ORGAN not in w.durable.submits[-1]["prompt"]
+        assert f"({srl.MAP_NOT_READY})" in w.durable.submits[-1]["prompt"]
+        assert w.store.review_briefs[-1]["prompt_organ_ids"] is None
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_a_round_sent_again_still_says_why_it_has_no_map(monkeypatch):
+    """durable-runs down fails the map AND the submit. The prompt Orion finally reads is the resubmitted one."""
+    async def scenario(w):
+        w.durable.preview_exc = RuntimeError("connection refused")
+        real_submit = w.durable.submit
+
+        async def refused(_request):
+            raise RuntimeError("connection refused")
+
+        w.durable.submit = refused
+        await _open_code_diff(w)
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        assert not w.durable.submits and w.durable.preview_calls == [77]
+        w.durable.submit, w.durable.preview_exc = real_submit, None
+        w.durable.replies = [FakeDurable.PENDING]
+        await w.loop.tick()
+        assert w.durable.preview_calls == [77]   # the stored row is reused
+        assert f"({srl.MAP_UNREACHABLE})" in w.durable.submits[-1]["prompt"]
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+@pytest.mark.parametrize("exc, payload, said", [
+    (srl.asyncio.TimeoutError(), None, "MAP_NOT_READY"),
+    (RuntimeError("ReadTimeout: "), None, "MAP_NOT_READY"),
+    (RuntimeError("http_500"), None, "MAP_LOOKUP_FAILED"),
+    (RuntimeError("ConnectError: refused"), None, "MAP_UNREACHABLE"),
+    (None, {"error": "disabled"}, "MAP_OFF"),
+    (None, {"error": "HTTPError: 403"}, "MAP_LOOKUP_FAILED"),
+])
+def test_the_reason_for_no_map_is_the_true_one(monkeypatch, exc, payload, said):
+    async def scenario(w):
+        w.durable.preview_exc, w.durable.previews[77] = exc, payload
+        why: list = []
+        deadline = asyncio.get_running_loop().time() + 5
+        assert await w.loop._fetch_body_map_preview(77, deadline=deadline, why=why) is None
+        assert why == [getattr(srl, said)]
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_one_rounds_threads_share_one_wait_for_body_maps(monkeypatch):
+    """The wait is for the round: with the time used up, the later threads are not asked for one by one."""
+    async def scenario(w):
+        for pr in (77, 78, 79):
+            w.durable.previews[pr] = _preview()
+            await _open_code_diff(w, pr=pr)
+        _slow_map(w, 30)
+        threads = await srl.threads_with_status(w.pool, core.STATUS_HELD)
+        turns = await srl.thread_turns(w.pool, [t["thread_id"] for t in threads])
+        cands = [({**t}, [x for x in turns if x["thread_id"] == t["thread_id"]], []) for t in threads]
+        out = await asyncio.wait_for(w.loop._with_body_change_previews(w.pool, "r1", cands, wait_sec=0.05), timeout=10)
+        assert [c[0]["body_change_organs"] for c in out] == [None, None, None]
+        assert [c[0]["body_change_map_error"] for c in out] == [srl.MAP_NOT_READY] * 3
+        assert len(w.durable.preview_calls) == 1
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
 def test_a_failed_preview_instructs_organs_none_and_names_no_id(monkeypatch):
     async def scenario(w):
         w.durable.preview_exc = RuntimeError("preview down")
@@ -2834,6 +2926,7 @@ def test_a_failed_preview_instructs_organs_none_and_names_no_id(monkeypatch):
         await w.loop.tick()
         prompt = w.durable.submits[-1]["prompt"]
         assert "organs: NONE" in prompt and "Do not invent organ ids" in prompt
+        assert f"({srl.MAP_UNREACHABLE})" in prompt
         assert "organ:" not in prompt
         row = w.store.review_briefs[-1]
         assert row["prompt_organ_ids"] is None

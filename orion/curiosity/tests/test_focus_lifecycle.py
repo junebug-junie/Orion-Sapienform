@@ -577,3 +577,39 @@ def test_juniper_clear_still_reads_cleared_not_refused(backend):
 def test_refuse_sql_guard_matches_prime_prefix():
     # The SQL guard spells the prefix literally; it must be the one Prime writes.
     assert f"LIKE '{cf.PRIME_CORRELATION_PREFIX}%'" in cf.REFUSE_SQL
+
+
+# --- Hub's note that a merged fix is confirmed (2026-12-23, orion/chores/letter_verify.py) ----------
+
+
+@pytest.mark.parametrize("backend", _backends())
+def test_a_confirmed_fix_never_replaces_a_waiting_focus_not_even_the_doors(backend):
+    async def scenario(pool):
+        await cf.queue_focus(pool, question="the door's", why="routed", origin="self",
+                             chat_correlation_id="self_question_door:q1", keep_pending=True)
+        with pytest.raises(cf.FocusRefused):
+            await cf.queue_focus(pool, question="PR #1 is fixed", why="checked", origin="self",
+                                 chat_correlation_id="letter_verify:1", keep_pending=True)
+        assert [r.status for r in (await _all(pool)).values()] == [cf.PENDING]
+
+    run(backend, scenario)
+
+
+@pytest.mark.parametrize("backend", _backends())
+def test_the_organ_may_refuse_a_confirmed_fix(backend):
+    async def scenario(pool):
+        got = await cf.queue_focus(pool, question="PR #1 is fixed", why="checked", origin="self",
+                                   chat_correlation_id="letter_verify:1", keep_pending=True)
+        row = await cf.refuse_focus(pool, focus_id=got.focus.focus_id, refused_by="curiosity", reason="nothing to look at")
+        assert row.status == cf.REFUSED_BY_ORGAN
+
+    run(backend, scenario)
+
+
+def test_a_confirmed_fix_is_never_described_as_a_question_orion_chose():
+    row = cf.FocusRow(focus_id="f", question="PR #1 is fixed", why="checked", origin="self", status=cf.PENDING,
+                      chat_correlation_id="letter_verify:1")
+    text = "\n".join(cf.format_focus_section(row))
+    assert cf.FOCUS_HEADER not in text and "Hub put this here" in text and "you did not choose" in text
+    assert "In a conversation with Juniper" not in text and "in your words" not in text
+    assert "you chose it" not in cf.focus_story(row) and "Hub put it here" in cf.focus_story(row)

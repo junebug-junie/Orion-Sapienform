@@ -45,7 +45,7 @@ def checker(st, now, *, enabled=True):
         if refusal:
             return refusal
         c = next(c for c in state.concerns if c.concern_id == move.concern_id)
-        return it.parse_not_before(move.not_before, now, it.horizon_for(c))[1]
+        return it.parse_not_before(move.not_before, now, it.latest_for(c, now))[1]
     return check
 
 
@@ -71,7 +71,7 @@ def test_the_promise_adapter_reads_json_text_skips_offers_and_points_at_the_righ
     (None, "no turn trace"),
     (row(session_id=None), "no chat history row"),
     (row(session_id=INTENTION_SESSION_ID), "loop guard"),
-    (row(session_id="orion_curiosity"), "loop guard"),
+    (row(session_id="orion_world_pulse"), "hands no promise back"),
     (row(promises_made=[{"offer": True, "quote": "shall I?"}]), "records no promise"),
 ])
 def test_the_adapter_refuses_with_a_plain_reason(r, words):
@@ -106,7 +106,6 @@ def test_take_on_parses_and_passes_on_a_promise_concern():
 
 
 @pytest.mark.parametrize("cid,setup,words", [
-    ("f1e01e2a2cf54886", None, "nothing can carry"),                       # no adapter for a letter thread (yet)
     ("0000000000000000", None, "I hold no concern"),
     ("d8db9d7b1bba4cf7", "open", "already took that concern on"),
     ("d8db9d7b1bba4cf7", "done", "once"),
@@ -134,11 +133,12 @@ def test_take_on_off_is_refused_and_the_prompt_offers_nothing():
     assert "take this on" not in frame and "WHAT YOU TOOK ON" not in frame
 
 
-def test_the_frame_marks_only_adapter_concerns_and_lists_what_was_taken_on():
-    state = PrimeStateV1(concerns=[turn_concern(), letter_concern()])
+def test_the_frame_marks_what_can_be_taken_on_and_lists_what_was_taken_on():
+    refused = turn_concern("e" * 16).model_copy(update={"turn_who": "intention"})
+    state = PrimeStateV1(concerns=[turn_concern(), letter_concern(), refused])
     frame = build_frame(state, FrameInputs(now=T0, take_on=True, intentions=["(nothing taken on yet)"]))
-    marked = [line for line in frame.splitlines() if "you can take this on" in line]
-    assert len(marked) == 1 and "d8db9d7b1bba4cf7" in marked[0]
+    marked = [line for line in frame.splitlines() if line.startswith("- concern_id") and "you can take this on" in line]
+    assert len(marked) == 2 and not any("e" * 16 in line for line in marked)
     assert "WHAT YOU TOOK ON" in frame and "(nothing taken on yet)" in frame
 
 
@@ -213,9 +213,11 @@ def test_no_promise_quote_ever_enters_prime_state_or_the_motor_prefix_block():
 
 
 def test_a_second_source_plugs_in_with_one_adapter_and_one_map_entry(monkeypatch):
+    assert it.adapter_for("orion_day_letter:2026-11-12#thread1") is it.FALLBACK
     letter = SimpleNamespace(PREFIX="orion_day_letter:", SOURCE="letter_thread", HORIZON_SEC=144 * 3600.0,
                              horizon_from=lambda opened: opened + timedelta(hours=144))
     monkeypatch.setitem(it.ADAPTERS, letter.PREFIX, letter)
+    assert it.adapter_for("orion_day_letter:2026-11-12#thread1") is letter   # a specific adapter wins at once
     state = PrimeStateV1(concerns=[letter_concern()])
     assert it.take_on_refusal("f1e01e2a2cf54886", state, it.PrimeIntentionsStateV1(), T0, enabled=True) is None
     frame = build_frame(state, FrameInputs(now=T0, take_on=True))
@@ -276,7 +278,7 @@ def test_every_hinted_sub_agent_type_is_one_the_carry_turn_actually_lists():
     assert set(it.CARRY_SUBAGENT_TYPES) <= builtins | set(FCC_AGENT_NAMES)
 
 
-# --- #3772: a promise from a turn with no chat thread is refused before any act opens ------------------------------
+# --- which kind of turn made a promise (#3772, #3785). Only a carry turn's, or an unknown kind's, is refused (2026-12-23) -
 
 def _folded_promise_concern(session, *, mode=None):
     """A promise concern exactly as the hand-back opens it (orion/prime/handback.py fold_turn_signals)."""
@@ -293,7 +295,7 @@ def _folded_promise_concern(session, *, mode=None):
     return concern, folded[0].who
 
 
-def test_a_curiosity_run_promise_is_refused_up_front_with_what_to_do_instead():
+def test_a_curiosity_run_promise_is_offered_and_can_be_taken_on():
     concern, who = _folded_promise_concern("orion_curiosity")
     assert who == "curiosity" and concern.concern_id == "ba9b129bcdd06506"   # the live 11-23 refused take-on
     state = PrimeStateV1(concerns=[concern])
@@ -301,11 +303,8 @@ def test_a_curiosity_run_promise_is_refused_up_front_with_what_to_do_instead():
     answer = PrimeAnswerV1.model_validate({"move": {"kind": "take_on", "concern_id": concern.concern_id, "why": "w"}})
     applied = apply_answer(state, answer, now=now, arc_ids=[], focus_pending=False,
                            take_on_check=checker(it.PrimeIntentionsStateV1(), now))
-    assert applied.move is None
-    assert "curiosity run" in applied.move_refusal and "no chat thread" in applied.move_refusal
-    assert "curiosity_focus" in applied.move_refusal
-    frame = build_frame(state, FrameInputs(now=now, take_on=True))
-    assert "you can take this on" not in frame
+    assert applied.move_refusal is None and applied.move.concern_id == concern.concern_id
+    assert "you can take this on" in build_frame(state, FrameInputs(now=now, take_on=True))
 
 
 def test_a_chat_with_juniper_promise_is_still_offered_and_passes():
@@ -317,14 +316,14 @@ def test_a_chat_with_juniper_promise_is_still_offered_and_passes():
     assert "you can take this on" in build_frame(state, FrameInputs(now=now, take_on=True))
 
 
-def test_the_hand_back_text_names_every_kind_of_turn_and_only_chat_with_juniper_has_a_thread():
+def test_the_hand_back_text_names_every_kind_of_turn_and_only_a_carry_turns_promise_is_refused():
     from orion.prime import handback as hb
 
     for who, words in hb.WHO_WORDS.items():
         text = f"{hb.PROMISE_CONCERN_LEAD}{words} (1 promise, harness_turn_trace:x#promises_made[0])"
         assert hb.promise_concern_who(text) == who
         c = PrimeConcernV1(concern_id="c", text=text, event_ref="turn:x", opened_at=T0, last_evidence_at=T0)
-        assert (turn_promise.take_on_refusal(c) is None) == (who == turn_promise.THREAD_WHO)
+        assert (turn_promise.take_on_refusal(c) is None) == (who != turn_promise.CARRY_WHO)
     # Older wording (before 11-12) is not read: it passes here and Hub's adapt still decides.
     assert hb.promise_concern_who("a thread I opened in a chat with Juniper") is None
     assert turn_promise.take_on_refusal(turn_concern()) is None
@@ -340,7 +339,7 @@ def test_the_folded_concern_carries_its_turn_kind_as_a_field_for_every_kind_of_t
     assert chat.turn_who == who == "chat_juniper"
 
 
-def test_a_reworded_text_with_the_turn_kind_field_is_still_refused():
+def test_a_reworded_text_with_the_turn_kind_field_is_judged_by_the_field():
     """#3785 check: the take-on reads the field, not the words, so rewording the concern text changes nothing."""
     from orion.prime import handback as hb
 
@@ -348,14 +347,11 @@ def test_a_reworded_text_with_the_turn_kind_field_is_still_refused():
         c = PrimeConcernV1(concern_id="c", text="something Orion said it would do (reworded)", event_ref="turn:x",
                            opened_at=T0, last_evidence_at=T0, turn_who=who)
         assert hb.promise_concern_who(c.text) is None
-        refusal = turn_promise.take_on_refusal(c)
-        assert (refusal is None) == (who == turn_promise.THREAD_WHO)
-        if refusal is not None:
-            assert hb.WHO_WORDS[who] in refusal
-    # The field wins over the text: a chat-worded text whose field says curiosity is refused.
+        assert (turn_promise.take_on_refusal(c) is None) == (who != turn_promise.CARRY_WHO)
+    # The field wins over the text: a chat-worded text whose field says carry turn is refused.
     lying = PrimeConcernV1(concern_id="c", text=f"{hb.PROMISE_CONCERN_LEAD}{hb.WHO_WORDS['chat_juniper']} (1 promise)",
-                           event_ref="turn:x", opened_at=T0, last_evidence_at=T0, turn_who="curiosity")
-    assert "curiosity run" in turn_promise.take_on_refusal(lying)
+                           event_ref="turn:x", opened_at=T0, last_evidence_at=T0, turn_who="intention")
+    assert "loop guard" in turn_promise.take_on_refusal(lying)
     # A kind of turn this image does not know yet still loads and is refused by name (not a KeyError).
     newer = lying.model_copy(update={"turn_who": "some_new_kind"})
     assert "some_new_kind" in turn_promise.take_on_refusal(newer)
@@ -372,7 +368,7 @@ def test_a_queued_promise_keeps_its_turn_kind_through_waiting_and_seating():
     assert waiting.turn_who == "curiosity"
     again = PrimeStateV1.model_validate_json(queued.model_dump_json())
     assert again.waiting[0].turn_who == "curiosity"
-    assert "curiosity run" in turn_promise.take_on_refusal(again.waiting[0])
+    assert turn_promise.take_on_refusal(again.waiting[0]) is None
 
 
 # A promise concern exactly as orion:prime:state saves it before #3785 (no turn_who key).
@@ -385,12 +381,13 @@ PRE_3785_STATE = (
 )
 
 
-def test_a_literal_pre_field_saved_state_loads_and_is_refused_from_its_text():
+def test_a_literal_pre_field_saved_state_loads_and_is_judged_from_its_text():
     loaded = PrimeStateV1.model_validate_json(PRE_3785_STATE)
     (c,) = loaded.concerns
-    assert c.turn_who is None
-    assert "curiosity run" in turn_promise.take_on_refusal(c)
+    assert c.turn_who is None and turn_promise.take_on_refusal(c) is None
     assert "turn_who" not in loaded.model_dump_json()
+    carry = PrimeStateV1.model_validate_json(PRE_3785_STATE.replace("made in a curiosity run (", "made in a carry turn for something I took on ("))
+    assert "loop guard" in turn_promise.take_on_refusal(carry.concerns[0])
 
 
 def test_a_concern_saved_before_the_field_still_loads_and_falls_back_to_its_text():
@@ -398,13 +395,13 @@ def test_a_concern_saved_before_the_field_still_loads_and_falls_back_to_its_text
     byte-for-byte without the key (so an image built before #3785 can still read the state)."""
     from orion.prime import handback as hb
 
-    text = f"{hb.PROMISE_CONCERN_LEAD}{hb.WHO_WORDS['curiosity']} (1 promise, harness_turn_trace:x#promises_made[0])"
+    text = f"{hb.PROMISE_CONCERN_LEAD}{hb.WHO_WORDS['intention']} (1 promise, harness_turn_trace:x#promises_made[0])"
     old = PrimeConcernV1(concern_id="c", text=text, event_ref="turn:x", opened_at=T0, last_evidence_at=T0)
     raw = PrimeStateV1(concerns=[old]).model_dump_json()
     assert "turn_who" not in raw
     loaded = PrimeStateV1.model_validate_json(raw)
     assert loaded.concerns[0].turn_who is None and loaded.model_dump_json() == raw
-    assert "curiosity run" in turn_promise.take_on_refusal(loaded.concerns[0])
+    assert "loop guard" in turn_promise.take_on_refusal(loaded.concerns[0])
 
 
 def test_the_frame_says_why_a_taken_on_run_could_not_be_closed():

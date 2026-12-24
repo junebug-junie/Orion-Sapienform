@@ -7,7 +7,7 @@ import pytest
 from orion.memory.events.build import build_story
 from orion.memory.events.checks import link_id_for
 from orion.memory.events.score import (
-    COUNT_ROWS, Rate, StoryRuns, baseline_graph, draft_difference, grouping_difference, judgement_items, match_events, placement, score_run, verdict)
+    COUNT_ROWS, Rate, StoryRuns, baseline_graph, cause_difference, draft_difference, grouping_difference, judgement_items, match_events, placement, score_run, verdict)
 from orion.memory.events.tests.stories import FERRY, GOLD, JUNIPER, KILN, PUNCTURES, QUAY, REHEARSAL, SATURDAY, STORIES, WENDELL, Recorded, d, ev, graph, link
 from orion.schemas.memory_event import EventGraphV1, EventLinkV1
 
@@ -207,7 +207,7 @@ def test_a_failure_can_be_traced_to_one_story_by_number():
     assert len(r["by_story"]) == len(STORIES)
     low = [s["story"] for s in r["by_story"] if s["shares"]["led_to"]["good"] < s["shares"]["led_to"]["of"]]
     assert low == [list(STORIES).index("rehearsal") + 1]
-    assert all(set(s) == {"story", "builds_that_failed", "shares", *COUNT_ROWS} for s in r["by_story"])
+    assert all(set(s) == {"story", "outside_events_offered", "links_to_another_story", "builds_that_failed", "shares", *COUNT_ROWS} for s in r["by_story"])
     texts = sum(len(g.events) + sum(len(e.account) for e in g.events) for g in BUILT.values())
     assert sum(r["pronouns_decided_by"].values()) == 3 * texts
 
@@ -262,6 +262,13 @@ def with_rates(row, *per_story):
     return verdict(out)
 
 
+@pytest.mark.parametrize("relation, fails", [("led_to", 1), ("meant", 1), ("involved", 0), ("at", 0)])
+def test_only_a_cause_or_a_meaning_drawn_to_another_story_is_a_blend(relation, fails):
+    r = score_run(SATURDAY, BUILT["saturday"], GOLD["saturday"], outside_linked={relation: 1})
+    assert r.counts["blended_events"] == fails and r.info["links_to_another_story"] == 1
+    assert r.rates["links_all"].of - r.rates["links_all"].good >= 1   # and it is a wrong link either way
+
+
 @pytest.mark.parametrize("row", ["links_all", "links_without_part_of", "led_to"])
 def test_a_run_that_drew_little_does_not_hide_a_larger_bad_one(row):
     # Story one: a bad large run (15 of 18), and a small one with a lower share (1 of 2). Story two is right.
@@ -292,3 +299,22 @@ def test_what_she_changed_in_the_drafts_is_counted():
     no_event = graph({}, none=["missed", "bridge", "slept"])
     for draft, gold in ((GOLD["ferry"], no_event), (no_event, GOLD["ferry"])):
         assert draft_difference([(draft, gold)])["details_moved"] == 3
+
+
+def test_an_event_made_in_a_story_with_none_fails_it():
+    invented = graph({"talk": ("Juniper talked about tabs", ["tabs"])}, none=["names"])
+    r = score_run(STORIES["code"], invented, GOLD["code"])
+    assert r.counts["events_in_a_story_with_none"] == 1 and r.info["left_out_details_kept"] == 1
+    kept = graph({"kiln": ("The kiln broke", ["kiln-died", "batch-ruined", "batch-meant", "rewired", "shelf"])})
+    r = score_run(STORIES["kiln"], kept, GOLD["kiln"])            # she has an event there: only reported
+    assert r.counts["events_in_a_story_with_none"] == 0 and r.info["left_out_details_kept"] == 1
+
+
+def test_her_causes_from_before_the_draft_are_compared_with_after():
+    groups = {d("missed"): "Event A", d("bridge"): "Event A", d("slept"): "Event B"}
+    corrected = graph({"ferry": ("Juniper missed the ferry", ["missed", "bridge"]), "night": ("A cold night", ["slept"])}, [
+        link(d("bridge"), "led_to", d("missed")), link(ev("ferry"), "led_to", ev("night"))])
+    draft = graph({"ferry": ("Juniper missed the ferry", ["missed", "bridge", "slept"])}, [link(d("missed"), "led_to", d("slept"))])
+    first = [(d("bridge"), "led_to", "Event A"), (d("slept"), "meant", "Event A")]
+    assert cause_difference(groups, first, corrected, draft) == {
+        "causes_before_the_draft": 2, "causes_in_her_version": 2, "causes_kept": 1, "kept_only_by_a_shared_detail": 1, "causes_only_after_the_draft": 1, "of_those_in_the_draft": 1}

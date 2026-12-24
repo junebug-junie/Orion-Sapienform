@@ -356,3 +356,200 @@ def test_match_uncapped_names_the_same_winner_as_best_tendency():
     assert None in want and "short" in want and len(set(want)) > 5         # every branch is really compared
     assert match_uncapped(vecs, []) == [None] * len(vecs)
     assert match_uncapped([], ts) == []
+
+
+# --- the guard's background fill (issue #5829) ------------------------------------------------------------
+
+
+def _shown_options(n):
+    """n distinct shown options, two per choice, yesterday."""
+    return [_choice_row(i, at=NOW - timedelta(days=1), chosen_text=f"street {2 * i}", alt_texts=(f"street {2 * i + 1}",))
+            for i in range(n // 2)]
+
+
+class _SlowEmbedder:
+    """vector-host: one text at a time, ``sec`` each."""
+
+    def __init__(self, sec):
+        self.sec, self.texts, self.now, self.most = sec, [], 0, 0
+
+    async def __call__(self, doc_id, text):
+        self.texts.append(text)
+        self.now += 1
+        self.most = max(self.most, self.now)
+        try:
+            await asyncio.sleep(self.sec)
+        finally:
+            self.now -= 1
+        return _vec_for(text)
+
+
+def test_a_cold_cache_on_a_slow_embedder_fills_over_refreshes_and_asks_for_each_text_once():
+    async def run():
+        emb = _SlowEmbedder(0.01)
+        v = _values(_Pool(tendencies=[_tendency_row()], choices=_shown_options(60)), embed=emb, guard_wait_sec=0.1)
+        first = await v.refresh(NOW)
+        snaps = [first]
+        while snaps[-1].guard_embed_failed and len(snaps) < 50:
+            snaps.append(await v.refresh(NOW + timedelta(minutes=5 * len(snaps))))
+        return v, emb, snaps
+
+    v, emb, snaps = asyncio.run(run())
+    first, last = snaps[0], snaps[-1]
+    # The first refresh lands with most options unread: the tendencies are usable, the guard says it cannot judge.
+    assert first.tendencies and first.caps_kept and 0 < first.guard_embed_failed < 60
+    assert len(snaps) > 2 and last.guard_embed_failed == 0 and not last.caps_kept and last.shown_matched == 60
+    assert sorted(emb.texts) == sorted(set(emb.texts)) and len(emb.texts) == 60 and emb.most == 1
+
+
+def test_a_dead_embedder_costs_a_few_calls_per_refresh_not_one_per_option(caplog):
+    async def run():
+        emb = _Embedder(fail=True)
+        v = _values(_Pool(tendencies=[_tendency_row()], choices=_shown_options(60)), embed=emb)
+        per_refresh = []
+        for i in range(3):
+            before = emb.calls
+            snap = await v.refresh(NOW + timedelta(minutes=5 * i))
+            per_refresh.append(emb.calls - before)
+            assert snap.caps_kept and snap.guard_embed_failed == 60
+        emb.fail = False
+        return per_refresh, await v.refresh(NOW + timedelta(minutes=20))
+
+    with caplog.at_level("WARNING"):
+        per_refresh, back = asyncio.run(run())
+    assert per_refresh == [3, 3, 3]
+    assert "personality_values_guard_fill asked=60 read=0 failed=3 not_tried=57 errors={'RuntimeError': 3}" in caplog.text
+    assert back.guard_embed_failed == 0 and not back.caps_kept      # it recovers by itself
+
+
+def test_texts_the_embedder_always_refuses_do_not_block_the_others():
+    bad = {"street 0", "street 1", "street 2", "street 3"}
+
+    async def embed(_doc, text):
+        if text in bad:
+            raise ValueError("refused")
+        return _vec_for(text)
+
+    async def run():
+        v = _values(_Pool(tendencies=[_tendency_row()], choices=_shown_options(60)), embed=embed)
+        return [(await v.refresh(NOW + timedelta(minutes=5 * i))).guard_embed_failed for i in range(4)]
+
+    left = asyncio.run(run())
+    assert left[0] == 60 and left[-1] == 4
+
+
+def test_the_most_shown_options_are_read_first():
+    async def run():
+        emb = _SlowEmbedder(0.0)
+        rows = _shown_options(20) + [_choice_row(100 + i, at=NOW - timedelta(hours=30), chosen_text="people",
+                                                 alt_texts=()) for i in range(5)]
+        await _values(_Pool(tendencies=[_tendency_row()], choices=rows), embed=emb).refresh(NOW)
+        return emb.texts
+
+    assert asyncio.run(run())[0] == "people"
+
+
+def test_closing_stops_the_fill():
+    async def run():
+        emb = _SlowEmbedder(0.02)
+        v = _values(_Pool(tendencies=[_tendency_row()], choices=_shown_options(60)), embed=emb, guard_wait_sec=0.01)
+        await v.refresh(NOW)
+        await v.aclose()
+        await asyncio.sleep(0.01)
+        asked = len(emb.texts)
+        await asyncio.sleep(0.1)
+        return asked, len(emb.texts)
+
+    asked, later = asyncio.run(run())
+    assert asked == later < 60
+
+
+def test_a_refresh_lands_inside_the_refreshers_own_wait():
+    import app.personality_values as apv
+    import app.physiology_market as pm
+
+    assert apv.GUARD_WAIT_SEC <= pm.REFRESH_TIMEOUT_SEC / 2
+
+
+def test_a_bid_gives_up_on_a_slow_embed_but_the_next_bid_has_it():
+    async def run():
+        v = _values(_Pool(tendencies=[_tendency_row()]), embed=_SlowEmbedder(0.05), embed_timeout_sec=0.01)
+        await v.refresh(NOW)
+        a = await v.term(_care_want_id(), "street")
+        await asyncio.sleep(0.1)
+        return a, await v.term(_care_want_id(), "street"), v.counts
+
+    a, b, counts = asyncio.run(run())
+    assert a.care == 0.0 and a.reason == pv.REASON_EMBED_FAILED and b.care == pytest.approx(0.5)
+    assert counts["care_text_new"] == 1 and counts["care_text_cached"] == 1 and counts["embed_failed"] == 1
+
+
+def test_the_live_market_gives_the_embedder_longer_than_a_bid_waits(monkeypatch):
+    """One 1 s timeout for both was the bug (issue #5829): a text slower than a bid's wait never reached the cache."""
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://unused")      # app.main reads its settings on import
+    import app.main as main
+    import app.personality_driver as driver
+    from app.settings import Settings
+
+    seen = {}
+
+    def http_embedder(url, *, timeout_sec):
+        seen["timeout"] = timeout_sec
+        return _Embedder(), None
+
+    monkeypatch.setattr(driver, "http_embedder", http_embedder)
+    monkeypatch.setattr(main, "_settings", Settings(POSTGRES_URI="postgresql://unused", PHYSIOLOGY_PERSONALITY_VALUES="on",
+                                                    PHYSIOLOGY_PERSONALITY_EMBED_TIMEOUT_SEC=1.0))
+    market = main._build_market()
+    assert market.personality._embed_timeout == 1.0 and seen["timeout"] == 30.0
+
+
+def _seven_days(street_per_day, other_per_day):
+    """Distinct texts on each of the 7 judged days."""
+    rows = []
+    for d in range(1, 8):
+        at = datetime.combine((NOW - timedelta(days=d)).date(), datetime.min.time(), tzinfo=timezone.utc) \
+            + timedelta(hours=12)
+        texts = [f"street {d}-{i}" for i in range(street_per_day)] + [f"pipeline {d}-{i}" for i in range(other_per_day)]
+        rows.append(_choice_row(d, at=at, chosen_text=texts[0], alt_texts=tuple(texts[1:])))
+    return rows
+
+
+@pytest.mark.parametrize("street,other,unread,kept", [
+    (8, 0, lambda t: t.startswith("street 1-"), True),        # one whole day unread, 14%: that day is unknown
+    (13, 7, lambda t: t.endswith("-0"), True),                # a true 65%, 10% unread spread over every day
+    (10, 10, lambda t: t.endswith("-0"), False),              # 50%: capped before, and no unread option can save it
+])
+def test_unread_options_below_the_limit_do_not_lift_a_cap_they_could_decide(street, other, unread, kept):
+    async def embed(_doc, text):
+        if unread(text):
+            raise RuntimeError("unread")
+        return _vec_for(text)
+
+    async def run():
+        v = _values(_Pool(tendencies=[_tendency_row()], choices=_seven_days(8, 0)))
+        before = await v.refresh(NOW)
+        v._vec.clear()
+        v._embed, v._pool_getter = embed, lambda: _Pool(tendencies=[_tendency_row()], choices=_seven_days(street, other))
+        for i in range(8):
+            snap = await v.refresh(NOW + timedelta(seconds=i))
+        return before, snap
+
+    before, snap = asyncio.run(run())
+    assert "t-street" in before.caps
+    assert 0 < snap.guard_embed_failed <= 0.2 * snap.shown_options and not snap.caps_kept
+    assert ("t-street" in snap.caps) is kept
+    if kept:
+        assert snap.caps["t-street"] == before.caps["t-street"]
+
+
+def test_bids_on_one_text_share_one_request():
+    async def run():
+        emb = _SlowEmbedder(0.05)
+        v = _values(_Pool(tendencies=[_tendency_row()]), embed=emb, embed_timeout_sec=5.0)
+        await v.refresh(NOW)
+        terms = await asyncio.gather(*(v.term(_care_want_id(), "street") for _ in range(6)))
+        return emb.texts, terms, v._in_flight
+
+    texts, terms, left = asyncio.run(run())
+    assert texts == ["street"] and all(t.care == pytest.approx(0.5) for t in terms) and not left

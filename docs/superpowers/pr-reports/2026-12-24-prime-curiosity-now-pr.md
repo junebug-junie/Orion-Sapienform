@@ -92,10 +92,11 @@ How it stays one run:
 ## Tests run
 
 ```text
-Hub, whole tests folder, from the repo root as CI does:    7038 passed, 543 skipped, 1 failed (below)
-Hub, both gate files on real Postgres:                      120 passed (52 of them new)
-orion-mind, whole tests folder:                             819 passed
-orion/prime, curiosity, orion_day, attention, schemas:     2191 passed, 38 skipped
+Hub, whole tests folder, from the repo root as CI does:    7046 passed, 561 skipped, 1 failed (below)
+Hub, both gate files on real Postgres:                      138 passed (60 of them new)
+orion-mind, whole tests folder:                             835 passed
+orion/prime, curiosity, orion_day, attention, schemas:     2200 passed, 38 skipped
+The pull's migration tests, on real Postgres:                350 passed
 Static gates, 74 commands taken from the CI workflow:        73 passed, 1 failed (below)
 scripts/check_body_economy_contract.py:                       OK
 ```
@@ -107,7 +108,7 @@ Both failures are in tests this branch does not touch, on this machine:
 
 CI's `--timeout` option was not used, because `pytest-timeout` is not installed here. The Hub frontend tests were not run; no page script changed.
 
-Each new rule was broken on purpose, 36 breaks, and each made a test fail. Two of them passed at first (one start at a time, and the stop of an unrecorded run at once). Both tests are now stronger and fail with the break.
+Each new rule was broken on purpose, 60 breaks in two rounds, and each made a test fail. Five of them passed at first. Those tests are now stronger and fail with the break.
 
 ## Evals run
 

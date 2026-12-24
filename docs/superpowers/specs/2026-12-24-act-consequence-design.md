@@ -146,7 +146,7 @@ Three reviewers worked apart, on the numbers, the measure, and overlap and safet
 | "Offered" counted 5,138 chat-stance rows, where the reader saw an arc and could not pick the act | Accepted. Left out of the new table |
 | "Nothing picked" was called unknown, but a closed read means the model answered and picked nothing | Accepted. The two are now apart |
 | Prime's carried promises were missing from the join | Accepted. Now the top row |
-| About two thirds of painting experiences have no link to their act | Accepted. Shown as "link missing" |
+| 182 of 253 painting experiences have no link to their act (reviewer's count, not re-run) | Accepted. Shown as "link missing" |
 | Picks by position mixed two storage orders: lists that could be shuffled are stored sorted by id | Accepted. Numbers and query removed |
 | The shuffle test leaves out Prime and reverie, so it cannot fix the order effect for them | Accepted. I no longer point to it |
 | 31 expected picks gives about 72% power, not 80% (reviewer's number, not re-run) | Accepted. Cutoff removed |

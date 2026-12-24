@@ -17,7 +17,8 @@ H = timedelta(hours=1)
 def status(**changes):
     base = dict(now=NOW, version_at=NOW - 30 * H, unchanged_at=None, emptied_at=None, trigger_at=NOW - 7 * H, first_try=False, presence_off=False,
                 first_run_at=NOW - 300 * H, finished=50, up_since=NOW - 300 * H)
-    return lane_status(**{**base, **changes})
+    at = {**base, **changes}
+    return lane_status(**{"picture_at": at["version_at"], **at})
 
 
 @pytest.mark.parametrize("changes,expected", [
@@ -30,6 +31,8 @@ def status(**changes):
     ({"emptied_at": NOW - 26 * H}, "dark"),
     ({"emptied_at": NOW - 26 * H, "unchanged_at": NOW - 2 * H}, "emptied"),  # nothing new since: still no picture
     ({"version_at": NOW - 30 * H, "emptied_at": NOW - 40 * H, "unchanged_at": NOW - 2 * H}, "unchanged"),
+    # A version after the emptying is the picture, also when its grade was thrown out.
+    ({"picture_at": NOW - 20 * H, "emptied_at": NOW - 25 * H, "unchanged_at": NOW - 2 * H}, "unchanged"),
     ({"version_at": NOW - 5 * H, "emptied_at": NOW - 2 * H}, "emptied"),  # the version is young, and nothing of it is left
     ({"version_at": NOW - 2 * H, "emptied_at": NOW - 5 * H}, "ok"),
     ({"trigger_at": NOW - H}, "waiting"),
@@ -123,6 +126,12 @@ def test_a_version_judged_in_part_is_no_graded_version():
     g = grading(good + [one_of_nine] * 2, pairs, now=NOW)
     assert (g["graded_within_24h"], g["of_due"], g["partly_judged"], g["claims_without_verdict"]) == (9, 11, 2, 16) and g["underpowered"]
     assert not grading(good + [{**one_of_nine, "said": {"supported": 4}, "unread": 1}], pairs, now=NOW)["underpowered"]
+
+
+def test_thrown_out_versions_cannot_make_the_gate_green():
+    pairs = [check("easy", "supported")] * 20 + [check("hard", "not_supported")] * 20
+    g = grading([version(48 * H, H, thrown_out=True)] * 10, pairs, now=NOW)
+    assert (g["graded_within_24h"], g["of_due"]) == (0, 10) and g["underpowered"]
 
 
 def test_a_judge_with_too_few_pairs_cannot_make_the_gate_green():

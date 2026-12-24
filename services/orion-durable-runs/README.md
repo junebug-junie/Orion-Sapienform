@@ -2466,7 +2466,7 @@ The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> fini
 
 **Routes** (503 when the switch is off): `GET /understanding/latest` (the picture, how old, its grade; 404 when there is none), `GET /understanding/health?days=14` (all figures, for up to 60 days back), `GET /understanding/grades/{version_id}` (every pair the judge saw, in today's words).
 
-**Status** in `/understanding/health`: `ok`, `unchanged` (it looked and the picture still held), `emptied` (it looked and ended every claim that was left; ending only some is not this), `quiet` (nothing happened that would start a run), `presence_off`, `starting` (first 24 h), `waiting` (something happened under 6 h ago, or longer ago while Prime was off and the first run for it has not ended yet), `dark` (something did happen and no picture came).
+**Status** in `/understanding/health`: `ok`, `unchanged` (it looked and the picture still held), `emptied` (it looked and ended every claim that was left; ending only some is not this; it lasts until a new version, as long as runs still look), `quiet` (nothing happened that would start a run), `presence_off`, `starting` (first 24 h), `waiting` (something happened under 6 h ago, or longer ago while Prime was off and the first run for it has not ended yet), `dark` (something did happen and no picture came).
 
 **Switch and rollback:** `UNDERSTANDING_SHADOW_ENABLED=false` and restart stops all three loops. A run that is already on its way still finishes. The rows stay.
 

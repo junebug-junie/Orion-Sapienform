@@ -102,14 +102,15 @@ None live yet. After the deploy, `GET /understanding/health` shows runs, version
 
 ## Tests run
 
-2026-12-23, on the final code, with a throwaway Postgres 15:
+2026-12-24, on the final code unless a line says otherwise, with a throwaway Postgres 15:
 
 ```text
-services/orion-durable-runs: pytest tests                                       1956 passed, 3 skipped
-orion/understanding + priority ceiling + benchmark test                          475 passed
-orion/understanding orion/gpu_pool orion/llm orion/schemas                      1286 passed (one commit earlier)
-services/orion-cortex-exec: test_admission_cue, test_router_final_text_assembly   69 passed (one commit earlier)
-every step of orion-static-gates.yml except the Hub JavaScript tests               0 failed (run while the last commit was being written)
+services/orion-durable-runs: pytest tests                                       1978 passed, 3 skipped
+orion/understanding orion/gpu_pool                                              1154 passed
+orion/understanding + priority ceiling + benchmark test                          475 passed (2026-12-23)
+orion/llm orion/schemas, with the two above                                     1286 passed (2026-12-23)
+services/orion-cortex-exec: test_admission_cue, test_router_final_text_assembly   69 passed (2026-12-24)
+every step of orion-static-gates.yml except the Hub JavaScript tests               0 failed (2026-12-23; its check scripts run again on 12-24, 0 failed)
 ```
 
 The run tests use the real runtime, checkpoints, GPU pool and tables. Only the model and Prime's saved state are faked. One of them kills the process in the middle of a run and resumes it.
@@ -137,7 +138,7 @@ None. No image was built and nothing was started.
 
 ## Review findings fixed
 
-Five reviews by a subagent; the first four ran the code. Every fix has a test.
+Six reviews by a subagent. Every one but the fifth ran the code. Every fix has a test.
 
 First review, 12 findings (63a0125225, 5a408de85a). The main ones:
 
@@ -240,7 +241,17 @@ Orion's second questions (2026-12-24), 3 changes:
   - Fix: a new column, `understanding_claim.concern_text`, also in Orion's read grant.
   - Evidence: `test_a_let_go_concern_is_read_back_in_its_own_words`.
 
-After these: the Understanding tests in orion-durable-runs 84 passed (with the two reader tests), `orion/understanding` and `orion/gpu_pool` 1152 passed. These changes have not been reviewed by a subagent.
+After these: the Understanding tests in orion-durable-runs 84 passed (with the two reader tests), `orion/understanding` and `orion/gpu_pool` 1152 passed. (on 2026-12-24, before the sixth review).
+
+Sixth review, of the last commit, 5 findings:
+
+- Finding: the grader gate was green when every version had been thrown out.
+  - Fix: a thrown-out version is no graded version, and it stays in the total.
+  - Evidence: `test_thrown_out_versions_cannot_make_the_gate_green`.
+- Finding: health could say `emptied` while claims stood, when the version after the emptying had its grade thrown out.
+  - Fix: the newest version of any grade counts, as in `/latest`.
+  - Evidence: `test_the_status_of_the_lane`.
+- Three texts were out of date. Corrected. These last fixes have not been reviewed again.
 
 ## Restart required
 

@@ -197,8 +197,8 @@ def claims_judged(version: Mapping[str, Any]) -> bool:
 def grading(versions: Sequence[Mapping[str, Any]], checks: Sequence[Mapping[str, Any]], *, now: datetime) -> dict[str, Any]:
     """The last 7 days of the grader. ``underpowered_because`` empty: the grader gate is green."""
     partly = [v for v in versions if v["graded_at"] and not claims_judged(v)]
-    in_time = [v for v in versions if v["graded_at"] and v["graded_at"] - v["created_at"] <= DAY and claims_judged(v)]
-    due = [v for v in versions if v in in_time or now - v["created_at"] > DAY]
+    in_time = [v for v in versions if v["graded_at"] and v["graded_at"] - v["created_at"] <= DAY and claims_judged(v) and not v["thrown_out"]]
+    due = [v for v in versions if v in in_time or v["thrown_out"] or now - v["created_at"] > DAY]
     waiting = [v for v in versions if not v["graded_at"] and not v["thrown_out"]]
     # A row says why within minutes. A version over an hour old with none means that the grader's loop does not run.
     lag = Counter(v["lag_reason"] or ("not_attempted" if now - v["created_at"] > timedelta(hours=1) else "new") for v in waiting)
@@ -238,9 +238,9 @@ def grading(versions: Sequence[Mapping[str, Any]], checks: Sequence[Mapping[str,
         "read_hard_pairs": tiers["hard"]["n"] >= MIN_PAIRS and (tiers["hard"]["false_support_share"] or 0) >= THROW_OUT_SHARE}
 
 
-def lane_status(*, now: datetime, version_at: Optional[datetime], unchanged_at: Optional[datetime], emptied_at: Optional[datetime],
+def lane_status(*, now: datetime, version_at: Optional[datetime], picture_at: Optional[datetime], unchanged_at: Optional[datetime], emptied_at: Optional[datetime],
                 trigger_at: Optional[datetime], first_try: bool, presence_off: bool, first_run_at: Optional[datetime], finished: int, up_since: datetime) -> str:
-    """``version_at``: the newest version not thrown out. ``emptied_at``: the newest run that ended the last
+    """``version_at``: the newest version not thrown out. ``picture_at``: the newest of all, which is the picture. ``emptied_at``: the newest run that ended the last
     claims with a reason. One that found no claim and had none to end is no answer: a broken prompt does that every time.
     ``trigger_at``: when the oldest message or winner since then could have started a run, or None. The oldest, because
     the newest is always fresh while Juniper keeps writing. ``first_try``: no run has ended since it came, or since Prime came back, and one is on its way or
@@ -248,7 +248,7 @@ def lane_status(*, now: datetime, version_at: Optional[datetime], unchanged_at: 
 
     The design also lists "capped". That cannot happen on its own: a cap needs runs in the last 24 h, so the lane either has a
     fresh result or those runs all came to nothing, and that is dark. Capped triggers are counted under ``runs``."""
-    if emptied_at and (version_at is None or emptied_at > version_at):
+    if emptied_at and (picture_at is None or emptied_at > picture_at):
         # It looked, and no claim still held; the version before it is no picture any more. A later run that found
         # nothing new leaves it empty, so that is not "unchanged".
         if now - max(emptied_at, unchanged_at or emptied_at) <= DAY:
@@ -336,7 +336,7 @@ class UnderstandingHealth:
         return {
             "at": now.isoformat(), "days": days,
             "status": lane_status(
-                now=now, version_at=good["version_at"], unchanged_at=good["unchanged_at"], emptied_at=good["emptied_at"],
+                now=now, version_at=good["version_at"], picture_at=newest["created_at"] if newest else None, unchanged_at=good["unchanged_at"], emptied_at=good["emptied_at"],
                 trigger_at=min(triggers, default=None), first_try=not tries["ended"] and (tries["flying"] or just_back),
                 presence_off=presence_now(presence, now)[0] == "off", first_run_at=runs["first_at"],
                 finished=int(runs["finished"]), up_since=self.up_since),

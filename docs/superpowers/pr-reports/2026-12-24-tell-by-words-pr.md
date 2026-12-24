@@ -102,6 +102,6 @@ No restart required. The command line runs from the primary checkout, so the nex
 
 ## PR link
 
-Added when the pull request is open.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5862
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

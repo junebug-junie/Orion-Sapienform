@@ -79,6 +79,8 @@ async def test_a_lost_bet_round_trips() -> None:
 
             view = SimpleNamespace(live_priors=offered)
             assert await fbets.mark_returned(pool, "ee5500", view, NOW) == ["aa1100"]
+            again = await fbets.load_belief_bets(pool, NOW)
+            assert [n.shown for n in bets.lost["b.one"] + again.lost["b.one"]] == [False, True]
             await fbets.mark_returned(pool, "ff6600", view, NOW + timedelta(hours=1))     # shown again: the first stays
             async with pool.acquire() as conn:
                 got = await conn.fetch("SELECT run_id, returned_run_id, returned_at, returned_prior_ids FROM curiosity_finding_bet "

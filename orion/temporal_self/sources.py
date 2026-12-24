@@ -1486,7 +1486,7 @@ def experiment_result(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV
             label=clip(details.get("summary")), verdict=details.get("verdict"),
             payload={"action": row.get("action"), "series_id": row.get("series_id"),
                      **{k: details.get(k) for k in ("returned", "missed_retested", "held_read", "held_retested",
-                                                    "never_shown", "lowered", "raised", "placed", "named", "linked")}})
+                                                    "never_shown", "p_against_held", "lowered", "raised", "placed", "named", "linked")}})
     if details.get("estimator") not in EXPERIMENT_RESULT_ESTIMATORS:
         return None
     verdict = (details.get("manipulation") or {}).get("verdict")

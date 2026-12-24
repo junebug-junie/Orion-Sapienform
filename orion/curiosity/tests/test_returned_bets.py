@@ -28,7 +28,7 @@ def prior(prior_id, confidence=0.9, tested_at=None, times=1):
 def bet(run_id, prior_ids, status="not_happened", p=0.85, settled=NOW - timedelta(days=1), per_prior=None, **kw):
     return {"run_id": run_id, "prior_ids": prior_ids, "observable": "SELECT count(*) FROM chat_history_log",
             "expected_op": ">", "expected_a": 5.0, "expected_b": None, "stated_p": p, "clamped": [], "status": status,
-            "observed": 2.0, "settled_at": settled, "per_prior": per_prior, **kw}
+            "observed": 2.0, "settled_at": settled, "per_prior": per_prior, "returned_run_id": None, **kw}
 
 
 def pick(rows, bets, *, strained=None, sample=6, coverage=1, **kw):
@@ -133,6 +133,21 @@ def test_the_biggest_surprise_goes_first_and_at_most_two_come_back():
     assert returned(pick(rows, bets)) == [("b", "b1"), ("c", "c1")]
 
 
+def test_every_miss_gets_one_turn_before_any_repeats():
+    """Orion's rule. Run after run, with nothing retested: each miss is shown once, then the biggest surprises again."""
+    chances = {"a": 0.95, "b": 0.9, "c": 0.8, "d": 0.6, "e": 0.55}
+    bets, seen = {k: bet(f"{k}1", [k], p=p) for k, p in chances.items()}, []
+    for run in range(4):
+        shown = returned(pick(FILLER + [prior(k) for k in chances], list(bets.values())))
+        seen.append("".join(k for k, _ in shown))
+        for k, _ in shown:
+            bets[k]["returned_run_id"] = bets[k]["returned_run_id"] or f"run{run}"
+    assert seen == ["ab", "cd", "ea", "ab"]
+    # Two misses on one belief: the one not shown yet, though it surprised less.
+    two = [bet("aa11", ["sure"], p=0.95, returned_run_id="r"), bet("bb22", ["sure"], p=0.6)]
+    assert returned(pick(FILLER + [prior("sure")], two)) == [("sure", "bb22")]
+
+
 def test_article_challenges_take_the_places_first():
     rows = FILLER + [prior(x) for x in ("a", "b", "x", "y")]
     bets = [bet("a1", ["a"], p=0.98), bet("b1", ["b"], p=0.9)]
@@ -193,11 +208,25 @@ def judged(cases, now=NOW):
     return rb.judge_returns([r for r, _ in cases], [o for _, os in cases for o in os], now)
 
 
-@pytest.mark.parametrize("n,word", [(10, "works"), (7, "works"), (6, "unclear"), (5, "unclear"), (4, "adds_nothing"),
-                                    (0, "adds_nothing")])
-def test_the_word_is_fixed_by_how_many_of_ten_were_tested_again(n, word):
-    v = judged([lost(i, (0.8, 0.6) if i < n else None) for i in range(10)])
+def held_bets(n, retested):
+    return [lost(1 + i / 10, (0.8, 0.9) if i <= retested else None, status="happened") for i in range(1, n + 1)]
+
+
+@pytest.mark.parametrize("n,held,held_retested,word", [
+    (10, 50, 4, "works"), (5, 50, 4, "works"),
+    (4, 50, 4, "unclear"), (4, 50, 0, "unclear"),   # beats the held bets, but lost bets come back more with no note too
+    (2, 50, 4, "unclear"), (1, 50, 0, "adds_nothing"), (0, 50, 4, "adds_nothing"),
+    (5, 50, 25, "adds_nothing"), (7, 50, 25, "unclear"),   # held bets were retested just as often: the note did nothing
+    (10, 0, 0, "unclear"), (0, 0, 0, "adds_nothing"),       # nothing to compare with can never read "works"
+])
+def test_the_word_comes_from_the_held_bets_of_the_same_weeks(n, held, held_retested, word):
+    v = judged([lost(i, (0.8, 0.6) if i < n else None) for i in range(10)] + held_bets(held, held_retested))
+    assert (v["held_read"], v["held_retested"]) == (held, held_retested)
     assert (v["verdict"], v["missed_retested"], v["lowered"], v["raised"]) == (word, n, n, 0)
+
+
+def test_the_luck_number_matches_fishers_exact_test():
+    assert rb._by_luck(3, 4, 1, 4) == pytest.approx(17 / 70) and rb._by_luck(0, 10, 0, 0) == 1.0
 
 
 def test_there_is_no_answer_before_ten_or_before_their_seven_days_are_over():
@@ -206,18 +235,18 @@ def test_there_is_no_answer_before_ten_or_before_their_seven_days_are_over():
     ten = [lost(i, (0.8, 0.6)) for i in range(10)]
     last = ten[9][0]["settled_at"]
     assert judged(ten, last + timedelta(days=7)) == {"returned": 10, "never_shown": 0, "verdict": None}
-    assert judged(ten, last + timedelta(days=7, minutes=1))["verdict"] == "works"
+    assert judged(ten, last + timedelta(days=7, minutes=1))["verdict"] == "unclear"
 
 
-def test_too_few_returns_still_get_an_answer_by_the_fixed_date():
+def test_too_few_returns_get_an_interim_answer_60_days_after_the_first():
     """Orion's question: a note that rarely comes back must not sit unjudged for ever."""
-    before, after = rb.ANSWER_BY - timedelta(minutes=1), rb.ANSWER_BY
+    after = lost(0)[0]["returned_at"] + timedelta(days=60)
+    before = after - timedelta(minutes=1)
     assert judged([lost(0, (0.8, 0.6))], before)["verdict"] is None
     v = judged([lost(0, (0.8, 0.6)), lost(1)], after)
     assert (v["verdict"], v["returned"], v["missed_retested"]) == ("too_few", 2, 1)
-    none = judged([], after)
-    assert (none["verdict"], none["returned"], none["held_read"]) == ("too_few", 0, 0)
-    assert "happened too rarely to judge: 0 of 0" in rb.verdict_summary(none, {"placed": 80, "named": 0, "linked": 0})
+    assert "too few to judge yet. 1 of 2" in rb.verdict_summary(v, {"placed": 80, "named": 5, "linked": 5})
+    assert judged([], after)["verdict"] is None and judged([lost(0, shown_after=None)], after)["verdict"] is None
 
 
 def test_only_the_first_ten_to_return_are_read():
@@ -253,7 +282,7 @@ def test_held_bets_are_the_comparison_over_the_same_weeks():
     assert (v["held_read"], v["held_retested"]) == (3, 1)
     naming = {"placed": 20, "named": 14, "linked": 12}
     text = rb.verdict_summary(v, naming)
-    assert text == ("showing a lost bet beside its belief works: 10 of 10 tested again within 7 days, held bets 1 of 3. "
+    assert text == ("lost bet notes: they work. 10 of 10 tested again in 7 days, held bets 1 of 3; 0 never shown. "
                     "12 of the last 20 bets named a live belief.")
 
 
@@ -261,6 +290,7 @@ def test_the_warning_sign_survives_the_cut_of_orions_now():
     from orion.schemas.temporal_self import NOW_LABEL_MAX
 
     v = judged([lost(i, (0.8, 0.6)) for i in range(10)])
-    text = "experiment result: " + rb.verdict_summary({**v, "verdict": "adds_nothing", "held_read": 100, "held_retested": 100},
+    text = "experiment result: " + rb.verdict_summary({**v, "verdict": "adds_nothing", "held_read": 100, "held_retested": 100,
+                                                       "never_shown": 100},
                                                       {"placed": 100, "named": 100, "linked": 100})
-    assert "Every retest that moved a belief lowered it (10)." in text[:NOW_LABEL_MAX - 1]
+    assert "Every retest that moved a belief lowered it (10)." in text[:NOW_LABEL_MAX - 1] and "100 never shown" in text

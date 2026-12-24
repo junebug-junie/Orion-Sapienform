@@ -9,11 +9,19 @@ from pathlib import Path
 import pytest
 
 from app.finding_bets import FindingBets
-from app.returned_bets import VERDICT_ID, check_returned_bets
+from app.returned_bets import INTERIM_ID, VERDICT_ID, check_returned_bets
+from orion.temporal_self.arcs import event_available_at
 from orion.temporal_self.sources import experiment_result
 
 SQL = Path(__file__).resolve().parents[2] / "orion-sql-db"
 NOW = datetime(2027, 1, 20, 12, 0, tzinfo=timezone.utc)
+
+
+def _held(n):
+    """Held bets of the same weeks that nobody tested again."""
+    at = NOW - timedelta(days=12) + timedelta(hours=1)
+    return [{"run_id": f"h{i:02d}", "prior_ids": [f"bh{i}"], "returned_at": None, "returned_run_id": None,
+             "returned_prior_ids": None, "stated_p": 0.8, "status": "happened", "settled_at": at} for i in range(n)]
 
 
 def _world(n, tested):
@@ -27,7 +35,7 @@ def _world(n, tested):
         if i < tested:
             outcomes.append({"run_id": f"t{i:02d}", "completed_at": settled + timedelta(days=1),
                              "per_prior": [{"kind": "tested", "prior_id": f"b{i}", "before": 0.8, "after": 0.7}]})
-    return bets, outcomes
+    return bets + _held(20), outcomes
 
 
 class _Store:
@@ -69,6 +77,18 @@ def test_nine_returns_write_nothing_the_tenth_writes_one_row_and_an_eleventh_non
     assert store.effects == {VERDICT_ID: first}
 
 
+def test_a_slow_start_gets_one_interim_row_and_the_real_answer_still_follows():
+    """Orion's question: a slipped deploy or a quiet month must not spend the only answer."""
+    store, late = _Store(3, 1), NOW + timedelta(days=60)
+    store.finding_bet_naming = lambda since: {"placed": 60, "named": 5, "linked": 5}
+    assert check_returned_bets(store, late)["answered"] is False
+    assert check_returned_bets(store, late + timedelta(days=1))["answered"] is False
+    assert list(store.effects) == [INTERIM_ID] and store.effects[INTERIM_ID]["details"]["verdict"] == "too_few"
+    store.bets, store.outcomes = _world(10, 8)
+    assert check_returned_bets(store, late + timedelta(days=2))["answered"] is True
+    assert list(store.effects) == [INTERIM_ID, VERDICT_ID] and store.effects[VERDICT_ID]["details"]["verdict"] == "works"
+
+
 def test_nothing_named_yet_is_a_count_of_zero():
     store = _Store(0, 0)
     assert check_returned_bets(store, NOW)["returned"] == 0 and store.effects == {}
@@ -86,12 +106,14 @@ def test_the_grading_pass_carries_the_count_and_survives_its_failure():
 
 
 def test_the_row_is_one_event_orion_can_read_with_the_answer_first():
-    store = _Store(10, 3)
+    store = _Store(10, 1)
     check_returned_bets(store, NOW)
     e = experiment_result(store.effects[VERDICT_ID])
     assert e.source_kind == "experiment_result" and e.verdict == "adds_nothing" and e.source_ref == VERDICT_ID
-    assert e.label.startswith("showing a lost bet beside its belief adds nothing: 3 of 10 tested again")
-    assert e.payload["missed_retested"] == 3 and e.payload["held_read"] == 0 and len(e.related_refs) == 10
+    assert e.label == ("lost bet notes: they add nothing. 1 of 10 tested again in 7 days, held bets 0 of 20; 0 never shown. "
+                       "Every retest that moved a belief lowered it (1). 40 of the last 60 bets named a live belief.")
+    assert event_available_at(e) == NOW     # nothing holds it back beyond the chronicle's own read
+    assert e.payload["missed_retested"] == 1 and e.payload["held_read"] == 20 and len(e.related_refs) == 10
 
 
 @pytest.mark.skipif(not os.environ.get("ORION_SCOUT_TEST_DSN"), reason="ORION_SCOUT_TEST_DSN is not set")
@@ -137,7 +159,7 @@ def test_the_real_sql_counts_and_stores_the_answer_once():
                          "expected_a, deadline, stated_p, prior_link_reason) VALUES ('dead', 'investigate', %s, 'placed', "
                          "'SELECT 1', '>', 5, %s, 0.8, 'not a live belief: x')", (NOW, NOW + timedelta(days=1)))
         store = PostgresStore(scoped)
-        assert store.finding_bet_naming(NOW - timedelta(days=60)) == {"placed": 14, "named": 13, "linked": 12}
+        assert store.finding_bet_naming(NOW - timedelta(days=60)) == {"placed": 34, "named": 33, "linked": 32}
         assert store.finding_bet_naming(NOW) == {"placed": 1, "named": 1, "linked": 0}
         readme = (SQL.parent / "orion-prediction/README.md").read_text().split("## Lost bets that came back")[1]
         [count] = store._all(readme.split("```sql\n")[1].split("```")[0].strip().rstrip(";"))
@@ -146,7 +168,7 @@ def test_the_real_sql_counts_and_stores_the_answer_once():
         assert check_returned_bets(store, NOW + timedelta(days=1)) == {"answered": True}
         [row] = store._all("SELECT * FROM prediction_effect_estimate")
         assert row["details"]["verdict"] == "works" and row["details"]["missed_retested"] == 7
-        assert (row["details"]["held_read"], row["details"]["held_retested"], row["n"]) == (1, 0, 10)
+        assert (row["details"]["held_read"], row["details"]["held_retested"], row["n"]) == (21, 0, 10)
         assert experiment_result(row).verdict == "works"
     finally:
         if store is not None:

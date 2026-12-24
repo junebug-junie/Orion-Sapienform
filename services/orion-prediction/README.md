@@ -408,13 +408,16 @@ ask, sense, infer, say -- are more common at night than forecast; #3344).
 
 Hub shows a lost curiosity bet beside the belief it tested. This counts whether that leads to another test. When the
 first ten fair tries (first shown within a day of the grade, to a run that finished) are all more than 7 days old, it
-stores one `prediction_effect_estimate` row (`details.estimator` `returned_bets_answer`) and then stops. 7 or more of
-10 tested again is `works`, 4 or fewer is `adds_nothing`, 5 or 6 is `unclear`. Held bets over the same weeks are
-counted beside it. If ten are not in by 2027-03-01, it stores `too_few` with the counts so far. The row becomes one `experiment_result` event on Orion's timeline. Progress is in
+stores one `prediction_effect_estimate` row (`details.estimator` `returned_bets_answer`) and then stops. The
+comparison is held bets over the same weeks. `works`: at least 5 of 10 were tested again, and more often than the held
+bets (one-sided Fisher p <= 0.05). `adds_nothing`: no more often than the held bets, or no more than 5 in 34, the rate
+lost bets had with no note. Else `unclear`. If ten are not in 60 days after the first, it stores one interim row,
+`too_few`; the final row still follows. Each row becomes one `experiment_result` event on Orion's timeline. Progress is in
 `/health` under `turn_self_bets.finding_bets.last_pass.returned_bets`. It runs in the finding-bet pass. No flag, no
 bus event. Rules: `orion/curiosity/returned_bets.py`.
 
-The running count, readable by Orion's own role before there is an answer (it leaves out the fair-try rule):
+The running count, readable by Orion's own role before there is an answer. It leaves out the fair-try and
+first-ten rules, so it can read higher; the stored row is the one that counts:
 
 ```sql
 SELECT count(*) FILTER (WHERE b.placed_at > now() - interval '14 days') AS placed_14d,

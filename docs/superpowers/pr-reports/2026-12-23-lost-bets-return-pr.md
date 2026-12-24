@@ -20,7 +20,7 @@ Part of issue #3291. It does not close it. Not issue #4908, issue #4909, issue #
 ## What this changes
 
 - Orion may name the one or two beliefs a bet tests. It is optional. Code links only an exact match to a live belief. A wrong name costs the link, never the bet, and the reason is stored.
-- When that bet misses, and Orion had given it more than a 50% chance, the belief may go on top of the next runs' list. Article challenges go first, and the two share a limit of 2. The biggest surprise goes first. No other belief loses its place to a lost bet.
+- When that bet misses, and Orion had given it more than a 50% chance, the belief may go on top of the next runs' list. Article challenges go first, and the two share a limit of 2. Every miss gets one turn before any repeats, then the biggest surprise goes first. No other belief loses its place to a lost bet.
 - Beside the belief, Orion sees the facts: the query, what they expected, what was seen, the chance they stated, and their confidence before and after the run that placed the bet.
 - Every belief on the list also shows how its bets went, for example "bets: 3 held, 1 missed".
 - The note goes away when Orion next tests the belief, or after 7 days.
@@ -42,11 +42,11 @@ Design: `docs/superpowers/specs/2026-12-23-lost-bets-return-to-beliefs-design.md
 - `orion/curiosity/worldview.py`: `select_priors` puts lost bets on top, in the places article challenges leave empty. `with_head` keeps the notes when the replica re-orders the list.
 - `services/orion-hub/scripts/curiosity_finding_bets.py`: stores the link, loads the notes, and marks the first run that showed a lost bet. Both curiosity lines call it.
 - `services/orion-prediction/app/returned_bets.py` (new): the count, in the existing grading pass. Progress is in `/health`.
-- The answer is one `prediction_effect_estimate` row, which the timeline reads as one `experiment_result` event.
+- The answer is one `prediction_effect_estimate` row, which the timeline reads as one `experiment_result` event. The timeline query gains a branch for it.
 
 ## Outcome moved
 
-A lost bet can now put its own belief back in front of Orion. Before, 5 of 15 lost bets had any of the beliefs their run touched tested again within 7 days (read 2026-12-23). The bar is 7 of 10, with held bets over the same weeks as the comparison.
+A lost bet can now put its own belief back in front of Orion. Before, 5 of 15 lost bets had any of the beliefs their run touched tested again within 7 days (read 2026-12-23). The note works if at least 5 of 10 are tested again, and clearly more often than held bets over the same weeks.
 
 ## Architecture touched
 
@@ -82,8 +82,17 @@ The review found nine problems. All are fixed or stated:
 
 ## Orion's questions on the design, answered here
 
-- If ten misses never come back, the note would have gone unjudged. Now an answer is stored by 2027-03-01 at the latest, as `too_few` with the counts so far.
+- If ten misses never come back, the note would have gone unjudged. Now an interim answer, `too_few`, is stored 60 days after the first fair try. The final one still follows.
 - Orion can read the running count before there is an answer. The query is in `services/orion-prediction/README.md` and runs in the Postgres test.
+
+## Orion's review of the code
+
+- **Do the tests get counted?** Yes. In the 17 days with stored start snapshots, 115 of 116 real belief tests were recorded as `tested` by the run that made them. The large "unattributed" total is one run seeing another run's writes: 302 of 321 are in runs that overlapped another run.
+- **One answer, with a calendar date.** Fixed: the interim row has its own id and is timed from the first fair try, so it cannot spend the final answer.
+- **The bars ignored the held bets.** Fixed: both bars now use them. "Works" also needs 5 of 10, because lost bets come back somewhat more often with no note at all.
+- **Never-shown misses were not in the timeline line.** Fixed.
+- **One turn each before repeats.** Built, as Orion chose.
+- **"Already turns its result rows into events" was wrong.** The branch is new. Corrected, and a test pins the full line.
 
 ## Restart required
 
@@ -92,8 +101,9 @@ After merge, pulling main on the primary checkout rebuilds `orion-hub`, `orion-p
 ## Risks
 
 - **UNVERIFIED live:** no real run has named a belief yet. The first proof is a bet row with `prior_ids`, then a miss with `returned_run_id`, then a retest in `curiosity_run_outcomes.per_prior`.
-- **Few bets may name a belief.** Then ten may never come, and the answer on 2027-03-01 is `too_few`. `/health` shows how many bets name one. Under half means the field is in the wrong place.
-- **A turn that is shown the note and then fails** still counts as the first showing. The note stays for later runs, so Orion loses nothing.
-- **Many misses may never be shown.** Two places, up to 7 days each, biggest surprise first. In a simulated month with one linked miss a day and no retests, 18 of 28 were never shown. The count is stored. **Question for Orion:** should every miss get one turn before any repeats?
+- **Few bets may name a belief.** Then ten may never come, and only the interim `too_few` is stored. `/health` shows how many bets name one. Under half means the field is in the wrong place.
+- **A turn that is shown the note and then fails** still counts as the first showing. The note stays for later runs, but it has used its first turn, so it waits behind misses not shown yet.
+- **Some misses may still never be shown,** when many are waiting or article challenges fill both places for 7 days. They are counted and named in the answer.
+- **Nothing checks the prompt's length.** That was so before. Two returned beliefs add two list entries, and each note is at most about 500 characters.
 - **Article challenges can still cut a replica plan's last pick,** as before this change.
 - **It is a count, not an experiment.** Held bets over the same weeks are the only comparison. The stored row says so (`observational_effect`).

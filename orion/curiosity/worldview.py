@@ -1266,17 +1266,18 @@ def select_priors(
     places = min(2, max(0, sample - max(0, coverage_slots)))
     strain_picks = strain_picks[:places]
     strain_ids = {p.prior_id for p in strain_picks}
-    # Lost bets take only the places the article challenges leave empty, biggest surprise first, and
+    # Lost bets take only the places the article challenges leave empty. A miss no run has been shown goes before
+    # one that was, then the biggest surprise first (Orion's rule, PR #5850: one turn each before any repeats). And
     # they lengthen the list instead of pushing another belief off it: a replica plan's picks would lose their last
     # place otherwise, on that arm only. A miss is over once the belief was tested after its grade; a belief shows one,
-    # the most surprising still open.
+    # by the same rule.
     lost = []
     for p in priors:
         open_misses = [n for n in bets.lost.get(p.prior_id, ())
                        if (_stamp_ms(p.last_tested_at) or 0) < int(n.settled_at.timestamp() * 1000)]
         if open_misses and p.prior_id not in strain_ids:
-            lost.append(max(open_misses, key=lambda n: (n.surprise, n.settled_at)))
-    lost.sort(key=lambda n: (-n.surprise, -n.settled_at.timestamp(), n.prior_id))
+            lost.append(max(open_misses, key=lambda n: (not n.shown, n.surprise, n.settled_at)))
+    lost.sort(key=lambda n: (n.shown, -n.surprise, -n.settled_at.timestamp(), n.prior_id))
     by_prior = {p.prior_id: p for p in priors}
     lost_picks = [replace(by_prior[n.prior_id], lost_bet_note=n.preview(), lost_bet_run_id=n.bet_run_id)
                   for n in lost[:places - len(strain_picks)]]

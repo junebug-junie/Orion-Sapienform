@@ -42,7 +42,7 @@ ON CONFLICT (run_id) DO NOTHING
 # recent ones: a belief's line counts every bet it had. Void bets answered nothing, so they are not read.
 BELIEF_BETS_SQL = f"""
 SELECT b.run_id, b.prior_ids, b.observable, b.expected_op, b.expected_a, b.expected_b, b.stated_p, b.clamped,
-       s.status, s.observed, s.settled_at, o.per_prior
+       b.returned_run_id, s.status, s.observed, s.settled_at, o.per_prior
 FROM curiosity_finding_bet b
 JOIN prediction_turn_self_bet s ON s.bet_id = '{FACULTY}:' || b.run_id
 LEFT JOIN curiosity_run_outcomes o ON o.run_id = b.run_id

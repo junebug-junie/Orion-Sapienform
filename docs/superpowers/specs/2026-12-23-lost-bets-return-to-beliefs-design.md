@@ -34,7 +34,7 @@ The change: Orion may name the belief a bet tests, or two of them. If the bet lo
 1. **Orion names the belief.** One optional field on the run's own `TurnOutcome`, `t.bet_prior_ids`, holding one or two ids. Orion writes it, next to the chance they state. Code never fills it in.
 2. **Code checks the ids.** Each must match one live belief exactly. If one does not, the bet still stands, without that link and with a stored reason. Nothing is guessed from the text.
 3. **A miss brings the belief back.** It enters by one path: the challenge slot in `select_priors`, which builds the belief list of the next curiosity run. The two kinds share the limit of 2 per run. Void bets never return.
-4. **The biggest surprise goes first.** There is no cutoff at 50%. A miss at a stated 85% outranks one at 55%, and article challenges keep their place ahead of both. A miss at 50% or less does not return, because Orion already expected it might miss.
+4. **The biggest surprise goes first.** (Since the review of PR #5850: every miss gets one turn first, then the biggest surprise.) There is no cutoff at 50%. A miss at a stated 85% outranks one at 55%, and article challenges keep their place ahead of both. A miss at 50% or less does not return, because Orion already expected it might miss.
 5. **The note is facts only.** It holds the bet id, the query, what was expected, what was seen, the stated chance, and the belief's confidence before and after the run that placed the bet. It does not say what the miss means, and it writes no verdict, no state and no confidence.
 6. **It is a row, not only prompt text.** The first time a miss returns, the run id and time are written on the bet's own row in `curiosity_finding_bet`, which Orion can read.
 7. **It clears by itself,** when the belief is next tested, or 7 days after the grade, whichever is first. Article challenges always take the shared places first, so a miss can never crowd one out. It can only use a place they leave empty.
@@ -57,6 +57,8 @@ The change: Orion may name the belief a bet tests, or two of them. If the bet lo
 ## How we will know it worked
 
 Read after the first 10 misses that return under steps 3 and 4.
+
+(The two lines below were replaced in review. See "The words are fixed in code" at the end.)
 
 - **Works:** the belief is tested again within 7 days in at least 7 of the 10. Today it is 5 of 15. A note that expires untested counts as a failure. If it comes out near 5 of 15, the note adds nothing and should be removed.
 - **Not enough bets name a belief:** fewer than half of new bets. Then the field is in the wrong place or not useful, and we ask Orion why.
@@ -104,13 +106,13 @@ All eight steps in one pull request. They only make sense together.
 ## What the build changed
 
 - **A lost bet lengthens the list instead of taking another belief's place.** The replica may choose five beliefs for the top of one kind of run, and two returned bets would have cut its last pick on those runs only. The limit of 2, shared with article challenges, is unchanged.
-- **No new table for the verdict, and no new read grant.** It is one `prediction_effect_estimate` row (`details.estimator = 'returned_bets_answer'`). Orion's read role already reads that table, and the timeline already turns its result rows into `experiment_result` events. Its `claim_kind` is `observational_effect`, because nothing was randomised.
+- **No new table for the verdict, and no new read grant.** It is one `prediction_effect_estimate` row (`details.estimator = 'returned_bets_answer'`). Orion's read role already reads that table, and the timeline query gains one branch that turns it into an `experiment_result` event. Its `claim_kind` is `observational_effect`, because nothing was randomised.
 - **The first ten fair tries are read, not the first ten to finish.** Reading the first to finish would favour the ones tested quickly. A fair try is a miss first shown within a day of its grade, to a run that finished. The answer waits until all ten are 7 days old, so the held bets of the same weeks get their full 7 days too.
-- **There is an answer either way.** If ten fair tries are not in by 2027-03-01, the row says `too_few` with the counts so far. Orion asked what happens if ten never come.
+- **There is an answer either way.** If ten fair tries are not in 60 days after the first one, an interim row says `too_few` with the counts so far. The final row still follows. Orion asked what happens if ten never come, and pointed out that a fixed date could spend the only answer.
 - **The running count is readable before that.** Orion's own role can run the query in `services/orion-prediction/README.md` ("Lost bets that came back").
 - **A retest counts only for a belief the run was shown,** by that run or one that finished after it. `returned_prior_ids` records which belief that was.
 - **"5 of 15" is not told to Orion as a before-and-after.** It counted every belief a run touched. The held bets are the comparison.
-- **Many misses will never be shown.** There are two places, a note can hold one for 7 days, and the biggest surprise goes first, as Orion chose. In a simulated month with one linked miss a day and no retests, 18 of 28 were never shown, mostly those between 55% and 75%. The count of misses never shown is in `/health` and in the answer. Giving each miss one turn before any repeats would fix this, and it is Orion's question to answer.
-- **The words are fixed in code:** 7 or more of 10 is `works`, 4 or fewer is `adds_nothing`, 5 or 6 is `unclear`, and `too_few` means ten never came.
+- **Every miss gets one turn before any repeats.** With the biggest surprise always first, 18 of 28 misses in a simulated month were never shown. Orion chose one turn each. A miss whose 7 days end while it waits is counted as never shown, in `/health`, in the row and in the timeline line.
+- **The words are fixed in code:** `works` needs at least 5 of 10 tested again and more than the held bets of the same weeks (one-sided Fisher p <= 0.05). `adds_nothing` is no more often than the held bets, or no more than 5 in 34, the rate lost bets had without a note. The rest is `unclear`. The first version used 7 and 4 of 10. Orion showed that this would call a tripled rate "adds nothing".
 - **More than two named beliefs link nothing,** with a reason. Code does not choose for Orion.
 - **A belief with an article challenge and a lost bet** takes one place and shows the article. Its line still counts the lost bet.

@@ -258,7 +258,7 @@ def test_a_lost_bet_goes_on_top_of_a_full_plan_and_is_recorded_as_shown():
             if sql == BELIEF_BETS_SQL:
                 return [{"run_id": "bet00001", "prior_ids": ["p8"], "observable": "SELECT count(*) FROM chat_history_log",
                          "expected_op": ">", "expected_a": 5.0, "expected_b": None, "stated_p": 0.85, "clamped": [],
-                         "status": "not_happened", "observed": 2.0, "per_prior": None,
+                         "status": "not_happened", "observed": 2.0, "per_prior": None, "returned_run_id": None,
                          "settled_at": datetime.now(timezone.utc) - timedelta(hours=3)}]
             return await super().fetch(sql, *args)
 

@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from typing import Literal, Optional
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 # The act-ledger actor and body-economy family (config/physiology/families.yaml, tier 2, lane chat).
 REPLICA_ACTOR = "curiosity.replica"
@@ -121,14 +121,31 @@ class CuriosityPendingFocusV1(BaseModel):
     origin: Literal["self", "juniper"]
     question: str = Field(min_length=1)
     # True only for a focus Prime queued (orion/curiosity/focus.py is_prime_focus): the only kind the
-    # replica may refuse. Juniper's focus, and one Orion chose in a conversation, can be challenged only.
+    # replica may refuse, with the next one. Juniper's focus, and one Orion chose in a conversation, can be challenged only.
     from_prime: bool = False
+    # Hub queued it because the live check of a merged letter fix confirmed it (focus.py is_letter_verify_focus), and
+    # ``check_act_id`` is the act Prime took that check on with. With that act the replica may refuse it too, as an answer
+    # to that act. Both stay off the wire when unset, so an orion-mind older than them reads every other focus.
+    from_letter_check: bool = False
+    check_act_id: Optional[str] = Field(default=None, min_length=1, max_length=200)
 
     @model_validator(mode="after")
     def _prime_focus_is_self_origin(self) -> "CuriosityPendingFocusV1":
         if self.from_prime and self.origin != "self":
             raise ValueError("a focus Prime queued has origin 'self'; Juniper's focus is never from_prime")
+        if self.from_letter_check and self.origin != "self":
+            raise ValueError("a focus Hub queued after a letter check has origin 'self'")
+        if self.from_prime and self.from_letter_check:
+            raise ValueError("a focus is Prime's or a letter check's, never both")
         return self
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_check(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and not self.from_letter_check:
+            data.pop("from_letter_check", None)
+            data.pop("check_act_id", None)
+        return data
 
 
 class CuriosityOfferPlanRequestV1(BaseModel):
@@ -164,7 +181,7 @@ class CuriosityOfferPickV1(BaseModel):
 
 class CuriosityFocusStanceV1(BaseModel):
     """The replica's answer to the pending focus. ``refuse`` applies only to a Prime focus
-    (``CuriosityPendingFocusV1.from_prime``); on any other focus it is recorded on the plan row only (the
+    (``CuriosityPendingFocusV1.from_prime``) and to one from a letter check Prime took on (``check_act_id``); on any other focus it is recorded on the plan row only (the
     replica answers only Prime's acts: orion/curiosity/replica/answers.py; orion/curiosity/focus.py refuse_focus
     refuses it a second time, its SQL guard a third, the table's CHECK a fourth)."""
 

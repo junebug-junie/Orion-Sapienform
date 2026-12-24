@@ -80,15 +80,16 @@ def clean_reason(text: Any, *, hashes_loader: Optional[Callable[[], set[str]]] =
 def write_letter_chore_event(*, day: str, verdict: str, occurred_at: datetime, facts: Mapping[str, Any],
                              writer: Optional[Callable[[dict[str, Any]], bool]] = None,
                              hashes_loader: Optional[Callable[[], set[str]]] = None) -> bool:
-    """One moment of a fix picked from a daily letter. A reason is checked for private names here, always."""
+    """One moment of a fix picked from a daily letter. A reason and an evidence line are checked for
+    private names here, always."""
     from orion.chores import letter_chore as lc
 
-    if facts.get("reason"):
-        facts = {**facts, "reason": clean_reason(facts["reason"], hashes_loader=hashes_loader)}
+    facts = {**facts, **{k: clean_reason(facts[k], hashes_loader=hashes_loader) for k in ("reason", "evidence") if facts.get(k)}}
     at = occurred_at.astimezone(timezone.utc) if occurred_at.tzinfo else occurred_at.replace(tzinfo=timezone.utc)
-    ref = lc.event_id(day, verdict)[len(lc.EVENT_PREFIX):]
+    event_id_ = lc.event_id(day, verdict, facts.get("attempt"))
+    ref = event_id_[len(lc.EVENT_PREFIX):]
     return _store({
-        "event_id": lc.event_id(day, verdict), "day_id": denver_day(at), "occurred_at": at, "source_ref": ref,
+        "event_id": event_id_, "day_id": denver_day(at), "occurred_at": at, "source_ref": ref,
         "subject_ref": lc.SUBJECT_REF, "label": lc.label(verdict, day), "verdict": verdict,
         "payload": lc.payload(day=day, verdict=verdict, facts=facts),
     }, "letter_chore", what=f"letter={day}", writer=writer)

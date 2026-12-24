@@ -86,7 +86,7 @@ None run. The scripts were run against scratch repositories with a fake docker.
 
 ## Restart required
 
-No restart is needed for this change to work. The planner lists these for the pull that merges it: orion-cortex-exec, orion-cortex-orch, orion-cortex-exec, orion-cortex-orch.
+No restart is needed for this change to work. The planner lists these for the pull that merges it: orion-cortex-exec, orion-cortex-orch.
 
 ## Risks / concerns
 

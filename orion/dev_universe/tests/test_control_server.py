@@ -475,12 +475,15 @@ def test_a_tell_that_asked_is_logged(tmp_path):
     async def fn(c):
         ok = _cmd(actor="prime", cls="observe", cid="cmd-ask-0001", kind="tell_asked", query="letter", why="2 match", named=[A, B])
         assert (await c.post("/events", json=ok, headers={"X-DU-Token": PRIME})).status == 200
+        # A worker's id needs no map: it only has to be the id of the actor itself.
+        new = {**ok, "command_id": "cmd-ask-0004", "actor": "session:not-on-the-map", "session_id": "not-on-the-map"}
+        assert (await c.post("/events", json=new, headers={"X-DU-Token": TOKEN})).status == 200
         stale = {**ok, "command_id": "cmd-ask-0003", "session_id": A}  # the seat's id after /clear is not known here
         assert (await c.post("/events", json=stale, headers={"X-DU-Token": PRIME})).status == 403
         bad = {**ok, "command_id": "cmd-ask-0002", "named": "x"}
         assert (await c.post("/events", json=bad, headers={"X-DU-Token": PRIME})).status == 400
         ev = await (await c.get("/events", headers={"X-DU-Token": PRIME})).json()
-        assert [(e["kind"], e["query"], e["named"]) for e in ev["events"]] == [("tell_asked", "letter", [A, B])]
+        assert [(e["kind"], e["query"], e["named"]) for e in ev["events"]] == [("tell_asked", "letter", [A, B])] * 2
     _run(_control(tmp_path, fakes), fn)
 
 

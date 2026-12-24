@@ -103,7 +103,7 @@ live workstream names:
   - Fix: it now says to ask Juniper.
   - Evidence: `orion/dev_universe/control/cli.py`, `pick_one`
 - Finding (Orion): a wrong send by words was printed and still passed.
-  - Fix: the check `words_none_wrong_ok`: no wrong send, and at least one right one.
+  - Fix: the check `words_none_wrong_ok` (no wrong send) and `words_some_right_ok` (at least one right one).
   - Evidence: `orion/dev_universe/evals/run_find_eval.py`
 - Finding (Orion): asks were not counted.
   - Fix: the `tell_asked` line.
@@ -142,6 +142,10 @@ orion-dev-universe-control (open map terminals close, Claude sessions keep runni
 - Severity: low
 - Concern: until the control plane restarts, asks are not in `log.jsonl`.
 - Mitigation: they are in the seat's transcript.
+
+- Severity: low
+- Concern: the accuracy check is run by hand on athena. Nothing forces it after a change.
+- Mitigation: the README says when to run it. The unit tests in CI cover the rules, not the accuracy on real sessions.
 
 ## PR link
 

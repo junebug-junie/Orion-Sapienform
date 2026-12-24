@@ -149,7 +149,8 @@ def main() -> int:
     named_share = judged / max(len(prs), 1)
     checks = {"named_share_ok": named_share >= MIN_NAMED_SHARE,
               "wrong_share_ok": judged > 0 and count["sends, WRONG"] / judged <= MAX_WRONG_SHARE,
-              "words_none_wrong_ok": words["sends, right"] > 0 and words["sends, WRONG"] == 0,
+              "words_none_wrong_ok": words["sends, WRONG"] == 0,
+              "words_some_right_ok": words["sends, right"] > 0,  # all asking: words are of no use, whatever the cause
               "touch_share_ok": share > 0 and server.links_ok(s["sessions"])}
     print(json.dumps({"prs": len(prs), "counts": count, "by_words": words, "named_share": round(named_share, 2), "link_touches": touches, "link_copies": copies,
                       "touch_share": round(share, 3), "checks": checks}, indent=1))

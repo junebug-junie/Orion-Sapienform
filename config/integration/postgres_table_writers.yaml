@@ -1799,6 +1799,7 @@ services:
     - public.temporal_self_event
     - public.vision_belief_check
     - public.vision_motion_story_verdict
+    - public.vision_name_correction
     - public.vision_presence_transition
     - public.world_pulse_read_seed
     tables:

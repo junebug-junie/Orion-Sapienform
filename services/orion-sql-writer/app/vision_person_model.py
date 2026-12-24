@@ -77,7 +77,9 @@ CHANNELS = ("face", "body", "osnet")
 # verdict, e.g. "Yes, that's X" on a walkway story card). Always reconciled, so
 # turning VISION_PERSON_PICTURE_SAME_POSITIVES off revokes every such row.
 PICTURE_SAME_SOURCE = "picture_same"
-RECONCILED_SOURCES = ("cluster_label", "pair_same", "picture_different", PICTURE_SAME_SOURCE)
+# Her answers in the Hub's sitting (vision_belief_check): this visit is that person, or it is not.
+VISIT_RIGHT_SOURCE, VISIT_WRONG_SOURCE = "visit_right", "visit_wrong"
+RECONCILED_SOURCES = ("cluster_label", "pair_same", "picture_different", PICTURE_SAME_SOURCE, VISIT_RIGHT_SOURCE, VISIT_WRONG_SOURCE)
 PEOPLE_KINDS = ("person", "man", "woman", "child", "kid")
 PERSON_TABLES = ("vision_person_exemplar", "vision_person_bar", "vision_person_attribution",
                  "vision_person_model_eval")
@@ -916,11 +918,36 @@ def desired_exemplars(conn, tz: ZoneInfo, picture_same: bool = True) -> Tuple[Li
         person = names.get(label.strip().casefold(), label.strip())
         rows.append({"person": person, "crop_id": crop_id, "polarity": -1, "source": "picture_different",
                      "ask_id": ask_id})
+    visit_rows = _visit_answer_rows(conn, names)
+    rows += visit_rows
+    stats["visit_answer_exemplars"] = len(visit_rows)
     if picture_same:
         same_rows, same_stats = _picture_same_rows(conn, names, rows)
         rows += same_rows
         stats.update(same_stats)
     return rows, stats
+
+
+def _visit_answer_rows(conn, names: Dict[str, str]) -> List[dict]:
+    """Her answers in the sitting: "right" says every picture of that visit is the person; "wrong" says none is, and all are
+    whoever she picked from the list. Taken back or changed, the rows are no longer implied and the reconcile revokes them.
+    A name she typed teaches only the "not": it is on vision_belief_check alone, and an album name is told to Orion."""
+    from sqlalchemy import text
+
+    if not conn.execute(text("SELECT to_regclass('vision_belief_check') IS NOT NULL")).scalar():
+        return []
+    rows: List[dict] = []
+    for check_id, verdict, said, true, crop_id in conn.execute(text(
+            "SELECT k.check_id, k.verdict, btrim(k.said_label), btrim(n.true_label), c.crop_id FROM vision_belief_check k "
+            "JOIN vision_crop_observation c ON c.crop_id = ANY(k.crop_ids) "
+            "LEFT JOIN vision_name_correction n ON n.check_id = k.check_id AND n.withdrawn_at IS NULL "
+            "WHERE k.verdict IN ('right', 'wrong') ORDER BY k.answered_at, k.check_id, c.crop_id")).fetchall():
+        is_person = said if verdict == "right" else true
+        for person, polarity, source in ((is_person, 1, VISIT_RIGHT_SOURCE), (said if verdict == "wrong" else None, -1, VISIT_WRONG_SOURCE)):
+            if person:
+                rows.append({"person": names.get(person.casefold(), person), "crop_id": crop_id, "polarity": polarity,
+                             "source": source, "ask_id": check_id})
+    return rows
 
 
 def picture_same_exemplars(verdicts: Iterable[Tuple[Optional[str], ...]],

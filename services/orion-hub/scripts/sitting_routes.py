@@ -11,8 +11,9 @@ static/js/sitting.js, linked from "People Orion knows".
 - ``GET  /api/sitting/{sitting_id}/result``: per camera, how it went and whether it passed (orion/vision/belief_gate.py).
   Only for a finished sitting: a running count would tell her what kind of card she just answered.
 
-**What is picked.** Up to 60 visits a clue named (``vision_visit_belief``), at most 10 per person, taken from the cameras in
-turn. Plus up to 50 plain random visits named by today's rule: a body look alone at or above 0.90 put the visit in a group that
+**What is picked.** Up to 70 visits a clue named (``vision_visit_belief``): 60 count, the rest is for "can't tell". At most 10 per
+person. A camera is judged by its own 20 checks, so cameras that can reach 20 are filled to 20 first; an even split over four
+would leave every one of them short. Plus up to 30 plain random visits named by today's rule: a body look alone at or above 0.90 put the visit in a group that
 already had a name. How we know it was the body: the visit's first picture had no usable face, and the lane for "somebody who was
 here a moment ago" cannot open a new visit. Visits from before she named the group, and pictures she already judged, are left out.
 
@@ -36,7 +37,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
-from orion.vision.belief_gate import CHECKS_SQL, gate
+from orion.vision.belief_gate import CAMERA_CHECKED, CHECKED, CHECKS_SQL, gate
 
 from scripts import ask_routes
 
@@ -49,7 +50,7 @@ logger = logging.getLogger("orion-hub.sitting")
 
 router = APIRouter(tags=["sitting"])
 
-BELIEFS, PER_PERSON, BODY_JOINS = 60, 10, 50
+BELIEFS, PER_PERSON, BODY_JOINS = CHECKED + 10, 10, 30
 FACES, PICTURES = 4, 6      # on one card: face pictures first, then the whole person
 BODY_JOIN = "body_join"
 PEOPLE_KINDS = ["person", "man", "woman", "child", "kid"]
@@ -59,9 +60,10 @@ CLUES = {"face": "Face", "face_enlarged": "Small face, enlarged", BODY_JOIN: "Bo
 
 _HAS_PICTURE = "coalesce(c.face_thumb_ref, c.thumb_ref) LIKE 'thumb:%'"
 
+_MODEL_SQL = "SELECT model_version FROM vision_visit_belief ORDER BY decided_at DESC LIMIT 1"
 _BELIEFS_SQL = f"""
-SELECT b.belief_id AS id, b.stream_id, b.person_label FROM vision_visit_belief b
-WHERE b.answer_kind = 'known' AND b.revoked_at IS NULL
+SELECT b.belief_id AS id, b.stream_id, b.person_label, b.top_clue FROM vision_visit_belief b
+WHERE b.answer_kind = 'known' AND b.revoked_at IS NULL AND b.model_version = ({_MODEL_SQL})
   AND NOT EXISTS (SELECT 1 FROM vision_belief_check k WHERE k.belief_id = b.belief_id)
   AND EXISTS (SELECT 1 FROM unnest(b.crop_ids) AS u(crop_id) JOIN vision_crop_observation c USING (crop_id) WHERE {_HAS_PICTURE})
 """
@@ -151,28 +153,45 @@ class AnswerBody(BaseModel):
     who: Optional[Who] = None
 
 
-def pick_beliefs(rows: Iterable[Mapping[str, Any]], rng: random.Random) -> list[str]:
-    """Ids: random, at most PER_PERSON of one person, one camera after the other so a busy one does not fill the sitting."""
+def pick_beliefs(rows: Iterable[Mapping[str, Any]], rng: random.Random, done: Mapping[tuple[str, str], int] = {}) -> list[str]:
+    """Ids, random within a person. ``done``: (clue, camera) -> checks that already count. First every camera that can reach
+    CAMERA_CHECKED is filled to it, the nearest first, then the cameras in turn. Within a camera the people take turns: the gate
+    wants many people, not many visits of one. Enlarged faces are judged apart, so they come after the plain ones."""
     rows = list(rows)
     rng.shuffle(rows)
-    queues: dict[str, list] = {}
+    queues: dict[tuple[str, str], list] = {}
     for r in rows:
-        queues.setdefault(r["stream_id"], []).append(r)
+        queues.setdefault((r["top_clue"], r["stream_id"]), []).append((r["id"], r["person_label"].strip().casefold()))
+    need, supply = {}, {}
+    for key, q in queues.items():
+        nth: Counter = Counter()
+        turn = []
+        for item in q:
+            nth[item[1]] += 1
+            turn.append(nth[item[1]])
+        queues[key] = [item for _, item in sorted(zip(turn, q), key=lambda x: -x[0])]      # popped from the end
+        supply[key] = sum(min(n, PER_PERSON) for n in nth.values())
+        need[key] = max(0, CAMERA_CHECKED - done.get(key, 0))
     people: Counter = Counter()
     out: list[str] = []
-    while queues and len(out) < BELIEFS:
-        for camera in list(queues):
-            while queues[camera]:
-                r = queues[camera].pop()
-                who = r["person_label"].strip().casefold()
-                if people[who] < PER_PERSON:
-                    people[who] += 1
-                    out.append(r["id"])
-                    break
-            else:
-                del queues[camera]
-            if len(out) == BELIEFS:
-                break
+
+    def take(key: tuple[str, str]) -> bool:
+        while queues[key]:
+            visit, who = queues[key].pop()
+            if people[who] < PER_PERSON:
+                people[who] += 1
+                out.append(visit)
+                return True
+        return False
+
+    for key in sorted((k for k in queues if 0 < need[k] <= supply[k]), key=lambda k: (k[0] != "face", need[k])):
+        if len(out) + need[key] <= BELIEFS:
+            for _ in range(need[key]):
+                take(key)
+    for plain in (True, False):
+        live = [k for k in queues if (k[0] == "face") is plain]
+        while live and len(out) < BELIEFS:
+            live = [k for k in live if len(out) < BELIEFS and take(k)]
     return out
 
 
@@ -195,7 +214,8 @@ def _when(at: datetime) -> str:
 
 async def _pick(conn: Any) -> tuple[list[str], list[str]]:
     rng = random.SystemRandom()
-    return (pick_beliefs(await conn.fetch(_BELIEFS_SQL), rng),
+    done = Counter((r["clue"], r["stream_id"]) for r in await conn.fetch(CHECKS_SQL.replace(":model", "$1"), await conn.fetchval(_MODEL_SQL)))
+    return (pick_beliefs(await conn.fetch(_BELIEFS_SQL), rng, done),
             pick_joined(await conn.fetch(f"SELECT id FROM ({_JOINED}) j", PEOPLE_KINDS), rng))
 
 
@@ -225,7 +245,7 @@ async def sitting_state(request: Request) -> dict[str, Any]:
             last = await conn.fetchval("SELECT sitting_id FROM vision_belief_check ORDER BY picked_at DESC LIMIT 1")
     except Exception as exc:
         _fail(exc)
-    return {"ok": True, "open": None, "ready": len(beliefs) + len(joined), "named_visits": len(beliefs), "goal": BELIEFS,
+    return {"ok": True, "open": None, "ready": len(beliefs) + len(joined), "named_visits": len(beliefs), "goal": CHECKED,
             "last_sitting": last}
 
 
@@ -349,7 +369,7 @@ async def sitting_result(request: Request, sitting_id: str) -> dict[str, Any]:
             if progress["answered"] < progress["total"]:
                 raise HTTPException(status_code=409, detail="sitting_not_finished")
             mine = await conn.fetch("SELECT source, clue, stream_id, verdict FROM vision_belief_check WHERE sitting_id = $1", sitting_id)
-            model = await conn.fetchval("SELECT model_version FROM vision_visit_belief ORDER BY decided_at DESC LIMIT 1")
+            model = await conn.fetchval(_MODEL_SQL)
             # The rows orion-sql-writer asks the same gate about: every sitting, the running model only.
             gates = gate([dict(r) for r in await conn.fetch(CHECKS_SQL.replace(":model", "$1"), model)])
     except HTTPException:

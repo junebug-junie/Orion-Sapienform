@@ -54,26 +54,45 @@ def test_the_page_and_routes_are_on_the_hub_and_linked_from_people() -> None:
     assert 'src="/static/js/sitting.js?v={{HUB_UI_ASSET_VERSION}}"' in page and (HUB_ROOT / "static/js/sitting.js").is_file()
 
 
-def _rows(camera: str, person: str, n: int) -> list[dict]:
-    return [{"id": f"{camera}/{person}/{i}", "stream_id": camera, "person_label": person} for i in range(n)]
+def _rows(camera: str, person: str, n: int, clue: str = "face") -> list[dict]:
+    return [{"id": f"{camera}/{person}/{clue}{i}", "stream_id": camera, "person_label": person, "top_clue": clue} for i in range(n)]
 
 
-def test_beliefs_are_capped_per_person_and_taken_from_the_cameras_in_turn() -> None:
-    rows = _rows("carbon", "Ana", 500) + _rows("carbon", "ana ", 500) + [
-        r for i in range(8) for r in _rows("carbon", f"P{i}", 40)] + _rows("walkway", "Bo", 5) + _rows("walkway", "Cy", 9)
+def _cameras(got) -> dict:
+    return dict(Counter(g.split("/")[0] for g in got))
+
+
+def test_beliefs_are_capped_per_person_whatever_the_spelling() -> None:
+    rows = _rows("carbon", "Ana", 500) + _rows("carbon", "ana ", 500) + [r for i in range(8) for r in _rows("carbon", f"P{i}", 40)]
     got = sr.pick_beliefs(rows, random.Random(1))
-    assert len(got) == len(set(got)) == 60
     people = Counter(g.split("/")[1].strip().lower() for g in got)
-    assert max(people.values()) == 10                                # one spelling or the other: one person
-    assert Counter(g.split("/")[0] for g in got) == {"carbon": 46, "walkway": 14}   # the small camera gives all it has
+    assert len(got) == len(set(got)) == 70 and max(people.values()) <= 10 and len(people) == 9     # everybody gets a turn
     assert sr.pick_beliefs(rows, random.Random(2)) != got
+
+
+def test_cameras_that_can_reach_twenty_do_and_the_next_sitting_fills_the_others() -> None:
+    cams = ("carbon", "walkway", "doorbell", "cam0")
+    rows = [r for c in cams for i in range(12) for r in _rows(c, f"P{i}", 9)]
+    first = _cameras(sr.pick_beliefs(rows, random.Random(1)))
+    assert sum(first.values()) == 70 and sorted(first.values())[1] >= 20        # three of the four can pass now
+    short = min(first, key=first.get)
+    then = _cameras(sr.pick_beliefs(rows, random.Random(2), {("face", c): 20 for c in cams if c != short}))
+    assert then[short] >= 20
+
+
+def test_a_camera_that_cannot_reach_twenty_waits_and_enlarged_faces_come_last() -> None:
+    rows = [r for i in range(9) for r in _rows("carbon", f"P{i}", 9)] + _rows("walkway", "Bo", 30)
+    assert _cameras(sr.pick_beliefs(rows, random.Random(1)))["walkway"] == 10
+    small = [r for i in range(9) for r in _rows("walkway", f"Q{i}", 9, "face_enlarged")]
+    got = sr.pick_beliefs(rows + small, random.Random(1))
+    assert len(got) == 70 and sum("enlarged" in g for g in got) == 20           # enough of them to be judged, and no more
 
 
 def test_a_short_supply_gives_what_there_is() -> None:
     assert len(sr.pick_beliefs(_rows("walkway", "Ana", 30) + _rows("doorbell", "Bo", 3), random.Random(1))) == 13
     assert sr.pick_beliefs([], random.Random(1)) == []
     assert len(sr.pick_joined(_rows("walkway", "Ana", 7), random.Random(1))) == 7
-    assert len(sr.pick_joined(_rows("walkway", "Ana", 90), random.Random(1))) == 50
+    assert len(sr.pick_joined(_rows("walkway", "Ana", 90), random.Random(1))) == 30
 
 
 def test_the_time_is_denver_time() -> None:

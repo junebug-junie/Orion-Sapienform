@@ -190,3 +190,103 @@ def test_a_room_visit_holds_two_people_and_a_shrunk_one_is_revoked(conn):
     conn.execute(text("DELETE FROM vision_crop_observation WHERE crop_id LIKE 'c2-%'"))
     vb.run_beliefs(conn, T0 + timedelta(minutes=7), TZ)
     assert {b.person_label for b in rows(conn).values()} == {"p1"}
+
+
+def _check(conn, belief: str, verdict: str, true=None) -> None:
+    """What the Hub's sitting writes for one card (services/orion-hub/scripts/sitting_routes.py)."""
+    from sqlalchemy import text
+
+    conn.execute(text("DELETE FROM vision_name_correction"))
+    conn.execute(text("DELETE FROM vision_belief_check"))
+    conn.execute(text("INSERT INTO vision_belief_check (check_id, sitting_id, source, belief_id, stream_id, clue, said_label, was_told, crop_ids, "
+                      "model_version, seen_at, picked_at, verdict, true_label, answered_at) SELECT 'k', 'sit', 'belief', belief_id, stream_id, top_clue, "
+                      "person_label, false, crop_ids, model_version, now(), now(), :v, :t, now() FROM vision_visit_belief WHERE belief_id = :b"),
+                 {"b": belief, "v": verdict, "t": true})
+    if verdict == "wrong":
+        conn.execute(text("INSERT INTO vision_name_correction (correction_id, check_id, stream_id, said_label, true_label, was_told, seen_at, corrected_at) "
+                          "SELECT 'n', check_id, stream_id, said_label, :t, false, now(), now() FROM vision_belief_check"),
+                     {"t": None if true == "typed" else true})
+
+
+@needs_pg
+def test_her_answers_teach_the_album_and_taking_one_back_takes_the_pictures_back(conn):
+    from sqlalchemy import text
+
+    from app import vision_person_model as pm
+
+    label(conn, 1), label(conn, 2)
+    conn.execute(text("UPDATE vision_person_exemplar SET source = 'confirm_yes'"))        # not rebuilt from other tables
+    mine = [crop(conn, look(1, k)) for k in range(2)]
+    story(conn, "s1", mine)
+    vb.run_beliefs(conn, T0 + timedelta(minutes=5), TZ)
+
+    def taught():
+        pm.reconcile_exemplars(conn, pm.desired_exemplars(conn, TZ)[0], T0)
+        al = vb.load_album(conn, frozenset())
+        return ({p for p, f in al.faces.items() if mine[0] in {x.crop_id for x in f}}, {p for p, f in al.refused.items() if mine[0] in {x.crop_id for x in f}})
+
+    assert taught() == (set(), set())
+    _check(conn, "s1#0", "right")
+    assert taught() == ({"p1"}, set())
+    _check(conn, "s1#0", "wrong", "p2")
+    assert taught() == ({"p2"}, {"p1"})
+    _check(conn, "s1#0", "wrong", "typed")
+    assert taught() == (set(), {"p1"}), "a name she typed is not an album name"
+    _check(conn, "s1#0", "unsure")
+    assert taught() == (set(), set())
+
+
+@needs_pg
+def test_a_new_album_names_a_silent_past_visit_but_not_a_told_one(conn):
+    from sqlalchemy import text
+
+    label(conn, 1), label(conn, 2)
+    story(conn, "s1", [crop(conn, look(3, 1))])
+    story(conn, "s2", [crop(conn, look(3, 2))])
+    late = T0 + timedelta(hours=2)
+    vb.run_beliefs(conn, late, TZ)
+    assert {b.answer_kind for b in rows(conn).values()} == {"new"}
+    conn.execute(text("UPDATE vision_visit_belief SET shadow = false WHERE belief_id = 's2#0'"))
+    assert vb.run_beliefs(conn, late, TZ) == {"beliefs_visits": 0}
+    label(conn, 3)
+    vb.run_beliefs(conn, late, TZ)
+    got = rows(conn)
+    assert (got["s1#0"].answer_kind, got["s1#0"].person_label, got["s1#0"].shadow) == ("known", "p3", True)
+    assert got["s2#0"].answer_kind == "new"
+    assert vb.run_beliefs(conn, late, TZ) == {"beliefs_visits": 0}
+
+
+@needs_pg
+def test_a_visit_decided_long_after_it_ended_was_never_told(conn, monkeypatch):
+    from orion.situational.face_names import NAMES_FOR
+    from orion.vision.belief_gate import Gate
+
+    assert vb.TOLD_WITHIN == NAMES_FOR
+    monkeypatch.setattr(vb, "gate", lambda checks: {("face", "walkway"): Gate(20, 0, 8, True, "passed")})
+    label(conn, 1), label(conn, 2)
+    story(conn, "s1", [crop(conn, look(1, 1))])
+    story(conn, "s2", [crop(conn, look(1, 2))], start=T0 + timedelta(hours=3))
+    vb.run_beliefs(conn, T0 + timedelta(hours=3, minutes=2), TZ)
+    assert {k: b.shadow for k, b in rows(conn).items()} == {"s1#0": True, "s2#0": False}
+
+
+@needs_pg
+def test_the_weekly_count_reads_the_plain_look_and_knows_the_others_were_looked_at(conn):
+    import importlib.util
+
+    from sqlalchemy import text
+
+    spec = importlib.util.spec_from_file_location("face_export", SERVICE / "evals/face_model_trial/export.py")
+    ex = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ex)
+    for k, model in enumerate((MODEL, MODEL.replace("fullframe-v1", "fullframe-headx3-v1"), MODEL.replace("fullframe-v1", "savedcopy-v1"))):
+        crop(conn, look(1, k))
+        conn.execute(text("UPDATE vision_crop_observation SET adaface_model_id = :m, face_embedding = ARRAY[1,0] WHERE crop_id = :c"),
+                     {"m": model, "c": f"c1-{k}"})
+    model = conn.execute(ex.LIVE_MODEL).scalar()
+    assert model == MODEL                                         # the enlarged one is newer
+    args = {"model": model, "looks": ex.looks(model)}
+    got = {r[0]: r[7] is not None for r in conn.execute(ex.LIVE_QUERY, args)}
+    assert got == {"c1-0": True, "c1-1": False, "c1-2": False}
+    (row,) = conn.execute(ex.COVERAGE, {**args, "tz": "America/Denver"}).fetchall()
+    assert tuple(row)[2:] == (3, 3, 1, 3, 0, 0)

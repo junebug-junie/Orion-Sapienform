@@ -34,8 +34,13 @@ Tables: `services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql`.
   (for the backfill: pixels of the saved copy).
 - **Belief id** = `<visit_id>#<n>`, n from 0, largest face group first. Clue names: `face`, `outfit`.
 - **A sitting** is started from the Hub: the Hub picks from `vision_visit_belief` rows with `answer_kind = 'known'`, not revoked, not checked before,
-  60 at random, at most 10 per person, spread over cameras; plus up to 50 sightings named by today's body join
+  up to 70 at random (60 must count, the rest is for "can't tell"), at most 10 per person; plus up to 30 sightings named by today's body join
   (`source = 'body_join'`, `was_told = true`). Order is shuffled, and the page does not say which source a card is from.
+  Cameras that can reach 20 are filled to 20 first. An even split over four cameras would leave each at about 15, and none could pass.
+- **An answer teaches the albums.** "right" makes the visit's pictures that person's (`visit_right`). "wrong" makes them not that person's
+  (`visit_wrong`), and the person's she picked from the list. Undo takes them back at the next person-model pass. A name she typed teaches only the "not".
+- **Past visits are decided again** when the albums grow (up to 14 days back), only while the belief is silent and not picked for a sitting. So the
+  order of the deploy and the backfills does not matter for them. A belief decided over an hour after its visit was never told.
 - **An answer** sets `verdict`, `true_label`, `answered_at`. `wrong` also writes one `vision_name_correction` row. Changing the answer back sets `withdrawn_at`.
 - **The gate** (`orion/vision/belief_gate.py`) reads answered checks. A clue may speak on a camera when, over that clue and the current
   `model_version`: 60 checked, 8 people or more, at most 1 wrong, and that camera has 20 or more with at most 1 wrong. "unsure" does not count.

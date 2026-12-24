@@ -13,10 +13,14 @@ strongest quarter (0.93 or more) is the wrong person 112 times in 330, and OSNet
 (evals/face_model_trial/outfit.py).
 
 Every belief is ``shadow`` until ``orion/vision/belief_gate.py`` says that clue has passed at that camera, counted from
-Juniper's own checks. The gate is asked again each pass, for visits decided in that pass: past rows are never rewritten.
+Juniper's own checks. The gate is asked again each pass, for visits decided in that pass.
+
+A silent belief nobody checked is decided again when the albums have grown (``album_version``), for LOOKBACK days. So a new
+label, a backfill or an answer in the sitting also names visits from before it. A belief that was told or checked stays.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections import defaultdict
@@ -47,7 +51,8 @@ MIN_ROOM_FACES = 3        # a face or two in an hour is a blur or a picture on a
 MAX_ROOM_FACES = 400      # spread over the visit
 FAMILIAR_DAYS = 60
 LOOKBACK = timedelta(days=14)
-BATCH = 400
+BATCH = 100               # of each kind per pass, newest first: the pass shares its loop with everything else about people
+TOLD_WITHIN = timedelta(minutes=60)   # a name is told for this long (orion/situational/face_names.py NAMES_FOR); later it was never said
 
 ENLARGED, SAVED = "headx3", "savedcopy"
 
@@ -188,12 +193,23 @@ def load_album(conn, not_people: FrozenSet[str]) -> Album:
         f = face[crop_id]
         if not usable(f):
             continue
-        yes = by[1] - by[-1]
-        if len(by[1]) == 1 and yes:
+        yes = by[1] - by[-1]          # "not Ana, it was Bo": the group it sat in still says Ana
+        if len(yes) == 1:
             album.faces.setdefault(next(iter(yes)), []).append(f)
         for person in by[-1]:
             album.refused.setdefault(person, []).append(f)
     return album
+
+
+def album_version(conn) -> str:
+    """Changes when somebody gets an album, when one doubles, or when a refused picture is added for somebody: not with every
+    new picture, or every past visit would be decided again all day."""
+    from sqlalchemy import text
+
+    rows = conn.execute(text(f"SELECT lower(btrim(e.person_label)), e.polarity, count(DISTINCT e.crop_id) FROM vision_person_exemplar e "
+                             f"JOIN vision_crop_observation c USING (crop_id) WHERE e.revoked_at IS NULL AND {_HAS_FACE} GROUP BY 1, 2")).fetchall()
+    size = sorted((name, int(pol), int(n).bit_length()) for name, pol, n in rows if pol == -1 or n >= MIN_ALBUM_FACES)
+    return hashlib.md5(json.dumps(size).encode()).hexdigest()[:12]
 
 
 @dataclass(frozen=True)
@@ -206,28 +222,31 @@ class Visit:
     crop_ids: Tuple[str, ...] = ()
 
 
-# A visit is decided again while it is young: a room visit grows, and a late picture can still join a pass.
-_STORIES_SQL = """
+# A visit is decided again while it is young: a room visit grows, and a late picture can still join a pass. Later only when the
+# albums changed, and never once it was told or picked for a sitting.
+_SETTLED = """EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.visit_id = {visit} AND b.model_version = :model
+                  AND b.decided_at > {end} + interval '30 minutes'
+                  AND (NOT b.shadow OR b.clues->>'album' = :album
+                       OR EXISTS (SELECT 1 FROM vision_belief_check k WHERE k.belief_id = b.belief_id)))"""
+_STORIES_SQL = f"""
 SELECT s.story_id, s.stream_id, s.started_at, s.ended_at, s.crop_ids FROM vision_motion_story s
 WHERE s.kind = 'person' AND s.ended_at > :since
   AND EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.crop_id = ANY(s.crop_ids) AND c.adaface_embedding IS NOT NULL)
-  AND NOT EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.visit_id = s.story_id AND b.model_version = :model
-                  AND b.decided_at > s.ended_at + interval '30 minutes')
+  AND NOT {_SETTLED.format(visit="s.story_id", end="s.ended_at")}
 ORDER BY s.ended_at DESC LIMIT :batch"""
-_ROOMS_SQL = """
+_ROOMS_SQL = f"""
 SELECT o.session_id, o.stream_id, o.started_at, coalesce(o.ended_at, o.last_seen_at) FROM vision_office_session o
 WHERE coalesce(o.ended_at, o.last_seen_at) > :since
   AND EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.stream_id = o.stream_id AND c.label = 'person'
               AND c.observed_at BETWEEN o.started_at AND coalesce(o.ended_at, o.last_seen_at) AND c.adaface_embedding IS NOT NULL)
-  AND NOT EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.visit_id = o.session_id AND b.model_version = :model
-                  AND b.decided_at > coalesce(o.ended_at, o.last_seen_at) + interval '30 minutes')
+  AND NOT {_SETTLED.format(visit="o.session_id", end="coalesce(o.ended_at, o.last_seen_at)")}
 ORDER BY o.started_at DESC LIMIT :batch"""
 
 
-def visits_to_decide(conn, now: datetime, lookback: timedelta) -> List[Visit]:
+def visits_to_decide(conn, now: datetime, lookback: timedelta, album: str) -> List[Visit]:
     from sqlalchemy import text
 
-    args = {"since": now - lookback, "model": MODEL_VERSION, "batch": BATCH}
+    args = {"since": now - lookback, "model": MODEL_VERSION, "batch": BATCH, "album": album}
     return ([Visit(r[0], "story", r[1], r[2], r[3], tuple(r[4] or ())) for r in conn.execute(text(_STORIES_SQL), args)]
             + [Visit(r[0], "room", r[1], r[2], r[3]) for r in conn.execute(text(_ROOMS_SQL), args)])
 
@@ -273,12 +292,16 @@ VALUES (:id, :visit, :kind, :stream, :crops, :faces, :answer, :person, :probabil
     :start, :end, :now)
 ON CONFLICT (belief_id) DO UPDATE SET crop_ids = EXCLUDED.crop_ids, faces = EXCLUDED.faces, answer_kind = EXCLUDED.answer_kind,
     person_label = EXCLUDED.person_label, probability = EXCLUDED.probability, top_clue = EXCLUDED.top_clue, clues = EXCLUDED.clues,
-    model_version = EXCLUDED.model_version, shadow = EXCLUDED.shadow, started_at = EXCLUDED.started_at, ended_at = EXCLUDED.ended_at,
+    model_version = EXCLUDED.model_version,
+    -- a name that was told stays told, however late the visit is decided again
+    shadow = EXCLUDED.shadow AND (vision_visit_belief.shadow OR vision_visit_belief.person_label IS DISTINCT FROM EXCLUDED.person_label),
+    started_at = EXCLUDED.started_at, ended_at = EXCLUDED.ended_at,
     decided_at = EXCLUDED.decided_at, revoked_at = NULL
 WHERE NOT EXISTS (SELECT 1 FROM vision_belief_check k WHERE k.belief_id = vision_visit_belief.belief_id)"""
 
 
-def write_visit(conn, v: Visit, beliefs: Sequence[Tuple[Sequence[Face], Belief]], may_speak: FrozenSet[Tuple[str, str]], now: datetime) -> None:
+def write_visit(conn, v: Visit, beliefs: Sequence[Tuple[Sequence[Face], Belief]], may_speak: FrozenSet[Tuple[str, str]], now: datetime,
+                album: str = "") -> None:
     """A belief Juniper was shown is never changed under her: the row she checked is the row that was decided."""
     from sqlalchemy import text
 
@@ -287,8 +310,8 @@ def write_visit(conn, v: Visit, beliefs: Sequence[Tuple[Sequence[Face], Belief]]
         ids.append(f"{v.visit_id}#{n}")
         conn.execute(text(_UPSERT), {
             "id": ids[-1], "visit": v.visit_id, "kind": v.kind, "stream": v.stream, "crops": [f.crop_id for f in faces], "faces": len(faces),
-            "answer": b.answer, "person": b.person, "probability": b.probability, "clue": b.clue, "clues": json.dumps(dict(b.scores)),
-            "model": MODEL_VERSION, "shadow": (b.clue, v.stream) not in may_speak,
+            "answer": b.answer, "person": b.person, "probability": b.probability, "clue": b.clue, "clues": json.dumps({**b.scores, "album": album}),
+            "model": MODEL_VERSION, "shadow": (b.clue, v.stream) not in may_speak or v.end < now - TOLD_WITHIN,
             "start": faces[0].at if faces else v.start, "end": faces[-1].at if faces else v.end, "now": now})
     conn.execute(text("UPDATE vision_visit_belief SET revoked_at = :now WHERE visit_id = :v AND NOT (belief_id = ANY(:ids)) "
                       "AND revoked_at IS NULL"), {"now": now, "v": v.visit_id, "ids": ids})
@@ -301,7 +324,8 @@ def run_beliefs(conn, now: datetime, tz, lookback: timedelta = LOOKBACK) -> Dict
 
     if not conn.execute(text("SELECT to_regclass('vision_visit_belief') IS NOT NULL")).scalar():
         return {"beliefs": "skipped: apply services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql"}
-    visits = visits_to_decide(conn, now, lookback)
+    version = album_version(conn)
+    visits = visits_to_decide(conn, now, lookback, version)
     if not visits:
         return {"beliefs_visits": 0}
     album = load_album(conn, not_a_person_names(conn))
@@ -312,7 +336,7 @@ def run_beliefs(conn, now: datetime, tz, lookback: timedelta = LOOKBACK) -> Dict
     for v in sorted(visits, key=lambda x: x.start):
         others = [(d, vec) for visit_id, d, vec in unnamed if visit_id != v.visit_id]
         decided = [(faces, decide(faces, album, others, v.start.astimezone(tz).date())) for faces in visit_people(conn, v)]
-        write_visit(conn, v, decided, may_speak, now)
+        write_visit(conn, v, decided, may_speak, now, version)
         for faces, b in decided:
             said[b.answer] += 1
             if b.answer in (NEW, FAMILIAR):

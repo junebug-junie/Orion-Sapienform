@@ -73,6 +73,7 @@ from orion.prime.state import (
     new_id,
     track_record,
 )
+from orion.understanding.picture import LAST_READING_HEADER, PICTURE_HEADER
 from orion.refs import ID_TOKEN_RE, MAX_REFS, RefV1, id_tokens_not_in
 from orion.refs import parse_refs as parse_openable_refs
 from orion.schemas.curiosity_replica import REPLICA_ACTOR, CuriosityReplicaRepliesViewV1
@@ -596,6 +597,10 @@ class FrameInputs:
     # Today's gate emails beside the chat messages that count on the cap (orion/prime/gate.py ``frame_lines``). None: the gate is off
     # and the section is not shown.
     told_juniper: Optional[list[str]] = None
+    # The standing picture (Understanding Step 1b, orion/understanding/picture.py), read in place of YOUR LAST READING. None: its switch
+    # is off, there is none, or it was held back from this thought. ``picture_offered``: this thought is in the comparison either way.
+    picture: Optional[str] = None
+    picture_offered: bool = False
     # A curiosity run Prime may ask for now (orion/prime/run_now.py). None: the gate is off and nothing is said about it.
     run_now: Optional[RunNowView] = None
     # concern_id -> until when Prime decides on it, or why its clock stands still (orion/prime/decide.py ``frame_lines``), shown under the
@@ -954,7 +959,8 @@ def frame_sections(state: PrimeStateV1, inputs: FrameInputs) -> list[str]:
            "something you took on):\n" + "\n".join(inputs.waiting)] if inputs.waiting is not None else []),
         "HOW YOUR CONCERNS HAVE ENDED:\n" + track_record(state),
         *([PROCESSES_HEADER + ":\n" + "\n".join(inputs.processes)] if inputs.processes is not None else []),
-        "YOUR LAST READING:\n" + (state.last_reading or "(none yet)"),
+        (f"{PICTURE_HEADER}:\n{inputs.picture}" if inputs.picture else
+         f"{LAST_READING_HEADER}:\n" + (state.last_reading or "(none yet)")),
         "WHAT HAPPENED TO YOUR EARLIER MOVES:\n" + ("\n".join(f"- {o}" for o in state.recent_outcomes) or "(none yet)"),
         *(["WHAT YOU TOOK ON (concerns you chose to carry out):\n" + "\n".join(inputs.intentions)]
           if inputs.intentions is not None else []),

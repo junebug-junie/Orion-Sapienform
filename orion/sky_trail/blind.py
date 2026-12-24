@@ -14,6 +14,8 @@ hid something lists it in ``gaps``, so the omission is visible.
 * personality_evidence ``meta.arm``, attention_loop_outcome ``features_at_close.arm``, dream_day ``material``
   (each replay pair with its arm): mirror their orion_scope views (#4123).
 * personality_choice: ``situation`` and ``chosen_market_rank``, as its view does (PR #5344).
+* prime_picture_arm: ``arm``, whether a Prime thought was shown the standing picture (Understanding Step 1b). Orion has no
+  grant on the table.
 * prediction_intervention, substrate_world_action_episodes: ``arm``, and the episodes' ``settlement_state``, which
   recovers it (NULL on every control row, 'expired' on every treated row, 2026-12-02). Orion cannot read either (#4190).
 """
@@ -34,6 +36,7 @@ BLIND_COLUMNS: dict[str, frozenset[str]] = {
     "dream_day": frozenset({"material"}),
     "personality_choice": frozenset({"situation", "chosen_market_rank"}),
     "prediction_intervention": frozenset({"arm"}),
+    "prime_picture_arm": frozenset({"arm"}),
     "attention_win_offer": frozenset({"arm", "counted", "why_not", "proof", "offered_at", "last_bid_at", "market_outcome",
                                       "market_reason"}),  # the last four are empty for a held-back win
     "substrate_world_action_episodes": frozenset({"arm", "settlement_state"}),

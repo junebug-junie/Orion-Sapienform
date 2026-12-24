@@ -229,6 +229,10 @@ class Settings(BaseSettings):
     # order carries Prime's words for the email, Prime may write to her with or without a move, and Hub hears of refused moves.
     # false = none of that, and take-ons go as before. Deploy orion-hub first: an older Hub refuses the order's new key. Shipped ON.
     PRIME_GATE_ENABLED: bool = Field(default=True, alias="PRIME_GATE_ENABLED")
+    # Understanding Step 1b (docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md): each thought asks orion-durable-runs for
+    # the standing picture and reads it in place of YOUR LAST READING. On a share of thoughts it is held back, which Orion cannot
+    # see. The same key in orion-durable-runs must be on too. false = no call, and the frame as before. Shipped OFF.
+    UNDERSTANDING_REACHES_PRIME_ENABLED: bool = Field(default=False, alias="UNDERSTANDING_REACHES_PRIME_ENABLED")
     # One fix from a written daily letter (orion/chores/letter_chore.py): Prime is offered each letter once, and may say
     # no. Needs the take-on switch above. false = no new offer; one already taken on still finishes. Shipped ON.
     PRIME_LETTER_CHORE_ENABLED: bool = Field(default=True, alias="PRIME_LETTER_CHORE_ENABLED")

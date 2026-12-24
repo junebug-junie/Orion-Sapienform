@@ -46,6 +46,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "letter_chore",
     # Juniper turned one of Orion's cameras off or on: something she did to Orion's senses, not a sensor reading.
     "camera_switch",
+    # Understanding Step 1b: what Orion makes of recent events changed. Written only while its switch is on.
+    "understanding_version",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",

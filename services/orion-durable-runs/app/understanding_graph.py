@@ -1,4 +1,4 @@
-"""``mind.understanding``: one run of Orion's standing picture (Step 1a, shadow; nothing reads it yet).
+"""``mind.understanding``: one run of Orion's standing picture (Step 1a). Who reads it: app/understanding_picture.py.
 
 gather -> resource_request -> resource_wait -> synthesize -> verify_and_persist -> schedule_grade -> finish
 
@@ -41,6 +41,8 @@ class UnderstandingDeps:
     read_events: Callable[[list[str]], Awaitable[tuple[dict[str, Any], dict[str, Any]]]]
     persist: Callable[[str, UnderstandingRecord], Awaitable[dict[str, Any]]]
     wake_grader: Callable[[], None] = lambda: None
+    # (run id, the ids of the events it was shown, what it built). None: Step 1b is off, and nothing is counted as used.
+    note_use: Callable[[str, list[str], UnderstandingRecord], Awaitable[Any]] | None = None
 
 
 class UnderstandingState(TypedDict, total=False):
@@ -155,6 +157,8 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
                 model_id=reply.get("model") if reply["asked"] else got.get("parent_model_id"),
                 elapsed_ms=reply["elapsed_ms"], counts=got["counts"])
         stored = await deps.persist(state["run_id"], record)
+        if deps.note_use is not None and stored.get("version_id"):
+            await deps.note_use(state["run_id"], [str(e) for e in shown.events.values()], record)
         logger.info("understanding_run_stored run=%s outcome=%s claims=%s", state["run_id"], stored.get("outcome"),
                     stored.get("claims"))
         return {**released, "status": "running", "result": {**stored, "unread_names": unread}}

@@ -292,6 +292,8 @@ from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CH
 from orion.schemas.physiology_want import FundedEventWantsV1
 from orion.schemas.prime_gate import PrimeGateWordsV1
 from orion.schemas.temporal_self import TemporalCatchupV1, TemporalHungerInputsV1
+from orion.schemas.understanding import PrimePictureReadV1
+from orion.understanding.picture import LAST_READING_HEADER, PICTURE_HEADER
 from orion.schemas.introspect import (
     IntrospectRequestV1,
     IntrospectResultV1,
@@ -363,6 +365,7 @@ NOW_PATH = "/temporal-self/now"
 NOW_USE_PATH = "/temporal-self/now/use"
 THOUGHT_ATTENTION_PATH = "/prime/thought-attention"  # what woke the thought and what its attention line named
 THOUGHT_ATTENTION_TIMEOUT_SEC = 3.0
+PICTURE_PATH = "/understanding/prime-read"  # the standing picture for one thought (Step 1b)
 NOW_ORGAN = "prime"
 NOW_SINCE_MARGIN_SEC = 120.0
 NOW_USE_TIMEOUT_SEC = 10.0
@@ -2513,6 +2516,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             inputs.standings = slots.standing_lines(self.state, now, taken_on=self._taken_on())
             inputs.waiting = slots.waiting_lines(self.state, now)
         processes_shown = await self._read_processes(inputs, now) if self._agenda_on() else None
+        if self._picture_on():
+            inputs.picture_offered, inputs.picture = await self._read_picture()
         frame = build_frame(self.state, inputs)
         # The choice point's options: the concerns this frame shows, captured now (the answer may add or drop).
         shown = shown_concerns(self.state.concerns)
@@ -2550,6 +2555,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         (issue #5334). None when it could not be worked out: the record never costs a thought."""
         try:
             got = prime_reads(self.s, self.state, frame_sections(self.state, inputs))
+            if inputs.picture_offered:  # both sections, always: which one it was shown is blind (table prime_picture_arm)
+                got = sorted({*got, PICTURE_HEADER, LAST_READING_HEADER})
             if len(got) > READS_CAP:  # too long would be refused with the whole record, and with it what woke this thought
                 logger.warning("prime_reads_too_many n=%d cap=%d", len(got), READS_CAP)
                 return None
@@ -2557,6 +2564,27 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         except Exception as exc:  # noqa: BLE001
             logger.warning("prime_reads_unknown err=%s: %s", type(exc).__name__, str(exc)[:160])
             return None
+
+    # --- the standing picture (Understanding Step 1b) --------------------------------------------
+    def _picture_on(self) -> bool:
+        return bool(getattr(self.s, "UNDERSTANDING_REACHES_PRIME_ENABLED", False))
+
+    async def _read_picture(self) -> tuple[bool, Optional[str]]:
+        """(is this thought in the comparison, the picture or None). orion-durable-runs draws which thoughts it is held back
+        from. That is blind, so it is not logged here either: only a picture that was not offered is, with its reason."""
+        why = "no thought id"
+        if self._thought_id:
+            url = f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{PICTURE_PATH}"
+            try:
+                got = PrimePictureReadV1.model_validate(
+                    await asyncio.to_thread(self._post_record, url, {"thought_id": self._thought_id}))
+                if got.offered:
+                    return True, got.text
+                why = got.reason
+            except Exception as exc:  # noqa: BLE001 -- the thought goes on with its last reading
+                why = f"unread ({type(exc).__name__})"  # the type only: the text of a refused answer holds the answer
+        logger.info("prime_picture_not_offered thought=%s reason=%s", self._thought_id, why)
+        return False, None
 
     # --- the attention schema (choice-as-EFE Step 2a; orion/prime/attention_line.py) -----------
     def _attention_schema_on(self) -> bool:

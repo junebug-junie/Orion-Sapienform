@@ -427,16 +427,16 @@ organs:
     reads_now: null
     exempt_read: "Patch 1 shadow runtime: deterministic interoceptive/appraisal reducer over physiology_state, grammar_acts, chat_history_log, and temporal_self_event; does not read GET /temporal-self/now or alter live cognition until Patch 2 (after attention winner test 2026-12-c and issue #5625)"
   understanding:
-    owed_acts: "writes what recent events mean. It must wait for Step 1b: a closed act becomes an action_outcome experience, which would reach Prime while the attention winner test runs (run_act_family in services/orion-durable-runs/app/run_acts.py)"
+    owed_acts: "writes what recent events mean. It must wait until Step 1b is switched on (UNDERSTANDING_REACHES_PRIME_ENABLED): a closed act becomes an action_outcome experience, which would reach Prime while the attention winner test runs (run_act_family in services/orion-durable-runs/app/run_acts.py)"
     # Understanding Step 1a (docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md): one durable run
     # after Juniper's turns, or every 6 h when she is away, writes what recent events mean for Orion as cited claims.
-    # Shadow: nothing of Orion's reads it yet.
-    temporal_sources: []
-    exempt_emit: "Step 1a shadow: versions, claims and misses go to their own tables (understanding_version, understanding_claim, understanding_miss). A temporal_self_event row would reach Prime's hunger and the now while the attention winner test runs, so it waits for Step 1b (issue #5159)"
+    # Step 1b: each new version is one experience, as counts and never a claim (orion/temporal_self/sources.py understanding_version).
+    # None is written while UNDERSTANDING_REACHES_PRIME_ENABLED is off or the attention winner test is open. No magnitude: salience NULL.
+    temporal_sources: [understanding_version]
     families: [durable.understanding]
     workflows: [mind.understanding]
     reads_now: null
-    exempt_read: "Step 1a shadow: it does rank other organs' events, with build_now, the now's own ranking, but it writes no experience_shown or experience_use row, because a use row settles an open act as used and would change what Prime sees. What it cited is in understanding_claim.citations_json (issue #5743)"
+    exempt_read: "it ranks other organs' events with build_now, the now's own ranking, inside its own run, and not through GET /temporal-self/now. What a version cites goes to experience_use from Step 1b on (services/orion-durable-runs/app/understanding_picture.py record_version_use); before that it is only in understanding_claim.citations_json, because a use row settles an open act as used and would change what Prime sees (issue #5743)"
 
 # Actors that are claimed above and have no row in grammar_acts yet. Until the date it is a note in the ladder watch
 # (scripts/check_substrate_ladder_liveness.py); after it, a card that quotes the why. So the why says what has to happen

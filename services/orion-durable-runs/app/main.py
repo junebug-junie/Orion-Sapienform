@@ -810,6 +810,7 @@ def _build_chronicle():
     from app.temporal_self_chronicle import ChronicleConfig, Chronicler
     from app.temporal_self_sources import SourceReader
     from app.temporal_self_store import ChronicleStore
+    from app.understanding_picture import reaches_prime
     from orion.temporal_self import ReducerConfig
 
     s = _settings
@@ -834,7 +835,8 @@ def _build_chronicle():
                                             ("faculty_status_changed", s.self_monitor_enabled),
                                             ("rhythm_measure", s.rhythm_census_emit_enabled),
                                             ("body_change_review", s.body_change_review_temporal_enabled),
-                                            ("feeling_transition", s.feeling_shadow_enabled))
+                                            ("feeling_transition", s.feeling_shadow_enabled),
+                                            ("understanding_version", reaches_prime(s)))
                                     if not on)),
                       cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book(),
                       committed=_chronicle_committed)
@@ -1117,6 +1119,11 @@ async def lifespan(app: FastAPI):
                     notify=hub_notifier(_settings))
                 admission.understanding_wake = understanding.grader.wake
                 understanding.start(_stop)
+                if _settings.understanding_reaches_prime_enabled:
+                    # With an open attention winner test the switch does nothing yet; this line says so once.
+                    from app.understanding_picture import reaches_prime
+
+                    logger.info("understanding_reaches_prime switch=on acting=%s", reaches_prime(_settings))
         if _settings.hecate_project_sessions_enabled:
             from app.project_session_loop import ProjectSessionLoop
             from app.project_session_store import ProjectSessionStore
@@ -1377,6 +1384,8 @@ from app.project_session_loop import build_project_session_router
 app.include_router(build_project_session_router(lambda: project_sessions))
 from app.understanding_shadow import build_understanding_router
 app.include_router(build_understanding_router(lambda: understanding))
+from app.understanding_picture import PictureDesk, build_picture_router
+app.include_router(build_picture_router(lambda: PictureDesk(understanding.pool, _settings) if understanding is not None else None))
 
 
 @app.get("/health")

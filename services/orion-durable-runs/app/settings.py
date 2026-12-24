@@ -424,6 +424,15 @@ class Settings(BaseSettings):
     # cited claims, each version checked by a second model. Nothing reads it yet. false + restart: no run, no grade, no alert,
     # and GET /understanding/* answers 503. The stored rows stay.
     understanding_shadow_enabled: bool = Field(True, alias="UNDERSTANDING_SHADOW_ENABLED")
+    # Understanding Step 1b (app/understanding_picture.py). On: Prime may read the picture, each new version is one event in Temporal
+    # Self, and the events it cites go to experience_use. orion-mind has the same key and asks for the picture: both must be on.
+    # While config/attention_win_test.json says a test is open, on does nothing here.
+    understanding_reaches_prime_enabled: bool = Field(False, alias="UNDERSTANDING_REACHES_PRIME_ENABLED")
+    # The share of Prime's thoughts the picture is held back from, so what it does to Prime's picks can be measured.
+    understanding_prime_holdback_fraction: float = Field(0.3, ge=0.0, le=1.0, alias="UNDERSTANDING_PRIME_HOLDBACK_FRACTION")
+    # Above this share of refused claims (the last 20 runs, 20 claims or more) no reader gets the picture. PROVISIONAL: set it
+    # from the shadow's own figures (GET /understanding/health, refused_without_carried_by_reason) before the switch goes on.
+    understanding_refused_share_max: float = Field(0.5, ge=0.0, le=1.0, alias="UNDERSTANDING_REFUSED_SHARE_MAX")
     # Hecate project sessions (spec 2026-12-16 section 5, part 3): periodic loop checking wake,
     # readiness, cabinet/closet heat, 150/180-min deadlines, and closing lease checks.
     hecate_project_sessions_enabled: bool = Field(True, alias="ORION_HECATE_PROJECT_SESSIONS_ENABLED")

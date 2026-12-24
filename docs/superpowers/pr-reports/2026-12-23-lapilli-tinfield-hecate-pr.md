@@ -130,6 +130,18 @@ From Orion's first review (3 questions):
 - Finding: "finishes" did not say how `effort: high` was handled.
   - Fix: the acceptance check now asks for the effort Lapilli applied.
 
+From Orion's second review (3 questions):
+
+- Finding: the runbook did not list who calls the deep lane by name, or say that Deep Thinker chat is down. It also said every lease was borrowed work, which a Deep Thinker turn on 2026-12-24 04:42Z made untrue.
+  - Fix: a list of callers and what happens to each, including hecate project steps, which nobody had named.
+  - Evidence: the callers in code, and the lane's 2,468 leases.
+- Finding: only the effort words had been checked against Lapilli, not a whole Claude Code request.
+  - Fix: none needed. The real request body works. Lapilli refuses `format: {type: text}`, which only our own gateway test sends.
+  - Evidence: captured Claude Code 2.1.358 requests replayed through Lapilli's HTTP server in the built image, with a stand-in engine and no GPU.
+- Finding: nothing told a slow load from a broken one, and the 20-minute unhealthy mark looked like a failure.
+  - Fix: the runbook says what to look at, and when to stop.
+  - Evidence: `/health` in the same setup answers 503 with a percent while loading, and 200 after.
+
 ## Restart required
 
 The new service starts only by hand. The usual pull rebuilds what shares the changed files (from `scripts/rebuild_affected_services.py --plan`):

@@ -353,10 +353,23 @@ test runs and decision rules are in
 minutes and its context grid 37 minutes in November; Lapilli's published prompt reading is slower. Stop and go back at
 3 hours, finished or not. The 30 paired tasks are a separate, longer window with its own yes. Meanwhile:
 
-- A turn sent to the deep thinker by name gets no seat. Its first step waits up to 300 s, then the turn ends as
-  `turn_deferred`. A step already past that waits 60 s and gets a 503. Nothing sends it to another model.
-- Work that only borrows hecate (Orion's readings, pull request reviews, background thinking) goes back to circe's
-  lanes and waits longer there. From 2026-12-18 to 2026-12-24 every lease on this lane was borrowed work.
+- **Deep Thinker chat is down.** That is Hub's "Agent + Deep" button, or the deep thinker picked under Compute. The
+  message gets no seat. Its first step waits up to 300 s, then the turn ends as `turn_deferred` and Hub shows a yellow
+  "Turn deferred" line. Nothing answers it later or sends it to another model: send it again after the window. Hub's
+  "lane is down" question may not appear, because the pool shows the lane as up while Tinfield is loaded.
+- **A Deep Thinker turn already running** when the engines swap loses its model. Its next step (a tool step, or the
+  final check of the reply) waits 60 s and gets a 503. So drain first and swap only when none is running.
+- **A project step marked as needing hecate** does not run. Its hecate session waits 20 minutes for the model, ends as
+  `wake_failed` and tells Juniper. It does not use up the weekly allowance, but that concern is not tried again, and no
+  new session starts for 6 hours. Before the window, check that no session is open (`orion_project_session`; it had no
+  rows on 2026-12-24).
+- **Work that only borrows hecate** (Orion's readings, pull request reviews, background thinking) goes back to circe's
+  lanes and waits longer there. From 2026-12-18 to 2026-12-24 this was all but 4 of 2,468 leases on the lane. Those 4
+  were one Deep Thinker turn.
+- **Not touched:** ordinary chat, and Prime's thoughts, which use their own route.
+
+If durable chat turns are switched on before the window (`submit_durable_chat_turn` has no caller on main today), a Deep
+Thinker message may wait for its own deadline instead of ending after 300 s. Check that first and correct this list.
 
 **1. Keep a way back.** The live container is the only one proven to run the drafter: it reads it from a file mounted by
 hand, `.orion/hecate-dflash-profiles.yaml` on hecate. `hecate-deep.sh stop` keeps that container. Do not run vLLM's
@@ -377,7 +390,8 @@ docker run --rm --entrypoint python3 orion-vllm-host:deep-1cat-1.5.3 -c "import 
 
 **2. Un-lend both cards.** They were lent on 2026-12-24. The private pool config does not un-lend them, and while they are
 lent the pool gives Orion's ordinary work to the untested model. In Hub's GPU pool panel un-lend `hecate-gpu0` and
-`hecate-gpu1`, note what they were, and check that both read `lent: false`. Tell Orion the window is starting.
+`hecate-gpu1`, note what they were, and check that both read `lent: false`. Tell Orion the window is starting, and that Deep Thinker chat
+and hecate project steps are down until you say it is over.
 
 **3. Swap the engines.** Follow the Strata steps above, with three differences: render the candidate pool config with
 `--backend lapilli`, build the announcer with `services/orion-lapilli-host/scripts/hecate-lapilli.sh build`, and
@@ -391,6 +405,20 @@ LAPILLI_CONFIG=hecate-2x-peer-exclusive.json services/orion-lapilli-host/scripts
 That is run A. Run B is the same command without `LAPILLI_CONFIG`. Lapilli can turn `peer-exclusive` on by itself
 when RAM is short, so check the start log before calling run B the baseline. Sample the engine with
 `sample_engine.py --backend lapilli`. The engine sits behind the lane door on 8021.
+
+**Still loading, or broken?** Nobody knows this pack's load time on hecate. Docker marks the container unhealthy when it
+is not ready after 20 minutes. That mark alone is not a reason to stop: Docker does not restart a container for it, and
+mesh-guardian's restart list has nothing on hecate. Look at these two instead:
+
+```bash
+curl -s http://127.0.0.1:18021/health; echo; docker inspect -f '{{.State.Status}} restarts={{.RestartCount}}' orion-hecate-lapilli
+```
+
+- Loading: a `503` body with `"status": "loading"` and a `percent` that rises. Keep waiting.
+- Ready: `"status": "ok"`.
+- Broken: `restarts` above 0, a status other than `running`, or a `percent` and a container log that both stand still
+  for 10 minutes. Stop and go back (step 4).
+- Not ready 45 minutes after the start: stop and go back too. The rest of the 3 hours is no longer enough for both runs.
 
 **4. Go back.** Use the first of these that works. Each needs `hecate-lapilli.sh stop` first, which also closes the lane
 door and frees port 8021.

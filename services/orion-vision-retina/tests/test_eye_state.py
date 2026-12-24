@@ -281,4 +281,4 @@ def test_the_switch_flips_and_compose_watches_the_same_file(tmp_path):
     svc = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["orion-vision-retina"]
     path = next(e.split("=", 1)[1] for e in svc["environment"] if e.startswith("RETINA_PAUSE_FILE="))
     assert Path(path).name == "paused"
-    assert any(v.endswith(f":{Path(path).parent}:ro") for v in svc["volumes"])
+    assert any(v.endswith(f":{Path(path).parent}") for v in svc["volumes"]), "writable: Hub's button makes the file too"

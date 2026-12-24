@@ -48,6 +48,7 @@ from datetime import datetime, timezone, tzinfo
 from typing import Any, Mapping, Optional, Sequence
 
 from orion.schemas.situation import CameraSenseV1
+from orion.vision.camera_switch import BUTTON_WORDS, CAMERA_WORDS, last_switch
 from orion.vision.walkway_rollup import person_count_range, range_phrase
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,9 @@ CAMERA_EYES_DEADLINE_SEC = 2.0
 # Cameras that go dark on purpose and often (the laptop: closed, paused, asleep)
 # stop counting as "receiving frames" this soon, instead of after the room gate.
 SOON_DARK_SEC = {"carbon": 120.0}
+# A frame taken before the switch can be stored this long after it. A frame later than that means the camera is on
+# again (the switch on the laptop itself stores no note), so the note is ignored.
+SWITCH_GRACE_SEC = 60.0
 
 # Equal to the .env_example value in orion-cortex-exec, orion-hub and
 # orion-thought (tests/test_camera_eyes.py pins this).
@@ -141,6 +145,8 @@ class CameraEye:
     people_today: Optional[Mapping[str, Any]] = None
     # When that range was counted through (the rollup's covered_until).
     people_through: Optional[datetime] = None
+    # When it was turned off with Hub's button, if that is the newest note about it.
+    turned_off_at: Optional[datetime] = None
 
 
 def _aware(value: Any) -> Optional[datetime]:
@@ -217,6 +223,19 @@ def _scalar(conn: Any, stmt: Any, params: dict[str, Any], label: str) -> tuple[b
         return False, None, exc
 
 
+def _turned_off_at(conn: Any, stream_id: str) -> Optional[datetime]:
+    try:
+        last = last_switch(conn, stream_id)
+    except Exception as exc:  # noqa: BLE001 -- fail-open: the line then says only that no frames arrive
+        logger.info("camera_eyes_read_failed part=switch err=%s", type(exc).__name__)
+        try:
+            conn.rollback()
+        except Exception:  # noqa: BLE001
+            pass
+        return None
+    return last[1] if last and last[0] == "off" else None
+
+
 def local_midnight_utc(now: datetime, tz: tzinfo) -> datetime:
     local = now.astimezone(tz)
     return local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
@@ -283,6 +302,7 @@ def fetch_camera_eyes(
                         last_frame_at=_aware(last_at) if ok_new else None,
                         people_today=people,
                         people_through=through,
+                        turned_off_at=_turned_off_at(conn, sid) if sid in CAMERA_WORDS else None,
                     )
                 )
     except Exception as exc:  # noqa: BLE001 -- fail-open by contract
@@ -321,6 +341,11 @@ def street_framing(desc: CameraDescription, first_frame_at: Optional[datetime], 
     return f"{head}, looking over {desc.view}" if desc.view else head
 
 
+def _local_time(at: datetime, now: datetime, tz: tzinfo) -> str:
+    local = at.astimezone(tz)
+    return local.strftime("%H:%M" if local.date() == now.astimezone(tz).date() else "%Y-%m-%d %H:%M")
+
+
 def to_sense(
     eye: CameraEye,
     desc: CameraDescription,
@@ -338,6 +363,11 @@ def to_sense(
         status = "not_seeing"
     else:
         status = "live"
+    off = eye.turned_off_at
+    if off and eye.last_frame_at and (eye.last_frame_at - off).total_seconds() > SWITCH_GRACE_SEC:
+        off = None
+    if off and status == "live":
+        status = "not_seeing"  # the last frames before the switch are still inside the window
     # Live only, as before: a camera that is not seeing does not report its day.
     people = eye.people_today if eye.people_today and status == "live" else None
     return CameraSenseV1(
@@ -354,6 +384,7 @@ def to_sense(
         people_today_through=(
             eye.people_through.astimezone(tz).strftime("%H:%M") if people and eye.people_through else None
         ),
+        turned_off_at=_local_time(off, now, tz) if off else None,
     )
 
 
@@ -387,6 +418,8 @@ def eye_phrase(sense: CameraSenseV1) -> str:
             f"{head}: sends frames only when something happens there; "
             f"last time {age_phrase(sense.last_frame_age_seconds)}"
         )
+    if sense.turned_off_at:
+        return f"{head}: turned off {BUTTON_WORDS} at {sense.turned_off_at}, no frames since"
     if sense.status == "no_frames" or sense.last_frame_age_seconds is None:
         return f"{head}: no frames yet"
     if sense.status == "not_seeing":

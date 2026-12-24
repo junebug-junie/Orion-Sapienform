@@ -37,6 +37,11 @@ jobs:
         run: pytest -q services/orion-hub/tests/test_orion_is_asking_browser_smoke.py
       - name: Run Vision panel "Walkway (live)" browser smoke
         run: pytest -q services/orion-hub/tests/test_vision_live_frame_browser_smoke.py
+      - name: Run laptop camera off button browser smoke
+        run: |
+          set -o pipefail
+          pytest -q -rs services/orion-hub/tests/test_camera_switch_browser_smoke.py | tee camera_switch_smoke.out
+          if grep -q "SKIPPED" camera_switch_smoke.out; then echo "camera switch smoke skipped -- playwright missing" >&2; exit 1; fi
       - name: Run "Walkway stories" spot-check card browser smoke (360 px)
         run: |
           set -o pipefail

@@ -225,6 +225,11 @@ TemporalSourceKind = Literal[
     # magnitude: salience NULL. ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought,
     # orion-prediction) and orion-durable-runs before orion-hub writes the first one.
     "letter_chore",
+    # Juniper turned one of Orion's cameras off or on with Hub's button (orion/vision/camera_switch.py). Hub inserts the
+    # row (source_table hub) after the camera itself confirmed. Experience only, no magnitude: salience NULL. ADDITIVE on
+    # TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-mind, orion-prediction) and
+    # orion-durable-runs before orion-hub writes the first one. An older reader drops this item and keeps the rest.
+    "camera_switch",
     # Feeling Patch 1 shadow transition (docs/superpowers/specs/2026-12-21-feeling-appraisal-quadrant-design.md):
     # one budgeted feeling transition (onset, escalation, valence_up, valence_shift, stagnation, recovered)
     # written by orion-durable-runs' feeling shadow node (source_table 'feeling'). Experience only (no arc folds it).

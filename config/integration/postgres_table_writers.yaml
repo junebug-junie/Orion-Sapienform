@@ -190,6 +190,7 @@ services:
     dsn_env_keys: [CORTEX_EXEC_PG_DSN]
     superuser_dsn: false
     reads:
+    - orion_scope.temporal_self_event
     - public.action_outcomes
     - public.calibration_profile_audit
     - public.calibration_profiles

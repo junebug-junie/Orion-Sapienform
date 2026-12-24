@@ -89,7 +89,8 @@ services:
       - /mnt/telemetry/vision/intake:/mnt/telemetry/vision/intake
       # RTSP last-session time, survives container recreate (deploys).
       - /mnt/telemetry/vision/retina_state:/var/lib/orion-vision-retina
-      - ${RETINA_PAUSE_HOST_DIR:-/mnt/telemetry/vision/camera_switch}:/var/lib/orion-camera-switch:ro
+      # Writable: Hub's camera button makes and removes the switch file through here.
+      - ${RETINA_PAUSE_HOST_DIR:-/mnt/telemetry/vision/camera_switch}:/var/lib/orion-camera-switch
       # PulseAudio/PipeWire socket passthrough for clip_capture.py's audio
       # capture. UNVERIFIED path -- if this host directory doesn't exist,
       # Docker silently creates an empty one rather than failing startup, so

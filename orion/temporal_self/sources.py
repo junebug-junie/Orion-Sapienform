@@ -1109,6 +1109,23 @@ def letter_chore(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     )
 
 
+def camera_switch(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """temporal_self_event rows Hub wrote when Juniper turned a camera off or on (experience only)."""
+    from orion.vision import camera_switch as cs
+
+    event_id = str(row.get("event_id") or "")
+    found = cs.state_of(_json(row.get("payload_json")))
+    if found is None or not event_id.startswith(f"{cs.EVENT_PREFIX}{found[0]}:{found[1]}:"):
+        _log.warning("camera_switch_row_dropped event_id=%s", event_id[:80])
+        return None
+    stream_id, state = found
+    return _event(
+        kind="camera_switch", table="hub", ref=event_id[len(cs.EVENT_PREFIX):], at=row.get("occurred_at"), tz_name=tz_name,
+        subject_ref=cs.subject_ref(stream_id), verdict=state, label=cs.label(stream_id, state),
+        payload={"stream_id": stream_id, "state": state},
+    )
+
+
 REST_EVENT_PREFIX = "rest_transition:"
 _REST_WORDS = {"resting": "went to rest", "waking": "is waking", "awake": "is awake again"}
 
@@ -2556,6 +2573,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "exploration_finding": exploration_finding,
     "chore": chore,
     "letter_chore": letter_chore,
+    "camera_switch": camera_switch,
     "feeling_transition": feeling_transition,
     "integration_measure": integration_measure,
 }
@@ -2574,7 +2592,7 @@ EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime
                                    "hub_browse", "room_arrival", "finding_bet", "orion_want",
                                    "replica_thought", "body_change_review", "rest_transition",
                                    "exploration_finding", "chore", "letter_chore", "feeling_transition",
-                                   "integration_measure"})
+                                   "camera_switch", "integration_measure"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
                                     "field_goal_episode", "orion_project_step", "rhythm_clock_measure",

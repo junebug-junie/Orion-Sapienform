@@ -1932,6 +1932,12 @@ def _tz_or_utc(name: str):
         return timezone.utc
 
 
+def clear_situation_cache() -> None:
+    """The next turn builds a fresh brief. For a change Orion should not read minutes late (Hub's camera button)."""
+    with _LOCK:
+        _SITUATION_CACHE.clear()
+
+
 async def _build_camera_senses(
     cfg: SituationSettings, diagnostics: SituationDiagnosticsV1
 ) -> tuple[list[CameraSenseV1], dict[str, Any]]:

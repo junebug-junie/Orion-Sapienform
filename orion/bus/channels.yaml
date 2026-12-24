@@ -800,6 +800,28 @@ channels:
     stability: "experimental"
     since: "2026-08-22"
 
+  # Off switch for the laptop webcam (Hub's "Orion's Vision" card, 2026-12-23).
+  # Bus, not HTTP: nothing reaches the laptop inbound (docs/operations/carbon-webcam.md).
+  # Only a webcam instance with a switch file listens (services/orion-vision-retina/app/main.py).
+  - name: "orion:exec:request:RetinaCameraSwitchService"
+    kind: "request"
+    schema_id: "RetinaCameraSwitchRequestPayload"
+    message_kind: "retina.camera_switch.request"
+    producer_services: ["orion-hub"]
+    consumer_services: ["orion-vision-retina"]
+    single_consumer: true
+    stability: "experimental"
+    since: "2026-12-23"
+
+  - name: "orion:retina:camera_switch:reply:*"
+    kind: "result"
+    schema_id: "RetinaCameraSwitchResultPayload"
+    message_kind: "retina.camera_switch.result"
+    producer_services: ["orion-vision-retina"]
+    consumer_services: ["orion-hub"]
+    stability: "experimental"
+    since: "2026-12-23"
+
   # orion-world-model (2026-08-20 scaffold, docs/superpowers/specs/
   # 2026-08-20-reverie-visual-chain-design.md §3/§8 deferred "whatever
   # 'world model' turns out to mean" -- this is that follow-up: port/schema/

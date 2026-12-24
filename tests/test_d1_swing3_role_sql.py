@@ -70,7 +70,7 @@ SETTINGS_FILES = (
     "services/orion-thought/app/store.py",
 )
 
-GRANT_RE = re.compile(r"^GRANT ([A-Z, ]+) ON ((?:public|gpu_pool)\.\w+) TO (\w+);$", re.M)
+GRANT_RE = re.compile(r"^GRANT ([A-Z, ]+) ON ((?:public|gpu_pool|orion_scope)\.\w+) TO (\w+);$", re.M)
 SEQ_RE = re.compile(r"^GRANT USAGE, SELECT ON SEQUENCE (\S+) TO (\w+);$", re.M)
 
 
@@ -118,6 +118,12 @@ def test_each_role_file_equals_the_renderer_and_the_registry() -> None:
         assert entry["superuser_dsn"] is False
         assert entry.get("dsn_from_root_env") is not True
         assert entry["dsn_env_keys"] == [pg_dsn_env_key(service)]
+
+
+def test_cortex_exec_never_reads_the_blinded_experiment_arm() -> None:
+    """It builds Orion's prompts, so it reads their record through the view that leaves the arm out (PR #5856)."""
+    grants = grants_for(_reg(), "orion-cortex-exec")
+    assert grants["orion_scope.temporal_self_event"] == {"SELECT"} and "public.temporal_self_event" not in grants
 
 
 def test_recall_uses_a_new_key_so_the_live_superuser_url_is_not_overwritten() -> None:

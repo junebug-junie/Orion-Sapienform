@@ -305,7 +305,9 @@ jobs:
       # The integration gate (CLAUDE.md "Integration gate"; integration design 2026-11-15 Part A.6): every
       # family, DurableWorkflowV1 value, intention adapter and TemporalSourceKind belongs to an organ in
       # config/integration/organs.yaml or is exempt with a reason; every organ reads the now or says why
-      # not; channels added since the merge base with origin/main are registered (fetch-depth 0 above).
+      # not; channels added since the merge base with origin/main are registered (fetch-depth 0 above). Every
+      # organ acts under its own name, says why it never acts, or already owed acts at the merge base; every
+      # actor the code builds an act for (orion/integration/act_actors.py) belongs to one organ.
       - name: Integration gate (every producer of Orion experience registered or exempt with a reason)
         run: |
           python scripts/check_integration_seam.py --require-base

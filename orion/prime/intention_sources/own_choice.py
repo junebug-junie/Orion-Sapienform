@@ -3,7 +3,7 @@
 A letter thread, a dream's concern, a funded event, a concern Prime wrote in its own words, and any kind added later.
 Juniper, 2026-12-23: Orion should not need a hand-made adapter for every kind of thing. What holds it in is the same for
 all of them: one act on the ledger, one durable run that pays its way in the body economy, one stored reply
-(``orion_letter_input``), and one of these open at a time (``intention.ONE_AT_A_TIME``).
+(``orion_letter_input``), and one of these runs at a time (``intention.general_wait``).
 
 * **No source read.** Hub has only the concern's ``event_ref``, so Prime sends the concern's words with the order
   (``IntentionOrderV1.concern_text``). Nobody reads the letter or the dream for this. ``how_to_open`` names the dig that opens

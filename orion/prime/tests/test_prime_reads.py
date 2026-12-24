@@ -21,7 +21,7 @@ ON = {k: True for k in (
     "PRIME_CONCERNS_FROM_EVENT_WANTS", "PRIME_REGULATE_ENABLED", "CURIOSITY_REPLICA_ENABLED", "CURIOSITY_REPLICA_ANSWERS_ENABLED",
     "PRIME_TURN_HANDBACK_ENABLED", "PRIME_INTENTION_TAKE_ON_ENABLED", "PRIME_CONCERN_CONTEST_ENABLED", "PRIME_PERSONALITY_LINE_ENABLED",
     "PRIME_CATCHUP_ENABLED", "PRIME_HUNGER_NEEDS_ENABLED", "PRIME_ATTENTION_SCHEMA_LINE_ENABLED", "PRIME_SITTING_WAKE_ENABLED",
-    *SWITCHES.values())}
+    "PRIME_GATE_ENABLED", *SWITCHES.values())}
 ALL = SimpleNamespace(**ON, **{k: 4 for k in AMOUNTS}, PRIME_EXPLORER_URL="http://x", PRIME_LLM_ROUTE="prime",
                       PRIME_STARVED_LLM_ROUTE="starved")
 
@@ -29,9 +29,9 @@ ALL = SimpleNamespace(**ON, **{k: 4 for k in AMOUNTS}, PRIME_EXPLORER_URL="http:
 INSIDE = {"now", "body", "body_error", "temporal", "temporal_error", "pending_focus_read", "pending_focus", "pending_focus_error", "arc_ids",
           "events", "events_error", "bid_lane", "receptors_error", "regulation_effects", "energy", "energy_error", "organ_replies",
           "organ_replies_error", "evidence_clock", "standings", "no_take_on", "tending_error", "stretch", "stretch_error", "take_on",
-          "woke_thread"}
+          "woke_thread", "run_now", "decide"}
 OPENS_A_SECTION = {"event_mode", "receptors", "organ_replies_on", "turns", "waiting", "intentions", "tending", "orion_now", "stretch_on",
-                   "needs", "sitting_line", "attention_schema", "processes"}
+                   "needs", "sitting_line", "attention_schema", "processes", "told_juniper"}
 
 
 def test_a_new_frame_input_must_be_placed():

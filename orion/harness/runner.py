@@ -184,6 +184,8 @@ class HarnessMotorResult:
     # Shape: session_resume.continuation_record. None when this drive had no
     # resume key. Chat has none, including a chat reply that resumes a held final.
     session_continuation: dict[str, Any] | None = None
+    # The cap one reply ran under on a turn with its own output cap (the day letter). None on every other turn.
+    reply_cap: dict[str, Any] | None = None
 
 
 def _default_harness_node_name() -> str:
@@ -267,6 +269,18 @@ def is_gh_read_only_request(request: Any) -> bool:
     return workflow == SESSION_ROUNDUP_WORKFLOW or workflow.startswith(SESSION_ROUNDUP_WORKFLOW + ":")
 
 
+# One reply's cap, thinking included, for a turn whose reply is long prose. At the default 16,384 the day letter of
+# 2026-12-22 and 12-23 was four replies of pure thinking and no letter (deep.thinker.v1), and 12-21's was cut in half.
+LONG_REPLY_MAX_OUTPUT_TOKENS = 32_768
+DAY_LETTER_WORKFLOW = "orion_day_letter"
+
+
+def max_output_tokens_for(request: Any) -> int | None:
+    """The turn's own output cap, or None for the container's HARNESS_FCC_MAX_OUTPUT_TOKENS."""
+    workflow = str(getattr(request, "workflow", None) or "").strip()
+    return LONG_REPLY_MAX_OUTPUT_TOKENS if workflow == DAY_LETTER_WORKFLOW else None
+
+
 def stance_contract_artifact_fields(request: Any) -> dict[str, Any]:
     """Epic 3: the stance contract this turn's motor ran under. Empty without a thought.
 
@@ -343,6 +357,8 @@ async def default_fcc_runner(
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
+    max_output_tokens: int | None = None,
+    reply_cap: dict[str, Any] | None = None,
     workspace: str | None = None,
     **_: Any,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -360,6 +376,8 @@ async def default_fcc_runner(
         resume_key=resume_key,
         task_anchor=task_anchor,
         gh_read_only=gh_read_only,
+        max_output_tokens=max_output_tokens,
+        reply_cap=reply_cap,
         reading_binding=reading_binding,
         reading_only=reading_only,
         prompt=prompt,
@@ -670,6 +688,7 @@ class HarnessRunner:
         stop_reason: str | None = None
         fcc_served_model: str | None = None
         session_continuation: dict[str, Any] | None = None
+        reply_cap: dict[str, Any] = {}   # filled by the motor on a turn with its own output cap
         compliance_verdict = "completed"
         grounding_status = "grounded"
         motor_failed = False
@@ -732,6 +751,8 @@ class HarnessRunner:
                 **({"chat_reply": True} if is_chat_reply_request(request) else {}),
                 # Round-up turns are read-only on GitHub. Passed only when true, as above.
                 **({"gh_read_only": True} if is_gh_read_only_request(request) else {}),
+                # The day letter's larger output cap. Passed only when set, as above.
+                **({"max_output_tokens": cap, "reply_cap": reply_cap} if (cap := max_output_tokens_for(request)) else {}),
                 # Project-step cwd. Passed only when set, so older custom runners keep working.
                 **({"workspace": fcc_workspace} if fcc_workspace else {}),
                 prompt=prompt,
@@ -1070,6 +1091,7 @@ class HarnessRunner:
                 self_definition_status=self_definition_status,
                 self_definition_read_error=self_definition_read_error,
                 session_continuation=session_continuation,
+                reply_cap=reply_cap or None,
             )
 
         await _publish_motor_lifecycle(
@@ -1144,4 +1166,5 @@ class HarnessRunner:
             self_definition_status=self_definition_status,
             self_definition_read_error=self_definition_read_error,
             session_continuation=session_continuation,
+            reply_cap=reply_cap or None,
         )

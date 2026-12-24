@@ -45,10 +45,12 @@ def test_other_kinds_get_a_record_without_juniper_text(monkeypatch):
     assert rec.turn_kind == "world_pulse_read" and rec.juniper_text == "" and rec.dirty_at_start is None
 
 
-def test_mode_off_writes_nothing(monkeypatch):
+def test_her_whole_message_is_kept_with_the_review_off_too(monkeypatch):
+    """The check on Orion's GitHub writes reads it, whatever the review does."""
     monkeypatch.setenv(h.MODE_ENV, "off")
-    asyncio.run(bl._write_turn_end_record(_request()))
-    assert not (h.state_dir() / "turn_end_review").exists()
+    asyncio.run(bl._write_turn_end_record(_request(user_message="w " * 2000 + "end")))
+    assert h.heard_this_turn({h.CORRELATION_ENV: "c-1"}).endswith("end")
+    assert h.heard_this_turn({h.CORRELATION_ENV: "c-2"}) is None and h.heard_this_turn({}) == ""
 
 
 def test_collect_puts_the_review_on_the_artifact_and_deletes_the_record(monkeypatch):

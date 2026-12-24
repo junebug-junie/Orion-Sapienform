@@ -454,6 +454,39 @@ def test_a_map_with_too_few_links_or_no_touch_at_all_is_not_called_fine(tmp_path
         assert control.sessions_view()["map_links_ok"] is False
 
 
+def test_a_trusted_map_that_lost_one_sessions_work_time_still_names_both(tmp_path):
+    """The flag is about the whole map. One session with a work time keeps it true while another has none."""
+    control = _control(tmp_path, Fakes(tmp_path))
+    control.snapshot_source = lambda: {"sessions": [
+        {"id": A, "workstream": "letter", "pr_link_hours": {"2026-12-24T03": [13, 117]}},
+        {"id": B, "workstream": "letter", "last_work_at": "2026-12-24T03:10:00.000Z"}]}
+    view = control.sessions_view()
+    assert view["map_links_ok"] is True
+    for s in view["sessions"]:
+        s.update(state="idle", tmux=f"cc-{s['session_id'][:4]}")
+        if s["session_id"] == B:
+            s.update(handoff_from=A, handoff_at="2026-12-24T03:00:00Z")
+    assert {s["session_id"] for s in S.find_mod.find(view["sessions"], "letter")["live"]} == {A, B}
+
+
+def test_a_tell_that_asked_is_logged(tmp_path):
+    fakes = Fakes(tmp_path)
+
+    async def fn(c):
+        ok = _cmd(actor="prime", cls="observe", cid="cmd-ask-0001", kind="tell_asked", query="letter", why="2 match", named=[A, B])
+        assert (await c.post("/events", json=ok, headers={"X-DU-Token": PRIME})).status == 200
+        # A worker's id needs no map: it only has to be the id of the actor itself.
+        new = {**ok, "command_id": "cmd-ask-0004", "actor": "session:not-on-the-map", "session_id": "not-on-the-map"}
+        assert (await c.post("/events", json=new, headers={"X-DU-Token": TOKEN})).status == 200
+        stale = {**ok, "command_id": "cmd-ask-0003", "session_id": A}  # the seat's id after /clear is not known here
+        assert (await c.post("/events", json=stale, headers={"X-DU-Token": PRIME})).status == 403
+        bad = {**ok, "command_id": "cmd-ask-0002", "named": "x"}
+        assert (await c.post("/events", json=bad, headers={"X-DU-Token": PRIME})).status == 400
+        ev = await (await c.get("/events", headers={"X-DU-Token": PRIME})).json()
+        assert [(e["kind"], e["query"], e["named"]) for e in ev["events"]] == [("tell_asked", "letter", [A, B])] * 2
+    _run(_control(tmp_path, fakes), fn)
+
+
 def test_only_the_seats_own_token_can_type_a_line_from_prime(tmp_path):
     fakes = Fakes(tmp_path)
 

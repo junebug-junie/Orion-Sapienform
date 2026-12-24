@@ -25,7 +25,7 @@ sys.path[:0] = [str(ROOT), str(Path(__file__).resolve().parents[1])]
 from app.admitted_graph import GRANTED, WAITING, AdmissionDeps, HoldLost
 from app.harness_step import harness_step_correlation_id
 from app.orion_day_graph import (
-    LETTER_STEP_KEY, MIN_NOTE_CHARS, OrionDayDeps, build_orion_day_graph, finish_detail, slim_brief,
+    LETTER_STEP_KEY, MIN_NOTE_CHARS, OrionDayDeps, build_orion_day_graph, check_note, finish_detail, slim_brief,
 )
 from orion.orion_day.letter_turn import MAX_THREADS, NO_THREADS_MD, THREADS_HEADING
 from orion.schemas.durable_run import CuriosityTurnRequestV1, CuriosityTurnResultV1
@@ -37,7 +37,7 @@ from orion.schemas.orion_day import (
 REF = {"lease_id": "hold-od", "generation": 1, "role": "agent", "holder": "durable-runs:orion-day-2026-09-29-1"}
 RUN = "orion-day-2026-09-29-1"
 CFG = {"configurable": {"thread_id": RUN}}
-NOTE = ("Yesterday I spent most of my attention on the hop written_at prior. " * 20).strip()
+NOTE = ("Yesterday I spent most of my attention on the hop written_at prior. " * 60).strip()
 THREAD = "[curiosity:ab61e4ccd47b] Test whether written_at is ever populated on hop nodes."
 CARRY = f"- {THREAD}"
 LETTER = f"{NOTE}\n\n{THREADS_HEADING}\n\n{CARRY}\n"
@@ -92,10 +92,11 @@ class World:
         reply = self.replies.pop(0) if self.replies else LETTER
         if isinstance(reply, BaseException):
             raise reply
-        if isinstance(reply, tuple):
+        if isinstance(reply, tuple) and reply[0] == "fail":
             return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, ok=False, error=reply[1])
-        return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text=reply,
-                                     ok=bool(reply), debug={"harness_step_count": 3, "elapsed_sec": 400.0})
+        reply, debug = reply if isinstance(reply, tuple) else (reply, {})    # (text, debug fields)
+        return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, text=reply, ok=bool(reply),
+                                     debug={"harness_step_count": 3, "elapsed_sec": 400.0, **debug})
 
     async def read_letter_inputs(self, window_end):
         self.input_reads.append(window_end)
@@ -337,7 +338,7 @@ def test_checkpoint_holds_only_the_slim_brief_and_the_full_letter_step():
 def test_a_letter_with_no_threads_keeps_its_letter_and_hands_prime_none():
     async def scenario():
         world, saver = World(), InMemorySaver()
-        world.replies = [NOTE]
+        world.replies = [f"{NOTE}\n\n{THREADS_HEADING}\n"]
         snap = await drive(world.graph(saver), world)
         assert snap.values["status"] == "completed" and len(world.turns) == 1
         assert snap.values["carry_forward_md"] == NO_THREADS_MD and snap.values["threads"] == []
@@ -498,9 +499,54 @@ def test_a_too_short_letter_is_a_retried_attempt_never_a_success():
         snap = await drive(world.graph(saver), world)
         assert snap.values["status"] == "completed" and len(world.turns) == 2
         assert snap.values["steps"][LETTER_STEP_KEY]["attempts"] == 2
+        assert [f.split(":")[0] for f in finish_detail(snap.values)["letter_failures"]] == ["LetterTooShort"]
         assert len(snap.values["note_md"]) >= MIN_NOTE_CHARS
         assert world.turns[0].correlation_id != world.turns[1].correlation_id   # a fresh turn, not a cached one
         assert world.turns[1].attempt == 2
+    asyncio.run(scenario())
+
+
+def test_a_letter_that_opens_mid_sentence_is_a_retried_attempt_never_stored():
+    """2026-12-21: only the second half of the letter arrived, and it was stored."""
+    async def scenario():
+        world, saver = World(max_attempts=3), InMemorySaver()
+        half = "corridors and missed timeouts, but the closed day has no dream row for it. " * 60
+        world.replies = [f"{half}\n\n{THREADS_HEADING}\n{CARRY}", LETTER]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and len(world.turns) == 2
+        assert [r["note_md"] for r in world.rows.values()] == [NOTE]
+    asyncio.run(scenario())
+
+
+def test_only_the_end_of_a_letter_is_a_retried_attempt_never_stored():
+    """Replay of 2026-12-24 on the letter model: the letter was drafted in thinking, the output cap hit, and the reply was
+    its last three bullets (754 characters). Long enough or not, a letter never opens with a bullet or its threads list, and always has its
+    closing section (the last case has none: its end is missing)."""
+    bullet = "- The follow-up lane has no word for done: 163 rows, all past due [curiosity:22791927db33].\n"
+
+    async def scenario(end):
+        world, saver = World(max_attempts=3), InMemorySaver()
+        world.replies = [end, LETTER]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and len(world.turns) == 2
+        assert [r["note_md"] for r in world.rows.values()] == [NOTE]
+    whole = f"# Threads I followed on Wednesday\n\n{NOTE}"   # a title of its own is not the closing section
+    assert check_note(whole, make_brief())["note_md"] == whole
+    for end in (bullet * 3, bullet * 60, f"{THREADS_HEADING}\n\n{bullet * 60}", "It was a day of measuring. " * 28, NOTE):
+        asyncio.run(scenario(end))
+
+
+def test_a_turn_that_was_cut_short_is_a_retried_attempt_never_stored():
+    """Its text lists what the turn had seen, long enough to pass for a letter; the day's row is written once."""
+    from orion.harness.cut_short import CUT_SHORT_MARKER
+
+    async def scenario():
+        world, saver = World(max_attempts=3), InMemorySaver()
+        dump = "The turn stopped because its time budget ran out. It had read the day's arcs. " * 60
+        world.replies = [f"{CUT_SHORT_MARKER} {dump}", (dump, {"harness_grounding_status": "fcc_timeout"}), LETTER]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and len(world.turns) == 3
+        assert [r["note_md"] for r in world.rows.values()] == [NOTE]
     asyncio.run(scenario())
 
 
@@ -531,6 +577,32 @@ def test_refusals_and_empty_replies_fail_the_run_past_the_budget_with_no_letter(
         assert not snap.values.get("note_md") and LETTER_STEP_KEY not in (snap.values.get("steps") or {})
         # The failed turn's identity stays on the state for the failed-run detail and cancel.
         assert snap.values["harness_turn_meta"]["turn_correlation_id"] == world.turns[-1].correlation_id
+        # Every try's reason, in order, on the event of the day that got no letter.
+        from app.admission_runtime import AdmissionRuntime
+        why = AdmissionRuntime._terminal_detail_for("orion_day.letter", "failed", snap.values)["letter_failures"]
+        assert len(why) == 3 and "refused" in why[0] and "empty_generation" in why[1] and "rpc timeout" in why[2]
+    asyncio.run(scenario())
+
+
+def test_a_wait_that_spends_no_attempt_is_not_a_failed_try(monkeypatch):
+    async def scenario():
+        import app.orion_day_graph as graph_module
+        world, saver, real = World(), InMemorySaver(), graph_module.failed_attempt
+        waits = []
+
+        async def one_wait_first(admission, state, exc, *, waiting, extra=None, **kw):
+            if waits:
+                return await real(admission, state, exc, waiting=waiting, extra=extra, **kw)
+            waits.append(1)   # what listener_wait returns: the same update with no "attempt"
+            released = await admission.release(state, "listener_absent")
+            return {**released, **waiting, "retry_at": world.now.isoformat(), **(extra or {})}
+
+        monkeypatch.setattr(graph_module, "failed_attempt", one_wait_first)
+        world.replies = [("fail", "rpc:RpcNoListener"), f"it opens in the middle {LETTER}", LETTER]
+        snap = await drive(world.graph(saver), world)
+        assert snap.values["status"] == "completed" and len(world.turns) == 3
+        # The reason only: never the letter's own words.
+        assert finish_detail(snap.values)["letter_failures"] == ["LetterCutOff: orion_day_letter: the letter opens in its middle"]
     asyncio.run(scenario())
 
 

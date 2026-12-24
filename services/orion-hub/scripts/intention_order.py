@@ -50,7 +50,7 @@ the order.
 A fix picked from a daily letter (``letter_chore``, route ``letter_chore_pr``) is started through Cortex
 (scripts/cortex_kickoff.py), not straight at orion-durable-runs. The registry is still asked first, so a re-sent order
 follows the run that exists. Its state, its events and the check that the whole letter was read are in
-scripts/letter_chore_desk.py. No email is ever sent for one.
+scripts/letter_chore_desk.py. The desk itself sends no email. Prime's gate tells Juniper about it as about every take-on.
 
 The live check of that fix once it is merged (``letter_verify``, route ``letter_verify_chat``) starts through Cortex too, at
 system priority, and reports into Juniper's chat like ``chat_thread``. Its start is told there once, under its own
@@ -111,7 +111,7 @@ from orion.dig.project_plan import (
     stop_block,
 )
 from orion.dig.project_now import read_project_now
-from orion.prime.intention import MIN_RUN_ROOM_SEC, OBJECT_PREFIX, adapter_for, carry_prompt
+from orion.prime.intention import WAITING_PREFIX, MIN_RUN_ROOM_SEC, OBJECT_PREFIX, adapter_for, carry_prompt
 from orion.prime.intention_sources import letter_chore as letter_adapter
 from orion.prime.intention_sources import letter_verify as check_adapter
 from orion.prime.intention_sources import own_choice as own_choice_adapter
@@ -119,6 +119,7 @@ from orion.prime.intention_sources import project_choice as project_choice_adapt
 from orion.prime.intention_sources import project_step as project_step_adapter
 from orion.projects.hecate_session import plan_has_next_step
 from orion.prime.intention_sources.chore import record_orion_rank
+from orion.schemas.prime_gate import PrimeGateAnswerV1
 from orion.schemas.intention import (
     INTENTION_CARRY_STEP_KEY,
     INTENTION_CARRY_TAG,
@@ -381,7 +382,10 @@ class IntentionDesk:
                  notify_provider: Callable[[], Any] | None = None,
                  chore_event_writer: Callable[..., bool] | None = None,
                  session_starter: Callable[..., Any] | None = None,
-                 letter_desk: Any = None, cortex_kickoff: Callable[..., Any] | None = None) -> None:
+                 letter_desk: Any = None, cortex_kickoff: Callable[..., Any] | None = None,
+                 gate_provider: Callable[[], Any] | None = None) -> None:
+        # scripts/prime_gate.py: the record and the email of every take-on. None: neither, and every order goes as before.
+        self._gate_provider = gate_provider
         self._letter_desk = letter_desk
         self._cortex_kickoff = cortex_kickoff
         self._pool_provider = pool_provider
@@ -413,11 +417,36 @@ class IntentionDesk:
     # --- order -------------------------------------------------------------------------------------------------
 
     async def order(self, order: IntentionOrderV1) -> IntentionOrderResultV1:
+        gate = self._gate_provider() if self._gate_provider is not None else None
+        # Prime's own record says that another general take-on may still be running: it waits, and Prime sends it again.
+        waits = order.gate.waits_for if order.gate is not None else None
         async with self._lock_for(order.concern_id):
-            result = await self._order_locked(order)
+            if gate is not None and await gate.stopped(order):
+                result = self._result(order, "refused", detail="Juniper stopped it")
+            elif waits:
+                result = self._result(order, "unavailable", detail=f"{WAITING_PREFIX}{waits}")
+            else:
+                result = await self._order_locked(order)
+            if gate is not None and result.detail == TOO_LATE:
+                # Prime stopped waiting for this answer and may have let the act go. It sends the order again when it still wants it.
+                if order.gate is not None:
+                    result = result.model_copy(update={"gate": PrimeGateAnswerV1(stored=False, detail=TOO_LATE)})
+            elif gate is not None:
+                # After the answer, on every path that has one: ``_accepted`` alone would miss a run whose first answer was
+                # lost, an act that waits, and one that was refused. It never raises and never changes the answer.
+                told = await gate.record_take_on(order, result, waiting=self._held(waits, result))
+                if order.gate is not None:
+                    result = result.model_copy(update={"gate": told})
         logger.info("intention_order concern=%s run=%s act=%s status=%s detail=%s", order.concern_id, result.run_id,
                     order.prime_act_id, result.status, (result.detail or "")[:200])
         return result
+
+    @staticmethod
+    def _held(waits: Optional[str], result: IntentionOrderResultV1) -> Optional[str]:
+        """What a held order waits for, or None: another take-on, or hecate (its week's budget, its heat, its waking up)."""
+        if waits or result.status != "unavailable":
+            return waits
+        return result.detail if result.source == "project_step" and "hecate" in (result.detail or "") else None
 
     def _result(self, order: IntentionOrderV1, status: str, *, detail: Optional[str] = None,
                 src: Optional[IntentionSourceV1] = None) -> IntentionOrderResultV1:
@@ -600,7 +629,7 @@ class IntentionDesk:
     def _accepted(self, order: IntentionOrderV1, src: IntentionSourceV1, *, via: str) -> IntentionOrderResultV1:
         """The ONE place a take-on is accepted: its run was just started, on either path. Called once per run by the order
         that started it; a re-sent order answers ``exists`` and does not pass here. So when the answer to the starting
-        call was lost, the run lives and this never ran for it."""
+        call was lost, the run lives and this never ran for it. The gate therefore records in ``order``, which sees every answer."""
         logger.info("intention_submitted run=%s corr=%s source=%s horizon=%s route=%s via=%s", order.run_id,
                     order.correlation_id, src.source, src.horizon_at.isoformat(), src.route, via)
         return self._result(order, "submitted", src=src)
@@ -665,6 +694,9 @@ class IntentionDesk:
     async def deliver(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
         async with self._lock_for(req.concern_id):
             result = await self._deliver_locked(req)
+        gate = self._gate_provider() if self._gate_provider is not None else None
+        if gate is not None:
+            await gate.delivered(req, result)
         logger.info("intention_deliver concern=%s run=%s status=%s stored=%s pinged=%s ping_reason=%s detail=%s",
                     req.concern_id, req.run_id, result.status, result.stored, result.pinged, result.ping_reason,
                     (result.detail or "")[:200])
@@ -1201,6 +1233,12 @@ class IntentionDesk:
             return self._deliver_result(req, "not_ready", detail=done["not_ready"])
         return self._deliver_result(req, "already_delivered", stored=True, detail=done["detail"])
 
+    async def _block_told(self, req: IntentionDeliverV1) -> None:
+        """One block, one email: the gate hears of the chore's own at once, because what follows it can fail until the deadline."""
+        gate = self._gate_provider() if self._gate_provider is not None else None
+        if gate is not None:
+            await gate.block_told(req.run_id)
+
     async def _deliver_chore(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
         """A pull request, one blocker email, or an unclear ending. No second runner."""
         try:
@@ -1240,6 +1278,7 @@ class IntentionDesk:
             if not await self._email_chore_block(number, str(reply.get("reason") or ""), day):
                 return self._deliver_result(req, "unavailable", detail="the blocker email was not sent")
             emailed = True
+            await self._block_told(req)
             # Store the flag before the temporal row. A lost event must not send a second email,
             # and the column stays put so the retry still writes the row.
             progress = mark_emailed(progress, number)
@@ -1247,6 +1286,8 @@ class IntentionDesk:
                 await redis.set(PROGRESS_KEY, dump_progress(progress))
             except Exception as exc:  # noqa: BLE001
                 return self._deliver_result(req, "unavailable", detail=f"chore progress: {type(exc).__name__}")
+        elif reply.get("kind") == "blocked":
+            await self._block_told(req)  # emailed on an earlier try, when the gate may not have heard it
         progress, event = apply_reply(progress, number, reply, emailed=emailed)
         if event is not None:
             wrote = write_chore_event(
@@ -1393,7 +1434,7 @@ class IntentionDesk:
 def with_project_context(order: IntentionOrderV1, src: IntentionSourceV1, lived: Optional[dict], *,
                          plan: tuple[str, str], behind: bool, review: str) -> IntentionSourceV1:
     """The step's prompt plus the plan and, when due, the review. The plan takes only the room the rest leaves."""
-    rest = len(carry_prompt(order.concern_id, f"{src.prompt}{already_lived_block(lived)}{review}"))
+    rest = len(carry_prompt(order.concern_id, f"{src.prompt}{already_lived_block(lived)}{review}", source=src.source))
     return src.model_copy(update={
         "prompt": f"{src.prompt}{plan_block(*plan, behind=behind, room=PROMPT_ROOM - rest)}{review}"})
 
@@ -1416,7 +1457,7 @@ def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,
         brief=IntentionCarryBriefV1(
             intention="intention.carry", concern_id=order.concern_id, source=src.source,
             prime_act_id=order.prime_act_id,
-            prompt=carry_prompt(order.concern_id, f"{src.prompt}{already_lived_block(lived)}"),
+            prompt=carry_prompt(order.concern_id, f"{src.prompt}{already_lived_block(lived)}", source=src.source),
             route=src.route,
             route_target=src.route_target, quote_ref=src.quote_ref, horizon_at=src.horizon_at,
             retrieval_query=src.retrieval_query, timeout_sec=order.timeout_sec, promised_at=src.promised_at,

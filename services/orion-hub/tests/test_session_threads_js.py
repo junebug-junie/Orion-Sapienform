@@ -114,10 +114,10 @@ def test_a_turn_says_when_its_github_copy_was_held_or_had_names_left_out():
     got = _node("""
       api.onFrame({kind: "session_thread_turn", thread_id: "held", turn_id: "h0", speaker: "session", text: "x", title: "t", status: "asked"}, doc, fetchFn);
       await thread("held").children[0].handlers.click();
-      return all(thread("held").children[1]).map(n => n.textContent).filter(t => t.startsWith("Not posted") || t.startsWith("May not") || t.startsWith("Private names"));
+      return all(thread("held").children[1]).map(n => n.textContent).filter(t => t.startsWith("Not posted") || t.startsWith("May not") || t.startsWith("Private words"));
     """)
     assert got == ["Not posted on GitHub: the privacy check held it (mesh_edge_unavailable).",
-                   "Private names left out of the GitHub copy, lines: 2",
+                   "Private words left out of the GitHub copy, lines: 2",
                    "Not posted on GitHub: pull_request_closed.",
                    "May not be on GitHub, no clear answer from it: github_error:ReadTimeout."]
 

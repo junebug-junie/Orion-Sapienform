@@ -269,19 +269,34 @@ def test_the_general_prompt_gives_the_words_the_source_and_the_limits():
     assert isinstance(own_choice.adapt(LETTER, {"concern_text": None}, why="w"), str)
 
 
-def test_one_general_take_on_at_a_time_and_other_kinds_are_not_held_back():
+def test_a_second_general_take_on_is_not_refused_and_other_kinds_are_not_held_back():
+    """It is taken on and waits (orion/prime/tests/test_prime_gate.py)."""
     first, second, promise = held(ref=LETTER), held("b" * 16, DREAM), held("c" * 16, f"turn:{TURN}", turn_who="consult")
     win = held("d" * 16, "attention_win:00000000-0000-0000-0000-000000000001")
     state = PrimeStateV1(concerns=[first, second, promise, win])
     act = it.make_act(first.concern_id, source="own_choice", horizon_sec=3600)
     st = it.take_on(it.PrimeIntentionsStateV1(), first, why="w", thought_id="t", act=act, horizon_sec=3600, not_before=None, now=T0)
-    refusal = it.take_on_refusal(second.concern_id, state, st, T0, enabled=True)
-    assert "one at a time" in refusal and first.concern_id in refusal
-    for c in (promise, win):
+    for c in (second, promise, win):
         assert it.take_on_refusal(c.concern_id, state, st, T0, enabled=True) is None
-    assert it.no_take_on_ids(st, state.concerns, T0) == {first.concern_id, second.concern_id}
-    done = it.finish(st, st.open[0], outcome="carried", note="x", now=T0)
-    assert it.take_on_refusal(second.concern_id, state, done, T0, enabled=True) is None
+    assert it.no_take_on_ids(st, state.concerns, T0) == {first.concern_id}
+
+
+@pytest.mark.parametrize("ref,text,same", [(f" {LETTER.upper()} ", "other words", True), (DREAM, "the closet fan sounds different", False)])
+def test_two_open_take_ons_are_never_about_the_same_thing(ref, text, same):
+    """The wait after an end (``cooling``) starts only when the first has ended, so a waiting second one would be a second run."""
+    first, second = held(ref=LETTER), held("b" * 16, ref, text=text)
+    act = it.make_act(first.concern_id, source="own_choice", horizon_sec=3600)
+    st = it.take_on(it.PrimeIntentionsStateV1(), first, why="w", thought_id="t", act=act, horizon_sec=3600, not_before=None, now=T0)
+    refusal = it.take_on_refusal(second.concern_id, PrimeStateV1(concerns=[first, second]), st, T0, enabled=True)
+    assert (refusal is not None and "about this same thing" in refusal) == same
+    assert (second.concern_id in it.no_take_on_ids(st, [first, second], T0)) == same
+
+
+def test_two_open_take_ons_in_the_same_words_with_no_event_are_the_same_thing():
+    first, second = held(), held("b" * 16)
+    act = it.make_act(first.concern_id, source="own_choice", horizon_sec=3600)
+    st = it.take_on(it.PrimeIntentionsStateV1(), first, why="w", thought_id="t", act=act, horizon_sec=3600, not_before=None, now=T0)
+    assert "about this same thing" in it.take_on_refusal(second.concern_id, PrimeStateV1(concerns=[first, second]), st, T0, enabled=True)
 
 
 def carried(st, c, now, outcome="not_carried"):
@@ -377,7 +392,7 @@ def stopping(c, *, until, outcome="let_go"):
     return it.finish(st, st.open[0], outcome=outcome, note="let go: x", now=T0, cancel_until=until)
 
 
-@pytest.mark.parametrize("ref,same,other", [(LETTER, DREAM, WIN.format(2)), (WIN.format(1), WIN.format(2), DREAM)])
+@pytest.mark.parametrize("ref,same,other", [(WIN.format(1), WIN.format(2), DREAM)])
 def test_a_run_not_known_to_have_stopped_counts_as_open_until_its_latest_deadline(ref, same, other):
     until = T0 + timedelta(hours=5)
     first, second, free = held(ref=ref), held("b" * 16, same), held("c" * 16, other)
@@ -510,7 +525,7 @@ def test_a_general_take_on_may_wait_but_not_past_a_days_run():
 
 def test_the_take_on_prompt_no_longer_says_only_some_kinds():
     prompt = " ".join(system_prompt(None, take_on=True).split())
-    assert "Any concern can be one" in prompt and "also one at a time" in prompt
+    assert "Any concern can be one" in prompt and "one runs at a time: a second one you take on waits for its turn" in prompt
 
 
 # --- 4. a full slot is said before the thought --------------------------------------------------------------------------

@@ -305,7 +305,7 @@ def test_gate_passes_when_all_clear(capsys):
     assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
     assert capsys.readouterr().out.strip().splitlines()[-1] == (
-        "ok columns=1 rows_read=1 hidden=0 uncovered=0 retried=0 assessed=0")
+        "ok columns=1 rows_read=1 hidden=0 uncovered=0 retried=0 assessed=0 known_open=0")
 
 
 def test_gate_skips_only_where_no_sql_db_should_run(capsys):
@@ -561,7 +561,7 @@ def test_hidden_columns_are_listed_but_never_fail_the_gate(capsys):
     assert "HIDDEN public.bus_fallback_log.payload (no read view on that table shows it)" in out
     assert "FAIL" not in out
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
-    assert capsys.readouterr().out.strip() == "ok columns=1 rows_read=1 hidden=2 uncovered=0 retried=0 assessed=0"
+    assert capsys.readouterr().out.strip() == "ok columns=1 rows_read=1 hidden=2 uncovered=0 retried=0 assessed=0 known_open=0"
 
 
 def test_hidden_columns_follow_the_view_definition_not_a_hand_list():

@@ -993,7 +993,9 @@ class _CarriedRun:
     claim_tried: bool = False
     # The budget was stamped, with the cooldown stamp it replaced: given back if no run comes of it.
     spent: bool = False
+    counted: bool = False  # the daily count in Redis really went up
     previous_stamp: Optional[str] = None
+    previous_in_process: tuple[Optional[float], int] = (None, 0)
     # From here the run may exist, so `tick` no longer gives back its question or its slot.
     handed_over: bool = False
     unconfirmed: bool = False
@@ -2710,7 +2712,7 @@ class CuriosityInvestigation:
         return value if _RUN_ID_RE.match(value) else None
 
     async def _refund_investigation(
-        self, previous_stamp: Optional[str], line: str = LINE_INVESTIGATE
+        self, previous_stamp: Optional[str], line: str = LINE_INVESTIGATE, *, counted: bool = True
     ) -> None:
         """Give back a slot a turn never got to use.
 
@@ -2744,7 +2746,7 @@ class CuriosityInvestigation:
             now = datetime.now(timezone.utc)
             key = self._daily_key(now, line)
             current = await redis.get(key)
-            if current is not None:
+            if current is not None and counted:
                 await redis.decr(key)
             if previous_stamp:
                 await redis.setex(cooldown_key, _STATE_TTL_SEC, previous_stamp)
@@ -2766,23 +2768,26 @@ class CuriosityInvestigation:
 
     async def _record_investigation(
         self, now: datetime, run_id: str, line: str = LINE_INVESTIGATE
-    ) -> None:
-        """Persist the cooldown stamp, today's counter, and this run's id."""
+    ) -> bool:
+        """Persist the cooldown stamp, today's counter, and this run's id. True when the counter went up."""
         redis = getattr(self._bus, "redis", None)
         if redis is None:
-            return
+            return False
+        counted = False
         cooldown_key, _, last_run_key = _line_keys(line)
         try:
             # Two days of TTL so the counter cannot outlive its own date key.
             await redis.setex(cooldown_key, _STATE_TTL_SEC, now.isoformat())
             key = self._daily_key(now, line)
             await redis.incr(key)
+            counted = True
             await redis.expire(key, _STATE_TTL_SEC)
             # Longer than the others on purpose: a continuation note should
             # survive a quiet weekend. Seven days.
             await redis.setex(last_run_key, 604800, run_id)
         except Exception:  # noqa: BLE001
             logger.warning("curiosity_state_write_failed", exc_info=True)
+        return counted
 
     async def _queued_investigations(self) -> Optional[int]:
         """Investigation briefs accepted by orion-durable-runs and still waiting
@@ -2999,10 +3004,11 @@ class CuriosityInvestigation:
             reason = None
         finally:
             if run.claim_tried and not run.handed_over:
-                # No run exists for it: the question can be asked again, and the day's slot is given back.
-                await release_focus(self._pool_provider(), run_id=run.run_id)
+                # No run exists for it: everything it claimed or spent is given back, and it can be asked again.
+                await self._release_offers(run.run_id, dream=True, corrections=True, focus=True, consults=True)
                 if run.spent:
-                    await self._refund_investigation(run.previous_stamp)
+                    await self._refund_investigation(run.previous_stamp, counted=run.counted)
+                    self._last_investigation_monotonic, self._done_today = run.previous_in_process
         return run.result(reason)
 
     async def _tick(
@@ -3301,6 +3307,7 @@ class CuriosityInvestigation:
         # Counted BEFORE the turn, so a turn that errors, times out, or gets
         # deferred by Thought still consumes its slot -- otherwise a reliably
         # failing turn would be retried every tick forever.
+        previous_in_process = (self._last_investigation_monotonic, self._done_today)
         self._last_investigation_monotonic = time.monotonic()
         self._done_today = done_today + 1
         # Captured before the stamp is overwritten, so a cancelled turn can put
@@ -3308,7 +3315,10 @@ class CuriosityInvestigation:
         previous_stamp = await self._read_cooldown_stamp()
         if carried is not None:
             carried.spent, carried.previous_stamp = True, previous_stamp
-        await self._record_investigation(now, run_id)
+            carried.previous_in_process = previous_in_process
+        counted = await self._record_investigation(now, run_id)
+        if carried is not None:
+            carried.counted = counted
 
         logger.info(
             "curiosity_investigation_starting run=%s offered=%s/%s concepts "
@@ -3428,7 +3438,9 @@ class CuriosityInvestigation:
                 # below refunds -- this call sits outside that try/except, so
                 # without this a cancellation here left the cap slot and
                 # cooldown stamp spent for a run cortex never confirmed.
-                if not self.durable_admission_enabled:
+                # A carried question is asked by one run only, and cortex may have this one: `tick` gives
+                # everything back when it was not sent, and nothing when it was.
+                if not self.durable_admission_enabled and carried is None:
                     await self._refund_investigation(previous_stamp)
                     await self._release_offers(
                         run_id, dream=bool(dream_hypotheses),

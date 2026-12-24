@@ -449,6 +449,11 @@ async def carry_focus(pool: Any, carried: CarriedQuestion, *, run_id: str) -> Fo
     return _row(row)
 
 
+def never_waited(focus: FocusRow) -> bool:
+    """A carried question that was not in the slot first: it has no time it was queued."""
+    return was_carried(focus) and focus.expires_at == focus.created_at
+
+
 async def free_unregistered(pool: Any, focus_id: str) -> bool:
     """Free a carried question whose run was never registered, so it can be asked again. Only for a Hub that
     registers its runs (durable admission). False when it is not so, or on any doubt. Never raises."""
@@ -771,7 +776,7 @@ def focus_story(focus: FocusRow) -> str:
            else "you chose it")
     # A question that waited in the slot, expired, and then got a run of its own was queued AND carried.
     carried = was_carried(focus)
-    parts = [] if carried and focus.expires_at == focus.created_at else [f"queued {at(focus.created_at)} ({who})"]
+    parts = [] if never_waited(focus) else [f"queued {at(focus.created_at)} ({who})"]
     if carried:
         parts.append(f"asked with a run of its own {at(focus.offered_at or focus.created_at)} ({who})")
     status = focus.status

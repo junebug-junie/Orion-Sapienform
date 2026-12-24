@@ -1497,7 +1497,7 @@ written as `taken` by that run, so a pending focus is not replaced, shown, taken
 stamps the cooldown and the daily count. A hold writes nothing, so the caller can ask again. The same question asked
 again after a run has it is held as `question_already_asked`, with that run's id. After ten minutes, if
 orion-durable-runs never registered that run (`durable_admission_runs`), the kickoff was lost, so the question starts.
-A run that never left Hub gives back its question, its daily slot and the cooldown. If the question cannot be recorded
+A run that never left Hub gives back its question, its daily slot, the cooldown and any offer it had claimed. If the question cannot be recorded
 (focus switched off, graph or table unreadable), the run is held as `question_not_recorded` and does not start.
 Prime's gate (`docs/superpowers/specs/2026-12-23-prime-gate-and-email-design.md`) will be the first caller.
 

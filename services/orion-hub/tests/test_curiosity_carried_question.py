@@ -427,6 +427,47 @@ def test_a_kickoff_that_never_left_hub_is_held_and_gives_everything_back(monkeyp
     assert _carry(loop).state == "started"
 
 
+def test_an_unsent_run_gives_back_what_it_claimed_and_never_more_than_it_counted(monkeypatch):
+    loop, table, _pool = _carrying_loop(monkeypatch, bus=_CortexBus())
+    loop.kickoff_via_cortex = loop.durable_admission_enabled = True
+    released, before = [], (_spent(loop), loop._last_investigation_monotonic, loop._done_today)
+    real = loop._release_offers
+
+    async def _release(run_id, **kinds):
+        released.append((run_id, kinds))
+        await real(run_id, **kinds)
+
+    async def _uncounted(*a, **kw):  # Redis refused the write
+        return False
+
+    def _broken(**kw):
+        raise ValueError("brief")
+
+    loop._release_offers, loop._record_investigation, loop._run_brief = _release, _uncounted, _broken
+    with pytest.raises(ValueError):
+        _carry(loop)
+    assert [k for _, k in released] == [dict(dream=True, corrections=True, focus=True, consults=True)]
+    assert (_spent(loop), loop._last_investigation_monotonic, loop._done_today) == before
+
+
+def test_a_stop_while_cortex_may_have_it_never_allows_a_second_run(monkeypatch):
+    loop, table, _pool = _carrying_loop(monkeypatch, bus=_CortexBus())
+    loop.kickoff_via_cortex, loop.durable_admission_enabled = True, False
+    sent = []
+
+    async def _stopped(*a, **kw):
+        sent.append(a)
+        raise asyncio.CancelledError()
+
+    loop._bus.rpc_request = _stopped
+    with pytest.raises(asyncio.CancelledError):
+        _carry(loop)
+    first = table.rows[0]["offered_run_id"]
+    assert len(sent) == 1 and table.rows[0]["status"] == "taken" and first
+    out = _carry(loop)
+    assert (out.state, out.hold, out.earlier_run_id) == ("held", "question_already_asked", first)
+
+
 def test_an_error_after_the_turn_still_tells_the_caller_the_run_id(monkeypatch):
     loop, table, _pool = _carrying_loop(monkeypatch)
 
@@ -458,6 +499,7 @@ def test_hub_does_not_call_it_queued_or_expiring(monkeypatch):
     row = asyncio.run(cf.read_for_runs(pool, [out.run_id]))[out.run_id]
     payload = _focus_payload(row)
     assert payload["carried"] is True and payload["expires_at"] is None and focus_extra(row)["expires_at"] is None
+    assert payload["queued_at"] is None and payload["asked_at"] and focus_extra(row)["queued_at"] is None
     waiting = asyncio.run(cf.queue_focus(pool, question="q", why="w", origin="self", chat_correlation_id="c")).focus
     assert _focus_payload(waiting)["carried"] is False and focus_extra(waiting)["expires_at"]
 

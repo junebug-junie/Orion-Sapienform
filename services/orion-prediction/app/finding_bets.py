@@ -25,6 +25,7 @@ from collections import Counter
 from datetime import datetime, timezone
 from typing import Callable
 
+from app.returned_bets import check_returned_bets
 from orion.curiosity import finding_bet as fb
 
 logger = logging.getLogger("orion-prediction.finding_bets")
@@ -107,4 +108,9 @@ class FindingBets:
                           "rows_written": written, "counts": dict(counts)}
         if written:
             logger.info("finding_bets_settled rows=%s waiting=%s counts=%s", written, waiting, dict(counts))
+        try:   # its own try: the grades above are stored either way
+            self.last_pass["returned_bets"] = check_returned_bets(self.store, now)
+        except Exception as exc:  # noqa: BLE001
+            self.last_pass["returned_bets"] = {"error": _err(exc)}
+            logger.warning("returned_bets_check_failed err=%s", _err(exc))
         return self.last_pass

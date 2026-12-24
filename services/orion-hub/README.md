@@ -1519,6 +1519,17 @@ of Juniper-approved crystallizations and concept-induction judgements, what it
 has recently settled, and — if the previous run left one — the note that run
 wrote to itself.
 
+**A lost bet comes back to the belief it tested.** A run may name the one or two beliefs its finding bet tests
+(`t.bet_prior_ids`). Hub links an id only when it equals a live belief's id; otherwise the bet stands and
+`curiosity_finding_bet.prior_link_reason` says why. When such a bet misses at a stated chance above 50%, the belief
+may go on top of the list, in one of the two places article challenges leave empty, with a note of the facts:
+the query, expected, observed, the stated chance, and the belief's confidence before and after the run that placed the
+bet. The note never says what the miss means, and nothing here changes a belief. It goes when the belief is next tested,
+or 7 days after the grade. The first run that showed it is written on the bet's row (`returned_run_id`,
+`returned_at`, `returned_prior_ids`). Every miss gets one turn before any repeats; within that, the biggest surprise goes first. One still waiting after 7 days is counted as never shown. Every listed belief also shows how its bets went ("bets: 3 held, 1 missed"). Code:
+`orion/curiosity/returned_bets.py`, `select_priors`, `scripts/curiosity_finding_bets.py`. Log lines:
+`curiosity_lost_bets_returned`, `curiosity_belief_bets_unreadable`, `curiosity_lost_bets_mark_failed`.
+
 **What Orion can reach inside the turn.** Real credentials against real stores,
 named in the prompt as possible and never as required:
 

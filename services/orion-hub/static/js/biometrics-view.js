@@ -823,7 +823,7 @@
   var GPU_METRICS = [
     { key: "temperature_c", label: "Temperature", unit: "°C", digits: 0, color: "#fb923c", minSpan: 10 },
     { key: "utilization_gpu", label: "Busy", unit: "%", digits: 0, color: "#818cf8", fixed: [0, 100], liveOnly: true },
-    { key: "memory_used_mb", label: "Memory used", unit: "GB", digits: 1, color: "#7dd3fc", scale: 1 / 1024, floor: 0, minSpan: 1 },
+    { key: "memory_used_mb", label: "Memory", unit: "GB", digits: 1, color: "#7dd3fc", scale: 1 / 1024, floor: 0, minSpan: 1 },
     { key: "power_draw_watts", label: "Power", unit: "W", digits: 0, color: "#2dd4bf", floor: 0, minSpan: 20 },
   ];
   // A node keeps 120 raw samples (one per 30 s) and its API returns at most 100: ~50 minutes.

@@ -3766,6 +3766,23 @@ from `OFFICE_ENV_NODE` (default `pan-1`); `OFFICE_ENV_STALE_AFTER_SEC` (default 
 while `#cabinet` is visible). Tests: `tests/test_office_env_routes.py`,
 `tests/test_office_env_panel.py`, `static/js/office-env.test.js` (`node --test`).
 
+**GPU cards** (Biometrics → *GPU*): one card per GPU on athena, circe or hecate. Each card shows
+the reading now (temperature in °C, busy %, memory in GB, power in W against the card's limit)
+with a line saying what it is, and a chart of each. The **now** window is the node's own raw
+buffer, about the last 50 minutes at one reading per 30 s (`GET /api/biometrics/preview/gpu?node=&limit=100`).
+**24h / 3d / 7d** read the per-card keys every node already writes into
+`orion_biometrics_summary.measurements` (`gpu{index}_temp_c`, `_watts`, `_mem_used_mb`,
+`_mem_total_mb`) through `GET /api/biometrics/preview/gpu_history?node=&window=`: at most 288
+points per series on a fixed time grid, each the average of its bucket plus the bucket's peak, and
+the raw low and high for the window. The number at a history chart's top right is the latest
+bucket's average ("latest avg"); the tiles hold the reading now. Busy % is not stored per card, so it has no history. A bucket with no reading
+has no point: the line breaks, it never drops to zero. A node that is not answering (powered
+down, say) still shows what it recorded in a history window. Moving the pointer over a chart, or
+tapping it, shows the exact value and time. Code: `scripts/biometrics_preview_routes.py`,
+`static/js/metric-chart.js` (the chart), `static/js/biometrics-view.js`. Tests:
+`tests/test_biometrics_preview_api.py`, `tests/test_biometrics_view_ui.py`,
+`static/js/metric-chart.test.js`, `static/js/biometrics-view.test.js`.
+
 The office strip also shows particulates (PM1 / PM2.5 / PM10, µg/m³, PMSA003I) and windowsill
 light (lux, TSL2591). Light reads "too bright to measure" when the sensor saturates in direct sun
 (`state.light_saturated`; lux is then absent, not 0). Deploy-order safety: these four readings and

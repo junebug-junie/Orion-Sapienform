@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
+from .moving_person import SeenPlace
+
 
 class CameraState(BaseModel):
     frames_seen: int = 0
@@ -27,6 +29,10 @@ class CameraState(BaseModel):
     # Last primary task that asked for crops (policy.apply_crop_spacing); its own
     # clock, so crops can be rarer than looks.
     last_crops_ts: float | None = None
+    # Where person boxes were seen lately, and until when to look fast because
+    # one of them moved (moving_person.py, policy.note_people).
+    person_places: list[SeenPlace] = Field(default_factory=list)
+    burst_until: float = 0.0
     inflight: set[str] = Field(default_factory=set)
     last_skip_reason: str | None = None
 

@@ -109,11 +109,12 @@ class FrameDispatcher:
 
             want_caption = bool((task.request or {}).get("want_caption"))
             logger.info(
-                "[ROUTER] dispatch tier={} task_type={} want_caption={} tiled={} camera_id={} stream_id={}",
+                "[ROUTER] dispatch tier={} task_type={} want_caption={} tiled={} burst={} camera_id={} stream_id={}",
                 decision.dispatch_tier,
                 task.task_type,
                 want_caption,
                 tiled,
+                decision.burst,
                 camera_id,
                 frame.stream_id,
             )
@@ -132,6 +133,8 @@ class FrameDispatcher:
                 percept_sha256=frame.sha256,
             )
             self.metrics.record_dispatch(frame.stream_id, decision.dispatch_tier, decision.triggered_by)
+            if decision.burst:
+                self.metrics.moving_person_looks_total += 1
             if organ_tasks is not None:
                 organ_tasks.record_dispatch(organ_stream)
 
@@ -302,6 +305,13 @@ class FrameDispatcher:
             # Nobody found, so no crops came of it: the next look carries them again
             # (one missed detection must not open a 10 s hole; apply_crop_spacing).
             self.state.camera(cleared.camera_id).last_crops_ts = None
+
+        if cleared.is_primary:
+            async with self._state_lock:
+                began = self.policy.note_people(cleared.camera_id, stream_id, result, self.state, now=time.time())
+            if began:
+                self.metrics.moving_person_bursts_total += 1
+                logger.info("[ROUTER] moving_person_burst camera_id={} stream_id={}", cleared.camera_id, stream_id)
 
         await self._maybe_dispatch_caption(env, cleared, result, stream_id)
 

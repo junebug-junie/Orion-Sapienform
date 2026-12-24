@@ -6,6 +6,7 @@ tests/test_prime_own_choice_loop.py and services/orion-hub/tests/test_intention_
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -287,7 +288,7 @@ def carried(st, c, now, outcome="not_carried"):
     source = it.adapter_for(c.event_ref).SOURCE
     act = it.make_act(c.concern_id, source=source, horizon_sec=3600)
     st = it.take_on(st, c, why="w", thought_id="t", act=act, horizon_sec=3600, not_before=None, now=now)
-    return it.finish(st, it.find_open(st, c.concern_id), outcome=outcome, note="x", now=now)
+    return it.finish(st, it.find_open(st, c.concern_id), outcome=outcome, note="x", now=now, concern_text=c.text)
 
 
 @pytest.mark.parametrize("outcome,hours,why", [
@@ -310,6 +311,31 @@ def test_the_same_event_waits_a_day_after_a_reply_or_a_let_go_and_two_hours_afte
     assert it.take_on_refusal(other.concern_id, state, st, soon, enabled=True) is None
     assert it.take_on_refusal(again.concern_id, state, st, later, enabled=True) is None
     assert again.concern_id not in it.no_take_on_ids(st, state.concerns, later)
+
+
+@pytest.mark.parametrize("outcome,hours", [("carried", 24), ("let_go", 24), ("not_carried", 2)])
+def test_a_concern_with_no_event_is_known_again_by_its_words(outcome, hours):
+    """Each re-add of a concern Prime wrote itself gets a new id, and that id was all that named it (Orion, on PR #5845)."""
+    st = carried(it.PrimeIntentionsStateV1(), held(), T0, outcome)
+    assert "closet" not in st.model_dump_json() and not re.search(r"prime_concern:[0-9a-f]{16}", st.done[0].carry_ref)
+    again = held("b" * 16, text="  The closet fan\n sounds DIFFERENT ")
+    reworded, on_event = held("c" * 16, text="the closet fan got louder"), held("d" * 16, DREAM)
+    state = PrimeStateV1(concerns=[again, reworded, on_event])
+    st = it.PrimeIntentionsStateV1.model_validate_json(st.model_dump_json())
+    later = T0 + timedelta(hours=hours)
+    soon = later - timedelta(minutes=1)
+    assert "about this same thing" in it.take_on_refusal(again.concern_id, state, st, soon, enabled=True)
+    assert it.no_take_on_ids(st, state.concerns, soon) == {"a" * 16, again.concern_id}
+    for free in (reworded, on_event):      # other words are a new concern; an event goes by the event, whatever its words
+        assert it.take_on_refusal(free.concern_id, state, st, soon, enabled=True) is None
+    assert it.take_on_refusal(again.concern_id, state, st, later, enabled=True) is None
+
+
+def test_two_events_with_the_same_words_stay_two_things():
+    st = carried(it.PrimeIntentionsStateV1(), held(ref=LETTER), T0, "carried")
+    other, own = held("b" * 16, DREAM), held("c" * 16)
+    state = PrimeStateV1(concerns=[other, own])
+    assert st.done[0].carry_ref == LETTER and it.no_take_on_ids(st, state.concerns, T0) == {"a" * 16}
 
 
 @pytest.mark.parametrize("run_minutes", [0, 30, 11 * 60])
@@ -377,13 +403,19 @@ def test_an_owed_cancel_of_a_promise_holds_back_no_other_promise():
     assert "take on nothing else" not in it.frame_lines(st, T0)[0]
 
 
-@pytest.mark.parametrize("ref", ["chore:7", "letter_fix:2026-12-19", "project_choice:1"])
+@pytest.mark.parametrize("ref", ["chore:7", "letter_fix:2026-12-19", "letter_verify:2026-12-19:pr5800:a1", "project_choice:1"])
 def test_the_frame_says_a_kind_offered_one_at_a_time_is_held_back_too(ref):
     until = T0 + timedelta(hours=5)
     c = held(ref=ref)
     st, source = stopping(c, until=until), it.adapter_for(ref).SOURCE
     assert "take on nothing else of this kind" in it.frame_lines(st, T0)[0]
     assert st.counts_as_open(source, T0) and not st.counts_as_open(source, until) and not st.counts_as_open("own_choice", T0)
+
+
+@pytest.mark.parametrize("ref,final", [("letter_fix:2026-12-19", False), ("letter_verify:2026-12-19:pr5800:a1", False), ("chore:7", True)])
+def test_no_such_run_is_never_the_end_for_a_kind_cortex_starts(ref, final):
+    done = stopping(held(ref=ref), until=T0 + timedelta(hours=5)).done[0]
+    assert it.no_run_is_final(done, T0 + timedelta(hours=4)) is final
 
 
 def test_an_owed_cancel_outlasts_the_done_lists_size_and_stays_in_the_frame():

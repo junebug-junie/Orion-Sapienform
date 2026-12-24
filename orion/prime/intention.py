@@ -43,6 +43,7 @@ prompt, which Hub builds (acceptance S-1.8: ordinary turns' motor prefix carries
 
 from __future__ import annotations
 
+import hashlib
 from datetime import datetime, timedelta
 from types import ModuleType
 from typing import Any, Iterable, Literal, Optional
@@ -178,8 +179,9 @@ class PrimeIntentionDoneV1(BaseModel):
     act_id: str
     run_id: Optional[str] = None
     pinged: Optional[bool] = None
-    # What it was about (``carry_ref``), for a general take-on only: the same event can come back as a new concern, with
-    # a new id (``cooling``). Left out of the saved record when None, so an image without the field reads every other entry.
+    # What it was about, for a general take-on only: its event, or a hash of its words when it has none (``_same_again_key``).
+    # The same thing can come back as a new concern, with a new id (``cooling``). Left out of the saved record when None, so
+    # an image without the field reads every other entry.
     carry_ref: Optional[str] = Field(default=None, max_length=500)
     # Set while its run may still be working for nobody: the run's latest deadline. Prime asks for the cancel again until
     # orion-durable-runs says the run is over, or until this passes. Left out of the saved record when None.
@@ -225,6 +227,16 @@ def adapter_for(event_ref: Optional[str]) -> ModuleType:
 def carry_ref(concern: PrimeConcernV1) -> str:
     """The ref an order names this concern by: its event, or its own id when it has none."""
     return concern.event_ref or f"{own_choice.CONCERN_REF_PREFIX}{concern.concern_id}"
+
+
+def _same_again_key(ref: str, concern_id: str, text: Optional[str]) -> str:
+    """What the wait before a second take-on goes by (``cooling``). A concern with no event is named by its own id, and that
+    id is new each time it is added, so its words stand in for it. A hash, not the words: the saved record holds no more of
+    them than it must. "words-" keeps it from reading as a concern id."""
+    if ref != f"{own_choice.CONCERN_REF_PREFIX}{concern_id}" or not (text or "").strip():
+        return ref
+    words = " ".join(text.casefold().split())
+    return f"{own_choice.CONCERN_REF_PREFIX}words-{hashlib.sha256(words.encode()).hexdigest()[:16]}"
 
 
 def source_refusal(concern: PrimeConcernV1) -> Optional[str]:
@@ -440,11 +452,12 @@ def _still_holds(done: PrimeIntentionDoneV1, now: datetime) -> bool:
 
 def cooling(st: PrimeIntentionsStateV1, concern: PrimeConcernV1,
             now: datetime) -> Optional[tuple[PrimeIntentionDoneV1, float, str]]:
-    """(the newest general take-on about the same event, how long its end counts, why) while it still counts, or None.
-    A dropped event can be added again at once and gets a new concern id, so the id alone does not say "once"."""
+    """(the newest general take-on about the same thing, how long its end counts, why) while it still counts, or None.
+    A dropped concern can be added again at once and gets a new id, so the id alone does not say "once". The same thing is
+    the same event, or for a concern with none the same words. One written in other words is a new concern."""
     if adapter_for(concern.event_ref) is not FALLBACK:
         return None
-    ref = _same_ref(carry_ref(concern))
+    ref = _same_ref(_same_again_key(carry_ref(concern), concern.concern_id, concern.text))
     same = [d for d in st.done if d.carry_ref is not None and _same_ref(d.carry_ref) == ref]
     if not same:
         return None
@@ -471,12 +484,15 @@ def no_take_on_ids(st: PrimeIntentionsStateV1, concerns: Iterable[PrimeConcernV1
 
 
 def finish(st: PrimeIntentionsStateV1, op: PrimeIntentionOpenV1, *, outcome: IntentionOutcome, note: str,
-           now: datetime, pinged: Optional[bool] = None, cancel_until: Optional[datetime] = None) -> PrimeIntentionsStateV1:
-    """``cancel_until``: its run may still work, orion-durable-runs has not said otherwise, and this is the run's latest deadline."""
+           now: datetime, pinged: Optional[bool] = None, cancel_until: Optional[datetime] = None,
+           concern_text: Optional[str] = None) -> PrimeIntentionsStateV1:
+    """``concern_text``: the concern's words, for a general take-on with no event behind it (``_same_again_key``).
+    ``cancel_until``: its run may still work, orion-durable-runs has not said otherwise, and this is the run's latest deadline."""
     done = PrimeIntentionDoneV1(concern_id=op.concern_id, source=op.source, outcome=outcome, note=note[:NOTE_CAP],
                                 taken_at=op.taken_at, closed_at=now, act_id=op.act_id,
                                 run_id=op.run_id if op.order_status in ("submitted", "exists") else None, pinged=pinged,
-                                carry_ref=op.event_ref if op.source == FALLBACK.SOURCE else None,
+                                carry_ref=(_same_again_key(op.event_ref, op.concern_id, concern_text)
+                                           if op.source == FALLBACK.SOURCE else None),
                                 cancel_until=cancel_until if cancel_until is not None and now < cancel_until else None)
     ended = [*st.done, done]
     # MAX_DONE is a size, not a time: an entry that still holds something back stays past it.

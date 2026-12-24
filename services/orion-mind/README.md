@@ -656,7 +656,8 @@ around. Same act, same durable run, same 24 h from the order, reply to the next 
 (`ONE_AT_A_TIME`), apart from the attention win's one. A specific adapter always wins, and its refusal is final. The same event,
 whatever id its concern has by then, waits before it can be taken on again: 24 h when a reply was stored or Prime let it go
 (`RETAKE_SEC`), 2 h when it ended with no reply for another reason (`RETAKE_FAILED_SEC`), and 24 h after the second such end within
-24 h. So one event gets at most two runs in any 24 h. The refusal says which it was and when it can go again. The turn is told the
+24 h. So one event gets at most two runs in any 24 h. A concern with no event goes by its words (a hash of them is saved, case and
+spacing aside); written in other words it is a new one. The refusal says which it was and when it can go again. The turn is told the
 command that opens where the concern came from, or that none does (`own_choice.how_to_open`). The concern's words and the why are quoted in the turn's prompt as notes, not instructions.
 
 **A take-on that ends without a delivery stops its run.** Prime asks orion-durable-runs to cancel it, also when the order's

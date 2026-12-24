@@ -459,6 +459,8 @@ class IntentionDesk:
                           read: IntentionSourceV1 | IntentionOrderResultV1, existing: Any) -> IntentionOrderResultV1:
         """``exists``, with the route and deadline the run was ordered with. The run says both itself (its ``carry`` view); an
         orion-durable-runs from before it did is answered from the adapter, when the adapter still can."""
+        if adapter.SOURCE == letter_verify.SOURCE and isinstance(read, IntentionOrderResultV1) and read.status == "unavailable":
+            return read  # its start is stored and told here, once: not while Hub cannot do either. Prime asks again.
         view = existing if isinstance(existing, Mapping) else {}
         carry = view.get("carry") if isinstance(view.get("carry"), Mapping) else {}
         src = read if isinstance(read, IntentionSourceV1) else None

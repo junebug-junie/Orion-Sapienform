@@ -2383,6 +2383,7 @@ class PrimeRuntime(AgendaSide, MindLoopRuntime):
             ended = await self._cancel_run(op.concern_id, op.run_id)
         # "no run" is not the end yet: an order may still be on its way through Hub (it.CANCEL_404_FINAL_SEC).
         self.intentions = it.finish(self.intentions, op, outcome=outcome, note=note, now=now, pinged=pinged,
+                                    concern_text=self._concern_words(op),
                                     cancel_until=self._run_ends_by(op, now) if may_live and ended not in it.TERMINAL else None)
         if may_live and ended == "completed":
             self.intentions = it.update_done(self.intentions, it.with_unused_reply(self.intentions.done[-1]))

@@ -161,6 +161,21 @@ def test_letting_go_of_an_order_whose_answer_was_lost_cancels_the_run_it_started
     assert rt.cancels == [f"{RUN}/cancel"]
 
 
+def test_a_concern_prime_wrote_itself_cannot_come_straight_back_under_a_new_id():
+    """Let go, then added again in the same words: the real close must save what the wait goes by."""
+    rt = with_runs(rt_with(concern(A, None), answer=take(A), source="own_choice"))
+    asyncio.run(rt.tick())
+    think(rt, T0 + timedelta(minutes=10), drop(A))
+    assert rt.intentions.done[-1].outcome == "let_go" and "closet fan" not in rt.intentions.model_dump_json()
+    rt.state = rt.state.model_copy(update={"concerns": [concern(B, None)]})
+    think(rt, T0 + timedelta(minutes=20), take(B))
+    assert rt.intentions.open == [] and len(rt.runs) == 1
+    late = T0 + timedelta(hours=25)
+    rt.state = rt.state.model_copy(update={"concerns": [concern(B, None).model_copy(update={"opened_at": late, "last_evidence_at": late})]})
+    think(rt, late, {**take(B), "reading": "it matters again"})
+    assert [o.concern_id for o in rt.intentions.open] == [B] and len(rt.runs) == 2
+
+
 def test_an_order_that_never_reached_hub_is_cancelled_too_and_the_404_is_quiet(caplog):
     caplog.set_level("INFO")
     rt = with_runs(rt_with(concern(A, LETTER), answer=take(A), source="own_choice"), down=lambda: True)

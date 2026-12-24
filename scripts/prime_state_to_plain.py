@@ -17,11 +17,14 @@ may still finish, but nobody stores its reply, and its act closes at its horizon
 after issue #5158), add --attention-wins-only: the saved state and the presence are then left as they are.
 
 An image older than the general take-on (2026-12-23, source ``own_choice``) refuses the take-on record the same way. Every use of
-this script takes those entries out too. When only that is needed (the older image is from after PR #5758), add
---own-choices-only: take-ons about attention wins stay. It also drops the note that a closed take-on's run may still be working
+this script takes those entries out too. When only that is needed (the older image has PR #5808), add --own-choices-only: every
+other take-on stays. An image from before PR #5808 also does not know the live check of a letter fix (``letter_verify``): for one
+from between PR #5758 and PR #5808 add --own-choices-and-checks-only. Every use of this script but --own-choices-only takes the
+checks out. It also drops the note that a closed take-on's run may still be working
 (``cancel_until``): the older image does not ask again, so such a run goes on until its own deadline.
 
-    python3 scripts/prime_state_to_plain.py --redis-url redis://<host>:6379/0 [--attention-wins-only | --own-choices-only] [--apply]
+    python3 scripts/prime_state_to_plain.py --redis-url redis://<host>:6379/0 [--attention-wins-only | --own-choices-only |
+        --own-choices-and-checks-only] [--apply]
 """
 from __future__ import annotations
 
@@ -45,7 +48,7 @@ def plain(state: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
-NEWER_SOURCES = ("attention_win", "own_choice")
+NEWER_SOURCES = ("attention_win", "letter_verify", "own_choice")
 NEWER_FIELDS = ("carry_ref", "cancel_until")   # on an ended take-on of any source
 
 
@@ -61,6 +64,7 @@ def main() -> int:
     only = ap.add_mutually_exclusive_group()
     only.add_argument("--attention-wins-only", action="store_true")
     only.add_argument("--own-choices-only", action="store_true")
+    only.add_argument("--own-choices-and-checks-only", action="store_true")
     ap.add_argument("--apply", action="store_true")
     args = ap.parse_args()
     import redis
@@ -68,9 +72,10 @@ def main() -> int:
     r = redis.Redis.from_url(args.redis_url, decode_responses=True, socket_timeout=3)
     raw, taken = r.get(KEY), r.get(INTENTIONS_KEY)
     new: dict[str, str] = {}
-    if raw and not (args.attention_wins_only or args.own_choices_only):
+    if raw and not (args.attention_wins_only or args.own_choices_only or args.own_choices_and_checks_only):
         new[KEY] = json.dumps(plain(json.loads(raw)))
-    gone = ("own_choice",) if args.own_choices_only else NEWER_SOURCES
+    gone = (("own_choice",) if args.own_choices_only else
+            ("letter_verify", "own_choice") if args.own_choices_and_checks_only else NEWER_SOURCES)
     if taken and (kept := without_sources(json.loads(taken), gone)) != json.loads(taken):
         new[INTENTIONS_KEY] = json.dumps(kept)
     if not new:

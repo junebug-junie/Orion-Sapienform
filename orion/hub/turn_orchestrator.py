@@ -1432,7 +1432,8 @@ async def _execute_unified_turn_body(
             correlation_id,
             ingress={
                 **_cockpit_ingress_payload(user_message=heard_message, session_id=session_id, payload=payload,
-                                           utterance_origin=utterance_origin),                # An attempt has its own id and starts later than she sent: the act resolver counts messages, not attempts.
+                                           utterance_origin=utterance_origin),
+                # An attempt has its own id and starts later than she sent: the act resolver counts messages, not attempts.
                 **({"chat_correlation_id": persist_correlation_id, "sent_at": user_sent_at}
                    if persist_correlation_id else {}),
             },

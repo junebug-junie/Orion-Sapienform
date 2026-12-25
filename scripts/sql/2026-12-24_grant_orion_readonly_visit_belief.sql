@@ -8,8 +8,9 @@
 -- An older copy of this file was applied before? Then the views exist and this one stops with nothing changed. Drop both views (the Undo line at
 -- the end), apply this file again, and give orion_hub its two lines again: a dropped view takes its grants with it.
 -- Which copy is live? SELECT count(*) FROM information_schema.columns WHERE table_schema = 'orion_scope' AND table_name = 'vision_belief_check'
--- AND column_name IN ('source', 'clue', 'model_version'): 3 is this one, 0 an older one. No log or table says it. CHECKS_SQL on an older one
--- stops with "column ... does not exist"; when no camera has passed yet it runs, and gives few rows or none.
+-- AND column_name IN ('source', 'clue', 'model_version'): 3 is this one, 0 an older one. No log or table says it. Count with CHECKS_SQL
+-- without k.true_label, which this view never shows. On an older copy that stops with a missing column (clue, source or model_version).
+-- On this copy it always runs: few rows or none means no camera has passed yet.
 -- Then the orion_hub lines for these two views in scripts/sql/2026-12-11_create_role_orion_hub.sql: Hub answers some of Orion's lookups
 -- with its own login (orion/sky_trail/relations.py). They need the views, so this file comes first, and Hub's rebuild after both.
 --
@@ -28,7 +29,7 @@
 --                              was_told: the wrong name could reach Orion. withdrawn_at set: she took the answer back
 -- was_told says what happened, not that the camera is good today: a camera can fail Juniper's checks later.
 --     belief_id, individual_id only once the whole sitting is finished: which of the two is filled tells what kind of card it is
---     source, clue, model_version  the same. With them orion/vision/belief_gate.py CHECKS_SQL can be counted from here: "this camera
+--     source, clue, model_version  the same. With them orion/vision/belief_gate.py CHECKS_SQL (without k.true_label) can be counted from here: "this camera
 --                              passed for this clue at the running model". A wrong answer that a later merge of two names undoes: person.merged_into and
 --                              vision_name_correction.true_label (by check_id), empty when the name may not reach Orion
 -- From a correction back to the moment: vision_name_correction.check_id -> vision_belief_check.belief_id ->

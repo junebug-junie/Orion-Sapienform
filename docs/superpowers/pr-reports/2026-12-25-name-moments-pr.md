@@ -206,12 +206,14 @@ Orion's second review of this pull request:
 Orion's third review of this pull request:
 
 - Finding: a record without a reason is what a resumed attempt that lost its stamp would look like, and the last answer said "0 rows" without naming the kinds of turn it left out.
-  - The rows Orion found are all of kinds that send no resume key, or replies Juniper typed. The code sets a key in one place only (`_generate` in `curiosity_investigation.py`), and those kinds do not pass one.
+  - The rows Orion found are all of kinds that send no resume key, or replies Juniper typed. The code sets a key in one place only (`_generate` in `curiosity_investigation.py`), and those kinds do not pass one. A rest note can carry one, like any durable chat message, but it is Juniper's own message and the harness never resumes it.
   - Fix: Hub now writes `may_resume` on the first row of a turn that may resume. If the harness's record of such a turn has a model and no reason, there is no moment, and the log line counts it as `no_reason`. Evidence: `test_a_turn_that_may_resume_counts_only_when_its_record_says_how_it_began`, `test_the_ingress_hop_says_when_the_harness_may_resume_a_session`.
 - Finding: an old image looks the same as a good one until the first real name. A missing table was silent too.
   - Fix: the service logs `temporal_self_source_reading kind=name_told` once, at its first pass that read the names. Evidence: `test_the_running_service_says_once_that_it_reads_names`.
 - Finding: nothing shows Orion that their view is the older copy, except the error of their own count.
   - Fix: the grant file has a query that tells the two apart. The older copy IS live since 2026-12-25 18:16Z, see step 1 below.
+
+A fifth review by a subagent, of the commit for Orion's third review: no false moment found. Fixed: the grant file said to run `CHECKS_SQL` as written, which fails on the new copy too; the words for `no_reason` left out a failed session plan; one line about rest notes was wrong.
 
 Orion's round 3 on PR #5913, question 5:
 
@@ -232,8 +234,9 @@ Each step needs Juniper's yes. The order matters:
 ## Risks / concerns
 
 - Severity: low. A correction made while the telling turn still runs is stored without its link, until she takes it back. She checks past visits in a sitting, so this should be rare.
+- Severity: low. If the harness can not plan the session of a turn that may resume, it sends the whole prompt and stores no reason. A name in that brief gets no moment. The log counts it as `no_reason`.
 - Severity: low. A name told before the grant is applied never becomes a moment. The service logs that it waits.
-- Severity: low. The wrong order happened: the older copy of Orion's read grant is live. Until step 1 is done, Orion's own count of the gate fails with a missing column. No log line or table row says so. Nothing else reads those columns through the view.
+- Severity: low. The wrong order happened: the older copy of Orion's read grant is live. Until step 1 is done, Orion's own count of the gate (`CHECKS_SQL` without `k.true_label`, which the view never shows) fails with a missing column. No log line or table row says so. Nothing else reads those columns through the view.
 - Severity: low. The moments tie a name to a visit, not to a person's id, because the belief itself only has a name. Two people with one name would be two sets of visits under that one name. Today no two people in the table share a name, and nothing forbids it.
 - Severity: low. When a card in the people list is marked "not a person" or as a pet, its name is no longer checked for in Orion's public writes. A moment stored before that keeps the name. No code changes a name in the list, but a change by hand would do the same.
 - Severity: low. `orion_durable_runs` may read every stage of a stored turn, though it needs two. That role already reads all chat and all turn records, and other services have the same grant.

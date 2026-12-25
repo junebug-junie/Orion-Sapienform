@@ -799,7 +799,8 @@ WHERE i.kind = 'finding' AND i.stored_at >= %(lo)s AND i.stored_at < %(hi)s
     # five of its own first, and a turn stopped there got no word from the model (live 2026-12-25, 14 days: 75 of the 79 turns with five
     # steps). A turn cut before its record had a model can be missed. Available when the turn's record was stored. One telling only: a
     # stored moment is never offered again. A belief that turned silent since then is left out. ts and created_at are naive UTC.
-    # may_resume is Hub's own word on the turn's first row. Such a turn whose record gives no reason lost its stamp: no proof, no moment.
+    # may_resume is Hub's own word on the turn's first row. Such a turn whose record gives no reason lost its stamp, or
+    # the harness could not plan a session and sent the whole prompt after all (fcc_session_resume_plan_failed). They look the same: no moment.
     # Unlike the other kinds that wait for a grant, other services fill these tables: a name told before the grant is there has no moment.
     SourceQuery("name_told", """
 SELECT DISTINCT ON (n.told->>'visit_id', n.told->>'person_label')

@@ -9,7 +9,7 @@ import pytest
 
 from orion.curiosity.focus import CarriedQuestion, format_focus_section
 from orion.prime import run_now
-from orion.prime.gate import NEEDS_INSTRUCTION
+from orion.prime.gate import ENDING_INSTRUCTION
 from orion.schemas.prime_gate import PrimeGateCuriosityV1, PrimeGateRunNowAskV1
 from orion.schemas.registry import resolve
 
@@ -106,7 +106,7 @@ def test_only_a_run_prime_asked_for_is_told_how_to_ask_for_juniper(carried, prim
     focus = SimpleNamespace(question="Q?", why="w", origin="self", chat_correlation_id="prime:t1", refs=[], focus_id="f", created_at=T0,
                             offered_at=T0, expires_at=T0 if carried else T0 + timedelta(hours=48), status="taken")
     assert CarriedQuestion(question="Q?", why="w", correlation_id="prime:t1")
-    assert (NEEDS_INSTRUCTION in "\n".join(format_focus_section(focus))) is told
+    assert (ENDING_INSTRUCTION in "\n".join(format_focus_section(focus))) is told
 
 
 def test_the_new_shapes_are_registered():

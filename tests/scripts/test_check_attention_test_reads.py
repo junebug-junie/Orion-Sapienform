@@ -34,11 +34,9 @@ def test_a_list_near_the_cap_fails_before_a_thought_can_lose_its_record():
     assert any("goes blind" in p for p in chk.problems({**FILE, "prime_reads": many}, None, many))
 
 
-def test_closing_the_test_is_no_way_round_the_check():
-    closed = {**FILE, "open": False}
-    [p] = chk.problems(closed, FILE, ["ONE"])
-    assert "at once" in p
-    assert chk.problems(closed, FILE, FILE["prime_reads"]) == []
+def test_a_pull_request_that_closes_the_test_may_change_prime_too():
+    """Closing stops the reader itself (services/orion-durable-runs/tests/test_attention_win_offers.py), so no result can mix two Primes."""
+    assert chk.problems({**FILE, "open": False}, FILE, ["ONE"]) == []
 
 
 def test_after_the_test_has_ended_prime_may_change():

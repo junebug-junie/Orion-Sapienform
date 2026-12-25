@@ -23,6 +23,7 @@ config:
 	docker compose --env-file .env_example -f $(COMPOSE_FILE) config
 
 up: preflight
+	./scripts/pre_rebuild.sh
 	docker compose --env-file .env -f $(COMPOSE_FILE) up -d
 
 down:
@@ -36,6 +37,7 @@ logs-falkordb:
 
 rebuild:
 	docker compose --env-file .env -f $(COMPOSE_FILE) pull
+	./scripts/pre_rebuild.sh
 	docker compose --env-file .env -f $(COMPOSE_FILE) up -d
 
 health-probe:

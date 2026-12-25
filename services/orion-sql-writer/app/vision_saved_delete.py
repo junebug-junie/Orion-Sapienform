@@ -243,9 +243,10 @@ WHERE c.stream_id = :s AND c.label = 'person' AND c.observed_at < :cut
   AND coalesce(btrim(i.label), '') = ''
   AND NOT EXISTS (SELECT 1 FROM person_link l WHERE l.source_kind = 'vision_individual'
                   AND l.source_ref = c.individual_id AND l.revoked_at IS NULL)
-  -- "Not Marlow" (polarity -1) names nobody.
+  -- "Not Marlow" (polarity -1) names nobody. A yes in the sitting (visit_right) is about a whole visit, everybody's pictures
+  -- of that hour included, and does not lengthen the days a picture is kept.
   AND NOT EXISTS (SELECT 1 FROM vision_person_exemplar e WHERE e.crop_id = c.crop_id AND e.polarity = 1
-                  AND e.revoked_at IS NULL)
+                  AND e.revoked_at IS NULL AND e.source <> 'visit_right')
   -- An old crop with no group, taken while someone named was there, may be theirs.
   AND NOT (c.individual_id IS NULL AND EXISTS (
       SELECT 1 FROM vision_individual_sighting s JOIN vision_individual n ON n.individual_id = s.individual_id

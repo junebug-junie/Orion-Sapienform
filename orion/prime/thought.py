@@ -838,7 +838,7 @@ def _now_lines(inputs: FrameInputs, state: Optional[PrimeStateV1] = None) -> lis
     dropped = dropped_organ + dropped_total + cut_here
     if dropped > 0:
         # The cap the server cut this now to (TemporalNowV1.max_items, PR #5640). A server built before that field
-        # served NOW_DEFAULT_MAX_ITEMS (24), so the wording during attention winner test 2026-12-c is unchanged and
+        # served NOW_DEFAULT_MAX_ITEMS (24), so the wording
         # stays true for organ-cap-only drops after the served cap moves.
         served = int(_num((inputs.orion_now or {}).get("max_items")))
         effective_cap = NOW_MAX_ITEMS if cut_here else (served if served > 0 else NOW_DEFAULT_MAX_ITEMS)

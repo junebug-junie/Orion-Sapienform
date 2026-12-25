@@ -12,18 +12,28 @@ from typing import Any, Mapping, Optional, Sequence
 from uuid import UUID
 
 from orion.prime import gate
+from orion.prime.found import NO_LINE, cut
 from orion.schemas.notify import NotificationRequest
 from orion.schemas.prime_gate import PROMISE
 
 EVENT_KIND = "prime_gate"
 SUBJECT_MAX = 80
-PREFIX = {"starting": "Orion (starting)", "waiting": "Orion (waiting)", "needs_juniper": "Orion (needs you)",
-          "did_not_work": "Orion (did not work)", "message": "Orion"}
+# The steps "starting" and "working" are the run accepted and the run on the GPU (manual_migration_prime_gate_v3_found_and_gpu.sql).
+PREFIX = {"starting": "Orion (queued)", "waiting": "Orion (waiting)", "working": "Orion (starting)", "needs_juniper": "Orion (needs you)",
+          "did_not_work": "Orion (did not work)", "done": "Orion (done)", "message": "Orion"}
 _WHAT = {
     "turn_promise": "a promise Orion made", "project_step": "a step in one of Orion's projects",
     "project_choice": "choosing what project to work on", "chore": "a GitHub issue", "letter_chore": "a fix from a daily letter",
     "letter_verify": "a check that a fix from a daily letter works", "attention_win": "something that won Orion's attention",
     "own_choice": "something Orion chose to follow up"}
+
+# What a run is called where Hub shows what is running.
+_DOING = {
+    "turn_promise": "Carrying out a promise", "project_step": "Working on a project", "project_choice": "Choosing what project to work on",
+    "chore": "Working on a GitHub issue", "letter_chore": "Fixing something from a daily letter",
+    "letter_verify": "Checking a fix from a daily letter", "attention_win": "Following up what won Orion's attention",
+    "own_choice": "Following up something Orion chose"}
+RUN_NAME_MAX = 140
 
 Row = Mapping[str, Any]
 # (heading or None, text, whether it is quoted)
@@ -36,6 +46,13 @@ def _one_line(text: Any) -> str:
 
 def _unconfirmed(row: Row) -> bool:
     return row.get("state") == "not_confirmed"
+
+
+def run_name(row: Row) -> str:
+    """What a run is and what it is about, for the pages that show what runs."""
+    doing = "Following a question" if row.get("kind") == "curiosity_now" else _DOING.get(str(row.get("source")), "Carrying out something Orion took on")
+    about = _one_line(row.get("concern_name")) or _one_line(row.get("question")) or _one_line(row.get("subject"))
+    return cut(f"{doing}: {about}" if about else doing, RUN_NAME_MAX)
 
 
 def title(row: Row, step: str) -> str:
@@ -57,6 +74,15 @@ def _what(row: Row) -> str:
     return f"GitHub issue #{number}" if row.get("source") == "chore" and number.isdigit() else what
 
 
+def _found_part(row: Row) -> Optional[Part]:
+    said = gate.clean(row.get("found"))
+    if not said:
+        return None
+    if said.startswith(NO_LINE):
+        return ("Orion wrote no one-line finding. The reply begins", said.removeprefix(NO_LINE), True)
+    return ("What Orion found, in their words", said, True)
+
+
 def _facts(row: Row, step: str) -> list[Part]:
     what, state = _what(row), row.get("state")
     began = f"It was accepted {gate.denver(row['started_at'])}." if row.get("started_at") else ""
@@ -65,13 +91,21 @@ def _facts(row: Row, step: str) -> list[Part]:
         return []
     if step == "starting":
         if began:
-            out.append((None, f"Orion is starting this: {what}. {began} The run can still wait for the GPU before it works.", False))
+            out.append((None, f"This is queued: {what}. {began} It waits for the GPU. Another email says when it has it.", False))
         elif row.get("kind") == "curiosity_now":
             out.append((None, f"Orion is trying to start this: {what}. Hub handed it over and has no receipt yet, so it may already be on its way. "
                               f"Orion decided it {gate.denver(row['decided_at'])}.", False))
         else:
             out.append((None, f"Orion is trying to start this: {what}. The run has not been accepted yet. The order is sent again until it is. "
                               f"Orion decided it {gate.denver(row['decided_at'])}.", False))
+    elif step == "working":
+        out.append((None, f"Orion is starting this now: {what}. {began} It got the GPU {gate.denver(row['gpu_at'])}.", False))
+    elif step == "done":
+        out.append((None, f"This is done: {what}. {began}".strip(), False))
+        out.append(_found_part(row) or (None, "The run left no finding in its own words.", False))
+        if row.get("reason"):
+            out.append(("What was recorded about how it ended", str(row["reason"]), True))
+        return out
     elif step == "waiting":
         out.append((None, f"This is waiting: {what}. It has waited since {gate.denver(row['decided_at'])}.", False))
         if began:
@@ -83,13 +117,15 @@ def _facts(row: Row, step: str) -> list[Part]:
         out.append(("What the run's reply says it needs, in Orion's words", str(row.get("ask") or ""), True))
         if row.get("door_fact"):
             out.append((None, str(row["door_fact"]), False))
-        return out
+        found = _found_part(row)
+        return [*out, found] if found else out
     else:
         how = ("ran to its end and may have worked, but its reply was not confirmed as saved" if _unconfirmed(row)
                else "is lost: how it ended is not known" if state == "lost" else "did not work")
         out.append((None, f"This {how}: {what}. {began}".strip(), False))
         out.append(("What was recorded about how it ended", str(row.get("reason") or "nothing"), True))
-        return out
+        found = _found_part(row)
+        return [*out, found] if found else out
     if state not in ("waiting", "starting"):
         out.append((None, f"It has ended since then. Its state now: {str(state).replace('_', ' ')}.", False))
     return out
@@ -113,7 +149,7 @@ def _parts(row: Row, step: str) -> list[Part]:
     out = _facts(row, step)
     words = gate.clean(row.get("to_juniper"))
     why = gate.clean(row.get("why"))
-    first = step in ("starting", "waiting", "message")
+    first = step in ("starting", "waiting", "working", "message")
     if words:
         out.append(("Orion wrote" if first else "What Orion wrote when it began", words, True))
     elif why:
@@ -131,7 +167,7 @@ def _links(base: str, row: Row, step: str) -> list[tuple[str, str]]:
     if not base:
         return []
     page = f"{base}/prime/gate/{row['gate_id']}"
-    stop = [("Stop this", f"{page}#stop")] if step in ("starting", "waiting") and row.get("ended_at") is None else []
+    stop = [("Stop this", f"{page}#stop")] if step in ("starting", "waiting", "working") and row.get("ended_at") is None else []
     return [("The record", page), *stop, ("Reply in chat", f"{base}/")]
 
 
@@ -202,4 +238,4 @@ def build_combined(rows: Sequence[tuple[Row, str]], *, notification_id: UUID, ba
                     doubts=doubts, context={"gate_ids": [f"{row['gate_id']}:{step}" for row, step in rows]})
 
 
-__all__ = ["EVENT_KIND", "PREFIX", "SUBJECT_MAX", "build", "build_combined", "title"]
+__all__ = ["EVENT_KIND", "PREFIX", "RUN_NAME_MAX", "SUBJECT_MAX", "build", "build_combined", "run_name", "title"]

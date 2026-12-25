@@ -24,8 +24,6 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import text
-
 from orion.regulation.juniper_turns import JUNIPER_TURN_PREDICATE
 
 BASE_RATE_ACTORS = frozenset({"hub.outreach"})
@@ -92,7 +90,7 @@ def base_rate_from_turns(turn_starts: Iterable[datetime], *, opened_at: datetime
 
 
 # chat_history_log.created_at is naive on the server clock (see orion/regulation/juniper_turns.py).
-_TURNS_SQL = text(
+_TURNS_SQL = (
     f"""
     SELECT created_at AT TIME ZONE current_setting('TimeZone') AS ts
       FROM chat_history_log
@@ -101,7 +99,7 @@ _TURNS_SQL = text(
        AND created_at <= CAST(:until AS timestamptz) AT TIME ZONE current_setting('TimeZone')
     """
 )
-_FIRST_TURN_SQL = text(
+_FIRST_TURN_SQL = (
     f"SELECT min(created_at) AT TIME ZONE current_setting('TimeZone') FROM chat_history_log "
     f"WHERE {JUNIPER_TURN_PREDICATE}"
 )
@@ -119,10 +117,12 @@ def juniper_reply_base_rate(conn: Any, *, opened_at: datetime, horizon_sec: floa
     ``predicted``, ``error``, the outcome row's baseline and ``surprise_nats`` (-ln q(y) of the stated p, shared bet
     primitives Patch B) are hour-relative; the posterior update still uses the pooled posterior. ``predicted_n`` on an outreach act is
     the number of history days, and ``cold_start`` is False."""
+    from sqlalchemy import text  # here, because orion-prediction reads this module's constants and has no SQLAlchemy
+
     opened = _aware(opened_at)
-    first = conn.execute(_FIRST_TURN_SQL).scalar()
+    first = conn.execute(text(_FIRST_TURN_SQL)).scalar()
     if first is None:
         return None
-    rows = conn.execute(_TURNS_SQL, {"since": opened - timedelta(days=days + 2), "until": opened}).fetchall()
+    rows = conn.execute(text(_TURNS_SQL), {"since": opened - timedelta(days=days + 2), "until": opened}).fetchall()
     return base_rate_from_turns((r[0] for r in rows), opened_at=opened, horizon_sec=horizon_sec,
                                 first_turn_at=first, days=days)

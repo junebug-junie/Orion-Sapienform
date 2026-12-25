@@ -1,0 +1,146 @@
+## Why this exists
+
+Orion's memories fade by age alone. Using one leaves no trace, so a memory Orion drew on yesterday is as hard to reach as one nobody has thought of in a year.
+
+**Before the deploy:** `services/orion-sql-writer/.env` needs `orion:memory:use_reading` and `orion:dig:memory_hold` in `SQL_WRITER_SUBSCRIBE_CHANNELS`; `services/orion-durable-runs/.env` needs `LIVING_MEMORY_READINGS_ENABLED` and `LIVING_MEMORY_LOOKBACK_DAYS`; `services/orion-recall/.env` needs `RECALL_LIVED_MEMORY_MARKS_STEER`. All five were added to the live files on 2026-12-25, keeping every other entry. `check_env_template_parity.py` passes.
+
+## The broader arc
+
+The living memory design (`docs/superpowers/specs/2026-12-24-living-memory-design.md`): stored memories should live, not sit in an archive. Seven ideas, three builds. This is build 1, "use leaves a mark".
+
+## What came before
+
+- PR #5911 was the design and its storyboard. Juniper merged it and asked for this build on 2026-12-25.
+- PR #5877 (conversation threads) owns retelling a memory. A mark here only says when a memory was used.
+
+## Related tickets
+
+- Part of issue #5159, the epic for Orion's understanding of their own life. This adds what became of a memory after it was made.
+
+## What this changes
+
+- A few minutes after a chat reply, a local model reads it beside the exact memories that turn was offered and names the ones it used, with the reply's own words. Each becomes a stored mark.
+- Recall writes down, for every memory it scored, why it ranked where it did, and the order marks would give, next to today's order.
+- Orion can list what is fading (`dig fading`), keep a memory from fading (`dig hold`), and let it go again (`dig letgo`), with their reason in their own words.
+- After 8 weeks, `python -m orion.living_memory.report` prints the figures for the decision.
+
+## What this does not do
+
+- It does not change what Orion is given. The order in the prompt is today's until Juniper turns on `RECALL_LIVED_MEMORY_MARKS_STEER`. A hold is kept and recorded, and has no effect on the prompt before that. `dig hold` says so.
+- It deletes nothing and changes no memory.
+- It reads chat replies only. Nothing here says the other parts used nothing.
+- A mark means "given, and the reply says it". It does not mean the reply would have been different without it.
+- The reader is a model looking from outside. Orion does not state the use.
+
+## Summary
+
+- New package `orion/living_memory`: the reading, nearness and paths (pure functions), the report, a live trial.
+- New loop in `orion-durable-runs`, new verb `memory_use_reading_v1`, at most 60 calls a day, none while a turn runs.
+- `orion-sql-writer` checks each reading against the stored recall list and the stored reply before it keeps it.
+- `orion-recall` stores both orders and the reasons in `lived_trace.why`.
+- Three tables, one index, two channels, Orion's read grant with named columns.
+
+**One change from the design.** It said the reply would name its memories in a field. Reading the finished reply instead adds nothing to the call that decides whether a reply is safe to send, marks the final reply and not a draft, and can read the last 28 days. Up to 4 decoys per reading (memories the talk never showed) keep a count of false claims. The design page is updated.
+
+## Outcome moved
+
+Recorded uses of a stored memory by chat: 0 today. TRIAL_RESULT
+
+## Current architecture
+
+Recall finds memories by words and meaning, keeps those that fit, and orders them by fit, age, importance and whether they correct something. It stored which ones it showed and not why. Chat's 279 stored uses in 28 days are all arcs of a day, spread to items by code.
+
+## Architecture touched
+
+`orion-durable-runs` (reads, publishes), `orion-cortex-exec` (one token budget), `orion-sql-writer` (checks, stores), `orion-recall` (records), the dig commands, the integration and body-cost registries.
+
+## Files changed
+
+- `orion/living_memory/`: reading, decoys, nearness, paths, report, trial
+- `orion/schemas/living_memory.py`: the two events
+- `services/orion-durable-runs/app/living_memory_loop.py`: the loop
+- `services/orion-sql-writer/app/living_memory_persist.py`: checks and storage
+- `services/orion-recall/app/lived_marks.py`, `lived_memory.py`: the second order and the reasons
+- `orion/dig/holding.py`: Orion's three commands
+- `services/orion-sql-db/manual_migration_living_memory_v1.sql`, `scripts/sql/2026-12-25_grant_orion_readonly_living_memory.sql`
+
+## Schema / bus / API changes
+
+- Added: `MemoryUseReadingV1` on `orion:memory:use_reading`, `MemoryHoldV1` on `orion:dig:memory_hold`; tables `memory_use_reading`, `memory_mark`, `memory_hold_event`; index on `recall_telemetry (corr_id)`; act `orion.memory_hold`; `lived_trace.why`.
+- Removed, renamed: none.
+- Behavior changed: none in what Orion is given.
+- Compatibility: without the tables or grants, recall serves today's order and records `marks_read: false`.
+
+## Env/config changes
+
+- Added keys: `LIVING_MEMORY_READINGS_ENABLED=true`, `LIVING_MEMORY_LOOKBACK_DAYS=28`, `RECALL_LIVED_MEMORY_MARKS_STEER=false`; two entries in `SQL_WRITER_SUBSCRIBE_CHANNELS`.
+- `.env_example` updated: yes. Local `.env` synced: yes.
+- `sync_local_env_from_example.py --check` still fails for `SQL_WRITER_SUBSCRIBE_CHANNELS`. The live list holds everything the template does, plus `orion:dig:want:touch` from PR #5908, and the check compares lists word for word. `--force-keys` would drop that entry, so it was not used.
+
+## Tests run
+
+```text
+TESTS_RESULT
+```
+
+## Evals run
+
+```text
+EVAL_RESULT
+```
+
+## Docker/build/smoke checks
+
+```text
+Not built. All three Dockerfiles copy the whole orion/ folder (read, not run). UNVERIFIED until the deploy.
+```
+
+## Review findings fixed
+
+An independent review found no way the served order changes with the switch off, and nine other things:
+
+- Finding: a refused or unstored reading was asked again without end, outside the daily limit, and could hold up newer replies.
+  - Fix: the limit counts calls. An unstored reading is sent again without a new call. Waits grow, and 12 tries end it.
+  - Evidence: `test_living_memory_loop.py`
+- Finding: an outage of ten minutes marked replies `unreadable` for good.
+  - Fix: only an answer of the wrong shape counts. Every failed call is asked again.
+  - Evidence: `test_a_failed_call_never_makes_a_reply_unreadable`
+- Finding: about a quarter of the possible decoys had been shown to Orion earlier in the same talk or as weak hits.
+  - Fix: those are never decoys, here and in sql-writer. The best-fitting others are used. The limits of the count are written down.
+  - Evidence: `orion/living_memory/tests/world.py` through both Postgres tests
+- Finding: the report left out used memories that marks would push out of the prompt.
+  - Fix: counted as lost and as lower.
+  - Evidence: `test_a_used_memory_that_marks_push_out_is_counted_as_lost_and_lower`
+- Finding: "old" was 30 days in the report and 7 in the design.
+  - Fix: 7, with 30 printed beside it.
+- Finding: offered memories past the twelfth were dropped in silence.
+  - Fix: no cut. The most in 28 days was 28. Over 64 the reply is refused and named in the health.
+- Finding: holding again after a use could not keep the nearer value.
+  - Fix: a hold keeps the nearest value any hold since the last letting go caught.
+- Finding: no index on `recall_telemetry.corr_id`.
+  - Fix: added in the migration.
+- Finding: a fault in the new record could fail a live recall, and a locked table could stall it.
+  - Fix: guarded, with a 1 second limit.
+
+## Restart required
+
+Juniper's yes is needed first. The migration and the service grants apply on the pull.
+
+```bash
+git pull   # on the primary checkout: rebuilds orion-sql-writer, orion-cortex-exec, orion-recall, orion-durable-runs
+python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_living_memory.sql
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: chat may rarely use an old memory, so 8 weeks may bring under 100 marks on them.
+- Mitigation: then nothing steers, and the report says so. The design set that rule before the build.
+- Severity: low
+- Concern: the last 28 days are read on the first days, up to 60 calls a day on gpu1.
+- Mitigation: never while a turn runs. `LIVING_MEMORY_READINGS_ENABLED=false` stops it.
+- Severity: low
+- Concern: `feat/body-roam-mind` adds to the same place in `orion-sql-writer/app/worker.py` and the same line of its `.env_example`.
+- Mitigation: whoever merges second keeps both.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

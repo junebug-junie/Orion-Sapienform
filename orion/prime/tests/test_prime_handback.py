@@ -344,6 +344,12 @@ def test_frame_without_handback_is_unchanged():
     assert "TURNS THAT HANDED BACK" not in frame
 
 
+def test_a_take_on_hands_back_what_it_found_and_not_how_its_reply_opened():
+    final = "Verified the promise turn first, then did the work. Here's the record.\n" + "detail " * 400 + "\nFOUND: The folder is scratch, so nothing was lost."
+    [sig] = _signals(_finalize("c9", final))
+    assert hb.turn_gist("intention", "", sig.final_excerpt) == "The folder is scratch, so nothing was lost."
+
+
 def test_gist_drops_markdown_bold_and_reads_json_replies():
     assert hb.turn_gist("curiosity", "", "**Answer recorded** for run 09b7") == "Answer recorded for run 09b7"
     assert hb.turn_gist("curiosity", "", '```json\n{"what_i_learned": "gaps are the gate"}\n```') == "gaps are the gate"

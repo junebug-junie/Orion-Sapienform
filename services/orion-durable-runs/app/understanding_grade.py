@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Mapping, Optional
 
 from app.exploration_pick import gateway_reply
-from app.understanding_store import PRIME_STATE_KEY, _all, read_bodies, read_claims, read_events
+from app.understanding_store import PRIME_STATE_KEY, _all, read_bodies, read_cited, read_claims
 from orion.core.bus.async_service import RpcPublishedToNobody
 from orion.gpu_pool.shed_backoff import gateway_shed_refusal
 from orion.schemas.durable_run import CHAT_ORION_TURN_WORKFLOW
@@ -239,7 +239,7 @@ class UnderstandingGrader:
         """None when graded, else why not."""
         async with self.pool.connection() as conn:
             claims = await read_claims(conn, version["version_id"])
-            events, bodies = await read_events(conn, sorted({c.event_id for claim in claims for c in claim.citations}))
+            events, bodies = await read_cited(conn, claims)
         words = standing_text(claims, events=events, bodies=bodies, as_of=self.now())
         sheet = await asyncio.to_thread(make_sheet, version["version_id"], claims, words,
                                         with_cited(await self._pool(), events.values()),

@@ -16,7 +16,7 @@ from app.understanding_grade import UnderstandingGrader
 from app.understanding_health import DAY, GRADES_SQL, UnderstandingHealth, grade_status
 from app.understanding_poll import READ_NOTHING, READ_UP_TO_SQL, UnderstandingPoller
 from app.understanding_replies import UnderstandingReplies
-from app.understanding_store import _all, read_claims, read_events, read_picture
+from app.understanding_store import _all, read_cited, read_claims, read_picture
 from orion.understanding.evidence import ALLOWED_KINDS, evidence_text
 from orion.understanding.grader import text_hash
 from orion.understanding.verify import standing_text
@@ -64,7 +64,7 @@ async def grades(pool: Any, version_id: str, now: datetime) -> Optional[dict[str
         graded = await _all(conn, GRADED_SQL, {"id": version_id})
         checks = await _all(conn, CHECKS_OF_SQL, {"id": version_id})
         wrong = {c["wrong_event_id"] for c in checks if c["wrong_event_id"]}
-        events, bodies = await read_events(conn, sorted(wrong | {x.event_id for c in claims for x in c.citations}))
+        events, bodies = await read_cited(conn, claims, wrong)
     words = standing_text(claims, events=events, bodies=bodies, as_of=now)
     said = (graded[0]["grade_summary"].get("claims") or {}) if graded else {}
     text_of = {c.claim_id: c.claim_text for c in claims}

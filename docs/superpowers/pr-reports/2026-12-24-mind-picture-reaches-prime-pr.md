@@ -112,7 +112,7 @@ orion-mind, whole suite: 883 passed
 orion-thought, whole suite: 713 passed, 32 skipped (they need a database)
 orion/{understanding,mindloop,prime,temporal_self,sky_trail}: 2088 passed, 1 failed (Hub's read list, above); fixed, and orion/sky_trail with the role file's test and Hub's dossier test: 130 passed
 after the review of these fixes: orion/understanding 316 passed; test_understanding_picture_postgres.py 15 passed
-Static gates: GATES_RESULT
+All 62 steps of orion-static-gates.yml: passed, on ad9df1c192. After it only this line changed.
 ```
 
 After the second review of 2026-12-25:

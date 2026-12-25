@@ -60,6 +60,7 @@ LOOK_OUT, MET, OWN_LOOK, ANOTHER_LOOK = "look:", "met:", "met:own_look", "met:an
 GRAPH_THINGS = ("referent", "graph_node")
 PICK_WALL_SEC = 150.0               # a look with less wall time left than one model pick may take does not ask for one
 START_WORDLESS = "start_wordless: the start has no words"     # true for the whole look, so the look does not read words again
+LOOK_TIME_SPENT = "look_time_spent: this look had"            # its own database time, not a slow database. Says how much was left
 WORDS_SEC = 5.0         # all the reads of one question together, with EXPLORER_WORDS_ENABLED
 PICK_REST = timedelta(minutes=5)    # after a refusal no tie is asked about for this long: at a share of 0 each one would cost a read and a call
 
@@ -708,13 +709,15 @@ class Coordinator:
     async def _ask_model(self, start: str, tied: list[str], eyes: Readers, *, words_sec: float) -> StepPickV1:
         """One of several equally good next steps, or stop. Anything that goes wrong is a refusal, and code's step stands."""
         asked = StepPickV1(pick_id=uuid4().hex, options=[], code_took=tied[0], outcome="refused", reason="no_labels: fewer than two have words")
-        reading = True
+        reading, words_on = True, self.s.words_enabled
         try:
-            things, silent = await self._things([start, *tied], eyes, words_sec)
+            things, silent = await self._things([start, *tied], eyes, words_sec) if words_sec > 0 or not words_on else ({}, {})
             reading = False
             shown = [things[r] for r in tied if r in things][:PICK_OPTIONS_MAX]
             asked.withheld = silent
-            if start not in things:
+            if words_on and words_sec <= 0:
+                asked.reason = f"{LOOK_TIME_SPENT} 0.00 s left, so no words were read"
+            elif start not in things:
                 asked.reason = START_WORDLESS + (f" ({silent[start]})" if start in silent else "")
             elif len(shown) > 1:
                 asked.options = [o.ref for o in shown]
@@ -730,7 +733,10 @@ class Coordinator:
             cause = exc.cause if isinstance(exc, WordsUnread) else type(exc).__name__
             if reading and (isinstance(exc, TimeoutError) or cause == "QueryCanceled"):     # all the reads together, or one that the server stopped
                 cause = "read_too_slow"
-            self.pick_unasked[cause] = self.pick_unasked.get(cause, 0) + 1
+            if cause == "read_too_slow" and words_on and words_sec < WORDS_SEC:
+                asked.reason = f"{LOOK_TIME_SPENT} {words_sec:.2f} s left, and the words were not read in it"
+            else:
+                self.pick_unasked[cause] = self.pick_unasked.get(cause, 0) + 1
             # Not "no words": the read or the request failed. No text of a record is in it.
             logger.warning("explorer_pick_unasked pick_id=%s start=%s reason=%s", asked.pick_id, start, asked.reason)
         # Without words nothing was asked, and the next tie may have them: resting here would cost picks (18.8 a day down to 11.3, replayed
@@ -738,7 +744,7 @@ class Coordinator:
         if asked.outcome == "refused":
             why = str(asked.reason).split(":")[0]
             self.pick_refusals[why] = self.pick_refusals.get(why, 0) + 1
-            if why not in ("no_labels", "start_wordless"):
+            if why not in ("no_labels", "start_wordless", "look_time_spent"):
                 self._pick_after = self.now() + PICK_REST
         self.picks[asked.outcome] += 1
         return asked

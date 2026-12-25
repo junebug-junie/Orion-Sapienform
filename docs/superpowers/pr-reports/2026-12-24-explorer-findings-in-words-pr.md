@@ -56,6 +56,8 @@ Findings of 7 days with a sentence: 120 of 310 connections, 14 of 14 gaps, 6 of 
 
 ## Tests
 
+After the third review, main merged in, on a throwaway Postgres 16: orion-explorer 169 passed (5 new).
+
 After merging main with PR #5885 (Expecting) on 2026-12-25:
 
 ```text
@@ -108,7 +110,7 @@ Six questions. Changed because of them:
 - A read that failed or was too slow writes the log line `explorer_pick_unasked`. It never counted as "no words", and now a test shows it.
 - A test reads an energy hour as `orion_readonly` with only its column grant.
 
-Not changed, and for Juniper before `EXPLORER_WORDS_ENABLED` goes on: the pick prompt is kept for about a day in the bus recording on athena (`orion-bus-mirror`), as every other model call's prompt is.
+Not changed, and for Juniper before `EXPLORER_WORDS_ENABLED` goes on: the pick prompt is kept in the bus recording on athena (`orion-bus-mirror`), as every other model call's prompt is. How long: see "Where a pick's prompt is kept".
 
 ## Orion's second review (2026-12-25)
 
@@ -116,7 +118,7 @@ Four questions. The first review answer was wrong or thin on each of these point
 
 - **How long a prompt is kept.** "About 24 hours" was too short. The recording is pruned about every 1.5 to 1.8 hours, not every hour, so a row lives 24 to about 26.5 hours. The oldest row seen was 25 h 33 min old. The bus-mirror README said that service was stopped. It runs, and the README says so now.
 - **Prompt heads in a log.** cortex-exec logs the first characters of each prompt. For a pick that is only the fixed instructions, because the records come later in the template. That was an accident of the order. A test pins it now, on the real plan and the real call.
-- **Memory text on the HTTP route.** That was new text on a service with no login, and the first answer did not say so. A memory's statement often repeats a chat: of 723 memories in the findings of 30 days, 129 repeat six or more words of one in a row. It is withheld on that route now. The names of 13 people were readable there too, and are withheld now. Sentences there fall from 480 to 179 for the findings of 30 days. Seven of 909 other texts repeat a chat, and 100 repeat a memory in other records, such as Prime's own thoughts. Those stay. Three texts do both. The pick and Understanding still read memories.
+- **Memory text on the HTTP route.** That was new text on a service with no login, and the first answer did not say so. A memory's statement often repeats a chat: of 723 memories in the findings of 30 days, 129 repeat six or more words in a row of what was said to Orion (with Orion's own replies it is 280, see the third review). It is withheld on that route now. The names of 13 people were readable there too, and are withheld now. Sentences there fall from 480 to 179 for the findings of 30 days. Seven of 909 other texts repeat what was said to Orion (27 with Orion's replies), and 100 repeat a memory in other records, such as Prime's own thoughts. Those stay. Three texts do both. The pick and Understanding still read memories.
 - **Slow reads.** `/health` lumped every question that was not asked into one count. `model_picks.unasked_by_cause` splits it: `read_too_slow`, or the name of the error.
 
 Also: a year in a name stays, since 468 of 12,861 stored names hold one ("1951 refugee convention"), and a test says so. The durable-runs README has the query that shows the grader's verdict on claims that cite a finding, and a test runs that query. It returns no row today, because no live claim cites one.
@@ -125,9 +127,56 @@ One test was empty: the chat check on the chain route compared against a finding
 
 A second agent reviewed these changes before the push. Six findings, all real. Fixed: the query counted verdicts of a judge that was thrown out; people's names were still on the route; the test for a stopped read passed through another path; `/health` said `RuntimeError` where the database error's name was promised; and two sentences here and in the README said too much.
 
+## Orion's third review (2026-12-25)
+
+Seven questions. What changed:
+
+- **How long a prompt really stays.** "About a day" was true for a row and not for its bytes. Measured, see the next section.
+- **How many memories repeat a chat.** 129 counted only what was said to Orion. With Orion's replies it is 280 of 727. The query is below. Memories were already withheld on the route, so nothing about that choice changes.
+- **Who can read the route.** The port is open on every address of athena, so "no login" means any machine that reaches athena. The README says so.
+- **A look that spent its own time.** It would have read words for 0.05 s and blamed the database. Now it reads nothing and says `look_time_spent`, with the seconds left. The same name is used when a read is cut off by what was left of the look and not by the full 5 s. It starts no rest. The read's time limit is put back to what it was.
+- **The first live sign with a share of 0** is named under "How to turn it on".
+
+### Where a pick's prompt is kept
+
+`orion-bus-mirror` runs with `MIRROR_PATTERN=orion:*`: it records the whole bus. A pick's request and reply travel on channels that match, so they are copied there with their full text.
+
+| Store | How long |
+|---|---|
+| Rows of `/mnt/postgres/bus-mirror/data/bus_mirror.sqlite` | 24 to about 26.5 hours. Longer if the service is stopped |
+| Free pages of that file | Zeroed on delete: 599 of 602 sampled pages were zeros, and 3 were being refilled |
+| `bus_mirror.sqlite-wal` beside it (617 MB) | **No time limit.** It held 62 row heads over 24 hours old, the oldest 31.8 hours |
+| `/data/parquet` (`MIRROR_PARQUET_DIR`) | Made at every start, empty, nothing writes to it |
+| `/mnt/postgres/dumps/bus-mirror/bus_mirror.sqlite` (104.5 GB) | **No expiry.** Bus traffic of 2026-01-09 to 2026-04-07, model prompts included. No pick can be in it, because it ended before explorers existed |
+
+No job in the repo copies the recording. The nightly backups take `/mnt/scripts` and named databases. If `MIRROR_DATA_DIR` were unset, the recording would move into the checkout and the nightly `/mnt/scripts` backup would keep up to 14 copies. Jobs set up only on the host were not checked.
+
+### Memories that repeat a chat
+
+Run with `python3 scripts/orion_sql_read.py`. Lower case, everything but letters, digits and apostrophes becomes one space, six words in a row, all stored chats. On 2026-12-25: 727 memories, 280 repeat a chat, 129 a prompt, 172 a reply; 228 with chats of the last 120 days. If punctuation is kept and only case and spaces are folded, 120 days give 166, which is Orion's count of 165.
+
+```sql
+WITH mem AS (
+  SELECT DISTINCT m.memory_id::text AS id, regexp_split_to_array(btrim(regexp_replace(lower(m.statement), '[^a-z0-9'']+', ' ', 'g')), ' ') AS w
+  FROM exploration_finding f, unnest(f.things) t JOIN episode_memory m ON 'memory_episode:' || m.memory_id::text = t
+  WHERE f.found_at > now() - interval '30 days'),
+chat AS (
+  SELECT id, 'prompt' AS side, regexp_split_to_array(btrim(regexp_replace(lower(prompt), '[^a-z0-9'']+', ' ', 'g')), ' ') AS w, created_at AS at FROM chat_history_log WHERE prompt IS NOT NULL
+  UNION ALL SELECT id, 'response', regexp_split_to_array(btrim(regexp_replace(lower(response), '[^a-z0-9'']+', ' ', 'g')), ' '), created_at FROM chat_history_log WHERE response IS NOT NULL),
+cs AS MATERIALIZED (
+  SELECT array_to_string(w[i:i+5], ' ') AS g, bool_or(side = 'prompt') AS p, bool_or(side = 'response') AS r, max(at) AS newest
+  FROM chat, generate_series(1, cardinality(w) - 5) i GROUP BY 1),
+ms AS (SELECT DISTINCT id, array_to_string(w[i:i+5], ' ') AS g FROM mem, generate_series(1, cardinality(w) - 5) i),
+hit AS (SELECT ms.id, bool_or(p) AS p, bool_or(r) AS r, max(newest) AS newest FROM ms JOIN cs USING (g) GROUP BY 1)
+SELECT (SELECT count(*) FROM mem) AS memories, count(*) AS either, count(*) FILTER (WHERE p) AS in_prompt, count(*) FILTER (WHERE r) AS in_response,
+       count(*) FILTER (WHERE newest > now() - interval '120 days') AS either_120d, count(*) FILTER (WHERE newest > now() - interval '30 days') AS either_30d FROM hit
+```
+
+A second agent reviewed these changes before the push. It found no code defect and two wrong statements in the texts, the size of the archive and what `read_too_slow` means with the switch off. Both are fixed.
+
 ## Choices made
 
-- Words of a chat may go to the local model that picks, as Understanding already does. They are withheld on the HTTP route, and this change logs and stores none. The bus recording keeps the whole prompt for about a day, see above. A memory's own statement and a person's name are withheld on that route too. Other records that repeat a memory are not.
+- Words of a chat may go to the local model that picks, as Understanding already does. They are withheld on the HTTP route, and this change logs and stores none. The bus recording keeps the whole prompt, see "Where a pick's prompt is kept". A memory's own statement and a person's name are withheld on that route too. Other records that repeat a memory are not.
 - A path must have words at both ends and for at least one thing between. The rest are counted.
 - A missing table or grant costs only the findings. A database that is away fails the run, as every other read there does, so the picture is not emptied by an outage.
 
@@ -138,10 +187,14 @@ True first: this is merged and both services run it. There is no migration and n
 1. `UNDERSTANDING_FINDINGS_ENABLED=true` in `services/orion-durable-runs/.env`, then restart orion-durable-runs. Nothing of Orion's reads Understanding on main today. Once another change lets Prime read it, a cited finding can reach Prime that way.
 2. `EXPLORER_WORDS_ENABLED=true` in `services/orion-explorer/.env`, then restart orion-explorer. It changes the picks only while `MODEL_CALL_EXPLORATION_SHARE` is above 0. Other picks lead to other findings, and those reach Prime's agenda. The attention winner test that this had to wait for closed on 2026-12-24 (PR #5885).
 
+The first live sign of step 2, while the share is still 0: refusals move from `start_wordless` to `exploration_share_zero` in `/health`, `pick.withheld` is filled in `exploration_work.steps_json`, and a stored question lists an option of a kind that had no words before (`energy_hour`, `organ`, `act`, `prior`, `reading_concept`, `chat_turn`). The last one is the proof, because the old labels can not produce it: 0 of 202 questions in the 7 days before. A share of 0 can not show a better pick.
+
 Off again: set it to `false` and restart. A claim that rests on a finding leaves the picture at the next run. Nothing has to be cleaned up.
 
 ## Risks
 
+- **Medium:** the bus recording's `-wal` file has no time limit, so a prompt can outlive its row there. That is so for every model call today and is not changed here. A periodic `PRAGMA wal_checkpoint(TRUNCATE)` in `orion-bus-mirror` would bound it.
+- **Low:** with the switch on, `GET /exploration/chain/{id}` shows words of Orion's records, such as wants and thoughts, to any machine that reaches athena. 6 of 181 sentences repeat six words of one of Orion's replies, and 1 of what was said to Orion.
 - **Medium:** with the explorer switch on, one question reads up to 11 statements where it read one. They share 5 s. Over 986 rebuilt choices of 2 days, read one at a time as `orion_readonly`: median 0.003 s, 99th percentile 0.23 s, longest 0.72 s. Not measured inside the live explorer.
 - **Low:** `evidence.py` now has a source called `finding`. A new reader of the rules has to treat it as unreadable without words.
 
@@ -149,7 +202,7 @@ Off again: set it to `false` and restart. A claim that rests on a finding leaves
 
 - A model picking better with these words than without.
 - A live claim that cites a finding, and the grader's view of it.
-- That no copy of a pick prompt outlives the bus recording. No pick has reached a model yet, so this rests on the code and on other calls' prompts. The check: one live pick, then a search for its words in the bus recording, Postgres and the service logs, on that day and again two days later.
+- That no copy of a pick prompt outlives the bus recording. No pick has reached a model yet, so this rests on the code and on other calls' prompts. The check: one live pick, then a search for its words in Postgres, the bus Redis, the service logs and the bus recording, on that day and again two days later. In the recording it searches the table and the raw bytes of the main file and of the `-wal` file, for at least three short phrases from different parts of the prompt, because a phrase can be escaped or cut by a page end. A hit in the `-wal` file on the second day is possible and is reported as one.
 
 ## Shared files touched
 

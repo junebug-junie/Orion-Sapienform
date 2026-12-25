@@ -509,12 +509,13 @@ class Readers:
 
     async def words(self, refs: Iterable[str], *, limit_sec: float) -> dict[str, Words]:
         """Every ref with its words, or why it has none (orion/exploration/words.py). Its statements share ``limit_sec``; raises when that is over."""
+        was = self._limit_sec
         self.limit(limit_sec)
         try:
             async with asyncio.timeout(self._limit_sec):
                 return await read_words(lambda sql, params: self.rows(sql, **params), refs)
         finally:
-            self.limit(10.0)
+            self._limit_sec = was
 
     async def finding_words(self, found: Iterable[ExplorationFindingV1]) -> dict[str, FindingWords]:
         """finding_id -> what it found. For an HTTP answer: what was said in a chat, and what a memory says, stay in the database."""

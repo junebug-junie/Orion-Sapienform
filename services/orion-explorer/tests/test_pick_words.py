@@ -8,7 +8,7 @@ from datetime import timedelta
 import pytest
 
 import app.main as main
-from app.coordinator import START_WORDLESS
+from app.coordinator import LOOK_TIME_SPENT, START_WORDLESS
 from app.readers import Readers
 from app.settings import Settings
 from conftest import NOW, migration, play as play_at_rest
@@ -234,7 +234,61 @@ def test_the_reads_of_one_question_share_one_limit():
         with pytest.raises(TimeoutError):
             await eyes.words(["want:w", "project:p", "organ:o", FAN], limit_sec=0.5)
         assert asked == [0.5] * 3 and eyes._limit_sec == 10.0
+        eyes.limit(2.0)
+        with pytest.raises(TimeoutError):
+            await eyes.words(["want:w", "project:p", "organ:o", FAN], limit_sec=0.5)
+        assert eyes._limit_sec == 2.0       # what it was, not a fixed number
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("left, reads", [(0.0, 0), (-1.5, 0), (0.1, 1)])
+def test_a_look_that_spent_its_own_time_does_not_blame_the_database(db, monkeypatch, left, reads):
+    """Nothing is read with no time left. A read cut off by what was left is named so too, is no slow read, and rests nobody."""
+    called = []
+
+    async def slow(*_a, **_k):
+        called.append(1)
+        await asyncio.sleep(5)
+    monkeypatch.setattr("app.readers.read_words", slow)
+
+    async def go(co, world, clock, presence):
+        async def never(_want):
+            raise AssertionError("nobody is asked")
+        co.pick = never
+        got = await co._ask_model(START, [FAN, HOUR], Real(co.store.pool, role=None, now=clock), words_sec=left)
+        return got, co.health()["model_picks"], co._pick_after
+    got, counts, rest = play_at_rest(go, EXPLORER_WORDS_ENABLED=True)
+    assert got.outcome == "refused" and got.reason.startswith(f"{LOOK_TIME_SPENT} {max(0.0, left):.2f} s left") and len(called) == reads
+    assert counts["refused_by_reason"] == {"look_time_spent": 1} and counts["unasked_by_cause"] == {} and rest is None
+
+
+def test_a_real_look_that_runs_out_while_it_opens_a_record_reads_no_words(db, monkeypatch):
+    async def never(*_a, **_k):
+        raise AssertionError("no time is left")
+    monkeypatch.setattr("app.readers.read_words", never)
+    opened = Real.open
+
+    async def dear(self, *a, **k):
+        got = await opened(self, *a, **k)
+        self.seconds += 1000.0
+        return got
+    monkeypatch.setattr(Real, "open", dear)
+    tables(db)
+    event(db, FAN, "The fan will fail this week")
+    sent, work = look(db, EXPLORER_WORDS_ENABLED=True)
+    assert sent == [] and work.steps_json[0].pick.reason.startswith(LOOK_TIME_SPENT) and work.reason.startswith("database_time")
+
+
+def test_off_the_time_left_changes_nothing(db):
+    async def go(co, world, clock, presence):
+        sent = []
+
+        async def pick(want):
+            sent.append(want)
+            return ExplorationPickAnswerV1(pick_id=want.pick_id, outcome="picked", ref=want.options[-1].ref, served_by="w")
+        co.pick = pick
+        return (await co._ask_model("a:1", ["b:1", "b:2"], world, words_sec=-1.0)).outcome, len(sent)
+    assert play_at_rest(go) == ("picked", 1)
 
 
 @pytest.mark.parametrize("on", [False, True])

@@ -35,8 +35,8 @@ Rows = Callable[[str, dict[str, Any]], Awaitable[Sequence[Mapping[str, Any]]]]
 CHRONICLE_KINDS = frozenset(get_args(TemporalSourceKind))
 # Closed to readers that lead to Prime: the dream experiment's join key, and the kinds held while a test runs.
 HELD_KINDS = frozenset({"dream_hypothesis"}) | SHADOW_NOW_EXCLUDED_KINDS | HELD_FROM_READERS.get("prime", frozenset())
-# Not on an HTTP page (``private=False``). A memory is often made from a chat: of 723 memories in the findings of 30 days, 129 repeat six or
-# more words of one in a row, and of 905 other texts 7 do (2026-12-25).
+# Not on an HTTP page (``private=False``). A memory is often made from a chat: of 727 memories in the findings of 30 days, 280 repeat six
+# or more words of one in a row (129 of what was said to Orion, 172 of what Orion said), and of 916 other texts 27 do (2026-12-25).
 PRIVATE_KINDS = {"chat_turn": "private_chat", "memory_episode": "private_memory"}
 # The kinds of event that are made from an act, under the act's own id. The act row holds who, which verb and a status such as "completed".
 # What happened is in the event, so an act with no such event has no words.

@@ -33,7 +33,7 @@ happen, not *whether* it could.
 (default 3600) -- rows older than the retention window are deleted by a loop that waits
 that interval *after* each prune. A prune takes about 45 minutes at today's size, so prunes come about 1.5 to 1.8 h
 apart, and a row lives 24 h to about 26.5 h (an estimate; oldest row seen 2026-12-25: 25 h 33 min). Nothing is pruned while the
-service is stopped
+service is stopped. That is how long a query finds a row. Its bytes can stay longer, see "How long a message really stays" below
 (`app/main.py::_prune_old_bus_events`/`_run_sqlite_retention_loop`). This bounds
 row *growth* going forward. It does **not** shrink the already-bloated file on
 disk (SQLite `DELETE` marks pages free for reuse, it doesn't return them to the
@@ -47,6 +47,27 @@ docker compose -f services/orion-bus-mirror/docker-compose.yml exec orion-bus-mi
 Not run automatically by this service, and not required for the retention fix
 itself to work -- only needed if you specifically want the on-disk file size to
 shrink.
+
+### How long a message really stays
+
+`MIRROR_PATTERN=orion:*` records every channel, so every model request and reply on the bus is in here with its full text.
+
+- **As a row:** 24 h to about 26.5 h, as above.
+- **In the free pages of the main file:** the pages are zeroed when a row is deleted. Of 602 free pages sampled on
+  2026-12-25, 599 were all zeros and 3 were being refilled with new rows. That comes from how this image's SQLite is
+  built. No code here asks for it, and a different base image could end it.
+- **In `bus_mirror.sqlite-wal`: no time limit.** The file (617 MB) is overwritten from its start and never shrunk, so
+  its tail keeps old pages until a long write reaches them. On 2026-12-25 it held 62 row heads older than 24 h. The
+  oldest was 31.8 h old, and the oldest row in the table was 25.7 h old.
+
+To show that a text is gone, search the bytes of both files as well as the table. A row is JSON over 4 KB pages, so a
+phrase can be escaped or cut by a page end: search for several short ones.
+
+**Other copies.** `/mnt/postgres/dumps/bus-mirror/bus_mirror.sqlite` (104.5 GB, the "98GB" recording above) is the archived first recording. Its rows run
+from 2026-01-09 to 2026-04-07, and nothing deletes it. No job in this repo copies the live recording: the nightly backups
+take `/mnt/scripts` and named databases, not `/mnt/postgres`. If `MIRROR_DATA_DIR` is unset, compose falls back to `./data`
+in the checkout, and then the nightly `/mnt/scripts` backup would keep up to 14 copies. `MIRROR_PARQUET_DIR`
+(`/data/parquet`) is created at every start and nothing writes to it.
 
 ---
 

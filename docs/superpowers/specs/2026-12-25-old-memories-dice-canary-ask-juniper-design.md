@@ -196,4 +196,4 @@ One draft pull request, in this order, so any part can stop without the others:
 2. The card and the answer coming back.
 3. The dice, only if the 10 trial hands on the agent lane read well.
 
-Going live restarts `orion-thought` and `orion-hub`. That needs Juniper's yes at the time.
+Going live needs three services on the new code: `orion-thought`, `orion-hub` and `orion-cortex-exec`, which holds the prompt. The pull itself rebuilds every service that carries a changed shared file, so the real list comes from `scripts/rebuild_affected_services.py --plan` on the day. That needs Juniper's yes at the time.

@@ -106,6 +106,12 @@ on:
       - "tests/fixtures/transport_*"
       - ".github/workflows/orion-sql-writer-tests.yml"
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   sql-writer-unit:
     name: SQL writer — unit + SQL shape
@@ -360,6 +366,19 @@ jobs:
             services/orion-sql-writer/tests/test_orion_want_pg.py | tee orion_want_pg.out
           if grep -q "SKIPPED" orion_want_pg.out; then
             echo "Orion's wants Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
+      # Ladder watch runs: the real migration (twice), the real writer model, and the CHECK that refuses a failed
+      # read carrying a count. Creates and drops its own schema in the wants database.
+      - name: Run ladder watch run Postgres test (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_want_test
+        run: |
+          set -o pipefail
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-sql-writer/tests/test_ladder_watch_sql.py | tee ladder_watch_pg.out
+          if grep -q "SKIPPED" ladder_watch_pg.out; then
+            echo "Ladder watch run Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi
       # Project step close (PR #5271): the real orion_project migrations v1 to v5, then Hub's real asyncpg store and

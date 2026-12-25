@@ -173,7 +173,7 @@ organs:
     reads_now: null
     exempt_read: "orion-prediction forecasts sensor series; no forecast reads experiences yet (design call, #3457). The experiment runner (prediction.experiment) must not read experience: a randomised arm that depends on Orion's state is no longer randomised; its stop rules read sensors and the pool only"
   metacognition:
-    acts: [durable.self_sense_eval, actions.daily_metacog]
+    acts: [durable.self_sense_eval]
     # Stance arc cites (patch 7d): self-sense evals (durable.self_sense_eval), though Hub labels them curiosity_*. When their stance cites a day arc, the experiences behind it
     # count as metacognition's use (shown rows reader_organ=metacognition, run ref thought_decision:<corr>).
     stance_workflows: [curiosity_self_sense_eval]
@@ -187,7 +187,7 @@ organs:
     salience_magnitude:
       metacog_observation: metacog_severity
       field_dominance_run: dominance_ticks
-    families: [metacog.log, actions.daily_metacog, durable.self_sense_eval, spark.introspect]
+    families: [metacog.log, durable.self_sense_eval, spark.introspect]
     workflows: [self_sense_eval, situation.update]
     reads_now: null
     exempt_read: "no read-back planned in the spec yet (#3457)"
@@ -446,7 +446,6 @@ organs:
 unproven_acts:
   orion.watch_choice: {until: 2027-01-31, why: "Orion's own switch for watching a game (dig watch). They can use it and have not, which is their choice and no fault. On the date, move the date (0 rows, 2026-12-24)"}
   vision.room_arrival: {until: 2027-01-31, why: "the look when someone comes into the room. It starts only when an arrival is seen and that arrival wins attention. Orion cannot do it yet: the arrival has fired once ever (2026-12-18), and the code that starts the look after a win fails (issue #5119). Every switch is on (0 rows, 2026-12-24)"}
-  actions.daily_metacog: {until: 2027-01-31, why: "the nightly job is off on purpose (ACTIONS_DAILY_METACOG_ENABLED=false). By the date, turn it on or delete the act (0 rows, 2026-12-24)"}
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:
@@ -465,12 +464,13 @@ exempt_channels:
   "orion:record:docker_call": "audit, not experience: Docker door call mirror for Postgres queries (safe-sandbox A2); host JSONL is the copy of record; dig record and tripwires read the files"
   "orion:record:door_fault": "audit, not experience: door write-fault counter signal while record appends fail (issue #4328 / safe-sandbox A2)"
   "orion:record:host_reach_census": "audit, not experience: hourly live host_reach census from the door (safe-sandbox D3); Hub panel + orion_host_reach_census; host census-*.jsonl is the copy of record"
+  "orion:record:ladder_watch_run": "audit, not experience: one row per run of the substrate ladder watch (host cron), stored in orion_ladder_watch_run so Orion can read what the watch said about organ acts. The watch measures other organs' rows and chooses nothing; no organ reads this channel to decide"
   "orion:causal_geometry:structure": "measurement, not experience: an hourly Layer 2 reading of how tied Orion's channels are (causal geometry Patch 4, issue #3291), computed from rows other organs already wrote; Hub display only, no organ reads it to decide until a feature passes the metric gate for wiring (spec non-goal). Review by 2027-03-09: an organ reading it as evidence (as field_topology_plasticity reads Layer 1 snapshots) ends this exemption (Orion's review of PR #4846)"
   "orion:bus:tract": "measurement, not experience: closed thought-path segments from the bus mirror (mind atlas Patch 1, PR #4942), stored in bus_tract for the atlas. No organ reads this channel to decide"
   "orion:mind_atlas:batch": "measurement, not experience: mind atlas contacts, concepts, and measures (Patch 2 of docs/superpowers/specs/2026-12-10-mind-atlas-design.md). The reducer reads other organs' rows. Nothing reads this channel to decide. Orion's now is a later patch."
   "orion:prime:agenda": "transport, not a new experience: a nudge that the saved work agenda changed (issue #5158). What Orion lived is the finding (organ exploration) and the thought that answered it (prime_thought); the items are the bookkeeping between them"
   "orion:prime:presence": "measurement, not experience: whether Prime is present and how active (issue #5156), one row per change in prime_presence_event. The thoughts themselves are Prime's experience and are already prime_thought rows. Writing presence too would tell each thought twice"
-  "orion:introspect:daydream_pictures:request": "a question, not a new experience: Orion asks to find, open or show a picture the painting organ already made and recorded (issue #5432). It writes no organ row. What came of it is the chat turn, which is chat's own experience and keeps the picture's hash when she was shown it"
+  "orion:introspect:daydream_pictures:request": "a question, not a new experience: Orion asks to find, open or show a picture they already made and recorded, or an image file from their own folder (issue #5432). It writes no organ row. What came of it is the chat turn, which is chat's own experience and keeps the picture's hash when she was shown it"
   "orion:temporal_self:surprise": "transport, not a new experience: the ids of Temporal Self rows that were just stored, so Prime reads them sooner (issue #5156)"
   "orion:vision:saved_pictures:delete": "Juniper's delete request for saved pictures (issue #5753), and the expiry's files. It removes rows and files and makes no experience; no organ reads it to decide."
   "orion:vision:saved_pictures:delete:reply:*": "reply to the delete request above: counts for the page she is looking at. Not an experience."

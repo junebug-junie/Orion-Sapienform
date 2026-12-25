@@ -3,7 +3,8 @@
   "open": true,
   "known_changes": {
     "2026-12-h": [
-      "PRIME_CONCERN_DECIDE_ENABLED, live with the deploy of docs/superpowers/pr-reports/2026-12-24-prime-two-hour-rule-pr.md: Prime decides on each concern in about 2 hours, can take on several things in one answer, and thinks more often (one more wake for a concern no thought was told to decide on). Both arms of the test get it from the same moment."
+      "PRIME_CONCERN_DECIDE_ENABLED, live with the deploy of docs/superpowers/pr-reports/2026-12-24-prime-two-hour-rule-pr.md: Prime decides on each concern in about 2 hours, can take on several things in one answer, and thinks more often (one more wake for a concern no thought was told to decide on). Both arms of the test get it from the same moment.",
+      "What a finished run found comes back to Prime, live with the deploy of docs/superpowers/pr-reports/2026-12-24-prime-carry-findings-pr.md: longer lines in two sections Prime already read (WHAT HAPPENED TO YOUR EARLIER MOVES, TURNS THAT HANDED BACK TO YOU). Both arms of the test get it from the same moment."
     ],
     "2026-12-a": [
       "2026-12-17 04:58Z: the section WHAT YOUR PROCESSES ARE DOING came in, and a ripe thread can now wake Prime (PR #5316). No thought had recorded what it could read yet."

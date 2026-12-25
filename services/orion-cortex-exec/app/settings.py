@@ -129,11 +129,6 @@ class Settings(BaseSettings):
             "_forward_llm_uncertainty_metadata's existing spark_meta merge."
         ),
     )
-    daily_metacog_prompt_max_chars: int = Field(
-        8192,
-        alias="CORTEX_DAILY_METACOG_PROMPT_MAX_CHARS",
-        description="Fail daily_metacog_v1 LLM step before call when rendered prompt exceeds this char budget.",
-    )
     cortex_metacog_draft_prompt_max_chars: int = Field(
         16384,
         alias="CORTEX_METACOG_DRAFT_PROMPT_MAX_CHARS",

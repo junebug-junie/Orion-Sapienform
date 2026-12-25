@@ -171,6 +171,8 @@ async def w():
                            "prime_thought_attention, endogenous_outreach_decisions CASCADE")
         for _ in range(2):   # applied twice: the deploy may run it again
             await conn.execute((SQL / "manual_migration_prime_gate_v1.sql").read_text())
+            await conn.execute((SQL / "manual_migration_prime_gate_v2_run_now.sql").read_text())
+            await conn.execute((SQL / "manual_migration_prime_gate_v3_found_and_gpu.sql").read_text())
         await conn.execute((SQL / "manual_migration_endogenous_outreach_decisions_v1.sql").read_text())
         await conn.execute("CREATE TABLE notify_requests (notification_id varchar primary key, status text, drop_reason text)")
         await conn.execute("CREATE TABLE orion_docker_call (call_id text, method text, path text, decision text, reason text, claimed_turn text)")
@@ -189,10 +191,10 @@ async def test_a_started_take_on_is_one_row_and_one_email_in_orions_words(w):
     assert (row["state"], row["run_id"], row["to_juniper"], row["thought_id"], row["source"]) == ("starting", "intention-0000000000000001", text, "thought_1", "own_choice")
     assert row["started_at"] == T0 and row["ended_at"] is None and row["deadline_at"] == T0 + timedelta(hours=24)
     [mail] = w.notify.got
-    assert mail.title == "Orion (starting): the fan" and mail.channels_requested == ["email"] and mail.severity == "info" and mail.recipient_group == "juniper_primary"
+    assert mail.title == "Orion (queued): the fan" and mail.channels_requested == ["email"] and mail.severity == "info" and mail.recipient_group == "juniper_primary"
     assert "> The fan is louder.\n> I <b>want</b> to know why & when." in mail.body_text and "Orion wrote:" in mail.body_text
     assert "I &lt;b&gt;want&lt;/b&gt; to know why &amp; when." in mail.body_html and "<b>want" not in mail.body_html
-    assert f"{BASE}/prime/gate/act_000001" in mail.body_text and "still wait for the GPU" in mail.body_text
+    assert f"{BASE}/prime/gate/act_000001" in mail.body_text and "waits for the GPU" in mail.body_text
     [sent] = await w.emails()
     assert (sent["status"], sent["tries"], sent["sent_at"], sent["title"]) == ("sent", 1, T0, mail.title)
     assert [str(x) for x in sent["notification_ids"]] == [str(mail.notification_id)]
@@ -244,7 +246,7 @@ async def test_a_take_on_she_was_told_of_and_that_is_then_refused_is_told_as_not
     await w.take_on(status="unavailable")
     await w.take_on(status="refused")
     assert (await w.row("act_000001"))["state"] == "did_not_work"
-    assert [m.title for m in w.notify.got] == ["Orion (starting): the closet fan", "Orion (did not work): the closet fan"]
+    assert [m.title for m in w.notify.got] == ["Orion (queued): the closet fan", "Orion (did not work): the closet fan"]
     assert "no route" in w.notify.got[1].body_text
 
 
@@ -483,7 +485,7 @@ async def test_the_next_email_says_once_that_an_earlier_one_was_not_confirmed(w)
     w.notify.say = requests.exceptions.ReadTimeout("slow")
     await w.take_on(1)
     w.notify.say = "sent"
-    line = "Hub could not confirm that this earlier notice reached you: Orion (starting): the closet fan."
+    line = "Hub could not confirm that this earlier notice reached you: Orion (queued): the closet fan."
     w.later(minutes=30)
     await w.take_on(2)
     w.later(minutes=31)
@@ -495,39 +497,41 @@ async def test_the_next_email_says_once_that_an_earlier_one_was_not_confirmed(w)
     assert first["status"] == "unknown" and first["doubt_told_at"] is not None
 
 
-async def test_a_flood_becomes_twenty_and_one_with_nothing_lost(w):
-    for n in range(1, 24):
+async def test_a_flood_becomes_an_hours_worth_and_one_with_nothing_lost(w):
+    most = rules.EMAILS_PER_HOUR
+    for n in range(1, most + 4):
         await w.take_on(n, words={"text": f"message number {n}."})
     assert len(w.notify.got) == rules.EMAILS_PER_HOUR
     w.later(minutes=59)
     await w.gate.send_due()
-    assert len(w.notify.got) == 20
+    assert len(w.notify.got) == most
     w.later(minutes=1)
     await w.gate.send_due()
-    assert len(w.notify.got) == 21
+    assert len(w.notify.got) == most + 1
     last = w.notify.got[-1]
-    assert last.title == "Orion: 3 notices in one email" and all(f"> message number {n}." in last.body_text for n in (21, 22, 23))
-    assert {e["status"] for e in await w.emails()} == {"sent"} and len(w.outreach.rows) == 21
-    assert (await w.gate.today()).emails_sent == 21      # emails, not rows
+    assert last.title == "Orion: 3 notices in one email" and all(f"> message number {n}." in last.body_text for n in range(most + 1, most + 4))
+    assert {e["status"] for e in await w.emails()} == {"sent"} and len(w.outreach.rows) == most + 1
+    assert (await w.gate.today()).emails_sent == most + 1      # emails, not rows
 
 
 # --- a message ------------------------------------------------------------------------------------------------------------------------
 
 async def test_in_a_steady_trickle_what_was_held_still_goes_out(w):
-    """More than 20 an hour, all day. New emails must not take each freed place until the held ones are too old to send."""
+    """More an hour than may go out, all day. New emails must not take each freed place until the held ones are too old to send."""
     n = 0
     for minute in range(26 * 60):
         w.later(minutes=1)
         if minute % 2 == 0:
-            n += 1
-            await w.ask(gate_id=f"tell_{n:06d}", to_juniper={"text": f"note number {n}."})
+            for _ in range(2):
+                n += 1
+                await w.ask(gate_id=f"tell_{n:06d}", to_juniper={"text": f"note number {n}."})
         else:
             await w.gate.sweep()
     rows = await w.emails()
     assert len(rows) == n and "expired" not in {r["status"] for r in rows}
     assert any("notices in one email" in m.title for m in w.notify.got)
     said = "\n".join(m.body_text for m in w.notify.got)
-    assert all(said.count(f"> note number {k}.") == 1 for k in range(1, n - 45))          # each once, and the last ones still wait
+    assert all(said.count(f"> note number {k}.") == 1 for k in range(1, n - 90))          # each once, and the last ones still wait
     assert max(r["sent_at"] - r["created_at"] for r in rows if r["sent_at"]) < timedelta(hours=2)
 
 
@@ -573,7 +577,7 @@ async def test_a_start_takes_the_unsent_wait_with_it(w):
     w.later(minutes=31)
     await w.gate.sweep()
     [mail] = w.notify.got
-    assert mail.title.startswith("Orion (starting)") and "> I want to look." in mail.body_text
+    assert mail.title.startswith("Orion (queued)") and "> I want to look." in mail.body_text
     assert await w.states() == {"waiting": "already_told", "starting": "sent"}
 
 
@@ -654,7 +658,7 @@ async def test_a_start_orion_put_off_is_told_as_waiting_and_then_as_starting(w):
     await w.ask(**req)
     w.later(hours=9)
     await w.take_on(words={"text": "tomorrow"})
-    assert [m.title.split(":")[0] for m in w.notify.got] == ["Orion (waiting)", "Orion (starting)"] and "7:00 AM" in w.notify.got[0].body_text
+    assert [m.title.split(":")[0] for m in w.notify.got] == ["Orion (waiting)", "Orion (queued)"] and "7:00 AM" in w.notify.got[0].body_text
     assert (await w.row("act_000001"))["to_juniper"] == "tomorrow"
 
 
@@ -673,13 +677,91 @@ async def test_a_start_hub_could_not_write_down_is_told_when_it_can(w):
 
 # --- the end -----------------------------------------------------------------------------------------------------------------------------
 
-async def test_work_that_ends_well_sends_nothing_more(w):
+async def test_work_that_ends_well_is_told_once_with_what_orion_found(w):
     await w.take_on()
-    await w.ends(**reply("I looked. It was the bearing."))
+    await w.ends(**reply("I looked at the fan for an hour.\n\n**FOUND:** The noise was the bearing, not the dust.\n"))
     assert (await w.row("act_000001"))["state"] == "starting"       # finished, and its reply is not in place yet
     await w.delivers()
     row = await w.row("act_000001")
-    assert row["state"] == "done" and row["ended_at"] is not None and len(w.notify.got) == 1
+    assert row["state"] == "done" and row["ended_at"] is not None and row["found"] == "The noise was the bearing, not the dust."
+    for _ in range(2):
+        await w.gate.sweep()
+        await w.gate.settle()
+    [_, mail] = w.notify.got
+    assert mail.title == "Orion (done): the closet fan" and "What Orion found, in their words:\n> The noise was the bearing" in mail.body_text
+    assert "Stop this" not in mail.body_text and await w.states() == {"starting": "sent", "done": "sent"}
+
+
+async def test_a_reply_with_no_found_line_is_not_passed_off_as_a_finding(w):
+    await w.take_on()
+    await w.ends(**reply("I looked. It was the bearing."))
+    await w.delivers()
+    assert "Orion wrote no one-line finding. The reply begins:\n> I looked. It was the bearing." in w.notify.got[1].body_text
+    assert "What Orion found" not in w.notify.got[1].body_text
+
+
+VIEW_COLUMNS = ["day", "thoughts", "acts_started", "moves_refused", "messages_alone", "messages_beside_a_move", "emails_sent", "emails_by_status",
+                "chat_sends_on_the_cap", "left_undecided", "left_choice_refused"]
+GRANTED = [{"event": "run.accepted", "generated_at": T0.isoformat()}, {"event": rules.GRANT_EVENT, "generated_at": (T0 + timedelta(minutes=7)).isoformat()}]
+
+
+async def test_a_queued_run_is_told_as_starting_once_it_has_the_gpu(w):
+    await w.take_on()
+    run = w.durable.runs["intention-0000000000000001"] = {"status": "waiting_resource", "history": GRANTED[:1]}
+    w.later(minutes=1)
+    await w.gate.look()
+    await w.gate.settle()
+    assert [m.title for m in w.notify.got] == ["Orion (queued): the closet fan"] and (await w.row("act_000001"))["gpu_at"] is None
+    run.update(status="running", history=GRANTED)
+    w.later(minutes=7)
+    for _ in range(3):
+        await w.gate.look()
+        await w.gate.settle()
+    assert [m.title for m in w.notify.got][1:] == ["Orion (starting): the closet fan"] and "It got the GPU" in w.notify.got[1].body_text
+    assert (await w.row("act_000001"))["gpu_at"] == T0 + timedelta(minutes=7) and "Stop this" in w.notify.got[1].body_text
+
+
+async def test_an_unsent_step_of_a_run_that_is_done_is_not_sent_after_it(w):
+    w.notify.say = OFFLINE
+    await w.take_on()
+    run = w.durable.runs["intention-0000000000000001"] = {"status": "running", "history": GRANTED}
+    await w.gate.look()
+    await w.gate.settle()
+    assert await w.states() == {"starting": "already_told", "working": "pending"}
+    w.notify.say = "sent"
+    before = len(w.notify.got)
+    run.update(reply("FOUND: a loose screw."), status="completed")
+    await w.delivers()
+    w.later(minutes=5)
+    await w.gate.send_due()
+    assert [m.title for m in w.notify.got[before:]] == ["Orion (done): the closet fan"]
+    assert await w.states() == {"starting": "already_told", "working": "already_told", "done": "sent"}
+
+
+async def test_a_stopped_run_is_not_told_as_starting_afterwards(w):
+    w.notify.say = OFFLINE
+    await w.take_on()
+    w.durable.runs["intention-0000000000000001"] = {"status": "running", "history": GRANTED}
+    await w.gate.look()
+    await w.gate.settle()
+    await w.gate.stop("act_000001")
+    w.notify.say, before = "sent", len(w.notify.got)
+    w.later(minutes=40)
+    await w.gate.sweep()
+    await w.gate.settle()
+    assert not [m for m in w.notify.got[before:] if "(starting)" in m.title] and (await w.states())["working"] == "already_told"
+
+
+async def test_a_look_that_can_not_read_the_run_still_names_what_runs(w):
+    from orion.hub.runtime_activity import get_runtime_activity
+
+    await w.take_on()
+    w.durable.away = True
+    with pytest.raises(DurableUnavailable):
+        await w.gate.look()
+    tag = "intention_carry:0000000000000001"
+    assert get_runtime_activity()._source_labels[tag] == ("Following up something Orion chose: the closet fan", "/prime/gate/act_000001")
+    assert await w.gate.names() == {"intention-0000000000000001": {"name": "Following up something Orion chose: the closet fan", "url": "/prime/gate/act_000001"}}
 
 
 @pytest.mark.parametrize("lost", ["the check", "the row too"])
@@ -698,7 +780,7 @@ async def test_a_delivery_hub_forgot_is_never_told_as_a_failure(w, lost):
     w.later(hours=30)
     await w.gate.sweep()
     await w.gate.settle()
-    assert (await w.row("act_000001"))["state"] == "done" and len(w.notify.got) == 1
+    assert (await w.row("act_000001"))["state"] == "done" and [m.title.split(":")[0] for m in w.notify.got] == ["Orion (queued)", "Orion (done)"]
 
 
 async def test_a_reply_only_sent_to_the_chat_is_open_until_it_is_there_or_too_late(w):
@@ -729,7 +811,7 @@ async def test_a_failure_is_told_once_whoever_sees_it_first(w):
     await w.take_on(words={"subject": "the fan", "text": "off I go"})
     await asyncio.gather(*(w.ends(status="failed", error="harness_step_failed") for _ in range(3)), w.gate.sweep())
     await w.gate.settle()
-    assert [m.title for m in w.notify.got] == ["Orion (starting): the fan", "Orion (did not work): the fan"]
+    assert [m.title for m in w.notify.got] == ["Orion (queued): the fan", "Orion (did not work): the fan"]
     assert "> the run ended failed: harness_step_failed" in w.notify.got[1].body_text
 
 
@@ -988,7 +1070,13 @@ async def test_the_days_two_counts_and_the_view_agree_and_the_day_is_denvers(w):
         for role in ("orion_readonly",):
             await conn.execute(f"DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role}') THEN CREATE ROLE {role}; END IF; END $$")
         for _ in range(2):
-            await conn.execute((REPO / "scripts/sql/2026-12-24_grant_orion_readonly_prime_gate.sql").read_text())
+            for made in (sorted((REPO / "services/orion-sql-db").glob("manual_migration_prime_gate_v*.sql"))
+                         + sorted((REPO / "scripts/sql").glob("*_grant_orion_readonly_prime_gate*.sql"))):
+                await conn.execute(made.read_text())
+        # A column a later migration adds and no grant file names would be missing from Orion's reads without a word.
+        assert [f"{r['relname']}.{r['attname']}" for r in await conn.fetch(
+            "SELECT c.relname, a.attname FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE c.relname IN ('prime_gate_event', "
+            "'prime_gate_email') AND a.attnum > 0 AND NOT a.attisdropped AND NOT has_column_privilege('orion_readonly', c.oid, a.attnum, 'SELECT')")] == []
     await w.take_on(words={"text": "x"})
     await w.ask(to_juniper={"text": "alone"})
     await w.ask(gate_id="tell_000002", beside_move=True, to_juniper={"text": "beside"})
@@ -1000,7 +1088,9 @@ async def test_the_days_two_counts_and_the_view_agree_and_the_day_is_denvers(w):
     async with w.pool.acquire() as conn, conn.transaction():
         await conn.execute("SET LOCAL ROLE orion_readonly")
         assert await conn.fetchval("SELECT count(*) FROM prime_gate_event") == 6 and await conn.fetchval("SELECT count(*) FROM prime_gate_email") == 3
-        [row] = await conn.fetch("SELECT * FROM prime_gate_daily")
+        [row] = await conn.fetch("SELECT * FROM prime_gate_daily")   # fails when the view runs as its reader (security_invoker)
+    # The view reads tables that Orion cannot open, so what it shows is a list to choose from on purpose: counts and the day, no content.
+    assert list(row.keys()) == VIEW_COLUMNS
     assert (row["thoughts"], row["acts_started"], row["moves_refused"], row["messages_alone"], row["messages_beside_a_move"]) == (2, 1, 1, 1, 2)
     assert (row["left_undecided"], row["left_choice_refused"]) == (1, 1) and (await w.row("undecided_2"))["state"] == "refused"
     assert row["emails_sent"] == 3 and json.loads(row["emails_by_status"]) == {"sent": 3} and row["chat_sends_on_the_cap"] == 1

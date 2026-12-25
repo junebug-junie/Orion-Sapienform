@@ -31,6 +31,7 @@ from orion.dream.correlation import cycle_correlation_id
 from orion.embodiment.body_motion_table import words_for_speeds
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
+from orion.schemas.introspect import PICTURE_ORIGINS
 from orion.schemas.temporal_self import LABEL_MAX, NOW_LABEL_MAX, TemporalSelfEventV1
 from orion.temporal_self.attach_states import ATTACH_STATES
 from orion.temporal_self.day import DEFAULT_TZ, as_utc, day_id_for
@@ -161,9 +162,9 @@ MAX_SHOWN_PICTURES = 4
 
 
 def _shown_to_juniper(row: Row) -> list[dict[str, str]]:
-    """The hashes of Orion's own paintings this message carried to Juniper (``client_meta.attachments``).
+    """The hashes of the pictures Orion put on this message, which it carried to Juniper (``client_meta.attachments``).
 
-    Only ``origin: "daydream"`` with a 64-hex sha counts, in order, once each, at most
+    Only an origin in ``PICTURE_ORIGINS`` with a 64-hex sha counts, in order, once each, at most
     ``MAX_SHOWN_PICTURES``. Juniper's own uploads carry no such origin and never appear. The
     caption stays out: a chat_turn is text-free. The row says the message carried the picture. It
     does not say that her browser drew it, or that she looked.
@@ -171,7 +172,7 @@ def _shown_to_juniper(row: Row) -> list[dict[str, str]]:
     raw = _json(row.get("attachments"))
     out: list[dict[str, str]] = []
     for item in raw if isinstance(raw, list) else []:
-        if not isinstance(item, dict) or item.get("origin") != "daydream":
+        if not isinstance(item, dict) or item.get("origin") not in PICTURE_ORIGINS:
             continue
         sha = item.get("sha256")
         sha = sha.strip().lower() if isinstance(sha, str) else ""
@@ -197,7 +198,7 @@ def chat_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     caption stays out. A row with no attach (every row before daydream outreach) keeps
     the payload it has today.
 
-    ``shown_to_juniper`` is ``[{"sha256"}]``: the paintings this message carried to her. ``attach``
+    ``shown_to_juniper`` is ``[{"sha256"}]``: the pictures Orion put on this message for her. ``attach``
     is the other fact, whether *Orion* was shown the picture on that turn. A row with no
     ``shown_to_juniper`` means NOT RECORDED, never "she got no picture": Hub has
     written ``client_meta.attachments`` since PR #5725 went live (2026-12-23 03:19Z). Her page drew no
@@ -1596,6 +1597,10 @@ def reverie_question(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1
 # --- Orion's now, patch 7a (integration design A1, #3429): the last three organs emit. Experience only.
 
 INTENTION_REF_PREFIX = "intention:"
+# orion/prime/found.py IN_NOTE: what the run found, after the act's own note. Restated for the same reason as below.
+INTENTION_FOUND = " | found: "
+# The same file's NO_LINE: the run wrote no finding, and this is only how its reply begins.
+INTENTION_NO_LINE = "(no FOUND line; the reply begins:) "
 # orion/prime/day_letter.py LETTER_EVENT_PREFIX: a thread's Prime concern carries event_ref
 # "orion_day_letter:<day>#thread<i>" (thread_concern_id). Restated, not imported: sources.py stays free of Prime.
 LETTER_THREAD_REF = "orion_day_letter:{day}#thread{i}"
@@ -1604,8 +1609,8 @@ LETTER_THREAD_REF = "orion_day_letter:{day}#thread{i}"
 def intention_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One intention closing: Prime's CLOSED ``make intention:<concern_id>`` act (grammar_acts, orion/schemas/
     intention.py). Time: opened_at .. closed_at (available at closed_at). Verdict: produced (outcome 1, the reply
-    was stored on its route) | not_produced. Label: the act's own outcome note ("carried: ..." or why Hub
-    refused). related_refs: the act, the intention, its trace, and the carry run with its own act when one ran.
+    was stored on its route) | not_produced. Label: what the run found, in Orion's words, when its reply was
+    kept with that; else the act's own outcome note ("carried: ..." or why Hub refused). related_refs: the act, the intention, its trace, and the carry run with its own act when one ran.
     ``surprise_nats``: the act close's own (no magnitude rule: salience NULL)."""
     if row.get("closed_at") is None:
         return None
@@ -1616,7 +1621,12 @@ def intention_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
     outcome = _finite(row.get("outcome_value"))
     produced = outcome is not None and outcome >= 1.0
     word = "carried" if produced else "not carried"
-    note = clip(row.get("outcome_note") or "")
+    said, _, found = str(row.get("outcome_note") or "").partition(INTENTION_FOUND)
+    if found.startswith(INTENTION_NO_LINE):
+        said = f"{word}; the reply begins: {found.removeprefix(INTENTION_NO_LINE)}"
+    elif found.strip():
+        said = f"{word}: {found}"
+    note = clip(said)
     refs = [f"act:{row.get('act_id')}", obj]
     trace = str(row.get("trace_id") or "")
     if trace and trace != refs[0]:  # live (to 11-25) an intention act's trace_id is its own "act:<act_id>"

@@ -104,6 +104,9 @@ None. No service change.
 - Finding: Static repo gates failed on PR #5952 (`test_a_new_column_on_a_table_orion_reads_whole_is_decided`).
   - Fix: Listed `self_concept_history.withdrawn_at` and `withdrawn_reason` in `config/orion_readonly_open_columns.txt`. Same failure is on main.
   - Evidence: `pytest tests/test_blind_registry.py` → 15 passed.
+- Finding: Orion round 1 on PR #5952, 11 questions (partition gate, cache, fixture shape, id-space, voyage order, facts, wired flags, cache writer).
+  - Fix: Spec edited on this branch. Answers posted on the thread and the pull request.
+  - Evidence: `docs/superpowers/specs/2026-12-25-body-atlas-visualizer-design.md` sections 2–7 and acceptance checks 9–14.
 
 ## Restart required
 

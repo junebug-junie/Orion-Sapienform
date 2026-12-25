@@ -108,6 +108,7 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
     "integration_measure",  # shadow-only, and a number nothing may use (issue #3296)
     # The same: allow them as _LABEL once a live row was read (PR #5913's follow-up).
     "name_told", "name_correction",
+    "understanding_version",  # an earlier picture is never evidence for a later one (design rule 5)
     "reverie_chain", "expectation_verdict",  # retired
 })
 
@@ -195,7 +196,8 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
     """The words of one stored event, and whether they can support a claim.
 
     ``body`` is the row the caller read by ``source_ref`` for a ``body`` kind: {prompt, response}, {statement, invalid_at},
-    {body} or {per_prior}. For an exploration_finding: {words}. The caller checks ALLOWED_KINDS first; a kind with no rule raises KeyError."""
+    {body} or {per_prior}. For an exploration_finding: {words}. For an ``arousal_transition`` it may be {shift}. The caller checks
+    ALLOWED_KINDS first; a kind with no rule raises KeyError."""
     kind = str(event["source_kind"])
     rule = EVIDENCE_RULES[kind]
     payload = event_payload(event)
@@ -218,6 +220,8 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
         return no("fields_missing")  # a label does not make up for it: "room presence None -> home" can be a label too
     if rule.source == "label" and rule.fields:
         text = f"{text} | " + ", ".join(f"{f}: {_clean(payload[f], 200)}" for f in rule.fields)
+    if kind == "arousal_transition" and (shift := _clean((body or {}).get("shift"))):
+        text = f"{text} | {shift}"  # only when AROUSAL_SPELL_UNDERSTANDING_ENABLED: orion/feeling/shift.py
     if rule.source == "body":
         words = _BODY_WORDS[kind](body or {})
         if not any(ch.isalpha() for ch in words):

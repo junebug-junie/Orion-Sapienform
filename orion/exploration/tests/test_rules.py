@@ -122,7 +122,7 @@ def test_the_limits_refuse_with_a_reason():
     recent = [("memory_episode:b", "explorer", NOW - timedelta(hours=23))]
     assert why_refused(ask(), None, [], recent, NOW).startswith("repeat")
     assert why_refused(ask(), None, [], recent, NOW + timedelta(hours=1)) is None
-    assert why_refused(ask(kind="investigator"), None, [], [], NOW) == "investigations_are_not_built"
+    assert why_refused(ask(kind="investigator"), None, [], [], NOW) == rules.ONLY_PRIME_INVESTIGATES
 
 
 def test_the_hidden_fields_are_left_out_only_while_the_comparison_runs():

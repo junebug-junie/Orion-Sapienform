@@ -368,6 +368,10 @@ class Settings(BaseSettings):
     # orion-mind itself waits for the verb.
     commission_look_mind_url: str = Field("http://orion-athena-mind:6611", alias="COMMISSION_LOOK_MIND_URL")
     commission_look_timeout_sec: float = Field(8.0, alias="COMMISSION_LOOK_TIMEOUT_SEC")
+    # skills.exploration.commission_work.v1: orion-durable-runs, which starts the run (POST /exploration/commissions). Nothing sends the verb
+    # while PRIME_INVESTIGATIONS_ENABLED and PRIME_REVIEW_REQUESTS_ENABLED are false in orion-mind.
+    commission_work_runs_url: str = Field("http://orion-athena-durable-runs:8121", alias="COMMISSION_WORK_RUNS_URL")
+    commission_work_timeout_sec: float = Field(8.0, alias="COMMISSION_WORK_TIMEOUT_SEC")
     # skills.physiology.state.v1: orion-durable-runs' read-only GET /physiology/report (app-net, port 8121).
     physiology_report_url: str = Field("http://orion-athena-durable-runs:8121", alias="ORION_PHYSIOLOGY_REPORT_URL")
     physiology_report_timeout_sec: float = Field(10.0, alias="ORION_PHYSIOLOGY_REPORT_TIMEOUT_SEC")

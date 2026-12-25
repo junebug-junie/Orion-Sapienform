@@ -326,6 +326,9 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
                                      if isinstance(p.get("alternatives"), int) else "Prime made a choice"),
     "choice_sitting": lambda p: (f"declined every option in one {p.get('lane') or 'unnamed'} sitting" if p.get("declined_all")
                                  else f"chose {p.get('picked') or 'something'} in one {p.get('lane') or 'unnamed'} sitting"),
+    # Used only when a stored version has an empty label, which the adapter never writes. Counts, never a claim.
+    "understanding_version": lambda p: (f"the standing picture changed: {p['claims']} claims" if p.get("claims") is not None
+                                        else "the standing picture changed"),
     # Swing B slice 2: used only when a stored project step carries no label of its own.
     "project_step": lambda p: f"project {p['project_id']} step" if p.get("project_id") else "a project step",
     # Body car Phase 4: used only when a stored row carries no label of its own. Never "moved" without a witness.
@@ -367,7 +370,8 @@ SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
 #   play       its now goes into the game-comment prompt, and a guest can be the one playing: people's names stay out of it.
 # The holds for the attention winner test (prime, dream, memory, reverie) ended when that test closed on 2026-12-24.
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
-    "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "name_told", "name_correction"}),
+    "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "name_told", "name_correction",
+                            "understanding_version"}),
     "play": frozenset({"name_told", "name_correction"}),
 }
 

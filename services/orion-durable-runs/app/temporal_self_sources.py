@@ -844,6 +844,16 @@ WHERE n.was_told
   AND NOT EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.stream_id = n.stream_id AND b.person_label = n.said_label
                   AND b.started_at = n.seen_at AND b.shadow)
 """, optional_table="vision_name_correction", also_requires=("vision_visit_belief",), waits_for_grant=True),
+    # Understanding Step 1b: one experience per new version of the standing picture, as counts and never a claim. Kept out while
+    # its switch is off or the attention winner test is open (main._build_chronicle). A version from before
+    # manual_migration_understanding_reaches_prime_v1.sql has no stored_at and is not read: the picture did not reach Orion's now then.
+    SourceQuery("understanding_version", """
+SELECT v.version_id, v.parent_version_id, v.created_at, v.stored_at AS available_at, v.trigger_kind, v.claims_before,
+  (SELECT count(*) FROM understanding_claim c WHERE c.version_id = v.version_id) AS claims,
+  (SELECT count(*) FROM jsonb_array_elements(v.dropped_claims) d WHERE NOT coalesce((d->>'merged')::boolean, false)) AS dropped
+FROM understanding_version v WHERE v.stored_at >= %(lo)s AND v.stored_at < %(hi)s
+""", optional_table="understanding_version", also_requires=("understanding_claim",),
+                optional_columns=(("understanding_version", "stored_at"),)),
 )
 
 # Names that were in a brief and never got their proof (name_told, above). Without this, "no camera named anybody" and "the proof never came"

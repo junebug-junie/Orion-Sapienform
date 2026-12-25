@@ -53,6 +53,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "expectation_result",
     # A camera's name for somebody reached Orion in a turn, or Juniper said such a name was wrong. Rare, once per person and visit.
     "name_told", "name_correction",
+    # Understanding Step 1b: what Orion makes of recent events changed. Written only while its switch is on.
+    "understanding_version",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",

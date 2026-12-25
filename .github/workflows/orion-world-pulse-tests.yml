@@ -9,6 +9,8 @@ on:
       - "orion/world_pulse_read/seeds.py"
       - "orion/autonomy/**"
       - "config/autonomy/**"
+      - "orion/spark/concept_induction/bus_worker.py"
+      - "orion/spark/concept_induction/tests/test_metabolism_hook.py"
       - ".github/workflows/orion-world-pulse-tests.yml"
   push:
     branches: [main]
@@ -41,3 +43,13 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/services/orion-world-pulse
         run: python -m pytest -q services/orion-world-pulse/tests
+      - name: Web search backend tests (offline; Firecrawl is mocked)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest -q orion/autonomy/tests/test_fetch_backends.py orion/autonomy/tests/test_fetch_backend_resolve.py orion/autonomy/tests/test_episode_fetch.py
+      - name: Concept-induction search result log (the second user of the same search)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pip install spacy==3.7.5 numpy==1.26.4
+          python -m pytest -q orion/spark/concept_induction/tests/test_metabolism_hook.py

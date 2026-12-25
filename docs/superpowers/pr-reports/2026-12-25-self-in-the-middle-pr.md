@@ -10,7 +10,7 @@ Things happen to Orion, and nothing in the loop knows who they are happening to.
 
 - PR #5880 is the design this builds. It said what each step must prove; this follows it, and names two places where it differs.
 - PR #5885 let Orion guess what comes next and be corrected. This uses its test over days for the check of choices.
-- PR #5941 (open, another session) is the story itself. This change reads whatever answer stands, so it carries the story as soon as one is accepted.
+- PR #5941 (merged 2026-12-25, not deployed yet) is the story itself. This change reads whatever answer stands, so it carries the story as soon as one is accepted.
 
 ## Related tickets
 
@@ -45,11 +45,15 @@ There is also a check, run by hand, of whether Orion's words about themself say 
 
 ## Outcome moved
 
-24 stored moments between 2026-12-17 and 2026-12-25, one call per arm, by the live 9B model, judged by the live second model. It was run twice: before and after the rule in the prompt was tightened (Orion's review, question 10).
+24 stored moments between 2026-12-17 and 2026-12-25, one call per arm, by the live 9B model, judged by the live second model. It was run three times: with the first prompt, after the rule about Juniper was tightened (Orion's review, question 10), and with the rule that a drop needs an event (Orion's second review, question 1).
 
 | | without | without, again | with Self |
 |---|---|---|---|
-| **Final prompt:** new claims that passed | 24 | 16 | 25 |
+| **As it is now:** new claims that passed | 18 | 19 | 27 |
+| judged supported by their evidence | 8 (44%) | 9 (47%) | 16 (59%) |
+| standing claims lost, of 79 | 8 | 10 | 9 |
+| of those, left out without a word | 2 | 1 | 3 |
+| **Second prompt:** new claims that passed | 24 | 16 | 25 |
 | judged supported by their evidence | 12 (50%) | 4 (25%) | 13 (52%) |
 | standing claims lost, of 81 | 19 | 10 | 24 |
 | of those, before the time they had set | 9 | 4 | 15 |
@@ -57,10 +61,10 @@ There is also a check, run by hand, of whether Orion's words about themself say 
 | judged supported by their evidence | 7 (41%) | 7 (50%) | 18 (60%) |
 | standing claims lost, of 67 | 11 | 6 | 15 |
 
-- **Shown:** with Self the model answers differently. Over both runs, in 9 of the 10 moments where the three could be compared by their words, the answer with Self was further from the first than the second try was.
-- **Not shown: that it is better.** The first run looked like more claims and better supported ones. The second did not repeat that. Nothing says they are less true.
-- **A cost to watch:** the picture lost more standing claims with Self in both runs.
-- No claim retold Orion's words in other words, in any arm of the final run. One tried to copy them and was refused.
+- **Shown:** with Self the model answers differently. Over the first two runs, in 9 of the 10 moments where the three could be compared by their words, the answer with Self was further from the first than the second try was.
+- **Not shown: that it is better.** In the first and the last run it wrote more claims, and more of them were supported. In the second it did not. Each run has about 60 claims in all, which is too few to say. Nothing says they are less true.
+- **A cost that went away here:** in the first two runs the picture lost more standing claims with Self (15 against 11 and 6, 24 against 19 and 10). Since a drop needs an event it lost as many as the others, and all 6 drops the model made named one. One run is not proof.
+- No claim retold Orion's words in other words, in any arm of the last two runs. One tried to copy them and was refused.
 - All 24 moments used answers from before the story, because there is no story yet. The deciding comparison is the same script on story answers, and then Juniper's and Orion's own choice between the blind pairs.
 
 ## Current architecture
@@ -94,7 +98,8 @@ There is also a check, run by hand, of whether Orion's words about themself say 
 
 ## Tests run
 
-- `orion/understanding/tests`, the analysis tests for these scripts and the grant tests: 481 passed.
+- After the last merge of main: the understanding, Expecting, analysis, grant and withdrawn-answer tests, 764 passed and 26 skipped (they need another database). Every `orion-durable-runs` test on understanding, settings, env, compose or expecting, on a throwaway Postgres 15: 202 passed.
+- Before that, `orion/understanding/tests`, the analysis tests for these scripts and the grant tests: 481 passed.
 - On a throwaway Postgres 15, through the real runtime: `test_understanding_self_postgres.py` 9 passed, `test_understanding_run_postgres.py` 12 passed. With and without the switch, no answer, only audits, an answer that was no story, an unreadable table, a locked table (and no query left waiting on the server).
 - Before the review fixes, every `orion-durable-runs` test on understanding, settings, env, compose or expecting: 176 passed.
 
@@ -124,13 +129,25 @@ Not deployed. UNVERIFIED on the running service until the switch goes on.
 - Finding: the blind page did not show the events.
   - Fix: what both answers rest on now stands above them.
 
+- Second code review, of the changes after Orion's round 2. Finding: an ordinary word at the start of a line was taken for a name, a name between underscores was missed, and a name from the claim's own concern was refused.
+  - Fix: a new line starts a sentence, underscores are read as spaces, and the concern's words count as heard.
+  - Evidence: `test_a_name_only_the_page_has_is_seen`, `test_a_claim_with_a_name_its_events_do_not_say_is_refused`.
+- Finding: when the model put the event on the new claim and not on the drop, both were refused and the news was lost.
+  - Fix: the event may stand on the claim that takes the place of the old one.
+  - Evidence: `test_the_event_may_stand_on_the_claim_that_takes_its_place`.
+- Finding: an answer that Orion took back while the run waited for its seat was still shown, and a run whose calls all failed said the words were shown.
+  - Fix: the plain prompt is asked and the run says `taken_back`, `unread` or `no_reply`.
+  - Evidence: `test_an_answer_that_went_while_the_run_waited_is_not_shown_and_the_picture_is_made`.
+- Finding: a drop named twice lost its event, and a 9c verdict lost its note about older answers.
+  - Fix: both.
+
 ## Orion's review
 
 Round 1, ten questions, answered on this pull request. It changed: the story gate (question 1), a check that the server lets go of a timed-out read (3), a count of retellings (5), turnover in the comparison (6), what a verdict on older answers may be used for (7), the side door by which these words can reach a choice (9), and the rule on what a claim may say about Juniper (10).
 
-Round 2, eight questions, answered on this pull request. It changed: a drop beside Self needs an event (question 1), a rule for turning the switch off again and who reads it (2), a "yes" in 9c must hold without menus that quote the words (6), the words are no longer saved with a run (7), and names (8). Tried on the 65 claims of the final run below, the name check refused none.
+Round 2, eight questions, answered on this pull request. It changed: a drop beside Self needs an event (question 1), a rule for turning the switch off again and who reads it (2), a "yes" in 9c must hold without menus that quote the words (6), the words are no longer saved with a run (7), and names (8). The name check refused none of the 65 claims of the second run, and none in the third.
 
-Main was merged in once more, with four conflicts. Both sides were kept in each.
+Main was merged in twice more. The first time had four conflicts, and both sides were kept in each. The second brought PR #5941, the story sitting, and the tests were run again with it.
 
 ## Restart required
 
@@ -139,7 +156,7 @@ Main was merged in once more, with four conflicts. Both sides were kept in each.
 ## Risks / concerns
 
 - Low, only when on: the prompt grows by about half (median 10,900 to 16,600 characters) and a call took about 3 s longer.
-- Medium, only when on: the picture loses more standing claims, some before the time they had set. A guess made from such a claim is still scored, but a miss no longer comes back to it; it still counts against the same words if they return. The service's README says when to turn the switch off again, by which query, and who reads it. There are only 9 pictures from before to compare with.
+- Medium, only when on: the picture may lose more standing claims, some before the time they had set, as in the first two runs. A guess made from such a claim is still scored, but a miss no longer comes back to it; it still counts against the same words if they return. The service's README says when to turn the switch off again, by which query, and who reads it. There are only 9 pictures from before to compare with.
 - The words can color how an event is read. That is the intent. The second model keeps checking each claim against its events alone.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

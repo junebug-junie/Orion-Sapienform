@@ -770,12 +770,12 @@ def format_focus_section(focus: Optional[FocusRow]) -> list[str]:
 
 
 def _needs_lines(focus: FocusRow) -> list[str]:
-    """How a run Prime asked for says that it needs Juniper (orion/prime/gate.py). Only these runs have a gate record to read it."""
+    """How a run Prime asked for says what it found and that it needs Juniper (orion/prime/gate.py). Only these runs have a gate record to read it."""
     if not was_carried(focus) or not is_prime_focus(focus):
         return []
-    from orion.prime.gate import NEEDS_INSTRUCTION
+    from orion.prime.gate import ENDING_INSTRUCTION
 
-    return ["", NEEDS_INSTRUCTION]
+    return ["", ENDING_INSTRUCTION]
 
 
 def _refs_lines(focus: FocusRow) -> list[str]:

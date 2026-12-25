@@ -217,6 +217,20 @@ jobs:
       - name: CI Python jobs use the pip-cache composite
         run: python -m pytest tests/test_ci_pip_cache_composite.py -q -p no:cacheprovider
 
+      # A file a test leaves in the checkout can stop a whole deploy (2026-12-24). The Python setup action
+      # carries the check, so this makes sure every job that runs tests goes through it.
+      - name: Every test job checks that it left the checkout clean
+        run: python -m pytest tests/test_clean_checkout_check.py -q -p no:cacheprovider
+
+      # The rebuild planner skips a service's tests, which is only safe while no running service reads them.
+      - name: No running service reads its own tests unless the rebuild planner knows
+        run: >-
+          python -m pytest -q -p no:cacheprovider
+          tests/scripts/test_rebuild_affected_services.py::test_the_tests_reader_check_sees_a_reader
+          tests/scripts/test_rebuild_affected_services.py::test_every_service_that_reads_its_tests_live_is_listed
+          tests/scripts/test_rebuild_affected_services.py::test_a_service_whose_only_change_is_a_test_is_not_rebuilt
+          tests/scripts/test_rebuild_affected_services.py::test_another_services_folder_copy_does_not_count_its_tests
+
       # Field topology: every capability->capability edge must read a channel
       # some edge actually writes, and there is one topology file, not two.
       # The transport->orchestration edge read a never-written channel for

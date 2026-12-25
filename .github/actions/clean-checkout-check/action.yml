@@ -1,0 +1,18 @@
+# Fails a job when its steps leave a new or changed file in the checkout.
+#
+# setup-orion-python runs this, so every job that sets up Python has it: `main` notes what git reports
+# at that moment, `post` runs after the job's last step and compares. A composite action has no `post`
+# of its own, which is why this one is JavaScript. It installs nothing.
+#
+# 2026-12-24: a unit test wrote a stub into the checkout, and that file stopped a 38-service deploy.
+# If this fails: make the test write to tmp_path. Files that .gitignore names do not count.
+
+name: clean-checkout-check
+description: Fail the job when its steps leave a new or changed file in the checkout
+
+runs:
+  using: node24
+  main: check.js
+  post: check.js
+  # A job that already failed may not have cleaned up, and one clear error is enough.
+  post-if: success()

@@ -55,10 +55,6 @@ TOP_PER_ORGAN = 2
 CITED_SHOWN = 3
 HISTORY_DAYS = 14
 QUOTE_CHARS = 160
-# The weekly integration measure stays out of the letter and the day dream while an attention winner test is open: both can
-# reach Prime. Take it off with the other surfaces in tests/test_integration_measure_shadow.py, in one change.
-# choice_sitting (issue #5348): the same reason, with the surfaces in tests/test_choice_sitting_hold.py.
-EXCLUDED_KINDS = frozenset({"integration_measure", "choice_sitting"})
 NOTIFY_TITLES = 3
 # The Prime thought trace (integration Part B, patch 5): each thought's outcome_note starts
 # "woke: need:<name> <ref>". Until patch 5 ships, notes start "woke: quiet: ..." (the 6-hour floor) or
@@ -271,7 +267,6 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
           read_at: datetime | None = None) -> Roundup:
     """Pure: the roundup from the query rows (missing names read as no rows; ``unread`` names why)."""
     unread = dict(unread or {})
-    rows = {name: [r for r in got if r.get("source_kind") not in EXCLUDED_KINDS] for name, got in rows.items()}
     a, b = day_bounds(day)
     lo, hi = datetime.fromisoformat(a), datetime.fromisoformat(b)
     kinds = {str(r["source_kind"]): _int(r["n"]) for r in rows.get("kinds", [])}

@@ -20,6 +20,8 @@ SCRIPT = ROOT / "scripts" / "rebuild_services_from_git_diff.sh"
 _FAKE_CLASSIFIER = """\
 import os, sys
 args = sys.argv[1:]
+if "--plan" in args and os.environ.get("FAKE_TESTS_ONLY"):
+    open(os.environ["ORION_PLAN_TESTS_ONLY_FILE"], "w").write(os.environ["FAKE_TESTS_ONLY"])
 if "--predecessor-block" in args:
     rc = os.environ.get("FAKE_BLOCK_RC", "")
     if rc:
@@ -1485,6 +1487,25 @@ def test_an_untracked_report_or_evidence_file_is_named_but_does_not_stop_the_run
     [line] = [ln for ln in _log_lines(tmp_path) if "STRAY_DOCS" in ln]
     assert "count=1 files=" in line and stray in line
     assert _undeployed_report(tmp_path / "post_pull_rebuild.log") == []
+
+
+@pytest.mark.parametrize("plan", ["", "orion-a,build"])
+def test_the_log_names_services_whose_tests_alone_changed(tmp_path: Path, plan: str) -> None:
+    (tmp_path / "repo" / "logs").mkdir(parents=True)
+    completed, _ = _run(tmp_path, plan=plan, init_git=True, env_extra={"FAKE_TESTS_ONLY": "orion-b orion-c"})
+    assert completed.returncode == 0, completed.stderr
+    [line] = [ln for ln in _log_lines(tmp_path) if "TESTS_ONLY" in ln]
+    assert (tmp_path / "repo" / "logs" / "orion-deploy-tests-only.log").read_text().splitlines() == [line]
+    assert line.endswith(" TESTS_ONLY not_rebuilt=orion-b orion-c")
+    assert _undeployed_report(tmp_path / "post_pull_rebuild.log") == []
+
+
+def test_the_tests_only_line_leaves_out_a_service_the_run_adds_itself(tmp_path: Path) -> None:
+    completed, calls = _run(tmp_path, plan="orion-cortex-exec,build", init_git=True,
+                            env_extra={"FAKE_TESTS_ONLY": "orion-cortex-orch orion-c"})
+    assert completed.returncode == 0, completed.stderr
+    assert "orion-cortex-orch" in [c.split()[0] for c in calls]
+    assert [ln.split(" TESTS_ONLY ")[1] for ln in _log_lines(tmp_path) if "TESTS_ONLY" in ln] == ["not_rebuilt=orion-c"]
 
 
 def test_the_log_counts_files_not_folders(tmp_path: Path) -> None:

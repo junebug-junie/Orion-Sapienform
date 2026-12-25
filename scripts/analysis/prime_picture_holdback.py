@@ -24,6 +24,17 @@ orion-durable-runs' own login, and do not hand its output to a turn before the c
 can read already and never prime_picture_arm. It has no number per group: such a number, read twice, gives the group of the thought between.
 It also says, per day, how many thoughts were offered a picture at all, so a sample that starves shows. Why one was not is in orion-mind's log.
 
+A thought that started while a message of Juniper's was waiting for its stance is left out, of the report and of --progress. Prime yields to
+her then, so such a thought is one that no mark held back: the mark was lost, or the stance ran after its Mind run, which no mark covers. The
+rule was fixed on 2026-12-25, before the switch. It asks only what was already so when the thought started, which is before its group is
+drawn, so it can not favour a group. No flag is stored for it: orion-mind does not know that a mark is missing, and when the group is drawn
+the turn's end is not written yet. The turn record (cockpit_turn_sighting) has both times afterwards. It is read as Orion's own login,
+which has no right to the groups. --progress says how many there were per day. A thought that started while her reply was being written is
+counted beside it and stays in: Prime does not yield to that phase, with or without the picture.
+
+--check-login is the receipt before either switch goes on: run in one of Orion's own turns, it says that they can count intent_head_start
+and that the database refuses them prime_picture_arm. Only that refusal counts, not any other error.
+
 --hunger is about a side effect that no comparison of the groups can show: a surprise stops pulling at Prime when any organ has used it, for
 both groups alike. It counts, per day, who used each such surprise first. Run it before the switch goes on, for the days to compare with.
 """
@@ -32,7 +43,9 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 from statistics import median
 from typing import Any, Iterable, Mapping, Optional, Sequence
@@ -54,7 +67,7 @@ GROUPS = ("shown", "held_back")
 SMALL_GAP = 0.10  # no difference found, and none larger than this possible: counts as none. One that was found counts, however small
 Z_95, Z_80 = 1.959964, 0.841621
 SQL = """
-SELECT a.thought_id, a.arm, a.picture_age_sec, a.concern_ids AS named, c.declined_all, c.chosen->>'key' AS picked,
+SELECT a.thought_id, a.drawn_at, a.arm, a.picture_age_sec, a.concern_ids AS named, c.declined_all, c.chosen->>'key' AS picked,
        ARRAY(SELECT x->>'key' FROM jsonb_array_elements(c.alternatives) x) AS others
 FROM prime_picture_arm a
 JOIN personality_choice c ON c.choice_id = 'prime:' || a.thought_id AND c.lane = 'prime'
@@ -65,7 +78,7 @@ ORDER BY a.drawn_at, a.thought_id
 # offered, so the count is close and not exact: a version is stored some seconds to hours after its created_at.
 PROGRESS_SQL = """
 SELECT coalesce(json_agg(r), '[]') FROM (
-  SELECT t.thought_id, extract(epoch FROM t.thought_at - v.created_at) AS picture_age_sec, c.declined_all, c.chosen->>'key' AS picked,
+  SELECT t.thought_id, t.thought_at, extract(epoch FROM t.thought_at - v.created_at) AS picture_age_sec, c.declined_all, c.chosen->>'key' AS picked,
          ARRAY(SELECT x->>'key' FROM jsonb_array_elements(c.alternatives) x) AS others,
          v.version_id, (SELECT json_object_agg(claim_id, concern_id) FROM understanding_claim WHERE version_id = v.version_id) AS claims,
          ARRAY(SELECT d->>'claim_id' FROM understanding_miss m, jsonb_array_elements(m.dropped_claims) d
@@ -82,6 +95,34 @@ SELECT coalesce(json_agg(r ORDER BY r.day), '[]') FROM (
   SELECT (thought_at AT TIME ZONE 'UTC')::date AS day, count(*) AS thoughts, count(*) FILTER (WHERE '{header}' = ANY(prime_reads)) AS offered,
          count(*) FILTER (WHERE prime_reads IS NULL) AS unknown
   FROM prime_thought_attention WHERE thought_at > now() - interval '{days} days' GROUP BY 1) r
+"""
+
+
+# Thoughts that started during a turn of Juniper's. waiting: before its stance was ready. Starts from the few turns that began shortly before a
+# thought, by the index on ingress; the whole record takes most of the login's 60 s. A stance whose end is not on record counts for STANCE_MAX_SEC.
+WEEK, STANCE_MAX_SEC = 7, 900
+MID_TURN_SQL = """
+WITH near AS MATERIALIZED (
+  SELECT t.thought_id, t.thought_at, '{header}' = ANY(coalesce(t.prime_reads, '{{}}')) AS offered, i.correlation_id
+  FROM prime_thought_attention t JOIN cockpit_turn_sighting i ON i.stage = 'ingress' AND i.seq = 0
+    AND i.ts BETWEEN (t.thought_at AT TIME ZONE 'UTC') - interval '2 hours' AND t.thought_at AT TIME ZONE 'UTC'
+  WHERE t.thought_at > now() - interval '{start} days' AND t.thought_at <= now() - interval '{end} days'),
+turn AS MATERIALIZED (
+  SELECT c.correlation_id, w.asked, coalesce(w.ready, w.asked + interval '{stance_max} s') AS ready, w.replied
+  FROM (SELECT DISTINCT correlation_id FROM near) c CROSS JOIN LATERAL (
+    SELECT min(s.ts) FILTER (WHERE s.stage = 'thought_rpc' AND s.status = 'started') AS asked,
+           max(s.ts) FILTER (WHERE s.stage = 'thought_rpc' AND s.status <> 'started') AS ready,
+           max(s.ts) FILTER (WHERE s.stage = 'finalize') AS replied
+    FROM cockpit_turn_sighting s WHERE s.correlation_id = c.correlation_id) w),
+met AS MATERIALIZED (
+  SELECT n.thought_id, n.thought_at, n.offered, n.correlation_id, n.thought_at AT TIME ZONE 'UTC' <= turn.ready AS waiting
+  FROM near n JOIN turn USING (correlation_id)
+  WHERE n.thought_at AT TIME ZONE 'UTC' BETWEEN turn.asked AND greatest(turn.ready, turn.replied))
+SELECT coalesce(json_agg(r ORDER BY r.day, r.thought_id), '[]') FROM (
+  SELECT thought_id, (thought_at AT TIME ZONE 'UTC')::date AS day, offered, bool_or(waiting) AS waiting FROM met
+  WHERE EXISTS (SELECT 1 FROM cockpit_turn_sighting i WHERE i.correlation_id = met.correlation_id AND i.seq = 0 AND i.stage = 'ingress'
+                AND i.raw ? 'mode' AND i.raw ? 'surface_context')
+  GROUP BY 1, 2, 3) r
 """
 
 
@@ -228,6 +269,25 @@ def offered_text(days: Sequence[Mapping[str, Any]]) -> str:
         f"{d['day']} {d['offered']} of {d['thoughts']}" + (f" ({d['unknown']} not known)" if d["unknown"] else "") for d in days)
 
 
+def leave_out(rows: Sequence[Mapping[str, Any]], mid_turn: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """``rows`` without the thoughts that started while Juniper's message waited for its stance. The rule for both groups."""
+    waiting = {m["thought_id"] for m in mid_turn if m["waiting"]}
+    return [r for r in rows if r["thought_id"] not in waiting]
+
+
+def mid_turn_text(mid_turn: Sequence[Mapping[str, Any]]) -> str:
+    """``mid_turn``: MID_TURN_SQL. No group is in it."""
+    def per_day(waiting: bool) -> str:
+        days: dict[str, list[bool]] = {}
+        for m in mid_turn:
+            if bool(m["waiting"]) is waiting:
+                days.setdefault(str(m["day"]), []).append(bool(m["offered"]))
+        return ", ".join(f"{day} {len(got)} ({sum(got)} offered a picture)" for day, got in sorted(days.items())) or "none"
+
+    return (f"thoughts that started while a message of Juniper's waited for its stance, left out of the comparison: {per_day(True)}\n"
+            f"thoughts that started while her reply was being written, kept: {per_day(False)}")
+
+
 def hunger_text(days: Sequence[Mapping[str, Any]]) -> str:
     """``days``: hunger_sql."""
     if not days:
@@ -255,17 +315,54 @@ def read_offered(days: int) -> list[dict[str, Any]]:
     return _json(OFFERED_SQL.format(header=PICTURE_HEADER.replace("'", "''"), days=days))
 
 
+def read_mid_turn(days: int) -> list[dict[str, Any]]:
+    """A week at a time, each well inside the login's time limit. A week that can not be read ends the report: no thought stays in unseen."""
+    return [r for end in range(0, days, WEEK) for r in _json(MID_TURN_SQL.format(
+        header=PICTURE_HEADER.replace("'", "''"), start=min(end + WEEK, days), end=end, stance_max=STANCE_MAX_SEC))]
+
+
+def days_back(first: datetime | str) -> int:
+    """Whole days that reach back past ``first``."""
+    at = datetime.fromisoformat(first) if isinstance(first, str) else first
+    return max(0, (datetime.now(timezone.utc) - at).days) + 1
+
+
+def without_mid_turn(rows: Sequence[Mapping[str, Any]], at: str) -> list[Mapping[str, Any]]:
+    return leave_out(rows, read_mid_turn(max(days_back(r[at]) for r in rows))) if rows else []
+
+
+def check_login() -> int:
+    """0 only for the receipt: read over a turn's own login, one table counted, the other refused by the database."""
+    login = next((k for k in check_self_now_gate.DSN_ENVS if (v := os.environ.get(k, "").strip()) and "CHANGE_ME" not in v), None)
+    good = login is not None
+    print(f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M} UTC, read over {login or 'the host, so this is no receipt: run it in one of the turns Orion has'}")
+    for table, open_to_orion in (("intent_head_start", True), ("prime_picture_arm", False)):
+        try:
+            said, fine = f"{int(check_self_now_gate._read(f'SELECT count(*) FROM {table}'))} rows", open_to_orion
+        except Exception as exc:  # noqa: BLE001 -- the reason is what this prints
+            said = (str(exc).strip() or type(exc).__name__).splitlines()[0]
+            fine = not open_to_orion and f"permission denied for table {table}" in said
+        good = good and fine
+        print(f"{table}: {said} ({'as it must be' if fine else 'WRONG: it must be ' + ('readable' if open_to_orion else 'refused')})")
+    print("RECEIPT: ok" if good else "NO RECEIPT: leave both switches off")
+    return 0 if good else 1
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dsn")
     ap.add_argument("--progress", action="store_true")
     ap.add_argument("--hunger", action="store_true")
+    ap.add_argument("--check-login", action="store_true", help="the receipt from Orion's own turn, before either switch")
     ap.add_argument("--days", type=int, default=7, help="for --progress and --hunger")
     ap.add_argument("--per-group", type=int, default=PER_GROUP)
     args = ap.parse_args(argv)
+    if args.check_login:
+        return check_login()
     if args.progress:
-        print(progress(read_progress(), args.per_group))
+        print(progress(without_mid_turn(read_progress(), "thought_at"), args.per_group))
         print(offered_text(read_offered(args.days)))
+        print(mid_turn_text(read_mid_turn(args.days)))
         return 0
     if args.hunger:
         print(hunger_text(_json(hunger_sql(args.days))))
@@ -276,7 +373,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     from psycopg.rows import dict_row
 
     with psycopg.connect(args.dsn, row_factory=dict_row, options="-c default_transaction_read_only=on") as conn:
-        print(text(readout(conn.execute(SQL, {"header": PICTURE_HEADER}).fetchall(), args.per_group)))
+        rows = conn.execute(SQL, {"header": PICTURE_HEADER}).fetchall()
+    kept = without_mid_turn(rows, "drawn_at")
+    print(f"left out, because a message of Juniper's was waiting for its stance: {len(rows) - len(kept)} of {len(rows)}, both groups together")
+    print(text(readout(kept, args.per_group)))
     return 0
 
 

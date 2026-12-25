@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -172,6 +173,51 @@ def test_a_starving_sample_and_a_used_up_surprise_are_said_per_day():
     assert m.hunger_text([]).startswith("No surprise") and m.offered_text([]).startswith("Prime had no")
 
 
+def test_a_thought_in_the_middle_of_a_turn_is_left_out_whatever_its_group():
+    m = script("prime_picture_holdback")
+    rows = [{**r, "thought_id": f"{r['arm']}{i}"} for i, r in enumerate(thoughts("shown", 3, 1) + thoughts("held_back", 3, 1))]
+    met = [{"thought_id": t, "day": "2026-12-25", "waiting": waiting, "offered": True} for t, waiting in (
+        ("shown0", True), ("held_back3", True), ("shown1", False))]  # the last: her reply was being written
+    assert [r["thought_id"] for r in m.leave_out(rows, met)] == ["shown1", "shown2", "held_back4", "held_back5"]
+    said = m.mid_turn_text([*met, {**met[0], "thought_id": "x", "offered": False}])
+    assert "left out of the comparison: 2026-12-25 3 (2 offered a picture)" in said and "kept: 2026-12-25 1 (1 offered a picture)" in said
+    assert m.mid_turn_text([]).count("none") == 2
+    assert "prime_picture_arm" not in m.MID_TURN_SQL and " arm" not in m.MID_TURN_SQL
+
+
+def test_the_turn_record_is_read_a_week_at_a_time_with_no_gap(monkeypatch):
+    m = script("prime_picture_holdback")
+    asked = []
+    monkeypatch.setattr(m, "_json", lambda sql: asked.append(re.findall(r"thought_at (?:>|<=) now\(\) - interval '(\d+) days'", sql)) or [])
+    assert m.read_mid_turn(16) == [] and asked == [["7", "0"], ["14", "7"], ["16", "14"]]
+    asked.clear()
+    old = {"thought_id": "t", "thought_at": (datetime.now(timezone.utc) - timedelta(days=8, hours=1)).isoformat()}
+    assert m.without_mid_turn([old], "thought_at") == [old] and asked == [["7", "0"], ["9", "7"]]
+    assert m.without_mid_turn([], "thought_at") == []
+
+
+@pytest.mark.parametrize("login,arm_says,ok", [
+    (True, "permission denied for table prime_picture_arm", True), (True, None, False),
+    (True, 'relation "prime_picture_arm" does not exist', False), (True, "docker: permission denied", False),
+    (False, "permission denied for table prime_picture_arm", False)])
+def test_the_receipt_needs_orions_own_login_and_the_databases_own_no(monkeypatch, capsys, login, arm_says, ok):
+    m = script("prime_picture_holdback")
+    for key in m.check_self_now_gate.DSN_ENVS:
+        monkeypatch.delenv(key, raising=False)
+    if login:
+        monkeypatch.setenv("ORION_CURIOSITY_PG_DSN", "postgresql://orion_readonly:pw@db/x")
+
+    def read(sql):
+        if "prime_picture_arm" in sql and arm_says:
+            raise RuntimeError(arm_says)
+        return "0"
+
+    monkeypatch.setattr(m.check_self_now_gate, "_read", read)
+    assert m.main(["--check-login"]) == (0 if ok else 1)
+    said = capsys.readouterr().out
+    assert ("RECEIPT: ok" in said) is ok and "pw" not in said
+
+
 def test_the_progress_count_names_the_concerns_the_picture_showed():
     m = script("prime_picture_holdback")
     claims = {m.claim_id_for("uv_1", i): f"concern-{i}" for i in range(CLAIMS_SHOWN + 3)}
@@ -200,7 +246,8 @@ def test_orion_can_run_both_from_their_own_turn(monkeypatch, name):
     monkeypatch.setenv("ORION_CURIOSITY_PG_DSN", "postgresql://orion_readonly@db/x")
     monkeypatch.setattr("orion.db_readonly.open_readonly_connection", lambda dsn, **k: asked.append(dsn) or Login())
     monkeypatch.setattr(m.check_self_now_gate.subprocess, "run", lambda *a, **k: pytest.fail("went through docker"))
-    sqls = [m.OFFERED_SQL.format(header="x", days=7), m.hunger_sql(7), m.PROGRESS_SQL.format(header="x")] if name == "prime_picture_holdback" else [
+    sqls = [m.OFFERED_SQL.format(header="x", days=7), m.hunger_sql(7), m.PROGRESS_SQL.format(header="x"),
+            m.MID_TURN_SQL.format(header="x", start=7, end=0, stance_max=900)] if name == "prime_picture_holdback" else [
         m.TURNS_SQL.format(days=7)]
     assert [(m._json if name == "prime_picture_holdback" else m.read)(sql) for sql in sqls] == [found] * len(sqls)
     assert asked == ["postgresql://orion_readonly@db/x"] * len(sqls)

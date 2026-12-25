@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import sys
-from datetime import timedelta
+from datetime import timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -319,6 +319,44 @@ def test_the_holdback_report_reads_what_the_two_groups_chose():
         assert "in the comparison: 3, both" in said and "About 3 of them can tell" in said
         [days] = await rows(pool, report.OFFERED_SQL.format(header=PICTURE_HEADER, days=7))
         assert sum(d["offered"] for d in days["coalesce"]) == 3 and "3 of 4" in report.offered_text(days["coalesce"])
+    go(scenario)
+
+
+@postgres
+def test_a_thought_with_no_mark_to_hold_it_back_is_found_from_the_turn_record():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("holdback", ROOT / "scripts/analysis/prime_picture_holdback.py")
+    report = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(report)
+
+    async def scenario(pool):
+        await apply(pool, "prime_thought_attention_v1", "prime_thought_attention_reads_v1")
+        async with pool.connection() as conn:
+            await conn.execute("""CREATE TABLE cockpit_turn_sighting (correlation_id varchar, seq int, ts timestamp, stage varchar, status varchar,
+                raw jsonb, PRIMARY KEY (correlation_id, seq))""")
+        start = (now_utc() - 3 * HOUR).replace(tzinfo=None)
+
+        async def turn(corr, at, *steps, hers=True):
+            raw = json.dumps({"mode": "x", "surface_context": {}} if hers else {"mode": "x"})
+            for seq, (sec, stage, status) in enumerate([(0, "ingress", "ok"), *steps]):
+                await rows(pool, "INSERT INTO cockpit_turn_sighting VALUES (%s, %s, %s, %s, %s, %s) RETURNING seq",
+                           (corr, seq, at + timedelta(seconds=sec), stage, status, raw if seq == 0 else "{}"))
+
+        whole = ((5, "thought_rpc", "started"), (65, "thought_rpc", "ok"), (300, "finalize", "ok"))
+        await turn("hers", start, *whole)
+        await turn("orions", start + timedelta(minutes=20), *whole, hers=False)
+        await turn("no-end", start + timedelta(minutes=40), (5, "thought_rpc", "started"))
+        for name, minute, sec in (("before", 0, -5), ("waiting", 0, 30), ("writing", 0, 120), ("after", 0, 400), ("orions-own", 20, 30),
+                                  ("no-end-soon", 40, 500), ("no-end-late", 40, 1000)):
+            await rows(pool, """INSERT INTO prime_thought_attention (thought_id, thought_at, line_absent, prime_reads) VALUES (%s, %s, 'x', %s)
+                RETURNING thought_id""", (name, (start + timedelta(minutes=minute, seconds=sec)).replace(tzinfo=timezone.utc),
+                                          [PICTURE_HEADER] if name == "waiting" else None))
+        [got] = await rows(pool, report.MID_TURN_SQL.format(header=PICTURE_HEADER, start=7, end=0, stance_max=report.STANCE_MAX_SEC))
+        assert {r["thought_id"]: (r["waiting"], r["offered"]) for r in got["coalesce"]} == {
+            "waiting": (True, True), "writing": (False, False), "no-end-soon": (True, False)}
+        [none] = await rows(pool, report.MID_TURN_SQL.format(header=PICTURE_HEADER, start=14, end=7, stance_max=report.STANCE_MAX_SEC))
+        assert none["coalesce"] == []
     go(scenario)
 
 

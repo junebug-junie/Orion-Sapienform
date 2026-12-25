@@ -19,9 +19,9 @@ from orion.prime.presence import BODY_HOLDS_DOWN
 from orion.prime.state import PrimeStateV1, new_id
 from orion.schemas.agenda import (APPLIES_MAX, CHAIN_REF, CLOSED_ITEMS_MAX, CORE_MAX, DIRECTIONS_MAX, LOOKED_AT_MAX, LOOKS_MAX,
                                   LOOKS_OPEN_MAX, OPEN_ITEMS_MAX, REASON_CAP, REFUSALS_MAX, REQUEST_REF, SPLITS_MAX, SUPPORT_KEYS_MAX, SUPPORTS_MAX,
-                                  THREADS_MAX, WORK_MAX, AgendaAnswerV1, AgendaDirectionV1, AgendaFindingV1, AgendaItemV1, AgendaRefusalV1,
-                                  AgendaSplitV1, AgendaSupportV1, AgendaThreadV1, AgendaWorkV1, CommissionedLookReportV1, CommissionedLookV1,
-                                  NoSupport, PrimeAgendaV1)
+                                  THREAD_REF, THREADS_MAX, WORK_MAX, AgendaAnswerV1, AgendaDirectionV1, AgendaFindingV1, AgendaItemV1,
+                                  AgendaRefusalV1, AgendaSplitV1, AgendaSupportV1, AgendaThreadV1, AgendaWorkV1, CommissionedLookReportV1,
+                                  CommissionedLookV1, NoSupport, PrimeAgendaV1)
 from orion.schemas.exploration_commission import START_BY, CommissionReportV1
 
 # Juniper's question on issue #5158: may a sentinel's change wake Prime when there was no act to check it against? Until she answers,
@@ -59,6 +59,16 @@ def no_support(f: AgendaFindingV1) -> Optional[NoSupport]:
     if f.independent is None or f.names_prime_act is None or f.acts_checked is None:
         return "grading_unknown"
     return "nothing_checked" if f.acts_checked == 0 and not UNCHECKED_MAY_WAKE_PRIME else None
+
+
+def _echo(f: AgendaFindingV1, thread_id: Optional[str]) -> bool:
+    """It was found from this very thread: one stored link away it names ``thread:<id>``, as a reverie that started from the
+    thread does. Then the thread is hearing itself, not a second source (mind design step 5)."""
+    return thread_id is not None and f"{THREAD_REF}{thread_id}" in {*f.things, *f.linked_refs, *f.source_keys, *f.evidence_refs, f.upstream}
+
+
+def _on_thread(f: AgendaFindingV1, thread_id: Optional[str]) -> Optional[NoSupport]:
+    return no_support(f) or ("own_echo" if _echo(f, thread_id) else None)
 
 
 def hunger_grading(independent: Optional[bool], acts_checked: Optional[int]) -> dict[str, Any]:
@@ -119,8 +129,8 @@ def admit(agenda: PrimeAgendaV1, findings: Iterable[AgendaFindingV1], *, held: C
     closed_chain = {f.finding_id for f in findings if f.chain_closed}
     items = [_bump(i, prime_answer="none_before_close") if i.finding_id in closed_chain and i.state == "open" and i.prime_answer is None
              else i for i in items]
-    graded = {f.finding_id: no_support(f) for f in findings}
-    threads = [t.model_copy(update={"supports": [s.model_copy(update={"no_support": graded[s.finding_id]})
+    graded = {f.finding_id: f for f in findings}
+    threads = [t.model_copy(update={"supports": [s.model_copy(update={"no_support": _on_thread(graded[s.finding_id], t.thread_id)})
                                                  if s.no_support == "grading_unknown" and s.finding_id in graded else s for s in t.supports]})
                for t in threads]
     joined, left_off, up_to, held = dict(agenda.joined), dict(agenda.left_off), agenda.read_up_to, set(held)
@@ -150,7 +160,8 @@ def admit(agenda: PrimeAgendaV1, findings: Iterable[AgendaFindingV1], *, held: C
                 refs=[r for r in f.things if r not in f.hub_things], linked_refs=[r for r in f.linked_refs if r not in f.hub_things],
                 start_ref=f.start_ref, opened_at=now, due_at=now + ttl, label=f.label,
                 prime_answer="none_before_close" if f.chain_closed else None)
-            support = AgendaSupportV1(finding_id=f.finding_id, kind=f.kind, added_at=now, no_support=no_support(f),
+            support = AgendaSupportV1(finding_id=f.finding_id, kind=f.kind, added_at=now,
+                                      no_support=_on_thread(f, home.thread_id if home else None),
                                       keys=list(dict.fromkeys([f.upstream, *f.source_keys, *f.evidence_refs]))[:SUPPORT_KEYS_MAX])
             items.append(item)
             if home is None:

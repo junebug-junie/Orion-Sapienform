@@ -7,6 +7,7 @@ import re
 
 from orion.understanding import gather as gather_module
 from orion.understanding.gather import READER_ORGAN, gather, with_reader
+from orion.understanding.verify import EVIDENCE_MAX_AGE
 from orion.understanding.sql import BODY_SQL, WINDOW_EVENTS_SQL, WINDOW_ROWS_PER_KIND, bodies_by_event, body_params
 
 NOW = datetime(2026, 12, 22, 12, 0, tzinfo=timezone.utc)
@@ -69,6 +70,17 @@ def test_the_seat_limit_holds_and_only_the_last_review_round_of_a_pull_request_i
                  payload_json={"pr_number": 7, "round_index": n}) for n in (1, 2)]
     assert [e.event_id for e in run(rounds).events] == ["round2"]
     assert len(run([*rounds, ev("thought"), ev("dream", "dream_day", "a quiet workshop")], max_events=2).events) == 2
+
+
+def test_a_pinned_event_keeps_its_seat_when_newer_ones_of_its_organ_would_take_it():
+    newer = [ev(f"a{i}", "arousal_transition", "engaged", minutes=i) for i in range(1, 9)]
+    rows = [*newer, ev("opened", "arousal_transition", "strained", minutes=400), ev("thought")]
+    assert "opened" not in [e.event_id for e in run(rows).events]
+    got = [e.event_id for e in run(rows, pinned=["opened"]).events]
+    assert got[0] == "opened" and got.count("opened") == 1 and "thought" in got
+    assert len(run(rows, pinned=["opened"], max_events=2).events) == 2
+    old = run([*newer, ev("opened", "arousal_transition", "strained", minutes=EVIDENCE_MAX_AGE.total_seconds() / 60 + 1)], pinned=["opened"])
+    assert "opened" not in [e.event_id for e in old.events]  # too old to cite is too old to pin
 
 
 def test_a_run_looks_at_24_events_unless_told_otherwise(monkeypatch):

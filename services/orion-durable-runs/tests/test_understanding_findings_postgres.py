@@ -37,6 +37,10 @@ def boot(pool, saver, store, gpu, model, **settings):
 
 async def world(pool, *, findings=True):
     await make_tables(pool)
+    await add_explored(pool, findings=findings)
+
+
+async def add_explored(pool, *, findings=True):
     async with pool.connection() as conn:
         await conn.execute("ALTER TABLE episode_memory ADD COLUMN status text NOT NULL DEFAULT 'active'")
         for ref, words in ((A, "The fan rattles"), (B, "Juniper oiled the fan"), (C, "The house was quiet")):

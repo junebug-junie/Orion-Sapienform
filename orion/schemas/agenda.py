@@ -68,8 +68,9 @@ LookState = Literal["asked", "admitted", "refused", "done", "expired"]
 RegionStatus = Literal["changed", "stable", "unread"]
 # Why a finding adds no support to its thread.
 # ``grading_unknown``: its record was not read, or does not say. Judged again when the record is there.
+# ``own_echo``: it was found from this very thread, by a reverie that started there. Only with ORION_REVERIE_AGENDA_THREADS_ENABLED.
 NoSupport = Literal["started_by_prime", "names_prime_act", "grading_unknown", "not_independent", "nothing_checked", "set_aside",
-                    "accepted", "expired"]
+                    "accepted", "expired", "own_echo"]
 
 
 class _Row(BaseModel):

@@ -191,7 +191,9 @@ def test_a_busy_day_of_mixed_makers_still_shows_every_review():
     for n, title in ((49, 120), (60, 60), (60, 120)):
         material = _busy(n, title)
         text = ws.reviews_section(material.built, material)
-        assert text.count("My review [rb:") == n and "left out" not in text, (n, title)
+        assert text.count("My review [rb:") == n and "more left out" not in text, (n, title)
+        # i % 3: a third was not merged, a third was closed. The shortened lines still say so.
+        assert text.count("opened, not merged that day") == text.count("closed without merging") == n // 3, (n, title)
         assert f"{n} of them are above, with my review." in ws.built_section(material.built, material)
 
 

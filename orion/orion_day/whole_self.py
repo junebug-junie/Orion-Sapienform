@@ -42,6 +42,7 @@ REVIEWS_BELOW = "Below is my newest review with words, for each one that has any
 _REVIEWS_SHOWN_RE = re.compile(rf"(?m)^{re.escape(REVIEWS_HEADING)} \(.*\n.*{re.escape(REVIEWS_BELOW)}$")
 REVIEWS_MAX_CHARS = 14_000
 BUILT_MAX_CHARS = 5_000
+SHORT_FACTS = "(Each was merged that day unless its line says otherwise. Who made each is left out to fit.)"
 PR_TITLE_CHARS = 110
 PR_WORDS_MIN = 60
 BUILT_CHANGED_CHARS = 420
@@ -422,7 +423,7 @@ def _pr_facts(p: Any) -> tuple[str, str]:
 def _pr_head(p: Any, usual: tuple[str, str] | None, title_chars: int = PR_TITLE_CHARS, facts_too: bool = True) -> str:
     facts = _pr_facts(p)
     return (f"- [pr:{p.number}] {_no_refs(_clip(p.title, title_chars))}"
-            + ("." if facts == usual or not facts_too else f" ({'; '.join(facts)})."))
+            + ("." if facts == usual or not (facts_too or p.state != "merged") else f" ({'; '.join(facts if facts_too else facts[:1])})."))
 
 
 def _even_cap(sizes: Sequence[int], room: int) -> int:
@@ -472,7 +473,7 @@ def _reviewed(material: OrionDayMaterialV1) -> dict[int, Any]:
 
 def _review_lines(built: BuiltDayV1 | None, material: OrionDayMaterialV1) -> tuple[list[str], list[int], list[int]]:
     """The review lines that fit, the pull requests they are about, and the ones left out. On a very busy day the titles are
-    shortened, and who made each one goes, before any review is left out."""
+    shortened, and who made each one goes, before any review is left out. One that was not merged always says so."""
     said = _reviewed(material)
     listed = {p.number: p for p in (built.prs if built else [])}
     usual = _pr_usual([listed[n] for n in said if n in listed])
@@ -486,8 +487,8 @@ def _review_lines(built: BuiltDayV1 | None, material: OrionDayMaterialV1) -> tup
                 for n, head in zip(numbers, heads)]
         lines, left = _fit(rows, REVIEWS_MAX_CHARS)
         if not left:
-            return (_usual_line(usual) if facts_too else []) + lines, numbers, []
-    return lines, numbers[:len(lines)], numbers[len(lines):]
+            return (_usual_line(usual) if facts_too else [SHORT_FACTS]) + lines, numbers, []
+    return [SHORT_FACTS] + lines, numbers[:len(lines)], numbers[len(lines):]
 
 
 def _count(n: int, what: str = "pull request") -> str:

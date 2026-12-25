@@ -55,6 +55,8 @@ Shared code in `orion/orion_day`: the record's text and the letter's instruction
 - `orion/orion_day/whole_self.py`: the reviews section, and the smaller "What we built"
 - `orion/orion_day/day_input.py`: the new section's place in the record
 - `orion/orion_day/letter_turn.py`: length, the reviews instruction, the reminder
+- `orion/orion_day/brief.py`: room for the whole reply in the context the turn asks for
+- `orion/orion_day/tests/test_contracts.py`: the same number
 - `orion/orion_day/tests/test_body_change_reviews_letter.py`: tests
 
 ## Schema / bus / API changes
@@ -114,7 +116,14 @@ None. No image was built.
   - Fix: they check the real heading.
   - Evidence: the same test file.
 
-The length change came after this review and was not part of it.
+Second pass, on the fixes and the length change:
+
+- Finding: the context asked for a letter reserved 13,000 tokens for the reply, and the reply may use 16,384.
+  - Fix: it reserves 16,384.
+  - Evidence: `test_contracts.py`
+- Finding: on the busiest days the shortened lines no longer said which pull requests were not merged.
+  - Fix: a line that was not merged always says so, and the section says what was left out.
+  - Evidence: `test_a_busy_day_of_mixed_makers_still_shows_every_review`
 
 ## Restart required
 

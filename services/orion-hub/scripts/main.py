@@ -825,6 +825,7 @@ async def startup_event():
                 dream_hypotheses_per_run=settings.HUB_CURIOSITY_DREAM_HYPOTHESES_PER_RUN,
                 orion_day_corrections_enabled=settings.HUB_CURIOSITY_ORION_DAY_CORRECTIONS_ENABLED,
                 focus_enabled=settings.HUB_CURIOSITY_FOCUS_ENABLED,
+                ask_juniper_enabled=settings.HUB_CURIOSITY_ASK_JUNIPER_ENABLED,
                 kickoff_via_cortex=settings.HUB_CURIOSITY_KICKOFF_VIA_CORTEX,
                 durable_admission_enabled=settings.HUB_CURIOSITY_DURABLE_ADMISSION_ENABLED,
                 chat_durable_enabled=settings.HUB_CHAT_DURABLE_ENABLED,

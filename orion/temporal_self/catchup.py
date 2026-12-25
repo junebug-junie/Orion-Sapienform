@@ -51,6 +51,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     "choice_sitting", "integration_measure",
     # A guess of Orion's own came due: what they expected from their picture of what is going on, and what came of it.
     "expectation_result",
+    # Understanding Step 1b: what Orion makes of recent events changed. Written only while its switch is on.
+    "understanding_version",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",

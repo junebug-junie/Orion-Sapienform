@@ -791,6 +791,16 @@ WHERE i.kind = 'finding' AND i.stored_at >= %(lo)s AND i.stored_at < %(hi)s
                   AND (o.stored_at, o.item_id) < (i.stored_at, i.item_id))
 """, slack=timedelta(minutes=10), optional_table="prime_agenda_item", also_requires=("exploration_finding", "scout_look"),
                 waits_for_grant=True),
+    # Understanding Step 1b: one experience per new version of the standing picture, as counts and never a claim. Kept out while
+    # its switch is off or the attention winner test is open (main._build_chronicle). A version from before
+    # manual_migration_understanding_reaches_prime_v1.sql has no stored_at and is not read: the picture did not reach Orion's now then.
+    SourceQuery("understanding_version", """
+SELECT v.version_id, v.parent_version_id, v.created_at, v.stored_at AS available_at, v.trigger_kind, v.claims_before,
+  (SELECT count(*) FROM understanding_claim c WHERE c.version_id = v.version_id) AS claims,
+  (SELECT count(*) FROM jsonb_array_elements(v.dropped_claims) d WHERE NOT coalesce((d->>'merged')::boolean, false)) AS dropped
+FROM understanding_version v WHERE v.stored_at >= %(lo)s AND v.stored_at < %(hi)s
+""", optional_table="understanding_version", also_requires=("understanding_claim",),
+                optional_columns=(("understanding_version", "stored_at"),)),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"

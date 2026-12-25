@@ -54,7 +54,7 @@ SELECT r.region_id, (SELECT l.status FROM scout_look l WHERE l.region_id = r.reg
 GRADED_SQL = "SELECT look_id, independent, grading_json, opened_json FROM scout_look WHERE look_id = ANY(%(ids)s)"
 ASKED_SQL = """
 SELECT asked_by, state, work_id, chain_id, reason, coalesce(finished_at, admitted_at, requested_at) AS at FROM exploration_work
- WHERE starts_with(asked_by, %(p)s) AND parent_id IS NULL AND coalesce(finished_at, admitted_at, requested_at) > %(since)s ORDER BY at
+ WHERE starts_with(asked_by, %(p)s) AND kind = 'explorer' AND parent_id IS NULL AND coalesce(finished_at, admitted_at, requested_at) > %(since)s ORDER BY at
 """
 EDGES_SQL = """
 SELECT from_ref, to_ref FROM experience_edge WHERE (from_ref = ANY(%(refs)s) OR to_ref = ANY(%(refs)s)) AND NOT (written_by = ANY(%(skip)s))

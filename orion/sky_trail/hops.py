@@ -729,6 +729,7 @@ GENERIC_OK: dict[str, str] = {
     "camera_switch": "the row itself (temporal_self_event) holds the camera and whether it was turned off or on",
     "feeling_transition": "the row itself (temporal_self_event) holds the FeelingTransitionV1 coordinates, causes, evidence_refs, and arousal freshness audit",
     "integration_measure": _GENERIC,
+    "understanding_version": "source row is understanding_version by version_id; its claims are in understanding_claim, each with the events it cites",
     "reverie_chain": "retired kind (history rows only); generic hop",
     "expectation_verdict": "retired kind (history rows only); generic hop",
 }

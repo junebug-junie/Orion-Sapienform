@@ -168,5 +168,15 @@ test('read, answer, refusal, unreadable', {skip: !JSDOM && 'jsdom not installed'
   await panel.refresh();
   assert.match(body(), /No thread is open\. Nothing waits/);
   assert.equal(el('primeAgendaPill').hidden, true);
+
+  // What Prime asked about a thread has a section only when there is any.
+  assert.doesNotMatch(body(), /Investigations and reviews/);
+  const row = {request_id: 'w1', kind: 'investigation', question: 'Are the two one thing?', state: 'done', became: 'answered', waits_for: '', reason: '', says: '<b>No.</b>',
+    rests_on: [], against: ['the walk in March'], still_open: ['who was there'], false_if: 'the record is newer', asked_at: '2026-12-16T17:00:00Z'};
+  read = {ok: true, body: {...STATE, work: [row, {...row, request_id: 'w2', kind: 'review', state: 'admitted', became: 'under way', waits_for: 'a lane is full', says: '', against: [], still_open: [], false_if: ''}]}};
+  await panel.refresh();
+  assert.match(body(), /Investigations and reviews Prime asked for[\s\S]*Are the two one thing\?[\s\S]*It says: <b>No\.<\/b>[\s\S]*Speaks against it: the walk in March[\s\S]*A replicant's review[\s\S]*\(a lane is full\)/);
+  assert.doesNotMatch(body(), /Rests on/);
+  assert.equal(el('primeAgendaBody').querySelector('b'), null, 'text, not markup');
   panel.close();
 });

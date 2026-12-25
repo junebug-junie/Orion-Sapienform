@@ -717,11 +717,13 @@ class ConceptWorker:
                             env.correlation_id,
                         )
                         logger.info(
-                            "action_outcome_emitted subject=%s action_id=%s success=%s spawned=%s",
+                            "action_outcome_emitted subject=%s action_id=%s success=%s spawned=%s kind=%s summary=%r",
                             subject,
                             act_result.fetch_outcome.action_id,
                             act_result.fetch_outcome.success,
                             spawned_correlation_id,
+                            act_result.fetch_outcome.kind,
+                            act_result.fetch_outcome.summary,
                         )
                     except Exception:
                         logger.warning(
@@ -740,11 +742,13 @@ class ConceptWorker:
                             env.correlation_id,
                         )
                         logger.info(
-                            "action_outcome_emitted subject=%s action_id=%s success=%s spawned=%s",
+                            "action_outcome_emitted subject=%s action_id=%s success=%s spawned=%s kind=%s summary=%r",
                             subject,
                             act_result.recall_outcome.action_id,
                             act_result.recall_outcome.success,
                             spawned_correlation_id,
+                            act_result.recall_outcome.kind,
+                            act_result.recall_outcome.summary,
                         )
                     except Exception:
                         logger.warning(

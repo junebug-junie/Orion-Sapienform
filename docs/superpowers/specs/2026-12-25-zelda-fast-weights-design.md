@@ -134,7 +134,17 @@ The dungeon number was in memory all along; Retro called it "unknown" because no
 real dungeon. `services/orion-retro/evals/zelda_level_probe.py` checked it: Level 1 in both quests, 15 saves
 in Level 9, and the number printed on the screen. The two quests get different names, so no name mixes two
 dungeons. `level` still reads "unknown" in dungeons, so maps, the menu's room memory and the network's
-inputs do not change. Old dungeon bets keep no name. The live effect is not measured yet.
+inputs do not change. Old dungeon bets keep no name.
+
+The live effect is not measured yet, and it should be smaller than the offline one:
+
+- Orion's real moves without a door name already worked 2,245 of 2,299 times (97.7%), so there is little error
+  left to remove. The gain is at doors that fail.
+- Offline, every dungeon side read "unknown". Live, the Hub's room memory can say "visited" or "not visited".
+- The learning bonus can rank a door that failed once above one never tried, when Link is hurt. The overworld
+  already does this.
+
+The probe saw Levels 1 and 9 only, and the second save slot only outside dungeons.
 
 ## Results (run 2026-12-25)
 

@@ -340,9 +340,9 @@ def _neighbour(room: int, d: str) -> Optional[int]:
 class RoomMemory:
     """The rooms this session walked through on a level Retro's atlas cannot record.
 
-    Retro reads the dungeon number from RAM only once that address is settled by a live probe
-    (services/orion-retro/app/zelda/observe.py VERDICTS 'level_dungeon': UNSETTLED), so inside every
-    dungeon ``level`` is 'unknown', the atlas writes nothing (atlas.py ``observe``) and its view has
+    Retro names the dungeon only in its own field, ``dungeon`` (it names doors for the action bets).
+    It leaves ``level`` 'unknown' there on purpose (services/orion-retro/app/zelda/observe.py VERDICTS
+    'level_dungeon': UNSETTLED), so inside every dungeon ``level`` is 'unknown', the atlas writes nothing (atlas.py ``observe``) and its view has
     no neighbours. Without neighbours every side looks never visited, every side is worth the same,
     the menu breaks the tie by N-S-E-W order, and Link walks 36 -> N -> 20 -> S -> 36 forever
     (live 2026-11-06: 676 decisions over two 30 min sessions, 0 new rooms, every prediction unknown).

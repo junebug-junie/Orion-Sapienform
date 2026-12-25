@@ -1,0 +1,137 @@
+# Zelda: fast weights tested (they lost), and the move counts now remember dungeon doors
+
+## Why this exists
+
+When Orion walks through a door in a Zelda dungeon, nothing remembers how that door went. Outside dungeons, each door has its own track record. This started as a different question, whether a network that keeps learning while it plays could beat those track records. It could not, and the test showed that the missing dungeon doors were the cheaper thing to fix.
+
+## The broader arc
+
+Orion learning from its own body: every move is a bet, and the results change the chances Orion sees next time. The design is `docs/superpowers/specs/2026-10-23-embodied-experience-learning-design.md`. This pull request's own spec is `docs/superpowers/specs/2026-12-25-zelda-fast-weights-design.md`.
+
+## What came before
+
+- PR #2939 scored a trained network in the shadow of every Zelda bet. This tests whether letting it keep learning would make it good enough to use.
+- PR #2933 built the practice player that made the training data. This extends it to start inside Level 1, in both quests.
+- PR #3151 gave the Hub a memory of dungeon rooms for one session. This adds a lasting memory of dungeon doors, in the bets. The session memory is unchanged.
+
+## Related tickets
+
+None. I searched the issue list for "zelda" and found no ticket for this.
+
+## What this changes
+
+- In a dungeon, the chance Orion sees for a door can now come from that exact door's own history.
+- Session memory cards can now name a dungeon door, such as "Level 1 room 115's north side has not led anywhere (0 of 3 tries)".
+- The failed fast weights test is on record with its code, so nobody has to repeat it.
+
+## What this does not do
+
+- It does not put fast weights anywhere. They lost.
+- It does not turn on dungeon maps, change the planner's prompt text, or change the network's inputs.
+- It does not name old dungeon bets.
+- It is not verified on the running system. Expect a small live gain: Orion's moves without a door name already worked 97.7% of the time.
+
+## Summary
+
+- Offline test: a network whose last layer keeps learning, against the live counts and four other arms. Pass marks were committed before scoring. Verdict: FAIL.
+- Retro reads the dungeon number and quest into a new observation field, `dungeon`. A new probe checked those bytes in the real game.
+- The Hub names dungeon doors with it: `zelda:<level>:<room>:<side>`, and `zelda:<level>q2:...` in the second quest.
+
+## Outcome moved
+
+Mean squared error on the first 10 tries in each new room. Lower is better.
+
+| Arm | New overworld rooms (49) | New dungeon rooms (11) |
+|---|---|---|
+| Counts, as served before this | 0.148 | 0.149 |
+| Counts with dungeon doors named (this change) | 0.148 | 0.112 |
+| Frozen network | 0.173 | 0.197 |
+| Fast weights | 0.177 | 0.195 |
+
+The door names help by 0.037 (95% range 0.012 to 0.067). That comparison was planned but was not a pass mark, and the data is practice play, not Orion's own choices.
+
+## Current architecture
+
+Retro reported every dungeon as `level: 'unknown'`, because nobody had checked the number in a real dungeon. One name would have mixed every dungeon, so the Hub gave dungeon doors no name, and the counts stopped at "this kind of situation".
+
+## Architecture touched
+
+- `orion-retro`: one new observation field.
+- `orion-hub`: door names, and the words for them on the memory card.
+- `orion-prediction`: no code change. It already treats the door name as plain text.
+- Evals and tests in `orion-retro` and `orion-world-model`.
+
+## Files changed
+
+- `services/orion-retro/app/zelda/observe.py`: `dungeon` field.
+- `services/orion-hub/scripts/retro_experience.py`: `place_key`.
+- `services/orion-hub/scripts/retro_planner.py`: keeps `dungeon` out of the prompt.
+- `services/orion-hub/scripts/retro_memory_export.py`: words for second-quest doors.
+- `services/orion-retro/evals/zelda_level_probe.py`: the probe.
+- `services/orion-retro/evals/zelda_play.py`, `zelda_dojo.py`: second quest and Level 1 practice.
+- `services/orion-world-model/evals/fast_weight_replay.py` and its test: the comparison.
+- READMEs, both specs, tests, this report.
+
+## Schema / bus / API changes
+
+- Added: `dungeon` in the Zelda observation: `{level, quest}`, `null` outside, `'unknown'` when a byte is out of range.
+- Removed / Renamed: none.
+- Behavior changed: dungeon move bets carry a place, so the counts gain a door level there.
+- Compatibility notes: both deploy orders work. New Hub with old Retro behaves as today. Old Hub with new Retro would show the small new field in the planner prompt, so deploy the Hub first.
+
+## Env/config changes
+
+None. No keys added, removed or renamed.
+
+## Tests run
+
+```text
+orion-retro tests/test_zelda.py + dojo tests                                   62 passed in 1.36s
+orion-hub tests/retro (experience, planner_v2, room_memory, leisure)           232 passed, 2 warnings in 4.92s
+orion-prediction tests/test_action_bets.py                                     26 passed
+orion-world-model tests/test_fast_weight_replay.py                             7 passed
+```
+
+## Evals run
+
+```text
+zelda_level_probe.py: $10 = 1 in Level 1 (both quests), 9 in 15 Level 9 saves, 0 outside; screen text agrees
+fast_weight_replay.py: FAIL overworld, FAIL dungeons, FAIL carry-over (numbers above and in the spec)
+zelda_dungeon_bounce_replay.py: 4/4
+zelda_experience_replay.py: 5/5
+```
+
+## Docker/build/smoke checks
+
+The probe ran this branch's reader inside the current `orion-retro-retro` image, with saves mounted read-only. No image was built and nothing was deployed.
+
+## Review findings fixed
+
+A separate reviewer read the door change and found nothing blocking.
+
+- Finding: the wording claimed more than the probe saw (Levels 1 and 9 only; slot 2 only outside dungeons).
+  - Fix: the code comment and spec now say so.
+  - Evidence: `observe.py` `VERDICTS`.
+- Finding: the spec did not say why the live gain may be smaller.
+  - Fix: added, with the 97.7% figure.
+  - Evidence: spec, "Recommended next patch".
+- Finding: one old test name and one docstring were out of date.
+  - Fix: both updated.
+  - Evidence: `test_experience.py`, `retro_planner.py`.
+- Finding: when Link is hurt, a door that failed once can rank above one never tried.
+  - Fix: not changed. The overworld already does this, and changing it would alter both. It is written in the spec.
+
+An earlier review of the fast weights test found no bug that changes the verdict. Its four fixes are listed in the spec.
+
+## Restart required
+
+Not run. After the merge, with Juniper's yes: the Hub first, then `orion-retro` (rebuild). Restarting Retro ends any game in progress.
+
+## Risks / concerns
+
+- Low: Levels 2 to 8 were not seen by the probe. If one read a wrong number, its doors could share a name with another dungeon. The same byte was right for Levels 1 and 9.
+- Low: old dungeon bets stay unnamed and dominate the "this kind of situation" level. A door's own history still moves its chance quickly.
+
+## PR link
+
+Added after opening.

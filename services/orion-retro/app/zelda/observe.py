@@ -40,7 +40,8 @@ VERDICTS = {
     'mode': 'CONFIRMED', 'level_overworld': 'CONFIRMED', 'level_dungeon': 'UNSETTLED',
     # 2026-12-25 live (evals/zelda_level_probe.py): $10 read 1 inside Level 1 in both quests, held
     # through a door and went back to 0 outside; 15 Level 9 saves read 9. The screen's own
-    # "LEVEL-N" agreed. $62D + the save slot in $16 read the quest, for slots 1 and 2.
+    # "LEVEL-N" agreed. $62D + the save slot in $16 read the quest: slot 1 in Level 1, slot 2 on the overworld
+    # only. Levels 2-8 and slot 3 were not seen; they are taken to read the same way.
     # Shown as its own field: ``level`` stays 'unknown' in dungeons, because the atlas, the menu's
     # room memory and the world model's inputs all key on that.
     'dungeon': 'CONFIRMED',
@@ -105,7 +106,7 @@ class ZeldaObserver:
 
 def dungeon(ram):
     """Which dungeon Link is in: {level 1-9, quest 1|2}. None on the overworld, 'unknown' when a byte
-    is outside what the probe saw. Both numbers matter: the quests reuse level and room numbers."""
+    is out of range. Both numbers matter: the quests reuse level and room numbers."""
     level, slot = ram[0x10], ram[SAVE_SLOT]
     if level == 0: return None
     if not (_settled('dungeon') and level <= 9 and slot <= 2 and ram[QUESTS + slot] <= 1): return 'unknown'

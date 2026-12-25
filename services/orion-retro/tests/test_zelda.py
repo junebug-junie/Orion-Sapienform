@@ -81,7 +81,7 @@ def test_dungeon_names_level_and_quest_and_leaves_level_unknown():
 
 
 @pytest.mark.parametrize('level,slot,quests', [(10, 0, (0, 0, 0)), (1, 3, (0, 0, 0)), (1, 0, (2, 0, 0))])
-def test_dungeon_is_unknown_outside_what_the_probe_saw(level, slot, quests):
+def test_dungeon_is_unknown_when_a_byte_is_out_of_range(level, slot, quests):
     assert _dungeon(level, slot, quests)['dungeon'] == 'unknown'
 
 

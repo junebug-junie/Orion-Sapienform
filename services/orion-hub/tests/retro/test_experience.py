@@ -169,7 +169,7 @@ def test_memory_card_words_for_dungeon_doors():
     assert _place_words('zelda:1q2:115:N') == "Level 1 (second quest) room 115's north side"
 
 
-def test_dungeon_traverse_has_no_place_belief():
+def test_a_level_number_without_a_dungeon_name_gives_no_place():
     d, atlas = live_decision(observation=obs(level=3, room=45))
     assert all(o.place is None for o in X.build_options(d, None))
 

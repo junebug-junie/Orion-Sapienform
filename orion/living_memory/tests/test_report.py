@@ -41,3 +41,11 @@ def test_report_keeps_unreadable_apart_and_counts_old_uses():
 def test_a_reply_nobody_looked_at_is_not_a_reply_that_used_nothing():
     turns = [{"output_ref": f"chat_history_log:{d}", "replied_at": NOW - timedelta(days=d)} for d in (1, 2, 40)]
     assert never_read(turns, [row(1, [A], [])], NOW) == {"replies_offered_a_memory": 3, "never_read": 2, "never_read_and_now_too_old": 1}
+
+
+def test_a_memory_marked_again_and_again_is_named_and_both_error_rates_stand_together():
+    rows = [row(1, [A, B], [A]), row(2, [A], [A]), row(3, [B], [B], claimed=[D])]
+    hand = {"replies_read_by_hand": 20, "missed_rate": 0.2, "wrong_rate": 0.1, "decoy_rate_same_replies": 0.02, "verdict": "go", "per_reply": []}
+    got = report(rows, {}, since=SINCE, now=NOW, hand=hand)
+    assert got["most_marked"] == [(A, 2), (B, 1)] and got["decoy_rate"] == 0.333 and got["hand_read"]["wrong_rate"] == 0.1
+    assert "no go" in report(rows, {}, since=SINCE, now=NOW)["hand_read"]

@@ -12,8 +12,8 @@ REPO = Path(__file__).resolve().parents[3]
 A, B, C = (f"episode_memory:{x}" for x in "abc")
 
 
-def said(reply, used, offered=4, claimed=0):
-    return {"reply": reply, "offered": offered, "used": used, "decoys": 4, "decoys_claimed": claimed}
+def said(reply, used, claimed=0):
+    return {"reply": reply, "output_ref": f"chat_history_log:{reply}", "offered": [f"episode_memory:{n}" for n in "abcd"], "used": used, "decoys": 4, "decoys_claimed": claimed}
 
 
 def test_the_sheet_does_not_show_what_the_reader_said():
@@ -27,6 +27,8 @@ def test_both_ways_to_be_wrong_are_counted_beside_the_decoys():
     got = score([{"reply": 1, "used": [1, 2, 3], "unsure": [4]}, {"reply": 2, "used": []}, {"reply": 3, "used": None}],
                 [said(1, [1, 2, 4]), said(2, [1], claimed=1), said(3, [1])])
     assert (got["used_by_hand"], got["named_by_reader"], got["missed"], got["wrong"], got["unsure"], got["not_read"]) == (3, 3, 1, 1, 1, 1)
+    assert got["per_reply"][0] == {"output_ref": "chat_history_log:1", "both": [A, B], "missed": [C], "wrong": [], "unsure": ["episode_memory:d"]}
+    assert got["per_reply"][1]["wrong"] == [A] and len(got["per_reply"]) == 2
     assert got["verdict"] == "go" and got["decoy_rate_same_replies"] == 0.125
 
 

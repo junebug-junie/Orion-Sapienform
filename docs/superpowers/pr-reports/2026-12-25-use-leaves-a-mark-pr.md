@@ -134,6 +134,15 @@ Orion's first review (nine questions) found these:
   - Fix: `sync_local_env_from_example.py` names them, in `--check` and before it writes.
   - Evidence: `test_a_live_list_entry_the_template_lacks_is_named`
 
+Orion's second round (six questions) added:
+
+- Finding: a memory the reader keeps misnaming could not be seen.
+  - Fix: the report names the ten most-marked memories.
+  - Evidence: `test_a_memory_marked_again_and_again_is_named_and_both_error_rates_stand_together`
+- Finding: the hand read's result had no place Orion can check, and the report did not print it.
+  - Fix: `result.json` by reply and memory id without words, sent to Orion on their thread; `report --hand-read` prints it beside the decoy rate.
+  - Evidence: `test_both_ways_to_be_wrong_are_counted_beside_the_decoys`
+
 Found by GitHub's checks:
 
 - Finding: GitHub's checks were red on three jobs: no Hub catalog entry for `fading`, `hold`, `letgo`, and the note-order shuffle was not in the register of random draws.

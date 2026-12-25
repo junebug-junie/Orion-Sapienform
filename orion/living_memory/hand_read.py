@@ -5,7 +5,8 @@
 
 ``sheet`` writes sheet.md (the message, the reply, the offered memories with numbers), answers.json (fill in ``used`` and
 ``unsure`` with those numbers, leave ``used`` null for a reply you did not read) and reader.json (what the reader said: open it
-after). ``score`` counts both ways to be wrong: uses the reader missed, and uses it named that are not there. The decoy rate of
+after). ``score`` counts both ways to be wrong: uses the reader missed, and uses it named that are not there. It
+writes them to result.json, by reply and memory id and without any words, so Orion can hold them against their own rows. The decoy rate of
 the same replies is printed beside them. It is the softer number and decides nothing.
 
 Not to be done by whoever built the reader. The files hold private words: they stay local. Read-only on the database.
@@ -38,7 +39,7 @@ def make_files(rows: Sequence[Mapping[str, Any]], texts: Mapping[str, str]) -> t
         notes = "\n".join(f"{i}. {' '.join(str(texts.get(ref) or '(its words are gone)').split())}" for i, ref in enumerate(r["offered"], 1))
         sheet.append(f"## Reply {n}\n\n**Juniper:** {r['prompt']}\n\n**Orion:** {r['response']}\n\n**Offered memories:**\n\n{notes}\n")
         answers.append({"reply": n, "used": None, "unsure": []})
-        reader.append({"reply": n, "output_ref": r["output_ref"], "offered": len(r["offered"]),
+        reader.append({"reply": n, "output_ref": r["output_ref"], "offered": list(r["offered"]),
                        "used": sorted(r["offered"].index(ref) + 1 for ref in r["used"]),
                        "decoys": len(r["decoys"]), "decoys_claimed": len(r["decoys_claimed"])})
     head = ("# Which offered memories did each reply use?\n\nA memory is used when the reply says something it could only have from it. "
@@ -51,12 +52,15 @@ def score(answers: Sequence[Mapping[str, Any]], reader: Sequence[Mapping[str, An
     said = {r["reply"]: r for r in reader}
     done = [a for a in answers if a["used"] is not None]
     by_hand = named = both = unsure = 0
+    per_reply = []
     for a in done:
         r, skip = said[a["reply"]], set(a.get("unsure") or [])
-        if (set(a["used"]) | skip) - set(range(1, r["offered"] + 1)):
+        if (set(a["used"]) | skip) - set(range(1, len(r["offered"]) + 1)):
             raise SystemExit(f"reply {a['reply']}: a number that is not on its list")
         hand, model = set(a["used"]) - skip, set(r["used"]) - skip
         by_hand, named, both, unsure = by_hand + len(hand), named + len(model), both + len(hand & model), unsure + len(skip)
+        per_reply.append({"output_ref": r["output_ref"], **{k: [r["offered"][i - 1] for i in sorted(v)] for k, v in (
+            ("both", hand & model), ("missed", hand - model), ("wrong", model - hand), ("unsure", skip))}})
     missed, wrong = by_hand - both, named - both
     decoys, claimed = (sum(said[a["reply"]][k] for a in done) for k in ("decoys", "decoys_claimed"))
     # Nothing used by hand and nothing named says nothing about the reader: no verdict.
@@ -64,7 +68,7 @@ def score(answers: Sequence[Mapping[str, Any]], reader: Sequence[Mapping[str, An
     return {"replies_read_by_hand": len(done), "not_read": len(answers) - len(done), "used_by_hand": by_hand, "named_by_reader": named,
             "both": both, "missed": missed, "wrong": wrong, "unsure": unsure,
             "missed_rate": round(missed / by_hand, 3) if by_hand else None, "wrong_rate": round(wrong / named, 3) if named else None,
-            "decoy_rate_same_replies": round(claimed / decoys, 3) if decoys else None, "verdict": verdict}
+            "decoy_rate_same_replies": round(claimed / decoys, 3) if decoys else None, "verdict": verdict, "per_reply": per_reply}
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -76,7 +80,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = ap.parse_args(argv)
     out = Path(args.out)
     if args.what == "score":
-        print(json.dumps(score(*(json.loads((out / f).read_text()) for f in ("answers.json", "reader.json"))), indent=1))
+        got = score(*(json.loads((out / f).read_text()) for f in ("answers.json", "reader.json")))
+        (out / "result.json").write_text(json.dumps(got, indent=1))
+        print(json.dumps({k: v for k, v in got.items() if k != "per_reply"}, indent=1))
         return 0
     if (out / "answers.json").exists():
         raise SystemExit(f"{out} already holds a hand read; use a new --out")

@@ -1,6 +1,6 @@
 """Has a mark told us anything? The figures the 8-week decision needs (living memory, build 1). Read-only.
 
-    PGURL=<orion_readonly dsn> python -m orion.living_memory.report [--days 56]
+    PGURL=<orion_readonly dsn> python -m orion.living_memory.report [--days 56] [--hand-read <dir of the hand read>]
 
 Marks change nothing in the prompt until Juniper says so. This prints, from the stored rows only: how good the reader is (the
 decoys), how many old memories were used, whether the order with marks would have put the used memories higher than today's
@@ -15,6 +15,7 @@ import os
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from itertools import combinations
+from pathlib import Path
 from typing import Any, Iterable, Optional, Sequence
 
 from orion.living_memory.evals.run_memory_use_trial import interval
@@ -24,6 +25,7 @@ OLD_DAYS = 7.0        # what the design counted: 535 of 709 offers in 28 days we
 OLDER_DAYS = 30.0     # printed beside it
 MIN_OLD_MARKS = 100   # of OLD_DAYS. Under this after 8 weeks, paths do not steer (design, "what build 1 can show")
 LOOKBACK_DAYS = 28.0   # LIVING_MEMORY_LOOKBACK_DAYS: a reply older than this is not read any more
+MOST_MARKED = 10       # a memory named again and again is loved, or is one the reader keeps misnaming: look at it
 TRAIN_SHARE = 5 / 8   # the first 5 of 8 weeks make the paths, the last 3 test them
 
 ROWS_SQL = """
@@ -97,7 +99,7 @@ def never_read(turns: Sequence[dict[str, Any]], rows: Sequence[dict[str, Any]], 
 
 
 def report(rows: Sequence[dict[str, Any]], ages: dict[str, datetime], *, since: datetime, now: datetime,
-           turns: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
+           turns: Sequence[dict[str, Any]] = (), hand: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     read = [r for r in rows if r["status"] == "read" and r["offered"]]
     unreadable = sum(r["status"] == "unreadable" for r in rows)
 
@@ -115,9 +117,12 @@ def report(rows: Sequence[dict[str, Any]], ages: dict[str, datetime], *, since: 
         "not_asked_memories_gone": len(rows) - len(read) - unreadable,
         "replies_that_used_one": sum(bool(r["used"]) for r in read), "offered": len(offered), "used": len(used),
         "decoys": decoys, "decoys_claimed": claimed,
-        "decoy_rate": round(claimed / decoys, 3) if decoys else None,  # a floor: the week-2 hand read gives the real error (hand_read.py)
+        "decoy_rate": round(claimed / decoys, 3) if decoys else None,  # a floor. The hand read's rates are the ones that decide
+        "hand_read": {k: hand[k] for k in ("replies_read_by_hand", "missed_rate", "wrong_rate", "decoy_rate_same_replies", "verdict")}
+                     if hand else "not given: no go, so nothing may steer",
         "gap_95": interval(read), "by_kind": kinds,
         "old_offered": sum(old(r, x) for r, x in offered), "old_used": old_used, "enough_old_marks": old_used >= MIN_OLD_MARKS,
+        "most_marked": Counter(x for _, x in used).most_common(MOST_MARKED),
         "older_than_30d_used": sum(old(r, x, OLDER_DAYS) for r, x in used),
         "order": order_change(read), "paths": path_test(read, since, now),
         "cannot_be_marked": "every part but chat: build 1 reads only chat replies, so nothing here says the others used nothing",
@@ -127,7 +132,9 @@ def report(rows: Sequence[dict[str, Any]], ages: dict[str, datetime], *, since: 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--days", type=float, default=56.0)
+    ap.add_argument("--hand-read", help="the folder hand_read wrote; its result.json is printed beside the decoys")
     args = ap.parse_args(argv)
+    hand = json.loads((Path(args.hand_read) / "result.json").read_text()) if args.hand_read else None
     import psycopg
     from psycopg.rows import dict_row
 
@@ -137,7 +144,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         rows = conn.execute(ROWS_SQL, {"since": since, "version": PROMPT_VERSION}).fetchall()
         turns = conn.execute(TURNS_OFFERED_SQL, {"since": since, "until": now - timedelta(minutes=10)}).fetchall()
         ages = {r["ref"]: r["at"] for r in conn.execute(AGES_SQL).fetchall() if r["at"]}
-    print(json.dumps(report(rows, ages, since=since, now=now, turns=turns), indent=1))
+    print(json.dumps(report(rows, ages, since=since, now=now, turns=turns, hand=hand), indent=1))
     return 0
 
 

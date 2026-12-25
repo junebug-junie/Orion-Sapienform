@@ -211,13 +211,20 @@ async def read_self(pool: Any) -> tuple[Optional[SelfContext], Optional[str]]:
     return SelfContext(definition[0], juniper[0] if juniper else None, [r["words"] for r in wants], tuple(unread), [r["event_id"] for r in wants]), None
 
 
-async def read_self_again(pool: Any, shown: Mapping[str, Any]) -> SelfContext:
-    """The very words a run chose to show, by the ids it saved (SelfContext.refs). The words themselves are never saved with the run.
-    Raises when one cannot be read: the step is then tried again."""
+class AnswerTakenBack(LookupError):
+    """Orion took the answer back after the run chose it."""
+
+
+async def read_self_again(pool: Any, shown: Mapping[str, Any], *, to_show: bool) -> SelfContext:
+    """The very words a run chose, by the ids it saved (SelfContext.refs). The words themselves are never saved with the run.
+    ``to_show``: they are about to be shown, so an answer that Orion took back meanwhile raises AnswerTakenBack. False: the model has
+    seen them, and its answer is checked against them. Raises when a row cannot be read."""
     async def read() -> SelfContext:
         async with pool.connection() as conn:
             pages = {r["entry_id"]: r for r in await _all(conn, PAGES_BY_ID_SQL, {"ids": [i for i in (shown["definition"], shown["juniper"]) if i]})}
             wants = {r["event_id"]: r["words"] for r in await _all(conn, WANTS_BY_ID_SQL, {"ids": shown["wants"]})} if shown["wants"] else {}
+        if to_show and pages[shown["definition"]]["withdrawn_at"] is not None:
+            raise AnswerTakenBack(shown["definition"])
         return SelfContext(pages[shown["definition"]], pages[shown["juniper"]] if shown["juniper"] else None,
                            [wants[i] for i in shown["wants"]], tuple(shown["unread"]), list(shown["wants"]))
 
@@ -262,9 +269,11 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
     def build() -> dict[str, Any]:
         got = gather(rows, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held,
                      arc_subjects=subjects)
-        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous, misses=misses, situation=lines,
-                             self_lines=(SELF_PLACE,) if me else (),  # the graph puts the words in when it asks
-                             standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
+        ask_with = dict(as_of=as_of, concerns=concerns, previous=previous, misses=misses, situation=lines,
+                        standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
+        shown = build_prompt(got.events, **ask_with)
+        # The same prompt with a place for Orion's words. The graph puts them in when it asks, and asks without them when it cannot.
+        place = build_prompt(got.events, **ask_with, self_lines=(SELF_PLACE,)).prompt if me else None
         # Over MISSES_SHOWN_MAX a miss waits for the next run. A claim nobody was asked about now does not leave now.
         unasked = {m.claim_id for m in misses} - {m.claim_id for m in shown.misses.values()}
         spared = {c.claim_text for c in previous if c.claim_id in unasked}
@@ -284,7 +293,7 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
                       "previous": {h: c.claim_id for h, c in shown.previous.items()}, "due": sorted(shown.due),
                       "misses": {h: m.plain() for h, m in shown.misses.items()}},
             "label_lost_by_kind": got.label_lost_by_kind,
-            "self": {"shown": me.refs() if me else None, "why_not": no_self},
+            "self": {"shown": me.refs() if me else None, "why_not": no_self, "prompt": place},
             "counts": {"claims_before": len(previous), "seen_by_kind": got.seen_by_kind, "read_by_kind": got.read_by_kind,
                        "unreadable_by_kind": got.unreadable_by_kind, "too_old_by_kind": got.too_old_by_kind,
                        "gathered_by_kind": got.gathered_by_kind},

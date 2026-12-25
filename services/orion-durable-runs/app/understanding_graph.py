@@ -50,7 +50,7 @@ class UnderstandingDeps:
     wake_grader: Callable[[], None] = lambda: None
     lost_texts: Callable[[list[str]], Awaitable[set[str]]] | None = None  # which of these words already lost their record
     expecting: ExpectingDeps | None = None  # None: switched off
-    read_self: Callable[[dict[str, Any]], Awaitable[SelfContext]] | None = None  # Orion's own words, by the ids the gather chose
+    read_self: Callable[..., Awaitable[SelfContext]] | None = None  # Orion's own words, by the ids the gather chose
 
 
 class UnderstandingState(TypedDict, total=False):
@@ -75,16 +75,23 @@ class UnderstandingState(TypedDict, total=False):
     expect: dict[str, Any] | None   # app/expecting_step.py: the menu while guessing, then how it ended
 
 
-async def own_words(deps: UnderstandingDeps, state: UnderstandingState) -> SelfContext | None:
-    """The words this run shows, read again: only their ids are saved with it."""
-    shown = (state["gathered"].get("self") or {}).get("shown")
-    return await deps.read_self(shown) if shown and deps.read_self is not None else None
+async def prompt_to_ask(deps: UnderstandingDeps, gathered: dict[str, Any]) -> tuple[str, str | None]:
+    """(the prompt, why Orion's own words are not in it after all). Only their ids are saved with the run, so they are read again now."""
+    plain, own = gathered["shown"]["prompt"], gathered.get("self") or {}
+    if not own.get("shown") or deps.read_self is None:
+        return plain, None
+    try:
+        return with_words(own["prompt"], await deps.read_self(own["shown"], to_show=True)), None
+    except Exception as exc:  # noqa: BLE001 -- the picture is then made without them, as before
+        logger.warning("understanding_self_not_shown err=%s: %s", type(exc).__name__, str(exc)[:200])
+        return plain, "taken_back" if type(exc).__name__ == "AnswerTakenBack" else "unread"
 
 
-def self_detail(read: dict[str, Any], asked: bool) -> dict[str, Any]:
+def self_detail(read: dict[str, Any], reply: dict[str, Any]) -> dict[str, Any]:
     """Which of Orion's own words the model was shown, by row id. Read and not shown, when the model had nothing to be asked."""
-    if read.get("shown") and not asked:
-        return {"self_shown": None, "self_why_not": "not_asked"}
+    if read.get("shown"):
+        why = "not_asked" if not reply.get("asked") else "no_reply" if reply.get("error") else reply.get("self_why_not")
+        return {"self_shown": None if why else read["shown"], "self_why_not": why}
     return {"self_shown": read.get("shown"), "self_why_not": read.get("why_not")}
 
 
@@ -99,7 +106,7 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
             "events_shown": gathered.get("events_shown"), "elapsed_ms": reply.get("elapsed_ms"),
             "model": reply.get("model"), "gpu_role": reply.get("role"),
             "wake_line": gathered.get("wake_line"), "misses_shown": len(misses), "miss_answers": result.get("miss_answers") or {},
-            **self_detail(gathered.get("self") or {}, bool(reply.get("asked"))),
+            **self_detail(gathered.get("self") or {}, reply),
             "expecting": expecting_detail(state)}
 
 
@@ -120,12 +127,12 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
 
         async def operation(held: dict[str, Any]) -> dict[str, Any]:
             lease = GpuLeaseRefV1.model_validate({k: held["lease"][k] for k in ("lease_id", "generation", "role", "holder")})
-            prompt, me = state["gathered"]["shown"]["prompt"], await own_words(deps, state)
+            prompt, no_self = await prompt_to_ask(deps, state["gathered"])
             began = time.monotonic()
-            got = await deps.ask(UNDERSTANDING_VERB, {"understanding_prompt": with_words(prompt, me) if me else prompt},
+            got = await deps.ask(UNDERSTANDING_VERB, {"understanding_prompt": prompt},
                                  brief.llm_route, gpu_lease=lease, timeout_sec=brief.timeout_sec,
                                  user_text="Bring the standing picture up to date.")
-            return {"reply": {"asked": True, "text": got["text"], "model": got["model"], "role": lease.role,
+            return {"reply": {"asked": True, "text": got["text"], "model": got["model"], "role": lease.role, "self_why_not": no_self,
                               "elapsed_ms": round((time.monotonic() - began) * 1000, 1)}}
 
         waiting = {"status": "waiting_resource"}
@@ -181,7 +188,8 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
         else:
             unread = parsed.unread
             events, bodies = await deps.read_events(cited_ids(parsed, previous))
-            me = await own_words(deps, state) if reply["asked"] else None
+            seen = self_detail(got.get("self") or {}, reply)["self_shown"]
+            me = await deps.read_self(seen, to_show=False) if seen and deps.read_self is not None else None
             lost = set(got.get("lost_texts") or ())
             if deps.lost_texts is not None:
                 # The words of a claim that lost its record earlier cannot come back as a new claim. A standing claim leaves only

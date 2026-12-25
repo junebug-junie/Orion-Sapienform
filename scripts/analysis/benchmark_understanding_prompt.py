@@ -320,7 +320,8 @@ def replay(conn: Any, turns: Sequence[Mapping[str, Any]], state: Mapping[str, An
                   concerns_known=known, previous=len(previous), left=len(previous), prompt=shown.prompt)
         runs.append(run)
         if ask is not None:
-            checks = {"version_id": corr, "previous": previous, "as_of": as_of, "concern_ids": {c.concern_id for c in concerns}}
+            checks = {"version_id": corr, "previous": previous, "as_of": as_of, "concern_ids": {c.concern_id for c in concerns},
+                      "concern_texts": {c.concern_id: c.text for c in concerns}}
             verified = _ask_and_verify(conn, run, shown, ask, **checks)
             if beside is not None:
                 beside(run, asked, checks)

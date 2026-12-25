@@ -18,7 +18,7 @@ refused and counted under one ``UnderstandingRefusalReason``.
   the first one named wins.
 * A drop needs one of the model's own reasons. Without one it is refused and counted, and the claim stands.
 * When the model was shown Orion's own words (``self_texts``), a drop also needs an event that shows it: a stored one that the claim did
-  not rest on already, or the guess that went wrong. Without one it is refused as ``no_event``, and the claim stands. Code sees that
+  not rest on already (also when it stands on the claim that takes its place), or the guess that went wrong. Without one it is refused as ``no_event``, and the claim stands. Code sees that
   there is such an event, not that it proves the drop.
 * A previous claim carried as it stood, with all its evidence and its concern, is admitted before anything else, so no
   other claim can take its place. One that lost some of them comes after the rewrites.
@@ -185,6 +185,7 @@ def verify(
     results_of: Optional[Mapping[str, Collection[str]]] = None,
     lost_texts: Collection[str] = (),
     self_texts: Collection[str] = (),
+    concern_texts: Optional[Mapping[str, str]] = None,
 ) -> Verified:
     """``candidates`` None: the model said nothing changed. The previous claims are then checked again, so one whose
     evidence is gone still leaves the picture.
@@ -196,7 +197,8 @@ def verify(
     changed, dropped or gave them a new time. ``results_of``: previous claim -> the ids of its guesses that the model was
     asked about. A new wording of such a claim is an answer, so it is never "nothing changed". ``lost_texts``: the exact
     words of claims whose record is lost. ``self_texts``: Orion's words about themself that the model was shown; a new claim
-    may not copy them (self_context.borrowed) or take a name from them (unsaid_names), and a drop needs an event."""
+    may not copy them (self_context.borrowed) or take a name from them (unsaid_names), and a drop needs an event.
+    ``concern_texts``: concern id -> its words, which a claim about that concern may name too."""
     results_of = results_of or {}
     if candidates is None:
         candidates = [as_candidate(c) for c in previous]
@@ -212,7 +214,9 @@ def verify(
         if drop.claim_id not in before:
             continue
         known = {c.event_id for c in before[drop.claim_id].citations}
-        shows = tuple(i for i in dict.fromkeys(drop.event_ids) if i not in known and _standing(
+        # The model often puts the event on the claim that takes the place of this one.
+        named = (*drop.event_ids, *(i for c in candidates if drop.claim_id in (c.carried_from_claim_id, *c.also_replaces) for i in c.event_ids))
+        shows = tuple(i for i in dict.fromkeys(named) if i not in known and _standing(
             i, events=events, bodies=bodies, as_of=as_of, once_cited=once_cited)[0] is None)
         if drop.reason in MODEL_DROP_REASONS and (shows or drop.answered or not self_texts):
             said[drop.claim_id] = replace(drop, event_ids=shows)
@@ -282,7 +286,8 @@ def verify(
         if self_texts and any(said and said not in kept_words and borrowed(said, self_texts, texts)
                               for said in (text, cand.expects, cand.ends_when)):
             return "from_self"
-        if self_texts and any(said and said not in kept_words and unsaid_names(said, self_texts, [*texts, *filter(None, kept_words)])
+        heard = [*texts, *filter(None, kept_words), (concern_texts or {}).get(cand.concern_id or "", "")]
+        if self_texts and any(said and said not in kept_words and unsaid_names(said, self_texts, heard)
                               for said in (text, cand.expects, cand.ends_when)):
             return "unsaid_name"
         return UnderstandingClaimV1(

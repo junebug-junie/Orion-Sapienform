@@ -17,7 +17,7 @@ from test_understanding_run_postgres import request
 from understanding_world import MINUTE, ROOT, Model, add_turn, bus, claim, make_tables, now_utc, rows
 
 from app import understanding_store as store_mod
-from orion.understanding.self_context import SELF_TITLE
+from orion.understanding.self_context import SELF_PLACE, SELF_TITLE
 
 pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
 
@@ -95,10 +95,37 @@ def test_words_that_changed_while_the_run_waited_are_still_the_ones_it_chose():
         me, _ = await store_mod.read_self(pool)
         async with pool.connection() as conn:
             await conn.execute("INSERT INTO self_concept_history (entry_id, concept_id, content, version, created_at, change_note) VALUES ('newer', 'self:definition', 'Another answer.', 3, now(), 'n')")
-        again = await store_mod.read_self_again(pool, me.refs())
+        again = await store_mod.read_self_again(pool, me.refs(), to_show=True)
         assert (again.lines(), again.texts(), again.refs()) == (me.lines(), me.texts(), me.refs())
-        with pytest.raises(KeyError):  # gone for good: the step fails and is tried again, never asked with half of it
-            await store_mod.read_self_again(pool, {**me.refs(), "definition": "no such row"})
+        with pytest.raises(KeyError):
+            await store_mod.read_self_again(pool, {**me.refs(), "definition": "no such row"}, to_show=True)
+        async with pool.connection() as conn:
+            await conn.execute("UPDATE self_concept_history SET withdrawn_at = now() WHERE entry_id = %s", (STORY,))
+        with pytest.raises(store_mod.AnswerTakenBack):
+            await store_mod.read_self_again(pool, me.refs(), to_show=True)
+        assert (await store_mod.read_self_again(pool, me.refs(), to_show=False)).texts() == me.texts()  # the model saw it: still checked
+    asyncio.run(with_database(scenario))
+
+
+@pytest.mark.parametrize("change,why", [("UPDATE self_concept_history SET withdrawn_at = now()", "taken_back"), ("DROP TABLE self_concept_history", "unread")])
+def test_an_answer_that_went_while_the_run_waited_is_not_shown_and_the_picture_is_made(monkeypatch, change, why):
+    chosen = store_mod.gather_run
+
+    async def then_it_went(pool, *args, **kwargs):
+        got = await chosen(pool, *args, **kwargs)
+        async with pool.connection() as conn:
+            await conn.execute(change)
+        return got
+
+    async def scenario(pool, saver, store):
+        await make_tables(pool)
+        await add_self(pool)
+        monkeypatch.setattr(store_mod, "gather_run", then_it_went)
+        model = Model({"claims": [claim()]})
+        detail = await one_run(pool, saver, store, model, UNDERSTANDING_READS_SELF_ENABLED=True)
+        prompt = model.calls[0].prompt
+        assert SELF_TITLE not in prompt and SELF_PLACE not in prompt and len(model.calls) == 1
+        assert (detail["outcome"], detail["self_shown"], detail["self_why_not"]) == ("version", None, why)
     asyncio.run(with_database(scenario))
 
 
@@ -156,6 +183,7 @@ def test_a_run_with_nothing_to_ask_says_the_words_were_not_shown():
     from app.understanding_graph import finish_detail
 
     read = {"shown": {"definition": STORY}, "why_not": None}
-    asked = lambda yes: finish_detail({"gathered": {"self": read}, "reply": {"asked": yes}})  # noqa: E731
+    asked = lambda yes, **more: finish_detail({"gathered": {"self": read}, "reply": {"asked": yes, **more}})  # noqa: E731
+    assert (asked(True, error="no seat")["self_shown"], asked(True, error="no seat")["self_why_not"]) == (None, "no_reply")
     assert (asked(False)["self_shown"], asked(False)["self_why_not"]) == (None, "not_asked")
     assert asked(True)["self_shown"] == {"definition": STORY}

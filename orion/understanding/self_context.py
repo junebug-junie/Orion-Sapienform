@@ -43,7 +43,10 @@ SELECT event_id, words FROM heads WHERE status <> 'dropped' ORDER BY at DESC, wa
 """
 
 # The very rows a run was shown. A row of either table is never rewritten, so its id gives the same words again.
-PAGES_BY_ID_SQL = "SELECT entry_id, content FROM self_concept_history WHERE entry_id = ANY(%(ids)s)"
+# ``withdrawn_at`` comes with PR #5941: Orion can take an answer back.
+PAGES_BY_ID_SQL = """
+SELECT entry_id, content, to_jsonb(h)->>'withdrawn_at' AS withdrawn_at FROM self_concept_history h WHERE entry_id = ANY(%(ids)s)
+"""
 WANTS_BY_ID_SQL = "SELECT event_id, words FROM orion_want_event WHERE event_id = ANY(%(ids)s)"
 # Stands for the words in the prompt a run saves. A run's saved state is kept for good, and Orion can take an answer back.
 SELF_PLACE = "<<Orion's own words go here>>"
@@ -106,6 +109,7 @@ def with_words(prompt: str, me: SelfContext) -> str:
 
 def _names(text: str) -> tuple[set[str], set[str]]:
     """(words never written small, those of them that have their capital inside a sentence), in small letters."""
+    text = text.replace("_", " ")  # _so_ is markdown, and lapilli_27b names Lapilli
     big: set[str] = set()
     inside: set[str] = set()
     small: set[str] = set()
@@ -115,7 +119,7 @@ def _names(text: str) -> tuple[set[str], set[str]]:
             small.add(word)
             continue
         big.add(word.lower())
-        before = text[max(0, m.start() - 4):m.start()].rstrip(" \n*_\"'“‘(")
+        before = text[max(0, m.start() - 4):m.start()].rstrip(" *\"'“‘(")  # a new line starts a sentence
         if before and (before[-1].isalnum() or before[-1] in ",;&’'"):
             inside.add(word.lower())
     return big - small, inside - small
@@ -126,7 +130,7 @@ def unsaid_names(said: str, self_texts: Collection[str], evidence: Collection[st
     their capital, so a name that both texts have only at the start of a sentence is not seen."""
     mine, mine_inside = _names(said)
     theirs, theirs_inside = _names("\n".join(self_texts))
-    heard = {w.lower() for t in evidence for w in _NAME.findall(t)}
+    heard = {w.lower() for t in evidence for w in _NAME.findall(t.replace("_", " "))}
     return ((mine & theirs) & (mine_inside | theirs_inside)) - heard - _BOTH
 
 

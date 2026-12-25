@@ -521,6 +521,8 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
             first = drops.get(claim.claim_id)
             if first is None or (first.reason not in MODEL_DROP_REASONS and reason in MODEL_DROP_REASONS):
                 drops[claim.claim_id] = ModelDrop(claim.claim_id, reason, detail if isinstance(detail, str) else None, shows)
+            elif reason in MODEL_DROP_REASONS:  # named twice: the events of both
+                drops[claim.claim_id] = replace(first, event_ids=(*first.event_ids, *shows))
 
     answers, missed = _answers(root.get("answers"), shown)
     unread += missed

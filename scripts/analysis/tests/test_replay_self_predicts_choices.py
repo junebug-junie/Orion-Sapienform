@@ -145,7 +145,7 @@ def test_a_yes_must_hold_without_the_menus_that_quote_the_words():
         c.words = f"I am {quote}."
         c.options[0]["text"] = quote
     got = m.score(choices)
-    assert got["menus_that_quote_the_words"] > 200 and got["verdict"].startswith("unclear: yes only with")
+    assert got["menus_that_quote_the_words"] > 200 and got["verdict"].startswith("unclear: yes only with") and got["verdict"].endswith("before the story)")
 
 
 def test_a_no_needs_the_stricter_limit():

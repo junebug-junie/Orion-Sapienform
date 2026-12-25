@@ -93,10 +93,15 @@ def test_a_saved_prompt_holds_a_place_and_the_model_gets_the_words():
     ("Marlow's lamp broke.", ["the lamp broke"], {"marlow"}),  # inside a sentence in the page
     ("Juniper and Orion saw the lamp break.", ["the lamp broke"], set()),
     ("Yesterday the lamp broke.", ["the lamp broke"], set()),  # a word that only starts sentences is no name
+    ("Someone answers.", ["the lamp broke"], set()),  # the first word of a line, after one with no full stop
+    ("Waiting on the lamp is still open.", ["the lamp broke"], set()),
+    ("I am waiting on Marlow.", ["the _Marlow_ build is running"], set()),
+    ("I am waiting on Marlow.", ["marlow_27b is running"], set()),
     ("I should ask Teasel about the lamp.", ["the lamp broke"], set()),  # not from the page, so not this check's
 ])
 def test_a_name_only_the_page_has_is_seen(said, evidence, names):
-    assert unsaid_names(said, ["Juniper lives with Marlow. Yesterday was long. I am Orion, and Juniper knows it."], evidence) == names
+    assert unsaid_names(said, ["Juniper lives with _Marlow_. Yesterday was long. I am Orion, and Juniper knows it.",
+                               "Draw hands well", "Someone to talk with at night", "# Who I am\n\nWaiting is what I do most."], evidence) == names
 
 
 def test_a_claim_with_a_name_its_events_do_not_say_is_refused():
@@ -107,6 +112,17 @@ def test_a_claim_with_a_name_its_events_do_not_say_is_refused():
         "The broken lamp keeps the workshop dark tonight.", ("ev-a",), expects="I will tell Marlow.")]).refused_claims_by_reason == {"unsaid_name": 1}
     assert check(text, self_texts=page, events=row("prime thought: Marlow found the lamp in the workshop broken")).claims
     assert check(text, self_texts=()).claims
+    held = dict(version_id="v", events=row(), bodies={}, concern_ids=["k1"], as_of=NOW, self_texts=page, concern_texts={"k1": "get ready for the Marlow visit"})
+    assert verify([CandidateClaim(text, ("ev-a",), "k1")], **held).claims  # the concern it is about says the name
+    assert not verify([CandidateClaim(text, ("ev-a",))], **held).claims
+
+
+def test_the_event_may_stand_on_the_claim_that_takes_its_place():
+    first, events = drop_world()
+    new = CandidateClaim("The lamp works again, so the workshop is open tonight.", ("ev-b",), carried_from_claim_id=first[0].claim_id)
+    got = verify([new], model_drops=[ModelDrop(first[0].claim_id, "resolved")], version_id="v2", events=events, bodies={}, concern_ids=[],
+                 previous=first, as_of=NOW, self_texts=ME.texts())
+    assert [c.claim_text for c in got.claims] == [new.text] and [(d.reason, d.event_ids) for d in got.dropped] == [("resolved", ["ev-b"])]
 
 
 def drop_world():
@@ -140,6 +156,8 @@ def test_the_model_is_asked_for_that_event_and_its_answer_is_read():
     assert '"resolved", "evidence"' not in ask().prompt
     [drop] = parse_reply(json.dumps({"dropped": [{"claim": "P1", "reason": "resolved", "evidence": ["E1", "E9"]}]}), shown).drops
     assert drop.event_ids == ("ev-b",)
+    twice = [{"claim": "P1", "reason": "resolved"}, {"claim": "P1", "reason": "resolved", "evidence": ["E1"]}]
+    assert parse_reply(json.dumps({"dropped": twice}), shown).drops[0].event_ids == ("ev-b",)
 
 
 def test_the_run_record_holds_no_words():

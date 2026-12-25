@@ -237,7 +237,7 @@ def score(choices: Sequence[Choice]) -> dict[str, Any]:
     if len(clean) < len(choices):
         out["without_them"] = _score(clean)
         if out["verdict"].startswith("yes") and not out["without_them"]["verdict"].startswith("yes"):
-            out["verdict"] = "unclear: yes only with the menus that quote the words"
+            out["verdict"] = "unclear: yes only with the menus that quote the words" + _about(out)
     return out
 
 
@@ -276,8 +276,11 @@ def gain_at_most(test: Mapping[str, Any], alpha: float) -> float:
 
 
 def verdict(got: Mapping[str, Any]) -> str:
-    about = " (mostly about answers from before the story)" if got["from_before_the_story"] > got["from_a_story"] else ""
-    return _verdict(got) + about
+    return _verdict(got) + _about(got)
+
+
+def _about(got: Mapping[str, Any]) -> str:
+    return " (mostly about answers from before the story)" if got["from_before_the_story"] > got["from_a_story"] else ""
 
 
 def _verdict(got: Mapping[str, Any]) -> str:

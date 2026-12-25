@@ -97,7 +97,7 @@ def build_run_end(
         results_of.setdefault(m.claim_id, set()).add(m.expectation_id)
     outcome, verified, _, _ = judge_reply(parsed, version_id=version_id, events=events, bodies=bodies,
                                           concern_ids=set(concerns), previous=tuple(previous), as_of=as_of, time_up=time_up,
-                                          results_of=results_of, lost_texts=lost_texts, self_texts=self_texts)
+                                          results_of=results_of, lost_texts=lost_texts, self_texts=self_texts, concern_texts=concerns)
     text_of = {c.claim_id: c.claim_text for c in (*previous, *verified.claims)}
     ended = {d.claim_id: d for d in verified.dropped if d.reason in MODEL_DROP_REASONS}
     answers = answer_rows(

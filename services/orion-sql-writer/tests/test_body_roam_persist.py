@@ -253,8 +253,10 @@ def test_migration_is_additive_and_matches_models():
     rollback = SQL.with_name("manual_migration_body_roam_v1_rollback.sql").read_text()
     assert drift.is_rollback_file("manual_migration_body_roam_v1_rollback.sql") and "-- DESTRUCTIVE" in rollback
     grant = (REPO_ROOT / "scripts/sql/2026-12-25_grant_orion_readonly_body_roam.sql").read_text()
-    assert ("GRANT SELECT ON public.embodied_roam_segment, public.body_roam_decision, public.body_place, "
-            "public.body_roam_motion_model TO orion_readonly") in grant
+    assert "GRANT SELECT ON" not in grant, "named columns, not whole tables (.agents/wiki/access.md)"
+    for table in ("embodied_roam_segment", "body_roam_decision", "body_place", "body_roam_motion_model"):
+        block = text.split(f"CREATE TABLE IF NOT EXISTS {table} (", 1)[1].split(");", 1)[0]
+        assert f"GRANT SELECT ({', '.join(_columns(block))}) ON public.{table} TO orion_readonly;" in grant
 
 
 def test_routes_and_subscriptions_are_wired():

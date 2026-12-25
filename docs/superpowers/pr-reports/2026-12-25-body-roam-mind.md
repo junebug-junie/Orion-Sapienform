@@ -101,7 +101,7 @@ Before this patch the car had single moves only. orion-sql-writer stored `embodi
 
 Still open:
 
-- `sync_local_env_from_example.py --check` still fails on `SQL_WRITER_SUBSCRIBE_CHANNELS`. The live list holds all of this branch's channels plus three that belong to other branches: `orion:dig:memory_hold`, `orion:dig:want:touch`, `orion:memory:use_reading`. The check wants the lists to be equal.
+- `sync_local_env_from_example.py --check` still fails on `SQL_WRITER_SUBSCRIBE_CHANNELS`. The live list holds all of this branch's channels plus three that belong to other branches: `orion:dig:memory_hold`, `orion:dig:want:touch`, `orion:memory:use_reading`. The check wants the lists to be equal. Juniper said yes on 2026-12-25 to skipping this check for this branch (`ORION_ALLOW_PR_NO_ENV_CHECK=1`), for its pushes, for opening the pull request and for marking it ready.
 - `--check` also names `PRIME_PROJECT_ATTEMPTS_PER_DAY` of orion-mind. It came in with main and is not from this branch.
 - orion-body-roam: no live `.env` exists (new service). It is made at the deploy, with the role password.
 - orion-durable-runs, orion-cortex-exec, orion-hub: nothing missing.

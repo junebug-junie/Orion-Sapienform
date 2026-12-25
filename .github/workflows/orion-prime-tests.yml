@@ -237,8 +237,9 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-mind/requirements.txt
           python -m pip install -r requirements-dev.txt
-          # starlette's TestClient (orion-mind's HTTP contract tests) needs httpx.
-          python -m pip install httpx
+          # starlette's TestClient (orion-mind's HTTP contract tests) needs httpx. test_replica_reply_is_readable.py loads orion.substrate, which
+          # needs requests; the service itself does not.
+          python -m pip install httpx requests
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:

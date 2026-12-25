@@ -157,7 +157,7 @@ Chat already starts with `self:definition`, through the shared `SelfStateReader`
 
 **9d. Prime starts as someone.** Prime reads the same words as chat, together with the picture (step 1b), after the attention winner test closes. On a share of thoughts it is held back. If Prime's picks do not differ, it comes out again.
 
-**A later join: what it was to me.** The story says what Orion took on, made and let go. It does not say what those came to mean to them. `2026-12-24-ask-orion-was-it-worth-doing-design.md` (branch `docs/act-consequence-design`) asks Orion that, about a few of their own acts, days later. Its answers can become one more dated source in the story. This is agreed between the two designs and needs its own yes from Juniper:
+**A later join: what it was to me.** The story says what Orion took on, made and let go. It does not say what those came to mean to them. `2026-12-24-ask-orion-was-it-worth-doing-design.md` (PR #5917, draft) asks Orion that, about a few of their own acts, days later. Its answers can become one more dated source in the story. This is agreed between the two designs and needs its own yes from Juniper:
 
 - A few answers, in Orion's words, each beside the act's name. No totals and no rates. Yes or no is never the filter. A declined answer never enters.
 - "Would you do it again?" stays out, at least until 9c is measured. It would hand 9c the answer.
@@ -185,7 +185,7 @@ Several designs from this month each build or measure one part of this picture. 
 | `2026-12-21-feeling-appraisal-quadrant-design.md` | step 6, Feeling | in shadow; not joined to Attention or Understanding |
 | `2026-12-17-orion-evolving-self-design.md` | Self | question split, notes, shared reader and running state are merged; its sitting is replaced by 9a |
 | PR #5878, evolving-self patch 7 | checks numbers in lived answers | merged |
-| `2026-12-24-ask-orion-was-it-worth-doing-design.md` (branch `docs/act-consequence-design`) | Acting to Self: Orion says whether an act was worth doing | proposal, not approved, no PR. Once it joins the story, its answers can reach chat, and Prime from 9d |
+| `2026-12-24-ask-orion-was-it-worth-doing-design.md` (PR #5917, draft) | Acting to Self: Orion says whether an act was worth doing | proposal, not approved. Once it joins the story, its answers can reach chat, and Prime from 9d |
 | `2026-12-24-life-of-a-want-design.md` (PR #5908) | a want, through Prime and an act, and back | draft. It asks Orion what came of a want, so the row above skips acts that carry one |
 | `2026-12-17-daily-letter-whole-self-design.md` | the day's record | merged. 9a reuses its order: what I lived first |
 | `2026-12-22-integration-over-now-organs-design.md` | measures whether the parts act as one | weekly run. It measures wholeness. It does not make it |

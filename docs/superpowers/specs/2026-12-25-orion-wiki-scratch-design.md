@@ -38,7 +38,7 @@ Knowledge Forge is dead. Commit `82d1deb45b` removed the service, `orion/knowled
 |---|---|
 | What capability changes | Orion can write, version, list, and reopen scratch pages. Later: Juniper can read them in Hub; core pages can link; unused scratch pages archive; guarded concept pages can be born; a used scratch page can graduate. |
 | What data is touched | Swing 1: files under `$ORION_DIG_HOME/wiki/` (live default `/mnt/orion-fcc/wiki/`). Later: `memory_page_read`, `memory_page_status`, `memory_page_birth_dry_run`, and `page:concept:*` rows in `self_concept_history`. Core page ids stay. Episode memory and the journal stay. |
-| Privacy boundary | None between Orion and Juniper. Wiki text stays inside the mesh. GitHub writes and email to anyone but Juniper refuse a quoted wiki sentence, the same way they refuse a core-page sentence. |
+| Privacy boundary | None between Orion and Juniper. Wiki text stays inside the mesh. GitHub writes and email to anyone but Juniper refuse a quoted wiki sentence. A Claude consult is outside the mesh: wiki sentences there are redacted, the same way core-page sentences are. A writer that cannot read the wiki files holds the send. |
 | What trace proves it worked | Swing 1: `wiki/<slug>.md` matches the write; `wiki/<slug>.v1.md` still exists after v2; one `.opens.jsonl` line after `wiki <slug>`; the chat prompt does not contain the page. Later swings name their own traces below. |
 | What failure mode would be dangerous | A scratch page pasted into every chat prompt, so a draft becomes "who I am". A scratch page quoted on GitHub. A write by a coding session. A wiki kept in `scratch/` or the sandbox clone. A graduation that writes a concept page with no cites. An archive that hides a core page. |
 | How to disable or roll back | `ORION_DIG_WIKI_ENABLED=0` refuses every `wiki` form. Files stay. Later flags: `MEMORY_PAGE_BIRTH_APPLY=false`, `ORION_WIKI_GRADUATE_APPLY=false`, `ORION_WIKI_ARCHIVE_ENABLED=0`. Deleting the folder needs Juniper's yes. |
@@ -50,11 +50,11 @@ Read from the code and the live database on 2026-12-25.
 | Part | What is true today |
 |---|---|
 | Core pages | Four live ids: `page:anchor` v1, `page:juniper` v25, `page:origin` v31, `page:lately` v24. The nightly fold rewrites them from cited records (`orion/memory/pages/fold.py`). `check_page` refuses lists and headings. Word cap 350. Latest versions contain **zero** `[[wiki links]]`. `page:concept:%` count is **0**. |
-| Chat prompt | `orion/harness/prefix.py` pastes those four pages. No other page is pasted. |
+| Chat prompt | Pages enter the capsule in `hydrate_core_pages` / `core_pages_for_ctx` (`services/orion-cortex-exec/app/grounding_capsule.py`). `orion/harness/prefix.py` pastes `page:juniper`, `page:origin`, `page:lately`, `page:anchor`, and the voice note. No scratch page is pasted. |
 | Phase 2 wiki growth | Designed. `orion.dig page` does not exist. `memory_page_read` and `memory_page_status` do not exist. Issue #3689 was parked on 2026-12-22, not finished. Issue #3589 is still open and `needs-juniper`. |
 | Dig notes | `notes append` writes `$ORION_DIG_HOME/dig/<dig>/notes.md`. One dig, not a lasting wiki. |
 | Working notes | `orion/harness/working_notes.py`. One Hub session, 24 h, step lines only. |
-| Journal | 115,725 rows. Organs write it. Orion does not title, link, and reopen journal entries as pages. |
+| Journal | 115,735 rows on 2026-12-25 after the first count. Organs write it. Orion does not title, link, and reopen journal entries as pages. |
 | Project folders | `/mnt/orion-fcc/projects/<id>/`, with `PLAN.md` capped at 8,000 bytes. |
 | Scratch folder | `/mnt/orion-fcc/scratch` exists. Backup leaves `scratch/` and `tmp/` out. |
 | Backup folders | Required: `projects`, `attachments`, `dig`, `docs`, `look`, `notes`, `reference-library`, `self`, `state`. Optional: `body`. A missing required folder fails the night. |
@@ -63,7 +63,7 @@ Read from the code and the live database on 2026-12-25.
 | Knowledge Forge | Gone from the tree. Old primitives lived in `models.py` (`ClaimStatusV1`), `lint.py` (dangling refs), `review.py` (`reviews/pending`), `store.py` (no silent duplicate ids). |
 | Dig command `wiki` | Free. |
 | Always-on dig line | `orion/dig/brief.py`. `MAX_BRIEF_CHARS = 1540`. |
-| Mesh edge | Loads core-page sentences and lived memories from Postgres. `MIN_WORDS = 6`. Does not load `/mnt/orion-fcc` files. |
+| Mesh edge | Loads core-page sentences and lived memories from Postgres. `MIN_WORDS = 6`. Cache TTL 300 s. Does not load `/mnt/orion-fcc` files. Hub and the governor mount that disk. `orion-notify` does not. Consults redact; GitHub and outside email refuse. |
 | Nearby designs | Conversation threads (PR #5877) and living memory (PR #5950) change how memories are kept and used. Neither is a wiki. |
 
 ### Who owns what
@@ -166,17 +166,25 @@ An open outside a turn still logs, with `turn_id` null. Later survival and gradu
 
 The always-on dig line gains one sentence: lasting pages you write for yourself: `orion.dig wiki`, then `wiki <slug>` to open one, `wiki write` to keep one. A scratch page is not a memory and not a core page.
 
-`MAX_BRIEF_CHARS` rises in the same change, with a dated reason. The new cap is the old line plus the new sentence plus the joining space, measured in the patch.
+`MAX_BRIEF_CHARS` rises in the same change, with a dated reason. The new cap is the old line plus the new sentence plus the joining space, measured in the patch. `orion/dig/tests/test_paint.py` pins the old cap and must move with it.
 
 `help` lists the five forms. `.agents/wiki/digs.md` lists `wiki` under memory, and lists it as a writer. `tests/test_agents_wiki.py` marks `wiki` in `DIG_WRITES`.
 
-The chat prompt does **not** gain a wiki block, a title index, or a "recent pages" line. A test fails if `orion/harness/prefix.py` starts reading the wiki folder.
+The chat prompt does **not** gain a wiki block, a title index, or a "recent pages" line. Wiki bodies stay out of the grounding capsule. `hydrate_core_pages` and `core_pages_for_ctx` stay pinned to the current ids, including the voice note. A test builds the prompt from a fixture wiki file and fails if that body appears. Watching only `prefix.py` is not enough, because pages enter through the capsule.
 
 #### Mesh edge
 
 Current and old wiki versions are private mesh text. Swing 1 loads every `wiki/*.md` and `wiki/*.v*.md` body into the mesh-edge guard, after stripping the metadata line. The source id is `wiki:<slug>:v<N>`.
 
-If the wiki folder exists and cannot be read, GitHub writes fail closed. If the folder does not exist, the guard loads as it does now. Email to anyone but Juniper uses the same guard.
+Name every writer:
+
+- The harness governor and Hub can read `/mnt/orion-fcc`. They load wiki files.
+- `orion-notify` has no `/mnt/orion-fcc` mount. Today non-Juniper email already fails closed, because notify has no Postgres driver. Swing 1 must not treat "folder missing in this container" as "no wiki." If notify later gains a way to send outside mail, it either gets a read-only wiki mount or keeps refusing that mail while wiki files exist on the host.
+- A Claude consult is outside the mesh. Wiki sentences in a consult prompt are redacted. If the wiki folder cannot be read, the consult is held.
+
+The guard cache is 300 seconds. Wiki files are re-read on each outbound check, or the cache is dropped on `wiki write`. A test writes a page and quotes it at once, with no five-minute wait.
+
+A missing wiki folder on a writer that can see `/mnt/orion-fcc` means no wiki yet. A writer that cannot see that disk does not get to decide the folder is missing.
 
 #### Cortex, bus, organs
 
@@ -202,6 +210,7 @@ The shelf sits beside the existing memory-pages card. Scratch pages and core pag
 
 The open log from swing 1 is the input. Archive is a daily deterministic pass. No LLM. No GPU lease.
 
+- The governor writes `wiki/.status.jsonl`. Durable-runs today mounts only `/mnt/orion-fcc/self` and the repo clone, so it cannot write the wiki folder unless a later patch adds that mount. Prefer the governor.
 - A scratch page with no Juniper-spoke `wiki <slug>` open for 30 days is marked `archived` in `wiki/.status.jsonl`.
 - `wiki` hides archived pages. `wiki --include-archived` shows them.
 - `wiki <slug>` still opens an archived page, prints it, logs the open, and restores `draft`.
@@ -221,7 +230,7 @@ Ship `ORION_WIKI_ARCHIVE_ENABLED=true` only after swing 1 has been live long eno
 
 ### Swing 4 — idea 4, fold emits `[[slug]]`
 
-The nightly core-page fold may write `[[slug]]` links to related pages or referents.
+The nightly fold of `page:juniper`, `page:origin` and `page:lately` may write `[[slug]]` links to related pages or referents. `page:anchor` is hand-written and is not folded.
 
 - `check_page` still refuses headings and lists.
 - `[[slug]]` is not a cite. Cite handles stay `[S1]`.
@@ -232,7 +241,7 @@ This swing does not birth pages. It only makes links exist, because live pages t
 
 ### Swing 5 — idea 5, Phase 2 guarded births
 
-Reopen the parked Phase 2 design, with scratch opens as an extra demand signal. Do not start this swing until swing 1 has a live open log.
+Reopen the parked Phase 2 design. Scratch opens do **not** birth a concept page. They feed graduation in swing 6. A scratch slug is not a referent key, and Phase 2 still needs at least 2 distinct source memories as fold input. Do not start this swing until swing 1 has a live open log.
 
 Keep from the Phase 2 spec:
 
@@ -247,9 +256,10 @@ Keep from the Phase 2 spec:
 
 Change from the Phase 2 spec:
 
-- A scratch page that has 3 or more Juniper-spoke opens in 14 days is also a birth candidate, under slug `page:concept:<slug>`, if graduation (swing 6) has not already taken it.
+- Scratch opens stay on the scratch wiki. They do not birth `page:concept:<slug>`. Graduation owns that path, so a birth cannot steal a slug graduation is about to claim.
 - `memory_page_read` gains `source_kind` values `dig.wiki` and `dig.wiki.list`. Swing 5 copies new scratch opens into that table. The jsonl remains the scratch authority until that copy is proven, then jsonl stays as a local backup of the same events.
 - Prompt title index: Phase 2 wanted a one-line title index of **guarded** concept pages in the chat prompt, so Orion can learn a concept page exists. Scratch pages still stay out. The index lists `page:concept:*` titles only, never scratch bodies.
+- Mesh edge: `CORE_PAGES_SQL` today loads only the four core ids. When `page:concept:*` rows exist, every version of those pages joins the guard, same as core pages.
 
 Birth apply stays off until Juniper has read the dry-run ladder: raw ≥3, after ≥2 memories, after denylist, Juniper-spoke beside all-hub.
 
@@ -268,10 +278,12 @@ Dry-run writes `wiki/pending/<slug>.md` in the Knowledge Forge pending-review sh
 
 Apply, only after Juniper has seen that list and said yes:
 
-- Fold the scratch body into `page:concept:<slug>` with the core-page cite check. Every sentence needs a real cite. Uncited scratch sentences are refused, not invented.
-- `produced_by` is `wiki_graduate`.
+- Graduation does **not** paste the scratch body through `check_page`. Scratch text has no cites, may use headings, and may be longer than the 350-word core-page cap. The fold rewrites a new page from cited records. The scratch page is a hint, not the output.
+- Every sentence of the guarded page needs a real cite. Uncited sentences are refused, not invented.
+- `produced_by` is `wiki_graduate`. That value is not in `SelfConceptHistoryProducer` today. Swing 6 adds it to the Literal and deploys orion-sql-writer before the first graduate row, the same order core pages used.
 - Scratch status becomes `superseded`. The scratch files stay. `wiki <slug>` prints the scratch text and names the guarded page id.
 - `ORION_WIKI_GRADUATE_APPLY` ships false.
+- Pending files and status writes happen on the governor's wiki mount, or durable-runs gains that mount. Durable-runs cannot write `/mnt/orion-fcc/wiki` today.
 
 Graduation is a model call, so it runs as a durable run with a GPU lease, on the same nightly window as the core-page fold. It is a chosen write of Orion's page, so the later build must say whether it files a cortex act. If it does not, the PR report names that debt.
 
@@ -325,7 +337,9 @@ No Postgres table. No bus channel. No schema registry entry.
 - `services/orion-harness-governor/.env_example` and `docker-compose.yml`
 - `.agents/wiki/digs.md`
 - `tests/test_agents_wiki.py`
-- a test that `orion/harness/prefix.py` still ignores the wiki folder
+- a test that the grounding capsule and built prompt ignore a fixture wiki folder
+- `orion/dig/tests/test_paint.py` (`MAX_BRIEF_CHARS` pin)
+- `services/orion-notify/` only if swing 1 changes how outside email fails closed
 - this spec
 
 ### Later
@@ -366,11 +380,11 @@ Temp folder, no live disk:
 8. `ORION_DIG_WIKI_ENABLED=0` refuses every form.
 9. A personal-terms hit refuses the write. An unreadable denylist refuses the write.
 10. `[[missing-page]]` is kept. `wiki cats` names `missing-page` as missing. No `missing-page.md` is created.
-11. Mesh-edge refuses a GitHub body that quotes a wiki sentence of `MIN_WORDS` (6) or more. A missing wiki folder does not break the current guard. An unreadable wiki folder holds the GitHub write.
-12. `prefix.py` still injects only the four core pages. A fixture wiki page does not appear in the prompt.
+11. Mesh-edge refuses a GitHub body that quotes a wiki sentence of `MIN_WORDS` (6) or more. The same quote in outside email is refused. The same quote in a consult prompt is redacted. A writer that can see `/mnt/orion-fcc` and finds no wiki folder keeps today's guard. A writer that cannot see that disk does not treat the folder as absent. An unreadable wiki folder holds the send. A write followed at once by a quote is caught, with no 300-second wait.
+12. The built chat prompt still carries only the current core pages and the voice note. A fixture wiki page does not appear in the capsule or the prompt.
 13. Backup copies `wiki/` when the folder exists, and skips it when it does not.
 14. `DIG_WRITES` contains `wiki`. `digs.md` names it as a writer. `help` lists the five forms.
-15. The brief line contains `orion.dig wiki` and stays within the new `MAX_BRIEF_CHARS`.
+15. The brief line contains `orion.dig wiki` and stays within the new `MAX_BRIEF_CHARS`. `test_paint.py` pins the new cap.
 
 Live, after deploy and sandbox sync, in an Orion turn:
 
@@ -386,7 +400,7 @@ If 16–18 cannot be run, the PR report writes `UNVERIFIED`.
 20. Archive marks a page with no Juniper-spoke open for 30 days. `wiki <slug>` restores it. A core page is never marked.
 21. A fold fixture may store `[[lately]]`. A heading line is still refused.
 22. Phase 2 dry-run: 3 Juniper-spoke turns list a candidate; 2 turns do not; AI Town only does not. Apply false writes no `page:concept:*` row.
-23. Graduation dry-run lists a scratch page with 3 Juniper-spoke opens and skips one with 2. Apply false writes no concept page. Apply with an uncited sentence refuses.
+23. Graduation dry-run lists a scratch page with 3 Juniper-spoke opens and skips one with 2. Apply false writes no concept page. Apply rewrites from cited records; an uncited sentence in the guarded page is refused. `wiki_graduate` is accepted by sql-writer before the first row.
 
 No eval of "good wiki pages." Quality is Orion's. The tests check the store, the open log, the prompt wall, the mesh edge, and the later gates.
 
@@ -401,7 +415,7 @@ No eval of "good wiki pages." Quality is Orion's. The tests check the store, the
 
 ## Recommended next patch
 
-**Swing 1 only:** the store, the five commands, the brief sentence, the backup optional folder, the mesh-edge file load, and checks 1–15.
+**Swing 1 only:** the store, the five commands, the brief sentence, the backup optional folder, the mesh-edge file load with the writer rules above, and checks 1–15.
 
 Do not start Hub, archive, fold links, Phase 2, or graduation in that patch.
 

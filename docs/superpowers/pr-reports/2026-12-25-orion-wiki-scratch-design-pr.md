@@ -69,7 +69,7 @@ None. Documents only.
 
 ```text
 tests/test_no_personal_terms.py tests/test_agents_wiki.py: 21 passed
-scripts/check_personal_terms.py: see the PR body after the run on the committed tree
+scripts/check_personal_terms.py: no personal terms in tracked files
 ```
 
 ## Evals run
@@ -86,9 +86,35 @@ None. Documents only.
 
 ## Review findings fixed
 
-- Finding: pending until the review subagent returns.
-  - Fix:
-  - Evidence:
+A read-only subagent reviewed the first commit against the code. All nine material findings were checked in the tree and fixed in the spec.
+
+- Finding: notify cannot see wiki files, and a missing folder was treated as safe.
+  - Fix: name every mesh-edge writer. A writer that cannot see `/mnt/orion-fcc` does not decide the wiki is absent.
+  - Evidence: `services/orion-notify/docker-compose.yml` mounts only `/data`.
+- Finding: the mesh-edge cache is 300 seconds.
+  - Fix: re-read wiki files on each outbound check, or drop the cache on write. Test a quote immediately after a write.
+  - Evidence: `CACHE_TTL_SEC = 300.0` in `orion/memory/mesh_edge.py`.
+- Finding: consults redact rather than refuse.
+  - Fix: name consult in the privacy line. Wiki sentences are redacted. Hold if the wiki folder cannot be read.
+  - Evidence: `services/orion-hub/scripts/consult_loop.py`.
+- Finding: the prompt-wall test watched only `prefix.py`.
+  - Fix: keep wiki bodies out of the capsule. Pin `hydrate_core_pages` and `core_pages_for_ctx`.
+  - Evidence: `services/orion-cortex-exec/app/grounding_capsule.py`.
+- Finding: durable-runs cannot write `/mnt/orion-fcc/wiki`.
+  - Fix: archive and graduation file writes run in the governor, or durable-runs gains a wiki mount.
+  - Evidence: `services/orion-durable-runs/docker-compose.yml`.
+- Finding: `wiki_graduate` is not a legal page producer.
+  - Fix: swing 6 adds it to `SelfConceptHistoryProducer` and deploys sql-writer first.
+  - Evidence: `orion/schemas/self_concept_history.py`.
+- Finding: graduation pasted scratch text through the core-page cite check.
+  - Fix: rewrite from cited records. The scratch page is a hint.
+  - Evidence: `check_page` refuses headings and caps 350 words.
+- Finding: scratch-open births had no fold input and could steal a graduation slug.
+  - Fix: scratch opens feed graduation only. Phase 2 births stay on referent read demand.
+  - Evidence: Phase 2 spec requires ≥2 source memories as fold input.
+- Finding: `CORE_PAGES_SQL` would miss `page:concept:*`.
+  - Fix: swing 5 loads every concept-page version into the guard.
+  - Evidence: `orion/memory/mesh_edge.py` lines 67–70.
 
 ## Restart required
 

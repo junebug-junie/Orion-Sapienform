@@ -5,10 +5,11 @@ schema). CI: .github/workflows/orion-sql-writer-tests.yml.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -25,6 +26,8 @@ from orion.schemas.ladder_watch import LadderWatchRunV1  # noqa: E402
 MIGRATION = REPO / "services/orion-sql-db/manual_migration_orion_ladder_watch_run_v1.sql"
 MIGRATION_V2 = REPO / "services/orion-sql-db/manual_migration_orion_ladder_watch_run_v2_run_seq_red_checks.sql"
 GRANT = REPO / "scripts/sql/2026-12-24_grant_orion_readonly_orion_ladder_watch_run.sql"
+BUS_ROLLUP = REPO / "services/orion-sql-db/manual_migration_bus_traffic_rollup_5m_v1.sql"
+README = REPO / "scripts/README.md"
 T = datetime(2026, 12, 24, 21, 30, tzinfo=timezone.utc)
 DSN = os.getenv("ORION_TEST_PG_URI")
 
@@ -80,6 +83,62 @@ def test_migration_fits_auto_apply_and_the_grant_names_every_column():
     assert {c.strip() for c in cols.group(1).split(",")} == {c.name for c in LadderWatchRunSQL.__table__.columns}
 
 
+def _readme_queries() -> dict[str, str]:
+    """The queries Orion copies, word for word, by the first word that tells each one apart."""
+    text = README.read_text(encoding="utf-8")
+    block = next(b for b in re.findall(r"```sql\n(.*?)```", text, re.S) if "FROM orion_ladder_watch_run" in b)
+    names = ["newest", "age", "holes", "bus", "closed", "partial"]
+    queries = [q for q in re.split(r";\s*(?:\n|$)", block) if q.strip()]
+    assert len(queries) == len(names), queries
+    return dict(zip(names, queries))
+
+
+def _the_readme_queries_find_what_is_missing(engine):
+    now = datetime.now(timezone.utc)
+    ago = lambda minutes: now - timedelta(minutes=minutes)  # noqa: E731
+    runs = [  # (minutes ago, counter, number)
+        (150, None, None),  # before the first number: not listed
+        (140, "a", 1), (130, "a", 2), (110, "a", 4),  # 3 was lost, and so was its row
+        (100, "a", 6), (99, "a", 5),  # two runs that overlapped: nothing lost
+        (90, None, None), (80, None, None),  # could not be counted
+        (70, "b", 1),  # a new counter
+        (40, "b", 2),  # nothing ran for half an hour
+    ]
+    with engine.begin() as c:
+        c.exec_driver_sql("DELETE FROM orion_ladder_watch_run")
+        c.exec_driver_sql(BUS_ROLLUP.read_text(encoding="utf-8"))
+        for start, end, sent, partial in ((122, 117, 1, True), (72, 67, 1, False), (42, 37, 0, False)):
+            c.exec_driver_sql(
+                "INSERT INTO bus_traffic_rollup_5m VALUES (%s, 'athena', %s, %s, 1, %s::jsonb, '[]', 0, %s)",
+                (str(start), ago(start), ago(end), json.dumps({"orion:record:ladder_watch_run": sent}), partial))
+    from sqlalchemy.orm import Session
+
+    with Session(engine) as s:
+        for minutes, counter, seq in runs:
+            s.add(LadderWatchRunSQL(**ladder_watch_run_row(_ok(checked_at=ago(minutes), run_counter=counter, run_seq=seq))))
+        s.commit()
+    with engine.connect() as c:
+        got = {name: c.exec_driver_sql(q).mappings().fetchall() for name, q in _readme_queries().items()}
+    assert [r["run_seq"] for r in got["newest"]] == [2, 1, None, None, 5]
+    assert timedelta(minutes=39) < got["age"][0]["newest_row_age"] < timedelta(minutes=45)
+    holes = [(round((now - r["checked_at"]).total_seconds() / 60), r["run_seq"], r["lost"], r["counter_changed"])
+             for r in got["holes"]]
+    assert holes == [(140, 1, None, True), (110, 4, 1, False), (90, None, None, True), (80, None, None, False),
+                     (70, 1, None, True), (40, 2, 0, False)]
+    assert [(r["partial"], r["sent"], r["stored"]) for r in got["bus"]] == [(True, 1, 0), (False, 0, 1)]
+    assert got["closed"] == []
+    assert dict(got["partial"][0]) == {"partial_buckets": 1, "buckets_with_no_row": 2013}
+    role = "ladder_reader_" + uuid4().hex[:8]
+    with engine.connect() as c:  # rolled back: the role, the grant and the new column
+        c.exec_driver_sql(f"CREATE ROLE {role}")
+        c.exec_driver_sql("GRANT SELECT (run_id) ON orion_ladder_watch_run TO " + role)
+        c.exec_driver_sql(f"GRANT USAGE ON SCHEMA {c.exec_driver_sql('SELECT current_schema()').scalar()} TO {role}")
+        c.exec_driver_sql(f"SET LOCAL ROLE {role}")
+        closed = {r["closed_column"] for r in c.exec_driver_sql(_readme_queries()["closed"]).mappings()}
+        c.rollback()
+    assert closed == {col.name for col in LadderWatchRunSQL.__table__.columns} - {"run_id"}
+
+
 @pytest.mark.skipif(not DSN, reason="ORION_TEST_PG_URI (throwaway database) required")
 def test_the_real_ddl_stores_a_run_and_refuses_a_failed_read_that_carries_a_count():
     sqlalchemy = pytest.importorskip("sqlalchemy")
@@ -130,6 +189,7 @@ def test_the_real_ddl_stores_a_run_and_refuses_a_failed_read_that_carries_a_coun
                 "FROM orion_ladder_watch_run ORDER BY organ_acts_verdict").fetchall()
         assert rows[0] == ("cannot_check", None, [], [], ["organ_acts: OperationalError: permission denied"], True)
         assert rows[1] == ("ok", 31, ["reverie", "dream"], ["vision.room_arrival (until 2027-01-31)"], [], True)
+        _the_readme_queries_find_what_is_missing(engine)
         for bad in ({"watch_result": "fine"}, {"organ_acts_verdict": "cannot_check"}):  # the second keeps live_actors=31
             with Session(engine) as s, pytest.raises(IntegrityError):
                 s.add(LadderWatchRunSQL(**{**ladder_watch_run_row(_ok()), **bad}))

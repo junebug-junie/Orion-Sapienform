@@ -198,6 +198,17 @@ def test_a_broad_outage_is_counted_and_never_adds_a_made_up_check():
     assert all(k.startswith("skew:") for k in row.red_checks)
 
 
+def test_a_storm_of_one_kind_never_hides_another():
+    fields = {k: v for f, _ in RED.values() for k, v in f.items()}
+    fields["skew"] = [ll.SkewResult(f"orion/schemas/{i:03}.py", "orion-hub", "hub", "skew", "why") for i in range(100)]
+    fields["rungs"] = [ll.RungResult(f"grammar:{i:03}", "stale", None, None, 600.0) for i in range(100)]
+    row = rec.build_watch_run(ll.LadderReport(**fields), T)
+    assert len(row.red_checks) == MAX_ITEMS and row.red_checks_total == 205
+    for _, start in RED.values():
+        assert any(k.startswith(start) for k in row.red_checks), start
+    assert any(k.startswith("rung:grammar:") for k in row.red_checks)
+
+
 def test_a_lost_row_leaves_a_skipped_number_and_a_stopped_watch_does_not(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("ORION_BUS_URL", "redis://bus:6379/0")
     stored = []
@@ -210,6 +221,14 @@ def test_a_lost_row_leaves_a_skipped_number_and_a_stopped_watch_does_not(tmp_pat
 
     run(), run(down), run()
     assert stored == [1, 3]  # run 2 happened and its row was lost
+    capsys.readouterr()
+
+    def killed(row, url):
+        assert "watch run counted run_seq=4 run_counter=" in capsys.readouterr().err  # already in the log
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run(killed)
     counter = tmp_path / "state" / rec.RUN_SEQ_FILE
     for bad in ("not a number", "", "7", "athena:t -5", "athena:t 99999999999", f"athena:t {rec.MAX_RUN_SEQ}", "x" * 300 + " 4"):
         counter.write_text(bad)

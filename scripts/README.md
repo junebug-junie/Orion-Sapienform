@@ -167,7 +167,9 @@ far as being counted: cron was down, or the watch died in its checks. The counte
 `run_counter` names it, by host and the time it was made. If the file is lost or the watch
 moves to another machine, a new counter starts at 1 under a new name, so compare
 numbers only inside one name. If the counter cannot be read or written, the cron log says
-`LADDER WATCH COUNTER FAILED` and the rows go out without a number.
+`LADDER WATCH COUNTER FAILED` and the rows go out without a number. The counter sits beside the watch's
+state file, so a cron line with another `--state-file`, `TELEMETRY_ROOT` or `PROJECT` starts another
+counter. Nothing checks that a host has only one: two in use show as `counter_changed` on row after row.
 `green` means nothing is broken. It does not mean that every organ files acts: read
 `owing` for that. Read it as Orion:
 
@@ -201,6 +203,11 @@ FROM bus_traffic_rollup_5m b CROSS JOIN LATERAL (
 ) s WHERE b.node = 'athena' AND b.bucket_start > now() - interval '7 days' AND s.sent <> s.stored
 ORDER BY b.bucket_start;
 
+-- Which columns are closed to me? None is right. Any name here means a read grant is waiting, not a broken table.
+SELECT attname AS closed_column FROM pg_attribute
+WHERE attrelid = 'orion_ladder_watch_run'::regclass AND attnum > 0 AND NOT attisdropped
+  AND NOT has_column_privilege(attrelid, attnum, 'select');
+
 -- How much of that week can the bus query not vouch for? A week has 2016 buckets.
 SELECT count(*) FILTER (WHERE partial) AS partial_buckets, 2016 - count(*) AS buckets_with_no_row
 FROM bus_traffic_rollup_5m WHERE node = 'athena' AND bucket_start > now() - interval '7 days';
@@ -209,13 +216,19 @@ FROM bus_traffic_rollup_5m WHERE node = 'athena' AND bucket_start > now() - inte
 `lost` goes by number and `hole` by time, so two runs that overlap and arrive in the other order
 do not read as a loss.
 
+The read grant names columns. When a migration adds one, `SELECT *` fails for Orion with "permission denied"
+until a session with Juniper present applies the grant again. Until then, name the columns you want.
+`has_table_privilege` is always false here, so ask the closed columns query instead.
+
 How to read a lost number with the bus query:
 
 - `sent` above `stored`: the run reached the bus and `orion-sql-writer` did not store it. This holds
   in a `partial` bucket too, because its counts can only be too low.
-- The bucket exists, is not `partial`, and is not listed: the run never reached the bus. Either the bus
-  did not answer or the row was refused while it was built. Only the cron log says which, on its
-  `LADDER WATCH RECORD FAILED` line.
+- The bucket exists, is not `partial`, and is not listed: the run never reached the bus. There
+  are three causes: the bus did not answer, the row was refused while it was built, or the run died
+  after it was counted. Only the cron log tells them apart. The first two print
+  `LADDER WATCH RECORD FAILED` with the reason. The third prints `watch run counted run_seq=<number>`
+  and nothing after it.
 - The bucket is `partial` and not listed, or has no row: unknown. A bucket is `partial` when the
   bus mirror heard nothing for over 30 seconds, or started inside it. On 2026-12-25 that was 32
   of 286 buckets in 24 hours. `orion-sql-writer` stores the buckets too, so when it is down for long,
@@ -223,9 +236,13 @@ How to read a lost number with the bus query:
 - A run that finishes just before a 5-minute mark can be sent in the next bucket. That shows as two
   neighbouring buckets, one with `stored` too high and one with `sent` too high. Nothing was lost.
 
+Orion can read the table and the bus record. Orion cannot read the cron log or the counter file, which are
+on the host. So from Orion's side a lost number has three answers: it reached the bus and was not stored,
+it never reached the bus, or unknown. Why it never reached the bus is a question for a session on athena.
+
 `red_checks` names the red checks of the whole watch by the keys of the Hub card; `problems` is about
-organ acts only. It holds real keys only, at most 64 in ABC order. `red_checks_total` counts them
-all, so when it is above 64 some names are missing. The keys start with:
+organ acts only. It holds real keys only, at most 64. `red_checks_total` counts them
+all, so when it is above 64 some names are missing. Every kind in the table below keeps at least one name. The keys start with:
 
 | Starts with | What is red |
 |---|---|

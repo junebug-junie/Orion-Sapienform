@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import fcntl
+import itertools
 import os
 import socket
 import sys
@@ -81,6 +82,19 @@ def _items(values) -> list[str]:
     return out
 
 
+def _kind(key: str) -> str:
+    return "rung:detection_rate" if key.startswith("rung:detection_rate:") else key.partition(":")[0]
+
+
+def _name_red_checks(keys: list[str]) -> list[str]:
+    """At most MAX_ITEMS names. Each kind gives one in turn, so a storm of one kind never hides another."""
+    kinds: dict[str, list[str]] = {}
+    for key in sorted(keys):
+        kinds.setdefault(_kind(key), []).append(key)
+    in_turn = [k for turn in itertools.zip_longest(*kinds.values()) for k in turn if k is not None]
+    return sorted(in_turn[:MAX_ITEMS])
+
+
 def build_watch_run(
     report: ll.LadderReport, checked_at: datetime, run_seq: Optional[int] = None, run_counter: Optional[str] = None
 ) -> LadderWatchRunV1:
@@ -89,7 +103,7 @@ def build_watch_run(
     red_keys = [_clip(k) for k in report.red_keys()]
     common = dict(
         run_seq=run_seq, run_counter=run_counter, checked_at=checked_at,
-        red_checks=red_keys[:MAX_ITEMS], red_checks_total=len(red_keys),
+        red_checks=_name_red_checks(red_keys), red_checks_total=len(red_keys),
     )
     result = "red" if report.red else ("cannot_check" if report.cannot_check else "green")
     acts = report.organ_acts
@@ -181,6 +195,8 @@ def record(
     try:
         counter, seq = next_run_seq(state_dir)
         said = f"run_seq={seq}"
+        # Before the send: a run killed after this line leaves it as the only trace.
+        print(f"watch run counted {said} run_counter={counter}", file=sys.stderr, flush=True)
     except Exception as exc:  # noqa: BLE001 - an uncounted row is better than no row
         counter, seq, said = None, None, f"run_seq=none (counter failed: {exc.__class__.__name__}: {exc})"
         print(f"LADDER WATCH COUNTER FAILED: {exc.__class__.__name__}: {exc}. "

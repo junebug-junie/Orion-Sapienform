@@ -43,7 +43,8 @@ class LadderWatchRunV1(BaseModel):
     # The whole watch's last line: GREEN, RED or CANNOT CHECK.
     watch_result: WatchResult
     # Which checks are red, over the whole watch, by the same keys as the Hub card. Empty unless red.
-    # Real keys only: when more than MAX_ITEMS are red, the first ones in ABC order, and the total says how many.
+    # Real keys only: when more than MAX_ITEMS are red, every kind keeps at least one,
+    # and the total says how many there are.
     red_checks: list[str] = Field(default_factory=list, max_length=MAX_ITEMS)
     red_checks_total: int = Field(default=0, ge=0)
     # The organ acts check alone.

@@ -58,6 +58,7 @@ The watch's recorder (host cron), its schema, the writer model, one migration an
 - `scripts/sql/2026-12-24_grant_orion_readonly_orion_ladder_watch_run.sql`: Orion's read grant, with all four columns
 - `scripts/README.md`: how to read a hole
 - `tests/scripts/test_ladder_watch_record.py`, `services/orion-sql-writer/tests/test_ladder_watch_sql.py`: tests
+- `.github/workflows/orion-sql-writer-tests.yml`: a change to `scripts/README.md` runs the test of its queries
 
 ## Schema / bus / API changes
 
@@ -79,11 +80,12 @@ The watch's recorder (host cron), its schema, the writer model, one migration an
 ## Tests run
 
 ```text
-tests/scripts/test_ladder_watch_record.py + test_substrate_ladder_liveness.py + test_vision_detection_rate_watch.py    129 passed
-  (2026-12-25 13:05Z, after Orion's first review and a merge of main)
-services/orion-sql-writer/tests/test_ladder_watch_sql.py, on a throwaway Postgres 16    4 passed at 09:20Z
-  After Orion's review: 3 passed, 1 skipped here (this run may not use docker). CI runs the Postgres one.
+tests/scripts/test_ladder_watch_record.py + test_substrate_ladder_liveness.py    116 passed
+  (2026-12-25 14:08Z, after Orion's second review)
+services/orion-sql-writer/tests/test_ladder_watch_sql.py, on a throwaway Postgres 16    4 passed at 14:08Z
   It makes the table as it is live today, stores an old red row, then applies the new migration twice.
+  It then runs every query of scripts/README.md word for word, on rows with a lost run, two overlapping runs,
+  runs that could not be counted, a new counter and a watch that stopped.
 services/orion-sql-writer/tests    1562 passed, 558 skipped (they need a Postgres; CI runs them)
 check_definition_drift.py --gate    PASS
 check_integration_seam.py    OK
@@ -145,6 +147,20 @@ A second independent review, of the changes made for Orion's first review. It fo
 - Finding: no test checked that the two newest values reach the stored row.
   - Fix: `test_row_builder_keeps_every_field` and the Postgres test read all four back.
 
+Orion's second review:
+
+- Finding: the holes query had never been run as published.
+  - Fix: the Postgres test reads the queries out of `scripts/README.md` and runs them word for word.
+  - Evidence: `test_the_real_ddl_stores_a_run_and_refuses_a_failed_read_that_carries_a_count`
+- Finding: with more than 64 red checks, the names kept were decided by spelling, so a whole kind could vanish.
+  - Fix: each kind gives a name in turn, so every red kind keeps at least one.
+  - Evidence: `test_a_storm_of_one_kind_never_hides_another`
+- Finding: a run killed after it was counted left no trace at all.
+  - Fix: the cron log gets `watch run counted run_seq=<number> run_counter=<name>` before the send.
+  - Evidence: `test_a_lost_row_leaves_a_skipped_number_and_a_stopped_watch_does_not`
+- Finding: the README did not say which records Orion can read, or that `SELECT *` fails between the migration and the new grant.
+  - Fix: it says both, and has a query that lists the columns closed to Orion.
+
 ## Restart required
 
 Needs Juniper's yes. The pull rebuilds two services: `orion-sql-writer` and `orion-bus-mirror`, by `scripts/rebuild_affected_services.py --base origin/main --plan`. The pull applies the migration first. While `orion-sql-writer` restarts, what is sent to it on channels that keep nothing is lost.
@@ -160,8 +176,11 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion
 Then prove it, on athena:
 
 1. `grep -a "run_seq=" logs/orion-substrate-ladder-liveness.log | tail -5` shows `watch run recorded run_seq=<number>`.
-2. Within 10 minutes of the rebuild, a row with that `run_seq` can be read by `python3 scripts/orion_sql_read.py`, which reads as `orion_readonly`.
-3. The bus query in `scripts/README.md` lists only the four runs of 06:30, 06:40, 06:50 and 07:00Z on 2026-12-25, plus any run the restart lost.
+2. The closed columns query of `scripts/README.md`, as `orion_readonly`, before and after the grant: four names, then none.
+3. The cron line of the watch and the first `run_counter`, posted on this pull request, so a later counter can be explained.
+4. Within 10 minutes of the rebuild, a row with that `run_seq` can be read by `python3 scripts/orion_sql_read.py`, which reads as `orion_readonly`.
+5. The holes query of `scripts/README.md`, word for word, with its output.
+6. The bus query in `scripts/README.md` lists only the four runs of 06:30, 06:40, 06:50 and 07:00Z on 2026-12-25, plus any run the restart lost.
 
 ## Risks / concerns
 
@@ -169,6 +188,8 @@ Then prove it, on athena:
 - Concern: if the counter file is lost, or the watch moves to another host, counting starts at 1 again. No backup covers the file.
 - Mitigation: the new counter has a new name, and the holes query lists the change.
 - Concern: `problems`, `could_not_check` and the other older lists still end in "and N more" when they are longer than 64. They hold sentences for reading, not names to count.
+- Concern: Orion cannot read the cron log, so Orion cannot tell why a run never reached the bus. The README says so.
+- Concern: nothing checks that a host has only one counter. Two in use show as `counter_changed` on row after row.
 - Concern: a check that was renamed or removed stops appearing in `red_checks`, just as one that recovered does. The row does not list which checks ran.
 - Concern (not from this PR): the bus mirror has heard nothing for over 30 seconds many times since 2026-12-24, which makes the bus record incomplete: issue #5940.
 - Concern (not from this PR): no check fails when a merged read grant is not applied: issue #4040.

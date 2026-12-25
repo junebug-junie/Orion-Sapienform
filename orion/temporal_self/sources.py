@@ -2516,7 +2516,7 @@ def embodied_roam(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
                            decisions if isinstance(decisions, list) else [])
     if summary is None or not summary.get("roam_id"):
         return None
-    body = str(row.get("body_id") or "orion-body")
+    body = "orion-body"  # the one car; embodied_roam_segment has no body column
     return _event(
         kind="embodied_roam", table="embodied_roam_segment", ref=summary["roam_id"],
         at=_not_after_stored(summary.get("started_at") or summary.get("ended_at"), row.get("stored_at")),

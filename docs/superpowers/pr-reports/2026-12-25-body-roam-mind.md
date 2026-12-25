@@ -280,6 +280,6 @@ UNVERIFIED, all of it on the running system: the Pi's `/frame.jpg` and `/nav` sh
 
 ## PR link
 
-Not opened. The orchestrator opens it from branch `feat/body-roam-mind`.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5949
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

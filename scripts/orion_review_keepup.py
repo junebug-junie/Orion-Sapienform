@@ -22,7 +22,8 @@ A PR labelled needs-juniper is never touched. The run's command line denies merg
 docker, sudo and crontab (DENIED_TOOLS); the repo's hooks still load in -p mode. A last try that fails
 posts a PR comment. While Claude's plan limit pauses keep-up, each PR whose Orion questions wait gets one
 comment per limit episode (again daily if it lasts). keepup.log records each run's tried= (command lines) and
-origin= (fork, fork_failed, fresh: what the output shows ran). Kill switch: ORION_REVIEW_KEEPUP=0. --dry-run prints what it would start and starts nothing.
+origin= (fork, fork_failed, fresh: what the output shows ran). Kill switch: ORION_REVIEW_KEEPUP=0, or Hub's
+More chat tools button (GET /api/review-keepup). --dry-run prints what it would start and starts nothing.
 """
 from __future__ import annotations
 
@@ -35,6 +36,7 @@ import shlex
 import subprocess
 import sys
 import time
+import urllib.error
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -115,6 +117,24 @@ SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 
 def enabled() -> bool:
     return os.environ.get("ORION_REVIEW_KEEPUP", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def hub_switch_allows() -> bool:
+    """Hub's More chat tools switch. A Hub with no such route (404) still means on. Unreadable means off."""
+    try:
+        resp = lib.request("GET", "/api/review-keepup", timeout=LIST_TIMEOUT_S)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return True
+        log(f"hub_switch_unreadable err=HTTPError:{exc.code}")
+        return False
+    except Exception as exc:  # noqa: BLE001 -- Hub down: start nothing this tick
+        log(f"hub_switch_unreadable err={type(exc).__name__}")
+        return False
+    if not bool(resp.get("enabled", True)):
+        log("hub_switch_off")
+        return False
+    return True
 
 
 def _now() -> datetime:
@@ -741,6 +761,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.run_job:
         return run_job(Path(args.run_job))
     if not enabled():
+        return 0
+    if not hub_switch_allows():
         return 0
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with (STATE_DIR / "sweep.lock").open("w") as guard:

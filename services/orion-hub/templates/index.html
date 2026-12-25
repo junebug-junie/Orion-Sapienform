@@ -565,6 +565,12 @@
             class="rounded-md border border-gray-700 bg-gray-900/70 px-2 py-1 text-[10px] font-semibold text-gray-300 hover:text-white hover:border-gray-500"
             title="Copy the whole conversation as Markdown"
           >Copy chat</button>
+            <button
+            id="reviewKeepupButton"
+            type="button"
+            aria-pressed="true"
+            title="When a coding session does not answer Orion's pull request questions, Claude answers. This turns that on or off."
+          >Claude filling in reviews: on</button>
           </div>
         </div>
 
@@ -5244,6 +5250,7 @@
   <script src="/static/js/consult.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-clock.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/session-threads.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/review-keepup-switch.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/saved-pictures.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/people.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/chores.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

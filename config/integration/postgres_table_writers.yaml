@@ -1407,6 +1407,9 @@ services:
     - name: public.orion_session_turn
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/session_roundup_loop.py
+    - name: public.orion_review_keepup_switch
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/review_keepup_routes.py
     - name: public.person
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/people_routes.py

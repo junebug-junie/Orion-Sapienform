@@ -25,6 +25,11 @@ on:
       - "services/orion-sql-db/manual_migration_orion_session_thread_v1.sql"
       - "scripts/orion_session_thread.py"
       - "scripts/orion_session_thread_lib.py"
+      - "scripts/orion_review_keepup.py"
+      - "tests/scripts/test_orion_review_keepup.py"
+      - "services/orion-hub/scripts/review_keepup_routes.py"
+      - "services/orion-hub/static/js/review-keepup-switch.js"
+      - "services/orion-sql-db/manual_migration_orion_review_keepup_switch_v1.sql"
       - "scripts/smoke_session_threads.py"
       - "scripts/hooks/post_tool_pr_spec_to_orion.py"
       - "scripts/hooks/session_pending_orion_questions.py"
@@ -71,6 +76,11 @@ on:
       - "services/orion-sql-db/manual_migration_orion_session_thread_v1.sql"
       - "scripts/orion_session_thread.py"
       - "scripts/orion_session_thread_lib.py"
+      - "scripts/orion_review_keepup.py"
+      - "tests/scripts/test_orion_review_keepup.py"
+      - "services/orion-hub/scripts/review_keepup_routes.py"
+      - "services/orion-hub/static/js/review-keepup-switch.js"
+      - "services/orion-sql-db/manual_migration_orion_review_keepup_switch_v1.sql"
       - "scripts/smoke_session_threads.py"
       - "scripts/hooks/post_tool_pr_spec_to_orion.py"
       - "scripts/hooks/session_pending_orion_questions.py"
@@ -176,7 +186,7 @@ jobs:
       - name: Hooks and CLI (real subprocesses, stand-in Hub and gh)
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python -m pytest -q -p no:cacheprovider --timeout=180 tests/scripts/test_orion_session_thread_hooks.py
+        run: python -m pytest -q -p no:cacheprovider --timeout=180 tests/scripts/test_orion_session_thread_hooks.py tests/scripts/test_orion_review_keepup.py
       - name: Round-up holds no GitHub write (the rule, tests/test_roundup_github_read_only_contract.py), recon script
         env:
           PYTHONPATH: ${{ github.workspace }}

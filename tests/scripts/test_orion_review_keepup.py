@@ -238,6 +238,38 @@ def test_kill_switch(monkeypatch):
     assert not (ku.STATE_DIR / "keepup.log").exists()
 
 
+def test_hub_switch_off_starts_nothing(monkeypatch):
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": False})
+    started = []
+    monkeypatch.setattr(ku, "sweep", lambda **kw: started.append(1) or [])
+    assert ku.main([]) == 0
+    assert started == []
+    assert any("hub_switch_off" in ln for ln in (ku.STATE_DIR / "keepup.log").read_text().splitlines())
+
+
+def test_hub_switch_on_runs_the_sweep(monkeypatch):
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"enabled": True})
+    monkeypatch.setattr(ku, "sweep", lambda **kw: [])
+    assert ku.main([]) == 0
+
+
+def test_hub_without_the_switch_route_still_means_on(monkeypatch):
+    def missing(*a, **k):
+        raise ku.urllib.error.HTTPError("http://hub/api/review-keepup", 404, "no", hdrs=None, fp=None)
+    monkeypatch.setattr(ku.lib, "request", missing)
+    assert ku.hub_switch_allows() is True
+
+
+def test_hub_switch_unreadable_starts_nothing(monkeypatch):
+    def boom(*a, **k):
+        raise TimeoutError("hub")
+    monkeypatch.setattr(ku.lib, "request", boom)
+    started = []
+    monkeypatch.setattr(ku, "sweep", lambda **kw: started.append(1) or [])
+    assert ku.main([]) == 0
+    assert started == []
+
+
 def test_sweep_starts_one_run_per_waiting_thread_and_respects_slots(monkeypatch):
     threads = {f"th{i}": thread(thread_id=f"th{i}abcdef", pr_number=4200 + i) for i in range(5)}
     monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"threads": list(threads.values())})

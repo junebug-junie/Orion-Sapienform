@@ -29,6 +29,11 @@ on:
       - "scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql"
       - "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql"
       - "services/orion-sql-db/manual_migration_exploration_v1.sql"
+      # The columns the words are read from (services/orion-explorer/tests/test_pick_words.py).
+      - "services/orion-sql-db/manual_migration_episode_memory*_v1.sql"
+      - "services/orion-sql-db/manual_migration_referent_alias_v1.sql"
+      - "services/orion-sql-db/manual_migration_orion_want_v1.sql"
+      - "services/orion-sql-db/manual_migration_orion_project_v1.sql"
       - "services/orion-sql-db/manual_migration_scout_look_v1.sql"
       - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
       - "services/orion-sql-db/manual_migration_temporal_self_event_v1.sql"
@@ -63,6 +68,11 @@ on:
       - "scripts/sql/2026-12-16_grant_orion_readonly_exploration.sql"
       - "scripts/sql/2026-12-16_grant_orion_readonly_scouts.sql"
       - "services/orion-sql-db/manual_migration_exploration_v1.sql"
+      # The columns the words are read from (services/orion-explorer/tests/test_pick_words.py).
+      - "services/orion-sql-db/manual_migration_episode_memory*_v1.sql"
+      - "services/orion-sql-db/manual_migration_referent_alias_v1.sql"
+      - "services/orion-sql-db/manual_migration_orion_want_v1.sql"
+      - "services/orion-sql-db/manual_migration_orion_project_v1.sql"
       - "services/orion-sql-db/manual_migration_scout_look_v1.sql"
       - "services/orion-sql-db/manual_migration_experience_graph_v1.sql"
       - "services/orion-sql-db/manual_migration_temporal_self_event_v1.sql"

@@ -509,12 +509,18 @@ class Readers:
         rows = await self.rows(LABELS_SQL, refs=sorted(set(refs)))
         return {r["ref"]: (str(r["kind"]), words) for r in rows if (words := " ".join(str(r["label"] or "").split())[:300])}
 
-    async def words(self, refs: Iterable[str]) -> dict[str, Words]:
-        """Every ref with its words, or why it has none (orion/exploration/words.py)."""
-        return await read_words(lambda sql, params: self.rows(sql, **params), refs)
+    async def words(self, refs: Iterable[str], *, limit_sec: float) -> dict[str, Words]:
+        """Every ref with its words, or why it has none (orion/exploration/words.py). Its statements share ``limit_sec``; raises when that is over."""
+        self.limit(limit_sec)
+        try:
+            async with asyncio.timeout(self._limit_sec):
+                return await read_words(lambda sql, params: self.rows(sql, **params), refs)
+        finally:
+            self.limit(10.0)
 
     async def finding_words(self, found: Iterable[ExplorationFindingV1]) -> dict[str, FindingWords]:
         """finding_id -> what it found. For an HTTP answer: what was said in a chat stays in the database."""
+        self.limit(3.0)         # each statement: a page does not wait on a slow database
         return await read_finding_words(lambda sql, params: self.rows(sql, **params), [f.model_dump() for f in found], private=False)
 
     async def degrees(self, refs: Iterable[str]) -> dict[str, int]:

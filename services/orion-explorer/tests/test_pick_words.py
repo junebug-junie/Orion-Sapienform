@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 
 import pytest
@@ -10,7 +11,7 @@ import app.main as main
 from app.coordinator import START_WORDLESS
 from app.readers import Readers
 from app.settings import Settings
-from conftest import NOW, play as play_at_rest
+from conftest import NOW, migration, play as play_at_rest
 from orion.exploration.rules import Start
 from orion.schemas.exploration import ExplorationPickAnswerV1
 
@@ -131,6 +132,29 @@ def test_on_too_few_options_with_words_names_the_kinds(db):
         "no_labels: fewer than two have words (1 gpu_wait bookkeeping, 1 gpu_wait not_found)")
 
 
+def test_on_a_read_that_fails_is_no_record_without_words_and_rests(db):
+    """With no episode_memory a memory can not be read. That says nothing about the start, so the look is not marked wordless."""
+    event(db, FAN, "The fan will fail this week")
+    sent, work = look(db, start=FAN, to=(M + "11111111-1111-1111-1111-111111111111", HOUR), EXPLORER_WORDS_ENABLED=True)
+    asked = [s.pick for s in work.steps_json if s.pick]
+    assert sent == [] and len(asked) == 1 and asked[0].reason.startswith("unasked: RuntimeError: ") and "unread: UndefinedTable" in asked[0].reason
+
+
+def test_the_reads_of_one_question_share_one_limit():
+    async def go():
+        eyes, asked = Readers(None, role=None), []
+
+        async def slow(sql, **params):
+            asked.append(eyes._limit_sec)
+            await asyncio.sleep(0.2)
+            return []
+        eyes.rows = slow
+        with pytest.raises(TimeoutError):
+            await eyes.words(["want:w", "project:p", "organ:o", FAN], limit_sec=0.5)
+        assert asked == [0.5] * 3 and eyes._limit_sec == 10.0
+    asyncio.run(go())
+
+
 @pytest.mark.parametrize("on", [False, True])
 def test_the_chain_route_says_a_finding_in_words_only_when_on_and_never_what_a_chat_said(db, monkeypatch, on):
     tables(db)
@@ -164,6 +188,16 @@ def test_the_chain_route_says_a_finding_in_words_only_when_on_and_never_what_a_c
     assert said[a]["text"] == 'the memory "The fan rattles" and the memory "The house was quiet" are joined through the memory "Juniper oiled the fan"'
     assert [p["ref"] for p in said[a]["parts"]] == [a, b, c]
     assert "car" not in str(got) and all(s["why"] == f"no_words: {talk}: private_chat" for r, s in said.items() if r == talk)
+
+
+def test_every_statement_runs_on_the_columns_the_migrations_make(db):
+    from orion.exploration import words
+
+    for name in ("episode_memory_v1", "episode_memory_temporal_v1", "referent_alias_v1", "orion_want_v1", "orion_project_v1"):
+        db.execute(migration(name))
+        db.execute("RESET ALL")
+    for sql in (words.MEMORY_SQL, words.REFERENT_SQL, words.WANT_SQL, words.PROJECT_SQL, words.ORGAN_SQL, words.SCOUT_SQL):
+        db.execute(sql, {"ids": ["x"]})
 
 
 def test_the_switch_is_off_unless_it_is_set():

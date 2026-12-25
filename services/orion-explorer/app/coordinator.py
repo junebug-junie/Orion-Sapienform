@@ -59,6 +59,7 @@ LOOK_OUT, MET, OWN_LOOK, ANOTHER_LOOK = "look:", "met:", "met:own_look", "met:an
 GRAPH_THINGS = ("referent", "graph_node")
 PICK_WALL_SEC = 150.0               # a look with less wall time left than one model pick may take does not ask for one
 START_WORDLESS = "start_wordless: the start has no words"     # true for the whole look, so the look does not read words again
+WORDS_SEC = 5.0         # all the reads of one question together, with EXPLORER_WORDS_ENABLED
 PICK_REST = timedelta(minutes=5)    # after a refusal no tie is asked about for this long: at a share of 0 each one would cost a read and a call
 
 # Presence, activation, why, and why no model may choose a step now (None: it may).
@@ -624,7 +625,7 @@ class Coordinator:
                     and not (self._pick_after and self.now() < self._pick_after)
                     and not any(s.pick and (s.pick.reason or "").startswith(START_WORDLESS) for s in work.steps_json) and await self._prime_allows_pick()):
                 # The step is stored with code's choice first, so a restart while the model is asked loses nothing.
-                step.pick = await self._ask_model(work.start_ref, tied, eyes)
+                step.pick = await self._ask_model(work.start_ref, tied, eyes, words_sec=limits.db_seconds - work.db_seconds)
                 if step.pick.outcome != "refused":
                     ref = step.took = step.pick.model_took
                 if step.pick.outcome == "stopped":
@@ -681,19 +682,22 @@ class Coordinator:
             self.pick_held[why] = self.pick_held.get(why, 0) + 1
         return why is None
 
-    async def _things(self, refs: list[str], eyes: Readers) -> tuple[dict[str, PickThingV1], dict[str, str]]:
+    async def _things(self, refs: list[str], eyes: Readers, words_sec: float) -> tuple[dict[str, PickThingV1], dict[str, str]]:
         """What a model may be shown of these, and with the switch on why the others say nothing."""
         if not self.s.words_enabled:
             return {r: PickThingV1(ref=r, kind=k, label=w) for r, (k, w) in (await eyes.labels(refs)).items()}, {}
-        words = await eyes.words(refs)
+        words = await eyes.words(refs, limit_sec=min(WORDS_SEC, words_sec))
+        # A read that failed is not a record without words: raised, it is an "unasked" refusal that rests, as a failed label read is.
+        if lost := next((w for w in words.values() if (w.why or "").startswith("unread")), None):
+            raise RuntimeError(f"{lost.kind} {lost.why}")
         return ({r: PickThingV1(ref=r, kind=w.kind, label=w.text) for r, w in words.items() if w.text},
                 {r: w.why for r, w in words.items() if w.why})
 
-    async def _ask_model(self, start: str, tied: list[str], eyes: Readers) -> StepPickV1:
+    async def _ask_model(self, start: str, tied: list[str], eyes: Readers, *, words_sec: float) -> StepPickV1:
         """One of several equally good next steps, or stop. Anything that goes wrong is a refusal, and code's step stands."""
         asked = StepPickV1(pick_id=uuid4().hex, options=[], code_took=tied[0], outcome="refused", reason="no_labels: fewer than two have words")
         try:
-            things, silent = await self._things([start, *tied], eyes)
+            things, silent = await self._things([start, *tied], eyes, words_sec)
             shown = [things[r] for r in tied if r in things][:PICK_OPTIONS_MAX]
             if start not in things:
                 asked.reason = START_WORDLESS + (f" ({silent[start]})" if start in silent else "")

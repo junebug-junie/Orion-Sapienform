@@ -43,8 +43,8 @@ def test_a_finding_supports_a_claim_only_with_the_words_of_what_it_is_about():
     event = ev("exploration_finding", label="memory_episode:1 and want:2 are joined through referent:3")
     assert evidence_text(event).reason == "no_content"  # the label is ids: UNDERSTANDING_FINDINGS_ENABLED is off
     assert evidence_text(event, {"words": "", "why": "replaced: memory_episode:1"}).reason == "body_missing"
-    got = evidence_text(event, {"words": 'the memory "a" corrects the memory "b"', "why": None})
-    assert (got.readable, got.text) == (True, 'exploration finding: the memory "a" corrects the memory "b"')
+    got = evidence_text(event, {"words": 'the memory "a" replaced the memory "b"', "why": None})
+    assert (got.readable, got.text) == (True, 'exploration finding: the memory "a" replaced the memory "b"')
 
 
 @pytest.mark.parametrize("event, words", [

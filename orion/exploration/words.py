@@ -59,7 +59,7 @@ FROM temporal_self_event WHERE source_kind = ANY(%(ids)s) GROUP BY source_kind
 SCOUT_SQL = "SELECT look_id AS id, region_id, status, surprise_nats, reason FROM scout_look WHERE look_id = ANY(%(ids)s)"
 
 _SEPARATORS = re.compile(r"[-_:/]+")
-_HEX = re.compile(r"[0-9a-f]+")
+_STAMP = re.compile(r"(?=.*[0-9])[0-9a-f]{6,}|[0-9a-f]{12,}")    # a hash or a date in a name
 
 
 @dataclass(frozen=True)
@@ -145,11 +145,19 @@ def _energy(ref: str, r: Mapping[str, Any], limit: int) -> Words:
                       f"{r['above_rest_wh']:.0f} Wh above it", limit)
 
 
+def _held_region(name: str) -> bool:
+    return name.removeprefix("chronicle:") in HELD_KINDS
+
+
 def _organ(ref: str, r: Mapping[str, Any], limit: int) -> Words:
+    if _held_region(str(r["id"])):
+        return Words(ref, kind_words(ref), why="held")
     return _made(ref, f"{str(r['id']).replace('_', ' ')}: {r['n']} record{'' if r['n'] == 1 else 's'} in the last 7 days, the newest from {_utc(r['at'])}", limit)
 
 
 def _scout(ref: str, r: Mapping[str, Any], limit: int) -> Words:
+    if _held_region(str(r["region_id"])):
+        return Words(ref, kind_words(ref), why="held")
     nats = f", {r['surprise_nats']:.1f} nats against its own forecast" if r["surprise_nats"] is not None else ""
     return _made(ref, f"{str(r['region_id']).split(':', 1)[-1].replace('_', ' ')} was {r['status']}{nats}"
                       + (f" ({r['reason']})" if r["reason"] else ""), limit)
@@ -157,8 +165,8 @@ def _scout(ref: str, r: Mapping[str, Any], limit: int) -> Words:
 
 def _named(ref: str, limit: int) -> Words:
     """A belief and a reading's concept have no row of their own. Their id is their name, when it is made of words."""
-    parts = [p for p in _SEPARATORS.split(ref.split(":", 1)[1]) if p]
-    if not any(len(p) > 3 and p.isalpha() and not _HEX.fullmatch(p.lower()) for p in parts):
+    parts = [p for p in _SEPARATORS.split(ref.split(":", 1)[1]) if p and not _STAMP.fullmatch(p.lower())]
+    if not any(len(p) > 3 and p.isalpha() for p in parts):
         return Words(ref, kind_words(ref), why="no_name")
     return _made(ref, " ".join(parts), limit)
 
@@ -296,7 +304,7 @@ def finding_words(finding: Mapping[str, Any], words: Mapping[str, Words]) -> Fin
     for w in ends:
         if not w.text:
             return no(f"no_words: {w.ref}: {w.why}")
-    # A later record that corrects an earlier one is about a record that no longer holds. No other finding may rest on one.
+    # The memory that was replaced no longer holds, and that is what this finding says. No other finding may rest on one.
     standing = (first,) if kind == "contradiction" else ends
     if gone := next((w for w in standing if w.replaced), None):
         return no(f"replaced: {gone.ref}")
@@ -310,7 +318,9 @@ def finding_words(finding: Mapping[str, Any], words: Mapping[str, Words]) -> Fin
         text = (f"{said(first)} and {said(last)} are joined through {through}" if kind == "connection" else
                 f"{said(first)} and {said(last)} are both joined to {through}, and no record joined them when this was found")
     elif kind == "contradiction":
-        text = f"{said(first)} corrects {said(last)}, which had stood {measure:.1f} days"
+        # A later memory that supersedes an earlier one. That may be an update, so it does not say the earlier one was wrong. The stored
+        # measure is no time it stood: a revised memory keeps the time of the one it replaces.
+        text = f"{said(first)} replaced {said(last)}"
     elif kind == "gap":
         if detail.get("silent_days") is None or detail.get("usual_days") is None:
             return no("fields_missing")

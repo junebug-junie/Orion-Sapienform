@@ -84,6 +84,18 @@ def test_a_record_with_no_words_says_why_and_never_its_id():
     assert not any(x.text for x in got.values())
 
 
+def test_a_name_leaves_its_hash_and_its_date_out():
+    got = read({}, "prior:0cc1db4157a3-compaction-downstream-of-dream", "prior:self:my-body-map-records-writes-20261224", "prior:decade-facade")
+    assert [got[r].text for r in sorted(got)] == ["compaction downstream of dream", "decade facade", "self my body map records writes"]
+
+
+def test_a_held_kind_is_held_by_any_name():
+    got = read({w.ORGAN_SQL: [{"id": "choice_sitting", "n": 9, "at": AT}],
+                w.SCOUT_SQL: [{"id": "s", "region_id": "chronicle:choice_sitting", "status": "changed", "surprise_nats": 4.0, "reason": None}]},
+               "organ:choice_sitting", "scout_look:s", "choice_sitting:x")
+    assert {x.why for x in got.values()} == {"held"}
+
+
 def test_words_or_a_reason_and_never_both_or_neither():
     for text, why in (("", None), ("words", "not_found")):
         with pytest.raises(ValueError):
@@ -147,8 +159,9 @@ def test_each_kind_of_finding_is_one_sentence_without_ids():
     assert text(finding("connection", "m:a", "m:b", "m:c")) == (
         'the memory "The fan rattles" and the memory "The house was quiet" are joined through the memory "Juniper oiled the fan"')
     assert text(finding("bridge", "m:a", "m:b", "m:c")).endswith("and no record joined them when this was found")
-    assert text(finding("contradiction", "m:a", "m:c", measure=3.21)) == (
-        'the memory "The fan rattles" corrects the memory "The house was quiet", which had stood 3.2 days')
+    # As stored: a revised memory keeps the time of the one it replaces, so the measure is 0 and says nothing.
+    assert text(finding("contradiction", "m:a", "m:c", measure=0.0, stood_days=0.0)) == (
+        'the memory "The fan rattles" replaced the memory "The house was quiet"')
     assert text(finding("gap", "m:a", silent_days=9.5, usual_days=3.0, usual_from="own")).endswith(
         "had been silent for 9.5 days when this was found, and up to 3.0 days is usual for it")
     assert text(finding("gap", "m:a", silent_days=9, usual_days=3, usual_from="kind")).endswith("usual for its kind")

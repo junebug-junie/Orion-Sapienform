@@ -4,7 +4,7 @@ import asyncio
 import logging
 import time
 from contextlib import suppress
-from typing import Any
+from typing import Any, Callable
 from uuid import UUID, uuid4
 
 from pydantic import ValidationError
@@ -631,7 +631,7 @@ async def run_stance_react(
     mind_ms: float | None = None
     exec_result: dict[str, Any] | None = None
     day_cue = None
-    live_mark: asyncio.Task | None = None
+    turn_over: Callable[[], None] | None = None
     try:
         head_start = (await intent_head_start.build_head_start(bus.redis, request.correlation_id)
                       if intent_head_start.applies(request.stance_inputs) else None)
@@ -642,7 +642,7 @@ async def run_stance_react(
             if head_start.text is None:
                 mind_coloring = await _maybe_build_mind_coloring(request, bus=bus)
             else:
-                live_mark = intent_head_start.mark_live_turn(request.correlation_id, settings.stance_react_timeout_sec)
+                turn_over = intent_head_start.hold_live_turn(request.correlation_id, settings.stance_react_timeout_sec)
             intent_head_start.schedule_record(
                 request.correlation_id, head_start,
                 mind_ms=None if head_start.text else round((time.perf_counter() - run_started) * 1000.0, 1))
@@ -668,8 +668,8 @@ async def run_stance_react(
             head_start=head_start.text if head_start else None,
         )
     finally:
-        if live_mark is not None:
-            intent_head_start.mark_live_turn(request.correlation_id, 0, after=live_mark)
+        if turn_over is not None:
+            turn_over()
         if not cue_task.done():
             cue_task.cancel()
         if not readings_task.done():

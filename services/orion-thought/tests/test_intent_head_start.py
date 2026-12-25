@@ -69,6 +69,7 @@ class Turn:
             return ""
 
         async def stance(req, *, client, **kw):
+            await asyncio.sleep(0)  # a real one waits for a model
             self.stance.append(kw)
             return {}, {}
 
@@ -123,18 +124,60 @@ async def test_a_fresh_picture_takes_the_place_of_the_mind_run(monkeypatch):
     assert rec["gather_ms"] >= 0
     # Prime learns of her turn from its Mind run, and there was none.
     host = httpx.URL(settings.mind_base_url).host
-    assert turn.marks == [(host, {"correlation_id": "corr-1", "seconds": settings.stance_react_timeout_sec}),
+    assert turn.marks == [(host, {"correlation_id": "corr-1", "seconds": pytest.approx(hs.LIVE_TURN_MARK_SEC)}),
                           (host, {"correlation_id": "corr-1", "seconds": 0})]
 
 
 @pytest.mark.asyncio
-async def test_a_long_stance_timeout_still_marks_the_turn(monkeypatch):
+async def test_a_long_stance_stays_marked_for_as_long_as_it_runs_and_a_lost_mark_is_sent_again(monkeypatch, caplog):
+    """The marks are heard by orion-mind's own JuniperTurns, on one clock. orion-mind refuses the first (it is starting), and restarts
+    in the middle of the stance: what it holds is gone."""
+    from orion.mindloop.turns import JuniperTurns
+
     turn = Turn(monkeypatch, on=True, answer=picture())
     monkeypatch.setattr(settings, "stance_react_timeout_sec", 900.0)
+    monkeypatch.setattr(hs, "LIVE_TURN_MARK_SEC", 0.4)
+    monkeypatch.setattr(hs, "LIVE_TURN_RENEW_SEC", 0.1)
+    mind, told, heard = {"turns": JuniperTurns()}, [], []
+
+    async def tell(correlation_id, seconds):
+        told.append(seconds)
+        if len(told) == 1:
+            return "err=ConnectError"
+        mind["turns"].mark(correlation_id, seconds)
+        return ""
+
+    async def stance(req, *, client, **kw):
+        for i in range(12):
+            await asyncio.sleep(0.2)
+            if i == 5:
+                mind["turns"] = JuniperTurns()
+                await asyncio.sleep(0.2)
+            heard.append(mind["turns"].active())
+        return {}, {}
+
+    monkeypatch.setattr(hs, "_tell_mind", tell)
+    monkeypatch.setattr(listener, "execute_stance_react", stance)
     await turn.run()
-    assert [m[1]["seconds"] for m in turn.marks] == [hs.LIVE_TURN_MAX_SEC, 0]
+    assert all(heard) and len(heard) == 12, "longer than five marks, and through the restart"
+    assert told[-1] == 0 and told.count(0) == 1 and not mind["turns"].active()
+    assert caplog.text.count("intent_head_start_turn_not_marked") == 1
+
+
+@pytest.mark.asyncio
+async def test_a_mark_never_outlives_the_stance_timeout_and_orion_mind_takes_it(monkeypatch):
+    told = []
+
+    async def tell(correlation_id, seconds):
+        told.append(seconds)
+        return ""
+
+    monkeypatch.setattr(hs, "_tell_mind", tell)
+    hs.hold_live_turn("c", 0.05)  # nobody says it is over
+    await asyncio.wait_for(asyncio.gather(*hs._RECORD_TASKS), 2)
+    assert 0 < told[0] <= 0.05 and told[-1] == 0
     limit = re.search(r"seconds: float = Field\(ge=0, le=(\d+)\)", (REPO / "services/orion-mind/app/main.py").read_text())
-    assert float(limit.group(1)) == hs.LIVE_TURN_MAX_SEC
+    assert float(limit.group(1)) >= hs.LIVE_TURN_MARK_SEC > 2 * hs.LIVE_TURN_RENEW_SEC
 
 
 @pytest.mark.asyncio

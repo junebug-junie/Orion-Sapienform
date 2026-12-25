@@ -207,7 +207,8 @@ Flags:
 Orion's standing picture and Prime's block instead of waiting for a Mind run. Both come from things already written, in
 one read of at most `INTENT_HEAD_START_TIMEOUT_SEC` (1.0). It runs Mind as before, and names why, when the picture is older
 than `INTENT_HEAD_START_MAX_AGE_SEC` (86400), missing, unreadable or late, when Prime's block is not fresh, or while the
-attention winner's test is open. orion-mind is told while such a turn has the card (`POST /turns/live`), so Prime still
+attention winner's test is open. orion-mind is told while such a turn has the card (`POST /turns/live`, a mark of 90 s
+sent again every 30 s for as long as the stance runs, so a restart of orion-mind loses at most 30 s of it), so Prime still
 yields to her. Before it goes on, orion-cortex-exec must run this version too: the stance prompt is in its image, and an older
 one would ignore the picture while Mind is skipped. Nobody else's turns change, and Mind's work between turns does not change. A turn that
 used it has no `mind_runs` artifact and no `mind_work_shape`. Each such turn is one `intent_head_start` row;

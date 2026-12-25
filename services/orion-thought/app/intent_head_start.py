@@ -20,7 +20,7 @@ import logging
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 import httpx
 
@@ -37,7 +37,10 @@ RECORD_ROUTE = "/understanding/intent-start"
 RECORD_TIMEOUT_SEC = 5.0
 LIVE_TURN_ROUTE = "/turns/live"  # orion-mind
 LIVE_TURN_TIMEOUT_SEC = 2.0
-LIVE_TURN_MAX_SEC = 600.0  # orion-mind refuses a longer mark (its LiveTurnV1), and then Prime would not yield at all
+# One mark lasts this long and is sent again while the stance runs. So a stance of any length is covered (orion-mind takes a mark of at most
+# 600 s, LiveTurnV1), an orion-mind that restarted hears of the turn again, and a turn whose end is lost stops holding Prime back soon.
+LIVE_TURN_MARK_SEC = 90.0
+LIVE_TURN_RENEW_SEC = 30.0
 _RECORD_TASKS: set[asyncio.Task] = set()  # everything here that runs beside the turn
 
 
@@ -134,28 +137,42 @@ async def _post_record(rec: IntentHeadStartV1) -> bool:
     return False
 
 
-async def _tell_mind(correlation_id: str, seconds: float, after: Optional[asyncio.Task]) -> None:
-    if after is not None:
-        await asyncio.wait({after})
+async def _tell_mind(correlation_id: str, seconds: float) -> str:
+    """"" when orion-mind took the mark, else why not."""
     try:
         async with _client(LIVE_TURN_TIMEOUT_SEC, settings.mind_base_url) as client:
             resp = await client.post(LIVE_TURN_ROUTE, json={"correlation_id": correlation_id, "seconds": seconds})
-        if resp.status_code == 200:
-            return
-        why = f"status={resp.status_code}"
+        return "" if resp.status_code == 200 else f"status={resp.status_code}"
     except Exception as exc:  # noqa: BLE001 -- the turn goes on; Prime may take the card beside it
-        why = f"err={type(exc).__name__}"
-    logger.warning("intent_head_start_turn_not_marked corr=%s seconds=%s %s", correlation_id, seconds, why)
+        return f"err={type(exc).__name__}"
 
 
-def mark_live_turn(correlation_id: str, seconds: float, *, after: Optional[asyncio.Task] = None) -> asyncio.Task:
+async def _keep_marked(correlation_id: str, longest_sec: float, done: asyncio.Event) -> None:
+    """One task sends every mark, so the end can not overtake the start."""
+    until = time.monotonic() + longest_sec
+    said = False
+    while not done.is_set() and (left := until - time.monotonic()) > 0:
+        why = await _tell_mind(correlation_id, min(LIVE_TURN_MARK_SEC, left))
+        if why and not said:
+            logger.warning("intent_head_start_turn_not_marked corr=%s %s: tried again every %s s", correlation_id, why, LIVE_TURN_RENEW_SEC)
+        said = said or bool(why)
+        try:
+            await asyncio.wait_for(done.wait(), min(LIVE_TURN_RENEW_SEC, left))
+        except asyncio.TimeoutError:
+            pass
+    if why := await _tell_mind(correlation_id, 0):
+        logger.warning("intent_head_start_turn_end_not_told corr=%s %s: its mark runs out within %s s", correlation_id, why, LIVE_TURN_MARK_SEC)
+
+
+def hold_live_turn(correlation_id: str, longest_sec: float) -> Callable[[], None]:
     """Juniper first: Prime learns of her turn from its Mind run, and a turn with a head start has none. So orion-mind is told
-    that her stance has the card, for at most ``seconds``, and told again with 0 when it is done. Never waited for. ``after``: the
-    first call, so that the end can not overtake it."""
-    task = asyncio.create_task(_tell_mind(correlation_id, min(seconds, LIVE_TURN_MAX_SEC), after), name=f"live-turn-{correlation_id}")
+    that her stance has the card, again and again until the returned function is called, or ``longest_sec`` (the stance's own
+    timeout) is over. Never waited for."""
+    done = asyncio.Event()
+    task = asyncio.create_task(_keep_marked(correlation_id, longest_sec, done), name=f"live-turn-{correlation_id}")
     _RECORD_TASKS.add(task)
     task.add_done_callback(_RECORD_TASKS.discard)
-    return task
+    return done.set
 
 
 def schedule_record(correlation_id: str, start: HeadStart, *, mind_ms: Optional[float]) -> Optional[asyncio.Task]:

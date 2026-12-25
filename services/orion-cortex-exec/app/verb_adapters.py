@@ -1190,6 +1190,29 @@ class PrimeLookVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
                                error={"message": f"{result['status']}:{result['reason']}"}), []
 
 
+@verb("skills.exploration.commission_work.v1")
+class CommissionWorkVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """A thought of Prime asks for an investigation or a review. All the logic is in orion/exploration/commission_work.py: the origin check
+    (orion-mind's Prime loop only), the one argument, one HTTP call to orion-durable-runs, which starts the run or refuses it."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.exploration import commission_work
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        result = await asyncio.to_thread(
+            commission_work.forward, args=_skill_args(payload), origin=origin, runs_url=str(settings.commission_work_runs_url),
+            timeout_sec=float(settings.commission_work_timeout_sec))
+        logger.info("commission_work request=%s status=%s reason=%s", result["request_id"], result["status"], result["reason"])
+        metadata = {"skill_name": commission_work.SKILL, "skill_result": result}
+        if result["status"] == "admitted":
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        return SkillVerbOutput(ok=False, status=result["status"], final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
 @verb("skills.integration.measure.v1")
 class IntegrationMeasureVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
     """Starts one integration.measure run in orion-durable-runs through cortex-orch's durable front door, and returns its id. No model call.

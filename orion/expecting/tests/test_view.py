@@ -58,7 +58,7 @@ def test_a_line_says_what_is_expected_by_when_and_cites_the_last_miss():
 
 def test_an_old_claim_without_the_new_fields_and_json_times_still_reads():
     [line] = view.picture_lines([{"claim_id": "old", "claim_text": "The kettle  is\nnew."}], [], now=NOW)
-    assert line == view.ViewLine("- The kettle is new. | nothing it expected has been checked yet", "old")
+    assert line == view.ViewLine("- The kettle is new. | nothing it expected has been checked yet", "old", "nothing it expected has been checked yet")
     late = {**CLAIM, "expect_by": (NOW - 3 * H).isoformat().replace("+00:00", "Z")}
     assert "its time was up 3 h ago" in view.expects_words(late, NOW)
 

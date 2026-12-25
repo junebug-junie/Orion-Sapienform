@@ -45,6 +45,8 @@ HOST_MUTATING_SKILL_MARKERS = (
 MESH_REST_SKILL_MARKER = "skills.mesh.rest."
 # skills.exploration.commission_look.v1 puts a look on Prime's agenda (issue #5158). Only a thought of Prime may use it.
 COMMISSION_LOOK_SKILL_MARKER = "skills.exploration.commission_look"
+# skills.exploration.commission_work.v1 starts an investigation or a review for Prime (issue #5159, step 7b). The same rule.
+COMMISSION_WORK_SKILL_MARKER = "skills.exploration.commission_work"
 # skills.integration.measure.v1 starts about a CPU-hour of work (issue #3296): it must never be offered as a read-only probe.
 INTEGRATION_MEASURE_SKILL_MARKER = "skills.integration.measure"
 # skills.perception.prime_look.v1 spends a model call and leaves an experience. Only a thought of Prime may use it.
@@ -54,6 +56,7 @@ STATE_CHANGING_SKILL_MARKERS = (
     MESH_REST_SKILL_MARKER,
     COMMISSION_LOOK_SKILL_MARKER,
     PRIME_LOOK_SKILL_MARKER,
+    COMMISSION_WORK_SKILL_MARKER,
     INTEGRATION_MEASURE_SKILL_MARKER,
 )
 

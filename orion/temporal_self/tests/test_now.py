@@ -70,7 +70,7 @@ def test_new_kinds_never_fold_into_an_arc():
                                        "replica_thought", "body_change_review", "rest_transition",
                                        "exploration_finding", "chore", "letter_chore", "feeling_transition",
                                        "camera_switch", "integration_measure", "choice_sitting", "expectation_result",
-                                       "camera_answer"}
+                                       "camera_answer", "understanding_version"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -112,6 +112,8 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             "actor": "curiosity.replica", "outcome_note": "plan for run r1",
             # exploration_finding (issue #5158)
             "finding_id": "f1", "label": "a gap", "found_at": T}
+    version_row = {"version_id": "uv_1", "created_at": T, "available_at": T, "claims": 3, "claims_before": 2, "dropped": 1,
+                   "trigger_kind": "chat_turn"}
 
     # rest_transition reads the same event-table columns as hub_browse with its own id prefix and payload.
     rest = {**base, "event_id": "rest_transition:circe:resting:t", "payload_json": {"host": "circe", "to": "resting"}}
@@ -149,6 +151,8 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
                     "payload_json": {"stream_id": "carbon", "state": "off"}}
         if kind == "camera_answer":     # what orion-durable-runs stored when a camera answered Prime
             return {**base, "event_id": "camera_answer:look_" + "a" * 16, "payload_json": CAMERA_ANSWER}
+        if kind == "understanding_version":
+            return version_row
         if kind == "choice_sitting":
             return {"sitting": "outreach:w1", "lane": "outreach", "occurred_at": T, "last_row_at": T, "declined_all": True}
         if kind == "feeling_transition":

@@ -61,7 +61,7 @@ parts:
     size: [6.4, 1.3, 1.6]
     organs: [understanding]
     tables:
-      understanding_version: {at: created_at}
+      understanding_version: {at: created_at}  # its event of the same name (switched off) is the same picture, and is not drawn again
       understanding_claim: {at: created_at}
       understanding_miss: {at: created_at}
       understanding_miss_answer: {at: answered_at}

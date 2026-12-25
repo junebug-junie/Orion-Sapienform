@@ -259,6 +259,12 @@ TemporalSourceKind = Literal[
     # PRIME_LOOK_ENABLED is false in orion-mind. ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought,
     # orion-hub, orion-mind, orion-prediction) before the first one is written. An older reader drops this item and keeps the rest.
     "camera_answer",
+    # Understanding Step 1b (docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md, "Where it appears"): one new
+    # version of Orion's standing picture. The label counts claims and never quotes one, because Prime's picture is held back
+    # on a share of thoughts. Experience only (no arc folds it), no magnitude: salience NULL. No row while
+    # UNDERSTANDING_REACHES_PRIME_ENABLED is off or the attention winner test is open. ADDITIVE on TemporalNowItemV1 (forbid):
+    # deploy the now's readers (orion-thought, orion-hub, orion-mind, orion-prediction) before orion-durable-runs writes one.
+    "understanding_version",
 ]
 
 ArcKind = Literal[

@@ -136,7 +136,8 @@ is pinned into the now read (``include=``); a need-woken thought's close note st
 The work agenda (issue #5158; PRIME_EXPLORER_URL; app/prime_agenda.py): after hunger, the tick reads what the explorers found, groups it into
 threads, and lets a ripe thread start a thought when neither a need nor a change does (AGENDA_WAKES, at most AGENDA_DAILY_BUDGET in 24 h, on a list
 of its own). Every thought shows WHAT YOUR PROCESSES ARE DOING and may answer its threads. Two more larger moves: commission_look, which runs
-through cortex, and steer. Both are verb ``look`` in the act ledger and pass the same gate.
+through cortex, and steer. Both are verb ``look`` in the act ledger and pass the same gate. So do investigate and request_review (issue #5159,
+step 7b), which exist only while PRIME_INVESTIGATIONS_ENABLED or PRIME_REVIEW_REQUESTS_ENABLED is on.
 
 Everything here is best-effort: a failed read, publish or save is logged and the loop goes on.
 ``run_mind`` never waits on this loop: every blocking call runs in a worker thread.
@@ -266,7 +267,7 @@ from orion.prime.attention_line import READS_CAP
 from orion.prime.reads import prime_reads
 from orion.prime.wake import WAKE_DATA_CAP, WAKE_MARK, wake_fields, wake_note
 from orion.prime.thought import (
-    CommissionLookMoveV1,
+    AGENDA_MOVES,
     CuriosityFocusMoveV1,
     FrameInputs,
     RegulateMoveV1,
@@ -278,7 +279,6 @@ from orion.prime.thought import (
     event_ids,
     frame_sections,
     held_now_refs,
-    parse_answer,
     shown_experience_ids,
     shows_now,
     shows_organ_replies,
@@ -294,6 +294,8 @@ from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CH
 from orion.schemas.physiology_want import FundedEventWantsV1
 from orion.schemas.prime_gate import PrimeGateWordsV1
 from orion.schemas.temporal_self import TemporalCatchupV1, TemporalHungerInputsV1
+from orion.schemas.understanding import PrimePictureReadV1
+from orion.understanding.picture import LAST_READING_HEADER, PICTURE_HEADER
 from orion.schemas.introspect import (
     IntrospectRequestV1,
     IntrospectResultV1,
@@ -367,6 +369,8 @@ NOW_PATH = "/temporal-self/now"
 NOW_USE_PATH = "/temporal-self/now/use"
 THOUGHT_ATTENTION_PATH = "/prime/thought-attention"  # what woke the thought and what its attention line named
 THOUGHT_ATTENTION_TIMEOUT_SEC = 3.0
+PICTURE_PATH = "/understanding/prime-read"  # the standing picture for one thought (Step 1b)
+PICTURE_TIMEOUT_SEC = 5.0  # its own: a thought that hears nothing in time is lost to the comparison, and the read is several queries
 NOW_ORGAN = "prime"
 NOW_SINCE_MARGIN_SEC = 120.0
 NOW_USE_TIMEOUT_SEC = 10.0
@@ -587,6 +591,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                              if post_json is _post_json else post_json)
         # A camera's answer (app/prime_look_side.py): short, because it runs inside the tick. One not stored is offered again.
         self._post_look = functools.partial(_post_json, timeout=LOOK_STORE_TIMEOUT_SEC) if post_json is _post_json else post_json
+        self._ask_picture = functools.partial(_post_json, timeout=PICTURE_TIMEOUT_SEC) if post_json is _post_json else post_json
         # The day letter (Part 3): its own record, saved under dl.DAY_LETTER_KEY.
         self.day_letter = dl.PrimeDayLetterStateV1()
         self._day_letter_checked_at: Optional[datetime] = None
@@ -1552,7 +1557,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         return " | ".join([base[:500], *ids]) + wake_note(self._wake_data)
 
     def _parse_answer(self, parsed: Optional[dict[str, Any]]) -> tuple[Any, Optional[str]]:
-        answer, err = self._parse_look(parsed)
+        answer, err = self._parse_look(parsed, self._work_moves())
         return self._several_take_ons(answer), err
 
     async def _after_think(self) -> None:
@@ -2546,6 +2551,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
             inputs.waiting = slots.waiting_lines(self.state, now)
         processes_shown = await self._read_processes(inputs, now) if self._agenda_on() else None
         inputs.looked = self._look_lines(inputs)
+        if self._picture_on():
+            inputs.picture_offered, inputs.picture = await self._read_picture()
         frame = build_frame(self.state, inputs)
         # The choice point's options: the concerns this frame shows, captured now (the answer may add or drop).
         shown = shown_concerns(self.state.concerns)
@@ -2560,6 +2567,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                                                     accept_threads=self._shows_region(processes_shown),
                                                     to_juniper=self._gate_on(),
                                                     decide_in=self._decide_rule().words if self._decide_on() else None,
+                                                    work_moves=self._work_moves(),
                                                     run_now=inputs.run_now is not None and not inputs.run_now.closed)), frame)
         if reply.kind == "model":
             need = self._thought_need  # its ref is cut at REF_CAP, so the listed refs are too: the two must compare equal
@@ -2583,6 +2591,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         (issue #5334). None when it could not be worked out: the record never costs a thought."""
         try:
             got = prime_reads(self.s, self.state, frame_sections(self.state, inputs))
+            if inputs.picture_offered:  # both sections, always: which one it was shown is blind (table prime_picture_arm)
+                got = sorted({*got, PICTURE_HEADER, LAST_READING_HEADER})
             if len(got) > READS_CAP:  # too long would be refused with the whole record, and with it what woke this thought
                 logger.warning("prime_reads_too_many n=%d cap=%d", len(got), READS_CAP)
                 return None
@@ -2590,6 +2600,27 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
         except Exception as exc:  # noqa: BLE001
             logger.warning("prime_reads_unknown err=%s: %s", type(exc).__name__, str(exc)[:160])
             return None
+
+    # --- the standing picture (Understanding Step 1b) --------------------------------------------
+    def _picture_on(self) -> bool:
+        return bool(getattr(self.s, "UNDERSTANDING_REACHES_PRIME_ENABLED", False))
+
+    async def _read_picture(self) -> tuple[bool, Optional[str]]:
+        """(is this thought in the comparison, the picture or None). orion-durable-runs draws which thoughts it is held back
+        from. That is blind, so it is not logged here either: only a picture that was not offered is, with its reason."""
+        why = "no thought id"
+        if self._thought_id:
+            url = f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{PICTURE_PATH}"
+            try:
+                got = PrimePictureReadV1.model_validate(
+                    await asyncio.to_thread(self._ask_picture, url, {"thought_id": self._thought_id}))
+                if got.offered:
+                    return True, got.text
+                why = got.reason
+            except Exception as exc:  # noqa: BLE001 -- the thought goes on with its last reading
+                why = f"unread ({type(exc).__name__})"  # the type only: the text of a refused answer holds the answer
+        logger.info("prime_picture_not_offered thought=%s reason=%s", self._thought_id, why)
+        return False, None
 
     # --- the attention schema (choice-as-EFE Step 2a; orion/prime/attention_line.py) -----------
     def _attention_schema_on(self) -> bool:
@@ -2998,12 +3029,12 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
             verb, ref = "regulate", f"physiology_family:{move.family}"
         elif isinstance(move, TakeOnMoveV1):
             verb, ref = "make", f"{it.OBJECT_PREFIX}{move.concern_id}"
-        elif isinstance(move, CommissionLookMoveV1):
-            verb, ref = "look", f"{REQUEST_REF}{thought_id}"
         elif isinstance(move, LookMoveV1):
             verb, ref = "look", f"{LOOK_OBJECT_PREFIX}{str(move.camera).strip().lower()}"
         elif isinstance(move, SteerMoveV1):
             verb, ref = "look", f"steer:{move.action}:{move.thread_id or move.request_id}"
+        elif isinstance(move, AGENDA_MOVES):
+            verb, ref = "look", f"{REQUEST_REF}{thought_id}"
         else:
             verb = "ask"
             ref = f"curiosity_focus:{prime_focus_id(question=move.question, why=move.why, thought_id=thought_id)}"
@@ -3112,7 +3143,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                 await self._remember_letter_lived("refused", letter_refusal, now)
         threads_note = await self._answer_threads(answer.threads, processes_shown, thought_id)
         await self._look_read()
-        if isinstance(applied.move, (CommissionLookMoveV1, SteerMoveV1)):
+        if isinstance(applied.move, AGENDA_MOVES):
             # Asked again: an answer of this same thought can have closed the thread it is about.
             why = self._agenda_move_check(processes_shown, thought_id)(applied.move)
             if why:
@@ -3142,10 +3173,11 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, LookSide, AgendaSide, MindL
                 why = await self._take_back_waiting(thought_id, now)
             if why:
                 applied.move, applied.refs, applied.move_refusal = None, [], why
-        if isinstance(applied.move, (CommissionLookMoveV1, SteerMoveV1)):
+        if isinstance(applied.move, AGENDA_MOVES):
             why = await self._agenda_move(applied.move, processes_shown, thought_id=thought_id, thought_act_id=act.act_id, added=applied.added)
             if why:
                 applied.move, applied.move_refusal = None, why
+            applied.move_unconfirmed = self._work_unconfirmed       # the note reads it for an investigation or a review only
         if isinstance(applied.move, LookMoveV1):
             why = await self._look_send(applied.move, thought_id=thought_id, thought_act_id=act.act_id, added=applied.added)
             if why:

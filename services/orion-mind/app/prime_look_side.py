@@ -119,15 +119,15 @@ class LookSide:
         self.looks = lk.PrimeLooksStateV1(looks=[k.model_copy(update={"read_at": now}) if k.look_id in shown else k for k in self.looks.looks])
         await self._save_looks()
 
-    def _parse_look(self, parsed: Optional[dict[str, Any]]) -> tuple[Any, Optional[str]]:
+    def _parse_look(self, parsed: Optional[dict[str, Any]], offered: Sequence[str] = ()) -> tuple[Any, Optional[str]]:
         """``parse_answer``, with this move read here. Off: ``look`` is a move Prime does not have, and is refused like any other."""
         if not self._look_on() or not isinstance(parsed, dict):
-            return parse_answer(parsed)
+            return parse_answer(parsed, offered)
         parsed = _unwrapped(_all_storable(parsed))
         move = lk.lift(parsed.get("move"))
         if move is None:
-            return parse_answer(parsed)
-        answer, err = parse_answer({**parsed, "move": None})
+            return parse_answer(parsed, offered)
+        answer, err = parse_answer({**parsed, "move": None}, offered)
         return (answer.model_copy(update={"move": move}) if answer is not None else None), err
 
     # --- asking -----------------------------------------------------------------------------------------------------------------------

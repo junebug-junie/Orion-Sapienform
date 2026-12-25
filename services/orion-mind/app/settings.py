@@ -282,6 +282,15 @@ class Settings(BaseSettings):
     AGENDA_DAILY_BUDGET: int = Field(default=8, ge=0, alias="AGENDA_DAILY_BUDGET")
     # How long a finding, a kept thread or a look Prime asked for waits before it expires. The clock stops while Prime is OFF.
     AGENDA_ITEM_TTL_HOURS: float = Field(default=72.0, gt=0.0, alias="AGENDA_ITEM_TTL_HOURS")
+    # Prime can ask a camera one question and gets the answer in a later thought (docs/superpowers/specs/2026-12-25-prime-looks-design.md;
+    # orion/prime/look.py, app/prime_look_side.py). Ships false: a new move changes what Prime reads, and turning it on is
+    # Juniper's yes (with a new test id if a test in config/attention_win_test.json is open then). false = no move, no section in the frame,
+    # nothing sent, read or written.
+    PRIME_LOOK_ENABLED: bool = Field(default=False, alias="PRIME_LOOK_ENABLED")
+    # Looks in any 24 h. One a thought and one at a time come on top of it.
+    PRIME_LOOK_DAILY_LIMIT: int = Field(default=6, ge=0, le=48, alias="PRIME_LOOK_DAILY_LIMIT")
+    # How long an answer may take before the look ends as unknown. At most 120: the cortex verb itself gives up at 130.
+    PRIME_LOOK_TIMEOUT_SEC: float = Field(default=90.0, ge=30.0, le=120.0, alias="PRIME_LOOK_TIMEOUT_SEC")
     # May Prime ask for an investigation of a thread (move ``investigate``), or for a replicant's review of a finding (move ``request_review``)?
     # issue #5159, step 7b. false = the move is in no prompt and nothing is asked. orion-durable-runs has its own switch for each, and must be on first.
     # Turning one on changes what Prime can do. While an attention winner test is open (config/attention_win_test.json) that ends the test.

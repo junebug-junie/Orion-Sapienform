@@ -673,7 +673,7 @@ HOPS: dict[str, Hop] = {
 }
 
 # Names experiences give as their source that are no table: built from live state, so their words are in the payload.
-SNAPSHOT_SOURCES = frozenset({"feeling", "hub", "physiology", "regulation", "rest_mode", "self_monitor"})
+SNAPSHOT_SOURCES = frozenset({"feeling", "hub", "physiology", "prime_look", "regulation", "rest_mode", "self_monitor"})
 # Tables the Hub's login must not read whole: Orion reads integration_measure by named columns only.
 HUB_LEFT_OUT = frozenset({"integration_measure"})
 _SNAPSHOT = "built from a live state snapshot (no stored source row); same-correlation and arc hops cover it"
@@ -728,6 +728,7 @@ GENERIC_OK: dict[str, str] = {
     "chore": "the row itself (temporal_self_event) holds the issue, the verdict and the act",
     "letter_chore": "the row itself (temporal_self_event) holds the letter date, the verdict, the act and the run",
     "camera_switch": "the row itself (temporal_self_event) holds the camera and whether it was turned off or on",
+    "camera_answer": "the row itself (temporal_self_event) holds the camera, the time of the picture, the question, the answer and the thought that asked",
     "feeling_transition": "the row itself (temporal_self_event) holds the FeelingTransitionV1 coordinates, causes, evidence_refs, and arousal freshness audit",
     "integration_measure": _GENERIC,
     "understanding_version": "source row is understanding_version by version_id; its claims are in understanding_claim, each with the events it cites",

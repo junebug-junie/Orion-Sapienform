@@ -1201,6 +1201,29 @@ class CommissionLookVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
                                error={"message": f"{result['status']}:{result['reason']}"}), []
 
 
+@verb("skills.perception.prime_look.v1")
+class PrimeLookVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """A thought of Prime asks a camera one question. All the logic is in orion/prime/look_verb.py: the origin check (orion-mind's Prime
+    loop only), the one argument, one HTTP call to orion-vision-council, which has the pictures and asks the model."""
+
+    input_model = PlanExecutionRequest
+    output_model = SkillVerbOutput
+
+    async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
+        from orion.prime import look_verb
+
+        origin = payload.context.get("turn_origin") if isinstance(payload.context, dict) else None
+        result = await asyncio.to_thread(look_verb.forward, args=_skill_args(payload), origin=origin,
+                                         council_url=str(settings.prime_look_council_url))
+        look_id = (result["look"] or {}).get("look_id")
+        logger.info("prime_look look=%s status=%s reason=%s", look_id, result["status"], result["reason"])
+        metadata = {"skill_name": look_verb.SKILL, "skill_result": result}
+        if result["status"] in ("answered", "cannot_tell"):
+            return SkillVerbOutput(ok=True, status="success", final_text=result["summary"], metadata=metadata), []
+        return SkillVerbOutput(ok=False, status=result["status"], final_text=result["summary"], metadata=metadata,
+                               error={"message": f"{result['status']}:{result['reason']}"}), []
+
+
 @verb("skills.exploration.commission_work.v1")
 class CommissionWorkVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
     """A thought of Prime asks for an investigation or a review. All the logic is in orion/exploration/commission_work.py: the origin check

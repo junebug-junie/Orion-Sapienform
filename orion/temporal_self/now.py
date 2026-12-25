@@ -326,6 +326,7 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
                         if p.get("issue") is not None else "a chore"),
     "letter_chore": lambda p: f"{str(p.get('verdict') or 'moment').replace('_', ' ')} of a fix from the daily letter of {p.get('day') or 'an unknown day'}",
     "camera_switch": lambda p: f"camera {p.get('stream_id') or '(unnamed)'} was turned {p.get('state') or 'off or on'}",
+    "camera_answer": lambda p: f"{p.get('camera') or 'a'} camera: {p.get('answer') or 'the answer is missing'}",
     "memory_episode": lambda p: f"memory episode ({p.get('purpose') or 'no purpose'})",
     "consolidation_window_close": lambda p: f"memory window closed ({p.get('close_reason')})",
     "chat_turn": lambda p: f"chat turn by {p.get('speaker') or 'unknown'}" + _attach_words(p) + _shown_words(p),
@@ -387,7 +388,7 @@ SHADOW_NOW_EXCLUDED_KINDS: frozenset[str] = frozenset({"feeling_transition"})
 #              scripts/post_self_now_gate_changes.py says to lift it when the trial passes, and once more if the issue closes first.
 # The holds for the attention winner test (prime, dream, memory, reverie) ended when that test closed on 2026-12-24.
 HELD_FROM_READERS: dict[str, frozenset[str]] = {
-    "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "understanding_version"}),
+    "curiosity": frozenset({"choice_sitting", "integration_measure", "expectation_result", "camera_answer", "understanding_version"}),
 }
 
 

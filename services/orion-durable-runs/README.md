@@ -1428,6 +1428,7 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   not saved, and a second sitting with only repeated picks leaves nothing. No live sitting has been read twice yet. `now.HELD_FROM_READERS` keeps it out of `organ=curiosity` only, while the "Who am I
   now?" trial (issue #5679) runs; the holds for the attention winner test ended with it on 2026-12-24 (`tests/test_choice_sitting_hold.py`).
   The trial's own pass comment (`scripts/post_self_now_gate_changes.py`) says to lift curiosity's.
+  `camera_answer` (Prime can look, ships off) is kept from curiosity for the same reason and is lifted with it.
 - **Salience at insert** (`SalienceBook` in the chronicle): the share of the same kind's events in the
   30 days before that were strictly smaller by the kind's declared magnitude
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no
@@ -1444,6 +1445,10 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   offered again. Bound: never closed -> a rolling 24 h; stopped closing -> since its last close, at most 30
   days. `&include=<id>,<id>` (at most 3): rows the reader
   shows anyway as a need's content (Prime hunger); pinned first, outside the per-organ cap, so a cite is valid.
+- `POST /prime/look-answer` <- `CameraAnswerV1` (`orion/schemas/prime_look.py`; `app/camera_answers.py`): what one still picture showed when Prime
+  asked a camera a question. One row of `temporal_self_event`, kind `camera_answer`, `source_table` `prime_look`, no salience. The first write
+  wins. A look that failed is never sent. 404 and no row while `PRIME_LOOK_ENABLED` (default `false`) is
+  false here. orion-vision-council and orion-mind have the same key; orion-mind is turned on last.
 - `POST /prime/thought-attention` <- `PrimeThoughtAttentionV1` (`orion/prime/attention_line.py`): one row per Prime thought in
   `prime_thought_attention`: the ref that woke it, the event wants its list showed (NULL: off or unread; empty: read and empty), the winner its attention line named or
   why it named none, and whether it did anything (NULL: the thought never concluded). Records only. Needs

@@ -1777,7 +1777,7 @@ def name_told(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     (harness_turn_trace, fcc_served_model). A name with no turn, or cut from a full brief, is no moment. The source row is that brief; the belief is a ref.
     Time: the brief. Available: when the turn's record was stored. It never becomes a second row and is never rewritten: a later
     correction is its own moment."""
-    from orion.situational.face_names import HOW, PLACES
+    from orion.situational.camera_words import HOW, PLACES
 
     visit, name, seen = row.get("visit_id"), str(row.get("said_label") or "").strip(), as_utc(row.get("last_seen_at"))
     if not visit or not name or seen is None or not row.get("belief_id") or as_utc(row.get("traced_at")) is None:
@@ -1801,7 +1801,7 @@ def name_correction(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
 
     It says Orion was told that name only when the name_told moment is there (told_event_id): was_told on the row means the name could
     have reached Orion. An empty true_label (a stranger, or a name Orion may not read) is "somebody else": it names only the wrong name. Taken back, the same row is offered again with withdrawn_at, and the store rewrites its words (_REVISED)."""
-    from orion.situational.face_names import PLACES
+    from orion.situational.camera_words import PLACES
 
     said, seen, at = str(row.get("said_label") or "").strip(), as_utc(row.get("seen_at")), as_utc(row.get("corrected_at"))
     if not said or seen is None or at is None:

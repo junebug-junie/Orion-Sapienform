@@ -87,6 +87,7 @@ Neither kind names an arm or a hidden table (`orion/sky_trail/blind.py`). They a
 ## Files changed
 
 - `orion/situational/face_names.py`, `context.py`, `orion/schemas/situation.py`, `registry.py`: the brief keeps which names it said
+- `orion/situational/camera_words.py`: the words for a camera's place and the clue, moved out so the record's code needs no database driver
 - `orion/temporal_self/sources.py`, `orion/schemas/temporal_self.py`: the two kinds and their words
 - `services/orion-durable-runs/app/temporal_self_sources.py`: the two reads
 - `services/orion-durable-runs/app/temporal_self_store.py`, `temporal_self_chronicle.py`: a correction taken back

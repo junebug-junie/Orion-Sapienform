@@ -16,6 +16,8 @@ from typing import Any, Mapping, NamedTuple, Optional, Sequence
 
 from sqlalchemy import text
 
+from .camera_words import HOW, PLACES
+
 logger = logging.getLogger(__name__)
 
 NAMES_FOR = timedelta(minutes=60)
@@ -24,9 +26,6 @@ MAX_NAMES = 4
 MAX_CORRECTIONS = 3
 KNEW = "People your cameras knew by their face: "      # how the first line starts
 WRONG = "Names your cameras got wrong: "      # how the second line starts
-# Every camera of config/vision_frame_router.yaml that sees people (tests/test_face_names.py). A raw word never reaches the turn.
-PLACES = {"cam0": "in the office", "carbon": "at the laptop", "walkway": "on the walkway", "doorbell": "at the door"}
-HOW = {"face": "from the face", "face_enlarged": "from a small face"}
 
 NAMES_SQL = text(
     "SELECT DISTINCT ON (b.person_label, b.stream_id) b.belief_id, b.visit_id, b.visit_kind, b.person_label, b.stream_id, b.top_clue, b.ended_at "

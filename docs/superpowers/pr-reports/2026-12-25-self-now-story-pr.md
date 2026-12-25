@@ -159,4 +159,4 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion
 
 ## PR link
 
-(added when opened)
+https://github.com/junebug-junie/Orion-Sapienform/pull/5941

@@ -30,7 +30,7 @@ Orion's sense of what leads to what (`docs/superpowers/specs/2026-11-11-causal-g
 - It does not prove the dice are good. About 14 questions will show only a big difference. Juniper judges them after 14 days.
 - It does not reach anyone but Juniper.
 - It is not live, and no real question has gone all the way round yet.
-- The dice stay in only if a last trial of 10 hands, exactly as this would ship, reads well. If not, the dice come out of this pull request and the rest stays.
+- The dice stay in because the last trial of 10 hands, exactly as this would ship, read well enough: about 7 in 10, by the builder's own reading.
 
 ## Summary
 
@@ -96,7 +96,7 @@ Trial hands, one model on both seats (qwen3.8-flash-next), questions read by han
   agent seat, no thinking, nudge optional    mostly look-ups for a missing detail
   agent seat, no thinking, nudge as angle    moods and claims the card did not show
   chat seat, thinking, nudge as angle        about 6 of 10 read well
-  agent seat, thinking, as shipped           PENDING (waiting for a seat)
+  agent seat, thinking, as shipped           10 of 10 answered, about 7 read well, none claimed what its card did not show
 ```
 
 ## Docker/build/smoke checks
@@ -139,8 +139,8 @@ After the merge, by pulling main on the primary checkout, with Juniper's yes. Th
 ## Risks / concerns
 
 - Severity: medium
-- Concern: about 4 in 10 dice questions were still dull in the trial.
-- Mitigation: Orion may pick none, the canary ends after 14 days, and the last trial decides before this is marked ready.
+- Concern: about 3 in 10 dice questions were still dull in the last trial, and one reader who knew the setup judged them.
+- Mitigation: Orion may pick none, the canary ends after 14 days, and Juniper judges them unlabeled then.
 - Severity: low
 - Concern: it could become a chore for Juniper.
 - Mitigation: one a day, one open, easy to pass, gone after 7 days.

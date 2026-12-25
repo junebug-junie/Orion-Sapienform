@@ -410,15 +410,16 @@ def part(part: str, limit: int = Query(default=20, ge=1, le=100)) -> dict[str, A
     return {"part": part, "rows": rows[:limit], "failed": failed}
 
 
-def shape_exchanges(events: list[Mapping[str, Any]], paths: Mapping[str, Mapping[str, Any]], part_of: Mapping[str, str]) -> list[dict[str, Any]]:
-    """Sky rows grouped by correlation id, newest first. An exchange with no stored path says so."""
+def shape_exchanges(events: list[Mapping[str, Any]], paths: Mapping[str, Mapping[str, Any]], part_of: Mapping[str, str],
+                    chat: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """Sky rows grouped by correlation id, newest first. ``chat``: ids known to be chat turns, whatever rows they have so far. An exchange with no stored path says so."""
     by_id: dict[str, dict[str, Any]] = {}
     for r in events:
         corr = str(r["correlation_id"])
         severity = severity_of(r.get("verdict"), sky._payload(r.get("payload_json")))
         kind = str(r["source_kind"])
         item = by_id.setdefault(corr, {"corr": corr, "t": sky._epoch(r["occurred_at"]), "label": _label(r), "kind": kind,
-                                       "lane": "background", "trouble": None, "parts": [], "rows": 0})
+                                       "lane": "chat" if corr in chat else "background", "trouble": None, "parts": [], "rows": 0})
         item["rows"] += 1
         if kind == "chat_turn":
             item.update(lane="chat", label=_label(r), kind=kind)
@@ -434,14 +435,24 @@ def shape_exchanges(events: list[Mapping[str, Any]], paths: Mapping[str, Mapping
     return sorted(by_id.values(), key=lambda i: -i["t"])
 
 
-def _runs_of(turns: list[str]) -> dict[str, str]:
-    """run id -> chat turn. A message that a durable run answered keeps its own id for the words and the storage, and
+SETTLE_SEC = 300.0  # a path is stored after 2 quiet minutes; after 5, one that a recorder restart lost is not waited for
+
+
+def _runs_of(turns: list[str]) -> list[dict[str, Any]]:
+    """The runs that answered these chat turns: run, turn, and when the run was done. A message that a durable run answered keeps its own id for the words and the storage, and
     each attempt at the answer works under an id of its own. The two are one exchange."""
-    return {str(r["run"]): str(r["turn"]) for r in _rows(
+    return _rows(
         """
-        SELECT correlation_id AS run, chat_correlation_id AS turn FROM harness_turn_trace
-        WHERE chat_correlation_id = ANY(:turns) ORDER BY created_at
-        """, {"turns": turns})} if turns else {}
+        SELECT correlation_id AS run, chat_correlation_id AS turn, extract(epoch FROM created_at AT TIME ZONE 'UTC') AS done
+        FROM harness_turn_trace WHERE chat_correlation_id = ANY(:turns) ORDER BY created_at
+        """, {"turns": turns}) if turns else []
+
+
+def _unsettled(runs: Iterable[Mapping[str, Any]], paths: Iterable[Mapping[str, Any]], now: float) -> set[str]:
+    """Turns whose stored path still ends before their run did. Their first few steps are stored long before the rest."""
+    ended = {str(p["correlation_id"]): float(p["ended"]) for p in paths}
+    return {str(r["turn"]) for r in runs if now - float(r["done"]) < SETTLE_SEC
+            and any(ended.get(str(i), 0.0) < float(r["done"]) - 1 for i in (r["run"], r["turn"]))}
 
 
 def _join_paths(paths: Iterable[Mapping[str, Any]], turn_of: Mapping[str, str]) -> dict[str, dict[str, Any]]:
@@ -483,7 +494,8 @@ def exchanges(
     while seen < min(len(ids), SCAN_MAX_IDS) and followable < limit and time.monotonic() - began < SCAN_SEC:
         chunk = [str(r["corr"]) for r in ids[seen:min(seen + SCAN_CHUNK, SCAN_MAX_IDS)]]
         seen += len(chunk)
-        turn_of = _runs_of(chunk)
+        runs = _runs_of(chunk)
+        turn_of = {str(r["run"]): str(r["turn"]) for r in runs}
         # Every row of those ids, so an exchange keeps its true lane and trouble.
         events = [{**e, "correlation_id": turn_of.get(str(e["correlation_id"]), e["correlation_id"])} for e in _rows(
             """
@@ -491,15 +503,18 @@ def exchanges(
             WHERE correlation_id = ANY(:ids) AND occurred_at > now() - make_interval(hours => :hours) AND occurred_at <= now()
             ORDER BY occurred_at DESC
             """, {"hours": hours, "ids": [*chunk, *turn_of]})]
-        want = {i["corr"] for i in shape_exchanges(events, {}, part_of)
+        chat = set(turn_of.values())  # the chat_turn row itself reaches the now about 5 minutes late
+        want = {i["corr"] for i in shape_exchanges(events, {}, part_of, chat)
                 if (lane == "all" or i["lane"] == lane) and (not trouble or i["trouble"])}
-        paths = _join_paths(_rows(
+        stored = _rows(
             """
             SELECT correlation_id, sum(step_count) AS steps, bool_or(truncated) AS cut,
                    extract(epoch FROM min(segment_started_at)) AS began, extract(epoch FROM max(ended_at)) AS ended
             FROM bus_tract WHERE correlation_id = ANY(:ids) GROUP BY 1
-            """, {"ids": sorted(want) + [run for run, turn in turn_of.items() if turn in want]}), turn_of) if want else {}
-        for item in shape_exchanges([e for e in events if str(e["correlation_id"]) in want], paths, part_of):
+            """, {"ids": sorted(want) + [run for run, turn in turn_of.items() if turn in want]}) if want else []
+        waits = _unsettled(runs, stored, time.time())
+        for item in shape_exchanges([e for e in events if str(e["correlation_id"]) in want], _join_paths(stored, turn_of), part_of, chat):
+            item["settled"] = item["corr"] not in waits
             if followable == limit:
                 dropped = True
                 break
@@ -561,7 +576,7 @@ def replay(correlation_id: str) -> dict[str, Any]:
                  "AND chat_correlation_id IS NOT NULL", {"c": corr})
     if turn:  # the id of a run that answered a chat message: the exchange is the message
         corr = str(turn[0]["turn"])
-    runs = list(_runs_of([corr]))
+    runs = [str(r["run"]) for r in _runs_of([corr])]
     ids = [corr, *runs]
     segments = _rows(
         """

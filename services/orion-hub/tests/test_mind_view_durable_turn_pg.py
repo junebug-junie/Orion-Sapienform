@@ -70,7 +70,9 @@ def client(monkeypatch):
         monkeypatch.setattr(mr, "_rows", run)
         app = FastAPI()
         app.include_router(mr.router)
-        yield TestClient(app)
+        client = TestClient(app)
+        client.path, client.row, client.run = path, row, run
+        yield client
         conn.rollback()  # the schema was never committed
     engine.dispose()
 
@@ -90,6 +92,31 @@ def test_the_list_shows_one_exchange_with_the_steps_of_all_its_ids(client):
     assert (got["turn"]["lane"], got["turn"]["steps"], got["turn"]["rows"], round(got["turn"]["seconds"])) == ("chat", 6, 2, 608)
     assert (got["other"]["lane"], got["other"]["steps"]) == ("background", 1)
     assert [e["steps"] for e in client.get("/api/mind-view/exchanges?lane=chat").json()["exchanges"]] == [6]
+
+
+def _listed(client, corr):
+    return next(e for e in client.get("/api/mind-view/exchanges").json()["exchanges"] if e["corr"] == corr)
+
+
+def test_a_turn_is_not_settled_until_the_path_of_its_run_is_stored(client):
+    """The turn's first steps are stored minutes before the run's. Live plays an exchange once, so it has to wait."""
+    client.path("new", 300, 2, [(0, "orion:thought:request")], 0)
+    client.row("attention_row", "new-run", 290)  # the chat_turn row reaches the now later
+    client.run("INSERT INTO harness_turn_trace VALUES ('new-run', 'new', (now() - interval '60 seconds') AT TIME ZONE 'UTC')")
+    got = _listed(client, "new")
+    assert (got["settled"], got["steps"], got["lane"]) == (False, 1, "chat")
+    client.path("new-run", 295, 236, [(0, "orion:harness:run:step")], 0)
+    assert _listed(client, "new")["settled"] is False  # the turn's own closing steps are still to come
+    client.path("new", 59, 10, [(0, "orion:harness:verdict:artifact")], 0)
+    got = _listed(client, "new")
+    assert (got["settled"], got["steps"]) == (True, 3)
+
+
+def test_a_path_that_the_recorder_lost_is_not_waited_for_for_ever(client):
+    client.row("attention_row", "lost-run", 500)
+    client.path("lost", 500, 2, [(0, "orion:thought:request")], 0)
+    client.run("INSERT INTO harness_turn_trace VALUES ('lost-run', 'lost', (now() - interval '310 seconds') AT TIME ZONE 'UTC')")
+    assert _listed(client, "lost")["settled"] is True and _listed(client, "other")["settled"] is True
 
 
 def test_an_exchange_of_one_id_is_as_it_was(client):

@@ -294,7 +294,7 @@ const ambient = [], playedLive = new Set(); let live = false, liveFrom = null, t
 async function pollLive() {
   if (!live || replay || liveBusy || !shown || document.hidden) return; liveBusy = true;
   try {
-    const d = await get('exchanges?hours=1&limit=30'), ready = d.exchanges.filter((e) => e.steps);
+    const d = await get('exchanges?hours=1&limit=30'), ready = d.exchanges.filter(core.canPlay);
     if (liveFrom === null) { ready.slice(1).forEach((e) => playedLive.add(e.corr)); liveFrom = d.as_of; } // begin with the newest one only
     const next = ready.filter((e) => !playedLive.has(e.corr)).slice(0, 4);
     for (const e of next.reverse()) {

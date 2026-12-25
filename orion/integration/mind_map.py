@@ -470,8 +470,10 @@ def _missing(segment: Mapping[str, Any], stored: int) -> int:
     return max(0, int(segment.get("step_count") or 0) - stored) if segment.get("truncated") else 0
 
 
-def _stops(seg: Mapping[str, Any], began: float, max_steps: int) -> tuple[list[tuple[float, Mapping[str, Any]]], int, int]:
-    """One stored stretch as (seconds since ``began``, step or cut), with how many steps are stored and how many are not."""
+def _stops(seg: Mapping[str, Any], began: float, max_steps: int, shared: bool = False) -> tuple[list[tuple[float, Mapping[str, Any]]], int, int]:
+    """One stored stretch as (seconds since ``began``, step or cut), with how many steps are stored and how many are not.
+    ``shared``: another stretch runs at the same time, so a cut before the last step stands where the hole begins, not after
+    what the other stretch did meanwhile."""
     steps = [s for s in seg.get("steps") or [] if isinstance(s, Mapping)]
     gone = _missing(seg, len(steps))
     at_end = gone > 0 and len(steps) >= max_steps  # the cap keeps the newest step in the last slot
@@ -482,7 +484,8 @@ def _stops(seg: Mapping[str, Any], began: float, max_steps: int) -> tuple[list[t
             out.append((times[0], {"hole": "cut", "t": times[0], "missing": gone, "stored": len(steps),
                                    "why": "before the path reached a second service"}))
         if at_end and i == len(steps) - 1:
-            out.append((times[i], {"hole": "cut", "t": times[i], "missing": gone, "stored": len(steps),
+            at = times[i - 1] if shared and i else times[i]
+            out.append((at, {"hole": "cut", "t": at, "missing": gone, "stored": len(steps),
                                    "why": f"the path is longer than {max_steps} steps"}))
         out.append((times[i], step))
     return out, len(steps), gone
@@ -518,7 +521,7 @@ def shape_replay(m: MindMap, segments: Sequence[Mapping[str, Any]], max_steps: i
                           "restart": before.get("closed_by") == "shutdown"})
         stops: list[tuple[float, Mapping[str, Any]]] = []
         for seg in span:
-            more, n, gone = _stops(seg, began, max_steps)
+            more, n, gone = _stops(seg, began, max_steps, len(span) > 1)
             stops += more
             stored += n
             lost += gone

@@ -204,6 +204,15 @@ def test_two_ids_of_one_exchange_are_played_in_one_order_of_time():
     assert (out["began"], out["ended"], out["counts"]["stored"]) == (0.0, 401.0, 6)
 
 
+def test_a_cut_in_a_run_stands_before_what_the_turn_did_meanwhile():
+    """Seen live 2026-12-25 on all four capped turns: the red band was drawn after the reply had been stored."""
+    run = {"start": 0.0, "end": 90.0, "truncated": True, "step_count": 50, "steps": [_step(0, "orion:harness:run:step"), _step(1000, "orion:harness:run:step"),
+                                                                                    _step(90000, "orion:harness:run:result")]}
+    tail = {"start": 80.0, "end": 95.0, "step_count": 1, "steps": [_step(0, "orion:harness:verdict:artifact")]}
+    out = mm.shape_replay(mm.load_map(REPO), [run, tail], max_steps=3)
+    assert [(b.get("hole") or b["target"], b["t"]) for b in out["beats"]] == [("t6", 0.0), ("cut", 1.0), ("t8", 80.0), ("t10", 90.0)]
+
+
 def test_a_path_over_the_cap_is_cut_just_before_its_last_step():
     steps = [_step(i, "orion:harness:run:step") for i in range(3)] + [_step(9000, "orion:harness:run:result")]
     out = mm.shape_replay(mm.load_map(REPO), [{"start": 0.0, "end": 9.0, "truncated": True, "step_count": 50, "steps": steps}], max_steps=4)

@@ -331,6 +331,20 @@ def test_roam_act_is_censored_when_cut_from_outside_or_too_short():
     assert is_void_note(held.note)
 
 
+def test_a_shift_the_pi_did_not_measure_is_not_a_shift_of_zero():
+    from orion.grammar.promise_acts import is_void_note
+
+    # Nothing measured: not graded, never a 0.
+    blind = roam_acts.roam_act_outcome([{"trace": _trace(150, -1), "events": []}], ended_reason="time_up", at=T0)
+    assert is_void_note(blind.note) and "shift_not_measured" in blind.note and blind.source == "expired"
+    # Every other sample measured at 1.0 px: 5 s measured of 10 s driven, 20 px. 4.00 a second, not 2.00.
+    trace = _trace(150, 10)
+    for row in trace[1::2]:
+        row[4] = -1
+    half = roam_acts.roam_act_outcome([{"trace": trace, "events": []}], ended_reason="time_up", at=T0)
+    assert half.value == 1.0 and "4.00 px per driven second over 5.0 s" in half.note
+
+
 def test_roam_acts_have_their_own_actor_and_ids():
     from orion.grammar.body_acts import TRAVERSE_ACTOR
 

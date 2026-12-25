@@ -168,7 +168,8 @@ def read_car_tables(dsn):
 
 def car_rows(segments, decisions):
     """One training row per driven trace sample. The sample's clock time is the segment's started_at
-    plus the time since the segment's first trace row, so it does not matter what zero t_ms counts from."""
+    plus the time since the segment's first trace row, so it does not matter what zero t_ms counts from.
+    A sample with no measured shift or no fresh frame is no row: what happened, or what was ahead, is not known."""
     looks = defaultdict(list)
     for d in decisions or []:
         looks[d['roam_id']].append((_epoch_s(d['decided_at']), d.get('options') or []))
@@ -184,7 +185,7 @@ def car_rows(segments, decisions):
         roam_looks = looks.get(seg['roam_id'], [])
         times = [p[0] for p in roam_looks]
         for s in ss:
-            if not s.driven:
+            if not s.driven or s.shift_px is None or s.free_ahead is None:
                 continue
             at = start + (s.t_ms - t0) / 1000.0
             # the newest look of this roam at or before the sample; car_side_free checks its age

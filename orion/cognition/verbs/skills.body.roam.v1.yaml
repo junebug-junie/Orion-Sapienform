@@ -8,12 +8,13 @@ description: >
   camera reflex under the window's speed ceiling; the intent is read by the roam planner.
   Works only inside a live roam WINDOW that Juniper opened from the Hub embodiment panel
   (skills.body.inspect.v1 shows the lease). A session armed at the car is refused: that is for single
-  moves. Sends one typed request on orion:physical_body:roam:request and waits about 8 s for the Pi's
+  moves. stop skips that check: it goes out even when the Hub cannot read the body, as long as the car
+  names its running roam on the status stream. Sends one typed request on orion:physical_body:roam:request and waits about 8 s for the Pi's
   answer on orion:physical_body:roam:status. Returns status (accepted, refused, outcome_unknown),
   why_code, detail, request_id, roam_id and phase. "accepted" means the Pi took the request, not that
   the car covered ground: the roam segments are the record of the drive. A refusal carries a why_code
   (origin_not_allowed, bad_args, no_window, not_a_window, window_expired, body_state_unknown,
-  bus_unavailable, no_roam, or the Pi's own reason word). No answer in time is outcome_unknown, which
+  bus_unavailable, no_roam, roam_not_heard, or the Pi's own reason word). No answer in time is outcome_unknown, which
   is not success. The verb never retries: a second ask is a new choice.
   HOW ORION REACHES IT: `dig body roam`, from a chat turn with Juniper or from Orion's own run. The Hub
   (POST /api/body/roam) checks the turn is running now, then sends this verb. No other lane passes

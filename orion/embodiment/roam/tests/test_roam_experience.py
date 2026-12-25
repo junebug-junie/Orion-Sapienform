@@ -56,6 +56,13 @@ def test_summary_of_three_segments_and_four_decisions():
     assert "moved" not in label and "drove" not in label
 
 
+def test_the_free_floor_mean_leaves_out_samples_with_no_fresh_frame():
+    trace = [[0, 150, 150, 80, 10, 0], [250, 150, 150, -1, 10, 0], [500, 150, 150, 40, 10, 0], [750, 0, 0, 0, 0, 3]]
+    assert roam_summary([seg(0, trace=trace)])["free_ahead_mean"] == 0.6
+    blind = [[0, 150, 150, -1, 10, 0], [250, 150, 150, -1, 10, 0]]
+    assert roam_summary([seg(0, trace=blind)])["free_ahead_mean"] is None
+
+
 def test_a_place_seen_before_is_known_not_new():
     s = roam_summary([seg(0, ended="time_up")], [dec(1, place="p9", new=False), dec(2, place="p9", new=False)])
     assert s["places_new"] == [] and s["places_known"] == ["p9"]

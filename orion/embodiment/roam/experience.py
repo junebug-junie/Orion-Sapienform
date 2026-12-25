@@ -78,8 +78,9 @@ def roam_summary(segments: Sequence[Mapping[str, Any]],
     free_sum = free_n = 0.0
     for s in segs:
         for sample in segment_samples({"trace": _json(s.get("trace")), "events": _json(s.get("events"))}):
-            free_sum += sample.free_ahead * sample.dt_s
-            free_n += sample.dt_s
+            if sample.free_ahead is not None:
+                free_sum += sample.free_ahead * sample.dt_s
+                free_n += sample.dt_s
     seqs = [s.get("seq_no") for s in segs if isinstance(s.get("seq_no"), int)]
     missing = (max(seqs) + 1 - len(set(seqs))) if seqs else None
 

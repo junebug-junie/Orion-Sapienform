@@ -82,15 +82,17 @@ def build_roam_stop_act(roam_id: str) -> ActV1:
                      horizon_sec=STOP_HORIZON_SEC, basis=STOP_BASIS, object_ref=roam_object_ref(roam_id))
 
 
-def driven_seconds_and_shift(segments: Iterable[Mapping[str, Any]]) -> tuple[float, float]:
-    """(seconds with the motors on, camera shift in those seconds) over the stored traces."""
-    secs = shift = 0.0
+def driven_seconds_and_shift(segments: Iterable[Mapping[str, Any]]) -> tuple[float, float, float]:
+    """(seconds with the motors on, the part of them with a measured camera shift, that shift) over the stored traces."""
+    secs = measured = shift = 0.0
     for seg in segments:
         for s in segment_samples(seg):
             if s.driven:
                 secs += s.dt_s
-                shift += s.shift_px
-    return secs, shift
+                if s.shift_px is not None:
+                    measured += s.dt_s
+                    shift += s.shift_px
+    return secs, measured, shift
 
 
 def _void(kind: str, why: str, at: datetime) -> ActOutcomeV1:
@@ -104,14 +106,16 @@ def roam_act_outcome(segments: Iterable[Mapping[str, Any]], *, ended_reason: Opt
     reason = str(ended_reason or "")
     if reason in CENSORED_END_REASONS:
         return _void("roam_cut", reason, at)
-    secs, shift = driven_seconds_and_shift(segments)
+    secs, measured, shift = driven_seconds_and_shift(segments)
     if secs < ROAM_MIN_DRIVEN_S:
         return _void("roam_too_short", f"motors on for {secs:.1f} s, ended {reason or 'with no reason'}", at)
-    rate = shift / secs
+    if measured < ROAM_MIN_DRIVEN_S:
+        return _void("shift_not_measured", f"camera shift measured for {measured:.1f} s of {secs:.1f} s driven", at)
+    rate = shift / measured
     moved = rate >= ROAM_MOVED_SHIFT_PER_S
     return ActOutcomeV1(
         value=1.0 if moved else 0.0, observed_at=at, source="resolver",
-        note=(f"camera shift {rate:.2f} px per driven second over {secs:.1f} s "
+        note=(f"camera shift {rate:.2f} px per driven second over {measured:.1f} s "
               f"({'at or above' if moved else 'below'} {ROAM_MOVED_SHIFT_PER_S:g}); ended {reason}")[:500])
 
 

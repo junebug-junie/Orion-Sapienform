@@ -57,13 +57,15 @@ def speed_bin(speed: float) -> tuple[int, int]:
 
 
 def fit_samples(samples: Iterable[TraceSample]) -> list[dict[str, Any]]:
-    """One dict per speed bin that has data, slowest first."""
+    """One dict per speed bin that has data, slowest first. samples counts every sample. seconds counts only
+    the ones whose camera shift was measured: it is what shift_per_s is divided by."""
     acc: dict[tuple[int, int], dict[str, float]] = {}
     for s in samples:
         b = acc.setdefault(speed_bin(s.speed), {"samples": 0, "seconds": 0.0, "shift": 0.0, "stuck": 0})
         b["samples"] += 1
-        b["seconds"] += s.dt_s
-        b["shift"] += s.shift_px
+        if s.shift_px is not None:
+            b["seconds"] += s.dt_s
+            b["shift"] += s.shift_px
         b["stuck"] += 1 if s.stuck_within_2s else 0
     out = []
     for (lo, hi), b in sorted(acc.items()):

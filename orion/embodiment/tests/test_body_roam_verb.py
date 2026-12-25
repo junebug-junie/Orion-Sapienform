@@ -312,7 +312,6 @@ def test_an_unsubscribe_error_does_not_undo_a_known_answer():
 def test_stop_takes_the_roam_id_from_the_status_stream_before_it_publishes():
     stream = [status_payload(phase="idle"),                                             # no roam
               status_payload(phase="ended", roam_id="roam-old", ended_reason="time_up"),  # an old one
-              status_payload(phase="cruising", roam_id="roam-other", lease_id="window:other"),
               status_payload(phase="avoiding", roam_id=ROAM_ID, started_by="orion")]
     bus = FakeBus(stream=stream, answer=lambda req: [status_payload(
         request_id=req["request_id"], accepted=True, roam_id=req["roam_id"], phase="ended",
@@ -324,8 +323,33 @@ def test_stop_takes_the_roam_id_from_the_status_stream_before_it_publishes():
     assert (result["status"], result["roam_id"], result["phase"], result["op"]) == ("accepted", ROAM_ID, "ended", "stop")
 
 
+@pytest.mark.parametrize("proj", [ConnectionError("down"), "not a dict", projection(status="stale"),
+                                  projection(lease=False), projection(lease_id=SESSION), projection(expires_in_s=-5)])
+def test_stop_goes_out_whatever_the_hub_knows(proj):
+    """A stop is never refused because the Hub cannot read the body. The car itself names the running roam."""
+    bus = FakeBus(stream=[status_payload(phase="cruising", roam_id=ROAM_ID)], answer=accept)
+    result, seen = run(args={"op": "stop"}, proj=proj, bus=bus)
+    request = PhysicalBodyRoamRequestV1.model_validate(bus.published[0][1].payload)
+    assert (request.op, request.roam_id) == ("stop", ROAM_ID) and result["status"] == "accepted"
+    assert seen == [], "a stop does not wait on the Hub"
+
+
+def test_a_stop_with_a_silent_car_does_not_say_no_roam_is_running():
+    bus = FakeBus()
+    result, _ = run(args={"op": "stop"}, bus=bus)
+    assert_refused_before_send(result, bus, "roam_not_heard")
+    assert "may still be roaming" in result["guidance"]
+
+
+def test_set_intent_still_needs_the_window():
+    bus = FakeBus(stream=[status_payload(phase="cruising", roam_id=ROAM_ID)])
+    result, _ = run(args={"op": "set_intent", "intent": "x"}, proj=projection(status="stale"), bus=bus)
+    assert_refused_before_send(result, bus, "body_state_unknown")
+
+
 def test_set_intent_sends_the_new_intent_for_the_running_roam():
-    bus = FakeBus(stream=[status_payload(phase="holding", roam_id=ROAM_ID)], answer=accept)
+    bus = FakeBus(stream=[status_payload(phase="cruising", roam_id="roam-other", lease_id="window:other"),
+                          status_payload(phase="holding", roam_id=ROAM_ID)], answer=accept)
     result, _ = run(args={"op": "set_intent", "intent": "go back to the hallway"}, origin=OWN_RUN, bus=bus)
     request = PhysicalBodyRoamRequestV1.model_validate(bus.published[0][1].payload)
     assert (request.op, request.roam_id, request.intent) == ("set_intent", ROAM_ID, "go back to the hallway")
@@ -359,5 +383,5 @@ def test_the_log_carries_the_request_id_and_op_and_never_intent_or_why(caplog):
 
 def test_every_guidance_case_is_one_fixed_sentence_set():
     for code in ("origin_not_allowed", "bad_args", "no_window", "not_a_window", "window_expired",
-                 "body_state_unknown", "bus_unavailable", "no_roam", "accepted", "outcome_unknown"):
+                 "body_state_unknown", "bus_unavailable", "no_roam", "roam_not_heard", "accepted", "outcome_unknown"):
         assert br.GUIDANCE[code].strip()

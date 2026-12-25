@@ -191,7 +191,7 @@ def car_features(sample: Any, side_free: Any) -> list[float]:
 
 def car_targets(sample: Any) -> dict:
     """What happened during and just after one sample: moved and stuck_soon (the CAR_HEADS, 0.0 or
-    1.0) and the camera shift per second. Only a sample with the motors on (sample.driven) is a
+    1.0) and the camera shift per second. The sample's shift must be measured (shift_px not None). Only a sample with the motors on (sample.driven) is a
     training row: a parked car says nothing about what a motor command does."""
     rate = sample.shift_per_s
     return {'moved': float(rate > CAR_MOVED_SHIFT_PER_S), 'stuck_soon': float(sample.stuck_within_2s),

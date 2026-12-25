@@ -56,6 +56,13 @@ def test_side_free_comes_from_the_newest_look_at_or_before_within_ten_seconds():
     assert car_side_free([], 5.0) == {'left': None, 'right': None}
 
 
+def test_a_sample_with_no_measured_shift_or_no_fresh_frame_is_no_training_row():
+    blind = [[0, 120, 120, 80, -1, 0], [250, 120, 120, -1, 10, 0], [500, 120, 120, 80, 10, 0], [750, 0, 0, 0, 0, 3]]
+    rows = train.car_rows([dict(segment_id='s', roam_id='r', started_at='2026-12-25T12:00:00Z', trace=blind,
+                                events=[])], [])
+    assert [r['shift_per_s'] for r in rows] == [4.0]
+
+
 def test_targets_from_a_hand_built_trace():
     s = samples(TRACE, EVENTS)
     assert CAR_MOVED_SHIFT_PER_S == 2.0

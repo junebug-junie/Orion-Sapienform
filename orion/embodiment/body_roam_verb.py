@@ -14,6 +14,7 @@ Order:
 3. Body state from the Hub (the same read as body.inspect). The roam runs in a
    WINDOW lease Juniper opened from the Hub panel ("window:" prefix). A lease
    armed at the car ("session:") is for single moves and is refused here.
+   op stop skips this step: a stop goes out whatever the Hub knows or not.
 4. stop and set_intent need the running roam's id. The Hub state does not
    carry it, so it is read from the roam status stream (about one a second
    while a window is open), for at most FIND_ROAM_WAIT_S.
@@ -117,6 +118,8 @@ GUIDANCE = {
     "window_expired": "The roam window has run out. Juniper opens a new one from the Hub panel.",
     "body_state_unknown": "The body state could not be read, so nothing was sent. Choose again later.",
     "bus_unavailable": "Nothing was sent. Choose again later.",
+    "roam_not_heard": ("Nothing was sent. The car did not say what it is doing, so the roam's id is not known, and a "
+                       "stop needs it. The car may still be roaming. Choose stop again, or ask Juniper to press STOP."),
     "no_roam": "No roam is running in this window, so there is nothing to stop or re-aim.",
 }
 PI_REFUSAL_GUIDANCE = "The car refused the request. why_code is the car's own reason word."
@@ -281,20 +284,22 @@ async def _next_status(bus: Any, pubsub: Any, *, deadline: float, poll_s: float,
             return payload
 
 
-async def _find_roam_id(bus: Any, pubsub: Any, *, lease_id: str, wait_s: float, poll_s: float,
-                        mono: Callable[[], float]) -> Optional[str]:
-    """The id of the roam running in this window, from the status stream, or None when none shows up."""
-    deadline = mono() + wait_s
+async def _find_roam_id(bus: Any, pubsub: Any, *, lease_id: Optional[str], wait_s: float, poll_s: float,
+                        mono: Callable[[], float]) -> tuple[Optional[str], bool]:
+    """(the id of the roam running in this window, or None when none shows up; did the car say anything at all).
+    lease_id None: any window's roam."""
+    deadline, heard = mono() + wait_s, False
     while True:
         payload = await _next_status(bus, pubsub, deadline=deadline, poll_s=poll_s, mono=mono)
         if payload is None:
-            return None
+            return None, heard
+        heard = True
         roam_id = payload.get("roam_id")
         if payload.get("phase") in NO_ROAM_PHASES or not isinstance(roam_id, str) or not roam_id:
             continue
-        if payload.get("lease_id") not in (None, lease_id):
+        if lease_id is not None and payload.get("lease_id") not in (None, lease_id):
             continue  # a roam of some other window is not ours to stop
-        return roam_id
+        return roam_id, True
 
 
 async def _wait_answer(bus: Any, pubsub: Any, *, request_id: str, wait_s: float, poll_s: float,
@@ -323,19 +328,21 @@ async def roam(*, args: Any, origin: Optional[Mapping[str, Any]], bus: Any, sour
     clean, problem = parse_args(args)
     if clean is None:
         return _result(status=REFUSED, why_code="bad_args", detail=problem)
-    hub = hub_base_url.rstrip("/")
-    try:
-        projection = await asyncio.to_thread(get, f"{hub}{body_inspect.STATE_PATH}", timeout_sec)
-    except Exception as exc:  # noqa: BLE001 - any failure is "body state unknown", never a cached live
-        return _result(status=REFUSED, why_code="body_state_unknown", args=clean,
-                       detail=f"hub unreachable, body state unknown ({type(exc).__name__})")
-    facts = window_facts(projection, now=now())
-    if not facts["ok"]:
-        return _result(status=REFUSED, why_code=facts["why_code"], detail=facts["detail"], args=clean)
+    op, lease_id = clean["op"], None
+    if op != "stop":  # a stop must not wait on, or be refused by, what the Hub knows
+        hub = hub_base_url.rstrip("/")
+        try:
+            projection = await asyncio.to_thread(get, f"{hub}{body_inspect.STATE_PATH}", timeout_sec)
+        except Exception as exc:  # noqa: BLE001 - any failure is "body state unknown", never a cached live
+            return _result(status=REFUSED, why_code="body_state_unknown", args=clean,
+                           detail=f"hub unreachable, body state unknown ({type(exc).__name__})")
+        facts = window_facts(projection, now=now())
+        if not facts["ok"]:
+            return _result(status=REFUSED, why_code=facts["why_code"], detail=facts["detail"], args=clean)
+        lease_id = facts["lease_id"]
     if bus is None or source is None:
         return _result(status=REFUSED, why_code="bus_unavailable", args=clean,
                        detail="the verb has no bus to send the request on")
-    lease_id, op = facts["lease_id"], clean["op"]
     request_id = f"{REQUEST_ID_PREFIX}{new_id()}"
     stage, roam_id, early, answer = "subscribe", None, None, None
     try:
@@ -343,9 +350,12 @@ async def roam(*, args: Any, origin: Optional[Mapping[str, Any]], bus: Any, sour
         async with bus.subscribe(STATUS_CHANNEL) as pubsub:
             if op != "start":
                 stage = "find"
-                roam_id = await _find_roam_id(bus, pubsub, lease_id=lease_id, wait_s=FIND_ROAM_WAIT_S,
-                                              poll_s=POLL_S, mono=mono)
-                if roam_id is None:
+                roam_id, heard = await _find_roam_id(bus, pubsub, lease_id=lease_id, wait_s=FIND_ROAM_WAIT_S,
+                                                     poll_s=POLL_S, mono=mono)
+                if roam_id is None and not heard:
+                    early = _result(status=REFUSED, why_code="roam_not_heard", args=clean,
+                                    detail=f"no roam status came from the car within {FIND_ROAM_WAIT_S:g} s")
+                elif roam_id is None:
                     early = _result(status=REFUSED, why_code="no_roam", args=clean,
                                     detail=f"no running roam showed on the status stream within {FIND_ROAM_WAIT_S:g} s")
             if early is None:

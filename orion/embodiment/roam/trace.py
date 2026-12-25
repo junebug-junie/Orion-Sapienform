@@ -8,7 +8,11 @@ two cannot disagree about what a sample is.
 
 Units. shift_px is the camera shift the Pi reported at the sample, in pixels
 at reflex resolution. shift_per_s divides it by the time to the next sample.
-It is a rate in "pixels per sample-second", good for comparing speeds with
+The Pi writes -1 for "no fresh frame" (free_ahead_pct) and "shift not
+measured" (shift_px_x10). Those are None here, never 0: a reader leaves such a
+sample out of its sums and out of the seconds it divides by.
+
+shift_per_s is a rate in "pixels per sample-second", good for comparing speeds with
 each other. It is not metres and not a calibrated pixel rate. UNVERIFIED
 against real segments: none existed when this was written (2026-12-25).
 """
@@ -30,8 +34,8 @@ class TraceSample:
     t_ms: int
     left: int
     right: int
-    free_ahead: float          # 0..1
-    shift_px: float            # pixels at reflex resolution
+    free_ahead: Optional[float]  # 0..1. None: no fresh frame
+    shift_px: Optional[float]  # pixels at reflex resolution. None: not measured
     phase: int
     dt_s: float                # seconds to the next row
     stuck_within_2s: bool
@@ -46,8 +50,8 @@ class TraceSample:
         return self.left != 0 or self.right != 0
 
     @property
-    def shift_per_s(self) -> float:
-        return self.shift_px / self.dt_s
+    def shift_per_s(self) -> Optional[float]:
+        return None if self.shift_px is None else self.shift_px / self.dt_s
 
 
 def _rows(trace: Any) -> list[list[int]]:
@@ -93,8 +97,8 @@ def samples(trace: Any, events: Any = None) -> list[TraceSample]:
             continue
         t = cur[0]
         out.append(TraceSample(
-            t_ms=t, left=cur[1], right=cur[2], free_ahead=max(0.0, min(1.0, cur[3] / 100.0)),
-            shift_px=max(0.0, cur[4] / 10.0), phase=cur[5], dt_s=dt_ms / 1000.0,
+            t_ms=t, left=cur[1], right=cur[2], free_ahead=None if cur[3] < 0 else min(1.0, cur[3] / 100.0),
+            shift_px=None if cur[4] < 0 else cur[4] / 10.0, phase=cur[5], dt_s=dt_ms / 1000.0,
             stuck_within_2s=any(t < s <= t + STUCK_LOOKAHEAD_MS for s in stuck),
         ))
     return out

@@ -35,6 +35,22 @@ def test_stuck_within_two_seconds_comes_from_events_and_from_the_escaping_phase(
     assert [s.t_ms for s in trace.samples(rows2) if s.stuck_within_2s] == [0, 250, 500, 750]
 
 
+def test_minus_one_is_not_known_and_never_zero():
+    """The Pi writes -1 for "no fresh frame" and for "shift not measured"."""
+    a, b = trace.samples([[0, 100, 100, -1, 10, 0], [250, 100, 100, 80, -1, 0], [500, 0, 0, 0, 0, 3]])
+    assert a.free_ahead is None and a.shift_px == 1.0
+    assert b.free_ahead == 0.8 and b.shift_px is None and b.shift_per_s is None
+
+
+def test_the_speed_table_leaves_unmeasured_shift_out_of_the_sum_and_the_seconds():
+    # 10 samples of 0.25 s at speed 150. Every fifth is measured: 3.0 px in 0.25 s. The rest are -1.
+    rows = [[i * 250, 150, 150, 80, -1 if i % 5 else 30, 0] for i in range(11)]
+    (b,) = learn.fit([{"trace": rows, "events": []}])["bins"]
+    assert (b["samples"], b["seconds"], b["shift_per_s"]) == (10, 0.5, 12.0)
+    (none,) = learn.fit([{"trace": [[0, 150, 150, 80, -1, 0], [250, 150, 150, 80, -1, 0]], "events": []}])["bins"]
+    assert none["shift_per_s"] is None and none["samples"] == 1
+
+
 def test_bad_rows_are_skipped_not_guessed():
     assert trace.samples([[0, 1, 1], "x", None, [0, 100, 100, 80, 10, 0], [250, 100, 100, 80, 10, 0]])[0].t_ms == 0
     assert trace.samples(None) == [] and trace.samples([]) == []

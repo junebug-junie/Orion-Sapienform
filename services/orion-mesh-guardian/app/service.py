@@ -31,6 +31,8 @@ from .stability import (
     CrashLoopTracker,
     StabilityAlert,
     StoppedContainerTracker,
+    damage_unwatched_alert,
+    damaged_edge_alert,
     graph_inflation_alert,
     qualify,
     remote_restart_counts,
@@ -60,6 +62,7 @@ class MeshGuardianService:
         self._bus_disconnects = CounterRiseTracker()
         self._alert_gate = AlertGate()
         self._stability_cycles = 0
+        self._damage_scan_failures = 0
         self._stability_started_at: float | None = None
         self._falkordb = None
         self._gpu_active = ActiveProbeTracker()
@@ -286,6 +289,7 @@ class MeshGuardianService:
             ("stopped", self._check_stopped_containers),
             ("bus_redis", self._check_bus_redis),
             ("falkordb", self._check_falkordb),
+            ("bus_graph_damage", self._check_bus_graph_damage),
         )
         for name, check in checks:
             try:
@@ -502,7 +506,7 @@ class MeshGuardianService:
         alerts += snapshot_alerts("bus-redis", persistence, save_config=await _save_config(redis), now=now)
         return alerts, {"disconnections": total, "bgsave_sec": persistence.get("rdb_current_bgsave_time_sec")}
 
-    async def _check_falkordb(self, now: float) -> tuple[list[StabilityAlert], object]:
+    def _connect_falkordb(self) -> None:
         if self._falkordb is None:
             import redis.asyncio as aioredis
 
@@ -512,6 +516,46 @@ class MeshGuardianService:
                 socket_connect_timeout=5.0,
                 decode_responses=True,
             )
+
+    async def _check_bus_graph_damage(self, now: float) -> tuple[list[StabilityAlert], object]:
+        """Its own check, so a FalkorDB that is down counts as a failed scan too."""
+        graph = self.settings.falkordb_bus_graph
+        try:
+            self._connect_falkordb()
+            result = await self._falkordb.execute_command(
+                "GRAPH.RO_QUERY", graph, "MATCH ()-[e]->() WHERE size(keys(e)) = 0 RETURN type(e), count(e)"
+            )
+            _header, rows, _stats = result
+            by_type = {str(name): int(n) for name, n in rows}
+            if by_type and not await self._reading_empty_edges_fails(graph):
+                # An ordinary edge without properties is harmless; orion_recall holds 33,000 of them.
+                self._damage_scan_failures = 0
+                return [], {"damaged_edges": 0, "empty_edges": sum(by_type.values())}
+        except Exception as exc:
+            self._damage_scan_failures += 1
+            error = type(exc).__name__
+            logger.warning("stability damaged-edge check failed: %s", exc)
+            return damage_unwatched_alert(graph, self._damage_scan_failures, error), f"error:{error}"
+        self._damage_scan_failures = 0
+        return damaged_edge_alert(graph, by_type), {"damaged_edges": sum(by_type.values())}
+
+    async def _reading_empty_edges_fails(self, graph: str) -> bool:
+        """What tells damage from an ordinary empty edge: reading any property of a damaged one fails
+        the query, where an ordinary one gives null."""
+        import redis.exceptions
+
+        try:
+            await self._falkordb.execute_command(
+                "GRAPH.RO_QUERY", graph, "MATCH ()-[e]->() WHERE size(keys(e)) = 0 RETURN count(e.count)"
+            )
+        except redis.exceptions.ResponseError as exc:
+            if "undefined attribute" not in str(exc):
+                raise
+            return True
+        return False
+
+    async def _check_falkordb(self, now: float) -> tuple[list[StabilityAlert], object]:
+        self._connect_falkordb()
         persistence = await self._falkordb.info("persistence")
         alerts = snapshot_alerts(
             "falkordb", persistence, save_config=await _save_config(self._falkordb), now=now

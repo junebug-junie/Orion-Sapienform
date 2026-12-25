@@ -59,7 +59,7 @@ from uuid import NAMESPACE_URL, uuid5
 
 from orion.curiosity.journal import OUTREACH_TAG
 from orion.curiosity.self_inquiry import LINE_INVESTIGATE, LINE_SELF_INQUIRY
-from orion.curiosity.worldview import _as_bool, _as_float, _as_int, hop_order_key
+from orion.curiosity.worldview import _as_bool, _as_float, _as_int, flat_text, hop_order_key
 from orion.schemas.self_sense import SELF_SENSE_QUESTIONS, not_scored_reason, scores_are_measurement
 
 logger = logging.getLogger("orion.curiosity.run_story")
@@ -213,7 +213,7 @@ def _iso(ms: Optional[int]) -> Optional[str]:
 
 
 def _text(value: Any, limit: int = _TEXT_LIMIT) -> str:
-    return str(value or "").strip()[:limit]
+    return flat_text(value)[:limit]
 
 
 def _ellipsize(value: str, limit: int) -> str:

@@ -59,6 +59,7 @@ REPO = Path(__file__).resolve().parents[2]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
+from orion.graph.compact_reply import read_rows  # noqa: E402
 from orion.substrate.prediction_error_magnitude import compute_prediction_error_magnitude  # noqa: E402
 
 PSQL = ["docker", "exec", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney", "-Atc"]
@@ -90,8 +91,7 @@ def graph_rows(cypher: str) -> list[dict]:
     import redis
 
     r = redis.Redis(host="localhost", port=6380, decode_responses=True)
-    res = r.execute_command("GRAPH.RO_QUERY", "orion_worldview", cypher)
-    return [dict(zip(res[0], row)) for row in res[1]]
+    return read_rows(r, "orion_worldview", cypher)
 
 
 def clean(s) -> str:

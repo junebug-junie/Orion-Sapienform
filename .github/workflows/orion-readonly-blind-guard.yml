@@ -47,6 +47,11 @@ on:
       - 'tests/test_session_start_letter_inputs.py'
       - 'scripts/check_orion_readonly_view_live.py'
       - 'tests/test_orion_readonly_view_deploy_pg.py'
+      - 'tests/test_orion_readonly_access_closeout_pg.py'
+      - 'orion/blind_registry.py'                        # the one list of experiments (issue #5248)
+      - 'config/orion_readonly_open_columns.txt'         # the columns Orion reads whole (issue #5869)
+      - 'orion/sky_trail/blind.py'
+      - 'tests/test_blind_registry.py'
       - 'tests/test_cortex_routing_census_view_pg.py'
       - 'scripts/sql/2026-12-07_cortex_routing_census_7d.sql'
       - 'scripts/check_cortex_census_view_live.py'
@@ -173,6 +178,10 @@ jobs:
       # The post-pull view step's real psql path (apply on stdin, column read, SELECT as orion_readonly), #4236.
       - name: Read-only view deploy step against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_view_deploy_pg.py
+      # What still gave the cooling arm away, four named-column grants, and the row each applied file leaves for Orion
+      # (issues #4039, #5627, #5649, #5756, #5870), run as the grant script runs them.
+      - name: Read-access files of 2026-12-24 against real Postgres
+        run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_access_closeout_pg.py tests/test_blind_registry.py
       # Cortex-routing traffic census (issue #4261). The view is hand-applied; this checks the
       # share against a hand count on a throwaway database, as orion_readonly.
       - name: Cortex routing census view against real Postgres

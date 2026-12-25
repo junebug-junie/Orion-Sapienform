@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -153,7 +154,8 @@ def test_quotes_and_comments_in_env_are_read_like_compose_does(tmp_path):
     assert len(list((tmp_path / "backups").glob("*.rdb"))) == 1
 
 
-def _post(tmp_path: Path, *, marker="copy", before="a\t7\t7\nb\t7\t7\n", now="7", notify=0, graphs="", started="t2"):
+def _post(tmp_path: Path, *, marker="copy", before="a\t7\t7\nb\t7\t7\n", now="7", notify=0, graphs="", started="t2",
+          token="", pin="4.18.11", root=ROOT):
     (tmp_path / "bin").mkdir(exist_ok=True)
     fakes = {"docker": FAKE_DOCKER, "curl": '#!/usr/bin/env bash\necho "$*" >> "$FAKE_LOG.curl"\nexit "$FAKE_NOTIFY"\n'}
     for name, body in fakes.items():
@@ -168,11 +170,13 @@ def _post(tmp_path: Path, *, marker="copy", before="a\t7\t7\nb\t7\t7\n", now="7"
         (backups / "this-restart").write_text(f"{copy}\t2026-12-25T00:00:00Z\tt1\n")
     elif marker == "none":
         (backups / "this-restart").write_text("none\tnone\tnone\n")
+    (tmp_path / "notify.env").write_text(f"API_TOKEN={token}\n")
     proc = subprocess.run(
-        ["bash", str(ROOT / "scripts" / "post_rebuild.sh")], capture_output=True, text=True, timeout=30,
+        ["bash", str(root / "scripts" / "post_rebuild.sh")], capture_output=True, text=True, timeout=30,
         env={**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FALKORDB_CONTAINER": "fake",
              "FALKORDB_BACKUP_DIR": str(backups), "FAKE_LOG": str(tmp_path / "calls"), "FAKE_COUNT": now,
-             "FAKE_NOTIFY": str(notify), "FAKE_LIST": graphs, "FAKE_STARTED": started, "FALKORDB_START_WAIT_SEC": "1"},
+             "FAKE_NOTIFY": str(notify), "FAKE_LIST": graphs, "FAKE_STARTED": started, "FALKORDB_START_WAIT_SEC": "1",
+             "FALKORDB_NOTIFY_ENV": str(tmp_path / "notify.env"), "FALKORDB_PIN": pin},
     )
     sent = tmp_path / "calls.curl"
     record = json.loads(sent.read_text().split(" -d ", 1)[1]) if sent.exists() else None
@@ -198,6 +202,31 @@ def test_the_restart_is_recorded_with_its_version_and_data_time(tmp_path):
     assert record["source_service"] == "orion-falkordb"
     assert record["context"] == {"version": "41811", "data_as_of": "2026-12-25T00:00:00Z", "copy": "dump-41811-x"}
     NotificationRequest.model_validate(record)
+
+
+def test_running_another_version_than_the_pinned_one_fails(tmp_path):
+    proc, record = _post(tmp_path, pin="")  # empty: the pin comes from docker-compose.yml
+    tag = yaml.safe_load((ROOT / "docker-compose.yml").read_text())["services"]["falkordb"]["image"].split(":v")[1]
+    major, minor, patch = map(int, tag.split("."))
+    want = major * 10000 + minor * 100 + patch
+    assert proc.returncode == 1 and record["severity"] == "error"
+    assert record["body_text"].startswith(f"WRONG VERSION: 41811 runs, {want} is pinned.")
+
+
+def test_a_pin_that_cannot_be_found_says_so(tmp_path):
+    root = tmp_path / "service"
+    shutil.copytree(ROOT / "scripts", root / "scripts")
+    (root / "docker-compose.yml").write_text('    image: "falkordb/falkordb:latest"\n')
+    proc, record = _post(tmp_path, pin="", root=root)
+    assert proc.returncode == 1 and record["severity"] == "error"
+    assert record["body_text"].startswith("VERSION NOT CHECKED: no pinned version found")
+
+
+@pytest.mark.parametrize("token,header", [("", False), ("  # none yet", False), ("s3cret", True), ('"s3cret"  # note', True)])
+def test_the_record_carries_the_notify_token_when_there_is_one(tmp_path, token, header):
+    _post(tmp_path, token=token)
+    sent = (tmp_path / "calls.curl").read_text()
+    assert ("X-Orion-Notify-Token: s3cret http" in sent) is header and ("X-Orion-Notify-Token" in sent) is header
 
 
 def test_a_record_that_fails_is_said_and_does_not_fail_the_rebuild(tmp_path):

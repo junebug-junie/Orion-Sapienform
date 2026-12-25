@@ -4494,12 +4494,14 @@ class CuriosityInvestigation:
         it named a 10-01 answer as "previous" while a 10-04 one existed, and
         the 10-09 answer recorded `revises` against the older one. The mirror
         is the fallback when the graph cannot answer or holds nothing."""
+        graph_answered = False
         if self._reader is not None:
             try:
                 current = await asyncio.to_thread(
                     read_current_lived_answers, self._reader, [question_id],
                     exclude_run_id=run_id,
                 )
+                graph_answered = current is not None
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
                     "curiosity_previous_lived_graph_read_failed question_id=%s err=%s",
@@ -4517,7 +4519,11 @@ class CuriosityInvestigation:
                     content=content, evidence=list(answer.evidence), run_id=answer.run_id,
                     habits=dict(answer.habits),
                 )
-        return await self._read_previous_lived_mirror(question_id)
+        mirrored = await self._read_previous_lived_mirror(question_id)
+        if mirrored is None and not graph_answered:
+            # The mirror skips answers without evidence, so its silence does not mean "never written".
+            return PreviousLivedAnswer(content="", evidence=[], unreadable=True)
+        return mirrored
 
     async def _read_previous_lived_mirror(self, question_id: str) -> Optional[PreviousLivedAnswer]:
         """Latest mirrored answer for one lived draw from self_concept_history."""
@@ -4912,7 +4918,7 @@ class CuriosityInvestigation:
             choices=choices,
             arm=ARM_SELF_INQUIRY,
         )
-        return replace(readout, has_note=previous is not None)
+        return replace(readout, has_note=None if previous is not None and previous.unreadable else previous is not None)
 
     async def _cleared_habits_with_ask_overlay(self) -> tuple:
         """Committed quality plus a matching answered eval_label_review ask (live clear).

@@ -236,7 +236,7 @@ def test_a_guess_that_went_wrong_is_no_explorers_finding():
     from orion.expecting.tests.test_unexplained import miss, offered
 
     misses = offered([miss(n) for n in range(3)])
-    a = admit(finding("a"), *misses)
+    a = admit(*misses, a=taken(admit(finding("a")), T0 + H), now=T0 + 2 * H)      # Prime saw what the explorer found, and then the guesses came
     _, shown = process_lines(full(agenda=a), T0)
     t, m = thread(a, "a").thread_id, item(a, misses[0].finding_id)
     for move in (InvestigateMoveV1(kind="investigate", thread_id=m.thread_id, question="why?"),
@@ -246,6 +246,15 @@ def test_a_guess_that_went_wrong_is_no_explorers_finding():
     mixed = a.model_copy(update={"items": [i.model_copy(update={"thread_id": t}) for i in a.items]})
     got, why = read_work(InvestigateMoveV1(kind="investigate", thread_id=t, question="why?"), shown, mixed, thought_id="th", at=T0)
     assert why is None and got.finding_ids == ["a"]
+    # Three guesses fill the frame's three lines, and what the explorer found is below them.
+    joined = mixed.model_copy(update={"threads": [thread(a, "a").model_copy(update={"item_ids": [i.item_id for i in mixed.items]})]})
+    _, shown = process_lines(full(agenda=joined), T0)
+    assert shown.items == {i.item_id for i in joined.items if i.finding_id != "a"} and len(shown.items) == 3
+    got, why = read_work(InvestigateMoveV1(kind="investigate", thread_id=t, question="why?"), shown, joined, thought_id="th", at=T0)
+    assert why is None and got.finding_ids == ["a"]
+    for move in BOTH:
+        assert "went wrong" in system_prompt(None, processes=True, work_moves=(move,))
+    assert "went wrong" not in system_prompt(None, processes=True)
 
 
 def test_a_switched_on_move_is_offered_read_checked_and_noted():

@@ -176,7 +176,7 @@ def read_steer(move: SteerMoveV1, shown: Shown, *, thought_id: str, at: datetime
 def read_work(move: Union[InvestigateMoveV1, RequestReviewMoveV1], shown: Shown, agenda: PrimeAgendaV1, *, thought_id: str,
               at: datetime) -> tuple[Optional[AgendaWorkV1], Optional[str]]:
     """(the investigation or review, why there is none). Only about what the frame showed: an investigation gets the newest findings Prime saw of
-    the thread, a review the one finding it names."""
+    the thread, a review the one finding it names. A guess that went wrong is no explorer's finding: a thread of nothing else is refused."""
     review = isinstance(move, RequestReviewMoveV1)
     what, thread, question = "a review" if review else "an investigation", _id(move.thread_id), _text(move.question)
     if thread is None:
@@ -194,6 +194,9 @@ def read_work(move: Union[InvestigateMoveV1, RequestReviewMoveV1], shown: Shown,
     if not findings:
         return None, "the frame showed no finding of that thread"
     findings = [i for i in findings if not i.finding_id.startswith(MISS_ID)]
+    if not findings and not review:     # guesses come three at a time, as many as the frame shows of a thread. They do not hide what an explorer found
+        findings = sorted((i for i in agenda.items if i.kind == "finding" and i.thread_id == thread and not i.finding_id.startswith(MISS_ID)
+                           and (i.state == "open" or i.outcome == "kept")), key=lambda i: i.n, reverse=True)
     if not findings:
         return None, f"{what} opens the records of what an explorer found, and no explorer found this: it is a guess that went wrong"
     return AgendaWorkV1(request_id=new_id(), ask="review" if review else "investigate", thread_id=thread, question=question,

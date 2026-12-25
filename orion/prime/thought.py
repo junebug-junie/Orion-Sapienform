@@ -438,12 +438,14 @@ WORK_PROMPTS = {"investigate": """
 "move": {"kind": "investigate", "thread_id": "<thread_id>", "question": "..."}
 starts one investigation of a thread, in the place of any other move. It opens up to 12 records and looks for something that would make its own
 claim false. It comes back to you, later, with the claim, the records for it and against it, and what is still open. "Not connected" is as good an
-answer as "connected". One runs at a time, at most 4 a day. It changes nothing by itself: what it means for the thread is yours to say.""",
+answer as "connected". One runs at a time, at most 4 a day. It changes nothing by itself: what it means for the thread is yours to say.
+It works on what explorers found. A thread of guesses that went wrong and nothing else can not be investigated.""",
                 "request_review": """
 
 "move": {"kind": "request_review", "thread_id": "<thread_id>", "item_id": "<item_id>", "question": "..."}
 asks your curiosity's replicant about one finding of a thread, in the place of any other move. It reads the finding and what it rests on, and
-supports it, challenges it, or refuses it, with its reason. One review of a thread at a time. It changes nothing by itself."""}
+supports it, challenges it, or refuses it, with its reason. One review of a thread at a time. It changes nothing by itself. A guess that
+went wrong can not be reviewed."""}
 _PROCESSES_ACTIONS = '"action": "keep" | "set_aside" | "join" | "split"'
 _PROCESSES_ACTIONS_ACCEPT = '"action": "keep" | "set_aside" | "join" | "split" | "accept"'
 _PROCESSES_SPLIT_LINE = '- join: the same thing as another thread; add "with_thread_id". split: add "item_ids", the findings that belong to another matter.'

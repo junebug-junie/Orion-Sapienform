@@ -108,6 +108,19 @@ def test_nobody_listening_is_a_plain_refusal(kind):
 
 
 @pytest.mark.parametrize("kind", SAID)
+def test_a_refusal_in_the_gates_record_keeps_what_prime_asked(kind):
+    rt = world(kind, PRIME_GATE_ENABLED=True)
+    rt.bus.no, told = "another one is under way", []
+
+    async def keep(request):
+        told.append(request)
+    rt._tell_gate = keep
+    tick(rt)
+    [got] = [r for r in told if r.what == "refused"]
+    assert (got.kind, got.why) == (kind, "do they belong together?") and "another one is under way" in got.reason
+
+
+@pytest.mark.parametrize("kind", SAID)
 def test_the_day_record_says_it_was_asked_for_only_when_it_started(kind):
     rt = world(kind)
     tick(rt)

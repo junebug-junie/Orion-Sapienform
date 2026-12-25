@@ -141,6 +141,8 @@ services/orion-explorer: 153 passed
 orion/{prime,exploration,orion_day,schemas,curiosity}: 2350 passed, 47 skipped
 tests/test_prime_investigation_loop_postgres.py (end to end, with a restart), the older closed loop and the agenda contract: 22 passed
 
+every python step of .github/workflows/orion-static-gates.yml, run on this machine: 62 steps, 0 failed
+
 Before those fixes, and not run again:
 orion/{prime,exploration,physiology,schemas,curiosity,mindloop,rhythm,orion_day,dig}: 3540 passed, 42 skipped, 1 failed
   The one, orion/dig/tests/test_body_whole.py, hung in "git archive" (orion/dig/__main__.py:298, not changed here) until that process was
@@ -149,8 +151,6 @@ services/orion-cortex-exec, each file in its own process: 1488 passed, 30 failed
   Run before the review fixes, which do not touch that service; tests/test_skill_verbs.py passes after them (59)
 services/orion-sql-writer/tests/test_durable_run_state_sql_shape.py: 10 passed
 services/orion-hub/tests/test_prime_agenda_routes.py: 25 passed; prime-agenda.test.js with jsdom: 6 passed
-35 repo checks: 34 pass. check_sentience_instruments.py fails on "rpt_lamme_recurrence: unlock narrative unreviewed for 91d", which this
-  branch does not touch
 ```
 
 The off path: `orion/prime/tests/test_prime_work.py` hashes every system prompt over all flag combinations, a frame, the saved agenda and the list of what Prime reads. The hash was made on the code before this branch and is the same here. `scripts/check_attention_test_reads.py` passes with test `2026-12-h` unchanged.

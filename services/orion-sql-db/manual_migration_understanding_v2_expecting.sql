@@ -10,6 +10,9 @@
 --   record_before    the claim's record as it was shown: ln(stated / usual) of what happened, summed over its guesses
 --   wake_line        the chance at or under which a miss started a run then. Feeling sets it
 --
+-- The index on understanding_claim.claim_text is in manual_migration_understanding_claim_text_idx_v1.sql: that table holds rows already,
+-- so the pull only builds it CONCURRENTLY, which cannot run inside this file's BEGIN/COMMIT.
+--
 -- Additive only (post-pull auto-apply allowlist). understanding_version.expectation_ids is not written any more: it is filled when a
 -- version is read. Dropping that column is not additive, so it is left for a hand.
 BEGIN;
@@ -35,7 +38,6 @@ CREATE TABLE IF NOT EXISTS understanding_miss_answer (
 
 CREATE INDEX IF NOT EXISTS idx_understanding_miss_answer_root_claim_id ON understanding_miss_answer (root_claim_id);
 CREATE INDEX IF NOT EXISTS idx_understanding_miss_answer_answered_at ON understanding_miss_answer (answered_at);
-CREATE INDEX IF NOT EXISTS idx_understanding_claim_claim_text ON understanding_claim USING hash (claim_text);
 
 COMMIT;
 

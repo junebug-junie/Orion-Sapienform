@@ -18,7 +18,7 @@ const EVENTS_POLL_MS = 5000, STATE_POLL_MS = 5000;
 // Per poll, at most this many hops per link and messages per service are drawn (the rest are counted, not drawn).
 const MAX_HOPS_DRAWN = 40, MAX_MSGS_DRAWN = 30;
 
-const COL = {camera:'#3fa9ff',body:'#ff8a5c',prediction:'#5cf2c4',metacognition:'#c9d3ff',reverie:'#b48cff',dream:'#7a8cff',memory:'#f2a65a',reading:'#9be564',curiosity:'#ffd166',painting:'#ff7ac6',play:'#ff5d73',chat:'#7cf0ff',prime:'#ffe9a8',intention:'#a0ffea',personality:'#ff9ee5',day_letter:'#d9c49a',unregistered:'#888888'};
+const COL = core.ORGAN_COLORS;
 const colorOf = (o) => COL[o] || '#9aa3c7';
 // A row's own verdict, sorted server-side (inner_sky_routes.VERDICT_SEVERITY): red = broken, amber = a problem.
 const SEV = { red: '#ff3b4e', amber: '#ffa62b' };
@@ -402,6 +402,7 @@ function markPicked() { for (const li of feedList.querySelectorAll('li[data-ref]
 async function openCard(ref, title, drawn) {
   const seq = ++cardSeq; cardRef = ref; cardDossier = null; markPicked();
   card.hidden = false; cardTitle.textContent = title || ref; cardRefEl.textContent = ref; cardNote.textContent = '';
+  document.getElementById('cardMind').hidden = !ref.startsWith('experience:');
   cardBody.replaceChildren(el('div', 'plain', 'Reading the trail…'));
   btnPocket.disabled = true; btnAsk.disabled = true;
   try {
@@ -474,6 +475,34 @@ function closeCard() { cardSeq++; cardRef = null; cardDossier = null; card.hidde
 document.getElementById('cardClose').addEventListener('click', closeCard);
 addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !card.hidden) closeCard(); });
 window.__skyOpenCard = openCard; // for the browser eval and the console
+
+// ---------------------------------------------------------------- the switch: Mind lies over the sky (static/mind.html)
+const MIND_SRC = '/static/mind.html?v=1';
+let mindFrame = null, mindReady = false, mindShown = false, mindAsked = '', skyAsleep = false, foldTimer = 0;
+const tellMind = (msg) => { if (mindFrame && mindFrame.contentWindow) mindFrame.contentWindow.postMessage(msg, location.origin); };
+function setMind(on, hash) {
+  clearTimeout(foldTimer); mindShown = on;
+  if (on && !mindFrame) { // made on first use, so a sky that is never switched costs nothing more
+    mindFrame = document.createElement('iframe'); mindFrame.id = 'mindFrame'; mindFrame.title = "Orion's mind"; mindFrame.src = MIND_SRC + (hash ? '#' + hash : '');
+    document.body.appendChild(mindFrame); mindFrame.getBoundingClientRect(); // so the fade has a start
+  } else if (!mindReady) mindAsked = on && hash ? hash : ''; // it cannot hear yet: it says when it can
+  else { tellMind({ type: 'orion-mind:shown', on }); if (on && hash) tellMind({ type: 'orion-mind:open', hash: '#' + hash }); }
+  document.body.classList.toggle('mind-on', on);
+  document.getElementById('viewSky').setAttribute('aria-pressed', String(!on)); document.getElementById('viewMind').setAttribute('aria-pressed', String(on));
+  if (on) foldTimer = setTimeout(() => { skyAsleep = true; }, 700); else skyAsleep = false; // one 3D view is drawn at a time
+}
+document.getElementById('viewSky').addEventListener('click', () => setMind(false));
+document.getElementById('viewMind').addEventListener('click', () => setMind(true));
+document.getElementById('cardMind').addEventListener('click', () => { if (cardRef) setMind(true, 'replay/' + encodeURIComponent(cardRef)); });
+addEventListener('message', (ev) => {
+  if (!mindFrame || ev.origin !== location.origin || ev.source !== mindFrame.contentWindow || !ev.data) return;
+  if (ev.data.type === 'orion-mind:ready') { mindReady = true; tellMind({ type: 'orion-mind:shown', on: mindShown }); if (mindAsked) tellMind({ type: 'orion-mind:open', hash: '#' + mindAsked }); mindAsked = ''; }
+  if (ev.data.type === 'orion-mind:now-at') { document.body.style.setProperty('--now-x', Number(ev.data.x) + 'px'); document.body.style.setProperty('--now-y', Number(ev.data.y) + 'px'); }
+  if (ev.data.type === 'orion-mind:sky') setMind(false);
+  if (ev.data.type === 'orion-mind:explain') { setMind(false); openCard(String(ev.data.ref), String(ev.data.title || '')); }
+});
+const openByLink = () => { if (/^#(mind$|replay\/.|part\/.)/.test(location.hash)) setMind(true, location.hash === '#mind' ? '' : location.hash.slice(1)); };
+addEventListener('hashchange', openByLink); openByLink();
 
 // ---------------------------------------------------------------- frame
 const clk = new THREE.Clock(); const tmp = new THREE.Vector3(); const tmpC = new THREE.Color(); const ORIGIN = new THREE.Vector3();
@@ -548,7 +577,7 @@ function frame() {
 
   sExp.textContent = nExp.toLocaleString(); sBind.textContent = nBind; sTrouble.textContent = nTrouble.toLocaleString();
   drawTimeline(); hover();
-  controls.update(); composer.render();
+  controls.update(); if (!skyAsleep) composer.render();
 }
 const nowLabel = document.createElement('div'); nowLabel.className = 'label'; nowLabel.textContent = 'now'; nowLabel.style.color = '#fff1c4'; document.body.appendChild(nowLabel);
 setInterval(() => { const c = toScreen(ORIGIN); nowLabel.style.left = c.x + 'px'; nowLabel.style.top = (c.y + 46) + 'px'; }, 100);

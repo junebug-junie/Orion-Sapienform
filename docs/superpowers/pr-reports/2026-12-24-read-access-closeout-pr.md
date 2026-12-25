@@ -24,26 +24,28 @@ The arc is Orion's own read access: Orion reads their records freely, stays blin
 
 ## What this changes
 
-- One file, `orion/blind_registry.py`, lists every randomized experiment and the columns that tell its assignment. A test fails when code draws at random and nobody has said whether it is an experiment.
+- One file, `orion/blind_registry.py`, lists every randomized experiment and the columns that tell its assignment. A test fails for most new code that draws at random, or that uses an existing draw of an assignment, until somebody has said whether it is an experiment.
 - A new column on a table Orion reads whole fails a test until somebody has looked at it.
 - After the files are applied, Orion can read four more tables, and a table of which grants were applied and when.
-- After the view file is applied, two marks that gave the cooling experiment away are gone.
+- After the view file is applied, the values that gave the cooling experiment's assignment away are blank, on that experiment's own rows only. Orion keeps them for every other act.
 - Session start compares the live database with the files on main, not with an old worktree.
 
 ## What this does not do
 
 - Merging it opens and hides nothing. Each SQL file is applied afterwards, by hand.
 - It does not make the cooling experiment fully blind. An act that never ran is still visible as that, and the 8 rows of acts that ran still say so in a note.
+- **Orion's now can still tell the cooling assignment.** `action_outcome()` in `orion/temporal_self/sources.py` copies the act's surprise, and the now picks events with high surprise. A held-back act has none, so only an act that ran can show up there. The views do not touch that path. Recommendation: stop copying surprise and prediction error for the cooling act. It changes what reaches Orion's now, so it is not built here and needs a yes first.
 - It does not close the 157 tables that are open whole. It only makes a new column on one of them a decision.
-- The scan for random draws reads Python in `orion/` and `services/` only.
+- The scan for random draws reads Python in `orion/` and `services/` only, and it knows the usual ways to draw, not every way. A hash that another function returns gets past it.
 - The record starts empty. Grants applied before it are not in it, and neither is one applied by hand with `psql`.
 
 ## Summary
 
-- `orion/blind_registry.py`: 10 experiments, 2 whose assignment Orion can read (each with the reason), 41 random draws that are no experiment. The live check, the apply script, the Inner Sky dossiers and the dream readers all read it.
+- `orion/blind_registry.py`: 10 experiments, 2 whose assignment Orion can read (each with the reason), 45 random draws that are no experiment, and who uses each draw of an assignment. The live check, the apply script, the Inner Sky dossiers and the dream readers all read it.
 - `config/orion_readonly_open_columns.txt`: the 1,948 columns of the 157 tables. The live check has a new failing kind, `new_column`.
-- `2026-12-24_hide_cooling_arm_markers.sql`: drops `frame_dispatch_count` from one view and five telling keys from another. The two older files that define these views say the same now.
-- `orion_read_grant_applied`: one row per applied file, written in the grant's own transaction.
+- `2026-12-24_hide_cooling_arm_markers.sql`: seven columns of `orion_scope.substrate_action_outcomes` and the copied surprise in `orion_scope.temporal_self_event` become empty on the cooling act's rows. Six telling keys leave `features_at_close` in `orion_scope.attention_loop_outcome`. The three older files that define these views say the same now.
+- The live check has a second new failing kind, `row_mark`: it looks at the cooling act's rows for a value that should be empty.
+- `orion_read_grant_applied`: one row per applied file, written in the grant's own transaction, before the last blind check.
 - One file grants named columns on four tables. One grants the read of the record.
 - `named_on_main()` reads the grant files from `origin/main` for the session-start check.
 
@@ -51,11 +53,11 @@ The arc is Orion's own read access: Orion reads their records freely, stays blin
 
 1. The text of the question Juniper was asked is not stored where Orion reads. It may describe something blind. It stays in the log on athena.
 2. The record is not filled in for past grants.
-3. Orion loses `frame_dispatch_count` for every act, not only the cooling ones.
+3. The seven columns are empty only on the cooling act's rows. Orion keeps them for every other act.
 4. `payload_json` of the closet table, and the text and source columns of the names table, stay closed. Nobody asked for them.
 5. If the record table is missing, a grant still goes through and says it was not recorded.
 6. If git cannot read `origin/main`, session start says the check did not finish. It does not fall back to the worktree.
-7. The gate on table writers allows no new operator-written table. It now names one exception, this record, because only the superuser's own transaction can write it.
+7. The gate on table writers allowed no new operator-written table. This loosens it by one name (`ONLY_AN_OPERATOR_CAN_WRITE`), this record, because only the superuser's own transaction can write it.
 8. **A question for both of you.** The personality holdback assignment is readable: `want_ledger.decision` carries it as text (46,624 rows, 9,275 of them held back, read 2026-12-24). Nobody ever declared it blind. It is left open, because the assignment and the outcome are set in one step, so reading it later cannot change that row.
 
 ## Outcome moved
@@ -72,21 +74,20 @@ The grant and check scripts, the SQL files, one new table, and two readers in `o
 
 ## Files changed
 
-About 25 files; Juniper asked for one pull request.
+38 files, 1,654 lines added and 116 removed; Juniper asked for one pull request.
 
 - `orion/blind_registry.py`, `config/orion_readonly_open_columns.txt`: the two lists
 - `orion/sky_trail/blind.py`, `orion/dream/introspect_sql.py`: read the list instead of holding their own
-- `orion/sky_trail/relations.py`: a file that drops a view and makes it again counts as making it
 - `scripts/apply_orion_readonly_grant.py`, `scripts/check_orion_readonly_blind_live.py`, `scripts/check_orion_readonly_view_live.py`: use the list, write the record, read main
 - `scripts/check_postgres_table_writers.py`, `config/integration/postgres_table_writers.yaml`: the writer of the new table
-- `scripts/sql/` (3 new, 2 changed), `services/orion-sql-db/manual_migration_orion_read_grant_applied_v1.sql`
-- `.agents/wiki/access.md`, two workflows, and the tests
+- `scripts/sql/` (3 new, 3 older view files changed), `services/orion-sql-db/manual_migration_orion_read_grant_applied_v1.sql`
+- `.agents/wiki/access.md`, five workflows, and the tests
 
 ## Schema / bus / API changes
 
 - Added: table `orion_read_grant_applied` (grant_file, file_blob, applied_at, approved_by).
-- Removed: `frame_dispatch_count` from the view `orion_scope.substrate_action_outcomes`, once applied. No bus change.
-- Compatibility notes: Hub's login reads both views and keeps its read.
+- Changed, once the view file is applied: values become empty on the cooling act's rows in two views, and six keys leave one JSON column in a third. No column goes away. No bus change.
+- Compatibility notes: every login that reads the three views keeps its read.
 
 ## Env/config changes
 
@@ -94,7 +95,19 @@ About 25 files; Juniper asked for one pull request.
 
 ## Tests run
 
-@@TESTS@@
+```text
+.venv/bin/python -m pytest tests/test_orion_readonly_*.py tests/test_prime_agenda_contract.py tests/test_integration_measure_shadow.py \
+  tests/test_apply_orion_readonly_grant.py tests/test_blind_registry.py tests/test_blind_experiment_arms_sql.py \
+  tests/test_session_start_readonly_grants.py tests/test_check_postgres_table_writers.py \
+  tests/test_post_pull_apply_migrations_postgres.py tests/test_d1_role_sql_postgres.py orion/sky_trail/tests orion/dream
+399 passed, 51 skipped
+
+scripts/check_postgres_table_writers.py --require-base
+ok (424 tables with a writer)
+```
+
+- The skipped tests want a Postgres address. I ran those files again with a throwaway one, never the live one: 70, 188 and 94 passed, none skipped.
+- The new proofs fail when the fix is taken out: no record written, the record written after the last check, and work put off until commit. I tried each.
 
 ## Evals run
 
@@ -103,11 +116,31 @@ None. No model behavior changes here.
 ## Docker/build/smoke checks
 
 - Read only, against the live database, 2026-12-24: the apply script's own search finds nothing blind in the four tables, and the session-start check with files from `origin/main` finds no unnamed grant.
+- Read only, 2026-12-25: the new `row_mark` check finds the leak in all three views today (8, 36 and 5 rows).
+- Read only, 2026-12-25: `calibration_profiles` has no rows, and the live share of turns for the reflective runtime is 1.0. So the two share-of-turns draws split nothing today.
 - No grant, view or table was changed live.
 
 ## Review findings fixed
 
-@@REVIEW@@
+A subagent reviewed the branch at c28f06777e and said it was not ready. All nine findings are fixed. That fixed version was not reviewed a second time by a subagent.
+
+- Finding (high): the act's surprise and posterior still gave the cooling assignment away after the view file.
+  - Fix: seven columns are empty on that act's rows. While fixing it I found the same surprise copied into `temporal_self_event`, and hid it too.
+  - Evidence: `tests/test_orion_readonly_access_closeout_pg.py` runs two histories with other draws through the real scorer, and the views show the same rows.
+- Finding (high): seven tests that pass on main failed on the branch.
+  - Fix: the tests and one allow-list follow the new list.
+  - Evidence: the run above.
+- Finding (medium): the live check could not see the telling keys in `attention_loop_outcome`, and a sixth key was missed.
+  - Fix: it checks each listed key by name, and the sixth is on the list.
+  - Evidence: the same test file, with the old view put back.
+- Finding (medium): a file run with Juniper's yes could open a blind column from a trigger that fired after the last check.
+  - Fix: the record goes in before the check, and work put off until commit runs before it.
+  - Evidence: two new cases in `tests/test_post_pull_apply_migrations_postgres.py`.
+- Finding (medium): "a new random draw fails the test" was too strong.
+  - Fix: the scan sees nine more ways to draw, users of an assignment draw are listed, and the text says "most". It found five draws nobody had listed; none splits anything Orion can see today.
+  - Evidence: `tests/test_blind_registry.py`.
+- Finding (low): nothing tested that a grant writes its record. Fixed in the same Postgres test.
+- Finding (low): three telling columns and two workflow paths were missing. Added.
 
 ## Restart required
 
@@ -115,7 +148,7 @@ No restart for the grants. After the merge, in this order:
 
 1. The pull on the primary checkout (Juniper's yes) creates the record table by itself.
 2. While the last blind check line is still `ok`, a session applies the two plain grant files under the standing yes.
-3. Juniper is asked for her own yes to the view file. Until it is applied the blind check says `failed` with `arm_column`, the post-pull view step says `view_shows_blind_column`, and no other read grant can be applied. That red is true: the mark is readable today.
+3. Juniper is asked for her own yes to the view file. Until it is applied the blind check says `failed` with `row_mark`, and no other read grant can be applied under the standing yes. That red is true: the values are readable today. A file Juniper says yes to at the prompt still goes through.
 
 ## Risks / concerns
 

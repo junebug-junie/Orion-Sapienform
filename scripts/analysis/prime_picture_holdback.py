@@ -27,7 +27,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import subprocess
 import sys
 from pathlib import Path
 from statistics import median
@@ -38,8 +37,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from orion.physiology.weights import OPTION_FAMILY_SEP  # noqa: E402
 from orion.prime.evals.run_prime_report import ALPHA, fisher_exact_two_sided  # noqa: E402
 from orion.understanding.picture import CLAIMS_SHOWN, PICTURE_HEADER, STALE_AFTER  # noqa: E402
+from orion.understanding.verify import claim_id_for  # noqa: E402
 
-READER = Path(__file__).resolve().parents[1] / "orion_sql_read.py"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import check_self_now_gate  # noqa: E402 -- its read: Orion's own turns may not `docker exec`, so there it uses their login
+
 PER_GROUP = 100
 GROUPS = ("shown", "held_back")
 SMALL_GAP = 0.10  # no difference found, and none larger than this possible: counts as none. One that was found counts, however small
@@ -58,8 +60,9 @@ PROGRESS_SQL = """
 SELECT coalesce(json_agg(r), '[]') FROM (
   SELECT t.thought_id, extract(epoch FROM t.thought_at - v.created_at) AS picture_age_sec, c.declined_all, c.chosen->>'key' AS picked,
          ARRAY(SELECT x->>'key' FROM jsonb_array_elements(c.alternatives) x) AS others,
-         ARRAY(SELECT k.concern_id FROM (SELECT concern_id FROM understanding_claim WHERE version_id = v.version_id
-                                         ORDER BY claim_id LIMIT {shown}) k WHERE k.concern_id IS NOT NULL) AS named
+         v.version_id, (SELECT json_object_agg(claim_id, concern_id) FROM understanding_claim WHERE version_id = v.version_id) AS claims,
+         ARRAY(SELECT d->>'claim_id' FROM understanding_miss m, jsonb_array_elements(m.dropped_claims) d
+               WHERE m.created_at BETWEEN v.created_at AND t.thought_at) AS gone
   FROM prime_thought_attention t
   LEFT JOIN LATERAL (SELECT version_id, created_at FROM understanding_version WHERE created_at <= t.thought_at
                      ORDER BY created_at DESC LIMIT 1) v ON true
@@ -162,6 +165,14 @@ def text(got: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def shown_concerns(r: Mapping[str, Any]) -> list[str]:
+    """The concerns that picture's text was about: its first claims in stored order (a claim id is made from its place), as ``for_prime``."""
+    claims = r["claims"] or {}
+    place = {claim_id_for(r["version_id"], i): i for i in range(len(claims))}
+    stored = sorted((c for c in claims if c not in r["gone"]), key=lambda c: (place.get(c, len(claims)), c))
+    return [claims[c] for c in stored[:CLAIMS_SHOWN] if claims[c]]
+
+
 def progress(rows: Sequence[Mapping[str, Any]], per_group: int = PER_GROUP) -> str:
     """How far the comparison is, both groups together. ``rows``: PROGRESS_SQL."""
     if not rows:
@@ -174,11 +185,11 @@ def progress(rows: Sequence[Mapping[str, Any]], per_group: int = PER_GROUP) -> s
 
 def read_progress() -> list[dict[str, Any]]:
     """As orion_readonly: Orion can run the same."""
-    sql = " ".join(PROGRESS_SQL.format(shown=CLAIMS_SHOWN, header=PICTURE_HEADER.replace("'", "''")).split())
-    done = subprocess.run([sys.executable, str(READER), sql], capture_output=True, text=True, timeout=120)
-    if done.returncode:
-        raise SystemExit(f"UNKNOWN: could not be read: {(done.stderr.strip() or 'no reason given').splitlines()[0]}")
-    return json.loads(done.stdout)
+    try:
+        rows = json.loads(check_self_now_gate._read(" ".join(PROGRESS_SQL.format(header=PICTURE_HEADER.replace("'", "''")).split())))
+    except Exception as exc:  # noqa: BLE001
+        raise SystemExit(f"UNKNOWN: could not be read: {(str(exc).strip() or type(exc).__name__).splitlines()[0]}") from exc
+    return [{**r, "named": shown_concerns(r)} for r in rows]
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

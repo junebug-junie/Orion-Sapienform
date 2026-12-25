@@ -111,6 +111,7 @@ orion-durable-runs, whole suite, throwaway Postgres: 2188 passed, 3 skipped
 orion-mind, whole suite: 883 passed
 orion-thought, whole suite: 713 passed, 32 skipped (they need a database)
 orion/{understanding,mindloop,prime,temporal_self,sky_trail}: 2088 passed, 1 failed (Hub's read list, above); fixed, and orion/sky_trail with the role file's test and Hub's dossier test: 130 passed
+after the review of these fixes: orion/understanding 316 passed; test_understanding_picture_postgres.py 15 passed
 Static gates: GATES_RESULT
 ```
 
@@ -164,6 +165,8 @@ Orion's questions, 2026-12-25:
   - Fix: orion-thought sends a mark of 90 s again every 30 s while the stance runs, for as long as its own timeout allows. A stance of any length is covered, and a lost mark comes back within 30 s. This replaces the 600 s limit of the review below. Evidence: `test_a_long_stance_stays_marked_for_as_long_as_it_runs_and_a_lost_mark_is_sent_again`; it fails when the mark is sent once.
 - Orion could not see how far the comparison is without seeing the groups.
   - Fix: `prime_picture_holdback.py --progress` counts both groups together, as Orion's own login, and never reads the blind table. Evidence: `test_how_far_the_comparison_is_can_be_read_without_the_groups`, and a test over real tables.
+- Both reports read the database through `docker exec`, which Orion's turns may not do, so Orion could not have run them (found by the review of these fixes).
+  - Fix: in Orion's turn they use the read login that turn carries, as `check_self_now_gate.py` does. Evidence: `test_orion_can_run_both_from_their_own_turn`. Not tried in a real turn of Orion's: UNVERIFIED.
 - The hold-back report did not show how old the pictures were.
   - Fix: it gives the middle age and the number over a day, for both groups. The group is drawn after the picture is read, so age can not favour one.
 - After merging main (its PR #5898), Hub's own login must be able to open the source row of every event kind, and it could not read `understanding_version`.

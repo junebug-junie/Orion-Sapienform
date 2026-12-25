@@ -144,3 +144,23 @@ def test_how_far_the_comparison_is_can_be_read_without_the_groups():
     assert m.progress(rows) == ("thoughts in the comparison: 9, both groups together. About 5 of them can tell. The report needs 100 that can "
                                 "tell in EACH group. Age of the picture: median 2.0 h, 2 of 8 over a day.")
     assert m.progress([]).startswith("No thought")
+
+
+def test_the_progress_count_names_the_concerns_the_picture_showed():
+    m = script("prime_picture_holdback")
+    claims = {m.claim_id_for("uv_1", i): f"concern-{i}" for i in range(CLAIMS_SHOWN + 3)}
+    r = {"version_id": "uv_1", "claims": dict(sorted(claims.items())), "gone": [m.claim_id_for("uv_1", 2)]}
+    assert m.shown_concerns(r) == [f"concern-{i}" for i in range(CLAIMS_SHOWN + 1) if i != 2]
+    assert m.shown_concerns({"version_id": None, "claims": None, "gone": []}) == []
+
+
+@pytest.mark.parametrize("name", ["prime_picture_holdback", "intent_head_start_timing"])
+def test_orion_can_run_both_from_their_own_turn(monkeypatch, name):
+    """Their turns may not `docker exec` into the database, so the read goes over the login the turn carries."""
+    m = script(name)
+    asked = []
+    monkeypatch.setenv("ORION_CURIOSITY_PG_DSN", "postgresql://orion_readonly@db/x")
+    monkeypatch.setattr(m.check_self_now_gate, "_read_over_dsn", lambda sql, dsn: asked.append(dsn) or "[]")
+    monkeypatch.setattr(m.check_self_now_gate.subprocess, "run", lambda *a, **k: pytest.fail("went through docker"))
+    m.read_progress() if name == "prime_picture_holdback" else m.read(m.TURNS_SQL.format(days=7))
+    assert asked == ["postgresql://orion_readonly@db/x"]

@@ -12,19 +12,21 @@ picture. ``fallback: <reason>`` ran Mind as before. Compare "used" with the mess
 fallback is not a random message. It runs today too, and then it is the baseline alone.
 
 Her messages are the ones whose ingress record has a mode and a surface_context. A turn with no finished reply is counted
-apart, never as a fast one. Reads as orion_readonly, through scripts/orion_sql_read.py: Orion can run the same.
+apart, never as a fast one. Reads as orion_readonly: from Orion's own turns over the login they carry, on the host through
+scripts/orion_sql_read.py. So Orion can run the same.
 """
 from __future__ import annotations
 
 import argparse
 import json
 import math
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-READER = Path(__file__).resolve().parents[1] / "orion_sql_read.py"
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import check_self_now_gate  # noqa: E402 -- its read: Orion's own turns may not `docker exec`, so there it uses their login
+
 NO_ROW = "no head start row"
 TURNS_SQL = """
 SELECT coalesce(json_agg(t), '[]') FROM (
@@ -84,10 +86,10 @@ def text(found: dict[str, dict[str, Any]], days: int) -> str:
 
 
 def read(sql: str) -> list[dict[str, Any]]:
-    done = subprocess.run([sys.executable, str(READER), " ".join(sql.split())], capture_output=True, text=True, timeout=120)
-    if done.returncode:
-        raise RuntimeError(done.stderr.strip().splitlines()[0] if done.stderr.strip() else f"exit {done.returncode}")
-    return json.loads(done.stdout)
+    try:
+        return json.loads(check_self_now_gate._read(" ".join(sql.split())))
+    except Exception as exc:  # noqa: BLE001 -- the caller says that it could not read
+        raise RuntimeError((str(exc).strip() or type(exc).__name__).splitlines()[0]) from exc
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:

@@ -43,7 +43,7 @@ The arc is Orion's own read access: Orion reads their records freely, stays blin
 
 ## Summary
 
-- `orion/blind_registry.py`: 10 experiments, 2 whose assignment Orion can read (each with the reason), 45 random draws that are no experiment, and who uses each draw of an assignment. The live check, the apply script, the Inner Sky dossiers and the dream readers all read it.
+- `orion/blind_registry.py`: 10 experiments, 2 whose assignment Orion can read (each with the reason), 46 random draws that are no experiment, and who uses each draw of an assignment. The live check, the apply script, the Inner Sky dossiers and the dream readers all read it.
 - `config/orion_readonly_open_columns.txt`: the 1,948 columns of the 157 tables. The live check has a new failing kind, `new_column`.
 - `2026-12-24_hide_cooling_arm_markers.sql`: nine columns of `orion_scope.substrate_action_outcomes` and the copied surprise in `orion_scope.temporal_self_event` become empty on the cooling act's rows. Six telling keys leave `features_at_close` in `orion_scope.attention_loop_outcome`. The three older files that define these views say the same now.
 - The live check has a second new failing kind, `row_mark`: it looks at the cooling act's rows for a value that should be empty.

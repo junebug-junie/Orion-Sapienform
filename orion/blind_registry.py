@@ -243,6 +243,9 @@ NOT_EXPERIMENTS: dict[str, tuple[str, ...]] = {
         "orion/training/chatgpt_qlora/dataset.py:_stable_bucket",
         "services/orion-llama-cola-host/intention.py:multinomial_num_samples_1",
     ),
+    "A random sample of past camera visits for Juniper to check. She is the one kept blind to the kind of card, not Orion.": (
+        "services/orion-hub/scripts/sitting_routes.py:_pick",
+    ),
     "Builds the wrong pairs of a grading sheet. It tests a grader, not Orion.": (
         "orion/understanding/grader.py:make_sheet",
     ),

@@ -38,7 +38,10 @@ STANCE = {"stance": "challenge", "reason": "the two dates are weeks apart"}
 def services():
     import types
 
+    from orion.core.verbs.registry import registry
+
     before, env = {m: sys.modules[m] for m in _apps()}, pytest.MonkeyPatch()
+    env.setattr(registry, "_verbs", {})        # cortex-exec may have been imported before, by the other closed loop's test
     for k, v in {**ENV, **SWITCHED_ON}.items():
         env.setenv(k, v)
     try:

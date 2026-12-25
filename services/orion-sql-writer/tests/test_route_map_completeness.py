@@ -28,6 +28,8 @@ MODEL_MAP = worker.MODEL_MAP
 
 # Kinds handled outside DEFAULT_ROUTE_MAP -> MODEL_MAP lookup in handle_envelope.
 SPECIAL_KINDS = {
+    "memory.use_reading.v1",  # app/living_memory_persist.py: checked against the stored rows first
+    "memory.hold.v1",
     "grammar.event.v1",  # dedicated grammar ledger path
 }
 
@@ -49,8 +51,6 @@ LEGACY_KIND_ALIASES = {
 
 # Routed via dedicated branches (not MODEL_MAP lookup).
 INLINE_ROUTE_KINDS = {
-    "memory.use_reading.v1",  # app/living_memory_persist.py: checked against the stored rows first
-    "memory.hold.v1",
     "journal.entry.index.v1": "JournalEntryIndexSQL",
     "chat.history.spark_meta.patch.v1": "__patch_chat_history__",
     "vision.crop.observation.v1": "__vision_crop_observation__",

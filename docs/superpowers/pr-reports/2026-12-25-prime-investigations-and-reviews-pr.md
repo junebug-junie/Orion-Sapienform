@@ -144,7 +144,18 @@ Shared with other lanes, so a merge may need care: `orion/prime/{agenda,answers,
 ## Tests run
 
 ```text
-TESTS_R2
+After the fixes for Orion's second review, with a throwaway Postgres 16. Counted before the independent review's fixes, unless a line says "again":
+services/orion-durable-runs: 2259 passed, 3 skipped; again, the files of these runs and of the explorers' pick: 80 passed
+orion/{prime,exploration,orion_day,schemas,curiosity,physiology,rhythm,gpu_pool,llm,harness,cognition}: 5301 passed, 39 skipped
+  again, orion/{gpu_pool,llm,exploration,rest_mode,physiology}: 1762 passed, 1 skipped
+services/orion-gpu-pool, again: 288 passed, 17 skipped. services/orion-llm-gateway, again: 788 passed. services/orion-gpu-lane-controller, again: 110 passed
+services/orion-mind: 897 passed. services/orion-explorer: 153 passed
+services/orion-cortex-exec, again, the verbs' file and every file that names a route: 161 passed
+services/orion-prediction, again: 844 passed, 30 skipped, 27 failed. Nearly all of the 27 stop on prophet or statsmodels, which this machine does not have.
+  The same five files fail the same 27 tests on origin/main
+tests/test_prime_investigation_loop_postgres.py with the older closed loop: 1 failure in about 45 runs on a loaded machine, and its text was not kept.
+  The next 12 runs in a row passed. The cause is not known.
+every python step of .github/workflows/orion-static-gates.yml: 66 steps, 0 failed
 
 After main came in (PR #5885, PR #5904) and the fixes for Orion's first review, with a throwaway Postgres 16:
 services/orion-durable-runs: 2258 passed, 3 skipped
@@ -219,6 +230,8 @@ A review by a subagent of these changes found four more, all fixed: three guesse
 - Question 2: measured again, above. The rule itself is not changed. `config/rhythm/clocks.yaml` has two readers: `lane_rule.py` reads the two new keys, and `orion/rhythm/registry.py` reads `clocks` and `exemptions` only. A test pins it.
 - Question 3: right. Placement goes by the pool class, not by the lanes a verb declares. Class `metacog` may borrow chat's card while Juniper lends it, and in the last 30 days that card took 2 background calls and 6 vision calls of the class. The calls now have a class and a route of their own, `commission`, with exactly the three declared cards. It owns the fast card as `metacog` does, because a borrower's call there would be cut off and billed when an owner waits. A test puts the real scheduler in that state: the old class lands on chat's card, the new one waits.
 
+An independent review of these changes found, and this branch fixes: a borrower's call on the fast card would have been cut off after 60 seconds, so the class owns that card as `metacog` does; orion-prediction's list of fast-lane classes lacked the new one; and the README's queries counted too much or too little.
+
 ## Review findings fixed
 
 There were two reviews by subagents. The first found nine problems. All are fixed, each with a test. The second review found that four of those tests passed without one of the lines they were for. They now fail when that line is removed:
@@ -266,7 +279,7 @@ Not changed: a text that says "record 9" in place of "R9" is not caught. A patte
 ## Restart required
 
 ```bash
-git pull   # in the primary checkout on athena, after Juniper's yes. Consumers of the new workflow name first: orion-sql-writer, orion-hub, orion-actions, orion-cortex-orch; then orion-gpu-pool, orion-llm-gateway, orion-explorer, orion-cortex-exec, orion-durable-runs; orion-mind last. orion-gpu-pool and orion-llm-gateway carry every model call, also Juniper's chat: they are new on this list and are needed only before a switch goes on
+git pull   # in the primary checkout on athena, after Juniper's yes. Consumers of the new workflow name first: orion-sql-writer, orion-hub, orion-actions, orion-cortex-orch; then orion-gpu-pool, orion-llm-gateway, orion-explorer, orion-cortex-exec, orion-prediction, orion-durable-runs; orion-mind last. orion-gpu-pool and orion-llm-gateway carry every model call, also Juniper's chat: they are new on this list and are needed only before a switch goes on
 ```
 
 If orion-durable-runs restarts before orion-sql-writer, nothing breaks while the switches are off: no run of the new kind can be made. With a switch on, the old sql-writer refuses the state events of such a run and puts them in `bus_fallback_log`. It does not try them again. The run itself goes on and Prime hears its end, because that comes from orion-durable-runs' own table. Only the row in `substrate_durable_run_state` is missing. No check stops a wrong order. The switches are the guard, so turn them on after all restarts.

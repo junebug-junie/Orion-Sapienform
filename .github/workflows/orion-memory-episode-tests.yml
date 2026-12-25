@@ -9,13 +9,9 @@ on:
     paths:
       - "orion/memory/**"
       - "orion/schemas/memory_episode.py"
-      - "orion/schemas/memory_event.py"
-      - "orion/cognition/prompts/memory_event_build.j2"
-      - "config/llm_profiles.yaml"   # test_no_table_before_a_pass.py: other settings are another builder
-      - "services/orion-llamacpp-host/strata/*.json"
-      - "services/orion-llamacpp-host/docker-compose.atlas-workers.yml"
-      - "scripts/event_graph_story_test.py"
-      - "services/orion-sql-db/*.sql"   # test_no_table_before_a_pass.py reads them all
+      - "orion/schemas/chat_thread.py"
+      - "orion/cognition/prompts/chat_thread_*.j2"
+      - "scripts/chat_threads_replay.py"
       - "orion/schemas/memory_consolidation.py"
       - "orion/cognition/prompts/memory_episode_distill.j2"
       - "orion/situational/**"
@@ -71,13 +67,9 @@ on:
     paths:
       - "orion/memory/**"
       - "orion/schemas/memory_episode.py"
-      - "orion/schemas/memory_event.py"
-      - "orion/cognition/prompts/memory_event_build.j2"
-      - "config/llm_profiles.yaml"   # test_no_table_before_a_pass.py: other settings are another builder
-      - "services/orion-llamacpp-host/strata/*.json"
-      - "services/orion-llamacpp-host/docker-compose.atlas-workers.yml"
-      - "scripts/event_graph_story_test.py"
-      - "services/orion-sql-db/*.sql"   # test_no_table_before_a_pass.py reads them all
+      - "orion/schemas/chat_thread.py"
+      - "orion/cognition/prompts/chat_thread_*.j2"
+      - "scripts/chat_threads_replay.py"
       - "services/orion-memory-consolidation/**"
       - "services/orion-durable-runs/app/episode_distill_*.py"
       - "services/orion-sql-db/manual_migration_memory_*.sql"
@@ -187,7 +179,7 @@ jobs:
           PYTHONPATH=. python -m pytest -q -rs -p no:cacheprovider \
             orion/memory/episode/tests \
             orion/memory/referents/tests \
-            orion/memory/events/tests \
+            orion/memory/threads/tests \
             orion/curiosity/tests/test_focus_lifecycle.py \
             services/orion-memory-consolidation/tests \
             services/orion-memory-consolidation/evals \

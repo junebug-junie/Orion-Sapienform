@@ -18,8 +18,7 @@ jobs:
       - name: Install test deps
         run: |
           python -m pip install --upgrade pip
-          # pydantic, jinja2, pyyaml: the event graph's story page runs its real code.
-          python -m pip install pytest playwright==1.66.0 pillow pydantic jinja2 pyyaml
+          python -m pip install pytest playwright==1.66.0 pillow
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:
@@ -92,8 +91,6 @@ jobs:
           set -o pipefail
           pytest -q -rs services/orion-hub/tests/test_consult_fold_browser_smoke.py | tee consult_fold_smoke.out
           if grep -q "SKIPPED" consult_fold_smoke.out; then echo "consult fold smoke skipped -- playwright missing" >&2; exit 1; fi
-      - name: Run the event graph's story page in a browser (360 px, invented stories)
-        run: PYTHONPATH=. python -m orion.memory.events.evals.story_page_browser
       - name: Run Personality tab browser smoke (choices, tendencies, Yes / No)
         run: |
           set -o pipefail

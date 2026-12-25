@@ -89,6 +89,7 @@ After merging `main` and answering Orion's first review on 2026-12-24:
 ```text
 orion/sky_trail/tests, test_inner_sky_page.py, test_d1_swing4_role_sql.py and the related registry and grant tests: 202 passed
 services/orion-hub/tests/test_inner_sky_routes.py: 44 passed
+orion/sky_trail/tests, test_inner_sky_page.py and test_sky_dossier_eval.py, after the eval fixes: 120 passed
 node --test inner-sky-core.test.js: 20 passed
 The changed Python files parse on the Hub's own Python 3.10.12.
 ```
@@ -97,10 +98,10 @@ The changed Python files parse on the Hub's own Python 3.10.12.
 
 ```text
 Live rows of the last 12 h, read as orion_readonly: 234 of 234 red and amber cards had a reason.
-run_sky_dossier_eval.py before the deploy, as expected FAILS (46 FAIL lines):
+run_sky_dossier_eval.py before the deploy (00:03 UTC 2026-12-25), as expected FAILS (59 FAIL lines, exit 1):
   running Hub: 0 of 30 newest red and amber cards opened with a reason
-  as orion_hub: 3 of 40
-  as orion_readonly: 40 of 40
+  as orion_hub: 99 of 238
+  as orion_readonly: 238 of 238
   13 live source tables the Hub's login cannot read
 After the deploy it must exit 0.
 ```
@@ -156,12 +157,22 @@ Firefox and Safari: not run.
   - Fix: one wording for links. A part's card names its last problem on the page.
   - Evidence: `inner-sky-core.test.js`
 
+- Finding (review of the second round's fixes): with `--hub-url`, the eval passed without calling the Hub when nothing was red or amber.
+  - Fix: on a calm day it opens calm cards, so a dead Hub fails. Asking nothing is a failure.
+  - Evidence: `test_a_dead_hub_fails_on_a_calm_day`, `test_nothing_to_ask_fails`
+- Finding (same review): the first live `integration_measure` row would have failed the eval for good, though its table is kept from the Hub on purpose.
+  - Fix: the test and the eval share one list, `HUB_LEFT_OUT`. The eval prints the name instead.
+  - Evidence: `test_the_hub_login_can_read_every_experience_source_table`
+- Finding (same review): a card with no reason as `orion_hub` was printed but did not fail the run.
+  - Fix: it fails. A kind with no stored table may say that instead.
+  - Evidence: `test_a_kind_with_no_table_may_say_so`
+
 ## Restart required
 
 After the merge, and only with Juniper's yes to the deploy: the pull on athena applies the grants (`scripts/apply_service_grants.py`) and rebuilds `orion-hub`. If a grant is missing, `scripts/check_service_role_ready.py` refuses the rebuild and the old Hub keeps running. Then ask the running Hub itself:
 
 ```bash
-PYTHONPATH=. python services/orion-hub/evals/run_sky_dossier_eval.py --hub-url http://127.0.0.1:8080
+PYTHONPATH=. /mnt/scripts/Orion-Sapienform/.venv/bin/python services/orion-hub/evals/run_sky_dossier_eval.py --hub-url http://127.0.0.1:8080
 ```
 
 ## Risks / concerns

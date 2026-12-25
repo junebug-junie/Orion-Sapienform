@@ -79,6 +79,6 @@ def test_the_hub_login_can_read_every_experience_source_table():
     assert "public.orion_metacog" in named & stored
     # a name with no table must be declared, so a typo or a new lane never passes as "a snapshot" unseen
     assert {t for fn in ADAPTERS.values() for t in hops.adapter_tables(fn) if relations.rel(t) not in stored} == hops.SNAPSHOT_SOURCES
-    # Orion reads integration_measure by named columns only, so the Hub must not show the whole row.
-    left_out = {"public.integration_measure"}
+    left_out = {relations.rel(t) for t in hops.HUB_LEFT_OUT}
+    assert all("SELECT" not in hub.get(t, set()) for t in left_out)  # granted after all: take it off the list
     assert sorted(t for t in (named & stored) - left_out if "SELECT" not in hub.get(t, set())) == []

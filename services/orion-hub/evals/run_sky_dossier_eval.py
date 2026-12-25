@@ -8,7 +8,10 @@ SAMPLE_OLD aged 25-30 days (the end about to be pruned). Resolves each with the 
 * a red/amber dossier has neither ``status.detail`` nor a ``gaps`` entry, or the Hub's login cannot read its source row;
 * a dossier holds an experiment arm the blind filter must hide;
 * the two roles disagree on severity (same relations must give the same verdict);
-* a live ``source_kind`` is not a ``TemporalSourceKind`` (its dots would open a 404 card, not a dossier).
+* a live ``source_kind`` is not a ``TemporalSourceKind`` (its dots would open a 404 card, not a dossier);
+* a live ``source_table`` is one the Hub's login cannot read, and is neither a snapshot nor left out on purpose;
+* a red/amber card of the last 12 h opens with no reason as orion_hub, or on the running Hub (--hub-url). A kind with
+  no stored table may say that instead. With --hub-url the Hub is always asked something, also on a calm day.
 
 Also reports, per kind, how many dossiers the Hub built with a source row or a reason that orion_readonly could
 not read (Hub-only: the Hub dossier says so in a "hub-only:" gap).
@@ -39,7 +42,7 @@ sys.path.insert(0, str(REPO))
 from orion.evals.model_replay.sandbox import ReadOnlyPsql  # noqa: E402
 from orion.sky_trail import resolve  # noqa: E402
 from orion.sky_trail.db import PsqlDb, SkyDbError  # noqa: E402
-from orion.sky_trail.hops import SNAPSHOT_SOURCES  # noqa: E402
+from orion.sky_trail.hops import HUB_LEFT_OUT, SNAPSHOT_SOURCES  # noqa: E402
 from orion.sky_trail.relations import rel  # noqa: E402
 from orion.sky_trail.resolve import known_experience_kinds  # noqa: E402
 from orion.sky_trail.verdicts import severity_of  # noqa: E402
@@ -57,6 +60,35 @@ class HubRunner(ReadOnlyPsql):
 
     def __init__(self) -> None:
         super().__init__(role="orion_hub", timeout_sec=120.0)
+
+
+def no_reason(detail: str | None, gaps: list[str]) -> bool:
+    """A card with no reason. A kind with no stored table has no row to read, and a card that says so is honest."""
+    return not detail and not any("is not a stored table" in g for g in gaps)
+
+
+def ask_hub(hub_url: str, trouble: list[str], calm: list[str]) -> tuple[str, list[str]]:
+    """Open cards on the running Hub: its own connection, its own code. Returns the line to print and the failures.
+    With no trouble to ask about it opens calm cards, so a dead Hub never passes."""
+    asked, need_reason = (trouble[:30], True) if trouble else (calm[:5], False)
+    if not asked:
+        return f"running Hub at {hub_url}: not asked", ["running Hub: no experience to ask about, so nothing was checked"]
+    good, fails = 0, []
+    for event_id in asked:
+        url = f"{hub_url.rstrip('/')}/api/inner-sky/explain?" + urllib.parse.urlencode({"ref": f"experience:{event_id}"})
+        try:
+            with urllib.request.urlopen(url, timeout=30) as resp:
+                d = json.load(resp)
+        except (OSError, ValueError) as exc:
+            fails.append(f"running Hub, {event_id}: {str(exc)[:120]}")
+            continue
+        status, gaps = d.get("status") or {}, d.get("gaps") or []
+        if not status or (need_reason and no_reason(status.get("detail"), gaps)):
+            fails.append(f"running Hub, {event_id}: no reason ({'; '.join(gaps)[:160]})")
+        else:
+            good += 1
+    what = "newest red and amber cards opened with a reason" if need_reason else "calm cards opened (nothing red or amber in 12 h)"
+    return f"running Hub at {hub_url}: {good} of {len(asked)} {what}", fails
 
 
 def sample(db: PsqlDb, recent: int, old: int) -> list[str]:
@@ -129,33 +161,27 @@ def main(argv: list[str] | None = None) -> int:
         blank = []
         for event_id in trouble[:ns.trouble]:
             d = resolve(f"experience:{event_id}", db)
-            if not d.status.detail:
+            if no_reason(d.status.detail, d.gaps):
                 blank.append(f"{event_id} ({'; '.join(d.gaps)[:160]})")
+        if name == "orion_hub" and blank:
+            fails.append(f"{len(blank)} red and amber cards open with no reason as orion_hub (listed above)")
         reasons[name] = (min(len(trouble), ns.trouble) - len(blank), blank)
     # The offline test reads adapter code. This asks the live rows, so a source no adapter names cannot slip by.
     live_tables = [str(r["t"]) for r in hub.query(
         "SELECT DISTINCT source_table AS t FROM orion_scope.temporal_self_event "
         "WHERE occurred_at > now() - interval '30 days' AND source_table IS NOT NULL", {})]
-    for t in sorted(set(live_tables) - SNAPSHOT_SOURCES):
+    if not live_tables:
+        fails.append("no live source_table in 30 days: the grant check had nothing to check")
+    for t in sorted(set(live_tables) & HUB_LEFT_OUT):
+        print(f"left out on purpose, the Hub's login may not read it: {t}")
+    for t in sorted(set(live_tables) - SNAPSHOT_SOURCES - HUB_LEFT_OUT):
         can = hub.query("SELECT has_table_privilege('orion_hub', to_regclass(:t), 'SELECT') AS ok", {"t": rel(t)})
         if not (can and can[0].get("ok")):
             fails.append(f"live source_table {t!r}: the Hub's login cannot read it, and it is no declared snapshot")
-    if ns.hub_url:  # the running Hub: its own connection, its own code
-        asked = trouble[:30]
-        said = 0
-        for event_id in asked:
-            url = f"{ns.hub_url.rstrip('/')}/api/inner-sky/explain?" + urllib.parse.urlencode({"ref": f"experience:{event_id}"})
-            try:
-                with urllib.request.urlopen(url, timeout=30) as resp:
-                    d = json.load(resp)
-            except (OSError, ValueError) as exc:
-                fails.append(f"running Hub, {event_id}: {str(exc)[:120]}")
-                continue
-            if (d.get("status") or {}).get("detail"):
-                said += 1
-            else:
-                fails.append(f"running Hub, {event_id}: no reason ({'; '.join(d.get('gaps') or [])[:160]})")
-        print(f"running Hub at {ns.hub_url}: {said} of {len(asked)} newest red and amber cards opened with a reason")
+    if ns.hub_url:
+        line, hub_fails = ask_hub(ns.hub_url, trouble, ids)
+        print(line)
+        fails += hub_fails
     grants = hub.query("SELECT t, has_table_privilege('orion_readonly', to_regclass('public.' || t), 'SELECT') AS ro "
                        "FROM unnest(:ts) t", {"ts": list(HOP_TABLES)})
     print(f"sampled {len(ids)} experiences ({ns.recent} recent + {ns.old} aged 25-30 days requested)")

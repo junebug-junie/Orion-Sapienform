@@ -1,7 +1,8 @@
-"""choice_sitting (issue #5348) is kept from the two readers under test and what feeds Prime, and from nobody else.
+"""choice_sitting (issue #5348) is kept from curiosity, and from nobody else.
 
-Prime: while the attention winner test is open; so also the dream, memory, reverie and the letter, which reach Prime. Curiosity: its now is in the prompt of the "Who am I now?" sitting, whose
-14-day trial (issue #5679) must see the same material on every day. When a hold ends, take the kind off in one change.
+It was put there because curiosity's now was in the prompt of the "Who am I now?" sitting, whose 14-day trial (issue #5679) must see the
+same kinds of material on every day. Since Rev 11 that sitting is told as a story and is not shown curiosity's now; the hold stays until it
+is lifted on purpose. The holds for the attention winner test (Prime, and the dream, memory, reverie and letter that reach Prime) ended with it.
 """
 from __future__ import annotations
 
@@ -17,28 +18,40 @@ REPO = Path(__file__).resolve().parents[1]
 KIND = "choice_sitting"
 
 
-def test_prime_is_not_shown_sittings_while_the_attention_test_is_open():
+def test_nothing_is_held_for_an_attention_test():
+    """Open a new test and this fails: decide then what Prime must not see, and hold it on all these surfaces together."""
     test = json.loads((REPO / "config/attention_win_test.json").read_text(encoding="utf-8"))
-    held = {"the now": KIND in HELD_FROM_READERS.get("prime", ()), "the catch-up": KIND in catchup.EXCLUDED_KINDS,
-            "the explorers": KIND in explorer_skips(), "the letter": KIND in roundup.EXCLUDED_KINDS,
-            "the dream": KIND in HELD_FROM_READERS.get("dream", ()), "memory": KIND in HELD_FROM_READERS.get("memory", ()),
-            "reverie": KIND in HELD_FROM_READERS.get("reverie", ())}
-    assert len(set(held.values())) == 1, f"out of step: {held}"
-    assert held["the now"] == test["open"], "the attention test opened or closed: change every surface above together"
+    held = {"the catch-up": KIND in catchup.EXCLUDED_KINDS, "the explorers": KIND in explorer_skips(),
+            **{o: KIND in HELD_FROM_READERS.get(o, ()) for o in ("prime", "dream", "memory", "reverie")}}
+    assert not any(held.values()) and not test["open"], held
+    assert KIND in catchup.EPISODE_KINDS
 
 
 def test_the_who_am_i_now_sitting_is_not_shown_them():
-    # Hub reads this now for every curiosity line, the self.now sitting included (curiosity_investigation._read_now).
+    # Hub reads this now for every other curiosity line (curiosity_investigation._read_now).
     assert KIND in HELD_FROM_READERS["curiosity"]
 
 
 def test_the_trials_own_pass_comment_says_to_lift_curiositys_hold():
     # The trial ends on counts, not on a date, and the count was paused on 2026-12-24. So the daily check that posts the pass says it.
-    says = "choice_sitting" in (REPO / "scripts/post_self_now_gate_changes.py").read_text(encoding="utf-8")
-    assert says == (KIND in HELD_FROM_READERS.get("curiosity", ())), "lift the hold and drop the reminder together"
+    # It reads the list itself, so it names every kind held then, and none once the hold is lifted.
+    from scripts.post_self_now_gate_changes import held_from_curiosity, lift_the_hold
+
+    held = held_from_curiosity()
+    assert set(held) == set(HELD_FROM_READERS.get("curiosity", ()))
+    assert all(f"`{kind}`" in lift_the_hold(held) for kind in held)
 
 
-def test_the_letters_roundup_is_the_same_with_and_without_a_sitting():
+def test_a_cameras_answer_is_held_from_the_trial_too_and_from_nobody_else():
+    """camera_answer (Prime can look, 2026-12-25) starts when its switch goes on. If that is during the trial, the sitting must not see it."""
+    from scripts.post_self_now_gate_changes import held_from_curiosity, lift_the_hold
+
+    says = "`camera_answer`" in lift_the_hold(held_from_curiosity())
+    assert {o for o, kinds in HELD_FROM_READERS.items() if "camera_answer" in kinds} == {"curiosity"}
+    assert says and "camera_answer" not in SHADOW_NOW_EXCLUDED_KINDS, "lift the hold and drop the reminder together"
+
+
+def test_the_letters_roundup_quotes_a_sitting():
     from datetime import date
 
     import yaml
@@ -53,9 +66,9 @@ def test_the_letters_roundup_is_the_same_with_and_without_a_sitting():
     added = {"kinds": plain["kinds"] + [{"source_kind": KIND, "n": "25"}], "top": [mine, other],
              "history": [{"source_kind": KIND, "day": "2026-12-21", "n": "25"}], "cited": [{**mine, "citing_organ": "prime", "citing_ref": "thought:1"}]}
     a, b = (roundup.build(date(2026, 12, 28), got, registry) for got in (plain, added))
-    assert a.lines == b.lines and any("picked a concern" in line for line in a.lines)
+    assert not any("chose 2 links" in line for line in a.lines) and any("chose 2 links" in line for line in b.lines)
 
 
 def test_every_other_reader_is_shown_them():
-    assert {o for o, kinds in HELD_FROM_READERS.items() if KIND in kinds} == {"prime", "curiosity", "dream", "memory", "reverie"}
+    assert {o for o, kinds in HELD_FROM_READERS.items() if KIND in kinds} == {"curiosity"}
     assert KIND not in SHADOW_NOW_EXCLUDED_KINDS

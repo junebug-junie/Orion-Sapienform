@@ -13,7 +13,8 @@ One function (`read_current_self`) returns the current self for a surface (``"ch
     ``"chat"``; ``None`` on ``"prime"``.
   * ``operational``: how Orion is running right now, measured by code (Patch 6,
     ``orion/self_state/operational.py``), on ``"chat"`` only. A separate field: it never edits
-    ``self:definition``. Prime waits for the attention winner test.
+    ``self:definition``. Prime is not given it (it waited for the attention
+    winner test, which closed on 2026-12-24; giving it is a change of its own).
 
 Rules enforced here:
   1. Never cuts Orion's stored text. Orion is held to length on write (1,200 chars for
@@ -91,11 +92,12 @@ DEFINITION_TEXT_WARN_CHARS = 1200
 # The writer holds self:showing:<surface> to orion.curiosity.self_showing.SHOWING_NOTE_RENDER_CHARS (500).
 SHOWING_TEXT_WARN_CHARS = 500
 
-# Prefers self.now rows (change_note IS NOT NULL) ahead of pre-split anatomy rows, then created_at DESC.
+# Prefers self.now rows (change_note IS NOT NULL) ahead of pre-split anatomy rows, then created_at DESC. An answer Orion
+# took back is skipped (orion/self_state/withdrawn.py), so chat falls back to the last one that stands.
 SELF_DEFINITION_SQL = """
 SELECT entry_id, content, version, evidence_refs, created_at, change_note, current_user AS read_role
 FROM self_concept_history
-WHERE concept_id = 'self:definition' AND produced_by = 'curiosity_self_inquiry'
+WHERE concept_id = 'self:definition' AND produced_by = 'curiosity_self_inquiry' AND withdrawn_at IS NULL
 ORDER BY (change_note IS NOT NULL) DESC, created_at DESC
 LIMIT 1
 """

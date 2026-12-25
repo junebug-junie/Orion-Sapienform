@@ -100,6 +100,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from orion.prime.state import (NeedDampV1, NeedFiredV1, PrimeNeedsStateV1, PrimeStateV1, concern_ttl,
                                is_promise_concern)
+from orion.schemas.temporal_self import sql_model_cite
 
 NeedName = Literal["horizon", "surprise", "connection", "learning"]
 NEED_NAMES: tuple[str, ...] = ("horizon", "surprise", "connection", "learning")
@@ -122,7 +123,10 @@ SURPRISE_BAR_FLOOR = SURPRISE_BAR_NATS - 1e-10
 # Kinds whose surprise_nats is an outcome surprisal by construction: -ln P(observed) under the forecast
 # (orion/temporal_self/sources.py prediction_surprise). Any other kind qualifies only row by row, when its payload
 # says surprise_kind = 'surprisal' (an act close after the act-surprise switch); a missing value reads as 'kl'.
-OUTCOME_SURPRISAL_KINDS: frozenset[str] = frozenset({"prediction_surprise"})
+OUTCOME_SURPRISAL_KINDS: frozenset[str] = frozenset({"prediction_surprise", "expectation_result"})
+# A guess Orion made from their standing picture (orion/expecting). When it is about an act or a forecast its row carries no
+# surprise: that surprise has its own row already, and one surprise feeds hunger once.
+GUESS_KIND = "expectation_result"
 SURPRISAL_KIND = "surprisal"
 # Kinds whose chance is one Orion stated for this one claim: a curiosity finding bet (orion/curiosity/finding_bet.py,
 # graded by orion-prediction). Only chance_words reads it; it changes what the content line says, never what is read.
@@ -331,6 +335,27 @@ SENTINEL_COUNTS_SQL = (f"(e.source_kind <> '{SENTINEL_KIND}'"
                        " OR (%(sentinel_road)s AND coalesce(e.payload_json->'independent' = 'true'::jsonb, false)))")
 
 
+# The whole rule in SQL, for the reads that repeat it: orion-durable-runs app/temporal_self_store.py HUNGER_SURPRISES_SQL (what makes Prime
+# hungry), app/relief_store.py SURPRISE_SQL (what the relief learner counts) and scripts/analysis/prime_picture_holdback.py --hunger.
+# One text, so they can not disagree. Alias e. coalesce: a row with no surprise_kind key must read FALSE, not NULL.
+HUNGER_OUTCOME = ("(e.source_kind = ANY(%(outcome_kinds)s)"
+                  " OR coalesce(e.payload_json->>'surprise_kind', '') = 'surprisal')")
+# is_own_thought_act: Prime's own thought act (action_outcome act:infer by prime) never wakes it.
+HUNGER_OWN_THOUGHT = ("(e.source_kind = 'action_outcome'"
+                      " AND coalesce(e.payload_json->>'dispatch_kind', '') = 'act:infer'"
+                      " AND coalesce(e.payload_json->>'target_id', '') = 'prime')")
+# is_held_output_used_act: an output_used act's outcome is held out until Patch 3's citing-organ gate,
+# and so is an act row that names no signal (fails closed; Orion's review of #4263, round 3, question 4).
+HUNGER_HELD_OUTPUT_USED = ("(e.source_kind = 'action_outcome'"
+                           " AND (coalesce(e.payload_json->>'signal_id', '') = 'output_used'"
+                           " OR (coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'"
+                           " AND coalesce(e.payload_json->>'signal_id', '') = '')))")
+HUNGER_COUNTS_SQL = f"{HUNGER_OUTCOME} AND NOT {HUNGER_OWN_THOUGHT} AND NOT {HUNGER_HELD_OUTPUT_USED} AND {SENTINEL_COUNTS_SQL}"
+# Which use ends a surprise's pull (alias u). A cite that code expanded does not: a stance arc cite ('...|arc:<id>', #4097) and a
+# reverie seed cite ('...|seed:<ref>', #4090), #4186. A cite by any organ does, Understanding's too.
+HUNGER_USED_SQL = sql_model_cite("u.citing_ref")
+
+
 def sentinel_counts(source_kind: Any, payload: Any, road: bool) -> bool:
     if str(source_kind or "") != SENTINEL_KIND:
         return True
@@ -371,6 +396,8 @@ def chance_words(source_kind: Any, chance: float) -> str:
     An act's p is the act ledger's running estimate for that kind of act (verb, actor, signal), stamped at open: a
     base rate for the family, not a chance Orion stated for this one act. A finding bet's p is the one Orion stated in
     the run's bet clause, so it is said as Orion's own bet."""
+    if str(source_kind or "") == GUESS_KIND:
+        return f"your own guess, made from your picture of what is going on, gave what happened a {chance:.1%} chance"
     if str(source_kind or "") in OUTCOME_SURPRISAL_KINDS:
         return f"the forecast gave what happened a {chance:.1%} chance"
     if str(source_kind or "") in STATED_BET_KINDS:

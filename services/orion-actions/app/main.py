@@ -17,7 +17,6 @@ from zoneinfo import ZoneInfo
 import uvicorn
 from fastapi import FastAPI
 
-from orion.cognition.daily_metacog_budget import build_daily_metacog_skill_catalog
 from orion.cognition.skills_manifest import build_compact_skill_catalog, load_skill_manifest
 from orion.cognition.plan_loader import build_plan_for_verb
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
@@ -39,7 +38,7 @@ from orion.journaler import (
     draft_from_cortex_result,
     resolve_policy,
 )
-from orion.schemas.actions.daily import DailyMetacogV1, DailyPulseV1
+from orion.schemas.actions.daily import DailyPulseV1
 from orion.schemas.collapse_mirror import CollapseMirrorEntryV2, CollapseMirrorStoredV1
 from orion.schemas.compactor_digest_run import COMPACTOR_DIGEST_WORKFLOW
 from orion.schemas.durable_run import DURABLE_RUN_STATE_CHANNEL, DURABLE_RUN_STATE_KIND, DurableRunStateV1
@@ -115,7 +114,6 @@ _actions_rpc_bus = None
 PROCESS_STARTED_AT_UTC = datetime.now(timezone.utc)
 
 ACTION_DAILY_PULSE_V1 = "daily_pulse_v1"
-ACTION_DAILY_METACOG_V1 = "daily_metacog_v1"
 ACTION_DAILY_GOAL_ARCHIVE = "autonomy_goal_archive"
 SCHEDULER_CURSOR_JOURNAL_KEY = "daily_journal"
 SCHEDULER_CURSOR_WALKWAY_KEY = "walkway_journal"
@@ -130,19 +128,8 @@ _SKILL_MANIFEST = load_skill_manifest()
 _SKILL_IDS = {item.skill_id for item in _SKILL_MANIFEST}
 _READ_ONLY_SKILL_IDS = {item.skill_id for item in _SKILL_MANIFEST if item.read_only}
 _SKILLS_CATALOG_COMPACT = build_compact_skill_catalog()
-# daily_metacog_v1 has a hard prompt budget in cortex-exec; the full JSON catalog
-# above pushed it over from 2026-09-03 and the report failed every night. Metacog
-# gets a one-line-per-read-only-skill catalog sized from the template + the max
-# recall digest (orion/cognition/daily_metacog_budget.py). Pulse keeps the JSON.
-_DAILY_METACOG_SKILLS_CATALOG, _DAILY_METACOG_SKILLS_CATALOG_COUNT = build_daily_metacog_skill_catalog(_SKILL_MANIFEST)
 
-
-def _daily_skills_catalog_context(action_name: str) -> dict[str, Any]:
-    if action_name == ACTION_DAILY_METACOG_V1:
-        return {
-            "skills_catalog_count": _DAILY_METACOG_SKILLS_CATALOG_COUNT,
-            "skills_catalog_compact": _DAILY_METACOG_SKILLS_CATALOG,
-        }
+def _daily_skills_catalog_context() -> dict[str, Any]:
     return {
         "skills_catalog_count": len(_SKILL_MANIFEST),
         "skills_catalog_compact": _SKILLS_CATALOG_COMPACT,
@@ -332,7 +319,7 @@ def _extract_plan_final_text(result_payload: dict[str, Any]) -> str:
 def _plan_failure_detail(result_payload: dict[str, Any], *, max_chars: int = 500) -> str | None:
     """Why a plan produced no text, from the step that failed.
 
-    Without this, a cortex-exec step failure (e.g. daily_metacog_prompt_over_limit)
+    Without this, a cortex-exec step failure (e.g. an RPC timeout)
     reached orion-actions only as ``cortex_exec_missing_final_text`` and the real
     cause lived only in cognition_traces.steps[].error.
     """
@@ -356,31 +343,6 @@ def _json_loads_strict(text: str) -> dict[str, Any]:
     return data
 
 
-def _clamp_daily_metacog_payload(parsed: dict[str, Any], *, action_name: str) -> dict[str, Any]:
-    if not isinstance(parsed, dict):
-        return parsed
-    if action_name != ACTION_DAILY_METACOG_V1:
-        return parsed
-
-    clamped = dict(parsed)
-    max_lengths = {
-        "course_correction": 300,
-        "tomorrow_experiment": 240,
-    }
-    for field, limit in max_lengths.items():
-        value = clamped.get(field)
-        if isinstance(value, str) and len(value) > limit:
-            logger.warning(
-                "daily payload field exceeded max length; clamping action=%s field=%s original_len=%s max_len=%s",
-                action_name,
-                field,
-                len(value),
-                limit,
-            )
-            clamped[field] = value[:limit].rstrip()
-    return clamped
-
-
 def _normalize_daily_skill_selection(parsed: dict[str, Any], *, action_name: str) -> tuple[dict[str, Any], list[str]]:
     if not isinstance(parsed, dict):
         return parsed, []
@@ -389,8 +351,6 @@ def _normalize_daily_skill_selection(parsed: dict[str, Any], *, action_name: str
     invalid_fields: list[str] = []
     if action_name == ACTION_DAILY_PULSE_V1:
         field = "focus_skill_id"
-    elif action_name == ACTION_DAILY_METACOG_V1:
-        field = "tomorrow_experiment_skill_id"
     else:
         return normalized, []
 
@@ -432,9 +392,7 @@ def _enqueue_self_experiment_candidate(
         }
     )
     payload = {**body, "provenance": provenance}
-    if action_name == ACTION_DAILY_METACOG_V1:
-        payload.setdefault("source", "daily_metacog_v1")
-    elif action_name == ACTION_DAILY_PULSE_V1:
+    if action_name == ACTION_DAILY_PULSE_V1:
         payload.setdefault("source", "daily_pulse_v1")
     payload.setdefault("source_ref", request_date)
     payload.setdefault("correlation_id", str(parent.correlation_id))
@@ -578,10 +536,6 @@ async def _rpc_request_with_retry(
 
 def _daily_pulse_dedupe_key(window: DailyWindow) -> str:
     return f"actions:daily_pulse:{window.request_date}:{settings.node_name}:{settings.actions_recipient_group}"
-
-
-def _daily_metacog_dedupe_key(window: DailyWindow) -> str:
-    return f"actions:daily_metacog:{window.request_date}:{settings.node_name}"
 
 
 def _daily_notify_request(
@@ -734,7 +688,7 @@ def daily_failure_notify_request(
     Durable and queryable in notify_requests (event_kind ``orion.daily.failed``);
     the error text is the step error cortex-exec returned (see _plan_failure_detail).
     """
-    label = "Daily Metacog" if action_name == "daily_metacog_v1" else "Daily Pulse"
+    label = "Daily Pulse"
     err = (error or "unknown")[:600]
     body = (
         f"Orion's {label} for {report_date} was not written. It failed {attempts} time(s) "
@@ -805,7 +759,7 @@ def _publish_daily_outputs(
     chat_message_accepted = None
     if settings.actions_async_messages_enabled and settings.actions_daily_async_messages_enabled:
         logger.info("daily_async_message_attempted action=%s correlation_id=%s", action_name, correlation_id)
-        chat_tags = ["actions", "daily", "pulse"] if action_name == ACTION_DAILY_PULSE_V1 else ["actions", "daily", "metacog"]
+        chat_tags = ["actions", "daily", "pulse"]
         chat_message_accepted = _send_orion_async_message(
             notify=notify,
             title=title,
@@ -1334,7 +1288,7 @@ async def lifespan(app: FastAPI):
         else:
             last_daily_run[_ck] = _cv
     cursor_keys_at_startup = frozenset(scheduler_cursor_store.all().keys())
-    # Bounded nightly retries for daily_pulse_v1 / daily_metacog_v1 and for each
+    # Bounded nightly retries for daily_pulse_v1 and for each
     # walkway journal job, persisted next to the scheduler cursors
     # (app/daily_retry_gate.py).
     daily_attempt_gate = DailyAttemptGate(
@@ -1694,20 +1648,9 @@ async def lifespan(app: FastAPI):
         t0 = time.monotonic()
         acquired = False
         outcome = DailyAttemptResult(completed=False, attempted=True, failure_reason="daily_execute_no_outcome")
-        # Only daily_metacog_v1 is an act family (A5 verb map); daily_pulse_v1 opens nothing.
-        dact = act_emit.ActTrace(
-            _act_publish if action_name == ACTION_DAILY_METACOG_V1 else None,
-            act_emit.daily_metacog_act(
-                dedupe_key, str(parent.correlation_id),
-                horizon=act_emit.daily_metacog_horizon_sec(settings.actions_exec_timeout_seconds),
-            ),
-            component="daily_metacog.act",
-            correlation_id=str(parent.correlation_id),
-        )
         try:
             await sem.acquire()
             acquired = True
-            await dact.open()
             await _audit(parent, status="started", event_id=dedupe_key, action_name=action_name)
             context = {
                 "request_date": window.request_date,
@@ -1718,7 +1661,7 @@ async def lifespan(app: FastAPI):
                 "recipient_group": settings.actions_recipient_group,
                 "session_id": settings.actions_session_id,
                 "trace_id": str(parent.correlation_id),
-                **_daily_skills_catalog_context(action_name),
+                **_daily_skills_catalog_context(),
             }
             parse_retry_used = False
             skill_validation_retry_used = False
@@ -1755,7 +1698,6 @@ async def lifespan(app: FastAPI):
 
                 try:
                     parsed = _json_loads_strict(final_text)
-                    parsed = _clamp_daily_metacog_payload(parsed, action_name=action_name)
                     parsed, invalid_skill_fields = _normalize_daily_skill_selection(parsed, action_name=action_name)
                     if invalid_skill_fields and attempt == 1:
                         skill_validation_retry_used = True
@@ -1786,36 +1728,14 @@ async def lifespan(app: FastAPI):
             if parsed is None:
                 raise RuntimeError("daily_json_parse_unavailable")
 
-            if action_name == ACTION_DAILY_PULSE_V1:
-                model = DailyPulseV1.model_validate(parsed)
-                event_kind = "orion.daily.pulse"
-                title = "Orion — Daily Pulse"
-            else:
-                model = DailyMetacogV1.model_validate(parsed)
-                event_kind = "orion.daily.metacog"
-                title = "Orion — Daily Metacog"
+            model = DailyPulseV1.model_validate(parsed)
+            event_kind = "orion.daily.pulse"
+            title = "Orion — Daily Pulse"
 
             model_payload = model.model_dump(mode="json")
             if action_name == ACTION_DAILY_PULSE_V1 and model.focus_skill_id:
                 _enqueue_self_experiment(
                     skill_id=model.focus_skill_id,
-                    action_name=action_name,
-                    parent=parent,
-                    request_date=window.request_date,
-                )
-            if action_name == ACTION_DAILY_METACOG_V1 and model.tomorrow_experiment_skill_id:
-                _enqueue_self_experiment(
-                    skill_id=model.tomorrow_experiment_skill_id,
-                    action_name=action_name,
-                    parent=parent,
-                    request_date=window.request_date,
-                )
-            elif action_name == ACTION_DAILY_METACOG_V1 and model.tomorrow_experiment:
-                _enqueue_self_experiment_candidate(
-                    body={
-                        "experiment_type": "manual_review_candidate",
-                        "question": model.tomorrow_experiment,
-                    },
                     action_name=action_name,
                     parent=parent,
                     request_date=window.request_date,
@@ -1867,7 +1787,6 @@ async def lifespan(app: FastAPI):
 
             if generic_ok and chat_ok:
                 deduper.mark_done(dedupe_key)
-                await dact.close(True, f"delivered duration_ms={dt_ms}")
                 await _audit(parent, status="completed", event_id=dedupe_key, action_name=action_name, extra=extra)
                 outcome = DailyAttemptResult(completed=True)
             else:
@@ -1877,13 +1796,11 @@ async def lifespan(app: FastAPI):
                 elif chat_message_accepted and not chat_message_accepted.ok:
                     reason = chat_message_accepted.detail
                 outcome = DailyAttemptResult(completed=False, failure_reason=f"notify_failed:{reason or 'unknown'}")
-                await dact.close(False, f"notify_failed:{reason or 'unknown'}")
                 await _audit(parent, status="failed", event_id=dedupe_key, action_name=action_name, reason=reason, extra=extra)
 
         except Exception as exc:
             dt_ms = int((time.monotonic() - t0) * 1000)
             outcome = DailyAttemptResult(completed=False, failure_reason=str(exc) or exc.__class__.__name__)
-            await dact.close(False, f"raised:{type(exc).__name__}:{str(exc)[:200]}")
             await _audit(
                 parent,
                 status="failed",
@@ -1893,9 +1810,6 @@ async def lifespan(app: FastAPI):
                 extra={"duration_ms": dt_ms},
             )
             logger.exception("Daily action failed action=%s dedupe=%s", action_name, dedupe_key)
-        except BaseException as exc:  # cancellation: close at 0, then re-raise
-            await dact.close(False, f"raised:{type(exc).__name__}")
-            raise
         finally:
             if acquired:
                 sem.release()
@@ -1972,7 +1886,7 @@ async def lifespan(app: FastAPI):
         payload = env.payload if isinstance(env.payload, dict) else {}
         override_date = payload.get("date") if isinstance(payload.get("date"), str) else settings.actions_daily_run_once_date
         window = build_daily_window(tz_name=settings.actions_daily_timezone, override_date=override_date)
-        dedupe_key = _daily_pulse_dedupe_key(window) if action_name == ACTION_DAILY_PULSE_V1 else _daily_metacog_dedupe_key(window)
+        dedupe_key = _daily_pulse_dedupe_key(window)
         ok = (await _execute_daily(env, action_name=action_name, window=window, dedupe_key=dedupe_key)).completed
         if ok:
             tz = ZoneInfo(settings.actions_daily_timezone)
@@ -2260,9 +2174,6 @@ async def lifespan(app: FastAPI):
         if kind == "orion.actions.trigger.daily_pulse.v1":
             await _handle_manual_daily(env, action_name=ACTION_DAILY_PULSE_V1)
             return
-        if kind == "orion.actions.trigger.daily_metacog.v1":
-            await _handle_manual_daily(env, action_name=ACTION_DAILY_METACOG_V1)
-            return
         if kind == "orion.actions.trigger.journal.v1":
             await _handle_journal_manual(env)
             return
@@ -2324,7 +2235,7 @@ async def lifespan(app: FastAPI):
         now_utc: datetime,
         forced_date: str | None,
     ) -> str:
-        """Scheduled daily_pulse_v1 / daily_metacog_v1 run, with bounded retries.
+        """Scheduled daily_pulse_v1 run, with bounded retries.
 
         Retry policy by failure class lives in app/daily_retry_gate.py. After the
         last allowed failure for a date: one audit row (status=gave_up), one
@@ -2332,14 +2243,9 @@ async def lifespan(app: FastAPI):
         only set on success.
         """
         window = build_daily_window(now_utc=now_utc, tz_name=settings.actions_daily_timezone, override_date=forced_date)
-        key = _daily_pulse_dedupe_key(window) if action_name == ACTION_DAILY_PULSE_V1 else _daily_metacog_dedupe_key(window)
-        trigger_kind = (
-            "orion.actions.trigger.daily_pulse.v1"
-            if action_name == ACTION_DAILY_PULSE_V1
-            else "orion.actions.trigger.daily_metacog.v1"
-        )
+        key = _daily_pulse_dedupe_key(window)
         env = BaseEnvelope(
-            kind=trigger_kind,
+            kind="orion.actions.trigger.daily_pulse.v1",
             source=src,
             correlation_id=str(uuid4()),
             payload={"date": window.request_date},
@@ -2685,23 +2591,6 @@ async def lifespan(app: FastAPI):
                             )
                         else:
                             deduper.release(dedupe_key)
-
-                meta_should_run, meta_local_date = should_run_daily(
-                    now_utc=now_utc,
-                    tz_name=settings.actions_daily_timezone,
-                    hour_local=settings.actions_daily_metacog_hour_local,
-                    minute_local=settings.actions_daily_metacog_minute_local,
-                    last_ran_date=last_daily_run.get(ACTION_DAILY_METACOG_V1),
-                )
-                await _scheduled_daily_tick(
-                    action_name=ACTION_DAILY_METACOG_V1,
-                    due=settings.actions_daily_metacog_enabled and (
-                        meta_should_run or (settings.actions_daily_run_on_startup and ACTION_DAILY_METACOG_V1 not in last_daily_run)
-                    ),
-                    local_date=meta_local_date,
-                    now_utc=now_utc,
-                    forced_date=forced_date,
-                )
 
                 await _walkway_journal_tick(now_utc=now_utc)
 

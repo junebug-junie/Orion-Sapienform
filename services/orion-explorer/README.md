@@ -4,7 +4,7 @@ Between Prime's thoughts, explorers follow what is already joined in Orion's rec
 most 6 steps. Code picks the next step. When several are equally good, and Prime is at rest or gathering (never while Prime thinks) with a body that is `engaged` or `idle`, it may ask orion-durable-runs
 (`POST /exploration/pick`, `EXPLORER_PICK_URL`) for one small model call: at most 8 options that code lists, or stop. The step stores the options
 shown, what code would have taken (`code_took`), what the model took, and the reason when there was no answer; code's step then stands,
-and no tie is asked about for 5 minutes. When the start has no words, nothing is asked for the rest of that look. `/health` `model_picks` counts each outcome since boot, and `refused_by_reason` splits the refusals: `start_wordless`, `no_labels` (fewer than two options have words), `exploration_share_zero`, `paced` and the others. `not_asked` counts the ties nobody was asked about because of Prime's state, by the whole reason: `prime: wake`, `prime: body strained`. A stop ends the look only when every tied option was shown. `overridden` says why a look did not do what the model answered: options it was not shown, or a direction that came later. How many a day is
+and no tie is asked about for 5 minutes. When the start has no words, nothing is asked for the rest of that look. `EXPLORER_WORDS_ENABLED` (ships `false`): on, the model reads the words of the stored record itself (`orion/exploration/words.py`), so an energy hour, a chat turn, an organ or a named belief can be shown too, a refusal names the kinds that had no words and why, and `GET /exploration/chain/{id}` adds `finding_words`: each finding in one sentence with each ref beside its words, or the reason it has none. What was said in a chat, and what a memory says, are withheld on that route (`private_chat`, `private_memory`), and so is a person's name (`private_name`), because the route asks for no login and its port is published on every address of the host: any machine that reaches athena can read it. Other records can still repeat a memory or a chat; a few do. A belief or a concept has no row that is read: its id is its name, and both readers say so (`known only by its name`, `the belief named`). Each step's `pick.withheld` in `exploration_work.steps_json` keeps the refs that had no words and why, never text. A read that failed or was too slow is `unasked:`, not `start_wordless:` (or `look_time_spent:` when the look's own time ran out), and is logged as `explorer_pick_unasked`. It is stricter too: a reading with no journal words, and a dream cycle whose label is only its trigger, are not shown. Off, only the labels of `orion/exploration/labels.py` are used. `/health` `model_picks` counts each outcome since boot, and `refused_by_reason` splits the refusals: `start_wordless`, `no_labels` (fewer than two options have words), `exploration_share_zero`, `paced`, `unasked` and the others. `look_time_spent`: the look had used up its own database time, so no words were read, or they were not read in what was left; the reason says how many seconds that was. `unasked_by_cause` splits `unasked`: `read_too_slow` (the words were not read in the full 5 s, or 10 s with the switch off), or the name of the error (`UndefinedTable`). It counts with the switch off too. After a refusal other than `start_wordless`, `no_labels` and `look_time_spent` no tie is asked about for 5 minutes, so the counts are no count of all ties: compare shares. `not_asked` counts the ties nobody was asked about because of Prime's state, by the whole reason: `prime: wake`, `prime: body strained`. A stop ends the look only when every tied option was shown. `overridden` says why a look did not do what the model answered: options it was not shown, or a direction that came later. How many a day is
 `MODEL_CALL_EXPLORATION_SHARE` on orion-durable-runs, 0 until Juniper raises it.
 
 Design: `docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md`, sections 3 to 9. Issue #5157, tasks C6 to C12, and issue #5158, tasks D2 and D7.
@@ -87,7 +87,18 @@ its heartbeat, and `orion:exploration:finding` after a finding is stored: ids on
 `exploration_work.mode` is hidden from Orion, in the view and in the routes, only while the comparison of modes runs (window
 `exploration_mode` in `experience_blind_window`). Before and after, everything is open. Logs never hold it.
 
-Not built here: `POST /exploration/work/{id}/steps` (step 7b). It has nobody at the other end yet.
+## Investigations Prime asks for (issue #5159, step 7b; ships OFF)
+
+`EXPLORER_INVESTIGATIONS_ENABLED`, `app/investigations.py`. This service keeps the record of an investigation and opens its records; the run itself, and its model calls, are in
+orion-durable-runs ("Work Prime commissions" in its README), which alone calls these routes:
+
+- `POST /exploration/investigations` opens one row of `exploration_work` with `kind = 'investigator'`. The same request gives the same row. An investigation that goes on from an earlier one stands in
+  its chain and names it as `parent_id`.
+- `POST /exploration/investigations/{work_id}/steps` opens one record that was among the options shown. A step stored already is not done again.
+- `POST /exploration/investigations/{work_id}/end` stores the answer. It is refused when it cites a record the run did not open.
+- `GET /exploration/evidence` gives findings and what they rest on in words, for a review.
+
+Off, the routes answer 503 and no row is written. An investigation makes no finding and asks for no look.
 
 ## Routes (port 8133)
 
@@ -100,7 +111,8 @@ Not built here: `POST /exploration/work/{id}/steps` (step 7b). It has nobody at 
 - `GET /exploration/findings?since=<iso with a zone>&limit=<1 to 500, default 200>`: what was found after `since`, oldest first, as
   `AgendaFindingsPageV1` (`orion/schemas/agenda.py`). `more`: ask again with the last `found_at`. `regions` and `looks` are null when they
   could not be read. If a finding's links or sources can not be read the answer is 503, never an empty list.
-- `GET /exploration/chain/{id}`: one chain, every step of every look, and its findings.
+- `GET /exploration/chain/{id}`: one chain, every step of every look, and its findings. For a person or an agent who asks by hand: nothing in this
+  repo calls it.
 
 ## First start, in order
 

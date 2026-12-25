@@ -52,6 +52,14 @@
     return service.last != null && serverNow - service.last < liveSec;
   }
 
+  // The bus always talks: when no service has a newer time than this, the graph's recorder stopped, not the services.
+  // Returns the newest stored time when the graph is stale, else null. Same rule as GRAPH_STALE_SEC in resolve.py.
+  function graphStaleSince(services, serverNow, staleSec) {
+    var newest = null;
+    (services || []).forEach(function (s) { if (s.last != null && (newest === null || s.last > newest)) newest = s.last; });
+    return newest !== null && serverNow - newest > staleSec ? newest : null;
+  }
+
   // ---------------------------------------------------------------- pocket (one browser's scratch tray)
   // Items are {ref, title, at, severity, pinned_at}; times are epoch seconds. Only refs and titles are kept:
   // the dossier is fetched fresh whenever an item is used. Lists are kept oldest-pinned first.
@@ -111,6 +119,17 @@
 
   // The text Ask Orion puts in the chat box for one dossier (spec section 6). It is a snapshot, so the
   // first line carries the date it was read. opts.time / opts.date format epoch seconds (local by default).
+  // The page colours a thing from its last poll; the card reads it fresh. When the trouble has passed in between,
+  // this says why it was drawn that way. null = nothing to add (not drawn as trouble, or the card explains it).
+  function drawnWhy(drawn, severity, time) {
+    if (!drawn || severity === 'red' || severity === 'amber') return null;
+    if (drawn.kind === 'link') {
+      return 'Drawn amber: the hop at ' + time(drawn.last) + ' was slow for this link: ' + Number(drawn.z).toFixed(1) + ' times its normal spread above its average.'
+        + ' The newest hop is no longer slow.';
+    }
+    if (drawn.kind === 'organ') return 'Its last problem on the page was at ' + time(drawn.last) + ': ' + drawn.label;
+    return 'Drawn red: it had gone an hour without a message.';
+  }
   function formatSkyBlock(d, opts) {
     var o = opts || {}, fmtTime = o.time || defaultTime, fmtDate = o.date || defaultDate;
     var st = d.status || {}, sev = st.severity || 'unknown';
@@ -170,12 +189,16 @@
     return nice(c.by) + ' used a ' + nice(c.from) + ' experience' + label;
   }
 
+  // One colour per organ, the same in the sky and in the Mind view.
+  var ORGAN_COLORS = {camera:'#3fa9ff',body:'#ff8a5c',prediction:'#5cf2c4',metacognition:'#c9d3ff',reverie:'#b48cff',dream:'#7a8cff',memory:'#f2a65a',reading:'#9be564',curiosity:'#ffd166',painting:'#ff7ac6',play:'#ff5d73',chat:'#7cf0ff',prime:'#ffe9a8',intention:'#a0ffea',personality:'#ff9ee5',day_letter:'#d9c49a',unregistered:'#888888'};
+
   var api = {
+    ORGAN_COLORS: ORGAN_COLORS,
     citeText: citeText,
-    insertSorted: insertSorted, countRates: countRates, countDeltas: countDeltas, binCounts: binCounts, isLive: isLive,
+    insertSorted: insertSorted, countRates: countRates, countDeltas: countDeltas, binCounts: binCounts, isLive: isLive, graphStaleSince: graphStaleSince,
     POCKET_KEY: POCKET_KEY, POCKET_MAX: POCKET_MAX, POCKET_TTL_SEC: POCKET_TTL_SEC,
     pocketAdd: pocketAdd, pocketPrune: pocketPrune, pocketRemove: pocketRemove, pocketSerialize: pocketSerialize, pocketParse: pocketParse,
-    formatSkyBlock: formatSkyBlock, segmentDistance: segmentDistance, polylineDistance: polylineDistance, nearestWithin: nearestWithin,
+    drawnWhy: drawnWhy, formatSkyBlock: formatSkyBlock, segmentDistance: segmentDistance, polylineDistance: polylineDistance, nearestWithin: nearestWithin,
   };
   global.OrionInnerSkyCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

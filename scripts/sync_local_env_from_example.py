@@ -207,6 +207,8 @@ SYNC_PREFIXES = (
     "PREDICTION_",
     # orion-explorer (issue #5157): new service, same dual-half rule; its SCOUTS_SHADOW is in SYNC_EXACT.
     "EXPLORER_",
+    # orion-body-roam (free roam planner, 2026-12-25): new service, every key is its own.
+    "BODY_ROAM_",
     "HARDWARE_WATCH_",
     "LLM_GATEWAY_POOL_",
     "LLM_GATEWAY_EXECUTOR_",
@@ -356,7 +358,6 @@ SYNC_PREFIXES = (
     "ACTIONS_SELF_EXPERIMENTS_",
     "CHANNEL_MEMORY_",
     "CORTEX_METACOG_",
-    "CORTEX_DAILY_METACOG_",
     "MEMORY_CONSOLIDATION_",
     "MEMORY_BOUNDARY_",
     "MEMORY_CLASSIFY_",
@@ -706,6 +707,7 @@ DEFAULT_SERVICES = (
     "orion-prediction",
     "orion-explorer",
     "orion-hardware-watch",
+    "orion-body-roam",
     # Added 2026-09-08 with the claude_limit producer. Same blind spot as
     # orion-whisper-tts above (PR #1956): the service was absent here AND no
     # SYNC_PREFIXES entry matched any of its keys, so a default invocation

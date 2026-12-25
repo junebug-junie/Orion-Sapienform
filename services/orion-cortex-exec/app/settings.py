@@ -129,11 +129,6 @@ class Settings(BaseSettings):
             "_forward_llm_uncertainty_metadata's existing spark_meta merge."
         ),
     )
-    daily_metacog_prompt_max_chars: int = Field(
-        8192,
-        alias="CORTEX_DAILY_METACOG_PROMPT_MAX_CHARS",
-        description="Fail daily_metacog_v1 LLM step before call when rendered prompt exceeds this char budget.",
-    )
     cortex_metacog_draft_prompt_max_chars: int = Field(
         16384,
         alias="CORTEX_METACOG_DRAFT_PROMPT_MAX_CHARS",
@@ -373,6 +368,13 @@ class Settings(BaseSettings):
     # orion-mind itself waits for the verb.
     commission_look_mind_url: str = Field("http://orion-athena-mind:6611", alias="COMMISSION_LOOK_MIND_URL")
     commission_look_timeout_sec: float = Field(8.0, alias="COMMISSION_LOOK_TIMEOUT_SEC")
+    # skills.perception.prime_look.v1: orion-vision-council, which has the pictures (POST /looks/prime). How long the verb waits comes with
+    # the look. Nothing sends the verb while PRIME_LOOK_ENABLED is false in orion-mind.
+    prime_look_council_url: str = Field("http://orion-athena-vision-council:8000", alias="PRIME_LOOK_COUNCIL_URL")
+    # skills.exploration.commission_work.v1: orion-durable-runs, which starts the run (POST /exploration/commissions). Nothing sends the verb
+    # while PRIME_INVESTIGATIONS_ENABLED and PRIME_REVIEW_REQUESTS_ENABLED are false in orion-mind.
+    commission_work_runs_url: str = Field("http://orion-athena-durable-runs:8121", alias="COMMISSION_WORK_RUNS_URL")
+    commission_work_timeout_sec: float = Field(8.0, alias="COMMISSION_WORK_TIMEOUT_SEC")
     # skills.physiology.state.v1: orion-durable-runs' read-only GET /physiology/report (app-net, port 8121).
     physiology_report_url: str = Field("http://orion-athena-durable-runs:8121", alias="ORION_PHYSIOLOGY_REPORT_URL")
     physiology_report_timeout_sec: float = Field(10.0, alias="ORION_PHYSIOLOGY_REPORT_TIMEOUT_SEC")

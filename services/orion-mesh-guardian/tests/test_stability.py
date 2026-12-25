@@ -4,6 +4,7 @@ import asyncio
 import logging
 
 import pytest
+import redis.exceptions
 
 from app import service as service_module
 from app.attention import AttentionPublisher
@@ -116,6 +117,54 @@ class TestGraphInflation:
         assert graph_inflation_alert("g", 118_112, 0) == []
 
 
+class TestDamagedEdge:
+    # Replies copied from FalkorDB 4.18.11 on 2026-12-25: the live graph, and the one kept from 12-24.
+    CLEAN = [["type(e)", "count(e)"], [], ["Cached execution: 1", "Query internal execution time: 5.7 milliseconds"]]
+    DAMAGED = [["type(e)", "count(e)"], [["PUBLISHES", 1]], ["Cached execution: 0", "Query internal execution time: 6.5 milliseconds"]]
+
+    def _check(self, monkeypatch, *replies):
+        guardian, _ = _guardian(monkeypatch, bus_redis=_FakeRedis(), falkordb=_FakeRedis(damage=list(replies)), restart_counts={})
+        return [asyncio.run(guardian._check_bus_graph_damage(T0)) for _ in replies]
+
+    def test_healthy_graph_is_quiet(self, monkeypatch) -> None:
+        assert self._check(monkeypatch, self.CLEAN) == [([], {"damaged_edges": 0})]
+
+    def test_one_damaged_edge_alerts_and_names_its_kind(self, monkeypatch) -> None:
+        # 78 extra nodes were far under the inflation ratio, so nothing alerted on 2026-12-24.
+        [(alerts, info)] = self._check(monkeypatch, self.DAMAGED)
+        assert [(a.kind, a.severity) for a in alerts] == [("graph_damaged_edge", "error")]
+        assert "PUBLISHES 1" in alerts[0].message
+        assert info == {"damaged_edges": 1}
+
+    def test_an_ordinary_empty_edge_is_not_damage(self, monkeypatch) -> None:
+        # orion_recall holds 33,000 of these and reads fine: same first reply, but the property read works.
+        falkor = _FakeRedis(damage=[self.DAMAGED], empty_edges_read_fine=True)
+        guardian, _ = _guardian(monkeypatch, bus_redis=_FakeRedis(), falkordb=falkor, restart_counts={})
+        assert asyncio.run(guardian._check_bus_graph_damage(T0)) == ([], {"damaged_edges": 0, "empty_edges": 1})
+
+    def test_a_property_read_that_times_out_counts_as_a_failed_scan(self, monkeypatch) -> None:
+        falkor = _FakeRedis(damage=[self.DAMAGED] * 3, read_error="Query timed out")
+        guardian, _ = _guardian(monkeypatch, bus_redis=_FakeRedis(), falkordb=falkor, restart_counts={})
+        seen = [[a.kind for a in asyncio.run(guardian._check_bus_graph_damage(T0))[0]] for _ in range(3)]
+        assert seen == [[], [], ["graph_damage_unwatched"]]
+
+    @pytest.mark.parametrize("bad", [ConnectionError("down"), [], [["x"], None, []], "text"])
+    def test_a_scan_that_keeps_failing_alerts(self, monkeypatch, bad) -> None:
+        seen = [[a.kind for a in alerts] for alerts, _ in self._check(monkeypatch, bad, bad, bad)]
+        assert seen == [[], [], ["graph_damage_unwatched"]]
+
+    def test_one_good_scan_resets_the_count(self, monkeypatch) -> None:
+        down = ConnectionError("down")
+        assert all(alerts == [] for alerts, _ in self._check(monkeypatch, down, down, self.CLEAN, down, down))
+
+    def test_the_cycle_runs_it(self, monkeypatch) -> None:
+        guardian, attention = _guardian(
+            monkeypatch, bus_redis=_FakeRedis(), falkordb=_FakeRedis(graph_count=1, damage=[self.DAMAGED]), restart_counts={}
+        )
+        asyncio.run(guardian.run_stability_checks(T0))
+        assert "graph_damaged_edge" in [e["context"]["event"] for e in attention.events]
+
+
 class TestAlertGate:
     def test_same_key_is_suppressed_until_realert_window(self) -> None:
         gate = AlertGate()
@@ -126,11 +175,15 @@ class TestAlertGate:
 
 
 class _FakeRedis:
-    def __init__(self, *, stats=None, persistence=None, save="3600 1", graph_count=None) -> None:
+    def __init__(self, *, stats=None, persistence=None, save="3600 1", graph_count=None, damage=None, empty_edges_read_fine=False,
+                 read_error="Attempted to access undefined attribute") -> None:
         self._stats = stats or {}
         self._persistence = persistence or {}
         self._save = save
         self._graph_count = graph_count
+        self._damage = damage or []
+        self._empty_edges_read_fine = empty_edges_read_fine
+        self._read_error = read_error
 
     async def info(self, section: str):
         return self._stats if section == "stats" else self._persistence
@@ -139,6 +192,15 @@ class _FakeRedis:
         return {"save": self._save}
 
     async def execute_command(self, *args):
+        if "count(e.count)" in args[2]:
+            if self._empty_edges_read_fine:
+                return [["count(e.count)"], [[0]], ["stats"]]
+            raise redis.exceptions.ResponseError(self._read_error)
+        if "size(keys(e)) = 0" in args[2]:
+            reply = self._damage.pop(0) if self._damage else [["type(e)", "count(e)"], [], ["stats"]]
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
         if self._graph_count is None:
             raise ConnectionError("falkordb down")
         return [["count(c)"], [[self._graph_count]], ["stats"]]

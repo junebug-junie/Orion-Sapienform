@@ -465,6 +465,9 @@ class PerceptionContextV1(BaseModel):
     row's words, "Juniper (from the face)" or "Juniper (probably)". Still only the one person the
     camera's prior names; anyone else is "someone else" (`orion/vision/room_visit.py`).
 
+    **2026-12-24, Juniper's yes to the "recognize anyone" design**: `face_names` may name anybody she has labelled, but
+    only from a camera and a clue that passed her own checks.
+
     `available=False` is a real state, not an error state: it is how "I have not
     seen anything recently" is represented, and it must render as exactly that
     rather than as a stale observation presented as current.
@@ -563,6 +566,11 @@ class PerceptionContextV1(BaseModel):
     # extra="forbid" does not make this a consumer-first migration.
     street_summary: Optional[str] = None
     street_stream_id: Optional[str] = None
+
+    # Who a camera knew by their face, and names Orion was told that Juniper says were wrong (orion/situational/face_names.py).
+    # The one place another person's name may cross, by Juniper's yes to the design of 2026-12-24: only from a camera
+    # that passed her own checks (orion/vision/belief_gate.py). None when there is nothing to say. Same dict-crossing note.
+    face_names: Optional[str] = None
 
     # Every configured camera (room and street) as Orion's own sense, read
     # live each brief (orion.situational.camera_eyes). Rendered as one
@@ -728,6 +736,20 @@ class ReverieContextV1(BaseModel):
     source: str = "unavailable"
 
 
+class FaceNameToldV1(BaseModel):
+    """One name of the face-names line, with the camera's belief behind it (vision_visit_belief)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    belief_id: str
+    visit_id: str
+    visit_kind: Literal["story", "room"]
+    person_label: str
+    stream_id: str
+    top_clue: Optional[str] = None
+    last_seen_at: datetime
+
+
 class SituationDiagnosticsV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -735,6 +757,9 @@ class SituationDiagnosticsV1(BaseModel):
     provider_errors: dict[str, str] = Field(default_factory=dict)
     relevance_reasons: list[str] = Field(default_factory=list)
     generated_with_partial_context: bool = False
+    # The names that are in this brief's own text; empty when a full brief cut their line. It rides to cockpit_turn_sighting (stage
+    # situation, raw.diagnostics), where the temporal_self source name_told reads which names a turn carried.
+    face_names_told: list[FaceNameToldV1] = Field(default_factory=list)
 
 
 class SituationBriefV1(BaseModel):

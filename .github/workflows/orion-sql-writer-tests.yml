@@ -41,12 +41,14 @@ on:
       - "services/orion-vision-host/app/**"   # test_vision_adaface_shadow.py follows a vector from the host to the row
       - "services/orion-vision-window/app/**"
       - "scripts/sql/2026-12-23_grant_orion_readonly_face_supply.sql"
+      - "scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql"
       - "config/vision_zones.yaml"
       - "config/vision_topology.yaml"
       - "services/orion-sql-db/**"
       - "services/orion-sql-writer/**"
       - "scripts/backfill_reading_act_cost.py"   # tested by test_act_reading_cost_integration.py
       - "scripts/undo_vision_link.py"   # tested by test_vision_link_undo.py
+      - "scripts/README.md"   # test_ladder_watch_sql.py runs its queries word for word
       - "scripts/backfill_reading_act_energy.py"   # tested by test_reading_energy_closure_integration.py
       - "orion/situational/street_material.py"
       - "services/orion-substrate-runtime/**"
@@ -91,12 +93,14 @@ on:
       - "services/orion-vision-host/app/**"   # test_vision_adaface_shadow.py follows a vector from the host to the row
       - "services/orion-vision-window/app/**"
       - "scripts/sql/2026-12-23_grant_orion_readonly_face_supply.sql"
+      - "scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql"
       - "config/vision_zones.yaml"
       - "config/vision_topology.yaml"
       - "services/orion-sql-db/**"
       - "services/orion-sql-writer/**"
       - "scripts/backfill_reading_act_cost.py"   # tested by test_act_reading_cost_integration.py
       - "scripts/undo_vision_link.py"   # tested by test_vision_link_undo.py
+      - "scripts/README.md"   # test_ladder_watch_sql.py runs its queries word for word
       - "scripts/backfill_reading_act_energy.py"   # tested by test_reading_energy_closure_integration.py
       - "orion/situational/street_material.py"
       - "services/orion-substrate-runtime/**"
@@ -105,6 +109,12 @@ on:
       - "tests/test_storage_write_*.py"
       - "tests/fixtures/transport_*"
       - ".github/workflows/orion-sql-writer-tests.yml"
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   sql-writer-unit:
@@ -247,6 +257,7 @@ jobs:
             services/orion-sql-writer/tests/test_output_used_acts_integration.py \
             services/orion-sql-writer/tests/test_act_surprisal_integration.py \
             services/orion-sql-writer/tests/test_body_traverse_act_integration.py \
+            services/orion-sql-writer/tests/test_body_roam_act_integration.py \
             services/orion-sql-writer/tests/test_chat_stance_belief_classification_integration.py \
             services/orion-sql-writer/tests/test_mind_run_failure_integration.py \
             services/orion-sql-writer/tests/test_harness_turn_trace_source_fetches_integration.py | tee /tmp/act_ledger.log
@@ -290,7 +301,7 @@ jobs:
                     "vision_person_album_v1", "vision_person_basis_v1", "vision_person_age_veto_v1", "vision_scene_inventory", "vision_handoff_v1",
                     "vision_presence_transition_v1", "vision_office_session_v1", "person_record_v1",
                     "person_merge_v1", "vision_motion_story_parts_v1", "vision_adaface_v1",
-                    "vision_saved_delete_receipt_v1"):
+                    "vision_saved_delete_receipt_v1", "vision_visit_belief_v1"):
               body = re.sub(r"--[^\n]*", "", pathlib.Path(f"services/orion-sql-db/manual_migration_{f}.sql").read_text())
               for stmt in body.split(";"):
                   if stmt.strip():
@@ -304,6 +315,8 @@ jobs:
             services/orion-sql-writer/tests/test_vision_saved_delete_pg.py \
             services/orion-sql-writer/tests/test_vision_osnet_shadow.py \
             services/orion-sql-writer/tests/test_vision_adaface_shadow.py \
+            services/orion-sql-writer/tests/test_vision_belief.py \
+            services/orion-sql-writer/tests/test_backfill_adaface_labelled.py \
             services/orion-sql-writer/tests/test_vision_body_match.py \
             services/orion-sql-writer/tests/test_vision_reanchor.py \
             services/orion-sql-writer/tests/test_vision_motion.py \
@@ -360,6 +373,19 @@ jobs:
             services/orion-sql-writer/tests/test_orion_want_pg.py | tee orion_want_pg.out
           if grep -q "SKIPPED" orion_want_pg.out; then
             echo "Orion's wants Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
+            exit 1
+          fi
+      # Ladder watch runs: the real migration (twice), the real writer model, and the CHECK that refuses a failed
+      # read carrying a count. Creates and drops its own schema in the wants database.
+      - name: Run ladder watch run Postgres test (must not skip)
+        env:
+          ORION_TEST_PG_URI: postgresql://postgres:postgres@localhost:5432/orion_want_test
+        run: |
+          set -o pipefail
+          PYTHONPATH=.:services/orion-sql-writer python -m pytest -q -rs -p no:cacheprovider \
+            services/orion-sql-writer/tests/test_ladder_watch_sql.py | tee ladder_watch_pg.out
+          if grep -q "SKIPPED" ladder_watch_pg.out; then
+            echo "Ladder watch run Postgres test skipped -- ORION_TEST_PG_URI wiring is broken" >&2
             exit 1
           fi
       # Project step close (PR #5271): the real orion_project migrations v1 to v5, then Hub's real asyncpg store and

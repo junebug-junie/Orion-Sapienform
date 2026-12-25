@@ -11,6 +11,12 @@ on:
     paths:
       - 'services/orion-vision-council/**'
       - 'services/orion-vision-window/**'
+      # Prime's look: the rules, the contract and the offline eval of the whole way.
+      - 'orion/prime/look.py'
+      - 'orion/schemas/prime_look.py'
+      - 'orion/prime/evals/run_look_eval.py'
+      - 'orion/prime/evals/fixtures/look_replies.json'
+      - 'orion/dig/look.py'
       - 'orion/schemas/vision.py'
       - 'orion/schemas/vision_interpretation_contract.py'
       - 'orion/vision/**'
@@ -25,6 +31,12 @@ on:
     paths:
       - 'services/orion-vision-council/**'
       - 'services/orion-vision-window/**'
+      # Prime's look: the rules, the contract and the offline eval of the whole way.
+      - 'orion/prime/look.py'
+      - 'orion/schemas/prime_look.py'
+      - 'orion/prime/evals/run_look_eval.py'
+      - 'orion/prime/evals/fixtures/look_replies.json'
+      - 'orion/dig/look.py'
       - 'orion/schemas/vision.py'
       - 'orion/schemas/vision_interpretation_contract.py'
       - 'orion/vision/**'
@@ -34,6 +46,12 @@ on:
       - 'services/orion-vision-host/evals/office_person_cutoff_eval.py'
       - 'services/orion-vision-host/evals/fixtures/**'
       - '.github/workflows/orion-vision-council-window-tests.yml'
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   tests:
     runs-on: ubuntu-latest
@@ -45,7 +63,7 @@ jobs:
           cache: "on"
           cache-dependency-path: services/orion-vision-council/requirements.txt
       # sqlalchemy: orion-vision-window presence transitions. spacy (in its requirements) is not imported by the tests.
-      - run: pip install -r services/orion-vision-council/requirements.txt sqlalchemy==2.0.35 pytest pytest-asyncio pyyaml
+      - run: pip install -r services/orion-vision-council/requirements.txt sqlalchemy==2.0.35 pytest pytest-asyncio pyyaml httpx==0.27.0
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:
@@ -53,6 +71,8 @@ jobs:
           cache-dependency-path: services/orion-vision-council/requirements.txt
       - name: orion-vision-council
         run: cd services/orion-vision-council && PYTHONPATH=../..:. python -m pytest tests -q -p no:cacheprovider
+      - name: Prime's look, offline eval (made-up model replies through the council's look to what Prime reads)
+        run: PYTHONPATH=. python orion/prime/evals/run_look_eval.py
       - name: orion-vision-window
         run: cd services/orion-vision-window && PYTHONPATH=../..:. python -m pytest tests -q -p no:cacheprovider
       - name: office person eval (cut-off + room prop rule)

@@ -33,7 +33,7 @@ from orion.core.contracts.recall import (
     RecallVectorPolicyV1,
 )
 from orion.core.verbs.models import VerbEffectV1, VerbRequestV1, VerbResultV1
-from orion.schemas.actions.daily import DailyMetacogV1, DailyPulseV1
+from orion.schemas.actions.daily import DailyPulseV1
 from orion.schemas.affectgpt import (
     AffectGptAssessRequestPayload,
     AffectGptAssessResultPayload,
@@ -111,6 +111,7 @@ from orion.schemas.presence import (
     PrimePresenceV1,
     TemporalSurpriseV1,
 )
+from orion.schemas.prime_look import CameraAnswerV1, PrimeLookAskV1, PrimeLookResultV1
 from orion.schemas.agenda import (
     AgendaAnswerV1,
     AgendaDirectionV1,
@@ -121,6 +122,7 @@ from orion.schemas.agenda import (
     AgendaSplitV1,
     AgendaSupportV1,
     AgendaThreadV1,
+    AgendaWorkV1,
     CommissionedLookReportV1,
     CommissionedLookV1,
     ExplorationFindingStoredV1,
@@ -129,6 +131,9 @@ from orion.schemas.agenda import (
 )
 from orion.schemas.exploration import (ExplorationFindingV1, ExplorationPickAnswerV1, ExplorationPickRequestV1, ExplorationWorkV1,
                                        LinkCandidateV1, WorkChainV1)
+from orion.schemas.exploration_commission import (CommissionReceiptV1, CommissionReportsV1, CommissionReportV1, CommissionRequestV1, EvidencePageV1,
+                                                  ExplorationCommissionBriefV1, InvestigationAnswerV1, InvestigationEndV1, InvestigationOpenV1,
+                                                  InvestigationPageV1, InvestigationStepV1, ReviewAnswerV1)
 from orion.schemas.scout import ScoutLookV1, ScoutRegionBaselineV1
 from orion.schemas.regulation import REGULATION_STATE_KIND, RegulationStateV1
 from orion.schemas.feeling import (
@@ -136,6 +141,12 @@ from orion.schemas.feeling import (
     FEELING_TRANSITION_KIND,
     FeelingFrameV1,
     FeelingTransitionV1,
+)
+from orion.schemas.expecting import (
+    ExpectationMenuItemV1,
+    MindExpectationResultV1,
+    MindExpectationV1,
+    UnderstandingMissAnswerV1,
 )
 from orion.schemas.understanding import (
     UNDERSTANDING_MISS_KIND,
@@ -164,6 +175,7 @@ from orion.schemas.docker_door import (
     DoorFaultV1,
     HostReachCensusV1,
 )
+from orion.schemas.ladder_watch import LADDER_WATCH_RUN_KIND, LadderWatchRunV1
 from orion.schemas.rhythm import RHYTHM_CLOCK_MEASURE_KIND, RhythmClockMeasureV1
 from orion.schemas.orion_project import ORION_PROJECT_KIND, OrionProjectV1
 from orion.schemas.orion_project_shelf import (
@@ -808,6 +820,7 @@ from orion.schemas.situation import (
     CuriosityPriorContextV1,
     CuriosityPriorSummaryV1,
     EnvironmentContextV1,
+    FaceNameToldV1,
     PerceptionContextV1,
     PlaceContextV1,
     PresenceCompanionV1,
@@ -958,7 +971,7 @@ from orion.schemas.reading import (
 from orion.schemas.introspect import (
     CuriosityArguments, DaydreamPicturesArguments, DreamsArguments, IntrospectItemV1, OrionDayArguments, IntrospectRequestV1, IntrospectResultV1, IntrospectToolBindingV1,
     NodeHistoryArguments, PowerAttributionArguments, QueueCuriosityFocusArguments, ReadingResultArguments,
-    RecordCorrectionArguments,
+    RecordCorrectionArguments, WithdrawSelfAnswerArguments,
 )
 from orion.schemas.reading_resonance import (
     ReadingResonanceRunBriefV1, ReadingResonanceResultV1,
@@ -1017,6 +1030,14 @@ from orion.schemas.physical_body import (
     PhysicalBodyOutcomeV1,
     PhysicalBodyStateV1,
     PhysicalBodyStoredV1,
+)
+from orion.schemas.physical_body_roam import (
+    BodyRoamDecisionV1,
+    PhysicalBodyOperatorReplyV1,
+    PhysicalBodyOperatorRequestV1,
+    PhysicalBodyRoamRequestV1,
+    PhysicalBodyRoamSegmentV1,
+    PhysicalBodyRoamStatusV1,
 )
 
 from orion.schemas.town_sim import (
@@ -1321,6 +1342,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "SituationAffordanceV1": SituationAffordanceV1,
     "SituationPolicyV1": SituationPolicyV1,
     "SituationDiagnosticsV1": SituationDiagnosticsV1,
+    "FaceNameToldV1": FaceNameToldV1,
     "PerceptionContextV1": PerceptionContextV1,
     "AffectContextV1": AffectContextV1,
     "CuriosityPriorSummaryV1": CuriosityPriorSummaryV1,
@@ -1626,7 +1648,6 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "SelfConceptHistoryV1": SelfConceptHistoryV1,
     "SelfSenseEvalV1": SelfSenseEvalV1,
     "ChatStanceBeliefLogV1": ChatStanceBeliefLogV1,
-    "DailyMetacogV1": DailyMetacogV1,
     "MeshNodeStatusV1": MeshNodeStatusV1,
     "MeshStatusSnapshotV1": MeshStatusSnapshotV1,
     "DiskHealthDeviceV1": DiskHealthDeviceV1,
@@ -1776,6 +1797,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "CuriosityArguments": CuriosityArguments,
     "OrionDayArguments": OrionDayArguments,
     "RecordCorrectionArguments": RecordCorrectionArguments,
+    "WithdrawSelfAnswerArguments": WithdrawSelfAnswerArguments,
     "NodeHistoryArguments": NodeHistoryArguments,
     "PowerAttributionArguments": PowerAttributionArguments,
     "DaydreamPicturesArguments": DaydreamPicturesArguments,
@@ -1824,6 +1846,10 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "FeelingFrameV1": FeelingFrameV1,
     "FeelingTransitionV1": FeelingTransitionV1,
     # Understanding Step 1a (2026-12-22): shadow standing picture. Stored by orion-durable-runs, no bus channel.
+    "ExpectationMenuItemV1": ExpectationMenuItemV1,
+    "MindExpectationV1": MindExpectationV1,
+    "MindExpectationResultV1": MindExpectationResultV1,
+    "UnderstandingMissAnswerV1": UnderstandingMissAnswerV1,
     "UnderstandingVersionV1": UnderstandingVersionV1,
     "UnderstandingMissV1": UnderstandingMissV1,
     "UnderstandingRunBriefV1": UnderstandingRunBriefV1,
@@ -1843,6 +1869,19 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # HTTP only: POST /exploration/pick on orion-durable-runs, asked by orion-explorer (issue #5619).
     "ExplorationPickRequestV1": ExplorationPickRequestV1,
     "ExplorationPickAnswerV1": ExplorationPickAnswerV1,
+    # Work Prime commissions (issue #5159, step 7b): HTTP between orion-cortex-exec, orion-durable-runs and orion-explorer; no bus channel.
+    "CommissionRequestV1": CommissionRequestV1,
+    "CommissionReceiptV1": CommissionReceiptV1,
+    "CommissionReportV1": CommissionReportV1,
+    "CommissionReportsV1": CommissionReportsV1,
+    "ExplorationCommissionBriefV1": ExplorationCommissionBriefV1,
+    "InvestigationOpenV1": InvestigationOpenV1,
+    "InvestigationPageV1": InvestigationPageV1,
+    "InvestigationStepV1": InvestigationStepV1,
+    "InvestigationEndV1": InvestigationEndV1,
+    "InvestigationAnswerV1": InvestigationAnswerV1,
+    "EvidencePageV1": EvidencePageV1,
+    "ReviewAnswerV1": ReviewAnswerV1,
     "WorkChainV1": WorkChainV1,
     "ExplorationFindingV1": ExplorationFindingV1,
     "LinkCandidateV1": LinkCandidateV1,
@@ -1853,6 +1892,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "PrimeAgendaV1": PrimeAgendaV1,
     "AgendaItemV1": AgendaItemV1,
     "AgendaThreadV1": AgendaThreadV1,
+    "AgendaWorkV1": AgendaWorkV1,
     "AgendaSupportV1": AgendaSupportV1,
     "AgendaSplitV1": AgendaSplitV1,
     "AgendaDirectionV1": AgendaDirectionV1,
@@ -1862,6 +1902,10 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "CommissionedLookReportV1": CommissionedLookReportV1,
     "AgendaFindingV1": AgendaFindingV1,
     "AgendaFindingsPageV1": AgendaFindingsPageV1,
+    # Prime asks a camera a question (docs/superpowers/specs/2026-12-25-prime-looks-design.md). HTTP and cortex only, no bus channel.
+    "PrimeLookAskV1": PrimeLookAskV1,
+    "PrimeLookResultV1": PrimeLookResultV1,
+    "CameraAnswerV1": CameraAnswerV1,
     "SettledBetV1": SettledBetV1,
     "FacultyRecordV1": FacultyRecordV1,
     "SelfMonitorStateV1": SelfMonitorStateV1,
@@ -1879,6 +1923,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "DockerDoorCallV1": DockerDoorCallV1,
     "DoorFaultV1": DoorFaultV1,
     "HostReachCensusV1": HostReachCensusV1,
+    # One row per ladder watch run (host cron), stored by sql-writer in orion_ladder_watch_run.
+    "LadderWatchRunV1": LadderWatchRunV1,
     "OrionProjectV1": OrionProjectV1,
     "OrionProjectIdeaV1": OrionProjectIdeaV1,
     "OrionProjectChoiceV1": OrionProjectChoiceV1,
@@ -1992,6 +2038,13 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "PhysicalBodyStoredV1": PhysicalBodyStoredV1,
     # Phase 6: nested in PhysicalBodyStateV1.orion_session. No bus channel of its own.
     "PhysicalBodyOrionSessionV1": PhysicalBodyOrionSessionV1,
+    # Free roam (spec 2026-12-25-body-car-free-roam-and-operator-panel-spec.md). Also in SCHEMA_REGISTRY.
+    "PhysicalBodyOperatorRequestV1": PhysicalBodyOperatorRequestV1,
+    "PhysicalBodyOperatorReplyV1": PhysicalBodyOperatorReplyV1,
+    "PhysicalBodyRoamRequestV1": PhysicalBodyRoamRequestV1,
+    "PhysicalBodyRoamStatusV1": PhysicalBodyRoamStatusV1,
+    "PhysicalBodyRoamSegmentV1": PhysicalBodyRoamSegmentV1,
+    "BodyRoamDecisionV1": BodyRoamDecisionV1,
     # Layer A1 clock measure (R10/R23/R24). Postgres rhythm_clock_measure. No bus channel.
     # Also in SCHEMA_REGISTRY.
     "RhythmClockMeasureV1": RhythmClockMeasureV1,
@@ -2383,6 +2436,26 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "PhysicalBodyStoredV1": SchemaRegistration(
         model=PhysicalBodyStoredV1, kind="physical_body.stored.v1"
     ),
+    # Free roam: each rides its own new channel (orion:physical_body:operator_request / operator_reply /
+    # roam:request / roam:status / roam:segment and orion:body_roam:decision).
+    "PhysicalBodyOperatorRequestV1": SchemaRegistration(
+        model=PhysicalBodyOperatorRequestV1, kind="physical_body.operator_request.v1"
+    ),
+    "PhysicalBodyOperatorReplyV1": SchemaRegistration(
+        model=PhysicalBodyOperatorReplyV1, kind="physical_body.operator_reply.v1"
+    ),
+    "PhysicalBodyRoamRequestV1": SchemaRegistration(
+        model=PhysicalBodyRoamRequestV1, kind="physical_body.roam_request.v1"
+    ),
+    "PhysicalBodyRoamStatusV1": SchemaRegistration(
+        model=PhysicalBodyRoamStatusV1, kind="physical_body.roam_status.v1"
+    ),
+    "PhysicalBodyRoamSegmentV1": SchemaRegistration(
+        model=PhysicalBodyRoamSegmentV1, kind="physical_body.roam_segment.v1"
+    ),
+    "BodyRoamDecisionV1": SchemaRegistration(
+        model=BodyRoamDecisionV1, kind="body_roam.decision.v1"
+    ),
     "AttentionSalienceTraceV1": SchemaRegistration(
         model=AttentionSalienceTraceV1,
         kind="attention.salience.trace.v1",
@@ -2682,6 +2755,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "DockerDoorCallV1": SchemaRegistration(model=DockerDoorCallV1, kind=DOCKER_DOOR_CALL_KIND),
     "DoorFaultV1": SchemaRegistration(model=DoorFaultV1, kind=DOOR_FAULT_KIND),
     "HostReachCensusV1": SchemaRegistration(model=HostReachCensusV1, kind=HOST_REACH_CENSUS_KIND),
+    "LadderWatchRunV1": SchemaRegistration(model=LadderWatchRunV1, kind=LADDER_WATCH_RUN_KIND),
     # Layer A1: one stored window of a clock. Also in `_REGISTRY`. No bus channel.
     "RhythmClockMeasureV1": SchemaRegistration(
         model=RhythmClockMeasureV1,
@@ -2695,9 +2769,14 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "FeelingFrameV1": SchemaRegistration(model=FeelingFrameV1, kind=FEELING_FRAME_KIND),
     "FeelingTransitionV1": SchemaRegistration(model=FeelingTransitionV1, kind=FEELING_TRANSITION_KIND),
     # Understanding Step 1a (2026-12-22): shadow standing picture. No bus channel.
+    "ExpectationMenuItemV1": SchemaRegistration(model=ExpectationMenuItemV1, kind="mind.expectation.menu_item.v1"),
+    "MindExpectationV1": SchemaRegistration(model=MindExpectationV1, kind="mind.expectation.v1"),
+    "MindExpectationResultV1": SchemaRegistration(model=MindExpectationResultV1, kind="mind.expectation.result.v1"),
+    "UnderstandingMissAnswerV1": SchemaRegistration(model=UnderstandingMissAnswerV1, kind="mind.understanding.miss_answer.v1"),
     "UnderstandingVersionV1": SchemaRegistration(model=UnderstandingVersionV1, kind=UNDERSTANDING_VERSION_KIND),
     "UnderstandingMissV1": SchemaRegistration(model=UnderstandingMissV1, kind=UNDERSTANDING_MISS_KIND),
     "UnderstandingRunBriefV1": SchemaRegistration(model=UnderstandingRunBriefV1, kind="mind.understanding.brief.v1"),
+    "ExplorationCommissionBriefV1": SchemaRegistration(model=ExplorationCommissionBriefV1, kind="exploration.commission.brief.v1"),
 }
 
 

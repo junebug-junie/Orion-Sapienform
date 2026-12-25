@@ -219,6 +219,93 @@ def evaluate_alarm_pe_absence(rows: Iterable[Sequence]) -> AlarmPeAbsenceResult:
 
 
 # ---------------------------------------------------------------------------
+# 1b2. Camera visits: work went in, nothing came out
+# ---------------------------------------------------------------------------
+
+VISIT_WRITER_KEY = "visit_writer"
+#: One row each: visits that went in, how many have no row behind them, when the newest of those was.
+#: Both writers run inside orion-sql-writer every few minutes. They can fail alone while every other table fills.
+#: Every arrival of the 14 days to 2026-12-24 had its session (16 of 16). The lower edge gives the writer time
+#: (a pass is decided again while it is young); the upper edge lets a fixed fault go green within a day.
+VISIT_WRITER_SQL: tuple[tuple[str, str], ...] = (
+    # Somebody came into the office or in front of the laptop: vision_office_sessions.build_spans names the session after that row.
+    ("rooms", """
+SELECT count(*), count(*) FILTER (WHERE o.session_id IS NULL), max(t.occurred_at) FILTER (WHERE o.session_id IS NULL)
+FROM vision_presence_transition t
+LEFT JOIN vision_office_session o ON o.session_id = t.presence_id || '-' || t.transition_id
+WHERE t.presence_id IN ('cam0', 'carbon') AND t.to_state = 'present'
+  AND (t.from_state IS NULL OR t.from_state IN ('absent', 'unknown'))
+  AND t.occurred_at BETWEEN now() - interval '20 hours' AND now() - interval '30 minutes'"""),
+    # A pass or a room visit with a face vector: app/vision_belief.py writes at least one row for each, even "unclear".
+    # adaface_norm is stored with the vector or not at all (app/vision_crop_persist.py; 0 of 5,370 differ in the week to 2026-12-25),
+    # and Orion may read it: with orion_scope.vision_visit_belief they can run this query themselves.
+    ("beliefs", """
+WITH visit AS (
+    SELECT s.story_id AS id, s.ended_at FROM vision_motion_story s
+    WHERE s.kind = 'person' AND s.ended_at BETWEEN now() - interval '20 hours' AND now() - interval '75 minutes'
+      AND EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.crop_id = ANY(s.crop_ids) AND c.adaface_norm IS NOT NULL)
+    UNION ALL
+    SELECT o.session_id, coalesce(o.ended_at, o.last_seen_at) FROM vision_office_session o
+    WHERE coalesce(o.ended_at, o.last_seen_at) BETWEEN now() - interval '20 hours' AND now() - interval '75 minutes'
+      AND EXISTS (SELECT 1 FROM vision_crop_observation c WHERE c.stream_id = o.stream_id AND c.label = 'person'
+                  AND c.observed_at BETWEEN o.started_at AND coalesce(o.ended_at, o.last_seen_at) AND c.adaface_norm IS NOT NULL)
+), judged AS (
+    SELECT v.ended_at, EXISTS (SELECT 1 FROM vision_visit_belief b WHERE b.visit_id = v.id) AS done FROM visit v
+)
+SELECT count(*), count(*) FILTER (WHERE NOT done), max(ended_at) FILTER (WHERE NOT done) FROM judged"""),
+    # Every saved person picture is also searched for a face by the model the beliefs read. When that stops, "beliefs" above sees
+    # no visits and says nothing. Counted while the newest picture lacks its look, or when more than 1 in 20 of the
+    # window do (and at least 5): a search that fails now and then. A restart in between is under that. A burst of failures stays
+    # red until it leaves the window. 0 of 3,182 lacked it on 2026-12-24, 0 of 3,862 on 2026-12-25.
+    ("looks", """
+WITH crop AS (
+    SELECT c.observed_at, coalesce(c.adaface_model_id, 'failed:') NOT LIKE 'failed:%' AS looked FROM vision_crop_observation c
+    WHERE c.label = 'person' AND c.embedding IS NOT NULL
+      AND c.observed_at BETWEEN now() - interval '20 hours' AND now() - interval '30 minutes'
+)
+SELECT count(*), CASE WHEN (array_agg(looked ORDER BY observed_at DESC))[1] AND count(*) FILTER (WHERE NOT looked) < greatest(5, count(*) / 20.0)
+                      THEN 0 ELSE count(*) FILTER (WHERE NOT looked) END,
+       max(observed_at) FILTER (WHERE NOT looked) FROM crop"""),
+)
+
+#: Between the migration and the first pass of the new writer the table is there and empty. That is a deploy, not lost visits,
+#: for six hours: a writer that never works must reach Juniper too. The watch's own stored runs say since when.
+BELIEFS_NEVER = "the writer has never written a row"
+BELIEFS_OWED_SQL = f"""
+SELECT EXISTS (SELECT 1 FROM vision_visit_belief) OR EXISTS (
+    SELECT 1 FROM orion_ladder_watch_run r CROSS JOIN LATERAL unnest(r.could_not_check) AS u(said)
+    WHERE r.checked_at < now() - interval '6 hours' AND u.said LIKE '{VISIT_WRITER_KEY}:beliefs:%{BELIEFS_NEVER}%')"""
+
+
+@dataclass(frozen=True)
+class VisitWriterResult:
+    """Red: a visit went in and nothing came out. No visits at all is neither red nor green: it proves nothing."""
+
+    name: str
+    seen: int
+    missing: int
+    newest_missing: Optional[datetime] = None
+
+    @property
+    def key(self) -> str:
+        return f"{VISIT_WRITER_KEY}:{self.name}"
+
+    @property
+    def red(self) -> bool:
+        return self.missing > 0
+
+    @property
+    def green(self) -> bool:
+        return self.seen > 0 and not self.red
+
+    def summary(self) -> str:
+        what = {"rooms": "arrivals have no session", "looks": "saved person pictures were not searched for a face"}.get(
+            self.name, "visits with a readable face have no answer about who it was")
+        newest = f" (newest {_as_utc(self.newest_missing).isoformat()})" if self.newest_missing else ""
+        return f"{self.key}: {self.missing} of {self.seen} {what} in the last 20 h{newest}"
+
+
+# ---------------------------------------------------------------------------
 # 1c. Organ acts: the live half of the integration gate's rule 7
 # ---------------------------------------------------------------------------
 
@@ -621,6 +708,12 @@ class LadderReport:
     alarm_pe_absence: Optional[AlarmPeAbsenceResult] = None
     # grammar_acts' actors vs config/integration/organs.yaml. None = the check did not run this tick.
     organ_acts: Optional[OrganActsResult] = None
+    # Camera visits with no row behind them. A check that could not run is absent.
+    visit_writers: list[VisitWriterResult] = field(default_factory=list)
+
+    @property
+    def red_visit_writers(self) -> list[VisitWriterResult]:
+        return [v for v in self.visit_writers if v.red]
 
     @property
     def red_organ_acts(self) -> bool:
@@ -648,10 +741,8 @@ class LadderReport:
 
     @property
     def red(self) -> bool:
-        return bool(
-            self.red_rungs or self.red_skew or self.red_migrations or self.red_detection_rates
-            or self.red_alarm_pe_absence or self.red_organ_acts
-        )
+        """From the keys, so a red report always names a check: a new red source goes in ``red_keys`` only."""
+        return bool(self.red_keys())
 
     def red_keys(self) -> list[str]:
         """Stable identifiers for debounce: one per failing rung / skewed container."""
@@ -663,6 +754,7 @@ class LadderReport:
             keys.append(ALARM_PE_ABSENCE_KEY)
         if self.organ_acts is not None:
             keys += self.organ_acts.red_keys()
+        keys += [v.key for v in self.red_visit_writers]
         return sorted(set(keys))
 
     def green_keys(self, delivered: Iterable[str] = ()) -> list[str]:
@@ -702,14 +794,15 @@ class LadderReport:
         if self.organ_acts is not None:
             still = set(self.organ_acts.red_keys())
             keys += [k for k in delivered if k.startswith(f"{ORGAN_ACTS_KEY}:") and k not in still]
+        keys += [v.key for v in self.visit_writers if v.green]
         return sorted(keys)
 
     def severity(self) -> str:
         """critical when anything that stops cognition is red; warning when the
-        only findings are a blind detector (perception degraded, nothing stopped) or
-        an act filed under the wrong name (nothing stopped, the record is incomplete)."""
+        only findings are a blind detector (perception degraded, nothing stopped), camera
+        visits with no record, or an act filed under the wrong name (nothing stopped, the record is incomplete)."""
         keys = self.red_keys()
-        warning_only = all(k.startswith(("rung:detection_rate:", f"{ORGAN_ACTS_KEY}:")) for k in keys)
+        warning_only = all(k.startswith(("rung:detection_rate:", f"{ORGAN_ACTS_KEY}:", f"{VISIT_WRITER_KEY}:")) for k in keys)
         return "warning" if keys and warning_only else "critical"
 
     def alert_message(self) -> str:
@@ -739,6 +832,11 @@ class LadderReport:
             lines.append("What Orion's organs did does not match the organ list (config/integration/organs.yaml: acts, unproven_acts, retired_acts):")
             lines += [f"- {p.text}" for p in self.organ_acts.problems]
             lines.append("Fix the list, or find out why the act is never filed. The rule: .agents/wiki/contracts.md, Integration gate.")
+        if self.red_visit_writers:
+            lines.append("Somebody was on camera and Orion has no record of the visit:")
+            lines += [f"- {v.summary()}" for v in self.red_visit_writers]
+            lines.append("Read the orion-sql-writer log for vision_office_sessions and vision_belief, and for pictures not searched "
+                         "the orion-vision-host status (adaface_shadow).")
         return "\n".join(lines)
 
     def to_dict(self) -> dict:
@@ -783,6 +881,11 @@ class LadderReport:
                 "arrived": list(self.organ_acts.arrived),
                 "owing": list(self.organ_acts.owing),
             },
+            "visit_writers": [
+                {"key": v.key, "red": v.red, "seen": v.seen, "missing": v.missing,
+                 "newest_missing": v.newest_missing.isoformat() if v.newest_missing else None}
+                for v in self.visit_writers
+            ],
             "detection_rates": [
                 {
                     "rung": d.name,

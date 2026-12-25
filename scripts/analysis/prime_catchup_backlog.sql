@@ -20,11 +20,11 @@ WITH floor AS (
   FROM temporal_self_event e CROSS JOIN floor f LEFT JOIN closed c ON c.id = e.event_id
   WHERE e.ingested_at > f.at
     AND e.source_kind IN (
-      'body_change_review', 'camera_switch', 'chat_turn', 'chore', 'curiosity_run', 'day_letter', 'dream_day', 'embodied_action',
-      'embodied_body_event', 'experiment_result', 'exploration_finding', 'finding_bet', 'goal_episode', 'intention_close',
-      'letter_chore', 'memory_episode', 'office_session', 'orion_want', 'personality_choice', 'project_step', 'reading_turn',
+      'body_change_review', 'camera_answer', 'camera_switch', 'chat_turn', 'choice_sitting', 'chore', 'curiosity_run', 'day_letter', 'dream_day', 'embodied_action',
+      'embodied_body_event', 'embodied_roam', 'expectation_result', 'experiment_result', 'exploration_finding', 'finding_bet', 'goal_episode', 'integration_measure', 'intention_close',
+      'letter_chore', 'memory_episode', 'name_correction', 'name_told', 'office_session', 'orion_want', 'personality_choice', 'project_step', 'reading_turn',
       'replica_thought', 'rest_transition', 'retro_play', 'reverie_question', 'room_arrival', 'street_event',
-      'visual_run')
+      'understanding_version', 'visual_run')
     AND (e.source_kind <> 'curiosity_run' OR coalesce((e.payload_json->>'n_moved')::numeric, 0)
                                              + coalesce((e.payload_json->>'n_formed')::numeric, 0) > 0)
 )

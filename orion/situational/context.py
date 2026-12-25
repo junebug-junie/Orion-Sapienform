@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 from .conversation_clock import classify_conversation_phase
 from .identity_ask_cooldown import try_claim_identity_ask
+from .face_names import FaceNames, arrived, fetch_face_names
 from .juniper_affect_state import read_latest_juniper_affect
 from .perception_reader import (
     coarse_duration,
@@ -55,6 +56,7 @@ from orion.vision.room_visit import FRESH as VISIT_FRESH
 from orion.vision.room_visit import LOOK, RoomVisit
 from orion.weather import openmeteo
 from orion.schemas.situation import (
+    FaceNameToldV1,
     AffectContextV1,
     AgendaContextV1,
     CabinetContextV1,
@@ -725,6 +727,8 @@ def _situation_cache_key(ctx: dict[str, Any], cfg: SituationSettings) -> str:
                f"|{placement.get('status')}")
     elif _harness_owns_runtime_line(ctx):
         key = f"{key}:runtime=harness"
+    if ctx.get("leave_names_out"):      # a game turn never gets a cached brief that holds names
+        key = f"{key}:no_names"
     # A read-only build (an Orion-authored unified turn, e.g. outreach) must
     # not share an entry with the user's own turns: a cache hit skips
     # _build_conversation_phase entirely, so an outreach-built entry would
@@ -892,7 +896,7 @@ async def build_situation_for_ctx(
     # would open an unprompted message with "is that you?" and burn the ask
     # her next real turn should get.
     perception_ctx = await _build_perception_context(
-        cfg, diagnostics, allow_identity_ask=_records_user_turn(ctx)
+        cfg, diagnostics, allow_identity_ask=_records_user_turn(ctx), face_names=not ctx.get("leave_names_out")
     )
     affect_ctx = await _build_affect_context(cfg, diagnostics)
     curiosity_ctx = await _build_curiosity_context(cfg, diagnostics)
@@ -939,6 +943,7 @@ async def build_situation_for_ctx(
         diagnostics=diagnostics,
     )
     fragment = _build_prompt_fragment(brief, cfg.prompt_max_chars)
+    _note_cut_face_names(brief, fragment)
 
     # The identity ask is a ONE-SHOT claim, so it must not be cached (review
     # finding, 2026-08-29). The cooldown is claimed exactly once in Redis, but
@@ -966,6 +971,16 @@ async def build_situation_for_ctx(
         else:
             _SITUATION_CACHE[cache_key] = (now, brief, fragment)
     return brief.model_dump(mode="json"), fragment.model_dump(mode="json")
+
+
+def _note_cut_face_names(brief: SituationBriefV1, fragment: SituationPromptFragmentV1) -> None:
+    """"names=2" counts rows read. When a full brief cut the line, the status says so: it does not prove the names arrived,
+    and a name whose entry was cut does not count as told (face_names_told, read by the temporal_self source name_told)."""
+    line = brief.perception.face_names
+    if line and line not in fragment.compact_text:
+        brief.diagnostics.provider_status["perception_face_names"] += " cut"
+        told = brief.diagnostics.face_names_told
+        brief.diagnostics.face_names_told = told[:arrived(line, [t.person_label for t in told], fragment.compact_text)]
 
 
 def _presence_from_ctx(ctx: dict[str, Any], cfg: SituationSettings, now: datetime) -> PresenceContextV1:
@@ -1921,6 +1936,7 @@ async def _build_perception_context(
     diagnostics: SituationDiagnosticsV1,
     *,
     allow_identity_ask: bool = True,
+    face_names: bool = True,
 ) -> PerceptionContextV1:
     """Room percept (below) plus the street summary, which is a different
     camera and so rides on every return path of the room read, stale or not."""
@@ -1933,7 +1949,18 @@ async def _build_perception_context(
     update: dict[str, Any] = {"cameras": cameras} if cameras else {}
     if cfg.street_stream_ids:
         update.update(await _build_street_fields(cfg, diagnostics, first_frames))
+    named = await asyncio.to_thread(_read_face_names, cfg) if face_names else FaceNames(status="left out")
+    diagnostics.provider_status["perception_face_names"] = named.status
+    if named.lines:
+        update["face_names"] = " ".join(named.lines)
+        diagnostics.face_names_told = [FaceNameToldV1(**row) for row in named.told]
     return room.model_copy(update=update) if update else room
+
+
+def _read_face_names(cfg: SituationSettings) -> FaceNames:
+    from .perception_reader import _get_engine
+
+    return fetch_face_names(_get_engine(), now=datetime.now(timezone.utc), tz=_tz_or_utc(cfg.timezone))
 
 
 def _tz_or_utc(name: str):
@@ -2654,6 +2681,8 @@ def _build_prompt_fragment(brief: SituationBriefV1, max_chars: int) -> Situation
     # opens with what the camera is (_build_street_fields), so no prefix here.
     if brief.perception.street_summary:
         lines.append(brief.perception.street_summary)
+    if brief.perception.face_names:
+        lines.append(brief.perception.face_names)
     if brief.affect.available and brief.affect.summary:
         seen = _recency_phrase(brief.affect.observation_age_seconds)
         if brief.affect.backend == "vision" and brief.affect.subtitle_source != "caller":

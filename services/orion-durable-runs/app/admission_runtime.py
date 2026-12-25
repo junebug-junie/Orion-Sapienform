@@ -72,8 +72,13 @@ from app.integration_measure_graph import (
 )
 from app.integration_measure_store import store_measure
 from orion.schemas.integration_measure import INTEGRATION_MEASURE_WORKFLOW, last_window_end
+from app.expecting_step import ExpectingDeps, expecting_started
 from app.understanding_graph import UnderstandingDeps, build_understanding_graph, finish_detail as understanding_finish_detail
 from orion.schemas.understanding import UNDERSTANDING_WORKFLOW
+from app.commission_graph import build_commission_graph, finish_detail as commission_finish_detail
+from app.commissions import CommissionReads, Commissions, build_deps as build_commission_deps, is_on as commission_is_on
+from app.prime_presence import pick_refusal_now
+from orion.schemas.exploration_commission import EXPLORATION_COMMISSION_WORKFLOW
 from app.dream_carry_graph import (
     DEFAULT_CHILD_MAX_ATTEMPTS as DREAM_CARRY_DEFAULT_CHILD_MAX_ATTEMPTS,
     DEFAULT_CHILD_MIN_WINDOW_SEC as DREAM_CARRY_DEFAULT_CHILD_MIN_WINDOW_SEC,
@@ -172,8 +177,11 @@ WORK_NODES = {READING_RESONANCE_WORKFLOW: {"judge"}, DEFAULT_WORKFLOW: {"run_sta
               DREAM_DAY_WORKFLOW: {"dream"},
               # About a CPU-hour in a child process, no hold. A restart in it starts it again.
               INTEGRATION_MEASURE_WORKFLOW: {"measure"},
-              # Understanding's one model call; it lets the hold go before it stores anything.
-              UNDERSTANDING_WORKFLOW: {"synthesize"}}
+              # Understanding's picture call, and then its guesses under a hold of their own. Each lets its hold go before
+              # anything is stored.
+              UNDERSTANDING_WORKFLOW: {"synthesize", "expect"},
+              # An investigation or a review Prime asked for: one thing per pass, no hold. A restart in it does that one again.
+              EXPLORATION_COMMISSION_WORKFLOW: {"work"}}
 # Workflows whose one step is a harness turn on app/harness_step.py: workflow -> its step key.
 HARNESS_STEP_WORKFLOWS = {HARNESS_ECHO_SMOKE_WORKFLOW: HARNESS_ECHO_SMOKE_STEP_KEY,
                           PR_FIELD_NOTE_WORKFLOW: PR_FIELD_NOTE_STEP_KEY,
@@ -306,6 +314,8 @@ class AdmissionRuntime:
         # terminal. Logged to want_ledger, never obeyed: admission below is unchanged.
         # Patch D: curiosity investigate's bid BINDS (``_economy_gate`` in ``register``).
         self.bids = make_bidder(settings, market_getter)
+        self._commission_market = market_getter or (lambda: None)
+        self.commission_deps, self._commission_reads = self._commission_deps(settings, runner)
         if settings.lease_heartbeat_sec * 2 > self.holds.hold_ttl_sec:
             # Two missed beats must still land inside the pool's TTL, or a slow bus expires a
             # healthy run's hold mid-turn.
@@ -394,6 +404,8 @@ class AdmissionRuntime:
             # Understanding Step 1a (shadow): Orion's standing picture between turns.
             UNDERSTANDING_WORKFLOW: build_understanding_graph(
                 self._understanding_deps(runner), admission_deps, runner._checkpointer),
+            # An investigation or a review Prime asked for (issue #5159, step 7b). Off by default.
+            EXPLORATION_COMMISSION_WORKFLOW: build_commission_graph(admission_deps, runner._checkpointer, deps=self.commission_deps),
             # Bound lazily (like reading's run_turn): resolved on the runner at call time.
             ORION_DAY_WORKFLOW: build_orion_day_graph(OrionDayDeps(
                 run_turn=lambda request: runner._run_turn(request),
@@ -499,16 +511,21 @@ class AdmissionRuntime:
 
     def _carry_past_deadline(self, workflow: str | None, state: dict) -> bool:
         """A dream.carry run past its deadline: the graph routes it to finish (partial), so the driver
-        must wake it rather than wait on the pool or fail it."""
+        must wake it rather than wait on the pool or fail it. The same for an understanding run that waits
+        for a seat to guess with: its picture is stored, and it ends as completed without guesses."""
         deadline = (state.get("admission") or {}).get("deadline_at")
-        return workflow == DREAM_CARRY_WORKFLOW and bool(deadline) and self.now() >= datetime.fromisoformat(deadline)
+        return (workflow == DREAM_CARRY_WORKFLOW or self._guessing(workflow, state)) and bool(deadline) and self.now() >= datetime.fromisoformat(deadline)
+
+    @staticmethod
+    def _guessing(workflow: str | None, state: dict) -> bool:
+        return workflow == UNDERSTANDING_WORKFLOW and expecting_started(state)
 
     def _driver_deadline(self, workflow: str | None, state: dict) -> datetime | None:
         """When the driver itself fails a run that is still pending. dream.carry's graph owns its
         deadline (a partial finish, then finish retries for the grace); the driver only backstops it
         once the graph's own bound (deadline + grace) is well past."""
         deadline = (state.get("admission") or {}).get("deadline_at")
-        if not deadline:
+        if not deadline or self._guessing(workflow, state):  # app/expecting_step.py ends its own waiting
             return None
         at = datetime.fromisoformat(deadline)
         if workflow == DREAM_CARRY_WORKFLOW:
@@ -562,7 +579,25 @@ class AdmissionRuntime:
             return integration_measure_finish_detail(state)
         if workflow == UNDERSTANDING_WORKFLOW:
             return understanding_finish_detail(state)
+        if workflow == EXPLORATION_COMMISSION_WORKFLOW:
+            return commission_finish_detail(state)
         return finish_detail(state)
+
+    def _commission_deps(self, settings, runner):
+        """Late-bound: the bus, the pool and the market are read per call."""
+        deps, reads = build_commission_deps(
+            settings, pool=lambda: self.pool, dsn=lambda: self.pool.conninfo, market=lambda: self._commission_market(),
+            call=lambda *args, **kwargs: runner.verb_payload(*args, **kwargs), prime_no=lambda: pick_refusal_now(lambda: runner._bus.redis),
+            now=lambda: self.now())
+        return deps, reads
+
+    def commissions(self) -> Commissions:
+        """What main's two routes use (app/commissions.py)."""
+        async def state_of(run_id: str) -> dict:
+            return dict((await self._graph_for(EXPLORATION_COMMISSION_WORKFLOW).aget_state(self.config(run_id))).values or {})
+
+        return Commissions(is_on=lambda ask: commission_is_on(self.settings, ask), share=self.settings.exploration_call_share,
+                           reads=self._commission_reads, submit=self.submit, state_of=state_of, now=lambda: self.now())
 
     def _integration_measure_deps(self, settings) -> IntegrationMeasureDeps:
         """The pool and its DSN are read when a run needs them: tests build this runtime with stand-in pools."""
@@ -574,19 +609,59 @@ class AdmissionRuntime:
 
     def _understanding_deps(self, runner) -> UnderstandingDeps:
         """Late-bound: the bus and the pool are read per call. ``understanding_wake`` is the grader loop's, set in main."""
+        from app import expecting_store as guesses
         from app import understanding_store as store
+        from app.temporal_self_store import ExperienceStore
+        from app.understanding_picture import reaches_prime, record_version_use
+
+        async def note_use(run_id, shown, record):
+            return await record_version_use(ExperienceStore(self.pool), run_id, shown, record, now=self.now())
+
+        store.findings_on = bool(getattr(self.settings, "understanding_findings_enabled", False))
+        on = bool(getattr(self.settings, "understanding_expecting_enabled", True))
+        self.expecting_client = guesses.PredictionClient(lambda: getattr(self.settings, "physiology_prediction_url", ""))
 
         async def read_events(ids):
             async with self.pool.connection() as conn:
                 return await store.read_events(conn, ids)
 
+        # Reply outcomes (mind design step 4), off by default: ``understanding_replies`` stays None, and the gather is what it was.
+        self.understanding_replies = None
+        if getattr(self.settings, "understanding_reply_outcomes_enabled", False):
+            from app.understanding_replies import UnderstandingReplies
+
+            self.understanding_replies = UnderstandingReplies(self.pool, now=self.now)
+        extra = {"situation": self.understanding_replies.lines} if self.understanding_replies is not None else {}
+
+        async def lost_texts(texts):
+            try:
+                async with self.pool.connection() as conn:
+                    return await guesses.read_lost_texts(conn, texts)
+            except Exception as exc:  # noqa: BLE001 -- a record nobody can read takes nothing out
+                logger.warning("understanding_records_unread err=%s: %s", type(exc).__name__, str(exc)[:200])
+                return set()
+
+        async def read_for_guesses(version_id, at):
+            async with self.pool.connection() as conn:
+                claims = await store.read_claims(conn, version_id)
+                [turn] = await store._all(conn, guesses.LAST_TURN_SQL, {"at": at, "since": at - timedelta(days=2)})
+                return claims, await guesses.read_roots(conn, claims), await guesses.open_roots(conn), turn["at"]
+
         return UnderstandingDeps(
             gather=lambda brief, run_id: store.gather_run(
-                self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now()),
+                self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now(), expecting=on,
+                reads_self=bool(getattr(self.settings, "understanding_reads_self_enabled", False)),
+                feeling=bool(getattr(self.settings, "arousal_spell_understanding_enabled", False)), **extra),
             ask=lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
-            read_events=read_events,
-            persist=lambda run_id, record: store.persist(self.pool, run_id, record),
-            wake_grader=lambda: getattr(self, "understanding_wake", lambda: None)())
+            read_events=read_events, read_self=lambda shown, **how: store.read_self_again(self.pool, shown, **how),
+            persist=lambda run_id, record, answers: store.persist(self.pool, run_id, record, answers),
+            lost_texts=lost_texts if on else None,
+            expecting=ExpectingDeps(
+                menu=lambda at, words: self.expecting_client.menu(at, words), read=read_for_guesses,
+                ask=lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
+                place=lambda rows: self.expecting_client.place(rows)) if on else None,
+            wake_grader=lambda: getattr(self, "understanding_wake", lambda: None)(),
+            note_use=note_use if reaches_prime(self.settings) else None)
 
     def _dream_day_deps(self, runner) -> DreamDayDeps:
         """The day dream's reads and its write (app/dream_day_store.py). Late-bound on the runner, like the
@@ -795,6 +870,8 @@ class AdmissionRuntime:
             if request.brief.window_end > last_window_end(self.now()):
                 # Its id would be spent on a window that is not over, or whose last rows are still arriving.
                 raise ValueError(f"integration.measure is refused: the window that ends {request.brief.window_end} is not settled yet")
+        if request.workflow == EXPLORATION_COMMISSION_WORKFLOW and not commission_is_on(self.settings, request.brief.request.ask):
+            raise ValueError("exploration.commission is switched off (EXPLORATION_INVESTIGATIONS_ENABLED, EXPLORATION_REVIEWS_ENABLED)")
         payload = request.model_dump(mode="json")
         row = await self.store.submit(payload)
         self._wake.set()
@@ -1906,7 +1983,10 @@ class AdmissionRuntime:
                         if node in ("resource_request", "resource_wait") and _economy_held(state):
                             continue  # still held by the economy: one hold cycle, no status rows
                         checkpoint = self._ckpt_id(snap)
-                        await self.store.record_event(run_id, "run."+status, {"node": node},
+                        detail = {"node": node}
+                        if status == "retrying" and state.get("waits_for"):     # a commission that a gate told "not now": one row for each no
+                            detail["waits_for"] = state["waits_for"]
+                        await self.store.record_event(run_id, "run."+status, detail,
                             event_id=f"{run_id}:{checkpoint}:{node}:{status}")
                     if state.get("status") in TERMINAL and not snap.next:
                         await self._terminal(run_id, state["status"], state, workflow=workflow)

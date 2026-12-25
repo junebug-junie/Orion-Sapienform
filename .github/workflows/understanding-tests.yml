@@ -3,6 +3,10 @@ on:
   pull_request:
     paths: &paths
       - 'orion/understanding/**'
+      - 'orion/expecting/**'
+      - 'orion/schemas/expecting.py'
+      - 'scripts/analysis/replay_expecting.py'
+      - 'scripts/analysis/tests/test_replay_expecting.py'
       - 'orion/schemas/understanding.py'
       - 'orion/schemas/registry.py'
       # A new source kind must be allowed or excluded by name (test_understanding_kind_partition).
@@ -10,6 +14,12 @@ on:
       # test_readonly_grant_sql: the grant names every column of the tables.
       - 'scripts/sql/2026-12-23_grant_orion_readonly_understanding.sql'
       - 'services/orion-sql-db/manual_migration_understanding_v1.sql'
+      - 'scripts/sql/2026-12-25_grant_orion_readonly_understanding_expecting.sql'
+      - 'services/orion-sql-db/manual_migration_understanding_v2_expecting.sql'
+      - 'services/orion-sql-db/manual_migration_understanding_claim_text_idx_v1.sql'
+      # test_migrations_auto_apply: the pull must be able to run them.
+      - 'services/orion-sql-db/manual_migration_mind_expectation_v1.sql'
+      - 'orion/sql_migration_drift.py'
       - 'orion/temporal_self/now.py'
       - 'orion/integration/organs.py'
       - 'config/integration/organs.yaml'
@@ -24,6 +34,12 @@ on:
     paths: *paths
 permissions:
   contents: read
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   pure:
     runs-on: ubuntu-latest
@@ -37,10 +53,10 @@ jobs:
           python-version: "3.12"
           cache: "on"
           cache-dependency-path: .github/workflows/understanding-tests.yml
-      - run: pip install pytest pydantic==2.10.3 PyYAML
+      - run: pip install pytest pydantic==2.10.3 PyYAML numpy==2.2.6 pandas==2.3.3 scipy==1.18.1  # numpy and pandas: the replay scores with orion-prediction's own paired test
       - uses: ./.github/actions/save-orion-pip-cache
         if: github.event_name != 'pull_request'
         with:
           python-version: "3.12"
           cache-dependency-path: .github/workflows/understanding-tests.yml
-      - run: python -m pytest -q -p no:cacheprovider orion/understanding scripts/analysis/tests/test_benchmark_understanding_prompt.py
+      - run: python -m pytest -q -p no:cacheprovider orion/understanding orion/expecting scripts/analysis/tests/test_benchmark_understanding_prompt.py scripts/analysis/tests/test_replay_expecting.py

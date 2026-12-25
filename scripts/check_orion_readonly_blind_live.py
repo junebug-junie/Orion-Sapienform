@@ -3,8 +3,10 @@
 
 Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks, in order:
 
-1. Arm columns: no relation orion_readonly can SELECT shows a column that holds an arm (by name, plus the known
-   proxies: dream_day.material, substrate_world_action_episodes.settlement_state, prediction_experiment.design).
+1. Arm columns: no relation orion_readonly can SELECT shows a column that holds an arm or gives one away. The list is
+   orion/blind_registry.py (issue #5248). A column on a table that is open whole must also be in
+   config/orion_readonly_open_columns.txt, so a new one is looked at first (issue #5869). What a view hides inside a
+   column, or on one experiment's rows only, is looked for in the rows (row_mark, issue #4039).
 2. Arm keys in stored JSON (#4279): every json/jsonb column orion_readonly can read is swept for a key named
    `arm`, `arms` or `<anything>_arm(s)` at any depth (also inside JSON stored as a string), over the last day of
    rows plus a 2000-row sample of the whole table (--full: every row, no time limit). The one allowed arm is a
@@ -45,7 +47,7 @@ The line counts those columns as retried=<n>, including zero. --full does not re
 assessed=<n> is how many of those view trees parsed, including zero. It is not a failure.
 assessed=0 means the fold added nothing: no target-list rows, or every tree failed to parse,
 so the extra columns fall back to the paired path and the line still says ok.
---grants skips that sweep and prints only a relation the role can read that no grant file names.
+--grants skips that sweep and prints only a relation the role can read that no grant file on origin/main names.
 Neither line is a failure.
 An orion_scope view orion_readonly cannot select does not count as showing its columns, and it fails the gate.
 Four live views are pinned by shape, not only by presence: bus_fallback_log_meta, personality_choice,
@@ -64,7 +66,6 @@ Run: python3 scripts/check_orion_readonly_blind_live.py [--line] [--full] [--col
 
 from __future__ import annotations
 
-import ast
 import base64
 import importlib.util
 import re
@@ -121,67 +122,74 @@ GRANT_FILES = (ROOT / "scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_
                # How Orion's readings are compared with their beliefs: counts and labels, no words (issue #5752).
                ROOT / "scripts/sql/2026-12-23_grant_orion_readonly_reading_comparison.sql",
                # How linked Orion's organs were, week by week, and why a week could not be measured (issue #3296).
-               ROOT / "scripts/sql/2026-12-23_grant_orion_readonly_integration_measure.sql")
+               ROOT / "scripts/sql/2026-12-23_grant_orion_readonly_integration_measure.sql",
+               # Which want reached which act (PR #5936). Forward: merged and not applied fails here.
+               ROOT / "scripts/sql/2026-12-25_orion_scope_want_act_reach.sql")
 # Copy-paste apply. The turn-record file is checked forward (GRANT_FILES) but left out of this line:
 # it revokes the public turn tables, and running it before Hub is on the new grant check blocks every
 # self-inquiry run. Issue #4958 owns that apply: deploy Hub, then that file, then this gate.
+# The want-to-act file is left out too: it needs Juniper's own yes, and a raw psql line would go round it.
 # The bus-fallback grant and the Layer 2 grant stay in the line. They do not revoke those tables.
-_COPY_PASTE_FILES = tuple(p for p in GRANT_FILES if p.name != "2026-12-11_blind_turn_record_arm_keys.sql")
+_NOT_BY_PASTE = ("2026-12-11_blind_turn_record_arm_keys.sql", "2026-12-25_orion_scope_want_act_reach.sql")
+_COPY_PASTE_FILES = tuple(p for p in GRANT_FILES if p.name not in _NOT_BY_PASTE)
 APPLY = " ; ".join(f"docker exec -u postgres -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
                    f"< {p.relative_to(ROOT)}" for p in _COPY_PASTE_FILES)
 APPLY_NOTE = ("The turn-record arm hide is not in the line above. Issue #4958: deploy Hub first, then "
               "scripts/sql/2026-12-11_blind_turn_record_arm_keys.sql. That file revokes the public tables.")
 PSQL = ["docker", "exec", "-u", "postgres", "-i", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney"]
 
-# Every column known to be blind, readable or not. scripts/apply_orion_readonly_grant.py refuses to open their tables.
-BLIND_COLUMNS_SQL = r"""
+
+
+def _registry():
+    """orion/blind_registry.py: the one list of experiments (issue #5248). By path: the host's python3 lacks pydantic."""
+    spec = importlib.util.spec_from_file_location("orion_blind_registry", ROOT / "orion" / "blind_registry.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod
+
+
+REGISTRY = _registry()
+
+
+def _blind_columns_sql() -> str:
+    pairs = " OR ".join(
+        f"(c.table_name = '{t}' AND c.column_name IN ({', '.join(repr(c) for c, on_views in sorted(cols.items()) if on_views)}))"
+        for t, cols in sorted(REGISTRY.closed_columns().items()) if any(cols.values()))
+    return f"""
 SELECT c.table_schema || '.' || c.table_name || '.' || c.column_name
   FROM (SELECT n.nspname::text AS table_schema, r.relname::text AS table_name, a.attname::text AS column_name
           FROM pg_attribute a JOIN pg_class r ON r.oid = a.attrelid JOIN pg_namespace n ON n.oid = r.relnamespace
          WHERE r.relkind IN ('r', 'p', 'v', 'm', 'f') AND a.attnum > 0 AND NOT a.attisdropped
            AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema') c
- WHERE (c.column_name IN ('arm', 'arm_propensities', 'value_arm_propensity', 'cycle_json')
-        OR (c.table_name = 'dream_hypothesis' AND c.column_name IN ('ref_a', 'ref_b'))
-        OR (c.table_name = 'dream_day' AND c.column_name = 'material')
-        OR (c.table_name = 'substrate_world_action_episodes' AND c.column_name = 'settlement_state')
-        OR (c.table_name = 'prediction_experiment' AND c.column_name = 'design'))
+ WHERE (c.column_name IN ({', '.join(repr(n) for n in REGISTRY.BLIND_ANYWHERE)}) OR {pairs})
 """
-def _assigned(path: str, name: str) -> ast.expr:
-    """The value a module gives a name. Read, not imported: these packages need pydantic, which the host's python3 lacks."""
-    for node in ast.parse((ROOT / path).read_text(encoding="utf-8")).body:
-        targets = [node.target] if isinstance(node, ast.AnnAssign) else node.targets if isinstance(node, ast.Assign) else []
-        if any(isinstance(t, ast.Name) and t.id == name for t in targets):
-            return node.value
-    raise LookupError(f"{name} is not in {path}")
+
+
+# Every column known to be blind, readable or not. scripts/apply_orion_readonly_grant.py refuses to open their tables.
+BLIND_COLUMNS_SQL = _blind_columns_sql()
 
 
 def dossier_names() -> dict[str, set[str]]:
-    """BLIND_COLUMNS in orion/sky_trail/blind.py, table -> names. 'payload_json.arm' is a key inside payload_json."""
-    dream = set(ast.literal_eval(_assigned("orion/dream/introspect_sql.py", "BLIND_FORBIDDEN_COLUMNS")))
-    out: dict[str, set[str]] = {}
-    value = _assigned("orion/sky_trail/blind.py", "BLIND_COLUMNS")
-    for key, call in zip(value.keys, value.values):
-        given = call.args[0]
-        cols = dream if isinstance(given, ast.Name) and given.id == "DREAM_BLIND" else ast.literal_eval(given)
-        out[key.value] = set(cols)
-    return out
+    """Table -> names a dossier must not print. 'payload_json.arm' is a key inside payload_json."""
+    return REGISTRY.hidden_names()
 
 
 def dossier_blind() -> dict[str, set[str]]:
-    """The same, as columns: payload_json for payload_json.arm."""
-    return {t: {c.split(".")[0] for c in cols} for t, cols in dossier_names().items()}
+    """Table -> columns that hold an arm, those a view shows in part included: payload_json for payload_json.arm."""
+    return {t: set(cols) for t, cols in REGISTRY.closed_columns().items()}
 
 
 # A dossier name a view shows today, waiting on a decision. Counted as known_open on the line, not failed: a check
 # that is always red hides the next leak.
-KNOWN_OPEN = {"orion_scope.substrate_action_outcomes.frame_dispatch_count": "issue #4039"}
+KNOWN_OPEN: dict[str, str] = {}
 
 
 def dossier_sql() -> str:
-    """Columns only the dossier's list names, where orion_readonly can select them. On public tables every name counts.
-    On an orion_scope view of the same name a key inside JSON does not: the view strips it, and the sweep reads it."""
-    listed = ", ".join(f"('{t}', '{c.split('.')[0]}', {'false' if '.' in c else 'true'})"
-                       for t, cols in sorted(dossier_names().items()) for c in sorted(cols))
+    """The listed columns orion_readonly can select. On public tables every one counts. On an orion_scope view of the same
+    name, a column the view may show in part does not: the sweep and the window checks read those."""
+    listed = ", ".join(f"('{t}', '{c}', {'true' if on_views else 'false'})"
+                       for t, cols in sorted(REGISTRY.closed_columns().items()) for c, on_views in sorted(cols.items()))
     return f"""
 SELECT n.nspname || '.' || k.relname || '.' || a.attname
   FROM (VALUES {listed}) AS v(t, c, whole)
@@ -192,9 +200,67 @@ SELECT n.nspname || '.' || k.relname || '.' || a.attname
 """
 
 
+def _shape_arm(key: str) -> bool:
+    return re.fullmatch(r"(?:[A-Za-z0-9]+_)*arms?", key) is not None
+
+
+def row_mark_queries() -> list[tuple[str, str]]:
+    """(orion_scope view, its query). One line per registered name whose rows still show it, with how many: a key a view
+    has to strip from a JSON column, or a column it has to blank on one experiment's rows. No value is read out.
+    dossier_sql() cannot say this: the column is on the view on purpose. A key named like an arm is the sweep's."""
+    out: list[tuple[str, str]] = []
+
+    def add(table: str, where: str, shown: list[tuple[str, str]]) -> None:
+        values = ", ".join(f"('{name}', {test})" for name, test in shown)
+        out.append((f"orion_scope.{table}",
+                    f"SELECT x.name || ' (' || count(*) || ' rows)'  -- #row_marks\n  FROM orion_scope.{table} v "
+                    f"CROSS JOIN LATERAL (VALUES {values}) AS x(name, shown)\n WHERE {where} AND x.shown GROUP BY x.name ORDER BY 1"))
+
+    for table, names in sorted(REGISTRY.hidden_names().items()):
+        keys = [n.split(".", 1) for n in sorted(names) if "." in n and not _shape_arm(n.split(".", 1)[1])]
+        if keys:
+            add(table, "true", [(f"{c}.{k}", f"jsonb_typeof(v.{c}) = 'object' AND v.{c} ? '{k}'") for c, k in keys])
+    for table, rule in sorted(REGISTRY.row_rules().items()):
+        column, _, key = rule.where.partition(".")
+        where = f"v.{column}->>'{key}' = '{rule.value}'" if key else f"v.{column} = '{rule.value}'"
+        add(table, where, [(n, f"v.{n.split('.', 1)[0]} ? '{n.split('.', 1)[1]}'" if "." in n else f"v.{n} IS NOT NULL")
+                           for n in rule.names])
+    return out
+
+
+# The columns of each table orion_readonly can select whole (issue #5869). Such a grant also covers columns added later, so a
+# live column that is not in this file is one nobody has looked at. One line per table: "table: column column ...".
+OPEN_COLUMNS_FILE = ROOT / "config" / "orion_readonly_open_columns.txt"
+OPEN_COLUMNS_SQL = """
+SELECT c.relname || '.' || a.attname  -- #open_whole
+  FROM pg_class c JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+ WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p', 'f', 'm')
+   AND has_table_privilege('orion_readonly', c.oid, 'SELECT')
+ ORDER BY 1
+"""
+
+
+def open_columns_on_file() -> dict[str, set[str]]:
+    out: dict[str, set[str]] = {}
+    for line in OPEN_COLUMNS_FILE.read_text(encoding="utf-8").splitlines():
+        table, colon, columns = line.partition(":")
+        if colon and not line.startswith("#"):
+            out[table.strip()] = set(columns.split())
+    return out
+
+
 ARM_COLUMNS_SQL = BLIND_COLUMNS_SQL + r"""
    AND has_column_privilege('orion_readonly', format('%I.%I', c.table_schema, c.table_name), c.column_name, 'SELECT')
 UNION""" + dossier_sql() + " ORDER BY 1\n"
+# A function that reads with its owner's rights returns what its owner can read, under any name, and no grant shows it.
+# None exists today (2026-12-25), so one is a finding, whoever made it and whenever (Orion's third review of PR #5922).
+DEFINER_SQL = """
+SELECT p.oid::regprocedure::text  -- #owner_rights
+  FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+ WHERE p.prosecdef AND left(n.nspname, 3) <> 'pg_' AND n.nspname <> 'information_schema'
+   AND has_function_privilege('orion_readonly', p.oid, 'EXECUTE')
+ ORDER BY 1
+"""
 DEFAULT_ACL_SQL = ("SELECT count(*) FROM pg_default_acl WHERE defaclnamespace IN (0, 'public'::regnamespace) "
                    "AND defaclacl::text LIKE '%orion_readonly=%'")
 # Issue #5366: orion_readonly must carry a positive statement_timeout (effective in the current
@@ -649,7 +715,7 @@ KEY_RE_STORED_JSON = (r'(?<!\\)"(?:(?:\s|\\[nrtf])*[{\[](?:[^"\\]|\\.)*\\")?((?:
                       r'\s*(\\*"[^"\\]*\\*"|.)')
 # Problems that mean a label was readable, or that the check cannot say. The rest are about grants.
 LABEL_KINDS = frozenset({"arm_column", "arm_key", "table_reopened", "view_unstripped", "fallback_text", "fallback_view",
-                         "blind_mark", "unswept"})
+                         "blind_mark", "row_mark", "unswept", "new_column", "owner_rights_function"})
 SECTION_TIMEOUT_S = 25
 HEAVY_TIMEOUT_S = 75
 FULL_SECTION_TIMEOUT_S = 7200
@@ -675,6 +741,39 @@ def named_anywhere(root: Path = ROOT) -> set[str]:
     """Every relation some grant file or migration in the repo grants to orion_readonly."""
     files = sorted(root.glob("scripts/sql/*.sql")) + sorted(root.glob("services/*/*.sql"))
     return {r for f in files for r in granted_relations(f.read_text(errors="ignore"))}
+
+
+GIT_TIMEOUT_S = 4   # each of two calls: with CENSUS_TIMEOUT_S, less than the session-start hook's own limit
+_GRANT_PATH = re.compile(r"scripts/sql/[^/]+\.sql|services/[^/]+/[^/]+\.sql")
+
+
+class MainUnread(RuntimeError):
+    """git could not read the grant files on origin/main. That is no answer, not a clean one."""
+
+
+def named_on_main(root: Path = ROOT) -> set[str]:
+    """named_anywhere() for the files on origin/main. The database is live, and a worktree is as old as its branch, so the
+    worktree's files called a grant unnamed that main had named (issue #5873). As fresh as the last fetch in any worktree."""
+    def git(*args: str, stdin: bytes = b"") -> bytes:
+        return subprocess.run(["git", "-C", str(root), *args], input=stdin, capture_output=True, check=True, timeout=GIT_TIMEOUT_S).stdout
+
+    try:
+        listing = git("ls-tree", "-r", "-z", "--full-tree", "refs/remotes/origin/main", "--", "scripts/sql", "services")
+        entries = [e.partition("\t") for e in listing.decode("utf-8", "replace").split("\0")]
+        blobs = [meta.split()[2] for meta, _, path in entries if _GRANT_PATH.fullmatch(path)]
+        data = git("cat-file", "--batch", stdin="\n".join(blobs).encode() + b"\n") if blobs else b""
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise MainUnread(_failure_text(exc)) from exc
+    if not blobs:
+        raise MainUnread("origin/main has no grant files")
+    named: set[str] = set()
+    at = 0
+    for _ in blobs:                             # "<id> blob <size>\n<text>\n", one after the other
+        head_end = data.index(b"\n", at)
+        size = int(data[at:head_end].split()[2])
+        named |= set(granted_relations(data[head_end + 1:head_end + 1 + size].decode("utf-8", "ignore")))
+        at = head_end + size + 2
+    return named
 
 
 def rule_for(full_name: str) -> tuple[str, str]:
@@ -918,9 +1017,22 @@ def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[...
         stats.update(columns=len(cols), rows=rows_read, detail=detail, hidden=hidden, uncovered=uncovered,
                      retried=retried, assessed=assessed, known_open=[c for c in blind if c in KNOWN_OPEN])
     out += [("arm_key", f"orion_readonly can read an arm key: {f}") for f in found]
+    looked_at = open_columns_on_file()
+    out += [("new_column", f"orion_readonly can read public.{c} and nobody has said it is not blind. "
+                           f"Add it to {OPEN_COLUMNS_FILE.relative_to(ROOT)}, or close the table")
+            for c in read(OPEN_COLUMNS_SQL) if c.split(".", 1)[1] not in looked_at.get(c.split(".", 1)[0], ())]
+    out += [("owner_rights_function", f"orion_readonly can call {f}, which reads with its owner's rights (SECURITY DEFINER). "
+                                      "Revoke EXECUTE from PUBLIC and orion_readonly, or make it SECURITY INVOKER")
+            for f in read(DEFINER_SQL)]
+    readable = set(read(READABLE_SQL))
+    for view, sql in row_mark_queries():
+        if view in readable:
+            try:
+                out += [("row_mark", f"{view} shows {line}, which tells an experiment's arm") for line in read(sql)]
+            except (subprocess.SubprocessError, OSError) as exc:
+                out.append(("row_mark", f"{view} could not be checked for what tells an arm ({_failure_text(exc)})"))
     if read(DEFAULT_ACL_SQL) != ["0"]:
         out.append(("default_grant", "a default privilege grants every new public table to orion_readonly"))
-    readable = set(read(READABLE_SQL))
     out += [("table_reopened", f"orion_readonly can read {t}; the stripped view is the read")
             for t in CLOSED_TABLES if t in readable]
     # After arm_key on purpose. While the public tables still hold keys, that kind stays first.
@@ -1038,14 +1150,14 @@ def _failure_text(exc: BaseException) -> str:
 
 
 def unnamed_grant_texts(read: Callable[[str], list[str]] | None = None, named: set[str] | None = None) -> list[str]:
-    """Relations the role can read that no grant file names. No content sweep.
+    """Relations the role can read that no grant file on origin/main names. No content sweep.
 
     The live read gives up at CENSUS_TIMEOUT_S. A caller that passes read keeps its own.
     """
     if read is None:
         read = lambda query: _psql(query, timeout=CENSUS_TIMEOUT_S)
     readable = set(read(READABLE_SQL))
-    named = named_anywhere() if named is None else named
+    named = named_on_main() if named is None else named
     return [f"orion_readonly can read {r}, but no grant file names it"
             for r in sorted(readable - named - PUBLIC_BY_EXTENSION)]
 
@@ -1060,6 +1172,9 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
             gaps = unnamed_grant_texts(read, named)
         except (subprocess.SubprocessError, OSError) as exc:
             print(f"failed reason=db_unreadable {_failure_text(exc)}")
+            return 2
+        except MainUnread as exc:
+            print(f"failed reason=main_unreadable {exc}")
             return 2
         if not gaps:
             print("ok grants")
@@ -1080,7 +1195,7 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
         cover = (f" columns={stats.get('columns', 0)} rows_read={stats.get('rows', 0)}"
                  f" hidden={len(stats.get('hidden', []))} uncovered={len(stats.get('uncovered', []))}"
                  f" retried={stats.get('retried', 0)} assessed={stats.get('assessed', 0)}"
-                 f" known_open={len(stats.get('known_open', []))}")
+                 f" known_open={len(stats.get('known_open', []))} arms_known={','.join(sorted(REGISTRY.known_arms())) or '-'}")
         print(f"ok{cover}" if not found
               else f"failed reason={found[0][0]} problems={len(found)} kinds={','.join(sorted({k for k, _ in found}))}"
                    f" first={found[0][1][:160]}{cover}")
@@ -1098,6 +1213,8 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
         print(f"HIDDEN {column} (no read view on that table shows it)")
     for row in stats.get("uncovered", []):
         print(f"UNCOVERED {row}")
+    for name, how in sorted(REGISTRY.known_arms().items()):
+        print(f"ARM_KNOWN {name}: {how}")
     for column in stats.get("known_open", []):
         print(f"KNOWN_OPEN {column} ({KNOWN_OPEN[column]})")
     if not found:
@@ -1106,6 +1223,10 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
         return 0
     for _, text in found:
         print(f"FAIL {text}")
+    for f in GRANT_FILES:
+        if f.name != _NOT_BY_PASTE[0] and any(k == "grant_missing" and f"({f.name})" in t for k, t in found):
+            print(f"apply: python3 scripts/apply_orion_readonly_grant.py {f.relative_to(ROOT)} "
+                  "(if it refuses the file, Juniper must say yes first: ask her with --ask-juniper, as the file's header or the refusal says)")
     print(f"fix: {APPLY}")
     print(APPLY_NOTE)
     return 1

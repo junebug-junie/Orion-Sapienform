@@ -32,6 +32,7 @@ on:
       - 'tests/test_orion_readonly_energy_bills_grant_sql.py'
       - 'services/orion-sql-writer/app/models/energy.py'
       - 'tests/test_orion_readonly_picture_files_and_receipts_grant_sql.py'
+      - 'tests/test_orion_readonly_want_act_reach_sql.py'
       - 'services/orion-sql-writer/app/models/notify_models.py'
       - 'orion/self_monitor/collect.py'
       - 'scripts/check_orion_readonly_blind_live.py'
@@ -173,6 +174,13 @@ jobs:
       # The post-pull view step's real psql path (apply on stdin, column read, SELECT as orion_readonly), #4236.
       - name: Read-only view deploy step against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_view_deploy_pg.py
+      # Which want reached which act (PR #5936): each key joins, a want no act names keeps its row, want_ledger.decision and
+      # the plan columns stay out, and the grant wrapper would not refuse the file.
+      - name: Want-to-act reach view against real Postgres (must not skip)
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_want_act_reach_sql.py | tee want_act_reach.out
+          if grep -q "SKIPPED" want_act_reach.out; then exit 1; fi
       # Cortex-routing traffic census (issue #4261). The view is hand-applied; this checks the
       # share against a hand count on a throwaway database, as orion_readonly.
       - name: Cortex routing census view against real Postgres

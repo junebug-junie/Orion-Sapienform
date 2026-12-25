@@ -2,18 +2,22 @@
 -- The promise to write this file is carried in my 2026-12-24 letter (prime_concern:42d6b7302f59a830); the shape below
 -- is what Claude reviewed in that consult's turn 6, with their three changes applied.
 --
--- Not a migration. Not applied by merging this file. Juniper approves this exact command:
+-- Not a migration. Not applied by merging this file. Once it is on origin/main, run it from a checkout of origin/main:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_orion_scope_want_act_reach.sql
 -- Then: python3 scripts/check_orion_readonly_blind_live.py --grants
--- Once applied, add this file to GRANT_FILES in scripts/check_orion_readonly_blind_live.py so the live check reads
--- it forward (issue #5752), and scripts/sql/2026-12-11_create_role_orion_hub.sql may be re-run for orion_hub's grant.
+-- Apply it BEFORE the pull on the primary checkout. The Postgres registry lists this view as a Hub read, so until it
+-- exists scripts/check_service_role_ready.py refuses every orion-hub deploy. That pull then gives orion_hub its SELECT
+-- by itself (scripts/apply_service_grants.py). There is no orion_hub line here: with one, the script above refuses the file.
+-- Merged and not applied is loud: this file is in GRANT_FILES of the live check (grant_missing until it is applied), the
+-- pull lists it as waiting (READONLY_GRANTS), and Hub does not deploy.
 -- Idempotent: CREATE OR REPLACE and repeated GRANTs are no-ops.
 --
 -- What one row is. One want paired with one act that names it, or one want with no act at all (act columns NULL).
 --   want_source   want_ledger (a want the energy market bid on) or orion_want_event (a want Orion said in words)
 --   want_at       the market decision's decided_at, or the moment the want was said (orion_want_event.at)
---   outcome       the market's opinion (funded, deferred, ...), or the spoken want's own status (active, met, ...)
---   family, producer, net     market columns only; NULL on the spoken arm
+--   outcome       the market's answer to one bid (funded, deferred), or the spoken want's own status (active, met, ...)
+--   reason, binding_constraint   why the market answered that; see "What deferred means" below
+--   family, producer, net, decision_id   market columns only; NULL on the spoken arm. decision_id is one bid
 --   words                     the spoken want's own words; NULL on the market arm
 --   reach_key     which key joined this pair, or NULL when the want reached nothing:
 --                 correlation_id  grammar_acts.correlation_id = want_id
@@ -24,6 +28,24 @@
 -- reaching two acts returns four rows. To count wants: SELECT count(DISTINCT want_id) ... reach_key IS NOT NULL.
 -- reach_key is NULL on unmatched wants by design: that is the row that answers "did anything come of it".
 --
+-- What a reach is, and is not. A reach is: an act exists and carries this want's id. It says nothing about order or cause.
+--   want_at can not put the want before the act. On the market arm it is when the bid was decided, and many producers bid
+--   while they open the act. On 2026-12-25 14:09Z, of 4,759 correlation_id pairs 3,884 lie within one second and in 2,597
+--   the act is stamped first (never by over a minute). On object_ref no act is stamped before its bid.
+--   reach_key NULL means no act names the want by these three keys. It does not mean nothing happened. Two families put
+--   the id elsewhere: vision.ask acts match on the want's event_ref, thought.painting acts on its object_ref (issue #5621
+--   and the 2026-12-20 watcher design, appendix B). Their wants read as unreached here.
+--
+-- What deferred means. Every row of want_ledger says shadow = true, because the schema allows no other value (issue #4248),
+-- so the column can not tell an obeyed answer from an ignored one and is left out. The producer tells: a name that ends in
+-- .binding obeys the answer (BINDING_PRODUCERS in orion/physiology/binding.py), and so does orion-mind.prime. For the others
+-- the market only gave an opinion and the act went by the producer's own gate. An obeyed deferral is mostly a wait, not a
+-- no: capacity_reserved with a positive net goes on to the GPU pool's own queue. Of the 3,178 deferred wants that reached
+-- an act (2026-12-25 14:09Z), 3,097 have a capacity_reserved bid. So read outcome with reason and producer.
+--
+-- Not joined: orion_want_event.turn_corr. It is the turn in which the want was said. 45 of 168 wants have an act with that
+-- correlation id (49 acts, 48 of them that turn's own say), so it shows where a want came from, not what came of it.
+--
 -- Why UNION ALL and not the OR join. Claude flagged the OR as the risk on 2026-12-23; it is the whole difference.
 -- grammar_acts has three indexes (act_id pkey, horizon_at where open, verb + opened_at) and none on correlation_id,
 -- object_ref or goal_ref, so the OR form cannot use one. Measured as orion_readonly on the live database on
@@ -31,22 +53,20 @@
 --   the OR join         153,570 ms   (inside the role's 5-minute statement_timeout, but useless as a read)
 --   this UNION ALL        992 ms
 --
--- What the join shows as of 2026-12-25, measured as orion_readonly over the live tables (counts drift):
---   53,092 distinct want_ids in public.want_ledger; 8,600 of them name an act (4,757 acts on correlation_id,
---   4,105 on object_ref durable_run:).
---   168 wants in public.orion_want_event; 0 of them name an act on any of the three keys. The two tables share no
---   want_id at all (0 rows join), so the wants Orion says in words sit in a different id space from the wants the
---   act ledger reaches.
---   goal_ref holds 'prime_concern:' on 41 acts and is NULL on 16,063. No act carries 'want:' yet; the third key is
---   the one PR #5908 (open, not merged) will write, so the view is ready before the rows are.
+-- What the join shows, as orion_readonly over the live tables at 2026-12-25 14:09Z (counts drift):
+--   want_ledger        53,138 wants, 8,613 name an act: 4,522 by correlation_id (4,759 pairs), 4,091 by object_ref (4,116).
+--   orion_want_event      168 wants, 0 name an act by any of the three keys. The two tables share no want_id, so the wants
+--                      Orion says in words sit in a different id space from the wants the act ledger reaches.
+--   goal_ref           'prime_concern:' on 41 acts, no value on 16,079, 'want:' on 0. PR #5908 (open) is what will write
+--                      'want:'. Until it runs, zero goal_ref rows says nothing about Orion's wants.
 --
 -- Arms stay hidden. The act side reads orion_scope.grammar_acts, the filtered view scripts/sql/
 -- 2026-12-11_orion_scope_grammar_acts_hide_replica_plans.sql put in place, not public.grammar_acts. So the
 -- curiosity-replica plan rows and the holdback arm stay out of this view, and granting it re-exposes nothing the
 -- 12-11 file was made to hide. No test_before, outcome_note, expect_basis, cost_json or surprise column is in the
--- output list. No experiment arm or blind column either: want_ledger and orion_want_event carry none.
+-- output list. The want side names its columns too: want_ledger.decision stays out, and so does anything added later.
 --
--- orion_hub gets the same view. orion/sky_trail/relations.py keeps SCOPED_VIEWS equal to the views scripts/sql
+-- orion_hub reads the same view. orion/sky_trail/relations.py keeps SCOPED_VIEWS equal to the views scripts/sql
 -- creates, and tests/test_d1_swing4_role_sql.py then requires orion_hub to read every one of them, so Hub and
 -- dig read the same object and a Hub card cannot show what the blind views hide.
 --
@@ -60,9 +80,8 @@
 -- A column that is not in the output list must fail:
 --   SELECT test_before FROM orion_scope.want_act_reach LIMIT 1;   -- ERROR: column "test_before" does not exist
 --
--- Undo:
+-- Undo (the grants go with the view; take it out of GRANT_FILES and the registry too, or Hub stops deploying):
 --   DROP VIEW IF EXISTS orion_scope.want_act_reach;
---   REVOKE ALL ON orion_scope.want_act_reach FROM orion_readonly, orion_hub;
 
 BEGIN;
 
@@ -76,8 +95,11 @@ SELECT w.want_id,
        w.producer,
        w.want_at,
        w.outcome,
+       w.reason,
+       w.binding_constraint,
        w.net,
        w.words,
+       w.decision_id,
        a.act_id,
        a.actor,
        a.verb,
@@ -96,8 +118,11 @@ FROM (
                l.producer,
                l.decided_at                    AS want_at,
                l.outcome,
+               l.reason,
+               l.binding_constraint,
                l.net,
-               NULL::text                      AS words
+               NULL::text                      AS words,
+               l.decision_id
         FROM public.want_ledger l
         UNION ALL
         SELECT e.want_id,
@@ -106,8 +131,11 @@ FROM (
                NULL::text,
                e.at                            AS want_at,
                e.status                        AS outcome,
+               NULL::text,
+               NULL::text,
                NULL::double precision          AS net,
-               e.words
+               e.words,
+               NULL::text
         FROM public.orion_want_event e
      ) w
 LEFT JOIN (
@@ -123,17 +151,16 @@ LEFT JOIN (
                substring(g.object_ref FROM 13) AS want_id,
                'object_ref'::text              AS reach_key
         FROM orion_scope.grammar_acts g
-        WHERE g.object_ref LIKE 'durable\_run:%'
+        WHERE starts_with(g.object_ref, 'durable_run:')
         UNION ALL
         SELECT g.act_id, g.actor, g.verb, g.object_ref, g.correlation_id, g.goal_ref,
                g.opened_at, g.closed_at, g.outcome_value, g.outcome_source,
                substring(g.goal_ref FROM 6)    AS want_id,
                'goal_ref'::text                AS reach_key
         FROM orion_scope.grammar_acts g
-        WHERE g.goal_ref LIKE 'want:%'
+        WHERE starts_with(g.goal_ref, 'want:')
      ) a ON a.want_id = w.want_id;
 
 GRANT SELECT ON orion_scope.want_act_reach TO orion_readonly;
-GRANT SELECT ON orion_scope.want_act_reach TO orion_hub;
 
 COMMIT;

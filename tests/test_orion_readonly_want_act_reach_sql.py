@@ -10,6 +10,7 @@ must not put either column back in front of Orion.
 """
 from __future__ import annotations
 
+import importlib.util
 import re
 import uuid
 from pathlib import Path
@@ -24,7 +25,8 @@ SOURCE = GRANT.read_text()
 BODY = "\n".join(l for l in SOURCE.splitlines() if not l.lstrip().startswith("--"))
 HEADER = "\n".join(l.removeprefix("--") for l in SOURCE.splitlines() if l.startswith("--"))
 COLUMNS = [
-    "want_id", "want_source", "family", "producer", "want_at", "outcome", "net", "words",
+    "want_id", "want_source", "family", "producer", "want_at", "outcome",
+    "reason", "binding_constraint", "net", "words", "decision_id",
     "act_id", "actor", "verb", "object_ref", "correlation_id", "goal_ref", "opened_at", "closed_at",
     "outcome_value", "outcome_source", "reach_key",
 ]
@@ -39,10 +41,29 @@ def test_the_file_is_a_grant_juniper_applies_not_a_migration():
     assert "--   DROP VIEW IF EXISTS orion_scope.want_act_reach;" in SOURCE
 
 
+def _script(name: str):
+    spec = importlib.util.spec_from_file_location(name, REPO / "scripts" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_apply_command_in_the_header_would_not_refuse_the_file():
+    # As first written it did: a backslash in a LIKE, and a grant to a second role.
+    _, why, views, granted = _script("apply_orion_readonly_grant").plain_read(SOURCE)
+    assert why == [] and views == {"orion_scope.want_act_reach"} == set(granted)
+
+
+def test_merged_and_not_applied_turns_the_live_check_red():
+    gate = _script("check_orion_readonly_blind_live")
+    assert GRANT in gate.GRANT_FILES  # each relation named there and not readable is a grant_missing finding
+    assert gate.granted_relations(SOURCE) == ["orion_scope.want_act_reach"]
+
+
 def test_both_readers_get_the_view_and_the_registry_lists_it_once():
     assert BODY.count("GRANT SELECT ON orion_scope.want_act_reach TO orion_readonly;") == 1
     hub = HUB_SQL.read_text()
-    assert "GRANT SELECT ON orion_scope.want_act_reach TO orion_hub;" in BODY
+    assert "orion_hub" not in BODY  # the pull grants Hub from the registry (scripts/apply_service_grants.py)
     assert hub.count("GRANT SELECT ON orion_scope.want_act_reach TO orion_hub;") == 1
     undo = [l for l in hub.splitlines() if "REVOKE ALL ON orion_scope." in l]
     assert len(undo) == 1 and "orion_scope.want_act_reach," in undo[0]
@@ -69,7 +90,7 @@ def test_the_act_side_reads_the_filtered_view_and_carries_nothing_back():
     assert "public.grammar_acts" not in BODY
     for column in ("test_before", "outcome_note", "expect_basis", "cost_json", "surprise", "replica_plan"):
         assert column not in BODY, column
-    for word in ("arm", "blind", "holdback", "treatment"):
+    for word in ("arm", "blind", "holdback", "treatment", "decision"):
         assert re.search(rf"\b{word}\b", BODY, re.I) is None, word
 
 
@@ -95,18 +116,20 @@ def admin(server):
         CREATE SCHEMA IF NOT EXISTS orion_scope;
         GRANT USAGE ON SCHEMA orion_scope TO orion_readonly, orion_hub;
         CREATE TABLE public.want_ledger (want_id text, family text, producer text,
-                                         decided_at timestamptz, outcome text, net double precision);
+                                         decided_at timestamptz, outcome text, net double precision,
+                                         reason text, binding_constraint text, decision_id text, decision jsonb);
         CREATE TABLE public.orion_want_event (want_id text, at timestamptz, status text, words text);
         CREATE TABLE orion_scope.grammar_acts (act_id text, actor text, verb text, object_ref text,
                                                correlation_id text, goal_ref text, opened_at timestamptz,
                                                closed_at timestamptz, outcome_value text, outcome_source text,
                                                test_before text, replica_plan text);
-        INSERT INTO public.want_ledger (want_id, family, producer, decided_at, outcome, net) VALUES
-            ('w-cor',  'A', 'curiosity', now(), 'funded',   0.4),
-            ('w-cor',  'A', 'curiosity', now(), 'deferred', -0.1),
-            ('w-obj',  'B', 'hub',       now(), 'funded',   0.9),
-            ('w-goal', 'B', 'hub',       now(), 'funded',   0.2),
-            ('w-none', 'C', 'office',    now(), 'deferred', -0.3);
+        INSERT INTO public.want_ledger (want_id, family, producer, decided_at, outcome, net, reason, binding_constraint,
+                                        decision_id, decision) VALUES
+            ('w-cor',  'A', 'curiosity', now(), 'funded',   0.4,  'net_positive',      NULL,         'd1', '{}'),
+            ('w-cor',  'A', 'curiosity', now(), 'deferred', 0.1,  'capacity_reserved', 'lane:agent', 'd2', '{}'),
+            ('w-obj',  'B', 'hub',       now(), 'funded',   0.9,  'net_positive',      NULL,         'd3', '{}'),
+            ('w-goal', 'B', 'hub',       now(), 'funded',   0.2,  'net_positive',      NULL,         'd4', '{}'),
+            ('w-none', 'C', 'office',    now(), 'deferred', -0.3, 'price',             'energy',     'd5', '{}');
         INSERT INTO public.orion_want_event (want_id, at, status, words) VALUES
             ('want_7c1a9f0b2d34', now(), 'active', 'I want the street camera to keep watching');
         INSERT INTO orion_scope.grammar_acts (act_id, actor, verb, object_ref, correlation_id, goal_ref,
@@ -171,14 +194,16 @@ def test_every_key_joins_and_a_want_that_reached_nothing_keeps_its_row(admin):
 def test_each_arm_of_the_view_carries_its_own_kind_of_record(admin):
     _apply_twice(admin)
     conn, cur = _cursor(admin, "orion_readonly")
-    cur.execute("SELECT words, family, producer, net, outcome FROM orion_scope.want_act_reach "
+    cur.execute("SELECT words, family, producer, net, reason, binding_constraint, decision_id, outcome FROM orion_scope.want_act_reach "
                 "WHERE want_source = 'orion_want_event'")
     [said] = cur.fetchall()
-    assert said[0].startswith("I want the street camera") and said[1:4] == (None, None, None) and said[4] == "active"
-    cur.execute("SELECT words, family, outcome, act_id, verb FROM orion_scope.want_act_reach "
+    assert said[0].startswith("I want the street camera") and said[1:7] == (None,) * 6 and said[7] == "active"
+    cur.execute("SELECT words, family, outcome, act_id, verb, reason, binding_constraint, decision_id FROM orion_scope.want_act_reach "
                 "WHERE want_id = 'w-cor' ORDER BY outcome")
     bid = cur.fetchall()
-    assert [r[2:] for r in bid] == [("deferred", "act-cor", "carry"), ("funded", "act-cor", "carry")]
+    assert [r[2:] for r in bid] == [
+        ("deferred", "act-cor", "carry", "capacity_reserved", "lane:agent", "d2"),
+        ("funded", "act-cor", "carry", "net_positive", None, "d1")]
     assert all(r[0] is None and r[1] == "A" for r in bid)
     cur.execute("SELECT want_at IS NOT NULL, reach_key, act_id, words FROM orion_scope.want_act_reach "
                 "WHERE want_id = 'w-none'")
@@ -190,7 +215,7 @@ def test_the_view_hides_the_plan_columns_its_source_may_carry(admin):
     _apply_twice(admin)
     psycopg2 = pytest.importorskip("psycopg2")
     conn, cur = _cursor(admin, "orion_readonly")
-    for hidden in ("test_before", "replica_plan"):
+    for hidden in ("test_before", "replica_plan", "decision"):
         with pytest.raises(psycopg2.errors.UndefinedColumn):
             cur.execute(f"SELECT {hidden} FROM orion_scope.want_act_reach LIMIT 1")
     cur.execute("SELECT attname FROM pg_attribute WHERE attrelid = 'orion_scope.want_act_reach'::regclass "
@@ -201,6 +226,7 @@ def test_the_view_hides_the_plan_columns_its_source_may_carry(admin):
 
 def test_orion_and_hub_can_read_it_and_neither_can_write_it(admin):
     _apply_twice(admin)
+    _exec(admin, "GRANT SELECT ON orion_scope.want_act_reach TO orion_hub")  # what the pull runs, from the registry
     conn, cur = _cursor(admin)
     for role in ("orion_readonly", "orion_hub"):
         for priv, want in (("SELECT", True), ("INSERT", False), ("UPDATE", False), ("TRUNCATE", False)):

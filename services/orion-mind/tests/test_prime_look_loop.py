@@ -458,6 +458,20 @@ def test_an_answer_the_other_side_does_not_take_is_offered_five_times_and_no_mor
     assert len(first) == len(lk.STORE_AFTER_SEC) == 5
 
 
+def test_the_ledger_says_when_an_answer_was_lost_and_waits_until_it_is_known(mind):
+    m = mind(stores=False)
+    m.tick()
+    m.settle()
+    m.tick(20)
+    first = m.looks[0]
+    assert first.store_tries == 1 and not first.act_closed and "act_closed" not in [x for x, _ in m.acts]     # one more try is due
+    m.tick(70)
+    closed = next(a for x, a in m.acts if x == "act_closed")
+    note = closed["outcome"]["note"]
+    assert m.looks[0].store_tries == 2 and m.looks[0].act_closed and closed["outcome"]["value"] != 1
+    assert note.startswith("failed: the camera answered") and first.event_id in note and "red box" not in note
+
+
 def test_storing_waits_seconds_and_not_the_time_an_order_may_take(mind):
     real = PrimeRuntime(settings=runtime(answer=None).s, bus=None, llm=None)
     assert real._post_look.func.__name__ == "_post_json" and real._post_look.keywords == {"timeout": 4.0}

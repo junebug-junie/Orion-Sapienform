@@ -184,6 +184,14 @@ def test_who_uses_table_lists_every_camera_kind_even_when_never_offered_and_leav
         "vision_percept": 700, "presence_transition": 0, "street_event": 0, "office_session": 0, "camera_answer": 0}
 
 
+def test_what_prime_asked_a_camera_for_never_moves_the_old_number():
+    rows = [("seeing", "prime", "vision_percept", 788, 2)]
+    asked = [("seeing", "prime", "camera_answer", 300, 150)]
+    for text in (rep_mod.render(_who(rows)), rep_mod.render(_who(rows + asked)), rep_mod.render(_who(rows + asked), by_kind=True)):
+        assert "  nobody asked for      2 of 788 (0.3%)" in text
+    assert "  camera_answer         150 of 300 (50.0%)" in text and "vision_percept" not in rep_mod.render(_who(rows + asked))
+
+
 def test_who_uses_table_is_left_out_when_the_tables_are_missing():
     rep = _who(None)
     assert rep["who_uses"] is None and "who uses whose work" not in rep_mod.render(rep)

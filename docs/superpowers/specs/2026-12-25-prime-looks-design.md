@@ -14,7 +14,7 @@ Most of what Prime is offered is a list like "saw chair, desk, door". Nobody ask
 2. orion-mind checks the limits, opens an act in the act ledger, and sends the look through cortex. Prime's thought does not wait for the answer.
 3. The newest picture from that camera is shown, with the question, to Orion's chat model. This is the path the vision council already uses for its closer look. The existing `ask_camera` skill is not used as it stands: the model behind it writes captions and cannot answer a question.
 4. The answer is stored as one experience of the camera organ: camera, time of the picture, question, answer. It is shown first in Prime's next thought, under its own heading, and Prime can cite it. Other parts are offered it like any other experience.
-5. The act closes with what came of it: answered, could not tell, no fresh picture, or failed.
+5. The act closes with what came of it: answered, could not tell, no fresh picture, or failed. An answer that could not be stored after two tries closes as failed, and the note says that it was lost.
 
 ## Rules
 
@@ -28,7 +28,7 @@ Most of what Prime is offered is a list like "saw chair, desk, door". Nobody ask
 
 Two weeks after it is on, from at least 30 answered looks:
 
-1. How often Prime cites the answer, beside the 0.3% for camera items nobody asked for.
+1. How often Prime cites the answer, beside the 0.3% for camera items nobody asked for. The report always prints the two apart.
 2. How often what came back differs from what Prime expected, when they said.
 3. How often a look was followed by a change in the concern it was for.
 4. How often the honest answer was "cannot tell". If most are, the cameras or the model cannot do this, and the move goes.

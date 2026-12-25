@@ -214,11 +214,11 @@ class LookSide:
             self._look_results.pop(look_id)
             logger.warning("prime_look_late look=%s (dropped)", look_id)
         self._look_tasks = {i: t for i, t in self._look_tasks.items() if not t.done()}
-        for look in [k for k in self.looks.looks if not k.open and not k.act_closed]:
-            await self._look_close(look, now)
         due = next((k for k in self.looks.looks if lk.store_due(k, now)), None)     # one a tick: each may wait LOOK_STORE_TIMEOUT_SEC
         if due is not None:
             await self._look_store(due)
+        for look in [k for k in self.looks.looks if not k.open and not k.act_closed and not lk.settling(k)]:    # after the store: the act says if it failed
+            await self._look_close(look, now)
         for look in [k for k in lk.unread(self.looks, now) if k.status in lk.REAL_ANSWERS and not k.told]:
             # Something to think about: it may start the next thought, like an answered question to curiosity. Not before a thought can see it.
             self.state = note_outcome(self.state, lk.came_back(look), code="act_settled", ref=f"act:{self._look_act(look).act_id}", at=now)
@@ -244,7 +244,9 @@ class LookSide:
             look = look.model_copy(update={"act_opened": True})
             await self._put_look(look)
         # A look that got no answer is not a wrong guess about the room: ``ran`` false, so the miss does not count as a surprise (#4125).
-        closed = act_closed_event(act, produced=look.status == "answered", ran=None if look.status in lk.REAL_ANSWERS else False,
+        # An answer that could not be stored produced nothing anybody else can read, and that is no wrong guess about the room either.
+        kept = look.status in lk.REAL_ANSWERS and look.stored
+        closed = act_closed_event(act, produced=kept and look.status == "answered", ran=None if kept else False,
                                   source_service=self.identity.source_service, source_component=lk.COMPONENT, note=lk.close_note(look), at=look.ended_at)
         if await self._publish(closed):
             await self._put_look(look.model_copy(update={"act_closed": True}))

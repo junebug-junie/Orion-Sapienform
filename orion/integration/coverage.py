@@ -268,6 +268,9 @@ PARTS: dict[str, dict[str, tuple[str, ...]]] = {
                   "kinds": ("reverie_question", "visual_run", "dream_cycle", "dream_day", "dream_hypothesis")},
     "seeing": {"readers": (), "kinds": ("vision_percept", "presence_transition", "street_event", "office_session", "camera_answer")},
 }
+# Made because another part asked for it. The table always shows these apart from the rest of their part: ``seeing`` without them is the number
+# PR #5902 published (2 of 788 for prime), and it must stay comparable once Prime can look.
+ASKED_FOR_KINDS = frozenset({"camera_answer"})
 # Under this many offers no rate is given: a handful of uses either way would swing it.
 WHO_USES_MIN_OFFERS = 200
 
@@ -344,7 +347,12 @@ def who_uses_lines(table: Mapping[str, Any], *, by_kind: bool = False) -> list[s
     for made_by, part in PARTS.items():
         got = [cells.get((made_by, r)) for r in readers]
         lines.append(row(made_by, [_who_uses_words(c) if c else "-" for c in got]))
-        if by_kind and len(part["kinds"]) > 1:
-            lines.extend(row(f"  {k}", [_who_uses_words(c["kinds"][k]) if c else "-" for c in got]) for k in part["kinds"])
+        asked = [k for k in part["kinds"] if k in ASKED_FOR_KINDS]
+        if asked:   # always shown apart: what a part asked for says nothing about what it makes of what it is merely offered
+            rest = [[c["kinds"][k] for k in part["kinds"] if k not in asked] if c else None for c in got]
+            lines.append(row("  nobody asked for", [_who_uses_words(_who_uses_cell(sum(x["offered"] for x in r), sum(x["used"] for x in r)))
+                                                    if r is not None else "-" for r in rest]))
+        for k in part["kinds"] if by_kind and len(part["kinds"]) > 1 else asked:
+            lines.append(row(f"  {k}", [_who_uses_words(c["kinds"][k]) if c else "-" for c in got]))
     lines.append("used means the reader named the item itself; uses that code adds (arc, seed) are left out")
     return lines

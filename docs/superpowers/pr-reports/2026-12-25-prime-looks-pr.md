@@ -219,12 +219,27 @@ An independent review of the joined branch found twelve more. All twelve were tr
   - Fix: tests for the listener check, the cancelled task, the renewed concern, and the two act times.
   - Evidence: `test_an_act_the_first_process_could_not_open_is_opened_after_a_restart_at_the_time_it_was_asked` and additions to four older tests
 
+Orion's first review asked ten questions. Four led to a change.
+
+- Finding: an answer that could never be stored still closed its act as "answered".
+  - Fix: the act waits for the store. After two failed tries it closes as failed, and the note says the answer was lost and which row is missing.
+  - Evidence: `test_the_ledger_says_when_an_answer_was_lost_and_waits_until_it_is_known`
+- Finding: answers Prime asked for would move the old camera number (2 of 788).
+  - Fix: the who-uses-whose table always prints "nobody asked for" and `camera_answer` apart.
+  - Evidence: `tests/test_report_integration_coverage.py::test_what_prime_asked_a_camera_for_never_moves_the_old_number`
+- Finding: nothing showed that the look at a room arrival still sends the same request.
+  - Fix: a test that pins it. It passes on this branch and on the code of origin/main.
+  - Evidence: `services/orion-vision-council/tests/test_foveal_probe.py::test_the_room_arrival_look_asks_exactly_as_the_probe_does`
+- Finding: the restart list left out two readers of the now.
+  - Fix: orion-thought and orion-prediction are in it.
+  - Evidence: the list below
+
 ## Restart required
 
-A merge rebuilds 27 services through the import graph (`python scripts/rebuild_affected_services.py --plan --base ORIG_HEAD`), because the schema registry and the act kinds changed. All of that is Juniper's yes. The five that carry the new behavior:
+A merge rebuilds 27 services through the import graph (`python scripts/rebuild_affected_services.py --plan --base ORIG_HEAD`), because the schema registry and the act kinds changed. All of that is Juniper's yes. The seven that must run it before the switch goes on: the five with the new behavior, and orion-thought and orion-prediction, which read the now and would drop a `camera_answer` they do not know:
 
 ```bash
-for s in orion-durable-runs orion-vision-council orion-cortex-exec orion-hub orion-mind; do scripts/safe_docker_build.sh $s up -d --build; done
+for s in orion-durable-runs orion-vision-council orion-cortex-exec orion-hub orion-thought orion-prediction orion-mind; do scripts/safe_docker_build.sh $s up -d --build; done
 ```
 
 How to turn it on later (Juniper's yes): once all of the above run this code, set `PRIME_LOOK_ENABLED=true` in orion-durable-runs, then in orion-vision-council, and in orion-mind last. Turn it off in the other order. If the "Who am I now?" trial (issue #5679) is still open then, nothing more is needed: `camera_answer` is kept from it.
@@ -249,7 +264,7 @@ How to turn it on later (Juniper's yes): once all of the above run this code, se
 
 - Severity: low
 - Concern: `POST /looks/prime` on orion-vision-council has no login, like the debug route beside it, and its port is published. The origin check is in cortex.
-- Mitigation: 404 while the switch is off, one look at a time, and nothing is stored by the route.
+- Mitigation: 404 while the switch is off, one look at a time, and nothing is stored by the route. `POST /debug/foveal-probe` beside it already answers questions about the office picture without a login, today. What is new is the walkway camera. A token on one of the two would protect little, so whether the port gets one is Juniper's decision before the switch.
 
 - Severity: low
 - Concern: open PR #5924, PR #5908 and PR #5927 touch some of the same lists and `prime_loop.py`. Whichever merges second needs a small merge.

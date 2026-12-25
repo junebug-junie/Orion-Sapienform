@@ -223,7 +223,9 @@ CANNOT_TELL_NOTE = "void:cannot_tell the picture did not show enough (censored, 
 
 def close_note(look: PrimeLookV1) -> str:
     """``failed:`` first when it was not a picture's fault, so the self-monitor counts it as broken and not as a wrong guess. What was seen is not
-    in it: that is kept once, as the experience the note names."""
+    in it: that is kept once, as the experience the note names. An answer that could not be stored says so: the ledger is where a lost one shows."""
+    if look.status in REAL_ANSWERS and not look.stored:
+        return f"failed: the camera answered ({look.status}) but the answer was not stored after {look.store_tries} tries (it is {look.event_id} if a later try did)"
     if look.status == "answered":
         return f"answered: see {look.event_id}" + (f" (expected: {look.expect})" if look.expect else "")
     if look.status == "cannot_tell":
@@ -360,13 +362,15 @@ def _ago(then: datetime, now: datetime) -> str:
     return "just now" if minutes == 0 else f"{minutes} min ago" if minutes < 120 else f"{minutes / 60:.0f} h ago"
 
 
+def settling(look: PrimeLookV1) -> bool:
+    """A real answer that is not stored and has not failed to store twice: too early to show it, or to say what came of the look."""
+    return look.status in REAL_ANSWERS and not look.stored and look.store_tries < 2
+
+
 def unread(state: PrimeLooksStateV1, now: datetime) -> list[PrimeLookV1]:
     """Looks that came back and no thought has read, oldest first. An answer that is not stored yet waits for one more try, about a minute, so that
     the thought that reads it can cite it."""
-    def waits(k: PrimeLookV1) -> bool:
-        return k.status in REAL_ANSWERS and not k.stored and k.store_tries < 2
-
-    return sorted((k for k in state.looks if not k.open and not waits(k) and k.read_at is None and k.ended_at and now - k.ended_at < SHOWN_FOR),
+    return sorted((k for k in state.looks if not k.open and not settling(k) and k.read_at is None and k.ended_at and now - k.ended_at < SHOWN_FOR),
                   key=lambda k: k.ended_at)
 
 
@@ -408,4 +412,4 @@ def came_back(look: PrimeLookV1) -> str:
 __all__ = ["ACTOR", "CAMERAS", "COMPONENT", "EVENT_PREFIX", "HEADER", "KIND", "LookMoveV1", "MAX_PICTURE_AGE_SEC", "MAX_PICTURE_AHEAD_SEC", "MOVE_KIND", "OBJECT_PREFIX",
            "PrimeLookV1", "PrimeLooksStateV1", "SOURCE_TABLE", "STATE_KEY", "STORE_AFTER_SEC", "Said", "ask_of", "came_back", "clip", "close_note",
            "concern_of", "ended", "experience_of", "frame_lines", "label", "lift", "look_act", "look_id_of", "model_prompt", "move_problem",
-           "move_prompt", "new_look", "pins", "pool_refusal", "read_reply", "refusal", "store_due", "summary", "unknown", "unread", "with_look_move"]
+           "move_prompt", "new_look", "pins", "pool_refusal", "read_reply", "refusal", "settling", "store_due", "summary", "unknown", "unread", "with_look_move"]

@@ -190,8 +190,12 @@ def test_only_a_real_answer_is_an_experience_and_only_a_full_answer_produced_som
     for status in ("no_picture", "failed", "refused", "unknown"):
         bad = lk.ended(k, PrimeLookResultV1(look_id=k.look_id, status=status, reason="why"), T0)
         assert lk.experience_of(bad) is None and lk.close_note(bad).startswith("failed:")
-    assert lk.close_note(answered(k)) == f"answered: see {k.event_id} (expected: yes)"       # what was seen is kept once, in the experience
-    assert is_void_note(lk.close_note(answered(k, "too dark", "cannot_tell")))        # no grade: nobody could see how it was
+    kept = {"stored": True}
+    assert lk.close_note(answered(k).model_copy(update=kept)) == f"answered: see {k.event_id} (expected: yes)"      # what was seen is kept once, in the experience
+    assert is_void_note(lk.close_note(answered(k, "too dark", "cannot_tell").model_copy(update=kept)))        # no grade: nobody could see how it was
+    for status in ("answered", "cannot_tell"):      # the answer was lost: the ledger says so, without the words
+        lost = lk.close_note(answered(k, "too dark", status).model_copy(update={"store_tries": 2}))
+        assert lost.startswith("failed: the camera answered") and "not stored after 2 tries" in lost and "too dark" not in lost
 
 
 @pytest.mark.parametrize("status", ["answered", "cannot_tell"])

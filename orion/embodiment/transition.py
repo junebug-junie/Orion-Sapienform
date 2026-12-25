@@ -143,3 +143,85 @@ class TransitionWeights:
         logits = self.w['events.weight'] @ h + self.w['events.bias']
         p = 1 / (1 + np.exp(-logits))
         return {name: float(p[i]) for i, name in enumerate(HEADS)}
+
+
+# --- body car (the roaming car; orion/embodiment/roam/trace.py makes the samples) ---
+# Same question, another body: "if the motors do this here, what happens in the camera?"
+# The inputs are one trace sample plus the free floor to each side from the last look.
+CAR_FEATURE_VERSION = 'car-body-v1'
+CAR_HEADS = ('moved', 'stuck_soon')
+CAR_N_FEATURES = 9
+# "Moved" means the camera shifted more than this many pixels per second during the sample.
+# UNVERIFIED: no real segment existed when this was set (2026-12-25). Check it against real rows.
+CAR_MOVED_SHIFT_PER_S = 2.0
+# A look older than this says nothing about the floor beside the car now.
+CAR_SIDE_FREE_MAX_AGE_S = 10.0
+# trace.py drops samples longer than this (MAX_SAMPLE_GAP_MS), so the duration input is clipped here.
+CAR_MAX_SAMPLE_S = 2.0
+
+
+def car_side_free(decisions: Any, at_s: float) -> dict:
+    """Free floor to the left and right at time at_s (epoch seconds), from the newest decision of
+    the same roam made at or before at_s and at most CAR_SIDE_FREE_MAX_AGE_S earlier.
+    decisions is [(decided_at epoch seconds, options)], options as stored in body_roam_decision.
+    A side with no such decision, or whose option has no free value, is None. Never a guess."""
+    best = None
+    for decided_s, options in decisions or []:
+        if decided_s <= at_s and at_s - decided_s <= CAR_SIDE_FREE_MAX_AGE_S and (best is None or decided_s > best[0]):
+            best = (decided_s, options)
+    out: dict = {'left': None, 'right': None}
+    for opt in (best[1] if best else None) or []:
+        if isinstance(opt, dict) and opt.get('option_id') in out:
+            v = opt.get('free')
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and 0.0 <= v <= 1.0:
+                out[opt['option_id']] = float(v)
+    return out
+
+
+def car_features(sample: Any, side_free: Any) -> list[float]:
+    """Car adapter: one TraceSample and the side free floor ({'left': v or None, 'right': v or None},
+    or None) -> the input vector. A side that is not known is 0.0 with its "not known" flag at 1.0."""
+    side = side_free if isinstance(side_free, dict) else {}
+    left_free, right_free = side.get('left'), side.get('right')
+    return [sample.left / 255, sample.right / 255, sample.speed / 255,
+            min(max(sample.dt_s, 0.0), CAR_MAX_SAMPLE_S), sample.free_ahead,
+            0.0 if left_free is None else float(left_free), 0.0 if right_free is None else float(right_free),
+            float(left_free is None), float(right_free is None)]
+
+
+def car_targets(sample: Any) -> dict:
+    """What happened during and just after one sample: moved and stuck_soon (the CAR_HEADS, 0.0 or
+    1.0) and the camera shift per second. The sample's shift must be measured (shift_px not None). Only a sample with the motors on (sample.driven) is a
+    training row: a parked car says nothing about what a motor command does."""
+    rate = sample.shift_per_s
+    return {'moved': float(rate > CAR_MOVED_SHIFT_PER_S), 'stuck_soon': float(sample.stuck_within_2s),
+            'shift_per_s': float(rate)}
+
+
+class CarTransitionWeights:
+    """The car's trained TransitionModel exported to numpy (train_transition.py --body car).
+    Same layers as TransitionWeights, with the car's inputs and heads."""
+
+    def __init__(self, arrays: dict):
+        import numpy as np
+        self.w = {k: np.asarray(v, dtype=np.float64) for k, v in arrays.items() if k.startswith(('body', 'events'))}
+        self.version = str(arrays.get('feature_version', ''))
+        self.tag = str(arrays.get('tag', ''))
+        if self.version != CAR_FEATURE_VERSION:
+            raise ValueError(f"weights are {self.version or 'unversioned'}, the car contract is {CAR_FEATURE_VERSION}")
+        if self.w['body.0.weight'].shape[1] != CAR_N_FEATURES or self.w['events.weight'].shape[0] != len(CAR_HEADS):
+            raise ValueError(f"weights do not fit {CAR_N_FEATURES} car features and {len(CAR_HEADS)} heads")
+
+    @classmethod
+    def load(cls, path) -> 'CarTransitionWeights':
+        import numpy as np
+        with np.load(path, allow_pickle=False) as z:
+            return cls({k: z[k] for k in z.files})
+
+    def heads(self, x: list[float]) -> dict[str, float]:
+        import numpy as np
+        h = np.asarray(x, dtype=np.float64)
+        h = _gelu(self.w['body.0.weight'] @ h + self.w['body.0.bias'])
+        h = _gelu(self.w['body.2.weight'] @ h + self.w['body.2.bias'])
+        p = 1 / (1 + np.exp(-(self.w['events.weight'] @ h + self.w['events.bias'])))
+        return {name: float(p[i]) for i, name in enumerate(CAR_HEADS)}

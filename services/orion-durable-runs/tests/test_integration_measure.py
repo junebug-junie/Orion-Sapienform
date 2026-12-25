@@ -75,7 +75,7 @@ def test_the_real_command_starts_and_a_database_that_is_away_is_a_failure_not_a_
 def gone(pid: int) -> bool:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] == "Z"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):  # the second: it ended between the open and the read
         return True
 
 

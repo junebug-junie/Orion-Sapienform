@@ -37,6 +37,7 @@ RECORD_ROUTE = "/understanding/intent-start"
 RECORD_TIMEOUT_SEC = 5.0
 LIVE_TURN_ROUTE = "/turns/live"  # orion-mind
 LIVE_TURN_TIMEOUT_SEC = 2.0
+LIVE_TURN_MAX_SEC = 600.0  # orion-mind refuses a longer mark (its LiveTurnV1), and then Prime would not yield at all
 _RECORD_TASKS: set[asyncio.Task] = set()  # everything here that runs beside the turn
 
 
@@ -151,7 +152,7 @@ def mark_live_turn(correlation_id: str, seconds: float, *, after: Optional[async
     """Juniper first: Prime learns of her turn from its Mind run, and a turn with a head start has none. So orion-mind is told
     that her stance has the card, for at most ``seconds``, and told again with 0 when it is done. Never waited for. ``after``: the
     first call, so that the end can not overtake it."""
-    task = asyncio.create_task(_tell_mind(correlation_id, seconds, after), name=f"live-turn-{correlation_id}")
+    task = asyncio.create_task(_tell_mind(correlation_id, min(seconds, LIVE_TURN_MAX_SEC), after), name=f"live-turn-{correlation_id}")
     _RECORD_TASKS.add(task)
     task.add_done_callback(_RECORD_TASKS.discard)
     return task

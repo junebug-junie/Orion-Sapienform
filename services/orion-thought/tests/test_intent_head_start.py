@@ -128,6 +128,16 @@ async def test_a_fresh_picture_takes_the_place_of_the_mind_run(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a_long_stance_timeout_still_marks_the_turn(monkeypatch):
+    turn = Turn(monkeypatch, on=True, answer=picture())
+    monkeypatch.setattr(settings, "stance_react_timeout_sec", 900.0)
+    await turn.run()
+    assert [m[1]["seconds"] for m in turn.marks] == [hs.LIVE_TURN_MAX_SEC, 0]
+    limit = re.search(r"seconds: float = Field\(ge=0, le=(\d+)\)", (REPO / "services/orion-mind/app/main.py").read_text())
+    assert float(limit.group(1)) == hs.LIVE_TURN_MAX_SEC
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("answer, prime, reason", [
     (none("attention_test_open"), "ok", "attention_test_open"),
     (none("no_version"), "ok", "no_version"),

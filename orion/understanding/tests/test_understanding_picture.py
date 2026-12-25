@@ -110,7 +110,18 @@ def test_the_holdback_report_says_nothing_early_then_whether_the_picks_differ():
     differs = m.readout(thoughts("shown", 200, 150) + thoughts("held_back", 100, 40))
     assert differs["picked_a_concern_the_picture_names"]["differs"] and "changes what Prime picks" in m.text(differs)
     same = m.readout(thoughts("shown", 200, 100) + thoughts("held_back", 100, 50))
-    assert not same["picked_a_concern_the_picture_names"]["differs"] and "the link goes" in m.text(same)
+    said = m.text(same)
+    assert not same["picked_a_concern_the_picture_names"]["differs"] and "the link goes" not in said and "Not decided" in said
+    assert "between -12 and +12 points" in said and "find a gap of 17 points 8 times in 10" in said
+    many = m.readout(thoughts("shown", 2000, 1000) + thoughts("held_back", 1000, 500))
+    assert "the link goes" in m.text(many)
+
+
+def test_the_gap_and_what_the_sample_can_find_are_worked_out_right():
+    m = script("prime_picture_holdback")
+    low, high = m.gap_interval(56, 70, 48, 80)  # Newcombe 1998, table II, example a
+    assert (round(low, 4), round(high, 4)) == (0.0524, 0.3339)
+    assert round(m.smallest_gap_found(100, 100), 2) == 0.20
 
 
 def test_a_thought_that_cannot_tell_is_left_out():

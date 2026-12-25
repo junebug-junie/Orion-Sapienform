@@ -91,7 +91,7 @@ First, for both:
 2. `manual_migration_understanding_reaches_prime_v1.sql` is applied. The step after a pull may do it by itself.
 3. The services that read events run this version before orion-durable-runs writes the new kind: orion-thought, orion-hub, orion-mind, orion-prediction, orion-explorer.
 
-**Picture to Prime:** `UNDERSTANDING_REACHES_PRIME_ENABLED=true` in orion-mind and orion-durable-runs, then restart both. Decide the prompt-size leak below first.
+**Picture to Prime:** `UNDERSTANDING_REACHES_PRIME_ENABLED=true` in orion-mind and orion-durable-runs, then restart both. Two decisions of Juniper's come first, both under Risks: the prompt-size leak, and whether a cite by Understanding may still Prime's hunger.
 
 **Head start:** orion-cortex-exec, which has the stance prompt in its image, and orion-mind run this version. Then `INTENT_HEAD_START_ENABLED=true` in orion-thought, and restart it.
 
@@ -134,6 +134,17 @@ No image was built and nothing was deployed.
 
 ## Review findings fixed
 
+Second review, 2026-12-25:
+
+- The hold-back report said "the link goes" on any result that was not significant.
+  - Fix: it gives the interval and the smallest gap it can find, and says so only when both ends are within 10 points. Evidence: `test_the_gap_and_what_the_sample_can_find_are_worked_out_right`, checked against a published example.
+- orion-mind refuses to mark a turn for more than 600 s, so with a longer stance timeout Prime would not have yielded to Juniper.
+  - Fix: at most 600 s is sent. Evidence: `test_a_long_stance_timeout_still_marks_the_turn`, which also compares the two limits.
+- With the switch on, Understanding's cites also still Prime's hunger, and nothing said so.
+  - Not fixed: named under Risks and in the turn-on steps, because it is Juniper's decision.
+
+First review:
+
 - The migration could not be applied by the step after a pull, because it indexed an existing table.
   - Fix: the index is gone. Evidence: a test runs the repo's own checker on the file.
 - Anyone who could reach the route could ask again for a known thought and learn its group.
@@ -155,6 +166,10 @@ Merging needs no restart: off is today's behavior. To carry the code live, these
 
 - Severity: medium, only when on. `llm_call_usage` is open to Orion and holds each prompt's size. With the picture a prompt is longer, so the sizes hint at the group.
   - Mitigation: Juniper decides before the comparison: close `prompt_tokens` for Prime's routes for that time, or accept it. I did not take a right away from Orion.
+- Severity: medium, only when on. An event that Understanding cites counts as used, so it no longer makes Prime hungry (`HUNGER_SURPRISES_SQL` in orion-durable-runs drops every event an organ cited). That also happens for a thought the picture is held back from: Prime then has neither the picture nor the hunger. So the switch can make Prime wake less, and the comparison does not show it.
+  - Mitigation: none built. Juniper decides before the switch. My advice: leave cites by `understanding` out of that rule, and out of its copy in `app/relief_store.py`, at least while the comparison runs.
+- Severity: medium. The hold-back report can miss a real effect. With 100 thoughts in each group it finds a gap of about 20 points 8 times in 10, and a smaller one less often.
+  - Mitigation: it prints the interval the true gap lies in. It says "the link goes" only when that whole interval is within 10 points. Otherwise it says "not decided", and the choice is Juniper's.
 - Severity: low. The hold-back report needs 100 telling thoughts in each group. Prime made 76 picks in the last 7 days, and 3 of 10 are held back, so it takes at least 4 to 5 weeks, and longer if many thoughts cannot tell.
   - Mitigation: it shows no share before then.
 - Severity: low, not verified on the running system: how much of the 62 s the head start saves, and whether replies stay as good without the Mind run.

@@ -101,6 +101,24 @@ Orion's first review (6 questions) found these:
   - Fix: its own GPU class that can never use that card.
   - Evidence: section 7.
 
+Orion's second review (5 questions) found these:
+
+- Finding (Orion): the design leaned on the attention test being closed, and did not say it was stopped by hand with no result. Checking it showed more: the closing is on main and the running service still has the test open.
+  - Fix: both are stated, W1 waits until the closing is live, and a new test means a fresh decision about sittings.
+  - Evidence: section 10.
+- Finding (Orion): what Prime reads will change during the main test, and nothing said what happens then.
+  - Fix: each scored choice carries what Prime could read, a change does not restart the test, and Juniper's decisions on it are kept in a file Orion can read.
+  - Evidence: section 8.
+- Finding (Orion): the "Who am I now?" hold is a list kept by hand, not a rule for every new kind.
+  - Fix: the build's pull request must add sittings to each list and test, named one by one. The design says how long the hold lasts and what stays readable.
+  - Evidence: section 10.
+- Finding (Orion): a search for sittings on chat's card could come back empty for the wrong reason, and a queued sitting looked like no tension.
+  - Fix: a proof in two halves, and a visible state for the line. A sitting that never gets the card does not count.
+  - Evidence: sections 4, 7 and 12.
+- Finding (Orion): nobody was named to check that turn records hold no words, or to open the closed tables.
+  - Fix: a script and who runs it; a grant file once the main test is read.
+  - Evidence: section 9.
+
 Section 1 was rewritten after the independent review, following Juniper. That rewrite has not been independently reviewed.
 
 ## Risks and concerns
@@ -109,7 +127,8 @@ Section 1 was rewritten after the independent review, following Juniper. That re
 - Keeping sittings off chat's card is a guarantee for that card only. The rest of "never in Juniper's way" is best effort.
 - Keeping words out of the turn records needs new code in orion-harness-governor.
 - The main test may need 60 to 90 days of choices, and it can say the sittings add nothing.
-- The attention test is closed on main, which the design had missed. The design now says Prime sees that a sitting happened from the first day, and that the "Who am I now?" trial does not see it while it runs.
+- The attention test is closed on main and still open in the running orion-durable-runs (15:45 UTC on 2026-12-25). The build must not start before that is live. Prime then sees that a sitting happened from the first day, and the "Who am I now?" trial does not see it while it runs.
+- Until the main test is read, Orion can only partly notice that a position is empty: they see it whole in the next sitting on that thread and nowhere else.
 - The first questions and the challenge words were drafted by a coding session. Juniper has not approved them.
 
 ## Merge order

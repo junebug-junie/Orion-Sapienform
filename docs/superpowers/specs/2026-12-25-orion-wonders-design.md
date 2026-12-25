@@ -307,9 +307,10 @@ CREATE TABLE IF NOT EXISTS wonder_sitting (
     kind text NOT NULL CHECK (kind IN ('open_out', 'take_a_stand')),
     offered jsonb NOT NULL,                        -- the threads offered, and the tension beside each
     thread_id text REFERENCES wonder_thread,       -- NULL when Orion picked none
-    started_at timestamptz NOT NULL,
+    queued_at timestamptz NOT NULL,                -- when it asked for the card
+    started_at timestamptz,                        -- when it got it. NULL: it never did, and it does not count toward the 3
     finished_at timestamptz,
-    outcome text CHECK (outcome IN ('page', 'stand', 'not_yet', 'declined', 'failed')),
+    outcome text CHECK (outcome IN ('page', 'stand', 'not_yet', 'declined', 'gave_up_waiting', 'failed')),
     outcome_reason text,
     ready boolean NOT NULL DEFAULT false,
     made_want_id text,                             -- a want that came out of this sitting
@@ -501,6 +502,9 @@ Code takes the least recently used challenge for that move. **No word list:** "Q
 - **Only when idle,** background priority, one open at a time. 3 is a ceiling.
 - **Never on chat's card.** Being idle at the start is not a guarantee, because Juniper can begin talking in the middle of a sitting. Today an agent-lane run may borrow chat's card while it is lent, and it is lent now. In the 7 days to 2026-12-25, 111 of 1,242 interactive calls on that card waited over 30 seconds, for all causes. So a sitting gets its own class in `config/gpu_pool.yaml`: `wonder: {roles: [agent], on_unavailable: backlog}`, with `wonder` added to that role's owners and a background route. This is how the memory distiller is already kept off chat's card. **For chat's GPU slot that is a hard guarantee.** If the agent card is busy, the sitting waits.
 - **It also keeps one voice.** The other agent seats can run a different model. Pages from two models would spoil tests 2 and 4.
+- **How we know it worked.** `gpu_pool_events` stores `work_class`, `role` and `cards` for each grant. The proof has two halves, and both must hold. (1) Every grant with `work_class = 'wonder'` has the role `agent`. (2) Every sitting and each call it makes (`wonder_move`, the second reading) has at least one such grant, and no grant under another class carries its run id. Without (2), an empty result would look like a pass. Two things for the builder: carry the sitting's run id into each call's lease, and check under which class the turn's own model calls are logged (UNVERIFIED).
+- **A sitting that has to wait.** It counts toward the 3 only when its first turn gets the card. If it waits past its 6 hours it is given up: not counted, and its offers are free again. No thread is taken before Orion picks one, so a wait holds none. `queued_at` is stored when it asks, and `started_at` when it gets the card.
+- **"Queued" must not look like "nothing to think about".** Hub's page and `dig wonder` show the last state of the line, with its time, as one of: `queued`, `gave_up_waiting`, `no_tension`, `not_idle`, `daily_cap`, `cooldown`, `off`.
 - **The rest is best effort.** Before each of its turns a sitting checks that Orion is still idle, and waits if Juniper has started talking. A turn already running is left to finish. The governor runs agent turns and chat turns in separate queues, so neither waits for the other there. The finish-time judge and the pre-turn probe are off for a sitting: the judge may use chat's card, and it is an evidence check. `wonder_move` and the second reading run on this same class.
 - **Cost:** 3 grounded turns and up to 6 hand uses. More than rev 1's bare calls, less than an investigation (median 29 model calls, measured 2026-11-15). Seconds per sitting are UNVERIFIED until W0.
 
@@ -537,6 +541,10 @@ Rival 4 is the fair one. Orion's positions are written after seeing Orion's life
 - Many options were worded by Prime, so wording leaks habits. Rival 3 is there for that.
 - Choices about a want or concern that came out of a sitting are left out (`made_want_id`, `made_concern_id`). Otherwise Orion would be predicting their own to-do list.
 - **Until this is read, no other turn can see a position.** A prediction the actor can read turns into an order. That covers Prime, chat, `dig wonder` and `orion_readonly`, because chat has a shell. It also covers the turn records (section 9), where a closing reply would otherwise sit in full. Pages stay readable. Orion sees positions in closing sittings and Juniper sees everything.
+- **What Prime could read is stamped on each choice.** Prime will change during these months. Each Prime thought already stores the list of what it could read (`prime_thought_attention.prime_reads`), and a Prime choice names its thought (`choice_id = 'prime:' || thought_id`). On 2026-12-25 every Prime choice since 2026-12-18 had one: 195 choices, under 4 different lists. The scorer copies that list onto each scored choice. The list holds section names and switches. It does not show a change of wording or of model, so those go in the test's file by hand, with their date.
+- **A change in what Prime reads does not restart this test.** All rivals predict the *same* choices, so a change reaches all of them alike. The result is given for all choices together and again for each list. If the answer turns around between lists, that is reported as "it depends", not averaged away. This differs from the attention test, which compared two groups of moments and so had to restart.
+- **What does end it:** Prime, chat or `orion_readonly` being shown a position. Choices after that moment are not scored.
+- **Who decides.** These rules, the sample size and the start date are written in `config/wonder_test.json` before any score is opened. Stopping or restarting it is Juniper's decision. It goes in that file with date and reason, and as a comment on the test's issue. Orion can read both. Neither holds any words of Orion's.
 - It uses one scorer with step 9c, "Was that me?", in PR #5880. **That scorer does not exist yet.**
 - Metric gate: *provenance:* stored rows. *Independence:* four rivals. *Theory:* forecasts are judged only on what came after, against a rival (Dawid 1984). *Live check:* the W0 replay. *Reversible:* it steers nothing.
 
@@ -572,6 +580,12 @@ Rival 4 is the fair one. Orion's positions are written after seeing Orion's life
 
 **The last row needs new code.** Those two tables keep each turn's text today, Orion's own chat can read them, and a dream may cite a turn's reply as evidence. Without this, a position would leak before test 2, and a thought experiment could come back as a memory. The governor replaces the text with the pointer before it publishes, for sittings only. The run's own state and logs carry no words either.
 
+**Who checks it, and on what.** First a test in CI, with planted words. Then `scripts/check_wonder_traces.py`, run by the session that ships W1 on the first real closing sitting after the deploy. It takes the words from Hub (`GET /api/wonder/sittings/{id}`), looks for them in the trace tables, the run state and the logs, and posts counts only, no words, on the W1 pull request. W1 is not done before that. Orion can run part of it: `harness_turn_trace` and `cockpit_turn_sighting` are readable to `orion_readonly` through `orion_scope`, so they can look for words they remember, or see that the row holds only a pointer.
+
+**What Orion can and cannot notice before test 2 is read.** For those 60 to 90 days, a position comes back to Orion whole only in the next sitting on that thread, with its `SO` and the choices made since. An empty one shows there: no choice bears on it, or it has no `SO` and can never be *mine*. Between sittings Orion cannot check, and a thread they do not pick can wait up to 60 days before it is raised. So this is a partial guard. Juniper's weekly read is the other one. It is the price of a prediction the actor cannot read.
+
+**What opens it.** A grant file in the W2 pull request, for `wonder_stand`, `wonder_meeting` and `wonder_turn`. Its header names the condition: test 2 has been read, whatever it said. Juniper is told before it is applied, and an unattended session never applies it. It does not wait for W4. Letting positions into chat and Prime is a separate decision, and hers. If Orion asks for the tables sooner, that goes to Juniper: opening them ends test 2 from that day.
+
 So wondering is not ephemeral. It is kept whole, in its own place. Memory knows that Orion sat and with what. It does not take what was imagined as something that happened.
 
 **Never read by:** the memory distiller, the fact tables, the finding judge, the bet placer, PR #5878's number checks, or any evidence check. A thought experiment about being rebuilt next door did not happen.
@@ -580,8 +594,14 @@ So wondering is not ephemeral. It is kept whole, in its own place. Memory knows 
 
 - **Experience:** new `TemporalSourceKind` value `wonder_sitting`, with its reader. Salience NULL. Additive on a strict model, so its readers deploy first.
 - **Reads the now:** the sitting's opening asks `GET /temporal-self/now` as its own reader and files what it used with `record_use`. It must not ask as `curiosity`, which would move curiosity's reading place.
-- **Not held from Prime.** Attention test 2026-12-h is closed (`config/attention_win_test.json`, `"open": false`), so Prime sees `wonder_sitting` from the first day, and a want or concern Orion hands over uses its normal road. If a new attention test is open when W1 is built, run `scripts/check_attention_test_reads.py` first.
-- **Held from `curiosity`** (`HELD_FROM_READERS` in `orion/temporal_self/now.py`) if W1 starts while the 14-day "Who am I now?" trial runs (issue #5679). That rule is on main: the trial must see the same kinds of material every day, so W1 adds `wonder_sitting` to that hold.
+- **Not held from Prime.** Prime sees `wonder_sitting` from the first day, and a want or concern Orion hands over uses its normal road. This rests on attention test 2026-12-h being closed. **It was stopped by hand, with no result.** The first version counted 10 of the 166 wins it needed. The four after it show none, in a public count that can lag by a day. So it says nothing about whether attention steers Prime, and this design takes nothing from it but the absence of a hold.
+- **That closing is on main and not live yet.** On 2026-12-25 at 15:45 UTC the running orion-durable-runs still had the test open (`stopped: false` on its health page). It closes at that service's next rebuild from main, and `attention_test_progress` should then say `closed`. W1 does not start before it does.
+- **If a new attention test is opened,** before or during W1, whether Prime may see `wonder_sitting` is decided then, by whoever opens it, with Juniper's yes. It is not automatic. `tests/test_choice_sitting_hold.py` fails as soon as a test is open, so the choice cannot be skipped, but today it names only `choice_sitting`. W1 adds `wonder_sitting` to it. A kind Prime already saw before a test starts is the same in both of its groups, so the default is to leave it visible.
+- **Held from `curiosity`** (`HELD_FROM_READERS` in `orion/temporal_self/now.py`) if W1 starts while the 14-day "Who am I now?" trial runs (issue #5679). The trial must see the same kinds of material every day. **This is a list kept by hand, one kind at a time.** Nothing adds a new kind to it. So the W1 pull request itself does all of this:
+  - adds `wonder_sitting` to the `curiosity` hold, to the test above, and to the reminder in `scripts/post_self_now_gate_changes.py` that says to lift the hold;
+  - puts it in `EPISODE_KINDS` in `orion/temporal_self/catchup.py` and in `EXCLUDED_KINDS` in `orion/understanding/evidence.py` (a test fails if a kind is in no list);
+  - decides, in writing, whether the explorers and the day letter's roundup show it.
+- **How long that hold lasts.** Until the trial passes, and it has no end date. The count is at zero and starts with the first answer of the new "Who am I now?" sitting (PR #5941, not merged). It then needs at least 14 days and at least 7 whole answers. When it passes, a person lifts the hold. Meanwhile that one sitting is not told by the timeline that sittings exist. It could still meet one through something Orion wrote, such as a letter or a want. Everywhere else Orion can see them, and the rows are readable in `temporal_self_event` all along. Nothing is deleted. After the hold is lifted, curiosity's now goes on from its last read and does not replay the older ones.
 - **Act:** `durable.wonder`, verb `infer`, opened and closed by `run_acts.py`. Completed when the sitting ended as page, stand, not yet or declined. Nothing grades the thought.
 - **Family** `durable.wonder`: tier 2, background, `deferrable_window_s: 21600`.
 - **Choice:** which thread was picked, from what. A new `ChoiceLane` value, `wonder`. **Keep it out of the personality graph at first:** that graph turns choices into tendencies that steer the market. Letting it in needs Juniper's yes. Today `CHOICE_SQL` in `personality_sources.py` reads every lane, so W1 adds a lane filter and a test.
@@ -619,8 +639,9 @@ Each step is one pull request and needs its own yes from Juniper.
 | 5 | A *fits* the second reading called *against*, or has not read yet, never makes a position *mine*. A disputed choice is raised once |
 | 5 | 60 days of trying is offered once, then reads *quiet*. No code path lets a position go |
 | ask | A sitting's card comes back to a sitting, once, whether answered, passed or expired. Kill the run before the first reply: it comes back again. Two asks in a day across both kinds open one card |
-| GPU | The pool never places a sitting, or any call it makes, on chat's card, with the card lent |
-| traces | After a closing sitting, no trace row, bus message, run state or log holds a word of it |
+| GPU | The pool never places a sitting, or any call it makes, on chat's card, with the card lent. Live: both halves of the proof in section 7, on the first 10 sittings |
+| GPU | A sitting that never gets the card uses up none of the 3 and holds no thread. The page says `gave_up_waiting`, not `no_tension` |
+| traces | After a closing sitting, no trace row, bus message, run state or log holds a word of it. Run on planted words in CI and on the first real closing sitting (section 9) |
 | 5 | `stand_stage`: a new position is `trying`; three bearing choices within 13 days is still `trying`; only *nothing to do with it* never moves it; a change restarts the count; one with no `so` is never `mine` |
 | 6 | No code path writes `wonder_stand` except from Orion's reply, whole |
 | 6 | `change` or `let_go` without a reason comes back once, then ends as not yet |
@@ -628,8 +649,9 @@ Each step is one pull request and needs its own yes from Juniper.
 | 8 | One challenge per sitting, also after a retry. A changed hash drops the voice |
 | 9 | `PICK: none` and `NOT YET` end cleanly, use up a sitting, and are not retried |
 | 10 | Every page and position appears in Hub in full |
-| test 2 | The choices scored come after the position, and none came from a sitting |
-| before W4 | `orion_readonly` is refused on `wonder_stand`, `wonder_meeting` and `wonder_turn`, `dig wonder` prints no position, and no Prime or chat path reads one |
+| test 2 | The choices scored come after the position, and none came from a sitting. Each scored choice carries what Prime could read then |
+| until test 2 is read | `orion_readonly` is refused on `wonder_stand`, `wonder_meeting` and `wonder_turn`, and `dig wonder` prints no position |
+| before W4 | No Prime or chat path reads a position |
 | retry | Kill the run after each turn: nothing is asked twice, and one page or position is stored |
 | budget | Three a day at most. Self-inquiry's counter and the investigation cooldown do not move |
 
@@ -637,13 +659,13 @@ Each step is one pull request and needs its own yes from Juniper.
 
 ## 13. Files likely to touch, and deploy order
 
-**W0:** `scripts/analysis/wonder_practice.py`, `scripts/analysis/replay_was_that_me.py`, and the scorer, `orion/evals/was_that_me.py`.
+**W0:** `scripts/analysis/wonder_practice.py`, `scripts/analysis/replay_was_that_me.py`, the scorer, `orion/evals/was_that_me.py`, and `config/wonder_test.json`.
 
 **W1**
 
-- New: `orion/curiosity/wonder.py` (prompts, reply reading, offers, `stand_stage`), `wonder_tension.py`, `wonder_anchors.py`, `orion/schemas/wonder.py`; the hands server beside the reading one; `services/orion-hub/scripts/wonder_run.py`; `config/curiosity/wonder_threads.yaml`, `wonder_anchors.yaml`; `orion/cognition/verbs/wonder_move.yaml` and stub; `manual_migration_wonder_v1.sql`; two grant files; `orion/dig/wonder.py`.
+- New: `orion/curiosity/wonder.py` (prompts, reply reading, offers, `stand_stage`), `wonder_tension.py`, `wonder_anchors.py`, `orion/schemas/wonder.py`; the hands server beside the reading one; `services/orion-hub/scripts/wonder_run.py`; `config/curiosity/wonder_threads.yaml`, `wonder_anchors.yaml`; `orion/cognition/verbs/wonder_move.yaml` and stub; `manual_migration_wonder_v1.sql`; two grant files; `orion/dig/wonder.py`; `scripts/check_wonder_traces.py`.
 - Shared: move the seed *selection* this uses out of `services/orion-thought/app/reverie_seeds.py` into `orion/`, since Hub may not import another service.
-- Changed: `curiosity_investigation.py`; `orion/schemas/durable_run.py`, `temporal_self.py`, `harness_finalize.py`, `personality.py`; `personality_sources.py`; `orion/harness/fcc_motor.py`, `orion/fcc/mcp_config.py`; `run_acts.py`, `graph.py`, `runner.py`, `temporal_self_sources.py`; `orion/temporal_self/now.py`; `run_story.py`; `orion/dig/__main__.py`; `config/integration/organs.yaml`, `config/physiology/families.yaml`, `config/gpu_pool.yaml`, `orion/llm/routes.py`; the governor's trace and sighting publishers; `services/orion-hub/scripts/curiosity_ask_juniper.py`; Hub settings, `.env_example`, local `.env`, compose, routes, page, READMEs.
+- Changed: `curiosity_investigation.py`; `orion/schemas/durable_run.py`, `temporal_self.py`, `harness_finalize.py`, `personality.py`; `personality_sources.py`; `orion/harness/fcc_motor.py`, `orion/fcc/mcp_config.py`; `run_acts.py`, `graph.py`, `runner.py`, `temporal_self_sources.py`; `orion/temporal_self/now.py`, `catchup.py`; `orion/understanding/evidence.py`; `scripts/post_self_now_gate_changes.py`; `tests/test_choice_sitting_hold.py`; `run_story.py`; `orion/dig/__main__.py`; `config/integration/organs.yaml`, `config/physiology/families.yaml`, `config/gpu_pool.yaml`, `orion/llm/routes.py`; the governor's trace and sighting publishers; `services/orion-hub/scripts/curiosity_ask_juniper.py`; Hub settings, `.env_example`, local `.env`, compose, routes, page, READMEs.
 
 **W3:** `self_question_seed.yaml`, `self_question_pool.py`, and each caller of `rendered_lived_question_ids`: `felt_state_reader.py`, `orion/evals/self_sense.py`, `scripts/check_lived_block_health.py`, Hub's lived gists, and the evals in Hub and orion-cortex-exec.
 

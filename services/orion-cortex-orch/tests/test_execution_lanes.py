@@ -65,7 +65,7 @@ def test_resolve_journal_compose() -> None:
 
 
 def test_classify_and_foundry_are_background_even_in_brain_mode() -> None:
-    for verb in ("memory_turn_classify", "topic_foundry_extract"):
+    for verb in ("memory_turn_classify", "topic_foundry_extract", "vision_council_interpret"):
         d = resolve_execution_lane(_req(mode="brain", verb=verb))
         assert d.lane == "background" and d.reason == "verb_background"
 

@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+import json
 import time
 import uuid
 from typing import Optional
@@ -14,7 +15,9 @@ from loguru import logger
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.resilience import run_subscription
 from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
-from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef, ChatRequestPayload, LLMMessage
+from orion.cognition.cortex_payload_extract import gateway_chat_fields_from_cortex_payload
+from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef, LLMMessage
+from orion.schemas.cortex.contracts import CortexClientContext, CortexClientRequest, RecallDirective
 from orion.schemas.prime_look import LOOK_PATH, PrimeLookAskV1, PrimeLookResultV1
 from orion.schemas.vision import (
     VisionWindowPayload,
@@ -24,13 +27,6 @@ from orion.schemas.vision import (
     VisionSceneInterpretationV1,
     RoomArrivalLookRequestV1,
 )
-
-# Check if CortexChatRequest is available, otherwise assume dict for now to avoid cross-service import issues if not in schemas yet
-try:
-    from orion.schemas.cortex.contracts import CortexChatRequest, CortexChatResult
-except ImportError:
-    CortexChatRequest = None
-    logger.warning("Cortex schemas not found, using dicts")
 
 from .evidence_grounding import (
     build_person_presence_fallback,
@@ -92,6 +88,26 @@ def _model_used_from_reply(payload) -> str | None:
         value = raw.get("model") if isinstance(raw, dict) else None
     return value.strip() if isinstance(value, str) and value.strip() else None
 from .prime_look import PrimeLooker
+
+
+def _model_used_from_gateway_block(body: dict) -> str | None:
+    steps = body.get("steps") or body.get("step_results") or []
+    if not isinstance(steps, list):
+        return None
+    for step in reversed(steps):
+        if not isinstance(step, dict):
+            continue
+        result = step.get("result")
+        if not isinstance(result, dict):
+            continue
+        block = result.get("LLMGatewayService")
+        if isinstance(block, dict):
+            found = _model_used_from_reply(block)
+            if found:
+                return found
+    return None
+
+
 from .settings import Settings
 
 settings = Settings()
@@ -517,30 +533,55 @@ class CouncilService:
 
     async def _call_llm_raw(self, prompt: str, source_env: BaseEnvelope) -> str | None:
         req_id = str(uuid.uuid4())
-        reply_to = f"{settings.CHANNEL_LLM_REPLY_PREFIX}:{req_id}"
+        reply_to = f"{settings.CHANNEL_CORTEX_RESULT_PREFIX}:{req_id}"
+        timeout_sec = float(settings.COUNCIL_LLM_TIMEOUT_SEC)
+        # Two bus hops (orch, exec). The gateway still stops at COUNCIL_LLM_TIMEOUT_SEC.
+        rpc_timeout = timeout_sec + 2.0
 
-        chat_request = ChatRequestPayload(
-            model=settings.COUNCIL_MODEL,
-            route=settings.COUNCIL_LLM_ROUTE,
-            messages=[
-                LLMMessage(role="system", content="You are a visual analysis AI. Output strict JSON."),
-                LLMMessage(role="user", content=prompt)
-            ],
-            options=build_interpretation_llm_options(
-                structured_output_method=settings.COUNCIL_STRUCTURED_OUTPUT_METHOD,
-                max_tokens=settings.COUNCIL_LLM_MAX_TOKENS,
+        options = build_interpretation_llm_options(
+            structured_output_method=settings.COUNCIL_STRUCTURED_OUTPUT_METHOD,
+            max_tokens=settings.COUNCIL_LLM_MAX_TOKENS,
+        )
+        options.update(
+            {
+                "llm_route": settings.COUNCIL_LLM_ROUTE,
+                "execution_lane": "background",
+                "caller_messages_verbatim": True,
+                "skip_brain_reply_context": True,
+                "skip_unified_beliefs": True,
+                "skip_autonomy_context": True,
+                "skip_chat_stance_inputs": True,
+                "no_write": True,
+                "purpose": "vision_council_interpret",
+                "skip_spark_candidate_publish": True,
+                "gateway_read_timeout_sec": timeout_sec,
+            }
+        )
+        payload = CortexClientRequest(
+            mode="brain",
+            route_intent="none",
+            verb="vision_council_interpret",
+            packs=[],
+            options=options,
+            recall=RecallDirective(enabled=False),
+            context=CortexClientContext(
+                messages=[
+                    LLMMessage(role="system", content="You are a visual analysis AI. Output strict JSON."),
+                    LLMMessage(role="user", content=prompt),
+                ],
+                trace_id=req_id,
+                metadata={"purpose": "vision_council_interpret"},
             ),
         )
-
         envelope = source_env.derive_child(
-            kind="llm.chat.request",
+            kind="cortex.orch.request",
             source=ServiceRef(name=settings.SERVICE_NAME, version=settings.SERVICE_VERSION),
-            payload=chat_request,
-            reply_to=reply_to
+            payload=payload.model_dump(mode="json"),
+            reply_to=reply_to,
         )
 
         if self._rpc_bus is None:
-            logger.error("[COUNCIL] RPC bus not initialized; cannot call LLM gateway")
+            logger.error("[COUNCIL] RPC bus not initialized; cannot call cortex")
             return None
 
         shed_key = str(settings.COUNCIL_LLM_ROUTE or "llm")
@@ -553,10 +594,10 @@ class CouncilService:
         try:
             async with self._llm_semaphore:
                 reply = await self._rpc_bus.rpc_request(
-                    settings.CHANNEL_LLM_REQUEST,
+                    settings.CHANNEL_CORTEX_REQUEST,
                     envelope,
                     reply_channel=reply_to,
-                    timeout_sec=settings.COUNCIL_LLM_TIMEOUT_SEC,
+                    timeout_sec=rpc_timeout,
                 )
 
             decoded = self._rpc_bus.codec.decode(reply.get("data"))
@@ -565,23 +606,32 @@ class CouncilService:
                 logger.error(f"[COUNCIL] LLM decode error: {decoded.error}")
                 return None
 
-            res_env = decoded.envelope
-            shed = gateway_shed_refusal(res_env.payload)
+            body = decoded.envelope.payload
+            if isinstance(body, str):
+                body = json.loads(body)
+            if not isinstance(body, dict):
+                self._shed_backoff.abandon(shed_key, token=probe)
+                logger.error("[COUNCIL] cortex reply was not an object")
+                return None
+            fields = gateway_chat_fields_from_cortex_payload(body)
+            gateway_payload = {"content": fields["content"], "raw": fields["raw"]}
+            shed = gateway_shed_refusal(gateway_payload)
             if shed is not None:
                 self._shed_backoff.resolve(shed_key, shed[0], token=probe, hint_sec=shed[1])
                 return None
-            self._shed_backoff.resolve(shed_key, _gateway_error_reason(res_env.payload), token=probe)
-            if completion_finish_reason(res_env.payload) == "length":
+            self._shed_backoff.resolve(shed_key, _gateway_error_reason(gateway_payload), token=probe)
+            if completion_finish_reason(gateway_payload) == "length":
                 logger.warning(
                     f"[COUNCIL] LLM incomplete correlation_id={envelope.correlation_id} "
                     f"finish_reason=length max_tokens={settings.COUNCIL_LLM_MAX_TOKENS}"
                 )
                 return None
-            content = _extract_chat_result_text(res_env.payload)
-            _SERVED_MODEL.set(_model_used_from_reply(res_env.payload))
+            content = _extract_chat_result_text(gateway_payload)
+            served = _model_used_from_gateway_block(body) or _model_used_from_reply(gateway_payload)
+            _SERVED_MODEL.set(served)
 
             if not content:
-                logger.warning(f"[COUNCIL] Empty LLM response: {res_env.payload}")
+                logger.warning(f"[COUNCIL] Empty LLM response: {body}")
                 return None
             if content.startswith("[Error:"):
                 logger.error(f"[COUNCIL] LLM gateway error response: {content[:240]}")
@@ -692,11 +742,9 @@ async def debug_foveal_probe(question: Optional[str] = None):
         return JSONResponse({"ok": False, "error": "rpc bus not initialized"}, status_code=503)
     try:
         # Shares the same semaphore _call_llm_raw uses to serialize this
-        # process's outbound calls to orion-llm-gateway -- without it, a
-        # probe fired while the always-on metacog interpretation loop has an
-        # in-flight gateway call would send two concurrent requests on
-        # CHANNEL_LLM_REQUEST, exactly the concurrency the semaphore exists
-        # to prevent for every other caller.
+        # process's outbound model calls. Main interpretation now goes
+        # through cortex; the foveal probe still calls the gateway. The
+        # semaphore still keeps those two from overlapping on the GPU.
         async with service._llm_semaphore:
             result = await run_foveal_probe(service._rpc_bus, settings, question=question)
     except FovealNotConfiguredError as exc:

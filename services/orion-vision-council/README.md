@@ -1,6 +1,6 @@
 # Orion Vision Council
 
-Consumes visual window summaries from the bus, calls the LLM gateway for scene interpretation, enforces evidence grounding, and publishes structured vision events.
+Consumes visual window summaries from the bus, asks cortex (verb `vision_council_interpret`) for scene interpretation, enforces evidence grounding, and publishes structured vision events. The foveal probe still calls the LLM gateway directly: it sends a camera-frame `percept` attachment.
 
 Also publishes a bus-native `SystemHealthV1` heartbeat to `orion:system:health` every
 `HEARTBEAT_INTERVAL_SEC` (default 10s), independent of `CouncilService`'s own bus connection.
@@ -139,15 +139,14 @@ vision-capable model (`modalities.vision=true`, confirmed live via
 `/props`), and `orion-llm-gateway/app/vision.py` already implements a
 `kind="percept"` attachment path built specifically for camera frames.
 `orion-vision-council` was already a registered producer on
-`orion:exec:request:LLMGatewayService` (`CHANNEL_LLM_REQUEST` above — used
-for the council's own metacog interpretation calls), and the gateway's
+`orion:exec:request:LLMGatewayService` (`CHANNEL_LLM_REQUEST`), and the gateway's
 `LLM_GATEWAY_PERCEPT_BASE_URL`/`LLM_GATEWAY_ATTACHMENT_ALLOWED_HOSTS` already
 pointed at `orion-athena-percept-store`. So this needed zero new bus
 contract, zero new channel, and zero new gateway-side config — only a
 different envelope shape at the RPC hop. `CHANNEL_FOVEAL_HOST_REQUEST` and
-`CHANNEL_FOVEAL_HOST_REPLY_PREFIX` are retired; the probe now shares
-`CHANNEL_LLM_REQUEST`/`CHANNEL_LLM_REPLY_PREFIX` with the council's own
-metacog calls.
+`CHANNEL_FOVEAL_HOST_REPLY_PREFIX` are retired. The probe still uses
+`CHANNEL_LLM_REQUEST`/`CHANNEL_LLM_REPLY_PREFIX`. Main interpretation now
+goes through cortex (`CHANNEL_CORTEX_REQUEST`).
 
 No quality eval exists for this endpoint yet (unit tests cover the plumbing
 — upload/RPC/error-path correctness — not caption/answer quality).

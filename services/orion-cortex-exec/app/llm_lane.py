@@ -13,6 +13,7 @@ _BACKGROUND_VERBS = frozenset(
         # Juniper's replies. The callers also set options.execution_lane.
         "memory_turn_classify",
         "topic_foundry_extract",
+        "vision_council_interpret",
         # reverie_narrate was here until 2026-11-24 (retired). Its successor reverie_question is NOT:
         # it asks for the agent lane explicitly (llm_route=agent, execution_lane=agent).
     }

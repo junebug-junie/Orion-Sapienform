@@ -33,6 +33,10 @@ class Settings(BaseSettings):
 
     CHANNEL_LLM_REQUEST: str = "orion:exec:request:LLMGatewayService"
     CHANNEL_LLM_REPLY_PREFIX: str = "orion:council:reply"
+    # Main interpretation (_call_llm_raw) goes through cortex. Foveal probe still
+    # uses CHANNEL_LLM_REQUEST: it sends a camera-frame percept attachment.
+    CHANNEL_CORTEX_REQUEST: str = "orion:cortex:request"
+    CHANNEL_CORTEX_RESULT_PREFIX: str = "orion:cortex:result"
 
     # Config
     COUNCIL_MODEL: str = "llama-3-8b-instruct-q4_k_m"
@@ -73,9 +77,9 @@ class Settings(BaseSettings):
     # (Qwen-class, modalities.vision=true, confirmed live via /props) --
     # already-warm, already-proven infra (app/vision.py's kind="percept"
     # attachment path was built for exactly this). CHANNEL_FOVEAL_HOST_REQUEST
-    # and CHANNEL_FOVEAL_HOST_REPLY_PREFIX are retired: the probe now shares
-    # CHANNEL_LLM_REQUEST/CHANNEL_LLM_REPLY_PREFIX above with the council's
-    # own metacog calls rather than owning a separate channel.
+    # and CHANNEL_FOVEAL_HOST_REPLY_PREFIX are retired: the probe still uses
+    # CHANNEL_LLM_REQUEST/CHANNEL_LLM_REPLY_PREFIX. Main interpretation now
+    # goes through CHANNEL_CORTEX_REQUEST.
     FOVEAL_LLM_ROUTE: str = "chat"
     FOVEAL_HOST_TIMEOUT_SEC: float = 45.0
 

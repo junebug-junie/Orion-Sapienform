@@ -3902,6 +3902,7 @@ class BiometricsSubstrateWorker:
         if store is None:
             return
 
+        winner_stored = "unconfirmed"  # the write may have failed, and then the winner never stood
         acted_unlogged: str | None = None  # what the reactions and feeling switches did, while no contest row says it
         try:
             from orion.substrate.attention_broadcast import (
@@ -4006,6 +4007,7 @@ class BiometricsSubstrateWorker:
             stored = self._store.save_attention_broadcast(
                 projection, include_world_body_hold=include_hold
             )
+            winner_stored = "no" if stored is False else "yes"  # no: a newer winner was already there
             if stored is not False and graph_ok:
                 # Neither a skipped older write nor a round on an old graph copy
                 # is progress: the contest would look alive while it is frozen.
@@ -4060,7 +4062,7 @@ class BiometricsSubstrateWorker:
             logger.exception("substrate_attention_broadcast_failed")
         finally:
             if acted_unlogged:
-                logger.error("substrate_attention_switches_acted_without_row %s", acted_unlogged)
+                logger.error("substrate_attention_switches_acted_without_row winner_stored=%s %s", winner_stored, acted_unlogged)
 
     def _apply_cached_world_body_hold(self, projection: Any, *, now: datetime) -> bool:
         """Copy a live car session onto the projection. Does not edit the contest.

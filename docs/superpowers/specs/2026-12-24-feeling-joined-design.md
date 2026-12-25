@@ -79,9 +79,9 @@ Neither attention switch acts on an old graph copy, which stores no contest row,
 
 What that one tick leaves behind:
 
-- One line in the service log, `substrate_attention_switches_acted_without_row`: the switches that were on, the winner, whether the feeling was on, its level and why, `winner_without`, the sources it held, and the reaction that stood in the contest (its ref, or `none`, `unread`, `off`).
+- One line in the service log, `substrate_attention_switches_acted_without_row`: whether the winner was stored (`winner_stored`), the switches that were on, the winner, whether the feeling was on, its level and why, `winner_without`, the sources it held, and the reaction that stood in the contest (its ref, or `none`, `unread`, `off`).
 - When the write failed: the error `substrate_attention_broadcast_history_persist_failed`, and in most cases still the row in `substrate_attention_schema`, which names the winner.
-- The whole contest in the one current row of `substrate_attention_broadcast_projection`, until the next tick writes over it.
+- The whole contest in the one current row of `substrate_attention_broadcast_projection`, until the next tick writes over it. This and the point before need `winner_stored=yes`. When the winner could not be stored either (`unconfirmed`), or a newer one was there (`no`), it never stood, and the current row is another contest's.
 - The next tick is held, with `cause=last_tick_left_no_row`. After a restart it is `first_tick_of_this_process`.
 
 If the process is killed between storing the winner and storing the row, the log line is missing too. Then only the current row is left, until the next process writes its first tick.
@@ -112,11 +112,11 @@ At the measured rate, about 4 a week, a long spell can not hold a reaction back.
 
 ## What removes the reactions switch
 
-`scripts/analysis/mind_reactions_and_feeling.py reactions --since <when it was turned on>`. It judges the first 10 reactions that won, or those of the first 28 days on when there are fewer, once each of them is a week old. A day counts when the lane stood in a stored contest and could be read.
+`scripts/analysis/mind_reactions_and_feeling.py reactions --since <when it was turned on>`. It judges the first 10 reactions that won, or those of the first 28 days on when there are fewer and the last of those days is over, once each of them is a week old. A day counts when the lane stood in a stored contest and could be read.
 
 - No reaction won: remove it.
 - Nobody used any of them, though another winner of the same days was used: remove it. A use is a stored cite of the win's attention row, or of the loop it raised, within 7 days.
-- Nobody used any of them, and no other winner either: it can not be judged. Nothing cites a winner of this contest, so nobody could have used a reaction. The script says so, and never "remove it". Once something does cite one, judge again with `--since` from that day.
+- Nobody used any of them, and no other winner either: it can not be judged. Nothing cites a winner of this contest, so nobody could have used a reaction. The script says so, and never "remove it". It also prints since when anything cites one (`first_cite`), and then says to judge again with `--since` from that time.
 
 On 2026-12-25 no organ had cited any of the 27 winners of the last 28 days. So today the answer would be "can not be judged".
 

@@ -311,6 +311,8 @@ From Orion's third review:
   - Fix: it has one, it is the same when that reaction wins again, and another reaction has another. It was already so; now a test holds it. The check also counts a win by its label if the id is ever missing.
   - Evidence: `test_a_win_is_readable_in_the_attention_row_without_the_broadcast_log`, `test_the_statements_on_a_real_postgres`
 
+A code review of these fixes found three more, all fixed: on the morning of day 28 the check could say "remove it" and turn round after a win that evening; "nothing cites a winner yet" was still said when something had begun to, after the last win judged; and the new log line did not say whether the winner itself had been stored.
+
 ## Restart required
 
 ```text

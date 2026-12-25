@@ -12,7 +12,7 @@
 
 The removal rule for reactions: judged at the first WINS_JUDGED wins, or after DAYS_ON days on, whichever comes first. No win:
 remove it. No use of any of them by anyone within USED_WITHIN: remove it, but only when some other winner of the same days was used. While
-none was, nothing cites a winner of this contest, and the lane can not be judged by it. A use is a stored cite (experience_use) of the
+none was, the lane can not be judged by it; ``first_cite`` says since when anything cites a winner, so from when to judge again. A use is a stored cite (experience_use) of the
 win's attention row or of its raised loop. ``other_winners`` gives the count for everything else that won up to the last win judged.
 
 The removal rule for the feeling: a feeling that is on for half of the time or more is no shift, and one that never changes the winner, or that
@@ -113,18 +113,28 @@ SELECT w.won_at AS at, w.reaction, (
 FROM w ORDER BY w.won_at""".replace("USED_WITHIN", f"{USED_WITHIN.days} days")
 
 
+# Since when does anything cite a winner of this contest: any of its rows, at any time after it.
+FIRST_CITE_SQL = """
+SELECT min(u.cited_at) AS at FROM experience_use u JOIN orion_scope.temporal_self_event p ON p.event_id = u.event_id
+WHERE u.cited_at >= :since AND EXISTS (
+  SELECT 1 FROM substrate_attention_schema s WHERE s.process = 'substrate_attention' AND s.created_at >= :since AND s.created_at <= u.cited_at
+    AND ((p.source_kind = 'attention_row' AND s.entry_id = p.source_ref) OR (p.source_kind = 'attention_loop_raised' AND s.attended_id = p.subject_ref)))"""
+
+
 def days_on(rows: Iterable[Mapping[str, Any]], since: datetime) -> list[date]:
     """Each day with a stored contest in which the lane stood and could be read. A dark log or a missing grant is no day on."""
     return sorted({at.date() for r in rows if (at := datetime.fromisoformat(r["at"])) >= since and any(
         c["source_id"] == REACTION_SOURCE_ID and not c.get("absent") for c in (r["contest"] or {}).get("candidates") or ())})
 
 
-def reactions_verdict(winners: Iterable[Mapping[str, Any]], *, days: Sequence[date], now: datetime) -> dict[str, Any]:
+def reactions_verdict(winners: Iterable[Mapping[str, Any]], *, days: Sequence[date], now: datetime,
+                      first_cite: Optional[datetime] = None) -> dict[str, Any]:
     """``winners``: USED_SQL's rows since the switch went on, oldest first. ``days``: days_on. The sample is the first WINS_JUDGED wins, and
     none after day DAYS_ON. It is judged when each win in it had its USED_WITHIN, so asking again gives the same answer (while the log
     still holds the first day)."""
     winners = list(winners)
-    last = days[DAYS_ON - 1] if len(days) >= DAYS_ON else None
+    # Day DAYS_ON closes when it is over: a win later that day still belongs to the sample.
+    last = days[DAYS_ON - 1] if len(days) >= DAYS_ON and days[DAYS_ON - 1] < now.astimezone(timezone.utc).date() else None
     won = [w for w in winners if w["reaction"]]
     sample = [w for w in won if last is None or w["at"].astimezone(timezone.utc).date() <= last][:WINS_JUDGED]
     judged = [w for w in sample if w["at"] + USED_WITHIN <= now]
@@ -140,14 +150,16 @@ def reactions_verdict(winners: Iterable[Mapping[str, Any]], *, days: Sequence[da
     elif len(judged) < len(sample):
         verdict = f"not enough: {len(sample) - len(judged)} of the {len(sample)} wins are not a week old yet"
     elif not used and not others_used:
-        verdict = (f"can not be judged: nothing cites a winner of this contest yet, so nobody could have used the {len(judged)} reactions that won. "
-                   "Once something does, judge again with --since from that day")
+        again = (f"Something does since {first_cite.isoformat()}: judge again with --since from then" if first_cite
+                 else "Nothing cites one yet. Once something does, judge again with --since from that day")
+        verdict = (f"can not be judged: no winner of this contest up to {until.isoformat()} was used, so the {len(judged)} reactions that won "
+                   f"say nothing. {again}")
     elif not used:
         verdict = f"remove it: nobody used any of the first {len(judged)} reactions that won"
     else:
         verdict = "its wins are used"
     return {"days_on": len(days), "wins": len(won), "judged": len(judged), "used": len(used), "used_by": dict(Counter(o for w in used for o in w["used_by"])),
-            "other_winners": {"judged": len(others), "used": others_used}, "verdict": verdict}
+            "other_winners": {"judged": len(others), "used": others_used}, "first_cite": first_cite, "verdict": verdict}
 
 
 def funnel(cited: Sequence[Mapping[str, Any]], replica: Sequence[Mapping[str, Any]], *, since: datetime) -> dict[str, Any]:
@@ -341,7 +353,9 @@ def main() -> int:
             f"WHERE attended_id = ANY(ARRAY[{', '.join(map(repr, thoughts))}]::text[]) AND created_at > '{since.isoformat()}'::timestamptz GROUP BY attended_id")}
         used_since = args.since or now - DAYS_ON * timedelta(days=1)
         winners = _named(USED_SQL, used_since, now)
-        judged = reactions_verdict(winners, days=days_on(rows, used_since), now=now)
+        first_cite = next((datetime.fromisoformat(r["at"]) for r in query(
+            f"SELECT row_to_json(x)::text FROM ({FIRST_CITE_SQL.replace(':since', chr(39) + used_since.isoformat() + chr(39) + '::timestamptz')}) x") if r["at"]), None)
+        judged = reactions_verdict(winners, days=days_on(rows, used_since), now=now, first_cite=first_cite)
         out = {"switch_verdict": judged if args.since else {**judged, "verdict": "none: give --since, when the switch was turned on"},
                "last_8_days": funnel(cited, replica, since=now - READ_BACK), "all_read": funnel(cited, replica, since=since),
                "found": [{"at": r.at, "organ": r.organ, "reaction_ref": r.reaction_ref, "parent_ref": r.parent_ref, "thought": r.thought,

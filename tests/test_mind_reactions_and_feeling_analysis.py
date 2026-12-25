@@ -126,16 +126,19 @@ def test_the_reactions_verdict_removes_a_lane_that_never_wins_or_whose_wins_nobo
 def test_while_nothing_cites_any_winner_the_reactions_can_not_be_judged_and_are_not_told_to_go():
     """0 of every other winner used is today's state (2026-12-25). Then a zero says nothing about this lane."""
     day, now = timedelta(days=1), T0 + 60 * timedelta(days=1)
-    def say(*others, wins=10, used=None):
+    def say(*others, wins=10, used=None, first_cite=None):
         ours = [{"at": T0 + i * day, "reaction": True, "used_by": used if i == 3 else None} for i in range(wins)]
-        return mod.reactions_verdict([*ours, *others], days=[(T0 + i * day).date() for i in range(28)], now=now)
+        return mod.reactions_verdict([*ours, *others], days=[(T0 + i * day).date() for i in range(28)], now=now, first_cite=first_cite)
     other = lambda d, by=None: {"at": T0 + d * day, "reaction": False, "used_by": by}
     for got in (say(), say(other(1), other(2))):
-        assert got["other_winners"]["used"] == 0 and got["verdict"].startswith("can not be judged: nothing cites a winner of this contest yet")
-        assert "remove" not in got["verdict"]
+        assert got["other_winners"]["used"] == 0 and got["verdict"].startswith("can not be judged: no winner of this contest up to ")
+        assert "remove" not in got["verdict"] and "Nothing cites one yet" in got["verdict"]
     assert say(other(1, ["chat"]))["verdict"].startswith("remove it: nobody used any of the first 10")
     # A winner cited after the last win judged says nothing of the days before, and asking again gives the same answer.
-    assert say(other(12, ["chat"]))["verdict"] == say()["verdict"]
+    late = say(other(12, ["chat"]), first_cite=T0 + 12 * day)["verdict"]
+    assert late.split(". ")[0] == say()["verdict"].split(". ")[0] and "remove" not in late
+    # But it is the moment to judge again, so it is said.
+    assert f"Something does since {(T0 + 12 * day).isoformat()}: judge again" in late and "Nothing cites" not in late
     assert say(used=["dream"])["verdict"] == "its wins are used"  # a use of its own proves the way
     assert say(wins=0)["verdict"] == "remove it: no reaction won in 28 days on"  # that needs nobody to cite anything
 
@@ -150,6 +153,19 @@ def test_the_reactions_verdict_waits_for_every_win_of_its_sample_and_does_not_tu
     assert {say(d) for d in range(33, 45)} == {"its wins are used"}  # and the win of day 30 is no part of it
     ten = [{"at": T0 + i * day, "reaction": True, "used_by": None} for i in range(10)]
     assert say(12, ten) == "not enough: 4 of the 10 wins are not a week old yet"
+
+
+def test_the_last_day_counts_only_once_it_is_over():
+    """A win in the evening of day 28 belongs to the sample, so the morning of that day may not decide without it."""
+    day = timedelta(days=1)
+    start = T0.replace(hour=0, minute=0)
+    days = [(start + i * day).date() for i in range(28)]
+    evening = {"at": start + 27 * day + timedelta(hours=20), "reaction": True, "used_by": None}
+    def say(winners, at):
+        return mod.reactions_verdict(winners, days=days, now=at)["verdict"]
+    assert say([], start + 27 * day + timedelta(hours=8)).startswith("not enough: 0 wins and 28 days on")
+    assert say([evening], start + 28 * day) == "not enough: 1 of the 1 wins are not a week old yet"
+    assert say([], start + 28 * day) == "remove it: no reaction won in 28 days on"
 
 
 def test_a_day_on_is_one_on_which_the_lane_stood_in_a_stored_contest_and_could_be_read():

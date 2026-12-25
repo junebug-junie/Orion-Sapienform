@@ -263,6 +263,10 @@ def test_a_win_is_readable_in_the_attention_row_without_the_broadcast_log(monkey
 
 def test_a_tick_that_acted_and_left_no_row_says_in_one_line_what_it_did(monkeypatch, caplog):
     """The one tick the guard can not stop. A tick with a row, a held tick and a tick with the switches off say nothing new."""
+    from unittest.mock import patch
+
+    from test_worker_world_first_broadcast import _snapshot
+
     from orion.attention.reactions import Cited, build_reactions
 
     now, line = datetime.now(timezone.utc), "substrate_attention_switches_acted_without_row"
@@ -290,12 +294,26 @@ def test_a_tick_that_acted_and_left_no_row_says_in_one_line_what_it_did(monkeypa
     [both] = said()
     assert "switches=attention_reactions_enabled,arousal_spell_attention_enabled winner=thought:reaction" in both
     assert "feeling_on=True level=strained winner_without=thought:reaction held=" in both and "reaction=reverie_question:1" in both and "why='strained" in both
-    assert "rattle" not in both  # no word of what was said
+    assert "winner_stored=yes" in both and "rattle" not in both  # no word of what was said
     [alone] = said(reactions=False)
     assert "switches=arousal_spell_attention_enabled " in alone and "reaction=off" in alone
     [empty] = said(spell=False, found=False)
     assert "switches=attention_reactions_enabled " in empty and "reaction=none" in empty and "feeling_on=None" in empty
     assert said(fails=False) == said(settled=False) == said(reactions=False, spell=False) == []
+
+    # The winner itself could not be stored: said, because then it never stood. A newer one was there: said too.
+    for outcome, word in ((OSError("no database"), "unconfirmed"), (None, "no")):
+        w = _settled(_worker(monkeypatch, world_first=True))
+        w._settings = w._settings.model_copy(update={"arousal_spell_attention_enabled": True})
+        w._store.fetch_chat_turn_times.return_value, w._store.fetch_arousal_spell_rows.return_value = [], []
+        w._read_regulation_reading = lambda now: (None, SimpleNamespace(level="strained", known=True))
+        w._store.save_attention_broadcast.side_effect, w._store.save_attention_broadcast.return_value = outcome, False
+        w._store.save_attention_broadcast_history.side_effect = OSError("no database")
+        caplog.clear()
+        with patch("orion.substrate.graphdb_store.build_substrate_store_from_env",
+                   return_value=MagicMock(snapshot=MagicMock(return_value=_snapshot()))):
+            w._attention_broadcast_tick()
+        assert f"{line} winner_stored={word} " in caplog.text
 
     # Given up after its winner was stored: the same line, though nothing failed.
     monkeypatch.setitem(_worker(monkeypatch, world_first=True)._attention_broadcast_tick.__func__.__globals__, "tick_abandoned", lambda: gone[0])
@@ -366,7 +384,12 @@ INSERT INTO experience_use VALUES ('u1', 'attention_row:a', 'reverie', 'reverie_
         [win] = [json.loads(r) for r in conn.exec_driver_sql(ROW_WINS_SQL).scalars().all()]
     assert (win["entry_id"], win["reaction_ref"]) == ("w", "reverie_question:1")
     # Was a win of use? A cite of its row in the week after it is, and an older one is not.
-    from scripts.analysis.mind_reactions_and_feeling import USED_SQL
+    from scripts.analysis.mind_reactions_and_feeling import FIRST_CITE_SQL, USED_SQL
+
+    def first_cite():
+        with engine.connect() as conn:
+            return conn.execute(text(FIRST_CITE_SQL), {"since": now - timedelta(minutes=5)}).scalar()
+    assert first_cite() is None  # the cites of a turn's rows, and those from before, are none of this contest's
 
     def used():
         with engine.connect() as conn:
@@ -387,5 +410,6 @@ INSERT INTO experience_use VALUES ('u6', 'attention_row:w', 'dream', 'dream_day:
   ('u7', 'attention_loop_raised:9', 'chat', 'thought_decision:9', now() + interval '6 days'),
   ('u8', 'attention_row:w', 'early', 'x', now() - interval '1 hour'), ('u9', 'attention_row:w', 'late', 'x', now() + interval '8 days');"""))
     assert used() == [(True, ["chat", "dream"])]
+    assert first_cite() - now > timedelta(minutes=50)  # u6, an hour after the win
     rows = BiometricsSubstrateStore.fetch_arousal_spell_rows(store, now=now + MIN)
     assert [(r["level"], r["after_gap"]) for r in rows] == [("strained", False), ("strained", True)]

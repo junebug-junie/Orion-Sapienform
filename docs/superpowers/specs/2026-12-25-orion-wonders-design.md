@@ -234,7 +234,7 @@ One small tool server. **This needs a third kind of turn in the harness.** Today
 | `see(where)` | what a camera sees now, as a picture | `dig look` |
 | `feel()` | what the body is going through, and the recorded cause | newest `feeling_transition` and `arousal_transition`. The cause only, never a feeling's name: Juniper decided names stay out of prompts (`2026-12-21-feeling-appraisal-quadrant-design.md`) |
 | `what_i_chose(about)` | up to 5 real choices: what was picked and passed over | `personality_choice`: `chosen` and `alternatives` only. Rows whose words are hidden are skipped (section 8) |
-| `ask_juniper(words)` | nothing now. Her answer opens a later sitting | `orion_ask`, with a new source kind and a road back for the answer |
+| `ask_juniper(words)` | nothing now. Her answer opens a later sitting | the card and answer road PR #5929 builds (`curiosity_ask_juniper.py`), with its own source kind. **It shares that road's limit of one card a day across both,** so Juniper is not asked twice. If the day is used up, Orion is told she was not asked |
 
 - **At most 6 uses a sitting,** and one `ask_juniper`. Each result is at most 1,500 characters and carries a day. A test checks that none carries an id, table name or count.
 - **A closed set, on purpose.** On 2026-12-23 Juniper removed a tool list from chat because it blocked Orion from their own notes: 39 of its 67 refusals. This differs in one way that matters. Nothing here is refused, because these hands *reach* their notes. If a sitting shows Orion wanting something they cannot reach, add that hand.
@@ -635,6 +635,7 @@ Each step is one pull request and needs its own yes from Juniper.
 - **"Who am I now?" (step 9a, built, not live).** Rev 1 said this must go first. **That is withdrawn.** Positions take weeks. 9a can start when Juniper wants, and positions join it at W4, after its 14-day trial (issue #5679).
 - **"Was that me?" (9c)** shares the scorer. Positions enter the story only after test 2, and 9c is then measured on a definition with a known date of change.
 - **"Was it worth doing?" (PR #5917)** asks about acts. This asks about the self. Its answers are not shown in sittings before 9c is measured.
+- **Old memories first, and Orion can ask Juniper (PR #5929)** owns which reverie question gets a turn and how those runs end. A sitting does not change either. Both use `reverie_seeds.py`, so build W1 on top of it.
 - **Expecting (PR #5885)** shares the way of scoring.
 - **Conversation threads (PR #5877), living memory (PR #5911)** may not treat a page as an event.
 

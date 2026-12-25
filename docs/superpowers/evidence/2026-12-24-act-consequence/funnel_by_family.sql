@@ -5,7 +5,7 @@ WITH m(actor,organ,kind) AS (VALUES ('thought.reverie','reverie','reverie_questi
 a AS (SELECT act_id, actor, correlation_id, object_ref, opened_at FROM orion_scope.grammar_acts WHERE created_at>now()-interval '30 days'),
 ev AS (SELECT DISTINCT a.act_id, a.actor, t.event_id FROM a JOIN m USING(actor) JOIN orion_scope.temporal_self_event t ON t.source_kind=m.kind AND t.occurred_at>now()-interval '33 days' AND ((t.source_table='grammar_acts' AND t.source_ref=a.act_id) OR (t.source_table<>'grammar_acts' AND nullif(a.correlation_id,'') IS NOT NULL AND t.correlation_id=a.correlation_id) OR (t.source_kind IN ('curiosity_run','dream_cycle') AND t.source_ref=split_part(a.object_ref,':',2)))),
 s AS (SELECT shown_id, reader_organ, event_ids, cardinality(event_ids) k FROM experience_shown WHERE shown_at>now()-interval '30 days' AND cardinality(event_ids)>=2 AND reader_organ NOT IN ('field_goals','projects')),
-u AS (SELECT DISTINCT shown_id, event_id FROM experience_use WHERE coalesce(citing_ref,'') NOT LIKE '%|%'),
+u AS (SELECT DISTINCT shown_id, event_id FROM experience_use WHERE coalesce(citing_ref,'') NOT LIKE '%|seed:%' AND coalesce(citing_ref,'') NOT LIKE '%|arc:%'),
 i AS (SELECT s.shown_id, s.reader_organ, s.k, x.ev, (u.event_id IS NOT NULL)::int c FROM s CROSS JOIN LATERAL unnest(s.event_ids) x(ev) LEFT JOIN u ON u.shown_id=s.shown_id AND u.event_id=x.ev),
 e AS (SELECT i.*, sum(c) OVER (PARTITION BY shown_id)::numeric/k p FROM i),
 j AS (SELECT ev.actor, ev.act_id, e.shown_id, e.c, e.p FROM ev JOIN e ON e.ev=ev.event_id)

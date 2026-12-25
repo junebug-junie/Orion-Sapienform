@@ -8,9 +8,9 @@ Live numbers: read-only, 30 days to 2026-12-24 10:11Z. Queries: `docs/superpower
 ## Arsonist summary
 
 - **The records can show what got noticed. They cannot show what mattered.** We save what each part of Orion was shown and what it picked. A pick means one line of text caught a reader. It says nothing about whether the act was good or changed anything.
-- **Very little gets noticed.** Of about 8,640 acts, about 2,020 were shown to a part that could choose, and 164 were picked.
+- **Very little gets noticed.** Of about 8,640 acts, about 2,020 were shown to a part that could choose, and 164 were picked. Most of those picks do not rest on the act's own record. See "How the acts were matched".
 - **The first draft's best number was wrong in meaning.** Chat replies looked four times more picked than an equal draw. Those rows are the turns Juniper started. The reader sees "chat turn by juniper", not Orion's reply.
-- **The live grade is weak too.** Of 19 paintings graded "used" in 30 days, 2 were picked directly. The other 17 got credit because something cited a stretch of time that contained them.
+- **The live grade is weak too.** Of 20 paintings graded "used" in 30 days (run again 2026-12-25), 2 were picked directly. 11 got credit because something cited a stretch of time that contained them. 7 got credit because a later record cited the act's output. Those are three different mechanisms. An earlier version of this page put the last two together.
 - **No test running today can answer it either.** 20% of Prime's questions are held back at random, but Prime has got only 42 questions through since October 30. See "The held-back test is too small".
 
 ## The question
@@ -27,12 +27,12 @@ After Orion does something, how can Orion, and later a chooser, tell whether it 
 | `output_used` (`orion/grammar/output_used.py`, November 25 design) | did another part use it within 24 h | live for `thought.painting` and `dream.cycle` only. Counts whole-arc credit, by Juniper's decision (issue #4120) |
 | `act_downstream_use` | did a chat stance cite an arc that holds it | live. **Feeds family weights**, source (a) in `orion/physiology/weights.py` |
 | `experience_shown`, `experience_use` | what a part was offered, and what it cited | live |
-| `act_links` (PR #5689) | which act led to which | live. All 30 `caused` links start at Prime |
+| `act_links` (PR #5689) | which act led to which | live. All 40 `caused` links start at Prime (2026-12-25) |
 | `juniper_replied`, `juniper_answered`, `promise_kept` | did a person answer, was a promise kept | live |
 | `prime_gate_event` (PR #5882, PR #5890, PR #5892) | which thought led to which act and run, and how it ended | live since 2026-12-24 about 21:33Z. The best new source for "what did it lead to", for Prime's acts. Orion cannot read it until PR #5901 is merged and applied |
 | Random holdback on Prime's questions and signals (`orion/prime/acts.py`) | what happens without it | live, blind |
 
-**Does `act_links` already give most of what is wanted?** It is the closest record of consequence, but not yet. Every `caused` link starts at Prime, and those stay hidden from Orion until Prime's blind test ends. It also cannot tell "ignored" from "never shown".
+**Does `act_links` already give most of what is wanted?** It is the closest record of consequence, but not yet. Every `caused` link starts at Prime. The daily letter leaves those out while a blind test runs. An earlier version said they are hidden from Orion. That was wrong: Orion can read them in `orion_scope.act_links`. It also cannot tell "ignored" from "never shown".
 
 ## What the records show
 
@@ -50,9 +50,22 @@ Counted once per act. Only reads where a model answered. Readers that cannot cho
 | Reading | 1,571 | 814 | 13 |
 
 - Do not rank these. The parts see different lists, and held concerns are placed first.
-- The top row is mostly Prime reading how Prime's own promise ended. That is close to citing oneself.
+- The top row is mostly Prime reading how Prime's own promise ended. That is close to citing oneself. Run again on 2026-12-25: 25 acts picked, and only 9 of them by a part other than Prime. The rows picked are the promise's own ending, not chat turns.
 - Only 70 of 216 paintings can be matched to an experience at all. The rest are "link missing", not "ignored".
 - Journals, session round-ups and most small families never reach a list. For them the answer is "can't tell".
+
+### How the acts were matched
+
+Orion asked for this split on PR #5917. Run 2026-12-25, `picks_by_join_path.sql`. Each act counts once, at its strongest match.
+
+| Match | Shown | Picked |
+|---|---|---|
+| The row is the act itself | 1,287 | 57 |
+| The run or dream id is in the act | 372 | 42 |
+| Only the same `correlation_id` | 434 | 76 |
+| **All** | **2,093** | **175** |
+
+Only a third of the picked acts were picked as themselves. In the weakest group, nearly all are chat turns, and those are mostly turns Juniper started. So the headline is an upper limit on being noticed.
 
 ## What I recommend
 
@@ -60,7 +73,7 @@ Counted once per act. Only reads where a model answered. Readers that cannot cho
 2. **Connect nothing to a chooser or to family weights.** The learned chooser (issue #3433, closed) stays off. It has no honest score to learn from.
 3. **Do not wait for Prime's held-back questions to answer this.** The next section says why.
 4. **If Juniper wants an answer sooner, ask Orion.** Show Orion a few of their own acts and ask which still matter to them, and what each one changed, with the act's id. It is Orion's own view, not proof of cause, but it asks the real question. That design now exists: `2026-12-24-ask-orion-was-it-worth-doing-design.md`.
-5. **Look at `act_links` again when Prime's blind test ends.** Links between Orion's parts can then be shown. The daily letter section Juniper approved (issue #5605) is the first reader.
+5. **Look at `act_links` again when at least two parts other than Prime start `caused` links** (issue #5590). There is no date for that, or for the end of Prime's blind test. Not this year. The daily letter section Juniper approved (issue #5605) is the first reader.
 6. **Fix one blind-test gap first,** whatever else is decided. See below.
 
 ### The held-back test is too small, and asks something else

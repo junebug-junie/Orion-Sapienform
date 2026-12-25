@@ -181,16 +181,22 @@ def check_same_moment(export: Path, *, log: list[str]) -> None:
         for table in ("inputs", "inputCounters", "memories", "memoryEmbeddings"):
             name = f"{table}/documents.jsonl"
             rows[table] = [json.loads(line) for line in archive.open(name) if line.strip()] if name in names else []
-    numbers: dict[str, list[float]] = {}
+    numbers: dict[str, set[float]] = {row["engineId"]: set() for row in rows["inputCounters"]}
     for row in rows["inputs"]:
-        numbers.setdefault(row["engineId"], []).append(row["number"])
+        numbers.setdefault(row["engineId"], set()).add(row["number"])
     following = {row["engineId"]: row["nextNumber"] for row in rows["inputCounters"]}
     for engine, used in numbers.items():
-        if following.get(engine) != max(used) + 1 or len(used) != max(used) - min(used) + 1:
+        if not used:  # a town idle for 14 days has trimmed them all
+            log.append(f"WARNING: no inputs in the export, though the counter says {following[engine]:.0f} comes next")
+            continue
+        if following.get(engine) != max(used) + 1:
             raise RuntimeError(
-                f"the export mixes two moments: {len(used)} inputs numbered {min(used):.0f} to {max(used):.0f}, "
-                f"but the town's counter says {following.get(engine)} comes next"
+                f"the export mixes two moments: its last input is number {max(used):.0f}, but the town's counter says "
+                f"{following.get(engine)} comes next. If someone just ran recoverFrozenEngine, which deletes waiting "
+                "inputs, this clears once the town takes a new input"
             )
+        if len(used) != max(used) - min(used) + 1:  # new inputs go on the end, so a gap is a deletion, not a mix
+            log.append(f"WARNING: {max(used) - min(used) + 1 - len(used):.0f} input numbers are missing in the middle")
     embeddings = {row["_id"] for row in rows["memoryEmbeddings"]}
     lost = sum(row["embeddingId"] not in embeddings for row in rows["memories"])
     if lost:  # only a warning: the town trims the two tables in separate steps
@@ -212,7 +218,7 @@ def check_against_kept_copies(counts: dict[str, int], snapshots: Path, *, log: l
             if counts.get(table, 0) * 2 < was:
                 log.append(f"WARNING: {table} has {counts.get(table, 0)} rows; the last copy had {was}")
         fullest = max(kept, key=lambda name: history(kept[name]))
-        most, remedy = history(kept[fullest]), f"move the older copies out of {snapshots}"
+        most, remedy = history(kept[fullest]), f"move the older copies out of {snapshots} and lower FIRST_HISTORY in this job"
     else:
         fullest, most, remedy = "the hand-made copy of 2026-12-24", FIRST_HISTORY, "lower FIRST_HISTORY in this job"
     if history(counts) * 2 < most:

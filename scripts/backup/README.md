@@ -393,7 +393,7 @@ keeps running while it does. Each night it:
    newest one gives a warning, and a town with under half the history of the fullest one (not
    counting the tables it trims on purpose) is refused. The first run compares with the count
    from the copy made by hand on 2026-12-24. Last, it refuses an export that mixes two moments:
-   the numbers of the town's inputs must run without a gap up to the town's own counter;
+   the town numbers its inputs, and the last one must match the town's own counter;
 4. keeps the copy, then writes its time to circe:
    `/mnt/telemetry/orion-circe/ai-town/backup-checked.txt`.
 

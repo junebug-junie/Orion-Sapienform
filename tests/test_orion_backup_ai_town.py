@@ -119,7 +119,9 @@ def test_a_copy_set_aside_by_name_is_never_pruned(tmp_path):
     ([7, 8, 9], 10, "e1", False, 0),
     ([7, 8], 10, "e1", True, 0),        # counter read after an input the export missed
     ([7, 8, 9, 10], 10, "e1", True, 0),  # and the other way round
-    ([7, 9], 10, "e1", True, 0),
+    ([7, 9], 10, "e1", False, 1),        # recoverFrozenEngine deleted one: a gap, not a mix
+    ([7, 7, 9], 10, "e1", False, 1),
+    ([], 10, "e1", False, 1),
     ([7, 8, 9], None, "e1", True, 0),
     ([7, 8, 9], 10, "gone", False, 1),
     ([], None, "e1", False, 0),
@@ -232,7 +234,7 @@ def test_a_checked_copy_is_kept_and_announced(job):
     assert run() == 0
     [copy] = [p for p in snapshots.iterdir()]
     assert markers == [(copy.name, str(copy))] and alerts == []
-    assert json.loads((copy / "checked.json").read_text())["documents"] == 1
+    assert json.loads((copy / "checked.json").read_text())["documents"] == town.FIRST_HISTORY
     assert (copy / "export.zip").stat().st_mode & 0o077 == 0
 
 
@@ -295,6 +297,7 @@ def test_age_check(tmp_path, name, status):
     (lambda copy: (copy / "export.zip").unlink(), "could not read"),
     (lambda copy: (copy / "checked.json").unlink(), "could not read"),
     (lambda copy: (copy / "checked.json").write_text("{"), "could not read"),
+    (lambda copy: (copy / "checked.json").write_text("null"), "could not read"),
 ])
 def test_a_damaged_newest_copy_is_not_called_a_copy(tmp_path, damage, reason):
     copy = _checked_copy(tmp_path, f"{NOW:%Y-%m-%dT%H-%M-%SZ}-1")

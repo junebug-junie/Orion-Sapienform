@@ -17,7 +17,7 @@ Orion takes over the live AI Town (`docs/superpowers/specs/2026-12-22-aitown-cas
 
 ## What this changes
 
-- Every night, athena saves the town from circe while the town keeps running. It keeps the copy only after restoring it into a throwaway server and finding every table identical.
+- Every night, athena saves the town from circe without stopping its server. It keeps the copy only after restoring it into a throwaway server and finding every table identical.
 - A town deploy is refused when no checked copy is under 24 hours old. The refusal prints the command that takes one.
 - Juniper gets a critical card when a night fails, and also when the job never started.
 
@@ -59,7 +59,6 @@ The database job on athena dropped the town on 2026-07-29, when the town moved t
 - `.github/workflows/aitown-patch-chain.yml`: runs the backup tests in CI
 - `scripts/backup/README.md`, `services/orion-ai-town/README.md`: how it works, install, restore
 - `deploy/systemd/orion-backup-databases.service`: the description said it backs up Convex, which was not true
-- `orion/sentience_striving_program/instruments.yaml`: not about the town. One overdue 90-day review failed Static repo gates on every pull request. This takes the review already done on PR #5911, word for word, so either can merge first
 
 ## Schema / bus / API changes
 
@@ -73,7 +72,7 @@ The database job on athena dropped the town on 2026-07-29, when the town moved t
 ## Tests run
 
 ```text
-tests/test_orion_backup_ai_town.py + tests/test_orion_backup_databases.py: 87 passed
+tests/test_orion_backup_ai_town.py + tests/test_orion_backup_databases.py: 104 passed
 services/orion-ai-town/tests/test_pre_rebuild.py: 12 passed (real pinned upstream)
 ```
 
@@ -85,16 +84,18 @@ None. This is a backup job; the real run below is the check.
 
 ## Docker/build/smoke checks
 
-The job's capture and checks ran twice against the live town, with cron's bare environment, into a scratch folder that was then deleted. No alert was sent and no time was written to circe.
+The job's capture and checks ran three times against the live town, the first two with cron's bare environment, into scratch folders that were then deleted. No alert was sent and no time was written to circe.
 
 ```text
 2026-12-25 00:09 to 00:18 UTC: success, 24 tables, 221,776 documents identical
 2026-12-25 00:34 to 00:42 UTC: success, 221,780 documents identical (after the review fixes)
-Town backend: same start time, healthy before and after both runs
+2026-12-25 03:34 to 03:42 UTC: success, 221,782 documents identical (with round 2's checks, before the last fix to one of them)
+Town backend: same start time, healthy before and after
+The town's world was paused in all three: the inputs table did not change between them
 Temporary export removed from circe, no containers left on athena
 ```
 
-UNVERIFIED until installed: the crontab line, the write of the time to circe, the real refusal on circe, and the age alarm.
+UNVERIFIED: an export taken while the world is moving. UNVERIFIED until installed: the crontab line, the write of the time to circe, the real refusal on circe, and the age alarm.
 
 ## Review findings fixed
 
@@ -127,7 +128,14 @@ UNVERIFIED until installed: the crontab line, the write of the time to circe, th
 - The quiet way around the deploy refusal is now a test-only setting that announces itself.
 - The README now says what an export leaves out, and what to do after a restore.
 
-These came after the two live trials. They are covered by tests, not by a live run.
+## Orion's review, round 2
+
+- Loss is now measured from the fullest kept copy, not the newest, so a slow slide is caught. The first run is measured from the copy made by hand on 2026-12-24.
+- An export that mixes two moments is now refused: its last input must match the town's own counter, which the town writes in the same step.
+- The age check now opens the newest copy and compares it with the checksum recorded when it was checked.
+- The README says how to keep the world from before the first rule change. Retention never deletes a copy under a name that is not a date.
+- The overdue attention review was briefly taken from PR #5911, then taken back out. Its pair count did not reproduce, and it is not about the town.
+- Our own code review then found that `recoverFrozenEngine` would have made the new check refuse for up to 14 days. A gap in the numbers is now a warning only.
 
 ## Restart required
 
@@ -146,6 +154,10 @@ No restart required on athena. In this order, each with Juniper's yes:
 - Severity: low
 - Concern: the refusal trusts the time written on circe. If athena's copy is deleted within 24 hours, the deploy still passes.
 - Mitigation: the job never deletes its newest copies.
+
+- Severity: low
+- Concern: "Static repo gates" is red here. An overdue 90-day review in `orion/sentience_striving_program/instruments.yaml` fails every pull request. PR #5909 and PR #5911 carry a fix.
+- Mitigation: nothing in this pull request causes it. Merge main in once one of them lands.
 
 - Severity: medium
 - Concern: nobody has started a full town from a copy. An export leaves out the functions and any work the server had scheduled.

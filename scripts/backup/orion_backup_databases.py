@@ -597,7 +597,7 @@ def check_town_copy_age(
             with (copy / "export.zip").open("rb") as handle:
                 if hashlib.file_digest(handle, "sha256").hexdigest() != recorded:
                     error = f"the newest copy of the town, {copy}, is not the file that was checked"
-    except (OSError, ValueError, KeyError) as exc:  # a broken town disk must not lose the record of the databases just saved
+    except (OSError, ValueError, KeyError, TypeError) as exc:  # a broken town disk must not lose the record of the databases just saved
         error = f"could not read the newest copy under {snapshots}: {exc!r}"
     if newest is None:
         error = error or f"no checked copy of the town under {snapshots}"

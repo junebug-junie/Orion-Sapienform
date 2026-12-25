@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from orion.schemas.town_sim import TownSimPredictionScoreV1, TownSimSceneResolvedV1, TownSimStoredV1
 from orion.schemas.physical_body import PhysicalBodyOutcomeV1, PhysicalBodyStateV1
+from orion.schemas.physical_body_roam import BodyRoamDecisionV1, PhysicalBodyRoamSegmentV1
 
 import asyncio
 import concurrent.futures
@@ -29,6 +30,8 @@ from app.models import (
     TownSimPredictionSQL,
     EmbodiedActionSQL,
     EmbodiedBodyEventSQL,
+    EmbodiedRoamSegmentSQL,
+    BodyRoamDecisionSQL,
     BiometricsTelemetry,
     BiometricsClusterSQL,
     PowerIntentSettledSQL,
@@ -145,6 +148,7 @@ from app.models import (
 )
 from app.harness_turn_trace_persist import upsert_harness_turn_trace
 from app import physical_body_persist
+from app import body_roam_persist
 from app.cockpit_turn_sighting_persist import append_cockpit_hop
 from orion.autonomy.models import ActionOutcomeEmitV1
 from orion.evidence_index import build_evidence_units
@@ -572,6 +576,9 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     # _handle_envelope_body), listed here so route coverage and write-family see them.
     "EmbodiedActionSQL": (EmbodiedActionSQL, PhysicalBodyOutcomeV1),
     "EmbodiedBodyEventSQL": (EmbodiedBodyEventSQL, PhysicalBodyStateV1),
+    # Free roam (2026-12-25): written by app/body_roam_persist.py (inline branches in _handle_envelope_body).
+    "EmbodiedRoamSegmentSQL": (EmbodiedRoamSegmentSQL, PhysicalBodyRoamSegmentV1),
+    "BodyRoamDecisionSQL": (BodyRoamDecisionSQL, BodyRoamDecisionV1),
     "CollapseMirror": (CollapseMirror, CollapseMirrorEntry),
     "MetacogEntry": (MetacogEntry, MetacogEntryV1),
     "RepairPressureAppraisalLog": (RepairPressureAppraisalLog, RepairPressureAppraisalV1),
@@ -3126,6 +3133,16 @@ async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) ->
         except Exception as exc:
             logger.exception("living memory write failed kind=%s", env.kind)
             await asyncio.to_thread(_write_fallback, env.kind, str(env.correlation_id or ""), payload, str(exc))
+        return
+
+    # Free roam (2026-12-25): one planner decision -> body_roam_decision. No ack: the planner keeps no outbox.
+    if env.kind == body_roam_persist.BODY_ROAM_DECISION_KIND:
+        await body_roam_persist.handle_roam_decision_envelope(
+            env,
+            dead_letter=_write_fallback,
+            mark_written=write_health.mark_written,
+            mark_failed=write_health.mark_failed,
+        )
         return
 
     # Body car Phase 4: store, then ack the Pi on orion:physical_body:stored (also on conflict).

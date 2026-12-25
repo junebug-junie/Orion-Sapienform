@@ -58,6 +58,7 @@ from orion.prime.acts import CONCERN_HORIZON_SEC, clamp_hours, describe_effects
 from orion.prime.attention_line import HEADER as ATTENTION_SCHEMA_HEADER
 from orion.prime.gate import FRAME_HEADER as TOLD_JUNIPER_HEADER
 from orion.prime.intention import can_take_on
+from orion.prime.look import HEADER as LOOKED_HEADER, LookMoveV1, summary as look_summary
 from orion.prime.processes import HEADER as PROCESSES_HEADER
 from orion.prime.run_now import NORMAL_WAY, PROMPT as RUN_NOW_PROMPT, RunNowView, frame_lines as run_now_lines
 from orion.prime.slots import queue
@@ -69,10 +70,12 @@ from orion.prime.state import (
     MAX_CONCERNS,
     PrimeConcernV1,
     PrimeStateV1,
+    UNCONFIRMED,
     close_concern,
     new_id,
     track_record,
 )
+from orion.understanding.picture import LAST_READING_HEADER, PICTURE_HEADER
 from orion.refs import ID_TOKEN_RE, MAX_REFS, RefV1, id_tokens_not_in
 from orion.refs import parse_refs as parse_openable_refs
 from orion.schemas.curiosity_replica import REPLICA_ACTOR, CuriosityReplicaRepliesViewV1
@@ -191,8 +194,37 @@ class SteerMoveV1(BaseModel):
     domains: Any = None
 
 
-Move = Annotated[Union[CuriosityFocusMoveV1, RegulateMoveV1, TakeOnMoveV1, CommissionLookMoveV1, SteerMoveV1], Field(discriminator="kind")]
+class InvestigateMoveV1(BaseModel):
+    """An investigation of one thread of the agenda (issue #5159, step 7b). Read as it comes, for the same reason."""
+
+    model_config = ConfigDict(extra="ignore")
+    kind: Literal["investigate"]
+    thread_id: Any = None
+    question: Any = None
+
+
+class RequestReviewMoveV1(BaseModel):
+    """A replicant's review of one finding on a thread."""
+
+    model_config = ConfigDict(extra="ignore")
+    kind: Literal["request_review"]
+    thread_id: Any = None
+    item_id: Any = None
+    question: Any = None
+
+
+Move = Annotated[Union[CuriosityFocusMoveV1, RegulateMoveV1, TakeOnMoveV1, CommissionLookMoveV1, SteerMoveV1, InvestigateMoveV1, RequestReviewMoveV1,
+                       LookMoveV1],
+                 Field(discriminator="kind")]
 MOVE_KINDS = ("curiosity_focus", "regulate", "take_on", "commission_look", "steer")
+AGENDA_MOVES = (CommissionLookMoveV1, SteerMoveV1, InvestigateMoveV1, RequestReviewMoveV1)
+# Moves that exist only while their switch is on: kind -> the orion-mind setting. Off, the kind is not in the prompt, not in what Prime reads
+# (orion/prime/reads.py), and an answer that names it is told what it was always told: that is not a move it has.
+WORK_MOVES = {"investigate": "PRIME_INVESTIGATIONS_ENABLED", "request_review": "PRIME_REVIEW_REQUESTS_ENABLED"}
+
+
+def work_moves(settings: Any) -> tuple[str, ...]:
+    return tuple(kind for kind, switch in WORK_MOVES.items() if getattr(settings, switch, False))
 
 
 class PrimeAnswerV1(BaseModel):
@@ -404,6 +436,19 @@ sends an explorer to look from there. Its findings come back as the answer to yo
          "reason": "...", "prefer_refs": [], "avoid_refs": [], "domains": []}
 changes the looks of one thread, or one look you asked for: an explorer reads it before each step. stop needs a reason; narrow needs
 something to prefer, to avoid, or domains to stay in (memory, graph, body, organ, intention). Both are graded on what came of them."""
+WORK_PROMPTS = {"investigate": """
+
+"move": {"kind": "investigate", "thread_id": "<thread_id>", "question": "..."}
+starts one investigation of a thread, in the place of any other move. It opens up to 12 records and looks for something that would make its own
+claim false. It comes back to you, later, with the claim, the records for it and against it, and what is still open. "Not connected" is as good an
+answer as "connected". One runs at a time, at most 4 a day. It changes nothing by itself: what it means for the thread is yours to say.
+It works on what explorers found. A thread of guesses that went wrong and nothing else can not be investigated.""",
+                "request_review": """
+
+"move": {"kind": "request_review", "thread_id": "<thread_id>", "item_id": "<item_id>", "question": "..."}
+asks your curiosity's replicant about one finding of a thread, in the place of any other move. It reads the finding and what it rests on, and
+supports it, challenges it, or refuses it, with its reason. One review of a thread at a time. It changes nothing by itself. A guess that
+went wrong can not be reviewed."""}
 _PROCESSES_ACTIONS = '"action": "keep" | "set_aside" | "join" | "split"'
 _PROCESSES_ACTIONS_ACCEPT = '"action": "keep" | "set_aside" | "join" | "split" | "accept"'
 _PROCESSES_SPLIT_LINE = '- join: the same thing as another thread; add "with_thread_id". split: add "item_ids", the findings that belong to another matter.'
@@ -437,7 +482,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
                   organ_replies: bool = False, take_on: bool = False, experiences: bool = False,
                   needs: bool = False, evidence_clock: bool = False, contest: bool = False,
                   stretch: bool = False, processes: bool = False, accept_threads: bool = False,
-                  to_juniper: bool = False, run_now: bool = False, decide_in: Optional[str] = None) -> str:
+                  to_juniper: bool = False, run_now: bool = False, decide_in: Optional[str] = None,
+                  work_moves: Sequence[str] = ()) -> str:
     """The base prompt, plus the regulate move only when regulation is on and some family receives it, plus
     the organ-replies paragraph when that section is in the frame, plus the take-on move when it is on
     (PRIME_INTENTION_TAKE_ON_ENABLED). ``events``: concerns come from funded event wants (event_id), not arcs.
@@ -450,7 +496,8 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
     ``accept_threads``: at least one shown finding has a ``region_id``, so the ``accept`` action can succeed.
     ``to_juniper``: the gate is on (PRIME_GATE_ENABLED), so the answer may carry words for Juniper.
     ``run_now``: Hub said a curiosity run can be asked for now (orion/prime/run_now.py).
-    ``decide_in``: how long Prime has to decide on a concern, in words (orion/prime/decide.py; needs ``take_on``). None: no such time."""
+    ``decide_in``: how long Prime has to decide on a concern, in words (orion/prime/decide.py; needs ``take_on``). None: no such time.
+    ``work_moves``: the moves of ``WORK_MOVES`` that are switched on (needs ``processes``)."""
     base = SYSTEM_PROMPT
     receptors_on = bool(receptors and any(receptors.values()))
     if decide_in:
@@ -481,7 +528,7 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
     if take_on and not decide_in:  # else it is a list beside the move
         move_kinds.append("take_on")
     if processes:
-        move_kinds.extend(("commission_look", "steer"))
+        move_kinds.extend(("commission_look", "steer", *work_moves))
     if len(move_kinds) > 1:
         base = base.replace(_STEP_3, f"3. choose at most one move ({', '.join(move_kinds)}), or none;", 1)
         base = base.replace(_ONE_MOVE, _FIRST_MOVE, 1)
@@ -510,7 +557,7 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
         if accept_threads:
             proc = (proc.replace(_PROCESSES_ACTIONS, _PROCESSES_ACTIONS_ACCEPT, 1)
                         .replace(_PROCESSES_SPLIT_LINE, _PROCESSES_SPLIT_LINE + _PROCESSES_ACCEPT_LINE, 1))
-        base += proc
+        base += proc + "".join(WORK_PROMPTS[kind] for kind in work_moves)
     return base
 
 
@@ -596,8 +643,14 @@ class FrameInputs:
     # Today's gate emails beside the chat messages that count on the cap (orion/prime/gate.py ``frame_lines``). None: the gate is off
     # and the section is not shown.
     told_juniper: Optional[list[str]] = None
+    # The standing picture (Understanding Step 1b, orion/understanding/picture.py), read in place of YOUR LAST READING. None: its switch
+    # is off, there is none, or it was held back from this thought. ``picture_offered``: this thought is in the comparison either way.
+    picture: Optional[str] = None
+    picture_offered: bool = False
     # A curiosity run Prime may ask for now (orion/prime/run_now.py). None: the gate is off and nothing is said about it.
     run_now: Optional[RunNowView] = None
+    # The lines of WHAT YOU ASKED A CAMERA (orion/prime/look.py). None: PRIME_LOOK_ENABLED is off or nothing was asked, and nothing is shown.
+    looked: Optional[list[str]] = None
     # concern_id -> until when Prime decides on it, or why its clock stands still (orion/prime/decide.py ``frame_lines``), shown under the
     # concern. None: PRIME_CONCERN_DECIDE_ENABLED is off.
     decide: Optional[dict[str, str]] = None
@@ -937,6 +990,7 @@ def frame_sections(state: PrimeStateV1, inputs: FrameInputs) -> list[str]:
         changes.append(f"- explorer thread {inputs.woke_thread} became ready and started this thought "
                        "(see WHAT YOUR PROCESSES ARE DOING -> THREADS FORMING)")
     sections = [
+        *([f"{LOOKED_HEADER} (one still picture each: what it showed then, not what is there now):\n" + "\n".join(inputs.looked)] if inputs.looked else []),
         "WHAT CHANGED SINCE YOUR LAST THOUGHT:\n" + ("\n".join(changes) or "(nothing)"),
         *([STRETCH_HEADER + "\n" + "\n".join(stretch_lines(inputs.stretch, inputs.stretch_error))]
           if inputs.stretch_on else []),
@@ -954,7 +1008,8 @@ def frame_sections(state: PrimeStateV1, inputs: FrameInputs) -> list[str]:
            "something you took on):\n" + "\n".join(inputs.waiting)] if inputs.waiting is not None else []),
         "HOW YOUR CONCERNS HAVE ENDED:\n" + track_record(state),
         *([PROCESSES_HEADER + ":\n" + "\n".join(inputs.processes)] if inputs.processes is not None else []),
-        "YOUR LAST READING:\n" + (state.last_reading or "(none yet)"),
+        (f"{PICTURE_HEADER}:\n{inputs.picture}" if inputs.picture else
+         f"{LAST_READING_HEADER}:\n" + (state.last_reading or "(none yet)")),
         "WHAT HAPPENED TO YOUR EARLIER MOVES:\n" + ("\n".join(f"- {o}" for o in state.recent_outcomes) or "(none yet)"),
         *(["WHAT YOU TOOK ON (concerns you chose to carry out):\n" + "\n".join(inputs.intentions)]
           if inputs.intentions is not None else []),
@@ -1060,11 +1115,11 @@ def _unwrapped(parsed: dict[str, Any]) -> dict[str, Any]:
     return inside[0] if len(inside) == 1 else parsed
 
 
-def _readable_move(raw: Any) -> tuple[Any, Optional[str]]:
+def _readable_move(raw: Any, offered: Sequence[str] = ()) -> tuple[Any, Optional[str]]:
     """(the move or None, why it could not be read). One odd move does not lose the reading, the concerns and the other answers."""
     if raw is None or (raw.get("kind") if isinstance(raw, dict) else raw) in ("none", "null"):
         return None, None
-    if not isinstance(raw, dict) or raw.get("kind") not in MOVE_KINDS:
+    if not isinstance(raw, dict) or raw.get("kind") not in (*MOVE_KINDS, *offered):
         kind = raw.get("kind") if isinstance(raw, dict) else raw
         return None, f"{str(kind)[:60]!r} is not a move you have"
     try:
@@ -1098,11 +1153,12 @@ def _readable_take_ons(raw: Any) -> tuple[list[dict[str, Any]], list[str], dict[
     return list(out.values()), problems, by_concern
 
 
-def parse_answer(parsed: Optional[dict[str, Any]]) -> tuple[Optional[PrimeAnswerV1], Optional[str]]:
+def parse_answer(parsed: Optional[dict[str, Any]], offered: Sequence[str] = ()) -> tuple[Optional[PrimeAnswerV1], Optional[str]]:
+    """``offered``: the moves of ``WORK_MOVES`` this thought had."""
     if not isinstance(parsed, dict):
         return None, "no_json_object"
     parsed = _unwrapped(_all_storable(parsed))
-    move, unread = _readable_move(parsed.get("move"))
+    move, unread = _readable_move(parsed.get("move"), offered)
     concerns, problems = _readable_concerns(parsed.get("concerns"))
     words, words_problems = _readable_words(parsed.get("to_juniper"))
     problems += words_problems
@@ -1128,10 +1184,12 @@ class Applied:
     dropped: list[str]
     kept: list[str]
     warnings: list[str]
-    move: Optional[Union[CuriosityFocusMoveV1, RegulateMoveV1, TakeOnMoveV1, CommissionLookMoveV1, SteerMoveV1]]
+    move: Optional[Union[CuriosityFocusMoveV1, RegulateMoveV1, TakeOnMoveV1, CommissionLookMoveV1, SteerMoveV1, InvestigateMoveV1, RequestReviewMoveV1]]
     move_refusal: Optional[str]
     # The refusal is about how the move was written (a bad id, an unreadable move), not about what it asks. Not a gate: no record.
     move_malformed: bool = field(default=False, kw_only=True)
+    # An investigation or a review that was sent, and no answer said that it started. The note says so, and the day record then waits for the act.
+    move_unconfirmed: bool = field(default=False, kw_only=True)
     # The move's references, checked for shape; the runtime still resolves each before sending.
     refs: list[RefV1] = field(default_factory=list)
     # Event ids of experiences this thought cited that the frame showed (at most NOW_MAX_CITES, in cite order).
@@ -1399,7 +1457,7 @@ def apply_answer(
     shown_experience: Optional[Sequence[str]] = None,
     evidence_clock: bool = False,
     contest: bool = False,
-    agenda_move_check: Optional[Callable[[Union[CommissionLookMoveV1, SteerMoveV1]], Optional[str]]] = None,
+    agenda_move_check: Optional[Callable[[Union[CommissionLookMoveV1, SteerMoveV1, InvestigateMoveV1, RequestReviewMoveV1]], Optional[str]]] = None,
     run_now_closed: Optional[str] = "it is not offered",
     waits_for_now: frozenset[str] = frozenset(),
 ) -> Applied:
@@ -1412,7 +1470,7 @@ def apply_answer(
     ``take_on_check(move, state after the concern edits)``: why a take-on cannot go, or None; None as the
     argument = taking on is off (a take_on move is refused, and shown).
 
-    ``agenda_move_check(move)``: the same for commission_look and steer (orion/prime/answers.py). None: the agenda could not be read.
+    ``agenda_move_check(move)``: the same for commission_look, steer, investigate and request_review (orion/prime/answers.py). None: the agenda could not be read.
 
     ``focus_pending``: None = unknown, and an ask move is refused (never fail open). ``focus_unread``: the
     refusal sentence for that case when the runtime knows why (a timed-out read says "timed out", #3366).
@@ -1497,7 +1555,9 @@ def apply_answer(
                         "(a move's refs carry those)")
     move, refusal, refs = answer.move, answer.move_unread, []
     malformed = refusal is not None
-    if isinstance(move, (CommissionLookMoveV1, SteerMoveV1)):
+    if isinstance(move, (InvestigateMoveV1, RequestReviewMoveV1)):
+        refusal = "your agenda could not be read, so no thread can be worked on" if agenda_move_check is None else agenda_move_check(move)
+    elif isinstance(move, (CommissionLookMoveV1, SteerMoveV1)):
         refusal = "your agenda could not be read, so no explorer can be asked" if agenda_move_check is None else agenda_move_check(move)
     elif isinstance(move, TakeOnMoveV1):
         edited = state.model_copy(update={"concerns": concerns})
@@ -1506,6 +1566,8 @@ def apply_answer(
                    else take_on_check(move, edited))
         if refusal is None:
             move = move.model_copy(update={"why": move.why[:600]})
+    elif isinstance(move, LookMoveV1):
+        pass  # checked where it is sent (services/orion-mind/app/prime_look_side.py)
     elif isinstance(move, RegulateMoveV1):
         refusal = regulate_refusal(move, state, receptors, now)
         if refusal is None:
@@ -1625,6 +1687,12 @@ def summary_note(applied: Applied, *, now_use: Optional[str] = None, slots: Opti
     elif isinstance(applied.move, SteerMoveV1):
         m = applied.move
         parts.append(f"move steer {m.action} {str(m.thread_id or m.request_id)[:60]}: {str(m.reason or '')[:120]!r}")
+    elif isinstance(applied.move, LookMoveV1):
+        parts.append(look_summary(applied.move))
+    elif isinstance(applied.move, (InvestigateMoveV1, RequestReviewMoveV1)):
+        m = applied.move
+        item = f" item {str(m.item_id)[:60]}" if isinstance(m, RequestReviewMoveV1) else ""
+        parts.append(f"move {m.kind}{UNCONFIRMED if applied.move_unconfirmed else ''} thread {str(m.thread_id)[:60]}{item}: {str(m.question or '')[:120]!r}")
     elif applied.move is not None:
         cites = f" refs {', '.join(f'{r.kind}:{r.id}' for r in applied.refs)}" if applied.refs else ""
         parts.append(f"move curiosity_focus {applied.move.question[:120]!r}{cites}" + (", a run now" if applied.move.wants_now else ""))

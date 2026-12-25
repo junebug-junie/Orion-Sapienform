@@ -5,7 +5,11 @@ import logging
 from typing import Awaitable, Callable
 
 from orion.autonomy.capability_policy import CapabilityEvaluationContext, evaluate_capability
-from orion.autonomy.episode_fetch import EpisodeFetchRequest, execute_readonly_fetch
+from orion.autonomy.episode_fetch import (
+    NO_ARTICLES_SUMMARY,
+    EpisodeFetchRequest,
+    execute_readonly_fetch,
+)
 from orion.autonomy.fetch_backend_resolve import resolve_fetch_backend
 from orion.autonomy.goal_state import get_active_goal
 from orion.autonomy.salience import tokenize_terms
@@ -58,6 +62,7 @@ def build_curiosity_followups(
     max_articles_per_section: int,
     max_sections: int,
     fetch_backend: Callable[..., Awaitable[dict]] | None = None,
+    warnings: list[str] | None = None,
 ) -> list[CuriosityFollowupV1]:
     """Inline gap-fill fetch for under-covered sections.
 
@@ -65,6 +70,12 @@ def build_curiosity_followups(
     section, and the web.fetch.readonly capability gate allows. Each section is
     fetched independently; a fetch or mapping error degrades gracefully (empty
     or skipped followup) and never raises (so it can never fail the run).
+
+    A search that brought back nothing appends one line to ``warnings`` (the
+    run's own list, stored in world_pulse_run.payload_json):
+    ``gap_fill_failed:<section>:<why>`` when the search broke,
+    ``gap_fill_empty:<section>`` when it worked and found nothing. The followup
+    alone reads the same in both cases, which hid a dead endpoint in 2026-12.
     """
     if not enabled or dry_run:
         return []
@@ -110,6 +121,11 @@ def build_curiosity_followups(
             outcome = asyncio.run(
                 execute_readonly_fetch(req, fetch_backend=backend)
             )
+            if warnings is not None and not outcome.articles:
+                if outcome.summary == NO_ARTICLES_SUMMARY:
+                    warnings.append(f"gap_fill_empty:{section}")
+                else:
+                    warnings.append(f"gap_fill_failed:{section}:{outcome.summary[:200]}")
             followups.append(
                 CuriosityFollowupV1(
                     section=section,
@@ -133,7 +149,9 @@ def build_curiosity_followups(
                     correlation_id=run_id,
                 )
             )
-        except Exception:
+        except Exception as exc:
+            if warnings is not None:
+                warnings.append(f"gap_fill_failed:{section}:{type(exc).__name__}")
             logger.warning(
                 "world_pulse_curiosity_fetch_failed section=%s run_id=%s",
                 section,

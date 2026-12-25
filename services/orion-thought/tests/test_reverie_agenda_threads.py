@@ -63,12 +63,12 @@ def test_on_the_oldest_open_thread_becomes_a_seed_in_the_stored_words(monkeypatc
     reverie = on(monkeypatch)
     old, new = world.agenda.threads
     readers = {"agenda_thread": reverie.seed_readers(world.bus)["agenda_thread"]}
-    seed = asyncio.run(reverie.pick_seed_lazily({}, readers, set()))
+    seed = asyncio.run(reverie.pick_seed_lazily(reverie.kinds_by_least_recent({}), readers, set()))
     assert seed.kind == "agenda_thread" and seed.thread_key == f"agenda_thread:{old.thread_id}"
     assert seed.refs == [f"thread:{old.thread_id}", "orion_want:1"]  # what has no words is not material
     assert seed.material == (f"An open thread on Prime's agenda since 2026-12-24, not settled yet. It is about:\n"
                              "- I want a second look at the fan (orion_want:1)")
-    spent = asyncio.run(reverie.pick_seed_lazily({}, readers, {f"thread:{old.thread_id}"}))
+    spent = asyncio.run(reverie.pick_seed_lazily(reverie.kinds_by_least_recent({}), readers, {f"thread:{old.thread_id}"}))
     assert spent.refs[0] == f"thread:{new.thread_id}"
 
 
@@ -86,5 +86,5 @@ def test_a_missing_agenda_is_a_logged_failure_not_an_empty_one(monkeypatch, worl
         return None
 
     bus = SimpleNamespace(redis=SimpleNamespace(get=nothing))
-    assert asyncio.run(reverie.pick_seed_lazily({}, {"agenda_thread": reverie.seed_readers(bus)["agenda_thread"]}, set())) is None
+    assert asyncio.run(reverie.pick_seed_lazily(reverie.kinds_by_least_recent({}), {"agenda_thread": reverie.seed_readers(bus)["agenda_thread"]}, set())) is None
     assert "reverie_seed_read_failed kind=agenda_thread" in caplog.text

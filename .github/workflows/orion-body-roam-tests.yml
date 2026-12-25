@@ -1,0 +1,80 @@
+name: orion-body-roam tests
+
+on:
+  pull_request:
+    paths:
+      - "services/orion-body-roam/**"
+      - "orion/embodiment/roam/**"
+      - "orion/grammar/body_roam_acts.py"
+      - "orion/schemas/physical_body_roam.py"
+      - "services/orion-sql-db/manual_migration_body_roam_v1.sql"
+      - "services/orion-sql-db/manual_migration_body_roam_v1_rollback.sql"
+      - "scripts/sql/2026-12-11_create_role_orion_body_roam.sql"
+      - "config/integration/postgres_table_writers.yaml"
+      - "orion/temporal_self/tests/test_embodied_roam_source.py"
+      - ".github/workflows/orion-body-roam-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/orion-body-roam/**"
+      - "orion/embodiment/roam/**"
+      - "orion/grammar/body_roam_acts.py"
+      - "orion/schemas/physical_body_roam.py"
+      - "services/orion-sql-db/manual_migration_body_roam_v1.sql"
+      - "services/orion-sql-db/manual_migration_body_roam_v1_rollback.sql"
+      - "scripts/sql/2026-12-11_create_role_orion_body_roam.sql"
+      - "config/integration/postgres_table_writers.yaml"
+      - "orion/temporal_self/tests/test_embodied_roam_source.py"
+      - ".github/workflows/orion-body-roam-tests.yml"
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  body-roam:
+    name: body roam — planner loop, pure parts, and the role on a real Postgres
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:16  # private GHCR copy of postgres:16
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: bodyroamtest
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      # A disposable database: the test makes the tables in public and the role orion_body_roam, then drops both.
+      BODY_ROAM_TEST_ADMIN_DSN: postgresql://postgres:postgres@127.0.0.1:5432/bodyroamtest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-orion-python
+        with:
+          python-version: "3.12"
+          cache: "on"
+          cache-dependency-path: services/orion-body-roam/requirements.txt
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r services/orion-body-roam/requirements.txt pytest pytest-asyncio
+      - uses: ./.github/actions/save-orion-pip-cache
+        if: github.event_name != 'pull_request'
+        with:
+          python-version: "3.12"
+          cache-dependency-path: services/orion-body-roam/requirements.txt
+      - name: The pure parts (places, options, Kev mapping, the fit, the summary) and the roam's experience
+        run: PYTHONPATH=. python -m pytest orion/embodiment/roam/tests orion/temporal_self/tests/test_embodied_roam_source.py -q -p no:cacheprovider
+      - name: The service (fake Pi, vision and Kev; the place store as its own role)
+        run: |
+          cd services/orion-body-roam && PYTHONPATH=../..:. python -m pytest tests -q -rs -p no:cacheprovider | tee /tmp/body_roam.log
+          if grep -q "SKIPPED" /tmp/body_roam.log; then echo "a body-roam test was skipped"; exit 1; fi

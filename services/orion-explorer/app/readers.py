@@ -39,8 +39,9 @@ HISTORY = timedelta(days=28)
 # never count it as evidence, or they would follow their own output. The others are readings taken every few seconds, not something
 # that happened.
 # feeling_transition: Patch 1 shadow-only (excluded from explorers and Prime's agenda until Patch 2 and issue #5625).
+# understanding_version: what Orion made of events, not a thing that happened. Its claims cite the events themselves.
 SKIP_KINDS = frozenset({"dream_hypothesis", "attention_row", "metacog_observation", "field_dominance_run", "hub_browse",
-                        "exploration_finding", "feeling_transition"})
+                        "exploration_finding", "feeling_transition", "understanding_version"})
 # A thing Prime's answer rules out comes back when a newer record names it. Prime's own next thought about it is not news, and nor is a finding.
 NO_NEWS = SKIP_KINDS | {"prime_thought"}
 CHRONICLE_KINDS = frozenset(get_args(TemporalSourceKind)) - SKIP_KINDS

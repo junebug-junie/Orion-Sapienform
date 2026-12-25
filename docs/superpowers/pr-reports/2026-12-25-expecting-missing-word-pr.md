@@ -30,7 +30,8 @@ Epic issue #5159, the mind design. This repairs its step 3, "being wrong": Orion
 
 - `read_guesses` reads a missing word from the reason's ending, and only from the exact endings the prompt asks for. Never "much more" or "much less".
 - A word the model did write always wins over one read from a reason.
-- New count `word_from_reason` in the run's last event and in `GET /understanding/health`.
+- New count `word_from_reason` in the run's last event and in `GET /understanding/health`, with the ids of the stored guesses it applies to (`word_from_reason_ids`).
+- A reply nobody can read now counts all its things as unread. The first live run said `unread: 0` there. "As usual" no longer counts things the model left out.
 - The share of claims that say what they expect starts at the first claim that did. If none ever did, all claims count, so a prompt that never works still shows.
 - The end-to-end test waited for one result where two are written one by one. It now waits for both.
 
@@ -56,7 +57,9 @@ The reply reader (`orion/expecting/prompt.py`) and two counters in orion-durable
 
 ## Schema / bus / API changes
 
-- Added: `word_from_reason` in `detail.expecting` of the run's last event, and in the health page's `expecting.runs`
+- Added to `detail.expecting` of the run's last event: `word_from_reason`, `word_from_reason_ids`
+- Added to the health page's `expecting`: `runs.word_from_reason`, `word_against_its_reason.could_not_be_checked`, `scored_on_a_word_from_its_reason`, `claims_that_expect.older_not_counted`
+- Behavior changed: `unread` includes a comparison reply that could not be read at all; `as_usual` leaves out things the model did not answer
 - Compatibility notes: runs from before this read as 0
 
 ## Env/config changes
@@ -68,7 +71,7 @@ None.
 ```text
 pytest -q orion/expecting orion/understanding: 423 passed
 On a throwaway Postgres 16, services/orion-durable-runs:
-  tests/test_expecting_postgres.py test_expecting_health.py test_expecting_threads_postgres.py test_expecting_end_to_end_postgres.py: 32 passed
+  tests/test_expecting_postgres.py test_expecting_health.py test_expecting_threads_postgres.py test_expecting_end_to_end_postgres.py: 35 passed
 ```
 
 The whole orion-durable-runs folder was not run here. CI runs its own set.
@@ -96,6 +99,18 @@ None. Nothing was built or deployed.
   - Fix: each guess carries its own mark, and the count is their sum.
   - Evidence: the same test
 
+Orion's first review, fixed here:
+
+- Finding: a word read from its reason can never contradict that reason, so the health page would read calm.
+  - Fix: those are shown beside the contradictions as `could_not_be_checked`.
+- Finding: a stored guess did not show that its word came from the reason.
+  - Fix: the run's last event lists their ids, and the health page counts how many were scored.
+- Finding: the share of claims that look ahead changed its start without saying so.
+  - Fix: `older_not_counted` stands beside it (86 on live rows at 21:17Z).
+- Finding: an unreadable reply showed `unread: 0`.
+  - Fix: all its things count as unread.
+  - Evidence: `test_a_comparison_without_its_words_is_read_from_its_reasons_or_counted_as_unread`
+
 ## Restart required
 
 orion-durable-runs only, after the merge and with Juniper's yes. Its last restart took about 17 minutes.
@@ -105,6 +120,14 @@ orion-durable-runs only, after the merge and with Juniper's yes. Its last restar
 - Severity: low
 - Concern: a guess read from a reason can only be "more", "less" or "as usual", so a comparison may be milder than the model meant.
 - Mitigation: `word_from_reason` shows how often that happens. If it is often, the prompt needs fixing.
+
+- Severity: low
+- Concern: a reason that argues one way and still ends on the other stock ending is not caught when its word is missing. Nothing else checks it.
+- Mitigation: those guesses can be picked out by id.
+
+- Severity: medium
+- Concern: Orion cannot read their own guesses yet. The two grant files from PR #5885 are merged but not applied.
+- Mitigation: applying them waits on Juniper. The counts are already readable in `substrate_durable_run_state.detail`.
 
 ## PR link
 

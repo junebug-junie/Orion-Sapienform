@@ -63,6 +63,7 @@ class Guess:
     claim_ids: tuple[str, ...] = ()
     contradicts: bool = False  # the reason ends on the opposite direction
     from_reason: bool = False  # it left its word out, and the end of its reason was read instead
+    unread: bool = False  # nothing readable was said about this thing. It stands as "as usual", but nobody said so
 
     def plain(self) -> dict[str, Any]:
         return {"word": self.word, "why": self.why, "claim_ids": list(self.claim_ids), "contradicts": self.contradicts}
@@ -71,11 +72,14 @@ class Guess:
 @dataclass(frozen=True)
 class Guesses:
     by_key: Mapping[str, Guess] = field(default_factory=dict)  # item key -> guess, for every thing on the menu
-    unread: int = 0  # answers that could not be read, or were left out
 
     @property
     def contradicting(self) -> int:
         return sum(g.contradicts for g in self.by_key.values())
+
+    @property
+    def unread(self) -> int:
+        return sum(g.unread for g in self.by_key.values())
 
     @property
     def from_reason(self) -> int:
@@ -171,7 +175,7 @@ def read_guesses(text: str, items: Sequence[ExpectationMenuItemV1], claims: Sequ
             out[key] = Guess(word, why[:WHY_MAX], ids, _side(word) * direction_of(why) < 0, missing)  # type: ignore[arg-type]
     if not out:
         raise GuessReplyError("no guess could be read")
-    return Guesses({i.key: out.get(i.key, Guess(AS_USUAL)) for i in items}, len(items) - len(out))
+    return Guesses({i.key: out.get(i.key, Guess(AS_USUAL, unread=True)) for i in items})
 
 
 def better(first: Guesses, second: Guesses) -> Guesses:

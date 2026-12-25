@@ -35,9 +35,9 @@ WHERE e.with_picture AND cardinality(e.root_claim_ids) > 0
 """
 # Only pictures made since the first claim that said what it expects: older ones were not asked. When none ever did, all count, so that shows.
 CLAIMS_SQL = """
-SELECT count(*) AS claims, count(expects) AS with_expects FROM understanding_claim c
-JOIN understanding_version v USING (version_id) WHERE v.created_at > %(since)s AND v.elapsed_ms > 0
-AND v.created_at >= COALESCE((SELECT min(f.created_at) FROM understanding_claim e JOIN understanding_version f USING (version_id) WHERE e.expects IS NOT NULL), '-infinity')
+WITH asked AS (SELECT COALESCE(min(f.created_at), '-infinity') AS since FROM understanding_claim e JOIN understanding_version f USING (version_id) WHERE e.expects IS NOT NULL)
+SELECT count(*) FILTER (WHERE v.created_at >= asked.since) AS claims, count(c.expects) AS with_expects, count(*) FILTER (WHERE v.created_at < asked.since) AS older
+FROM understanding_claim c JOIN understanding_version v USING (version_id) CROSS JOIN asked WHERE v.created_at > %(since)s AND v.elapsed_ms > 0
 """
 STANDING_SQL = """
 SELECT DISTINCT claim_text FROM understanding_claim
@@ -97,6 +97,7 @@ def summarize(*, guesses: Sequence[Mapping[str, Any]], claims: Mapping[str, Any]
     total = Counter()
     for d in details:
         total.update({k: int(d.get(k) or 0) for k in ("asked", "as_usual", "unread", "word_from_reason", "contradicted", "contradicted_left", "placed", "compared")})
+    from_reason = {i for d in details for i in d.get("word_from_reason_ids") or ()}
     answered = {str(a["answer"]): int(a["n"]) for a in answers}
     ended_totals = [totals[r] for r in ended if r in totals]
     lines = [float(w) for r in runs if (w := (r["detail"] or {}).get("wake_line")) is not None]
@@ -107,11 +108,13 @@ def summarize(*, guesses: Sequence[Mapping[str, Any]], claims: Mapping[str, Any]
                  **total},
         "usual_rate_by_kind": usual,
         "claims_that_expect": {"with_expects": int(claims["with_expects"]), "of": int(claims["claims"]),
-                               "share": _share(int(claims["with_expects"]), int(claims["claims"]))},
+                               "share": _share(int(claims["with_expects"]), int(claims["claims"])), "older_not_counted": int(claims["older"])},
         "score": _scores(g for g in fair if not g["orion_can_cause"]),
         "score_orion_can_cause": _scores(g for g in fair if g["orion_can_cause"]),
+        "scored_on_a_word_from_its_reason": sum(g["expectation_id"] in from_reason for g in fair),
         "left_out_thin": sum(g["with_picture"] for g in known) - sum(g["with_picture"] for g in fair),
-        "word_against_its_reason": {"first_time": total["contradicted"], "after_asking_again": total["contradicted_left"]},
+        "word_against_its_reason": {"first_time": total["contradicted"], "after_asking_again": total["contradicted_left"],
+                                    "could_not_be_checked": total["word_from_reason"]},  # their word was read from that same reason
         "misses": {"answers": {str(k): answered.get(str(k), 0) for k in get_args(MissAnswer)},
                    "closed_unanswered": sum(int(a["closed_unanswered"]) for a in answers),
                    "runs_started_by_a_miss": sum((r["detail"] or {}).get("trigger_kind") == "expectation_miss" for r in runs)},

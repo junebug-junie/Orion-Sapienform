@@ -113,8 +113,10 @@ def test_the_holdback_report_says_nothing_early_then_whether_the_picks_differ():
     said = m.text(same)
     assert not same["picked_a_concern_the_picture_names"]["differs"] and "the link goes" not in said and "Not decided" in said
     assert "between -12 and +12 points" in said and "find a gap of 17 points 8 times in 10" in said
-    many = m.readout(thoughts("shown", 2000, 1000) + thoughts("held_back", 1000, 500))
+    many = m.readout(thoughts("shown", 2000, 1000) + thoughts("held_back", 1000, 500), 1000)
     assert "the link goes" in m.text(many)
+    later = m.readout(thoughts("shown", 200, 100) + thoughts("held_back", 100, 50) + thoughts("shown", 500, 500) + thoughts("held_back", 500, 0))
+    assert later == same  # what comes after the sample changes nothing
 
 
 def test_the_gap_and_what_the_sample_can_find_are_worked_out_right():

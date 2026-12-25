@@ -9,10 +9,10 @@ Prime pick a concern the picture is about, more or less often than without it? F
 Beside it: how often Prime declined every option. Only thoughts whose stored list of what Prime read has the picture's section are
 counted: that list has it for both groups, and not when the answer came too late to be used.
 
-It says no result before BOTH groups have --per-group thoughts. Looking earlier and stopping at a good moment would make the
-test mean nothing. The design removes the link when the picture does nothing for Prime. "No difference found" is not yet that: 100
+It says no result before BOTH groups have --per-group thoughts, and reads no thought after that point. So asking again gives the same
+answer. Looking until a good moment comes would make the test mean nothing; a larger --per-group has to be chosen before it is reached. The design removes the link when the picture does nothing for Prime. "No difference found" is not yet that: 100
 thoughts a group find only a gap of about 20 points. So the report also gives the interval the true gap lies in, and says that the
-link goes only when that whole interval is within SMALL_GAP.
+link goes only when no difference was found and that whole interval is within SMALL_GAP.
 
 BLIND. Orion must not see which thought was in which group, and the read login they use cannot. Run this with
 orion-durable-runs' own login, and do not hand its output to a turn before the comparison is over.
@@ -33,7 +33,7 @@ from orion.understanding.picture import PICTURE_HEADER  # noqa: E402
 
 PER_GROUP = 100
 GROUPS = ("shown", "held_back")
-SMALL_GAP = 0.10  # a smaller change in what Prime picks counts as none
+SMALL_GAP = 0.10  # no difference found, and none larger than this possible: counts as none. One that was found counts, however small
 Z_95, Z_80 = 1.959964, 0.841621
 SQL = """
 SELECT a.thought_id, a.arm, a.concern_ids AS named, c.declined_all, c.chosen->>'key' AS picked,
@@ -41,6 +41,7 @@ SELECT a.thought_id, a.arm, a.concern_ids AS named, c.declined_all, c.chosen->>'
 FROM prime_picture_arm a
 JOIN personality_choice c ON c.choice_id = 'prime:' || a.thought_id AND c.lane = 'prime'
 JOIN prime_thought_attention t ON t.thought_id = a.thought_id AND %(header)s = ANY(t.prime_reads)
+ORDER BY a.drawn_at, a.thought_id
 """
 
 
@@ -68,8 +69,11 @@ def smallest_gap_found(n_a: int, n_b: int) -> float:
 
 
 def readout(rows: Iterable[Mapping[str, Any]], per_group: int = PER_GROUP) -> dict[str, Any]:
+    """``rows``: oldest first."""
     count = {g: {"choices": 0, "could_tell": 0, "picked_named": 0, "declined": 0} for g in GROUPS}
     for r in rows:
+        if all(count[g]["could_tell"] >= per_group for g in GROUPS):
+            break
         c = count[r["arm"]]
         c["choices"] += 1
         c["declined"] += bool(r["declined_all"])
@@ -112,7 +116,8 @@ def text(got: Mapping[str, Any]) -> str:
         lines.append(f"The picture does not change what Prime picks by more than {SMALL_GAP * 100:.0f} points: by the design, the link goes.")
     else:
         lines.append("Not decided: no difference was found, but a real one of up to "
-                     f"{max(map(abs, main['gap'])) * 100:.0f} points would fit these numbers. Keeping or removing the link is Juniper's call.")
+                     f"{max(map(abs, main['gap'])) * 100:.0f} points would fit these numbers. Keeping or removing the link is Juniper's call. More thoughts do not change this "
+                     "answer: a second look needs a larger --per-group, chosen now.")
     return "\n".join(lines)
 
 

@@ -139,7 +139,9 @@ Second review, 2026-12-25:
 - The hold-back report said "the link goes" on any result that was not significant.
   - Fix: it gives the interval and the smallest gap it can find, and says so only when both ends are within 10 points. Evidence: `test_the_gap_and_what_the_sample_can_find_are_worked_out_right`, checked against a published example.
 - orion-mind refuses to mark a turn for more than 600 s, so with a longer stance timeout Prime would not have yielded to Juniper.
-  - Fix: at most 600 s is sent. Evidence: `test_a_long_stance_timeout_still_marks_the_turn`, which also compares the two limits.
+  - Fix: at most 600 s is sent, so Prime yields for the first 600 s of a stance. Today's timeout is 360 s. Evidence: `test_a_long_stance_timeout_still_marks_the_turn`, which also compares the two limits.
+- The report read every thought up to now, so asking again each week could end at a lucky moment.
+  - Fix: it stops reading where both groups first reach the chosen size. Evidence: `test_the_holdback_report_says_nothing_early_then_whether_the_picks_differ`.
 - With the switch on, Understanding's cites also still Prime's hunger, and nothing said so.
   - Not fixed: named under Risks and in the turn-on steps, because it is Juniper's decision.
 

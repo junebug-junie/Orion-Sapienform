@@ -8,7 +8,7 @@ Orion's lasting presence, the epic in issue #5159, and the picture of Orion's mi
 
 ## What came before
 
-- PR #5880 gives Self its place in the mind design and rewrites the "Who am I now?" sitting. This branch is stacked on it, and later feeds that sitting.
+- PR #5880 gives Self its place in the mind design and rewrites the "Who am I now?" sitting. It is merged. This later feeds that sitting.
 - PR #5332 split "who am I" from "what am I made of". This follows it, because the first question still came out as an audit.
 - PR #5871 keeps Juniper's chat words off GitHub. The anchor file here follows it: it points at her words and does not contain them.
 
@@ -110,10 +110,9 @@ Section 1 was rewritten after the independent review, following Juniper. That re
 - Keeping words out of the turn records needs new code in orion-harness-governor.
 - The main test may need 60 to 90 days of choices, and it can say the sittings add nothing.
 - The first questions and the challenge words were drafted by a coding session. Juniper has not approved them.
-- PR #5880's "Static repo gates" check is red because an unrelated 91-day review is overdue. This pull request may show the same.
 
 ## Merge order
 
-PR #5880 first. This one is based on its branch.
+None. PR #5880, which this was built on, merged on 2026-12-25.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

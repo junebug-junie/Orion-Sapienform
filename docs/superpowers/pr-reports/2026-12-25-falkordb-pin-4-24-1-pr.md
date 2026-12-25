@@ -12,7 +12,7 @@ No broader arc found. I searched the design specs and the open issues for Falkor
 
 - PR #1099 gave FalkorDB its own shared stack. It set the version to "latest". This replaces that.
 - PR #1316 added nightly database backups. This adds a copy right before a restart.
-- PR #5897 makes the graph cleanup script refuse damaged entries, after a delete crashed FalkorDB. This moves to a version that survived that delete on a copy.
+- PR #5897 makes the graph cleanup script refuse damaged entries, after a delete crashed FalkorDB. That refusal is still needed: the same delete crashes 4.24.1 too.
 
 ## Related tickets
 
@@ -24,12 +24,15 @@ No broader arc found. I searched the design specs and the open issues for Falkor
 - After the merge, a pull and a restart, Orion's graphs run on FalkorDB 4.24.1.
 - The version changes only through a merged pull request, not through a re-download.
 - Before a pull restarts FalkorDB, the graphs are saved and copied. If the copy fails, FalkorDB is left alone.
+- After the restart, every graph is counted again. The restart, its version and the time of its data are recorded where Orion can read them.
 - The README says how to go back.
 
 ## What this does not do
 
 - It is not a proven fix for the 20:23 crash. Its cause is unknown and I could not reproduce it.
 - It does not stop damaged entries from appearing. Their cause is unknown too.
+- It does not make deleting a damaged entry safe. On 4.24.1, deleting the edge does nothing, and deleting its node still crashes the server.
+- It does not record a restart that Docker does after a crash. Only restarts that go through a pull are recorded.
 - It does not shrink what a crash loses. That is still every graph write since the last save.
 - Nothing is live yet. Not verified on the running system.
 
@@ -38,7 +41,8 @@ No broader arc found. I searched the design specs and the open issues for Falkor
 - `docker-compose.yml` names `falkordb/falkordb:v4.24.1`. The `FALKORDB_IMAGE` key is gone.
 - `scripts/pre_rebuild.sh` runs before a post-pull rebuild. It saves, waits for its own save, and copies the file to `~/.orion/falkordb-backups`.
 - `make up` and `make rebuild` run it too.
-- `scripts/post_rebuild.sh` compares every graph's node and edge counts with those from before the restart. A lost or emptied graph fails the rebuild.
+- `scripts/post_rebuild.sh` compares every graph's node and edge counts with those taken for this same restart. A lost or emptied graph fails the rebuild, and so does having no counts. A missing test graph does not.
+- The same script writes one `notify_requests` row per restart, source `orion-falkordb`.
 
 ## Outcome moved
 
@@ -65,7 +69,7 @@ The FalkorDB stack only. No Python service, schema, or channel.
 
 ## Schema / bus / API changes
 
-- Added: none
+- Added: one kind of `notify_requests` row, `falkordb.restarted`
 - Removed: none
 - Renamed: none
 - Behavior changed: none
@@ -81,7 +85,7 @@ The FalkorDB stack only. No Python service, schema, or channel.
 ## Tests run
 
 ```text
-services/orion-falkordb/tests  21 passed
+services/orion-falkordb/tests  29 passed
 Breaking the script four ways: each made at least 1 test fail
 Graph code against real throwaway databases (orion/substrate, curiosity writes, substrate-runtime):
   4.18.11  119 passed, 1 skipped
@@ -99,7 +103,11 @@ None apply. Load run on a copy of the live data, 4.24.1, 150 s: 2,283 rounds of 
 4.18.11 on a file saved by 4.24.1: "Can't handle RDB format version 15", does not start
 Copy on 4.18.11, upgrade to 4.24.1, put the copy back, start 4.18.11: orion_substrate 30,556 nodes each time
 Write made while another save was running: present in the copy
-Both hooks around a real upgrade of a copy: 23 graphs, every count the same before and after
+Both hooks around a real upgrade of a copy: 23 graphs. 22 the same, 1 test graph dropped on purpose and not counted as lost
+Rollback on that copy: back on 4.18.11, 23 graphs, checked against the counts taken with the copy that was put back
+Both restarts sent a record with the version and the data's time (to a stand-in for orion-notify)
+Damaged edge on 4.24.1: DELETE does nothing, SET gives an error, DETACH DELETE of its node crashes the server
+Ordinary edge with no properties: read, SET and DELETE work on 4.18.11 and 4.24.1
 ```
 
 ## Review findings fixed
@@ -118,6 +126,14 @@ Both hooks around a real upgrade of a copy: 23 graphs, every count the same befo
   - Fix: tests now fail for both.
 - Finding: the README named one of the two logins a restart drops.
   - Fix: both are named.
+
+- Finding (Orion, round 2): with no counts the check passed silently, or used an older deploy's counts.
+  - Fix: the counts are tied to the restart. No counts fails. A rollback uses the counts taken with that copy.
+  - Evidence: tests, and the real rollback above.
+- Finding (Orion, round 2): a test dropping its graph would fail the deploy.
+  - Fix: test graphs are printed, not failed. The rule is the one the body atlas already uses.
+- Finding (Orion, round 2): nothing Orion can read recorded a restart or a rewind.
+  - Fix: one `notify_requests` row per restart. UNVERIFIED live until the first deploy.
 
 ## Restart required
 
@@ -141,7 +157,7 @@ A pull on athena restarts `orion-falkordb`. It needs Juniper's yes. Every graph 
 - Concern: Orion's curiosity login is gone from the restart until Hub's next curiosity run sets it again.
 - Mitigation: Hub already does this before each run.
 - Severity: low
-- Concern: no table records a FalkorDB restart. Docker's counter is the only record, and it starts again at 0 when the container is replaced.
+- Concern: no table records a restart after a crash. Docker's counter is the only record, and it starts again at 0 when the container is replaced.
 - Mitigation: issue #5896 closes only after a week with no restart, counted from the deploy.
 - Issues opened: none.
 

@@ -4,6 +4,9 @@
 # A newer FalkorDB writes a file the older one cannot read (4.18.11 refuses 4.24.1's: "Can't handle
 # RDB format version 15"), so this copy is the only way back after an upgrade.
 #
+# Writes `this-restart` in the backup folder: which copy and counts belong to this restart, for
+# post_rebuild.sh. Cleared first, so a run that fails or is skipped leaves nothing to compare with.
+#
 # Overrides (tests): FALKORDB_CONTAINER, FALKORDB_DATA_DIR, FALKORDB_BACKUP_DIR, FALKORDB_SAVE_WAIT_SEC.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -20,7 +23,12 @@ BACKUP_DIR="${FALKORDB_BACKUP_DIR:-${HOME}/.orion/falkordb-backups}"
 WAIT="${FALKORDB_SAVE_WAIT_SEC:-120}"
 
 fail() { echo "pre_rebuild: $* -- FalkorDB is left as it is" >&2; exit 1; }
+note() { printf '%s\t%s\n' "$1" "$2" >"$BACKUP_DIR/this-restart"; }
 cli() { docker exec "$CONTAINER" redis-cli "$@" | tr -d '\r'; }
+
+mkdir -p "$BACKUP_DIR"
+chmod 700 "$BACKUP_DIR"
+rm -f -- "$BACKUP_DIR/this-restart"
 
 # The folder comes from the container itself when there is one. Only a container docker says does not
 # exist counts as absent: any other error must not read as "nothing to copy".
@@ -62,6 +70,7 @@ if [ "$RUNNING" = "true" ]; then
     done
 elif [ -z "$RUNNING" ] && [ ! -e "$DUMP" ]; then
     echo "pre_rebuild: no FalkorDB container and no $DUMP, nothing to copy"
+    note none none
     exit 0
 fi
 
@@ -71,13 +80,19 @@ fi
 COUNTS=""
 if [ "$RUNNING" = "true" ]; then
     COUNTS="$(./scripts/graph_counts.sh "$CONTAINER")" || fail "cannot count the graphs"
+else
+    # A stopped database cannot be counted. After a rollback its file is one of our own copies, and
+    # that copy was counted when it was made.
+    for old in "$BACKUP_DIR"/dump-*.rdb; do
+        [ -s "${old%.rdb}.counts" ] && cmp -s -- "$old" "$DUMP" && COUNTS="$(cat "${old%.rdb}.counts")"
+    done
 fi
-mkdir -p "$BACKUP_DIR"
-chmod 700 "$BACKUP_DIR"
+AS_OF="$(date -u -r "$DUMP" +%Y-%m-%dT%H:%M:%SZ)"
 COPY="$BACKUP_DIR/dump-$VERSION-$(date -u +%Y%m%dT%H%M%SZ).rdb"
-(umask 077 && cp -- "$DUMP" "$COPY.partial")
+(umask 077 && cp --preserve=timestamps -- "$DUMP" "$COPY.partial")
 mv -- "$COPY.partial" "$COPY"
 [ -z "$COUNTS" ] || printf '%s\n' "$COUNTS" >"${COPY%.rdb}.counts"
 # The newest 3 of each version, so later pulls never push out the copy from before an upgrade.
 ls -1 "$BACKUP_DIR/dump-$VERSION-"*.rdb | sort -r | tail -n +4 | while read -r old; do rm -f -- "$old" "${old%.rdb}.counts"; done
-echo "pre_rebuild: graph data as of $(date -u -r "$DUMP" +%Y-%m-%dT%H:%M:%SZ) copied to $COPY"
+note "${COPY%.rdb}" "$AS_OF"
+echo "pre_rebuild: graph data as of $AS_OF copied to $COPY"

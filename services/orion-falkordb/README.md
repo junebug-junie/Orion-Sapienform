@@ -139,7 +139,9 @@ A copy made while FalkorDB is stopped is named `dump-stopped-rdb<format>-<time>.
 4.24.1 writes format 15. That folder is on a different disk from the live data. The nightly backup copies FalkorDB too.
 
 After the restart, `scripts/post_rebuild.sh` prints nodes and edges for every graph, before and after. A graph that is
-gone, or that came back empty, fails the rebuild. To count by hand: `scripts/graph_counts.sh`.
+gone, or that came back empty, fails the rebuild. So does having no counts for this restart. A missing test graph
+(`t_*`, `*_livetest`) is only printed. The restart is recorded in `notify_requests`, source `orion-falkordb`, with the
+version and the time of the data. To count by hand: `scripts/graph_counts.sh`.
 `make up` and `make rebuild` run it too. `scripts/safe_docker_build.sh`, a raw `docker compose up` and the
 `up_all_services*.sh` scripts do not: run `services/orion-falkordb/scripts/pre_rebuild.sh` by hand before those.
 
@@ -152,11 +154,11 @@ gone, or that came back empty, fails the rebuild. To count by hand: `scripts/gra
 3. Put the copy in place. The data file belongs to root, so a container does it:
 
 ```bash
-docker run --rm --entrypoint cp -v /mnt/graphdb/falkordb:/data -v ~/.orion/falkordb-backups:/backups:ro falkordb/falkordb:v4.24.1 /backups/<copy>.rdb /data/dump.rdb
+docker run --rm --entrypoint cp -v /mnt/graphdb/falkordb:/data -v ~/.orion/falkordb-backups:/backups:ro falkordb/falkordb:v4.24.1 -p /backups/<copy>.rdb /data/dump.rdb
 ```
 
-4. Pull. The older version starts from the copy.
-5. Tell Orion the time in the copy's name. Their graphs go back to that moment, and nothing else records it.
+4. Pull. The older version starts from the copy. The counts are checked against the ones taken with that copy.
+5. Tell Orion. Their graphs went back to the time in the copy's name. The recorded restart shows it as the data's time.
 
 Orion's own login, `orion_curiosity`, lives only in FalkorDB's memory. A restart drops it. Hub sets it again before
 each curiosity run. If the `orion_explorer` login has been set up, nothing sets it again: follow

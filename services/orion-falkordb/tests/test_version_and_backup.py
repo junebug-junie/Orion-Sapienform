@@ -1,4 +1,5 @@
 """FalkorDB's version is pinned, and no upgrade starts without a copy of the graph data."""
+import json
 import os
 import re
 import subprocess
@@ -6,6 +7,9 @@ from pathlib import Path
 
 import pytest
 import yaml
+
+from orion.body_atlas.sources import is_scratch_graph
+from orion.schemas.notify import NotificationRequest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "pre_rebuild.sh"
@@ -144,22 +148,95 @@ def test_quotes_and_comments_in_env_are_read_like_compose_does(tmp_path):
     assert len(list((tmp_path / "backups").glob("*.rdb"))) == 1
 
 
+def _post(tmp_path: Path, *, marker="copy", before="a\t7\t7\nb\t7\t7\n", now="7", notify=0):
+    (tmp_path / "bin").mkdir(exist_ok=True)
+    fakes = {"docker": FAKE_DOCKER, "curl": '#!/usr/bin/env bash\necho "$*" >> "$FAKE_LOG.curl"\nexit "$FAKE_NOTIFY"\n'}
+    for name, body in fakes.items():
+        (tmp_path / "bin" / name).write_text(body)
+        (tmp_path / "bin" / name).chmod(0o755)
+    backups = tmp_path / "backups"
+    backups.mkdir(exist_ok=True)
+    if marker == "copy":
+        copy = backups / "dump-41811-x"
+        if before is not None:
+            copy.with_suffix(".counts").write_text(before)
+        (backups / "this-restart").write_text(f"{copy}\t2026-12-25T00:00:00Z\n")
+    elif marker == "none":
+        (backups / "this-restart").write_text("none\tnone\n")
+    proc = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "post_rebuild.sh")], capture_output=True, text=True, timeout=30,
+        env={**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}", "FALKORDB_CONTAINER": "fake",
+             "FALKORDB_BACKUP_DIR": str(backups), "FAKE_LOG": str(tmp_path / "calls"), "FAKE_COUNT": now,
+             "FAKE_NOTIFY": str(notify)},
+    )
+    sent = tmp_path / "calls.curl"
+    record = json.loads(sent.read_text().split(" -d ", 1)[1]) if sent.exists() else None
+    return proc, record
+
+
 @pytest.mark.parametrize("before,now,ok", [
     ("a\t7\t7\nb\t7\t7\n", "7", True),
     ("a\t9\t9\nb\t1\t1\n", "7", True),  # services keep writing
     ("a\t7\t7\nb\t7\t7\nc\t7\t7\n", "7", False),  # c is gone
     ("a\t7\t7\nb\t0\t0\n", "0", False),  # a came back empty
+    ("a\t7\t7\nt_assertion_43\t1\t0\nx_livetest2\t1\t0\n", "7", True),  # tests dropped theirs
 ])
 def test_a_lost_graph_fails_the_rebuild(tmp_path, before, now, ok):
-    fake = tmp_path / "docker"
-    fake.write_text(FAKE_DOCKER)
-    fake.chmod(0o755)
-    (tmp_path / "backups").mkdir()
-    (tmp_path / "backups" / "dump-41811-x.counts").write_text(before)
-    proc = subprocess.run(
-        ["bash", str(ROOT / "scripts" / "post_rebuild.sh")], capture_output=True, text=True, timeout=30,
-        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "FALKORDB_CONTAINER": "fake",
-             "FALKORDB_BACKUP_DIR": str(tmp_path / "backups"), "FAKE_LOG": str(tmp_path / "calls"), "FAKE_COUNT": now},
-    )
+    proc, record = _post(tmp_path, before=before, now=now)
     assert (proc.returncode == 0) is ok, proc.stdout + proc.stderr
     assert ("LOST" in proc.stdout) is not ok
+    assert record["severity"] == ("info" if ok else "error")
+
+
+def test_the_restart_is_recorded_with_its_version_and_data_time(tmp_path):
+    _, record = _post(tmp_path)
+    assert record["source_service"] == "orion-falkordb"
+    assert record["context"] == {"version": "41811", "data_as_of": "2026-12-25T00:00:00Z", "copy": "dump-41811-x"}
+    NotificationRequest.model_validate(record)
+
+
+def test_a_record_that_fails_is_said_and_does_not_fail_the_rebuild(tmp_path):
+    proc, _ = _post(tmp_path, notify=7)
+    assert proc.returncode == 0 and "NOT recorded" in proc.stderr
+
+
+def test_no_counts_for_this_restart_is_a_failure_even_with_older_counts(tmp_path):
+    (tmp_path / "backups").mkdir()
+    (tmp_path / "backups" / "dump-41811-older.counts").write_text("a\t7\t7\nb\t7\t7\n")
+    for marker, before in [("missing", None), ("copy", None)]:
+        proc, record = _post(tmp_path, marker=marker, before=before)
+        assert proc.returncode != 0 and "NOT CHECKED" in proc.stdout
+        (tmp_path / "calls.curl").unlink()
+        assert record["severity"] == "error"
+
+
+def test_a_first_start_passes(tmp_path):
+    proc, _ = _post(tmp_path, marker="none")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+def test_a_rollback_is_checked_against_the_counts_of_the_copy_put_back(tmp_path):
+    (tmp_path / "backups").mkdir()
+    for name, data, counts in [("dump-41811-1", b"REDIS0013graphs", "a\t5\t5\n"), ("dump-42401-2", b"REDIS0015newer", "a\t9\t9\n")]:
+        (tmp_path / "backups" / f"{name}.rdb").write_bytes(data)
+        (tmp_path / "backups" / f"{name}.counts").write_text(counts)
+    proc, _ = _run(tmp_path, state="stopped")
+    assert proc.returncode == 0, proc.stderr
+    copy, _ = (tmp_path / "backups" / "this-restart").read_text().strip().split("\t")
+    assert Path(copy).name.startswith("dump-stopped-rdb0013-")
+    assert Path(copy + ".counts").read_text() == "a\t5\t5\n"
+
+
+def test_a_failed_copy_leaves_no_note_from_an_earlier_restart(tmp_path):
+    (tmp_path / "backups").mkdir()
+    (tmp_path / "backups" / "this-restart").write_text("old\told\n")
+    proc, _ = _run(tmp_path, status="err", wait=3)
+    assert proc.returncode != 0 and not (tmp_path / "backups" / "this-restart").exists()
+
+
+def test_the_test_graph_rule_is_the_atlas_rule():
+    rule = re.search(r"^SCRATCH='(.+)'$", (ROOT / "scripts" / "post_rebuild.sh").read_text(), re.M).group(1)
+    names = ["t_assertion_43", "t_refs_1", "t", "orion_bus_synapse_livetest2", "orion_bus_synapse_collapse_livetest", "tmp_x",
+             "a_tests3", "smoke", "scratch1_b", "orion_substrate", "orion_worldview", "temporal", "graphiti_temporal",
+             "orion_latest", "contest", "world", "orion_bus_synapse_damaged_2026_12_24"]
+    assert {n for n in names if re.search(rule, n.lower())} == {n for n in names if is_scratch_graph(n)}

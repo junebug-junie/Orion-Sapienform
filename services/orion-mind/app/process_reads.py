@@ -27,7 +27,7 @@ SELECT work_id, domain, start_ref, state, reason, CASE WHEN jsonb_typeof(steps_j
        CASE WHEN jsonb_typeof(result_json->'findings') = 'array' THEN jsonb_array_length(result_json->'findings') END AS found,
        starts_with(coalesce(asked_by, ''), %(direction)s) AS by_direction    -- opened because an answer said to look somewhere first
 FROM exploration_work
-WHERE state IN ('requested', 'admitted', 'running') OR finished_at > %(since)s
+WHERE kind = 'explorer' AND (state IN ('requested', 'admitted', 'running') OR finished_at > %(since)s)     -- an investigation is on the agenda itself
 ORDER BY coalesce(finished_at, requested_at) DESC
 """
 # One row a series seen in 7 days. ``rows`` 0: nothing came in the window, so it is missing, not calm.

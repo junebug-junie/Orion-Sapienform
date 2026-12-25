@@ -136,7 +136,8 @@ is pinned into the now read (``include=``); a need-woken thought's close note st
 The work agenda (issue #5158; PRIME_EXPLORER_URL; app/prime_agenda.py): after hunger, the tick reads what the explorers found, groups it into
 threads, and lets a ripe thread start a thought when neither a need nor a change does (AGENDA_WAKES, at most AGENDA_DAILY_BUDGET in 24 h, on a list
 of its own). Every thought shows WHAT YOUR PROCESSES ARE DOING and may answer its threads. Two more larger moves: commission_look, which runs
-through cortex, and steer. Both are verb ``look`` in the act ledger and pass the same gate.
+through cortex, and steer. Both are verb ``look`` in the act ledger and pass the same gate. So do investigate and request_review (issue #5159,
+step 7b), which exist only while PRIME_INVESTIGATIONS_ENABLED or PRIME_REVIEW_REQUESTS_ENABLED is on.
 
 Everything here is best-effort: a failed read, publish or save is logged and the loop goes on.
 ``run_mind`` never waits on this loop: every blocking call runs in a worker thread.
@@ -264,7 +265,7 @@ from orion.prime.attention_line import READS_CAP
 from orion.prime.reads import prime_reads
 from orion.prime.wake import WAKE_DATA_CAP, WAKE_MARK, wake_fields, wake_note
 from orion.prime.thought import (
-    CommissionLookMoveV1,
+    AGENDA_MOVES,
     CuriosityFocusMoveV1,
     FrameInputs,
     RegulateMoveV1,
@@ -1527,7 +1528,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         return " | ".join([base[:500], *ids]) + wake_note(self._wake_data)
 
     def _parse_answer(self, parsed: Optional[dict[str, Any]]) -> tuple[Any, Optional[str]]:
-        answer, err = parse_answer(parsed)
+        answer, err = parse_answer(parsed, self._work_moves())
         return self._several_take_ons(answer), err
 
     async def _after_think(self) -> None:
@@ -2527,6 +2528,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                                                     accept_threads=self._shows_region(processes_shown),
                                                     to_juniper=self._gate_on(),
                                                     decide_in=self._decide_rule().words if self._decide_on() else None,
+                                                    work_moves=self._work_moves(),
                                                     run_now=inputs.run_now is not None and not inputs.run_now.closed), frame)
         if reply.kind == "model":
             need = self._thought_need  # its ref is cut at REF_CAP, so the listed refs are too: the two must compare equal
@@ -2965,10 +2967,10 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             verb, ref = "regulate", f"physiology_family:{move.family}"
         elif isinstance(move, TakeOnMoveV1):
             verb, ref = "make", f"{it.OBJECT_PREFIX}{move.concern_id}"
-        elif isinstance(move, CommissionLookMoveV1):
-            verb, ref = "look", f"{REQUEST_REF}{thought_id}"
         elif isinstance(move, SteerMoveV1):
             verb, ref = "look", f"steer:{move.action}:{move.thread_id or move.request_id}"
+        elif isinstance(move, AGENDA_MOVES):
+            verb, ref = "look", f"{REQUEST_REF}{thought_id}"
         else:
             verb = "ask"
             ref = f"curiosity_focus:{prime_focus_id(question=move.question, why=move.why, thought_id=thought_id)}"
@@ -3076,7 +3078,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             if letter_refusal is not None:
                 await self._remember_letter_lived("refused", letter_refusal, now)
         threads_note = await self._answer_threads(answer.threads, processes_shown, thought_id)
-        if isinstance(applied.move, (CommissionLookMoveV1, SteerMoveV1)):
+        if isinstance(applied.move, AGENDA_MOVES):
             # Asked again: an answer of this same thought can have closed the thread it is about.
             why = self._agenda_move_check(processes_shown, thought_id)(applied.move)
             if why:
@@ -3101,7 +3103,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                 why = await self._take_back_waiting(thought_id, now)
             if why:
                 applied.move, applied.refs, applied.move_refusal = None, [], why
-        if isinstance(applied.move, (CommissionLookMoveV1, SteerMoveV1)):
+        if isinstance(applied.move, AGENDA_MOVES):
             why = await self._agenda_move(applied.move, processes_shown, thought_id=thought_id, thought_act_id=act.act_id, added=applied.added)
             if why:
                 applied.move, applied.move_refusal = None, why

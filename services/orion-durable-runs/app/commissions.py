@@ -57,13 +57,14 @@ async def _json(method: str, url: str, *, seconds: float, **kw: Any) -> Any:
     try:
         async with httpx.AsyncClient(timeout=seconds) as client:
             got = await client.request(method, url, **kw)
+        detail = got.json().get("detail") if got.status_code >= 400 and got.headers.get("content-type", "").startswith("application/json") else None
         if got.status_code in (404, 409, 422):
-            detail = got.json().get("detail") if got.headers.get("content-type", "").startswith("application/json") else None
             raise Final(f"{who} refused it: {str(detail or got.status_code)[:200]}")
-        got.raise_for_status()
+        if got.status_code >= 400:
+            raise Wait(f"{who}: {got.status_code} {str(detail or '')[:160]}".strip())
         return got.json()
     except (httpx.HTTPError, ValueError) as exc:
-        raise Wait(f"{who}: {type(exc).__name__} {getattr(getattr(exc, 'response', None), 'status_code', '')}".strip()) from exc
+        raise Wait(f"{who}: {type(exc).__name__}") from exc
 
 
 def _read_as(model: Any, body: Any) -> Any:

@@ -1,6 +1,7 @@
-"""The two larger moves on the agenda as ledger acts (issue #5158, task D6): commission_look and steer.
+"""The larger moves on the agenda as ledger acts (issue #5158, task D6; issue #5159, step 7b): commission_look, steer, investigate and
+request_review.
 
-Both are verb ``look``: they choose where an explorer looks. They are not ``regulate`` or ``ask``, because the sentinels count every open
+All are verb ``look``: they choose where an explorer looks. They are not ``regulate`` or ``ask``, because the sentinels count every open
 ``prime`` act of those verbs as something that may have caused a change (services/orion-prediction/app/scouts/reads.py), and a steer names
 nothing that could. No share is held back at random: unlike a question or a signal, there is no arm to compare with.
 
@@ -15,16 +16,20 @@ from typing import Collection, Optional
 
 from orion.grammar.acts import build_act
 from orion.grammar.output_used_families import act_signal_for
-from orion.prime.agenda import ITEM_TTL, STEERS
-from orion.schemas.agenda import CHAIN_REF, REQUEST_REF, AgendaDirectionV1, CommissionedLookV1, PrimeAgendaV1
+from orion.prime.agenda import ITEM_TTL, STEERS, WORK_OPEN
+from orion.schemas.agenda import CHAIN_REF, REQUEST_REF, AgendaDirectionV1, AgendaWorkV1, CommissionedLookV1, PrimeAgendaV1
 from orion.schemas.grammar import ActV1
 
 ACTOR = "prime"
 COMMISSION_COMPONENT = "prime.commission_look"
 STEER_COMPONENT = "prime.steer"
+WORK_COMPONENT = "prime.commission_work"
+WORK_HORIZON = timedelta(hours=30)     # a run ends itself 24 h after it was asked for
 SETTLE_AFTER = timedelta(minutes=10)   # a look's last finding can be served a moment after its end
 COMMISSION_BASIS = ("artifact_produced = the look ended done and a finding that carries its request_id joined the agenda; 0 when it was refused, "
                     "expired or found nothing. horizon = the agenda's item life (AGENDA_ITEM_TTL_HOURS)")
+WORK_BASIS = ("artifact_produced = the work came back with an answer, whatever it says; 0 when it was refused or failed. horizon = the run's own end "
+              "(24 h) and room to hear of it")
 STEER_BASIS = {
     "stop": "artifact_produced = all the work it named was over after the stop (the chain closed, the look ended); horizon = the agenda's item life",
     "other": "artifact_produced = a finding joined the steered thread, or came back for the steered look, after the steer; horizon = the agenda's "
@@ -44,6 +49,22 @@ def steer_act(thought_id: str, action: str, target: str, *, thought_act_id: Opti
     return build_act(actor=ACTOR, verb="look", key=f"steer:{thought_id}",
                      **act_signal_for("look", ACTOR, horizon_sec=ttl.total_seconds(), basis=STEER_BASIS.get(action, STEER_BASIS["other"])),
                      object_ref=f"steer:{action}:{target}", parent_act_id=thought_act_id)
+
+
+def work_act(work: AgendaWorkV1, *, thought_act_id: Optional[str]) -> ActV1:
+    return build_act(actor=ACTOR, verb="look", key=work.request_id,
+                     **act_signal_for("look", ACTOR, horizon_sec=WORK_HORIZON.total_seconds(), basis=WORK_BASIS),
+                     object_ref=REQUEST_REF + work.request_id, parent_act_id=thought_act_id)
+
+
+def work_outcome(work: AgendaWorkV1) -> Optional[tuple[bool, str]]:
+    """(produced, note), or None while it is under way."""
+    what = "the investigation" if work.ask == "investigate" else "the review"
+    if work.state in WORK_OPEN:
+        return None
+    if work.state == "done":
+        return True, f"{what} says {str(work.outcome).replace('_', ' ')}: {work.words}"
+    return False, f"{what} was refused: {work.reason}" if work.state == "refused" else f"{what} failed: {work.reason}"
 
 
 def look_outcome(agenda: PrimeAgendaV1, look: CommissionedLookV1, now: datetime) -> Optional[tuple[bool, str]]:
@@ -77,4 +98,5 @@ def steer_outcome(agenda: PrimeAgendaV1, d: AgendaDirectionV1, closed_chains: Co
     return (True, f"after the {d.action}: {new[0].label}") if new else None
 
 
-__all__ = ["COMMISSION_COMPONENT", "SETTLE_AFTER", "STEER_COMPONENT", "commission_act", "look_outcome", "steer_act", "steer_outcome", "steers"]
+__all__ = ["COMMISSION_COMPONENT", "SETTLE_AFTER", "STEER_COMPONENT", "WORK_COMPONENT", "commission_act", "look_outcome", "steer_act", "steer_outcome", "steers",
+           "work_act", "work_outcome"]

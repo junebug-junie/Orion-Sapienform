@@ -137,6 +137,17 @@ def test_the_verdict_says_which_words_it_is_about():
     assert got["from_before_the_story"] == 0 and got["verdict"].endswith("the record")
 
 
+def test_a_yes_must_hold_without_the_menus_that_quote_the_words():
+    choices = world({"words", "both"})
+    assert m.score(choices)["menus_that_quote_the_words"] == 0
+    quote = "a thing that says word for word what the answer of that day said"
+    for c in choices[: len(choices) * 9 // 10]:
+        c.words = f"I am {quote}."
+        c.options[0]["text"] = quote
+    got = m.score(choices)
+    assert got["menus_that_quote_the_words"] > 200 and got["verdict"].startswith("unclear: yes only with")
+
+
 def test_a_no_needs_the_stricter_limit():
     near = {"p": 0.6, "gain_per_result": 0.0, "se": 0.0161, "days": 35, "gain_at_most": 0.0272}  # ruled out at 5 in 100, not at 5 in 300
     got = {"counted": 200, "from_before_the_story": 0, "from_a_story": 200, "words_against": {r: near for r in m.RIVALS}}

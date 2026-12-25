@@ -30,7 +30,10 @@ retention cap -- moving the data directory fixed *where* the failure could
 happen, not *whether* it could.
 
 **Fixed**: `MIRROR_SQLITE_RETENTION_HOURS` (default 24) + `MIRROR_SQLITE_PRUNE_INTERVAL_SEC`
-(default 3600) -- rows older than the retention window are deleted on that cadence
+(default 3600) -- rows older than the retention window are deleted by a loop that waits
+that interval *after* each prune. A prune takes about 45 minutes at today's size, so prunes come about 1.5 to 1.8 h
+apart, and a row lives 24 h to about 26.5 h (an estimate; oldest row seen 2026-12-25: 25 h 33 min). Nothing is pruned while the
+service is stopped. That is how long a query finds a row. Its bytes can stay longer, see "How long a message really stays" below
 (`app/main.py::_prune_old_bus_events`/`_run_sqlite_retention_loop`). This bounds
 row *growth* going forward. It does **not** shrink the already-bloated file on
 disk (SQLite `DELETE` marks pages free for reuse, it doesn't return them to the
@@ -45,6 +48,29 @@ Not run automatically by this service, and not required for the retention fix
 itself to work -- only needed if you specifically want the on-disk file size to
 shrink.
 
+### How long a message really stays
+
+`MIRROR_PATTERN=orion:*` records every channel, so every model request and reply on the bus is in here with its full text.
+
+- **As a row:** 24 h to about 26.5 h, as above.
+- **In the free pages of the main file:** the pages are zeroed when a row is deleted. Of 3,000 free pages drawn at random on
+  2026-12-25, 12 were not zeros, and all 12 had been taken for new rows by the time the list was read again. That comes
+  from how this image's SQLite is built (`PRAGMA secure_delete` is 1 there, from the compile option `SECURE_DELETE`).
+  No code here asks for it, and a different base image could end it.
+- **In `bus_mirror.sqlite-wal`: no time limit.** The file (617 MB) is overwritten from its start and never shrunk, so
+  its tail keeps old pages until a long write reaches them. On 2026-12-25 it held the first page of 62 rows that the
+  table no longer had. The oldest was 31.8 h old, and the oldest row in the table was 25.7 h old. A restart does not
+  always clear it: the file was older than the last start of the container.
+
+To show that a text is gone, search the bytes of both files as well as the table. A row is JSON over 4 KB pages, so a
+phrase can be escaped or cut by a page end: search for several short ones.
+
+**Other copies.** `/mnt/postgres/dumps/bus-mirror/bus_mirror.sqlite` (104.5 GB, the "98GB" recording above) is the archived first recording. Its rows run
+from 2026-01-09 to 2026-04-07, and nothing deletes it. No job in this repo copies the live recording: the nightly backups
+take `/mnt/scripts` and named databases, not `/mnt/postgres`. If `MIRROR_DATA_DIR` is unset, compose falls back to `./data`
+in the checkout, and then the nightly `/mnt/scripts` backup would keep up to 14 copies. `MIRROR_PARQUET_DIR`
+(`/data/parquet`) is created at every start and nothing writes to it.
+
 ---
 
 ## Bus synaptic graph (Phase 1)
@@ -56,8 +82,7 @@ an ever-growing log. This is the architecture that makes running against the ful
 topology (organs × channels), not by message count, so it does not repeat the 98GB
 failure described above. `MIRROR_GRAPH_ENABLED` defaults to `true` in `.env_example`;
 the two paths (SQLite, graph) are controlled by separate settings and can run
-independently or together. Note this service itself is currently stopped (see
-"Status" above) — enabling the graph writer here does not restart the container.
+independently or together. Changing the setting does not restart the container.
 
 Design doc: `docs/superpowers/specs/2026-07-24-bus-vitality-field-signal-brainstorm.md`,
 "Big-swing direction: a live bus synaptic graph (FalkorDB)". This is Phase 1 of that
@@ -240,7 +265,7 @@ ORDER BY abs(e.latency_zscore) DESC
 
 ## Traffic rollup (5-minute history, 2026-11-13)
 
-The raw SQLite log keeps 24 h and the FalkorDB graph keeps only running averages, so
+The raw SQLite log keeps about a day and the FalkorDB graph keeps only running averages, so
 no bus history survived past a day. The traffic rollup keeps a durable 5-minute
 history. It is Patch 1 of `docs/superpowers/specs/2026-11-11-causal-geometry-redesign.md`.
 Its reader is the Patch 2 replay eval (Layer 2 whole-body structure features); nothing

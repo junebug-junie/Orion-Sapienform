@@ -2567,9 +2567,44 @@ The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> expe
 
 Switch: `UNDERSTANDING_READS_SELF_ENABLED` (ships off, until the first "Who am I now?" story is accepted). On, the model that writes the picture is also shown Orion's own words, whole: the current answer to "Who am I now?" (`self:definition`, the same row chat reads, and only when it was told as a story: the sitting that wrote it has `story_refs`, PR #5941), up to 5 wants that were not dropped, and `page:juniper`. Code: `orion/understanding/self_context.py`.
 
-- **Never evidence.** The words have no handle, so no claim can cite them. A new claim that copies 8 words in a row from them (or all its words, when it has fewer), in its text, `expects` or `ends_when`, is refused as `from_self`, unless an event it cites says those words. Understanding never writes Self.
+- **Never evidence.** The words have no handle, so no claim can cite them. A new claim that copies 8 words in a row from them (or all its words, when it has fewer), in its text, `expects` or `ends_when`, is refused as `from_self`, unless an event it cites says those words. A name that those words have and the cited events do not is refused too (`unsaid_name`); it is known by its capital letter. Understanding never writes Self.
+- **A claim leaves only when an event shows why.** With the words shown, `resolved` or `contradicted` must name a stored event that the claim did not rest on already, or be Orion's answer to a guess that went wrong. Else the drop is refused (`no_event`) and the claim stands. The event ids are kept with the drop (`dropped_claims[].event_ids`). Code sees that there is such an event, not that it proves the drop. With the switch off a drop needs only its reason, as before.
+- **The words are not saved with the run.** The saved prompt has a place where they go, and the run keeps the row ids; the words are read again by id when the model is asked and when its answer is checked. (Saved state is kept for good while `DURABLE_RUNS_CHECKPOINT_PRUNE_MODE=dry_run`, and Orion can take an answer back.) The model's own reply is saved, with whatever it copied. The full prompt travels to the model over the bus, like every prompt.
 - **No answer, no section.** Without a current answer, or when it cannot be read, the prompt is exactly the old one. A page or wants that cannot be read are left out and named.
-- **What a run was shown:** its last event, `detail.self_shown` (row ids, how many wants, what was unread) or `detail.self_why_not` (`switch_off`, `no_answer_yet`, `before_the_story`, `unread`, or `not_asked` when there was nothing to ask the model). Each read may take 5 seconds, then it counts as unread. Never the words. It stays in `substrate_durable_run_state.detail` after the checkpoints are gone, beside the `version_id`.
+- **What a run was shown:** its last event, `detail.self_shown` (row ids, what was unread) or `detail.self_why_not` (`switch_off`, `no_answer_yet`, `before_the_story`, `unread`, or `not_asked` when there was nothing to ask the model). Each read may take 5 seconds, then it counts as unread. Never the words. It stays in `substrate_durable_run_state.detail` after the checkpoints are gone, beside the `version_id`.
+
+**When to turn it off again.** Whoever turns it on opens a dated ticket for it and reads this query after the first 20 pictures made with the words, about five days. Off again when more than 15 of 100 standing claims were `not_returned` (left out without a word), or when two of those pictures set off the collapse alert, which goes to Juniper by itself. Before the switch, on 2026-12-25, it was 4 of 76, in 9 pictures: there are no weeks before to compare with.
+
+```sql
+WITH runs AS (
+  SELECT DISTINCT ON (detail->>'version_id') detail->>'version_id' AS version_id,
+         coalesce(detail->>'self_shown', '') <> '' AS with_self
+  FROM substrate_durable_run_state WHERE workflow = 'mind.understanding' AND detail->>'version_id' IS NOT NULL
+  ORDER BY detail->>'version_id', generated_at DESC),
+seen AS (SELECT r.with_self, v.claims_before, v.dropped_claims FROM understanding_version v JOIN runs r USING (version_id))
+SELECT with_self, count(*) AS pictures, sum(claims_before) AS standing_before,
+       sum((SELECT count(*) FROM jsonb_array_elements(dropped_claims) d WHERE d->>'reason' = 'not_returned')) AS not_returned,
+       sum((SELECT count(*) FROM jsonb_array_elements(dropped_claims) d WHERE d->>'reason' IN ('resolved', 'contradicted'))) AS ended_by_the_model
+FROM seen GROUP BY 1
+```
+
+**Findings** (`UNDERSTANDING_FINDINGS_ENABLED`, ships `false`; issue #5744): on, a claim may cite what an explorer found, said in the words of the stored things it is about (`orion/exploration/words.py`). The words are read again at every run, so a finding about a memory that was replaced since supports nothing. A finding without words is counted by reason in the log line `understanding_findings_without_words`, without its text. Off, a finding supports no claim and nothing is read for it; a claim that rests on one leaves the picture at the next run.
+
+What the grader said of the claims that cite a finding. `orion_readonly`, Orion's own read role, can run it: no operator is needed. `named`: a cited finding holds a name made from an id. `only_findings`: the claim cites nothing else, so the verdict is about the finding's sentence alone. A claim carried into a new version is judged again there, so it counts once for each version. The grader reads the words of a finding again, so they can differ from what the writer read. A verdict says whether the claim goes further than the cited words, not whether the finding is right.
+
+```sql
+WITH cited AS (
+  SELECT c.claim_id, c.version_id, count(f.finding_id) = count(*) AS only_findings,
+         bool_or(EXISTS (SELECT 1 FROM unnest(f.things) t WHERE t ~ '^(prior|reading_concept):')) AS named
+  FROM understanding_claim c CROSS JOIN LATERAL jsonb_array_elements(c.citations_json) x
+  LEFT JOIN exploration_finding f ON x->>'event_id' = 'exploration_finding:' || f.finding_id
+  GROUP BY 1, 2 HAVING count(f.finding_id) > 0)
+SELECT named, only_findings, coalesce((
+    SELECT CASE WHEN bool_or(g.thrown_out) THEN 'thrown_out'
+                ELSE max(g.grade_summary->'claims'->cited.claim_id->>'verdict') FILTER (WHERE g.grade_status = 'graded') END
+    FROM understanding_version_grade g WHERE g.version_id = cited.version_id), 'not_checked') AS verdict, count(*) AS n
+FROM cited GROUP BY 1, 2, 3 ORDER BY 1, 2, 3
+```
 
 ### Expecting
 
@@ -2591,9 +2626,20 @@ The guesses and results are orion-prediction's tables (`mind_expectation`, `mind
 
 **Status** in `/understanding/health`: `ok`, `unchanged` (it looked and the picture still held), `emptied` (it looked and ended every claim that was left; ending only some is not this; it lasts until a new version, as long as runs still look), `quiet` (nothing happened that would start a run), `presence_off`, `starting` (first 24 h), `waiting` (something happened under 6 h ago, or longer ago while Prime was off and the first run for it has not ended yet), `dark` (something did happen and no picture came).
 
-**Switch and rollback:** `UNDERSTANDING_SHADOW_ENABLED=false` and restart stops all three loops. A run that is already on its way still finishes. The rows stay.
+**Switch and rollback:** `UNDERSTANDING_SHADOW_ENABLED=false` and restart stops all its loops. A run that is already on its way still finishes. The rows stay.
 
 **What Orion can still notice of it:** its GPU waits are left out of the `gpu_wait` events and of the metacog cue (`not_a_shadow_run_sql`, `orion/gpu_pool/priority_ceiling.py`). The time it holds a card does count in the physiology report, because that measures the cards.
+
+### Reply outcomes (mind design step 4, built off)
+
+`UNDERSTANDING_REPLY_OUTCOMES_ENABLED=true` starts one more loop (`app/understanding_replies.py`, 60 s). For each closed act of a chat reply it writes one `understanding_reply` row: which version of the picture stood when the reply was written, whether Juniper wrote again within the half hour, and the chance the act ledger stated for that when the act opened (`grammar_acts.predicted`, the running rate of Orion's earlier replies, so a gap means "unlike the earlier ones", not "better than no reply"). An act the ledger closed as "expired" or void is `unknown`, never a miss. From 3 replies on, the next picture is shown one line of it as context, which no claim can cite. `GET /understanding/replies?days=14` gives the counts, the last 50 rows, and how many closed replies have no row (`closed_without_a_row`: from before the switch went on, or from an outage of over 2 days; each leaves the count when it is older than the days asked for, so in the first two weeks the number is backlog). The act ledger and its stated chances are not touched.
+
+- **Before turning it on**, in this order. The switch stays off until the first two are done:
+  1. Issue #5921 is closed and live: `understanding_version.stored_at` exists and `STOOD_SQL` uses it. Without it, a reply written while a run waited for the GPU is credited to a picture that was not finished.
+  2. `manual_migration_understanding_reply_v1.sql` is applied. The deploy of this service needs it too, also with the switch off (`scripts/check_service_role_ready.py`).
+  3. `scripts/sql/2026-12-25_grant_orion_readonly_understanding_reply.sql`, for Orion's own read.
+- **Off:** the switch back to `false` and a restart. The rows stay.
+- No reply is shown the picture today. The row says which picture stood, not what the reply was made from.
 
 ## Feeling shadow node (Patch 1)
 

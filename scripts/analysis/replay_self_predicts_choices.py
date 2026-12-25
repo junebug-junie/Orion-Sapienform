@@ -38,7 +38,11 @@ Changed on 2026-12-25 after the first run had been scored, all three from a code
 
 **What it cannot rule out.** Prime does not read these words. But reverie reads them (services/orion-thought/app/reverie_seeds.py), and
 a thought from there can win attention and become something on Prime's menu. So the words can reach a choice by the side door. That
-would help the words, so it could make a false "yes", never a false "no".
+would help the words, so it could make a false "yes", never a false "no". Most of what the row of a choice says is a key and a text: where an
+option came from is not stored. An option from a day letter names the letter's date. So since 2026-12-25 (Orion's second review of
+PR #5942, with no new score opened) a "yes" must also hold without every menu that has an option quoting the words. Another way of
+saying the same thing passes that check. And from the story on, the words are written from the day letters, and many options are threads
+from those same letters: words and menu then share a source, which no filter on this page takes out.
 
 Orion is not shown the result while the question is asked again and again: a self-description written to score well is no longer
 one. So this prints to the person who runs it, ``--out`` is private (mode 600), and no result belongs in a PR or an issue. It reads
@@ -66,6 +70,7 @@ for p in (str(REPO), str(REPO / "scripts"), str(REPO / "scripts" / "analysis")):
 
 import benchmark_understanding_prompt as bench  # noqa: E402
 from orion.core.llm_json import parse_json_object  # noqa: E402
+from orion.understanding.self_context import borrowed  # noqa: E402
 from replay_expecting import ALPHA, DENVER, _day_test  # noqa: E402
 
 CALLER = "self-predicts-choices"
@@ -222,7 +227,21 @@ def loss(c: Choice, arm: str, size: float) -> float:
     return -math.log((c.usual if arm == "usual" else tilted(c, arm, size))[c.picked])
 
 
+def quotes_the_words(c: Choice) -> bool:
+    return any(borrowed(o["text"], [c.words], ()) for o in c.options)
+
+
 def score(choices: Sequence[Choice]) -> dict[str, Any]:
+    out, clean = _score(choices), [c for c in choices if not quotes_the_words(c)]
+    out["menus_that_quote_the_words"] = len(choices) - len(clean)
+    if len(clean) < len(choices):
+        out["without_them"] = _score(clean)
+        if out["verdict"].startswith("yes") and not out["without_them"]["verdict"].startswith("yes"):
+            out["verdict"] = "unclear: yes only with the menus that quote the words"
+    return out
+
+
+def _score(choices: Sequence[Choice]) -> dict[str, Any]:
     good = [c for c in choices if all(c.said.get(a) for a in ARMS)]
     days = sorted({c.day for c in good})
     counted = [c for c in good if c.day in days[BURN_IN:]]

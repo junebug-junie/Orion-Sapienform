@@ -24,7 +24,7 @@ def test_the_words_are_those_of_the_time():
     rows = [{"entry_id": f"w{i}", "content": "x", "created_at": T0 + timedelta(days=i), "is_now": i == 1} for i in range(4)]
     assert m.self_at(T0, rows, [], []) is None
     assert m.self_at(T0 + timedelta(hours=1), rows, [], []).definition["entry_id"] == "w0"
-    assert m.self_at(T0 + timedelta(days=9), rows, rows[:2], ["a want"]).refs() == {"definition": "w1", "juniper": "w1", "wants": 1, "unread": []}
+    assert m.self_at(T0 + timedelta(days=9), rows, rows[:2], [{"event_id": "e1", "words": "a want"}]).refs() == {"definition": "w1", "juniper": "w1", "wants": ["e1"], "unread": []}
 
 
 def test_kept_claims_are_not_counted_and_likeness_is_measured_beside_a_second_try():

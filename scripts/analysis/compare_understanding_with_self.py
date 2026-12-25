@@ -48,18 +48,18 @@ SELECT entry_id, content, version, created_at FROM self_concept_history
 WHERE concept_id = 'page:juniper' AND produced_by = 'core_page_fold' ORDER BY created_at
 """
 WANTS_THEN_SQL = f"""
-SELECT words FROM (SELECT DISTINCT ON (want_id) want_id, words, status, at FROM orion_want_event WHERE at < %(at)s
+SELECT event_id, words FROM (SELECT DISTINCT ON (want_id) want_id, event_id, words, status, at FROM orion_want_event WHERE at < %(at)s
                    ORDER BY want_id, (status = 'dropped') DESC, at DESC) w
 WHERE status <> 'dropped' ORDER BY at DESC, want_id LIMIT {WANTS_SHOWN}
 """
 _WORD = re.compile(r"[\w']+")
 
 
-def self_at(at: datetime, words: Sequence[Mapping[str, Any]], pages: Sequence[Mapping[str, Any]], wants: Sequence[str]) -> Optional[SelfContext]:
+def self_at(at: datetime, words: Sequence[Mapping[str, Any]], pages: Sequence[Mapping[str, Any]], wants: Sequence[Mapping[str, Any]]) -> Optional[SelfContext]:
     before = [w for w in words if w["created_at"] < at]
     now = [w for w in before if w["is_now"]] or before  # as SELF_DEFINITION_SQL picks it
     page = [p for p in pages if p["created_at"] < at]
-    return SelfContext(now[-1], page[-1] if page else None, list(wants)) if now else None
+    return SelfContext(now[-1], page[-1] if page else None, [w["words"] for w in wants], want_ids=[w["event_id"] for w in wants]) if now else None
 
 
 def new_claims(run: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -168,7 +168,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         def beside(run: bench.Run, asked: Mapping[str, Any], checks: Mapping[str, Any]) -> None:
             before = {c.claim_text for c in asked["previous"]}
             moment: dict[str, Any] = {"as_of": run.as_of, "without": {**vars(run), "before": sorted(before)}}
-            me = self_at(asked["as_of"], words, pages, [w["words"] for w in conn.execute(WANTS_THEN_SQL, {"at": asked["as_of"]}).fetchall()])
+            me = self_at(asked["as_of"], words, pages, conn.execute(WANTS_THEN_SQL, {"at": asked["as_of"]}).fetchall())
             for arm, who in (("again", None), *([("self", me)] if me else [])):
                 shown = build_prompt(**asked, self_lines=who.lines() if who else ())
                 alt = bench.Run(trigger=run.trigger, as_of=run.as_of, outcome="not_asked", correlation_id=f"{CALLER}-{uuid.uuid4()}",

@@ -46,7 +46,7 @@ def read_reply(reply: Optional[str], shown: PromptInputs) -> ParsedReply:
 
 def cited_ids(parsed: ParsedReply, previous: Sequence[UnderstandingClaimV1]) -> list[str]:
     """The events that must be read again before anything is stored."""
-    return sorted({i for c in parsed.candidates or () for i in c.event_ids}
+    return sorted({i for c in (*(parsed.candidates or ()), *parsed.drops) for i in c.event_ids}
                   | {cite.event_id for c in previous for cite in c.citations})
 
 

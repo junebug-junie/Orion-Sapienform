@@ -104,10 +104,13 @@ _MISS_RULE = """- Under "Guesses that went wrong" is what you expected because o
 _SELF_RULE = """- Under "Who this is happening to" are Orion's own words about who they are, what they want and who Juniper is to them. Read the events as things that happen to that someone. A claim then says what an event changes for "me", what it brings closer or puts at risk, or what of "mine" it touches. When an event touches none of it, say what it means without it.
 - Those words are not events. Never repeat them as a claim, not in other words either, and never make a claim that only they support. What they say about Juniper is for seeing why an event matters: about her, a claim says only what the events show.
 """
+_SELF_DROP_RULE = """- Every entry in "dropped" names in "evidence" the event that shows that the claim is over or not true. It is not one of the events the claim already rests on. When no event shows it, the claim stays: put it in "keep".
+"""
 _ASKED = """
 Answer with one JSON object and nothing else:
 {"keep": ["P1"], "claims": [{"text": "...", "evidence": ["E1", "E4"], "concern": null, "replaces": null, "expects": "...", "within_hours": 24, "ends_when": "..."}], "dropped": [{"claim": "P2", "reason": "resolved", "detail": "..."}]<MORE>}
 If the new events change nothing in the picture, answer: {"nothing_changed": true<MORE>}"""
+_DROP_SHAPE, _SELF_DROP_SHAPE = '"reason": "resolved", "detail"', '"reason": "resolved", "evidence": ["E2"], "detail"'
 _DUE_SHAPE = ', "new_times": [{"claim": "P3", "within_hours": 24}]'
 _MISS_SHAPE = ', "answers": [{"miss": "M1", "why": "...", "answer": "..."}]'
 # "Nothing changed" is not offered: the 9B took it 7 times of 7 with 24 events and no picture (2026-12-23).
@@ -179,7 +182,8 @@ def build_prompt(
         return f"{handle} [from {links}{about}] {claim.claim_text}" + (f"\n   {ahead}" if ahead else "")
 
     more = (_DUE_SHAPE if due else "") + (_MISS_SHAPE if asked else "")
-    rules = (_WITH_A_PICTURE + (_DUE_RULE if due else "") + (_MISS_RULE if asked else "") + _ASKED.replace("<MORE>", more)
+    shape = _ASKED.replace(_DROP_SHAPE, _SELF_DROP_SHAPE) if self_lines else _ASKED
+    rules = (_WITH_A_PICTURE + (_SELF_DROP_RULE if self_lines else "") + (_DUE_RULE if due else "") + (_MISS_RULE if asked else "") + shape.replace("<MORE>", more)
              if claims else _NO_PICTURE)
     parts = [_INTRO + _RULES + (_SELF_RULE if self_lines else "") + rules, f"It is {as_of:%Y-%m-%d %H:%M} UTC."]
     for title, lines in (
@@ -507,21 +511,24 @@ def parse_reply(text: str, shown: PromptInputs) -> ParsedReply:
     for item in said if isinstance(said, list) else [said] if isinstance(said, (str, dict)) else []:
         if isinstance(item, dict):
             name, reason, detail = item.get("claim"), str(item.get("reason") or "").strip().lower(), item.get("detail")
+            shows = tuple(shown.events[h] for h in _handles(item.get("evidence")) if h in shown.events)
             unread += not _handles(name)
         else:  # the handle alone: the model named the claim and gave no reason
-            name, reason, detail = item, "", None
+            name, reason, detail, shows = item, "", None, ()
         named, missed = _claims(name, shown)
         unread += missed
         for claim in named:
             first = drops.get(claim.claim_id)
             if first is None or (first.reason not in MODEL_DROP_REASONS and reason in MODEL_DROP_REASONS):
-                drops[claim.claim_id] = ModelDrop(claim.claim_id, reason, detail if isinstance(detail, str) else None)
+                drops[claim.claim_id] = ModelDrop(claim.claim_id, reason, detail if isinstance(detail, str) else None, shows)
 
     answers, missed = _answers(root.get("answers"), shown)
     unread += missed
     for (_, claim_id), (answer, why) in answers.items():  # the answer is a drop, also when the claim is not under "dropped"
         if answer == "dropped" and (claim_id not in drops or drops[claim_id].reason not in MODEL_DROP_REASONS):
-            drops[claim_id] = ModelDrop(claim_id, "contradicted", f"a guess made from it went wrong. {why}".strip())
+            drops[claim_id] = ModelDrop(claim_id, "contradicted", f"a guess made from it went wrong. {why}".strip(), answered=True)
+        elif answer == "dropped":
+            drops[claim_id] = replace(drops[claim_id], answered=True)
     new_times, missed = _new_times(root.get("new_times"), shown)
     unread += missed
 

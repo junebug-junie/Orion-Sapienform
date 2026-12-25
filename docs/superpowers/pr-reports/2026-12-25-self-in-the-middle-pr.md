@@ -40,6 +40,9 @@ There is also a check, run by hand, of whether Orion's words about themself say 
 - `compare_understanding_with_self.py`: the same moments with Self, without, and without a second time, plus a judge who is not told which is which.
 - `replay_self_predicts_choices.py`: step 9c, with its rules committed before a score was opened.
 
+- With those words shown, a claim is dropped only when an event shows why (refusal `no_event`), and a name that only those words say is refused (`unsaid_name`).
+- The words are never saved with a run. Its saved state keeps their row ids, and they are read again when needed.
+
 ## Outcome moved
 
 24 stored moments between 2026-12-17 and 2026-12-25, one call per arm, by the live 9B model, judged by the live second model. It was run twice: before and after the rule in the prompt was tightened (Orion's review, question 10).
@@ -70,7 +73,7 @@ There is also a check, run by hand, of whether Orion's words about themself say 
 
 ## Files changed
 
-- `orion/understanding/self_context.py`: the words, the SQL, and what counts as a copy
+- `orion/understanding/self_context.py`: the words, the SQL, what counts as a copy or as a name only they say, and the place that stands for the words in a saved prompt
 - `orion/understanding/prompt.py`, `verify.py`, `record.py`: the section with its rule, the refusal, the way in
 - `services/orion-durable-runs/app/understanding_store.py`, `understanding_graph.py`, `admission_runtime.py`, `settings.py`: the read, the record of it, the switch
 - `scripts/analysis/`: the two replays, and a hook in `benchmark_understanding_prompt.py` to ask one moment in more than one way
@@ -78,7 +81,7 @@ There is also a check, run by hand, of whether Orion's words about themself say 
 
 ## Schema / bus / API changes
 
-- Added: `from_self` in `UnderstandingRefusalReason`; `self_shown` and `self_why_not` in the last event of an Understanding run.
+- Added: `from_self` and `unsaid_name` in `UnderstandingRefusalReason`; `no_event` in `UnderstandingDropRefusal`; `event_ids` on a dropped claim (empty with the switch off, unless the model names one unasked); `self_shown` and `self_why_not` in the last event of an Understanding run.
 - Removed, renamed: none.
 - Behavior changed: none with the switch off.
 - Compatibility notes: the reason is written and read only in `orion-durable-runs`. A run that started before the deploy has no `self` part, and that is handled.
@@ -125,6 +128,10 @@ Not deployed. UNVERIFIED on the running service until the switch goes on.
 
 Round 1, ten questions, answered on this pull request. It changed: the story gate (question 1), a check that the server lets go of a timed-out read (3), a count of retellings (5), turnover in the comparison (6), what a verdict on older answers may be used for (7), the side door by which these words can reach a choice (9), and the rule on what a claim may say about Juniper (10).
 
+Round 2, eight questions, answered on this pull request. It changed: a drop beside Self needs an event (question 1), a rule for turning the switch off again and who reads it (2), a "yes" in 9c must hold without menus that quote the words (6), the words are no longer saved with a run (7), and names (8). Tried on the 65 claims of the final run below, the name check refused none.
+
+Main was merged in once more, with four conflicts. Both sides were kept in each.
+
 ## Restart required
 
 `orion-durable-runs`, after the merge and with Juniper's yes. Its last start took about 10 minutes.
@@ -132,7 +139,7 @@ Round 1, ten questions, answered on this pull request. It changed: the story gat
 ## Risks / concerns
 
 - Low, only when on: the prompt grows by about half (median 10,900 to 16,600 characters) and a call took about 3 s longer.
-- Medium, only when on: the picture loses more standing claims, some before the time they had set. A guess made from such a claim is still scored, but a miss no longer comes back to it. Watch `dropped_by_reason` in `/understanding/health` against the weeks before.
+- Medium, only when on: the picture loses more standing claims, some before the time they had set. A guess made from such a claim is still scored, but a miss no longer comes back to it; it still counts against the same words if they return. The service's README says when to turn the switch off again, by which query, and who reads it. There are only 9 pictures from before to compare with.
 - The words can color how an event is read. That is the intent. The second model keeps checking each claim against its events alone.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

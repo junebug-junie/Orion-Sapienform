@@ -31,6 +31,7 @@ from orion.schemas.expecting import UnderstandingMissAnswerV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.understanding import UnderstandingClaimV1, UnderstandingRunBriefV1
 from orion.understanding.prompt import PromptInputs
+from orion.understanding.self_context import SelfContext, with_words
 from orion.understanding.record import (
     UnderstandingRecord, UnderstandingReplyError, build_run_end, cited_ids, error_miss, read_reply,
 )
@@ -49,6 +50,7 @@ class UnderstandingDeps:
     wake_grader: Callable[[], None] = lambda: None
     lost_texts: Callable[[list[str]], Awaitable[set[str]]] | None = None  # which of these words already lost their record
     expecting: ExpectingDeps | None = None  # None: switched off
+    read_self: Callable[[dict[str, Any]], Awaitable[SelfContext]] | None = None  # Orion's own words, by the ids the gather chose
 
 
 class UnderstandingState(TypedDict, total=False):
@@ -71,6 +73,12 @@ class UnderstandingState(TypedDict, total=False):
     reply: dict[str, Any] | None    # {"asked", "text", "model", "elapsed_ms", "role", "error"}
     result: dict[str, Any] | None   # what was stored
     expect: dict[str, Any] | None   # app/expecting_step.py: the menu while guessing, then how it ended
+
+
+async def own_words(deps: UnderstandingDeps, state: UnderstandingState) -> SelfContext | None:
+    """The words this run shows, read again: only their ids are saved with it."""
+    shown = (state["gathered"].get("self") or {}).get("shown")
+    return await deps.read_self(shown) if shown and deps.read_self is not None else None
 
 
 def self_detail(read: dict[str, Any], asked: bool) -> dict[str, Any]:
@@ -112,8 +120,9 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
 
         async def operation(held: dict[str, Any]) -> dict[str, Any]:
             lease = GpuLeaseRefV1.model_validate({k: held["lease"][k] for k in ("lease_id", "generation", "role", "holder")})
+            prompt, me = state["gathered"]["shown"]["prompt"], await own_words(deps, state)
             began = time.monotonic()
-            got = await deps.ask(UNDERSTANDING_VERB, {"understanding_prompt": state["gathered"]["shown"]["prompt"]},
+            got = await deps.ask(UNDERSTANDING_VERB, {"understanding_prompt": with_words(prompt, me) if me else prompt},
                                  brief.llm_route, gpu_lease=lease, timeout_sec=brief.timeout_sec,
                                  user_text="Bring the standing picture up to date.")
             return {"reply": {"asked": True, "text": got["text"], "model": got["model"], "role": lease.role,
@@ -172,6 +181,7 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
         else:
             unread = parsed.unread
             events, bodies = await deps.read_events(cited_ids(parsed, previous))
+            me = await own_words(deps, state) if reply["asked"] else None
             lost = set(got.get("lost_texts") or ())
             if deps.lost_texts is not None:
                 # The words of a claim that lost its record earlier cannot come back as a new claim. A standing claim leaves only
@@ -186,7 +196,7 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
                 model_id=reply.get("model") if reply["asked"] else got.get("parent_model_id"),
                 elapsed_ms=reply["elapsed_ms"], counts=got["counts"], time_up=got.get("time_up") or (), lost_texts=lost,
                 misses=list(shown.misses.values()), wake_line=got.get("wake_line"),
-                self_texts=(got.get("self") or {}).get("texts") or ())
+                self_texts=me.texts() if me else ())
         stored = await deps.persist(state["run_id"], record, answers)
         logger.info("understanding_run_stored run=%s outcome=%s claims=%s", state["run_id"], stored.get("outcome"),
                     stored.get("claims"))

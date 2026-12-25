@@ -109,7 +109,8 @@ def kind_report(rows: Sequence[Mapping[str, Any]], bodies: Mapping[str, Mapping[
             "unreadable_reasons": dict(Counter(e.reason for _, e in seen if not e.readable)),
             "occurred_at": shown[0]["occurred_at"].isoformat() if shown[0] else None,
             "text": shown[1].text if shown[1] else None,
-            "ok": source == "none" or bool(readable)})
+            # A finding is read only with UNDERSTANDING_FINDINGS_ENABLED, and this script does not pass its words.
+            "ok": source in ("none", "finding") or bool(readable)})
     return out
 
 
@@ -354,7 +355,7 @@ def _ask_and_verify(conn: Any, run: Run, shown: PromptInputs, ask: Callable[[str
     except UnderstandingReplyError as exc:
         run.outcome, run.error = "model_error", str(exc)
         return None
-    ids = {i for c in parsed.candidates or () for i in c.event_ids} | {
+    ids = {i for c in (*(parsed.candidates or ()), *parsed.drops) for i in c.event_ids} | {
         cite.event_id for c in checks["previous"] for cite in c.citations}
     rows = conn.execute(EVENTS_BY_ID_SQL, {"ids": sorted(ids)}).fetchall()
     run.outcome, verified, run.new_claims, run.refused_new = judge_reply(

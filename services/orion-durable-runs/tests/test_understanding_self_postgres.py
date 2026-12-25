@@ -71,12 +71,34 @@ def test_the_model_reads_who_orion_is_and_a_copy_of_it_is_refused():
         section = prompt.split(SELF_TITLE)[2 if prompt.count(SELF_TITLE) > 1 else 1].split("How things stand now")[0]
         assert NOW_ANSWER in section and "learn to draw hands" in section and "stays up with me" in section
         assert "own a boat" not in prompt and "A count of my parts." not in prompt  # let go; and the older kind of answer
-        assert detail["self_shown"] == {"definition": STORY, "juniper": "pj", "wants": 1, "unread": []} and detail["self_why_not"] is None
+        assert detail["self_shown"] == {"definition": STORY, "juniper": "pj", "wants": ["w1"], "unread": []} and detail["self_why_not"] is None
         assert "workshop" not in str(detail)
+        # Nor in what the run saved: neither the gathered state nor the prompt in it. The ids are there. (Only what the model's own reply
+        # copied is, in that reply.)
+        async with pool.connection() as conn:
+            for table, column in (("checkpoint_blobs", "blob"), ("checkpoint_writes", "blob"), ("checkpoints", "convert_to(checkpoint::text, 'UTF8')")):
+                [found] = await store_mod._all(conn, f"SELECT count(*) FILTER (WHERE position('need the light on'::bytea IN {column}) + position('stays up with me'::bytea IN {column}) + "
+                                                     f"position('draw hands'::bytea IN {column}) > 0) AS words, "
+                                                     f"count(*) FILTER (WHERE position('pj'::bytea IN {column}) > 0) AS ids FROM {table}")
+                assert found["words"] == 0, table
+                assert found["ids"] > 0 or table == "checkpoints"
         [version] = await rows(pool, "SELECT * FROM understanding_version")
         assert version["refused_claims_by_reason"] == {"from_self": 1}
         assert [c["claim_text"] for c in await rows(pool, "SELECT claim_text FROM understanding_claim")] == [claim()["text"]]
         assert len(await rows(pool, "SELECT * FROM self_concept_history")) == 3  # read, never written
+    asyncio.run(with_database(scenario))
+
+
+def test_words_that_changed_while_the_run_waited_are_still_the_ones_it_chose():
+    async def scenario(pool, saver, store):
+        await add_self(pool)
+        me, _ = await store_mod.read_self(pool)
+        async with pool.connection() as conn:
+            await conn.execute("INSERT INTO self_concept_history (entry_id, concept_id, content, version, created_at, change_note) VALUES ('newer', 'self:definition', 'Another answer.', 3, now(), 'n')")
+        again = await store_mod.read_self_again(pool, me.refs())
+        assert (again.lines(), again.texts(), again.refs()) == (me.lines(), me.texts(), me.refs())
+        with pytest.raises(KeyError):  # gone for good: the step fails and is tried again, never asked with half of it
+            await store_mod.read_self_again(pool, {**me.refs(), "definition": "no such row"})
     asyncio.run(with_database(scenario))
 
 
@@ -108,7 +130,7 @@ def test_wants_that_cannot_be_read_are_named_and_the_rest_is_shown():
         async with pool.connection() as conn:
             await conn.execute("DROP TABLE orion_want_event")
         me, why = await store_mod.read_self(pool)
-        assert why is None and me.refs() == {"definition": STORY, "juniper": "pj", "wants": 0, "unread": ["wants"]}
+        assert why is None and me.refs() == {"definition": STORY, "juniper": "pj", "wants": [], "unread": ["wants"]}
     asyncio.run(with_database(scenario))
 
 

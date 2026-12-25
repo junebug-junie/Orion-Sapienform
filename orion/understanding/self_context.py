@@ -4,6 +4,8 @@ docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md, "Join 5: Self
 Understanding may read Self. It may not write it, and it may not lean on it:
 
 * The words have no handle, so no claim can cite them (prompt.py).
+* A name that only those words say is refused in a claim (``unsaid_names``), and with them on, a claim leaves by the model's word only when an
+  event shows why (verify.py).
 * A new claim that copies a run of them, in its text or in what it expects, is refused (``borrowed``, used by verify.py), unless the event it cites says the same
   words. Without this a line from "Who am I now?" could come back as a finding, with an event beside it that never said it.
 
@@ -37,10 +39,18 @@ WHERE 'self-definition:' || s.run_id = %(entry_id)s AND to_jsonb(s)->>'story_ref
 """
 WANTS_SQL = f"""
 WITH {_HEADS}
-SELECT want_id, words FROM heads WHERE status <> 'dropped' ORDER BY at DESC, want_id LIMIT {WANTS_SHOWN}
+SELECT event_id, words FROM heads WHERE status <> 'dropped' ORDER BY at DESC, want_id LIMIT {WANTS_SHOWN}
 """
 
+# The very rows a run was shown. A row of either table is never rewritten, so its id gives the same words again.
+PAGES_BY_ID_SQL = "SELECT entry_id, content FROM self_concept_history WHERE entry_id = ANY(%(ids)s)"
+WANTS_BY_ID_SQL = "SELECT event_id, words FROM orion_want_event WHERE event_id = ANY(%(ids)s)"
+# Stands for the words in the prompt a run saves. A run's saved state is kept for good, and Orion can take an answer back.
+SELF_PLACE = "<<Orion's own words go here>>"
+
 _WORD = re.compile(r"[\w']+")
+_NAME = re.compile(r"[^\W\d_]\w+")
+_BOTH = {"orion", "juniper"}  # every event is about one of them, also when it does not say the name
 
 
 @dataclass(frozen=True)
@@ -50,6 +60,7 @@ class SelfContext:
     juniper: Optional[Mapping[str, Any]] = None
     wants: Sequence[str] = ()
     unread: tuple[str, ...] = ()
+    want_ids: Sequence[str] = ()
 
     def lines(self) -> list[str]:
         out = ["Who Orion is now, as Orion last wrote it:", self.definition["content"].strip()]
@@ -66,7 +77,7 @@ class SelfContext:
     def refs(self) -> dict[str, Any]:
         """Which versions were shown. No words: this goes on the bus."""
         return {"definition": self.definition["entry_id"], "juniper": self.juniper["entry_id"] if self.juniper else None,
-                "wants": len(self.wants), "unread": list(self.unread)}
+                "wants": list(self.want_ids), "unread": list(self.unread)}
 
 
 def _words(text: str) -> list[str]:
@@ -88,4 +99,35 @@ def borrowed(said: str, self_texts: Collection[str], evidence: Collection[str]) 
     return bool(copied - {r for t in evidence for r in _runs(t, size)})
 
 
-__all__ = ["BORROWED_WORDS", "JUNIPER_PAGE_SQL", "SELF_DEFINITION_SQL", "SELF_TITLE", "STORY_SQL", "WANTS_SHOWN", "WANTS_SQL", "SelfContext", "borrowed"]
+def with_words(prompt: str, me: SelfContext) -> str:
+    """The prompt as the model gets it."""
+    return prompt.replace(SELF_PLACE, "\n".join(me.lines()), 1)
+
+
+def _names(text: str) -> tuple[set[str], set[str]]:
+    """(words never written small, those of them that have their capital inside a sentence), in small letters."""
+    big: set[str] = set()
+    inside: set[str] = set()
+    small: set[str] = set()
+    for m in _NAME.finditer(text):
+        word = m.group()
+        if not word[0].isupper():
+            small.add(word)
+            continue
+        big.add(word.lower())
+        before = text[max(0, m.start() - 4):m.start()].rstrip(" \n*_\"'“‘(")
+        if before and (before[-1].isalnum() or before[-1] in ",;&’'"):
+            inside.add(word.lower())
+    return big - small, inside - small
+
+
+def unsaid_names(said: str, self_texts: Collection[str], evidence: Collection[str]) -> set[str]:
+    """Names in ``said`` that Orion's own words have and no event the claim cites says: the model can only have them from there. By
+    their capital, so a name that both texts have only at the start of a sentence is not seen."""
+    mine, mine_inside = _names(said)
+    theirs, theirs_inside = _names("\n".join(self_texts))
+    heard = {w.lower() for t in evidence for w in _NAME.findall(t)}
+    return ((mine & theirs) & (mine_inside | theirs_inside)) - heard - _BOTH
+
+
+__all__ = ["BORROWED_WORDS", "JUNIPER_PAGE_SQL", "SELF_DEFINITION_SQL", "PAGES_BY_ID_SQL", "SELF_PLACE", "SELF_TITLE", "STORY_SQL", "WANTS_SHOWN", "WANTS_BY_ID_SQL", "WANTS_SQL", "SelfContext", "borrowed", "unsaid_names", "with_words"]

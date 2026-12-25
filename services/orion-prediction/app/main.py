@@ -29,6 +29,7 @@ from orion.core.bus.bus_service_chassis import ChassisConfig, HeartbeatOnly
 
 from app.action_bets import ActionBets, ConflictError, WorldModelShadow
 from app.turn_self_bets import TurnSelfBets
+from app.answer_checks import AnswerChecks
 from app.finding_bets import FindingBets
 from app.reachable import Reachable
 from app.scouts.schedule import Scouts
@@ -65,6 +66,9 @@ turn_self_bets: TurnSelfBets | None = None
 # Curiosity finding bets (app/finding_bets.py): graded in the turn self-bet settle loop, same table.
 finding_bets: FindingBets | None = None
 _last_finding: dict = {"at": None, "ok": None, "error": None}
+# The checks Orion leaves on their lived answers (app/answer_checks.py): read in the same loop, scored by nobody.
+answer_checks: AnswerChecks | None = None
+_last_answer_checks: dict = {"at": None, "ok": None, "error": None}
 reachable: Reachable | None = None
 _last_reachable: dict[str, Any] = {"at": None, "ok": None, "error": None}
 act_chain: ActChain | None = None
@@ -230,6 +234,14 @@ async def _settle_self_bets_forever() -> None:
                 _last_finding.update(at=datetime.now(timezone.utc), ok=False,
                                      error=f"{type(exc).__name__}: {exc}"[:300])
                 logger.exception("finding_bets_settle_failed")
+        if answer_checks is not None:
+            try:
+                await asyncio.to_thread(answer_checks.read_due)
+                _last_answer_checks.update(at=datetime.now(timezone.utc), ok=True, error=None)
+            except Exception as exc:  # noqa: BLE001
+                _last_answer_checks.update(at=datetime.now(timezone.utc), ok=False,
+                                           error=f"{type(exc).__name__}: {exc}"[:300])
+                logger.exception("answer_checks_read_failed")
         try:
             await asyncio.wait_for(_stop.wait(), timeout=_settings.turn_self_bets_settle_sec)
         except asyncio.TimeoutError:
@@ -355,7 +367,7 @@ async def _tick_forever() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global street_rhythm, scouts
-    global finding_bets
+    global finding_bets, answer_checks
     global experiment_queue, _queue_error
     global engine, effects, action_bets, turn_self_bets, reachable, act_chain, bill_forecast, family_a, effect_table, runner, town_hold, _runner_redis, _store, _bus, _rest
     heartbeat = HeartbeatOnly(ChassisConfig(
@@ -395,6 +407,7 @@ async def lifespan(app: FastAPI):
     turn_self_bets = TurnSelfBets(_store, surprise_events_enabled=_settings.turn_surprise_events_enabled,
                                   rested=_rest.llm_rested)
     finding_bets = FindingBets(_store)
+    answer_checks = AnswerChecks(_store)
     reachable = Reachable(_store)
     act_chain = ActChain(_store)
     if _settings.bill_forecast_enabled:
@@ -597,7 +610,9 @@ async def health() -> dict[str, Any]:
                                    "counts": dict(turn_self_bets.surprise_counts) if turn_self_bets else {},
                                    "last_error": turn_self_bets.last_surprise_error if turn_self_bets else None},
                                "finding_bets": {**_jsonable(_last_finding),
-                                                "last_pass": _jsonable(finding_bets.last_pass if finding_bets else {})}},
+                                                "last_pass": _jsonable(finding_bets.last_pass if finding_bets else {})},
+                               "answer_checks": {**_jsonable(_last_answer_checks),
+                                                 "last_pass": _jsonable(answer_checks.last_pass if answer_checks else {})}},
             "reachable": {"enabled": _settings.reachable_enabled, **_jsonable(_last_reachable),
                           "last_pass": _jsonable(reachable.last_pass if reachable else {})},
             "act_chain": {"enabled": _settings.act_chain_enabled, **_jsonable(_last_act_chain),

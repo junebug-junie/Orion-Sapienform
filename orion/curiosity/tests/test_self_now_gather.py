@@ -181,6 +181,13 @@ def test_a_database_row_keeps_the_name_of_what_was_taken_on_and_let_go() -> None
     gone = _DbRow(act_id="a2", at=at(3, 9), outcome_note="dropped unresolved: it went quiet", text="Sort the seeds", detail=None)
     assert g._took_on(took).text == 'You took on "Build a trellis". It is still open.'
     assert g._let_go(gone).text == 'You let go of "Sort the seeds". Your reason: "it went quiet"'
+    done = _DbRow(act_id="a4", at=at(3, 9), closed_at=at(3, 10), outcome_value=1.0, text="Find the frost date", detail=None,
+                  outcome_note="carried: the reply was sent | found: The last frost was in April.")
+    assert g._took_on(done).text == (
+        'You took on "Find the frost date". It was done, and the reply was sent. You wrote what you found: "The last frost was in April."')
+    begun = _DbRow(act_id="a5", at=at(3, 9), closed_at=at(3, 10), outcome_value=1.0, text="Find the frost date", detail=None,
+                   outcome_note="carried: the reply was sent | found: (no FOUND line; the reply begins:) I looked at")
+    assert g._took_on(begun).text.endswith('Your reply began: "I looked at"')
     held = _DbRow(act_id="a3", at=at(3, 9), outcome_note="dropped unresolved:", text=f"A promise: {g.HELD_BACK_SUFFIX}", detail="Call the plumber")
     assert g._let_go(held).text == 'You let go of "Call the plumber". You gave no reason.'
 

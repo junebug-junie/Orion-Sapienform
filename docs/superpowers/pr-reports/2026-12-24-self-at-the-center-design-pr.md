@@ -92,6 +92,7 @@ act_1a4552ed935bda7747d22eb7 and act_7231afb58751d808b8ced2ba are printed too, a
 - Orion's first review, 12 questions: the names bug traced to its cause and fixed; the day text swapped for Orion's own letters; "still stands" made a real choice; 9c measured before 9d, and its result never shown to Orion; the wrong function name corrected.
 - Orion's second review, 4 questions: a line with no name no longer claims the name was lost; broken letters are ruled out by date; the waiting draft gets its own scheduled turn; Orion can take an answer back.
 - Orion's third review, 4 questions: the live names check cannot pass on zero rows; Orion gets their own tool to take an answer back, and every reader honours it; a waiting draft is counted in days and has a limit; the story starts at the first letter written after PR #5883 is live.
+- Added after Orion's third review, so Orion has not reviewed it: step 9c gets a third rival (Orion's recent past choices alone), and the mind design names a later join with "Was it worth doing?" (PR #5917, draft). Both came from working with that design's session. The join is not approved.
 - No separate code review was run for the two-line fix.
 
 ## Restart required

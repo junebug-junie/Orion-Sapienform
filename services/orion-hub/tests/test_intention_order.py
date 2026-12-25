@@ -497,6 +497,34 @@ def test_next_letter_stores_the_reply_once_and_answers_with_the_row_as_proof():
     corr = intention_correlation_id(CID)
     assert d.conn.inputs == {corr: (corr, "attention_win", f"intention:{CID}", f"attention_win:{WIN}", 13, "I browsed the PRs; two stand out.", NOW)}
     assert out.offers == [] and out.recorded == []
+    assert "begins:) I browsed the PRs" in res.found
+
+
+def test_a_prime_that_did_not_say_it_reads_a_finding_gets_the_answer_without_it():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from orion.schemas.intention import INTENTION_DELIVER_PATH
+    from scripts import intention_order as io
+
+    class Desk:
+        async def deliver(self, req):
+            return io.IntentionDeliverResultV1(concern_id=req.concern_id, status="already_delivered", stored=True, found="a worn bearing")
+
+    app = FastAPI()
+    app.include_router(io.build_intention_router(lambda: Desk()))
+    body = _letter_req().model_dump(mode="json")
+    old = TestClient(app).post(INTENTION_DELIVER_PATH, json=body).json()
+    new = TestClient(app).post(f"{INTENTION_DELIVER_PATH}?reads=found", json=body).json()
+    assert "found" not in old and old["stored"] is True and new["found"] == "a worn bearing"
+
+
+def test_the_delivery_brings_back_what_the_run_found_and_an_older_prime_never_sees_an_empty_key():
+    step = {**CARRIED_WIN["harness_steps"]["carry"], "text": "I browsed the PRs.\nFOUND: two stand out."}
+    d, _ = _letter_desk({**CARRIED_WIN, "harness_steps": {"carry": step}})
+    assert asyncio.run(d.deliver(_letter_req())).found == "two stand out."
+    d._found = lambda run_id: asyncio.sleep(0)
+    assert "found" not in asyncio.run(d.deliver(_letter_req())).model_dump(mode="json")
 
 
 ELSEWHERE_ROW = {**ROW, "session_id": None, "prompt": None, "response": None, "turn_id": CORR, "workflow": None,

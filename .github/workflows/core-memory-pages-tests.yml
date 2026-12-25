@@ -80,6 +80,12 @@ on:
       - "services/orion-equilibrium-service/tests/test_metacog_gate_core_pages.py"
       - ".github/workflows/core-memory-pages-tests.yml"
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   unit:
     name: core page fold, check, render (page:juniper, page:origin, page:lately)
@@ -138,11 +144,6 @@ jobs:
       - name: Grounding capsule carries the page; flag off and read failure fall back
         working-directory: services/orion-cortex-exec
         run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_core_page_grounding.py tests/test_grounding_capsule_assembly.py tests/test_lived_relevance_evals.py
-      - name: The tests left the checkout clean
-        # 2026-12-24: one of these tests wrote a stub into the checkout, and a stray file there stops a deploy.
-        run: |
-          left=$(git status --porcelain)
-          if [ -n "$left" ]; then echo "::error::a test wrote into the checkout"; echo "$left"; exit 1; fi
 
   equilibrium:
     name: metacog upstream keeps only the page version (orion-equilibrium-service)

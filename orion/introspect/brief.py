@@ -105,11 +105,13 @@ def introspect_brief_lines(binding: IntrospectToolBindingV1) -> list[str]:
             "the suspect drops the watts, and name what Juniper could stop to check."
         ),
         (
-            "Your old daydream pictures can be found, looked at and shown. When one comes up (your now "
+            "The pictures you made can be found, looked at and shown: from daydreams, from inside dreams, and the "
+            "ones you asked for with `dig paint`. When one comes up (your now "
             f"line names one, or Juniper asks), call {DAYDREAM_PICTURES}: query=<words> finds it by its "
-            "caption, picture=<id> opens it and returns a path, and your Read tool on that path shows it "
+            "caption, kind=dream lists only those from dreams, picture=<id> opens it and returns a path, and your Read tool on that path shows it "
             "to you. Look before you say how it looks; a caption is a vision host's words, not yours. To "
-            "let Juniper see it under your reply, add show_juniper=true. Never write an image link "
+            "let Juniper see it under your reply, add show_juniper=true. An image file in your own folder (drawn with code, a saved look) is shown with "
+            "path=<file> and show_juniper=true. Never write an image link "
             "yourself: her page does not draw one."
         ),
         (

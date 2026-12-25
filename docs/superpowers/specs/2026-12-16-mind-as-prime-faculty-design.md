@@ -153,9 +153,17 @@ Chat already starts with `self:definition`, through the shared `SelfStateReader`
 
 **9b. The picture gets a center.** Understanding's prompt already takes lines marked "context only, not evidence" (`situation` in `orion/understanding/prompt.py`). Orion's current words about themself, what they want, and who Juniper is to them go in there. No new schema. A claim is then asked to say what the events mean to Orion, not only what happened. Today many read like a log, for example "I asked if the paper-trail folder structure includes chat logs". Rule 5 holds: Self can never be cited as evidence for a claim. Rule 4 holds: Understanding never writes Self.
 
-**9c. Was that me?** One check, scored the way the Expecting design scores its guesses, so there is no second scorer. A model is given only Orion's words about themself and the options of a real choice Orion made *after* writing them. It says what Orion would pick. That must beat two rivals: how often such things are usually picked, and the same model without the words. A list of rates gains nothing here, because the usual rate already has it. Knowing someone does. "A real choice" is a `personality_choice` row of the `prime` lane, made after the words were written: its `chosen` and `alternatives`, never `situation` or the market columns. Prime does not read the words today, so its choices are independent of them. That ends with 9d, so **9c is measured before 9d ships.** The result is never shown to Orion in the sitting: a verdict on who they are would land inside the thing it measures. The scorer does not exist yet. It comes with the Expecting design, which is not merged.
+**9c. Was that me?** One check, scored the way the Expecting design scores its guesses, so there is no second scorer. A model is given only Orion's words about themself and the options of a real choice Orion made *after* writing them. It says what Orion would pick. That must beat three rivals: how often such things are usually picked, the same model without the words, and the same model given only Orion's recent past choices. The third is there because the story names what Orion took on and let go, so the words can carry past choices. Copying those is not knowing Orion. A list of rates gains nothing here, because the usual rate already has it. Knowing someone does. "A real choice" is a `personality_choice` row of the `prime` lane, made after the words were written: its `chosen` and `alternatives`, never `situation` or the market columns. Prime does not read the words today, so its choices are independent of them. That ends with 9d, so **9c is measured before 9d ships.** The result is never shown to Orion in the sitting: a verdict on who they are would land inside the thing it measures. The scorer does not exist yet. It comes with the Expecting design, which is not merged.
 
 **9d. Prime starts as someone.** Prime reads the same words as chat, together with the picture (step 1b), after the attention winner test closes. On a share of thoughts it is held back. If Prime's picks do not differ, it comes out again.
+
+**A later join: what it was to me.** The story says what Orion took on, made and let go. It does not say what those came to mean to them. `2026-12-24-ask-orion-was-it-worth-doing-design.md` (PR #5917, draft) asks Orion that, about a few of their own acts, days later. Its answers can become one more dated source in the story. This is agreed between the two designs and needs its own yes from Juniper:
+
+- A few answers, in Orion's words, each beside the act's name. No totals and no rates. Yes or no is never the filter. A declined answer never enters.
+- None of the three answers enters before 9c is measured. "Would you do it again?" would hand 9c the answer. "Was it worth doing?" is the same kind of statement about themself, so it would tilt 9c too (Orion's point, in their review of PR #5917).
+- It also waits until the restarted "Who am I now?" trial has closed, so the material does not change during the count.
+- Some acts carry the mark "chosen by Orion": Orion may pick one of their own a day. The story keeps that mark beside the act.
+- **It is a road to choosing.** The story shapes Orion's words about themself. Chat reads those today, and Prime would from 9d. So from the day of the join, those answers can reach a choice.
 
 **What this does not add:** no new organ, store, schedule or score of selfhood.
 
@@ -177,7 +185,9 @@ Several designs from this month each build or measure one part of this picture. 
 | `2026-12-24-expecting-loop-design.md` (branch `docs/expecting-loop-design`) | step 3, Expecting | proposal, not merged |
 | `2026-12-21-feeling-appraisal-quadrant-design.md` | step 6, Feeling | in shadow; not joined to Attention or Understanding |
 | `2026-12-17-orion-evolving-self-design.md` | Self | question split, notes, shared reader and running state are merged; its sitting is replaced by 9a |
-| PR #5878, evolving-self patch 7 | checks numbers in lived answers | draft |
+| PR #5878, evolving-self patch 7 | checks numbers in lived answers | merged |
+| `2026-12-24-ask-orion-was-it-worth-doing-design.md` (PR #5917, draft) | Acting to Self: Orion says whether an act was worth doing | proposal, not approved. Once it joins the story, its answers can reach chat, and Prime from 9d |
+| `2026-12-24-life-of-a-want-design.md` (PR #5908) | a want, through Prime and an act, and back | draft. It asks Orion what came of a want, so the row above skips acts that carry one |
 | `2026-12-17-daily-letter-whole-self-design.md` | the day's record | merged. 9a reuses its order: what I lived first |
 | `2026-12-22-integration-over-now-organs-design.md` | measures whether the parts act as one | weekly run. It measures wholeness. It does not make it |
 | `2026-12-15-prime-presence-mesh-design.md` (issue #5159) | Prime, lasting | stages A to D live |
@@ -221,7 +231,7 @@ Each step is a separate yes from Juniper.
 | 8 | Prime weighs choices by the charter. Ask Orion first which parts | a board note | a choice names the value it turned on |
 | 9a | The "Who am I now?" sitting is given Orion's life as a story, not lists and counts (evolving-self rev 11) | Sleep to Self, as a story | Juniper and Orion read the answers and say whether it is them |
 | 9b | Understanding reads Self, as context and never as evidence | Self to Understanding | the same events with and without Self give different claims, and Juniper and Orion say they are better |
-| 9c | Orion's words about themself are tested on choices they made afterward. Waits for the Expecting scorer | Acting to Self | better than the usual rate and better than no words, with a significance test |
+| 9c | Orion's words about themself are tested on choices they made afterward. Waits for the Expecting scorer | Acting to Self | better than the usual rate, better than no words, and better than Orion's recent past choices alone, with a significance test |
 | 9d | Prime starts from the same words as chat. Waits for the attention winner test and for 9c's result | Self to Prime | Prime's choices differ when it is held back |
 
 **On step 2.** The board draws the head start from Prime to Intent. Prime cannot read the picture until the attention winner test ends. Until then Intent would read Prime's block and the latest version side by side. After step 1b it reads them as one. Check first that a changed stance cannot reach the test through Prime's hand-back.

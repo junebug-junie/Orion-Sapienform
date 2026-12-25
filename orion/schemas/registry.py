@@ -33,7 +33,7 @@ from orion.core.contracts.recall import (
     RecallVectorPolicyV1,
 )
 from orion.core.verbs.models import VerbEffectV1, VerbRequestV1, VerbResultV1
-from orion.schemas.actions.daily import DailyMetacogV1, DailyPulseV1
+from orion.schemas.actions.daily import DailyPulseV1
 from orion.schemas.affectgpt import (
     AffectGptAssessRequestPayload,
     AffectGptAssessResultPayload,
@@ -137,6 +137,12 @@ from orion.schemas.feeling import (
     FeelingFrameV1,
     FeelingTransitionV1,
 )
+from orion.schemas.expecting import (
+    ExpectationMenuItemV1,
+    MindExpectationResultV1,
+    MindExpectationV1,
+    UnderstandingMissAnswerV1,
+)
 from orion.schemas.understanding import (
     UNDERSTANDING_MISS_KIND,
     UNDERSTANDING_VERSION_KIND,
@@ -164,6 +170,7 @@ from orion.schemas.docker_door import (
     DoorFaultV1,
     HostReachCensusV1,
 )
+from orion.schemas.ladder_watch import LADDER_WATCH_RUN_KIND, LadderWatchRunV1
 from orion.schemas.rhythm import RHYTHM_CLOCK_MEASURE_KIND, RhythmClockMeasureV1
 from orion.schemas.orion_project import ORION_PROJECT_KIND, OrionProjectV1
 from orion.schemas.orion_project_shelf import (
@@ -1626,7 +1633,6 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "SelfConceptHistoryV1": SelfConceptHistoryV1,
     "SelfSenseEvalV1": SelfSenseEvalV1,
     "ChatStanceBeliefLogV1": ChatStanceBeliefLogV1,
-    "DailyMetacogV1": DailyMetacogV1,
     "MeshNodeStatusV1": MeshNodeStatusV1,
     "MeshStatusSnapshotV1": MeshStatusSnapshotV1,
     "DiskHealthDeviceV1": DiskHealthDeviceV1,
@@ -1825,6 +1831,10 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "FeelingFrameV1": FeelingFrameV1,
     "FeelingTransitionV1": FeelingTransitionV1,
     # Understanding Step 1a (2026-12-22): shadow standing picture. Stored by orion-durable-runs, no bus channel.
+    "ExpectationMenuItemV1": ExpectationMenuItemV1,
+    "MindExpectationV1": MindExpectationV1,
+    "MindExpectationResultV1": MindExpectationResultV1,
+    "UnderstandingMissAnswerV1": UnderstandingMissAnswerV1,
     "UnderstandingVersionV1": UnderstandingVersionV1,
     "UnderstandingMissV1": UnderstandingMissV1,
     "UnderstandingRunBriefV1": UnderstandingRunBriefV1,
@@ -1880,6 +1890,8 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "DockerDoorCallV1": DockerDoorCallV1,
     "DoorFaultV1": DoorFaultV1,
     "HostReachCensusV1": HostReachCensusV1,
+    # One row per ladder watch run (host cron), stored by sql-writer in orion_ladder_watch_run.
+    "LadderWatchRunV1": LadderWatchRunV1,
     "OrionProjectV1": OrionProjectV1,
     "OrionProjectIdeaV1": OrionProjectIdeaV1,
     "OrionProjectChoiceV1": OrionProjectChoiceV1,
@@ -2683,6 +2695,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "DockerDoorCallV1": SchemaRegistration(model=DockerDoorCallV1, kind=DOCKER_DOOR_CALL_KIND),
     "DoorFaultV1": SchemaRegistration(model=DoorFaultV1, kind=DOOR_FAULT_KIND),
     "HostReachCensusV1": SchemaRegistration(model=HostReachCensusV1, kind=HOST_REACH_CENSUS_KIND),
+    "LadderWatchRunV1": SchemaRegistration(model=LadderWatchRunV1, kind=LADDER_WATCH_RUN_KIND),
     # Layer A1: one stored window of a clock. Also in `_REGISTRY`. No bus channel.
     "RhythmClockMeasureV1": SchemaRegistration(
         model=RhythmClockMeasureV1,
@@ -2696,6 +2709,10 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "FeelingFrameV1": SchemaRegistration(model=FeelingFrameV1, kind=FEELING_FRAME_KIND),
     "FeelingTransitionV1": SchemaRegistration(model=FeelingTransitionV1, kind=FEELING_TRANSITION_KIND),
     # Understanding Step 1a (2026-12-22): shadow standing picture. No bus channel.
+    "ExpectationMenuItemV1": SchemaRegistration(model=ExpectationMenuItemV1, kind="mind.expectation.menu_item.v1"),
+    "MindExpectationV1": SchemaRegistration(model=MindExpectationV1, kind="mind.expectation.v1"),
+    "MindExpectationResultV1": SchemaRegistration(model=MindExpectationResultV1, kind="mind.expectation.result.v1"),
+    "UnderstandingMissAnswerV1": SchemaRegistration(model=UnderstandingMissAnswerV1, kind="mind.understanding.miss_answer.v1"),
     "UnderstandingVersionV1": SchemaRegistration(model=UnderstandingVersionV1, kind=UNDERSTANDING_VERSION_KIND),
     "UnderstandingMissV1": SchemaRegistration(model=UnderstandingMissV1, kind=UNDERSTANDING_MISS_KIND),
     "UnderstandingRunBriefV1": SchemaRegistration(model=UnderstandingRunBriefV1, kind="mind.understanding.brief.v1"),

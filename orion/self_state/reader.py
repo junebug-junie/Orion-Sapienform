@@ -13,7 +13,8 @@ One function (`read_current_self`) returns the current self for a surface (``"ch
     ``"chat"``; ``None`` on ``"prime"``.
   * ``operational``: how Orion is running right now, measured by code (Patch 6,
     ``orion/self_state/operational.py``), on ``"chat"`` only. A separate field: it never edits
-    ``self:definition``. Prime waits for the attention winner test.
+    ``self:definition``. Prime is not given it (it waited for the attention
+    winner test, which closed on 2026-12-24; giving it is a change of its own).
 
 Rules enforced here:
   1. Never cuts Orion's stored text. Orion is held to length on write (1,200 chars for

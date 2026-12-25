@@ -22,6 +22,7 @@ from zoneinfo import ZoneInfo
 
 from orion.grammar.acts import RESTING_VOID_NOTE
 from orion.orion_day.budget import _REF_RE, _water_fill_cap, body_review_words
+from orion.prime.found import split_found
 from orion.prime.readings import PrimeHeldV1, PrimeReadingV1
 from orion.prime.state import COULD_NOT_END, UNDECIDED_END
 from orion.prime.wake import split_wake
@@ -216,6 +217,7 @@ def _closing_words(note: str, held: str | None) -> str | None:
 
 def _made_words(note: str) -> str:
     """An intention's close note in plain words: the commit it left, or what became of it."""
+    note = split_found(note)[0]   # what a run found is in this day's material by its own road, whole
     commit = re.search(r"commit: (.+?)'?(?:; no chat ping.*)?$", note, re.DOTALL)
     if note.startswith("project step closed"):
         made = "produced=1" in note

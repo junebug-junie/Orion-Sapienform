@@ -23,6 +23,7 @@ from orion.curiosity.self_counts import _when
 from orion.curiosity.self_now import CHAT_CHARS_PER_DAY, LINE_CHARS, STORY_MAX_CHARS, SelfNowStory, StoryWriter, clean
 from orion.orion_day.budget import _water_fill_cap
 from orion.orion_day.gather import JUNIPER_CHAT_SOURCES, JUNIPER_CHAT_SQL
+from orion.prime.found import NO_LINE, split_found
 from orion.prime.state import CONCERN_OUTCOME_DROPPED_PREFIX, INTENTION_OUTCOME_LET_GO_PREFIX
 from orion.self_state.withdrawn import NOT_WITHDRAWN
 from orion.text_fit import fit_to_budget
@@ -255,11 +256,14 @@ def _want(row: Mapping[str, Any]) -> Told:
     return Told(_when(row["at"]), f"orion_want_event:{row['event_id']}", f"want: {words}", text)
 
 
+FOUND_SHOWN = 300
+
+
 def _took_on(row: Mapping[str, Any]) -> Optional[Told]:
     name = _named(row)
     if not name:
         return None
-    note = str(row["outcome_note"] or "").strip()
+    note, found = split_found(str(row["outcome_note"] or "").strip())
     if row["closed_at"] is None:
         end = "It is still open."
     elif note.startswith("carried: the reply is stored for my next daily letter"):
@@ -273,6 +277,9 @@ def _took_on(row: Mapping[str, Any]) -> Optional[Told]:
         return None  # told where it was let go
     else:
         end = "It was not done" + (f": {_line(note, 240)}" if note else ", and no reason was recorded.")
+    if found:
+        said = "Your reply began" if found.startswith(NO_LINE) else "You wrote what you found"
+        end += f' {said}: "{_line(found.removeprefix(NO_LINE), FOUND_SHOWN)}"'
     return Told(_when(row["at"]), f"grammar_acts:{row['act_id']}", f"took on: {name}", f'You took on "{name}". {end}')
 
 

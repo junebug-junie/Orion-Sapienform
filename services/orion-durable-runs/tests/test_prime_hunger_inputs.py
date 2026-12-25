@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -88,7 +89,7 @@ def test_hunger_inputs_are_a_registered_contract_and_read_only(routes):
     kw = db.calls[0]
     assert "prime_thought" in kw["own_kinds"]
     # B0: one bar, ln 10, and only outcome-surprisal kinds by construction (the rest qualify by payload).
-    assert kw["bar"] == pytest.approx(math.log(10)) and set(kw["outcome_kinds"]) == {"prediction_surprise"}
+    assert kw["bar"] == pytest.approx(math.log(10)) and set(kw["outcome_kinds"]) == {"prediction_surprise", "expectation_result"}
     assert kw["as_of"] - kw["lo"] == timedelta(hours=24) and kw["as_of"] - kw["juniper_lo"] == timedelta(days=30)
     assert db.shown == {}
 
@@ -103,6 +104,9 @@ def test_every_act_source_reads_surprise_kind_as_null_without_the_column():
                       "prime_thought": "grammar_acts", "intention_close": "grammar_acts",
                       "replica_thought": "grammar_acts"}
     for q in QUERIES:
+        if q.kind == "expectation_result":  # it only asks if an act told the same surprise, through to_jsonb: no column, no answer, no error
+            assert re.findall(r"\S*surprise_kind\S*", q.sql) == ["'surprise_kind'"] and "to_jsonb(a) ->> 'surprise_kind'" in q.sql
+            continue
         assert ("surprise_kind" in q.sql) == (q.surprise_kind_from is not None), q.kind
         if q.surprise_kind_from:
             sql = without_surprise_kind(q.sql)

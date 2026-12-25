@@ -1,6 +1,6 @@
 {
   "test_id": "2026-12-h",
-  "open": true,
+  "open": false,
   "known_changes": {
     "2026-12-h": [
       "PRIME_CONCERN_DECIDE_ENABLED, live with the deploy of docs/superpowers/pr-reports/2026-12-24-prime-two-hour-rule-pr.md: Prime decides on each concern in about 2 hours, can take on several things in one answer, and thinks more often (one more wake for a concern no thought was told to decide on). Both arms of the test get it from the same moment."

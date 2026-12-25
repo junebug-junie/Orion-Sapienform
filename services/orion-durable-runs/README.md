@@ -627,8 +627,8 @@ other, once shared work, Juniper's turns and the GPU queue are taken out. Spec:
   fails; that week is not asked for again, and `/health` and the log say so.
 - **A kind nobody has placed** (new since the parts were frozen) makes the week `could_not_measure` and names it. The fix is a dated
   revision of the lists in `orion/substrate/integration_rung.py`, never a change here.
-- **Trace.** One `integration_measure` row and one `temporal_self_event` of that kind. It shows on Inner Sky. It stays out of the now, Prime's
-  catch-up, the explorers, the daily letter and the day dream's roundup while the attention test in `config/attention_win_test.json` is open. Nothing else reads the number (`tests/test_integration_measure_shadow.py`).
+- **Trace.** One `integration_measure` row and one `temporal_self_event` of that kind. It shows on Inner Sky, in the now, in Prime's
+  catch-up, to the explorers, and in the daily letter's roundup. Only curiosity's now leaves it out, while the "Who am I now?" trial (issue #5679) runs. Nothing ranks or aims at the number (`tests/test_integration_measure_shadow.py`).
 - **By hand.** Ask cortex for the verb with `{"window_end": "YYYY-MM-DD"}`: a Monday after 2026-12-22, from 09:00 UTC that day
   (rows still arrive after a window ends, and its run id is spent once). Without a date it takes the latest one. It returns the run id.
 - **A week with no row.** Look for `integration-measure-<end day>` in `durable_admission_runs`. `terminal` is `failed` or `cancelled`: that week
@@ -1422,18 +1422,16 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   No magnitude, so salience is NULL. No backfill. If an operator has one reading done again, that is a second
   sitting: the id ends in the time of the choice (`:t<epoch seconds>`).
   `personality_choice` keeps one row per seed and link, so a pick made both times stays with the first sitting: the second counts it as
-  not saved, and a second sitting with only repeated picks leaves nothing. No live sitting has been read twice yet. While the attention winner test is open, `now.HELD_FROM_READERS` keeps it out of
-  `organ=prime`, `dream`, `memory` and `reverie`, and it is also left out of `/temporal-self/catch-up`, the day letter's organ roundup
-  and the explorers, because all of those can reach Prime. It stays out of `organ=curiosity` while the "Who am I
-  now?" trial (issue #5679) runs; `tests/test_choice_sitting_hold.py` fails when that attention test closes,
-  and the trial's own pass comment (`scripts/post_self_now_gate_changes.py`) says to lift curiosity's.
+  not saved, and a second sitting with only repeated picks leaves nothing. No live sitting has been read twice yet. `now.HELD_FROM_READERS` keeps it out of `organ=curiosity` only, while the "Who am I
+  now?" trial (issue #5679) runs; the holds for the attention winner test ended with it on 2026-12-24 (`tests/test_choice_sitting_hold.py`).
+  The trial's own pass comment (`scripts/post_self_now_gate_changes.py`) says to lift curiosity's.
 - **Salience at insert** (`SalienceBook` in the chronicle): the share of the same kind's events in the
   30 days before that were strictly smaller by the kind's declared magnitude
   (`orion.physiology.event_wants.source_salience`). NULL under 20 past events or for a kind with no
   magnitude. `surprise_nats` is written only where the source carried a real prediction's surprisal.
   Scoring runs off the event loop; a failed history read stores NULL for that window and retries next.
 - `GET /temporal-self/now?organ=<id>[&since=<iso>][&run_ref=<ref>]` -> `TemporalNowV1`: at most
-  `min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS)` (`NOW_MAX_ITEMS=32` since #5637; `TEMPORAL_SELF_NOW_MAX_ITEMS` defaults to `24` while attention winner test `2026-12-c` is open so Prime's frame stays identical, then flips to `32` after readers deploy and the test closes) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
+  `min(TEMPORAL_SELF_NOW_MAX_ITEMS, NOW_MAX_ITEMS)` (`NOW_MAX_ITEMS=32` since #5637; `TEMPORAL_SELF_NOW_MAX_ITEMS` defaults to `24` while the "Who am I now?" trial, issue #5679, runs, because curiosity's now is in its prompt; then it can go to `32`) experiences of other organs ingested since `since` (default: this organ's cursor, the cut-off of its last
   CLOSED default read, else 24 h; #3498),
   at most 2 per organ, highest salience first (NULL last, newest first on ties). Every call writes one
   `experience_shown` row. The read cuts 120 s below the clock (`ingested_at` is a commit's start time, so a
@@ -1960,6 +1958,10 @@ Design: docs/superpowers/specs/2026-12-15-attention-winner-steers-design.md. Rea
    `config/attention_win_test.json` holds changes that came before recording began; the report, `--dry-run` and `/health` show them. A change first
    seen after thoughts that recorded nothing counts from the first of those. The report also counts calls to Prime's model that got no answer. A pull request that changes the list fails `scripts/check_attention_test_reads.py` unless it also sets a new test id
    in `config/attention_win_test.json`, the only place it is set. A new id restarts the test on deploy: ask Juniper.
+   **Or it was closed by hand.** `"open": false` in that file. On the next start this reader judges no win, flips no coin and makes no new offer; an
+   offer already drawn runs out its two hours. `state=closed`, there is no result, and Prime may change again. To start a new test, set a new id and
+   `"open": true`, and first decide which kinds Prime must not see during it. Closed on 2026-12-24 with test `2026-12-h`, so that Prime can
+   read Orion's picture (`docs/superpowers/specs/2026-12-24-expecting-loop-design.md`).
    **What Orion may see** (issue #5339): `attention_test_progress`, one row per test: its state, the counted wins rounded down to tens and moved at
    most once a day, and whether the guard is recording. A test that a new test id cut short reads `replaced`. `attention_win_offer` stays closed to Orion.
 6. **The result** (issue #5221). Rules: `orion/attention/win_report.py`, fixed while the test ran. Command:

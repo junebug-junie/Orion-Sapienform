@@ -261,8 +261,8 @@ class Settings(BaseSettings):
     # 404 and readers keep their current inputs; the tables, salience and the new sources stay.
     temporal_self_now_enabled: bool = Field(True, alias="TEMPORAL_SELF_NOW_ENABLED")
     # Server-side cap on items returned by GET /temporal-self/now (bounded by NOW_MAX_ITEMS=32).
-    # Held at 24 while attention winner test 2026-12-c is open so Prime's frame stays identical;
-    # raise to 32 after readers deploy and test 2026-12-c closes (issue #5637).
+    # Held at 24 while the "Who am I now?" trial runs (issue #5679), because curiosity's now is in that prompt;
+    # raise to 32 after it (issue #5637). The attention winner test, the other reason, closed on 2026-12-24.
     temporal_self_now_max_items: int = Field(NOW_DEFAULT_MAX_ITEMS, ge=1, le=NOW_MAX_ITEMS, alias="TEMPORAL_SELF_NOW_MAX_ITEMS")
     # The share of now reads shown in random order, after the rows are picked (issue #5155, A7; Juniper 2026-12-15). Only
     # this separates "good ranking" from "read first". 0: every read in the ranked order.

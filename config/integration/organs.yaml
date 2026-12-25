@@ -365,8 +365,8 @@ organs:
     # clocks were counted and what rate, spread, and phase each one had. No magnitude: salience
     # NULL. The pass is a census reducer. It does not choose from other organs' experiences.
     # integration_measure (issue #3296): how linked Orion's organs were over 27 days, one row a week. No magnitude either:
-    # nothing may rank this number. Shadow until the open attention winner test ends: kept out of GET /temporal-self/now,
-    # Prime's catch-up and the explorers, in lockstep (tests/test_integration_measure_shadow.py).
+    # nothing may rank this number. Every reader may see it but curiosity, whose now is in the prompt of the "Who am I now?"
+    # trial (issue #5679; tests/test_integration_measure_shadow.py).
     temporal_sources: [rhythm_measure, integration_measure]
     workflows: [integration.measure]
     reads_now: null
@@ -422,10 +422,10 @@ organs:
     # cadence (~120 s + on Juniper chat turns), caching orion:feeling:latest and writing budgeted feeling_transition
     # rows to temporal_self_event (source_table='feeling', readable by orion_readonly). No magnitude: salience NULL.
     # Shadow-only in Patch 1: feeling_transition is excluded from GET /temporal-self/now and Prime catch-up until
-    # Patch 2 (after attention winner test 2026-12-c closes and issue #5625 settles provisional constants).
+    # Patch 2 (after issue #5625 settles provisional constants).
     temporal_sources: [feeling_transition]
     reads_now: null
-    exempt_read: "Patch 1 shadow runtime: deterministic interoceptive/appraisal reducer over physiology_state, grammar_acts, chat_history_log, and temporal_self_event; does not read GET /temporal-self/now or alter live cognition until Patch 2 (after attention winner test 2026-12-c and issue #5625)"
+    exempt_read: "Patch 1 shadow runtime: deterministic interoceptive/appraisal reducer over physiology_state, grammar_acts, chat_history_log, and temporal_self_event; does not read GET /temporal-self/now or alter live cognition until Patch 2 (after issue #5625)"
   understanding:
     owed_acts: "writes what recent events mean. It must wait for Step 1b: a closed act becomes an action_outcome experience, which would reach Prime while the attention winner test runs (run_act_family in services/orion-durable-runs/app/run_acts.py)"
     # Understanding Step 1a (docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md): one durable run

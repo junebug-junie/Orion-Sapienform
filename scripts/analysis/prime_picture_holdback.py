@@ -251,6 +251,10 @@ def read_progress() -> list[dict[str, Any]]:
     return [{**r, "named": shown_concerns(r)} for r in _json(PROGRESS_SQL.format(header=PICTURE_HEADER.replace("'", "''")))]
 
 
+def read_offered(days: int) -> list[dict[str, Any]]:
+    return _json(OFFERED_SQL.format(header=PICTURE_HEADER.replace("'", "''"), days=days))
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dsn")
@@ -261,7 +265,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = ap.parse_args(argv)
     if args.progress:
         print(progress(read_progress(), args.per_group))
-        print(offered_text(_json(OFFERED_SQL.format(header=PICTURE_HEADER.replace("'", "''"), days=args.days))))
+        print(offered_text(read_offered(args.days)))
         return 0
     if args.hunger:
         print(hunger_text(_json(hunger_sql(args.days))))

@@ -110,7 +110,7 @@ async def build_head_start(redis: Any, correlation_id: str) -> HeadStart:
     try:
         (picture, unread), prime = await asyncio.gather(_picture(timeout), fetch_prime_block(redis, timeout_sec=timeout))
         reason = _choose(picture, unread, prime)
-        if reason is None and (why := await _tell_mind(correlation_id, LIVE_TURN_MARK_SEC, timeout)):
+        if reason is None and (why := await _first_mark(correlation_id, timeout)):
             logger.warning("intent_head_start_turn_not_marked corr=%s %s: this message runs Mind", correlation_id, why)
             reason = "turn_not_marked"
         if reason is None:
@@ -152,6 +152,20 @@ async def _tell_mind(correlation_id: str, seconds: float, timeout_sec: float = L
         return "" if resp.status_code == 200 else f"status={resp.status_code}"
     except Exception as exc:  # noqa: BLE001 -- the turn goes on; Prime may take the card beside it
         return f"err={type(exc).__name__}"
+
+
+async def _first_mark(correlation_id: str, timeout_sec: float) -> str:
+    """As _tell_mind. An answer that came too late can stand for a mark that was taken, so it is ended: else it would hold Prime back
+    for LIVE_TURN_MARK_SEC, long after a short turn. The Mind run that follows has a hold of its own."""
+    why = "cancelled"
+    try:
+        why = await _tell_mind(correlation_id, LIVE_TURN_MARK_SEC, timeout_sec)
+        return why
+    finally:
+        if why:
+            task = asyncio.create_task(_tell_mind(correlation_id, 0), name=f"live-turn-end-{correlation_id}")
+            _RECORD_TASKS.add(task)
+            task.add_done_callback(_RECORD_TASKS.discard)
 
 
 async def _keep_marked(correlation_id: str, longest_sec: float, done: asyncio.Event) -> None:

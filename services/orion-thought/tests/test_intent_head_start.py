@@ -137,7 +137,8 @@ async def test_a_turn_that_orion_mind_did_not_mark_runs_mind(monkeypatch, caplog
     turn = Turn(monkeypatch, on=True, answer=picture(), mark=mark)
     await turn.run()
     [given] = turn.stance
-    assert turn.mind == 1 and given["mind_coloring"] == COLORING and given["head_start"] is None and len(turn.marks) == 1
+    assert turn.mind == 1 and given["mind_coloring"] == COLORING and given["head_start"] is None
+    assert [m["seconds"] for _, m in turn.marks] == [hs.LIVE_TURN_MARK_SEC, 0]  # a mark that was taken after all does not hold Prime back
     assert (turn.record["outcome"], turn.record["reason"], turn.record["version_id"]) == ("fallback", "turn_not_marked", "uv_1")
     assert "intent_head_start_turn_not_marked" in caplog.text
 

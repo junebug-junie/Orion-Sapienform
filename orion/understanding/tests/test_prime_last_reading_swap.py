@@ -7,6 +7,8 @@ import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from orion.prime.slots import waiting_lines
 from orion.prime.state import PrimeConcernV1, PrimeStateV1
 from orion.prime.thought import FrameInputs, frame_sections
@@ -60,3 +62,20 @@ def test_the_recording_gives_each_frame_once_and_nothing_older(tmp_path):
     conn.commit()
     got = list(m.frames(str(path), NOW - timedelta(hours=24), 60))
     assert ["two" in f for f in got] == [True, False] and "one" in got[1]
+
+
+@pytest.mark.parametrize("day", [{"offered": 1, "unknown": 0}, {"offered": 0, "unknown": 2}])
+def test_it_says_nothing_once_a_thought_was_offered_the_picture(monkeypatch, day):
+    """Then only a held-back thought has a last reading, and the count would tell the group."""
+    m = script()
+    monkeypatch.setattr(m, "frames", lambda *a: pytest.fail("read the frames"))
+    monkeypatch.setattr(m.prime_picture_holdback, "read_offered", lambda days: [{"offered": 0, "unknown": 0}, day])
+    with pytest.raises(SystemExit, match="REFUSED"):
+        m.main([])
+
+
+def test_before_that_it_prints_the_count(monkeypatch, capsys):
+    m = script()
+    monkeypatch.setattr(m, "frames", lambda *a: [frame(f"{HELD} {GONE}")])
+    monkeypatch.setattr(m.prime_picture_holdback, "read_offered", lambda days: [{"offered": 0, "unknown": 0}])
+    assert m.main([]) == 0 and "named nowhere else in the same frame: 1" in capsys.readouterr().out

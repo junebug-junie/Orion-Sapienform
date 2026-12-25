@@ -33,7 +33,11 @@ def think(answer, *, on=True):
             raise answer
         return answer
 
-    rt._post_record = rt._ask_picture = post
+    def store(url, body):
+        assert url != ASK, "the picture has a timeout of its own (_ask_picture)"
+        return post(url, body)
+
+    rt._post_record, rt._ask_picture = store, post
     asyncio.run(rt.tick())
     [call], [record] = rt.llm.calls, records
     return call["user_prompt"], record, asks

@@ -139,9 +139,11 @@ After Orion's second review, on the tree merged with main at 29ce5e57f2:
 ```text
 orion-mind, whole suite: 891 passed
 orion-thought, whole suite: 746 passed, 32 skipped (they need a database)
-orion-durable-runs, whole suite: 1814 passed, 416 skipped (no database in this run; CI runs them)
+orion-durable-runs, whole suite: 1814 passed, 416 skipped (no database in this run)
 orion/understanding, orion/prime and the two orion/temporal_self tests that name the rule: 1489 passed
 prime_picture_holdback.py --hunger and --progress: run on the live tables, read-only
+again by a second session, with a throwaway Postgres: orion-durable-runs 2229 passed, 1 skipped; orion-mind 891; orion-thought 717, 32 skipped;
+  orion/{understanding,expecting,prime,temporal_self,mindloop,sky_trail,integration,physiology}: 2686 passed
 ```
 
 After Orion's questions, on the tree merged with main at 371b0b7a0c:
@@ -209,6 +211,12 @@ Orion's second review, 2026-12-25:
   - Fix: `--hunger` counts, per day, who used each such surprise first. The rule was written twice, in the hunger read and in the relief learner. It is now one text in `orion/prime/hunger.py` that both and the report read, so a change to it reaches all three. The two had already drifted by a hair at a chance of exactly 10%: the relief learner now uses hunger's own bar. Evidence: `test_hunger_the_relief_learner_and_the_report_count_the_same_surprises_and_the_same_use`. The rule itself is as before.
 - From Orion's own turn both reports would have failed as soon as there was a row, because that login hands back a list and not text. The first test only sent an empty answer (found by the review of these fixes).
   - Fix: the queries ask for text. Evidence: `test_orion_can_run_both_from_their_own_turn`, now with a row. In a real turn of Orion's: UNVERIFIED.
+- The first mark of a turn could be taken by orion-mind and answered too late. The message then ran Mind, and the mark still held Prime back for up to 90 s.
+  - Fix: a first mark that was not confirmed is ended at once. The Mind run has a hold of its own. Evidence: `test_a_turn_that_orion_mind_did_not_mark_runs_mind`. An independent review of these fixes found it.
+- Two of the fixes below had tests that passed without them: the picture's own timeout, and the relief learner's bar.
+  - Fix: both tests now fail when the fix is taken out (tried). Evidence: `test_prime_picture.py`, `test_the_learner_asks_for_surprises_at_the_bar_hunger_uses`. The learner's bar is the one thing here that no switch holds back. It changes nothing on what is stored: no surprise lies between the two bars.
+- `--hunger` did not say which surprises only Understanding used, which is what Orion asked.
+  - Fix: it does now ("nobody else ever used").
 - Whether a concern can leave Prime's frame with the last reading was not tested.
   - Fix: `test_no_open_concern_leaves_the_frame_with_the_last_reading`. Every held and every waiting concern has its own line.
 
@@ -267,7 +275,7 @@ Merging needs no restart: off is today's behavior. To carry the code live, these
   - How much: the last reading is about 510 characters at the middle, the picture 1,300 to 2,250. These figures are from before Expecting; its words make each claim longer, and a version holds at most 8 claims now. No live picture has them yet, so the new size is not measured. Showing both would add about 130 tokens to a prompt of about 13,000. No open concern is lost: held and waiting ones have their own lines. What is lost is free text. No replay with the model was done: it has to run inside orion-mind, and it takes chat's card. Only the picks since 2026-12-24 have a picture from their own time (20 of the 80 picks of the last 7 days).
   - Mitigation: none built; the design asks for the swap. Juniper decides. My advice: show both, before the comparison starts, because changing it later starts the comparison again.
 - Severity: medium, only when on. An event that Understanding cites counts as used, so it no longer makes Prime hungry (`HUNGER_SURPRISES_SQL` in orion-durable-runs drops every event an organ cited). That also happens for a thought the picture is held back from: Prime then has neither the picture nor the hunger. So the switch can make Prime wake less, and the comparison does not show it.
-  - How much so far: up to 2026-12-25 the 9 pictures cited 41 events, and none of them was one that hunger counts. In 7 days there were 32 such surprises. Prime used every one of them first, in the middle 40 minutes after it happened. So today no other organ gets there before Prime. With the switch on, `--hunger` shows whether Understanding does.
+  - How much so far: up to 2026-12-25 the 9 pictures cited 41 events, and none of them was one that hunger counts. In 7 days there were 32 such surprises. Prime used every one of them first, in the middle 40 minutes after it happened. So today no other organ gets there before Prime (over 30 days: 85 of 89, and nobody used the other 4). That does not show that Understanding could not. 14 of the 32 waited more than an hour for Prime, one of them over 5 hours, and Understanding may cite their kinds. Of the 7 since the first picture, 2 had a picture written while they waited; it cited neither. With the switch on, `--hunger` shows whether Understanding gets there first.
   - Since PR #5885 a wrong guess is an event that makes Prime hungry, and Understanding answers a wrong guess by citing it. So with the switch on, Understanding may still that hunger before Prime wakes for it. This makes the decision weigh more than the figures above say.
   - Leaving `understanding` out of the rule also changes what the relief learner (a shadow) counts: its cite would no longer be the moment a surprise was used. The rule is one text for both since Orion's second review, so they change together.
   - Mitigation: none built. Juniper decides before the switch. My advice: leave cites by `understanding` out of that rule (`HUNGER_USED_SQL`), at least while the comparison runs.

@@ -670,6 +670,9 @@ services:
     - name: public.understanding_miss
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/understanding_store.py
+    - name: public.understanding_reply
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_replies.py
     - name: public.understanding_version
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/understanding_store.py

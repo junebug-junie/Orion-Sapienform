@@ -1114,7 +1114,7 @@ async def lifespan(app: FastAPI):
 
                 understanding = UnderstandingShadow(
                     pool=admission.pool, redis_getter=lambda: rpc_bus.redis, submit=admission.submit, judge=runner.verb_payload,
-                    notify=hub_notifier(_settings))
+                    notify=hub_notifier(_settings), replies=admission.understanding_replies)
                 admission.understanding_wake = understanding.grader.wake
                 understanding.start(_stop)
         if _settings.hecate_project_sessions_enabled:

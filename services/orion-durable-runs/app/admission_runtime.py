@@ -580,9 +580,17 @@ class AdmissionRuntime:
             async with self.pool.connection() as conn:
                 return await store.read_events(conn, ids)
 
+        # Reply outcomes (mind design step 4), off by default: ``understanding_replies`` stays None, and the gather is what it was.
+        self.understanding_replies = None
+        if getattr(self.settings, "understanding_reply_outcomes_enabled", False):
+            from app.understanding_replies import UnderstandingReplies
+
+            self.understanding_replies = UnderstandingReplies(self.pool, now=self.now)
+        extra = {"situation": self.understanding_replies.lines} if self.understanding_replies is not None else {}
+
         return UnderstandingDeps(
             gather=lambda brief, run_id: store.gather_run(
-                self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now()),
+                self.pool, lambda key: runner._bus.redis.get(key), brief, run_id, now=self.now(), **extra),
             ask=lambda *args, **kwargs: runner._call_verb_reply(*args, **kwargs),
             read_events=read_events,
             persist=lambda run_id, record: store.persist(self.pool, run_id, record),

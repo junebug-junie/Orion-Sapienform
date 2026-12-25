@@ -52,6 +52,8 @@ INSERT_VERSION_SQL = _insert("understanding_version", VERSION_COLUMNS, "version_
 INSERT_CLAIM_SQL = _insert("understanding_claim", _CLAIM_COLUMNS, "claim_id")
 INSERT_MISS_SQL = _insert("understanding_miss", MISS_COLUMNS, "miss_id")
 
+Situation = Callable[[datetime, datetime], Awaitable[list[str]]]
+
 
 class ParentMoved(RuntimeError):
     """Another version was stored since this run read the picture. Storing now would lose its claims."""
@@ -118,8 +120,9 @@ def prime_view(raw: Any) -> tuple[list[Concern], list[str], str]:
 
 
 async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brief: UnderstandingRunBriefV1, run_id: str, *,
-                     now: datetime) -> dict[str, Any]:
-    """Everything the run needs, as plain data for its checkpoint."""
+                     now: datetime, situation: Optional[Situation] = None) -> dict[str, Any]:
+    """Everything the run needs, as plain data for its checkpoint. ``situation`` (UNDERSTANDING_REPLY_OUTCOMES_ENABLED): what came of the
+    replies since the last picture, one line of context. None: the prompt is what it always was."""
     from orion.integration.organs import load_organs
 
     concerns, held, prime_ref = prime_view(await asyncio.wait_for(redis_get(PRIME_STATE_KEY), timeout=5.0))
@@ -134,11 +137,12 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         rows = await _all(conn, WINDOW_EVENTS_SQL, {"since": since, "as_of": as_of, "kinds": sorted(ALLOWED_KINDS)})
         bodies = await read_bodies(conn, rows)
         cited, cited_bodies = await read_events(conn, sorted({x.event_id for c in previous for x in c.citations}))
+    lines = await situation(since, as_of) if situation is not None else []
 
     def build() -> dict[str, Any]:
         got = gather(rows, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held,
                      arc_subjects=subjects)
-        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous,
+        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous, situation=lines,
                              standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
         return {
             "as_of": as_of.isoformat(), "since": since.isoformat(),

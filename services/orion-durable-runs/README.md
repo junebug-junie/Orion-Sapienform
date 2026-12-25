@@ -2560,9 +2560,17 @@ The run is `gather -> synthesize -> verify_and_persist -> schedule_grade -> fini
 
 **Status** in `/understanding/health`: `ok`, `unchanged` (it looked and the picture still held), `emptied` (it looked and ended every claim that was left; ending only some is not this; it lasts until a new version, as long as runs still look), `quiet` (nothing happened that would start a run), `presence_off`, `starting` (first 24 h), `waiting` (something happened under 6 h ago, or longer ago while Prime was off and the first run for it has not ended yet), `dark` (something did happen and no picture came).
 
-**Switch and rollback:** `UNDERSTANDING_SHADOW_ENABLED=false` and restart stops all three loops. A run that is already on its way still finishes. The rows stay.
+**Switch and rollback:** `UNDERSTANDING_SHADOW_ENABLED=false` and restart stops all its loops. A run that is already on its way still finishes. The rows stay.
 
 **What Orion can still notice of it:** its GPU waits are left out of the `gpu_wait` events and of the metacog cue (`not_a_shadow_run_sql`, `orion/gpu_pool/priority_ceiling.py`). The time it holds a card does count in the physiology report, because that measures the cards.
+
+### Reply outcomes (mind design step 4, built off)
+
+`UNDERSTANDING_REPLY_OUTCOMES_ENABLED=true` starts one more loop (`app/understanding_replies.py`, 60 s). For each closed act of a chat reply it writes one `understanding_reply` row: which version of the picture stood when the reply was written, whether Juniper wrote again within the half hour, and how often she writes in that half hour of the day anyway. An act the ledger closed as "expired" or void is `unknown`, never a miss. The next picture is shown one line of it as context, which no claim can cite. `GET /understanding/replies?days=14` gives the counts and the last 50 rows. The act ledger and its stated chances are not touched.
+
+- **Before turning it on:** apply `manual_migration_understanding_reply_v1.sql`, then `scripts/sql/2026-12-25_grant_orion_readonly_understanding_reply.sql` for Orion's own read. Put the usual rate of PR #5885 in `usual_rate()`: the one there now knows only the clock. In that PR's replay it said 48% where 86% happened, so every reply looks better than usual. `usual_rule` keeps the rows of the two rules apart.
+- **Off:** the switch back to `false` and a restart. The rows stay.
+- No reply is shown the picture today. The row says which picture stood, not what the reply was made from.
 
 ## Feeling shadow node (Patch 1)
 

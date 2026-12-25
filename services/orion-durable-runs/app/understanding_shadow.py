@@ -13,6 +13,7 @@ from fastapi import APIRouter, HTTPException, Query
 from app.understanding_grade import UnderstandingGrader
 from app.understanding_health import DAY, GRADES_SQL, UnderstandingHealth, grade_status
 from app.understanding_poll import READ_NOTHING, READ_UP_TO_SQL, UnderstandingPoller
+from app.understanding_replies import UnderstandingReplies
 from app.understanding_store import _all, read_claims, read_events, read_picture
 from orion.understanding.evidence import ALLOWED_KINDS, evidence_text
 from orion.understanding.grader import text_hash
@@ -97,8 +98,9 @@ def hub_notifier(settings: Any) -> Callable[[str, str, str], Awaitable[bool]]:
 
 class UnderstandingShadow:
     def __init__(self, *, pool: Any, redis_getter: Callable[[], Any], submit: Callable[..., Awaitable[Any]],
-                 judge: Callable[..., Awaitable[dict[str, Any]]], notify: Callable[[str, str, str], Awaitable[bool]]) -> None:
-        self.pool = pool
+                 judge: Callable[..., Awaitable[dict[str, Any]]], notify: Callable[[str, str, str], Awaitable[bool]],
+                 replies: Optional[UnderstandingReplies] = None) -> None:
+        self.pool, self.replies = pool, replies
         self.poller = UnderstandingPoller(pool, redis_getter, submit)
         self.grader = UnderstandingGrader(pool, redis_getter, judge)
         self.health = UnderstandingHealth(pool, redis_getter, notify, errors=lambda: {
@@ -107,7 +109,8 @@ class UnderstandingShadow:
 
     def start(self, stop: asyncio.Event) -> None:
         self._tasks = [asyncio.create_task(part.run_forever(stop), name=f"understanding-{name}") for name, part in (
-            ("poller", self.poller), ("grader", self.grader), ("health", self.health))]
+            ("poller", self.poller), ("grader", self.grader), ("health", self.health),
+            *([("replies", self.replies)] if self.replies is not None else []))]
 
     async def close(self) -> None:
         for task in self._tasks:
@@ -117,7 +120,8 @@ class UnderstandingShadow:
     def loops(self) -> dict[str, Any]:
         """For the service's own /health: are the loops alive. The figures are at /understanding/health."""
         return {"running": sum(not t.done() for t in self._tasks), "poller": self.poller.health(), "grader": self.grader.health(),
-                "health_error": self.health.last_error}
+                "health_error": self.health.last_error,
+                **({"replies": self.replies.health()} if self.replies is not None else {})}
 
 
 def build_understanding_router(shadow_of: Callable[[], Optional[UnderstandingShadow]]) -> APIRouter:
@@ -135,6 +139,14 @@ def build_understanding_router(shadow_of: Callable[[], Optional[UnderstandingSha
         if found is None:
             raise HTTPException(404, "no version has been stored yet")
         return found
+
+    @router.get("/replies")
+    async def read_replies(days: int = Query(14, ge=1, le=60)) -> dict[str, Any]:
+        """Whether Juniper wrote again after Orion's chat replies, against how often she writes at that time of day anyway."""
+        replies = on().replies
+        if replies is None:
+            raise HTTPException(503, "reply outcomes are not read (UNDERSTANDING_REPLY_OUTCOMES_ENABLED)")
+        return await replies.report(days)
 
     @router.get("/health")
     async def read_health(days: int = Query(1, ge=1, le=60)) -> dict[str, Any]:

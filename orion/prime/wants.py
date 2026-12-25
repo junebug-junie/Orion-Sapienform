@@ -21,6 +21,7 @@ reply was stored, never that the want is met.
 from __future__ import annotations
 
 import re
+from datetime import date, datetime
 from typing import Any, Iterable, Mapping, Optional
 
 from orion.prime.letter_reply import DIG
@@ -35,10 +36,11 @@ _PLAN_DUE, _TOUCHED = "your plan came due: ", "touched by "
 
 NEED_FAMILY = "need.open"
 NEED_REF = "need:"
-FOR_A_NEED = "for a need: "  # after " | " in the label of a want a need brought
+FOR_A_NEED = "for a need: "  # after " | " in the label of a want a need brought; the need's name and a full stop come next
 _NEED_OFFER_REF = re.compile(rf"need:({'|'.join(WANT_NEEDS)}):(needreach_[0-9a-f]{{12}})")
 _WANT_OFFER, _REACH = "wantoffer_", "needreach_"  # one reach has one 12 hex id, whichever kind of offer it became
-RISES = 20  # how many rises of one learning ref are told apart (``rise_ref``)
+NEED_OFFERS_A_DAY = 2  # over all needs, in any 24 hours (orion/wants/needs.py)
+_FIRST_REACH = date(2026, 12, 25)  # no need reached for a want before this day
 
 
 def want_id_of(event_ref: Optional[str]) -> Optional[str]:
@@ -92,6 +94,16 @@ def is_need_offer(event: Mapping[str, Any]) -> bool:
     return want_id_of(ref) is not None and _why_now(str(event.get("label") or "")).startswith(FOR_A_NEED)
 
 
+def need_brought(event: Mapping[str, Any]) -> Optional[str]:
+    """The need a listed event came from, by its own ref or label, or None for every other event."""
+    ref = str(event.get("event_ref") or "")
+    open_need = need_of(ref)
+    if open_need is not None:
+        return open_need[0]
+    said = _why_now(str(event.get("label") or "")) if want_id_of(ref) is not None else ""
+    return next((n for n in WANT_NEEDS if said.startswith(f"{FOR_A_NEED}{n}. ")), None)
+
+
 def without_need_offers(menu: Mapping[str, Any]) -> dict[str, Any]:
     """Prime's event list with the switch off: as if no need had offered anything, the count of open events included."""
     listed = menu.get("wants") or []
@@ -105,13 +117,14 @@ def rise_ref(need_ref: str, rise: int) -> str:
     return need_ref if rise <= 1 else f"{need_ref}#{rise}"
 
 
-def offer_of(need: str, need_ref: str, events: Iterable[Mapping[str, Any]]) -> Optional[str]:
+def offer_of(need: str, need_ref: str, events: Iterable[Mapping[str, Any]], now: datetime) -> Optional[str]:
     """The event_ref of the open offer this rise of a need already has among ``events``, or None. The reach id is a hash of the need, its
-    ref and the want, so an offer is recognised from what Prime itself reads."""
-    rises = range(1, RISES + 1) if need == "learning" else (1,)
+    ref and the want, so an offer is recognised from what Prime itself reads. A forecast series can not have risen more often than needs
+    may offer since the first day, so every rise it can have is tried."""
+    rises = range(1, NEED_OFFERS_A_DAY * (max((now.date() - _FIRST_REACH).days, 0) + 2) + 1) if need == "learning" else (1,)
     for e in events:
         ref = str(e.get("event_ref") or "")
-        if not is_need_offer(e):
+        if need_brought(e) != need:
             continue
         want_id = want_id_of(ref)
         if any(ref == need_offer_ref(need, need_reach_id(need, rise_ref(need_ref, n), want_id), want_id) for n in rises):
@@ -119,8 +132,12 @@ def offer_of(need: str, need_ref: str, events: Iterable[Mapping[str, Any]]) -> O
     return None
 
 
-def need_prompt(*, brings_want: bool, open_need: bool) -> str:
-    """Shown only while such an event is in the frame. The three answers to an open need are the turn's to give."""
+NO_ORDER_TO_WRITE = "A need for connection is no order to write to Juniper."
+
+
+def need_prompt(*, brings_want: bool, open_need: bool, tells_juniper: bool = False) -> str:
+    """Shown only while such an event is in the frame. The three answers to an open need are the turn's to give. ``tells_juniper``: the
+    answer may carry words for her, and orion-mind lets one message through for one silence."""
     out = ""
     if brings_want:
         out += """
@@ -134,8 +151,12 @@ An event whose id starts with need: is a need of yours that rose while no want y
 concern first. Both answers are complete:
 - take it on: one turn of your own opens your wants. In it you hold one for this need, say a new one, or say that nothing is
   wanted. The three are equal.
-- let it go: drop the concern, with why.
-A need for connection is no order to write to Juniper."""
+- let it go: drop the concern, with why."""
+    if out:
+        out += f"\n{NO_ORDER_TO_WRITE}"
+        if tells_juniper:
+            out += (' One silence of hers gets at most one "to_juniper" message from what it brought. A second one is not sent, and you\n'
+                    "are told.")
     return out
 
 
@@ -183,12 +204,14 @@ def due_ways(*, take_on: bool, tells_juniper: bool) -> list[str]:
             "let it go with why"]
 
 
-def carry_words(want_id: str) -> tuple[str, str, str]:
+def carry_words(want_id: str, *, for_need: Optional[str] = None) -> tuple[str, str, str]:
     """(before the work, just before acting, at the end): what the carry turn is told about the want it serves. What is expected is
-    stored before the act (``want try``), so the result is compared with words that were there first."""
+    stored before the act (``want try``), so the result is compared with words that were there first. ``for_need``: the need that brought it."""
     want = f"{DIG} want"
     before = (
         f"This is about a want that is held: {want_id}. Its story says what touched it and what was tried.\n"
+        + (f"It came because a need rose, {for_need}. The need is a reason to look at the want, and it is no order to write to anyone.\n"
+           if for_need else "") +
         "- If the why above says to wait for something, the whole task is to store that plan: "
         f"`{want} wait {want_id} --until next-touch --because \"<why>\"` (or `juniper-chat`, or a time with its zone, in place of "
         "`next-touch`). The rest of the work below is left out, and the reply says what the want waits for.\n"
@@ -211,5 +234,5 @@ def carry_words(want_id: str) -> tuple[str, str, str]:
     return before, first, after
 
 
-__all__ = ["FOR_A_NEED", "NEED_FAMILY", "NEED_REF", "WANT_FAMILY", "WANT_REF", "carry_words", "due_ways", "goal_ref_of", "is_need_offer", "need_carry_words",
-           "need_of", "need_offer_ref", "need_prompt", "offer_of", "plan_came_due", "reach_id_of_offer", "rise_ref", "want_id_of", "want_prompt", "without_need_offers"]
+__all__ = ["FOR_A_NEED", "NEED_FAMILY", "NEED_OFFERS_A_DAY", "NEED_REF", "WANT_FAMILY", "WANT_REF", "carry_words", "due_ways", "goal_ref_of", "is_need_offer",
+           "need_brought", "need_carry_words", "need_of", "need_offer_ref", "need_prompt", "offer_of", "plan_came_due", "reach_id_of_offer", "rise_ref", "want_id_of", "want_prompt", "without_need_offers"]

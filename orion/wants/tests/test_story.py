@@ -196,9 +196,9 @@ def test_the_story_runs_from_the_need_to_the_act_to_the_goal_and_a_need_going_qu
     goal = {"project_id": "proj_1", "title": "My town", "status": "active", "opened_at": T + timedelta(minutes=30)}
     rows = fold_story(events, [], [], [], [ACT], [reach(10, quiet=50), reach(0, want=None)], [goal])
     assert [x.what for x in rows] == ["need", "said", "held", "need", "tried", "goal", "came back", "need quiet"]
-    assert "was open, and no held want was for it" in rows[0].text and "reached for this want" in rows[3].text
+    assert "was open, and no held want was for it" in rows[0].text and "reached for this want, which was offered to Prime" in rows[3].text
     assert rows[1].text.endswith('for connection; because "why 1"')
-    assert rows[-1].text == "connection: the need went quiet 2026-12-24 12:50Z" and "because" not in rows[-1].text
+    assert rows[-1].text == "connection: the need was seen to be quiet 2026-12-24 12:50Z" and "because" not in rows[-1].text
     assert rows[5].text == 'the project "My town" was opened from it (active)' and rows[5].ref == "proj_1"
     # A need is not something that happened to the want: it does not end the quiet.
     assert last_moved(fold_story(LIFE, reaches=[reach(10, quiet=50)])) is None

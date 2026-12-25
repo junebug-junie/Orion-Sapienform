@@ -432,10 +432,11 @@ def test_a_need_and_the_want_it_brought_are_lines_after_the_ordinary_list_and_on
     from orion.schemas.orion_want import need_reach_id
 
     want = "want_000000000001"
-    ids = need_reach_id("connection", "chat_history_log:1", want), need_reach_id("surprise", "experience:a")
+    ids = need_reach_id("connection", "chat_history_log:1", want), need_reach_id("connection", "chat_history_log:2")
     row = {"need_ref": "r", "line": "Juniper last wrote 30 h ago", "reached_at": NOW - timedelta(hours=1), "quiet_at": None}
-    reaches = [{**row, "reach_id": ids[0], "need": "connection", "want_id": want}, {**row, "reach_id": ids[1], "need": "surprise", "want_id": None}]
-    refs = f"want:{want}:wantoffer_{ids[0][10:]}", f"need:surprise:{ids[1]}"
+    reaches = [{**row, "reach_id": ids[0], "need": "connection", "want_id": want}, {**row, "reach_id": ids[1], "need": "connection", "want_id": None}]
+    refs = f"want:{want}:wantoffer_{ids[0][10:]}", f"need:connection:{ids[1]}"
+    said = f"As of {NOW - timedelta(hours=1):%Y-%m-%d %H:%M}Z, Juniper last wrote 30 h ago"
     decisions = [_row("s", "world_pulse_read_seed:s1", net=0.1), *(_row(f, r, family=f, net=9.0, latest=NOW + timedelta(hours=9)) for f, r in
                                                                  zip(("want.touched", "need.open"), refs))]
     held = [{"event_id": f"wantev_00000000000{i}", "action": a, "want_id": want, "words": "a garden", "status": "active", "about": [], "at": NOW - timedelta(days=9 - i)}
@@ -447,8 +448,8 @@ def test_a_need_and_the_want_it_brought_are_lines_after_the_ordinary_list_and_on
         return {w.event_ref: w.label for w in asyncio.run(read_menu(pool, FAMS, now=NOW, hours=24, limit=1, need_reach=on)).wants}, pool
 
     on, _ = seen(True)
-    assert list(on)[0] == "world_pulse_read_seed:s1" and on[refs[0]] == "a garden | for a need: Juniper last wrote 30 h ago"
-    assert on[refs[1]] == "Juniper last wrote 30 h ago | no want you hold is for this" and len(on) == 3
+    assert list(on)[0] == "world_pulse_read_seed:s1" and on[refs[0]] == f"a garden | for a need: connection. {said}"
+    assert on[refs[1]] == f"{said} | no want you hold is for this" and len(on) == 3
     off, pool = seen(False)
     assert list(off) == ["world_pulse_read_seed:s1"] == list(seen(True, there=False)[0]) and not any("need_reach" in q for q, _ in pool.seen)
     assert list(seen(True, rows=[{**r, "quiet_at": NOW} for r in reaches])[0]) == ["world_pulse_read_seed:s1"]

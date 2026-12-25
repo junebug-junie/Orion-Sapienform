@@ -263,7 +263,7 @@ from orion.prime.state import (
 )
 from orion.prime.attention_line import READS_CAP
 from orion.prime.reads import prime_reads
-from orion.prime.wants import without_need_offers
+from orion.prime.wants import want_id_of, without_need_offers
 from orion.prime.wake import WAKE_DATA_CAP, WAKE_MARK, wake_fields, wake_note
 from orion.prime.thought import (
     CommissionLookMoveV1,
@@ -660,6 +660,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         # Guard 6 (ORION_NEED_REACH_ENABLED): the open offer each need has, and since when each is over the bar. In memory only:
         # after a restart a need waits its few minutes again.
         self._need_offers: dict[str, str] = {}
+        self._offers_listed = False  # the event list was read this tick, so the offers are in the frame
         self._risen_at: dict[str, datetime] = {}
         # orion-prediction GET /learning-progress (the learning need), on the hunger read's clock. Same rule as the
         # hunger read: one failure keeps the last good read, a second drops it (unknown, never flat).
@@ -1405,8 +1406,17 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                                       learning_read=self._learning is not None and self._learning_error is None)
         held: set[str] = set()
         if self._need_reach_on():
-            self._need_offers = hg.offers_of_needs(self._needs, inputs.events if inputs.event_mode else None)
-            held, self._risen_at = hg.held_back(self._needs, self._need_offers, self._risen_at, now)
+            events = inputs.events if inputs.event_mode else None
+            self._offers_listed = events is not None
+            if self._offers_listed or not inputs.event_mode:  # unread is unknown: the last known offers still stand
+                self._need_offers = hg.offers_of_needs(self._needs, events, now)
+            self.state = hg.note_silence_offers(self.state, events)
+            self.state = hg.track_rises(self.state, self._needs, self._need_offers, now,
+                                        hunger_read=self._hunger_inputs is not None and self._hunger_error is None,
+                                        learning_read=self._learning is not None and self._learning_error is None)
+            held, self._risen_at = hg.held_back(self._needs, self._need_offers, self._risen_at, now, self.state.needs.reached)
+        else:
+            self.state = hg.without_reaches(self.state)
         wake = hg.pick_wake(self._needs, self.state, now, held=held,
                             threshold=float(getattr(self.s, "PRIME_HUNGER_THRESHOLD", hg.THRESHOLD)),
                             budget=int(getattr(self.s, "PRIME_HUNGER_DAILY_BUDGET", hg.DAILY_BUDGET)))
@@ -1431,6 +1441,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         if self._sitting_wake_on():
             # Game company patch 4: each sitting is named by at most 2 thoughts (orion/prime/sitting.py).
             self.state = sw.note_sitting_thought(self.state)
+        if self._offers_listed:
+            self.state = hg.note_offers_shown(self.state, self._need_offers, started_at)
         if self._woke_only_to_decide():
             self._note_decision_wake(started_at)
             return
@@ -2211,6 +2223,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                                  horizon_at=self._latest_deadline(op),
                                  start_by=self.clock() + timedelta(seconds=ORDER_START_SEC),
                                  concern_text=self._concern_words(op),
+                                 for_need="connection" if want_id_of(op.event_ref) and op.event_ref in self.state.needs.silence_offers else None,
                                  gate=self._notice(op, waits_for) if self._gate_on() else None)
         data, err = await self._post(f"{self.s.PRIME_HUB_URL.rstrip('/')}{INTENTION_ORDER_PATH}",
                                      order.model_dump(mode="json", exclude_none=True))
@@ -3058,6 +3071,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                         reply: ModelReply, answer: Any) -> tuple[bool, str]:
         if self._decide_on():
             answer = self._readable_decisions(answer)
+        answer, words_kept = self._one_message_for_a_silence(answer, now)
         receptors = reply.context.get("receptors")
         # From the cheap pending-focus read (_read_pending_focus), never the dashboard (#3366).
         focus_pending = reply.context.get("focus_pending")
@@ -3139,6 +3153,8 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
                 applied.move, applied.move_refusal = None, why
         if applied.move_refusal:
             self.state = _with_outcome_line(self.state, f"my move was not sent: {applied.move_refusal}")
+        if words_kept:
+            self._tell(words_kept)
         took_on, not_sent = False, applied.move_refusal
         words = None if answer.take_on else answer.to_juniper  # with several acts they go as a message of their own
         if isinstance(applied.move, RegulateMoveV1):

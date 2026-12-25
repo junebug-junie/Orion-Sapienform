@@ -389,7 +389,7 @@ def test_a_want_a_need_reached_for_says_what_it_began_as_and_what_it_is_for():
     assert proc.returncode == 0, proc.stderr
     got = json.loads(proc.stdout)
     assert "It began as: a want said" in got["need"][0] and "For: connection (Orion's word)" in got["need"][0] and got["need"][1] == ""
-    assert any("the need went quiet 2026-12-09 20:00Z" in x for x in got["story"][0])
+    assert any("the need was seen to be quiet 2026-12-09 20:00Z" in x for x in got["story"][0])
 
 
 def test_a_missing_need_table_is_named_on_the_status_line():

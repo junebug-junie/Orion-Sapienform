@@ -498,7 +498,7 @@ def system_prompt(receptors: Optional[Mapping[str, Sequence[str]]], *, events: b
     if take_on and wants:
         base += want_prompt(tells_juniper=to_juniper)
     if take_on:
-        base += need_prompt(brings_want=wants and need_wants, open_need=open_need)
+        base += need_prompt(brings_want=wants and need_wants, open_need=open_need, tells_juniper=to_juniper)
     if to_juniper:
         base += TELL_JUNIPER_PROMPT
     if run_now:
@@ -734,11 +734,12 @@ def shows_want(state: PrimeStateV1, inputs: FrameInputs) -> bool:
 
 def shows_needs(state: PrimeStateV1, inputs: FrameInputs) -> dict[str, bool]:
     """``system_prompt``'s two words about needs that reach for a want (orion/prime/wants.py): is an open one in this frame, as a concern or
-    as an event, and has one brought a want."""
+    as an event, and has one brought a want (or did a silence bring one that is a concern now)."""
     listed = ((inputs.events or {}).get("wants") or []) if inputs.event_mode else []
     refs = [c.event_ref for c in state.concerns] + [str(w.get("event_ref")) for w in listed]
     return {"open_need": any(need_of(r) is not None for r in refs),
-            "need_wants": any(is_need_offer(w) and want_id_of(w.get("event_ref")) is not None for w in listed)}
+            "need_wants": (any(is_need_offer(w) and want_id_of(w.get("event_ref")) is not None for w in listed)
+                           or any(want_id_of(c.event_ref) is not None and c.event_ref in state.needs.silence_offers for c in state.concerns))}
 
 
 def _event_lines(inputs: FrameInputs) -> list[str]:

@@ -397,16 +397,22 @@ class NeedFiredV1(BaseModel):
 
 
 class PrimeNeedsStateV1(BaseModel):
-    """Guards 1, 4 and 5, persisted inside ``PrimeStateV1.needs``."""
+    """Guards 1, 4, 5 and 6, persisted inside ``PrimeStateV1.needs``."""
 
     model_config = ConfigDict(extra="forbid")
 
     damp: dict[str, NeedDampV1] = Field(default_factory=dict)  # damp key (need name, or horizon:event:<family>) -> last halving
     fired: dict[str, NeedFiredV1] = Field(default_factory=dict)  # need key -> when it last woke Prime
     thoughts_at: list[AwareDatetime] = Field(default_factory=list)  # thought starts in the budget window
+    # Guard 6 (ORION_NEED_REACH_ENABLED). Both are left out of the saved state while empty, and emptied while the switch is off. A state that
+    # HAS one is unreadable to an image built before them: rebuild Hub, durable-runs and harness-governor before orion-mind is switched on.
+    # scripts/prime_state_to_plain.py drops them.
+    reached: dict[str, AwareDatetime] = Field(default_factory=dict)  # need key -> when this rise of it had its thought
+    # The offer a silence of Juniper's brought (its event_ref) -> when a message to her went from it. None: no message yet.
+    silence_offers: dict[str, Optional[AwareDatetime]] = Field(default_factory=dict)
 
     def is_empty(self) -> bool:
-        return not (self.damp or self.fired or self.thoughts_at)
+        return not (self.damp or self.fired or self.thoughts_at or self.reached or self.silence_offers)
 
 
 class PrimeStateV1(BaseModel):
@@ -476,6 +482,9 @@ class PrimeStateV1(BaseModel):
             del out["last_thought_id"]
         if self.needs.is_empty():
             out.pop("needs", None)
+        for key in ("reached", "silence_offers"):
+            if isinstance(out.get("needs"), dict) and not getattr(self.needs, key):
+                out["needs"].pop(key, None)
         if not self.waiting:
             out.pop("waiting", None)
         if not self.sittings:

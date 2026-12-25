@@ -17,14 +17,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from orion.prime.hunger import (REF_CAP, THRESHOLD, connection_needs, learning_drive, learning_needs, surprise_needs)
-from orion.prime.wants import FOR_A_NEED, NEED_FAMILY, need_offer_ref, rise_ref
+from orion.prime.wants import FOR_A_NEED, NEED_FAMILY, NEED_OFFERS_A_DAY, need_offer_ref, rise_ref
 from orion.schemas.orion_want import WANT_NEEDS, need_reach_id
 from orion.schemas.temporal_self import HUNGER_SURPRISES_CAP
 from orion.wants import offers as wo
-from orion.wants.story import HeldWant, as_time
+from orion.wants.story import HeldWant, as_time, stamp
 
 PRODUCER = "orion-durable-runs.need_reach"
-NEED_OFFERS_A_DAY = 2  # over all needs, inside the OFFERS_A_DAY that all wants share
 OPEN_NEED_EVERY = timedelta(days=7)  # for each need: that no want is for it is said once a week, not at every rise
 WANT_EVERY = wo.OFFER_LIFE  # a want is brought by a need at most once in this time, whatever else offered it
 LINE_CHARS = 300
@@ -101,13 +100,15 @@ def reach_of(row: Mapping[str, Any]) -> Reach:
     return Reach(str(row["reach_id"]), str(row["need"]), str(row["need_ref"]), str(row["line"]), row.get("want_id") or None)
 
 
-def reach_label(line: str, words: Optional[str]) -> str:
-    """What Prime reads: the want's words and the need, or the need and that no want is for it. At most LABEL_CHARS. A need's words hold no
-    " | ", which divides the label."""
-    line = line.replace(" | ", ", ")
+def reach_label(reach: Reach, words: Optional[str], reached_at: Any) -> str:
+    """What Prime reads: the want's words, the need's name and its line, or the line and that no want is for it. At most LABEL_CHARS. The
+    line of a silence counts hours and is read for up to a day, so it says as of when. A need's words hold no " | ", which divides the
+    label."""
+    as_of = f"As of {stamp(reached_at)}, " if reach.need == "connection" else ""
+    line = as_of + reach.line.replace(" | ", ", ")
     if words is None:
         return f"{wo.clip(line, wo.LABEL_CHARS - len(OPEN_WORDS) - 3)} | {OPEN_WORDS}"
-    return wo.clip(f"{wo.clip(words, wo.WORDS_CHARS)} | {FOR_A_NEED}{line}", wo.LABEL_CHARS)
+    return wo.clip(f"{wo.clip(words, wo.WORDS_CHARS)} | {FOR_A_NEED}{reach.need}. {line}", wo.LABEL_CHARS)
 
 
 def next_rise(need: str, need_ref: str, reaches: Iterable[Mapping[str, Any]]) -> Optional[str]:

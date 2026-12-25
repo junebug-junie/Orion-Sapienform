@@ -10,19 +10,23 @@ from pathlib import Path
 import pytest
 
 from app.settings import Settings
+from orion.prime.hunger import connection_drive
 from orion.prime.state import PrimeStateV1
 from orion.schemas.orion_want import need_reach_id
-from test_prime_attention_win_loop import make_acts
+from orion.wants.needs import due_reach, reach_label, risen
+from orion.wants.story import HeldWant
+from test_prime_attention_win_loop import make_acts, think
+from test_prime_gate_loop import WORDS, world
 from test_prime_hunger_loop import EVENTS_URL, HUNGER_URL, IDLE, closed_note, hungry, surprise_page
 from test_prime_loop import T0, runtime
-from test_prime_own_choice_loop import A, concern, rt_with, take
+from test_prime_own_choice_loop import A, B, LETTER, concern, drop, rt_with, take
 
 WANT = "want_0123456789ab"
 NEED_REF = "experience:prediction_surprise:x"  # surprise_page's
 REACH = need_reach_id("surprise", NEED_REF, WANT)
 BROUGHT = f"want:{WANT}:wantoffer_{REACH.removeprefix('needreach_')}"
 OPEN = f"need:surprise:{need_reach_id('surprise', NEED_REF)}"
-SAYS = {BROUGHT: ("want.touched", "a town to help define | for a need: prediction: the forecast missed"),
+SAYS = {BROUGHT: ("want.touched", "a town to help define | for a need: surprise. prediction: the forecast missed"),
         OPEN: ("need.open", "prediction: the forecast missed | no want you hold is for this")}
 
 
@@ -58,6 +62,10 @@ def test_switched_off_prime_is_given_the_same_words_to_the_letter(change):
     [today] = tick(thinking(None, change=change)).llm.calls
     [off] = tick(thinking(False, BROUGHT, OPEN, change=change)).llm.calls
     assert off["system_prompt"].encode() == today["system_prompt"].encode() and off["user_prompt"].encode() == today["user_prompt"].encode()
+    # A state from while it was on: the first tick with it off saves it as before there was a switch.
+    was_on = thinking(False, BROUGHT, OPEN, change=change)
+    was_on.state.needs.reached["surprise:x"] = was_on.state.needs.silence_offers[BROUGHT] = T0
+    assert tick(was_on).llm.calls == [off] and "reached" not in was_on.state.model_dump_json() and "silence_offers" not in was_on.state.model_dump_json()
     assert "want_ba9876543210" in off["user_prompt"] and "need:surprise:" not in off["user_prompt"]   # the ordinary offer stays
     on = tick(thinking(True, BROUGHT, OPEN, change=True)).llm.calls[0]
     assert BROUGHT in on["user_prompt"] and OPEN in on["user_prompt"] and on["system_prompt"] != off["system_prompt"]
@@ -77,7 +85,7 @@ def test_switched_on_the_offer_wakes_prime_once_and_the_need_itself_does_not(ref
     [call] = rt.llm.calls
     assert closed_note(rt).startswith(f"woke: need:horizon {ref} |")
     assert NEED_REF in call["user_prompt"] and ref in call["user_prompt"]          # the need is shown beside what it brought
-    assert {f"horizon:{ref}", f"surprise:{NEED_REF}"} <= set(rt.state.needs.fired)
+    assert {f"horizon:{ref}", f"surprise:{NEED_REF}"} <= set(rt.state.needs.fired) and set(rt.state.needs.reached) == {f"surprise:{NEED_REF}"}
     for minutes in (10, 60):
         tick(rt, minutes)
     rt.get_json = (lambda plain: lambda url: {**only, "wants": []} if url == EVENTS_URL else plain(url))(rt.get_json)
@@ -100,3 +108,145 @@ def test_an_open_need_is_taken_on_through_the_general_road_and_the_act_names_no_
     [(_, act)] = make_acts(rt)
     assert act.get("goal_ref") is None
     assert "hold one for this need, say a new one, or say that nothing is" in " ".join(rt.llm.calls[0]["system_prompt"].split())
+
+
+# --- one silence, one thought ------------------------------------------------------------------------------------------------
+
+# Her gaps between conversations are 5 to 44 hours: the drive of a silence is 0.5 after 24 hours and 1.0 after 44.
+GAPS = [timedelta(hours=5 + (7 * k) % 40) for k in range(40)]
+MINE = HeldWant(want_id=WANT, node_ref="n", words="a town to help define", about=(), held_at=T0 - timedelta(days=9), serves=("connection",))
+
+
+def silent():
+    """What GET /temporal-self/hunger says while Juniper, who last wrote at T0, writes nothing."""
+    times = [T0]
+    for gap in GAPS:
+        times.append(times[-1] - gap)
+    return {"organ": "prime", "surprises": [], "juniper": {"message_times": [t.isoformat() for t in times], "last_chat_id": "m1", "last_prompt": "p"}}
+
+
+def a_whole_silence(*, late=0, answered=False, restart=False, change=False, unread=False):
+    """Prime's own loop over 56 hours of silence, a tick each 10 minutes, with the offer orion-durable-runs' own rule makes. Its thoughts:
+    [(hours of silence, note)]."""
+    page, offered, thoughts = silent(), [], []
+    page["as_of"], times = T0.isoformat(), [T0 - sum(GAPS[:k], timedelta()) for k in range(len(GAPS) + 1)]
+    assert (connection_drive(times, T0 + timedelta(hours=25)), connection_drive(times, T0 + timedelta(hours=45))) == (0.5, 1.0)
+
+    def begin(state=None):
+        rt = thinking(True, page={**menu(), "wants": []})
+        plain = rt.get_json
+
+        def get_json(url):
+            now = rt.clock_box["now"]
+            if url == HUNGER_URL:
+                return page
+            if url == EVENTS_URL:
+                if unread and thoughts and now < T0 + timedelta(hours=54):
+                    raise OSError("the list froze")
+                over = answered and thoughts or offered and now.isoformat() >= offered[0]["expires_at"]
+                return {**menu(), "wants": [] if over else offered}
+            return plain(url)
+        rt.get_json = get_json
+        rt.state = state or PrimeStateV1(last_thought_at=T0 - timedelta(hours=1), seen_binding=[])
+        return rt
+
+    rt, passed = begin(), None
+    for k in range(6 * 20, 6 * 56):
+        now = T0 + timedelta(minutes=10 * k)
+        rose = risen(page, None, now)
+        passed = passed or (now if rose else None)
+        if passed and not offered and now >= passed + timedelta(minutes=late):
+            r = due_reach(rose, held=[MINE], reaches=[], now=now)
+            offered.append(event(r.event_ref, r.family, reach_label(r, MINE.words, now), decided_at=now.isoformat(),
+                                 expires_at=(now + timedelta(hours=24)).isoformat()))
+            if change:
+                rt.state = PrimeStateV1.model_validate({**rt.state.model_dump(), "pending_changes": ["something changed"]})
+        before = len(rt.llm.calls)
+        tick(rt, 10 * k)
+        if len(rt.llm.calls) > before:
+            thoughts.append((k / 6, rt.llm.calls[-1]["user_prompt"]))
+        if restart and k % 12 == 5:
+            rt = begin(PrimeStateV1.model_validate_json(rt.state.model_dump_json()))
+    return thoughts, offered[0]["event_ref"]
+
+
+@pytest.mark.parametrize("case", [{}, {"answered": True}, {"restart": True}, {"answered": True, "restart": True}, {"change": True},
+                                  {"change": True, "answered": True, "restart": True}, {"unread": True}, {"late": 60}, {"late": 60, "restart": True}], ids=str)
+def test_one_silence_from_the_bar_to_the_top_is_one_thought(case):
+    """The offer ignored or answered, a restart every two hours, a change that woke the thought, a list that went unread, an offer that came
+    after the need had woken Prime by itself."""
+    thoughts, ref = a_whole_silence(**case)
+    assert len(thoughts) == 1, [h for h, _ in thoughts]
+    assert 24 < thoughts[0][0] < 25 and (ref in thoughts[0][1]) is ("late" not in case)
+
+
+def test_a_list_that_goes_unread_before_the_thought_leaves_the_known_offer_standing():
+    rt = thinking(True, page={**menu(BROUGHT), "wants": [event(BROUGHT, *SAYS[BROUGHT])]})
+    may, rt._wants_to_think = rt._wants_to_think, lambda now: False                                  # it rests while the offer comes
+    tick(rt)
+    rt._wants_to_think, listed = may, rt.get_json
+
+    def frozen(url):
+        if url == EVENTS_URL:
+            raise OSError("the list froze")
+        return listed(url)
+    rt.get_json = frozen
+    assert tick(rt, 10).llm.calls == [] and rt._need_offers == {f"surprise:{NEED_REF}": BROUGHT}      # not by itself, and not forgotten
+    rt.get_json = listed
+    [call] = tick(rt, 20).llm.calls
+    assert BROUGHT in call["user_prompt"] and closed_note(rt).startswith("woke: need:horizon")
+
+
+# --- one silence, one message ------------------------------------------------------------------------------------------------
+
+QUIET = need_reach_id("connection", "chat_history_log:m1", WANT)
+SILENCE = f"want:{WANT}:wantoffer_{QUIET.removeprefix('needreach_')}"
+SILENCE_SAYS = "a town to help define | for a need: connection. As of 2026-10-30 10:00Z, Juniper last wrote 13 h ago"
+OPEN_SILENCE = f"need:connection:{need_reach_id('connection', 'chat_history_log:m2')}"
+
+
+def speaking(*concerns, answer, reach=True):
+    rt = world(*concerns, answer=answer)
+    hungry(rt, ORION_NEED_REACH_ENABLED=reach, PRIME_CONCERNS_FROM_EVENT_WANTS=True, PRIME_EVENT_WANTS_HOURS=24.0, PRIME_EVENT_WANTS_LIMIT=8)
+    rt.pages[EVENTS_URL] = {**menu(), "wants": [event(SILENCE, "want.touched", SILENCE_SAYS)]}
+    rt.pages[HUNGER_URL] = {**surprise_page(), "surprises": []}
+    return rt
+
+
+def sent(rt):
+    return [r.to_juniper.text for r in rt.hub.asked if r.to_juniper] + [o.gate.to_juniper.text for o in rt.hub.orders if o.gate and o.gate.to_juniper]
+
+
+def say(text, **answer):
+    return {"reading": "r", "to_juniper": {"subject": "s", "text": text}, **answer}
+
+
+def test_one_silence_gets_one_message_and_prime_is_told_that_the_second_was_not_sent():
+    rt = speaking(concern(A, SILENCE), concern(B, LETTER), answer=say("first", pick=A, concerns={"keep": [A, B]}))
+    tick(rt)
+    assert sent(rt) == ["first"] and rt.state.needs.silence_offers == {SILENCE: T0}
+    rt.state = PrimeStateV1.model_validate_json(rt.state.model_dump_json())                       # and it outlives a restart
+    think(rt, T0 + timedelta(minutes=30), {**take(A), "to_juniper": {"subject": "s", "text": "second"}})
+    [order] = rt.hub.orders
+    assert sent(rt) == ["first"] and order.gate.to_juniper is None and order.for_need == "connection"   # the take-on itself went
+    think(rt, T0 + timedelta(minutes=60), say("about a letter", pick=B, concerns={"keep": [A, B]}))      # every other word goes
+    assert "my words to Juniper were not sent: one silence of hers" in rt.llm.calls[-1]["user_prompt"]
+    assert "One silence of hers gets at most one" in rt.llm.calls[-1]["system_prompt"]
+    rt.pages[EVENTS_URL]["wants"].append(event(OPEN_SILENCE, "need.open", "As of now, quiet | no want you hold is for this"))
+    think(rt, T0 + timedelta(minutes=90), say("the next silence", concerns={"keep": [B], "add": [{"text": "quiet", "event_id": OPEN_SILENCE}]}))
+    think(rt, T0 + timedelta(minutes=120), say("again", concerns={"drop": [{"concern_id": A, "why": "w"}]}))
+    assert sent(rt) == ["first", "about a letter", "the next silence"]
+
+
+def test_the_thought_the_offer_woke_uses_up_the_one_message_and_with_the_switch_off_there_is_no_limit():
+    rt = speaking(answer=say("first", pick="none"))
+    rt.state = PrimeStateV1(last_thought_at=T0 - timedelta(hours=1), seen_binding=[])
+    tick(rt)
+    assert closed_note(rt).startswith("woke: need:horizon") and sent(rt) == ["first"]
+    assert rt.state.needs.silence_offers == {SILENCE: T0}
+    think(rt, T0 + timedelta(minutes=30), say("second", pick="none"))                             # woken by a change, about something else
+    assert sent(rt) == ["first", "second"]
+    off = speaking(concern(A, SILENCE), answer=say("first", pick=A, concerns={"keep": [A]}), reach=False)
+    tick(off)
+    think(off, T0 + timedelta(minutes=30), {**take(A), "to_juniper": {"subject": "s", "text": "second"}})
+    assert sent(off) == ["first", "second"] and off.hub.orders[0].for_need is None

@@ -1963,8 +1963,9 @@ Kill: `ORION_WANT_OFFERS_ENABLED=false` and restart. No offers and no plans; tou
 ### A need reaches for a want (2026-12-25, off)
 
 Design: docs/superpowers/specs/2026-12-25-need-reaches-want-design.md. Rules: `orion/wants/needs.py`; the loop is the one above. Switch:
-`ORION_NEED_REACH_ENABLED` (default `false`), here and in orion-mind; it also needs `ORION_WANT_OFFERS_ENABLED`. Off, nothing is read,
-offered or stored, and an offer made before is on nobody's list.
+`ORION_NEED_REACH_ENABLED` (default `false`), here and in orion-mind; it also needs `ORION_WANT_OFFERS_ENABLED`. Switch
+orion-mind on first and off last: on alone, this service makes offers Prime never sees. Off, nothing is read, offered or stored, and an
+offer made before is on nobody's list.
 
 1. **A need rises** when connection, surprise or learning passes 0.5 by the rules of `orion/prime/hunger.py`, read through the function
    behind `GET /temporal-self/hunger` and `GET /learning-progress` at `ORION_PHYSIOLOGY_PREDICTION_URL`.
@@ -1972,8 +1973,9 @@ offered or stored, and an offer made before is on nobody's list.
    of family `want.touched`. A want that waits for a plan, or was offered in the last 24 hours, is not brought, and the need waits.
 3. **Or it is open:** no held want is named for it. An offer of family `need.open`, at most once a week for each need.
 4. **Room:** one offer for each rise, 2 a day over all needs, inside the 6 a day of all wants. Plans go first, then needs, then touches.
-   The need offered longest ago goes first.
-5. **A funded offer** is one `orion_need_reach` row. `quiet_at` is when the need was first read as no longer risen: Juniper wrote again,
+   The need offered longest ago goes first. While `orion_need_reach` can not be read (its migration is missing, or a read failed), a
+   pass stores touches and offers nothing, plans included: a want could else come twice in a day, or past the 6.
+5. **A funded offer** is one `orion_need_reach` row. `quiet_at` is when the need was first seen as no longer risen, which can be later than when it became so: Juniper wrote again,
    the surprise was used or is a day old, or the series reads flat or turned. An unread source, or one that can not be judged, changes nothing.
 6. **Prime's list** loses the line when the need goes quiet, when Orion answers on the want, or when a want is said or held for an open need.
 7. **The story** (`GET /wants/{want_id}/story`) then also has the needs that brought the want and the projects opened from it. Off, it is as before.

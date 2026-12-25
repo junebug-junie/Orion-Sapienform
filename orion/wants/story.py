@@ -290,8 +290,8 @@ def fold_story(events: Iterable[dict[str, Any]], touches: Iterable[dict[str, Any
     An act that finished is "came back", never "met": only Orion's own met event says that. When the result is also
     stored as a touch, the touch says it once (it is the line Orion can mark).
 
-    ``reaches``: rows of orion_need_reach for this want, and the open need it answers. That a need went quiet is told by its time
-    alone, never as caused by the want. ``projects``: those opened from it, which are its goals."""
+    ``reaches``: rows of orion_need_reach for this want, and the open need it answers. That a need is quiet is told by the time
+    it was seen, which can be later than when it became so, and never as caused by the want. ``projects``: those opened from it, which are its goals."""
     marks, touches, events = list(marks), list(touches), list(events)
     answers_to = _answers_to(events)
     marked, stored = newest_marks(marks), {str(t.get("touch_id")) for t in touches}
@@ -332,10 +332,10 @@ def fold_story(events: Iterable[dict[str, Any]], touches: Iterable[dict[str, Any
                 note or (f"outcome {value}" if value is not None else "closed with no result"), ref)
     for r in reaches:
         ref, need = r.get("reach_id"), r.get("need")
-        how = "was open, and no held want was for it" if str(ref) in answers_to else "reached for this want, and brought it to Prime"
+        how = "was open, and no held want was for it" if str(ref) in answers_to else "reached for this want, which was offered to Prime"
         add(r.get("reached_at"), None, -1, "need", f'{need} {how}: "{_one_line(r.get("line"))}"', ref)
         if r.get("quiet_at"):
-            add(r.get("quiet_at"), None, 5, "need quiet", f"{need}: the need went quiet {stamp(r['quiet_at'])}", ref)
+            add(r.get("quiet_at"), None, 5, "need quiet", f"{need}: the need was seen to be quiet {stamp(r['quiet_at'])}", ref)
     for p in projects:
         add(p.get("opened_at"), None, 3, "goal", f'the project "{_one_line(p.get("title"))}" was opened from it ({p.get("status")})',
             p.get("project_id"))

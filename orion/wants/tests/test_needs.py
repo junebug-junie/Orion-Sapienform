@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from orion.prime.wants import is_need_offer, need_of, plan_came_due, want_id_of
+from orion.prime.wants import is_need_offer, need_brought, need_of, plan_came_due, want_id_of
 from orion.schemas.orion_want import WANT_NEEDS, need_reach_id
 from orion.schemas.temporal_self import HUNGER_SURPRISES_CAP
 from orion.wants import needs as wn
@@ -220,13 +220,17 @@ def test_a_series_is_quiet_when_it_reads_flat_or_turned_and_unknown_when_it_can_
 @pytest.mark.parametrize("words", ["a garden", "w" * 400, "a | b", None])
 def test_the_label_fits_and_says_which_kind_it_is(words):
     line = "Juniper last wrote 30 h ago; | her usual gap between conversations is 12 h."
-    label = wn.reach_label(line, words)
-    assert len(label) <= wo.LABEL_CHARS and "Juniper last wrote 30 h ago" in label and not plan_came_due(label)
+    of = lambda need, line: wn.Reach("needreach_000000000001", need, "r", line, None)  # noqa: E731
+    label = wn.reach_label(of("connection", line), words, T)
+    # Hours ago, read for up to a day: the label says as of when, also beside the longest words.
+    assert len(label) <= wo.LABEL_CHARS and f"As of {T:%Y-%m-%d %H:%M}Z, Juniper last wrote 30 h ago" in label and not plan_came_due(label)
     ref = f"want:{POND}:wantoffer_000000000001"
     if words is None:
         assert label.endswith(" | no want you hold is for this")
-        assert len(wn.reach_label("x" * 300, None)) <= wo.LABEL_CHARS and wn.reach_label("x" * 300, None).endswith("is for this")
+        long = wn.reach_label(of("surprise", "x" * 300), None, T)
+        assert len(long) <= wo.LABEL_CHARS and long.startswith("xx") and long.endswith("is for this")
     else:
-        assert " | for a need: Juniper" in label and is_need_offer({"event_ref": ref, "label": label})
+        assert " | for a need: connection. As of" in label and is_need_offer({"event_ref": ref, "label": label})
+        assert need_brought({"event_ref": ref, "label": label}) == "connection"
     touched = wo.offer_label("a garden", [{"label": "a note | for a need: x", "kind": "diary"}])
     assert not is_need_offer({"event_ref": ref, "label": touched})

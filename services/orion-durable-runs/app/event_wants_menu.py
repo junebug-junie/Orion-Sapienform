@@ -172,7 +172,7 @@ def reaches_as_offers(reaches: Sequence[Mapping[str, Any]], events: Sequence[Map
     for row in reaches:
         r = wn.reach_of(row)
         if r.want_id in words and row.get("quiet_at") is None:
-            out.append({"offer_id": r.event_ref.rsplit(":", 1)[-1], "want_id": r.want_id, "label": wn.reach_label(r.line, words[r.want_id]),
+            out.append({"offer_id": r.event_ref.rsplit(":", 1)[-1], "want_id": r.want_id, "label": wn.reach_label(r, words[r.want_id], row["reached_at"]),
                         "offered_at": row["reached_at"]})
     return out
 
@@ -185,7 +185,7 @@ def open_needs(reaches: Sequence[Mapping[str, Any]], answers: Sequence[Mapping[s
         answered = any(a["from_need"] == r.reach_id or a["action"] == "held" and r.need in as_list(a["serves"]) and as_time(a["at"]) > at
                        for a in answers)
         if r.want_id is None and row.get("quiet_at") is None and not answered:
-            out[r.event_ref] = wn.reach_label(r.line, None)
+            out[r.event_ref] = wn.reach_label(r, None, at)
     return out
 
 

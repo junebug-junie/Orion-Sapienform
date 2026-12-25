@@ -63,7 +63,7 @@ def test_a_new_want_from_an_open_need_starts_its_story_there(s):
     assert lines[1].startswith(f"{wid} active") and "for: connection, in your word" in lines
     story = lines[lines.index("story (oldest first):") + 1:]
     assert [x.split(": ")[0].split("Z ")[1] for x in story[:4]] == ["need", "said", "goal", "need quiet"]
-    assert "the need went quiet 2026-12-09 15:40Z" in story[3] and "because" not in story[3]
+    assert "the need was seen to be quiet 2026-12-09 15:40Z" in story[3] and "because" not in story[3]
 
 
 def test_a_want_a_need_reached_for_says_the_want_was_there_first(s):

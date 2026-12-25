@@ -314,13 +314,15 @@ class WantLifeLoop:
                 last = {"at": now.isoformat(), "held": len(held), "nothing_can_touch": sum(not w.touchable for w in held),
                         "touches": links, "offers": 0, "not_funded": 0}
                 reaches = await self._known_reaches(conn) if read is not None else None
+                # With what the needs offered unread, a want could be offered twice in a day or past the day's cap: nothing is offered.
+                may_offer = self.offers_enabled and (read is None or reaches is not None)
                 # Orion's own plans first, while the day has room; then the needs; then what touched a want.
                 for want in (w for w in held if w.wait_for):
-                    await self._want_turn(conn, want, events, reaches, now, last)
+                    await self._want_turn(conn, want, events, reaches, now, last, may_offer=may_offer)
                 if reaches is not None:
                     reaches = await self._needs_turn(conn, *read, reaches, events, now, last)
                 for want in (w for w in held if not w.wait_for):
-                    await self._want_turn(conn, want, events, reaches, now, last)
+                    await self._want_turn(conn, want, events, reaches, now, last, may_offer=may_offer)
         except Exception as exc:  # noqa: BLE001 -- a failed pass is counted, the service stays up
             self.state = "failing"
             self._error("pass", exc)
@@ -334,21 +336,21 @@ class WantLifeLoop:
             logger.info("want_life_pass %s", last)
 
     async def _want_turn(self, conn: Any, want: HeldWant, events: list[dict], reaches: Optional[list[dict]], now: datetime,
-                         last: dict[str, Any]) -> None:
+                         last: dict[str, Any], *, may_offer: bool) -> None:
         mine = [e for e in events if e["want_id"] == want.want_id]
         try:
             last["touches"] += await self._touch(conn, want, mine, now)
         except Exception as exc:  # noqa: BLE001 -- one want's read never stops the others
             self._error("touch", exc)
         try:
-            made = await self._offer(conn, want.want_id, mine, now, reaches or ()) if self.offers_enabled else None
+            made = await self._offer(conn, want.want_id, mine, now, reaches or ()) if may_offer else None
             if made is not None:
                 last["offers" if made else "not_funded"] += 1
         except Exception as exc:  # noqa: BLE001 -- nothing stored: tried again on the next pass
             self._error("offer", exc)
 
     async def _known_reaches(self, conn: Any) -> Optional[list[dict]]:
-        """The rows of ``orion_need_reach``, or None when they can not be read: then no need reaches in this pass."""
+        """The rows of ``orion_need_reach``, or None when they can not be read: then this pass stores touches and offers nothing."""
         try:
             if (await _rows(conn, NEED_READY_SQL))[0]["y"]:
                 return await _rows(conn, REACHES_SQL)

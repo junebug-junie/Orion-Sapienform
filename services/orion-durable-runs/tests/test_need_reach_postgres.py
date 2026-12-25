@@ -24,6 +24,7 @@ from test_experience_now_postgres import pytestmark, with_db  # noqa: E402, F401
 from test_want_life_postgres import FAMS, H, M, POND, T, WALL, World  # noqa: E402
 from test_want_whole_life_postgres import GARDEN, Life, dig, hunger, it, now, own_choice, read_menu, read_story  # noqa: E402
 
+from app import want_life  # noqa: E402
 from app.settings import Settings  # noqa: E402
 from app.want_life import WantLifeLoop  # noqa: E402
 from orion.grammar.acts import act_opened_event  # noqa: E402
@@ -92,7 +93,9 @@ def test_a_silence_brings_the_want_named_for_it_once_and_the_line_goes_when_juni
         assert bid.window.latest == w.now + 24 * H and bid.cost.gpu_slot_s_by_lane == {} and w.market.released == [bid.want_id]
         [line] = await w.menu()
         assert line.event_ref == bid.event_ref
-        assert line.label == "a garden with a pond | for a need: Juniper last wrote 13 h ago; her usual gap between conversations is 12 h."
+        assert line.label == (f"a garden with a pond | for a need: connection. As of {w.now:%Y-%m-%d %H:%M}Z, Juniper last wrote 13 h ago; her usual gap "
+                              "between conversations is 12 h.")
+        assert (await w.menu(T + 30 * H))[0].label == line.label                    # the hours are the offer's, not the reader's
         assert "private" not in r["line"] and await w.sql("SELECT * FROM orion_want_offer") == []
         for h in (14, 40, 90):                                                      # one silence is one offer, however long
             await w.tick(T + h * H)
@@ -238,19 +241,40 @@ async def switched_off_with_all_offers(w):
     assert w.market.bids == [] and await w.reaches() == []
 
 
-def test_without_its_migration_the_needs_wait_and_the_rest_goes_on(caplog):
+def test_a_pass_that_can_not_read_what_the_needs_offered_stores_touches_and_offers_nothing(monkeypatch):
+    """A want a need brought today would else come a second time, for a touch, and the day's cap would not hold. A plan waits too."""
+    async def go(w):
+        await w.named()
+        await w.held(want_id=WALL, words="paint the wall")
+        await w.want("waiting", T + M, want_id=WALL, wait_for=f"at:{(T + 14 * H).isoformat()}", turn="corr-plan")
+        await w.tick(T + 13 * H)
+        await w.talk("pond-talk", T + 14 * H)
+        with monkeypatch.context() as broken:
+            broken.setattr(want_life, "REACHES_SQL", "SELECT 1 / 0")
+            w.now = T + 15 * H
+            await w.loop.tick()
+        assert w.loop.errors == {"need:DivisionByZero": 1} and w.loop.state == "running" and len(w.market.bids) == 1
+        assert set(await w.touches()) == {"episode:pond-talk"} and await w.sql("SELECT * FROM orion_want_offer") == []
+        w.loop.errors.clear()
+        await w.tick(T + 15 * H + M)                                                # read again: the plan comes, the brought want does not
+        assert [b.event_ref.split(":")[1] for b in w.market.bids] == [POND, WALL]
+    run(go)
+
+
+def test_without_its_migration_touches_are_stored_and_nothing_is_offered(caplog):
     async def go(w):
         await w.files("manual_migration_orion_want_life_v1.sql")
         await w.held()
         await w.talk("pond-talk", T + H)
         for h in (13, 14):
             await w.tick(T + h * H)
-        assert w.loop.health()["needs"]["state"] == "waiting_for_tables" and len(w.market.bids) == 1
+        assert w.loop.health()["needs"]["state"] == "waiting_for_tables" and w.market.bids == [] and set(await w.touches()) == {"episode:pond-talk"}
         assert (await read_story(w.pool, POND, need_reach=True))["unread"] == ["reaches"]
         await w.files("manual_migration_orion_need_reach_v1.sql")
         await w.sql("DEALLOCATE ALL")                                               # the service restarts with its migration
         await w.tick(T + 15 * H)
         assert w.loop.health()["needs"]["state"] == "running" and len(await w.reaches()) == 1
+        assert [b.producer for b in w.market.bids] == ["orion-durable-runs.need_reach", "orion-durable-runs.want_touch"]
     run(go, life=False)
     assert caplog.text.count("want_life_needs_waiting") == 1
 
@@ -339,7 +363,7 @@ class NeedLife(Life):
         events, inputs = await self.events(), await self.need_inputs()
         [offer] = [w["event_ref"] for w in events["wants"]]
         needs = hunger.compute_needs(self.prime, now(), inputs, events=events)
-        offers = hunger.offers_of_needs(needs, events)
+        offers = hunger.offers_of_needs(needs, events, now())
         [twin] = [n for n in needs if n.name == "connection"]
         held, _ = hunger.held_back(needs, offers, {twin.key: now() - H}, now())
         woke = hunger.pick_wake(needs, self.prime, now(), held=held)
@@ -352,7 +376,7 @@ class NeedLife(Life):
         self.intentions = it.take_on(self.intentions, concern, why="look", thought_id="t", act=self.act, horizon_sec=3600.0,
                                      not_before=None, now=now())
         self.ledger(act_opened_event(self.act, source_service="orion-mind", source_component="prime_intention"))
-        self.told = own_choice.adapt(concern.event_ref, {"concern_text": concern.text}, why="look").prompt
+        self.told = own_choice.adapt(concern.event_ref, {"concern_text": concern.text}, why="look").prompt  # for_need: the mind loop's test
         return offer
 
 
@@ -391,6 +415,7 @@ def test_from_a_need_to_the_want_named_for_it_to_an_act_to_an_answer(monkeypatch
         whats = [x["what"] for x in story["lines"]]
         assert whats.index("said") < whats.index("held") < whats.index("need") < whats.index("tried") < whats.index("need quiet") < whats.index("met")
         assert story["serves"] == ["connection"] and "reached for it" in story["began_as"] and "because of" not in story["text"]
+        assert "which was offered to Prime" in story["text"] and "was seen to be quiet" in story["text"] and "went quiet" not in story["text"]
     follow(go, monkeypatch)
 
 

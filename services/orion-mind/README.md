@@ -387,7 +387,7 @@ for slack by design.
 | `PRIME_HUNGER_DAILY_BUDGET` | `24` | thoughts in any 24 h before only a change wakes Prime |
 | `PRIME_HUNGER_READ_SEC` | `300` | how often surprise and connection are read from durable-runs |
 | `PRIME_PREDICTION_URL` | `http://orion-athena-prediction:8132` | orion-prediction, for the learning need (`GET /learning-progress`, on the hunger clock); empty = off |
-| `ORION_NEED_REACH_ENABLED` | `false` | a need can bring a want Orion named for it, or come as an open need; `orion-durable-runs` has the same switch and both must be true; false = the frame and the prompt are as before |
+| `ORION_NEED_REACH_ENABLED` | `false` | a need can bring a want Orion named for it, or come as an open need; `orion-durable-runs` has the same switch and both must be true (orion-mind on first and off last); false = the frame and the prompt are as before |
 | `PRIME_EXPLORER_URL` | `http://orion-athena-explorer:8133` | orion-explorer, for the work agenda; empty = no agenda, no section in the frame |
 | `AGENDA_WAKES` | `true` | a ripe thread may start a thought |
 | `AGENDA_DAILY_BUDGET` | `8` | thoughts the agenda may start in any 24 h, beside hunger's 24 |
@@ -733,8 +733,14 @@ touches that have no mark yet. A dropped or undecided concern leaves the want he
 `docs/superpowers/specs/2026-12-25-need-reaches-want-design.md`; rules `orion/wants/needs.py`, words `orion/prime/wants.py`). When a
 connection, surprise or learning need rises, orion-durable-runs offers one held want that Orion named for it (`want.touched`, its label
 says `for a need:`), or, when no held want is named for it, the open need (`need.open`, ref `need:<need>:<reach_id>`). One rise is one
-thought: such a need waits up to 6 minutes for its offer, does not wake Prime by itself while the offer is open, and counts as fired
-with it (guard 6 in `orion/prime/hunger.py`). With no offer it wakes Prime as before. An open need that Prime takes on becomes one turn
+thought: such a need waits up to 6 minutes for its offer, and does not wake Prime by itself while the offer is open. With no offer it
+wakes Prime as before. Once the need woke Prime, or its offer was in the frame of any thought, the saved state keeps that
+(`needs.reached`) until the need is gone, and neither the need nor a later offer wakes Prime again (guard 6 in
+`orion/prime/hunger.py`). While the event list is unread, the last known offers stand. One silence of Juniper's leads to at most one
+`to_juniper` message from what it brought (`needs.silence_offers`): a second is left out, and the next frame says so. Every other
+message goes as before. Switch orion-mind on first and off last. Before it is on, rebuild orion-hub, orion-durable-runs and
+orion-harness-governor: they refuse a saved state with these keys, and orion-hub refuses an order with `for_need`. The first tick with
+the switch off takes both keys out. An open need that Prime takes on becomes one turn
 that opens the wants and holds one for the need, says a new one, or says that nothing is wanted. Its act names no goal, because
 there is no want yet; the want it ends in names the need (`from_need`).
 

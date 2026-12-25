@@ -17,7 +17,7 @@ This joins the two. **Orion says which need a want answers. When that need rises
 3. **Reach.** One held want named for that need is offered to Prime, with the need beside it. With several, the one offered longest ago comes first. That is a turn order, not a ranking.
 4. **Or an open need.** With no such want, Prime is told so. It may take that on: one turn in which Orion opens their wants and holds one, says a new one, or says that nothing is wanted. All three are full answers.
 5. **Act.** As in PR #5908: Orion stores what they expect, acts, and says met, changed, still open or no longer wanted. A larger want becomes a project (`dig project open --from <want_id>`), which is the goal.
-6. **Quiet.** Code notes when the need went quiet. The story shows it next to the act, as "went quiet after", never "because of".
+6. **Quiet.** Code notes when it first saw that the need was quiet. After an outage that can be days later than it became so, so the story says "was seen to be quiet", and never "because of".
 
 `dig want <id>` then reads from the need it began as, to the want, to the act or project, to the answer.
 
@@ -38,8 +38,11 @@ The rules are the ones in `orion/prime/hunger.py`. This build imports them and a
 - At most 2 need offers a day, inside the 6 a day that PR #5908 allows over all wants. Plans come first, then needs, then touches.
 - An open need is offered at most once in 7 days for each need.
 - A want is offered for a need at most once in 24 hours, whatever else touched it.
-- While an offer for a need is open, that need does not also wake Prime by itself. One rise, one thought.
-- Connection never means "write to Juniper". The offer brings a want. What to do about it is Orion's, and outreach keeps its own rules.
+- One rise, one thought. A rise had its thought when the need woke Prime, or when its offer was in the frame of any thought. Prime's saved state keeps that until the need is gone. Until then neither the need, however much it grows, nor an offer that comes later wakes Prime again. Both are still shown.
+- When what the needs offered before can not be read, that pass stores touches and offers nothing.
+- A need for connection is no order to write to Juniper. The words Prime and its carry turn get say so, for an open need and for a want that a silence brought.
+- One silence leads to at most one `to_juniper` message from what it brought: from a thought its offer woke, or that acts on that offer (picks it, adds it, takes it on or drops it). Code leaves the second out, and Prime is told. The answer's other parts go on. This holds for connection only. Everything else Orion writes to her has no such limit.
+- What that limit does not cover: the email the gate sends her for every take-on, a message from a thought that only keeps the concern, and what a carry turn does with its own tools. Outreach's own limits hold for outreach. They do not apply to `to_juniper`.
 
 ## Science, and what each idea decides
 
@@ -54,13 +57,15 @@ These are design sources. They are not evidence that Orion feels a need.
 | Record | Change |
 |---|---|
 | `orion_want_event` | `serves`: the needs Orion named, on a spoke or held event. `from_need`: the open need a new want began as |
-| `orion_need_reach` (new) | one row for each offer: the need, its ref, its words, the want or none, when, and when it went quiet |
+| `orion_need_reach` (new) | one row for each offer: the need, its ref, its words, the want or none, when, and when it was seen to be quiet |
 
 Only an Orion turn writes a want event, as before. `orion-durable-runs` writes `orion_need_reach`. The migration only adds things.
 
 ## Switch
 
-`ORION_NEED_REACH_ENABLED`, off by default. Off means nothing is offered, stored or shown to Prime. Naming a need with `--for` works either way. Turning it on changes what Prime reads, so the open attention test needs a new id at that moment.
+`ORION_NEED_REACH_ENABLED`, off by default. Off means nothing is offered, stored or shown to Prime. Naming a need with `--for` works either way. It is one name in two services. **Switch orion-mind on first and off last.** With orion-durable-runs on alone, offers use up their place in the day and Prime never sees them. Before orion-mind is switched on, orion-hub, orion-durable-runs and orion-harness-governor must run this build: Prime's saved state and its orders then hold keys an older one refuses.
+
+Turning it on changes what Prime reads. No attention test is open now: PR #5885 closed the last one on 2026-12-25. If one is open when the switch changes, it needs a new id in the same change.
 
 ## Non-goals
 
@@ -78,4 +83,4 @@ Only an Orion turn writes a want event, as before. `orion-durable-runs` writes `
 
 ## Dangerous failure
 
-Orion learns to answer every silence of Juniper's with an act. Guards: one offer for each silence, 2 a day, letting go is a full answer, and outreach's own limits. Check 5 counts messages sent from these thoughts too.
+Orion learns to answer every silence of Juniper's with an act. Guards: one offer and one thought for each silence, 2 need offers a day, letting go is a full answer, and at most one `to_juniper` message from what a silence brought. That last one is a rule in code (`_one_message_for_a_silence` in orion-mind), because outreach's limits do not apply to `to_juniper`. Check 5 counts messages sent from these thoughts too.

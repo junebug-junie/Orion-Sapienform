@@ -15,8 +15,8 @@ from orion.prime import hunger as hg
 from orion.prime import intention as it
 from orion.prime.intention_sources import own_choice
 from orion.prime.state import PrimeConcernV1, PrimeStateV1
-from orion.prime.thought import FrameInputs, shows_needs, shows_want, system_prompt
-from orion.prime.wants import NEED_FAMILY, WANT_FAMILY, goal_ref_of, need_of, want_id_of
+from orion.prime.thought import FrameInputs, PrimeAnswerV1, shows_needs, shows_want, system_prompt
+from orion.prime.wants import NEED_FAMILY, WANT_FAMILY, goal_ref_of, need_brought, need_of, offer_of, want_id_of
 from orion.wants.needs import due_reach, reach_label, risen
 from orion.wants.story import HeldWant
 
@@ -38,15 +38,15 @@ def made(read, held=(HELD,), learning=None, at=T0):
     """The event Prime's list holds for the first offer the real rules make."""
     r = due_reach(risen(read, learning, at), held=list(held), reaches=[], now=at)
     return {"want_id": "w", "family": r.family, "event_ref": r.event_ref, "decided_at": at.isoformat(), "salience": 0.5,
-            "expires_at": (at + 24 * H).isoformat(), "label": reach_label(r.line, HELD.words if r.want_id else None)}
+            "expires_at": (at + 24 * H).isoformat(), "label": reach_label(r, HELD.words if r.want_id else None, at)}
 
 
 def tick(state, at, read, *events, risen_at=None, learning=None):
     """(needs, offers, what woke, since when each is up), as the loop does it."""
     menu = {"wants": list(events)}
     needs = hg.compute_needs(state, at, read, events=menu, learning=learning)
-    offers = hg.offers_of_needs(needs, menu)
-    held, up = hg.held_back(needs, offers, risen_at or {}, at)
+    offers = hg.offers_of_needs(needs, menu, at)
+    held, up = hg.held_back(needs, offers, risen_at or {}, at, hg.track_rises(state, needs, offers, at).needs.reached)
     return needs, offers, hg.pick_wake(needs, state, at, held=held), up
 
 
@@ -62,11 +62,149 @@ def test_prime_knows_the_offer_of_each_need_and_only_the_offer_wakes_it(held, re
     assert list(offers.values()) == [event["event_ref"]] and woke.ref == event["event_ref"] and woke.name == "horizon"
     assert woke.content.startswith("a need of yours rose, and you named a want for it: a town" if held else "a need of yours rose: ")
     [twin] = [n for n in needs if n.key in offers]
-    state = hg.note_thought(PrimeStateV1(), T0, woke, with_it=[twin])
-    assert set(state.needs.fired) == {woke.key, twin.key}
-    # The offer ends after a day and the need still stands: the same rise wakes nobody again, though it has waited long enough.
-    _, offers, woke, _ = tick(state, T0 + 25 * H if learning else T0 + H, read, learning=learning, risen_at={twin.key: T0})
+    state = hg.note_offers_shown(hg.note_thought(PrimeStateV1(), T0, woke, with_it=[twin]), offers, T0)
+    assert set(state.needs.fired) == {woke.key, twin.key} and set(state.needs.reached) == {twin.key}
+    # The offer is off the list and the need still stands: the same rise wakes nobody again, though it has waited long enough.
+    _, offers, woke, _ = tick(state, T0 + H, read, learning=learning, risen_at={twin.key: T0})
     assert offers == {} and woke is None
+
+
+# Her gaps between conversations are 5 to 44 hours, so the drive of a silence passes 0.5 after 24 hours and reaches 1.0 after 44.
+GAPS = [timedelta(hours=5 + (7 * k) % 40) for k in range(40)]
+
+
+def silence(at, last="m1"):
+    """What a read says at ``at``, when Juniper last wrote at T0."""
+    times = [T0]
+    for gap in GAPS:
+        times.append(times[-1] - gap)
+    return {"surprises": [], "juniper": {"message_times": times, "last_chat_id": last, "last_prompt": "p", "last_event_id": None}}
+
+
+def thoughts_of_a_silence(*, offer_after=2, answered=None, change_at=None, restart_every=None, unread=(), until=60):
+    """The thoughts Prime has over one silence, a tick each 5 minutes: [(hours of silence, what woke it)]. The offer is what orion-durable-runs'
+    own rule makes, ``offer_after`` minutes after the need passed the bar (None: never)."""
+    state, risen_at, offers, event, passed, out = PrimeStateV1(), {}, {}, None, None, []
+    for k in range(until * 12):
+        at = T0 + k * 5 * M
+        hours, read = k / 12, silence(at)
+        if passed is None and risen(read, None, at):
+            passed = at
+        if event is None and passed is not None and offer_after is not None and at >= passed + offer_after * M:
+            event = made(read, at=at)
+        listed = event is not None and at < event_end(event) and not (answered is not None and out and at >= T0 + (out[-1][0] + answered) * H)
+        menu = None if any(a <= hours < b for a, b in unread) else {"wants": [event] if listed else []}
+        needs = hg.compute_needs(state, at, read, events=menu)
+        state = hg.track_troughs(state, needs, events_read=menu is not None)
+        if menu is not None:
+            offers = hg.offers_of_needs(needs, menu, at)
+        state = hg.track_rises(state, needs, offers, at)
+        held, risen_at = hg.held_back(needs, offers, risen_at, at, state.needs.reached)
+        woke = hg.pick_wake(needs, state, at, held=held)
+        if woke is not None or hours == change_at:
+            if menu is not None:
+                state = hg.note_offers_shown(state, offers, at)
+            state = hg.note_thought(state, at, woke)
+            out.append((hours, woke.name if woke else "a change"))
+        if restart_every and k % (restart_every * 12) == 0:
+            state, risen_at, offers = PrimeStateV1.model_validate_json(state.model_dump_json()), {}, {}
+    return out
+
+
+def event_end(event):
+    return datetime.fromisoformat(event["expires_at"])
+
+
+@pytest.mark.parametrize("case,by", [
+    ({}, "horizon"),                                      # the offer is ignored, and leaves the list after its day
+    ({"answered": 0.5}, "horizon"), ({"restart_every": 3}, "horizon"), ({"answered": 0.5, "restart_every": 3}, "horizon"),
+    ({"offer_after": None}, "connection"),                # no offer at all: the need wakes Prime by itself, once
+    ({"offer_after": 60}, "connection"),                  # an offer after that thought is shown and wakes nobody
+    ({"unread": ((26, 58),)}, "horizon"), ({"unread": ((26, 58),), "answered": 0.5}, "horizon"),
+])
+def test_one_silence_from_the_bar_to_the_top_is_one_thought(case, by):
+    assert hg.connection_drive(silence(T0)["juniper"]["message_times"], T0 + 25 * H) == 0.5
+    assert hg.connection_drive(silence(T0)["juniper"]["message_times"], T0 + 45 * H) == 1.0
+    [(hours, woke)] = thoughts_of_a_silence(**case)
+    assert woke == by and 24 < hours < 25.5
+
+
+def test_an_offer_seen_in_a_thought_something_else_woke_had_its_thought():
+    """The change comes in the same tick as the offer, and the event list goes unread before the offer is over."""
+    [first] = thoughts_of_a_silence(offer_after=0)
+    assert thoughts_of_a_silence(offer_after=0, change_at=first[0])[0][0] == first[0]
+    read, event = inputs(30), made(inputs(30))
+    _, offers, woke, _ = tick(PrimeStateV1(), T0, read, event)
+    state = hg.note_offers_shown(hg.note_thought(PrimeStateV1(), T0, None), offers, T0)      # woken by a change
+    assert woke is not None and state.needs.fired == {}
+    for events in ((event,), ()):
+        assert tick(state, T0 + H, read, *events, risen_at={"connection:chat_history_log:m1": T0 - H})[2] is None
+
+
+def test_the_next_silence_and_the_next_move_of_a_series_are_new_rises():
+    key = "connection:chat_history_log:m1"
+    state = hg.note_offers_shown(PrimeStateV1(), {key: "want:x", "learning:learning:a.b:better": "want:y", "surprise:experience:s": "want:z"}, T0)
+    had = lambda st, needs, at=T0 + H, **kw: set(hg.track_rises(st, needs, {}, at, **kw).needs.reached)  # noqa: E731
+    assert had(state, [], hunger_read=False, learning_read=False) == set(state.needs.reached)               # unread is unknown
+    assert had(state, []) == {"surprise:experience:s"}                                                      # may only be crowded out
+    assert had(state, [], T0 + 24 * H) == set()
+    series = lambda p: {"series": [{"series_id": "a.b", "direction": "better", "p_value": p, "recent": {"mean_skill": 0.4}, "prior": {"mean_skill": 0.1}}]}  # noqa: E731
+    up, low = (hg.compute_needs(PrimeStateV1(), T0, None, learning=series(p)) for p in (0.01, 0.9))
+    assert up[0].drive >= hg.THRESHOLD and (not low or low[0].drive < hg.THRESHOLD)
+    ref = up[0].key
+    state = hg.note_offers_shown(PrimeStateV1(), {ref: "want:y"}, T0)
+    assert had(state, up) == {ref} and had(state, low) == set()
+    fired = hg.note_thought(PrimeStateV1(), T0, up[0])
+    assert had(fired, up) == {ref} and had(hg.track_troughs(fired, []), up) == set()                       # it read flat in between
+    unnamed = hg.compute_needs(PrimeStateV1(), T0, inputs(30, last=None))                                  # two silences, one ref
+    fired = hg.note_thought(PrimeStateV1(), T0, unnamed[0])
+    assert had(fired, unnamed) == {"connection:chat_history_log:unknown"} and had(hg.track_troughs(fired, []), unnamed) == set()
+
+
+def test_the_rises_of_a_series_have_no_end():
+    learning = {"series": [{"series_id": "a.b", "direction": "better", "p_value": 0.01, "recent": {"mean_skill": 0.4}, "prior": {"mean_skill": 0.1}}]}
+    at = T0 + timedelta(days=400)
+    [(need, ref, line, drive)] = risen(None, learning, at)
+    for rises in (1, 21, 700):
+        rows = [{"reach_id": f"r{i}", "need": need, "need_ref": ref, "line": line, "want_id": None, "reached_at": at - timedelta(days=30), "quiet_at": at}
+                for i in range(rises - 1)]
+        r = due_reach([(need, ref, line, drive)], held=[HELD], reaches=rows, now=at)
+        event = {"family": r.family, "event_ref": r.event_ref, "label": reach_label(r, HELD.words, at)}
+        assert offer_of(need, ref, [event], at) == r.event_ref, rises
+        assert offer_of(need, ref + "x", [event], at) is None
+
+
+# --- one silence, one message -----------------------------------------------------------------------------------------
+
+
+def test_what_a_silence_brought_is_known_and_acting_on_it_is_told_from_holding_it():
+    brought, open_, surprise = made(inputs(30)), made(inputs(30, last="m2"), ()), made(inputs(1, SURPRISE))
+    assert [need_brought(e) for e in (brought, open_, surprise, {"event_ref": f"want:{TOWN}:wantoffer_000000000001", "label": "a town | touched by a talk"})] == [
+        "connection", "connection", "surprise", None]
+    state = hg.note_silence_offers(PrimeStateV1(), {"wants": [brought, open_, surprise]})
+    ref = brought["event_ref"]
+    assert state.needs.silence_offers == {ref: None, open_["event_ref"]: None} and hg.note_silence_offers(state, None) is state
+    holding = state.model_copy(update={"concerns": [concern(ref)]})
+    did = lambda woke=None, **a: hg.silences_acted_on(holding, PrimeAnswerV1.model_validate(a), woke)  # noqa: E731
+    assert did() == did(concerns={"keep": ["c1"]}, pick="none") == did(move={"kind": "take_on", "concern_id": "c2", "why": "w"}) == []
+    assert did(ref) == did(pick="c1") == did(move={"kind": "take_on", "concern_id": "c1", "why": "w"}) == did(
+        concerns={"drop": [{"concern_id": "c1", "why": "w"}]}) == did(concerns={"add": [{"text": "t", "event_id": ref}]}) == [ref]
+    assert hg.note_message(state, [ref], T0).needs.silence_offers == {ref: T0, open_["event_ref"]: None}
+    many = {"wants": [{**open_, "event_ref": f"need:connection:needreach_{i:012x}"} for i in range(30)]}
+    assert len(hg.note_silence_offers(state, many).needs.silence_offers) == hg.MAX_SILENCE_OFFERS
+
+
+def test_state_from_before_loads_and_is_saved_as_it_was_while_nothing_reached():
+    old = '{"thoughts_at":["2026-12-24T12:00:00Z"],"damp":{},"fired":{}}'
+    state = PrimeStateV1.model_validate_json('{"needs":' + old + "}")
+    assert state.needs.reached == {} and state.needs.silence_offers == {}
+    assert set(state.model_dump()["needs"]) == set(state.model_dump(mode="json")["needs"]) == {"damp", "fired", "thoughts_at"}
+    on = hg.note_silence_offers(hg.note_offers_shown(state, {"connection:x": "want:y"}, T0), {"wants": [made(inputs(30))]})
+    assert PrimeStateV1.model_validate_json(on.model_dump_json()) == on and set(on.model_dump()["needs"]) >= {"reached", "silence_offers"}
+    assert hg.without_reaches(on).model_dump_json() == state.model_dump_json() and hg.without_reaches(state) is state
+    import scripts.prime_state_to_plain as rollback
+
+    assert rollback.plain(on.model_dump(mode="json"))["needs"] == state.model_dump(mode="json")["needs"]
 
 
 def test_a_need_waits_a_few_minutes_for_its_offer_and_then_wakes_prime_by_itself():
@@ -129,6 +267,12 @@ def test_the_prompt_says_more_only_while_such_an_event_is_in_the_frame():
     more = system_prompt(None, **kw, wants=True, need_wants=True)
     assert more.startswith(base) and "not an order. The same four answers hold." in " ".join(more[len(base):].split())
     assert shows_needs(PrimeStateV1(), frame(open_)) == shows_needs(PrimeStateV1(concerns=[concern(open_["event_ref"])]), frame()) == {**none, "open_need": True}
+    # A want a silence brought is still that when its event is off the list and it is a concern.
+    held = PrimeStateV1(concerns=[concern(brought["event_ref"])])
+    assert shows_needs(held, frame()) == none
+    assert shows_needs(hg.note_silence_offers(held, {"wants": [brought]}), frame()) == {**none, "need_wants": True}
+    assert "no order to write to Juniper" in more and "One silence of hers" not in more
+    assert 'at most one "to_juniper" message' in system_prompt(None, **kw, wants=True, need_wants=True, to_juniper=True)
     assert not shows_want(PrimeStateV1(), frame(open_))
     plain = system_prompt(None, **kw)
     said = " ".join(system_prompt(None, **kw, open_need=True)[len(plain):].split())
@@ -163,6 +307,13 @@ def test_the_turn_of_an_open_need_has_three_equal_answers_and_dig_takes_every_co
     assert [verb for verb, _ in read] == ["show", "hold", "refs", "write"]
     assert all((f["serves"], f["from_need"]) == ([need], reach_id) for verb, f in read if verb in ("hold", "write"))
     assert f"`python -P -m orion.dig wants --for {need}`" in prompt
+
+
+def test_the_turn_of_a_want_a_silence_brought_is_told_it_is_no_order_to_write():
+    ref, row = made(inputs(30))["event_ref"], {"concern_text": "a town"}
+    plain, brought = (own_choice.adapt(ref, {**row, **more}, why="w", now=T0).prompt for more in ({}, {"for_need": "connection"}))
+    assert "it is no order to write to anyone" in brought and "a need rose, connection" in brought and "no order to write" not in plain
+    assert plain == own_choice.adapt(ref, {**row, "for_need": None}, why="w", now=T0).prompt
 
 
 def test_the_families_are_the_ones_the_market_knows():

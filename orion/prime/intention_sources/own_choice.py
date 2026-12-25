@@ -115,7 +115,7 @@ def _work(event_ref: str, before: str, first: str, after: str) -> str:
 
 def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
           now: Optional[datetime] = None) -> Union[IntentionSourceV1, str]:
-    """The carry turn's source, or a plain sentence Prime is shown. ``row``: ``{"concern_text": ...}`` from the order."""
+    """The carry turn's source, or a plain sentence Prime is shown. ``row``: ``{"concern_text": ..., "for_need": ...}`` from the order."""
     refused = _ref_refusal(event_ref)
     if refused is not None:
         return refused
@@ -127,7 +127,7 @@ def adapt(event_ref: str, row: Optional[dict[str, Any]], *, why: str,
     if not event_ref.startswith(CONCERN_REF_PREFIX):
         facts.append(f"Where it came from: {cut(one_line(event_ref), 300)}")
     want_id = want_id_of(event_ref)
-    before, first, after = carry_words(want_id) if want_id else ("", "", "")
+    before, first, after = carry_words(want_id, for_need=(row or {}).get("for_need")) if want_id else ("", "", "")
     need = need_of(event_ref)
     prompt = (
         "I am following up something I have been holding in mind. Nobody asked me to: I chose to take it on. The words in "

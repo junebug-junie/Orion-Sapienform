@@ -41,6 +41,7 @@ SCOPED_VIEWS = frozenset({
     "model_call_budget_refusal",  # issue #5620: which model calls were refused, and why
     "reading_comparison",  # issue #5711: how readings were compared with beliefs; times and counts, no words
     "model_call_budget_status",  # Step 7a: shared model-call counter status view for orion_readonly
+    "want_act_reach",  # consult f020d6796ee3: which want reached which act, and by which of the three keys (scripts/sql/2026-12-25_orion_scope_want_act_reach.sql)
 })
 _IDENT_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 _VIEW_RE = re.compile(r"CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+orion_scope\.(\w+)", re.IGNORECASE)

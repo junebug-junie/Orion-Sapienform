@@ -1,6 +1,6 @@
 """Reads and the one write of ``mind.understanding`` (Understanding Step 1a, shadow; issue #5159, checklist #5743).
 
-This service is the only writer of the six ``understanding_*`` tables, and only ever inserts. It writes nothing else:
+This service is the only writer of the ``understanding_*`` tables, and only ever inserts. It writes nothing else:
 no ``temporal_self_event``, no ``experience_use``, no act. The event reads are the benchmark's own statements
 (orion/understanding/sql.py)."""
 from __future__ import annotations
@@ -8,12 +8,16 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
+
+from psycopg import OperationalError
 
 from app.expecting_store import feeling_line, insert_answers, read_waiting
 from orion.expecting.misses import Miss
 from orion.expecting.score import WAKE_LINE
+from orion.exploration.words import read_finding_words
 from orion.feeling.shift import (
     READ_BACK, SPELL_ROWS_SQL, crossed_between, said_in_labels, shift_words, shifts_by_event, understanding_arm, with_words,
 )
@@ -31,6 +35,10 @@ from orion.understanding.sql import (
 from orion.understanding.verify import claim_id_for, standing_text
 
 logger = logging.getLogger("orion-durable-runs.understanding.store")
+
+# UNDERSTANDING_FINDINGS_ENABLED, set where the service builds its runs (AdmissionRuntime._understanding_deps). One value for the run, the grader
+# and the routes: were they to differ, the grader would call evidence gone that the run had read.
+findings_on = False
 
 PRIME_STATE_KEY = "orion:prime:state"
 FIRST_WINDOW = timedelta(hours=24)  # what a run with no earlier version looks back on
@@ -52,6 +60,11 @@ SELECT greatest((SELECT max(created_at) FROM understanding_version WHERE elapsed
                    AND detail IS DISTINCT FROM %(not_asked)s)) AS at
 """
 
+# What the explorers found, for UNDERSTANDING_FINDINGS_ENABLED. Never the finding's label: it is only ids.
+FINDINGS_SQL = """
+SELECT finding_id, kind, things, evidence_refs, measure, measure_json FROM exploration_finding WHERE finding_id = ANY(%(ids)s)
+"""
+
 _CLAIM_COLUMNS = ("claim_id", "version_id", "claim_text", "citations_json", "concern_id", "open_thread_ref",
                   "carried_from_claim_id", "released_concern_id", "concern_text", "expects", "expect_by", "ends_when", "created_at")
 
@@ -69,6 +82,8 @@ INSERT_VERSION_SQL = _insert("understanding_version", VERSION_COLUMNS, "version_
 INSERT_CLAIM_SQL = _insert("understanding_claim", _CLAIM_COLUMNS, "claim_id")
 INSERT_MISS_SQL = _insert("understanding_miss", MISS_COLUMNS, "miss_id")
 
+Situation = Callable[[datetime, datetime], Awaitable[list[str]]]
+
 
 class ParentMoved(RuntimeError):
     """Another version was stored since this run read the picture. Storing now would lose its claims."""
@@ -78,13 +93,46 @@ async def _all(conn: Any, sql: str, params: Optional[Mapping[str, Any]] = None) 
     return [dict(r) for r in await (await conn.execute(sql, params)).fetchall()]
 
 
+async def read_findings(conn: Any, events: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
+    """event_id -> {words, why} of the explorers' findings among the events. A finding with no words, or that can not be read, has a
+    ``why`` and supports nothing; the run goes on. A database that is away fails the run, as every other read here does."""
+    at = {str(e["source_ref"]): str(e["event_id"]) for e in events if e["source_kind"] == "exploration_finding" and e.get("source_ref")}
+    if not at:
+        return {}
+
+    away: list[OperationalError] = []
+
+    async def rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        try:
+            async with conn.transaction():  # a read that fails must not end the caller's own transaction
+                return await _all(conn, sql, params)
+        except OperationalError as exc:
+            away.append(exc)
+            raise
+    try:
+        said = await read_finding_words(rows, await rows(FINDINGS_SQL, {"ids": sorted(at)}))
+    except Exception as exc:  # noqa: BLE001 -- no such table, or no right to read it
+        if isinstance(exc, OperationalError):
+            raise
+        logger.warning("understanding_findings_unread n=%d err=%s", len(at), type(exc).__name__)
+        return {event_id: {"words": "", "why": f"unread: {type(exc).__name__}"} for event_id in at.values()}
+    if away:    # read_words says "unread" and goes on. Here that would end every claim that rests on a finding
+        raise away[0]
+    # The reasons without their refs, so the line stays short. GET /exploration/chain/{id} on orion-explorer says them for each finding.
+    if silent := Counter(str(f.why).split(": ")[0] for f in said.values() if f.why):
+        logger.info("understanding_findings_without_words of=%d why=%s", len(said), dict(silent))
+    return {at[i]: {"words": f.text, "why": f.why} for i, f in said.items()}
+
+
 async def read_bodies(conn: Any, events: Sequence[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
     found = {}
     for kind, (_, sql) in BODY_SQL.items():
         params = body_params(kind, events)
         if params["refs"]:
             found[kind] = await _all(conn, sql, {k: v for k, v in params.items() if f"%({k})s" in sql})
-    return bodies_by_event(events, found)
+    bodies = bodies_by_event(events, found)
+    # Off: no read and no body, so evidence_text finds no words in a finding, as before.
+    return bodies | await read_findings(conn, events) if findings_on else bodies
 
 
 async def read_events(conn: Any, ids: Sequence[str]) -> tuple[dict[str, dict[str, Any]], dict[str, Mapping[str, Any]]]:
@@ -152,9 +200,12 @@ async def feeling_part(conn: Any, trigger_ref: str, *, since: datetime, as_of: d
 
 
 async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brief: UnderstandingRunBriefV1, run_id: str, *,
-                     now: datetime, expecting: bool = True, feeling: bool = False) -> dict[str, Any]:
+                     now: datetime, expecting: bool = True, feeling: bool = False,
+                     situation: Optional[Situation] = None) -> dict[str, Any]:
     """Everything the run needs, as plain data for its checkpoint. ``expecting`` False: no guess that went wrong is asked about.
-    ``feeling``: AROUSAL_SPELL_UNDERSTANDING_ENABLED."""
+    ``feeling``: AROUSAL_SPELL_UNDERSTANDING_ENABLED.
+    ``situation`` (UNDERSTANDING_REPLY_OUTCOMES_ENABLED): what came of the replies since the last picture, one line of context, apart
+    from the guesses. None: nothing is read and the prompt has no such line."""
     from orion.integration.organs import load_organs
 
     concerns, held, prime_ref = prime_view(await asyncio.wait_for(redis_get(PRIME_STATE_KEY), timeout=5.0))
@@ -185,6 +236,7 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         pinned = list(felt["words"])  # newer arousal rows would take the two seats of their organ, and the spell would not be shown
     if told:
         bodies, cited_bodies = with_words(bodies, told), with_words(cited_bodies, told)
+    lines = await situation(since, as_of) if situation is not None else []
 
     if expecting:
         try:  # on a connection of its own: what cannot be read is not asked about, and the picture goes on
@@ -202,7 +254,7 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
             kept = {e.event_id for e in got.events}
             plain = gather(before_pin, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held, arc_subjects=subjects)
             displaced = [{"event_id": e.event_id, "source_kind": e.source_kind} for e in plain.events if e.event_id not in kept]
-        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous, misses=misses,
+        shown = build_prompt(got.events, as_of=as_of, concerns=concerns, previous=previous, misses=misses, situation=lines,
                              standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
         # Over MISSES_SHOWN_MAX a miss waits for the next run. A claim nobody was asked about now does not leave now.
         unasked = {m.claim_id for m in misses} - {m.claim_id for m in shown.misses.values()}

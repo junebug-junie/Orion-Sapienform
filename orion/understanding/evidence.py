@@ -17,7 +17,7 @@ from typing import Any, Iterable, Literal, Mapping, Optional
 
 from orion.temporal_self.now import now_label
 
-ContentSource = Literal["label", "template", "body", "none"]
+ContentSource = Literal["label", "template", "body", "finding", "none"]
 UnreadableReason = Literal["no_content", "label_missing", "fields_missing", "body_missing", "numbers_only"]
 
 CHAT_BODY_MAX = 600  # each of prompt and response
@@ -52,8 +52,10 @@ EVIDENCE_RULES: dict[str, EvidenceRule] = {
     "finding_bet": _LABEL,
     "replica_thought": _LABEL,
     # "memory_episode:<id> and chat_turn:<id> are joined through referent:<id>": all 223 labels of the last 14 days were
-    # ids and joining words (2026-12-22), and a claim about an id would be a guess, as with a reading's bare URL.
-    "exploration_finding": _NONE,
+    # ids and joining words (2026-12-22), and a claim about an id would be a guess, as with a reading's bare URL. So its label never
+    # counts. With UNDERSTANDING_FINDINGS_ENABLED the caller passes the words of what it is about as ``body``
+    # (orion/exploration/words.py, issue #5744). Without them it can support nothing.
+    "exploration_finding": EvidenceRule("finding"),
     "reading_turn": _BODY,  # Orion's journal entry about the reading; the label is often a bare URL
     "reverie_question": _LABEL,
     "dream_day": _LABEL,
@@ -108,8 +110,8 @@ EXCLUDED_KINDS: frozenset[str] = frozenset({
 })
 
 # A blank stored label on one of these loses the event's words, so the first blank row raises the alert. No stored
-# row of any of them was blank on 2026-12-22 (all history). reading_turn needs its body as well, and an
-# exploration_finding cannot be cited yet but its label is still all it has.
+# row of any of them was blank on 2026-12-22 (all history). reading_turn needs its body as well, and so does an
+# exploration_finding: its own label is only ids.
 LABEL_DEPENDENT_KINDS: frozenset[str] = frozenset(
     {k for k, r in EVIDENCE_RULES.items() if r.source == "label"} | {"reading_turn", "exploration_finding"})
 
@@ -191,7 +193,8 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
     """The words of one stored event, and whether they can support a claim.
 
     ``body`` is the row the caller read by ``source_ref`` for a ``body`` kind: {prompt, response}, {statement, invalid_at},
-    {body} or {per_prior}; for an ``arousal_transition`` it may be {shift}. The caller checks ALLOWED_KINDS first; a kind with no rule raises KeyError."""
+    {body} or {per_prior}. For an exploration_finding: {words}. For an ``arousal_transition`` it may be {shift}. The caller checks
+    ALLOWED_KINDS first; a kind with no rule raises KeyError."""
     kind = str(event["source_kind"])
     rule = EVIDENCE_RULES[kind]
     payload = event_payload(event)
@@ -201,7 +204,7 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
     def no(reason: UnreadableReason) -> Evidence:
         return Evidence(text=text, readable=False, reason=reason)
 
-    if rule.source == "none":
+    if rule.source == "none" or (rule.source == "finding" and body is None):
         return no("no_content")
     if kind in LABEL_DEPENDENT_KINDS and not own:
         return no("label_missing")
@@ -221,6 +224,11 @@ def evidence_text(event: Mapping[str, Any], body: Optional[Mapping[str, Any]] = 
         if not any(ch.isalpha() for ch in words):
             return no("body_missing")
         text = f"{text} | {words}"
+    if rule.source == "finding":  # in place of the label, which is ids: a small model copies those badly
+        words = _clean((body or {}).get("words"))
+        if not any(ch.isalpha() for ch in words):
+            return no("body_missing")
+        text = f"exploration finding: {words}"
     return Evidence(text=text, readable=True)
 
 

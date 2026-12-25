@@ -13,6 +13,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from test_admission_runtime_postgres import DSN, InProcessPool, with_database
 from test_expecting_postgres import in_timeline, went_wrong
+from test_understanding_findings_postgres import SENTENCE, A, B, C, add_explored, find, switch
+from test_understanding_replies_postgres import CONTEXT, add_reply, new_tables
 from test_understanding_run_postgres import boot, run
 from understanding_world import MINUTE, Model, add_event, add_turn, bus, claim, make_tables, now_utc, rows
 
@@ -186,4 +188,46 @@ def test_a_run_for_a_guess_that_went_wrong_asks_about_it_and_the_spell_keeps_its
             assert WORDS in on["shown"]["prompt"] and on["events_shown"] <= 24
         else:
             assert on["shown"] == off["shown"]
+    asyncio.run(with_database(scenario))
+
+
+@pytest.mark.parametrize("trigger", [SHOWN, HELD])
+def test_the_spell_a_finding_and_the_reply_line_meet_in_one_run_and_none_takes_another_out(trigger, monkeypatch):
+    """Three switches meet in gather_run: this one, UNDERSTANDING_FINDINGS_ENABLED and UNDERSTANDING_REPLY_OUTCOMES_ENABLED."""
+    async def scenario(pool, saver, store):
+        now = now_utc()
+        await world(pool, now)
+        await add_explored(pool)
+        await new_tables(pool)
+        await find(pool, "f1", [A, B, C], at=now - 10 * MINUTE)
+        for i in range(3):
+            await add_reply(pool, f"r{i}", at=now - (100 + i) * MINUTE, value=1.0)
+        switch(monkeypatch, False)  # booting sets it; this puts it back after the test
+        rt = boot(pool, saver, store, await InProcessPool().boot(), Model())
+        brief = UnderstandingRunBriefV1.model_validate({"understanding": "mind.understanding", "trigger_kind": "chat_turn", "trigger_ref": trigger,
+                                                        "trigger_at": now.isoformat(), "timeout_sec": 60})
+        clock = rt.now
+
+        async def prompt(spell, others):
+            rt.settings.arousal_spell_understanding_enabled = spell
+            rt.settings.understanding_findings_enabled = rt.settings.understanding_reply_outcomes_enabled = others
+            rt.now = clock
+            deps = rt._understanding_deps(rt.runner)
+            if others:
+                rt.understanding_replies.now = lambda: now - 5 * MINUTE  # recorded before the run's window ends
+                await rt.understanding_replies.tick()
+            rt.now = lambda: now
+            return await deps.gather(brief, "run")
+
+        off, alone, others, both = [await prompt(*x) for x in ((False, False), (True, False), (False, True), (True, True))]
+        line = "Recorded since the last picture: 3 of Orion's chat replies."
+        told = trigger == SHOWN
+        for got, spell, more in ((off, False, False), (alone, told, False), (others, False, True), (both, told, True)):
+            text = got["shown"]["prompt"]
+            assert (WORDS in text) is spell and (SENTENCE in text) is more and (CONTEXT + line in text) is more
+            assert (OPEN in got["shown"]["events"].values()) or not spell
+        assert "feeling" not in off and "feeling" not in others and both["feeling"]["arm"] == ("shown" if told else "held_back")
+        if not told:
+            assert both["shown"] == others["shown"] and alone["shown"] == off["shown"]
+        await rt.close()
     asyncio.run(with_database(scenario))

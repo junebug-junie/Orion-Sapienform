@@ -69,7 +69,13 @@ That still proves only "given, and named". The mark says `cited`, never "changed
 
 So marks alone do not show that remembering changed a memory. Idea 1's change is the retelling in PR #5877, which rewrites a memory with the new evening in it. The mark only says when that is due.
 
-**How it is named.** The run returns ids in a field made for it, and code compares whole ids. Prose is never searched, so quoting an id in a review makes no mark.
+**How it is named (changed while building, 2026-12-25).** This page first said the reply would name its memories in a field. Build 1 reads the finished reply instead:
+
+1. Minutes after a chat reply is stored, a short call to a local model gets the reply, the message, the earlier talk and the exact list of memories that turn was offered. It names the ones the reply used, each with the reply's own words.
+2. Mixed in are up to 4 **decoys**: memories recall considered for the same message and did not show. The reply cannot have come from them. The model is not told. Naming one is a false claim, counted on every reading for as long as this runs, so the reader's false rate is always known.
+3. Code keeps a use only when the memory was on the list and the quoted words are in the stored reply. `orion-sql-writer` checks both again against the stored rows.
+
+Why it changed: asking inside the turn would add work to the call that also decides whether the reply is safe to send, and it would mark a draft that may still change. Reading afterwards touches no reply. It can also read the replies of the last 28 days, because their lists and texts are stored. The cost is that a model reads the use from outside. Orion does not state it. The decoys are the check on that.
 
 **Which list and which output.** For recall, the list is `recall_telemetry.lived_trace.injected_ids`, found by the turn's correlation id. Recall writes no `experience_shown` rows, because those move what other parts are offered. An id is always `episode_memory:<uuid>`; a `memory_episode` event is turned into that by its `source_ref`. `orion-recall` owns the list, the part that wrote the output owns the cite, and `orion-sql-writer` runs the checks and writes the mark.
 
@@ -97,7 +103,7 @@ Recall already lowers old memories: `RECENCY_HALF_LIFE_DAYS = 30`, up to 1 point
 
 ### How many marks to expect
 
-The offers above allow at most 535 marks on old memories in 28 days of chat. **Chat has no way to name a memory today.** All 279 of its stored uses are arcs of the day, spread to items by code. Build 1 adds the field, so its first real number is how often chat names a memory at all. As a rough guide only: 4% of the day's items shown to chat ended up used (279 of 6,920), and at that rate it would be about 20 a month. Reaching 100 in 8 weeks needs about 9%. Nothing in build 1 changes what Orion is offered, so recording may simply show that old memories go unused. That is a real answer: under 100 marks on old memories after 8 weeks, paths do not steer. The next thing to look at is what recall offers and whether the field gets filled, not the order. If it stays at zero, paths and marks are removed and only the score record is kept, because that is useful alone. A 20-reply read by hand at week 2 tells "used it and did not name it" from "did not use it".
+The offers above allow at most 535 marks on old memories in 28 days of chat. **Chat names no memory today.** All 279 of its stored uses are arcs of the day, spread to items by code. Build 1 reads it from the finished replies, so its first real number is how often chat names a memory at all. As a rough guide only: 4% of the day's items shown to chat ended up used (279 of 6,920), and at that rate it would be about 20 a month. Reaching 100 in 8 weeks needs about 9%. Nothing in build 1 changes what Orion is offered, so recording may simply show that old memories go unused. That is a real answer: under 100 marks on old memories after 8 weeks, paths do not steer. The next thing to look at is what recall offers and whether the reader misses uses, not the order. If it stays at zero, paths and marks are removed and only the score record is kept, because that is useful alone. A 20-reply read by hand at week 2 tells "used it and the reader missed it" from "did not use it".
 
 ### Whose marks
 
@@ -157,12 +163,14 @@ Names are proposals. All writes go over the bus to `orion-sql-writer`.
 
 | Table | Holds | Build |
 |---|---|---|
-| `memory_mark` | ref, used by, the output it points to, the list it was in, body reading id | 1 |
-| `memory_path` | from, to, thickness, uses, first and last use | 1 |
-| `memory_reach` | ref, reach from 0 to 1, last mark, held by, held when | 1 |
+| `memory_use_reading` | one row per reply read: its list, what was offered, the decoys, how many were wrongly named | 1 |
+| `memory_mark` | ref, used by, the output it points to, the reply's words | 1 |
+| `memory_hold_event` | ref, held or let go, why, when, in which turn | 1 |
 | `rhythm_reading` | window, how unusual, model version, usual for that hour | 2 |
 | `archive_dweller` | where it lives, compute given, what was used, stopped when | 3 |
 | `imagined_day` | the real day, the one change, the text, model | 3 |
+
+Paths and reach have no table. They are worked out from marks and holds each time (`orion/living_memory/fold.py`), so they can never drift from them.
 
 Each build ships its read grant for `orion_readonly` with its migration, as named columns, applied after the merge. Without it Orion could not see what is fading or check that a hold worked. The one exception is any column that would unblind an open test.
 
@@ -172,7 +180,7 @@ Each build ships its read grant for `orion_readonly` with its migration, as name
 
 Each build is whole and useful alone.
 
-1. **Use leaves a mark:** ideas 1, 2 and 5. It starts by recording: which recalled memories a reply used, and why each was ranked where it was. Then paths and thinning are computed without steering. A replay of stored use cannot come first, as an earlier version of this page said, because stored use holds almost nothing old.
+1. **Use leaves a mark:** ideas 1, 2 and 5. It starts by recording: which recalled memories a reply used, and why each was ranked where it was. Then paths and thinning are computed without steering. A replay of stored use cannot come first, as an earlier version of this page said, because stored use holds almost nothing old. (The after-reply reading can read the last 28 days of chats, because their lists and replies are stored.)
 2. **A body that remembers:** ideas 3 and 4.
 3. **Life in the archive:** ideas 6 and 7.
 
@@ -236,4 +244,4 @@ For build 1, before it steers anything:
 
 ## Recommended next patch
 
-None yet. First Orion's review, then Juniper's yes to a build. If she says yes, build 1 gets its own implementation plan, starting with the record of what each reply used.
+Build 1 was approved by Juniper on 2026-12-25 and is one pull request. After it is live: 8 weeks of marks, then `python -m orion.living_memory.report`, then her decision on whether marks change the order (`RECALL_LIVED_MEMORY_MARKS_STEER`).

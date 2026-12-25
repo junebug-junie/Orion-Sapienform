@@ -198,7 +198,7 @@ organs:
     # count as memory's use (shown rows reader_organ=memory, run ref thought_decision:<corr>).
     stance_workflows: [pr_field_note, reminiscence]
     temporal_sources: [memory_episode, consolidation_window_close, body_change_review]
-    families: [memory.consolidation, orion.memory_hold, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
+    families: [memory.consolidation, memory.use_reading, orion.memory_hold, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
                topic_foundry.run, concept_induction, durable.pr_field_note]
     workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note, pr.review_brief]
     # Living memory build 1 (2026-12-25): a hold is Orion's choice (dig hold / letgo), filed as the act orion.memory_hold. A use

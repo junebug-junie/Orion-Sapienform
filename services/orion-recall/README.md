@@ -1017,6 +1017,17 @@ and the bus anomaly feed. The exclusions apply only when `RECALL_PCR_ENABLED` is
 is the only mode in which cortex-exec sends the continuity/purposeful phases. An empty continuity or belief digest now renders as an empty
 string, not a bare header.
 
+## 16a) What use does to a memory's place (living memory, build 1)
+
+Design: `docs/superpowers/specs/2026-12-24-living-memory-design.md`. Code: `app/lived_marks.py`, `orion/living_memory/fold.py`.
+Recall lowers a memory by age. With marks (`memory_mark`: a chat reply used it) and holds (`memory_hold_event`: Orion keeps
+it), the clock starts at the last use, and a held memory stops fading. Every rerank stores both orders and the reason per
+memory in `recall_telemetry.lived_trace.why`: `today`, `with_marks`, `rows` (fit, age, near, importance, correction, window),
+`marks_read` (false: the tables could not be read, so there is no second order) and `steered`.
+
+The prompt gets today's order. `RECALL_LIVED_MEMORY_MARKS_STEER=true` serves the order with marks; that is Juniper's decision
+after 8 weeks of marks. With no marks and no holds the two orders are equal.
+
 ## 17) Lived-memory recall (issues #3533, #3534, #3573, "Recall rev 2" steps 1-2)
 
 Code: `app/lived_memory.py` (reader + index loop), `orion/memory/lived_memory.py` (which rows may be

@@ -155,7 +155,8 @@ def dig_help_cap() -> int:
     # 6500 -> 6650 (2026-12-16): `mind-now` and `thread` added two lines (issue #5158; both on main and here, help is at 6622).
     # 6650 -> 6800 (2026-12-18): `project idea|scope|start|end|choose|choices` added one line (issue #5273; help is at 6754).
     # 6800 -> 7100 (2026-12-18): `paint` added two lines (spec 2026-12-18-orion-paints-from-a-turn-design.md; help is at 6965).
-    return 7100
+    # 7100 -> 7300 (2026-12-25): `fading`, `hold` and `letgo` added two lines (living memory build 1; help is at 7260).
+    return 7300
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):

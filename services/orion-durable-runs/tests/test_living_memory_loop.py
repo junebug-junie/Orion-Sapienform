@@ -40,12 +40,13 @@ class Bench:
     def __init__(self, turns, reply=answers("kiln"), today=0, stored=(), payload=None, texts=TEXTS):
         self.asked, self.sent, self.payload = [], [], payload
         self.turns, self.reply, self.today, self.stored, self.texts = turns, reply, today, stored, texts
-        self.publishes = True
+        self.publishes, self.busy = True, False
         self.reader = L.LivingMemoryReader(pool=None, ask=self.ask, publish=self.publish, lookback_days=28, now=lambda: NOW)
         self.reader._rows = self.rows
 
     async def rows(self, sql, args):
         return {L.TODAY_SQL: [{"n": self.today}], L.READ_SQL: [{"output_ref": r} for r in self.stored], L.TURNS_SQL: self.turns,
+                L.TURN_ACTIVE_SQL: [{"yes": 1}] if self.busy else [],
                 L.TEXTS_SQL: [{"ref": r, "text": t} for r, t in self.texts.items()]}[sql]
 
     async def ask(self, verb, metadata, route, **kw):
@@ -97,6 +98,14 @@ def test_no_seat_ends_the_look_and_never_counts_against_the_reply(payload):
     assert b.look() == 2 and {r.status for r in b.sent} == {"read"}
 
 
+def test_nothing_is_asked_while_a_turn_runs():
+    b = Bench([turn()])
+    b.busy = True
+    assert b.look() == 0 and b.asked == []
+    b.busy = False
+    assert b.look() == 1
+
+
 def test_an_answer_that_is_not_the_asked_shape_is_stored_as_unreadable_after_three_tries():
     b = Bench([turn()], reply=lambda p: "I think it used the kiln.")
     assert [b.look() for _ in range(L.MAX_ASKS)] == [0, 0, 1]
@@ -139,7 +148,7 @@ def test_on_real_postgres_the_real_queries_find_juniper_s_turn_and_not_the_test_
             async with AsyncConnectionPool(DSN, min_size=1, max_size=2, open=False,
                                            kwargs={"autocommit": True, "options": f"-c search_path={schema}"}) as pool:
                 async with pool.connection() as conn:
-                    for sql in (WORLD.TABLES, WORLD.rows(),
+                    for sql in (WORLD.TABLES, WORLD.rows(), WORLD.TURN_TABLES,
                                 (REPO_ROOT / "services/orion-sql-db/manual_migration_living_memory_v1.sql").read_text()):
                         await conn.execute(sql, prepare=False)
                 b = Bench([])

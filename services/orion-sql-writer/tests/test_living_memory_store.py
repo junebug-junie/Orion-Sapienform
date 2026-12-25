@@ -101,6 +101,12 @@ def test_on_real_postgres_a_reply_is_marked_once_and_a_bad_reading_leaves_nothin
         again = reading(reading_id="memuse_bbbbbbbbbbbb", marks=[{"memory_ref": WORLD.CANAL, "quote": WORLD.QUOTE}])
         assert P.write("memory.use_reading.v1", again.model_dump(mode="json")) is False  # another reading of the same reply
         assert one("SELECT memory_ref, output_ref, quote FROM memory_mark") == (WORLD.KILN, "chat_history_log:chat-a", WORLD.QUOTE)
+        from orion.living_memory import report as R
+
+        with engine.connect() as c:
+            got = [dict(r) for r in c.exec_driver_sql(R.ROWS_SQL, {"since": NOW - timedelta(days=1)}).mappings()]
+            ages = {r["ref"]: r["at"] for r in c.exec_driver_sql(R.AGES_SQL).mappings()}
+        assert got[0]["used"] == [WORLD.KILN] and R.report(got, ages, since=NOW - timedelta(days=1), now=NOW)["used"] == 1
         hold = MemoryHoldV1(event_id="memhold_0123456789ab", memory_ref=WORLD.CANAL, action="hold", because="It was a good day.", at=NOW)
         assert P.write("memory.hold.v1", hold.model_dump(mode="json")) is True
         assert P.write("memory.hold.v1", hold.model_dump(mode="json")) is False

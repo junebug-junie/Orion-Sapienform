@@ -154,6 +154,16 @@ families:
     lanes: [fast, agent, agent-gpu2]
     placement: one_of
     weighted: false
+  memory.use_reading:
+    # 2026-12-25, living memory build 1 (docs/superpowers/specs/2026-12-24-living-memory-design.md): one short model call per
+    # finished chat reply, at most 60 a day, never while a turn runs. A measurement: it opens no act and bids nothing, so it
+    # has no history and stays out of the weights, like durable.understanding.
+    tier: 2
+    priority: background
+    deferrable_window_s: 86400
+    lanes: [agent]
+    placement: one_of
+    weighted: false
   self_regulate.shed:
     # 2026-11-05, ladder retirement PR 5 (docs/superpowers/specs/2026-11-04-retire-proposal-policy-dispatch-
     # rungs.md "PR 5"): Orion's cooling world act. "The cabinet is warming" (elevated or hot AND rising

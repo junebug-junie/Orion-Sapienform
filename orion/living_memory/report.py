@@ -1,0 +1,110 @@
+"""Has a mark told us anything? The figures the 8-week decision needs (living memory, build 1). Read-only.
+
+    PGURL=<orion_readonly dsn> python -m orion.living_memory.report [--days 56]
+
+Marks change nothing in the prompt until Juniper says so. This prints, from the stored rows only: how good the reader is (the
+decoys), how many old memories were used, whether the order with marks would have put the used memories higher than today's
+order did, and whether two memories used together early are used together again later. The rules it is judged by are in
+docs/superpowers/specs/2026-12-24-living-memory-design.md. No memory's words are printed.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+from itertools import combinations
+from typing import Any, Iterable, Optional, Sequence
+
+from orion.living_memory.evals.run_memory_use_trial import interval
+
+OLD_DAYS = 30.0
+MIN_OLD_MARKS = 100   # under this after 8 weeks, paths do not steer (design, "what build 1 can show")
+TRAIN_SHARE = 5 / 8   # the first 5 of 8 weeks make the paths, the last 3 test them
+
+ROWS_SQL = """
+SELECT u.output_ref, u.output_at, u.status, u.offered, u.decoys, u.decoys_claimed, u.list_degraded,
+       coalesce((SELECT jsonb_agg(m.memory_ref) FROM memory_mark m WHERE m.reading_id = u.reading_id), '[]'::jsonb) AS used,
+       (SELECT jsonb_agg(r.lived_trace->'why') FROM recall_telemetry r
+         WHERE r.corr_id = u.correlation_id AND r.lived_trace ? 'why') AS whys
+FROM memory_use_reading u WHERE u.output_at > %(since)s ORDER BY u.output_at
+"""
+AGES_SQL = """
+SELECT 'episode_memory:' || memory_id AS ref, coalesce(occurred_at, created_at) AS at FROM episode_memory
+UNION ALL SELECT 'stance:' || crystallization_id, created_at FROM memory_crystallizations
+UNION ALL SELECT 'person_fact:' || fact_id, created_at FROM person_fact
+"""
+
+
+def order_change(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    """For each used memory in a recall that has both orders: its place today and its place with marks (1 is first)."""
+    up = down = same = 0
+    today_sum = marks_sum = 0
+    for r in rows:
+        for why in r["whys"] or []:
+            today, with_marks = why.get("today") or [], why.get("with_marks") or []
+            for ref in set(r["used"]) & set(today) & set(with_marks):
+                a, b = today.index(ref) + 1, with_marks.index(ref) + 1
+                today_sum, marks_sum = today_sum + a, marks_sum + b
+                up, down, same = up + (b < a), down + (b > a), same + (b == a)
+    n = up + down + same
+    return {"used_and_ranked": n, "higher_with_marks": up, "lower_with_marks": down, "same": same,
+            "mean_place_today": round(today_sum / n, 2) if n else None, "mean_place_with_marks": round(marks_sum / n, 2) if n else None}
+
+
+def path_test(rows: Sequence[dict[str, Any]], since: datetime, now: datetime) -> dict[str, Any]:
+    """Pairs OFFERED together in the last weeks: how often were both used, with and without an earlier path?"""
+    cut = since + (now - since) * TRAIN_SHARE
+    known = {p for r in rows if r["output_at"] <= cut for p in combinations(sorted(r["used"]), 2)}
+    seen: Counter[bool] = Counter()
+    both: Counter[bool] = Counter()
+    for r in rows:
+        if r["output_at"] > cut:
+            for p in combinations(sorted(r["offered"]), 2):
+                seen[p in known] += 1
+                both[p in known] += set(p) <= set(r["used"])
+    return {"paths_made": len(known), "pairs_with_a_path": seen[True], "used_together_again": both[True],
+            "pairs_without": seen[False], "used_together_anyway": both[False]}
+
+
+def report(rows: Sequence[dict[str, Any]], ages: dict[str, datetime], *, since: datetime, now: datetime) -> dict[str, Any]:
+    read = [r for r in rows if r["status"] == "read"]
+
+    def old(r: dict[str, Any], ref: str) -> bool:
+        at: Optional[datetime] = ages.get(ref)
+        return at is not None and r["output_at"] - at > timedelta(days=OLD_DAYS)
+
+    offered, used = [(r, x) for r in read for x in r["offered"]], [(r, x) for r in read for x in r["used"]]
+    decoys, claimed = sum(len(r["decoys"]) for r in read), sum(len(r["decoys_claimed"]) for r in read)
+    kinds = {k: {"offered": sum(x.startswith(k + ":") for _, x in offered), "used": sum(x.startswith(k + ":") for _, x in used)}
+             for k in ("episode_memory", "stance", "person_fact")}
+    old_used = sum(old(r, x) for r, x in used)
+    return {
+        "since": since.isoformat(), "replies_read": len(read), "unreadable": len(rows) - len(read),
+        "replies_that_used_one": sum(bool(r["used"]) for r in read), "offered": len(offered), "used": len(used),
+        "decoys": decoys, "decoys_claimed": claimed, "gap_95": interval(read), "by_kind": kinds,
+        "old_offered": sum(old(r, x) for r, x in offered), "old_used": old_used, "enough_old_marks": old_used >= MIN_OLD_MARKS,
+        "order": order_change(read), "paths": path_test(read, since, now),
+        "cannot_be_marked": "every part but chat: build 1 reads only chat replies, so nothing here says the others used nothing",
+    }
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--days", type=float, default=56.0)
+    args = ap.parse_args(argv)
+    import psycopg
+    from psycopg.rows import dict_row
+
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=args.days)
+    with psycopg.connect(os.environ["PGURL"], row_factory=dict_row, options="-c default_transaction_read_only=on") as conn:
+        rows = conn.execute(ROWS_SQL, {"since": since}).fetchall()
+        ages = {r["ref"]: r["at"] for r in conn.execute(AGES_SQL).fetchall() if r["at"]}
+    print(json.dumps(report(rows, ages, since=since, now=now), indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

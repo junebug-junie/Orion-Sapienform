@@ -2540,6 +2540,12 @@ Needs `manual_migration_model_call_budget_v3.sql`, `manual_migration_model_call_
 
 Each rest and wake is copied into `temporal_self_event` as `rest_transition`. A job whose deadline passes during a rest still ends `workflow_deadline`. The rest record is the Redis key `orion:mesh:rest_mode`; an unreadable one reads as awake. Design: `docs/superpowers/specs/2026-12-15-orion-rest-mode-design.md`.
 
+## Which memories a reply used (living memory, build 1)
+
+`app/living_memory_loop.py`, every 5 minutes: takes up to 4 of Juniper's answered chats that are at least 10 minutes old and unread, and asks a local model (verb `memory_use_reading_v1`, route `memory_distill`, gpu1) which of the memories that turn was offered the reply used. Up to 4 decoys are mixed in, so the model's false rate is counted on every reading. The reading goes out on `orion:memory:use_reading`; orion-sql-writer checks it against the stored list and reply, then writes `memory_use_reading` and `memory_mark`. At most 60 a day. It asks nothing while a turn runs. No seat or a heat refusal ends the look and does not count against the reply. An answer of the wrong shape three times is stored as `unreadable`.
+
+After a first deploy it works through the last `LIVING_MEMORY_LOOKBACK_DAYS` (28) of chats, oldest first. State: `/health` → `living_memory`. Figures: `python -m orion.living_memory.report`. Off: `LIVING_MEMORY_READINGS_ENABLED=false` and restart.
+
 ## Understanding shadow (Step 1a)
 
 One run at a time writes what recent events mean for Orion, as claims that each cite stored events (`mind.understanding`, issue #5159). Design: `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`; its "Found while building" sections win. **Shadow: nothing of Orion's reads it.** No `temporal_self_event` or `experience_use` row is written, and Prime's prompt is untouched.

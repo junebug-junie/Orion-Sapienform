@@ -20,6 +20,12 @@ CREATE TABLE person (person_id text, display_name text);
 CREATE TABLE person_fact (fact_id text, person_id text, category text, value_text text, created_at timestamptz);
 """
 
+# What "is a turn running" reads (durable-runs' TURN_ACTIVE_SQL). Empty: no.
+TURN_TABLES = """
+CREATE TABLE gpu_pool_leases (priority text, work_class text, status text, created_at timestamptz, updated_at timestamptz, turn_correlation_id text);
+CREATE TABLE durable_admission_runs (terminal text, request jsonb, created_at timestamptz);
+"""
+
 
 def rows() -> str:
     mem = ",".join(f"('{ref.split(':')[1]}', '{text}', now() - interval '{days} days', now() - interval '{days} days', 0.6, 'active', 'unconfirmed')"

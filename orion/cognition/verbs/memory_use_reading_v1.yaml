@@ -17,6 +17,6 @@ steps:
 # The prompt itself is built in orion/living_memory/reading.py. Called only by durable-runs' living memory loop.
 physiology:
   tier: 2
-  family: memory.consolidation
-  lanes: [memory_distill]
+  family: memory.use_reading
+  lanes: [agent]
   deferrable_window_s: 86400

@@ -4,7 +4,7 @@ Design: docs/superpowers/specs/2026-12-24-living-memory-design.md. Every LOOK_SE
 last LOOKBACK, asks a local model through cortex (``memory_use_reading_v1``), and publishes one ``MemoryUseReadingV1`` each.
 orion-sql-writer checks it against the stored rows and keeps it. Nothing here changes a reply, a memory or an order.
 
-It waits until a reply is SETTLE old, so it never competes with the turn it reads. No seat, or a body too hot, ends the look:
+It never asks while a turn runs, and waits until a reply is SETTLE old. No seat, or a body too hot, ends the look:
 the reply stays unread and is asked about later. An answer that is not the asked shape is tried MAX_ASKS times, then stored
 as ``unreadable``, so "could not read" is counted and never looks like "used nothing".
 
@@ -22,10 +22,12 @@ from typing import Any, Awaitable, Callable, Mapping, Optional
 from psycopg.rows import dict_row
 
 from app.exploration_pick import gateway_reply
+from app.understanding_grade import TURN_ACTIVE_SQL, TURN_QUIET
 from orion.core.bus.async_service import RpcPublishedToNobody
 from orion.gpu_pool.shed_backoff import gateway_shed_refusal
 from orion.living_memory.reading import PROMPT_VERSION, ReadingReplyError, Sheet, Uses, build_prompt, make_sheet, read_answer
 from orion.living_memory.sql import TEXTS_SQL, TURNS_SQL, flat
+from orion.schemas.durable_run import CHAT_ORION_TURN_WORKFLOW
 from orion.schemas.living_memory import MemoryUseReadingV1
 
 logger = logging.getLogger("orion-durable-runs.living_memory")
@@ -102,6 +104,9 @@ class LivingMemoryReader:
         texts = {r["ref"]: r["text"] for r in await self._rows(TEXTS_SQL, {"refs": refs})}
         done = 0
         for turn in turns:
+            if await self._turn_active():
+                self.last_error = "not now: a turn is running"
+                break
             try:
                 done += await self._read(turn, texts)
             except NotNow as exc:
@@ -111,6 +116,11 @@ class LivingMemoryReader:
                 self.last_error = f"{type(exc).__name__}: {exc}"[:300]
                 logger.warning("memory_use_reading_failed ref=%s", output_ref(turn), exc_info=True)
         return done
+
+    async def _turn_active(self) -> bool:
+        now = self.now()
+        return bool(await self._rows(TURN_ACTIVE_SQL, {"workflow": CHAT_ORION_TURN_WORKFLOW, "since": now - timedelta(hours=2),
+                                                       "quiet": now - TURN_QUIET}))
 
     async def _read(self, turn: Mapping[str, Any], texts: Mapping[str, str]) -> int:
         ref = output_ref(turn)

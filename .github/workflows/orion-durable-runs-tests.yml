@@ -116,6 +116,7 @@ on:
       - "scripts/sql/2026-12-23_grant_*_integration_measure.sql"   # granted for real in tests/test_integration_measure_postgres.py
       - "services/orion-sql-db/manual_migration_integration_measure_v1.sql"
       - "orion/understanding/**"                # mind.understanding (Understanding Step 1a)
+      - "orion/living_memory/**"                # the after-reply reading loop (living memory, build 1)
       - "orion/schemas/understanding.py"
       - "services/orion-sql-db/manual_migration_understanding_v1.sql"   # tests/understanding_world.py applies it
       - "orion/memory/dream_day.py"            # its parse / ref check / memories / grade
@@ -235,6 +236,7 @@ on:
       - "scripts/sql/2026-12-23_grant_*_integration_measure.sql"   # granted for real in tests/test_integration_measure_postgres.py
       - "services/orion-sql-db/manual_migration_integration_measure_v1.sql"
       - "orion/understanding/**"                # mind.understanding (Understanding Step 1a)
+      - "orion/living_memory/**"                # the after-reply reading loop (living memory, build 1)
       - "orion/schemas/understanding.py"
       - "services/orion-sql-db/manual_migration_understanding_v1.sql"   # tests/understanding_world.py applies it
       - "orion/memory/dream_day.py"            # its parse / ref check / memories / grade

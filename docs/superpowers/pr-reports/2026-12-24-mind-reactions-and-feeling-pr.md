@@ -61,7 +61,7 @@ It also adds a check that says when to remove Feeling again.
 2. `scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` is applied. This holds for all but `AROUSAL_SPELL_UNDERSTANDING_ENABLED`. It is not applied: on 2026-12-25 none of its four reads was allowed. After it, run `scripts/sql/2026-12-24_check_mind_reactions_and_feeling.sql`: one real read as each role on each object, printed as row counts. A missing right prints `permission denied` in its place.
 3. Juniper has said yes, one switch at a time.
 4. For the first two switches: `substrate_attention_broadcast_log` is getting new rows. It has had none since 2026-12-24 18:20Z, so closing issue #5919 comes first. While it is open neither switch does anything, so neither can be tested. The code enforces this one too: neither switch acts on an old graph copy, in the first tick of a new process, or after a tick that left no row. The log says `substrate_attention_switches_held`, and the tick's own row says why (`mind_joins_held`), except on an old copy, where there is no row and only the log says it. When a write fails for another reason, one tick can act before that is known.
-5. For the first two switches: set `ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS=1080` in orion-substrate-runtime in the same step, and back to 168 after the verdict. The check of the feeling needs 100 ticks from 10 separate spells, for engaged and strained each. In the stored week strained had 20 ticks from 2 spells, so it needs about 35 days. The check of reactions counts up to 28 days from this log.
+5. For the first two switches: set `ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS=1080` in orion-substrate-runtime in the same step, and back to 168 after the verdict. The check of the feeling needs 100 ticks from 10 separate spells, for engaged and strained each. At the rate of the stored week strained needs about 35 days. The check of reactions counts up to 28 days from this log.
 6. For `ORION_REVERIE_AGENDA_THREADS_ENABLED`: orion-thought, orion-mind, orion-hub, orion-explorer and orion-durable-runs all run this version, and so does the checkout that Orion's `dig` runs from. They read the agenda, and an older one refuses the whole agenda when it holds the word `own_echo`. Turning the switch off does not take the word out of the stored agenda, so check for it before going back to older code.
 
 **On:** set the key to `true` in the service's `.env_example` and live `.env`, and restart that service.
@@ -121,6 +121,7 @@ orion-substrate-runtime: 681 passed, 6 skipped, 14 failed, 9 errors. The same 14
   test_grammar_consumer_integration.py was left out, as before.
 Break the code: 11 deliberate breaks of the new lines, one at a time. 10 failed a test. The other moved the end of the week in which
   a use counts from the win to the present moment, which is the same thing in that test, because its win is made at that moment.
+orion-static-gates.yml, every step that runs Python: none failed
 ```
 
 After main came in with Expecting on and the attention winner test closed (2026-12-25), whole suites, throwaway Postgres 16:

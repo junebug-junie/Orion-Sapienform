@@ -79,7 +79,7 @@ Neither attention switch acts on an old graph copy, which stores no contest row,
 
 Closing issue #5919 is a precondition of both attention switches. While it is open they are held on every tick.
 
-**How long the check takes.** It needs 100 ticks from 10 separate spells, for engaged and strained each. In the stored week engaged had 163 ticks from 7 spells and strained 20 from 2. So engaged needs about 10 days and strained about 35.
+**How long the check takes.** It needs 100 ticks from 10 separate spells, for engaged and strained each. At the rate of the stored week, strained is the slower one and needs about 35 days. The script prints both levels; engaged is not given here, because it follows Juniper's messages.
 
 **Why the comparison is not put in `substrate_attention_schema`.** That row is written by five kinds of process, has a fixed narrow shape, and is refused by an older reader when a field is added. It is written also while the graph copy is old, and a comparison made then would judge a contest that is frozen. 45 days of the log cost about 135 MB.
 

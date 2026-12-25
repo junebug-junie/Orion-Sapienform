@@ -142,6 +142,12 @@ class TestDamagedEdge:
         guardian, _ = _guardian(monkeypatch, bus_redis=_FakeRedis(), falkordb=falkor, restart_counts={})
         assert asyncio.run(guardian._check_bus_graph_damage(T0)) == ([], {"damaged_edges": 0, "empty_edges": 1})
 
+    def test_a_property_read_that_times_out_counts_as_a_failed_scan(self, monkeypatch) -> None:
+        falkor = _FakeRedis(damage=[self.DAMAGED] * 3, read_error="Query timed out")
+        guardian, _ = _guardian(monkeypatch, bus_redis=_FakeRedis(), falkordb=falkor, restart_counts={})
+        seen = [[a.kind for a in asyncio.run(guardian._check_bus_graph_damage(T0))[0]] for _ in range(3)]
+        assert seen == [[], [], ["graph_damage_unwatched"]]
+
     @pytest.mark.parametrize("bad", [ConnectionError("down"), [], [["x"], None, []], "text"])
     def test_a_scan_that_keeps_failing_alerts(self, monkeypatch, bad) -> None:
         seen = [[a.kind for a in alerts] for alerts, _ in self._check(monkeypatch, bad, bad, bad)]
@@ -169,13 +175,15 @@ class TestAlertGate:
 
 
 class _FakeRedis:
-    def __init__(self, *, stats=None, persistence=None, save="3600 1", graph_count=None, damage=None, empty_edges_read_fine=False) -> None:
+    def __init__(self, *, stats=None, persistence=None, save="3600 1", graph_count=None, damage=None, empty_edges_read_fine=False,
+                 read_error="Attempted to access undefined attribute") -> None:
         self._stats = stats or {}
         self._persistence = persistence or {}
         self._save = save
         self._graph_count = graph_count
         self._damage = damage or []
         self._empty_edges_read_fine = empty_edges_read_fine
+        self._read_error = read_error
 
     async def info(self, section: str):
         return self._stats if section == "stats" else self._persistence
@@ -187,7 +195,7 @@ class _FakeRedis:
         if "count(e.count)" in args[2]:
             if self._empty_edges_read_fine:
                 return [["count(e.count)"], [[0]], ["stats"]]
-            raise redis.exceptions.ResponseError("Attempted to access undefined attribute")
+            raise redis.exceptions.ResponseError(self._read_error)
         if "size(keys(e)) = 0" in args[2]:
             reply = self._damage.pop(0) if self._damage else [["type(e)", "count(e)"], [], ["stats"]]
             if isinstance(reply, Exception):

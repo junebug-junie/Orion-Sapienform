@@ -73,7 +73,7 @@ tests/scripts/test_rebuild_affected_services.py            115 passed
 tests/scripts/test_rebuild_services_from_git_diff.py       101 passed
 services/orion-bus-mirror/tests                            112 passed, 32 skipped (async plugin missing here; run before the review fixes)
 services/.../test_stale_channel_node_cleanup.py              9 passed (after the review fixes)
-services/orion-mesh-guardian tests + evals  165 passed (async tests included)
+services/orion-mesh-guardian tests + evals  166 passed (async tests included)
 With the old service_rebuild_paths.yaml: the 2 catalog tests fail.
 ```
 

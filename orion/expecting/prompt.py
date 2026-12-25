@@ -62,6 +62,7 @@ class Guess:
     why: str = ""
     claim_ids: tuple[str, ...] = ()
     contradicts: bool = False  # the reason ends on the opposite direction
+    from_reason: bool = False  # it left its word out, and the end of its reason was read instead
 
     def plain(self) -> dict[str, Any]:
         return {"word": self.word, "why": self.why, "claim_ids": list(self.claim_ids), "contradicts": self.contradicts}
@@ -71,11 +72,14 @@ class Guess:
 class Guesses:
     by_key: Mapping[str, Guess] = field(default_factory=dict)  # item key -> guess, for every thing on the menu
     unread: int = 0  # answers that could not be read, or were left out
-    from_reason: int = 0  # answers without a word, read from the end of their reason
 
     @property
     def contradicting(self) -> int:
         return sum(g.contradicts for g in self.by_key.values())
+
+    @property
+    def from_reason(self) -> int:
+        return sum(g.from_reason for g in self.by_key.values())
 
     def settled(self) -> "Guesses":
         """What still contradicts itself says nothing. It keeps its reason, so the fault can be read back."""
@@ -118,12 +122,14 @@ def direction_of(why: str) -> int:
     return 1 if found[-1]["way"].lower() == "more" else -1
 
 
+_ENDING = re.compile(r"\bso (?:(?:much )?(?P<way>more|less) likely(?: than usual)?|as likely as usual)\W*$", re.I)
+
+
 def _word_of(why: str) -> str:
-    """For an answer that left its word out: what its reason ends on. Never "much": nobody said so. Empty when it ends on nothing."""
-    way = direction_of(why)
-    if way:
-        return "more" if way > 0 else "less"
-    return AS_USUAL if re.search(r"\bas likely as usual\W*$", why, re.I) else ""
+    """For an answer that left its word out: the ending the prompt asks for, and nothing looser, because this becomes the guess.
+    Never "much": the word itself was not said. Empty when the reason ends any other way."""
+    end = _ENDING.search(why)
+    return (end["way"] or AS_USUAL).lower() if end else ""
 
 
 def _side(word: str) -> int:
@@ -147,7 +153,6 @@ def read_guesses(text: str, items: Sequence[ExpectationMenuItemV1], claims: Sequ
     if not isinstance(rows, list):
         raise GuessReplyError("the reply has no guesses")
     out: dict[str, Guess] = {}
-    from_reason: set[str] = set()
     for row in rows:
         row = row if isinstance(row, Mapping) else {}
         handle = re.fullmatch(r"\W*X(\d+)\W*", str(row.get("thing") or ""), re.I)
@@ -159,15 +164,14 @@ def read_guesses(text: str, items: Sequence[ExpectationMenuItemV1], claims: Sequ
         if handle is None or not 1 <= int(handle[1]) <= len(items) or word not in WORDS:
             continue
         key = items[int(handle[1]) - 1].key
-        if missing and key not in out:
-            from_reason.add(key)
         named = re.findall(r"\bP(\d+)\b", json.dumps(row.get("claims") or []), re.I)
         ids = tuple(dict.fromkeys(claims[int(n) - 1].claim_id for n in named if 1 <= int(n) <= len(claims)))
-        # The first answer about a thing counts. The end of a long reason is what the check reads, so it is read before the cut.
-        out.setdefault(key, Guess(word, why[:WHY_MAX], ids, _side(word) * direction_of(why) < 0))  # type: ignore[arg-type]
+        # The first answer about a thing counts, but a word that was said counts before one read from a reason. The end of a long reason is what the check reads, so it is read before the cut.
+        if key not in out or (out[key].from_reason and not missing):
+            out[key] = Guess(word, why[:WHY_MAX], ids, _side(word) * direction_of(why) < 0, missing)  # type: ignore[arg-type]
     if not out:
         raise GuessReplyError("no guess could be read")
-    return Guesses({i.key: out.get(i.key, Guess(AS_USUAL)) for i in items}, len(items) - len(out), len(from_reason))
+    return Guesses({i.key: out.get(i.key, Guess(AS_USUAL)) for i in items}, len(items) - len(out))
 
 
 def better(first: Guesses, second: Guesses) -> Guesses:

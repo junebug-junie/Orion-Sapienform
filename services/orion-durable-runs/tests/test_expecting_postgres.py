@@ -321,6 +321,10 @@ def test_a_miss_comes_back_with_its_record_and_the_new_claim_answers_it():
             await conn.execute("UPDATE understanding_version SET elapsed_ms = 900")  # the fake model can take 0 ms, which reads as no model call
         report = await expecting_report(pool, days=14, now=now_utc(), on=True)
         assert report["claims_that_expect"] == {"with_expects": 1, "of": 1, "share": 1.0}, "older pictures are not blamed"
+        async with pool.connection() as conn:
+            await conn.execute("UPDATE understanding_claim SET expects = NULL")
+        never = await expecting_report(pool, days=14, now=now_utc(), on=True)
+        assert never["claims_that_expect"]["share"] == 0 and "Fix the picture prompt" in " ".join(never["bad_signs"]), "a prompt that never works is still said"
         assert report["misses"]["answers"]["changed"] == 1 and report["claims_ended"] == {"with_a_record": 1, "below_zero": 1, "record_lost": 0}
         await rt.close()
     go(scenario)

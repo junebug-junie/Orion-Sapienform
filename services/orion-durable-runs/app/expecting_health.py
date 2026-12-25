@@ -33,11 +33,11 @@ RECORDS_SQL = """
 SELECT e.expectation_id, e.root_claim_ids, e.family, e.usual_n, r.weight, r.settled_at FROM mind_expectation e JOIN mind_expectation_result r USING (expectation_id)
 WHERE e.with_picture AND cardinality(e.root_claim_ids) > 0
 """
-# Only pictures made since claims were first asked what they expect: older ones could not say it.
+# Only pictures made since the first claim that said what it expects: older ones were not asked. When none ever did, all count, so that shows.
 CLAIMS_SQL = """
 SELECT count(*) AS claims, count(expects) AS with_expects FROM understanding_claim c
 JOIN understanding_version v USING (version_id) WHERE v.created_at > %(since)s AND v.elapsed_ms > 0
-AND v.created_at >= (SELECT min(f.created_at) FROM understanding_claim e JOIN understanding_version f USING (version_id) WHERE e.expects IS NOT NULL)
+AND v.created_at >= COALESCE((SELECT min(f.created_at) FROM understanding_claim e JOIN understanding_version f USING (version_id) WHERE e.expects IS NOT NULL), '-infinity')
 """
 STANDING_SQL = """
 SELECT DISTINCT claim_text FROM understanding_claim

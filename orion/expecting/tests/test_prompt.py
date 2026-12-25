@@ -80,6 +80,16 @@ def test_a_reply_that_left_every_word_out_is_read_from_its_reasons():
     assert got.by_key["thing:1"].claim_ids == ("uc_1",)
     wrong = read_guesses(reply(("X1", "so more likely", [], "maybe"), ("X2", "", [], "less")), ITEMS)
     assert (wrong.by_key["thing:1"].word, wrong.from_reason, wrong.unread) == ("as usual", 0, 3), "a word nobody offered is not replaced"
+    both = read_guesses(json.dumps({"guesses": [{"thing": "X1", "why": "so more likely"}, {"thing": "X1", "why": "so less likely", "word": "less"}]}), ITEMS)
+    assert (both.by_key["thing:1"].word, both.from_reason) == ("less", 0), "a word that was said wins"
+    assert better(read_guesses(reply(("X1", "so more likely", [], "less")), ITEMS), got).from_reason == 1, "counted when it came with the second reply"
+
+
+@pytest.mark.parametrize("why", ["so no more or less likely", "so neither more nor less likely", "She is more likely to be asleep, so this is unlikely",
+                                 "It was more likely this morning, but nothing suggests it now", "so not more likely", ""])
+def test_a_reason_that_does_not_end_as_asked_is_not_made_into_a_guess(why):
+    got = read_guesses(json.dumps({"guesses": [{"thing": "X1", "why": why}, {"thing": "X2", "word": "more"}]}), ITEMS)
+    assert (got.by_key["thing:1"].word, got.from_reason, got.unread) == ("as usual", 0, 3)
 
 
 @pytest.mark.parametrize("text", ["", "no idea", "{}", '{"guesses": []}', '{"guesses": [{"thing": "X7", "word": "more"}]}', '{"guesses": "more"}'])

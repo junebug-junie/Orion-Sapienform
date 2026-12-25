@@ -131,7 +131,8 @@ def _recall_selected_ids(bundle: Any) -> Tuple[List[str], str]:
 
 
 def _stamp_continuity_block(
-    bundle: Any, *, lived_rendered: bool, lived_lines: int, thread_text: str = "", lived_chars: int = 0
+    bundle: Any, *, lived_rendered: bool, lived_lines: int, thread_text: str = "", lived_chars: int = 0,
+    self_ledger_lines: int = 0,
 ) -> Dict[str, Any] | None:
     """Make sure the continuity render carries the continuity_authorship stamp and name what the
     block holds (issue #4792). Fusion's bound stamps the chat thread; with no chat line selected
@@ -152,7 +153,7 @@ def _stamp_continuity_block(
             bound_enabled=settings.RECALL_CONTINUITY_SELF_ECHO_BOUND_ENABLED,
         )
     stamp_block_holds(stamp, lived_rendered=lived_rendered, lived_lines=lived_lines, not_measured=not_measured,
-                      lived_chars=lived_chars)
+                      lived_chars=lived_chars, self_ledger_lines=self_ledger_lines)
     diag["continuity_authorship"] = stamp
     stats.diagnostic = diag
     return stamp
@@ -2998,6 +2999,7 @@ async def process_recall(
             lived_lines=lived_count,
             thread_text=rendered_before_lived,
             lived_chars=int(lived_debug.get("line_chars") or 0) if lived_task is not None else 0,
+            self_ledger_lines=int(self_ledger_debug.get("injected") or 0),
         )
     elif settings.RECALL_PCR_ENABLED and recall_phase == "purposeful":
         belief_budget = q.belief_digest_max_tokens or settings.RECALL_BELIEF_RENDER_BUDGET

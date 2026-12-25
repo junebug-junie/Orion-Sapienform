@@ -27,7 +27,7 @@ from orion.body_atlas import capacities, review_briefs
 logger = logging.getLogger("orion-recall.self_ledger")
 
 SOURCE = "self_ledger"
-HEADER = "[Self ledger lines that fit this turn -- stored text, ledger, record id, date written]"
+HEADER = "[Self ledger lines that fit this turn -- stored text, not re-checked, ledger, record id, date written]"
 LINE_MAX_CHARS = 240
 DEFAULT_MAX_LINES = 3
 MIN_TOKEN_CHARS = 4
@@ -230,7 +230,7 @@ def recall_cites(query_text: str, *, self_dir: str | Path, max_lines: int = DEFA
 
 
 def render_line(cite: Cite) -> str:
-    return f"- (stored · {cite.ledger} · {cite.record_id} · {cite.written}) {cite.text}"
+    return f"- (stored, not re-checked · {cite.ledger} · {cite.record_id} · {cite.written}) {cite.text}"
 
 
 def items_for(chosen: list[Cite]) -> list[dict[str, Any]]:

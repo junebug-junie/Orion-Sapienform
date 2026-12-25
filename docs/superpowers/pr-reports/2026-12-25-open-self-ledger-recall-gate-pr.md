@@ -110,8 +110,8 @@ Live container, live recall reply, and a real chat turn: UNVERIFIED. No deploy.
   - Fix: repo-root and eval conftest point `RECALL_SELF_LEDGER_DIR` at a missing path.
   - Evidence: stamp tests no longer see live ledger lines
 - Finding: cites could be read as current self-state without a STALE re-check.
-  - Fix: header and each line say stored text, with the written date. Full dig-style re-check is not in this slice.
-  - Evidence: `test_a_matching_hop_is_cited_with_its_id` asserts `stored`
+  - Fix: header and each line say stored text, not re-checked, with the written date. Full dig-style re-check is not in this slice.
+  - Evidence: `test_a_matching_hop_is_cited_with_its_id` asserts `stored, not re-checked`
 - Finding: the write scan missed `append`.
   - Fix: scan includes `append`; the reader no longer calls `append`.
   - Evidence: `test_the_recall_reader_is_the_one_juniper_opened`
@@ -121,6 +121,9 @@ Live container, live recall reply, and a real chat turn: UNVERIFIED. No deploy.
 - Finding: static gates failed because recall now reads `OrganNameV1` and `OrganIdV1`, and schema-skew discovery had no declared writer.
   - Fix: declare `orion-harness-governor` as the writer. The partition test allows `orion/schema_skew_discovery.py` as a registry, not a ledger reader.
   - Evidence: `test_every_unresolved_candidate_is_declared` and the organ-name/id partition tests pass locally
+- Finding (Orion review): a continuity block of only self-ledger lines stamped `block_holds` as empty.
+  - Fix: the stamp names `self_ledger` and counts `self_ledger_lines_in_reply`.
+  - Evidence: `test_block_holds_names_degraded_none_found_and_non_chat_lines`
 
 ## Restart required
 
@@ -130,9 +133,9 @@ No restart from this session. After merge, recall needs a recreate so the read-o
 
 - Severity: medium
 - Concern: cites are stored ledger text, not a live STALE re-check. A hop whose refs later fail can still be cited until a later slice re-checks.
-- Mitigation: each line carries the written date and the word stored. Dig remains the re-check surface.
+- Mitigation: each line says stored, not re-checked, and carries the written date. Dig remains the re-check surface. No follow-up issue filed: this is deferred, not broken live.
 - Severity: medium
-- Concern: matching is shared content words, not meaning. A common word can cite a line that is only loosely related. The cap is three lines.
+- Concern: matching is shared content words, not meaning. A common word can cite a line that is only loosely related. The cap is three lines. No minimum hit fraction in this slice.
 - Mitigation: no match means no cite. A later slice can add a tighter bar.
 - Severity: low
 - Concern: live chat path UNVERIFIED until deploy.

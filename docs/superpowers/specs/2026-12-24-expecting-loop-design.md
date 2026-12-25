@@ -30,7 +30,7 @@ One pull request (PR #5885), one deploy, one switch (`UNDERSTANDING_EXPECTING_EN
 | **4. Check** | orion-prediction settles each guess at its deadline. No model decides |
 | **5. Correct** | a miss goes back to the claim it came from, and Orion answers it. A big miss starts a run by itself |
 | **6. Weigh** | Feeling moves how soon a miss is looked at, never whether it was one |
-| **7. Reach Prime** | Prime reads the picture with its record. Settled guesses enter Orion's timeline |
+| **7. Reach Prime** | Settled guesses enter Orion's timeline, and so reach Prime's catch-up and hunger. Prime reading the picture itself is PR #5924; its lines with the record (`orion/expecting/view.py`) are written here and joined there |
 
 **Left out:** the stronger model.
 
@@ -368,6 +368,7 @@ Run on 2026-12-25 with the real 9B: every second moment of the second run (74 mo
 - **The reason stays first.** It did no worse, and the difference between the two orders is not clear (3.9, range -4.9 to +12.7).
 - **The contradictions are gone.** The old prompt gave "less" with a reason that says "more" 11 times in 112. The new one makes the reason end on its direction.
 - **The loss is gone too, and a gain is not shown.** The picture is no longer clearly worse than the usual rate.
+- The usual rate in this run counted a long talk as many starts. That is fixed since. On the same questions, "she writes within 3 hours" after she just wrote is now expected 78% of the time (82% in this run) and happened 86%.
 - The claims were still the old, backward-looking ones. On 14 past chat turns the new claim prompt filled all three new fields and kept to 8 claims.
 
 ## What the review changed

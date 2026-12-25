@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Read-only checks for mind design steps 5 and 6 (docs/superpowers/specs/2026-12-24-feeling-joined-design.md).
 
-  trace     every reaction that won attention, followed back to the thought that began its chain (stored in the broadcast log)
+  trace     every reaction that won attention, followed back to the thought that began its chain (stored in the broadcast log),
+            and the same wins from substrate_attention_schema, which is written also when that log is not and is kept for 90 days
+  reactions what the lane would find in the stored rows with its switch on: the reactions, what was left out and why, and the
+            stored contests replayed with reactions alone and with both attention switches together
   attention what the feeling changed in the contest. While its switch is on this is stored per tick; before that it is replayed
             from the stored contests, with the same rule (orion.feeling.shift.held_back)
   understanding  how often a picture made in a run that was shown the feeling cites it, against the runs that were held back
@@ -14,7 +17,8 @@ asking again gives the same answer. One exception: a spell that an outage cut la
 unblinded contest, so run ``attention`` for a decision only when the attention winner test has ended.
 
 ``attention`` reads a log that is kept for ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS, 168 by default. A week held 9 spells, and a
-decision needs MIN_SPELLS_ON. So set that key to 1080 (45 days) in the same step as the switch; ``oldest`` says how far back it reads.
+decision needs MIN_SPELLS_ON. So set that key to 1080 (45 days) in the same step as the switch; ``oldest`` and ``newest`` say what it reads.
+No row is written while the graph copy is old, and then neither switch acts (orion-substrate-runtime ``_mind_joins_may_act``).
 """
 
 from __future__ import annotations
@@ -23,6 +27,7 @@ import argparse
 import json
 import subprocess
 import sys
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping, Optional, Sequence
@@ -31,7 +36,13 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from orion.attention.reactions import (  # noqa: E402
+    CITED_SQL, READ_BACK, REACTION_RATE_WINDOW, REACTION_SOURCE_ID, REPLICA_SQL, Reactions, build_reactions, cited_from_rows, reaction_candidate,
+    replica_objections, replies_unread,
+)
+from orion.attention.world_first import YIELDS_TO_CHAT, judge_candidate  # noqa: E402
 from orion.feeling.shift import ATTENTION_LEVELS, Shift, held_back, shifts_by_event, understanding_arm  # noqa: E402
+from orion.schemas.attention_candidate import WORLD_CHAT_SOURCE_ID  # noqa: E402
 from scripts import orion_sql_read  # noqa: E402
 
 ALWAYS_ON_SHARE = 0.5
@@ -62,6 +73,18 @@ def reaction_wins(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     return list(out.values())
 
 
+# The handle in a reaction's label is the first 8 hex digits of its ref's sha256 (orion.attention.reactions.Reaction.short). An
+# attention row carries the label of what won, so a win can be read back from this table alone.
+ROW_WINS_SQL = r"""
+SELECT json_build_object('at', a.created_at, 'entry_id', a.entry_id, 'reaction_ref', r.event_id, 'label', a.attended_label)::text
+FROM substrate_attention_schema a
+LEFT JOIN orion_scope.temporal_self_event r
+  ON left(encode(sha256(convert_to(r.event_id, 'UTF8')), 'hex'), 8) = substring(a.attended_label from '\[reaction ([0-9a-f]{8})\]')
+ AND r.ingested_at > a.created_at - interval '1 day' AND r.ingested_at <= a.created_at
+WHERE a.process = 'substrate_attention' AND a.attended_label ~ '\[reaction [0-9a-f]{8}\]'
+ORDER BY a.created_at"""
+
+
 Tick = tuple[Optional[str], Optional[str], Optional[str]]  # the spell that was on, or None; the winner; the winner without it
 
 
@@ -78,12 +101,52 @@ def replayed_ticks(rows: Iterable[Mapping[str, Any]], shifts: Sequence[Shift]) -
         if not r["contest"] or r["contest"].get("feeling"):
             continue
         at = datetime.fromisoformat(r["at"])
-        on = next((s.spell.event_id for s in shifts if s.spell.level in ATTENTION_LEVELS and s.crosses_at <= at
-                   and (s.spell.until is None or at < s.spell.until)), None)
+        on = _spell_on(at, shifts)
         ranked = [c for c in r["contest"]["candidates"] if c["eligible"]]
         left = [c for c in ranked if not held_back(c["source_id"], c["band"], c.get("hunger"))] if on else ranked
         out.append((on, left[0]["source_id"] if left else None, ranked[0]["source_id"] if ranked else None))
     return out
+
+
+def _spell_on(at: datetime, shifts: Iterable[Shift]) -> Optional[str]:
+    return next((s.spell.event_id for s in shifts if s.spell.level in ATTENTION_LEVELS and s.crosses_at <= at
+                 and (s.spell.until is None or at < s.spell.until)), None)
+
+
+def joint_replay(rows: Iterable[Mapping[str, Any]], shifts: Sequence[Shift], found: Reactions) -> dict[str, Any]:
+    """The stored contests again, with the reaction as the live code would build and judge it: alone, and with the feeling on too.
+    On a tie the stored source stays ahead (the live tie-break is not stored), so wins are not overstated."""
+    won: dict[str, list[str]] = {"reactions_alone": [], "both": []}
+    out = {"contests": 0, "nothing_to_bring": 0, "with_a_reaction": 0, "it_had_won_already": 0, "behind_chat": 0, "with_a_reaction_and_the_feeling_on": 0,
+           "held_by_the_feeling": 0}
+    over: Counter[str] = Counter()
+    for r in rows:
+        if not r["contest"]:
+            continue
+        out["contests"] += 1
+        at = datetime.fromisoformat(r["at"])
+        if not any(at - REACTION_RATE_WINDOW < x.at <= at for x in found.found):
+            out["nothing_to_bring"] += 1
+            continue
+        out["with_a_reaction"] += 1
+        on = _spell_on(at, shifts)
+        out["with_a_reaction_and_the_feeling_on"] += bool(on)
+        ranked = [c for c in r["contest"]["candidates"] if c["eligible"] and c["source_id"] != REACTION_SOURCE_ID]
+        chat = REACTION_SOURCE_ID in YIELDS_TO_CHAT and any(c["source_id"] == WORLD_CHAT_SOURCE_ID for c in ranked)
+        out["behind_chat"] += chat
+        for mode, spent in won.items():
+            v = judge_candidate(reaction_candidate(found, now=at, won=spent))
+            felt = bool(on) and mode == "both"
+            held = felt and v.eligible and held_back(REACTION_SOURCE_ID, v.band, v.candidate.hunger)
+            out["held_by_the_feeling"] += held
+            if mode == "reactions_alone":
+                out["it_had_won_already"] += v.candidate.evidence is None
+            left = [c for c in ranked if not (felt and held_back(c["source_id"], c["band"], c.get("hunger")))]
+            if v.eligible and not chat and not held and all(c["rank_score"] < v.rank_score for c in left):
+                spent.append(v.candidate.evidence["reaction_ref"])
+                if mode == "both":
+                    over[left[0]["source_id"] if left else "nobody"] += 1
+    return {**out, "won_over": dict(over), "wins": {k: len(v) for k, v in won.items()}}
 
 
 def attention_verdict(ticks: Sequence[Tick]) -> dict[str, Any]:
@@ -100,7 +163,15 @@ def attention_verdict(ticks: Sequence[Tick]) -> dict[str, Any]:
     else:
         verdict = "it changes who wins"
     return {"ticks": len(ticks), "on": len(on), "on_share": round(share, 4), "spells_on": spells_on, "winner_changed": len(changed),
+            "to_nobody": sum(t[1] is None for t in changed),
             "spells_changed": spells_changed, "verdict": verdict}
+
+
+def by_level(ticks: Sequence[Tick], shifts: Mapping[str, Shift]) -> dict[str, Any]:
+    """The verdict for each level by itself. "engaged" means that Juniper wrote in the last 45 minutes (orion/regulation/arousal.py), so
+    no split by her chat can take that apart. "strained" does not, so the two must not carry each other over the line."""
+    level = {i: s.spell.level for i, s in shifts.items()}
+    return {name: attention_verdict([t if t[0] and level.get(t[0]) == name else (None, *t[1:]) for t in ticks]) for name in sorted(ATTENTION_LEVELS)}
 
 
 def understanding_verdict(runs: Iterable[Mapping[str, Any]], shifts: Mapping[str, Shift], *, since: datetime) -> dict[str, Any]:
@@ -145,9 +216,20 @@ def _spell_rows() -> list[dict[str, Any]]:
     return [{**r, "occurred_at": datetime.fromisoformat(r["occurred_at"])} for r in rows]
 
 
+CONTESTS_SQL = ("SELECT json_build_object('at', generated_at, 'contest', projection_json->'frame'->'debug'->'world_first')::text "
+                "FROM substrate_attention_broadcast_log ORDER BY generated_at")
+
+
+def _named(sql: str, since: datetime, now: datetime) -> list[dict[str, Any]]:
+    """One of the lane's own statements, unchanged, through the read door."""
+    for name, value in ((":since", since), (":now", now)):
+        sql = sql.replace(name, f"'{value.isoformat()}'::timestamptz")
+    return [{**r, "at": datetime.fromisoformat(r["at"])} for r in query(f"SELECT row_to_json(x)::text FROM ({sql.strip()}) x")]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("what", choices=["trace", "attention", "understanding"])
+    parser.add_argument("what", choices=["trace", "reactions", "attention", "understanding"])
     parser.add_argument("--since", type=datetime.fromisoformat, help="understanding: when its switch was turned on, with a zone")
     args = parser.parse_args()
     if args.what == "trace":
@@ -155,12 +237,26 @@ def main() -> int:
                      "FROM substrate_attention_broadcast_log, jsonb_array_elements(projection_json->'frame'->'open_loops') l "
                      "WHERE l->'provenance'->'world_evidence'->>'kind' = 'reaction' AND l->>'id' = projection_json->>'selected_open_loop_id' "
                      "ORDER BY generated_at")
-        out: Any = reaction_wins(rows)
+        out: Any = {"broadcast_log": reaction_wins(rows), "attention_rows": query(ROW_WINS_SQL)}
+    elif args.what == "reactions":
+        rows = query(CONTESTS_SQL)
+        now = datetime.now(timezone.utc)
+        since = min([now, *(datetime.fromisoformat(r["at"]) for r in rows[:1])]) - READ_BACK
+        cited, replica = _named(CITED_SQL, since, now), _named(REPLICA_SQL, since, now)
+        found = build_reactions([*cited_from_rows(cited), *replica_objections(replica)], unread=replies_unread(replica))
+        out = {"since": since, "links_read": len(cited), "replica_rows": len(replica), "left_out": found.left_out,
+               "found": [{"at": r.at, "organ": r.organ, "reaction_ref": r.reaction_ref, "parent_ref": r.parent_ref, "thought": r.thought}
+                         for r in found.found],
+               "contests_from": rows[0]["at"] if rows else None, "contests_to": rows[-1]["at"] if rows else None,
+               "replay": joint_replay(rows, list(shifts_by_event(_spell_rows(), now=now).values()), found)}
     elif args.what == "attention":
-        rows = query("SELECT json_build_object('at', generated_at, 'contest', projection_json->'frame'->'debug'->'world_first')::text "
-                     "FROM substrate_attention_broadcast_log ORDER BY generated_at")
-        shifts = list(shifts_by_event(_spell_rows(), now=datetime.now(timezone.utc)).values())
-        out = {"oldest": rows[0]["at"] if rows else None, "stored": attention_verdict(stored_ticks(rows)), "replayed": attention_verdict(replayed_ticks(rows, shifts))}
+        rows = query(CONTESTS_SQL)
+        shifts = shifts_by_event(_spell_rows(), now=datetime.now(timezone.utc))
+        stored, replayed = stored_ticks(rows), replayed_ticks(rows, list(shifts.values()))
+        # A log that stopped reads like a quiet week. So say how far it goes.
+        out = {"oldest": rows[0]["at"] if rows else None, "newest": rows[-1]["at"] if rows else None,
+               "stored": {**attention_verdict(stored), "by_level": by_level(stored, shifts)},
+               "replayed": {**attention_verdict(replayed), "by_level": by_level(replayed, shifts)}}
     else:
         if args.since is None or args.since.tzinfo is None:
             parser.error("understanding needs --since, with a zone")

@@ -3911,6 +3911,7 @@ class BiometricsSubstrateWorker:
             state = store.snapshot()
             if tick_abandoned():
                 return
+            graph_ok = _graph_read_ok(store, getattr(state, "scan_receipt", None))
             tick_now = datetime.now(timezone.utc)
             magnitudes = None
             if s.pe_history_enabled:
@@ -3924,15 +3925,17 @@ class BiometricsSubstrateWorker:
                     logger.exception("substrate_pe_history_tick_failed")
                     magnitudes = None
             world_first = bool(getattr(s, "attention_world_first_enabled", False))
+            mind_joins = world_first and self._mind_joins_may_act(contest_is_logged=graph_ok)
+            external = self._world_first_external_candidates(tick_now) if world_first else None
+            if mind_joins and bool(getattr(s, "attention_reactions_enabled", False)):
+                external = [*external, self._reaction_candidate(tick_now)]
             frame = build_substrate_attention_frame(
                 nodes=list(state.nodes.values()),
                 min_salience=float(s.attention_broadcast_min_salience),
                 now=tick_now,
                 magnitude_by_node_id=magnitudes,
                 world_first=world_first,
-                external_candidates=(
-                    self._world_first_external_candidates(tick_now) if world_first else None
-                ),
+                external_candidates=external,
                 rank_percentile_by_node_id=(
                     getattr(self, "_pe_rank_percentiles", None) if magnitudes else None
                 ),
@@ -3943,7 +3946,7 @@ class BiometricsSubstrateWorker:
                     getattr(self, "_pe_history_cache", None) if magnitudes else None
                 ),
                 sustain=bool(getattr(s, "attention_sustained_body_enabled", True)),
-                feeling=self._feeling_for_attention(tick_now) if world_first else None,
+                feeling=self._feeling_for_attention(tick_now) if mind_joins else None,
             )
             projection = broadcast_projection_from_frame(frame)
             if tick_abandoned():
@@ -3997,7 +4000,6 @@ class BiometricsSubstrateWorker:
             stored = self._store.save_attention_broadcast(
                 projection, include_world_body_hold=include_hold
             )
-            graph_ok = _graph_read_ok(store, getattr(state, "scan_receipt", None))
             if stored is not False and graph_ok:
                 # Neither a skipped older write nor a round on an old graph copy
                 # is progress: the contest would look alive while it is frozen.
@@ -4017,7 +4019,9 @@ class BiometricsSubstrateWorker:
                         retention_hours=s.attention_broadcast_log_retention_hours,
                         include_world_body_hold=include_hold,
                     )
+                    self._contest_row_failed = False
                 except Exception:
+                    self._contest_row_failed = True
                     logger.exception("substrate_attention_broadcast_history_persist_failed")
             else:
                 # The row cannot say it came from an old copy (issue #5128), and Orion
@@ -4146,8 +4150,6 @@ class BiometricsSubstrateWorker:
             candidates.append(self._world_hub_candidate(now))
         if bool(getattr(self._settings, "attention_world_play_enabled", False)):
             candidates.append(self._world_play_candidate(now))
-        if bool(getattr(self._settings, "attention_reactions_enabled", False)):
-            candidates.append(self._reaction_candidate(now))
         if not bool(getattr(self._settings, "attention_world_reading_enabled", False)):
             return candidates
 
@@ -4175,6 +4177,19 @@ class BiometricsSubstrateWorker:
     # rows that other services wrote, at most once a minute. A failed read is kept for that minute too.
     _MIND_JOIN_CACHE = timedelta(minutes=1)
 
+    def _mind_joins_may_act(self, *, contest_is_logged: bool) -> bool:
+        """Neither switch changes who wins in a contest that leaves no row: nobody could trace a reaction or judge the feeling
+        (24 Dec 2026: 11 hours without a row, issue #5919). A row is not written on an old graph copy, and is not expected
+        after the last write failed. The write is still tried each tick, so this ends by itself."""
+        on = [name for name in ("attention_reactions_enabled", "arousal_spell_attention_enabled")
+              if bool(getattr(self._settings, name, False))]
+        if not on:
+            return True
+        why = "old_graph_copy" if not contest_is_logged else "last_write_failed" if getattr(self, "_contest_row_failed", False) else None
+        if why:
+            logger.error("substrate_attention_switches_held switches=%s reason=no_contest_row cause=%s", ",".join(on), why)
+        return why is None
+
     def _mind_join_rows(self, name: str, now: datetime, read: Any) -> Any:
         cache = self.__dict__.setdefault("_mind_join_cache", {})
         at, rows = cache.get(name, (None, None))
@@ -4191,13 +4206,16 @@ class BiometricsSubstrateWorker:
         from orion.attention.reactions import reaction_candidate
 
         won = self.__dict__.setdefault("_reactions_won", deque(maxlen=200))
-        candidate = reaction_candidate(
-            self._mind_join_rows("reactions", now, lambda: self._store.fetch_reactions(now=now)), now=now, won=won)
+        found = self._mind_join_rows("reactions", now, lambda: self._store.fetch_reactions(now=now))
+        if found is not None and (len(found.found), found.left_out) != getattr(self, "_reactions_said", None):
+            self._reactions_said = (len(found.found), found.left_out)  # said when it changes, so a silent lane shows its reason
+            logger.info("substrate_reactions_read found=%d left_out=%s", len(found.found), found.left_out)
+        candidate = reaction_candidate(found, now=now, won=won)
         self._last_reaction = (candidate.evidence or {}).get("reaction_ref")
         return candidate
 
     def _note_reaction_winner(self, attended_refs: list[Any]) -> None:
-        """A reaction wins once. A restart forgets this; the candidate's own 300 s window bounds what that can repeat."""
+        """A reaction wins once. This memory is for the first minute; after a restart the attention rows say what won (WON_SQL)."""
         from orion.attention.reactions import REACTION_SOURCE_ID
 
         ref = getattr(self, "_last_reaction", None)

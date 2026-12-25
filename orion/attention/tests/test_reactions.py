@@ -99,6 +99,47 @@ def test_only_a_delivered_objection_of_a_replicant_counts():
                                                                "challenge: the evidence is one day old.")
 
 
+def test_a_citing_output_that_is_no_event_is_counted_and_not_passed_over():
+    """A chat decision has no words to bring back. Dropped by the read alone, it would look as if nobody had answered."""
+    said = {"organ": "chat", "reaction_ref": "thought_decision:1", "at": T0, "words": None, "parent_ref": "attention_row:a",
+            "parent_kind": "attention_row", "parent_label": "the fan", "attended_id": "loop1", "stored": False}
+    elsewhere = {**said, "reaction_ref": "thought_decision:2", "parent_label": None, "attended_id": None}
+    assert rx.build_reactions(rx.cited_from_rows([said, elsewhere])) == rx.Reactions((), {"no_event_of_its_own": 1, "cites_no_winner": 1})
+
+
+def test_a_reply_sentence_nobody_can_read_is_counted_so_a_blind_lane_is_not_a_silent_one():
+    woke = "woke: Prime's new focus f1 (act act_1) | "
+    known = [{"label": woke + f"answered Prime's focus f1: {said}"} for said in ("support, delivered", "refuse", "no answer made (see notes)")]
+    known.append({"label": woke + "failed: empty_llm_response"})
+    answer = {"label": "challenge: the evidence is one day old. | focus f1 | recorded"}
+    changed = {"label": woke + "replied to Prime on focus f1 with a challenge (sent)"}
+    assert rx.replies_unread([*known, answer]) == 0 and rx.replies_unread([*known, answer, changed]) == 1
+    assert rx.build_reactions([], unread=1).left_out == {"replica_reply_unread": 1}
+
+
+def test_a_reaction_that_an_attention_row_says_has_won_does_not_win_again_after_a_restart():
+    now = T0 + timedelta(days=8)
+    links = [cited("reverie", "reverie_question:1", "attention_row:a", at=now - MIN)]
+    [r] = rx.build_reactions(links).found
+    assert judge_candidate(rx.reaction_candidate(rx.build_reactions(links), now=now)).eligible
+    after = rx.reaction_candidate(rx.build_reactions(links, won=[r.short, None]), now=now)  # won is empty: a new process
+    assert not judge_candidate(after).eligible and after.not_eligible_reason == "each new reaction has won once"
+
+
+def test_how_often_reactions_may_come_before_a_long_spell_holds_them_back():
+    """Both attention switches judge the same rate. A rare reaction is "unusual" and passes. From about 20 a week it is only "high"."""
+    from orion.feeling.shift import held_back
+
+    now = T0 + timedelta(days=8)
+
+    def held(earlier):
+        links = [cited("reverie", f"reverie_question:{i}", f"attention_row:{i}", at=now - timedelta(hours=6 * (i + 1))) for i in range(earlier)]
+        v = judge_candidate(rx.reaction_candidate(rx.build_reactions([*links, cited("reverie", "reverie_question:now", "attention_row:now", at=now - MIN)]), now=now))
+        assert v.eligible
+        return held_back(rx.REACTION_SOURCE_ID, v.band, v.candidate.hunger)
+    assert not held(0) and not held(4) and not held(15) and held(25)
+
+
 def test_the_candidate_wins_once_fades_and_adds_nothing_to_its_parent():
     now = T0 + timedelta(days=8)
     found = rx.build_reactions([cited("reverie", "reverie_question:old", "attention_row:o", at=T0 + timedelta(days=1)),

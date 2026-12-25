@@ -120,6 +120,63 @@ def test_the_feeling_holds_back_and_stores_who_would_have_won(monkeypatch):
     assert trace["winner"] == trace["feeling"]["winner_without"] == "world:chat"  # Juniper's chat is never held
 
 
+def test_neither_switch_acts_in_a_contest_that_leaves_no_row(monkeypatch, caplog):
+    """An old graph copy writes no row (issue #5919), and a failed write leaves none. Then the winner is the one of both switches off."""
+    from unittest.mock import patch
+
+    from orion.attention.reactions import Cited, build_reactions
+    from test_worker_world_first_broadcast import _snapshot
+
+    def worker(on):
+        w = _worker(monkeypatch, world_first=True)
+        w._settings = w._settings.model_copy(update={"attention_reactions_enabled": on, "arousal_spell_attention_enabled": on})
+        w._store.fetch_chat_turn_times.return_value, w._store.fetch_arousal_spell_rows.return_value = [], []
+        w._store.fetch_reactions.side_effect = lambda now: build_reactions(
+            [Cited("reverie", "reverie_question:1", now - MIN, "Does the fan rattle?", "attention_row:a", "attention_row", "fan")])
+        w._read_regulation_reading = lambda now: (None, SimpleNamespace(level="strained", known=True))
+        return w
+
+    def old_copy_tick(w):
+        state = _snapshot()
+        state.scan_receipt = SimpleNamespace(complete=False)
+        store = MagicMock()
+        store.snapshot.return_value = state
+        with patch("orion.substrate.graphdb_store.build_substrate_store_from_env", return_value=store):
+            w._attention_broadcast_tick()
+        assert not w._store.save_attention_broadcast_history.called
+        return w._store.save_attention_broadcast.call_args.args[0]
+
+    w = worker(True)
+    dark = old_copy_tick(w)
+    trace = dark.frame.debug["world_first"]
+    assert dark.attended_node_ids == old_copy_tick(worker(False)).attended_node_ids == [] and "feeling" not in trace
+    assert not any(getattr(w._store, name).called for name in NOW_ROWS)
+    assert "substrate_attention_switches_held switches=attention_reactions_enabled,arousal_spell_attention_enabled reason=no_contest_row cause=old_graph_copy" in caplog.text
+
+    w = worker(True)
+    w._contest_row_failed = True
+    assert _tick(w).attended_node_ids == [] and "cause=last_write_failed" in caplog.text
+    assert _tick(w).attended_node_ids == ["thought:reaction"]  # that write went through, so the switches act again
+    w._store.save_attention_broadcast_history.side_effect = OSError("disk full")
+    _tick(w)
+    assert w._contest_row_failed
+
+
+def test_a_win_is_readable_in_the_attention_row_without_the_broadcast_log(monkeypatch):
+    """The label with the reaction's handle goes to substrate_attention_schema, which is written also when the log is not."""
+    from orion.attention.reactions import _IN_LABEL, Cited, build_reactions
+    from orion.substrate.attention_self_model import reduce_attention_self_model, to_attention_schema
+
+    now = datetime.now(timezone.utc)
+    found = build_reactions([Cited("reverie", "reverie_question:1", now - MIN, "Does the fan rattle?", "attention_row:a", "attention_row", "fan")])
+    w = _worker(monkeypatch, world_first=True)
+    w._settings = w._settings.model_copy(update={"attention_reactions_enabled": True})
+    w._store.fetch_chat_turn_times.return_value = []
+    w._store.fetch_reactions.side_effect = lambda now: found
+    row = to_attention_schema(reduce_attention_self_model(_tick(w), None))
+    assert _IN_LABEL.search(row.attended_label).group(1) == found.found[0].short and row.process == "substrate_attention"
+
+
 DSN = os.environ.get("MIND_JOIN_TEST_DSN", "")
 
 
@@ -138,7 +195,7 @@ CREATE TABLE temporal_self_event (event_id text PRIMARY KEY, source_kind text, s
   related_refs text[] DEFAULT '{}', payload_json jsonb DEFAULT '{}', occurred_at timestamptz, ingested_at timestamptz);
 CREATE VIEW orion_scope.temporal_self_event AS SELECT * FROM temporal_self_event;
 CREATE TABLE experience_use (use_id text PRIMARY KEY, event_id text, citing_organ text, citing_ref text, cited_at timestamptz);
-CREATE TABLE substrate_attention_schema (entry_id text PRIMARY KEY, attended_id text, attended_label text, created_at timestamptz);
+CREATE TABLE substrate_attention_schema (entry_id text PRIMARY KEY, attended_id text, attended_label text, created_at timestamptz, process text);
 INSERT INTO substrate_attention_schema VALUES ('a', 'loop1', 'the fan', now() - interval '3 hours'), ('calm', NULL, NULL, now() - interval '2 hours'),
   ('old', 'loop2', 'long ago', now() - interval '3 days');
 INSERT INTO temporal_self_event (event_id, source_kind, source_ref, subject_ref, label, verdict, related_refs, payload_json, occurred_at, ingested_at) VALUES
@@ -162,7 +219,18 @@ INSERT INTO experience_use VALUES ('u1', 'attention_row:a', 'reverie', 'reverie_
     got = BiometricsSubstrateStore.fetch_reactions(store, now=now + MIN)
     assert [(r.organ, r.reaction_ref, r.parent_ref) for r in got.found] == [
         ("reverie", "reverie_question:1", "attention_row:a"), ("dream", "dream_day:3", "attention_loop_raised:1")]
-    assert got.left_out == {"cites_no_winner": 2}
+    assert got.left_out == {"cites_no_winner": 2, "no_event_of_its_own": 1}  # the chat decision answered one, and is no event
     assert [r.thought for r in got.found] == ["loop1", "loop1"]  # the row and the raised loop are one thought
+    assert got.won == frozenset()
+    # One of them wins. Its attention row says so, to the lane after a restart and to anyone who may read the two tables.
+    from scripts.analysis.mind_reactions_and_feeling import ROW_WINS_SQL
+
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO substrate_attention_schema VALUES ('w', 'loop9', :label, now(), 'substrate_attention'), "
+                          "('other', 'loop9', :label, now(), 'cortex_turn')"), {"label": got.found[0].label})
+    assert BiometricsSubstrateStore.fetch_reactions(store, now=now + MIN).won == {got.found[0].short}
+    with engine.connect() as conn:
+        [win] = [json.loads(r) for r in conn.exec_driver_sql(ROW_WINS_SQL).scalars().all()]
+    assert (win["entry_id"], win["reaction_ref"]) == ("w", "reverie_question:1")
     rows = BiometricsSubstrateStore.fetch_arousal_spell_rows(store, now=now + MIN)
     assert [(r["level"], r["after_gap"]) for r in rows] == [("strained", False), ("strained", True)]

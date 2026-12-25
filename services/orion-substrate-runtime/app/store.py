@@ -1019,14 +1019,15 @@ class BiometricsSubstrateStore:
     def fetch_reactions(self, *, now: datetime) -> Any:
         """What organs made of thoughts that won attention, last 8 days (orion/attention/reactions.py)."""
         from orion.attention.reactions import (
-            CITED_SQL, READ_BACK, REPLICA_SQL, build_reactions, cited_from_rows, replica_objections,
+            CITED_SQL, READ_BACK, REPLICA_SQL, WON_BACK, WON_SQL, build_reactions, cited_from_rows, replica_objections, replies_unread,
         )
 
         params = {"since": now - READ_BACK, "now": now}
         with self._engine.connect() as conn:
             cited = conn.execute(text(CITED_SQL), params).mappings().all()
             replica = conn.execute(text(REPLICA_SQL), params).mappings().all()
-        return build_reactions([*cited_from_rows(cited), *replica_objections(replica)])
+            won = conn.execute(text(WON_SQL), {"recent": now - WON_BACK}).scalars().all()
+        return build_reactions([*cited_from_rows(cited), *replica_objections(replica)], unread=replies_unread(replica), won=won)
 
     def fetch_arousal_spell_rows(self, *, now: datetime) -> list[dict[str, Any]]:
         """Every stored change of arousal level, last 45 days (orion/feeling/shift.py)."""

@@ -48,12 +48,15 @@ _IN_LABEL = re.compile(r"\[reaction ([0-9a-f]{8})\]")
 
 # orion_scope: the view without a blind experiment's arm. These words can reach Orion.
 # ``parent_label`` is null when the cited row is no thought that won: such a row is a reaction only through the chain.
+# ``stored`` is false when what cited it is no event of its own, so it has no words to bring back (a ``thought_decision:`` of a chat or
+# metacognition turn, a ``field_goal:``, a ``dream_carry:``). It can not be a reaction. One that cites a winner is counted.
 CITED_SQL = """
-SELECT u.citing_organ AS organ, r.event_id AS reaction_ref, greatest(u.cited_at, r.ingested_at) AS at, r.label AS words,
+SELECT u.citing_organ AS organ, split_part(u.citing_ref, '|', 1) AS reaction_ref, greatest(u.cited_at, r.ingested_at) AS at,
+       r.label AS words, r.event_id IS NOT NULL AS stored,
        p.event_id AS parent_ref, p.source_kind AS parent_kind, coalesce(a.attended_label, w.attended_label) AS parent_label,
        coalesce(a.attended_id, w.attended_id) AS attended_id
 FROM experience_use u
-JOIN orion_scope.temporal_self_event r ON r.event_id = split_part(u.citing_ref, '|', 1)
+LEFT JOIN orion_scope.temporal_self_event r ON r.event_id = split_part(u.citing_ref, '|', 1)
 JOIN orion_scope.temporal_self_event p ON p.event_id = u.event_id
 LEFT JOIN substrate_attention_schema a
   ON p.source_kind = 'attention_row' AND a.entry_id = p.source_ref AND a.attended_id IS NOT NULL
@@ -71,6 +74,13 @@ FROM orion_scope.temporal_self_event
 WHERE source_kind = 'replica_thought' AND ingested_at > :since AND ingested_at <= :now
 ORDER BY ingested_at, event_id
 """
+# What already won, from the attention rows, so that a restart does not let one reaction win twice. The label names it.
+WON_SQL = r"""
+SELECT substring(attended_label from '\[reaction ([0-9a-f]{8})\]') AS short
+FROM substrate_attention_schema
+WHERE process = 'substrate_attention' AND created_at > :recent AND attended_label LIKE '%[reaction %'
+"""
+WON_BACK = 2 * REACTION_RATE_WINDOW  # a reaction competes for one such window
 
 
 @dataclass(frozen=True)
@@ -85,6 +95,7 @@ class Cited:
     parent_kind: str
     parent_label: Optional[str] = None
     attended_id: Optional[str] = None  # the same in every row of one thought
+    stored: bool = True  # False: the output is no event, so there are no words of it to read
 
 
 @dataclass(frozen=True)
@@ -113,13 +124,16 @@ class Reaction:
 class Reactions:
     found: tuple[Reaction, ...] = ()
     left_out: dict[str, int] = field(default_factory=dict)  # why -> how many
+    won: frozenset[str] = frozenset()  # ``short`` of those that attention rows say have won
 
 
 def cited_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[Cited]:
     return [Cited(str(r["organ"]), str(r["reaction_ref"]), r["at"], str(r["words"] or ""), str(r["parent_ref"]),
-                  str(r["parent_kind"]), r["parent_label"], r["attended_id"]) for r in rows]
+                  str(r["parent_kind"]), r["parent_label"], r["attended_id"], bool(r["stored"])) for r in rows]
 
 
+# The words of services/orion-mind/app/replica_loop.py reply_close_note, after "woke: ... (act <Prime's act>) | ".
+_REPLY = re.compile(r"\(act act_\w+\).*answered Prime's \w+ \S+: (support|challenge|refuse|no answer made)")
 _REPLIED = re.compile(r"\(act (act_\w+)\).*answered Prime's \w+ (\S+): (challenge|refuse), delivered")
 
 
@@ -137,10 +151,17 @@ def replica_objections(rows: Iterable[Mapping[str, Any]]) -> list[Cited]:
                   "prime_act", "an act of Prime's") for r, target in answers if target in delivered]
 
 
-def build_reactions(cited: Sequence[Cited]) -> Reactions:
+def replies_unread(rows: Iterable[Mapping[str, Any]]) -> int:
+    """Reply thoughts whose sentence these patterns do not know. Above 0, the replicant lane is blind and not silent. A thought that
+    failed or was cut short said nothing, so it is not one of them."""
+    labels = [str(r["label"] or "") for r in rows]
+    return sum(1 for s in labels if s.startswith("woke:") and not _REPLY.search(s) and " | failed: " not in s and " | preempted: " not in s)
+
+
+def build_reactions(cited: Sequence[Cited], *, unread: int = 0, won: Iterable[Optional[str]] = ()) -> Reactions:
     """The chains. One output is one reaction, to the furthest along of the thoughts it cites, so that naming the first one as well
     does not start the count again. What an output is left out for is counted."""
-    left: Counter[str] = Counter()
+    left: Counter[str] = Counter({"replica_reply_unread": unread} if unread else {})
     by_ref: dict[str, Reaction] = {}
     by_short: dict[str, Reaction] = {}
     outputs: dict[str, list[Cited]] = {}
@@ -163,6 +184,9 @@ def build_reactions(cited: Sequence[Cited]) -> Reactions:
         if not options:
             left["cites_no_winner"] += 1
             continue
+        if not first.stored:
+            left["no_event_of_its_own"] += 1
+            continue
         depth, parent_ref, root_ref, thought = max(options)
         at, last = max(c.at for c in links), heard.get((thought, first.organ))
         if depth > REACTION_MAX_DEPTH:
@@ -176,7 +200,7 @@ def build_reactions(cited: Sequence[Cited]) -> Reactions:
             reaction = Reaction(ref, first.organ, at, words, parent_ref, root_ref, depth, thought)
             heard[(thought, first.organ)] = at
             by_ref[ref] = by_short[reaction.short] = reaction
-    return Reactions(tuple(sorted(by_ref.values(), key=lambda r: (r.at, r.reaction_ref))), dict(left))
+    return Reactions(tuple(sorted(by_ref.values(), key=lambda r: (r.at, r.reaction_ref))), dict(left), frozenset(w for w in won if w))
 
 
 def reaction_candidate(
@@ -191,7 +215,7 @@ def reaction_candidate(
         return AttentionCandidateV1(**base, label="reactions unavailable", unusualness=magnitude, absent=True,
                                     absent_reason=absent_reason or "reactions could not be read")
     fresh = [r for r in reactions.found if now - REACTION_RATE_WINDOW < r.at <= now]
-    waiting = [r for r in fresh if r.reaction_ref not in won]
+    waiting = [r for r in fresh if r.reaction_ref not in won and r.short not in reactions.won]
     if not waiting:
         return AttentionCandidateV1(**base, label="no new reaction", unusualness=magnitude, rank_percentile=middle,
                                     not_eligible_reason="each new reaction has won once" if fresh else None)
@@ -204,4 +228,4 @@ def reaction_candidate(
 
 
 __all__ = ["CITED_SQL", "Cited", "ONE_THOUGHT_FOR", "READ_BACK", "REACTION_EVIDENCE_KIND", "REACTION_MAX_DEPTH", "REACTION_SOURCE_ID", "REPLICA_SQL",
-           "Reaction", "Reactions", "build_reactions", "cited_from_rows", "reaction_candidate", "replica_objections"]
+           "WON_BACK", "WON_SQL", "Reaction", "Reactions", "build_reactions", "cited_from_rows", "reaction_candidate", "replica_objections", "replies_unread"]

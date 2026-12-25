@@ -45,6 +45,29 @@ def test_the_attention_verdict_needs_separate_spells_and_removes_what_is_always_
     assert say(ticks(100, moved=1) + [off] * 900) == "it changes who wins"
 
 
+def test_each_level_is_judged_by_itself():
+    """Engaged is another name for Juniper writing. Its spells must not carry strained over the line, nor the other way."""
+    other = Shift(Spell("engaged", T0, None, "e"), 600.0, 25)
+    ticks = [(OPEN, None, "a")] * 3 + [("e", "b", "a")] * 2 + [(None, "a", "a")] * 5
+    got = mod.by_level(ticks, {OPEN: SHIFT, "e": other})
+    assert {k: (v["ticks"], v["on"], v["winner_changed"], v["to_nobody"]) for k, v in got.items()} == {"strained": (10, 3, 3, 3), "engaged": (10, 2, 2, 0)}
+
+
+def test_the_joint_replay_lets_a_reaction_win_once_and_yields_to_chat():
+    from orion.attention.reactions import Cited, build_reactions
+
+    at = T0 + 20 * MIN  # the feeling is on
+    found = build_reactions([Cited("reverie", "reverie_question:1", at - MIN, "Does the fan rattle?", "attention_row:a", "attention_row", "fan")])
+    body, chat = cand("node:body", "high", rank_score=0.95), cand("world:chat", "unusual", rank_score=0.5)
+    def tick(m, *cands):
+        return {"at": (at + m * MIN).isoformat(), "contest": {"winner": cands[0]["source_id"] if cands else None, "candidates": list(cands)}}
+    got = mod.joint_replay([tick(-10, body), tick(0, chat, body), tick(0.1, body), tick(0.5, body)], [SHIFT], found)
+    assert got == {"contests": 4, "nothing_to_bring": 1, "with_a_reaction": 3, "it_had_won_already": 1, "behind_chat": 1,
+                   "with_a_reaction_and_the_feeling_on": 3, "held_by_the_feeling": 0, "won_over": {"nobody": 1}, "wins": {"reactions_alone": 1, "both": 1}}
+    first = mod.joint_replay([tick(0.1, cand("node:body", "unusual", rank_score=1.0))], [SHIFT], found)
+    assert first["wins"] == {"reactions_alone": 0, "both": 0}
+
+
 def runs_of(n, cites, *, version=lambda i: True):
     """One spell and one run for each hour. ``cites(i, arm)``: whether run i cited it."""
     shifts = {f"e{i}": Shift(Spell("strained", T0 + i * 60 * MIN, None, f"e{i}"), 600.0, 25) for i in range(n)}

@@ -1111,6 +1111,16 @@ class HungerSurpriseV1(_Forbid):
     label: str = Field(default="", max_length=NOW_LABEL_MAX)
     occurred_at: AwareDatetime
     surprise_nats: float = Field(ge=0.0)
+    # Act-consequence Patch 3: present only while ACT_CONSEQUENCE_READERS_LIVE is on, so an older
+    # orion-mind (extra=forbid) never sees it while the switch ships off.
+    signal_id: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_signal(self, handler: SerializerFunctionWrapHandler) -> Any:
+        out = handler(self)
+        if isinstance(out, dict) and not out.get("signal_id"):
+            out.pop("signal_id", None)
+        return out
 
 
 class HungerJuniperV1(_Forbid):
@@ -1133,10 +1143,15 @@ class TemporalHungerInputsV1(_Forbid):
     # orion-durable-runs' SENTINEL_HUNGER_ROAD: did this read count the sentinels' changes? Sent only when it is true, because an
     # orion-mind from before this field refuses a body that carries it. Absent: false.
     sentinel_hunger_road: bool = False
+    # Act-consequence Patch 3 week-over-week used-rate drops. Omitted while empty, so an older
+    # orion-mind never sees the field while the switch ships off.
+    use_drops: list[dict[str, Any]] = Field(default_factory=list)
 
     @model_serializer(mode="wrap")
     def _omit_closed_road(self, handler: SerializerFunctionWrapHandler) -> Any:
         out = handler(self)
         if isinstance(out, dict) and not out.get("sentinel_hunger_road"):
             out.pop("sentinel_hunger_road", None)
+        if isinstance(out, dict) and not out.get("use_drops"):
+            out.pop("use_drops", None)
         return out

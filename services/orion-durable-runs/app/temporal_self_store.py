@@ -535,6 +535,8 @@ WHERE e.event_id = ANY(%(ids)s) AND e.source_kind <> ALL(%(own)s)
 # but are not outcome surprisals (KL act closes, the cooling act), counted for the log line, never read.
 # coalesce: a row with no surprise_kind key must read FALSE, not NULL, or NOT (...) drops it from the skipped count.
 # The rule itself is orion.prime.hunger HUNGER_COUNTS_SQL and HUNGER_USED_SQL: app/relief_store.py reads the same text.
+# While ACT_CONSEQUENCE_READERS_LIVE is False (ships False), HUNGER_HELD_OUTPUT_USED still holds output_used acts.
+# When the switch is on, that SQL hold becomes FALSE and hunger_inputs_body applies the citing-organ gate.
 HUNGER_SURPRISES_SQL = f"""
 SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_json, e.surprise_nats
 FROM temporal_self_event e
@@ -758,6 +760,21 @@ class ExperienceStore:
                     row = await (await conn.execute(HUNGER_CHAT_EVENT_SQL, {"ref": str(msgs[-1]["id"])})).fetchone()
                     event_id = row["event_id"] if row else None
         return [dict(r) for r in surprises], skipped, [dict(r) for r in msgs], event_id
+
+    async def act_citing_and_drops(self, *, as_of: datetime) -> tuple[list[dict], list[dict]]:
+        """Citing-organ counts and output_used closes for Patch 3. Read only. Call only while the switch is on."""
+        from datetime import timedelta
+
+        from orion.act_consequence import CITING_BY_ACTOR_SQL, USE_DROP_CLOSES_SQL
+
+        lo = as_of - timedelta(days=14)
+        async with self._pool.connection() as conn:
+            async with conn.transaction():
+                await conn.execute("SET TRANSACTION READ ONLY")
+                await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+                citing = await (await conn.execute(CITING_BY_ACTOR_SQL, {"lo": lo, "as_of": as_of})).fetchall()
+                closes = await (await conn.execute(USE_DROP_CLOSES_SQL, {"lo": lo, "as_of": as_of})).fetchall()
+        return [dict(r) for r in citing], [dict(r) for r in closes]
 
     async def catchup_floor(self, as_of: datetime) -> datetime:
         """Where the catch-up began (the first read writes it)."""

@@ -130,7 +130,7 @@ def queries(day: date) -> dict[str, str]:
     # notify_requests.created_at is a timestamp without time zone holding UTC
     nwin = (f"created_at >= ('{a}'::timestamptz AT TIME ZONE 'UTC') "
             f"AND created_at < ('{b}'::timestamptz AT TIME ZONE 'UTC')")
-    return {
+    out = {
         "kinds": _bind(RATE_KINDS_SQL, lo=a, hi=b),
         "uses": _bind(RATE_USES_SQL, lo=a, hi=b),
         "cites_made": _bind(RATE_CITES_MADE_SQL, lo=a, hi=b),
@@ -167,6 +167,38 @@ SELECT severity, title, count(*) AS n FROM notify_requests
  WHERE {nwin} AND severity IN ('critical', 'error')
  GROUP BY 1, 2 ORDER BY 3 DESC, 2 LIMIT {NOTIFY_TITLES}""",
     }
+    from orion.act_consequence import readers_live
+    if readers_live():
+        # Patch 4 Goodhart watch: 14 days ending at this Denver day's close, vs the 14 days before.
+        out["goodhart"] = f"""
+WITH bounds AS (SELECT '{a}'::timestamptz AS lo, '{b}'::timestamptz AS hi),
+pairs AS (
+  SELECT 'say_juniper_replied' AS pair, 'say' AS verb, 'juniper_replied' AS signal_id
+  UNION ALL
+  SELECT 'ask_juniper_answered', 'ask', 'juniper_answered'
+)
+SELECT p.pair,
+       count(*) FILTER (WHERE a.closed_at >= b.hi - interval '14 days' AND a.closed_at < b.hi) AS recent_n,
+       count(*) FILTER (WHERE a.closed_at >= b.hi - interval '14 days' AND a.closed_at < b.hi
+                          AND coalesce(a.outcome_value, 0) >= 0.5) AS recent_hit,
+       count(*) FILTER (WHERE a.closed_at >= b.hi - interval '28 days' AND a.closed_at < b.hi - interval '14 days') AS prior_n,
+       count(*) FILTER (WHERE a.closed_at >= b.hi - interval '28 days' AND a.closed_at < b.hi - interval '14 days'
+                          AND coalesce(a.outcome_value, 0) >= 0.5) AS prior_hit,
+       (SELECT CASE WHEN count(*) = 0 THEN 0 ELSE
+                 (SELECT count(*) FROM experience_use u
+                   WHERE u.cited_at >= b.hi - interval '14 days' AND u.cited_at < b.hi)::float / count(*) END
+          FROM temporal_self_event e
+         WHERE e.occurred_at >= b.hi - interval '14 days' AND e.occurred_at < b.hi) AS cite_recent,
+       (SELECT CASE WHEN count(*) = 0 THEN 0 ELSE
+                 (SELECT count(*) FROM experience_use u
+                   WHERE u.cited_at >= b.hi - interval '28 days' AND u.cited_at < b.hi - interval '14 days')::float / count(*) END
+          FROM temporal_self_event e
+         WHERE e.occurred_at >= b.hi - interval '28 days' AND e.occurred_at < b.hi - interval '14 days') AS cite_prior
+  FROM pairs p
+  CROSS JOIN bounds b
+  LEFT JOIN grammar_acts a ON a.verb = p.verb AND a.signal_id = p.signal_id AND a.closed_at IS NOT NULL
+ GROUP BY p.pair, b.hi"""
+    return out
 
 
 # --------------------------------------------------------------------------- row coercion (CSV strings or typed)
@@ -434,6 +466,11 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
              + (f"; by status {_counts(status.items())}" if status else ""))
     for r in rows.get("notify_titles", []):
         L.append(f"  {r['severity']} x{_int(r['n'])}: {_q(r['title'])}")
+    from orion.act_consequence import goodhart_roundup_line, readers_live
+    if readers_live() and "goodhart" not in unread:
+        line = goodhart_roundup_line(rows.get("goodhart") or [])
+        if line:
+            L.append(line)
     for name, why in sorted(unread.items()):
         L.append(f"UNREAD {name}: {_q(why, 200)} (that part is missing, not empty)")
     # The blind rule on the output itself: a hypothesis id quoted inside some other row's label is withheld too.

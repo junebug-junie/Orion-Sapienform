@@ -639,6 +639,10 @@ class FrameInputs:
     # from the latest substrate_attention_self_model row. None: PRIME_ATTENTION_SCHEMA_LINE_ENABLED is off and the
     # section is not shown. A stale, missing or unread row is a line that says absent, never None.
     attention_schema: Optional[str] = None
+    # Act-consequence Patch 3: one line of how acts have gone, with readers named. None while
+    # ACT_CONSEQUENCE_READERS_LIVE is False (the runtime never fills it) and the section is not shown.
+    act_track_record: Optional[str] = None
+    act_track_ids: Optional[list[str]] = None
     # The lines of WHAT YOUR PROCESSES ARE DOING (orion/prime/processes.py). None: the agenda is off and the section is not shown.
     processes: Optional[list[str]] = None
     # The thread_id that started this thought on the agenda road (when shown in WHAT YOUR PROCESSES ARE DOING).
@@ -675,7 +679,12 @@ def shows_now(inputs: "FrameInputs") -> bool:
 
 def shown_experience_ids(inputs: "FrameInputs") -> Optional[list[str]]:
     """The event ids this frame showed; None when the now was not read (no cite can be valid)."""
-    return [str(i["event_id"]).strip() for i in now_items(inputs)] if shows_now(inputs) else None
+    ids = [str(i["event_id"]).strip() for i in now_items(inputs)] if shows_now(inputs) else None
+    extra = [str(x).strip() for x in (inputs.act_track_ids or []) if str(x).strip()]
+    if extra:
+        base = list(ids or [])
+        return list(dict.fromkeys([*base, *extra]))
+    return ids
 
 
 def shows_organ_replies(inputs: "FrameInputs") -> bool:
@@ -1037,6 +1046,9 @@ def frame_sections(state: PrimeStateV1, inputs: FrameInputs) -> list[str]:
     ]
     if inputs.attention_schema is not None:
         sections.append(ATTENTION_SCHEMA_HEADER + "\n" + inputs.attention_schema)
+    if inputs.act_track_record:
+        from orion.act_consequence import TRACK_HEADER
+        sections.append(TRACK_HEADER + "\n" + inputs.act_track_record)
     if inputs.told_juniper is not None:
         sections.append(TOLD_JUNIPER_HEADER + ":\n" + "\n".join(inputs.told_juniper))
     if inputs.sitting_line:

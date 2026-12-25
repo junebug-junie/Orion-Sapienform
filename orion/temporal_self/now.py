@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, get_args
 
+from orion.act_consequence import apply_magnitude_rules
 from orion.curiosity.value import ARM_SELF_INQUIRY
 from orion.embodiment.roam.experience import ROAM_CUT_REASONS
 from orion.physiology.event_wants import MIN_SOURCE_HISTORY, SOURCE_HISTORY, source_salience
@@ -149,6 +150,8 @@ def parse_organs(doc: Mapping[str, Any]) -> OrganRegistry:
             if k in stance_of:
                 raise ValueError(f"organs.yaml: stance workflow {k!r} is claimed by both {stance_of[k]} and {name}")
             stance_of[k] = str(name)
+    # Yaml may list action_outcome: surprise_nats. Ranking stays age-order until the switch is on.
+    rule_of = apply_magnitude_rules(rule_of)
     return OrganRegistry(organs=tuple(str(o) for o in organs), organ_of=organ_of, magnitude_rule=rule_of,
                          raw=dict(organs), stance_workflow_organ=stance_of)
 

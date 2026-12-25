@@ -214,6 +214,13 @@ Each fix below has a test that was seen to fail with the fix taken out.
   - Fix: tried again after 5 s, then twice as long each time, up to 5 minutes. When it answers, stored places are read and the ones made meanwhile are saved.
   - Evidence: `tests/test_place_store_retry.py`.
 
+- Finding: orion-vision-window made windows, scene inventories, presence and person crops from the car's view.
+  - Fix: it skips stream `body_car` at the intake.
+  - Evidence: `test_only_house_cameras_are_buffered`.
+- Finding: when the Pi's program dies in a roam, its next start stores an ending with no time in it. Orion's memory would have said they roamed "for 0 s".
+  - Fix: the summary carries `end_observed`, and the label says "at least" the stored time, or an unknown time, and that the end was not seen.
+  - Evidence: `test_a_roam_cut_by_a_crash_says_its_end_was_not_seen`.
+
 ## Restart required
 
 Nothing was deployed. Order for when Juniper says yes, each step needing her yes:
@@ -227,7 +234,7 @@ Nothing was deployed. Order for when Juniper says yes, each step needing her yes
    and put the role password in BODY_ROAM_PG_DSN.
 5. Rebuild the now's readers first: orion-thought, orion-hub, orion-mind, orion-prediction.
 6. Rebuild orion-sql-writer, then orion-cortex-exec, then orion-durable-runs. Then orion-substrate-runtime,
-   orion-vision-council and orion-field-digester, so the car's view is left out before the first roam.
+   orion-vision-window, orion-vision-council and orion-field-digester, so the car's view is left out before the first roam.
    orion-sql-writer and orion-hub must be on this build before the Pi sends a timed label.
 7. Start orion-body-roam on athena.
 8. The car side (PR #5943) and the Hub route (PR #5939) deploy on their own.
@@ -239,11 +246,11 @@ UNVERIFIED, all of it on the running system: the Pi's `/frame.jpg` and `/nav` sh
 
 - Severity: high. Concern: Orion cannot reach the verb, because no code sets origin `orion` on a Cortex request and the Hub route is not here. Mitigation: build the route in PR #5939 to the contract above.
 - Severity: high. Concern: the live orion-sql-writer `.env` lacks the two channels and two routes, so roam rows would not be stored and the Pi would never get an ack. Mitigation: add the four entries before the deploy.
-- Severity: medium. Concern: the vision host broadcasts every car-frame result on `orion:vision:artifacts`. The substrate runtime, the council and causal geometry leave the car's view out. orion-vision-window does not: it still makes windows, scene inventories and person sightings for stream `body_car`. Mitigation: skip that stream at the window's intake, or add a no-broadcast flag on the vision host, before the first long roam.
+- Severity: medium. Concern: the vision host broadcasts every car-frame result on `orion:vision:artifacts`. orion-vision-window, the council, the substrate runtime and causal geometry leave the car's view out, each by its stream name. A new reader of that channel would have to do the same. Mitigation: a no-broadcast flag on the vision host if a fifth reader appears.
 - Severity: medium. Concern: the bus does not keep order between segments. A segment that is stored after the roam's last one is kept as a row, but it is missing from Orion's memory of the roam and from the act's grade, which are both made once, when the last segment lands. Not fixed. Mitigation: `segments_missing` in the memory says how many were absent at that moment; the stored rows are whole.
 - Severity: low. Concern: a new vision or planner limit is a guess. If a normal step takes longer than 5 s, the planner looks but never steers, and every row says `frame_too_old`. Mitigation: read `timings_ms` after the first roam and set `BODY_ROAM_STEER_FRAME_MAX_AGE_S` from it.
 - Severity: medium. Concern: every threshold is hand-set (place distance 0.25, blocked 0.15, slow 0.35, fast 0.8, moved at 2 px of shift per driven second), and camera shift is unlabelled (issue #4744, issue #4970). Mitigation: after the first ten roams, read the fitted table and the decision rows and set them from data.
-- Severity: medium. Concern: a roam whose last segment never arrives leaves no experience, and its act closes as "no row" only at the horizon. Mitigation: have the Pi send the last segment from its outbox on restart; add a reader pass for roams with no end after an hour.
+- Severity: medium. Concern: a roam whose last segment never arrives leaves no experience, and its act closes as "no row" only at the horizon. Mitigation: the car side (PR #5943) now stores an ending at its next start after a crash. Still open: a power cut can lose it. Later: a reader pass for roams with no end after an hour.
 - Severity: low. Concern: labels from an older Pi carry no time. Between two of those on one move, going back to the earlier word looks like a replay and is ignored. Mitigation: the car side in PR #5943 stamps each label.
 - Severity: low. Concern: `psycopg2` is not in the world-model image, and the trained car weights are served by nothing. Mitigation: run the trainer with `--segments-json`, and wire the weights only after the gate has passed on real roams.
 - Severity: low. Concern: no physical stop latch on a car that now drives itself (issue #4449). Mitigation: Juniper's hardware decision.

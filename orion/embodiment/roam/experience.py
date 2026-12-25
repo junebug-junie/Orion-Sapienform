@@ -30,6 +30,10 @@ ROAM_CUT_REASONS = frozenset({
 })
 
 
+# The Pi puts this event on the closing segment it writes at the next start, when its program died in a roam.
+END_NOT_OBSERVED = "end_not_observed"
+
+
 def _json(v: Any) -> Any:
     if isinstance(v, (str, bytes)):
         try:
@@ -129,6 +133,9 @@ def roam_summary(segments: Sequence[Mapping[str, Any]],
         "stuck_count": sum(int(s.get("stuck_count") or 0) for s in segs),
         "escapes": sum(int(s.get("escapes") or 0) for s in segs),
         "ended_reason": last.get("roam_ended_reason"),
+        # False: the car's program died in the roam. ended_at is then only the last stored moment.
+        "end_observed": not any(isinstance(e, (list, tuple)) and len(e) > 1 and e[1] == END_NOT_OBSERVED
+                                for e in (_json(last.get("events")) or [])),
         "segment_ids": [s["segment_id"] for s in segs],
         "segments_missing": missing,
         "decision_ids": [d["decision_id"] for d in decs],
@@ -154,7 +161,9 @@ def _count(n: int, one: str, many: str) -> str:
 def roam_label(summary: Mapping[str, Any]) -> str:
     """One plain line for the Temporal Self. Each clause is a number or word from the summary."""
     who = "I chose to roam" if summary.get("started_by") == "orion" else "Juniper started a roam of my car"
-    parts = [f"{who} for {_duration_words(summary.get('duration_s'))}"]
+    seen, duration = summary.get("end_observed") is not False, summary.get("duration_s")
+    length = _duration_words(duration if seen or duration else None)  # an unseen end after 0 s is not a length
+    parts = [f"{who} for {'at least ' if not seen and duration else ''}{length}"]
     if summary.get("intent"):
         parts[0] += f" ({summary['intent']})"
     share = summary.get("driven_share")
@@ -175,5 +184,8 @@ def roam_label(summary: Mapping[str, Any]) -> str:
     else:
         parts.append("the planner stored no looks")
     reason = summary.get("ended_reason")
-    parts.append(f"ended: {str(reason).replace('_', ' ')}" if reason else "no end recorded")
+    if not seen:
+        parts.append("the end was not seen: the car's program stopped in the middle of the roam")
+    else:
+        parts.append(f"ended: {str(reason).replace('_', ' ')}" if reason else "no end recorded")
     return "; ".join(parts)

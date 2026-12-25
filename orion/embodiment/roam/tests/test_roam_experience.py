@@ -99,3 +99,18 @@ def test_rows_from_the_database_as_json_text_work_too():
 
 def test_no_segments_is_no_summary():
     assert roam_summary([], [dec(1)]) is None
+
+
+def test_a_roam_cut_by_a_crash_says_its_end_was_not_seen():
+    """The closing segment the Pi writes at its next start: no time, no trace, end_not_observed."""
+    def closing(n):
+        return seg(n, dur=0, share=0.0, shift=0.0, ended="runtime_restart", trace=[],
+                   events=[[0, "end_not_observed", "the runtime restarted during the roam"]])
+    later = roam_summary([seg(0), closing(1)])
+    assert later["end_observed"] is False and later["duration_s"] == 20.0 and later["driven_share"] == 1.0
+    assert roam_label(later).startswith("I chose to roam for at least 20 s (find the door); motors on 100%")
+    assert roam_label(later).endswith("the end was not seen: the car's program stopped in the middle of the roam")
+    first = roam_label(roam_summary([closing(0)]))
+    assert first.startswith("I chose to roam for an unknown time") and "motor time not recorded" in first
+    assert "0 s" not in first
+    assert roam_summary([seg(0, ended="stuck")])["end_observed"] is True

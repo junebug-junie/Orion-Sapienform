@@ -87,7 +87,7 @@ def _readme_queries() -> dict[str, str]:
     """The queries Orion copies, word for word, by the first word that tells each one apart."""
     text = README.read_text(encoding="utf-8")
     block = next(b for b in re.findall(r"```sql\n(.*?)```", text, re.S) if "FROM orion_ladder_watch_run" in b)
-    names = ["newest", "age", "holes", "bus", "closed", "partial"]
+    names = ["newest", "age", "holes", "counters", "bus", "closed", "partial"]
     queries = [q for q in re.split(r";\s*(?:\n|$)", block) if q.strip()]
     assert len(queries) == len(names), queries
     return dict(zip(names, queries))
@@ -103,6 +103,7 @@ def _the_readme_queries_find_what_is_missing(engine):
         (90, None, None), (80, None, None),  # could not be counted
         (70, "b", 1),  # a new counter
         (40, "b", 2),  # nothing ran for half an hour
+        (30, "b", 2),  # the same number twice
     ]
     with engine.begin() as c:
         c.exec_driver_sql("DELETE FROM orion_ladder_watch_run")
@@ -119,12 +120,16 @@ def _the_readme_queries_find_what_is_missing(engine):
         s.commit()
     with engine.connect() as c:
         got = {name: c.exec_driver_sql(q).mappings().fetchall() for name, q in _readme_queries().items()}
-    assert [r["run_seq"] for r in got["newest"]] == [2, 1, None, None, 5]
-    assert timedelta(minutes=39) < got["age"][0]["newest_row_age"] < timedelta(minutes=45)
-    holes = [(round((now - r["checked_at"]).total_seconds() / 60), r["run_seq"], r["lost"], r["counter_changed"])
-             for r in got["holes"]]
-    assert holes == [(140, 1, None, True), (110, 4, 1, False), (90, None, None, True), (80, None, None, False),
-                     (70, 1, None, True), (40, 2, 0, False)]
+    assert [r["run_seq"] for r in got["newest"]] == [2, 2, 1, None, None]
+    assert timedelta(minutes=29) < got["age"][0]["newest_row_age"] < timedelta(minutes=35)
+    holes = [(round((now - r["checked_at"]).total_seconds() / 60), r["run_seq"], r["lost"],
+              r["new_counter"], r["not_counted"]) for r in got["holes"]]
+    assert holes == [(140, 1, None, True, False), (110, 4, 1, False, False), (90, None, None, False, True),
+                     (80, None, None, False, True), (70, 1, None, True, False), (40, 2, 0, False, False),
+                     (30, 2, -1, False, False)]
+    counters = [(r["run_counter"], r["first_number"], r["last_number"], r["stored_rows"], r["missing_numbers"])
+                for r in got["counters"]]
+    assert counters == [(None, None, None, 3, None), ("a", 1, 6, 5, 1), ("b", 1, 2, 3, 0)]
     assert [(r["partial"], r["sent"], r["stored"]) for r in got["bus"]] == [(True, 1, 0), (False, 0, 1)]
     assert got["closed"] == []
     assert dict(got["partial"][0]) == {"partial_buckets": 1, "buckets_with_no_row": 2013}

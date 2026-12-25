@@ -12,6 +12,7 @@ counted. The number is taken after the checks and before the send.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import fcntl
 import itertools
 import os
@@ -66,6 +67,12 @@ def next_run_seq(state_dir: str) -> tuple[str, int]:
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(fresh, path)
+        with contextlib.suppress(OSError):  # the rename too, or a power cut could give a number out twice
+            folder = os.open(state_dir, os.O_RDONLY)
+            try:
+                os.fsync(folder)
+            finally:
+                os.close(folder)
     return name, seq
 
 

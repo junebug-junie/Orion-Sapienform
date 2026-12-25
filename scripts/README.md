@@ -169,7 +169,8 @@ moves to another machine, a new counter starts at 1 under a new name, so compare
 numbers only inside one name. If the counter cannot be read or written, the cron log says
 `LADDER WATCH COUNTER FAILED` and the rows go out without a number. The counter sits beside the watch's
 state file, so a cron line with another `--state-file`, `TELEMETRY_ROOT` or `PROJECT` starts another
-counter. Nothing checks that a host has only one: two in use show as `counter_changed` on row after row.
+counter. Nothing checks that a host has only one: two in use show in the counters query as two names whose
+times overlap.
 `green` means nothing is broken. It does not mean that every organ files acts: read
 `owing` for that. Read it as Orion. `scripts/orion_sql_read.py` takes one query at a time, without the
 comment lines:
@@ -182,18 +183,26 @@ FROM orion_ladder_watch_run ORDER BY checked_at DESC LIMIT 5;
 SELECT now() - max(checked_at) AS newest_row_age FROM orion_ladder_watch_run;
 
 -- Holes. lost > 0: that many rows were lost just before this number. hole with lost = 0: no run was counted.
--- counter_changed: a new counter. lost cannot say then: a first number N above 1 means N - 1 earlier runs.
--- run_seq NULL: the run could not be counted. Rows from before the first number are left out.
+-- lost < 0: a number was given out twice, so the counter file went back. No row was lost by that.
+-- new_counter: the first row of a counter. lost cannot say then: a first number N above 1 means N - 1 earlier runs.
+-- not_counted: the run could not be counted. Rows from before the first number are left out.
 SELECT * FROM (
   SELECT checked_at, run_seq, run_counter, checked_at - lag(checked_at) OVER t AS hole,
          run_seq - lag(run_seq) OVER n - 1 AS lost,
-         run_counter IS DISTINCT FROM lag(run_counter) OVER t AS counter_changed
+         run_counter IS NOT NULL AND row_number() OVER n = 1 AS new_counter,
+         run_counter IS NULL AS not_counted
   FROM orion_ladder_watch_run
-  WINDOW t AS (ORDER BY checked_at), n AS (PARTITION BY run_counter ORDER BY run_seq)
-) h WHERE hole > interval '15 minutes' OR lost <> 0 OR counter_changed
-   OR (run_seq IS NULL
+  WINDOW t AS (ORDER BY checked_at), n AS (PARTITION BY run_counter ORDER BY run_seq, checked_at)
+) h WHERE hole > interval '15 minutes' OR lost <> 0 OR new_counter
+   OR (not_counted
        AND checked_at > (SELECT min(checked_at) FROM orion_ladder_watch_run WHERE run_seq IS NOT NULL))
 ORDER BY checked_at;
+
+-- Counters: one line for each, and one with no name for the rows that have no number.
+SELECT run_counter, min(run_seq) AS first_number, max(run_seq) AS last_number, count(*) AS stored_rows,
+       max(run_seq) - min(run_seq) + 1 - count(DISTINCT run_seq) AS missing_numbers,
+       min(checked_at) AS first_row, max(checked_at) AS last_row
+FROM orion_ladder_watch_run GROUP BY run_counter ORDER BY first_row;
 
 -- Did a lost row reach the bus? Buckets where the runs sent and the rows stored differ.
 SELECT b.bucket_start, b.partial, s.sent, s.stored
@@ -204,7 +213,8 @@ FROM bus_traffic_rollup_5m b CROSS JOIN LATERAL (
 ) s WHERE b.node = 'athena' AND b.bucket_start > now() - interval '7 days' AND s.sent <> s.stored
 ORDER BY b.bucket_start;
 
--- Which columns are closed to me? None is right. Any name here means a read grant is waiting, not a broken table.
+-- Which columns are closed to me? Any name here means a read grant is waiting, not a broken table.
+-- It lists only columns that exist: none also when the migration that adds one has not run.
 SELECT attname AS closed_column FROM pg_attribute
 WHERE attrelid = 'orion_ladder_watch_run'::regclass AND attnum > 0 AND NOT attisdropped
   AND NOT has_column_privilege(attrelid, attnum, 'select');
@@ -231,8 +241,9 @@ How to read a lost number with the bus query:
   anywhere in a line. All three have `watch run counted`. The first two also have
   `LADDER WATCH RECORD FAILED` with the reason. The third has no second line with that number.
 - The bucket is `partial` and not listed, or has no row: unknown. A bucket is `partial` when the
-  bus mirror heard nothing for over 30 seconds, or started inside it. On 2026-12-25 that was 32
-  of 286 buckets in 24 hours. `orion-sql-writer` stores the buckets too, so when it is down for long,
+  bus mirror heard nothing for over 30 seconds, or started inside it. The
+  last query gives the share now; it was 39 of 286 buckets in the 24 hours to 2026-12-25 16:19Z (issue
+  #5940). So many "unknown" answers are to be expected until that is fixed. `orion-sql-writer` stores the buckets too, so when it is down for long,
   both records are lost. Never read an empty result as "nothing was lost" without the last query.
 - A run that finishes just before a 5-minute mark can be sent in the next bucket. That shows as two
   neighbouring buckets, one with `stored` too high and one with `sent` too high. Nothing was lost.
@@ -262,7 +273,9 @@ says which, and `could_not_check` names the checks that failed to run.
 Rows with `run_seq`, `run_counter`, `red_checks` and `red_checks_total` all NULL were stored before those
 columns were written. A red row with `red_checks` NULL means "not recorded", not "nothing was red".
 The first stored number may be above 1: counting starts at the pull, and until `orion-sql-writer` is
-rebuilt the old one stores the runs without the number. A restart of `orion-sql-writer` can lose a
+rebuilt the old one stores the runs without the number. A first stored number N means N - 1 runs were
+counted before it, so N - 1 rows without a number should be there from the pull on. Fewer means a run was
+lost in between, which the holes query cannot show. A restart of `orion-sql-writer` can lose a
 run. That shows as `lost`, so compare its time with the deploy before you call it a fault.
 
 Read-only against Postgres, docker, and git. Cron, same shape as the other

@@ -161,6 +161,18 @@ Orion's second review:
 - Finding: the README did not say which records Orion can read, or that `SELECT *` fails between the migration and the new grant.
   - Fix: it says both, and has a query that lists the columns closed to Orion.
 
+Orion's third review:
+
+- Finding: the holes query called a run that could not be counted a new counter.
+  - Fix: `new_counter` and `not_counted` are two columns now, and a negative `lost` is explained.
+  - Evidence: the Postgres test checks both, and a number given out twice
+- Finding: a run lost between the pull and the rebuild leaves no skipped number.
+  - Fix: a counters query, and how to find such a loss from it. It is in the deploy proof.
+- Finding: a power cut could undo the counter's rename and give a number out twice.
+  - Fix: the folder is written to disk too.
+- Finding: the closed columns query says "none" too when the migration has not run.
+  - Fix: the README says so, and the deploy proof counts the columns that exist and those Orion can read.
+
 A third independent review, of the changes made for Orion's second review. It found nothing that blocks the merge.
 
 - Finding: a log that cannot be written would have cost the row.
@@ -188,11 +200,19 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion
 Then prove it, on athena:
 
 1. `grep -a "run_seq=" logs/orion-substrate-ladder-liveness.log | tail -5` shows `watch run recorded run_seq=<number>`.
-2. The closed columns query of `scripts/README.md`, as `orion_readonly`, before and after the grant: four names, then none.
+2. As `orion_readonly`, before the pull, after the migration and after the grant: how many of the four new columns exist, and how many can be read. It should say 0 and 0, then 4 and 0, then 4 and 4:
+
+   ```sql
+   SELECT count(*) AS exist, count(*) FILTER (WHERE has_column_privilege(attrelid, attnum, 'select')) AS readable
+   FROM pg_attribute WHERE attrelid = 'orion_ladder_watch_run'::regclass
+     AND attname IN ('run_seq', 'run_counter', 'red_checks', 'red_checks_total')
+   ```
+
 3. The cron line of the watch and the first `run_counter`, posted on this pull request, so a later counter can be explained.
 4. Within 10 minutes of the rebuild, a row with that `run_seq` can be read by `python3 scripts/orion_sql_read.py`, which reads as `orion_readonly`.
-5. The holes query of `scripts/README.md`, with its output. `scripts/orion_sql_read.py` refuses the comment lines, so leave those out and change nothing else.
-6. The bus query in `scripts/README.md` lists only the four runs of 06:30, 06:40, 06:50 and 07:00Z on 2026-12-25, plus any run the restart lost.
+5. The counters query of `scripts/README.md`: the first stored number N, and the times of the rows without one. From the pull on there should be N - 1 rows without a number. Fewer means a run was lost before the rebuild.
+6. The holes query of `scripts/README.md`, with its output. `scripts/orion_sql_read.py` refuses the comment lines, so leave those out and change nothing else.
+7. The bus query in `scripts/README.md` lists only the four runs of 06:30, 06:40, 06:50 and 07:00Z on 2026-12-25, plus any run the restart lost.
 
 ## Risks / concerns
 
@@ -201,9 +221,10 @@ Then prove it, on athena:
 - Mitigation: the new counter has a new name, and the holes query lists the change.
 - Concern: `problems`, `could_not_check` and the other older lists still end in "and N more" when they are longer than 64. They hold sentences for reading, not names to count.
 - Concern: Orion cannot read the cron log, so Orion cannot tell why a run never reached the bus. The README says so.
-- Concern: nothing checks that a host has only one counter. Two in use show as `counter_changed` on row after row.
+- Concern: nothing checks that a host has only one counter. Two in use show in the counters query as two names whose times overlap.
 - Concern: a check that was renamed or removed stops appearing in `red_checks`, just as one that recovered does. The row does not list which checks ran.
-- Concern (not from this PR): the bus mirror has heard nothing for over 30 seconds many times since 2026-12-24, which makes the bus record incomplete: issue #5940.
+- Concern (not from this PR): the bus mirror has heard nothing for over 30 seconds many times since 2026-12-24, which makes the bus record incomplete: issue #5940. It was 39 of 286 buckets in the 24 hours to 16:19Z. `sent` above `stored` is still proof there, because counts can only be too low. What it weakens is "never reached the bus".
+- Concern: `run_seq` has no unique index, on purpose: it would refuse a real row whose number was given out twice. The holes query shows such a pair as `lost` below zero.
 - Concern (not from this PR): no check fails when a merged read grant is not applied: issue #4040.
 - Concern: the table has no pruning. It grows by 144 rows a day, about 53,000 a year.
 

@@ -1624,7 +1624,8 @@ Prime asks about one thread of its agenda. orion-mind sends the request through 
   template. The model is asked once more with the reason. "unclear" and a replicant's "refuse" are answers and are never asked again. Two unusable answers at one step end the run as failed, with the reason. One at a time, at most 4 a day.
 - **Review** (`EXPLORATION_REVIEWS_ENABLED`). Curiosity's replica supports, challenges or refuses one finding, with its reason, from the finding's evidence and curiosity's own
   newest runs. One open review for each thread. It is off until a replicant is shown to disagree (issue #5099). Before that switch goes on, run
-  `PYTHONPATH=. python orion/curiosity/replica/evals/run_review_eval.py --live`: it makes live model calls.
+  `PYTHONPATH=. python orion/curiosity/replica/evals/run_review_eval.py --live --lane metacog`, and again with `--lane agent`: it makes live model calls. A review asks the
+  fast card first and goes to an agent card when that one is busy, where another model answers. The nine cases are a smoke test.
 
 Both need `EXPLORER_INVESTIGATIONS_ENABLED=true` in orion-explorer. An investigation reserves its 4 planned calls at the start, takes the hour's place one call at a time, and
 gives back what it did not use. Its calls come out of `MODEL_CALL_EXPLORATION_SHARE`, so below 4 it is refused. A request that arrives more than 4 minutes after it was asked for is refused too. A review's calls count in the day and in their band, not
@@ -1639,7 +1640,8 @@ does not end after 24 hours. It counts as under way, and Prime can start no othe
 hours it then ends at once with that reason. `POST /runs/{run_id}/cancel` ends it now. The run id is `exploration-commission-<request_id>`.
 
 **The lane rule (R33, `orion/exploration/lane_rule.py`).** A lane is full when, on a card the route can use, a request has waited 10 minutes, or one gave up in the last 10 minutes after waiting 250 s
-or more (`config/rhythm/clocks.yaml`). The priority of that request does not matter. It reads the pool's own table, `gpu_pool_leases`. A read that fails counts as full. Investigations and reviews always ask it. An explorer's pick asks it when
+or more (`config/rhythm/clocks.yaml`). The priority of that request does not matter. It reads the pool's own table, `gpu_pool_leases`. A read that fails counts as full. Investigations and reviews always ask it. On 2026-12-25 it would have
+said full for 24% of the last 30 days, 26% of the last 7 and 63% of the last 24 hours, never for longer than 5 hours at a time. An explorer's pick asks it when
 `EXPLORATION_PICK_LANE_RULE_ENABLED` is true.
 
 `/health` `exploration_commissions` shows both switches and how many were accepted and refused since boot.

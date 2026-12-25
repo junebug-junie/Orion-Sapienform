@@ -393,6 +393,8 @@ organs:
     # Prime presence Stage C (issue #5157, docs/superpowers/specs/2026-12-15-prime-presence-mesh-design.md): orion-explorer follows
     # stored links between Prime's thoughts and keeps what it finds in its own tables. Stage D (issue #5158): a finding that came on
     # Prime's agenda is one experience, its id and label (orion/temporal_self/sources.py exploration_finding).
+    # What an investigation or a review answers (exploration.commission, issue #5159 step 7b, off) is on purpose no experience of its own yet.
+    # Prime reads it on the agenda, and it is not on the timeline of lived experiences or in the list a turn can cite. A new kind there changes what attention reads.
     families: [explore.step, explore.investigation]
     workflows: [exploration.commission]
     temporal_sources: [exploration_finding]

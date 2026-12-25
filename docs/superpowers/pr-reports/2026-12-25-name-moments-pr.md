@@ -8,7 +8,7 @@ Orion should recognize anybody Juniper has labelled, and learn from her correcti
 
 ## What came before
 
-- PR #5913 (open) lets a camera that passed Juniper's checks tell Orion a name, and lets Orion read her corrections. This branch sits on top of it and cannot merge before it.
+- PR #5913 (merged 2026-12-25, not deployed) lets a camera that passed Juniper's checks tell Orion a name, and lets Orion read her corrections. Orion's third review of it came in as it merged. Two small fixes from that review are in this pull request too: `docs/superpowers/pr-reports/2026-12-25-orion-counts-the-gate-pr.md`.
 - PR #5876 made one sitting of choices one moment. This follows the same pattern: one row of the past, built from stored rows.
 
 ## Related tickets
@@ -31,6 +31,7 @@ Orion sees them in what is new since they last looked, in Prime's catch-up, and 
 - Nothing appears on the day of the deploy. No camera may say a name yet; PR #5913 guesses mid-February 2027 for the first.
 - A name that was withheld has no moment. If a camera has not passed, nothing is stored, also not "a name was withheld".
 - A name told by the older chat path in `orion-cortex-exec` has no moment, because that path stores no brief. Hub's turns do.
+- It does not turn anything on or deploy anything.
 - It does not fix memories that already carry the wrong name.
 
 ## Summary
@@ -157,7 +158,7 @@ Orion's round 3 on PR #5913, question 5:
 
 Each step needs Juniper's yes. The order matters:
 
-1. PR #5913 and its migration first.
+1. Merge this before the tables and Orion's read grant of PR #5913 are applied: it changes that grant file. Then PR #5913's own steps.
 2. The now's readers and the brief's builders: `orion-thought`, `orion-hub`, `orion-mind`, `orion-prediction`.
 3. `GRANT SELECT ON public.cockpit_turn_sighting TO orion_durable_runs;` (in the rendered role file).
 4. `orion-durable-runs` last.
@@ -171,6 +172,6 @@ Each step needs Juniper's yes. The order matters:
 
 ## PR link
 
-Not opened yet.
+This pull request.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

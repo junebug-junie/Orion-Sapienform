@@ -600,7 +600,7 @@ def body_change_seeds(commits: Iterable[BodyCommit], *, spent_refs: set[str]) ->
 CONTRADICTION_DEFINITION_SQL = """
 SELECT entry_id, version, content, created_at
 FROM self_concept_history
-WHERE concept_id = 'self:definition'
+WHERE concept_id = 'self:definition' AND withdrawn_at IS NULL
 ORDER BY (change_note IS NOT NULL) DESC, created_at DESC
 LIMIT 1
 """

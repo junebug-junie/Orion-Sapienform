@@ -9,7 +9,8 @@ A trial that cannot be read is a problem too, after three tries ten minutes apar
 Its first run always comments, also with no problem, so that posting is proven before a problem depends on it.
 
 The last comment is the only memory: there is no state file, and a failed post is tried again the next day. When the
-issue is closed as completed, the verdict is written and this does nothing. The stale-ticket sweep closes as not planned;
+issue is closed as completed, the verdict is written and this does nothing, except to say once that curiosity's hold is
+still there when it is. The stale-ticket sweep closes as not planned;
 that does not stop it.
 
     python3 scripts/post_self_now_gate_changes.py --dry-run
@@ -17,6 +18,7 @@ that does not stop it.
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 import re
@@ -36,6 +38,24 @@ TELL = "@junebug-junie"
 MARK = re.compile(re.escape(TELL) + r" .*<!-- self-now-gate:(\S*) -->\s*", re.DOTALL)
 CHECK = Path(__file__).resolve().with_name("check_self_now_gate.py")
 TRIES, WAIT_S = 3, 600
+NOW_FILE = Path(__file__).resolve().parents[1] / "orion" / "temporal_self" / "now.py"
+
+
+def held_from_curiosity() -> list[str]:
+    """The kinds of experience curiosity is not shown while the trial runs. Read from the source: cron's python has none of
+    the packages that module needs. Raises when the list cannot be found, so a renamed one is not "nothing is held"."""
+    for node in ast.parse(NOW_FILE.read_text(encoding="utf-8")).body:
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "HELD_FROM_READERS" and isinstance(node.value, ast.Dict):
+            for key, kinds in zip(node.value.keys, node.value.values):
+                if ast.literal_eval(key) == "curiosity":
+                    return sorted(ast.literal_eval(kinds.args[0])) if kinds.args else []
+            return []
+    raise RuntimeError("HELD_FROM_READERS was not found in orion/temporal_self/now.py")
+
+
+def lift_the_hold(held: list[str]) -> str:
+    return (f"Take {', '.join(f'`{kind}`' for kind in held)} off `curiosity` in `HELD_FROM_READERS` "
+            "(`orion/temporal_self/now.py`), or curiosity keeps seeing only what it saw during the trial.")
 
 
 def gh(args: list[str], stdin: Optional[str] = None) -> str:
@@ -91,9 +111,9 @@ def comment_text(trial: dict[str, Any], said: Optional[set[str]], today: str) ->
     before = said or set()
     now = kinds_of(trial, before)
     if trial["met"]:
-        head = ("the 14-day `self.now` trial has met its counts. The verdict can be written here. "
-                "Then take `choice_sitting` and `camera_answer` off `curiosity` in `HELD_FROM_READERS` (`orion/temporal_self/now.py`), or "
-                "curiosity keeps seeing only what it saw during the trial.")
+        head = ("the 14-day `self.now` trial has met its counts. It passes when Juniper and Orion also say these answers "
+                "are Orion. Then the verdict can be written here. "
+                + (lift_the_hold(held) if (held := held_from_curiosity()) else ""))
     elif trial["problems"]:
         head = "the 14-day `self.now` trial has a problem."
     elif said is None:
@@ -118,6 +138,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     stamp = f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
     try:
         if json.loads(gh(["api", ISSUE]))["state_reason"] == "completed":
+            held = held_from_curiosity()
+            if held and "hold_left" not in (last_said() or set()):
+                text = (f"{TELL} {stamp[:10]}: the trial is over and its hold on curiosity is still there. {lift_the_hold(held)}\n\n"
+                        "This is said once.\n\n<!-- self-now-gate:hold_left -->")
+                if dry_run:
+                    print(f"{stamp} would post:\n{text}")
+                    return 0
+                gh(["api", "-X", "POST", f"{ISSUE}/comments", "--input", "-"], json.dumps({"body": text}))
+                print(f"{stamp} posted (the hold is still there)")
+                return 0
             print(f"{stamp} issue #5679 is completed: nothing to do. Remove the cron line: "
                   "scripts/install_self_now_gate_cron.sh --remove")
             return 0

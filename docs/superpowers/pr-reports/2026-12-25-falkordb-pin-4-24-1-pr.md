@@ -38,6 +38,7 @@ No broader arc found. I searched the design specs and the open issues for Falkor
 - `docker-compose.yml` names `falkordb/falkordb:v4.24.1`. The `FALKORDB_IMAGE` key is gone.
 - `scripts/pre_rebuild.sh` runs before a post-pull rebuild. It saves, waits for its own save, and copies the file to `~/.orion/falkordb-backups`.
 - `make up` and `make rebuild` run it too.
+- `scripts/post_rebuild.sh` compares every graph's node and edge counts with those from before the restart. A lost or emptied graph fails the rebuild.
 
 ## Outcome moved
 
@@ -56,10 +57,11 @@ The FalkorDB stack only. No Python service, schema, or channel.
 - `services/orion-falkordb/docker-compose.yml`: the pinned version
 - `services/orion-falkordb/.env_example`: key removed
 - `services/orion-falkordb/scripts/pre_rebuild.sh`: the copy
+- `services/orion-falkordb/scripts/post_rebuild.sh`, `graph_counts.sh`: the before and after count
 - `services/orion-falkordb/Makefile`, `README.md`
 - `services/orion-falkordb/tests/test_version_and_backup.py`
 - `.github/workflows/orion-static-gates.yml`: runs these tests. Nothing ran them before.
-- `orion/sentience_striving_program/instruments.yaml`: one review date, the same line as in PR #5897. It passed 90 days and failed CI on every pull request.
+- `orion/sentience_striving_program/instruments.yaml`: the re-review note for `novelty_for_target`, byte for byte the same as in PR #5898, PR #5909 and PR #5897, so any merge order works.
 
 ## Schema / bus / API changes
 
@@ -79,7 +81,7 @@ The FalkorDB stack only. No Python service, schema, or channel.
 ## Tests run
 
 ```text
-services/orion-falkordb/tests  17 passed
+services/orion-falkordb/tests  21 passed
 Breaking the script four ways: each made at least 1 test fail
 Graph code against real throwaway databases (orion/substrate, curiosity writes, substrate-runtime):
   4.18.11  119 passed, 1 skipped
@@ -97,6 +99,7 @@ None apply. Load run on a copy of the live data, 4.24.1, 150 s: 2,283 rounds of 
 4.18.11 on a file saved by 4.24.1: "Can't handle RDB format version 15", does not start
 Copy on 4.18.11, upgrade to 4.24.1, put the copy back, start 4.18.11: orion_substrate 30,556 nodes each time
 Write made while another save was running: present in the copy
+Both hooks around a real upgrade of a copy: 23 graphs, every count the same before and after
 ```
 
 ## Review findings fixed
@@ -137,6 +140,9 @@ A pull on athena restarts `orion-falkordb`. It needs Juniper's yes. Every graph 
 - Severity: low
 - Concern: Orion's curiosity login is gone from the restart until Hub's next curiosity run sets it again.
 - Mitigation: Hub already does this before each run.
+- Severity: low
+- Concern: no table records a FalkorDB restart. Docker's counter is the only record, and it starts again at 0 when the container is replaced.
+- Mitigation: issue #5896 closes only after a week with no restart, counted from the deploy.
 - Issues opened: none.
 
 ## PR link

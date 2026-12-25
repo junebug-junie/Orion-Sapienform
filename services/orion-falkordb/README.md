@@ -135,6 +135,11 @@ A pull that touches this service restarts FalkorDB. Every graph is unavailable w
 
 Before that restart, `scripts/pre_rebuild.sh` saves the graphs and copies the file to
 `~/.orion/falkordb-backups/dump-<version>-<time>.rdb`. If the copy fails, the pull leaves FalkorDB alone.
+A copy made while FalkorDB is stopped is named `dump-stopped-rdb<format>-<time>.rdb`: 4.18.11 writes format 13 and
+4.24.1 writes format 15. That folder is on a different disk from the live data. The nightly backup copies FalkorDB too.
+
+After the restart, `scripts/post_rebuild.sh` prints nodes and edges for every graph, before and after. A graph that is
+gone, or that came back empty, fails the rebuild. To count by hand: `scripts/graph_counts.sh`.
 `make up` and `make rebuild` run it too. `scripts/safe_docker_build.sh`, a raw `docker compose up` and the
 `up_all_services*.sh` scripts do not: run `services/orion-falkordb/scripts/pre_rebuild.sh` by hand before those.
 
@@ -151,6 +156,7 @@ docker run --rm --entrypoint cp -v /mnt/graphdb/falkordb:/data -v ~/.orion/falko
 ```
 
 4. Pull. The older version starts from the copy.
+5. Tell Orion the time in the copy's name. Their graphs go back to that moment, and nothing else records it.
 
 Orion's own login, `orion_curiosity`, lives only in FalkorDB's memory. A restart drops it. Hub sets it again before
 each curiosity run. If the `orion_explorer` login has been set up, nothing sets it again: follow

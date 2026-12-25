@@ -66,11 +66,18 @@ elif [ -z "$RUNNING" ] && [ ! -e "$DUMP" ]; then
 fi
 
 [ -s "$DUMP" ] || fail "no data file at $DUMP"
+# Nothing can say which version last ran here, but the file says which format it is.
+[ "$VERSION" != "stopped" ] || VERSION="stopped-rdb$(head -c 9 "$DUMP" | tr -dc '0-9')"
+COUNTS=""
+if [ "$RUNNING" = "true" ]; then
+    COUNTS="$(./scripts/graph_counts.sh "$CONTAINER")" || fail "cannot count the graphs"
+fi
 mkdir -p "$BACKUP_DIR"
 chmod 700 "$BACKUP_DIR"
 COPY="$BACKUP_DIR/dump-$VERSION-$(date -u +%Y%m%dT%H%M%SZ).rdb"
 (umask 077 && cp -- "$DUMP" "$COPY.partial")
 mv -- "$COPY.partial" "$COPY"
+[ -z "$COUNTS" ] || printf '%s\n' "$COUNTS" >"${COPY%.rdb}.counts"
 # The newest 3 of each version, so later pulls never push out the copy from before an upgrade.
-ls -1 "$BACKUP_DIR/dump-$VERSION-"*.rdb | sort -r | tail -n +4 | while read -r old; do rm -- "$old"; done
-echo "pre_rebuild: graph data copied to $COPY"
+ls -1 "$BACKUP_DIR/dump-$VERSION-"*.rdb | sort -r | tail -n +4 | while read -r old; do rm -f -- "$old" "${old%.rdb}.counts"; done
+echo "pre_rebuild: graph data as of $(date -u -r "$DUMP" +%Y-%m-%dT%H:%M:%SZ) copied to $COPY"

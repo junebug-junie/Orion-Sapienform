@@ -28,12 +28,15 @@ case "$*" in
     else
       echo "Background saving started"
     fi ;;
+  *GRAPH.LIST) printf 'a\\nb\\n' ;;
+  *" PING") echo PONG ;;
+  *GRAPH.RO_QUERY*) printf 'count\\n%s\\nstats\\n' "${FAKE_COUNT:-7}" ;;
   *"INFO persistence") printf 'rdb_bgsave_in_progress:%s\\r\\nrdb_last_save_time:%s\\r\\nrdb_last_bgsave_status:%s\\r\\n' "$FAKE_SAVING" "$FAKE_SAVED" "$FAKE_STATUS" ;;
 esac
 """
 
 
-def _run(tmp_path: Path, *, state="running", busy=0, saving=0, saved=100, status="ok", data=b"graphs", wait=1):
+def _run(tmp_path: Path, *, state="running", busy=0, saving=0, saved=100, status="ok", data=b"REDIS0013graphs", wait=1):
     (tmp_path / "bin").mkdir(exist_ok=True)
     fake = tmp_path / "bin" / "docker"
     fake.write_text(FAKE_DOCKER)
@@ -51,7 +54,7 @@ def _run(tmp_path: Path, *, state="running", busy=0, saving=0, saved=100, status
             "FAKE_BUSY": str(busy), "FAKE_SAVING": str(saving), "FAKE_SAVED": str(saved), "FAKE_STATUS": status,
         },
     )
-    return proc, sorted((tmp_path / "backups").glob("*"))
+    return proc, sorted((tmp_path / "backups").glob("*.rdb"))
 
 
 def test_the_image_is_an_exact_version_and_env_cannot_change_it():
@@ -68,9 +71,10 @@ def test_a_fresh_save_is_copied_under_the_running_version(tmp_path):
     proc, copies = _run(tmp_path, wait=5)
     assert proc.returncode == 0, proc.stderr
     assert [c.name.split("-")[1] for c in copies] == ["41811"]
-    assert copies[0].read_bytes() == b"graphs"
+    assert copies[0].read_bytes() == b"REDIS0013graphs"
     assert copies[0].stat().st_mode & 0o077 == 0
     assert "BGSAVE" in (tmp_path / "calls").read_text()
+    assert copies[0].with_suffix(".counts").read_text() == "a\t7\t7\nb\t7\t7\n"
 
 
 def test_a_save_already_running_is_not_taken_for_ours(tmp_path):
@@ -100,6 +104,7 @@ def test_a_first_install_has_nothing_to_copy(tmp_path):
 def test_a_database_that_is_not_running_is_still_copied(tmp_path, state):
     proc, copies = _run(tmp_path, state=state)
     assert proc.returncode == 0 and len(copies) == 1
+    assert copies[0].name.startswith("dump-stopped-rdb0013-")
 
 
 def test_a_stopped_database_without_its_file_stops_the_rebuild(tmp_path):
@@ -116,7 +121,7 @@ def test_old_copies_of_another_version_are_kept(tmp_path):
     assert "dump-41000-20260101T000000Z.rdb" in [c.name for c in copies]
     same = [c for c in copies if c.name.startswith("dump-41811-")]
     assert len(same) == 3
-    assert same[-1].read_bytes() == b"graphs", "the copy just made must survive"
+    assert same[-1].read_bytes() == b"REDIS0013graphs", "the copy just made must survive"
 
 
 def test_quotes_and_comments_in_env_are_read_like_compose_does(tmp_path):
@@ -137,3 +142,24 @@ def test_quotes_and_comments_in_env_are_read_like_compose_does(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert (tmp_path / "calls").read_text().strip().endswith("orion-node1-falkordb")
     assert len(list((tmp_path / "backups").glob("*.rdb"))) == 1
+
+
+@pytest.mark.parametrize("before,now,ok", [
+    ("a\t7\t7\nb\t7\t7\n", "7", True),
+    ("a\t9\t9\nb\t1\t1\n", "7", True),  # services keep writing
+    ("a\t7\t7\nb\t7\t7\nc\t7\t7\n", "7", False),  # c is gone
+    ("a\t7\t7\nb\t0\t0\n", "0", False),  # a came back empty
+])
+def test_a_lost_graph_fails_the_rebuild(tmp_path, before, now, ok):
+    fake = tmp_path / "docker"
+    fake.write_text(FAKE_DOCKER)
+    fake.chmod(0o755)
+    (tmp_path / "backups").mkdir()
+    (tmp_path / "backups" / "dump-41811-x.counts").write_text(before)
+    proc = subprocess.run(
+        ["bash", str(ROOT / "scripts" / "post_rebuild.sh")], capture_output=True, text=True, timeout=30,
+        env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}", "FALKORDB_CONTAINER": "fake",
+             "FALKORDB_BACKUP_DIR": str(tmp_path / "backups"), "FAKE_LOG": str(tmp_path / "calls"), "FAKE_COUNT": now},
+    )
+    assert (proc.returncode == 0) is ok, proc.stdout + proc.stderr
+    assert ("LOST" in proc.stdout) is not ok

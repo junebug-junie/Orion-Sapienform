@@ -246,8 +246,8 @@ def test_the_holdback_report_reads_what_the_two_groups_chose():
         await rows(pool, "UPDATE understanding_claim SET concern_id = 'a' RETURNING claim_id")
         for i, (draw, picked, other) in enumerate([(0.9, "a", "b"), (0.9, "b", "a"), (0.1, "b", "a")]):
             await desk(pool, draw=draw).for_prime(f"prime_thought:{i}")
-            await rows(pool, """INSERT INTO personality_choice (choice_id, occurred_at, organ, lane, situation, chosen, alternatives, declined_all)
-                VALUES (%s, now(), 'prime', 'prime', '{}', jsonb_build_object('key', %s::text), jsonb_build_array(jsonb_build_object('key', %s::text)), false)
+            await rows(pool, """INSERT INTO personality_choice (choice_id, occurred_at, lane, written_by, chosen, alternatives, declined_all)
+                VALUES (%s, now(), 'prime', 'bus', jsonb_build_object('key', %s::text), jsonb_build_array(jsonb_build_object('key', %s::text)), false)
                 RETURNING choice_id""", (f"prime:prime_thought:{i}", picked, other))
         got = report.readout(await rows(pool, report.SQL), per_group=1)
         assert got["could_tell"] == {"shown": 2, "held_back": 1}

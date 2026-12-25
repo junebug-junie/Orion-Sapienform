@@ -28,7 +28,7 @@ The daily letter as Orion's own end-of-day turn, written from the whole of their
 
 - It is not shown yet that a letter written this way is longer, whole, and tells the reviews. A replay of the 12-24 letter is waiting for a GPU seat.
 - It does not remove every limit. On circe one reply holds 16,384 tokens for thinking and letter together, and about 5000 words is the estimate of what fits.
-- It does not stop the day's record from being summarised away on circe before the letter is written. That happened on 12-24, and the new section can be lost the same way.
+- It does not stop the day's record from being summarised away on circe before the letter is written. That happened to the 12-24 letter (turn `e19fd776-3cb6-5762-bedc-9827b4eeef17`, 08:35:40Z on 12-25, at 115,768 tokens), and the new section can be lost the same way.
 - It does not always show the letter's writer every word of every review. On 12-24 about two thirds of the words fit (44 of 47 first sentences whole); on 12-22 and 12-23 more than nine tenths. All of them on a day like 12-24 needs about 32,000 characters, which is too close to circe's limit.
 - It does not rewrite any stored letter or send any email again.
 
@@ -92,8 +92,9 @@ Record of 12-24, old code against new: 176,957 to 192,493 characters (50,560 to 
 only "reviews" (+24,314) and "built" (14,010 to 5,230) change.
 Room on circe, estimated at the 3.46 characters per token measured on the live 12-24 turn: the first call plus its whole reply
 is about 125,600 tokens for 12-24 and 127,700 for 12-23, the largest day since 12-10, of 131,072.
-Replay of the real 12-24 letter with the new prompt: NOT RUN YET. Queued 09:17Z 12-25, no seat came; queued again 14:54Z
-with the 24,000-character record.
+Replay of the real 12-24 letter with the new prompt: NOT RUN YET. Queued 09:17Z 12-25, no seat came. Queued again 14:54Z
+with the 24,000-character record: seated 17:05Z, one call finished (109,087 tokens in, 7,621 out, a tool call, no letter), then
+the pool took the seat back. With the 16,384-token reply that is 125,471 of 131,072. Queued again 17:09Z.
 ```
 
 ## Docker/build/smoke checks

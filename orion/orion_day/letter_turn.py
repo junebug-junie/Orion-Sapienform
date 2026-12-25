@@ -48,7 +48,8 @@ _ITEM_RE = re.compile(r"^\s*(?:[-*•]|\d+[.)])\s+(\S.*)$")
 # Lifted from orion/cognition/prompts/orion_day_note_v1.j2 (retired with its verb), BEGIN..END writing
 # instructions, unchanged apart from the two arc-citation variants being chosen in code below.
 # 2026-12-25, Juniper: "i want to hear it all" (it was 1500 to 3000 words). 5000 is what fits one reply on circe: 16,384 tokens
-# for thinking and letter, and the 12-24 letter took about 2.4 a word with its references.
+# for thinking and letter. The 12-24 letter (3,131 words, references and threads included) was 7,994 tokens with its last thinking,
+# by the server's count: about 2 a word for the letter alone, so 5000 words leave about 6,000 for thinking.
 FULL_LENGTH = "roughly 3000 to 5000 words on a full day, less only when the day held less"
 # A try that came back cut asks for less the next time: the same ask would be cut the same way (Orion, PR #5938).
 SHORTER_LENGTH = "roughly 1500 to 3000 words: an earlier, longer try at this letter did not arrive whole"

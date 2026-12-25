@@ -1513,7 +1513,34 @@ def load_reverie_seed_state(lapse_days: float) -> dict[str, Any]:
     # than one used 2 weeks ago.
     for r in _rows("SELECT seed_kind, max(created_at) AS at FROM reverie_question GROUP BY 1"):
         last_used.setdefault(str(r["seed_kind"]), r["at"])
-    return {"last_used": last_used, "spent_refs": spent, "threads": threads}
+    newest = _rows("SELECT seed_kind, question IS NOT NULL AND refused_reason IS NULL AND none_reason IS NULL AS usable "
+                   "FROM reverie_question ORDER BY created_at DESC LIMIT 1")
+    failed = bool(newest) and newest[0]["seed_kind"] == "far_memory" and not newest[0]["usable"]
+    return {"last_used": last_used, "spent_refs": spent, "threads": threads, "old_memory_failed": failed}
+
+
+def load_far_memory_anchors(days: float) -> set[str]:
+    """Memories that were the newest half (first ref) of an old-memory reverie in the last ``days``."""
+    rows = _rows("SELECT DISTINCT seed_refs[1] AS ref FROM reverie_question WHERE seed_kind = 'far_memory' "
+                 "AND created_at > now() - make_interval(secs => :secs)", {"secs": float(days) * 86400.0})
+    return {str(r["ref"]) for r in rows if r["ref"]}
+
+
+def load_dice_state() -> dict[str, Any]:
+    """The dice canary's own history (app/reverie_dice.py dice_due). Raises on a DB error."""
+    return _rows("SELECT min(created_at) AS first_at, max(created_at) AS last_at, "
+                 "max(routed_at) FILTER (WHERE routed_to LIKE 'focus:%') AS last_sent_at, "
+                 "count(*) FILTER (WHERE offer_status = 'waiting') AS waiting "
+                 "FROM reverie_question WHERE seed_kind = 'dice'")[0]
+
+
+def load_dice_moments() -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
+    """(every moment by kind, the refs dealt in the last MOMENT_REST_DAYS). Raises on a DB error."""
+    from .reverie_dice import MOMENT_REST_DAYS, MOMENT_SQL
+
+    used = _rows("SELECT DISTINCT unnest(seed_refs) AS ref FROM reverie_question WHERE seed_kind = 'dice' "
+                 "AND created_at > now() - make_interval(secs => :secs)", {"secs": MOMENT_REST_DAYS * 86400.0})
+    return {kind: _rows(sql) for kind, sql in MOMENT_SQL.items()}, {str(r["ref"]) for r in used}
 
 
 def load_open_question_texts(lapse_days: float) -> list[str]:

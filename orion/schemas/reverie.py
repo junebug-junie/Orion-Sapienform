@@ -317,14 +317,15 @@ class ResonanceAlertV1(BaseModel):
 # history in substrate_reverie_* still parses.
 
 ReverieSeedKind = Literal[
-    "absence", "lost_bet", "far_memory", "rehearse", "body_change", "contradiction"
+    "absence", "lost_bet", "far_memory", "rehearse", "body_change", "contradiction", "dice"
 ]
-# Patch 1: absence / lost_bet / far_memory. Patch 2: rehearse / body_change / contradiction.
+# Patch 1: absence / lost_bet / far_memory. Patch 2: rehearse / body_change / contradiction. dice: the canary of
+# 2026-12-25 (services/orion-thought/app/reverie_dice.py).
 REVERIE_SEED_KINDS: tuple[str, ...] = (
-    "absence", "lost_bet", "far_memory", "rehearse", "body_change", "contradiction"
+    "absence", "lost_bet", "far_memory", "rehearse", "body_change", "contradiction", "dice"
 )
 # Where an accepted question is offered. Focus slot (investigate line) vs self-question pool (self-inquiry).
-FOCUS_SEED_KINDS: frozenset[str] = frozenset({"absence", "lost_bet", "far_memory", "rehearse"})
+FOCUS_SEED_KINDS: frozenset[str] = frozenset({"absence", "lost_bet", "far_memory", "rehearse", "dice"})
 SELF_QUESTION_SEED_KINDS: frozenset[str] = frozenset({"body_change", "contradiction"})
 
 MAX_REVERIE_QUESTION_CHARS = 300

@@ -18,7 +18,9 @@ tested form of Patch 0's measurement (``scripts/analysis/reverie_patch0_measure.
   (sandbox commits touching orion/ or services/, SHA + paths only), contradiction (self-definition
   beside the track record) (Patch 2). A ref a reverie used in the last
   ``ORION_REVERIE_THREAD_LAPSE_DAYS`` is spent.
-* **Picker.** Least recently used kind first; the first kind with material wins; none -> no reverie.
+* **Picker** (``turn_order``). While a question can still be sent today: the dice when their one daily turn is
+  due (app/reverie_dice.py), then old memories, then the rest. After that the least recently used kind first.
+  The first kind with material wins; none -> no reverie.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Collection, Iterable, Mapping, Sequence
 from zoneinfo import ZoneInfo
 
 from orion.schemas.reverie import (
@@ -44,6 +46,8 @@ MAX_TICK_AGE_SEC = 300.0
 # A stretch with no winner in this window starts at its edge (bounds the "rows since" read).
 STRETCH_LOOKBACK = timedelta(hours=24)
 MAX_LANE_REFUSALS = 3
+# A memory that was the "newest" half of an old-memory reverie rests this long before it is used so again.
+FAR_MEMORY_ANCHOR_REST_DAYS = 3
 
 GATE_OPEN = "open"
 
@@ -144,14 +148,31 @@ OLDEST_TICK_SQL = "SELECT min(generated_at) AS oldest_tick_at FROM substrate_att
 
 
 def kinds_by_least_recent(last_used: Mapping[str, datetime | None]) -> list[str]:
-    """Seed kinds, least recently used first. Never used comes first; ties keep REVERIE_SEED_KINDS order."""
+    """Seed kinds, least recently used first. Never used comes first; ties keep REVERIE_SEED_KINDS order.
+    The dice are not in the rotation: they have one turn of their own (``turn_order``)."""
     epoch = datetime.min.replace(tzinfo=timezone.utc)
 
     def key(kind: str) -> tuple[datetime, int]:
         at = last_used.get(kind)
         return (at if at is not None else epoch, REVERIE_SEED_KINDS.index(kind))
 
-    return sorted(REVERIE_SEED_KINDS, key=key)
+    return sorted((k for k in REVERIE_SEED_KINDS if k != "dice"), key=key)
+
+
+def turn_order(last_used: Mapping[str, datetime | None], *, room: bool, dice_due: bool = False,
+               old_memory_failed: bool = False) -> list[str]:
+    """Which kind is tried first (docs/superpowers/specs/2026-12-25-old-memories-dice-canary-ask-juniper-design.md).
+
+    While a question can still be sent today (``room``): the dice when their one daily turn is due, then old
+    memories, then the other kinds. ``old_memory_failed`` (the last reverie was an old memory and left no usable
+    question) puts the other kinds before old memories once. With no room the kinds take turns, as before, and
+    the questions are kept but not sent; the dice wait."""
+    rest = kinds_by_least_recent(last_used)
+    if not room:
+        return rest
+    others = [k for k in rest if k != "far_memory"]
+    order = [*others, "far_memory"] if old_memory_failed else ["far_memory", *others]
+    return ["dice", *order] if dice_due else order
 
 
 def pick_seed(
@@ -369,7 +390,7 @@ class LivedDoc:
     created_at: datetime | None
 
 
-def pick_anchor(docs: Mapping[str, LivedDoc], with_vectors: set[str]) -> LivedDoc | None:
+def pick_anchor(docs: Mapping[str, LivedDoc], with_vectors: set[str], skip: Collection[str] = ()) -> LivedDoc | None:
     """The newest live memory that has a vector: what Orion most recently kept is "now" for this seed.
     Orion's own first-person memories (``episode_memory``) come first; a stance or person fact (Juniper's
     words) anchors only when no episode memory has a vector. (Smoke 2026-11-24: the newest record overall
@@ -378,7 +399,7 @@ def pick_anchor(docs: Mapping[str, LivedDoc], with_vectors: set[str]) -> LivedDo
     Spec deviation (documented): the spec's anchor is "the most salient item in the now". The now's items
     are temporal-self events, not lived memories, and have no vector in this index; embedding one would
     put a vector-host call on every reverie. The newest kept memory is the simplest honest stand-in."""
-    pool = [d for d in docs.values() if d.doc_id in with_vectors]
+    pool = [d for d in docs.values() if d.doc_id in with_vectors and d.doc_id not in skip]
     own = [d for d in pool if d.doc_id.startswith("episode_memory:")]
     pool = own or pool
     if not pool:
@@ -393,11 +414,13 @@ def far_memory_seed(
     *,
     band: tuple[int, int],
     spent_refs: set[str],
+    rested_anchors: Collection[str] = (),
 ) -> ReverieSeedV1 | None:
-    """Anchor = newest live memory; partner = from centered-cosine ranks ``band`` (inclusive, rank 1 =
+    """Anchor = newest live memory not in ``rested_anchors`` (used as the newest one in the last
+    FAR_MEMORY_ANCHOR_REST_DAYS; before 2026-12-25 one memory anchored 10 reveries); partner = from centered-cosine ranks ``band`` (inclusive, rank 1 =
     nearest), among LIVE docs only, not spent; the oldest such memory wins (far in time, near in theme)."""
     live_vectors = {k: v for k, v in vectors.items() if k in docs}
-    anchor = pick_anchor(docs, set(live_vectors))
+    anchor = pick_anchor(docs, set(live_vectors), rested_anchors)
     if anchor is None:
         return None
     ranked = centered_cosine_ranks(anchor.doc_id, live_vectors)

@@ -128,6 +128,9 @@ class ThoughtSettings(BaseSettings):
     # Default off: the thought image has no git and no sandbox bind until a follow-up compose patch.
     reverie_body_change_enabled: bool = Field(False, alias="ORION_REVERIE_BODY_CHANGE_ENABLED")
     reverie_contradiction_enabled: bool = Field(True, alias="ORION_REVERIE_CONTRADICTION_ENABLED")
+    # The dice canary (app/reverie_dice.py): one hand of three real moments a day, for 14 days from the first
+    # hand, then it stops by itself. false stops it sooner and changes nothing else.
+    reverie_dice_enabled: bool = Field(True, alias="ORION_REVERIE_DICE_ENABLED")
     regulation_reader_max_age_sec: float = Field(
         360.0, gt=0.0, alias="ORION_REGULATION_READER_MAX_AGE_SEC"
     )

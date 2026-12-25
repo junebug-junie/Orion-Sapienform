@@ -253,6 +253,6 @@ How to turn it on later (Juniper's yes): once all of the above run this code, se
 
 ## PR link
 
-Not opened yet.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5947 (draft)
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

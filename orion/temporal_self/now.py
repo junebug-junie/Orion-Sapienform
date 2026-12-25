@@ -565,7 +565,7 @@ def _recency(c: Mapping[str, Any]) -> float:
 
 
 def _revised(c: Mapping[str, Any]) -> bool:
-    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action or choice_sitting, issue #4788).
+    """The store rewrote this row (payload.supersedes, a non-empty list; embodied_action, choice_sitting or name_correction, issue #4788).
     A candidate is only offered when its ingested_at is after the reader's ``since``, and a revision moves ingested_at,
     so a revised candidate's latest revision is inside the reader's window: for a reader whose cursor moves, one it
     has not seen. A reader that re-reads an old window (no cursor move) sees it lead its kind again, like every row

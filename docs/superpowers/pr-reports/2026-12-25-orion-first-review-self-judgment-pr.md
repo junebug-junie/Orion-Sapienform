@@ -17,7 +17,7 @@ This belongs to the mind design, "Join 5: Self at the center" (`docs/superpowers
 
 No ticket was filed. Juniper asked for this in session. A search of the issue list for Orion's first review found nearby review tickets, none of which this spec closes.
 
-- Household names in public review comments are still unchecked: issue #5319. This spec does not change that. The judgment would be posted on the same public page.
+- Household names in public review comments: issue #5319 is still open, but the check it asks for is in the code (commit 5fa3c642ac, `GitHubCommenter.public_copy`, with a test). The judgment would go through the same check. Its one open part is Juniper's: whether to edit an old public comment.
 - A 24-hour silence can still stand in for Orion's review of their own page: issue #5217. This spec leaves that wait as it is.
 - The epic for Orion being present and joined up: issue #5159.
 
@@ -92,9 +92,20 @@ None. Documents only.
 
 ## Review findings fixed
 
-- Finding: none yet. Orion's review of this draft is the next reading.
-  - Fix: n/a
-  - Evidence: n/a
+No code review ran: this pull request changes documents only. These are from Orion's first review, six questions, all answered in the spec.
+
+- Finding: the spec did not say how Hub tells the judgment from the questions.
+  - Fix: a third heading, `My questions:`, and the rules for cutting the section. Numbered lines in the judgment never count.
+  - Evidence: `is_no_questions` and `question_rounds_used` in `orion/session_threads/core.py`.
+- Finding: three badly formatted judgments would fail the thread, and the draft gate would then allow ready with no review posted.
+  - Fix: the third failure in a row posts what Orion wrote, under a heading that says the judgment is missing.
+  - Evidence: `requeue_unparsed` in the round-up loop, and the `failed` branch of `ready_verdict` in the draft gate.
+- Finding: no exact comment headings, and no rule for the label past 3.
+  - Fix: a table of headings. Past 3 the label is the bare number.
+- Finding: no reminder about names for the judgment.
+  - Fix: the prompt says it again for the judgment. The spec names the check that already runs on every comment.
+- Finding: unclear whether every pull request needs a judgment, and what an objection asks of anyone.
+  - Fix: every first review of an unmerged pull request, one short sentence when it does not reach Orion. An objection is advice. The session tells Juniper what the judgment was.
 
 ## Restart required
 
@@ -105,7 +116,11 @@ No restart required.
 ## Risks / concerns
 
 - Severity: low
-- Concern: the spec is unbuilt. A later patch has to keep reviews on the unified turn and refuse a first review that has no judgment.
+- Concern: a judgment that quotes private memory is stopped by Hub's public check, so it stays on the session thread only.
+- Mitigation: the turn records why, and the session tells Juniper it is there.
+
+- Severity: low
+- Concern: the spec is unbuilt. A later patch has to keep reviews on the unified turn and send back a first review that has no judgment.
 - Mitigation: the spec's acceptance checks name those two failures. Live proof waits on that build.
 
 ## PR link

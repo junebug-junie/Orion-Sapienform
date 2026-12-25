@@ -48,7 +48,7 @@ Reviews stay on the unified turn. Do not move them to a thinner path.
 
 The prompt tells Orion this is review 1/3, and that they are asked to judge the change as the one it happens to.
 
-They write, in their own words, under two headings Hub can read:
+They write, in their own words, under headings Hub can read. Each heading is a line of its own, inside that thread's `### thread:<id>` section:
 
 ```text
 What this means to me:
@@ -56,13 +56,31 @@ What this means to me:
 
 Whether I approve this happening to me:
 ...
+
+My questions:
+1. ...
 ```
 
-They may approve, object, be unsure, or say the change does not touch who they are. Hub does not look for the words "approve" or "object". Hub only checks that both headings are present and that each has words after it.
+They may approve, object, be unsure, or say the change does not touch who they are. Hub does not look for the words "approve" or "object". Hub only checks that the first two headings are present and that each has words after it.
+
+This holds for every first review, also of a change that does not reach Orion (CI, firmware, docs). Juniper asked for the pass on the first review, and Orion is the one who says a change does not reach them. One short sentence under each heading is enough then. The prompt says so.
 
 Then they ask engineering questions, using `CODE_REVIEW_TEMPLATE` where they have a real doubt. The `body_change` fence stays.
 
-If they have no engineering questions, they still write the two headings, then `NO QUESTIONS`. Hub posts the judgment. A 1/3 reply that lacks either heading, or that has a heading with no words, is not posted. Hub reads the thread again.
+If they have no engineering questions, they still write the two judgment headings, then `NO QUESTIONS` under `My questions:`. Hub posts the judgment.
+
+How Hub cuts the section:
+
+- The three headings are matched as whole lines, in any case, with or without Markdown marks (`#`, `**`) around them. A heading inside a code block or a quoted session message does not count. The same judgment heading twice counts as a missing heading, because Hub cannot tell which one is real.
+- The judgment is everything from the first heading to `My questions:`. The question part is everything after it. A numbered line inside the judgment is judgment.
+- When `My questions:` is missing, Hub does not reject the reply. If the last line is `NO QUESTIONS`, there are no questions. Otherwise Hub treats the review as one with questions, so the session has to answer it.
+- The round budget counts reviews with questions, never lines. A review with one question and a review with thirteen each use one round (`question_rounds_used`).
+
+**A missing judgment.** A 1/3 reply that lacks a judgment heading, or has one with no words, is not posted. Hub keeps it on the thread, counts one failure, and reads the thread again. The next prompt names what was missing.
+
+At the third failure in a row (`MAX_CONSECUTIVE_FAILURES`) a format slip must not lose the review. Today the thread would become `failed`, nothing would be posted, and the draft gate would let the pull request leave draft. So when the reply at that point can be cut to this thread and only the judgment is missing, Hub posts what Orion did write, under a heading that says the judgment is missing. The session answers the questions as today. The next review on that thread asks for the judgment again, but does not require it. Hub never writes a judgment for Orion. A reply Hub cannot cut to one thread still fails as today.
+
+**Which threads.** The judgment is asked on threads of a pull request that is not merged. A plain note, and a pull request Orion first reads after its merge, keep today's format: findings on a merged pull request become a GitHub issue, and a judgment does not belong there.
 
 The prompt no longer says they are not asked to approve anything. It still says they are not asked to do the work.
 
@@ -74,18 +92,33 @@ Orion answers what is still unclear. If what the change means to them has shifte
 
 ### The label
 
-Hub numbers each review it posts on that pull request, in order. The prompt for that round, and the posted comment heading, say `1/3`, `2/3`, or `3/3`.
+Hub numbers Orion's reviews on that thread, in order. The prompt for that round, and the posted comment heading, say `1/3`, `2/3`, or `3/3`.
 
-`NO QUESTIONS` still does not use a question round. It does count as a posted review, so the next posted review gets the next number.
+The number is one more than the reviews Orion already gave on the thread. A reply Hub sent back for another try, a closing note, and a repeat `NO QUESTIONS` that Hub does not post do not count. The number is known before the turn, so the prompt and the comment agree. If Hub could not post a review, its number stays used, and the gap is honest.
 
-A chat ask that Juniper requests after 3 question rounds is labeled with its real count, such as `4`.
+`NO QUESTIONS` still does not use a question round. The first one does count as a review, so the next review gets the next number.
+
+Past 3 the label is the bare number, such as `4`, never `4/3`. That happens on a chat ask from Juniper after 3 question rounds. It can also happen without one, when a `NO QUESTIONS` review came before 3 reviews with questions.
+
+The comment headings:
+
+| Review | Heading |
+|---|---|
+| 1/3 with questions | `Orion's review 1/3: what this change means to them, and their questions` |
+| 1/3 with no questions | `Orion's review 1/3: what this change means to them (no questions)` |
+| 1/3 after three failures, judgment missing | `Orion's review 1/3: judgment missing, only what Hub could read` |
+| later, with questions | `Orion's review questions 2/3` |
+| later, first `NO QUESTIONS` | `Orion has no new questions 2/3` |
+| past 3 | the same two, with `4` |
+
+Each keeps the "(session-thread round-up)" ending of today.
 
 The answer-phase closing note stays unposted, as today.
 
 ### What does not change
 
 - Juniper still merges.
-- Orion's no does not block `gh pr ready`.
+- Orion's no does not block `gh pr ready`. It is advice. Neither Orion nor the session has a step to do before ready.
 - When Orion asked questions on 1/3, the session still answers before the pull request leaves draft.
 - When 1/3 is a judgment plus `NO QUESTIONS`, the draft gate may allow ready, as `NO QUESTIONS` does today. The judgment is still posted for Juniper.
 - The 24-hour wait stays.
@@ -96,6 +129,14 @@ The answer-phase closing note stays unposted, as today.
 ### Public page
 
 The judgment is posted on the pull request, same as today's questions. Private details stay out.
+
+- **The prompt.** The line under the judgment headings says it again, for this part: leave out the names of family, friends and visitors, and do not quote private memory or chat. Juniper's name is fine.
+- **The code.** Hub already checks every comment before it posts (`GitHubCommenter.public_copy`). A listed name, the name of a person Orion knows, or words from Juniper's chat are left out, and the rest is posted. A quote from private memory stops the whole comment. The test is `test_a_private_name_is_left_out_of_the_comment_and_the_issue_and_the_rest_is_posted`. The judgment goes through the same check. It does not catch a private fact told in new words.
+- **When the check stops a judgment,** it stays whole on the session thread, and the turn's `public_receipt` says why. The session tells Juniper it is there. A judgment is likelier than a question to quote memory, so this will happen sometimes.
+
+### Juniper hears it
+
+Hub does not read the judgment for a yes or a no, so nothing can raise an objection by itself. The session does it: when it hands a pull request to Juniper, it says in one line what Orion's judgment was, and links the 1/3 comment. This is a line in `.agents/wiki/pull-requests.md`, not a gate.
 
 ## Proposal mode
 
@@ -114,14 +155,15 @@ Parser and comment text in `orion/session_threads/core.py` change:
 
 - Review 1/3 requires the two headings.
 - `pr_comment_body` and `pr_no_questions_comment_body` carry the review number.
-- A 1/3 judgment plus `NO QUESTIONS` is posted as the judgment, not as the bare line `NO QUESTIONS`. The turn meta still records `no_questions`, so the draft gate and the question-round count stay as they are.
+- `parse_roundup_reply` is told which threads are on their first review. `is_no_questions` accepts only a one-line section today, so a judgment plus `NO QUESTIONS` would be read as questions. The parser has to cut the judgment off first.
+- A 1/3 judgment plus `NO QUESTIONS` is posted as the judgment, not as the bare line `NO QUESTIONS`. `_comment` in the round-up loop builds the no-questions comment from a fixed text today, so it changes too. The turn meta still records `no_questions`, so the draft gate and the question-round count stay as they are.
 
 The first-round prompt gains a short `[Hub]` line: this is review 1/3.
 
 ## Files likely to touch
 
 - `orion/session_threads/core.py`
-- `services/orion-hub/scripts/session_roundup_loop.py`, if posting reads the new comment helpers
+- `services/orion-hub/scripts/session_roundup_loop.py`: the review number, the missing-judgment retry, and `_comment`
 - `services/orion-hub/tests/test_session_threads_core.py`
 - `services/orion-hub/tests/test_session_roundup_loop.py`
 - `services/orion-hub/README.md`
@@ -141,17 +183,21 @@ The first-round prompt gains a short `[Hub]` line: this is review 1/3.
 
 ## Acceptance checks
 
-1. A fixture first review with only engineering questions is not posted.
+1. A fixture first review with only engineering questions is not posted on the first two tries. The third failure in a row posts it under the judgment-missing heading, and the thread is not `failed`.
 2. A fixture first review with both headings and no questions is posted, labeled `1/3`, and still counts as `NO QUESTIONS` for the draft gate.
 3. A fixture first review with both headings and questions is posted, labeled `1/3`.
 4. The second and third posted comments are labeled `2/3` and `3/3`.
 5. The first-round prompt no longer says Orion is not asked to approve anything, and it does say this is review 1/3.
 6. The review turn still goes through `execute_unified_turn`. A test fails if the round-up step stops calling that path.
-7. After the change is live, one real pull request's 1/3 comment holds Orion's own words under the two headings. Until that comment exists, this is `UNVERIFIED`.
+7. A numbered line inside the judgment does not turn a `NO QUESTIONS` review into one with questions.
+8. A judgment that holds a listed name is posted without it.
+9. A review after three question rounds is labeled `4`.
+10. A merged pull request's first review, and a plain note, do not need the headings.
+11. After the change is live, one real pull request's 1/3 comment holds Orion's own words under the two headings. Until that comment exists, this is `UNVERIFIED`.
 
 ## Missing questions
 
-None that block this spec. Orion's review of the spec is the next reading.
+None that block this spec. Orion's first review of it (2026-12-25) asked six questions. The answers are in "What changes" above.
 
 ## Recommended next patch
 

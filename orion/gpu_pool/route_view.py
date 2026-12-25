@@ -149,12 +149,18 @@ def build_route_view(state: Mapping[str, Any] | None, cfg: PoolConfig | None = N
     roles = {k: dict(v) for k, v in roles.items()}
     cards = {c.get("card"): dict(c) for c in (state.get("cards") or []) if isinstance(c, Mapping)}
     generated_at = state.get("generated_at")
+    # Roles out of Orion's work for a test (orion/gpu_pool/debug_lane.py): whatever answers there is not a model a caller
+    # of these routes can reach.
+    debug = set((state.get("shed") or {}).get("debug_sessions") or {})
 
     def up(role: str) -> bool:
-        return (roles.get(role) or {}).get("status") in UP_STATUSES
+        return role not in debug and (roles.get(role) or {}).get("status") in UP_STATUSES
 
     def missing(role: str) -> str:
-        """A role that serves nothing: "resting" (its host is powered down on purpose) or "down"."""
+        """A role that serves nothing: "operator_closed" (a debug lane), "resting" (its host is powered down on purpose)
+        or "down"."""
+        if role in debug:
+            return "operator_closed"
         return "resting" if (roles.get(role) or {}).get("status") == "resting" else "down"
 
     def checked(role: str) -> str | None:

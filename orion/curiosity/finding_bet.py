@@ -64,7 +64,7 @@ CURIOSITY_LANE_TABLES = frozenset({
     # direct SQL writers (Hub curiosity_*.py, orion/curiosity, the self-question door)
     "curiosity_compaction", "curiosity_finding_register", "curiosity_focus_request", "curiosity_novelty_corpus",
     "curiosity_offer_decisions", "curiosity_offer_plans", "curiosity_run_outcomes", "curiosity_self_questions",
-    "curiosity_finding_bet", "self_now_sitting",
+    "curiosity_finding_bet", "self_now_sitting", "self_answer_check",
     # bus-mediated (sql-writer writes them from envelopes the curiosity lane publishes)
     "journal_entries", "substrate_attention_schema", "self_concept_history", "orion_disposition_naming",
     "self_sense_eval_log",
@@ -80,7 +80,7 @@ INTENTION_LANE_TABLES = frozenset({
 # Known gap: chat_history_log holds Juniper's messages (the world) AND Orion's replies in the same rows, so it is
 # not denied; a bet on Orion's own reply count there is not caught (PR report, Risks).
 SELF_REFERENCE_TABLES = frozenset({"prediction_turn_self_bet", "temporal_self_event", "experience_use",
-                                   "thought_decision", "harness_turn_trace"})
+                                   "thought_decision", "harness_turn_trace", "self_answer_check_reading"})
 SELF_GRADING_TABLES = CURIOSITY_LANE_TABLES | INTENTION_LANE_TABLES | SELF_REFERENCE_TABLES
 
 # --- the observable ---------------------------------------------------------------------------------------

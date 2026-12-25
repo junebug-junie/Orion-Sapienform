@@ -91,8 +91,8 @@ def pool_config() -> PoolConfig:
 
 
 def granted_backend(grant: Any) -> str:
-    """The granted role, including a spill, determines the wire protocol."""
-    return pool_config().roles[grant.role].backend
+    """The granted role, including a spill, determines the wire protocol. A debug lane's grant names its test engine."""
+    return getattr(grant, "backend", None) or pool_config().roles[grant.role].backend
 
 
 def deep_grant_ready(grant: Any) -> bool:

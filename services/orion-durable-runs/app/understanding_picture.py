@@ -7,7 +7,7 @@
 * Intent, in the chat turn (Step 2; the switch is orion-thought's): ``GET /understanding/picture``.
 * The events a version cites go to ``experience_use`` (Step 1b).
 
-NO READER GETS IT WHILE THE ATTENTION WINNER TEST IS OPEN, whatever the switches say: the picture would change what Prime reads, and
+NO READER GETS IT WHILE AN ATTENTION WINNER TEST IS OPEN (none is since 2026-12-24), whatever the switches say: the picture would change what Prime reads, and
 through the hand-back a changed reply does too. This image is the one that carries config/attention_win_test.json, so the rule is
 kept here and not in each reader."""
 from __future__ import annotations

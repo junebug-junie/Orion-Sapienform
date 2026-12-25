@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Literal, Mapping, Optional, Sequence
 
 PictureAbsent = Literal[
-    "attention_test_open",  # config/attention_win_test.json is open: no reader may see the picture yet
+    "attention_test_open",  # config/attention_win_test.json is open: no reader may see the picture until it closes
     "no_version",
     "emptied",  # every claim of the newest version was dropped since
     "refused_share_high",  # the model writes too many claims the code has to refuse

@@ -434,7 +434,7 @@ organs:
     # settles them, and each settled guess is one expectation_result. Its surprise is null when an act or a forecast already
     # carries it. Three misses on one thing with no known cause are offered to Prime as a thread (orion/expecting/unexplained.py).
     # Step 1b: each new version is one experience, as counts and never a claim (orion/temporal_self/sources.py understanding_version).
-    # None is written while UNDERSTANDING_REACHES_PRIME_ENABLED is off or the attention winner test is open. No magnitude: salience NULL.
+    # None is written while UNDERSTANDING_REACHES_PRIME_ENABLED is off or an attention winner test is open. No magnitude: salience NULL.
     temporal_sources: [expectation_result, understanding_version]
     families: [durable.understanding]
     workflows: [mind.understanding]

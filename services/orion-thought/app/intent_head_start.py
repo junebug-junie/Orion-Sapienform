@@ -8,7 +8,7 @@ younger than ``INTENT_HEAD_START_MAX_AGE_SEC``, their text goes into the stance 
 Anything else falls back to the Mind run exactly as before, with a named reason. Mind's background work between turns is not
 touched by this: only the run a message waits for is.
 
-orion-durable-runs hands out no picture while the attention winner test is open (reason ``attention_test_open``): a changed stance
+orion-durable-runs hands out no picture while an attention winner test is open (none is since 2026-12-24; reason ``attention_test_open``): a changed stance
 changes the reply, and Prime reads the reply's first line and its promises in its hand-back (orion/prime/handback.py).
 
 Every such message leaves one row (``intent_head_start``), sent in the background. scripts/analysis/intent_head_start_timing.py reads it.

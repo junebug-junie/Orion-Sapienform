@@ -49,6 +49,8 @@ EPISODE_KINDS: frozenset[str] = frozenset({
     # One sitting in which Orion chose what to read, test or tell Juniper, and the weekly measure of how linked the organs were
     # (one row a week). Both were held back until the attention winner test closed on 2026-12-24.
     "choice_sitting", "integration_measure",
+    # A guess of Orion's own came due: what they expected from their picture of what is going on, and what came of it.
+    "expectation_result",
 })
 SENSING_KINDS: frozenset[str] = frozenset({
     "vision_percept", "attention_row", "attention_loop_raised", "attention_loop_verdict", "body_binding",

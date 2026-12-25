@@ -88,7 +88,7 @@ def test_hunger_inputs_are_a_registered_contract_and_read_only(routes):
     kw = db.calls[0]
     assert "prime_thought" in kw["own_kinds"]
     # B0: one bar, ln 10, and only outcome-surprisal kinds by construction (the rest qualify by payload).
-    assert kw["bar"] == pytest.approx(math.log(10)) and set(kw["outcome_kinds"]) == {"prediction_surprise"}
+    assert kw["bar"] == pytest.approx(math.log(10)) and set(kw["outcome_kinds"]) == {"prediction_surprise", "expectation_result"}
     assert kw["as_of"] - kw["lo"] == timedelta(hours=24) and kw["as_of"] - kw["juniper_lo"] == timedelta(days=30)
     assert db.shown == {}
 

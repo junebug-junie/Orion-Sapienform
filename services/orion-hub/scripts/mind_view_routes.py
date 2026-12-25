@@ -1,0 +1,409 @@
+"""Read-only feed for the Mind view (static/mind.html): Orion's mind as boxes, with stored rows as their lights.
+
+The boxes, arrows and words come from ``config/integration/mind_map.yaml``. The rules (what is running, where a bus step
+belongs) are in ``orion/integration/mind_map.py``. This module only reads rows and hands them over.
+
+* ``GET /api/mind-view/map`` -- the map.
+* ``GET /api/mind-view/state`` -- per feed: its lights in the last hours, newest row, writer's last sighting and status.
+* ``GET /api/mind-view/part/{part}`` -- the newest rows of one part.
+* ``GET /api/mind-view/exchanges`` -- recent exchanges (one correlation id each) that can be picked for a replay.
+* ``GET /api/mind-view/replay/{correlation_id}`` -- one exchange's stored steps, placed on the map, with its holes.
+* ``GET /api/mind-view/coverage`` -- per kind, how many rows have an id and a stored path.
+
+Nothing here writes, and nothing calls ``/temporal-self/now`` (that would register as Orion seeing something).
+Spec: docs/superpowers/specs/2026-12-24-sky-mind-operator-surface-design.md
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from typing import Any, Mapping, Optional
+
+from fastapi import APIRouter, HTTPException, Query
+
+from orion.integration import mind_map as mm
+from orion.mind_atlas.normalize import normalize_node
+from orion.sky_trail.verdicts import severity_of
+from orion.temporal_self.now import now_label
+from scripts import inner_sky_routes as sky
+from scripts.mind_atlas_routes import _json, _rows, shape_work_list
+
+logger = logging.getLogger("orion-hub.mind-view")
+
+router = APIRouter(prefix="/api/mind-view", tags=["mind"])
+
+DAYS = 28
+BASELINE_TTL_SEC = 3600.0  # 28-day gaps, delays and cites move slowly
+COVERAGE_TTL_SEC = 3600.0  # 18.5 s in one cold run: never on a page load
+MAX_LIGHTS = 20000
+ORDER_NOTE = "order of arrival, not cause"
+
+
+# --------------------------------------------------------------------------- slow facts, kept for an hour
+
+
+class Kept:
+    """One value worked out at most once per ``ttl``. ``wait=False`` never makes a caller wait for it: it starts the
+    work on a thread and gives back what there is, which is None until the first result."""
+
+    def __init__(self, work, ttl: float) -> None:
+        self._work, self._ttl = work, ttl
+        self._lock = threading.Lock()
+        self._busy = False
+        self.value: Any = None
+        self.as_of: Optional[float] = None
+        self.error: Optional[str] = None
+
+    def _run(self) -> None:
+        try:
+            self.value, self.as_of, self.error = self._work(), time.time(), None
+        except Exception as exc:  # noqa: BLE001 - the page shows the error; the next call tries again
+            logger.warning("mind %s failed: %s", self._work.__name__, exc)
+            self.error = str(getattr(exc, "detail", exc))[:200]
+
+    def _stale(self) -> bool:
+        return self.as_of is None or time.time() - self.as_of > self._ttl
+
+    def get(self) -> Any:
+        with self._lock:
+            if self._stale():
+                self._run()
+            return self.value
+
+    def peek(self) -> Any:
+        if self._stale() and not self._busy:
+            self._busy = True
+
+            def go() -> None:
+                try:
+                    self._run()
+                finally:
+                    self._busy = False
+
+            threading.Thread(target=go, name="mind-coverage", daemon=True).start()
+        return self.value
+
+
+def _tables() -> list[mm.Feed]:
+    """Feeds outside the sky table, plus the sky table itself. Names come from the repo's own map file."""
+    out = [f for f in mm.load_map().feeds if f.kind is None]
+    for f in out:
+        for name in (f.table, f.at, f.label or "x"):
+            if not mm._IDENT.match(name):
+                raise HTTPException(500, f"bad name in mind_map.yaml: {name!r}")
+    return out
+
+
+def _baselines() -> dict[str, dict[str, Any]]:
+    """feed key -> rows in 28 days, the 99th percentile gap and delay (seconds), and cites by organ."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in _rows(
+        """
+        SELECT source_kind AS key, count(*) AS n,
+               percentile_cont(0.99) WITHIN GROUP (ORDER BY gap) AS gap,
+               percentile_cont(0.99) WITHIN GROUP (ORDER BY greatest(delay, 0)) AS delay
+        FROM (SELECT source_kind, extract(epoch FROM ingested_at - occurred_at) AS delay,
+                     extract(epoch FROM occurred_at - lag(occurred_at) OVER (PARTITION BY source_kind ORDER BY occurred_at)) AS gap
+              FROM temporal_self_event
+              WHERE occurred_at > now() - make_interval(days => :days) AND occurred_at <= now()) x
+        GROUP BY source_kind
+        """, {"days": DAYS}):
+        out[str(r["key"])] = {"n": int(r["n"]), "gap": r["gap"], "delay": r["delay"], "cites": {}}
+    for f in _tables():
+        r = _rows(
+            f"""
+            SELECT count(*) AS n, percentile_cont(0.99) WITHIN GROUP (ORDER BY gap) AS gap
+            FROM (SELECT extract(epoch FROM {f.at} - lag({f.at}) OVER (ORDER BY {f.at})) AS gap FROM {f.table}
+                  WHERE {f.at} > now() - make_interval(days => :days) AND {f.at} <= now()) x
+            """, {"days": DAYS})[0]
+        out[f.key] = {"n": int(r["n"]), "gap": r["gap"], "delay": None, "cites": {}}
+    for r in _rows(
+        """
+        SELECT e.source_kind AS key, u.citing_organ AS organ, count(*) AS n
+        FROM experience_use u JOIN temporal_self_event e ON e.event_id = u.event_id
+        WHERE u.cited_at > now() - make_interval(days => :days)
+        GROUP BY 1, 2 ORDER BY 3 DESC
+        """, {"days": DAYS}):
+        if str(r["key"]) in out:
+            out[str(r["key"])]["cites"][str(r["organ"])] = int(r["n"])
+    return out
+
+
+def _coverage() -> list[dict[str, Any]]:
+    return [{"kind": str(r["kind"]), "rows": int(r["n"]), "with_id": int(r["ids"]), "with_path": int(r["paths"])} for r in _rows(
+        """
+        WITH e AS (SELECT source_kind, correlation_id FROM temporal_self_event
+                   WHERE occurred_at > now() - interval '24 hours'),
+             p AS (SELECT DISTINCT t.correlation_id FROM bus_tract t
+                   JOIN (SELECT DISTINCT correlation_id FROM e WHERE correlation_id IS NOT NULL) i USING (correlation_id))
+        SELECT e.source_kind AS kind, count(*) AS n, count(e.correlation_id) AS ids, count(p.correlation_id) AS paths
+        FROM e LEFT JOIN p USING (correlation_id) GROUP BY 1 ORDER BY 2 DESC
+        """, {})]
+
+
+BASELINES = Kept(_baselines, BASELINE_TTL_SEC)
+COVERAGE = Kept(_coverage, COVERAGE_TTL_SEC)
+
+
+# --------------------------------------------------------------------------- state
+
+
+def _lights(hours: int) -> dict[str, list[float]]:
+    out: dict[str, list[float]] = {}
+    for r in _rows(
+        """
+        SELECT source_kind AS key, extract(epoch FROM occurred_at) AS t FROM temporal_self_event
+        WHERE occurred_at > now() - make_interval(hours => :hours) AND occurred_at <= now()
+        ORDER BY occurred_at LIMIT :cap
+        """, {"hours": hours, "cap": MAX_LIGHTS}):
+        out.setdefault(str(r["key"]), []).append(round(float(r["t"]), 1))
+    for f in _tables():
+        if f.table == mm.SKY_TABLE:
+            continue  # the same rows again: the page draws them from the kinds
+        out[f.key] = [round(float(r["t"]), 1) for r in _rows(
+            f"SELECT extract(epoch FROM {f.at}) AS t FROM {f.table} WHERE {f.at} > now() - make_interval(hours => :hours) "
+            f"AND {f.at} <= now() ORDER BY {f.at} LIMIT :cap", {"hours": hours, "cap": MAX_LIGHTS})]
+    return out
+
+
+def _newest() -> dict[str, tuple[Optional[float], Optional[float]]]:
+    """feed key -> (newest row happened, newest row arrived). A row dated in the future has not happened."""
+    out = {str(r["key"]): (float(r["at"]), float(r["arrived"]) if r["arrived"] is not None else None) for r in _rows(
+        """
+        SELECT source_kind AS key, extract(epoch FROM max(occurred_at)) AS at, extract(epoch FROM max(ingested_at)) AS arrived
+        FROM temporal_self_event WHERE occurred_at <= now() GROUP BY source_kind
+        """, {})}
+    for f in _tables():
+        r = _rows(f"SELECT extract(epoch FROM max({f.at})) AS at FROM {f.table} WHERE {f.at} <= now()", {})[0]
+        out[f.key] = (float(r["at"]) if r["at"] is not None else None, None)
+    return out
+
+
+def _writers_seen(now: float) -> tuple[dict[str, float], Optional[str]]:
+    """service -> when it last published anything, and why that could not be read."""
+    try:
+        services = sky.read_body(sky._graph_client(), now)["services"]
+    except Exception as exc:  # noqa: BLE001 - status then says "not known", with this reason
+        logger.warning("mind: bus graph read failed: %s", exc)
+        return {}, str(exc)[:200]
+    seen: dict[str, float] = {}
+    for s in services:
+        if s.get("last") is not None:
+            node = normalize_node(s["id"])
+            seen[node] = max(seen.get(node, 0.0), float(s["last"]))
+    return seen, None
+
+
+def shape_state(m: mm.MindMap, *, now: float, lights: Mapping[str, list[float]], newest: Mapping[str, tuple],
+                base: Mapping[str, Mapping[str, Any]], seen: Mapping[str, float], graph_error: Optional[str]) -> dict[str, Any]:
+    feeds: dict[str, dict[str, Any]] = {}
+    cited: dict[str, int] = {}
+    for f in m.feeds:
+        b = base.get(f.key) or {"n": 0, "gap": None, "delay": None, "cites": {}}
+        last, arrived = newest.get(f.key, (None, None))
+        writer_last = seen.get(f.writer or "")
+        status = mm.feed_status(now=now, last=last, rows_28d=b["n"], gap_p99=b["gap"], delay_p99=b["delay"],
+                                writer_last=writer_last, writer_known=graph_error is None and f.writer is not None,
+                                retired=f.retired is not None)
+        sums = {o: int(n) for o, n in b["cites"].items()}
+        cited[f.part] = cited.get(f.part, 0) + sum(sums.values())
+        feeds[f.key] = {"part": f.part, "status": status, "last_happened": last, "last_arrived": arrived,
+                        "window_sec": mm.window_sec(b["gap"], b["delay"]), "rows_28d": b["n"], "writer_last": writer_last,
+                        "cites_28d": sums, "lights": list(lights.get(f.key, ()))}
+    direct = {f.part for f in m.feeds if f.kind is None and any(s != f.writer for s in m.readers.get(f.table, ()))}
+    has_feed = {f.part for f in m.feeds}
+    return {"as_of": now, "feeds": feeds, "bus_error": graph_error,
+            # No service is declared to read it, and nothing cited its rows. It cannot say "nobody reads this".
+            "in_shadow": sorted(p for p in has_feed if p not in direct and not cited.get(p))}
+
+
+@router.get("/map")
+def mind_map_route() -> dict[str, Any]:
+    return mm.page_map(mm.load_map())
+
+
+@router.get("/state")
+def state(hours: int = Query(default=12, ge=1, le=24)) -> dict[str, Any]:
+    now = time.time()
+    seen, graph_error = _writers_seen(now)
+    base = BASELINES.get()
+    if base is None:
+        raise HTTPException(503, BASELINES.error or "baselines_not_read")
+    out = shape_state(mm.load_map(), now=now, lights=_lights(hours), newest=_newest(), base=base, seen=seen,
+                      graph_error=graph_error)
+    return {**out, "hours": hours, "baselines_as_of": BASELINES.as_of}
+
+
+@router.get("/coverage")
+def coverage() -> dict[str, Any]:
+    """Never waits: null until the first result after a restart, and always with the time it was worked out."""
+    return {"kinds": COVERAGE.peek(), "as_of": COVERAGE.as_of, "error": COVERAGE.error}
+
+
+# --------------------------------------------------------------------------- one part, and exchanges
+
+
+def _label(row: Mapping[str, Any]) -> str:
+    return now_label(str(row["source_kind"]), row.get("label"), row.get("verdict"), sky._payload(row.get("payload_json")))
+
+
+@router.get("/part/{part}")
+def part(part: str, limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+    m = mm.load_map()
+    if part not in m.parts:
+        raise HTTPException(404, "no such part")
+    kinds = [f.key for f in m.feeds if f.part == part and f.kind]
+    rows: list[dict[str, Any]] = []
+    everything = any(f.table == mm.SKY_TABLE for f in m.feeds if f.part == part and f.kind is None)
+    if kinds or everything:
+        for r in _rows(
+            """
+            SELECT event_id, source_kind, occurred_at, label, verdict, payload_json, correlation_id FROM temporal_self_event
+            WHERE occurred_at <= now() AND (:everything OR source_kind = ANY(:kinds)) ORDER BY occurred_at DESC LIMIT :n
+            """, {"kinds": kinds, "everything": everything, "n": limit}):
+            rows.append({"t": sky._epoch(r["occurred_at"]), "feed": r["source_kind"], "label": _label(r),
+                         "ref": f"experience:{r['event_id']}", "corr": r["correlation_id"] or None,
+                         "severity": severity_of(r.get("verdict"), sky._payload(r.get("payload_json")))})
+    for f in _tables():
+        if f.part != part or f.table == mm.SKY_TABLE:
+            continue
+        col = f"left({f.label}::text, 200)" if f.label else "NULL"
+        rows += [{"t": sky._epoch(r["t"]), "feed": f.key, "label": r["label"] or "", "ref": None, "corr": None, "severity": None}
+                 for r in _rows(f"SELECT {f.at} AS t, {col} AS label FROM {f.table} WHERE {f.at} <= now() "
+                                f"ORDER BY {f.at} DESC LIMIT :n", {"n": limit})]
+    rows.sort(key=lambda r: -(r["t"] or 0))
+    return {"part": part, "rows": rows[:limit]}
+
+
+def shape_exchanges(events: list[Mapping[str, Any]], paths: Mapping[str, Mapping[str, Any]], part_of: Mapping[str, str]) -> list[dict[str, Any]]:
+    """Sky rows grouped by correlation id, newest first. An exchange with no stored path says so."""
+    by_id: dict[str, dict[str, Any]] = {}
+    for r in events:
+        corr = str(r["correlation_id"])
+        severity = severity_of(r.get("verdict"), sky._payload(r.get("payload_json")))
+        kind = str(r["source_kind"])
+        item = by_id.setdefault(corr, {"corr": corr, "t": sky._epoch(r["occurred_at"]), "label": _label(r), "kind": kind,
+                                       "lane": "background", "trouble": None, "parts": [], "rows": 0})
+        item["rows"] += 1
+        if kind == "chat_turn":
+            item.update(lane="chat", label=_label(r), kind=kind)
+        if severity == "red" or (severity == "amber" and item["trouble"] is None):
+            item["trouble"] = severity
+        if part_of.get(kind) and part_of[kind] not in item["parts"]:
+            item["parts"].append(part_of[kind])
+    for corr, item in by_id.items():
+        p = paths.get(corr)
+        item["steps"] = int(p["steps"]) if p else None
+        item["seconds"] = max(0.0, float(p["ended"]) - float(p["began"])) if p else None
+        item["cut"] = bool(p["cut"]) if p else False
+    return sorted(by_id.values(), key=lambda i: -i["t"])
+
+
+@router.get("/exchanges")
+def exchanges(
+    lane: str = Query(default="all", pattern="^(all|chat|background)$"),
+    trouble: bool = Query(default=False),
+    part: Optional[str] = Query(default=None, max_length=60),
+    hours: int = Query(default=24, ge=1, le=168),
+    limit: int = Query(default=40, ge=1, le=200),
+) -> dict[str, Any]:
+    m = mm.load_map()
+    part_of = {f.key: f.part for f in m.feeds if f.kind}
+    kinds = [k for k, p in part_of.items() if (part is None or p == part) and (lane != "chat" or k == "chat_turn")]
+    # The ids first, by the filter. Then every row of those ids, so an exchange keeps its true lane and trouble.
+    events = _rows(
+        """
+        WITH ids AS (SELECT correlation_id, max(occurred_at) AS last FROM temporal_self_event
+                     WHERE occurred_at > now() - make_interval(hours => :hours) AND occurred_at <= now()
+                       AND correlation_id IS NOT NULL AND source_kind = ANY(:kinds)
+                     GROUP BY 1 ORDER BY 2 DESC LIMIT 1000)
+        SELECT e.correlation_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_json
+        FROM temporal_self_event e JOIN ids USING (correlation_id)
+        WHERE e.occurred_at > now() - make_interval(hours => :hours) AND e.occurred_at <= now()
+        ORDER BY e.occurred_at DESC
+        """, {"hours": hours, "kinds": kinds})
+    items = [i for i in shape_exchanges(events, {}, part_of)
+             if (lane == "all" or i["lane"] == lane) and (not trouble or i["trouble"])][:limit]
+    ids = {i["corr"] for i in items}
+    paths = {str(r["correlation_id"]): r for r in _rows(
+        """
+        SELECT correlation_id, sum(step_count) AS steps, bool_or(truncated) AS cut,
+               extract(epoch FROM min(segment_started_at)) AS began, extract(epoch FROM max(ended_at)) AS ended
+        FROM bus_tract WHERE correlation_id = ANY(:ids) GROUP BY 1
+        """, {"ids": sorted(ids)})} if ids else {}
+    kept = [i for i in shape_exchanges([e for e in events if str(e["correlation_id"]) in ids], paths, part_of)]
+    return {"as_of": time.time(), "exchanges": kept}
+
+
+def _near(moment: Any) -> list[dict[str, Any]]:
+    """Rows close in time that do have an id. Near in time, not on a path: the page says so."""
+    return [{"t": sky._epoch(r["occurred_at"]), "kind": r["source_kind"], "label": _label(r), "corr": r["correlation_id"]}
+            for r in _rows(
+        """
+        SELECT source_kind, occurred_at, label, verdict, payload_json, correlation_id FROM temporal_self_event
+        WHERE correlation_id IS NOT NULL AND occurred_at BETWEEN CAST(:at AS timestamptz) - interval '5 minutes'
+              AND CAST(:at AS timestamptz) + interval '5 minutes'
+        ORDER BY abs(extract(epoch FROM occurred_at - CAST(:at AS timestamptz))) LIMIT 6
+        """, {"at": moment})]
+
+
+def _work(segments: list[Mapping[str, Any]]) -> dict[str, Any]:
+    """Tokens and GPU seconds by the program that asked. None: not read yet, which is not zero."""
+    out: dict[str, Any] = {"tokens": None, "gpu_sec": None, "by": {}}
+    for seg in segments:
+        for column, key, fields in (("calls", "tokens", ("prompt_tokens", "completion_tokens")), ("gpu", "gpu_sec", ("held_sec",))):
+            items = shape_work_list(seg.get(column))
+            for item in items if isinstance(items, list) else []:
+                n = sum(float(item.get(f) or 0) for f in fields)
+                out[key] = (out[key] or 0) + n
+                by = out["by"].setdefault(("model gateway" if item.get("door") else normalize_node(item.get("holder"))) or "unknown", {"tokens": 0, "gpu_sec": 0})
+                by[key] += n
+    return out
+
+
+@router.get("/replay/{correlation_id:path}")
+def replay(correlation_id: str) -> dict[str, Any]:
+    corr = correlation_id.strip()
+    if not corr or len(corr) > 300:
+        raise HTTPException(400, "not an id")
+    if corr.startswith("experience:"):  # a light on the sky: find its id, or say why it has none
+        found = _rows("SELECT correlation_id, source_kind, occurred_at, label, verdict, payload_json FROM temporal_self_event "
+                      "WHERE event_id = :e", {"e": corr.removeprefix("experience:")})
+        if not found:
+            raise HTTPException(404, "no such row")
+        if not found[0]["correlation_id"]:
+            return {"correlation_id": None, "events": [], "beats": [], "chat": None, "work": None, "order_note": ORDER_NOTE,
+                    "label": _label(found[0]), "why_no_path": f"no id: this {found[0]['source_kind']} row carries none",
+                    "near": _near(found[0]["occurred_at"])}
+        corr = str(found[0]["correlation_id"])
+    segments = _rows(
+        """
+        SELECT extract(epoch FROM segment_started_at) AS start, extract(epoch FROM ended_at) AS "end", steps, step_count,
+               truncated, calls, gpu, enriched_at
+        FROM bus_tract WHERE correlation_id = :c ORDER BY segment_started_at LIMIT 100
+        """, {"c": corr})
+    for s in segments:
+        s["steps"] = _json(s.get("steps"), [])
+    events = [{"t": sky._epoch(r["occurred_at"]), "kind": r["source_kind"], "label": _label(r), "ref": f"experience:{r['event_id']}"}
+              for r in _rows(
+        """
+        SELECT event_id, source_kind, occurred_at, label, verdict, payload_json FROM temporal_self_event
+        WHERE correlation_id = :c ORDER BY occurred_at LIMIT 40
+        """, {"c": corr})]
+    if not segments and not events:
+        raise HTTPException(404, "no row has this id")
+    out: dict[str, Any] = {"correlation_id": corr, "order_note": ORDER_NOTE, "events": events, "why_no_path": None,
+                           "chat": None, "work": _work(segments)}
+    if not segments:
+        fresh = events and time.time() - (events[-1]["t"] or 0) < 300
+        out["why_no_path"] = ("not stored yet: a path is written after 2 quiet minutes" if fresh
+                              else "no stored path: the row has this id, and the bus recorder has nothing for it")
+        return {**out, "beats": []}
+    # The words of the exchange, as the Cockpit already shows them.
+    chat = _rows("SELECT left(prompt, 4000) AS prompt, left(response, 8000) AS response FROM chat_history_log "
+                 "WHERE correlation_id = :c ORDER BY created_at LIMIT 1", {"c": corr})
+    if chat and (chat[0]["prompt"] or chat[0]["response"]):
+        out["chat"] = {"prompt": chat[0]["prompt"] or "", "response": chat[0]["response"] or ""}
+    return {**out, **mm.shape_replay(mm.load_map(), segments)}

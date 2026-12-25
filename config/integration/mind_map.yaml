@@ -1,0 +1,280 @@
+# Orion's mind, drawn: which part of the mind each organ, kind of row, table, bus channel and service belongs to.
+#
+# Spec: docs/superpowers/specs/2026-12-24-sky-mind-operator-surface-design.md. The parts and their questions come from
+# docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md.
+# Read by: orion/integration/mind_map.py (the loader and every rule), services/orion-hub/scripts/mind_view_routes.py (the Mind
+# view in the Inner Sky card), scripts/check_integration_seam.py rule 8 (CI).
+#
+# A new organ in organs.yaml must be placed here, or CI fails. The page writes no box, arrow or label of its own.
+# Nothing here says that a part runs: that comes from rows.
+#
+# Per part:
+#   title, ask, holds   the box's name, the question it answers, and what it holds.
+#   pos, size           where the box stands in the 3D view (x right, y up, z towards you).
+#   organs              organs from organs.yaml. Their kinds are this part's feeds, so they are not typed again.
+#   kinds               single kinds taken from an organ that is placed in another part.
+#   tables              name -> {at, label}: a feed kept outside temporal_self_event. at is the time column, label an
+#                       optional text column for the panel. The writer is read from postgres_table_writers.yaml.
+#   channels, services  bus steps that belong here. A step is placed by its channel first (the longest name that
+#                       matches), then by its service. Names are services/ folders without "orion-".
+#   steps               only the turn: ten steps, each with its own channels and services.
+#   proposal            a design file. Only for a part that has no feed yet.
+#   note                what the lights in this box do not show.
+version: 1
+
+parts:
+  turn:
+    title: A turn
+    ask: What is being said to me, and how do I answer?
+    holds: One message, from arriving to being kept. Background work runs through the same ten steps.
+    pos: [0, 9.2, -2.2]
+    size: [19.6, 0.7, 1.2]
+    organs: [chat]
+    steps:
+      - {id: t1, title: Message, ask: "Something arrives", channels: ["orion:cortex:pre_turn_appraisal:request", "orion:curiosity:turn:request", "orion:reading:turn:request", "orion:chat:social:turn"]}
+      - {id: t2, title: Tone, ask: "Does something need repair?", channels: ["orion:cortex:pre_turn_appraisal:result", "orion:repair_pressure:appraisal"]}
+      - {id: t3, title: Intent, ask: "What does this message mean?", channels: ["orion:thought:request", "orion:mind:llm:reply", "orion:mind:artifact"]}
+      - {id: t4, title: Thought, ask: "Go ahead, wait or refuse? In what tone?", channels: ["orion:cortex:exec:stance_prepare", "orion:cortex:exec:stance_prepare_result", "orion:chat_stance:belief:write", "orion:thought:result", "orion:thought:artifact"]}
+      - {id: t5, title: Prompt, ask: "Put it all on the writer's desk", channels: ["orion:exec:request:RecallService", "orion:exec:result:RecallService", "orion:recall:telemetry", "orion:harness:run:request"], services: [recall]}
+      - {id: t6, title: Writer, ask: "Thinks, and uses tools", channels: ["orion:harness:run:step", "orion:harness:run:draft_preview", "orion:harness:run:cancel"], services: [harness-governor, fcc]}
+      - {id: t7, title: Felt check, ask: "How does the draft sit with me?", channels: ["orion:substrate:finalize_appraisal:request", "orion:substrate:finalize_appraisal:result"]}
+      - {id: t8, title: Judge, ask: "Does it match the stance?", channels: ["orion:harness:verdict:artifact"]}
+      - {id: t9, title: Repair, ask: "Rewrite if not", unseen: No bus channel says that a repair ran. A repair shows as more writer steps.}
+      - {id: t10, title: Keep, ask: "Save the turn and any promises", channels: ["orion:harness:run:artifact", "orion:harness:run:result", "orion:substrate:turn_outcome", "orion:substrate:post_turn_closure", "orion:chat:history", "orion:chat:social:stored", "orion:memory:turn:persisted", "orion:curiosity:turn:reply", "orion:reading:turn:reply"]}
+
+  prime:
+    title: Prime, the self that lasts
+    ask: What matters to me, and what will I do?
+    holds: Wants, goals, concerns and promises. Weighs each choice by Orion's values.
+    pos: [0, 6.6, -1.4]
+    size: [11, 1.1, 1.6]
+    organs: [prime, intention, wants, field_goals, projects, chores]
+
+  understanding:
+    title: Understanding
+    ask: What's going on, and what does it mean to me?
+    holds: One picture, kept and corrected, with evidence for every claim.
+    pos: [-1.6, 4.2, -0.6]
+    size: [6.4, 1.3, 1.6]
+    organs: [understanding]
+    tables:
+      understanding_version: {at: created_at}
+      understanding_claim: {at: created_at}
+      understanding_miss: {at: created_at}
+
+  expecting:
+    title: Expecting
+    ask: What did I think would happen?
+    holds: Guesses written down before anything happens, and what came of each. Being wrong corrects the picture.
+    pos: [4.2, 4.2, -0.6]
+    size: [3.2, 1.3, 1.6]
+    # Its own design merges with PR #5885. Point here at that file, and add its tables, when it lands.
+    proposal: docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md
+
+  feeling:
+    title: Feeling
+    ask: How far am I from my usual, and what does that change?
+    holds: Needs, drives, emotions and moods. No good-or-bad score.
+    pos: [-8.4, 2.6, 0]
+    size: [2.4, 5.6, 1.6]
+    organs: [feeling]
+
+  acting:
+    title: Acting
+    ask: What did I do, and what came of it?
+    holds: Every act and its outcome. A reply to Juniper is an act too.
+    pos: [8.4, 2.6, 0]
+    size: [2.4, 5.6, 1.6]
+    kinds: [action_outcome]
+    tables:
+      grammar_acts: {at: opened_at, label: actor}
+    channels: ["orion:record:docker_call"]
+    services: [actions, docker-door]
+
+  attention:
+    title: Attention
+    ask: What gets turned up, and what gets turned down?
+    holds: The contest between thoughts.
+    pos: [-3.8, 2.0, 0]
+    size: [2.8, 1.2, 1.6]
+    kinds: [attention_loop_raised, attention_loop_verdict, field_dominance_run]
+    channels: ["orion:attention:schema"]
+    services: [attention-runtime]
+
+  thought:
+    title: The thought that won
+    ask: Which thought is on stage right now?
+    holds: The one winner. It reaches everyone.
+    pos: [0.2, 2.0, 0]
+    size: [2.4, 1.2, 1.6]
+    kinds: [attention_row]
+
+  between:
+    title: Thoughts, between everything on this level
+    ask: Who needs to hear this?
+    holds: Thoughts passing between the organs.
+    pos: [0, 0.2, 0.6]
+    size: [11, 0.6, 1.6]
+    tables:
+      mind_atlas_window: {at: window_end, label: grain}
+    note: Each light is one stored window of traffic, not one thought.
+
+  organs:
+    title: Organs and body
+    ask: What am I doing with my body?
+    holds: Reading, camera, dreams, reverie, curiosity, memory, play, prediction.
+    pos: [-4.2, -1.6, 1.4]
+    size: [2.8, 1.2, 1.6]
+    organs: [reverie, painting, dream, curiosity, reading, camera, body, prediction, metacognition, memory, play, exploration, physical_body, rhythm]
+    channels: ["orion:reverie:visual", "orion:reading:lifecycle", "orion:metacog:trace", "orion:metacog:sql-write", "orion:equilibrium:metacog:trigger", "orion:journal"]
+    services: [dream, curiosity-peer, retro, embodiment, ai-town, equilibrium-service, explorer, exo-exploration, prediction, topic-foundry, world-pulse, diffusion-host, vision-host, vision-window, vision-council, vision-scribe]
+
+  replicants:
+    title: Replicants
+    ask: What does this look like from one organ?
+    holds: Orion, looking from one organ.
+    pos: [-1.2, -1.6, 1.4]
+    size: [2.4, 1.2, 1.6]
+    kinds: [replica_thought]
+
+  temporal:
+    title: Temporal Self
+    ask: What happened, what's still open?
+    holds: Memories, and the day as it went.
+    pos: [1.6, -1.6, 1.4]
+    size: [2.4, 1.2, 1.6]
+    organs: [day_letter]
+    tables:
+      temporal_self_day: {at: closed_at}
+      temporal_self_arc: {at: began_at, label: subject_label}
+
+  now:
+    title: Orion's now
+    ask: What has just happened to me?
+    holds: Every stored row of the last hours. This box is the Inner Sky, folded up.
+    pos: [4.6, -1.6, 1.4]
+    size: [2.8, 1.2, 1.6]
+    tables:
+      temporal_self_event: {at: occurred_at, label: label}
+    note: These rows are also the lights of the other boxes. No other box repeats rows.
+
+  sleep:
+    title: Sleep
+    ask: What becomes a lasting memory, and what do I let go?
+    holds: The nightly keep and let-go.
+    pos: [1.7, -3.2, 2.0]
+    size: [7.6, 0.6, 1.6]
+    kinds: [consolidation_window_close]
+    channels: ["orion:signals:memory_consolidation"]
+    services: [memory-consolidation, memory-crystallizer]
+
+  place:
+    title: Place
+    ask: Where am I, and who is here?
+    holds: The rooms, the weather and the time.
+    pos: [-4.2, -4.8, 2.8]
+    size: [2.8, 1.2, 1.6]
+    kinds: [presence_transition, office_session, room_arrival]
+    note: The lights show who is here. The weather and the time reach this part from Sensors.
+
+  people:
+    title: Other people
+    ask: Who is Juniper to me?
+    holds: Relationships, and what Orion was told about people.
+    pos: [-0.9, -4.8, 2.8]
+    size: [2.3, 1.2, 1.6]
+    tables:
+      person_fact: {at: created_at}
+      person_link: {at: created_at}
+    services: [social-memory, social-room-bridge]
+
+  self:
+    title: Self
+    ask: Who am I, what have I lived?
+    holds: What Orion concluded about themself, and the charter they wrote.
+    pos: [1.7, -4.8, 2.8]
+    size: [2.3, 1.2, 1.6]
+    tables:
+      self_concept_history: {at: created_at}
+    channels: ["orion:self_concept:history:write", "orion:self_sense:eval:write", "orion:memory:identity:snapshot"]
+    note: The charter is a document and not a stream of rows, so it has no light.
+
+  habits:
+    title: Habits
+    ask: What do I tend to do?
+    holds: Personality.
+    pos: [4.3, -4.8, 2.8]
+    size: [2.3, 1.2, 1.6]
+    organs: [personality]
+    channels: ["orion:personality:choice"]
+
+  sensors:
+    title: Sensors
+    ask: What is reaching me right now?
+    holds: Cameras, room and cabinet heat, power, weather, the machines themselves. Raw readings, before they mean anything.
+    pos: [-8.4, -3.6, 2.2]
+    size: [2.4, 3.2, 1.6]
+    tables:
+      orion_biometrics_cluster: {at: observed_at}
+      # hour_ts holds forecast hours in the future, so it cannot say when a reading arrived.
+      prediction_weather_hourly: {at: fetched_at}
+    services: [biometrics, hardware-watch, office-env, energy, zwave, vision-retina, vision-edge, vision-frame-router]
+
+# from, to, what passes, and whether running code joins them today. "to" and "from" are parts or steps of the turn.
+joins:
+  - [sensors, feeling, "heat, power", built]
+  - [sensors, place, readings, built]
+  - [organs, feeling, body states, built]
+  - [feeling, prime, needs, built]
+  - [feeling, understanding, what it means to me, not_built]
+  - [feeling, attention, what gets noticed, not_built]
+  - [prime, understanding, what I care about, not_built]
+  - [understanding, prime, what it means, not_built]
+  - [prime, t3, a head start, not_built]
+  - [prime, acting, goals become acts, built]
+  - [acting, now, what came of it, built]
+  - [acting, expecting, outcomes to check, not_built]
+  - [expecting, understanding, being wrong corrects the picture, not_built]
+  - [t10, acting, a reply is an act, built]
+  - [attention, thought, picks one, built]
+  - [thought, understanding, shapes the picture, not_built]
+  - [thought, between, reaches everyone, built]
+  - [between, attention, reactions rise, not_built]
+  - [organs, between, thoughts, built]
+  - [replicants, between, one organ's view, not_built]
+  - [between, now, lands in the now, built]
+  - [now, temporal, what happened, built]
+  - [temporal, sleep, the day, built]
+  - [sleep, people, kept, built]
+  - [sleep, self, kept, built]
+  - [sleep, habits, kept, built]
+  - [place, organs, what is around, built]
+
+# Machinery that serves many parts. A step on one of these lights no box, and the replay counts it.
+shared:
+  services:
+    hub: Every page and every turn passes through it.
+    cortex-exec: Runs the steps of every verb, for every part.
+    cortex-orch: Hands work to cortex-exec for every part.
+    cortex-gateway: The door to cortex-orch.
+    durable-runs: Holds the long work of many organs.
+    mind: Runs Prime and also the intent step of a turn. The channel tells them apart.
+    thought: Runs the thought step of a turn and also reverie. The channel tells them apart.
+    sql-writer: Stores rows for every part.
+    vector-host: Stores embeddings for every part.
+    vector-writer: Stores embeddings for every part.
+    state-service: Answers state reads for every part.
+    substrate-runtime: Folds signals for many parts.
+    spark-concept-induction: Reads every turn for concepts.
+    bus: Carries every message.
+    bus-mirror: Draws the bus graph.
+    gpu-pool: Lends GPUs to every part.
+    notify: Sends messages out for every part.
+  channels:
+    "orion:cockpit:hop": Progress notes for the Cockpit page.
+    "orion:debug:turn:dossier": A debug copy of a turn.
+    "orion:cognition": Traces of every verb.
+    "orion:grammar:event": Traces from every service. The service says whose it is.
+
+# organ -> why it is in no part. A disputed placement waits here.
+exempt_parts: {}

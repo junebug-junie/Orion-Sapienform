@@ -30,7 +30,9 @@ def real():
 
 
 def planted(real, **changes):
-    inp = replace(real, registry=copy.deepcopy(real.registry), notes=[])
+    # mind=None: these tests plant organs that no part of the mind holds. Rule 8 has its own tests below and in
+    # tests/test_mind_map.py.
+    inp = replace(real, registry=copy.deepcopy(real.registry), notes=[], mind=None)
     for k, v in changes.items():
         setattr(inp, k, v)
     if "repo_root" in changes:
@@ -48,6 +50,17 @@ def test_the_repo_passes(real):
     assert seam.check(real) == []
     assert real.channels_base is not None, "no merge base with origin/main: rule 6 did not run (fetch origin main)"
     assert len(real.families) >= 41 and "intention.carry" in real.workflows and "turn_promise" in real.intention_sources
+
+
+def test_an_organ_in_no_part_of_the_mind_fails_and_a_new_map_exemption_is_listed(real):
+    organs = copy.deepcopy(real.registry)
+    organs["organs"]["smell"] = {"temporal_sources": [], "exempt_emit": "new", "exempt_read": "new", "exempt_acts": "new"}
+    errs = seam.check(planted(real, registry=organs, mind=real.mind))
+    assert len(errs) == 1 and "'smell' is in no part of the mind" in errs[0] and "mind_map.yaml" in errs[0]
+    mind = {**real.mind, "exempt_parts": {"smell": "not settled"}}
+    assert seam.check(planted(real, registry=organs, mind=mind)) == []
+    fresh = seam.new_exemptions(planted(real, base_registry=real.registry, mind=mind, base_mind=real.mind))
+    assert fresh == ["mind_map.exempt_parts.smell: not settled"]
 
 
 def test_a_new_family_with_no_organ_fails_and_names_the_fix(real):

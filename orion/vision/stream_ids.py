@@ -14,6 +14,10 @@ from __future__ import annotations
 from typing import Any, Optional
 from urllib.parse import urlsplit, urlunsplit
 
+# What orion-body-roam puts on every vision task (its BODY_ROAM_VISION_STREAM_ID default). The body car is not a
+# fixed camera: its view changes because Orion drove, so readers of the house cameras leave it out.
+BODY_CAR_STREAM_ID = "body_car"
+
 
 def is_url_like(value: Any) -> bool:
     """Anything that could be a source URL: a scheme separator, or an ``@``

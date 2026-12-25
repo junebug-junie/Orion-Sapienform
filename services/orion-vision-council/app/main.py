@@ -63,6 +63,7 @@ from .caption_policy import (
     parse_caption_streams,
     window_for_council,
 )
+from orion.vision.stream_ids import BODY_CAR_STREAM_ID
 from .llm_reply import (
     completion_finish_reason,
     extract_chat_result_text as _extract_chat_result_text,
@@ -286,6 +287,12 @@ class CouncilService:
                 payload = env.payload
         except Exception as e:
             logger.error(f"[COUNCIL] Invalid payload: {e}")
+            return
+
+        # The body car's own view: orion-body-roam already reads it, and what is
+        # in it changes because Orion drives. No model call, no event, no percept.
+        if stream_key_from_window(payload) == BODY_CAR_STREAM_ID:
+            logger.debug(f"[COUNCIL] body_car_window skip window_id={payload.window_id}")
             return
 
         # Captions leave the council's input for streams not in

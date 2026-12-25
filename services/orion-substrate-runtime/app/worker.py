@@ -33,7 +33,7 @@ from orion.schemas.reduction_receipt import ReductionReceiptV1
 from orion.schemas.telemetry.cabinet_ambient_spike import CabinetAmbientSpikeV1
 from orion.schemas.world_model import WorldModelTaskRequestPayload
 from orion.structural_mass.git_delta import GitChurnDelta
-from orion.vision.stream_ids import safe_camera_name
+from orion.vision.stream_ids import BODY_CAR_STREAM_ID, safe_camera_name
 from orion.structural_mass.graph_delta import GraphStructuralDelta
 from orion.structural_mass.pr_lifecycle import PrLifecycleDelta
 from orion.substrate.biometrics_loop.constants import (
@@ -419,7 +419,8 @@ _DEFAULT_PERCEPTION_WALKWAY_STREAM_IDS = "walkway"
 # Ring doorbell (2026-10-17): sharing the walkway node let a doorbell burst
 # overwrite the walkway's score/warm-up count and keep a dead walkway from
 # reading stale; the room node is worse. Its own node needs the metric gate.
-_DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS = "doorbell"
+# The body car's view (2026-12-25) is the other one: it changes because Orion drives.
+_DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS = f"doorbell,{BODY_CAR_STREAM_ID}"
 
 
 def _parse_stream_ids(raw: Any, default: str) -> frozenset[str]:
@@ -2088,10 +2089,11 @@ class BiometricsSubstrateWorker:
         return status
 
     def _street_camera_stream_ids(self) -> frozenset[str]:
-        return self._perception_walkway_stream_ids() | _parse_stream_ids(
+        # The log-only list is the doorbell plus the body car. A car frame says nothing about the street.
+        return (self._perception_walkway_stream_ids() | _parse_stream_ids(
             getattr(self._settings, "perception_log_only_stream_ids", None),
             _DEFAULT_PERCEPTION_LOG_ONLY_STREAM_IDS,
-        )
+        )) - {BODY_CAR_STREAM_ID}
 
     async def _street_events_listener_loop(self) -> None:
         await run_subscription(

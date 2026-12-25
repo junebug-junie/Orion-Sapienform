@@ -143,7 +143,7 @@ The panel shows: the clock strip (now, window left, roam time, age of the last f
 No E_STOP button is fitted. What stops the car:
 
 1. The remote. Sticks win in the firmware and end the roam.
-2. STOP in the panel, and closing the window.
+2. STOP in the panel, and closing the window. STOP is sent again every 0.5 s until the car answers, for 10 s. The panel says "the car may still be moving" until the car took it.
 3. Every motor line dies in 0.6 s unless re-sent.
 4. No fresh camera frame for 0.5 s: the car holds. For 5 s: the roam ends (`camera_blind`).
 5. The bus is unreachable for 10 s: the roam ends (`bus_lost`), because STOP could not arrive.
@@ -170,7 +170,7 @@ What does not stop it: a drop the camera reads as floor, glass, a dark room. Clo
 ## Acceptance checks
 
 1. Window closed: a roam start is refused with a reason, and no motor line is sent.
-2. Window open, roam started from the panel: the status stream shows `cruising`, the motors are told speeds above 100, and the camera shift is above zero while the car moves.
+2. Window open, roam started from the panel: the status stream shows `cruising`, the motors are told speeds above 100, and Juniper, watching the car, labels it moved. The camera shift is stored beside her label. It is not proof by itself: it is not calibrated.
 3. An object placed ahead: the free floor ahead drops, the car slows and turns away. It does not touch the object at cruise pace. (Attended, once.)
 4. Car held off the ground or against a wall: `escaping` shows within 2 s, and after three escapes the roam ends `stuck`.
 5. Remote stick moved: the roam ends `rc_takeover` within one telemetry line.

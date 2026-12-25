@@ -38,7 +38,7 @@ def _reader(**errors):
     """Every check answers like a healthy ledger, except the ones given an error."""
     good = {
         "C1": [f"{table}.{col}" for table, cols in V.COLUMNS.items() for col in cols],
-        "C2": {"n": 1, "misnamed": 0, "first_at": "b", "split_at": "a", "leaks": []},
+        "C2": {"n": 1, "misnamed": 0, "first_at": "b", "split_at": "a", "leaks": [], "misrouted": []},
         "C3": {"version": 149, "created_at": "a", "retest_outcome": "no_prior", "cites": 3, "registered": True,
                "change_note": "first answer to a new question; ...", "has_sitting": False},
         "C4": {"retested": [[150, "moved"]], "outcomes": {"stored": 1}, "linked": 1, "ungrounded": []},
@@ -62,14 +62,28 @@ def test_a_healthy_ledger_exits_0_and_the_unproven_refusal_is_a_note() -> None:
     assert _status(checks, "C4") == ["PASS", "NOTE"]
 
 
+def test_the_host_reader_accepts_every_query() -> None:
+    spec = importlib.util.spec_from_file_location("orion_sql_read", REPO / "scripts/orion_sql_read.py")
+    door = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(door)
+    for _, sql, _ in V.CHECKS:
+        door.check(sql)
+
+
 def test_a_failed_read_exits_2_not_1() -> None:
     checks = V.run_checks(_reader(C2="permission denied for table self_concept_history"))
     assert (_status(checks, "C2"), V.exit_code(checks)) == (["CANNOT"], 2)
 
 
-def test_a_missing_day_correction_grant_is_a_failure_and_a_lost_connection_is_not() -> None:
-    assert _status(V.run_checks(_reader(C5="ERROR:  permission denied for view orion_day_correction")), "C5") == ["FAIL"]
-    assert _status(V.run_checks(_reader(C5="connection refused")), "C5") == ["CANNOT"]
+@pytest.mark.parametrize("error, status", [
+    ("ERROR:  permission denied for view orion_day_correction", "FAIL"),
+    ("ERROR:  permission denied for schema orion_scope", "FAIL"),
+    ('ERROR:  relation "orion_scope.orion_day_correction" does not exist', "FAIL"),
+    ("connection refused", "CANNOT"),
+    ("permission denied while trying to connect to the Docker daemon socket", "CANNOT"),
+])
+def test_only_postgres_saying_no_fails_the_day_correction_grant(error, status) -> None:
+    assert _status(V.run_checks(_reader(C5=error)), "C5") == [status]
 
 
 def test_a_failure_is_not_hidden_by_an_unreadable_check() -> None:
@@ -97,7 +111,7 @@ async def _sql_round_trip() -> None:
             return (await judged(cid))[0][0]
 
         await conn.execute("CREATE TABLE self_concept_history (entry_id text PRIMARY KEY, concept_id text, "
-                           "created_at timestamptz, version int, content text, evidence_refs jsonb, "
+                           "created_at timestamptz, version int, content text, evidence_refs json, "
                            "prior_entry_id text, retest_outcome text)")
         await conn.execute("CREATE TABLE curiosity_finding_register (run_id text, question_ref text)")
         for path in ("scripts/sql/2026-09-18_curiosity_self_questions.sql",
@@ -153,6 +167,13 @@ async def _sql_round_trip() -> None:
         await sitting("bare", "refused", "no_independent_cite")
         assert "bare" in (await judged("C4"))[1][1]
 
+        # An answer Orion took back (PR #5941) is not what readers show. Without the column, nothing is skipped.
+        assert "v150" in (await judged("C6"))[0][1]
+        await conn.execute("ALTER TABLE self_concept_history ADD COLUMN withdrawn_at timestamptz")
+        await conn.execute("UPDATE self_concept_history SET withdrawn_at = now() WHERE entry_id = 'self-definition:second'")
+        assert "v149" in (await judged("C6"))[0][1]
+        assert [await status(c) for c in ("C2", "C3", "C4")] == ["PASS"] * 3
+
         # A leak: an unmarked self:definition row at the first split instant, between it and the first body row, at
         # the first body row's instant, or later. A row from before the split is not one.
         for at in (SPLIT, SPLIT + timedelta(hours=1), FIRST_BODY, FIRST_BODY + timedelta(days=1)):
@@ -161,6 +182,10 @@ async def _sql_round_trip() -> None:
             assert state == "FAIL" and "self-definition:leak" in detail and "self-definition:old" not in detail, at
             await conn.execute("DELETE FROM self_concept_history WHERE entry_id = 'self-definition:leak'")
         assert await status("C2") == "PASS"
+        # A self.now answer that landed on the anatomy concept.
+        await row("self-body:second", "self:body", FIRST_BODY + timedelta(days=1))
+        assert "self-body:second" in (await judged("C2"))[0][1] and await status("C2") == "FAIL"
+        await conn.execute("DELETE FROM self_concept_history WHERE entry_id = 'self-body:second'")
         await row("self-definition:wrong-name", "self:body", FIRST_BODY)
         assert await status("C2") == "FAIL"
     finally:

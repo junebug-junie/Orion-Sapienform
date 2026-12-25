@@ -13,7 +13,9 @@ Checks
       read. Read from the catalog, so a missing grant does not look like a missing column.
   C2  anatomy.made_of writes ``self:body`` rows named ``self-body:<run_id>``, and ``self:definition`` got no row
       without a ``change_note`` since the split first showed (the earlier of the first self.now version and the
-      first self:body row). Every self.now version carries a note, and an anatomy row never does.
+      first self:body row). Every self.now version carries a note, and an anatomy row never does. No ``self:body``
+      row may come from a run that ``self_now_sitting`` knows. Not seen: an anatomy answer stored with a note, or a
+      self.now answer stored as self:body whose sitting left no row.
   C3  The first self.now version is ``no_prior``, says it is a first answer, has cites, and its own run has a
       finding-register entry. Its sitting row is optional: Hub writes those only since PR #5695.
   C4  A later version was retested against an earlier one, and a finished sitting links to a version that exists.
@@ -22,7 +24,8 @@ Checks
   C6  The order all six current-self readers use picks a self.now version. That they use it is pinned by
       orion/curiosity/tests/test_self_now_readers.py.
 
-C1, C3, C5 and C6 prove something landed; they rarely change again. C2 is the one that shows the split breaking.
+C2 is the one that shows the split breaking. The others prove something landed and stay green once they are. C6 can
+fail only when C3 does, or when Orion took back every self.now answer. It is there to name the version readers get.
 
 It always reads as orion_readonly, through the same door as check_self_now_gate.py: the read-only DSN when one is set
 (another role is refused), else scripts/orion_sql_read.py.
@@ -32,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -49,6 +53,10 @@ COLUMNS = {
 }
 FIRST_ANSWER_MARK = "first answer to a new question"
 
+#: C5 asks whether the grant is there, so for it Postgres's own refusal is the answer, not a failed read. Docker's
+#: "permission denied while trying to connect to the Docker daemon socket" is a failed read.
+NOT_GRANTED = re.compile(r"permission denied for |(relation|schema) \S+ does not exist", re.IGNORECASE)
+
 Finding = tuple[str, str]  # (status, detail)
 
 C1_SQL = """
@@ -56,6 +64,9 @@ SELECT coalesce(json_agg(t.name || '.' || a.attname)::text, '[]')
 FROM (VALUES ('self_concept_history'), ('curiosity_self_questions'), ('self_now_sitting')) AS t(name)
 JOIN pg_attribute a ON a.attrelid = to_regclass(t.name) AND a.attnum > 0 AND NOT a.attisdropped
 """
+
+# PR #5941 lets Orion take an answer back (withdrawn_at). C2 to C4 ask what was written, so they count those rows too.
+# C6 asks what readers show, so it skips them. to_jsonb also works while the column does not exist yet.
 
 # >= : an anatomy row written in the same instant as the first split row is a leak too.
 C2_SQL = """
@@ -67,8 +78,12 @@ split AS (SELECT least((SELECT first_at FROM body),
 SELECT json_build_object(
   'n', body.n, 'misnamed', body.misnamed, 'first_at', body.first_at, 'split_at', split.at,
   'leaks', (SELECT coalesce(json_agg(h.entry_id ORDER BY h.created_at), '[]') FROM self_concept_history h
-            WHERE h.concept_id = 'self:definition' AND h.change_note IS NULL AND h.created_at >= split.at))::text
+            WHERE h.concept_id = 'self:definition' AND h.change_note IS NULL AND h.created_at >= split.at),
+  'misrouted', (SELECT coalesce(json_agg(h.entry_id ORDER BY h.created_at), '[]') FROM self_concept_history h
+                JOIN self_now_sitting s ON h.entry_id = 'self-body:' || s.run_id
+                WHERE h.concept_id = 'self:body'))::text
 FROM body, split
+-- withdrawn_at is left out on purpose: a leak stays a leak after Orion takes it back
 """
 
 C3_SQL = """
@@ -81,6 +96,7 @@ SELECT coalesce((SELECT json_build_object(
     'has_sitting', EXISTS (SELECT 1 FROM self_now_sitting s WHERE s.entry_id = h.entry_id))
   FROM self_concept_history h WHERE h.concept_id = 'self:definition' AND h.change_note IS NOT NULL
   ORDER BY h.created_at LIMIT 1)::text, 'null')
+-- withdrawn_at is left out on purpose: the first answer was still given
 """
 
 C4_SQL = """
@@ -96,6 +112,7 @@ SELECT json_build_object(
                AND h.concept_id = 'self:definition'),
   'ungrounded', (SELECT coalesce(json_agg(run_id ORDER BY started_at), '[]') FROM self_now_sitting
                  WHERE outcome = 'refused' AND outcome_reason = 'no_independent_cite'))::text
+-- withdrawn_at is left out on purpose: the retest still happened
 """
 
 C5_SQL = "SELECT count(*)::text FROM orion_scope.orion_day_correction"
@@ -103,7 +120,7 @@ C5_SQL = "SELECT count(*)::text FROM orion_scope.orion_day_correction"
 C6_SQL = """
 SELECT coalesce((SELECT json_build_object('version', version, 'created_at', created_at,
                                           'marked', change_note IS NOT NULL)
-  FROM self_concept_history WHERE concept_id = 'self:definition'
+  FROM self_concept_history h WHERE concept_id = 'self:definition' AND to_jsonb(h) ->> 'withdrawn_at' IS NULL
   ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 1)::text, 'null')
 """
 
@@ -125,6 +142,8 @@ def judge_c2(got: Mapping[str, Any]) -> list[Finding]:
     if got["leaks"]:
         problems.append(f"self:definition rows without a change_note since {got['split_at']}: "
                         f"{', '.join(got['leaks'])}")
+    if got["misrouted"]:
+        problems.append(f"self.now answers stored as self:body: {', '.join(got['misrouted'])}")
     if problems:
         return [("FAIL", "; ".join(problems))]
     return [("PASS", f"{got['n']} self:body rows, all named self-body:<run_id>, first at {got['first_at']}; "
@@ -194,8 +213,7 @@ def run_checks(read: Callable[[str], str]) -> list[dict[str, str]]:
             found = judge(json.loads(read(sql)))
         except Exception as exc:  # noqa: BLE001 - one unreadable check must not hide the others
             reason = (str(exc).strip().splitlines() or [type(exc).__name__])[0]
-            # C5 asks whether the grant is there, so for it a refusal is the answer, not a failed read.
-            denied = cid == "C5" and "permission denied" in reason.lower()
+            denied = cid == "C5" and NOT_GRANTED.search(reason)
             found = [("FAIL" if denied else "CANNOT", reason)]
         out += [{"check": cid, "status": status, "detail": detail} for status, detail in found]
     return out

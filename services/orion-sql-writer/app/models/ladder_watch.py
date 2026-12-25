@@ -24,10 +24,12 @@ class LadderWatchRunSQL(Base):
 
     run_id = Column(String, primary_key=True)
     run_seq = Column(Integer, nullable=True)
+    run_counter = Column(Text, nullable=True)
     checked_at = Column(DateTime(timezone=True), nullable=False)
     watch_result = Column(String, nullable=False)
     # NULL only on rows stored before the column was written. The writer always sends a list.
     red_checks = Column(ARRAY(Text), nullable=True)
+    red_checks_total = Column(Integer, nullable=True)
     organ_acts_verdict = Column(String, nullable=False)
     organ_acts_line = Column(Text, nullable=False)
     live_actors = Column(Integer, nullable=True)
@@ -48,6 +50,8 @@ def ladder_watch_run_row(run) -> dict:
     row = dict(
         run_id=run.run_id,
         run_seq=run.run_seq,
+        run_counter=run.run_counter,
+        red_checks_total=run.red_checks_total,
         checked_at=run.checked_at,
         watch_result=run.watch_result,
         organ_acts_verdict=run.organ_acts_verdict,

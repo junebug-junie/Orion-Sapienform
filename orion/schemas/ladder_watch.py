@@ -34,13 +34,18 @@ class LadderWatchRunV1(BaseModel):
     # Counted on the host, one per cron run, before the row is sent. It says why a row is missing:
     # a skipped number is a run whose row was lost; no skipped number across a hole in time means
     # no run got as far as being counted (cron down, or the watch died in its checks). None when the
-    # counter could not be used; back to 1 when it was lost.
+    # counter could not be used.
     run_seq: Optional[int] = Field(default=None, ge=1)
+    # Which counter: host and the time it was made. A lost counter starts again at 1 under a new name, so
+    # numbers are only compared inside one name.
+    run_counter: Optional[str] = Field(default=None, min_length=1, max_length=200)
     checked_at: datetime
     # The whole watch's last line: GREEN, RED or CANNOT CHECK.
     watch_result: WatchResult
     # Which checks are red, over the whole watch, by the same keys as the Hub card. Empty unless red.
+    # Real keys only: when more than MAX_ITEMS are red, the first ones in ABC order, and the total says how many.
     red_checks: list[str] = Field(default_factory=list, max_length=MAX_ITEMS)
+    red_checks_total: int = Field(default=0, ge=0)
     # The organ acts check alone.
     organ_acts_verdict: OrganActsVerdict
     # What the check printed, word for word; for cannot_check, why it could not run.
@@ -84,6 +89,11 @@ class LadderWatchRunV1(BaseModel):
         v = self.organ_acts_verdict
         if (self.watch_result == "red") != bool(self.red_checks):
             raise ValueError("a red watch names its red checks, and no other result has any")
+        named, total = len(self.red_checks), self.red_checks_total
+        if total < named or (total > named and named < MAX_ITEMS):
+            raise ValueError("red_checks_total counts every red check, and only a full list leaves some out")
+        if (self.run_seq is None) != (self.run_counter is None):
+            raise ValueError("a run number belongs to a named counter")
         if v == "cannot_check":
             if self.live_actors is not None or self.problems or self.waiting or self.first_seen or self.owing:
                 raise ValueError("cannot_check carries no reading")

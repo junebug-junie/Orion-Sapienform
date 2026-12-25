@@ -68,7 +68,7 @@ def test_migration_fits_auto_apply_and_the_grant_names_every_column():
     v2 = MIGRATION_V2.read_text(encoding="utf-8")
     assert v2.splitlines()[0] == "-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer"
     v2_body = "\n".join(line.split("--", 1)[0] for line in v2.splitlines())
-    assert re.findall(r"ADD COLUMN IF NOT EXISTS (\w+)", v2_body) == ["run_seq", "red_checks"]
+    assert re.findall(r"ADD COLUMN IF NOT EXISTS (\w+)", v2_body) == ["run_seq", "run_counter", "red_checks", "red_checks_total"]
     assert not re.search(r"\b(GRANT|DO|DROP|SET|NOT NULL|DEFAULT)\b", v2_body)
     grant = GRANT.read_text(encoding="utf-8")
     cols = re.search(r"GRANT SELECT \(([^)]*)\)\s+ON public\.orion_ladder_watch_run TO orion_readonly", grant)
@@ -99,12 +99,12 @@ def test_the_real_ddl_stores_a_run_and_refuses_a_failed_read_that_carries_a_coun
                 c.exec_driver_sql(MIGRATION_V2.read_text(encoding="utf-8"))
                 c.exec_driver_sql(MIGRATION.read_text(encoding="utf-8"))
         with engine.connect() as c:
-            old = c.exec_driver_sql("SELECT run_seq, red_checks FROM orion_ladder_watch_run").fetchall()
-        assert old == [(None, None)], "an old red row says 'not recorded', never 'nothing was red'"
+            old = c.exec_driver_sql("SELECT run_seq, run_counter, red_checks, red_checks_total FROM orion_ladder_watch_run").fetchall()
+        assert old == [(None, None, None, None)], "an old red row says 'not recorded', never 'nothing was red'"
         with engine.begin() as c:
             c.exec_driver_sql("DELETE FROM orion_ladder_watch_run")
-        ok = _ok(run_seq=7)
-        red = _ok(run_seq=8, watch_result="red", red_checks=["skew:orion/schemas/introspect.py"])
+        ok = _ok(run_seq=7, run_counter="athena:t")
+        red = _ok(run_seq=8, run_counter="athena:t", watch_result="red", red_checks=["skew:x.py:hub"], red_checks_total=1)
         blind = LadderWatchRunV1(checked_at=T, watch_result="cannot_check", organ_acts_verdict="cannot_check",
                                  organ_acts_line="organ_acts: OperationalError: permission denied",
                                  could_not_check=["organ_acts: OperationalError: permission denied"])
@@ -118,7 +118,7 @@ def test_the_real_ddl_stores_a_run_and_refuses_a_failed_read_that_carries_a_coun
                 "SELECT run_seq, red_checks FROM orion_ladder_watch_run ORDER BY run_seq NULLS FIRST").fetchall()
             c.exec_driver_sql("DELETE FROM orion_ladder_watch_run WHERE run_seq = 8")
             c.commit()
-        assert seqs == [(None, []), (7, []), (8, ["skew:orion/schemas/introspect.py"])]
+        assert seqs == [(None, []), (7, []), (8, ["skew:x.py:hub"])]
         with engine.connect() as c:
             rows = c.exec_driver_sql(
                 "SELECT organ_acts_verdict, live_actors, owing, waiting, could_not_check, stored_at IS NOT NULL "

@@ -24,6 +24,8 @@ from orion.schemas.ladder_watch import (  # noqa: E402
     LadderWatchRunV1,
 )
 from orion.schemas.registry import resolve  # noqa: E402
+from orion.sql_migration_drift import DriftReport, FileResult  # noqa: E402
+from orion.vision_detection_rate_watch import DetectionRateResult, SpanCount  # noqa: E402
 
 T = datetime(2026, 12, 24, 21, 30, tzinfo=timezone.utc)
 ORGANS = {
@@ -98,9 +100,12 @@ def test_a_failed_read_is_cannot_check_and_never_green(cannot, line):
     {"watch_result": "cannot_check", "organ_acts_verdict": "cannot_check", "owing": ["reverie"]},
     {"watch_result": "green", "organ_acts_verdict": "ok"},  # ok with no reading
     {"watch_result": "green", "organ_acts_verdict": "ok", "live_actors": 3, "problems": ["x"]},
-    {"watch_result": "red", "organ_acts_verdict": "problem", "live_actors": 3, "red_checks": ["x"]},
+    {"watch_result": "red", "organ_acts_verdict": "problem", "live_actors": 3, "red_checks": ["x"], "red_checks_total": 1},
     {"watch_result": "red", "organ_acts_verdict": "ok", "live_actors": 3},  # red, and does not say why
-    {"watch_result": "green", "organ_acts_verdict": "ok", "live_actors": 3, "red_checks": ["x"]},
+    {"watch_result": "green", "organ_acts_verdict": "ok", "live_actors": 3, "red_checks": ["x"], "red_checks_total": 1},
+    {"watch_result": "red", "organ_acts_verdict": "ok", "live_actors": 3, "red_checks": ["x"], "red_checks_total": 2},
+    {"watch_result": "red", "organ_acts_verdict": "ok", "live_actors": 3, "red_checks": ["x"]},
+    {"watch_result": "green", "organ_acts_verdict": "ok", "live_actors": 3, "run_seq": 4},  # whose number?
     {"watch_result": "green", "organ_acts_verdict": "problem", "live_actors": 3, "problems": ["x"]},
     {"watch_result": "green", "organ_acts_verdict": "ok", "live_actors": 3, "could_not_check": ["skew"]},
     {"watch_result": "green", "organ_acts_verdict": "ok", "live_actors": 3, "organ_acts_line": "   "},
@@ -161,12 +166,36 @@ def test_only_the_record_flag_publishes_and_a_failed_publish_is_loud(tmp_path, m
     assert "watch run recorded run_id=r1" in capsys.readouterr().err
 
 
-def test_a_red_watch_names_the_check_even_when_organ_acts_are_fine(monkeypatch):
-    monkeypatch.setattr(ll.LadderReport, "red", property(lambda self: True))
-    monkeypatch.setattr(ll.LadderReport, "red_keys", lambda self: ["rung:grammar:orion-bus"])
-    row = rec.build_watch_run(ll.LadderReport(organ_acts=_acts()), T)
-    assert (row.watch_result, row.organ_acts_verdict) == ("red", "ok")
-    assert row.red_checks == ["rung:grammar:orion-bus"] and row.problems == []
+RED = {  # every red source of the watch, as the real report builds it: (report, how its key starts)
+    "red_rungs": (dict(rungs=[ll.RungResult("grammar:orion-bus", "stale", None, None, 600.0)]), "rung:"),
+    "red_skew": (dict(skew=[ll.SkewResult("orion/schemas/x.py", "orion-hub", "hub", "skew", "why")]), "skew:"),
+    "red_migrations": (dict(migrations=DriftReport([FileResult("m.sql", True, T, "MISSING")], 30)), "migration:"),
+    "red_detection_rates": (dict(detection_rates=[DetectionRateResult(
+        "cam0", "silent", SpanCount(0, 0), 0.5, 7, "why")]), "rung:detection_rate:"),
+    "red_alarm_pe_absence": (dict(alarm_pe_absence=ll.AlarmPeAbsenceResult((("node:x", 2),), T)), "alarm_pe_absence"),
+    "red_organ_acts": (dict(organ_acts=ll.evaluate_organ_acts([*LIVE, ("mystery", 1, T)], ORGANS, T.date())), "organ_acts:"),
+    "red_visit_writers": (dict(visit_writers=[ll.VisitWriterResult("rooms", 9, 2, T)]), "visit_writer:"),
+}
+
+
+def test_every_red_source_leaves_a_red_row_that_names_it():
+    """The real red and the real keys together. A new red_* source must be added here and to the README table."""
+    sources = {n for n in dir(ll.LadderReport) if n.startswith("red_") and n != "red_keys"}
+    assert sources == set(RED)
+    readme = (REPO / "scripts/README.md").read_text(encoding="utf-8")
+    for name, (fields, start) in RED.items():
+        report = ll.LadderReport(**{"organ_acts": _acts(), **fields})
+        assert getattr(report, name) and report.red, name
+        row = rec.build_watch_run(report, T)
+        assert row.watch_result == "red" and row.red_checks_total == 1, name
+        assert row.red_checks[0].startswith(start) and f"| `{start}` |" in readme, name
+
+
+def test_a_broad_outage_is_counted_and_never_adds_a_made_up_check():
+    many = [ll.SkewResult(f"orion/schemas/{i:03}.py", "orion-hub", "hub", "skew", "why") for i in range(100)]
+    row = rec.build_watch_run(ll.LadderReport(organ_acts=_acts(), skew=many), T)
+    assert len(row.red_checks) == MAX_ITEMS and row.red_checks_total == 100
+    assert all(k.startswith("skew:") for k in row.red_checks)
 
 
 def test_a_lost_row_leaves_a_skipped_number_and_a_stopped_watch_does_not(tmp_path, monkeypatch, capsys):
@@ -182,7 +211,7 @@ def test_a_lost_row_leaves_a_skipped_number_and_a_stopped_watch_does_not(tmp_pat
     run(), run(down), run()
     assert stored == [1, 3]  # run 2 happened and its row was lost
     counter = tmp_path / "state" / rec.RUN_SEQ_FILE
-    for bad in ("not a number", "", "-5", "99999999999", str(rec.MAX_RUN_SEQ)):
+    for bad in ("not a number", "", "7", "athena:t -5", "athena:t 99999999999", f"athena:t {rec.MAX_RUN_SEQ}", "x" * 300 + " 4"):
         counter.write_text(bad)
         ok, detail = run()  # the row still goes out, and says it could not be counted
         assert ok and stored[-1] is None and "run_seq=none (counter failed: ValueError" in detail
@@ -191,7 +220,7 @@ def test_a_lost_row_leaves_a_skipped_number_and_a_stopped_watch_does_not(tmp_pat
 
 
 def test_a_write_that_fails_keeps_the_last_number(tmp_path, monkeypatch):
-    (tmp_path / rec.RUN_SEQ_FILE).write_text("41\n")
+    (tmp_path / rec.RUN_SEQ_FILE).write_text("athena:t 41\n")
 
     def full(fd):
         raise OSError(28, "No space left on device")
@@ -200,7 +229,15 @@ def test_a_write_that_fails_keeps_the_last_number(tmp_path, monkeypatch):
         m.setattr(rec.os, "fsync", full)
         with pytest.raises(OSError):
             rec.next_run_seq(str(tmp_path))
-    assert rec.next_run_seq(str(tmp_path)) == 42
+    assert rec.next_run_seq(str(tmp_path)) == ("athena:t", 42)
+
+
+def test_a_lost_counter_starts_again_under_a_new_name(tmp_path):
+    first, one = rec.next_run_seq(str(tmp_path))
+    assert rec.next_run_seq(str(tmp_path)) == (first, one + 1)
+    (tmp_path / rec.RUN_SEQ_FILE).unlink()
+    again, seq = rec.next_run_seq(str(tmp_path))
+    assert seq == one == 1 and again != first
 
 
 def _count_many(state_dir):
@@ -210,7 +247,7 @@ def _count_many(state_dir):
 def test_two_runs_at_once_never_share_a_number(tmp_path):
     with multiprocessing.get_context("fork").Pool(6) as pool:
         got = [n for part in pool.map(_count_many, [str(tmp_path)] * 6, chunksize=1) for n in part]
-    assert sorted(got) == list(range(1, 301))
+    assert sorted(n for _, n in got) == list(range(1, 301)) and len({c for c, _ in got}) == 1
 
 
 def test_the_card_goes_out_before_the_row(monkeypatch):

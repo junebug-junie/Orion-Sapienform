@@ -17,7 +17,7 @@ import os
 import socket
 import sys
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -39,27 +39,33 @@ RUN_SEQ_FILE = "run_seq"
 MAX_RUN_SEQ = 2**31 - 1  # the column is an integer; a bigger number would lose every row
 
 
-def next_run_seq(state_dir: str) -> int:
-    """Count this run on the host. Raises when the counter cannot be used, and then leaves it as it was.
+def next_run_seq(state_dir: str) -> tuple[str, int]:
+    """Count this run on the host: (counter name, number). Raises when the counter cannot be used, and then
+    leaves it as it was.
 
-    A missing file starts at 1. A file that is empty or not a number raises: starting over would hide the
-    loss. The new number replaces the file in one step, so a full disk or a kill cannot empty it.
+    A missing file makes a new counter, named after the host and the time, at 1. A file that does not hold a
+    name and a number raises: starting over would hide the loss. The new number replaces the file in one
+    step, so a full disk or a kill cannot empty it.
     """
     os.makedirs(state_dir, exist_ok=True)
     path = Path(state_dir) / RUN_SEQ_FILE
     with open(f"{path}.lock", "a", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
-        text = path.read_text(encoding="utf-8").strip() if path.exists() else "0"
-        seq = int(text) + 1
-        if not 1 <= seq <= MAX_RUN_SEQ:
-            raise ValueError(f"run counter holds {text!r}")
+        if path.exists():
+            text = path.read_text(encoding="utf-8").strip()
+        else:
+            text = f"{socket.gethostname()}:{datetime.now(timezone.utc).isoformat()} 0"
+        name, _, number = text.partition(" ")
+        if not 1 <= len(name) <= 200 or not number.isdecimal() or not 1 <= int(number) + 1 <= MAX_RUN_SEQ:
+            raise ValueError(f"run counter holds {text[:80]!r}")
+        seq = int(number) + 1
         fresh = Path(f"{path}.new")
         with open(fresh, "w", encoding="utf-8") as fh:
-            fh.write(f"{seq}\n")
+            fh.write(f"{name} {seq}\n")
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(fresh, path)
-    return seq
+    return name, seq
 
 
 def _clip(text: str, limit: int = MAX_ITEM_CHARS) -> str:
@@ -76,11 +82,15 @@ def _items(values) -> list[str]:
 
 
 def build_watch_run(
-    report: ll.LadderReport, checked_at: datetime, run_seq: Optional[int] = None
+    report: ll.LadderReport, checked_at: datetime, run_seq: Optional[int] = None, run_counter: Optional[str] = None
 ) -> LadderWatchRunV1:
     """Pure. A check that did not run is cannot_check, and then the watch is never green."""
     could_not = _items(report.cannot_check)
-    red_checks = _items(report.red_keys())
+    red_keys = [_clip(k) for k in report.red_keys()]
+    common = dict(
+        run_seq=run_seq, run_counter=run_counter, checked_at=checked_at,
+        red_checks=red_keys[:MAX_ITEMS], red_checks_total=len(red_keys),
+    )
     result = "red" if report.red else ("cannot_check" if report.cannot_check else "green")
     acts = report.organ_acts
     if acts is None:
@@ -89,18 +99,14 @@ def build_watch_run(
             f"{ll.ORGAN_ACTS_KEY}: the check did not run",
         )
         return LadderWatchRunV1(
-            run_seq=run_seq,
-            red_checks=red_checks,
-            checked_at=checked_at,
+            **common,
             watch_result="cannot_check" if result == "green" else result,
             organ_acts_verdict="cannot_check",
             organ_acts_line=_clip(why, MAX_LINE_CHARS),
             could_not_check=could_not or [_clip(why)],
         )
     return LadderWatchRunV1(
-        run_seq=run_seq,
-        red_checks=red_checks,
-        checked_at=checked_at,
+        **common,
         watch_result=result,
         organ_acts_verdict="problem" if acts.red else "ok",
         organ_acts_line=_clip(acts.summary(), MAX_LINE_CHARS),
@@ -173,14 +179,14 @@ def record(
     """Count, build and publish one row. Never raises: (published, what to print)."""
     # Counted first, so a run that fails below still leaves its number missing from the table.
     try:
-        seq: Optional[int] = next_run_seq(state_dir)
+        counter, seq = next_run_seq(state_dir)
         said = f"run_seq={seq}"
     except Exception as exc:  # noqa: BLE001 - an uncounted row is better than no row
-        seq, said = None, f"run_seq=none (counter failed: {exc.__class__.__name__}: {exc})"
+        counter, seq, said = None, None, f"run_seq=none (counter failed: {exc.__class__.__name__}: {exc})"
         print(f"LADDER WATCH COUNTER FAILED: {exc.__class__.__name__}: {exc}. "
               "Rows have no run_seq until it is fixed, so a lost row cannot be seen.", file=sys.stderr)
     try:
-        row = build_watch_run(report, checked_at, seq)
+        row = build_watch_run(report, checked_at, seq, counter)
         bus_url = read_bus_url(repo)
         if not bus_url:
             return False, f"{said} {BUS_URL_KEY} is not set and {Path(repo) / '.env'} does not hold it"

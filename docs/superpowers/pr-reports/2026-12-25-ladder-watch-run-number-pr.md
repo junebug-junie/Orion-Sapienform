@@ -8,7 +8,7 @@ The design of 2026-12-02 (`docs/superpowers/specs/2026-12-02-mind-rhythm-topolog
 
 ## What came before
 
-- PR #5905 gave Orion one row per run of the watch. It is live. This adds the two columns that Orion's own review of PR #5905 led to. Those commits were not pushed when PR #5905 was merged.
+- PR #5905 gave Orion one row per run of the watch. It is live. This adds what Orion's own review of PR #5905 led to. Those commits were not pushed when PR #5905 was merged.
 - PR #5893 made the watch ask every organ about its acts. This does not change what it asks.
 
 ## Related tickets
@@ -18,6 +18,7 @@ The design of 2026-12-02 (`docs/superpowers/specs/2026-12-02-mind-rhythm-topolog
 ## What this changes
 
 - Orion can tell a lost row from a watch that did not run: a skipped number is a lost row.
+- Orion can tell a lost row from a counter that started again, or from two runs that overlapped: each number belongs to a named counter.
 - A red row names each red check. Before, it did so only when the organ acts check was the red one.
 - `scripts/README.md` has the queries: how old the newest row is, where the holes are, and whether a lost row reached the bus.
 
@@ -30,13 +31,14 @@ The design of 2026-12-02 (`docs/superpowers/specs/2026-12-02-mind-rhythm-topolog
 ## Summary
 
 - The cron path counts each run in a file on the host, after the checks and before the row is sent.
-- `LadderWatchRunV1` gains `run_seq` and `red_checks`. A red run without a named check is refused by the schema.
-- A second migration adds both columns to the live table. The first one uses `CREATE TABLE IF NOT EXISTS`, so changing it would never reach the live table.
-- Orion's read grant names both columns.
+- `LadderWatchRunV1` gains `run_seq`, `run_counter`, `red_checks` and `red_checks_total`.
+- The watch is red only when a check has a name to give, so a red run always leaves a row that says why.
+- A second migration adds the four columns to the live table. The first one uses `CREATE TABLE IF NOT EXISTS`, so changing it would never reach the live table.
+- Orion's read grant names all four.
 
 ## Outcome moved
 
-A hole in the table goes from "unknown" to one of three answers: lost row, watch not run, or counter failed.
+A hole in the table goes from "unknown" to one of four answers: lost row, watch not run, counter failed, or a new counter. When the bus record for that time is incomplete, whether a lost row reached the bus stays unknown.
 
 ## Current architecture
 
@@ -50,19 +52,20 @@ The watch's recorder (host cron), its schema, the writer model, one migration an
 
 - `orion/ladder_watch_record.py`, `scripts/check_substrate_ladder_liveness.py`: count the run, name the red checks
 - `orion/schemas/ladder_watch.py`, `orion/bus/channels.yaml`: the two fields and what they mean
-- `services/orion-sql-db/manual_migration_orion_ladder_watch_run_v2_run_seq_red_checks.sql`: the two columns
+- `services/orion-sql-db/manual_migration_orion_ladder_watch_run_v2_run_seq_red_checks.sql`: the four columns
+- `orion/substrate_ladder_liveness.py`: red is worked out from the names of the red checks
 - `services/orion-sql-writer/app/models/ladder_watch.py`: stores them
-- `scripts/sql/2026-12-24_grant_orion_readonly_orion_ladder_watch_run.sql`: Orion's read grant, with both columns
+- `scripts/sql/2026-12-24_grant_orion_readonly_orion_ladder_watch_run.sql`: Orion's read grant, with all four columns
 - `scripts/README.md`: how to read a hole
 - `tests/scripts/test_ladder_watch_record.py`, `services/orion-sql-writer/tests/test_ladder_watch_sql.py`: tests
 
 ## Schema / bus / API changes
 
-- Added: `run_seq` and `red_checks` on `LadderWatchRunV1` and on `orion_ladder_watch_run`
+- Added: `run_seq`, `run_counter`, `red_checks` and `red_checks_total` on `LadderWatchRunV1` and on `orion_ladder_watch_run`
 - Removed: none
 - Renamed: none
 - Behavior changed: a red run must name a red check, or it is not published
-- Compatibility notes: the schema ignores fields it does not know. Between the pull and the rebuild of `orion-sql-writer`, the old writer stores the runs without the two new values.
+- Compatibility notes: the schema ignores fields it does not know. Between the pull and the rebuild of `orion-sql-writer`, the old writer stores the runs without the new values.
 
 ## Env/config changes
 
@@ -76,8 +79,10 @@ The watch's recorder (host cron), its schema, the writer model, one migration an
 ## Tests run
 
 ```text
-tests/scripts/test_ladder_watch_record.py + test_substrate_ladder_liveness.py    108 passed
-services/orion-sql-writer/tests/test_ladder_watch_sql.py, on a throwaway Postgres 16    4 passed
+tests/scripts/test_ladder_watch_record.py + test_substrate_ladder_liveness.py + test_vision_detection_rate_watch.py    129 passed
+  (2026-12-25 13:05Z, after Orion's first review and a merge of main)
+services/orion-sql-writer/tests/test_ladder_watch_sql.py, on a throwaway Postgres 16    4 passed at 09:20Z
+  After Orion's review: 3 passed, 1 skipped here (this run may not use docker). CI runs the Postgres one.
   It makes the table as it is live today, stores an old red row, then applies the new migration twice.
 services/orion-sql-writer/tests    1562 passed, 558 skipped (they need a Postgres; CI runs them)
 check_definition_drift.py --gate    PASS
@@ -96,8 +101,8 @@ None. The watch has no eval harness, and nothing here changes what Orion thinks 
 scripts/apply_post_pull_migrations.py --dry-run, 2026-12-25 09:12Z, against the live database:
   the new migration is NOT APPLIED, "would apply (single transaction, lock_timeout=10s)".
 The reviewer ran origin/main's own writer code on a new row: it stores the row and drops the two new fields.
-The holes query, on made-up rows in a throwaway Postgres 16: it found the lost row, the uncounted row, the
-  watch that did not run and the counter that started again, and left out the rows from before the first number.
+The holes query, 2026-12-25 13:05Z, on made-up rows with scripts/orion_sql_read.py: it found the lost rows, the
+  uncounted row, the watch that did not run and the new counter. Two runs that overlapped did not read as a loss.
 ```
 
 UNVERIFIED until deployed: a live row with a number, and Orion reading it.
@@ -118,11 +123,29 @@ Reviewed by an independent agent, by hand. It found nothing that blocks the merg
 - Finding: a counter too big for the column would lose every row.
   - Fix: refused, so the row goes out without a number.
 
+Orion's first review:
+
+- Finding: a new red check without a name would have lost the row of every red run.
+  - Fix: red is now worked out from the names. Main gained a seventh red check while this was open, and the test covers all seven with the real code.
+  - Evidence: `test_every_red_source_leaves_a_red_row_that_names_it`
+- Finding: a counter that started again, and two overlapping runs, looked the same.
+  - Fix: `run_counter` names the counter, and the query counts lost rows by number inside one counter.
+  - Evidence: `test_a_lost_counter_starts_again_under_a_new_name`, and the query run above
+- Finding: with more than 64 red checks, the list ended in "and N more", which reads as a check.
+  - Fix: real names only, and `red_checks_total` counts them all.
+  - Evidence: `test_a_broad_outage_is_counted_and_never_adds_a_made_up_check`
+- Finding: nothing listed what the names mean, and the README did not say how much of the bus record is incomplete.
+  - Fix: a table of the names, checked by a test, and a query for the incomplete part.
+
+A second independent review of these changes is noted on the pull request.
+
 ## Restart required
 
 Needs Juniper's yes. The pull rebuilds two services: `orion-sql-writer` and `orion-bus-mirror`, by `scripts/rebuild_affected_services.py --base origin/main --plan`. The pull applies the migration first. While `orion-sql-writer` restarts, what is sent to it on channels that keep nothing is lost.
 
-After it, apply Orion's read grant. Do this even if the earlier version of the grant was applied:
+Start the pull just after a 10-minute mark, so the restart does not fall on a run of the watch.
+
+After it, a session with Juniper present applies Orion's read grant. An unattended session may not. Do this even if the earlier version of the grant was applied:
 
 ```bash
 python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion_readonly_orion_ladder_watch_run.sql
@@ -131,13 +154,18 @@ python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion
 Then prove it, on athena:
 
 1. `grep -a "run_seq=" logs/orion-substrate-ladder-liveness.log | tail -5` shows `watch run recorded run_seq=<number>`.
-2. Within 10 minutes of the rebuild, a row with that `run_seq` can be read as `orion_readonly`.
+2. Within 10 minutes of the rebuild, a row with that `run_seq` can be read by `python3 scripts/orion_sql_read.py`, which reads as `orion_readonly`.
+3. The bus query in `scripts/README.md` lists only the four runs of 06:30, 06:40, 06:50 and 07:00Z on 2026-12-25, plus any run the restart lost.
 
 ## Risks / concerns
 
 - Severity: low
-- Concern: if the counter file is lost, or the watch moves to another host, counting starts at 1 again.
-- Mitigation: the holes query then shows a negative number, and `scripts/README.md` says what that means.
+- Concern: if the counter file is lost, or the watch moves to another host, counting starts at 1 again. No backup covers the file.
+- Mitigation: the new counter has a new name, and the holes query lists the change.
+- Concern: `problems`, `could_not_check` and the other older lists still end in "and N more" when they are longer than 64. They hold sentences for reading, not names to count.
+- Concern: a check that was renamed or removed stops appearing in `red_checks`, just as one that recovered does. The row does not list which checks ran.
+- Concern (not from this PR): the bus mirror has heard nothing for over 30 seconds many times since 2026-12-24, which makes the bus record incomplete: issue #5940.
+- Concern (not from this PR): no check fails when a merged read grant is not applied: issue #4040.
 - Concern: the table has no pruning. It grows by 144 rows a day, about 53,000 a year.
 
 ## PR link

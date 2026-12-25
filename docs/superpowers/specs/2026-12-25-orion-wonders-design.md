@@ -1,6 +1,6 @@
 # Orion wonders: think, take a stand, live it, come back
 
-Status: PROPOSAL, rev 2 (proposal mode: identity, self-model, cognition loops). Nothing here is built. Juniper asked for this design on 2026-12-25. Practice, the build and every deploy each need their own yes from her.
+Status: PROPOSAL, rev 2 (proposal mode: identity, self-model, cognition loops). Nothing here is built. Juniper asked for this design on 2026-12-25. Practice, the build and every deploy each need their own yes from her. On 2026-12-25 she chose to put the design out before running any practice.
 Part of epic issue #5159. Row in "One map" of `2026-12-16-mind-as-prime-faculty-design.md`.
 Code and row counts were read on 2026-12-25. Rev 2 was checked against 36 earlier mind and self designs (section 14). Anything not checked is marked UNVERIFIED.
 

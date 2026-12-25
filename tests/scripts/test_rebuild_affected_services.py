@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import ast
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "scripts" / "rebuild_affected_services.py"
@@ -96,6 +99,150 @@ def test_pr2684_shared_code_rebuilds_its_importers() -> None:
     # Importers only -- not the 60+ COPY-orion fleet.
     assert len(payload["services"]) < 10, payload["services"]
     assert "orion/schemas/situation.py" not in payload["skipped"]
+
+
+def test_a_service_whose_only_change_is_a_test_is_not_rebuilt() -> None:
+    """2026-12-24: one cortex-exec test file (PR #5865) restarted cortex-exec and cortex-orch."""
+    paths = [
+        "services/orion-cortex-exec/tests/test_lived_relevance_evals.py",
+        "services/orion-hub/tests/fixtures/prime_agenda_state.json",
+        "services/orion-hub/evals/conftest.py",
+    ]
+    payload = _resolve(paths, ROOT, host="athena")
+    assert payload["services"] == []
+    for path in paths:
+        assert payload["reasons"][path] == "service tests (no auto rebuild)"
+    # Real code next to it still rebuilds.
+    assert "orion-cortex-exec" in _resolve([*paths, "services/orion-cortex-exec/app/main.py"], ROOT, host="athena")["services"]
+
+
+def test_the_plan_names_services_whose_tests_alone_changed(tmp_path: Path, monkeypatch, capsys) -> None:
+    note = tmp_path / "note"
+    monkeypatch.setenv("ORION_PLAN_TESTS_ONLY_FILE", str(note))
+    paths = ["services/orion-recall/tests/test_x.py", "services/orion-mind/tests/test_x.py", "services/orion-mind/app/main.py"]
+    assert _module().main(["--plan", "--repo-root", str(ROOT), "--host", "athena", "--paths", *paths]) == 0
+    planned = [ln.split("\t")[0] for ln in capsys.readouterr().out.splitlines()]
+    assert "orion-mind" in planned and "orion-recall" not in planned
+    assert note.read_text() == "orion-recall"
+
+
+def test_the_tests_only_note_leaves_out_other_hosts_and_never_stops_the_plan(monkeypatch, tmp_path: Path, capsys) -> None:
+    mod, note = _module(), tmp_path / "note"
+    excluded = sorted(s for s in mod._load_excludes(ROOT) if (ROOT / "services" / s / "tests").is_dir())
+    assert excluded
+    plan = ["--plan", "--repo-root", str(ROOT), "--host", "athena", "--paths"]
+    monkeypatch.setenv("ORION_PLAN_TESTS_ONLY_FILE", str(note))
+    assert mod.main([*plan, *(f"services/{s}/tests/test_x.py" for s in excluded)]) == 0
+    assert note.read_text() == ""
+    capsys.readouterr()
+    monkeypatch.setenv("ORION_PLAN_TESTS_ONLY_FILE", str(tmp_path))   # a folder: the write fails
+    assert mod.main([*plan, "services/orion-recall/tests/test_x.py", "services/orion-mind/app/main.py"]) == 0
+    out = capsys.readouterr()
+    assert "orion-mind\t" in out.out and "no tests-only note" in out.err
+
+
+def test_another_services_folder_copy_does_not_count_its_tests(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    for name, copy in (("a", "services/a"), ("b", "services/a"), ("c", "services/c/tests")):
+        folder = root / "services" / name
+        folder.mkdir(parents=True)
+        (folder / "docker-compose.yml").write_text(
+            f"services:\n  {name}:\n    build:\n      context: ../..\n      dockerfile: services/{name}/Dockerfile\n"
+        )
+        (folder / "Dockerfile").write_text(f"FROM x\nCOPY {copy} /app\n")
+    assert _resolve(["services/a/app/main.py"], root)["services"] == ["a", "b"]
+    assert _resolve(["services/a/tests/test_x.py"], root)["services"] == []
+    # An image that copies the tests by name gets them.
+    assert _resolve(["services/c/tests/test_x.py"], root)["services"] == ["c"]
+
+
+def _tests_paths(source: str) -> set[str]:
+    """Every tests path the code names in a string or a `/` chain, or imports. Docstrings and comments do not count.
+
+    A path it cannot follow to a file comes back as its last known folder, so that folder has to be listed."""
+    tree = ast.parse(source)
+    done = {id(n.value) for n in ast.walk(tree) if isinstance(n, ast.Expr)}
+    found = set()
+
+    def add(text: str) -> None:
+        parts = [p for p in text.split("/") if p]
+        if "tests" in parts:
+            parts = parts[parts.index("tests"):]
+            found.add("/".join(parts[:parts.index("?")] if "?" in parts else parts))
+
+    for node in ast.walk(tree):   # outermost first, so a chain is read whole before its parts
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and id(node) not in done:
+            parts, left = [], node
+            while isinstance(left, ast.BinOp) and isinstance(left.op, ast.Div):
+                done |= {id(left), id(left.right)}
+                parts.append(left.right.value if isinstance(left.right, ast.Constant) else "?")
+                left = left.left
+            add("/".join(map(str, reversed(parts))))
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in done:
+            add(node.value)
+        names = [a.name for a in node.names] if isinstance(node, ast.Import) else (
+            [node.module or ""] if isinstance(node, ast.ImportFrom) else [])
+        for name in names:
+            add(name.replace(".", "/"))
+    return found
+
+
+def _config_tests_paths(text: str) -> set[str]:
+    """The tests paths a settings, compose or shell file names. Comments do not count."""
+    lines = [re.sub(r"(?:^|\s)#.*", "", line) for line in text.splitlines()]
+    found = re.findall(r"(?:(?<![^\s\"'=:/])(?=tests/)|(?<=[=/])(?=tests(?:[:\s\"']|$)))(tests[^\s\"':,;$]*)", "\n".join(lines))
+    return {p.rstrip("/") for p in found}
+
+
+def test_the_tests_reader_check_sees_a_reader() -> None:
+    assert _config_tests_paths("FIXTURES=tests/fixtures/x.json") == {"tests/fixtures/x.json"}
+    assert _config_tests_paths('  path: "app/tests/x.json"') == {"tests/x.json"}
+    assert _config_tests_paths("  - ./tests:/app/x") == _config_tests_paths("DIR=tests") == {"tests"}
+    assert not _config_tests_paths('test-paths: ["tests"]\n  tests: [not_null]')
+    assert not _config_tests_paths("# tests/x\ngpu: 1  # see tests/test_x.py\nn: contests/x")
+    assert _tests_paths('p = root / "tests" / "x.json"') == {"tests/x.json"}
+    assert _tests_paths('p = Path(f).parents[2] / "tests" / name') == {"tests"}
+    assert _tests_paths('p = open("tests/fixtures/x.json")') == {"tests/fixtures/x.json"}
+    assert _tests_paths('p = Path(root, "tests", "x.json")') == {"tests"}
+    assert _tests_paths("from tests.pool import x") == {"tests/pool"}
+    assert not _tests_paths('"""See tests/test_x.py."""\n# tests/x\nn = "contests"')
+
+
+def test_every_service_that_reads_its_tests_live_is_listed() -> None:
+    """The planner skips service tests because no running service reads them. This keeps that true."""
+    listed = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text())["service_tests_read_live"]
+    readers = set()
+    config = {".yaml", ".yml", ".toml", ".sh", ".env_example"}
+    for path in (ROOT / "services").glob("*/**/*"):
+        rel = path.relative_to(ROOT)
+        kind = path.suffix or path.name
+        if kind != ".py" and kind not in config or {"tests", "evals", "node_modules", ".venv"} & set(rel.parts):
+            continue
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="replace")
+        named = _tests_paths(text) if kind == ".py" else _config_tests_paths(text)
+        readers |= {f"services/{rel.parts[1]}/{p}" for p in named}
+    assert readers == set(listed)
+    assert all((ROOT / p).exists() for p in listed)
+    assert _resolve(listed, ROOT, host="athena")["services"] == ["orion-world-pulse"]
+    other = "services/orion-world-pulse/tests/fixtures/sample_rss.xml"
+    assert _resolve([other], ROOT, host="athena")["services"] == []
+
+
+@pytest.mark.parametrize("line", ["FIXTURES=tests/data/x.json", "DIR=tests/data", "DIR=/app/tests"])
+def test_listing_what_the_config_scan_finds_makes_the_planner_rebuild(tmp_path: Path, monkeypatch, line: str) -> None:
+    mod, root = _module(), tmp_path / "repo"
+    (root / "services" / "a").mkdir(parents=True)
+    (root / "services" / "a" / "docker-compose.yml").write_text("services:\n  a:\n    image: x\n")
+    changed = ["services/a/tests/data/x.json"]
+    mapping = tmp_path / "paths.yaml"
+    monkeypatch.setattr(mod, "_MAPPING_PATH", mapping)
+    mapping.write_text("service_tests_read_live: []\n")
+    assert mod.resolve_affected_services(changed, root).services == []
+    [found] = _config_tests_paths(line)
+    mapping.write_text(f"service_tests_read_live: [services/a/{found}]\n")
+    assert mod.resolve_affected_services(changed, root).services == ["a"]
 
 
 def test_orion_tests_select_nothing() -> None:

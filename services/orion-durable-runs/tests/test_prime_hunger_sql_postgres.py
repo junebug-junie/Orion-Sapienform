@@ -196,6 +196,39 @@ def test_a_stored_finding_bet_miss_is_read_by_hunger_and_a_weak_one_is_not():
     with_db(run)
 
 
+def test_one_miss_about_an_act_feeds_hunger_one_surprise_and_a_miss_about_nothing_else_feeds_its_own():
+    """Expecting, part 5: a guess about an act settles as an expectation_result with no surprise, because the act's own close has
+    it. The same for a forecast. A guess about anything else has no other row, so its own surprise is read. The rows go through the
+    real adapter and the chronicle's own INSERT."""
+    from app.temporal_self_store import INSERT_EVENT_SQL, ExperienceStore, event_row
+    from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS
+    from orion.temporal_self import sources as S
+
+    def guess(eid: str, nats: float, **kw):
+        return S.expectation_result({**{
+            "expectation_id": eid, "with_picture": True, "result": "did_not_happen", "stated": 0.95, "usual": 0.8, "usual_n": 28, "word": "more",
+            "usual_kind": "daily", "weight": -1.0, "surprise_nats": nats, "family": "office_session", "act_id": None, "run_id": "r1",
+            "item_text": "someone comes into the office", "claim_ids": ["c1"], "settled_at": AS_OF - timedelta(minutes=20),
+            "opened_at": AS_OF - timedelta(hours=5), "deadline": AS_OF - timedelta(hours=1)}, **kw})
+
+    async def run(pool):
+        async with pool.connection() as conn:
+            await add_event(conn, "action_outcome:a1", "action_outcome", 3.2,
+                            {"dispatch_kind": "act:make", "target_id": "actions.journal", "signal_id": "juniper_replied",
+                             "surprise_kind": "surprisal"})
+            async with conn.cursor() as cur:
+                await cur.executemany(INSERT_EVENT_SQL, [event_row(e) for e in (
+                    guess("exp_a1", 3.0, act_id="a1"), guess("exp_f1", 3.0, usual_kind="forecast", family="forecast:finding"),
+                    guess("exp_o1", 3.0), guess("exp_low", 1.2))])
+        rows, skipped, _, _ = await ExperienceStore(pool).hunger_inputs(
+            lo=AS_OF - timedelta(hours=24), as_of=AS_OF, own_kinds=["prime_thought"], bar=BAR,
+            outcome_kinds=OUTCOME_SURPRISAL_KINDS, juniper_lo=AS_OF - timedelta(days=30))
+        assert [r["event_id"] for r in rows] == ["action_outcome:a1", "expectation_result:exp_o1"]
+        assert skipped == {"not_surprisal": 0, "own_thought": 0, "output_used": 0, "sentinel": 0}
+
+    with_db(run)
+
+
 def test_the_sql_bar_is_the_floor_constant_not_one_lucky_float():
     """Orion's review of PR #4819, round 2, q1: pin the SQL bar to SURPRISE_BAR_FLOOR. A stored surprise 5e-11 nats
     under ln 10 (between the floor and the bar: another float path to a 90% miss) is read; 1e-9 under (a real chance

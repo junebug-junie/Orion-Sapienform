@@ -11,7 +11,12 @@ What a stored vector is, exactly:
   that sum, which AdaFace ties to picture quality. The vector is the sum scaled to length 1.
 ``MODEL_ID`` names the weights and this recipe. Change the recipe, change ``RECIPE``.
 
-``AdaFace.embed_faces`` is the one place that does this. The offline trial (embed.py) calls it too.
+A second look for people far away (2026-12-24): where that finds no face in a crop whose body is ``HEAD_BODY_PX`` tall, the top
+``HEAD_SHARE`` of the crop is enlarged ``HEAD_SCALE`` times (bicubic) and searched the same way. Such a face carries
+``HEAD_MODEL_ID``, and its ``face_px`` is still in frame pixels. A face the plain look finds is never touched.
+
+``AdaFace.embed_faces`` is the one place that finds and embeds. The offline trial (embed.py) calls it too.
+``embed_people``, the live entry, adds the second look.
 
 Weights and network code: huggingface.co/minchul/cvlface_adaface_ir101_webface12m at a pinned revision, downloaded
 at image build. Both files are hash-checked by the Dockerfile and again here, because the network code is executed.
@@ -25,7 +30,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Callable, List, NamedTuple, Optional, Sequence
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Tuple
 
 import numpy as np
 from PIL import Image
@@ -41,6 +46,14 @@ PINNED = {
 DEFAULT_DIR = "/app/models/adaface"
 RECIPE = "5pt-flipsum-fullframe-v1"
 MODEL_ID = f"adaface_ir101_webface12m:{RECIPE}:{PINNED['model.safetensors'][:12]}"
+HEAD_RECIPE = "5pt-flipsum-fullframe-headx3-v1"
+HEAD_MODEL_ID = MODEL_ID.replace(RECIPE, HEAD_RECIPE)
+HEAD_SCALE = 3
+HEAD_SHARE = 0.4          # the head is about the top quarter of a standing body; the rest is margin
+# A face is about a ninth of a standing body. Under 100 px that is less than 12 px, the smallest size the trial measured
+# (evals/face_model_trial/small_faces.py). Over 480 px it is about 50, where enlarging found nothing more: that person looks
+# away, and does not pay for a second look. The upper limit is on the longer side, so it also limits the enlarged picture.
+HEAD_BODY_PX = (100, 480)
 FEATURE_DIM = 512
 SIDE = 112
 MIN_FACE_PX = 20
@@ -55,6 +68,7 @@ class AdafaceHit(NamedTuple):
     norm: float           # length of the summed vector before scaling
     face_px: float        # short side of the found face box, in frame pixels
     face_prob: float      # the finder's confidence
+    model_id: str = MODEL_ID
 
 
 def load_network(root: Path, device: str):
@@ -136,6 +150,19 @@ class AdaFace:
             out.append(AdafaceHit((v / n).tolist(), n, *item) if np.isfinite(n) and n > 0 else None)
         return out
 
+    def embed_people(self, crops: Sequence[Image.Image]) -> Tuple[List[Optional[AdafaceHit]], int]:
+        """Per person crop its face or None, and how many heads were enlarged for a second look. Those faces go through
+        the network as their own batch, so the plain ones get the same numbers as without them."""
+        hits = self.embed_faces(crops)
+        rows = [i for i, crop in enumerate(crops)
+                if hits[i] is None and crop.height >= HEAD_BODY_PX[0] and max(crop.size) <= HEAD_BODY_PX[1]]
+        heads = [crops[i].convert("RGB").crop((0, 0, crops[i].width, round(crops[i].height * HEAD_SHARE))) for i in rows]
+        heads = [h.resize((h.width * HEAD_SCALE, h.height * HEAD_SCALE), Image.BICUBIC) for h in heads]
+        for i, hit in zip(rows, self.embed_faces(heads)):
+            if hit is not None:
+                hits[i] = hit._replace(face_px=hit.face_px / HEAD_SCALE, model_id=HEAD_MODEL_ID)
+        return hits, len(rows)
+
 
 def load_adaface(root: Path, device: str) -> AdaFace:
     net = load_network(root, device)
@@ -154,6 +181,13 @@ class AdafaceShadow(ShadowModel):
     default_loader = staticmethod(load_adaface)
     needs_mb = 400   # measured on the P4 2026-12-23: 254 MB of weights, 386 MB reserved at 8 faces
 
+    def __init__(self, **kw: Any) -> None:
+        super().__init__(**kw)
+        self.enlarged_looks = self.enlarged_faces = 0
+
+    def status(self) -> Dict[str, Any]:
+        return {**super().status(), "enlarged_looks": self.enlarged_looks, "enlarged_faces": self.enlarged_faces}
+
     def face_fn(self, device: str) -> Optional[Callable[[List[Image.Image]], List[Optional[AdafaceHit]]]]:
         """The ``adaface_fn`` for attach_crop_embeddings, or None (disabled / not loadable now)."""
         model = self._ready(device)
@@ -161,9 +195,11 @@ class AdafaceShadow(ShadowModel):
             return None
 
         def _faces(crops: List[Image.Image]) -> List[Optional[AdafaceHit]]:
-            hits = self._counted(lambda: model.embed_faces(crops))
+            hits, looks = self._counted(lambda: model.embed_people(crops))
             with self._lock:
                 self.vectors += sum(h is not None for h in hits)
+                self.enlarged_looks += looks
+                self.enlarged_faces += sum(h is not None and h.model_id == HEAD_MODEL_ID for h in hits)
             return hits
 
         return _faces

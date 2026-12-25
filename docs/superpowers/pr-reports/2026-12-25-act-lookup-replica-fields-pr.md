@@ -69,6 +69,10 @@ None.
 pytest services/orion-durable-runs/tests/test_ref_reads.py services/orion-durable-runs/tests/test_temporal_self_chronicle.py orion/dig/tests/test_refs_contract.py
 48 passed
 
+After Orion's second review (one more check: the fixed sentence never prints as wake data):
+pytest services/orion-durable-runs/tests/test_ref_reads.py
+8 passed
+
 Same new tests with the fix taken out: 2 failed, 6 passed
 ```
 

@@ -81,6 +81,7 @@ def test_the_two_covered_fields_read_the_same_on_every_replica_act(monkeypatch, 
     assert reads[0]["test_before"] is None and reads[0]["outcome_value"] == 1.0
     printed = "\n".join(KINDS["act"].render(reads[0]))
     assert "not shown here while the curiosity replica test is open" in printed
+    assert "why it woke" not in printed  # the fixed sentence never reads as wake data
     assert not any(word in printed for word in ("treated", "control", "holdback", "test_before"))
 
 

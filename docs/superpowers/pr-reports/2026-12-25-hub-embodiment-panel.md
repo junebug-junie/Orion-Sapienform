@@ -153,6 +153,7 @@ Needs Juniper's yes. It is safe before the other two pull requests deploy.
 - Severity: medium. Concern: `POST /api/body/roam` accepts Orion's own runs as well as chat turns. Mitigation: the spec asks for it; narrowing is one line in `turn_origin`.
 - Severity: low. Concern: the "end the session at the car" button sends `close_window`; whether the Pi ends a `session:` lease on it is checked in the car-side pull request. Mitigation: the Pi answers with a reason either way and the panel shows it.
 - Severity: low. Concern: `scripts/check_integration_seam.py` wants the new roam channels to belong to an organ. Mitigation: the mind-side pull request registers them, adds `services/orion-body-roam`, subscribes orion-sql-writer and re-locks the metric definitions. CI is red here until it is on main, so the merge order is mind side, car side, Hub. This corrects the earlier "Hub is safe first".
+- Severity: medium. Concern: a STOP the car never answered is remembered only in the Hub's memory and its log line (`embodiment_operator op=stop ... answered=False`). A Hub restart forgets it, and Orion cannot read it. Mitigation: the car ends the roam by itself (`bus_lost`, stored on its last segment) when its listeners are dead, and the motors stop within 0.6 s when its program hangs. Later: a stored row per unanswered STOP.
 - Severity: low. Concern: browsers. Mitigation: Juniper opens it in Firefox and on her phone after the Hub rebuild.
 
 ## PR link

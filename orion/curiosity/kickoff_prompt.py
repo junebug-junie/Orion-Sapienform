@@ -1679,10 +1679,10 @@ def build_kickoff_prompt(
 
     can_ask_juniper = bool(ask_juniper_enabled and writable and focus is not None and is_reverie_focus(focus))
 
+    lines += answers_section(juniper_answers)
     if graph_enabled:
         if writable:
             lines += _focus_section(focus, can_ask_juniper=can_ask_juniper)
-        lines += answers_section(juniper_answers)
         lines += _continuation_section(view.continuation)
         # Thread BEFORE priors: the priors list is ordered by uncertainty and
         # reads as a menu, and a menu answers "what could I pick" while this

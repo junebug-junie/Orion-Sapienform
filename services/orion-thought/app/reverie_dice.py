@@ -71,7 +71,7 @@ MOMENT_SQL: dict[str, str] = {
     ),
     "letter": (
         "SELECT 'journal_entries:' || entry_id AS ref, left(body, 700) AS words, created_at AS at "
-        "FROM journal_entries WHERE mode = 'daily' AND length(body) > 80"
+        "FROM journal_entries WHERE mode = 'daily' AND source_kind = 'orion_day' AND length(body) > 80"
     ),
 }
 

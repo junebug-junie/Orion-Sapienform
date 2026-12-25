@@ -160,20 +160,18 @@ def kinds_by_least_recent(last_used: Mapping[str, datetime | None]) -> list[str]
     return sorted((k for k in REVERIE_SEED_KINDS if k != "dice"), key=key)
 
 
-def turn_order(last_used: Mapping[str, datetime | None], *, room: bool, dice_due: bool = False,
-               old_memory_failed: bool = False) -> list[str]:
+def turn_order(last_used: Mapping[str, datetime | None], *, room: bool, old_memory_failed: bool = False) -> list[str]:
     """Which kind is tried first (docs/superpowers/specs/2026-12-25-old-memories-dice-canary-ask-juniper-design.md).
 
-    While a question can still be sent today (``room``): the dice when their one daily turn is due, then old
-    memories, then the other kinds. ``old_memory_failed`` (the last reverie was an old memory and left no usable
+    While a question can still be sent today (``room``): old memories, then the other kinds. (The dice are dealt
+    before this is asked, when their one daily turn is due.) ``old_memory_failed`` (the last reverie was an old memory and left no usable
     question) puts the other kinds before old memories once. With no room the kinds take turns, as before, and
-    the questions are kept but not sent; the dice wait."""
+    the questions are kept but not sent."""
     rest = kinds_by_least_recent(last_used)
     if not room:
         return rest
     others = [k for k in rest if k != "far_memory"]
-    order = [*others, "far_memory"] if old_memory_failed else ["far_memory", *others]
-    return ["dice", *order] if dice_due else order
+    return [*others, "far_memory"] if old_memory_failed else ["far_memory", *others]
 
 
 def pick_seed(

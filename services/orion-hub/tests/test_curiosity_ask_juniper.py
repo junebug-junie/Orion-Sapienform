@@ -77,6 +77,77 @@ def test_a_run_that_never_started_gives_the_answers_back(monkeypatch):
         assert released == want
 
 
+def _recorded(monkeypatch, *, answers=(), missed=()):
+    """The module's database half replaced by a record of what the loop asked of it."""
+    calls, mod = [], _live_module()
+
+    async def take(pool, *, run_id):
+        calls.append(("take", run_id))
+        return [dict(a) for a in answers]
+
+    async def missing(pool):
+        return list(missed)
+
+    def note(name):
+        async def call(pool, *, run_id, **kw):
+            calls.append((name, run_id, *([kw["ask"].question] if "ask" in kw else [])))
+        return call
+
+    monkeypatch.setattr(mod, "take_answers", take)
+    monkeypatch.setattr(mod, "runs_without_a_card", missing)
+    for name in ("open_card", "confirm_answers", "release_answers"):
+        monkeypatch.setattr(mod, name, note(name))
+    return calls
+
+
+def test_a_real_tick_shows_the_answer_confirms_it_and_asks(monkeypatch):
+    from test_curiosity_carried_question import _focus_loop
+
+    answer = {"ask_id": "a1", "question": "What did it smell like?", "status": "answered", "answer": "Wet soil.", "created_at": 1}
+    calls = _recorded(monkeypatch, answers=[answer], missed=["b2b2b2b2b2b2"])
+    loop, _table, _pool = _focus_loop(monkeypatch)
+    loop.ask_juniper_enabled = True
+    prompts, asked = [], []
+    real = loop._generate
+
+    async def generate(prompt, *a, **k):
+        prompts.append(prompt)
+        return await real(prompt, *a, **k)
+
+    async def ask(run_id):
+        asked.append(run_id)
+
+    loop._generate, loop._ask_juniper = generate, ask
+    asyncio.run(loop.tick())
+    assert len(prompts) == 1 and "Wet soil." in prompts[0]
+    run_id = next(c[1] for c in calls if c[0] == "take")
+    assert ("confirm_answers", run_id) in calls and asked == ["b2b2b2b2b2b2", run_id]
+
+
+def test_the_end_of_a_durable_run_confirms_and_asks(monkeypatch):
+    from test_curiosity_investigation import _CortexBus, _loop as _real_loop, SOURCE
+
+    from orion.core.bus.bus_schemas import BaseEnvelope
+
+    calls = _recorded(monkeypatch)
+    bus = _CortexBus()
+    loop = _real_loop(bus, kickoff_via_cortex=True)
+    asked = []
+
+    async def ask(run_id):
+        asked.append(run_id)
+
+    loop._ask_juniper = ask
+    loop._pool_provider = lambda: object()
+    for status, want in (("running", []), ("completed", [RUN])):
+        state = {"run_id": RUN, "workflow": "curiosity.investigate", "thread_id": RUN, "node": "finish", "status": status,
+                 "correlation_id": "c", "detail": {"reach_out": False}}
+        env = BaseEnvelope(kind="durable.run.state.v1", source=SOURCE, payload=state)
+        asyncio.run(loop._handle_run_state({"data": bus.codec.encode(env)}))
+        assert asked == want
+    assert ("confirm_answers", RUN) in calls
+
+
 def test_the_reason_order_is_want_then_repeat_then_open_then_today():
     row = {"question": "What was it like?", "source_kind": "curiosity_question", "is_open": True, "is_recent": True}
     assert caj.why_not_asked("What was it like?", [row], has_want=True) == caj.HAS_A_WANT

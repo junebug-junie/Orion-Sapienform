@@ -55,6 +55,17 @@ def test_a_question_goes_the_whole_way(monkeypatch):
         await caj.release_answers(pool, run_id="bb22")  # that run never saw its prompt
         again = await caj.take_answers(pool, run_id="cc33")
         assert len(again) == 1 and "And MINT, by the gate." in "\n".join(answers_section(again))
+        # Nobody confirmed or released it (Hub died in between): offered again after a day, and not before.
+        assert await caj.take_answers(pool, run_id="dd44") == []
+        await pool.execute("UPDATE orion_ask SET answer_detail = answer_detail || "
+                           "jsonb_build_object('claimed_at', now() - interval '25 hours') WHERE applied_at IS NULL "
+                           "AND answer_detail ? 'claimed_at'")
+        assert len(await caj.take_answers(pool, run_id="dd44")) == 1
+        await caj.confirm_answers(pool, run_id="dd44")  # that turn ended: Orion saw it
+        await pool.execute("UPDATE orion_ask SET answer_detail = answer_detail || "
+                           "jsonb_build_object('claimed_at', now() - interval '25 hours') WHERE applied_at IS NOT NULL")
+        await caj.release_answers(pool, run_id="dd44")  # too late to take back
+        assert await caj.take_answers(pool, run_id="ee55") == []
     _run(body, monkeypatch)
 
 
@@ -78,6 +89,21 @@ def test_one_a_day_one_open_and_never_the_same_twice(monkeypatch):
         words = "\n".join(answers_section(rows[:1]))
         assert "She passed on this one. That is not a no" in words
         assert await _open(pool, "a5", "Why did the old song make you laugh?") == "asked"  # never asked before
+    _run(body, monkeypatch)
+
+
+def test_a_finished_run_whose_end_was_missed_is_found_until_it_has_its_card(monkeypatch):
+    async def body(pool, client, published):
+        await _wants(pool)
+        await pool.execute("CREATE TABLE curiosity_focus_request (offered_run_id text, chat_correlation_id text, status text, "
+                           "outcome_stamped_at timestamptz)")
+        await pool.executemany(
+            "INSERT INTO curiosity_focus_request VALUES ($1, $2, $3, now() - make_interval(mins => $4))",
+            [("r1", "reverie:q1", "ran", 30), ("r2", "reverie:q2", "ran", 2), ("r3", "chat-1", "ran", 30),
+             ("r4", "reverie:q4", "failed", 30), ("r5", "reverie:q5", "ran", 60 * 72)])
+        assert await caj.runs_without_a_card(pool) == ["r1"]
+        await _open(pool, "r1")
+        assert await caj.runs_without_a_card(pool) == []
     _run(body, monkeypatch)
 
 

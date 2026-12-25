@@ -2279,12 +2279,27 @@ class CuriosityInvestigation:
         if not run_id or pool is None:
             return ()
         try:
-            from scripts.curiosity_ask_juniper import take_answers
+            from scripts.curiosity_ask_juniper import runs_without_a_card, take_answers
 
+            if self.ask_juniper_enabled:
+                for missed in await runs_without_a_card(pool):
+                    await self._ask_juniper(missed)
             return tuple(await take_answers(pool, run_id=run_id))
         except Exception as exc:  # noqa: BLE001 -- the run goes on without them; they stay unclaimed
             logger.warning("curiosity_juniper_answers_failed run=%s err=%s", run_id, type(exc).__name__)
             return ()
+
+    async def _confirm_juniper_answers(self, run_id: str) -> None:
+        """This run's turn ended with text, so Orion saw what its prompt held. Never raises."""
+        pool = self._pool_provider()
+        if not run_id or pool is None:
+            return
+        try:
+            from scripts.curiosity_ask_juniper import confirm_answers
+
+            await confirm_answers(pool, run_id=run_id)
+        except Exception as exc:  # noqa: BLE001 -- unconfirmed: offered again after a day
+            logger.warning("curiosity_juniper_answers_confirm_failed run=%s err=%s", run_id, type(exc).__name__)
 
     async def _release_juniper_answers(self, run_id: str) -> None:
         pool = self._pool_provider()
@@ -3638,8 +3653,6 @@ class CuriosityInvestigation:
                 await self._stamp_corrections(run_id)
                 await self._stamp_consult_beliefs(run_id)
                 await self._stamp_focus(run_id, turn_ok=bool(text))
-                if text:
-                    await self._ask_juniper(run_id)
         except asyncio.CancelledError:
             # Hub is going away mid-turn. Give the slot back and let the
             # cancellation continue -- swallowing it would leave a task the
@@ -3672,6 +3685,8 @@ class CuriosityInvestigation:
         if not text:
             logger.info("curiosity_investigation_no_text run=%s debug=%s", run_id, debug)
             return "empty_generation"
+        await self._confirm_juniper_answers(run_id)
+        await self._ask_juniper(run_id)
 
         outcome, footprint, hops, evidence = await self._read_turn_result(run_id)
         await self._publish_attention_schema(
@@ -8923,6 +8938,7 @@ class CuriosityInvestigation:
         # Normally the turn end already stamped it; this only catches a stamp that failed.
         await self._settle_focus_after_run_end(state.run_id, completed=True)
         # A durable run asks once, here: an attempt that is retried may still change its question.
+        await self._confirm_juniper_answers(state.run_id)
         await self._ask_juniper(state.run_id)
         # The durable turn end stamps without giving anything back (a retry may still write it);
         # the run is over now, so what it did not record goes to a later run.

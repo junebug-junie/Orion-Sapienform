@@ -780,7 +780,7 @@ async def reoffer_waiting(deps: ReverieDeps) -> ReverieQuestionV1 | None:
 
 
 async def _pick_new_seed(
-    deps: ReverieDeps, key: str, *, remember_empty: bool = True, room: bool = False, dice: bool = False,
+    deps: ReverieDeps, key: str, *, remember_empty: bool = True, room: bool = False,
 ) -> tuple[ReverieSeedV1, str] | None:
     """The picker's seed (the first kind in turn_order with material) and its thread_id, or None (logged).
 
@@ -795,7 +795,7 @@ async def _pick_new_seed(
     except Exception as exc:  # noqa: BLE001
         _count_skip("seed_state_unreadable", err=type(exc).__name__)
         return None
-    order = turn_order(state.get("last_used") or {}, room=room, dice_due=dice,
+    order = turn_order(state.get("last_used") or {}, room=room,
                        old_memory_failed=bool(state.get("old_memory_failed")))
     seed = await pick_seed_lazily(order, deps.seed_readers, set(state.get("spent_refs") or ()))
     if seed is None:
@@ -877,8 +877,13 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
     may_continue = {"far_memory"} if room else set(REVERIE_SEED_KINDS) - {"dice"}
     if focus_paused:  # only focus-kind threads yield to the backlog pause
         may_continue = set(SELF_QUESTION_SEED_KINDS)
-    thread = None if dice else book.next_of(may_continue)
-    seed: ReverieSeedV1 | None = None
+    # The hand is dealt before a thread is set aside: with no hand (too few moments, a failed read) this poll goes
+    # on as if there were no dice.
+    seed: ReverieSeedV1 | None = await pick_seed_lazily(["dice"], pick_deps.seed_readers, set()) if dice else None
+    if seed is not None:
+        thread_id = str(uuid4())
+        seed = seed.model_copy(update={"thread_id": thread_id})
+    thread = book.next_of(may_continue) if seed is None else None
     if thread is not None:
         # At most every other stretch (review of #3997): when the last stretch went to a thread, this one
         # goes to the picker first; the thread waits unless the picker has no material.
@@ -907,7 +912,7 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         thread_id = thread.thread_id
         logger.info("reverie_thread_continue thread=%s after_q=%s", thread_id, thread.dug_question_id)
     elif seed is None:
-        picked = await _pick_new_seed(pick_deps, key, remember_empty=not focus_paused, room=room, dice=dice)
+        picked = await _pick_new_seed(pick_deps, key, remember_empty=not focus_paused, room=room)
         if picked is None:
             if focus_paused:
                 _count_skip("backlog_waiting", waiting=waiting_count)

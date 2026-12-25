@@ -30,11 +30,6 @@ def test_old_memories_go_first_while_there_is_room():
     assert order[0] == "far_memory" and "dice" not in order
 
 
-def test_the_dice_go_first_when_due_and_never_without_room():
-    assert seeds.turn_order({}, room=True, dice_due=True)[:2] == ["dice", "far_memory"]
-    assert "dice" not in seeds.turn_order({}, room=False, dice_due=True)
-
-
 def test_without_room_the_kinds_take_turns_as_before():
     last = {k: NOW - timedelta(hours=i) for i, k in enumerate(REVERIE_SEED_KINDS)}
     assert seeds.turn_order(last, room=False) == seeds.kinds_by_least_recent(last)
@@ -136,7 +131,7 @@ def _seed(kind):
     return ReverieSeedV1(kind=kind, material="m", refs=[f"{kind}:1"], thread_key=f"{kind}:1")
 
 
-def _poll(monkeypatch, *, sent=0, state=None, book=None, kinds=("absence", "far_memory", "dice"), enabled=True):
+def _poll(monkeypatch, *, no_hand=None, sent=0, state=None, book=None, kinds=("absence", "far_memory", "dice"), enabled=True):
     rev._STRETCH_REFUSALS.clear()
     rev._STRETCH_NO_MATERIAL.clear()
     monkeypatch.setattr(rev.settings, "reverie_dice_enabled", enabled)
@@ -144,6 +139,10 @@ def _poll(monkeypatch, *, sent=0, state=None, book=None, kinds=("absence", "far_
 
     def reader(kind):
         async def read(spent):
+            if kind == "dice" and no_hand:
+                if no_hand == "raises":
+                    raise RuntimeError("permission denied")
+                return []
             return [_seed(kind)]
         return read
 
@@ -196,6 +195,14 @@ def test_other_threads_wait_for_the_turns_to_be_used_and_dice_threads_never_cont
     assert _poll(monkeypatch, book=book, enabled=False, sent=3) == [("absence", True)]
     assert _poll(monkeypatch, book=ThreadBook(continuations=[_thread("dice")]), enabled=False) == [("far_memory", False)]
     assert _poll(monkeypatch, book=book) == [("dice", False)]
+
+
+@pytest.mark.parametrize("no_hand", ["empty", "raises"])
+def test_dice_that_are_due_but_have_no_hand_change_nothing(monkeypatch, no_hand):
+    book = ThreadBook(continuations=[_thread("far_memory")])
+    assert _poll(monkeypatch, book=book, no_hand=no_hand) == [("far_memory", True)]
+    assert _poll(monkeypatch, no_hand=no_hand) == [("far_memory", False)]
+    assert _poll(monkeypatch, book=book, no_hand=no_hand, kinds=("dice",)) == [("far_memory", True)]
 
 
 # --- the prompt ---------------------------------------------------------------------------------------

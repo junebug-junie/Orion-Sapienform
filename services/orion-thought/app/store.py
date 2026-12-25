@@ -1535,12 +1535,18 @@ def load_dice_state() -> dict[str, Any]:
 
 
 def load_dice_moments() -> tuple[dict[str, list[dict[str, Any]]], set[str]]:
-    """(every moment by kind, the refs dealt in the last MOMENT_REST_DAYS). Raises on a DB error."""
+    """(every moment by kind, the refs dealt in the last MOMENT_REST_DAYS). Raises when the second cannot be read."""
     from .reverie_dice import MOMENT_REST_DAYS, MOMENT_SQL
 
     used = _rows("SELECT DISTINCT unnest(seed_refs) AS ref FROM reverie_question WHERE seed_kind = 'dice' "
                  "AND created_at > now() - make_interval(secs => :secs)", {"secs": MOMENT_REST_DAYS * 86400.0})
-    return {kind: _rows(sql) for kind, sql in MOMENT_SQL.items()}, {str(r["ref"]) for r in used}
+    moments: dict[str, list[dict[str, Any]]] = {}
+    for kind, sql in MOMENT_SQL.items():
+        try:
+            moments[kind] = _rows(sql)
+        except Exception as exc:  # noqa: BLE001 -- one unreadable table costs one kind of card, not the hand
+            logger.warning("reverie_dice_moments_unreadable kind=%s err=%s", kind, type(exc).__name__)
+    return moments, {str(r["ref"]) for r in used}
 
 
 def load_open_question_texts(lapse_days: float) -> list[str]:

@@ -32,7 +32,9 @@ def replay(times: list[datetime], memories: list[tuple[str, datetime]], *, dice:
         hands = [at for at, kind, _, _ in rows if kind == "dice"]
         state = {"first_at": hands[0] if hands else None, "last_at": hands[-1] if hands else None,
                  "last_sent_at": hands[-1] if hands else None, "waiting": 0}
-        order = turn_order(last_used, room=room, dice_due=room and dice_due(state, enabled=dice, now=now))
+        order = turn_order(last_used, room=room)
+        if room and dice_due(state, enabled=dice, now=now):
+            order = ["dice", *order]
         anchor = None
         if order[0] == "far_memory":
             docs = {i: LivedDoc(i, "", at, at) for i, at in memories if at <= now}

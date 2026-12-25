@@ -81,13 +81,16 @@ GRANT SELECT, INSERT, UPDATE ON public.curiosity_self_questions TO orion_thought
 GRANT SELECT ON public.episode_memory TO orion_thought;
 GRANT SELECT ON public.episode_memory_event TO orion_thought;
 GRANT SELECT ON public.episode_memory_evidence TO orion_thought;
+GRANT SELECT ON public.episode_memory_referent TO orion_thought;
 GRANT SELECT ON public.grammar_acts TO orion_thought;
 GRANT SELECT ON public.harness_turn_trace TO orion_thought;
+GRANT SELECT ON public.journal_entries TO orion_thought;
 GRANT SELECT ON public.memory_crystallization_history TO orion_thought;
 GRANT SELECT ON public.memory_crystallizations TO orion_thought;
 GRANT SELECT ON public.person TO orion_thought;
 GRANT SELECT ON public.person_fact TO orion_thought;
 GRANT SELECT ON public.prediction_turn_self_bet TO orion_thought;
+GRANT SELECT ON public.retro_line TO orion_thought;
 GRANT SELECT, INSERT, UPDATE ON public.reverie_question TO orion_thought;
 GRANT SELECT, INSERT, UPDATE ON public.reverie_thread TO orion_thought;
 GRANT SELECT, INSERT ON public.reverie_visual_artifact TO orion_thought;
@@ -106,7 +109,7 @@ GRANT SELECT, UPDATE ON public.visual_baseline_checkpoint TO orion_thought;
 COMMIT;
 
 -- Undo (after the service is back on another DSN):
---   REVOKE ALL ON public.chat_history_log, public.chat_turn_path, public.curiosity_finding_register, public.curiosity_focus_request, public.curiosity_self_questions, public.episode_memory, public.episode_memory_event, public.episode_memory_evidence, public.grammar_acts, public.harness_turn_trace, public.memory_crystallization_history, public.memory_crystallizations, public.person, public.person_fact, public.prediction_turn_self_bet, public.reverie_question, public.reverie_thread, public.reverie_visual_artifact, public.reverie_visual_attempt, public.reverie_visual_chain, public.self_concept_history, public.self_signal_outcome_association, public.substrate_attention_broadcast_log, public.substrate_attention_schema, public.substrate_durable_run_state, public.vision_individual, public.vision_percept_expectation, public.vision_scene_inventory, public.visual_baseline_checkpoint FROM orion_thought;
+--   REVOKE ALL ON public.chat_history_log, public.chat_turn_path, public.curiosity_finding_register, public.curiosity_focus_request, public.curiosity_self_questions, public.episode_memory, public.episode_memory_event, public.episode_memory_evidence, public.episode_memory_referent, public.grammar_acts, public.harness_turn_trace, public.journal_entries, public.memory_crystallization_history, public.memory_crystallizations, public.person, public.person_fact, public.prediction_turn_self_bet, public.retro_line, public.reverie_question, public.reverie_thread, public.reverie_visual_artifact, public.reverie_visual_attempt, public.reverie_visual_chain, public.self_concept_history, public.self_signal_outcome_association, public.substrate_attention_broadcast_log, public.substrate_attention_schema, public.substrate_durable_run_state, public.vision_individual, public.vision_percept_expectation, public.vision_scene_inventory, public.visual_baseline_checkpoint FROM orion_thought;
 --   REVOKE USAGE ON SCHEMA public FROM orion_thought;
 --   REVOKE CONNECT ON DATABASE conjourney FROM orion_thought;
 --   DROP ROLE orion_thought;

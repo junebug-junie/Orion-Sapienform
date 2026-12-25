@@ -5,8 +5,11 @@
   ``orion_ask`` row (``source_kind="curiosity_question"``, ``source_ref="curiosity_run:<run id>"``). At most one a
   day and one open. A question that cannot be asked is kept as a ``withdrawn`` row with the reason, so Orion hears
   that Juniper was not asked. One row per run, so a second call for the same run does nothing.
-* ``take_answers``: what came of earlier questions, claimed for the run about to start and shown once.
-* ``release_answers``: gives them back when that run ended before Orion saw its prompt.
+* ``runs_without_a_card``: finished runs whose end Hub missed (a restart), so the next kickoff can still ask.
+* ``take_answers``: what came of earlier questions, claimed for the run about to start.
+* ``confirm_answers``: that run's turn ended, so Orion saw them: ``applied_at`` is set and they are not shown again.
+* ``release_answers``: gives them back when that run ended before Orion saw its prompt. A claim nobody confirmed
+  or released is offered again after CLAIM_STALE_HOURS: seeing her words twice is better than never.
 
 The row is read, never the bus event: nothing replays a lost event. No log line here carries the words.
 """
@@ -24,6 +27,7 @@ logger = logging.getLogger("orion-hub.curiosity-ask-juniper")
 
 EXPIRES_AFTER_DAYS = 7
 ONE_A_DAY_HOURS = 24
+CLAIM_STALE_HOURS = 24
 # Two runs ending together must not both see "none open".
 LOCK_KEY = 0x0C0F0C0A
 
@@ -46,15 +50,30 @@ INSERT_SQL = (
     "now() + make_interval(days => $5), $6, $7, $8::jsonb) ON CONFLICT (ask_id) DO NOTHING RETURNING ask_id"
 )
 TAKE_SQL = (
-    "UPDATE orion_ask SET applied_at = now(), status = CASE WHEN status = 'open' THEN 'expired' ELSE status END, "
-    "answer_detail = coalesce(answer_detail, '{}'::jsonb) || jsonb_build_object('shown_to_run', $2::text) "
+    "UPDATE orion_ask SET status = CASE WHEN status = 'open' THEN 'expired' ELSE status END, "
+    "answer_detail = coalesce(answer_detail, '{}'::jsonb) "
+    "|| jsonb_build_object('shown_to_run', $2::text, 'claimed_at', now()) "
     "WHERE ask_id IN (SELECT ask_id FROM orion_ask WHERE source_kind = $1 AND applied_at IS NULL "
-    "AND (status <> 'open' OR expires_at <= now()) ORDER BY created_at LIMIT 5 FOR UPDATE SKIP LOCKED) "
+    "AND (status <> 'open' OR expires_at <= now()) "
+    "AND (answer_detail ->> 'claimed_at' IS NULL "
+    "OR (answer_detail ->> 'claimed_at')::timestamptz < now() - make_interval(hours => $3)) "
+    "ORDER BY created_at LIMIT 5 FOR UPDATE SKIP LOCKED) "
     "RETURNING ask_id, question, status, answer, answer_detail, created_at"
 )
+CONFIRM_SQL = (
+    "UPDATE orion_ask SET applied_at = now() "
+    "WHERE source_kind = $1 AND applied_at IS NULL AND answer_detail ->> 'shown_to_run' = $2"
+)
 RELEASE_SQL = (
-    "UPDATE orion_ask SET applied_at = NULL, answer_detail = answer_detail - 'shown_to_run' "
-    "WHERE source_kind = $1 AND answer_detail ->> 'shown_to_run' = $2"
+    "UPDATE orion_ask SET answer_detail = answer_detail - 'shown_to_run' - 'claimed_at' "
+    "WHERE source_kind = $1 AND applied_at IS NULL AND answer_detail ->> 'shown_to_run' = $2"
+)
+# The 10 minutes leave room for the run's own completed event, which normally opens the card.
+UNASKED_SQL = (
+    "SELECT f.offered_run_id FROM curiosity_focus_request f WHERE f.chat_correlation_id LIKE 'reverie:%' "
+    "AND f.status = 'ran' AND f.outcome_stamped_at BETWEEN now() - interval '48 hours' AND now() - interval '10 minutes' "
+    "AND NOT EXISTS (SELECT 1 FROM orion_ask a WHERE a.ask_id = 'curiosity-question-' || f.offered_run_id) "
+    "ORDER BY f.outcome_stamped_at"
 )
 
 
@@ -109,10 +128,18 @@ def _detail(value: Any) -> Dict[str, Any]:
 
 
 async def take_answers(pool: Any, *, run_id: str) -> List[Dict[str, Any]]:
-    rows = [dict(r) for r in await pool.fetch(TAKE_SQL, ASK_KIND, run_id)]
+    rows = [dict(r) for r in await pool.fetch(TAKE_SQL, ASK_KIND, run_id, CLAIM_STALE_HOURS)]
     for row in rows:
         row["not_asked"] = _detail(row.pop("answer_detail", None)).get("not_asked")
     return sorted(rows, key=lambda r: r["created_at"])
+
+
+async def runs_without_a_card(pool: Any) -> List[str]:
+    return [str(r["offered_run_id"]) for r in await pool.fetch(UNASKED_SQL)]
+
+
+async def confirm_answers(pool: Any, *, run_id: str) -> None:
+    await pool.execute(CONFIRM_SQL, ASK_KIND, run_id)
 
 
 async def release_answers(pool: Any, *, run_id: str) -> None:

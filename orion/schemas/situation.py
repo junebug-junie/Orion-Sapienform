@@ -465,6 +465,9 @@ class PerceptionContextV1(BaseModel):
     row's words, "Juniper (from the face)" or "Juniper (probably)". Still only the one person the
     camera's prior names; anyone else is "someone else" (`orion/vision/room_visit.py`).
 
+    **2026-12-24, Juniper's yes to the "recognize anyone" design**: `face_names` may name anybody she has labelled, but
+    only from a camera and a clue that passed her own checks.
+
     `available=False` is a real state, not an error state: it is how "I have not
     seen anything recently" is represented, and it must render as exactly that
     rather than as a stale observation presented as current.
@@ -563,6 +566,11 @@ class PerceptionContextV1(BaseModel):
     # extra="forbid" does not make this a consumer-first migration.
     street_summary: Optional[str] = None
     street_stream_id: Optional[str] = None
+
+    # Who a camera knew by their face, and names Orion was told that Juniper says were wrong (orion/situational/face_names.py).
+    # The one place another person's name may cross, by Juniper's yes to the design of 2026-12-24: only from a camera
+    # that passed her own checks (orion/vision/belief_gate.py). None when there is nothing to say. Same dict-crossing note.
+    face_names: Optional[str] = None
 
     # Every configured camera (room and street) as Orion's own sense, read
     # live each brief (orion.situational.camera_eyes). Rendered as one

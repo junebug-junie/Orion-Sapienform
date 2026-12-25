@@ -74,11 +74,10 @@ def _question(db, qid, kind, *, days=0.0, refs=(), question="Q?", refused=None, 
 
 def test_every_kind_of_moment_can_be_read_with_the_services_own_grants(db):
     with db.connect() as c:
-        mid = str(uuid.uuid4())
         c.execute(text("INSERT INTO chat_history_log VALUES ('c1', 'I walked the long way home in the rain today', now(), NULL)"))
         c.execute(text("INSERT INTO journal_entries VALUES ('j1', now(), 'daily', :b, 'orion_day'), ('j2', now(), 'daily', :b, 'scheduler')"),
                   {"b": "A slow morning, and then the light came all the way across the floor. " * 2})
-        c.execute(text("INSERT INTO reverie_visual_chain (chain_id, created_at, theme_key, terminal_reason, prior_description) VALUES ('p1', now(), 't', 'done', :b)"),
+        c.execute(text("INSERT INTO reverie_visual_chain (chain_id, created_at, theme_key, terminal_reason, chain_json, prior_description) VALUES ('p1', now(), 't', 'done', '{}', :b)"),
                   {"b": "A wide field at dusk with one lamp lit in the far window of a house"})
         for table in ("episode_memory", "episode_memory_referent", "retro_line"):
             assert c.execute(text("SELECT has_table_privilege('orion_thought', :t, 'SELECT')"), {"t": table}).scalar()

@@ -51,6 +51,15 @@ def test_a_look_opens_only_what_was_offered():
     assert len(read_look(look(open=["O1", "O2"]), page(n_opened=11))[2]) == 1      # 12 records at most
 
 
+def test_what_would_make_it_false_speaks_in_words_too():
+    _, false_if, _ = read_look(look(would_be_false_if="[R1] is older, or O2 says no"), page())
+    assert false_if == "“record number 1” is older, or “option number 2” says no"
+    with pytest.raises(Unusable, match="cites R9"):
+        read_look(look(would_be_false_if="R9 says no"), page())
+    with pytest.raises(Unusable, match="O1, which was offered"):
+        read_look(look(claim="O1 joins them"), page())
+
+
 def test_an_answer_gives_refs_back_and_the_text_names_records_by_their_words():
     got = answer(end(against=["R2"], question_for_curiosity="null"))
     assert (got.refs_for, got.refs_against, got.opened, got.curiosity_question) == (["turn:1"], ["turn:2"], 2, None)
@@ -62,6 +71,10 @@ def test_an_answer_gives_refs_back_and_the_text_names_records_by_their_words():
     ({"for": ["R9"]}, "for cites R9, which was not opened"),
     ({"against": ["R3"]}, "against cites R3, which was not opened"),        # named, and could not be read
     ({"claim": "As R7 shows, they are one."}, "the text cites R7"),
+    ({"claim": "As r7 shows, they are one."}, "the text cites R7"),
+    ({"claim": "They are one, and O1 confirms it."}, "O1, which was offered and not opened"),
+    ({"still_open": ["what O2 says"]}, "O2, which was offered"),
+    ({"question_for_curiosity": "Does R9 matter?"}, "the text cites R9"),
     ({"for": []}, "connected needs a record that speaks for it"),
     ({"against": ["R1"]}, "for and against at once"),
     ({"verdict": "yes"}, "verdict is not"),
@@ -77,5 +90,7 @@ def test_code_refuses_what_the_records_do_not_carry(kw, why):
 def test_connected_needs_a_record_opened_to_break_the_claim_and_not_connected_does_not():
     with pytest.raises(Unusable, match="opened to break the claim"):
         answer(end(), after=0)
+    ask = dict(question="q", claim="c", false_if="f", last=True)
+    assert '"connected" can not be the answer' in build_prompt(page(), **ask, tested=False) and "can not be the answer" not in build_prompt(page(), **ask)
     assert answer(end(verdict="not_connected"), after=0).verdict == "not_connected"
     assert answer(end(verdict="unclear", still_open="who wrote it"), after=0).still_open == ["who wrote it"]

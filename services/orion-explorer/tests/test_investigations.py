@@ -76,6 +76,18 @@ def test_a_record_that_could_not_be_read_is_a_step_and_not_an_open_record(db):
     scene(go)
 
 
+def test_every_finding_gets_its_turn_and_half_of_what_is_offered_lies_outside_them(db):
+    async def go(inv, c, world, clock, presence):
+        for n in range(4):
+            await found(c, f"g{n}", evidence=[f"prior:g{n}{x}" for x in "abc"])
+        world.add("prior:g0a", *(f"prior:out{n}" for n in range(6)))
+        page = await inv.open(ASK.model_copy(update={"finding_ids": [f"g{n}" for n in range(4)]}))
+        assert [o.ref for o in page.options[:4]] == [f"prior:g{n}a" for n in range(4)]
+        page = await inv.step(page.work_id, InvestigationStepV1(n=1, ref="prior:g0a"))
+        assert sum(o.ref.startswith("prior:out") for o in page.options[:8]) == 4 and len(page.options) == 17
+    scene(go)
+
+
 def test_the_next_one_on_the_thread_stands_in_the_same_chain(db):
     async def go(inv, c, world, clock, presence):
         one = await inv.open(ASK)

@@ -4,8 +4,8 @@ services/orion-durable-runs/app/commission_graph.py, the reads are services/orio
 "Do these belong together, and would I be wrong?" The model gets the findings, the records opened so far as R1, R2 ..., and what could be opened next as
 O1, O2 .... It never sees a ref, so it can not copy one wrongly or make one up. Code maps the numbers back, and refuses:
 
-* a claim that cites a record this run did not open, in its lists or in its words;
-* "connected" when no record was opened after the claim was first made. The run then never looked for what would make the claim false.
+* text that cites a record this run did not open, in its lists or in its words;
+* "connected" when no record outside the findings' own evidence was opened after the claim was first made. The run then never looked for what would make the claim false.
 """
 
 from __future__ import annotations
@@ -27,7 +27,8 @@ OPTIONS_SHOWN = 8
 WORDS_SHOWN = 280
 
 NUMBER = re.compile(r"^\s*\[?\s*([RO])?\s*(\d{1,2})\s*\]?\s*$", re.IGNORECASE)
-IN_TEXT = re.compile(r"\[?\bR(\d{1,2})\b\]?")
+IN_TEXT = re.compile(r"\[?\bR(\d{1,2})\b\]?", re.IGNORECASE)
+OPTION_IN_TEXT = re.compile(r"\[?\bO(\d{1,2})\b\]?")
 
 RULES = """You check whether some findings of Orion's belong together. You are a checker, not Orion: never write as Orion.
 
@@ -35,6 +36,7 @@ Rules:
 - The findings were made by code that follows stored links. A finding can be true and still mean nothing.
 - Work from the records below only. A record that "could not be read" says nothing, for or against.
 - Your job is to try to break the claim, not to defend it. "not_connected" and "unclear" are good answers.
+- Name a record as R1, R2 and so on, and only one that is listed as opened.
 - Two records at the same time, or about the same person, are not joined by that alone.
 - Answer with ONE JSON object and nothing else."""
 
@@ -68,8 +70,8 @@ def opened(page: InvestigationPageV1) -> dict[int, str]:
 
 
 def build_prompt(page: InvestigationPageV1, *, question: str, claim: Optional[str], false_if: Optional[str], last: bool,
-                 problem: Optional[str] = None) -> str:
-    """``last``: ask for the answer. ``problem``: why the reply before this one could not be used."""
+                 problem: Optional[str] = None, tested: bool = True) -> str:
+    """``last``: ask for the answer. ``tested``: the claim was tried against a record outside the findings. ``problem``: why the reply before this one could not be used."""
     lines = [RULES, "", f"THE QUESTION: {_line(question, QUESTION_CAP)}", "", "THE FINDINGS:"]
     lines += [f"- {_line(f.label, 300)}" for f in page.findings]
     lines += ["", "RECORDS OPENED:"]
@@ -82,6 +84,8 @@ def build_prompt(page: InvestigationPageV1, *, question: str, claim: Optional[st
         lines += ["", f"THE CLAIM SO FAR: {_line(claim, CLAIM_CAP)}", f"IT WOULD BE FALSE IF: {_line(false_if, QUESTION_CAP)}"]
     if last:
         lines += ["", "No more records can be opened. Give your answer in this shape:", END_SHAPE]
+        if not tested:
+            lines.append('No record outside the findings was opened to test the claim, so "connected" can not be the answer here.')
     else:
         lines += ["", "COULD BE OPENED NEXT:", *(f"O{n}: {_line(o.words, WORDS_SHOWN)}" for n, o in enumerate(page.options[:OPTIONS_SHOWN], 1)),
                   "", "Say what the claim is and what to open to break it, in this shape:", LOOK_SHAPE % OPEN_AT_ONCE]
@@ -125,7 +129,10 @@ def read_look(text: str, page: InvestigationPageV1) -> tuple[str, str, list[str]
     if bad := [n for n in wanted if not 1 <= n <= len(offered)]:
         raise Unusable(f"open names O{bad[0]}, which was not offered")
     room = RECORDS_MAX - len(page.records)
-    return _in_words(_said(got, "claim"), page)[:CLAIM_CAP], _said(got, "would_be_false_if")[:QUESTION_CAP], [
+    # What would make it false may speak of a record that could be opened next. The numbers change with every page, so it gets its words too.
+    false_if = OPTION_IN_TEXT.sub(lambda m: f"“{_line(offered[int(m.group(1)) - 1].words, 60)}”" if 1 <= int(m.group(1)) <= len(offered) else m.group(0),
+                                  _said(got, "would_be_false_if"))
+    return _in_words(_said(got, "claim"), page)[:CLAIM_CAP], _in_words(false_if, page)[:QUESTION_CAP], [
         offered[n - 1].ref for n in wanted][:min(OPEN_AT_ONCE, room)]
 
 
@@ -134,11 +141,13 @@ def _in_words(text: str, page: InvestigationPageV1) -> str:
     real = opened(page)
     if bad := [n for n in map(int, IN_TEXT.findall(text)) if n not in real]:
         raise Unusable(f"the text cites R{bad[0]}, which was not opened")
+    if m := OPTION_IN_TEXT.search(text):
+        raise Unusable(f"the text cites O{m.group(1)}, which was offered and not opened")
     return IN_TEXT.sub(lambda m: f"“{_line(page.records[int(m.group(1)) - 1].words, 60) or 'a record with no words'}”", text)
 
 
 def read_answer(text: str, page: InvestigationPageV1, *, false_if: str, looked_after_claim: int) -> InvestigationAnswerV1:
-    """``looked_after_claim``: how many records were opened after the claim was first made."""
+    """``looked_after_claim``: how many records outside the findings' own evidence were opened after the claim was first made."""
     got, real = _parsed(text), opened(page)
     lists = {k: _numbers(got.get(k), "R", k) for k in ("for", "against")}
     for k, ns in lists.items():
@@ -157,7 +166,7 @@ def read_answer(text: str, page: InvestigationPageV1, *, false_if: str, looked_a
             refs_against=[real[n] for n in lists["against"]],
             still_open=[_in_words(_line(x, QUESTION_CAP), page)[:QUESTION_CAP] for x in still_open if isinstance(x, str) and x.strip()][:4],
             would_be_false_if=false_if[:QUESTION_CAP],
-            curiosity_question=_line(ask, QUESTION_CAP) if isinstance(ask, str) and ask.strip().lower() not in ("", "null", "none") else None,
+            curiosity_question=_in_words(_line(ask, QUESTION_CAP), page)[:QUESTION_CAP] if isinstance(ask, str) and ask.strip().lower() not in ("", "null", "none") else None,
             opened=len(real))
     except ValidationError as exc:
         raise Unusable(str(exc.errors()[0]["msg"]).removeprefix("Value error, ")) from exc

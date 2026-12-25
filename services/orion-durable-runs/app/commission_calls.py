@@ -79,20 +79,33 @@ class CommissionCalls:
             for sql in SESSION_LIMITS_SQL:
                 conn.execute(sql)
             return holder, conn
-        try:
-            holder, conn = await asyncio.to_thread(start)
-        except Exception as exc:  # noqa: BLE001 -- no counter, no call
-            raise Wait(f"counter_unavailable: {type(exc).__name__}") from exc
+        holder, conn = await self._counted(start)
         try:
             yield conn, self._budget(conn, CallBudgetConfig(exploration_share=self.share))
         finally:
-            await asyncio.to_thread(holder.__exit__, None, None, None)
+            await self._after(lambda: holder.__exit__(None, None, None), "closed")
+
+    @staticmethod
+    async def _counted(fn: Callable[[], Any]) -> Any:
+        """A step with the counter before the call is sent. No counter, no call: the run waits and says so."""
+        try:
+            return await _whole(fn)
+        except Exception as exc:  # noqa: BLE001
+            raise Wait(f"counter_unavailable: {type(exc).__name__}") from exc
+
+    @staticmethod
+    async def _after(fn: Callable[[], Any], what: str) -> None:
+        """A step with the counter after the call. It never costs the run its reply: the sweeper settles what is left open."""
+        try:
+            await _whole(fn)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("commission_call_not_%s err=%s", what, type(exc).__name__)
 
     async def plan(self, run_id: str, use: str, count: int) -> None:
         async with self._counter() as (_, budget):
-            planned, _ = await _whole(lambda: budget.planned_calls(run_id))
+            planned, _ = await self._counted(lambda: budget.planned_calls(run_id))
             if not planned:
-                self._took(await _whole(lambda: self._reserve(budget, run_id, use, count)))
+                self._took(await self._counted(lambda: self._reserve(budget, run_id, use, count)))
 
     def _reserve(self, budget: Any, run_id: str, use: str, count: int) -> Any:
         return budget.reserve_planned_calls(use, BAND, count, self.now(), caller_ref=f"commission:{run_id}", plan_batch_id=run_id)
@@ -115,24 +128,28 @@ class CommissionCalls:
         async with self._counter() as (conn, budget):
             if (why := await _whole(lambda: self._lane(conn))) is not None:
                 raise Wait(why)
-            _, waiting = await _whole(lambda: budget.planned_calls(run_id))
-            call_id = waiting[0] if waiting else self._took(await _whole(lambda: self._reserve(budget, run_id, use, 1)))
+            _, waiting = await self._counted(lambda: budget.planned_calls(run_id))
+            call_id = waiting[0] if waiting else self._took(await self._counted(lambda: self._reserve(budget, run_id, use, 1)))
             guard = guard_reserved_call(budget, call_id, clock=self.now)
             market, bid_made = self._market(), False
             try:
-                await _whole(guard.__enter__)
+                await self._counted(guard.__enter__)
                 if not guard.allowed:
                     raise Wait(f"counter: {guard.refusal_reason}")      # the hour is full: the planned call stays held
                 if market is None:
                     raise self._no(guard, "body_market_off")
                 now, bid_made = self.now(), True
-                decision = await market.bid(WantV1(
+                want = WantV1(
                     want_id=run_id, family=FAMILY, producer=PRODUCER, verb=verb, tier=TIER, object_ref=object_ref, correlation_id=run_id,
                     opened_at=min(want_since, now), window=WantWindowV1(latest=now + timedelta(seconds=RPC_TIMEOUT_SEC)), lanes=LANES,
-                    cost=ActCostV2(gpu_slot_s_by_lane={LANES[0]: CALL_MAX_SEC})))
+                    cost=ActCostV2(gpu_slot_s_by_lane={LANES[0]: CALL_MAX_SEC}))
+                try:
+                    decision = await market.bid(want)
+                except Exception as exc:  # noqa: BLE001 -- a market that broke said nothing
+                    raise self._no(guard, f"body: no_answer ({type(exc).__name__})") from exc
                 if bind_verdict(decision, now, None).why != "funded":
                     raise self._no(guard, f"body: {getattr(decision, 'reason', None) or 'no_answer'}")
-                await _whole(guard.mark_dispatched)
+                await self._counted(guard.mark_dispatched)
                 try:
                     payload = await self._call(verb, {prompt_key: prompt}, ROUTE, seat_wait_sec=SEAT_WAIT_SEC, timeout_sec=RPC_TIMEOUT_SEC,
                                                options={"max_tokens": MAX_TOKENS})
@@ -151,7 +168,7 @@ class CommissionCalls:
             finally:
                 if bid_made:
                     market.release(run_id)
-                await _whole(guard.settle)
+                await self._after(guard.settle, "settled")
 
     @staticmethod
     def _no(guard: Any, why: str) -> Wait:

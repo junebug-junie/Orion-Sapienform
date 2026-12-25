@@ -3,7 +3,7 @@
 ``POST /exploration/commissions`` starts one ``exploration.commission`` run or says why not. ``GET /exploration/commissions`` says how each stands. The run is
 app/commission_graph.py. Both kinds are off by default, each with its own switch: EXPLORATION_INVESTIGATIONS_ENABLED and EXPLORATION_REVIEWS_ENABLED.
 
-Refused here, with the reason, before anything is stored: switched off; for an investigation no exploration share, one under way, or four in the last 24 hours; for a review, a
+Refused here, with the reason, before anything is stored: switched off; a request that comes too late; for an investigation too small an exploration share, one under way, or four in the last 24 hours; for a review, a
 review of that thread under way. What changes by the minute (Prime's state, the body, a full lane, a full hour) is no refusal: the run waits for it.
 """
 
@@ -19,12 +19,13 @@ import httpx
 from pydantic import ValidationError
 
 from app.commission_calls import ROUTE, CommissionCalls, Wait
+from orion.exploration.investigation import CALLS_PLANNED
 from app.commission_graph import CLOSE_GIVE_UP, CommissionDeps, Final
 from orion.durable_runs.registry_store import SubmissionConflict
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.exploration_commission import (EXPLORATION_COMMISSION_WORKFLOW, CommissionReceiptV1, CommissionReportsV1, CommissionReportV1,
                                                   CommissionRequestV1, EvidencePageV1, ExplorationCommissionBriefV1, InvestigationEndV1,
-                                                  InvestigationPageV1, commission_run_id)
+                                                  InvestigationPageV1, START_BY, commission_run_id, investigation_work_id)
 from orion.schemas.resource_admission import ResourceRequirementV1
 
 logger = logging.getLogger("orion-durable-runs.commission")
@@ -45,6 +46,7 @@ FROM durable_admission_runs WHERE run_id LIKE %(like)s AND (terminal IS NULL OR 
 LAST_END_SQL = """
 SELECT max(updated_at) AS at FROM durable_admission_runs
 WHERE run_id LIKE %(like)s AND run_id <> %(run_id)s AND terminal = 'completed' AND updated_at > %(since)s
+  AND request->'brief'->'request'->>'ask' = %(ask)s
 """
 OUTCOMES_SQL = """
 SELECT run_id, turn_ok, realized_nats::float8 AS realized_nats, per_prior FROM curiosity_run_outcomes WHERE run_id = ANY(%(ids)s)
@@ -121,7 +123,7 @@ class CommissionReads:
         work that has just been done waits longer than work that has not been done all day."""
         since = req.asked_at - DAY
         try:
-            [row] = await self.rows(LAST_END_SQL, {"like": LIKE, "run_id": run_id, "since": since})
+            [row] = await self.rows(LAST_END_SQL, {"like": LIKE, "run_id": run_id, "since": since, "ask": req.ask})
         except Exception as exc:  # noqa: BLE001
             raise Wait(f"registry: {type(exc).__name__}") from exc
         return row["at"] or since
@@ -164,10 +166,14 @@ class Commissions:
             return f"{'investigations' if req.ask == 'investigate' else 'reviews'} are switched off"
         if req.ask == "investigate" and self.share <= 0:       # a review is a replicant's call: counted in the day and its band, not in the share
             return "exploration_share_zero: no model call is set aside for exploration"
+        if req.ask == "investigate" and self.share < CALLS_PLANNED:
+            return f"exploration_share_small: an investigation plans {CALLS_PLANNED} model calls, and {self.share} a day are set aside for exploration"
         now, run_id = self.now(), commission_run_id(req.request_id)
         rows = await self.reads.rows(RECENT_SQL, {"like": LIKE, "since": now - DAY})
         if any(r["run_id"] == run_id for r in rows):
             return None         # the same request again: ``submit`` finds its run, or refuses other words under the same id
+        if now - req.asked_at > START_BY:
+            return f"it came {int((now - req.asked_at).total_seconds())} s after it was asked for, and by then it is given up"
         same = [r for r in rows if r["ask"] == req.ask]
         if req.ask == "review":
             return "a review of this thread is under way" if any(r["open"] and r["thread_id"] == req.thread_id for r in same) else None
@@ -196,12 +202,16 @@ class Commissions:
         if row["terminal"] == "completed" and state.get("answer"):
             return CommissionReportV1(state="done", answer=state["answer"], **about)
         reason = str((state.get("end") or {}).get("reason") or state.get("last_error") or f"the run ended as {row['terminal']}")[:300]
-        if state.get("work_id") and not state.get("closed"):
-            # The driver or an operator ended it, so the run never closed the explorer's row.
+        if req.ask == "investigate" and not state.get("closed") and (state.get("planned") or not state):
+            # The driver or an operator ended it, so the run never closed the explorer's row. Until that is done the end is not told: nobody asks again.
             try:
-                await self.reads.end_work(state["work_id"], InvestigationEndV1(state="failed", reason=reason))
-            except (Wait, Final) as exc:
+                await self.reads.end_work(investigation_work_id(req.request_id), InvestigationEndV1(state="failed", reason=reason))
+            except Final as exc:        # no such row, so nothing is open
+                logger.info("commission_row_not_there run=%s err=%s", row["run_id"], exc)
+            except Wait as exc:
                 logger.warning("commission_row_not_closed run=%s err=%s", row["run_id"], exc)
+                if self.now() < req.asked_at + ENDS_AFTER + CLOSE_GIVE_UP:
+                    return CommissionReportV1(state="running", waits_for=f"it ended, and its record is not closed yet: {exc}"[:300], **about)
         return CommissionReportV1(state="failed", reason=reason, **about)
 
     def health(self) -> dict[str, Any]:

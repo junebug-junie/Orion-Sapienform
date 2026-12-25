@@ -45,7 +45,7 @@ from orion.schemas.agenda import (EXPLORATION_FINDING_CHANNEL, PRIME_AGENDA_CHAN
                                   AnswerAction, CommissionedLookReportV1, CommissionedLookV1, ExplorationFindingStoredV1, Id,
                                   PrimeAgendaChangedV1, PrimeAgendaV1, Ref)
 from orion.schemas.exploration import Domain
-from orion.schemas.exploration_commission import CommissionReportsV1, CommissionRequestV1
+from orion.schemas.exploration_commission import REPORTS_MAX, CommissionReportsV1, CommissionRequestV1
 from orion.schemas.working_context import WorkingContextV1
 
 from .process_reads import read_processes, rows
@@ -374,7 +374,8 @@ class AgendaSide:
         """Fill the section WHAT YOUR PROCESSES ARE DOING. Returns what it showed, None when the agenda can not be answered."""
         try:
             context, err = await self._read_working_context()
-            p = ProcessInputs(warm=None if context is None else [t.ref for t in context.things], warm_error=err, agenda=self.agenda)
+            p = ProcessInputs(warm=None if context is None else [t.ref for t in context.things], warm_error=err, agenda=self.agenda,
+                              woke_thread=self._thought_thread)
             await read_processes(p, now=now, last_thought_at=self.state.last_thought_at, read=self._read,
                                  dsn=str(getattr(self.s, "PRIME_ATTENTION_SCHEMA_PG_DSN", "") or ""),
                                  prediction_url=str(getattr(self.s, "PRIME_PREDICTION_URL", "") or ""), query=self.query_processes)
@@ -556,6 +557,10 @@ class AgendaSide:
         if not open_ or (self._work_tried_at and (now - self._work_tried_at).total_seconds() < WORK_READ_SEC):
             return
         self._work_tried_at = now
+        for n in range(0, len(open_), REPORTS_MAX):
+            await self._hear_reports(open_[n:n + REPORTS_MAX])
+
+    async def _hear_reports(self, open_: list[str]) -> None:
         raw, err = await self._read(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{commission_work.WORK_PATH}?"
                                     + urllib.parse.urlencode([("request_id", r) for r in open_]))
         try:

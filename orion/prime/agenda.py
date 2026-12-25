@@ -22,7 +22,7 @@ from orion.schemas.agenda import (APPLIES_MAX, CHAIN_REF, CLOSED_ITEMS_MAX, CORE
                                   THREADS_MAX, WORK_MAX, AgendaAnswerV1, AgendaDirectionV1, AgendaFindingV1, AgendaItemV1, AgendaRefusalV1,
                                   AgendaSplitV1, AgendaSupportV1, AgendaThreadV1, AgendaWorkV1, CommissionedLookReportV1, CommissionedLookV1,
                                   NoSupport, PrimeAgendaV1)
-from orion.schemas.exploration_commission import CommissionReportV1
+from orion.schemas.exploration_commission import START_BY, CommissionReportV1
 
 # Juniper's question on issue #5158: may a sentinel's change wake Prime when there was no act to check it against? Until she answers,
 # no. This one line decides it, for the threads here and for hunger (``hunger_grading``).
@@ -35,7 +35,7 @@ SUPPORTS_TO_RIPEN = 2
 AGENDA_DAILY_BUDGET = 8                     # thoughts the agenda may start in any 24 h, beside hunger's 24
 STEERS = frozenset({"narrow", "widen", "stop"})
 WORK_OPEN = ("asked", "running")            # an investigation or a review that has not ended
-WORK_STARTS_IN = timedelta(minutes=5)       # work nobody knows after this never started
+WORK_STARTS_IN = START_BY + timedelta(minutes=1)    # work nobody knows after this never started: a request that old is refused
 
 
 def new_agenda(now: datetime) -> PrimeAgendaV1:

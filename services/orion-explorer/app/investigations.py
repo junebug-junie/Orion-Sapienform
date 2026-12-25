@@ -10,7 +10,7 @@ here calls a model, and the coordinator never takes one of these rows.
 from __future__ import annotations
 
 import asyncio
-import hashlib
+from itertools import zip_longest
 from datetime import datetime, timezone
 from typing import Callable, Iterable, Optional
 
@@ -24,6 +24,7 @@ from orion.schemas.agenda import REQUEST_REF
 from orion.schemas.exploration import ExplorationFindingV1, ExplorationOptionV1, ExplorationStepV1, ExplorationWorkV1, WorkChainV1
 from orion.schemas.exploration_commission import (RECORDS_MAX, EvidencePageV1, InvestigationEndV1, InvestigationFindingV1, InvestigationOpenV1,
                                                   InvestigationOptionV1, InvestigationPageV1, InvestigationRecordV1, InvestigationStepV1)
+from orion.schemas.exploration_commission import investigation_work_id as work_id_for
 
 STEP_DB_SEC = 10.0
 OPTIONS_A_STEP = 20
@@ -39,8 +40,9 @@ class NotThere(LookupError):
     pass
 
 
-def work_id_for(request_id: str) -> str:
-    return hashlib.sha256(f"investigation:{request_id}".encode()).hexdigest()[:32]
+def in_turn(lists: Iterable[Iterable[str]]) -> list[str]:
+    """The first of each, then the second of each, and so on, each ref once."""
+    return list(dict.fromkeys(r for row in zip_longest(*lists) for r in row if r is not None))
 
 
 def options_of(got: Opened, visits: dict[str, int]) -> tuple[list[ExplorationOptionV1], int]:
@@ -159,16 +161,19 @@ class Investigations:
     async def _page(self, work: ExplorationWorkV1) -> InvestigationPageV1:
         found = await self._findings(work.limits_json["finding_ids"])
         gone = {s.ref for s in work.steps_json}
-        steps = [o for s in work.steps_json for o in sorted(s.options, key=lambda o: (-o.links, o.visits, o.ref))]
-        ahead = list(dict.fromkeys([*(r for f in found for r in f.evidence_refs), *(o.ref for o in steps)]))
-        ahead = [r for r in ahead if r not in gone] if work.state == "running" and len(gone) < RECORDS_MAX else []
-        lines, words = await self._in_words(found, [*gone, *ahead])
+        going = work.state == "running" and len(gone) < RECORDS_MAX
+        own = [r for r in in_turn(f.evidence_refs for f in found) if going and r not in gone]
+        led_to = in_turn([o.ref for o in sorted(s.options, key=lambda o: (-o.links, o.visits, o.ref))] for s in work.steps_json)
+        led_to = [r for r in led_to if going and r not in gone and r not in own]
+        lines, words = await self._in_words(found, [*gone, *own, *led_to])
+        # A record without words could not be judged, so it is not offered. Every second place is for what lies outside the findings: only that can
+        # break a claim made from them.
+        ahead = in_turn([r for r in part if words.get(r)] for part in (own, led_to))
         return InvestigationPageV1(
             work_id=work.work_id, state=STATES[work.state], findings=lines,
             records=[InvestigationRecordV1(ref=s.ref, status="opened" if s.status == "opened" else "unavailable", words=words.get(s.ref),
                                            reason=s.reason) for s in work.steps_json],
-            # A record without words could not be judged, so it is not offered.
-            options=[InvestigationOptionV1(ref=r, words=words[r]) for r in ahead if words.get(r)][:OPTIONS_SHOWN])
+            options=[InvestigationOptionV1(ref=r, words=words[r]) for r in ahead[:OPTIONS_SHOWN]])
 
 
 __all__ = ["Investigations", "NotThere", "Refused", "options_of", "work_id_for"]

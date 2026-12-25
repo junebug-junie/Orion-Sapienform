@@ -21,9 +21,10 @@ from test_harness_smoke_postgres import drive_until_terminal
 from app import commission_graph as graph_mod
 from app.commission_calls import CommissionCalls, Wait
 from app.commission_graph import Final
+from app.commissions import request_of
 from orion.exploration.call_budget import CallBudgetConfig, InMemoryCallBudget
 from orion.schemas.exploration_commission import (CommissionRequestV1, EvidencePageV1, InvestigationPageV1, InvestigationRecordV1,
-                                                  commission_run_id)
+                                                  commission_run_id, investigation_work_id)
 
 pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
 
@@ -57,12 +58,15 @@ class World:
     async def open_work(self, req):
         self._need()
         return self.pages.setdefault(req.request_id, InvestigationPageV1.model_validate({
-            "work_id": "w-" + req.request_id, "state": "running", "records": [],
+            "work_id": investigation_work_id(req.request_id), "state": "running", "records": [],
             "findings": [{"finding_id": "f1", "label": "A dream and a chat share a source", "evidence_refs": ["dream:1", "chat:1"]}],
             "options": [{"ref": r, "words": f"words of {r.replace(':', ' ')}"} for r in ("dream:1", "chat:1", "source:1", "note:1")]}))
 
     def _page(self, work_id):
-        return self.pages[work_id.removeprefix("w-")]
+        for page in self.pages.values():
+            if page.work_id == work_id:
+                return page
+        raise Final("orion-athena-explorer refused it: no such investigation")
 
     async def step(self, work_id, step):
         self._need()
@@ -75,8 +79,9 @@ class World:
 
     async def end_work(self, work_id, end):
         self._need()
+        page = self._page(work_id)
         self.ends.append(end)
-        return self._page(work_id).model_copy(update={"state": end.state})
+        return page.model_copy(update={"state": end.state})
 
     async def evidence(self, ids):
         self._need()
@@ -273,6 +278,10 @@ def test_who_may_start_and_who_is_told_why_not():
             assert (await off.commissions().ask(ask(kind=kind))).reason == word
         none = boot(pool, saver, store, gpu, world, MODEL_CALL_EXPLORATION_SHARE=0)
         assert "exploration_share_zero" in (await none.commissions().ask(ask())).reason
+        few = boot(pool, saver, store, gpu, world, MODEL_CALL_EXPLORATION_SHARE=3)
+        assert "exploration_share_small" in (await few.commissions().ask(ask())).reason
+        late = datetime.now(timezone.utc) - timedelta(minutes=5)
+        assert "it came 300 s after" in (await few.commissions().ask(ask(kind="review", at=late))).reason
         async with pool.connection() as conn:
             assert (await (await conn.execute("SELECT count(*) AS n FROM durable_admission_runs")).fetchone())["n"] == 0
 
@@ -297,13 +306,54 @@ def test_who_may_start_and_who_is_told_why_not():
     scenario(go)
 
 
+def test_a_row_whose_reply_was_lost_is_closed_and_the_end_waits_for_it():
+    async def go(pool, saver, store, gpu):
+        world = World(LOOK)
+        real = world.open_work
+
+        async def lost(req):
+            await real(req)
+            raise Wait("orion-athena-explorer: ReadTimeout")
+        world.open_work = lost
+        rt, rid = boot(pool, saver, store, gpu, world), commission_run_id("r1")
+        desk = rt.commissions()
+        await desk.ask(ask())
+        for _ in range(3):
+            await rt._drive(await store.get_run(rid))
+        assert len(world.pages) == 1
+        await store.set_control(rid, "cancelled")
+        assert (await drive_until_terminal(rt, store, rid))["terminal"] == "cancelled"
+        world.down = Wait("orion-athena-explorer: ConnectError")
+        [report] = (await desk.reports(["r1"])).reports
+        assert report.state == "running" and "its record is not closed yet" in report.waits_for
+        world.down = None
+        [report] = (await desk.reports(["r1"])).reports
+        assert report.state == "failed" and [e.state for e in world.ends] == ["failed"]
+        await rt.close()
+    scenario(go)
+
+
+def test_the_last_answer_of_the_same_kind_is_what_the_body_ages_a_want_by():
+    async def go(pool, saver, store, gpu):
+        world = World({"stance": "support", "reason": "run c1 says the same"})
+        rt = boot(pool, saver, store, gpu, world)
+        reads = type(rt._commission_reads)
+        mine, other = ask("r2"), ask("r3", "review")
+        await rt.commissions().ask(ask("r1", "review"))
+        assert (await drive_until_terminal(rt, store, commission_run_id("r1")))["terminal"] == "completed"
+        assert await reads.want_since(rt._commission_reads, "x", mine) == mine.asked_at - timedelta(hours=24)      # a review is no investigation
+        assert await reads.want_since(rt._commission_reads, "x", other) > other.asked_at - timedelta(minutes=1)
+        await rt.close()
+    scenario(go)
+
+
 @pytest.mark.parametrize("how", ["switched_off", "time"])
 def test_switched_off_or_out_of_time_it_ends_with_the_reason(how):
     async def go(pool, saver, store, gpu):
         world = World(LOOK)
         rt, rid = boot(pool, saver, store, gpu, world), commission_run_id("r1")
         at = datetime.now(timezone.utc) - (timedelta(hours=24, minutes=5) if how == "time" else timedelta())
-        await rt.commissions().ask(ask(at=at))
+        await rt.submit(request_of(ask(at=at)))
         if how == "switched_off":
             rt.settings.exploration_investigations_enabled = False
         assert (await drive_until_terminal(rt, store, rid))["terminal"] == "failed"

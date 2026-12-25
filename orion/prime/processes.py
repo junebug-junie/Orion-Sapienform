@@ -158,7 +158,7 @@ def _unanswered(t: AgendaThreadV1, items: Mapping[str, AgendaItemV1]) -> list[Ag
     return [items[x] for x in t.item_ids if x in items and items[x].kind == "finding" and items[x].state == "open"]
 
 
-def refs_to_open(agenda: PrimeAgendaV1) -> list[str]:
+def refs_to_open(agenda: PrimeAgendaV1, woke: Optional[str] = None) -> list[str]:
     """What the threads that will be shown are about and what their findings name, so that the lines can say it in words."""
     items = {i.item_id: i for i in agenda.items}
     out: list[str] = []
@@ -166,14 +166,15 @@ def refs_to_open(agenda: PrimeAgendaV1) -> list[str]:
         out += t.core_refs[:REFS_SHOWN]
         for i in (items[x] for x in t.item_ids if x in items and items[x].kind == "finding" and (items[x].state == "open" or items[x].outcome == "kept")):
             out += [*i.refs, *named_in(i.label)]
-    out += [r for w in work_to_show(agenda) for r in _work_refs(w)]
+    out += [r for w in work_to_show(agenda, woke) for r in _work_refs(w)]
     return list(dict.fromkeys(out))
 
 
-def work_to_show(agenda: PrimeAgendaV1) -> list[AgendaWorkV1]:
-    """What no thought has been shown the end of, the longest wait first; then what is under way; then the newest answers on threads that are still open."""
+def work_to_show(agenda: PrimeAgendaV1, woke: Optional[str] = None) -> list[AgendaWorkV1]:
+    """What no thought has been shown the end of: on the thread that started this one (``woke``), then investigations, the longest wait first; then what is under way; then the newest answers on threads that are still open."""
     live = {t.thread_id for t in agenda.threads if t.state != "closed"}
-    new = sorted((w for w in agenda.work if w.state not in WORK_OPEN and w.seen_at is None), key=lambda w: w.ended_at)
+    new = sorted((w for w in agenda.work if w.state not in WORK_OPEN and w.seen_at is None),
+                 key=lambda w: (w.thread_id != woke, w.ask != "investigate", w.ended_at))
     under = [w for w in agenda.work if w.state in WORK_OPEN]
     old = sorted((w for w in agenda.work if w.state == "done" and w.seen_at is not None and w.thread_id in live), key=lambda w: w.ended_at, reverse=True)
     return [*new, *under, *old][:WORK_SHOWN]
@@ -185,7 +186,7 @@ def _work_refs(w: AgendaWorkV1) -> list[str]:
 
 def _work_lines(inputs: ProcessInputs, shown: Shown) -> list[str]:
     """The investigations and reviews Prime asked for. No line at all while there is none."""
-    show = work_to_show(inputs.agenda) if inputs.agenda else []
+    show = work_to_show(inputs.agenda, inputs.woke_thread) if inputs.agenda else []
     lines = ["WHAT YOU ASKED ABOUT A THREAD"] if show else []
     for w in show:
         shown.work.add(w.request_id)

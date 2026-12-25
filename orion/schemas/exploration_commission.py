@@ -10,6 +10,8 @@ in that one's work chain. That is what a longer piece of work (step 8 of the des
 
 from __future__ import annotations
 
+import hashlib
+from datetime import timedelta
 from typing import Annotated, Literal, Optional, Union
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
@@ -19,6 +21,8 @@ RECORDS_MAX = 12            # records one investigation may open
 FINDINGS_MAX = 4            # findings of the thread it is given
 QUESTION_CAP = 300
 CLAIM_CAP = 600
+REPORTS_MAX = 20            # request_ids in one GET /exploration/commissions
+START_BY = timedelta(minutes=4)     # a request older than this starts no run. orion-mind gives it up a minute later (WORK_STARTS_IN)
 
 Id = Annotated[str, Field(min_length=1, max_length=80)]
 Ref = Annotated[str, Field(min_length=1, max_length=500)]
@@ -63,7 +67,7 @@ class ExplorationCommissionBriefV1(_Strict):
 
 
 class InvestigationAnswerV1(_Strict):
-    """What an investigation came back with. Every ref in it is a record that run opened: ``verify`` in orion/exploration/investigation.py."""
+    """What an investigation came back with. Every ref in it is a record that run opened (orion/exploration/investigation.py)."""
 
     kind: Literal["investigation"] = "investigation"
     verdict: Verdict
@@ -150,6 +154,11 @@ def commission_run_id(request_id: str) -> str:
     return f"exploration-commission-{request_id}"
 
 
+def investigation_work_id(request_id: str) -> str:
+    """The explorer's row of one investigation, also when the answer that named it was lost."""
+    return hashlib.sha256(f"investigation:{request_id}".encode()).hexdigest()[:32]
+
+
 # --- between the run and orion-explorer, which keeps the record of the work ------------------------------------------------------------
 
 
@@ -225,5 +234,5 @@ __all__ = [
     "CLAIM_CAP", "CommissionAnswer", "CommissionAsk", "CommissionReceiptV1", "CommissionReportV1", "CommissionReportsV1", "CommissionRequestV1",
     "EXPLORATION_COMMISSION_WORKFLOW", "EvidencePageV1", "ExplorationCommissionBriefV1", "FINDINGS_MAX", "InvestigationAnswerV1", "InvestigationEndV1",
     "InvestigationFindingV1", "InvestigationOpenV1", "InvestigationOptionV1", "InvestigationPageV1", "InvestigationRecordV1",
-    "InvestigationStepV1", "QUESTION_CAP", "RECORDS_MAX", "ReviewAnswerV1", "commission_run_id",
+    "InvestigationStepV1", "QUESTION_CAP", "RECORDS_MAX", "REPORTS_MAX", "ReviewAnswerV1", "START_BY", "commission_run_id", "investigation_work_id",
 ]

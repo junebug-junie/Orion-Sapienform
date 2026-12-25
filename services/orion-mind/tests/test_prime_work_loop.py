@@ -144,6 +144,19 @@ def test_work_that_never_started_says_so_and_a_service_that_is_down_ends_nothing
     assert (saved(rt).work[0].state, saved(rt).work[0].reason) == ("failed", "it never started, and it is not tried again")
 
 
+def test_more_open_work_than_one_read_may_name_is_read_in_parts():
+    rt = world("request_review")
+    tick(rt)
+    then_quiet(rt)
+    [w] = rt.agenda.work
+    more = [w.model_copy(update={"request_id": f"x{n}"}) for n in range(20)]
+    rt.agenda = rt.agenda.model_copy(update={"work": [w, *more]})
+    for x in [w, *more]:
+        rt.bus.runs[x.request_id] = {"request_id": x.request_id, "ask": "review", "state": "failed", "reason": "no answer", "at": T0.isoformat()}
+    tick(rt, 2)
+    assert [url.count("request_id=") for url in rt.work_reads] == [20, 1] and {x.state for x in rt.agenda.work} == {"failed"}
+
+
 def test_nothing_is_sent_when_the_agenda_can_not_be_saved():
     rt = world()
     rt._save_agenda = lambda: asyncio.sleep(0, False)

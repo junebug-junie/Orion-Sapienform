@@ -29,7 +29,7 @@ from orion.curiosity.replica import review
 from orion.exploration import investigation as rules
 from orion.schemas.exploration_commission import (RECORDS_MAX, CommissionRequestV1, EvidencePageV1, ExplorationCommissionBriefV1,
                                                   InvestigationAnswerV1, InvestigationEndV1, InvestigationOpenV1, InvestigationPageV1,
-                                                  InvestigationStepV1)
+                                                  InvestigationStepV1, investigation_work_id)
 
 logger = logging.getLogger("orion-durable-runs.commission")
 
@@ -69,7 +69,6 @@ class CommissionState(TypedDict, total=False):
     lease: dict[str, Any] | None
     hold: dict[str, Any] | None
     planned: bool
-    work_id: str | None
     to_open: list[str] | None           # chosen, and not opened yet. None: nothing chosen yet
     rounds: int                         # answers that said what to open
     enough: bool
@@ -136,9 +135,9 @@ async def _investigate(state: dict[str, Any], req: CommissionRequestV1, deps: Co
                                                     parent_request_id=req.parent_request_id))
     if page.state != "running":
         raise Final(f"its record is closed already ({page.state})")
+    rests_on = {r for f in page.findings for r in f.evidence_refs}
     if state.get("to_open") is None:
-        rests_on = {r for f in page.findings for r in f.evidence_refs}
-        return moved(work_id=page.work_id, to_open=[o.ref for o in page.options if o.ref in rests_on][:rules.EVIDENCE_FIRST])
+        return moved(to_open=[o.ref for o in page.options if o.ref in rests_on][:rules.EVIDENCE_FIRST])
     seen = {r.ref for r in page.records}
     if todo := [r for r in state["to_open"] if r not in seen][:RECORDS_MAX - len(page.records)]:
         for ref in todo:
@@ -146,16 +145,17 @@ async def _investigate(state: dict[str, Any], req: CommissionRequestV1, deps: Co
         return moved(to_open=[])
 
     rounds = int(state.get("rounds") or 0)
+    tested = sum(r.status == "opened" and r.ref not in rests_on for r in page.records[int(state.get("before_claim") or 0):])
     # The claim is always asked for first, also when nothing more can be opened.
     look = rounds == 0 or (rounds < rules.ROUNDS_MAX and not state.get("enough") and bool(page.options) and len(page.records) < RECORDS_MAX)
     reply = await _ask(state, req, deps, rules.VERB, rules.build_prompt(
-        page, question=req.question, claim=state.get("claim"), false_if=state.get("false_if"), last=not look, problem=state.get("problem")))
+        page, question=req.question, claim=state.get("claim"), false_if=state.get("false_if"), last=not look, problem=state.get("problem"),
+        tested=tested > 0))
     if look:
         claim, false_if, refs = rules.read_look(reply.text, page)
         before = {"before_claim": len(page.records)} if rounds == 0 else {}
         return moved(rounds=rounds + 1, claim=claim, false_if=false_if, to_open=refs, enough=not refs, served_by=reply.served_by, **before)
-    after = sum(r.status == "opened" for r in page.records[int(state["before_claim"]):])
-    answer = rules.read_answer(reply.text, page, false_if=str(state["false_if"]), looked_after_claim=after)
+    answer = rules.read_answer(reply.text, page, false_if=str(state["false_if"]), looked_after_claim=tested)
     return ended("done", answer=answer.model_dump(mode="json"), served_by=reply.served_by)
 
 
@@ -178,10 +178,10 @@ async def _review(state: dict[str, Any], req: CommissionRequestV1, deps: Commiss
 async def _close(state: dict[str, Any], brief: ExplorationCommissionBriefV1, deps: CommissionDeps) -> dict[str, Any]:
     """Close the explorer's row and give back the calls nobody made. The answer is safe in the state by now."""
     end = state["end"]
-    if state.get("work_id"):
+    if brief.request.ask == "investigate" and state.get("planned"):     # the row is opened after the plan. Its answer may have been lost
         answer = InvestigationAnswerV1.model_validate(state["answer"]) if end["state"] == "done" else None
         try:
-            await deps.end_work(state["work_id"], InvestigationEndV1(state=end["state"], reason=end["reason"], answer=answer))
+            await deps.end_work(investigation_work_id(brief.request.request_id), InvestigationEndV1(state=end["state"], reason=end["reason"], answer=answer))
         except Final as exc:
             if answer is not None:      # the explorer checks the cites against its own row. Its no wins
                 return ended("failed", f"the record refused the answer: {exc}", answer=None)

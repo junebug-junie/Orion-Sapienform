@@ -107,6 +107,29 @@ def test_a_no_costs_nothing_and_says_which_gate(kw, why):
         assert rig.bids == [] and rig.waiting() == 4
 
 
+@pytest.mark.parametrize("step", ["planned_calls", "claim_hourly_slot", "mark_dispatched", "bid"])
+def test_a_counter_or_a_market_that_breaks_before_the_call_makes_it_wait(step):
+    rig = Rig()
+    rig.plan()
+
+    def broken(*_, **__):
+        raise ConnectionError("gone")
+    setattr(rig if step == "bid" else rig.budget, step, broken)
+    with pytest.raises(Wait, match="body: no_answer .ConnectionError" if step == "bid" else "counter_unavailable: ConnectionError"):
+        rig.ask()
+    assert rig.calls == []
+
+
+def test_a_bill_that_can_not_be_settled_does_not_lose_the_reply():
+    rig = Rig(answer=reply('{"a": 1}'))
+    rig.plan()
+
+    def broken(*_, **__):
+        raise ConnectionError("gone")
+    rig.budget.consume_call = rig.budget.refund_call = broken
+    assert rig.ask().text == '{"a": 1}' and len(rig.calls) == 1 and rig.used() == 4        # still counted
+
+
 def test_a_full_hour_keeps_the_planned_call_and_waits():
     rig = Rig()
     rig.at = T0 + timedelta(hours=15)           # daytime in Denver

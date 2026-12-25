@@ -136,6 +136,16 @@ def test_the_cap_never_drops_open_work_and_is_counted():
     assert len(a.work) == WORK_MAX and "w1" in {w.request_id for w in a.work} and a.dropped["work"] == 1
 
 
+def test_the_answer_that_started_the_thought_is_shown_before_older_ends():
+    a = admit(finding("a"), finding("b", ["dock:1"], request_id="r"))
+    a = asked(a)
+    old = [work(a, f"v{n}", "review", state="failed", reason="no", ended_at=T0, thread_id=thread(a, "b").thread_id) for n in range(4)]
+    a = ag.hear_work(a.model_copy(update={"work": [*a.work, *old]}), [report()], [], T0 + H)
+    _, shown = process_lines(full(agenda=a, woke_thread=thread(a, "a").thread_id), T0 + H)
+    assert "w1" in shown.work and {"m:1", "m:2"} <= set(refs_to_open(a, thread(a, "a").thread_id))
+    assert "w1" in process_lines(full(agenda=a), T0 + H)[1].work        # and before reviews when something else started it
+
+
 # --- the frame, the view, the act
 
 

@@ -1615,13 +1615,13 @@ Prime asks about one thread of its agenda. orion-mind sends the request through 
 - **Investigation** (`EXPLORATION_INVESTIGATIONS_ENABLED`). orion-explorer keeps the record (`exploration_work.kind = 'investigator'`) and opens the records with the dig kit's
   reads, at most 12. The model makes a claim, says what would make it false, and picks the records that could show that. The answer is a verdict
   (`connected`, `not_connected`, `unclear`), the records for and against, and what is still open. Code refuses an answer that cites a record the run did not open, and
-  `connected` when no record was opened to break the claim. Two unusable answers at one step end the run as failed, with the reason. One at a time, at most 4 a day.
+  `connected` when no record outside the findings was opened to break the claim. Two unusable answers at one step end the run as failed, with the reason. One at a time, at most 4 a day.
 - **Review** (`EXPLORATION_REVIEWS_ENABLED`). Curiosity's replica supports, challenges or refuses one finding, with its reason, from the finding's evidence and curiosity's own
   newest runs. One open review for each thread. It is off until a replicant is shown to disagree (issue #5099). Before that switch goes on, run
   `PYTHONPATH=. python orion/curiosity/replica/evals/run_review_eval.py --live`: it makes live model calls.
 
 Both need `EXPLORER_INVESTIGATIONS_ENABLED=true` in orion-explorer. An investigation reserves its 4 planned calls at the start, takes the hour's place one call at a time, and
-gives back what it did not use. Its calls come out of `MODEL_CALL_EXPLORATION_SHARE`, so at 0 it is refused. A review's calls count in the day and in their band, not
+gives back what it did not use. Its calls come out of `MODEL_CALL_EXPLORATION_SHARE`, so below 4 it is refused. A request that arrives more than 4 minutes after it was asked for is refused too. A review's calls count in the day and in their band, not
 in that share. Before every call the run asks, in this order: Prime's state, the lane rule, the counter, the body's market (family `explore.investigation`). A no makes it wait 5 minutes and say
 for what (`waits_for`). It ends itself after 24 hours. It changes nothing but its own record.
 

@@ -85,7 +85,7 @@ async def read_processes(inputs: ProcessInputs, *, now: datetime, last_thought_a
         inputs.regions_error = regions[1] or "no list of regions in the answer"
     inputs.warm = list(inputs.warm[:WARM_ASKED]) if inputs.warm is not None else None
     refs = _unique([*(inputs.warm or []), *(str(r["start_ref"]) for r in inputs.looks or []), *(k.start_ref for k in (inputs.agenda.looks if inputs.agenda else [])),
-                    *(refs_to_open(inputs.agenda) if inputs.agenda else [])])
+                    *(refs_to_open(inputs.agenda, inputs.woke_thread) if inputs.agenda else [])])
     found, inputs.labels_error = await sql(LABELS_SQL, {"refs": refs}) if refs else ([], None)
     inputs.labels = {r["ref"]: _words(r) for r in found or []}
     inputs.wordless = {r["ref"] for r in found or [] if not str(r["label"] or "").strip()}

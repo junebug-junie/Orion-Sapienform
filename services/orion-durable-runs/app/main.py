@@ -18,7 +18,7 @@ from orion.core.bus.rpc_health_publish import RpcHealthPublisher
 from orion.schemas.chat_history import CHAT_HISTORY_TURN_KIND
 from orion.schemas.claude_limit import CLAUDE_LIMIT_KIND
 from orion.schemas.exploration import ExplorationPickAnswerV1, ExplorationPickRequestV1
-from orion.schemas.exploration_commission import CommissionReceiptV1, CommissionReportsV1, CommissionRequestV1
+from orion.schemas.exploration_commission import REPORTS_MAX, CommissionReceiptV1, CommissionReportsV1, CommissionRequestV1
 from orion.schemas.durable_run import (
     DURABLE_RUN_RECEIPT_KIND,
     DURABLE_RUN_REQUEST_KIND,
@@ -1728,7 +1728,7 @@ async def exploration_commission(ask: CommissionRequestV1) -> CommissionReceiptV
 
 
 @app.get("/exploration/commissions", response_model=CommissionReportsV1)
-async def exploration_commissions(request_id: list[str] = Query(min_length=1, max_length=20)) -> CommissionReportsV1:
+async def exploration_commissions(request_id: list[str] = Query(min_length=1, max_length=REPORTS_MAX)) -> CommissionReportsV1:
     """How each piece of work stands: running and what it waits for, done with its answer, or failed with the reason."""
     return await _commissions(lambda c: c.reports(request_id))
 

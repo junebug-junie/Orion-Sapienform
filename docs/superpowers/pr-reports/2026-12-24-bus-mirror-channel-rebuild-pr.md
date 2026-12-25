@@ -34,7 +34,7 @@ No broader arc found for the deploy rule. I searched `docs/superpowers/specs/` f
 - `fleet_wide_paths` and its code are removed. The channel list was its only entry.
 - `stale_channel_node_cleanup.py` checks the edges it would delete and refuses if one has no properties.
 - Its usage text now names the mirror's own container. The old text named a container without the script.
-- `orion-mesh-guardian` counts edges with no properties on each stability check and alerts on any.
+- `orion-mesh-guardian` counts edges with no properties on each stability check, alerts on any, and names their kind. If the count itself fails three times in a row, that alerts too.
 
 ## Outcome moved
 
@@ -56,7 +56,7 @@ The post-pull rebuild planner, one hand-run bus-mirror script, and one new check
 - `services/orion-bus-mirror/README.md`: both facts
 - `services/orion-mesh-guardian/app/stability.py`, `app/service.py`: the damaged-edge alert
 - the three test files
-- `orion/sentience_striving_program/instruments.yaml`: one review date. The note on `novelty_for_target` passed 90 days at midnight UTC and failed CI on every pull request. I re-read it against `scoring.py`, `builder.py` and the attention worker. It still holds.
+- `orion/sentience_striving_program/instruments.yaml`: the re-review note for `novelty_for_target`, byte for byte the same as in PR #5898, PR #5909 and PR #5915, so any merge order works. The old note passed 90 days and failed CI on every pull request.
 
 ## Schema / bus / API changes
 
@@ -73,13 +73,13 @@ tests/scripts/test_rebuild_affected_services.py            115 passed
 tests/scripts/test_rebuild_services_from_git_diff.py       101 passed
 services/orion-bus-mirror/tests                            112 passed, 32 skipped (async plugin missing here; run before the review fixes)
 services/.../test_stale_channel_node_cleanup.py              9 passed (after the review fixes)
-services/orion-mesh-guardian stability tests + replay eval  33 passed
+services/orion-mesh-guardian tests + evals  137 passed, 27 skipped (async tests, run in CI)
 With the old service_rebuild_paths.yaml: the 2 catalog tests fail.
 ```
 
 ## Evals run
 
-The mesh-guardian incident replay ran with its stability tests (33 passed together). The deploy rule and the script have no eval.
+The mesh-guardian incident replay ran with its tests (137 passed together). The deploy rule and the script have no eval.
 
 ## Docker/build/smoke checks
 

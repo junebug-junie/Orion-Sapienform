@@ -318,11 +318,35 @@ def graph_inflation_alert(graph: str, channel_nodes: int, catalog_size: int) -> 
     ]
 
 
-def damaged_edge_alert(graph: str, damaged_edges: int) -> list[StabilityAlert]:
+DAMAGE_SCAN_FAILURES = 3  # cycles in a row; one restart costs one or two
+
+
+def damage_unwatched_alert(graph: str, failures: int, error: str) -> list[StabilityAlert]:
+    """The damaged-edge scan keeps failing. Silence would read as a healthy graph."""
+    if failures < DAMAGE_SCAN_FAILURES:
+        return []
+    return [
+        StabilityAlert(
+            key=f"graph_damage_unwatched:{graph}",
+            subject=graph,
+            kind="graph_damage_unwatched",
+            severity="error",
+            message=(
+                f"The check for damaged edges in {graph} failed {failures} times in a row ({error}). "
+                f"Nothing is watching that graph for damage, and the Inner Sky may be blank."
+            ),
+            context={"failures": failures, "error": error},
+        )
+    ]
+
+
+def damaged_edge_alert(graph: str, by_type: dict[str, int]) -> list[StabilityAlert]:
     """An edge with no properties. The bus mirror always writes some, so it is damage: any read
     of its properties fails the whole query (2026-12-24: Inner Sky lost every service)."""
+    damaged_edges = sum(by_type.values())
     if damaged_edges <= 0:
         return []
+    kinds = ", ".join(f"{name} {n}" for name, n in sorted(by_type.items()))
     return [
         StabilityAlert(
             key=f"graph_damaged_edge:{graph}",
@@ -330,11 +354,11 @@ def damaged_edge_alert(graph: str, damaged_edges: int) -> list[StabilityAlert]:
             kind="graph_damaged_edge",
             severity="error",
             message=(
-                f"Graph {graph} has {damaged_edges} edge(s) with no properties. Reads that touch one "
+                f"Graph {graph} has {damaged_edges} edge(s) with no properties ({kinds}). Reads that touch one "
                 f"fail, and the Inner Sky shows no services. Do not delete or edit the edge: that "
                 f"crashes FalkorDB 4.18. Rebuild the graph without it and swap the names."
             ),
-            context={"damaged_edges": damaged_edges},
+            context={"damaged_edges": damaged_edges, "by_type": by_type},
         )
     ]
 

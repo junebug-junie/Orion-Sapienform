@@ -17,7 +17,6 @@ from app.stability import (
     AlertGate,
     CounterRiseTracker,
     CrashLoopTracker,
-    damaged_edge_alert,
     graph_inflation_alert,
     slow_consumer_alert,
     snapshot_alerts,
@@ -118,23 +117,39 @@ class TestGraphInflation:
 
 
 class TestDamagedEdge:
-    def test_healthy_graph_is_quiet(self) -> None:
-        assert damaged_edge_alert("g", 0) == []
+    # Replies copied from FalkorDB 4.18.11 on 2026-12-25: the live graph, and the one kept from 12-24.
+    CLEAN = [["type(e)", "count(e)"], [], ["Cached execution: 1", "Query internal execution time: 5.7 milliseconds"]]
+    DAMAGED = [["type(e)", "count(e)"], [["PUBLISHES", 1]], ["Cached execution: 0", "Query internal execution time: 6.5 milliseconds"]]
 
-    def test_one_damaged_edge_alerts(self) -> None:
-        assert [(a.kind, a.severity) for a in damaged_edge_alert("g", 1)] == [("graph_damaged_edge", "error")]
+    def _check(self, monkeypatch, *replies):
+        guardian, _ = _guardian(monkeypatch, bus_redis=_FakeRedis(), falkordb=_FakeRedis(damage=list(replies)), restart_counts={})
+        return [asyncio.run(guardian._check_bus_graph_damage(T0)) for _ in replies]
 
-    def test_the_check_asks_the_graph_and_alerts(self, monkeypatch) -> None:
+    def test_healthy_graph_is_quiet(self, monkeypatch) -> None:
+        assert self._check(monkeypatch, self.CLEAN) == [([], {"damaged_edges": 0})]
+
+    def test_one_damaged_edge_alerts_and_names_its_kind(self, monkeypatch) -> None:
         # 78 extra nodes were far under the inflation ratio, so nothing alerted on 2026-12-24.
-        guardian, _ = _guardian(
-            monkeypatch,
-            bus_redis=_FakeRedis(),
-            falkordb=_FakeRedis(persistence={"rdb_last_bgsave_status": "ok"}, graph_count=1, damaged=1),
-            restart_counts={},
+        [(alerts, info)] = self._check(monkeypatch, self.DAMAGED)
+        assert [(a.kind, a.severity) for a in alerts] == [("graph_damaged_edge", "error")]
+        assert "PUBLISHES 1" in alerts[0].message
+        assert info == {"damaged_edges": 1}
+
+    @pytest.mark.parametrize("bad", [ConnectionError("down"), [], [["x"], None, []], "text"])
+    def test_a_scan_that_keeps_failing_alerts(self, monkeypatch, bad) -> None:
+        seen = [[a.kind for a in alerts] for alerts, _ in self._check(monkeypatch, bad, bad, bad)]
+        assert seen == [[], [], ["graph_damage_unwatched"]]
+
+    def test_one_good_scan_resets_the_count(self, monkeypatch) -> None:
+        down = ConnectionError("down")
+        assert all(alerts == [] for alerts, _ in self._check(monkeypatch, down, down, self.CLEAN, down, down))
+
+    def test_the_cycle_runs_it(self, monkeypatch) -> None:
+        guardian, attention = _guardian(
+            monkeypatch, bus_redis=_FakeRedis(), falkordb=_FakeRedis(graph_count=1, damage=[self.DAMAGED]), restart_counts={}
         )
-        alerts, info = asyncio.run(guardian._check_falkordb(T0))
-        assert "graph_damaged_edge" in [a.kind for a in alerts]
-        assert info["damaged_edges"] == 1
+        asyncio.run(guardian.run_stability_checks(T0))
+        assert "graph_damaged_edge" in [e["context"]["event"] for e in attention.events]
 
 
 class TestAlertGate:
@@ -147,12 +162,12 @@ class TestAlertGate:
 
 
 class _FakeRedis:
-    def __init__(self, *, stats=None, persistence=None, save="3600 1", graph_count=None, damaged=0) -> None:
+    def __init__(self, *, stats=None, persistence=None, save="3600 1", graph_count=None, damage=None) -> None:
         self._stats = stats or {}
         self._persistence = persistence or {}
         self._save = save
         self._graph_count = graph_count
-        self._damaged = damaged
+        self._damage = damage or []
 
     async def info(self, section: str):
         return self._stats if section == "stats" else self._persistence
@@ -161,10 +176,13 @@ class _FakeRedis:
         return {"save": self._save}
 
     async def execute_command(self, *args):
+        if "size(keys(e)) = 0" in args[2]:
+            reply = self._damage.pop(0) if self._damage else [["type(e)", "count(e)"], [], ["stats"]]
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
         if self._graph_count is None:
             raise ConnectionError("falkordb down")
-        if "size(keys(e)) = 0" in args[2]:
-            return [["count(e)"], [[self._damaged]], ["stats"]]
         return [["count(c)"], [[self._graph_count]], ["stats"]]
 
     async def aclose(self) -> None:

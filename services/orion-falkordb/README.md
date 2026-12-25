@@ -135,12 +135,14 @@ A pull that touches this service restarts FalkorDB. Every graph is unavailable w
 
 Before that restart, `scripts/pre_rebuild.sh` saves the graphs and copies the file to
 `~/.orion/falkordb-backups/dump-<version>-<time>.rdb`. If the copy fails, the pull leaves FalkorDB alone.
-`make up`, `make rebuild` and the bring-up scripts do not run it. Run it by hand first.
+`make up` and `make rebuild` run it too. `scripts/safe_docker_build.sh`, a raw `docker compose up` and the
+`up_all_services*.sh` scripts do not: run `services/orion-falkordb/scripts/pre_rebuild.sh` by hand before those.
 
 **An upgrade is one-way without that copy.** An older FalkorDB may refuse a newer file. 4.18.11 refuses the file
 4.24.1 writes. To go back, with Juniper's yes, and losing every graph write since the copy:
 
-1. Merge a revert of the version line. Do not pull yet.
+1. Merge a change that sets the image line to the old version, for example `falkordb/falkordb:v4.18.11`. The copy's
+   file name holds it (`41811`). Do not revert the whole pull request: that brings back `latest`. Do not pull yet.
 2. Stop the container.
 3. Put the copy in place. The data file belongs to root, so a container does it:
 
@@ -151,7 +153,8 @@ docker run --rm --entrypoint cp -v /mnt/graphdb/falkordb:/data -v ~/.orion/falko
 4. Pull. The older version starts from the copy.
 
 Orion's own login, `orion_curiosity`, lives only in FalkorDB's memory. A restart drops it. Hub sets it again before
-each curiosity run.
+each curiosity run. If the `orion_explorer` login has been set up, nothing sets it again: follow
+`config/falkordb/orion_explorer.acl.md`.
 
 Move one major version at a time. FalkorDB's 6.4 notes say 4.x data must go through 4.24.0 first.
 

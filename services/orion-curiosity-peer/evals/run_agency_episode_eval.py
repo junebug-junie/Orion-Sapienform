@@ -94,7 +94,7 @@ def exercise(graph):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--image",default="falkordb/falkordb:v4.24.1")
+    parser.add_argument("--image",default="falkordb/falkordb:latest")
     args=parser.parse_args()
     name="orion-agency-eval-"+uuid.uuid4().hex[:10]
     docker("run","--rm","-d","--name",name,"-p","127.0.0.1::6379",args.image)

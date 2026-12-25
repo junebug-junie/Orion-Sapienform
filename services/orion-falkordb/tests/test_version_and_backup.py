@@ -4,22 +4,36 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "scripts" / "pre_rebuild.sh"
 
 FAKE_DOCKER = """#!/usr/bin/env bash
+echo "$*" >> "$FAKE_LOG"
 case "$*" in
-  inspect*) [ "$FAKE_RUNNING" = 1 ] && echo true || exit 1 ;;
+  inspect*)
+    case "$FAKE_STATE" in
+      running) echo "true $FAKE_DATA" ;;
+      stopped) echo "false $FAKE_DATA" ;;
+      absent) echo "Error: No such object: fake" >&2; exit 1 ;;
+      *) echo "permission denied" >&2; exit 1 ;;
+    esac ;;
   *"MODULE LIST") printf 'name\\nvectorset\\nver\\n1\\nname\\ngraph\\nver\\n41811\\npath\\n' ;;
   *" TIME") printf '100\\n5\\n' ;;
-  *"INFO persistence") printf 'rdb_last_save_time:%s\\r\\nrdb_last_bgsave_status:%s\\r\\n' "$FAKE_SAVED" "$FAKE_STATUS" ;;
+  *" BGSAVE")
+    if [ "$(grep -c BGSAVE "$FAKE_LOG")" -le "$FAKE_BUSY" ]; then
+      echo "ERR Background save already in progress"
+    else
+      echo "Background saving started"
+    fi ;;
+  *"INFO persistence") printf 'rdb_bgsave_in_progress:%s\\r\\nrdb_last_save_time:%s\\r\\nrdb_last_bgsave_status:%s\\r\\n' "$FAKE_SAVING" "$FAKE_SAVED" "$FAKE_STATUS" ;;
 esac
 """
 
 
-def _run(tmp_path: Path, *, running=True, saved=100, status="ok", data=b"graphs"):
+def _run(tmp_path: Path, *, state="running", busy=0, saving=0, saved=100, status="ok", data=b"graphs", wait=1):
     (tmp_path / "bin").mkdir(exist_ok=True)
     fake = tmp_path / "bin" / "docker"
     fake.write_text(FAKE_DOCKER)
@@ -32,8 +46,9 @@ def _run(tmp_path: Path, *, running=True, saved=100, status="ok", data=b"graphs"
         env={
             **os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
             "FALKORDB_CONTAINER": "fake", "FALKORDB_DATA_DIR": str(tmp_path / "data"),
-            "FALKORDB_BACKUP_DIR": str(tmp_path / "backups"), "FALKORDB_SAVE_WAIT_SEC": "1",
-            "FAKE_RUNNING": "1" if running else "0", "FAKE_SAVED": str(saved), "FAKE_STATUS": status,
+            "FALKORDB_BACKUP_DIR": str(tmp_path / "backups"), "FALKORDB_SAVE_WAIT_SEC": str(wait),
+            "FAKE_LOG": str(tmp_path / "calls"), "FAKE_DATA": str(tmp_path / "data"), "FAKE_STATE": state,
+            "FAKE_BUSY": str(busy), "FAKE_SAVING": str(saving), "FAKE_SAVED": str(saved), "FAKE_STATUS": status,
         },
     )
     return proc, sorted((tmp_path / "backups").glob("*"))
@@ -50,44 +65,75 @@ def test_the_pull_can_run_the_backup():
 
 
 def test_a_fresh_save_is_copied_under_the_running_version(tmp_path):
-    proc, copies = _run(tmp_path)
+    proc, copies = _run(tmp_path, wait=5)
     assert proc.returncode == 0, proc.stderr
     assert [c.name.split("-")[1] for c in copies] == ["41811"]
     assert copies[0].read_bytes() == b"graphs"
     assert copies[0].stat().st_mode & 0o077 == 0
+    assert "BGSAVE" in (tmp_path / "calls").read_text()
 
 
-def test_no_finished_save_stops_the_rebuild(tmp_path):
-    proc, copies = _run(tmp_path, saved=99)
+def test_a_save_already_running_is_not_taken_for_ours(tmp_path):
+    proc, _ = _run(tmp_path, busy=1, wait=5)
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "calls").read_text().count("BGSAVE") == 2
+
+
+@pytest.mark.parametrize("bad", [{"busy": 99}, {"saving": 1}, {"saved": 99}, {"status": "err"}, {"data": None}])
+def test_no_good_save_stops_the_rebuild(tmp_path, bad):
+    proc, copies = _run(tmp_path, **{"wait": 3, **bad})
     assert proc.returncode != 0 and copies == []
+    assert "left as it is" in proc.stderr
 
 
-def test_a_failed_save_stops_the_rebuild(tmp_path):
-    proc, copies = _run(tmp_path, status="err")
-    assert proc.returncode != 0 and copies == []
-
-
-def test_a_missing_data_file_stops_the_rebuild(tmp_path):
-    proc, copies = _run(tmp_path, data=None)
+def test_a_docker_error_is_not_taken_for_an_absent_database(tmp_path):
+    proc, copies = _run(tmp_path, state="error")
     assert proc.returncode != 0 and copies == []
 
 
 def test_a_first_install_has_nothing_to_copy(tmp_path):
-    proc, copies = _run(tmp_path, running=False, data=None)
+    proc, copies = _run(tmp_path, state="absent", data=None)
     assert proc.returncode == 0 and copies == []
 
 
-def test_a_stopped_database_is_still_copied(tmp_path):
-    proc, copies = _run(tmp_path, running=False)
+@pytest.mark.parametrize("state", ["stopped", "absent"])
+def test_a_database_that_is_not_running_is_still_copied(tmp_path, state):
+    proc, copies = _run(tmp_path, state=state)
     assert proc.returncode == 0 and len(copies) == 1
+
+
+def test_a_stopped_database_without_its_file_stops_the_rebuild(tmp_path):
+    proc, _ = _run(tmp_path, state="stopped", data=None)
+    assert proc.returncode != 0
 
 
 def test_old_copies_of_another_version_are_kept(tmp_path):
     (tmp_path / "backups").mkdir()
     for name in ["dump-41000-20260101T000000Z.rdb", *(f"dump-41811-2026010{i}T000000Z.rdb" for i in range(1, 5))]:
         (tmp_path / "backups" / name).write_bytes(b"old")
-    proc, copies = _run(tmp_path)
-    names = [c.name for c in copies]
+    proc, copies = _run(tmp_path, wait=5)
     assert proc.returncode == 0, proc.stderr
-    assert "dump-41000-20260101T000000Z.rdb" in names
-    assert len([n for n in names if n.startswith("dump-41811-")]) == 3
+    assert "dump-41000-20260101T000000Z.rdb" in [c.name for c in copies]
+    same = [c for c in copies if c.name.startswith("dump-41811-")]
+    assert len(same) == 3
+    assert same[-1].read_bytes() == b"graphs", "the copy just made must survive"
+
+
+def test_quotes_and_comments_in_env_are_read_like_compose_does(tmp_path):
+    service = tmp_path / "service"
+    (service / "scripts").mkdir(parents=True)
+    script = service / "scripts" / "pre_rebuild.sh"
+    script.write_text(SCRIPT.read_text())
+    (service / ".env").write_text(f'NODE_NAME="node1"\nFALKORDB_DATA_DIR={tmp_path / "data"}  # disk\n')
+    fake = tmp_path / "docker"
+    fake.write_text('#!/usr/bin/env bash\necho "$*" >> "$FAKE_LOG"\necho "No such object" >&2\nexit 1\n')
+    fake.chmod(0o755)
+    (tmp_path / "data").mkdir()
+    (tmp_path / "data" / "dump.rdb").write_bytes(b"graphs")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("FALKORDB_")}
+    env |= {"PATH": f"{tmp_path}:{os.environ['PATH']}", "FAKE_LOG": str(tmp_path / "calls"),
+            "FALKORDB_BACKUP_DIR": str(tmp_path / "backups")}
+    proc = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=30, env=env)
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "calls").read_text().strip().endswith("orion-node1-falkordb")
+    assert len(list((tmp_path / "backups").glob("*.rdb"))) == 1

@@ -8,33 +8,60 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-env_value() { [ -f .env ] && sed -n "s/^$1=//p" .env | tail -n 1 || true; }
+# Compose strips quotes and trailing comments, so this does too.
+env_value() {
+    [ -f .env ] || return 0
+    sed -n "s/^$1=//p" .env | tail -n 1 | sed -E "s/[[:space:]]+#.*$//; s/[[:space:]]+$//; s/^[\"'](.*)[\"']$/\1/"
+}
 
 NODE="$(env_value NODE_NAME)"
 CONTAINER="${FALKORDB_CONTAINER:-orion-${NODE:-athena}-falkordb}"
-DATA_DIR="${FALKORDB_DATA_DIR:-$(env_value FALKORDB_DATA_DIR)}"
-DUMP="${DATA_DIR:-/mnt/graphdb/falkordb}/dump.rdb"
 BACKUP_DIR="${FALKORDB_BACKUP_DIR:-${HOME}/.orion/falkordb-backups}"
 WAIT="${FALKORDB_SAVE_WAIT_SEC:-120}"
 
 fail() { echo "pre_rebuild: $* -- FalkorDB is left as it is" >&2; exit 1; }
 cli() { docker exec "$CONTAINER" redis-cli "$@" | tr -d '\r'; }
-persistence() { cli INFO persistence | sed -n "s/^$1://p"; }
 
+# The folder comes from the container itself when there is one. Only a container docker says does not
+# exist counts as absent: any other error must not read as "nothing to copy".
 VERSION=stopped
-if [ "$(docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null || true)" = "true" ]; then
+RUNNING=""
+if STATE="$(docker inspect -f '{{.State.Running}} {{range .Mounts}}{{if eq .Destination "/var/lib/falkordb/data"}}{{.Source}}{{end}}{{end}}' "$CONTAINER" 2>&1)"; then
+    RUNNING="${STATE%% *}"
+    DATA_DIR="${STATE#* }"
+    [ -n "$DATA_DIR" ] || fail "$CONTAINER has no data folder mounted"
+elif grep -qi "no such" <<<"$STATE"; then
+    DATA_DIR="${FALKORDB_DATA_DIR:-$(env_value FALKORDB_DATA_DIR)}"
+    DATA_DIR="${DATA_DIR:-/mnt/graphdb/falkordb}"
+else
+    fail "cannot look at $CONTAINER: $STATE"
+fi
+DUMP="$DATA_DIR/dump.rdb"
+
+if [ "$RUNNING" = "true" ]; then
     VERSION="$(cli --raw MODULE LIST | grep -A 3 -x graph | grep -m 1 -xE '[0-9]+' || true)"
     [ -n "$VERSION" ] || fail "cannot read the running version of $CONTAINER"
-    BEFORE="$(cli TIME | head -n 1)"
-    cli BGSAVE SCHEDULE >/dev/null
+    # Redis refuses a save while another runs, and that other one may miss the latest writes. So wait
+    # until ours is accepted, then until it ends.
+    BEFORE=""
     for ((i = 0; ; i++)); do
-        [ "$(persistence rdb_last_save_time)" -ge "$BEFORE" ] && break
         [ "$i" -lt "$WAIT" ] || fail "no finished save within ${WAIT}s"
+        if [ -z "$BEFORE" ]; then
+            NOW="$(cli TIME | head -n 1)"
+            case "$(cli BGSAVE)" in *"saving started"*) BEFORE="$NOW" ;; esac
+        else
+            INFO="$(cli INFO persistence)"
+            if grep -qx "rdb_bgsave_in_progress:0" <<<"$INFO"; then
+                grep -qx "rdb_last_bgsave_status:ok" <<<"$INFO" || fail "the save failed"
+                SAVED="$(sed -n 's/^rdb_last_save_time://p' <<<"$INFO")"
+                [ "$SAVED" -ge "$BEFORE" ] || fail "the save did not finish"
+                break
+            fi
+        fi
         sleep 1
     done
-    [ "$(persistence rdb_last_bgsave_status)" = "ok" ] || fail "the last save failed"
-elif [ ! -e "$DUMP" ]; then
-    echo "pre_rebuild: no running FalkorDB and no $DUMP, nothing to copy"
+elif [ -z "$RUNNING" ] && [ ! -e "$DUMP" ]; then
+    echo "pre_rebuild: no FalkorDB container and no $DUMP, nothing to copy"
     exit 0
 fi
 

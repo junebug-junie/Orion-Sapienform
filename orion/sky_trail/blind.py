@@ -4,9 +4,10 @@ The orion_scope views are one guard. This is the second, on the dossier itself, 
 pasted into chat. Applied to ``row`` and ``facts`` on every hop, the generic one included. A dossier that
 hid something lists it in ``gaps``, so the omission is visible.
 
-* substrate_action_outcomes: ``arm`` (a randomized holdback), and ``frame_dispatch_count``, which recovers the
-  arm (0 on all 17 holdback rows, 1 on all 14 dispatched self_regulate rows). Until #4039 is decided.
-* dream_hypothesis / dream_cycle: the dream experiment's own list, ``orion.dream.introspect_sql.BLIND_FORBIDDEN_COLUMNS``
+* substrate_action_outcomes: ``arm`` (a randomized holdback). On the cooling act's own rows also what recovers it:
+  ``dispatch_id`` (the arm is a hash of it), ``frame_dispatch_count``, the surprise, the posterior and the forecast (``ROW_RULES``). The same surprise is copied
+  to temporal_self_event. Juniper, 2026-12-02: Orion stays blind to it (issue #4039).
+* dream_hypothesis / dream_cycle: the dream experiment's own columns, ``orion.blind_registry.DREAM_COLUMNS``
   (``arm``, ``ref_a``, ``ref_b``, ``cycle_json``; cycle_json holds the arm of every replay pair). A hypothesis not yet
   offered to Orion is hidden whole (``row_hidden``): curiosity shows each one once, arm hidden, and only then.
   orion_readonly cannot read these tables (2026-12-02, #4085).
@@ -14,6 +15,8 @@ hid something lists it in ``gaps``, so the omission is visible.
 * personality_evidence ``meta.arm``, attention_loop_outcome ``features_at_close.arm``, dream_day ``material``
   (each replay pair with its arm): mirror their orion_scope views (#4123).
 * personality_choice: ``situation`` and ``chosen_market_rank``, as its view does (PR #5344).
+* prime_picture_arm: ``arm``, whether a Prime thought was shown the standing picture (Understanding Step 1b). Orion has no
+  grant on the table.
 * prediction_intervention, substrate_world_action_episodes: ``arm``, and the episodes' ``settlement_state``, which
   recovers it (NULL on every control row, 'expired' on every treated row, 2026-12-02). Orion cannot read either (#4190).
 """
@@ -22,28 +25,24 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Optional
 
-from orion.dream.introspect_sql import BLIND_FORBIDDEN_COLUMNS as DREAM_BLIND
+from orion.blind_registry import RowRule, hidden_names, row_rules
 
-BLIND_COLUMNS: dict[str, frozenset[str]] = {
-    "substrate_action_outcomes": frozenset({"arm", "frame_dispatch_count"}),
-    "dream_hypothesis": frozenset(DREAM_BLIND),
-    "dream_cycle": frozenset(DREAM_BLIND),
-    "temporal_self_event": frozenset({"payload_json.arm"}),
-    "personality_evidence": frozenset({"meta.arm"}),
-    "attention_loop_outcome": frozenset({"features_at_close.arm"}),
-    "dream_day": frozenset({"material"}),
-    "personality_choice": frozenset({"situation", "chosen_market_rank"}),
-    "prediction_intervention": frozenset({"arm"}),
-    "attention_win_offer": frozenset({"arm", "counted", "why_not", "proof", "offered_at", "last_bid_at", "market_outcome",
-                                      "market_reason"}),  # the last four are empty for a held-back win
-    "substrate_world_action_episodes": frozenset({"arm", "settlement_state"}),
-}
+#: From the one list of experiments (issue #5248). Do not add a name here: add it there.
+BLIND_COLUMNS: dict[str, frozenset[str]] = {t: frozenset(names) for t, names in hidden_names().items()}
+#: Hidden on one experiment's own rows only.
+ROW_RULES: dict[str, RowRule] = row_rules()
 HIDDEN_GAP = "hidden: experiment blind ({cols} on {table})"
 
 
 def keeps_arm(kind: Any, payload: Any) -> bool:
     """The one arm the view shows: a self-inquiry curiosity run's (that arm is the line itself, not a blind)."""
     return kind == "curiosity_run" and isinstance(payload, Mapping) and payload.get("arm") == "self_inquiry"
+
+
+def _value_at(fields: Mapping[str, Any], name: str) -> Any:
+    top, dot, sub = name.partition(".")
+    value = fields.get(top)
+    return (value.get(sub) if isinstance(value, Mapping) else None) if dot else value
 
 
 def _drop_arms(value: Any) -> tuple[Any, bool]:
@@ -67,7 +66,10 @@ def scrub(table: str, fields: Mapping[str, Any], *, keep: frozenset[str] = froze
     """(fields without the blind columns, the columns dropped). ``keep`` exempts named columns."""
     out = dict(fields)
     hidden: list[str] = []
-    for col in sorted(BLIND_COLUMNS.get(table, frozenset()) - keep):
+    names = BLIND_COLUMNS.get(table, frozenset()) - keep
+    if (rule := ROW_RULES.get(table)) is not None and _value_at(fields, rule.where) == rule.value:
+        names |= frozenset(rule.names)
+    for col in sorted(names):
         top, dot, sub = col.partition(".")
         if dot:
             inner = out.get(top)

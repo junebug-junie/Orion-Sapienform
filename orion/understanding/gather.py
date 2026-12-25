@@ -2,7 +2,7 @@
 
 Excluded and unreadable events leave before the ranking, so they never take a seat. The ranking is
 ``orion.temporal_self.now.build_now``: events about a concern Prime holds first (at most 3), then every organ gets a seat
-before any gets a second, at most 2 per organ. Taking events in proportion to their number would show mostly forecasts
+before any gets a second, at most 2 per organ. An event the caller names in ``pinned`` has a seat before all of these. Taking events in proportion to their number would show mostly forecasts
 and camera percepts.
 """
 
@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Collection, Mapping, Optional, Sequence
 
 from orion.temporal_self.now import OrganRegistry, build_now, keep_latest_review_per_pr
 from orion.understanding.evidence import ALLOWED_KINDS, event_payload, evidence_text, label_lost_by_kind
@@ -61,8 +61,10 @@ def gather(
     held: Sequence[str] = (),
     arc_subjects: Optional[Mapping[str, str]] = None,
     max_events: int = GATHER_MAX_EVENTS,
+    pinned: Collection[str] = (),
 ) -> Gathered:
-    """``rows``: every event of the window (sql.WINDOW_EVENTS_SQL). ``held``: orion.prime.thought.held_now_refs(state)."""
+    """``rows``: every event of the window (sql.WINDOW_EVENTS_SQL). ``held``: orion.prime.thought.held_now_refs(state).
+    ``pinned``: event ids that keep a seat whatever else is in the window, the newest NOW_MAX_PINNED of them."""
     allowed = [r for r in rows if str(r["source_kind"]) in ALLOWED_KINDS]
     texts: dict[str, str] = {}
     unreadable: Counter[str] = Counter()
@@ -79,9 +81,11 @@ def gather(
             continue
         texts[event_id] = evidence.text
         candidates.append({**row, "payload": event_payload(row)})
+    pins = sorted((c for c in candidates if str(c["event_id"]) in pinned), key=lambda c: c["occurred_at"], reverse=True)
     now = build_now(
         candidates=keep_latest_review_per_pr(candidates), reader_organ=READER_ORGAN, since=since, as_of=as_of,
-        shown_id=run_ref, registry=with_reader(registry), max_items=max_events, held=held, arc_subjects=arc_subjects)
+        shown_id=run_ref, registry=with_reader(registry), max_items=max_events, held=held, arc_subjects=arc_subjects,
+        pinned=pins)
     events = tuple(GatheredEvent(i.event_id, i.source_kind, i.organ, i.occurred_at, texts[i.event_id], tuple(i.held_refs or ()))
                    for i in now.items)
     read = Counter(str(r["source_kind"]) for r in allowed)

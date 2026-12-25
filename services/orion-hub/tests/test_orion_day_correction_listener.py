@@ -447,8 +447,9 @@ def test_both_turn_end_paths_stamp_and_only_investigate_takes():
     ended = src.count("await self._spend_turn_ended(")
     # Three turn-end scorers: the investigation's direct turn, the durable turn (both stamp), and the
     # self-inquiry direct turn (since 2026-11-12 self-inquiry is measured too; it takes no corrections,
-    # so it has nothing to stamp). The durable turn stamps only when the turn is an investigation.
-    assert ended == 3 and src.count("await self._stamp_corrections(") == 2
+    # so it has nothing to stamp). The durable turn stamps only when the turn is an investigation. A fourth is the
+    # "Who am I now?" sitting inside the durable turn: also self-inquiry, so also nothing to stamp.
+    assert ended == 4 and src.count("await self._stamp_corrections(") == 2
     unstamped = set()
     for fn in ast.walk(tree):
         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name != "_turn_result_for":

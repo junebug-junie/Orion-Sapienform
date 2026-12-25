@@ -173,6 +173,23 @@ services:
     - name: public.substrate_node_prediction_error_baseline
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-attention-runtime/app/store.py
+  orion-body-roam:
+    writer: true
+    role: orion_body_roam
+    current_role: orion_body_roam
+    dsn_env_keys: [BODY_ROAM_PG_DSN, POSTGRES_URI]
+    superuser_dsn: false
+    dsn_from_root_env: false
+    # The planner of the body car's free roam (spec 2026-12-25). It keeps the place memory and the fitted speed
+    # table, and reads the stored segments for the fit (orion/embodiment/roam/learn.py).
+    reads: [public.embodied_roam_segment]
+    tables:
+    - name: public.body_place
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-body-roam/app/place_store.py
+    - name: public.body_roam_motion_model
+      privileges: [INSERT]
+      ref: orion/embodiment/roam/learn.py
   orion-cortex-exec:
     writer: true
     role: orion_cortex_exec
@@ -220,12 +237,14 @@ services:
     - public.vision_individuals_cursor
     - public.vision_motion_story
     - public.vision_motion_story_verdict
+    - public.vision_name_correction
     - public.vision_office_session
     - public.vision_percept_expectation
     - public.vision_person_attribution
     - public.vision_rollup
     - public.vision_scene_inventory
     - public.vision_unresolved
+    - public.vision_visit_belief
     tables:
     - name: public.attention_salience_trace
       privileges: [INSERT, SELECT]
@@ -323,6 +342,7 @@ services:
     reads:
     - public.act_downstream_use
     - public.attention_salience_trace
+    - public.body_roam_decision
     - public.bus_traffic_rollup_5m
     - public.cabinet_ambient_spike
     - public.causal_geometry_snapshots
@@ -339,6 +359,7 @@ services:
     - public.durable_run_workflow
     - public.embodied_action
     - public.embodied_body_event
+    - public.embodied_roam_segment
     - public.endogenous_outreach_decisions
     - public.energy_cost_accrued
     - public.energy_run_cost
@@ -404,10 +425,12 @@ services:
     - public.vision_handoff_street_outbox
     - public.vision_motion_story
     - public.vision_motion_story_verdict
+    - public.vision_name_correction
     - public.vision_office_session
     - public.vision_percept_expectation
     - public.vision_presence_transition
     - public.vision_scene_inventory
+    - public.vision_visit_belief
     - public.want_ledger
     - public.world_pulse_read_seed
     - public.world_pulse_run
@@ -664,6 +687,12 @@ services:
     - name: public.temporal_self_state
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-durable-runs/app/temporal_self_store.py
+    - name: public.prime_picture_arm
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_picture.py
+    - name: public.intent_head_start
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_picture.py
     - name: public.understanding_claim
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/understanding_store.py
@@ -676,6 +705,9 @@ services:
     - name: public.understanding_miss_answer
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/expecting_store.py
+    - name: public.understanding_reply
+      privileges: [INSERT, SELECT]
+      ref: services/orion-durable-runs/app/understanding_replies.py
     - name: public.understanding_version
       privileges: [INSERT, SELECT]
       ref: services/orion-durable-runs/app/understanding_store.py
@@ -780,6 +812,37 @@ services:
       tables:
       - public.episode_memory
       - public.episode_memory_referent
+      - public.temporal_self_event
+    - at: orion/exploration/words.py:ENERGY_SQL
+      tables:
+      - public.orion_energy_attribution_hourly
+    - at: orion/exploration/words.py:MEMORY_SQL
+      tables:
+      - public.episode_memory
+    - at: orion/exploration/words.py:ORGAN_SQL
+      tables:
+      - public.temporal_self_event
+    - at: orion/exploration/words.py:PROJECT_SQL
+      tables:
+      - public.orion_project
+    - at: orion/exploration/words.py:REFERENT_SQL
+      tables:
+      - public.episode_memory_referent
+    - at: orion/exploration/words.py:SCOUT_SQL
+      tables:
+      - public.scout_look
+    - at: orion/exploration/words.py:WANT_SQL
+      tables:
+      - public.orion_want_event
+    - at: orion/understanding/sql.py:BODY_SQL
+      tables:
+      - public.chat_history_log
+      - public.curiosity_run_outcomes
+      - public.episode_memory
+      - public.journal_entries
+      - public.world_pulse_read_seed
+    - at: orion/understanding/sql.py:EVENTS_BY_ID_SQL
+      tables:
       - public.temporal_self_event
     tables:
     - name: public.exploration_finding
@@ -947,18 +1010,21 @@ services:
     # - orion/grammar/query.py (via services/orion-hub/scripts/grammar_atlas_routes.py): grammar_atoms,
     #   grammar_compactions, grammar_edges, grammar_projections, grammar_temporal_hops, grammar_traces
     # - orion/sky_trail/relations.py SCOPED_VIEWS (inner_sky_routes.py and curiosity_investigation.py
-    #   SELF_INQUIRY_GRANTS_SQL): all 26 orion_scope.* views (also grants USAGE ON SCHEMA orion_scope)
+    #   SELF_INQUIRY_GRANTS_SQL): all 28 orion_scope.* views (also grants USAGE ON SCHEMA orion_scope)
     # - orion/curiosity/self_inquiry.py SELF_INQUIRY_PG_TABLES (_read_self_ledger): chat_stance_belief_log,
     #   self_knowledge_items, substrate_reverie_chain, substrate_reverie_thought
     # - orion/prediction/signal_history_sql.py (node_history_introspect_listener.py): substrate_node_signal_history
     # - services/orion-hub/scripts/substrate_biometrics_routes.py: substrate_node_biometrics_projection
     # durable_run_workflow is a public view.
+    # - config/mind_view/mind_map.yaml (mind_view_routes.py builds its SQL from it): every table of the Mind view. Rule 8 of
+    #   scripts/check_integration_seam.py fails on one that is missing here.
     # - orion/sky_trail/hops.py source_row (inner_sky_routes.py /explain): the source table of every experience kind,
     #   so a red or amber card shows its row's own reason. orion/sky_trail/tests/test_coverage_and_relations.py checks it.
     reads:
     - orion_scope.act_links
     - orion_scope.attention_loop_outcome
     - orion_scope.cockpit_turn_sighting
+    - orion_scope.curiosity_question_ask
     - orion_scope.dream_day
     - orion_scope.experience_shown_shuffle
     - orion_scope.exploration_work
@@ -979,12 +1045,16 @@ services:
     - orion_scope.substrate_action_outcomes
     - orion_scope.temporal_self_event
     - orion_scope.thought_decision
+    - orion_scope.vision_belief_check
     - orion_scope.vision_individual
     - orion_scope.vision_individual_pair_verdict
     - orion_scope.vision_naming_answer
+    - orion_scope.vision_visit_belief
     - public.aitown_chat_history_log
     - public.attention_salience_trace
     - public.attention_win_offered
+    - public.body_place
+    - public.body_roam_decision
     - public.bus_tract
     - public.cabinet_ambient_spike
     - public.causal_geometry_snapshots
@@ -1003,6 +1073,7 @@ services:
     - public.durable_run_workflow
     - public.embodied_action
     - public.embodied_body_event
+    - public.embodied_roam_segment
     - public.energy_bill_actual
     - public.energy_cost_accrued
     - public.energy_importer_status
@@ -1035,6 +1106,7 @@ services:
     - public.mind_atlas_concept
     - public.mind_atlas_contact
     - public.mind_atlas_window
+    - public.mind_expectation
     - public.mind_expectation_result
     - public.mind_runs
     - public.notify_requests
@@ -1088,6 +1160,10 @@ services:
     - public.temporal_self_arc
     - public.temporal_self_day
     - public.thought_decision
+    - public.understanding_claim
+    - public.understanding_miss
+    - public.understanding_miss_answer
+    - public.understanding_version
     - public.vision_ask_picture_verdict
     - public.vision_crop_observation
     - public.vision_events
@@ -1105,6 +1181,7 @@ services:
     - public.vision_rollup
     - public.vision_scene_inventory
     - public.vision_unresolved
+    - public.vision_visit_belief
     - public.want_ledger
     - public.whole_body_structure_hourly
     - public.world_pulse_article
@@ -1129,6 +1206,9 @@ services:
       - service: orion-durable-runs
         privileges: [UPDATE, SELECT]
         ref: services/orion-durable-runs/app/pr_review_brief_store.py
+    - name: public.body_operator_request
+      privileges: [SELECT, INSERT, UPDATE]
+      ref: services/orion-hub/scripts/embodiment_request_log.py
     - name: public.chat_turn_path
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/hub/chat_turn_path.py
@@ -1327,7 +1407,7 @@ services:
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/session_roundup_loop.py
     - name: public.person
-      privileges: [UPDATE, SELECT]
+      privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-hub/scripts/people_routes.py
       primary_basis: most write paths (tie broken by name)
       shared_writers:
@@ -1390,14 +1470,16 @@ services:
       ref: services/orion-hub/scripts/curiosity_answer_checks.py
     - name: public.self_now_sitting
       privileges: [INSERT, UPDATE, SELECT]
-      ref: services/orion-hub/scripts/curiosity_investigation.py
+      ref: services/orion-hub/scripts/self_now_sitting_run.py
     - name: public.self_concept_history
       privileges: [UPDATE, SELECT]
       # Live UPDATE path: Hub stamps reaffirmed_at / reaffirmed_count / reaffirmed_run_id on
-      # standing self.now rows (services/orion-hub/scripts/curiosity_investigation.py via
-      # orion/curiosity/self_now_gather.py REAFFIRM_SELF_DEFINITION_SQL, issue #5527), in addition
+      # standing self.now rows (services/orion-hub/scripts/self_now_sitting_run.py via
+      # orion/curiosity/self_now_gather.py REAFFIRM_SELF_DEFINITION_SQL, issue #5527), and withdrawn_at /
+      # withdrawn_reason when Orion takes an answer back
+      # (services/orion-hub/scripts/self_answer_withdrawal_listener.py), in addition
       # to the one-shot backfill script services/orion-hub/scripts/backfill_self_answer_full_text.py.
-      ref: services/orion-hub/scripts/curiosity_investigation.py
+      ref: services/orion-hub/scripts/self_now_sitting_run.py
       primary_basis: direct code write
       shared_writers:
       - service: orion-sql-writer
@@ -1540,6 +1622,9 @@ services:
       privileges: [INSERT, DELETE, SELECT]
       ref: orion/substrate/mutation_control_surface.py
       boot_ddl: true
+    - name: public.vision_belief_check
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/sitting_routes.py
     - name: public.vision_motion_story_part_verdict
       privileges: [INSERT, UPDATE, DELETE, SELECT]
       ref: services/orion-hub/scripts/motion_story_routes.py
@@ -1559,6 +1644,9 @@ services:
       - service: orion-sql-writer
         privileges: [DELETE, SELECT]
         ref: services/orion-sql-writer/app/vision_motion_loop.py
+    - name: public.vision_name_correction
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-hub/scripts/sitting_routes.py
     - name: public.world_pulse_read_seed
       privileges: [INSERT, UPDATE, SELECT]
       ref: orion/world_pulse_read/queue.py
@@ -1820,7 +1908,9 @@ services:
     - public.substrate_attention_broadcast_log
     - public.temporal_self_arc
     - public.temporal_self_event
+    - public.vision_belief_check
     - public.vision_motion_story_verdict
+    - public.vision_name_correction
     - public.vision_presence_transition
     - public.world_pulse_read_seed
     tables:
@@ -1830,6 +1920,12 @@ services:
     - name: public.embodied_body_event
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/embodied_body.py
+    - name: public.embodied_roam_segment
+      privileges: [INSERT, SELECT]
+      ref: services/orion-sql-writer/app/models/body_roam.py
+    - name: public.body_roam_decision
+      privileges: [INSERT]
+      ref: services/orion-sql-writer/app/models/body_roam.py
     - name: public.act_downstream_use
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/act_downstream_use.py
@@ -2343,6 +2439,9 @@ services:
     - name: public.vision_unresolved
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/vision_walkway.py
+    - name: public.vision_visit_belief
+      privileges: [INSERT, UPDATE, SELECT]
+      ref: services/orion-sql-writer/app/vision_belief.py
     - name: public.want_ledger
       privileges: [INSERT, UPDATE, SELECT]
       ref: services/orion-sql-writer/app/models/want_ledger.py
@@ -2429,6 +2528,9 @@ services:
     superuser_dsn: false
     reads:
     - public.chat_history_log
+    # experience_use, substrate_attention_schema, orion_scope.temporal_self_event: ATTENTION_REACTIONS_ENABLED and
+    # AROUSAL_SPELL_ATTENTION_ENABLED only (off). scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql.
+    - public.experience_use
     - public.grammar_events
     - public.orion_ask
     - public.orion_biometrics_summary
@@ -2439,8 +2541,10 @@ services:
     - public.retro_watch_look
     - public.retro_watch_preference
     - public.substrate_attention_frames
+    - public.substrate_attention_schema
     - public.substrate_field_applied_deltas
     - public.substrate_hub_presence
+    - orion_scope.temporal_self_event
     - public.vision_individual
     - public.vision_individual_pair_verdict
     - public.vision_rollup
@@ -2569,18 +2673,24 @@ services:
     - public.episode_memory
     - public.episode_memory_event
     - public.episode_memory_evidence
+    - public.episode_memory_referent
     - public.grammar_acts
     - public.harness_turn_trace
+    - public.journal_entries
     - public.memory_crystallization_history
     - public.memory_crystallizations
     - public.person
     - public.person_fact
     - public.prediction_turn_self_bet
+    - public.retro_line
     - public.self_concept_history
     - public.self_signal_outcome_association
     - public.substrate_attention_broadcast_log
     - public.substrate_attention_schema
     - public.substrate_durable_run_state
+    # ORION_REVERIE_AGENDA_THREADS_ENABLED only (off). scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql.
+    # The view, not the table: a blind experiment's arm must not reach a prompt.
+    - orion_scope.temporal_self_event
     - public.vision_individual
     - public.vision_percept_expectation
     - public.vision_scene_inventory
@@ -2697,6 +2807,9 @@ operator_writes:
 - table: public.vision_person_model_eval
   ref: services/orion-sql-writer/evals/run_person_recognition_eval.py
   why: --write inserts one row per held-out eval; an operator eval, not the running service
+- table: public.orion_read_grant_applied
+  ref: scripts/apply_orion_readonly_grant.py
+  why: one row per applied grant file, in the grant's own transaction; a coding session or Juniper runs it on the host
 operator_superuser_env:
 - path: .env_example
   reason: 'Root operator env: host-side migration and drift tooling (scripts/apply_post_pull_migrations.py, orion/sql_migration_drift.py).

@@ -255,7 +255,7 @@ def test_the_documented_lift_steps_work(db):
     assert payloads[_eid("curiosity_run", f"cur-{OFFER_ARMS[0]}")]["arm"] == OFFER_ARMS[0]
     assert all("arm" not in payloads[_eid("dream_hypothesis", f"hyp-{a}")] for a in DREAM_ARMS)
 
-    _psql_file(admin, sql=_lift_block("Both stopped, full undo"))
+    _psql_file(admin, sql=_lift_block("All three stopped, full undo"))
     assert _exec(readonly, "SELECT payload_json->>'arm' FROM temporal_self_event WHERE event_id = %s",
                  (_eid("dream_hypothesis", f"hyp-{DREAM_ARMS[0]}"),)) == [(DREAM_ARMS[0],)]
     assert not _refused(readonly, "SELECT 1 FROM public.temporal_self_event")

@@ -15,6 +15,8 @@ on:
       - 'services/*/.env_example'
       - 'services/*/docker-compose.yml'
       - 'orion/graph/falkor_client.py'
+      - 'orion/graph/compact_reply.py'
+      - 'orion/graph/tests/test_compact_reply.py'
       - 'orion/graph/tests/test_falkor_client.py'
       - 'orion/core/schemas/cognitive_substrate.py'
       - 'orion/core/schemas/frontier_curiosity.py'
@@ -43,6 +45,8 @@ on:
       - 'services/*/.env_example'
       - 'services/*/docker-compose.yml'
       - 'orion/graph/falkor_client.py'
+      - 'orion/graph/compact_reply.py'
+      - 'orion/graph/tests/test_compact_reply.py'
       - 'orion/graph/tests/test_falkor_client.py'
       - 'orion/core/schemas/cognitive_substrate.py'
       - 'orion/core/schemas/frontier_curiosity.py'
@@ -152,6 +156,13 @@ jobs:
         env:
           ORION_TEST_FALKOR_URI: redis://localhost:6379
         run: python -m pytest -q -rs orion/substrate/tests/test_falkor_direct.py orion/substrate/tests/test_falkor_anchor_store.py
+      - name: Compact replies decode to what the plain ones said (real FalkorDB, must not skip)
+        env:
+          ORION_TEST_FALKOR_URI: redis://localhost:6379
+        run: |
+          set -o pipefail
+          python -m pytest -q -rs orion/graph/tests/test_compact_reply.py | tee compact_reply.out
+          ! grep -q skipped compact_reply.out
       - name: Dynamics tick does not revert concurrent writes (real FalkorDB, must not skip)
         env:
           ORION_TEST_FALKOR_URI: redis://localhost:6379

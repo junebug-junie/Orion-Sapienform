@@ -48,3 +48,33 @@ async def test_learner_failure_is_recorded_not_raised():
     stop.set()
     await asyncio.wait_for(task, 1)
     assert loop.last["error"].startswith("RuntimeError")
+
+
+def test_the_learner_asks_for_surprises_at_the_bar_hunger_uses(monkeypatch):
+    """A stated chance of exactly 10% scores ln 10 only by luck of the float path: hunger reads it with SURPRISE_BAR_FLOOR, so the learner does."""
+    import asyncio
+    from contextlib import asynccontextmanager
+    from datetime import datetime, timezone
+
+    from app import relief_store
+    from orion.prime.hunger import SURPRISE_BAR_FLOOR
+
+    asked = {}
+
+    class Conn:
+        @asynccontextmanager
+        async def transaction(self): yield
+        async def execute(self, *a): pass
+
+    class Pool:
+        @asynccontextmanager
+        async def connection(self): yield Conn()
+
+    async def rows(conn, sql, args):
+        asked[sql] = args
+        return []
+
+    monkeypatch.setattr(relief_store, "_rows", rows)
+    at = datetime(2026, 12, 25, tzinfo=timezone.utc)
+    asyncio.run(relief_store.read_inputs(Pool(), lo=at, hi=at, own_kinds=[], registered_kinds=[]))
+    assert asked[relief_store.SURPRISE_SQL]["bar"] == SURPRISE_BAR_FLOOR

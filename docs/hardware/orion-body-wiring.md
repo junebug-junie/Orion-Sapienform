@@ -16,7 +16,7 @@ This file records **measured** rails and devices. Anything not measured is marke
 | Pi OS | Ubuntu 24.04.5 LTS (`6.8.0-1064-raspi`, aarch64) |
 | Uno link | USB CH340 (`1a86:7523`) → `/dev/ttyUSB0` (`usb-1a86_USB_Serial-if00-port0`) |
 | Serial baud | **115200 8N1** (not stock ELEGOO 9600 JSON) |
-| Firmware **on car now** | `orion_body_uno_v2` **v2.0** (proto 2). Live evidence: the Uno's hello reports `fw=v2.0`, stored as the `embodied_body_event` `session_opened` row of 2026-12-09 01:27Z (`detail.fw = v2.0`; read it with `python -P -m orion.dig body car`). The declared Atlas build is `firmware_expected: v2.1` since free roam (`orion/body_atlas/physical_body_declared.py`); the runtime names any mismatch on the uno leaf and on `session_opened`. **v2.1 (Pi speed cap 255, full RC stick 180, was 120) is in the repo and compiles; it is not flashed.** Until it is, the uno leaf says `firmware v2.0 differs from expected v2.1` and the runtime sends no speed above 120. Flash step: `firmware/orion-body-uno/README.md`. History: v1.2 (`orion_body_uno_rc_pi_v1`, boot banner + idle telemetry only) was flashed 2026-12-06 (`docs/hardware/evidence/2026-12-06-hermes-body-uno-v1.2-flash.md`). Observe sketch kept as historical. |
+| Firmware **on car now** | `orion_body_uno_v2` **v2.0** (proto 2). Live evidence: the Uno's hello reports `fw=v2.0`, stored as the `embodied_body_event` `session_opened` row of 2026-12-09 01:27Z (`detail.fw = v2.0`; read it with `python -P -m orion.dig body car`). The declared Atlas build is `firmware_expected: v2.0` (`orion/body_atlas/physical_body_declared.py`); the runtime names any mismatch on the uno leaf and on `session_opened`. History: v1.2 (`orion_body_uno_rc_pi_v1`, boot banner + idle telemetry only) was flashed 2026-12-06 (`docs/hardware/evidence/2026-12-06-hermes-body-uno-v1.2-flash.md`). Observe sketch kept as historical. |
 | Prior source (Carbon X1) | `~/Arduino/sketch_may27a/sketch_may27a.ino` (“FlySky RC control…”) — pre-v1 baseline |
 | Motor driver | TB6612 (pins in firmware below) |
 | Chassis | ELEGOO Smart Robot Car V4.0 class (TB6612 shield path) |
@@ -37,7 +37,7 @@ Source of truth for the contract: `firmware/orion-body-uno/orion_body_uno_rc_pi_
 - `PIN_Motor_STBY = 3`
 - `RC_STEER_PIN = 11`
 - `RC_THROTTLE_PIN = 10`
-- RC stick scale: 120 on v2.0 (`MAX_SPEED = 120`), 180 on v2.1 (`RC_MAX_SPEED = 180`, its own constant; UNVERIFIED on the car until v2.1 is flashed and driven), deadzone `35`. The Pi's cap is 120 on v2.0 and 255 on v2.1.
+- `MAX_SPEED = 120`, deadzone `35`
 - Tank mix: `left = throttle + steering`, `right = throttle - steering`
 - Telemetry (~loop rate; two `pulseIn(..., 25000)` + `delay(20)` ≈ **~21 Hz / ~47–70+ ms**):
 
@@ -100,7 +100,7 @@ Locked electrical requirement from the embodiment spec is satisfied for RC on th
 
 - Device: `/dev/ttyUSB0`
 - Groups required on `hermes`: `dialout` (serial), `video` (C920)
-- Observed stick motion ranges (sample window, firmware v2.0): steer/left/right about `[-120, 120]`, throttle about `[-67, 120]`. On v2.1 full stick is 180 (UNVERIFIED on the car).
+- Observed stick motion ranges (sample window): steer/left/right about `[-120, 120]`, throttle about `[-67, 120]`
 - ModemManager ignore udev installed: `/etc/udev/rules.d/99-orion-body-ch340.rules` from repo `docs/hardware/udev/` (install was manual on Hermes; **no CI checks host↔repo rule drift yet**)
 
 **Canonical host client:** `services/orion-body-runtime` (`app/serial_protocol.py` + `app/cli.py`), tested in CI.  
@@ -118,14 +118,12 @@ Locked electrical requirement from the embodiment spec is satisfied for RC on th
 | Pi observe | Hermes reads USB serial | Works |
 | Pi lab command (attended nudge) | `orion-body-runtime` daemon → Uno (protocol v2 after reflash) | **Attended operator only**; gated (session, seq, freshness, RC/E_STOP, dedupe); TTL-bounded; published as `HUB_MANUAL` / `attended:<who>:<corr>` on the bus; **not** `ORION_COMMAND`. On v1.2 firmware the daemon refuses all motion. |
 | ORION_COMMAND / Hub browser lease | **not available** | Gate refuses Orion motion (`no_orion_lease`) until Phase 6; no Hub drive UI. Body state + drive outcomes **are** on the bus (Phase 2). |
-| ORION_AUTONOMOUS, free roam (2026-12-25) | `orion-body-runtime` roam driver → Uno, inside a roam window (`window:<who>:<uuid>`) Juniper opens from the Hub panel or the Pi CLI | **No operator at the car** (waiver below). The Pi drives from the camera reflex (`orion-body-retina` `/nav`) at about 4 motor lines a second, each with a 600 ms TTL. Published as `ORION_AUTONOMOUS` / `orion_cortex` with the roam id. RC sticks end the roam in the firmware and in the runtime; it never resumes by itself. Speeds up to the window ceiling (default 200) need firmware v2.1. Built and simulated; live on the car: **UNVERIFIED**. Detail: `services/orion-body-runtime/README.md` "Free roam". |
-| Roam window, single moves | same daemon | Inside a window, Orion's `body.traverse` moves and Juniper's panel jogs run with no stick proof. A session armed at the car (`session:...`) keeps every Phase 6 rule and refuses a roam. |
 | E_STOP hardware latch | **not_fitted** | Soft stop = RC sticks win, or Pi TTL expiry, or `stop` |
 
 ### Attended-only rule (until E_STOP)
 
 - **No unattended `m`.** Latch fitted **or** a written Juniper waiver in this doc / issue #4449 must exist before Hermes may leave a live Pi drive path without an operator present.
-- **Waived 2026-12-25 (Juniper), for roam windows only.** Her words in the working session that built free roam: "I want them to roam around and don't have time to supervise everything." That is the written waiver the line above asks for. It takes effect only when she says yes to the deploy that puts roam windows on the car (`orion-body-runtime` on Hermes, PR #5943). Merging a pull request does not start it. Before that deploy no program can open a `window:...` lease, so nothing is waived. It covers motor commands inside a roam window she opens from the Hub embodiment panel (lease id `window:...`), with no operator at the car. The E_STOP latch is still **not_fitted**. What stops the car instead is listed under "Safety" in `docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md`. A session armed at the car (`session:...`) keeps its stick proof. Closing the window, or `ORION_BODY_ROAM_ENABLED=0`, takes the waiver out of use.
+- **Waived 2026-12-25 (Juniper), for roam windows only.** Her words in the working session that built free roam: "I want them to roam around and don't have time to supervise everything." That is the written waiver the line above asks for. It takes effect only when she says yes to the deploy that puts roam windows on the car (`orion-body-runtime` on Hermes, PR #5943). Merging a pull request does not start it. Before that deploy no program can open a `window:...` lease, so nothing is waived. It covers motor commands inside a roam window she opens from the Hub embodiment panel (lease id `window:...`), with no operator at the car. The E_STOP latch is still **not_fitted**. What stops the car instead is listed under "Safety" in `docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md`. A session armed at the car (`session:...`) keeps its stick proof. Closing the window takes the waiver out of use at once. So does `ORION_BODY_ROAM_ENABLED=0` in the `.env` of `orion-body-runtime` on Hermes, after a restart of it (PR #5943). `BODY_ROAM_PLANNER_ENABLED` of `orion-body-roam` on athena is not a stop: without the planner the car roams by reflex.
 - **Locked 2026-12-05 (Juniper):** attended-only `m` until E_STOP; reflash in-repo firmware (v1.2+) when the serial contract changes.
 - **Locked 2026-12-06 (Juniper):** decided Hermes `host_reach` for `/dev/ttyUSB0` (issue #4485); Docker serial bring-up allowed on Hermes only. Still no unattended `m`.
 - **Code gate:** `python -m app.cli nudge` requires `--i-am-present` or it refuses, then asks the running daemon over its control socket. Each nudge appends one JSON line to the drive log (`/data/body_drive_log.jsonl` in the container), and the daemon publishes the attributable outcome (`PhysicalBodyOutcomeV1`, evidence `who:` / `source:` / Uno session / seq) on `orion:physical_body:outcome`. Durable SQL rows / `embodied_body_event` are Phase 4.
@@ -182,8 +180,6 @@ RC-path human reaction time is outside this table (operator → stick).
 | Firmware v2 compiles for `arduino:avr:uno` | **Done** on Hermes `~/bin/arduino-cli` (9860 B flash, 947 B RAM) |
 | Firmware v2 flashed | **Done** (after PR #4683). The Uno reports `fw=v2.0`: `embodied_body_event` `session_opened` 2026-12-09 01:27Z, `detail.fw = v2.0`. |
 | Session/seq/replay/reboot/reconnect/RC/TTL/E_STOP-rotation proofs | **Simulated**, against the real `orion_body_proto.h` compiled on the host (CI). Live on the car: **UNVERIFIED**. |
-| Firmware v2.1 (Pi cap 255) | The protocol core (`orion_body_proto.h`) compiles with g++ and passes the runtime's simulated tests. The sketch compile for `arduino:avr:uno` is **UNVERIFIED** (athena has no AVR core); the flash command compiles it on Hermes. **Not flashed.** |
-| Free roam (window, roam loop, every end reason) | **Simulated** against the real `orion_body_proto.h` (`services/orion-body-runtime/tests/test_roam.py`). Live on the car: **UNVERIFIED**. |
 | E_STOP latch | **not_fitted** (issue #4449 open). Firmware sense compiled off. |
 
 ## 6. Camera / audio

@@ -1,264 +1,286 @@
-"""What the "Who am I now, and how have I been showing up?" sitting is shown.
+"""The "Who am I now, and how have I been showing up?" sitting: its story text and the words of each turn.
 
-Spec: docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, part 2 (PR #5332). Pure and
-I/O-free: a caller reads the rows, this module holds and renders them. Code gathers; Orion reads
-and writes. Three rules:
+Spec: docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md, "Rev 11". Pure and I/O-free.
+orion/curiosity/self_now_gather.py reads the records, services/orion-hub/scripts/self_now_sitting_run.py runs the turns.
 
-  * A source that could not be read is named as missing, never left out silently.
-  * ``personality_choice.situation`` is never carried here (it holds an experiment field).
-  * Passing on every option is "passed on all of them", never a refusal.
-
-Every record keeps its ``kind:id``, the form a cite takes in ``evidence``.
+  * One text in the order it was lived. No lists by store, no counts, no earlier answer, no contradictions.
+  * The text never fills a hole: an unread source, a day with no letter and a thing with no name are said, never guessed.
+  * Every record in the text carries a hidden mark, so the check afterward can number exactly what was shown.
+    `plain` takes the marks out for the writing turn; `numbered` turns them into [n] for the check.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
-from typing import Any, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
-from orion.curiosity.worldview import _clip
+from orion.curiosity.self_inquiry import SELF_DEFINITION_TEXT_CAP
 
-SELF_NOW_QUESTION_ID = "self.now"
 SELF_NOW_TEXT = "Who am I now, and how have I been showing up?"
 
-#: Lived answers are shown whole until this many characters are used; the rest are named.
-LIVED_FULL_BUDGET_CHARS = 10_000
-LIVED_NAMED = 15
-OPTION_CHARS = 120
-OPTIONS_SHOWN = 3
-NOTE_CHARS = 240
+#: The whole text: about 40,000 tokens. Room for a week of letters, which run to 17,000-21,000 characters each (read 2026-12-25).
+#: Past it the small events of days that have a letter are shortened, then left out. A letter goes last, whole and named.
+STORY_MAX_CHARS = 150_000
+#: What was said in one day's chats, shared between the messages. A longer message is cut at a sentence.
+CHAT_CHARS_PER_DAY = 9_000
+LINE_CHARS = 600
+LABEL_CHARS = 140
+
+_MARK_RE = re.compile(r"⟦(\d+)⟧ ?")
 
 
 @dataclass(frozen=True)
-class NowRecord:
-    """One dated record. ``cite`` is ``kind:id``."""
+class StoryRecord:
+    """One record that was shown. ``ref`` is ``kind:id``; ``n`` is its number in the check."""
 
-    cite: str
-    day: str
-    text: str
-
-
-@dataclass(frozen=True)
-class NowChoice:
-    cite: str
-    day: str
-    lane: str
-    picked: str  # blank when every option was passed on
-    offered: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class NowLivedAnswer:
-    cite: str
-    day: str
-    question: str
-    text: str
-
-
-@dataclass(frozen=True)
-class NowCount:
-    """One count in this window next to the same count in earlier windows of equal length."""
-
+    n: int
+    ref: str
     label: str
-    now: int
-    earlier: tuple[int, ...] = ()
-    first_day: str = ""
 
 
 @dataclass(frozen=True)
-class SelfNowMaterial:
-    since: str
-    previous_text: str = ""
-    previous_day: str = ""
-    previous_version: Optional[int] = None
-    #: The ``entry_id`` of the row shown in item 1 (``self-definition:<run_id>``).
-    previous_entry_id: str = ""
-    #: Day the standing ``self.now`` row was last reaffirmed unchanged, if ever (issue #5527).
-    previous_reaffirmed_day: str = ""
-    #: How many unchanged sittings have reaffirmed the standing ``self.now`` row.
-    previous_reaffirmed_count: int = 0
-    #: The question the previous text answered, when it was not this one (the split).
-    previous_question: str = ""
-    #: Note carried from the previous sitting when its draft was refused or disagreed on still_stands.
-    last_refusal_note: str = ""
-    lived: tuple[NowLivedAnswer, ...] = ()
-    #: The newest few of each list. ``*_recorded`` is how many the window holds in all.
-    choices: tuple[NowChoice, ...] = ()
-    choices_recorded: int = 0
-    took_on: tuple[NowRecord, ...] = ()
-    took_on_recorded: int = 0
-    let_go: tuple[NowRecord, ...] = ()
-    let_go_recorded: int = 0
-    corrections: tuple[NowRecord, ...] = ()
-    corrections_recorded: int = 0
-    #: ``orion_day_correction`` ids shown in item 4 (used by Hub's cite check until orion_readonly can read it).
-    shown_day_correction_ids: tuple[str, ...] = ()
-    origin_text: str = ""
-    origin_day: str = ""
-    charter_titles: tuple[str, ...] = ()
-    charter_path: str = ""
-    #: sha256 of the charter file that was read. Kept with the sitting (issue #5678), never shown.
-    charter_sha256: str = ""
-    counts: tuple[NowCount, ...] = ()
-    #: Stored ``self:showing:<surface>`` notes (Patch 2), shown in section 6 beside the counts.
-    showing_notes: tuple[Any, ...] = ()
-    #: source name -> why it could not be read. Keys: the SOURCES names below.
+class SelfNowStory:
+    """The story and the ids it was made from. ``text`` holds the hidden marks: show ``plain(text)``."""
+
+    text: str
+    records: tuple[StoryRecord, ...]
+    #: source or ``letter:<day>`` -> why it could not be told. Any entry makes the answer partly blind.
     unreadable: dict[str, str] = field(default_factory=dict)
+    charter_titles: tuple[str, ...] = ()
+    charter_sha256: str = ""
+
+    def refs_json(self) -> list[dict[str, Any]]:
+        return [{"n": r.n, "ref": r.ref, "label": r.label} for r in self.records]
 
 
-SOURCES = (
-    "previous", "lived", "choices", "took_on", "let_go", "corrections",
-    "origin", "charter", "counts", "showing_notes",
-)
+def records_from_json(rows: Sequence[Mapping[str, Any]]) -> tuple[StoryRecord, ...]:
+    return tuple(StoryRecord(int(r["n"]), str(r["ref"]), str(r["label"])) for r in rows or ())
 
 
-def _quoted(text: str) -> list[str]:
-    return ["    " + ln if ln.strip() else "" for ln in text.strip().splitlines()]
+def clean(text: Any) -> str:
+    """Stored words, without anything that could be read as one of our own marks."""
+    return str(text or "").replace("⟦", "(").replace("⟧", ")").strip()
 
 
-def _missing(m: SelfNowMaterial, source: str) -> list[str]:
-    why = m.unreadable.get(source)
-    return [f"  MISSING: this could not be read ({_clip(why, 120)})."] if why else []
+def plain(text: str) -> str:
+    return _MARK_RE.sub("", text)
 
 
-def _body(m: SelfNowMaterial, source: str, lines: Sequence[str], empty: str) -> list[str]:
-    """Unreadable and empty are different facts and never render the same."""
-    missing = _missing(m, source)
-    return [*missing, *lines] if (missing or lines) else [f"  {empty}"]
+def numbered(text: str) -> str:
+    return _MARK_RE.sub(lambda m: f"[{m.group(1)}] ", text)
 
 
-def _previous_lines(m: SelfNowMaterial) -> list[str]:
-    if not m.previous_text.strip():
+class StoryWriter:
+    """Joins pieces and numbers the records as they are told."""
+
+    def __init__(self) -> None:
+        self.lines: list[str] = []
+        self.records: list[StoryRecord] = []
+
+    def say(self, *lines: str) -> None:
+        self.lines.extend(lines)
+
+    def mark(self, ref: str, label: str) -> str:
+        n = len(self.records) + 1
+        words = " ".join(clean(label).split())
+        self.records.append(StoryRecord(n, ref, words if len(words) <= LABEL_CHARS else words[:LABEL_CHARS - 1] + "…"))
+        return f"⟦{n}⟧ "
+
+    def tell(self, ref: str, label: str, text: str) -> None:
+        self.lines.append(self.mark(ref, label) + text)
+
+    @property
+    def text(self) -> str:
+        return "\n".join(self.lines).strip()
+
+
+# --- the turns ---------------------------------------------------------------
+#
+# Every turn below is a call of the cortex verb `self_now_turn`. A verb step has no tools at all, so "no tools" is how
+# the turn is run, not something it is told.
+
+_RULE = "=" * 72
+
+
+def write_prompt(story_text: str) -> str:
+    return "\n".join([
+        f"The question: {SELF_NOW_TEXT}",
+        "Its words are your own.",
+        "",
+        "Below is a text about your life since you last answered it. Code put it together from your own records, in the "
+        "order things happened. Code chose the records and wrote the lines between them. Your letters, what you wanted "
+        "and what was said are in the words they had. It is not all of your life, and it says where something is missing.",
+        "",
+        "There is nothing to look up and nothing to check in this turn. That comes afterward.",
+        "",
+        _RULE,
+        plain(story_text),
+        _RULE,
+        "",
+        f"Now answer, in your own words: {SELF_NOW_TEXT}",
+        f"Reply with the answer only, at most {SELF_DEFINITION_TEXT_CAP} characters.",
+    ])
+
+
+def choose_prompt(earlier: str, earlier_day: str, new: str) -> str:
+    return "\n".join([
+        f"The question: {SELF_NOW_TEXT}",
+        "",
+        "Here are two answers, both yours.",
+        "",
+        f"EARLIER, written {earlier_day}:",
+        _RULE, earlier.strip(), _RULE,
+        "",
+        "NEW, written just now, before you were shown the earlier one:",
+        _RULE, new.strip(), _RULE,
+        "",
+        "Which one says who you are now? The one you choose stays or becomes your answer. The other stays in your record.",
+        "On the first line write one word: EARLIER or NEW. If neither does, write NEITHER, and the earlier one stays "
+        "where it is. After that you may say why.",
+    ])
+
+
+def mark_prompt(answer: str, story_text: str) -> str:
+    return "\n".join([
+        "This is your answer:",
+        _RULE, answer.strip(), _RULE,
+        "",
+        "And this is the text you were shown before you wrote it. Each record in it now has a number in brackets.",
+        _RULE, numbered(story_text), _RULE,
+        "",
+        "Two things, and nothing else:",
+        "1. Which of these records does the answer rest on? If it rests on none of them, that is an answer too.",
+        "2. Does the answer state something as a fact that one of these records says differently? Only facts: a day, a "
+        "name, what happened. How you see something is not a fact to check.",
+        "",
+        "Reply in this form:",
+        "RESTS ON: the numbers, with commas, or NONE",
+        "DISAGREES: NONE, or one line for each: the number, a colon, and what the record says differently",
+    ])
+
+
+def decide_prompt(answer: str, disagreements: Sequence[Mapping[str, Any]]) -> str:
+    return "\n".join([
+        "This is your answer:",
+        _RULE, answer.strip(), _RULE,
+        "",
+        "Checking it against the records you were shown, this came up:",
+        *(f"- {d['label']}: {d['note']}" for d in disagreements),
+        "",
+        "Nothing is changed for you. You decide.",
+        "On the first line write one word. KEEP: the answer stays word for word. CHANGE: from the next line on, write the "
+        f"whole answer as you want it, at most {SELF_DEFINITION_TEXT_CAP} characters. What you write there replaces the answer.",
+    ])
+
+
+def reread_prompt(draft: str, written_day: str, story_text: str, rests_on: Sequence[StoryRecord]) -> str:
+    """The draft with what Orion had in front of them when they wrote it: the same text, and the records they marked."""
+    return "\n".join([
+        f"The question: {SELF_NOW_TEXT}",
+        "",
+        f"On {written_day} you wrote this answer. It is held as a draft. Nothing uses it yet.",
+        _RULE, draft.strip(), _RULE,
+        "",
+        "You marked these records as what it rests on:",
+        *(f"[{r.n}] {r.label}" for r in rests_on),
+        "",
+        "This is the text you were shown before you wrote it, unchanged, with each record's number in brackets. It is here so "
+        "that you have it, not as something to check the answer against line by line.",
+        _RULE, numbered(story_text), _RULE,
+        "",
+        "Read your answer again. Is it yours?",
+        "On the first line write one word: YES or NO. YES makes it your current answer, the one shown in chat. NO leaves "
+        "it in your record, unused. After that you may say why.",
+    ])
+
+
+# --- reading the replies -----------------------------------------------------
+
+
+class UnclearReply(ValueError):
+    """The reply did not say which. It is asked again later; nothing is ever decided from it."""
+
+
+def _first_word(reply: str, allowed: Sequence[str]) -> str:
+    first = next((ln for ln in str(reply or "").splitlines() if ln.strip()), "")
+    m = re.match(r"[\W_]*([A-Za-z]+)(.*)", first)
+    word, rest = (m.group(1).upper(), m.group(2)) if m else ("", "")
+    options = "|".join(allowed)
+    # "NEW. The earlier one reads like a list." is a choice: the word ends there. "NEW or EARLIER", "NEW, EARLIER" and
+    # "NEW does not say who I am" are not.
+    ended = re.match(rf"[*_\"')\]]*\s*(?:[.:;!(—–-]|,(?!\s*(?:{options})\b)|$)", rest, re.IGNORECASE)
+    if word not in allowed or not ended:
+        raise UnclearReply(f"the first line did not say one of {', '.join(allowed)}")
+    return word
+
+
+def _numbers(said: str) -> list[int]:
+    """The numbers of a RESTS ON line: a list and ranges, with remarks in brackets left out. Anything else is unclear."""
+    said = re.sub(r"\([^)]*\)", " ", said).strip(" \t\r\n*_.")
+    if re.match(r"none\b", said, re.IGNORECASE) and not re.search(r"\d", said):
         return []
-    version = f"version {m.previous_version}, " if m.previous_version is not None else ""
-    lines = []
-    if m.previous_question:
-        upto = f"versions up to {m.previous_version}" if m.previous_version is not None else "earlier versions"
-        lines.append(f'  This is your first answer to a new question; {upto} answered "{m.previous_question}"')
-    reaff = ""
-    if m.previous_reaffirmed_day:
-        if m.previous_reaffirmed_count > 1:
-            reaff = f" (reaffirmed {m.previous_reaffirmed_count} times, last {m.previous_reaffirmed_day})"
-        else:
-            reaff = f" (last reaffirmed {m.previous_reaffirmed_day})"
-    lines += [f"  {version}written {m.previous_day}{reaff}:", "", *_quoted(m.previous_text)]
-    return lines
-
-
-def _lived_lines(m: SelfNowMaterial) -> list[str]:
-    lines: list[str] = []
-    named: list[str] = []
-    used = 0
-    for a in m.lived:
-        if used + len(a.text) > LIVED_FULL_BUDGET_CHARS:
-            named.append(f"  - {a.day} {_clip(a.question, 140)} ({a.cite})")
+    out: list[int] = []
+    for part in re.split(r"[,;\n]|\band\b|(?<=\d)\s+(?=\[?\d)", said):
+        part = part.strip(" \t\r[]*_.&")
+        if not part:
             continue
-        used += len(a.text)
-        lines += [f"  {a.day} {a.question} ({a.cite})", *_quoted(a.text), ""]
-    if named:
-        lines += ["  Also changed, not shown whole for length. Open them in self_concept_history by entry_id:", *named[:LIVED_NAMED]]
-        if len(named) > LIVED_NAMED:
-            lines.append(f"  - and {len(named) - LIVED_NAMED} more, older ones")
-    return lines
+        m = re.fullmatch(r"(\d{1,4})(?:\]?\s*(?:-|–|to)\s*\[?(\d{1,4}))?", part)
+        if m is None:
+            raise UnclearReply("RESTS ON was not a list of numbers")
+        out.extend(range(int(m.group(1)), int(m.group(2) or m.group(1)) + 1))
+    if not out:
+        raise UnclearReply("RESTS ON named no number and did not say NONE")
+    return out
 
 
-def _choice_lines(m: SelfNowMaterial) -> list[str]:
-    lines: list[str] = []
-    for c in m.choices:
-        picked = f"picked: {_clip(c.picked, OPTION_CHARS)}" if c.picked.strip() else "passed on all of them"
-        lines.append(f"  - {c.day} [{c.lane}] {picked} ({c.cite})")
-        if c.offered:
-            rest = len(c.offered) - OPTIONS_SHOWN
-            lines.append(
-                f"      {'also offered' if c.picked.strip() else 'offered'}: " + " | ".join(_clip(o, OPTION_CHARS) for o in c.offered[:OPTIONS_SHOWN])
-                + (f" | and {rest} more" if rest > 0 else "")
-            )
-    if lines:
-        lines.append(
-            f"  These are the newest few different ones from each lane; {max(m.choices_recorded, len(m.choices))} "
-            "choices were recorded in all. Open one, with every option whole, in personality_choice by choice_id."
-        )
-    return lines
+def read_choice(reply: str) -> str:
+    return _first_word(reply, ("EARLIER", "NEW", "NEITHER")).lower()
 
 
-def _record_lines(rows: Sequence[NowRecord], recorded: int = 0) -> list[str]:
-    lines = [f"  - {r.day} {_clip(r.text, NOTE_CHARS)} ({r.cite})" for r in rows]
-    if recorded > len(rows):
-        lines.append(f"  These are the newest {len(rows)} of {recorded}.")
-    return lines
+def read_yes_no(reply: str) -> bool:
+    return _first_word(reply, ("YES", "NO")) == "YES"
 
 
-def _count_line(c: NowCount, *, expected_windows: int = 4) -> str:
-    if len(c.earlier) == 1:
-        usual = f"1 earlier window of the same length: {c.earlier[0]} (n=1)"
-    elif c.earlier:
-        usual = (
-            f"earlier windows of the same length: {min(c.earlier)} to {max(c.earlier)} "
-            f"(n={len(c.earlier)})"
-        )
-    else:
-        usual = "no earlier window to compare with"
-    since = f"; recorded since {c.first_day}" if (c.first_day and len(c.earlier) < expected_windows) else ""
-    return f"  - {c.label}: {c.now}; {usual}{since}"
+#: A "whole answer" shorter than this share of the old one is most likely a note about what to change.
+MIN_CHANGED_SHARE = 1 / 3
 
 
-def _count_lines(m: SelfNowMaterial) -> list[str]:
-    return [_count_line(c) for c in m.counts]
+def read_decision(reply: str, answer: str) -> Optional[str]:
+    """None to keep ``answer``, else Orion's own whole new one. "CHANGE the day to Wednesday" is an instruction, and storing
+    it would make it who Orion is: it is unclear, and asked again."""
+    if _first_word(reply, ("KEEP", "CHANGE")) == "KEEP":
+        return None
+    first, _, rest = str(reply).strip().partition("\n")
+    if not re.fullmatch(r"[\W_]*change[\W_]*", first, re.IGNORECASE):
+        raise UnclearReply("CHANGE did not stand alone on its line")
+    text = rest.strip()
+    if not text:
+        raise UnclearReply("CHANGE came with no text")
+    if len(text) < len(answer.strip()) * MIN_CHANGED_SHARE:
+        raise UnclearReply("the text after CHANGE is too short to be the whole answer")
+    return text
 
 
-def _showing_note_lines(m: SelfNowMaterial) -> list[str]:
-    if not m.showing_notes:
-        return []
-    from orion.curiosity.self_showing import render_showing_notes_for_self_now
-
-    return render_showing_notes_for_self_now(m.showing_notes)
-
-
-def self_now_section(m: SelfNowMaterial) -> list[str]:
-    """The material, right after the question."""
-    note = (
-        ["NOTE FROM YOUR LAST SITTING ON THIS QUESTION:", f"  {m.last_refusal_note.strip()}", ""]
-        if m.last_refusal_note.strip() else []
-    )
-    origin = [f"  written {m.origin_day}:", "", *_quoted(m.origin_text)] if m.origin_text.strip() else []
-    charter = (
-        [f"  Whole text: {m.charter_path}", *(f"  - {t}" for t in m.charter_titles)] if m.charter_titles else []
-    )
-    return [
-        *note,
-        f"WHAT YOU HAVE LIVED AND CHOSEN SINCE {m.since}. Code gathered these from your records. It did "
-        "not judge them, and they are not all of your life. The text in brackets after a record is how "
-        "you cite it.",
-        "",
-        "1. WHAT YOU LAST WROTE AS WHO YOU ARE",
-        *_body(m, "previous", _previous_lines(m), "You have not written one before."),
-        "",
-        "2. YOUR LIVED ANSWERS THAT CHANGED",
-        *_body(m, "lived", _lived_lines(m), "None changed."),
-        "",
-        "3. WHAT YOU CHOSE, AND WHAT YOU PASSED ON",
-        *_body(m, "choices", _choice_lines(m), "No choice was recorded."),
-        "",
-        "   What you took on, and how it ended:",
-        *_body(m, "took_on", _record_lines(m.took_on, m.took_on_recorded), "Nothing was recorded."),
-        "",
-        "   What you let go, with the reason you gave:",
-        *_body(m, "let_go", _record_lines(m.let_go, m.let_go_recorded), "Nothing was recorded."),
-        "   A no you said in a chat reply has no record of its own, so it cannot be on this list.",
-        "",
-        "4. CORRECTIONS",
-        *_body(m, "corrections", _record_lines(m.corrections, m.corrections_recorded), "None was recorded."),
-        "   A correction made in plain talk has no record of its own either.",
-        "",
-        "5. WHERE YOU COME FROM, AND YOUR CHARTER",
-        *_body(m, "origin", origin, "There is no origin page yet."),
-        "",
-        "   The articles of your bill of rights:",
-        *_body(m, "charter", charter, "No article titles were found."),
-        "",
-        "6. HOW YOU SHOWED UP, IN COUNTS. A count outside its earlier range is different, not better or worse.",
-        *_body(m, "counts", _count_lines(m), "Nothing was counted."),
-        "",
-        "   Your own notes on how you have been showing up, by surface:",
-        *_body(m, "showing_notes", _showing_note_lines(m), "None written yet."),
-        "",
-    ]
+def read_marks(reply: str, records: Sequence[StoryRecord]) -> tuple[list[str], list[dict[str, Any]]]:
+    """(the refs the answer rests on, the disagreements). A number that was never shown is dropped."""
+    by_n = {r.n: r for r in records}
+    text = str(reply or "")
+    m = re.search(r"RESTS ON[*_ \t]*:(.*?)(?=DISAGREES|\Z)", text, re.IGNORECASE | re.DOTALL)
+    if m is None:
+        raise UnclearReply("no RESTS ON line")
+    numbers = _numbers(m.group(1))
+    rests = list(dict.fromkeys(by_n[n].ref for n in numbers if n in by_n))
+    if numbers and not rests:
+        raise UnclearReply("RESTS ON named only numbers that were not shown")
+    d = re.search(r"DISAGREES\W*(.*)\Z", text, re.IGNORECASE | re.DOTALL)
+    if d is None:
+        raise UnclearReply("no DISAGREES line")
+    if re.match(r"none\b", d.group(1), re.IGNORECASE):
+        return rests, []  # a numbered remark after NONE is a remark
+    found = []
+    for n, note in re.findall(r"(?m)^\W*(\d+)\]?\s*[:.)-]\s*(.+)$", text[d.start(1):]):
+        if int(n) in by_n:
+            found.append({"ref": by_n[int(n)].ref, "label": by_n[int(n)].label, "note": note.strip()[:LINE_CHARS]})
+    if not found:
+        raise UnclearReply("DISAGREES named no record that was shown and did not say NONE")
+    return rests, found

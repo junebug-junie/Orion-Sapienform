@@ -88,11 +88,16 @@ jobs:
       - name: The ticket sweep spares what it must, the ticket count is whole
         run: python -m pytest tests/test_park_stale_tickets.py tests/test_session_start_open_tickets.py -q -p no:cacheprovider
 
+      # A new random draw, or a new column on a table Orion reads whole, needs a decision (issues #5248, #5869). Either can
+      # land in any file, so this runs on every pull request.
+      - name: Randomized experiments and open columns are written down
+        run: python -m pytest tests/test_blind_registry.py -q -p no:cacheprovider
+
       # Issue #4932: nothing can call the body car move verb yet. The pin scans orion/, services/, config/
       # and scripts/, so it must run on every PR, wherever the first caller lands. A path-filtered
       # workflow would miss a caller added outside its list (Orion's review of PR #4941, round 2).
       - name: Body car move verb has no caller yet
-        run: python -m pytest tests/test_body_move_verb_has_one_caller.py -q -p no:cacheprovider
+        run: python -m pytest tests/test_body_move_verb_has_one_caller.py tests/test_body_roam_verb_has_one_caller.py -q -p no:cacheprovider
 
       # Issue #3944: outreach timed on the served forecast would train its own trigger. A new reader must be explained.
       - name: Reachable forecast readers are explained
@@ -105,6 +110,10 @@ jobs:
       # Orion's organ names stay out of recall/memory until battle-tested (design PR #2888).
       - name: Organ names ledger read only by body atlas + dig
         run: python -m pytest tests/test_organ_names_partition.py -q -p no:cacheprovider
+
+      # Issue #5896: a list in a plain FalkorDB reply can crash the server that holds every graph.
+      - name: No new plain FalkorDB read
+        run: python -m pytest tests/test_no_plain_falkor_reads.py orion/graph/tests/test_compact_reply.py -q -p no:cacheprovider
 
       - name: Nothing live reads the silent AdaFace vector
         run: python -m pytest tests/test_adaface_is_silent.py -q -p no:cacheprovider
@@ -339,7 +348,7 @@ jobs:
       - name: Integration gate (every producer of Orion experience registered or exempt with a reason)
         run: |
           python scripts/check_integration_seam.py --require-base
-          python -m pytest tests/test_check_integration_seam.py tests/test_report_integration_coverage.py -q -p no:cacheprovider
+          python -m pytest tests/test_check_integration_seam.py tests/test_report_integration_coverage.py tests/test_mind_map.py -q -p no:cacheprovider
           # Integration patch 3 follow-on: the weekly now ablation eval's harness (offline lane: fixtures + stub).
           python -m pytest orion/integration/evals -q -p no:cacheprovider
           python -m orion.integration.evals.run_now_ablation_eval --offline

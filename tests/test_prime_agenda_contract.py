@@ -66,11 +66,9 @@ def test_the_grants_are_the_registrys_and_orion_reads_only():
 
 
 def test_the_table_orion_may_read_has_no_column_that_is_hidden_from_them():
-    """The names come from the live blind check itself, so a name added there is checked here."""
-    hidden = set()
-    for node in ast.walk(ast.parse((REPO / "scripts/check_orion_readonly_blind_live.py").read_text())):
-        if isinstance(node, ast.Constant) and isinstance(node.value, str) and "c.column_name IN (" in node.value:
-            hidden |= {x for group in re.findall(r"c\.column_name IN \(([^)]*)\)", node.value) for x in re.findall(r"'(\w+)'", group)}
+    """The names come from the list the live blind check reads, so a name added there is checked here."""
+    from orion.blind_registry import BLIND_ANYWHERE, closed_columns
+    hidden = set(BLIND_ANYWHERE) | set(closed_columns().get("prime_agenda_item", ()))
     assert "arm" in hidden
     from scripts.check_orion_readonly_blind_live import BLIND_WINDOWS, MODE_WINDOWS
     hidden |= {w[2] for w in MODE_WINDOWS} | {w[0].rsplit(".", 1)[1] for w in BLIND_WINDOWS}

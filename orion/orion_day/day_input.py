@@ -10,7 +10,7 @@ and, later, Prime's end-of-day turn both call it. Deterministic; no model call.
 What changed from ``budget.build_llm_view`` (the pile the letter was written from until now), and why:
 
 * **The day itself opens the record** (2026-12-17, ``whole_self.py``): Prime's day in Orion's own words, the day's
-  reminiscence and self-description, then what was built, each pull request with Orion's review of it.
+  reminiscence and self-description, then the reviews Orion did (how many, and every pull request) and what else was built.
 * **Juniper's conversations get a protected share.** Every turn where Juniper wrote is shown in
   full and is never clipped: it is laid out before any other section takes budget. Orion's
   unsolicited messages to her are listed after, each trimmed (``OUTREACH_CHARS``): she had not
@@ -61,7 +61,7 @@ from orion.orion_day.budget import (
     reading_change_lines,
 )
 from orion.orion_day.gather import DEFAULT_GITHUB_REPO, gather_orion_day
-from orion.orion_day.whole_self import built_section, prime_section, was_and_is_section
+from orion.orion_day.whole_self import built_section, prime_section, reviews_section, was_and_is_section
 from orion.schemas.orion_day import (
     OrionDayCondensationV1,
     OrionDayLlmViewV1,
@@ -87,7 +87,7 @@ TAIL_ITEM_CHARS = 280
 VISUAL_TAIL_ITEMS = 6
 
 # Source names in source_chars / source_shares, in digest order. "frame" = header, headings, joins.
-SOURCES = ("frame", "prime_day", "was_and_is", "built", "chronology", "temporal_core", "juniper", "corrections", "dream_day", "roundup", "curiosity", "self_sense", "reveries",
+SOURCES = ("frame", "prime_day", "was_and_is", "reviews", "built", "chronology", "temporal_core", "juniper", "corrections", "dream_day", "roundup", "curiosity", "self_sense", "reveries",
            "walkway", "world_pulse", "dreams", "visual_reveries", "readings")
 
 
@@ -388,6 +388,7 @@ def render_day_input(
     parts.append(("frame", header))
     for source, text in (("prime_day", prime_section(material.prime_day, tz)),
                          ("was_and_is", was_and_is_section(material.reminiscence, material.self_description)),
+                         ("reviews", reviews_section(material.built, material)),
                          ("built", built_section(material.built, material))):
         if text:
             parts.append((source, text))

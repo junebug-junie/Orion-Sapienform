@@ -41,12 +41,14 @@ on:
       - "services/orion-vision-host/app/**"   # test_vision_adaface_shadow.py follows a vector from the host to the row
       - "services/orion-vision-window/app/**"
       - "scripts/sql/2026-12-23_grant_orion_readonly_face_supply.sql"
+      - "scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql"
       - "config/vision_zones.yaml"
       - "config/vision_topology.yaml"
       - "services/orion-sql-db/**"
       - "services/orion-sql-writer/**"
       - "scripts/backfill_reading_act_cost.py"   # tested by test_act_reading_cost_integration.py
       - "scripts/undo_vision_link.py"   # tested by test_vision_link_undo.py
+      - "scripts/README.md"   # test_ladder_watch_sql.py runs its queries word for word
       - "scripts/backfill_reading_act_energy.py"   # tested by test_reading_energy_closure_integration.py
       - "orion/situational/street_material.py"
       - "services/orion-substrate-runtime/**"
@@ -91,12 +93,14 @@ on:
       - "services/orion-vision-host/app/**"   # test_vision_adaface_shadow.py follows a vector from the host to the row
       - "services/orion-vision-window/app/**"
       - "scripts/sql/2026-12-23_grant_orion_readonly_face_supply.sql"
+      - "scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql"
       - "config/vision_zones.yaml"
       - "config/vision_topology.yaml"
       - "services/orion-sql-db/**"
       - "services/orion-sql-writer/**"
       - "scripts/backfill_reading_act_cost.py"   # tested by test_act_reading_cost_integration.py
       - "scripts/undo_vision_link.py"   # tested by test_vision_link_undo.py
+      - "scripts/README.md"   # test_ladder_watch_sql.py runs its queries word for word
       - "scripts/backfill_reading_act_energy.py"   # tested by test_reading_energy_closure_integration.py
       - "orion/situational/street_material.py"
       - "services/orion-substrate-runtime/**"
@@ -253,6 +257,7 @@ jobs:
             services/orion-sql-writer/tests/test_output_used_acts_integration.py \
             services/orion-sql-writer/tests/test_act_surprisal_integration.py \
             services/orion-sql-writer/tests/test_body_traverse_act_integration.py \
+            services/orion-sql-writer/tests/test_body_roam_act_integration.py \
             services/orion-sql-writer/tests/test_chat_stance_belief_classification_integration.py \
             services/orion-sql-writer/tests/test_mind_run_failure_integration.py \
             services/orion-sql-writer/tests/test_harness_turn_trace_source_fetches_integration.py | tee /tmp/act_ledger.log
@@ -296,7 +301,7 @@ jobs:
                     "vision_person_album_v1", "vision_person_basis_v1", "vision_person_age_veto_v1", "vision_scene_inventory", "vision_handoff_v1",
                     "vision_presence_transition_v1", "vision_office_session_v1", "person_record_v1",
                     "person_merge_v1", "vision_motion_story_parts_v1", "vision_adaface_v1",
-                    "vision_saved_delete_receipt_v1"):
+                    "vision_saved_delete_receipt_v1", "vision_visit_belief_v1"):
               body = re.sub(r"--[^\n]*", "", pathlib.Path(f"services/orion-sql-db/manual_migration_{f}.sql").read_text())
               for stmt in body.split(";"):
                   if stmt.strip():
@@ -310,6 +315,8 @@ jobs:
             services/orion-sql-writer/tests/test_vision_saved_delete_pg.py \
             services/orion-sql-writer/tests/test_vision_osnet_shadow.py \
             services/orion-sql-writer/tests/test_vision_adaface_shadow.py \
+            services/orion-sql-writer/tests/test_vision_belief.py \
+            services/orion-sql-writer/tests/test_backfill_adaface_labelled.py \
             services/orion-sql-writer/tests/test_vision_body_match.py \
             services/orion-sql-writer/tests/test_vision_reanchor.py \
             services/orion-sql-writer/tests/test_vision_motion.py \

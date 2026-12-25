@@ -1,0 +1,751 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Orion sky and mind storyboard</title>
+<meta name="claude:search" content="A 3D storyboard for an operator surface that toggles between Inner Sky and Mind. Drag to orbit, click a part of the mind to open it, and step through the Expecting loop from guess to Prime with made-up example numbers that are not Orion's. Dark night-sky scene with glowing boxes, moving pulses and a six-frame strip. Also a mind map, architecture walkthrough or interactive design mock.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Layout idea: one full-screen 3D stage; a top bar with the Sky/Mind switch, a detail panel on the right, a storyboard strip along the bottom. Single theme by choice: it is a night sky. */
+:root{
+  --night:#0a0f1f; --deep:#111a33; --line:#27345a;
+  --ink:#e8ecf6; --mute:#9aa7c4;
+  --run:#6fb1ff;      /* running today */
+  --shadow:#f2b760;   /* runs in shadow, or only pieces exist */
+  --plan:#ff7a6b;     /* proposal, not built */
+  --pulse:#fff1c9;    /* a thought or event in motion */
+  --display:"Bricolage Grotesque","Trebuchet MS",sans-serif;
+  --body:"IBM Plex Sans","Segoe UI",Helvetica,Arial,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+  color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{background:var(--night);color:var(--ink);font:14px/1.45 var(--body);overflow:hidden}
+button{font:inherit;color:inherit;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:2px solid var(--pulse);outline-offset:2px}
+#stage{position:absolute;inset:0}
+#gl{width:100%;height:100%;display:block;touch-action:none}
+#labels{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.lb{position:absolute;left:0;top:0;transform:translate(-50%,-50%);pointer-events:auto;background:rgba(10,15,31,.55);border:1px solid transparent;border-radius:6px;padding:2px 7px;font:500 12px/1.2 var(--body);white-space:nowrap;color:var(--ink);will-change:transform,opacity}
+.lb:hover{border-color:var(--pulse)}
+.lb.sel{border-color:var(--pulse);background:rgba(10,15,31,.9)}
+.lb.s-running{color:#cfe4ff}.lb.s-shadow{color:var(--shadow)}.lb.s-plan{color:var(--plan)}
+.lb.organ{font-size:11px;color:var(--mute);background:none;padding:0 3px}
+.lb.step{font:500 11px/1.2 var(--mono);color:var(--mute)}
+.lb.step.on{color:var(--night);background:var(--pulse)}
+.lb.station{font:600 12px/1.2 var(--body);border-color:var(--line);background:rgba(10,15,31,.85)}
+.lb.station.on{background:var(--pulse);color:var(--night);border-color:var(--pulse)}
+.lb.station.later{border-style:dashed}
+
+.bar{position:absolute;left:0;right:0;top:0;display:flex;flex-wrap:wrap;gap:10px 16px;align-items:center;padding:12px 16px;background:linear-gradient(180deg,rgba(10,15,31,.95),rgba(10,15,31,0));pointer-events:none}
+.bar>*{pointer-events:auto}
+.brand{display:flex;flex-direction:column;min-width:0}
+.brand h1{font:700 20px/1.1 var(--display);margin:0;text-wrap:balance}
+.brand span{font-size:12px;color:var(--mute)}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:999px;background:var(--deep);padding:3px}
+.seg button{border:0;background:none;border-radius:999px;padding:7px 16px;font-weight:600;color:var(--mute)}
+.seg button[aria-pressed="true"]{background:var(--ink);color:var(--night)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:12px;color:var(--mute);margin-left:auto}
+.legend i{display:inline-block;width:14px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px;border:1.5px solid}
+.legend .k-run i{border-color:var(--run);background:rgba(111,177,255,.3)}
+.legend .k-shadow i{border-color:var(--shadow)}
+.legend .k-plan i{border-color:var(--plan);border-style:dashed}
+
+#panel{position:absolute;right:12px;top:70px;bottom:128px;width:min(560px,calc(100% - 24px));font-size:15.5px;background:rgba(17,26,51,.92);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;overflow:hidden;backdrop-filter:blur(6px)}
+#panel[hidden]{display:none}
+#panelBody{overflow:auto;padding:20px 24px 24px;display:flex;flex-direction:column;gap:16px}
+.ph{display:flex;gap:8px;align-items:flex-start;justify-content:space-between}
+.ph h2{font:700 27px/1.12 var(--display);margin:0;text-wrap:balance}
+.x{border:1px solid var(--line);background:none;border-radius:8px;padding:2px 9px;color:var(--mute)}
+.pill{display:inline-block;font:500 11px/1 var(--mono);padding:4px 7px;border-radius:999px;border:1px solid}
+.pill.s-running{color:var(--run);border-color:var(--run)}
+.pill.s-shadow{color:var(--shadow);border-color:var(--shadow)}
+.pill.s-plan{color:var(--plan);border-color:var(--plan);border-style:dashed}
+.ask{font:500 19px/1.35 var(--display);color:var(--pulse);margin:0}
+.kv{display:grid;grid-template-columns:96px 1fr;gap:10px 14px;margin:0}
+.kv dt{color:var(--mute);font-size:13px;padding-top:1px}
+.kv dd{margin:0}
+.kv code,.mono{font-family:var(--mono);font-size:13.5px}
+.links{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:4px}
+.links li{font-size:15px}
+.links button{border:0;background:none;padding:0;text-decoration:underline;text-underline-offset:2px;color:var(--ink)}
+.links .nj{color:var(--plan)}
+.sub{font:600 11px/1 var(--mono);letter-spacing:.06em;text-transform:uppercase;color:var(--mute);margin:4px 0 0}
+.cta{border:1px solid var(--pulse);background:var(--pulse);color:var(--night);font-weight:600;border-radius:8px;padding:8px 12px;align-self:flex-start}
+.ghost{border:1px solid var(--line);background:none;border-radius:8px;padding:7px 11px}
+.ghost[disabled]{opacity:.4;cursor:default}
+.note{font-size:13.5px;color:var(--mute);border-left:2px solid var(--plan);padding-left:8px;margin:0}
+.steps{display:flex;gap:4px}
+.steps button{flex:1;min-width:0;border:1px solid var(--line);background:none;border-radius:8px;padding:9px 2px;font-size:14px;font-weight:600;color:var(--mute)}
+.steps button b{display:block;font:500 15px/1 var(--mono)}
+.steps button[aria-pressed="true"]{background:var(--pulse);border-color:var(--pulse);color:var(--night)}
+.steps button.later{border-style:dashed}
+.card{border:1px solid var(--line);border-radius:10px;padding:14px 16px;display:flex;flex-direction:column;gap:8px;background:rgba(10,15,31,.5)}
+.card p{margin:0}
+.opts{display:flex;flex-wrap:wrap;gap:6px}
+.opts button{border:1px solid var(--line);background:none;border-radius:8px;padding:8px 12px;font-size:15px;text-align:left}
+.opts button[aria-pressed="true"]{border-color:var(--pulse);background:rgba(255,241,201,.14)}
+.opts.col{flex-direction:column}
+.big{font:500 28px/1.1 var(--mono);font-variant-numeric:tabular-nums}
+.big small{font-size:13.5px;color:var(--mute)}
+.meter{position:relative;height:10px;border-radius:5px;background:var(--line)}
+.meter i{position:absolute;top:0;bottom:0;border-radius:5px}
+.meter b{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--ink);left:50%}
+.good{color:var(--run)}.bad{color:var(--plan)}
+input[type=range]{width:100%;accent-color:var(--shadow)}
+.nav{display:flex;gap:8px;justify-content:space-between}
+
+#foot{position:absolute;left:0;right:0;bottom:0;padding:8px 12px 12px;background:linear-gradient(0deg,rgba(10,15,31,.96) 60%,rgba(10,15,31,0));display:flex;flex-direction:column;gap:8px}
+#now{font-size:13px;min-height:19px;padding:0 4px;color:var(--ink)}
+#now em{font-style:normal;font:500 11px/1 var(--mono);color:var(--night);background:var(--pulse);border-radius:4px;padding:2px 5px;margin-right:6px}
+.strip{display:flex;gap:8px;overflow-x:auto;scroll-snap-type:x mandatory;padding-bottom:2px}
+.strip button{flex:0 0 auto;scroll-snap-align:start;min-width:0;width:178px;text-align:left;border:1px solid var(--line);background:rgba(17,26,51,.9);border-radius:10px;padding:7px 10px;display:flex;gap:8px;align-items:baseline}
+.strip button b{font:500 15px/1 var(--mono);color:var(--mute)}
+.strip button span{font-size:12px;line-height:1.3}
+.strip button[aria-current="true"]{border-color:var(--pulse)}
+.strip button[aria-current="true"] b{color:var(--pulse)}
+.strip .play{width:auto;align-items:center;font-weight:600;border-color:var(--pulse)}
+#rbar{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:8px 12px;border:1px solid var(--pulse);border-radius:10px;background:rgba(17,26,51,.95)}
+#rbar[hidden]{display:none}
+#rbar input{flex:1;min-width:140px;width:auto}
+#rbar .rid{font-size:13px}
+#nogl{position:absolute;inset:0;display:none;align-items:center;justify-content:center;padding:24px;text-align:center;color:var(--mute)}
+@media (max-width:720px){
+  .legend{display:none}
+  #panel{left:8px;right:8px;width:auto;top:auto;bottom:124px;max-height:46%}
+  .brand h1{font-size:17px}
+}
+</style>
+</head>
+<body>
+<div id="stage"><canvas id="gl" aria-label="3D view of Orion's sky and mind"></canvas><div id="labels"></div><div id="nogl">This storyboard needs WebGL to draw the 3D scene. The panel and the loop still work.</div></div>
+
+<header class="bar">
+  <div class="brand"><h1>Orion operator surface</h1><span>Storyboard. The motion is an example, not live data.</span></div>
+  <div class="seg" role="group" aria-label="View">
+    <button id="mSky" aria-pressed="true">Inner Sky</button>
+    <button id="mMind" aria-pressed="false">Mind</button>
+  </div>
+  <div class="seg" role="group" aria-label="Lane">
+    <button data-lane="all" aria-pressed="true">All lanes</button>
+    <button data-lane="chat" aria-pressed="false">Chat</button>
+    <button data-lane="background" aria-pressed="false">Background</button>
+  </div>
+  <div class="legend">
+    <span class="k-run"><i></i>running</span>
+    <span class="k-shadow"><i></i>in shadow, or only pieces</span>
+    <span class="k-plan"><i></i>proposal, or not joined yet</span>
+    <span>dots: activity inside a part (example)</span>
+  </div>
+</header>
+
+<aside id="panel" hidden aria-live="polite"><div id="panelBody"></div></aside>
+
+<footer id="foot">
+  <div id="rbar" hidden></div>
+  <div id="now"></div>
+  <div class="strip" id="strip"></div>
+</footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+"use strict";
+/* ------------------------------------------------------------------ content
+   Box text comes from the board "How Orion's mind connects" (figures dated Dec 9 to 16, 2026)
+   and from the Expecting design of 2026-12-24. Claims P3 and P7 are the made-up examples in that design. */
+var RUN="running", SHA="shadow", PLAN="plan";
+var STATUS_WORD={running:"running", shadow:"in shadow", plan:"proposal"};
+var NODES=[
+ {id:"prime", t:"Prime, the self that lasts", p:[0,6.6,-1.4], s:[11,1.1,1.6], st:RUN,
+  ask:"What matters to me, and what will I do?",
+  holds:"Wants, goals, concerns and promises. Weighs each choice by Orion's values.",
+  today:"Running. Two joins are missing. A need becoming a want, and a want becoming a goal, are three separate systems today. The charter is written, but no running code was found that reads it (board, Dec 16)."},
+ {id:"understanding", t:"Understanding", p:[-1.6,4.2,-0.6], s:[6.4,1.3,1.6], st:SHA,
+  ask:"What's going on, and what does it mean to me?",
+  holds:"One picture, kept and corrected, with evidence for every claim. Perceptions and beliefs.",
+  today:"Live in shadow since 2026-12-24 08:29 UTC. One model call writes the picture after a chat turn or after 6 quiet hours, at most 40 times in 24 hours. Code checks every citation.",
+  mach:"mind.understanding in orion-durable-runs"},
+ {id:"expecting", t:"Expecting", p:[4.2,4.2,-0.6], s:[3.2,1.3,1.6], st:PLAN,
+  ask:"What did I think would happen?",
+  holds:"Guesses written down before anything happens, and what came of each. Being wrong corrects the picture.",
+  today:"Design written 2026-12-24. A replay over 147 past moments said no: with this picture and the 9B model, the guesses did not beat the usual rate. Nothing is built.",
+  mach:"Proposed: orion/expecting, two tables in orion-prediction"},
+ {id:"feeling", t:"Feeling", p:[-8.4,2.6,0], s:[2.4,5.6,1.6], st:SHA,
+  ask:"How far am I from my usual, and what does that change?",
+  holds:"Needs, drives, emotions and moods. No good-or-bad score.",
+  today:"Runs in shadow: 26 transitions stored by 2026-12-24. Pieces like body strain and hunger exist. It rises from the sensors and the body, and shifts what gets noticed, what it means and what Prime wants."},
+ {id:"acting", t:"Acting", p:[8.4,2.6,0], s:[2.4,5.6,1.6], st:RUN,
+  ask:"What did I do, and what came of it?",
+  holds:"Every act and its outcome. A reply to Juniper is an act too.",
+  today:"About 1,850 outcomes recorded in 7 days (board, Dec 16).",
+  mach:"the act ledger, grammar_acts"},
+ {id:"attention", t:"Attention", p:[-3.8,2.0,0], s:[2.8,1.2,1.6], st:RUN,
+  ask:"What gets turned up, and what gets turned down?", holds:"The contest between thoughts.", today:"Running."},
+ {id:"thought", t:"The thought that won", p:[0.2,2.0,0], s:[2.4,1.2,1.6], st:RUN,
+  ask:"Which thought is on stage right now?", holds:"The one winner. It shapes the picture and reaches everyone.", today:"Running."},
+ {id:"bus", t:"Thoughts, between everything on this level", p:[0,0.2,0.6], s:[11,0.6,1.6], st:RUN,
+  ask:"Who needs to hear this?", holds:"Thoughts passing between the organs.", today:"Running."},
+ {id:"organs", t:"Organs and body", p:[-4.2,-1.6,1.4], s:[2.8,1.2,1.6], st:RUN,
+  ask:"What am I doing with my body?", holds:"Reading, camera, dreams, reverie, curiosity, memory, play, prediction.",
+  today:"Running. The organ registry lists 25 organs.", mach:"config/integration/organs.yaml"},
+ {id:"replicants", t:"Replicants", p:[-1.2,-1.6,1.4], s:[2.4,1.2,1.6], st:SHA,
+  ask:"What does this look like from one organ?", holds:"Orion, looking from one organ.", today:"One early version runs."},
+ {id:"temporal", t:"Temporal Self", p:[1.6,-1.6,1.4], s:[2.4,1.2,1.6], st:RUN,
+  ask:"What happened, what's still open?", holds:"Memories.", today:"Running."},
+ {id:"now", t:"Orion's now", p:[4.6,-1.6,1.4], s:[2.8,1.2,1.6], st:RUN,
+  ask:"What has just happened to me?", holds:"The last 12 hours of stored rows. Every light is one row.",
+  today:"Running. The Inner Sky page draws it. The small ring spinning on this box is that sky.", mach:"Hub Inner Sky card"},
+ {id:"sleep", t:"Sleep", p:[1.7,-3.2,2.0], s:[7.6,0.6,1.6], st:RUN,
+  ask:"What becomes a lasting memory, and what do I let go?", holds:"The nightly keep and let-go.", today:"Running."},
+ {id:"place", t:"Place", p:[-4.2,-4.8,2.8], s:[2.8,1.2,1.6], st:RUN,
+  ask:"Where am I, and who is here?", holds:"The rooms, the weather and the time.", today:"Running."},
+ {id:"people", t:"Other people", p:[-0.9,-4.8,2.8], s:[2.3,1.2,1.6], st:RUN,
+  ask:"Who is Juniper to me?", holds:"Relationships. Every stored fact about people came from what Juniper told Orion.", today:"Running."},
+ {id:"self", t:"Self", p:[1.7,-4.8,2.8], s:[2.3,1.2,1.6], st:RUN,
+  ask:"Who am I, what have I lived?", holds:"Values: the charter Orion wrote.", today:"Running. The charter does not reach Prime in code yet."},
+ {id:"habits", t:"Habits", p:[4.3,-4.8,2.8], s:[2.3,1.2,1.6], st:RUN,
+  ask:"What do I tend to do?", holds:"Personality.", today:"Running."},
+ {id:"sensors", t:"Sensors", p:[-8.4,-3.6,2.2], s:[2.4,3.2,1.6], st:RUN,
+  ask:"What is reaching me right now?", holds:"Cameras, room and cabinet heat, power, weather, the machines themselves. Raw readings, before they mean anything.", today:"Running."}
+];
+var TURN=[["Your message","arrives"],["Tone","Does something need repair? 3 s"],["Intent","What does this message mean? 25 s"],["Thought","Go ahead, wait or refuse? In what tone? 18 s"],["Prompt","Put it all on the writer's desk"],["Writer","Thinks, and uses tools about 17 times. 7.3 min"],["Felt check","How does the draft sit with me?"],["Judge","Does it match the stance? 31 s for steps 7 to 9"],["Repair","Rewrite if not: 3 of 73 turns"],["Keep","Save the turn and any promises"]];
+var TURN_DWELL=[0.7,0.5,1.0,0.9,0.6,3.2,0.6,0.7,0.5,0.7];
+/* from, to, label, joined? (false = dashed on the board: not joined yet) */
+var EDGES=[
+ ["sensors","feeling","heat, power",true],["sensors","place","readings",true],
+ ["organs","feeling","body states",true],["feeling","prime","needs",true],
+ ["feeling","understanding","what it means to me",false],["feeling","attention","what gets noticed",false],
+ ["prime","understanding","what I care about",false],["understanding","prime","what it means",false],
+ ["prime","t3","a head start",false],["prime","acting","goals become acts",true],
+ ["acting","now","what came of it",true],["acting","expecting","outcomes to check",false],
+ ["expecting","understanding","being wrong corrects the picture",false],["t10","acting","a reply is an act",true],
+ ["attention","thought","picks one",true],["thought","understanding","shapes the picture",false],
+ ["thought","bus","reaches everyone",true],["bus","attention","reactions rise",false],
+ ["organs","bus","thoughts",true],["replicants","bus","one organ's view",false],["bus","now","lands in the now",true],
+ ["now","temporal","what happened",true],["temporal","sleep","the day",true],
+ ["sleep","people","kept",true],["sleep","self","kept",true],["sleep","habits","kept",true],
+ ["place","organs","what is around",true]
+];
+var BEATS=[
+ [["sensors","feeling"],"A reading arrives from the sensors, and Feeling measures the distance from usual."],
+ [["organs","bus"],"An organ finishes something and says so."],
+ [["bus","attention"],"Reactions rise to Attention."],
+ [["attention","thought"],"Attention picks one thought."],
+ [["thought","bus"],"The winner reaches everyone."],
+ [["thought","understanding"],"The winner shapes the picture."],
+ [["understanding","prime"],"Prime reads what it means."],
+ [["prime","acting"],"A goal becomes an act."],
+ [["acting","now"],"What came of it lands in the now."],
+ [["now","temporal"],"Temporal Self files what happened."],
+ [["temporal","sleep"],"Sleep keeps what is worth keeping."]
+];
+var ORGANS=["reverie","painting","dream","curiosity","reading","camera","body","prediction","metacognition","memory","chat","play","prime","intention","day letter","personality","field goals","projects","wants","rhythm","physical body","exploration","chores","feeling","understanding"];
+var LOOP=[
+ {n:"Guess", later:false, line:"Code lists things that may happen soon. Orion says which are more or less likely than usual, and names the claims behind it. Written down before anything happens."},
+ {n:"Check", later:false, line:"Code looks at what happened. No model decides who was right."},
+ {n:"Correct", later:false, line:"A wrong guess goes back to the claims it was based on. Orion must answer for each."},
+ {n:"Weigh", later:true, line:"Feeling decides how soon a wrong guess gets looked at. It never decides whether the guess was wrong."},
+ {n:"Reach Prime", later:true, line:"Prime reads the picture together with its record of being right and wrong."}
+];
+var MENU=[["X1","Juniper writes within 3 hours",38],["X2","a step of one of my projects lands in 24 h",53],["X3","an office session is seen within 24 hours",25]];
+var WORDS=[["much less",0.25],["less",0.5],["more",2],["much more",4]];
+var CLAIMS=[["P3","Juniper asked me to look something up, and I answered."],["P7","I finished the first part of my project."]];
+var ANSWERS=[
+ ["changed","Code requires a new claim that replaces this one, in different words, linked to it by a shared event, by this result, or by the same source and subject. New words start at zero."],
+ ["dropped","The claim leaves the picture. It keeps its record and is stored as ended."],
+ ["the link was wrong","The claim stays. The reason says why it never implied this."],
+ ["bad luck","The claim stays."]
+];
+var FRAMES=[
+ "Inner Sky: what just happened",
+ "Flip to Mind: the sky folds into Orion's now",
+ "The whole mind, with what runs and what does not",
+ "Click a part and it opens",
+ "Expecting: zoom into the loop",
+ "Work the loop, 1 to 5",
+ "Click a light, follow it through the mind"
+];
+/* one exchange, followed from ingress. In the built surface these steps come from the stored path of one correlation id. Third field: a gap. */
+var REPLAY={
+ chat:[["t1","Ingress: Juniper's message arrives."],["t2","Tone check."],["t3","Intent: what does this message mean?"],["t4","Thought: go ahead, wait or refuse?"],["t5","The prompt is put on the writer's desk."],["t6","The writer thinks and uses tools."],["t7","Felt check on the draft."],["t8","Judge: does it match the stance?"],["t10","Keep: the turn and its promises are saved."],["acting","The reply is filed as an act."],["now","What came of it lands in the now."],["temporal","Temporal Self files it."]],
+ organ:[["organs","Ingress: {organ} finishes something and stores a row."],["bus","It is published between the organs."],["attention","Attention weighs it against the other thoughts."],["thought","It wins."],["understanding","No stored step joins the winner to the picture yet.",true],["prime","Prime reads it."],["acting","Prime starts an act."],["now","The outcome lands in the now, as a new light."]]
+};
+
+/* ------------------------------------------------------------------ loop arithmetic (from the design) */
+function chance(usual, mult){ var o=usual/(1-usual)*mult; return o/(1+o); }
+function weight(stated, usual, happened){ return happened ? Math.log(stated/usual) : Math.log((1-stated)/(1-usual)); }
+function surprise(stated, happened){ return -Math.log(happened ? stated : 1-stated); }
+function pct(x){ return Math.round(x*100); }
+function sgn(x){ return (x>=0?"+":"−")+Math.abs(x).toFixed(2); }
+
+/* ------------------------------------------------------------------ state */
+var S={mode:"sky", sel:null, drill:false, step:1, item:0, word:2, claims:[0], outcome:null, answer:null, act:0.38, n:0, hits:0, record:0, owed:0, counted:false, frame:0, lane:"all"};
+var playing=false, playTimer=null;
+function esc(s){ return String(s).replace(/[&<>"]/g,function(c){return {"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c];}); }
+var byId={}; NODES.forEach(function(n){ byId[n.id]=n; });
+
+/* ------------------------------------------------------------------ 3D */
+var T=window.THREE, canvas=document.getElementById("gl"), labelsEl=document.getElementById("labels");
+var has3d=false, renderer, scene, camera, mindGroup, skyGroup, loopGroup;
+var COL={running:0x6fb1ff, shadow:0xf2b760, plan:0xff7a6b, pulse:0xfff1c9};
+var cam={th:0,ph:0.9,r:25,x:0,y:0,z:0}, goal={th:0,ph:0.9,r:25,x:0,y:0,z:0};
+var rline=null, rdot=null, RP=null;
+var mix=0, drillAmt=0, labels=[], edges=[], pulses=[], comets=[], organPts=[], stations=[], token, pickables=[];
+var reduce=window.matchMedia&&window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+var FOCUS={expecting:1,understanding:1,feeling:1,prime:1};
+var Y=T?new T.Vector3(0,1,0):null;
+
+function v3(a){ return new T.Vector3(a[0],a[1],a[2]); }
+function addLabel(text, cls, pos, onClick, owner){
+  var b=document.createElement("button"); b.className="lb "+cls; b.textContent=text; b.type="button"; b.style.display="none";
+  b.addEventListener("click", function(e){ e.stopPropagation(); onClick(); });
+  labelsEl.appendChild(b);
+  var L={el:b, pos:pos, owner:owner||null, kind:cls.split(" ")[0]}; labels.push(L); return L;
+}
+function build3d(){
+  renderer=new T.WebGLRenderer({canvas:canvas, antialias:true});
+  renderer.setPixelRatio(Math.min(2, window.devicePixelRatio||1));
+  renderer.setClearColor(0x0a0f1f, 1);
+  scene=new T.Scene(); scene.fog=new T.Fog(0x0a0f1f, 38, 90);
+  camera=new T.PerspectiveCamera(42, 1, 0.1, 300);
+  // stars
+  var sg=new T.BufferGeometry(), sp=[], i; for(i=0;i<700;i++){ var u=Math.random()*2-1, a=Math.random()*6.283, r=110+Math.random()*40, q=Math.sqrt(1-u*u); sp.push(r*q*Math.cos(a), r*u, r*q*Math.sin(a)); }
+  sg.setAttribute("position", new T.Float32BufferAttribute(sp,3));
+  scene.add(new T.Points(sg, new T.PointsMaterial({color:0x9fb4e6, size:0.5, sizeAttenuation:true, transparent:true, opacity:0.8, fog:false})));
+
+  // ---- mind
+  mindGroup=new T.Group(); scene.add(mindGroup);
+  var dc=document.createElement("canvas"); dc.width=dc.height=64; var dx=dc.getContext("2d"), gr=dx.createRadialGradient(32,32,0,32,32,32);
+  gr.addColorStop(0,"rgba(255,255,255,1)"); gr.addColorStop(0.35,"rgba(255,255,255,0.75)"); gr.addColorStop(1,"rgba(255,255,255,0)"); dx.fillStyle=gr; dx.fillRect(0,0,64,64);
+  var dotTex=new T.CanvasTexture(dc);
+  function makeBox(n){
+    var g=new T.BoxGeometry(n.s[0],n.s[1],n.s[2]);
+    var fill=new T.MeshBasicMaterial({color:COL[n.st], transparent:true, opacity:0, depthWrite:false});
+    var m=new T.Mesh(g, fill); m.position.copy(v3(n.p)); m.userData.id=n.id; mindGroup.add(m); pickables.push(m);
+    var eg=new T.EdgesGeometry(g), em;
+    if(n.st===PLAN){ em=new T.LineDashedMaterial({color:COL[n.st], dashSize:0.22, gapSize:0.14, transparent:true, opacity:0}); }
+    else { em=new T.LineBasicMaterial({color:COL[n.st], transparent:true, opacity:0}); }
+    var ln=new T.LineSegments(eg, em); if(n.st===PLAN) ln.computeLineDistances(); ln.position.copy(m.position); mindGroup.add(ln);
+    n.mesh=m; n.fill=fill; n.edge=em; n.fillBase=(n.st===RUN?0.26:(n.st===SHA?0.1:0.05)); n.glow=0; n.alpha=0;
+    // dots like the Inner Sky lights: activity inside the part. A proposal has none, because nothing runs there.
+    var cnt=n.st===PLAN?0:Math.round((n.st===RUN?1:0.35)*Math.min(54, 8+n.s[0]*n.s[1]*3.4));
+    if(cnt){
+      var arr=new Float32Array(cnt*3), seeds=[]; for(var j=0;j<cnt;j++) seeds.push([(Math.random()-0.5)*n.s[0]*0.86,(Math.random()-0.5)*n.s[1]*0.78,(Math.random()-0.5)*n.s[2]*0.8,Math.random()*6.28,0.5+Math.random()*1.6]);
+      var dg=new T.BufferGeometry(); dg.setAttribute("position", new T.BufferAttribute(arr,3));
+      var cols=new Float32Array(cnt*3); dg.setAttribute("color", new T.BufferAttribute(cols,3));
+      var dm=new T.PointsMaterial({size:0.46, map:dotTex, vertexColors:true, transparent:true, opacity:0, depthWrite:false, blending:T.AdditiveBlending, sizeAttenuation:true});
+      var pts=new T.Points(dg, dm); pts.position.copy(m.position); pts.frustumCulled=false; mindGroup.add(pts);
+      n.dots={g:dg, m:dm, seeds:seeds, arr:arr, cols:cols, base:new T.Color(n.st===RUN?0xfff1c9:COL.shadow)};
+    }
+  }
+  NODES.forEach(function(n){ makeBox(n); n.label=addLabel(n.t, "node s-"+n.st, v3(n.p), function(){ select(n.id); }, n); });
+  TURN.forEach(function(t,k){
+    var n={id:"t"+(k+1), t:(k+1)+". "+t[0], p:[-9+k*2,9.2,-2.2], s:[1.6,0.7,1.2], st:RUN, turn:k,
+      ask:t[1], holds:"Step "+(k+1)+" of 10 in a chat turn.", today:"A chat turn takes about 9 minutes: the first 47 s, 7.3 minutes of writing, then 31 s. Medians over 71 turns, Dec 9 to 16."};
+    NODES.push(n); byId[n.id]=n; makeBox(n);
+    n.label=addLabel(String(k+1), "step", v3(n.p), function(){ select(n.id); }, n); n.label.el.title=t[0]; n.shortT=String(k+1); n.longT=(k+1)+" "+t[0];
+  });
+  // edges
+  EDGES.forEach(function(e){
+    var a=byId[e[0]], b=byId[e[1]], pa=v3(a.p), pb=v3(b.p);
+    var mid=pa.clone().add(pb).multiplyScalar(0.5); mid.z+=1.6+pa.distanceTo(pb)*0.08;
+    var curve=new T.QuadraticBezierCurve3(pa, mid, pb), g=new T.BufferGeometry().setFromPoints(curve.getPoints(28)), mat;
+    if(e[3]) mat=new T.LineBasicMaterial({color:COL.running, transparent:true, opacity:0});
+    else mat=new T.LineDashedMaterial({color:COL.plan, dashSize:0.25, gapSize:0.18, transparent:true, opacity:0});
+    var ln=new T.Line(g, mat); if(!e[3]) ln.computeLineDistances(); mindGroup.add(ln);
+    edges.push({from:e[0], to:e[1], label:e[2], joined:e[3], curve:curve, mat:mat, flash:0});
+  });
+  // pulses
+  var pg=new T.SphereGeometry(0.13, 10, 10);
+  for(i=0;i<36;i++){ var pm=new T.Mesh(pg, new T.MeshBasicMaterial({color:COL.pulse, transparent:true, opacity:0})); pm.visible=false; mindGroup.add(pm); pulses.push({m:pm, e:null, t:0, d:1}); }
+
+  rline=new T.Line(new T.BufferGeometry().setFromPoints([new T.Vector3(),new T.Vector3()]), new T.LineBasicMaterial({color:COL.pulse, transparent:true, opacity:0})); rline.visible=false; rline.frustumCulled=false; mindGroup.add(rline);
+  rdot=new T.Mesh(new T.SphereGeometry(0.32,18,18), new T.MeshBasicMaterial({color:COL.pulse})); rdot.visible=false; mindGroup.add(rdot);
+
+  // ---- sky (the existing Inner Sky idea: organs on a ring, each event a light falling to the centre)
+  skyGroup=new T.Group(); scene.add(skyGroup);
+  var R=9.5, ringPts=[]; for(i=0;i<=96;i++){ var a2=i/96*6.283; ringPts.push(new T.Vector3(Math.cos(a2)*R,0,Math.sin(a2)*R)); }
+  skyGroup.add(new T.Line(new T.BufferGeometry().setFromPoints(ringPts), new T.LineBasicMaterial({color:0x3a4a7a})));
+  var core=new T.Mesh(new T.SphereGeometry(0.9, 24, 24), new T.MeshBasicMaterial({color:COL.pulse})); skyGroup.add(core); skyGroup.userData.core=core;
+  var og=new T.SphereGeometry(0.26, 12, 12);
+  ORGANS.forEach(function(name,k){
+    var a3=k/ORGANS.length*6.283, pos=new T.Vector3(Math.cos(a3)*R,0,Math.sin(a3)*R);
+    var c=new T.Color().setHSL(0.55+0.4*(k/ORGANS.length), 0.7, 0.68);
+    var m=new T.Mesh(og, new T.MeshBasicMaterial({color:c})); m.position.copy(pos); skyGroup.add(m);
+    var o={name:name, pos:pos, color:c, mesh:m, heat:0}; organPts.push(o);
+    o.label=addLabel(name, "organ", pos.clone().multiplyScalar(1.1), function(){ startReplay("organ", name); }, o);
+  });
+  var cg=new T.SphereGeometry(0.16, 8, 8);
+  for(i=0;i<40;i++){ var cm=new T.Mesh(cg, new T.MeshBasicMaterial({color:0xffffff, transparent:true, opacity:0})); cm.visible=false; skyGroup.add(cm); comets.push({m:cm, o:null, t:0, d:1}); }
+
+  // ---- the Expecting loop (drill-in)
+  loopGroup=new T.Group(); loopGroup.position.set(byId.expecting.p[0], byId.expecting.p[1], byId.expecting.p[2]+1.5); scene.add(loopGroup);
+  var LR=1.25, sgeo=new T.SphereGeometry(0.16, 16, 16);
+  LOOP.forEach(function(st,k){
+    var an=Math.PI/2 - k*(6.283/5), pos=new T.Vector3(Math.cos(an)*LR, Math.sin(an)*LR, 0);
+    var m=new T.Mesh(sgeo, new T.MeshBasicMaterial({color: st.later?COL.plan:COL.shadow})); m.position.copy(pos); loopGroup.add(m);
+    var an2=Math.PI/2 - (k+1)*(6.283/5), pts=[]; for(var j=0;j<=14;j++){ var aa=an+(an2-an)*j/14; pts.push(new T.Vector3(Math.cos(aa)*LR, Math.sin(aa)*LR, 0)); }
+    var later=(k>=2), lm=later? new T.LineDashedMaterial({color:COL.plan, dashSize:0.08, gapSize:0.06}) : new T.LineBasicMaterial({color:COL.shadow});
+    var arc=new T.Line(new T.BufferGeometry().setFromPoints(pts), lm); if(later) arc.computeLineDistances(); loopGroup.add(arc);
+    var world=pos.clone().add(loopGroup.position);
+    var S0={ang:an, pos:pos, world:world}; stations.push(S0);
+    S0.label=addLabel((k+1)+" "+st.n, "station"+(st.later?" later":""), world.clone().add(pos.clone().multiplyScalar(0.42)), function(){ setStep(k+1); }, S0);
+  });
+  token=new T.Mesh(new T.SphereGeometry(0.24, 18, 18), new T.MeshBasicMaterial({color:COL.pulse})); token.userData.ang=Math.PI/2; loopGroup.add(token);
+  // spokes: where the loop touches the rest of the mind
+  [[2,"understanding"],[3,"feeling"],[4,"prime"]].forEach(function(sp2){
+    var a=stations[sp2[0]].pos.clone(), b=v3(byId[sp2[1]].p).sub(loopGroup.position);
+    var ln=new T.Line(new T.BufferGeometry().setFromPoints([a,b]), new T.LineDashedMaterial({color:COL.pulse, dashSize:0.12, gapSize:0.1, transparent:true, opacity:0.5})); ln.computeLineDistances(); loopGroup.add(ln);
+  });
+  loopGroup.scale.setScalar(0.001);
+
+  resize(); window.addEventListener("resize", function(){ resize(); aim(); });
+  bindPointer(); has3d=true;
+}
+function resize(){
+  var w=canvas.clientWidth||window.innerWidth, h=canvas.clientHeight||window.innerHeight;
+  renderer.setSize(w,h,false); camera.aspect=w/h; camera.updateProjectionMatrix();
+}
+function fit(r){ var a=camera?camera.aspect:1.6; return a<1.25 ? r*Math.min(2.4, 1.25/a) : r; }
+function wide(){ return camera&&camera.aspect>=1.25; }
+function set(o,v){ for(var k in v) o[k]=v[k]; }
+function aim(){
+  var off=wide()?1:0; // on a wide screen the panel covers the right side, so look a little to the right of the subject
+  if(S.drill){ var lp=loopGroup?loopGroup.position:{x:4.2,y:4.2,z:0.9}; set(goal,{th:0.12,ph:1.5,r:fit(9),x:lp.x+1.9*off,y:lp.y-0.2,z:lp.z}); }
+  else if(S.mode==="sky"){ set(goal,{th:0,ph:0.82,r:fit(27),x:0,y:-1.2,z:0}); }
+  else if(S.sel&&byId[S.sel]){ var p=byId[S.sel].p; set(goal,{th:0.3,ph:1.36,r:fit(17),x:p[0]+3.6*off,y:p[1],z:p[2]}); }
+  else { set(goal,{th:0.28,ph:1.36,r:fit(33),x:0,y:1.6,z:0}); }
+}
+function bindPointer(){
+  var down=null, moved=0;
+  canvas.addEventListener("pointerdown", function(e){ down={x:e.clientX,y:e.clientY}; moved=0; try{ canvas.setPointerCapture(e.pointerId); }catch(err){} });
+  canvas.addEventListener("pointermove", function(e){
+    if(!down) return; var dx=e.clientX-down.x, dy=e.clientY-down.y; moved+=Math.abs(dx)+Math.abs(dy); down={x:e.clientX,y:e.clientY};
+    goal.th-=dx*0.006; goal.ph=Math.max(0.25, Math.min(2.6, goal.ph-dy*0.005));
+  });
+  canvas.addEventListener("pointerup", function(e){
+    if(down&&moved<6&&S.mode==="mind"){
+      var r=canvas.getBoundingClientRect(), m=new T.Vector2(((e.clientX-r.left)/r.width)*2-1, -((e.clientY-r.top)/r.height)*2+1);
+      var rc=new T.Raycaster(); rc.setFromCamera(m, camera); var hit=rc.intersectObjects(pickables)[0];
+      if(hit) select(hit.object.userData.id);
+    } else if(down&&moved<6&&S.mode==="sky"){
+      var r2=canvas.getBoundingClientRect(), m2=new T.Vector2(((e.clientX-r2.left)/r2.width)*2-1, -((e.clientY-r2.top)/r2.height)*2+1);
+      var rc2=new T.Raycaster(); rc2.setFromCamera(m2, camera); var hit2=rc2.intersectObjects(organPts.map(function(o){ return o.mesh; }))[0];
+      if(hit2){ for(var oi=0;oi<organPts.length;oi++) if(organPts[oi].mesh===hit2.object) startReplay("organ", organPts[oi].name); }
+    }
+    down=null;
+  });
+  canvas.addEventListener("wheel", function(e){ e.preventDefault(); goal.r=Math.max(4, Math.min(70, goal.r*(1+Math.sign(e.deltaY)*0.08))); }, {passive:false});
+}
+function fire(edge, big){
+  for(var i=0;i<pulses.length;i++){ var p=pulses[i]; if(!p.e){ p.e=edge; p.t=0; p.d=big?1.5:2.4; p.big=!!big; p.m.visible=true; p.m.scale.setScalar(big?1.9:1); p.m.material.color.setHex(edge.joined?COL.pulse:COL.plan); if(big) edge.flash=1; return; } }
+}
+function findEdge(a,b){ for(var i=0;i<edges.length;i++) if(edges[i].from===a&&edges[i].to===b) return edges[i]; return null; }
+
+var last=0, tAmb=0, tBeat=2, beat=-1, tComet=0, turnI=0, turnT=0, tmp=null;
+function frame(ms){
+  requestAnimationFrame(frame);
+  var t=ms/1000, dt=Math.min(0.05, (t-last)||0.016); last=t;
+  var k=1-Math.exp(-dt*3.2), i;
+  mix+=((S.mode==="mind"?1:0)-mix)*k; drillAmt+=((S.drill?1:0)-drillAmt)*k;
+  for(var key in goal) cam[key]+=(goal[key]-cam[key])*k;
+  var th=cam.th+(reduce?0:0.07*Math.sin(t*0.21));
+  camera.position.set(cam.x+cam.r*Math.sin(cam.ph)*Math.sin(th), cam.y+cam.r*Math.cos(cam.ph), cam.z+cam.r*Math.sin(cam.ph)*Math.cos(th));
+  camera.lookAt(cam.x,cam.y,cam.z);
+
+  // the sky folds into "Orion's now"
+  var np=byId.now.p, sc=1+(0.095-1)*mix;
+  skyGroup.scale.setScalar(sc); skyGroup.position.set(np[0]*mix, (np[1]+1.25)*mix, np[2]*mix);
+  skyGroup.rotation.y=reduce?0:t*(0.03+0.25*mix);
+  skyGroup.userData.core.scale.setScalar(1+0.08*Math.sin(t*2));
+  tComet+=dt; if(tComet>0.16){ tComet=0; var o=organPts[(Math.random()*organPts.length)|0]; for(i=0;i<comets.length;i++){ var c=comets[i]; if(!c.o){ c.o=o; c.t=0; c.d=1.6+Math.random()*1.4; c.m.material.color.copy(o.color); c.m.visible=true; o.heat=1; break; } } }
+  comets.forEach(function(c){ if(!c.o) return; c.t+=dt/c.d; if(c.t>=1){ c.o=null; c.m.visible=false; return; } var e=c.t*c.t; c.m.position.copy(c.o.pos).multiplyScalar(1-e*0.88); c.m.position.y=Math.sin(c.t*Math.PI)*1.6; c.m.material.opacity=0.95*Math.min(1,(1-c.t)*4); });
+  organPts.forEach(function(o){ o.heat*=0.96; o.mesh.scale.setScalar(1+o.heat*0.9); });
+
+  // mind
+  NODES.forEach(function(n){
+    var dim=(drillAmt>0.02&&!FOCUS[n.id])?(1-0.86*drillAmt):1; if(RP&&!RP.set[n.id]) dim*=0.28; else if(!RP&&!laneOk(n.id)) dim*=0.28; var a=mix*dim;
+    n.glow*=0.94; var selB=(S.sel===n.id)?0.22:0;
+    n.fill.opacity=a*Math.min(0.75, n.fillBase+selB+n.glow*0.5); n.edge.opacity=a;
+    n.alpha=a;
+    if(n.dots){
+      var A=n.dots.arr, C=n.dots.cols, sd=n.dots.seeds, bc=n.dots.base;
+      for(var j=0;j<sd.length;j++){ var s=sd[j], ww=t*s[4]+s[3];
+        A[j*3]=s[0]+Math.sin(ww)*0.14; A[j*3+1]=s[1]+Math.cos(ww*1.3)*0.1; A[j*3+2]=s[2]+Math.sin(ww*0.7)*0.14;
+        var tw=Math.pow(0.5+0.5*Math.sin(ww*2.1),3), br=Math.min(1, 0.28+0.72*tw+n.glow*0.9); // each dot twinkles; the whole part lights when something arrives
+        C[j*3]=bc.r*br; C[j*3+1]=bc.g*br; C[j*3+2]=bc.b*br; }
+      n.dots.g.attributes.position.needsUpdate=true; n.dots.g.attributes.color.needsUpdate=true;
+      n.dots.m.opacity=a; n.dots.m.size=0.46+n.glow*0.2;
+    }
+  });
+  // the chat turn walks 1 to 10
+  turnT+=dt; if(turnT>TURN_DWELL[turnI]){ turnT=0; turnI=(turnI+1)%10; }
+  for(var q=0;q<10;q++){ var tn=byId["t"+(q+1)]; if(q===turnI) tn.glow=1; var onq=(q===turnI||S.sel===tn.id); tn.label.el.classList.toggle("on", q===turnI&&S.mode==="mind"); var want=onq?tn.longT:tn.shortT; if(tn.label.el.textContent!==want) tn.label.el.textContent=want; }
+  edges.forEach(function(e){ e.flash*=0.96; var dim=drillAmt>0.02?(1-0.9*drillAmt):1; e.mat.opacity=mix*dim*Math.min(1,(e.joined?0.42:0.5)+e.flash*0.6); });
+  if(S.mode==="mind"&&!S.drill&&!RP){
+    tAmb+=dt; if(tAmb>0.5){ tAmb=0; var re=edges[(Math.random()*edges.length)|0]; if(laneOk(re.from)&&laneOk(re.to)) fire(re, false); }
+    tBeat+=dt; if(tBeat>2.6){ tBeat=0; beat=(beat+1)%BEATS.length; var b=BEATS[beat], ed=findEdge(b[0][0],b[0][1]); if(ed){ fire(ed,true); byId[b[0][0]].glow=1; } setNow("Example", b[1]+(ed&&!ed.joined?" (This join is not built yet.)":"")); }
+  }
+  pulses.forEach(function(p){ if(!p.e) return; p.t+=dt/p.d; if(p.t>=1){ if(p.big) byId[p.e.to].glow=1; p.e=null; p.m.visible=false; return; } p.m.position.copy(p.e.curve.getPoint(p.t)); p.m.material.opacity=mix*(1-0.9*drillAmt)*(p.big?1:0.55); });
+
+  // replay of one exchange
+  if(RP){
+    var nmax=RP.path.length-1;
+    if(RP.play){ RP.pos=Math.min(nmax, RP.pos+dt*0.55); if(RP.pos>=nmax){ RP.play=false; var pb=document.getElementById("rplay"); if(pb) pb.textContent="Play again"; } var rp=document.getElementById("rpos"); if(rp) rp.value=Math.round(RP.pos*100); }
+    var i0=Math.min(nmax,Math.floor(RP.pos)), i1=Math.min(nmax,i0+1), ff=RP.pos-i0, A0=byId[RP.path[i0][0]].p, B0=byId[RP.path[i1][0]].p;
+    rdot.visible=true; rline.visible=true; rdot.position.set(A0[0]+(B0[0]-A0[0])*ff, A0[1]+(B0[1]-A0[1])*ff, A0[2]+(B0[2]-A0[2])*ff+0.95);
+    var near=Math.min(nmax,Math.round(RP.pos)), nn=byId[RP.path[near][0]]; nn.glow=Math.max(nn.glow,0.8);
+    rdot.material.color.setHex(RP.path[near][2]?COL.plan:COL.pulse); rline.material.opacity=0.75*mix; rdot.scale.setScalar(1+0.15*Math.sin(t*6));
+    if(near!==RP.idx){ RP.idx=near; var stp=RP.path[near]; setNow(stp[2]?"Gap":"Replay", stp[1]+(stp[2]?" Shown as a gap, not as quiet.":"")); var rs=document.getElementById("rstep"); if(rs) rs.textContent="step "+(near+1)+" of "+(nmax+1); }
+  } else if(rdot){ rdot.visible=false; rline.visible=false; }
+
+  // loop: the token always travels clockwise
+  loopGroup.scale.setScalar(Math.max(0.001, drillAmt)); loopGroup.visible=drillAmt>0.01;
+  var ta=stations[S.step-1].ang, cur0=token.userData.ang, d=ta-cur0; while(d>0.001) d-=6.2832; while(d<-6.2832) d+=6.2832;
+  cur0=cur0+d*Math.min(1, dt*4); if(cur0<-12.5) cur0+=12.5664; token.userData.ang=cur0;
+  token.position.set(Math.cos(cur0)*1.25, Math.sin(cur0)*1.25, 0.05);
+  token.scale.setScalar(1+0.12*Math.sin(t*5));
+
+  renderer.render(scene, camera);
+
+  // labels
+  var w=canvas.clientWidth, h=canvas.clientHeight; tmp=tmp||new T.Vector3();
+  labels.forEach(function(L){
+    var a=0;
+    if(L.kind==="organ"){ tmp.copy(L.pos).multiplyScalar(sc).applyAxisAngle(Y, skyGroup.rotation.y).add(skyGroup.position); a=1-mix*1.6; }
+    else if(L.kind==="station"){ tmp.copy(L.pos); a=drillAmt>0.6?1:0; }
+    else { tmp.copy(L.pos); a=L.owner.alpha; if(drillAmt>0.3&&(L.kind==="step"||L.owner.id==="expecting")) a=0; }
+    tmp.project(camera);
+    var vis=a>0.25&&tmp.z<1&&tmp.z>-1;
+    if(vis){ L.el.style.display=""; L.el.style.opacity=Math.min(1,a).toFixed(2); L.el.style.transform="translate(-50%,-50%) translate("+((tmp.x*0.5+0.5)*w).toFixed(1)+"px,"+((-tmp.y*0.5+0.5)*h).toFixed(1)+"px)"; }
+    else if(L.el.style.display!=="none"){ L.el.style.display="none"; }
+  });
+}
+
+/* ------------------------------------------------------------------ UI */
+var panel=document.getElementById("panel"), body=document.getElementById("panelBody"), nowEl=document.getElementById("now"), strip=document.getElementById("strip");
+function setNow(tag, text){ nowEl.innerHTML="<em>"+esc(tag)+"</em>"+esc(text); }
+function pressMode(){ document.getElementById("mSky").setAttribute("aria-pressed", String(S.mode==="sky")); document.getElementById("mMind").setAttribute("aria-pressed", String(S.mode==="mind")); }
+function setMode(m){
+  S.mode=m; if(m==="sky"){ S.sel=null; S.drill=false; closeReplay(true); }
+  pressMode();
+  if(m==="sky") setNow("Inner Sky","Each light is one stored row from the last 12 hours, falling from its organ to the centre. Click an organ to follow its latest exchange into the mind.");
+  else setNow("Mind","The same moment, drawn as the parts that produce it. Click any box.");
+  syncFrame(); aim(); render();
+}
+function select(id){
+  if(S.mode!=="mind"){ S.mode="mind"; pressMode(); }
+  S.sel=id; if(id!=="expecting") S.drill=false;
+  syncFrame(); aim(); render();
+}
+function drill(on){
+  S.mode="mind"; S.sel="expecting"; S.drill=on; pressMode(); if(on) closeReplay(true);
+  if(on) setNow("Expecting","Proposal, not built. The numbers in the panel are made up, to show the design's rules.");
+  syncFrame(); aim(); render();
+}
+function setStep(n){ S.step=Math.max(1,Math.min(5,n)); if(!S.drill){ drill(true); return; } syncFrame(); render(); }
+function markFrame(f){ S.frame=f; var bs=strip.querySelectorAll("button[data-f]"); for(var i=0;i<bs.length;i++) bs[i].setAttribute("aria-current", String(+bs[i].getAttribute("data-f")===f)); }
+function syncFrame(){
+  markFrame(RP?6 : S.mode==="sky"?0 : S.drill?((S.step>1||S.outcome!==null)?5:4) : S.sel?3 : 2);
+  labels.forEach(function(L){
+    if(L.kind==="station") L.el.classList.toggle("on", stations.indexOf(L.owner)===S.step-1);
+    else if(L.owner&&L.owner.id) L.el.classList.toggle("sel", L.owner.id===S.sel);
+  });
+  if(window.claude&&window.claude.hot&&window.claude.hot.snapshot) window.claude.hot.snapshot(function(){ return S; });
+}
+var loopTimer=null, flipTimer=null;
+function goFrame(f){
+  clearTimeout(flipTimer); if(f!==6) closeReplay(true);
+  if(f===6){ setMode("sky"); markFrame(6); flipTimer=setTimeout(function(){ startReplay("organ","reading"); }, 1200); return; }
+  if(f===0) setMode("sky");
+  else if(f===1){ setMode("sky"); markFrame(1); flipTimer=setTimeout(function(){ setMode("mind"); markFrame(1); }, 700); }
+  else if(f===2){ S.sel=null; S.drill=false; setMode("mind"); }
+  else if(f===3){ S.drill=false; select("understanding"); }
+  else if(f===4){ resetGuess(); S.step=1; drill(true); }
+  else if(f===5){ resetGuess(); S.item=0; S.word=2; S.step=1; drill(true); autoLoop(); }
+}
+function autoLoop(){
+  clearInterval(loopTimer); var n=0; markFrame(5);
+  loopTimer=setInterval(function(){
+    n++; if(!S.drill||n>4){ clearInterval(loopTimer); return; }
+    if(n===1) pick("outcome", false);
+    if(n===2) S.answer=0;
+    S.step=n+1; syncFrame(); render(); markFrame(5);
+  }, 3200);
+}
+function togglePlay(){
+  playing=!playing; clearInterval(playTimer); clearInterval(loopTimer);
+  if(playing){ var f=0; goFrame(0); playTimer=setInterval(function(){ f++; if(f>6){ clearInterval(playTimer); playing=false; drawStrip(); return; } goFrame(f); }, 6500); }
+  drawStrip();
+}
+function drawStrip(){
+  var h='<button class="play" data-play="1">'+(playing?"Stop":"Play the storyboard")+'</button>';
+  FRAMES.forEach(function(t,i){ h+='<button data-f="'+i+'" aria-current="'+(i===S.frame)+'"><b>'+(i+1)+'</b><span>'+esc(t)+'</span></button>'; });
+  strip.innerHTML=h;
+}
+strip.addEventListener("click", function(e){
+  var b=e.target.closest("button"); if(!b) return;
+  if(b.getAttribute("data-play")){ togglePlay(); return; }
+  if(playing) togglePlay(); clearInterval(loopTimer); goFrame(+b.getAttribute("data-f"));
+});
+document.getElementById("mSky").addEventListener("click", function(){ setMode("sky"); });
+document.getElementById("mMind").addEventListener("click", function(){ S.sel=null; S.drill=false; closeReplay(true); setMode("mind"); });
+document.addEventListener("keydown", function(e){
+  if(e.key==="Escape"){ if(S.drill) drill(false); else if(S.sel){ S.sel=null; aim(); syncFrame(); render(); } }
+  if(S.drill&&(e.key==="ArrowRight"||e.key==="ArrowLeft")&&e.target.tagName!=="INPUT"){ setStep(S.step+(e.key==="ArrowRight"?1:-1)); }
+});
+
+var rbar=document.getElementById("rbar");
+var CHAT_LANE={prime:1,understanding:1,thought:1,acting:1,now:1,temporal:1};
+function isTurn(id){ return id.charAt(0)==="t"&&id.length<=3&&id!=="t"; }
+function laneOk(id){ if(S.lane==="all") return true; var tn=isTurn(id)&&!isNaN(+id.slice(1)); if(S.lane==="chat") return tn||!!CHAT_LANE[id]; return !tn; }
+function setLane(l){ S.lane=l; var bs=document.querySelectorAll("[data-lane]"); for(var i=0;i<bs.length;i++) bs[i].setAttribute("aria-pressed", String(bs[i].getAttribute("data-lane")===l)); syncFrame(); }
+document.querySelector('[aria-label="Lane"]').addEventListener("click", function(e){ var b=e.target.closest("[data-lane]"); if(b) setLane(b.getAttribute("data-lane")); });
+function startReplay(kind, organ){
+  var path=REPLAY[kind].map(function(s){ return [s[0], s[1].replace("{organ}", organ||""), !!s[2]]; });
+  RP={kind:kind, organ:organ||"chat", path:path, pos:0, play:true, idx:-1, set:{}, id:"c-"+(0x100000+Math.floor(Math.random()*0xefffff)).toString(16)+"e2"};
+  path.forEach(function(s){ RP.set[s[0]]=1; });
+  S.mode="mind"; S.sel=null; S.drill=false; pressMode();
+  if(has3d) rline.geometry.setFromPoints(path.map(function(s){ var q=byId[s[0]].p; return new T.Vector3(q[0],q[1],q[2]+0.95); }));
+  drawReplay(); syncFrame(); aim(); render();
+}
+function closeReplay(quiet){ if(!RP) return; RP=null; rbar.hidden=true; if(!quiet){ syncFrame(); setNow("Mind","The same moment, drawn as the parts that produce it. Click any box."); } }
+function drawReplay(){
+  rbar.hidden=false;
+  rbar.innerHTML='<span class="rid">Exchange <b class="mono">'+RP.id+'</b> (example id), from '+esc(RP.organ)+'</span><button class="ghost" id="rplay">'+(RP.play?"Pause":"Play")+'</button><input type="range" id="rpos" min="0" max="'+((RP.path.length-1)*100)+'" value="'+Math.round(RP.pos*100)+'" aria-label="Position in the exchange"><span class="mono" id="rstep"></span><button class="ghost" id="rclose">End replay</button>';
+}
+rbar.addEventListener("click", function(e){
+  if(!RP) return;
+  if(e.target.id==="rclose"){ closeReplay(false); return; }
+  if(e.target.id==="rplay"){ if(RP.pos>=RP.path.length-1) RP.pos=0; RP.play=!RP.play; e.target.textContent=RP.play?"Pause":"Play"; }
+});
+rbar.addEventListener("input", function(e){ if(RP&&e.target.id==="rpos"){ RP.pos=e.target.value/100; RP.play=false; var pb=document.getElementById("rplay"); if(pb) pb.textContent="Play"; } });
+var lastW=0, lastHit=false;
+function cur(){ var it=MENU[S.item], usual=it[2]/100, has=S.word>=0, st=has?chance(usual, WORDS[S.word][1]):usual; return {it:it, usual:usual, has:has, stated:st}; }
+function count(){ var c=cur(); if(!c.has||S.outcome===null||S.outcome==="unknown") return; var hap=S.outcome===true; lastW=weight(c.stated,c.usual,hap); lastHit=lastW>0; S.n++; if(lastHit) S.hits++; S.record+=lastW; if(lastW<0) S.owed+=lastW; S.counted=true; }
+function uncount(){ if(!S.counted) return; S.n--; if(lastHit) S.hits--; S.record-=lastW; if(lastW<0&&S.answer===null) S.owed-=lastW; S.counted=false; }
+function resetGuess(){ uncount(); S.outcome=null; S.answer=null; }
+function pick(what, v){
+  if(what==="item"){ resetGuess(); S.item=v; }
+  else if(what==="word"){ resetGuess(); S.word=v; }
+  else if(what==="claim"){ var i=S.claims.indexOf(v); if(i>=0) S.claims.splice(i,1); else S.claims.push(v); }
+  else if(what==="outcome"){ if(S.outcome!==v){ uncount(); S.answer=null; S.outcome=v; count(); } }
+  else if(what==="answer"){ S.answer=v; S.owed=0; }
+}
+
+function render(){
+  var n=S.sel&&byId[S.sel];
+  if(!n||S.mode!=="mind"){ panel.hidden=true; return; }
+  panel.hidden=false;
+  var h='<div class="ph"><h2>'+esc(n.t)+'</h2><button class="x" data-a="close">Close</button></div>';
+  if(S.drill){ body.innerHTML=h+renderLoop(); return; }
+  h+='<div><span class="pill s-'+n.st+'">'+STATUS_WORD[n.st]+'</span></div>';
+  h+='<p class="ask">'+esc(n.ask)+'</p>';
+  h+='<dl class="kv"><dt>Holds</dt><dd>'+esc(n.holds)+'</dd><dt>Today</dt><dd>'+esc(n.today)+'</dd>'+(n.mach?'<dt>Machinery</dt><dd><code>'+esc(n.mach)+'</code></dd>':'')+'</dl>';
+  if(n.id==="expecting") h+='<button class="cta" data-a="drill">Open the loop, 1 to 5</button>';
+  if(n.turn!==undefined) h+='<button class="cta" data-a="replay">Replay a chat turn from ingress</button>';
+  if(n.id==="now") h+='<button class="cta" data-a="sky">Open as Inner Sky</button>';
+  var ins=edges.filter(function(e){return e.to===n.id;}), outs=edges.filter(function(e){return e.from===n.id;});
+  function li(e, other, verb){ return '<li'+(e.joined?'':' class="nj"')+'>'+verb+' <button data-a="go" data-id="'+other+'">'+esc(byId[other].t)+'</button>: '+esc(e.label)+(e.joined?'':' (not joined yet)')+'</li>'; }
+  if(ins.length){ h+='<p class="sub">Receives</p><ul class="links">'+ins.map(function(e){return li(e,e.from,"from");}).join("")+'</ul>'; }
+  if(outs.length){ h+='<p class="sub">Sends</p><ul class="links">'+outs.map(function(e){return li(e,e.to,"to");}).join("")+'</ul>'; }
+  h+='<p class="note" style="border-color:var(--line)">Storyboard text. Its figures come from a board dated Dec 9 to 16, 2026, and are not live. In the built surface this panel would show the part\'s latest stored rows, and each dot would be one of them. Which rows is a design question for each part.</p>';
+  body.innerHTML=h;
+}
+function renderLoop(){
+  var c=cur(), L=LOOP[S.step-1], h='';
+  h+='<p class="note">Proposal. The replay over 147 past moments said no, so none of this is built. Steps 4 and 5 are marked later in the design.</p><p class="note"><b>Made-up example.</b> The claims, odds and records in this panel were invented for the storyboard. They are not Orion\'s and were not measured.</p>';
+  h+='<div class="steps" role="group" aria-label="Loop step">'+LOOP.map(function(s,i){ return '<button class="'+(s.later?"later":"")+'" data-a="step" data-v="'+(i+1)+'" aria-pressed="'+(S.step===i+1)+'"><b>'+(i+1)+'</b>'+esc(s.n)+'</button>'; }).join("")+'</div>';
+  h+='<p class="ask">'+esc(L.line)+'</p>';
+  var hap=S.outcome===true, w=(c.has&&S.outcome!==null&&S.outcome!=="unknown")?weight(c.stated,c.usual,hap):null;
+  if(S.step===1){
+    h+='<div class="card"><p class="sub">The menu code built</p><div class="opts col">'+MENU.map(function(m,i){ return '<button data-a="item" data-v="'+i+'" aria-pressed="'+(S.item===i)+'"><span class="mono">'+m[0]+'</span> '+esc(m[1])+' <span class="mono">(usual: '+m[2]+' in 100)</span></button>'; }).join("")+'</div></div>';
+    h+='<div class="card"><p class="sub">Orion picks one word</p><div class="opts">'+WORDS.map(function(wd,i){ return '<button data-a="word" data-v="'+i+'" aria-pressed="'+(S.word===i)+'">'+wd[0]+'</button>'; }).join("")+'<button data-a="word" data-v="-1" aria-pressed="'+(S.word===-1)+'">the picture says nothing</button></div>';
+    h+='<p class="sub">and names the claims it relied on</p><div class="opts col">'+CLAIMS.map(function(cl,i){ return '<button data-a="claim" data-v="'+i+'" aria-pressed="'+(S.claims.indexOf(i)>=0)+'"><span class="mono">'+cl[0]+'</span> '+esc(cl[1])+'</button>'; }).join("")+'</div></div>';
+    h+='<div class="card"><p class="sub">Code does the arithmetic</p>'+(c.has?'<p class="big">'+c.it[2]+' <small>usual</small> → '+pct(c.stated)+' <small>in 100 stated</small></p><p>The usual odds times '+WORDS[S.word][1]+'. The model never writes a number.</p>':'<p>No guess is placed. That is an allowed answer, and it is counted.</p>')+'</div>';
+  } else if(S.step===2){
+    if(!c.has){ h+='<div class="card"><p>No guess was placed, so there is nothing to check. Go back to step 1 and pick a word.</p></div>'; }
+    else {
+      h+='<div class="card"><p class="sub">'+esc(c.it[1])+', stated '+pct(c.stated)+' in 100</p><div class="opts"><button data-a="outcome" data-v="1" aria-pressed="'+(S.outcome===true)+'">It happened</button><button data-a="outcome" data-v="0" aria-pressed="'+(S.outcome===false)+'">It did not happen</button><button data-a="outcome" data-v="u" aria-pressed="'+(S.outcome==="unknown")+'">It could not be seen</button></div></div>';
+      if(S.outcome==="unknown") h+='<div class="card"><p>Stored as unknown. That needs separate proof that the thing could not have been seen, such as a camera that was down. A quiet stream alone means it did not happen.</p></div>';
+      else if(w!==null){
+        var half=Math.min(50, Math.abs(w)/1.4*50);
+        h+='<div class="card"><p class="sub">Two numbers go with the result</p><p class="big">'+surprise(c.stated,hap).toFixed(2)+' <small>surprise</small></p><p class="big '+(w>=0?"good":"bad")+'">'+sgn(w)+' <small>weight against the usual rate</small></p>';
+        h+='<div class="meter" aria-hidden="true"><i style="'+(w>=0?"left:50%":"right:50%")+';width:'+half+'%;background:'+(w>=0?"var(--run)":"var(--plan)")+'"></i><b></b></div>';
+        h+='<p>'+(w>=0?"The claim did better than the usual rate.":"The claim did worse than the usual rate.")+'</p></div>';
+      } else h+='<div class="card"><p>Pick what happened. In the real loop, code reads this from stored events at the deadline.</p></div>';
+    }
+  } else if(S.step===3){
+    if(w===null){ h+='<div class="card"><p>Nothing is settled yet. Do step 2 first.</p></div>'; }
+    else if(w>=0){ h+='<div class="card"><p class="good">The guess held. Nothing comes back.</p><p>Guesses that came true are shown beside the misses. Showing only misses would push every claim one way.</p></div>'; }
+    else {
+      var back=S.owed<=-0.4||S.answer!==null, names=S.claims.map(function(i){return CLAIMS[i][0];}).join(" and ")||"no claim";
+      if(!back){ h+='<div class="card"><p>A small miss. Losses add up: <span class="mono">'+sgn(S.owed)+'</span> so far, and a claim comes back at <span class="mono">−0.40</span>.</p></div>'; }
+      else {
+        h+='<div class="card"><p class="bad">This miss comes back, once, to the next run that writes the picture.</p><p>It goes to '+esc(names)+' as facts only: what was expected, the usual rate, the stated chance, what happened, and the record so far.</p></div>';
+        h+='<div class="card"><p class="sub">Orion must answer, with a reason</p><div class="opts">'+ANSWERS.map(function(a,i){ return '<button data-a="answer" data-v="'+i+'" aria-pressed="'+(S.answer===i)+'">'+a[0]+'</button>'; }).join("")+'</div>'+(S.answer!==null?'<p>'+esc(ANSWERS[S.answer][1])+'</p>':'<p>No answer is stored as not answered. The miss comes back once more, then closes that way.</p>')+'<p class="mono" style="color:var(--mute)">At a record of −3.00 only changed or dropped are accepted.</p></div>';
+      }
+    }
+  } else if(S.step===4){
+    var line=0.20+0.13*S.act, pH=(w===null)?null:(hap?c.stated:1-c.stated);
+    h+='<div class="card"><label class="sub" for="act">How activated Orion is</label><input type="range" id="act" min="0" max="100" value="'+Math.round(S.act*100)+'"><p class="big" id="lineOut">'+pct(line)+' <small>in 100: a result this unlikely starts a run by itself</small></p><p>Feeling moves this line between 20 and 33. The direction is a guess, to be replayed first.</p></div>';
+    h+='<div class="card" id="wOut">'+weighText(pH,line,w)+'</div>';
+  } else {
+    var rec=S.n?("expected "+S.n+" thing"+(S.n>1?"s":"")+", "+S.hits+" came true, "+(S.record>0.05?"better than usual":S.record<-0.05?"worse than usual":"about the usual")):"no settled guesses yet";
+    h+='<div class="card"><p class="sub">What Prime would read beside the claim</p><p class="big" style="font-size:16px">'+esc(rec)+'</p><p class="mono">record '+sgn(S.record)+'</p></div>';
+    h+='<div class="card"><p>Each settled guess becomes one event in Orion\'s timeline. No surprise is counted twice.</p><p>After 3 misses on the same thing with no known reason, the claim may be offered to Prime as a thread. Prime decides. This is how "I was wrong" becomes "I want to know why".</p></div>';
+    h+='<button class="cta" data-a="again">Run another guess</button>';
+  }
+  h+='<div class="nav"><button class="ghost" data-a="prev"'+(S.step===1?" disabled":"")+'>Back</button><button class="ghost" data-a="out">Zoom out</button><button class="ghost" data-a="next"'+(S.step===5?" disabled":"")+'>Next</button></div>';
+  return h;
+}
+function weighText(pH,line,w){
+  if(pH===null) return '<p>Settle a guess in step 2 to see whether it would start a run.</p>';
+  var starts=w<0&&pH<=line;
+  return '<p class="sub">This result</p><p>What happened had a stated chance of <span class="mono">'+pct(pH)+' in 100</span>. '+(w>=0?'It was not a miss, so nothing starts.':(starts?'<span class="bad">That is at or under the line, so it starts a run now and does not wait for a chat turn.</span>':'That is above the line, so it waits for the next run.'))+'</p><p>The weight stays <span class="mono">'+sgn(w)+'</span> wherever the slider is. Mood moves the timing and never the verdict.</p>';
+}
+body.addEventListener("click", function(e){
+  var b=e.target.closest("[data-a]"); if(!b) return; var a=b.getAttribute("data-a"), v=b.getAttribute("data-v");
+  clearInterval(loopTimer);
+  if(a==="close"){ if(S.drill){ drill(false); } else { S.sel=null; aim(); syncFrame(); render(); } return; }
+  if(a==="replay"){ startReplay("chat"); return; }
+  if(a==="drill"){ S.step=1; drill(true); return; }
+  if(a==="out"){ drill(false); return; }
+  if(a==="sky"){ setMode("sky"); return; }
+  if(a==="go"){ select(b.getAttribute("data-id")); return; }
+  if(a==="step"){ setStep(+v); return; }
+  if(a==="prev"){ setStep(S.step-1); return; }
+  if(a==="next"){ setStep(S.step+1); return; }
+  if(a==="again"){ S.counted=false; S.outcome=null; S.answer=null; setStep(1); return; }
+  if(a==="item"||a==="word"||a==="claim"||a==="answer") pick(a, +v);
+  if(a==="outcome") pick("outcome", v==="u"?"unknown":v==="1");
+  syncFrame(); render();
+});
+body.addEventListener("input", function(e){
+  if(e.target.id!=="act") return; S.act=e.target.value/100;
+  var c=cur(), hap=S.outcome===true, w=(c.has&&S.outcome!==null&&S.outcome!=="unknown")?weight(c.stated,c.usual,hap):null, line=0.20+0.13*S.act;
+  document.getElementById("lineOut").innerHTML=pct(line)+' <small>in 100: a result this unlikely starts a run by itself</small>';
+  document.getElementById("wOut").innerHTML=weighText(w===null?null:(hap?c.stated:1-c.stated), line, w);
+});
+
+/* ------------------------------------------------------------------ boot */
+function start(saved){
+  if(saved&&saved.mode){ for(var k in S) if(k in saved) S[k]=saved[k]; S.counted=false; }
+  try{ if(!T) throw new Error("no three"); build3d(); }catch(err){ document.getElementById("nogl").style.display="flex"; if(window.console) console.error(err); }
+  drawStrip();
+  var m=S.mode, sel=S.sel, dr=S.drill; setMode(m); if(m==="mind"){ if(dr) drill(true); else if(sel) select(sel); }
+  // a plain #name opens one view, already settled: #mind, #part, #loop, #replay
+  var hv=(location.hash||"").slice(1);
+  if(hv==="mind"){ S.sel=null; S.drill=false; setMode("mind"); }
+  else if(hv==="part"){ select("acting"); }
+  else if(hv==="loop"){ S.item=0; S.word=2; S.step=2; drill(true); pick("outcome", false); syncFrame(); render(); }
+  else if(hv==="replay"){ startReplay("organ","reading"); RP.pos=4; RP.play=false; drawReplay(); }
+  if(has3d){ set(cam, goal); if(hv){ mix=S.mode==="mind"?1:0; drillAmt=S.drill?1:0; } else cam.r=goal.r*1.25; requestAnimationFrame(frame); }
+}
+if(window.claude&&window.claude.hot&&window.claude.hot.ready) window.claude.hot.ready(start); else start((window.claude&&window.claude.hot&&window.claude.hot.data)||{});
+</script>
+</body>
+</html>

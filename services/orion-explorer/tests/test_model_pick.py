@@ -158,7 +158,8 @@ def test_after_a_refusal_no_tie_is_asked_about_for_a_while():
             clock.on(days=2)
             await run(co, clock)
             assert len(asked) == len(words) == 2
-            assert co.health()["model_picks"] == {"picked": 0, "stopped": 0, "refused": 2, "refused_by_reason": {"exploration_share_zero": 2}, "not_asked": {}}
+            assert co.health()["model_picks"] == {"picked": 0, "stopped": 0, "refused": 2, "refused_by_reason": {"exploration_share_zero": 2},
+                                                   "unasked_by_cause": {}, "not_asked": {}}
         finally:
             type(world).labels = real
     play(go)

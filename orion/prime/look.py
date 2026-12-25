@@ -213,7 +213,7 @@ def look_act(look: PrimeLookV1, *, horizon_sec: float) -> ActV1:
                      goal_ref=f"prime_concern:{look.concern_id}" if look.concern_id else None)
 
 
-# Nobody could see how it was, so it is no wrong guess either: ``void:`` keeps it out of every grade (orion/grammar/promise_acts.py). How often it
+# Nobody could see how it was, so it is no wrong guess either: ``void:`` keeps it out of every grade (see is_void_note). How often it
 # happens is counted from the experiences.
 CANNOT_TELL_NOTE = "void:cannot_tell the picture did not show enough (censored, not graded)"
 

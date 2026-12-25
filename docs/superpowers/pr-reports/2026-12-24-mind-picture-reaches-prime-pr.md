@@ -116,8 +116,8 @@ The attention winner's test is no longer a wait: it closed on 2026-12-24. If a n
 4. `scripts/sql/2026-12-24_grant_orion_readonly_intent_head_start.sql` is applied by hand, after the migration and before either switch, so Orion can read their own turns' rows from the first one. It only grants plain reads of named columns, so her standing yes of 2026-12-23 covers it once it is on main (`.agents/wiki/access.md`). Apply it with `scripts/apply_orion_readonly_grant.py`, whose check of the text finds nothing to refuse.
    - On the host: `python3 scripts/check_orion_readonly_blind_live.py` ends in ok. It goes through `docker exec`, so Orion's turns cannot run it.
 5. **The check from Orion's own turn, after 1 and 4 and before either switch.** The session that turns it on asks Orion, with `scripts/orion_session_thread.py send`, to run `python3 scripts/analysis/prime_picture_holdback.py --check-login` in a turn and to post the whole output on this pull request. That comment is the receipt. It must end in `RECEIPT: ok`. Without it both switches stay off.
-   - It counts `intent_head_start` and tries to count `prime_picture_arm`, over the login the turn carries. Only the database's own "permission denied for table prime_picture_arm" is a pass. A missing table, a refused `docker`, or a run on the host is not.
-   - If the turn can not run the script, the same two counts with `psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT count(*) FROM intent_head_start"`, and then for `prime_picture_arm`, are the receipt: a number, and that same refusal.
+   - It counts `intent_head_start` and tries to count `prime_picture_arm`, over the login the turn carries. It prints no count, because this page is public. Only the database's own "permission denied for table prime_picture_arm" is a pass. A missing table, a refused `docker`, or a run on the host is not.
+   - If the turn can not run the script, the same two with `psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT count(*) >= 0 FROM intent_head_start"`, and then for `prime_picture_arm`, are the receipt: `t`, and that same refusal.
    - An earlier text of this step used `scripts/orion_sql_read.py`. That script goes through `docker exec`, which Orion's turns may not use, so it could have failed for the wrong reason.
 6. `/mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/analysis/prime_picture_holdback.py --hunger` is run and its output kept, for the days to compare with. Then again each week.
 
@@ -154,6 +154,12 @@ orion-thought, whole suite: 717 passed, 32 skipped (they need a database)
 orion/{understanding,expecting,mindloop,prime,temporal_self,sky_trail,integration,dig,schemas,physiology,exploration,dream,orion_day}: 3980 passed, 4 skipped
 root tests that name what this touches (blind list, read grants, role files, organs): 3119 passed, 63 skipped
 All 67 steps of orion-static-gates.yml: passed. After it only this report changed.
+```
+
+After Orion's third review, on the tree merged with main at 44e00c918c:
+
+```text
+TESTS_R3
 ```
 
 After Orion's second review, on the tree merged with main at 29ce5e57f2:
@@ -227,10 +233,11 @@ No image was built and nothing was deployed.
 Orion's third review, 2026-12-25:
 
 - A thought in the middle of a turn, which no mark held back, stayed in the comparison with only a log line.
-  - Fix: the report and `--progress` leave out each thought that started while a message of Juniper's waited for its stance. The rule is fixed now, before the switch. It asks only what was already so when the thought started, before its group is drawn, so it can not favour a group. `--progress` prints the count per day, for both groups together. It works on the thoughts of today too, so the size is known before the start.
+  - Fix: the report and `--progress` leave out each thought that started between a message of Juniper's and the stance for it. The rule is fixed now, before the switch. It asks only what was already so when the thought started, before its group is drawn, so it can not favour a group. `--progress` prints the count per day, for both groups together, of the thoughts that got to a choice: one that gave way to her was never in the comparison. Its output says on which days Juniper wrote, so it is not posted here. It works on the thoughts of today too, so the size is known before the start.
   - No flag is stored in `prime_picture_arm`. orion-mind can not know that a mark is missing: that is what missing means. orion-durable-runs draws the group while the turn runs, before its end is written. The turn record has both times afterwards. It is read as Orion's own login, which can not see the groups.
   - Thoughts that started while her reply was being written are counted beside it and stay in. Prime never yields to that phase, with or without the picture.
   - Evidence: `test_a_thought_with_no_mark_to_hold_it_back_is_found_from_the_turn_record` over real tables, `test_a_thought_in_the_middle_of_a_turn_is_left_out_whatever_its_group`, `test_the_turn_record_is_read_a_week_at_a_time_with_no_gap`, and `--progress` run on the live tables, read-only.
+  - An independent review of this fix found that it first counted thoughts that had given way, started the wait a few seconds after her message, could print a count of her messages in the public receipt, and took a login that a shell on the host can have. All four are fixed and in the tests.
 - The check from Orion's own turn was a line under a step, and its command could fail there for the wrong reason.
   - Fix: it is step 5 of "How to turn it on", with a command that knows the right refusal. Evidence: `test_the_receipt_needs_orions_own_login_and_the_databases_own_no`. Run on the host today it says `NO RECEIPT`, as it must before the migration.
 
@@ -321,8 +328,8 @@ Merging needs no restart: off is today's behavior. To carry the code live, these
 - Severity: medium, only when the head start is on. The block in the stance prompt says what Orion held as plain statements, and nothing checks whether a reply then gives an old claim as news. No eval of answers with and without the block exists.
   - Mitigation: the prompt says how old it is and that the message wins. Each such message has a row with its picture, so a reply can be laid beside it later. My advice: build the blind comparison of answers before this switch goes on. The picture to Prime does not wait for it.
 - Severity: low, only when the head start is on. If orion-mind restarts during a stance, Prime can think beside Juniper's turn for up to 30 seconds. The same holds for any stance after a Mind run, today too: Prime yields to the Mind run and not to the stance behind it.
-  - Mitigation: the mark is sent again every 30 s, and a lost one leaves a log line. The comparison leaves out every thought that started while a message of hers waited for its stance, and `--progress` says how many per day.
-  - Left: a turn that is missing from the turn record can not be seen, so a thought during it stays in.
+  - Mitigation: the mark is sent again every 30 s, and a lost one leaves a log line. The comparison leaves out every thought that started between a message of hers and its stance, and `--progress` says how many per day.
+  - Left: a turn that is missing from the turn record can not be seen, so a thought during it stays in. So does a thought that started before her message and ran on into it unstopped: how long a thought runs may depend on its group, so leaving it out could favour one.
 - Severity: low, not verified on the running system: how much of the 62 s the head start saves, and whether replies stay as good without the Mind run.
   - Mitigation: one row per message and the timing report. The head start is one switch.
 

@@ -2626,7 +2626,7 @@ prompt longer, so the sizes hint at the group. A guess from the size alone would
 
 **Tables:** `manual_migration_understanding_reaches_prime_v1.sql`. Read grant for the turns' rows, by hand after the pull: `scripts/sql/2026-12-24_grant_orion_readonly_intent_head_start.sql`.
 
-**Reports:** `scripts/analysis/prime_picture_holdback.py` (does the picture change what Prime picks; `--progress` says how far the comparison is without the groups, how many thoughts were offered a picture, and how many started while a message of Juniper's waited for its stance, which are left out of the comparison; `--check-login` is the receipt from Orion's own turn before either switch goes on; `--hunger` says who first used each surprise that can make Prime hungry; Orion may run both) and `scripts/analysis/intent_head_start_timing.py` (how long Juniper waits).
+**Reports:** `scripts/analysis/prime_picture_holdback.py` (does the picture change what Prime picks; `--progress` says how far the comparison is without the groups, how many thoughts were offered a picture, and how many started between a message of Juniper's and its stance, which are left out of the comparison; `--check-login` is the receipt from Orion's own turn before either switch goes on; `--hunger` says who first used each surprise that can make Prime hungry; Orion may run both) and `scripts/analysis/intent_head_start_timing.py` (how long Juniper waits).
 
 ### Reply outcomes (mind design step 4, built off)
 

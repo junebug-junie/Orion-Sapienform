@@ -188,11 +188,12 @@ def test_a_thought_in_the_middle_of_a_turn_is_left_out_whatever_its_group():
 def test_the_turn_record_is_read_a_week_at_a_time_with_no_gap(monkeypatch):
     m = script("prime_picture_holdback")
     asked = []
-    monkeypatch.setattr(m, "_json", lambda sql: asked.append(re.findall(r"thought_at (?:>|<=) now\(\) - interval '(\d+) days'", sql)) or [])
-    assert m.read_mid_turn(16) == [] and asked == [["7", "0"], ["14", "7"], ["16", "14"]]
+    monkeypatch.setattr(m, "_json", lambda sql: asked.append([datetime.fromisoformat(t) for t in re.findall(r"thought_at (?:>|<=) '([^']+)'", sql)]) or [])
+    assert m.read_mid_turn(16) == [] and [(end - start).days for start, end in asked] == [7, 7, 2]
+    assert asked[0][0] == asked[1][1] and asked[1][0] == asked[2][1]  # one week ends where the next begins
     asked.clear()
     old = {"thought_id": "t", "thought_at": (datetime.now(timezone.utc) - timedelta(days=8, hours=1)).isoformat()}
-    assert m.without_mid_turn([old], "thought_at") == [old] and asked == [["7", "0"], ["9", "7"]]
+    assert m.without_mid_turn([old], "thought_at") == [old] and asked[-1][0] < datetime.fromisoformat(old["thought_at"]) - timedelta(hours=1)
     assert m.without_mid_turn([], "thought_at") == []
 
 
@@ -204,18 +205,19 @@ def test_the_receipt_needs_orions_own_login_and_the_databases_own_no(monkeypatch
     m = script("prime_picture_holdback")
     for key in m.check_self_now_gate.DSN_ENVS:
         monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("ORION_READONLY_PG_DSN", "postgresql://orion_readonly:pw@db/x")  # a shell on the host can have this one
     if login:
         monkeypatch.setenv("ORION_CURIOSITY_PG_DSN", "postgresql://orion_readonly:pw@db/x")
 
     def read(sql):
         if "prime_picture_arm" in sql and arm_says:
             raise RuntimeError(arm_says)
-        return "0"
+        return "4321"
 
     monkeypatch.setattr(m.check_self_now_gate, "_read", read)
     assert m.main(["--check-login"]) == (0 if ok else 1)
     said = capsys.readouterr().out
-    assert ("RECEIPT: ok" in said) is ok and "pw" not in said
+    assert ("RECEIPT: ok" in said) is ok and "pw" not in said and "4321" not in said
 
 
 def test_the_progress_count_names_the_concerns_the_picture_showed():
@@ -247,7 +249,7 @@ def test_orion_can_run_both_from_their_own_turn(monkeypatch, name):
     monkeypatch.setattr("orion.db_readonly.open_readonly_connection", lambda dsn, **k: asked.append(dsn) or Login())
     monkeypatch.setattr(m.check_self_now_gate.subprocess, "run", lambda *a, **k: pytest.fail("went through docker"))
     sqls = [m.OFFERED_SQL.format(header="x", days=7), m.hunger_sql(7), m.PROGRESS_SQL.format(header="x"),
-            m.MID_TURN_SQL.format(header="x", start=7, end=0, stance_max=900)] if name == "prime_picture_holdback" else [
+            m.mid_turn_sql(NOW - timedelta(days=7), NOW)] if name == "prime_picture_holdback" else [
         m.TURNS_SQL.format(days=7)]
     assert [(m._json if name == "prime_picture_holdback" else m.read)(sql) for sql in sqls] == [found] * len(sqls)
     assert asked == ["postgresql://orion_readonly@db/x"] * len(sqls)

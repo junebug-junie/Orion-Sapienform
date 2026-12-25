@@ -19,7 +19,7 @@ from test_prime_loop import T0, runtime
 CID = "d8db9d7b1bba4cf7"
 CORR = "a129b72f-e698-425a-a435-3388cd7cd759"
 ORDER = "http://hub:8080/api/intention/run"
-DELIVER = "http://hub:8080/api/intention/deliver"
+DELIVER = "http://hub:8080/api/intention/deliver?reads=found"
 RUN = f"http://dr:8121/runs/{intention_run_id(CID)}"
 SESSION = "9c91d646-cbd0-4977-8cdd-d2c82045c7f9"
 HORIZON = T0 + timedelta(hours=70)
@@ -117,6 +117,19 @@ def test_take_on_opens_the_act_orders_one_run_delivers_the_reply_and_closes_it_c
     assert rt.state.concerns[0].graded == "settled"
     at(rt, 12)
     assert len(rt.orders) == 1 and len(rt.deliveries) == 2  # one run per take-on, never re-ordered
+
+
+def test_what_the_run_found_is_on_the_act_and_in_prime_s_next_thought():
+    rt = rt_with(take_on(), run={"status": "completed"},
+                 deliver={"status": "already_delivered", "stored": True, "found": "The folder is scratch, so nothing was lost."})
+    asyncio.run(rt.tick())
+    held = rt.state.concerns[0].text
+    at(rt, 4)
+    closed = make_acts(rt.bus)[1][1]
+    assert closed["outcome"]["value"] == 1.0 and closed["outcome"]["note"].startswith("carried: the reply is")
+    assert closed["outcome"]["note"].endswith(" | found: The folder is scratch, so nothing was lost.")
+    [line] = [o for o in rt.state.recent_outcomes if o.startswith("what I took on")]
+    assert held[:40] in line and "The folder is scratch" in line
 
 
 def test_a_reply_held_by_quiet_hours_still_counts_when_it_is_stored_in_the_thread():

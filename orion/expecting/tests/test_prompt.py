@@ -75,7 +75,7 @@ def test_a_reply_that_left_every_word_out_is_read_from_its_reasons():
     rows = [{"thing": "X1", "why": "She is here, so more likely", "claims": ["P1"]}, {"thing": "X2", "why": "It is late, so much less likely.", "word": ""},
             {"thing": "X3", "why": "Nothing is different, so as likely as usual", "word": None}, {"thing": "X4", "why": "It is a kite."}]
     got = read_guesses(json.dumps({"guesses": rows}), ITEMS, CLAIMS)
-    assert [g.word for g in got.by_key.values()] == ["more", "less", "as usual", "as usual"]
+    assert [g.word for g in got.by_key.values()] == ["more", "much less", "as usual", "as usual"]
     assert (got.from_reason, got.unread, got.contradicting) == (3, 1, 0), "a reason with no direction is still unread"
     assert [g.unread for g in got.by_key.values()] == [False, False, False, True], "said nothing differs, and said nothing, are told apart"
     assert got.by_key["thing:1"].claim_ids == ("uc_1",)

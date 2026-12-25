@@ -126,14 +126,14 @@ def direction_of(why: str) -> int:
     return 1 if found[-1]["way"].lower() == "more" else -1
 
 
-_ENDING = re.compile(r"\bso (?:(?:much )?(?P<way>more|less) likely(?: than usual)?|as likely as usual)\W*$", re.I)
+_ENDING = re.compile(r"\bso (?:(?P<much>much )?(?P<way>more|less) likely(?: than usual)?|as likely as usual)\W*$", re.I)
 
 
 def _word_of(why: str) -> str:
     """For an answer that left its word out: the ending the prompt asks for, and nothing looser, because this becomes the guess.
-    Never "much": the word itself was not said. Empty when the reason ends any other way."""
+    Empty when the reason ends any other way."""
     end = _ENDING.search(why)
-    return (end["way"] or AS_USUAL).lower() if end else ""
+    return f"{end['much'] or ''}{end['way'] or AS_USUAL}".lower() if end else ""
 
 
 def _side(word: str) -> int:

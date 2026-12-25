@@ -28,9 +28,9 @@ Epic issue #5159, the mind design. This repairs its step 3, "being wrong": Orion
 
 ## Summary
 
-- `read_guesses` reads a missing word from the reason's ending, and only from the exact endings the prompt asks for. Never "much more" or "much less".
+- `read_guesses` reads a missing word from the reason's ending, and only from the exact endings the prompt asks for. "So much more likely" is read as "much more".
 - A word the model did write always wins over one read from a reason.
-- New count `word_from_reason` in the run's last event and in `GET /understanding/health`, with the ids of the stored guesses it applies to (`word_from_reason_ids`).
+- New count `word_from_reason` in the run's last event and in `GET /understanding/health`, for each of the two replies, with the ids of the stored guesses it applies to (`word_from_reason_ids`).
 - A reply nobody can read now counts all its things as unread. The first live run said `unread: 0` there. "As usual" no longer counts things the model left out.
 - The share of claims that say what they expect starts at the first claim that did. If none ever did, all claims count, so a prompt that never works still shows.
 - The end-to-end test waited for one result where two are written one by one. It now waits for both.
@@ -57,9 +57,9 @@ The reply reader (`orion/expecting/prompt.py`) and two counters in orion-durable
 
 ## Schema / bus / API changes
 
-- Added to `detail.expecting` of the run's last event: `word_from_reason`, `word_from_reason_ids`
-- Added to the health page's `expecting`: `runs.word_from_reason`, `word_against_its_reason.could_not_be_checked`, `scored_on_a_word_from_its_reason`, `claims_that_expect.older_not_counted`
-- Behavior changed: `unread` includes a comparison reply that could not be read at all; `as_usual` leaves out things the model did not answer
+- Added to `detail.expecting` of the run's last event: `word_from_reason`, `word_from_reason_ids`, and for the reply without the picture `plain_asked`, `plain_unread`, `plain_word_from_reason`
+- Added to the health page's `expecting`: `word_left_out` (for each reply, with its total), `word_against_its_reason.could_not_be_checked`, `score.one_word_from_a_reason`, `claims_that_expect.older_not_counted`
+- Behavior changed: a pair where only one side's word came from its reason is shown apart and is out of `score.against_no_picture`; `unread` is about the reply with the picture only; `as_usual` leaves out things the model did not answer
 - Compatibility notes: runs from before this read as 0
 
 ## Env/config changes
@@ -78,7 +78,16 @@ The whole orion-durable-runs folder was not run here. CI runs its own set.
 
 ## Evals run
 
-None with the model. The live reply that failed was read again with the new code: 8 of 8 answers read.
+No new model calls. The live reply that failed was read again with the new code: 8 of 8 answers read.
+
+The stored answer-order replay (real 9B, the same endings asked for, 148 replies, one of them empty) was used as a check: hide the word the model wrote, read it from the reason, compare.
+
+```text
+answers 800: same word 789, different word 1, unread 10
+answers with the word missing: 0
+```
+
+So the reading is reliable when the model writes both. A missing word is rare there. Whether the reading is as good when the model skips the word cannot be seen from this.
 
 ## Docker/build/smoke checks
 
@@ -104,12 +113,25 @@ Orion's first review, fixed here:
 - Finding: a word read from its reason can never contradict that reason, so the health page would read calm.
   - Fix: those are shown beside the contradictions as `could_not_be_checked`.
 - Finding: a stored guess did not show that its word came from the reason.
-  - Fix: the run's last event lists their ids, and the health page counts how many were scored.
+  - Fix: the run's last event lists their ids.
 - Finding: the share of claims that look ahead changed its start without saying so.
   - Fix: `older_not_counted` stands beside it (86 on live rows at 21:17Z).
 - Finding: an unreadable reply showed `unread: 0`.
-  - Fix: all its things count as unread.
+  - Fix: all its things count as unread, under `plain_unread`.
   - Evidence: `test_a_comparison_without_its_words_is_read_from_its_reasons_or_counted_as_unread`
+
+Orion's second review, fixed here:
+
+- Finding: "so much more likely" was read as "more", which halves the odds.
+  - Fix: it is read as "much more".
+  - Evidence: 14 of the 789 matches above are "much" words
+- Finding: a pair with a chosen word on one side and a word from a reason on the other was scored as picture against no picture.
+  - Fix: such pairs are shown apart and decide nothing.
+  - Evidence: `test_a_pair_with_one_word_from_a_reason_is_shown_apart_and_decides_nothing`
+- Finding: the counts mixed two replies and had no total.
+  - Fix: each reply has its own count and total, and the health page warns when over half of the words are missing, from 40 answers.
+- Finding: a slow settler would show up in the end-to-end test as a wrong list.
+  - Fix: the test says so.
 
 ## Restart required
 
@@ -118,12 +140,12 @@ orion-durable-runs only, after the merge and with Juniper's yes. Its last restar
 ## Risks / concerns
 
 - Severity: low
-- Concern: a guess read from a reason can only be "more", "less" or "as usual", so a comparison may be milder than the model meant.
-- Mitigation: `word_from_reason` shows how often that happens. If it is often, the prompt needs fixing.
+- Concern: the prompt asks for plain endings, so a reason may end "so more likely" where the word would have been "much more".
+- Mitigation: none was read too weak in the 800 answers above. The health page warns when words are often missing.
 
 - Severity: low
 - Concern: a reason that argues one way and still ends on the other stock ending is not caught when its word is missing. Nothing else checks it.
-- Mitigation: those guesses can be picked out by id.
+- Mitigation: the placed ones can be picked out by id. The full replies are in `cognition_traces`.
 
 - Severity: medium
 - Concern: Orion cannot read their own guesses yet. The two grant files from PR #5885 are merged but not applied.

@@ -43,12 +43,19 @@ def test_every_bad_sign_of_the_design_is_said():
 
 def test_thin_rates_and_what_orion_can_cause_stay_out_of_the_score():
     got = report([guess(1), guess(1, shown=False, weight=0.1), guess(2, usual_n=9, weight=-5.0), guess(3, cause=True, weight=-2.0)])
-    assert got["score"] == {"results": 1, "against_usual": 0.29, "better_than_usual": 1, "pairs": 1, "against_no_picture": 0.19}
+    assert got["score"] == {"results": 1, "against_usual": 0.29, "better_than_usual": 1, "pairs": 1, "against_no_picture": 0.19,
+                            "one_word_from_a_reason": {"pairs": 0, "against_no_picture": None}}
     assert got["score_orion_can_cause"]["results"] == 1 and got["left_out_thin"] == 1
 
 
-def test_a_word_read_from_its_reason_is_told_apart():
-    got = report([guess(1), guess(1, shown=False, weight=0.1), guess(2)],
-                 runs=[{"detail": {"expecting": {"outcome": "placed", "word_from_reason": 8, "word_from_reason_ids": ["e1False"]}}}])
-    assert got["word_against_its_reason"] == {"first_time": 0, "after_asking_again": 0, "could_not_be_checked": 8}
-    assert got["scored_on_a_word_from_its_reason"] == 1
+def test_a_pair_with_one_word_from_a_reason_is_shown_apart_and_decides_nothing():
+    lost = [guess(i, shown=s, weight=w) for i in range(30) for s, w in ((True, -0.4), (False, 0.1))]
+    detail = {"outcome": "placed", "asked": 40, "plain_asked": 40, "word_from_reason": 1, "plain_word_from_reason": 30,
+              "word_from_reason_ids": [f"e{i}False" for i in range(30)]}
+    got = report([*lost, guess(50), guess(50, shown=False, weight=0.1)], runs=[{"detail": {"expecting": detail}}])
+    assert (got["score"]["pairs"], got["score"]["against_no_picture"]) == (1, 0.19)
+    assert got["score"]["one_word_from_a_reason"] == {"pairs": 30, "against_no_picture": -0.5}
+    assert got["word_left_out"] == {"with_picture": {"answers": 1, "of": 40, "share": 0.025}, "without": {"answers": 30, "of": 40, "share": 0.75}}
+    assert got["word_against_its_reason"]["could_not_be_checked"] == 31
+    signs = " ".join(got["bad_signs"])
+    assert "answers without it left their word out" in signs and "with the picture left" not in signs and "not better than the same guesses" not in signs

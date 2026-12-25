@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta
-from typing import Any, Iterable, Mapping, Optional, Sequence, get_args
+from typing import Any, Collection, Iterable, Mapping, Optional, Sequence, get_args
 
 from app.expecting_store import _all
 from orion.expecting.misses import records, set_aside
@@ -22,6 +22,8 @@ EXPECTS_MIN = 0.5
 UNKNOWN_MAX = 0.10
 SHRUGGED_MAX = 0.9  # "bad luck" and "not answered" together
 ENOUGH_ANSWERS = 10
+NO_WORD_MAX = 0.5
+ENOUGH_ASKED = 40
 
 GUESSES_SQL = """
 SELECT e.expectation_id, e.run_id, e.item_key, e.family, e.with_picture, e.root_claim_ids, e.word, e.usual, e.usual_n, e.stated, e.orion_can_cause,
@@ -63,15 +65,21 @@ def _share(part: int, whole: int) -> Optional[float]:
     return round(part / whole, 3) if whole else None
 
 
-def _scores(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
-    """Mean weight for each result: above 0 is better than the usual rate. ``rows``: settled guesses, both sides."""
+def _scores(rows: Iterable[Mapping[str, Any]], from_reason: Collection[str] = ()) -> dict[str, Any]:
+    """Mean weight for each result: above 0 is better than the usual rate. ``rows``: settled guesses, both sides.
+
+    ``from_reason``: ids of guesses whose word was read from their reason. A pair with one such side compares two ways of reading as well
+    as two prompts, so it is shown by itself and decides nothing."""
+    read_so: dict[tuple[str, str], set[bool]] = defaultdict(set)
     by_thing: dict[tuple[str, str], dict[bool, float]] = defaultdict(dict)
     for r in rows:
         by_thing[(r["run_id"], r["item_key"])][bool(r["with_picture"])] = float(r["weight"])
+        read_so[(r["run_id"], r["item_key"])].add(r["expectation_id"] in from_reason)
     with_picture = [t[True] for t in by_thing.values() if True in t]
-    pairs = [t[True] - t[False] for t in by_thing.values() if len(t) == 2]
+    pairs, mixed = ([t[True] - t[False] for k, t in by_thing.items() if len(t) == 2 and (len(read_so[k]) == 2) is odd] for odd in (False, True))
     return {"results": len(with_picture), "against_usual": _mean(with_picture), "better_than_usual": sum(w > 0 for w in with_picture),
-            "pairs": len(pairs), "against_no_picture": _mean(pairs)}
+            "pairs": len(pairs), "against_no_picture": _mean(pairs),
+            "one_word_from_a_reason": {"pairs": len(mixed), "against_no_picture": _mean(mixed)}}
 
 
 def _side(word: str) -> str:
@@ -96,7 +104,8 @@ def summarize(*, guesses: Sequence[Mapping[str, Any]], claims: Mapping[str, Any]
     details = [d for r in runs if (d := (r["detail"] or {}).get("expecting"))]
     total = Counter()
     for d in details:
-        total.update({k: int(d.get(k) or 0) for k in ("asked", "as_usual", "unread", "word_from_reason", "contradicted", "contradicted_left", "placed", "compared")})
+        total.update({k: int(d.get(k) or 0) for k in ("asked", "as_usual", "unread", "word_from_reason", "plain_asked", "plain_unread", "plain_word_from_reason",
+                                                "contradicted", "contradicted_left", "placed", "compared")})
     from_reason = {i for d in details for i in d.get("word_from_reason_ids") or ()}
     answered = {str(a["answer"]): int(a["n"]) for a in answers}
     ended_totals = [totals[r] for r in ended if r in totals]
@@ -109,12 +118,13 @@ def summarize(*, guesses: Sequence[Mapping[str, Any]], claims: Mapping[str, Any]
         "usual_rate_by_kind": usual,
         "claims_that_expect": {"with_expects": int(claims["with_expects"]), "of": int(claims["claims"]),
                                "share": _share(int(claims["with_expects"]), int(claims["claims"])), "older_not_counted": int(claims["older"])},
-        "score": _scores(g for g in fair if not g["orion_can_cause"]),
-        "score_orion_can_cause": _scores(g for g in fair if g["orion_can_cause"]),
-        "scored_on_a_word_from_its_reason": sum(g["expectation_id"] in from_reason for g in fair),
+        "score": _scores((g for g in fair if not g["orion_can_cause"]), from_reason),
+        "score_orion_can_cause": _scores((g for g in fair if g["orion_can_cause"]), from_reason),
+        "word_left_out": {side: {"answers": total[f"{at}word_from_reason"], "of": total[f"{at}asked"], "share": _share(total[f"{at}word_from_reason"], total[f"{at}asked"])}
+                          for side, at in (("with_picture", ""), ("without", "plain_"))},
         "left_out_thin": sum(g["with_picture"] for g in known) - sum(g["with_picture"] for g in fair),
         "word_against_its_reason": {"first_time": total["contradicted"], "after_asking_again": total["contradicted_left"],
-                                    "could_not_be_checked": total["word_from_reason"]},  # their word was read from that same reason
+                                    "could_not_be_checked": total["word_from_reason"] + total["plain_word_from_reason"]},  # their word was read from that same reason
         "misses": {"answers": {str(k): answered.get(str(k), 0) for k in get_args(MissAnswer)},
                    "closed_unanswered": sum(int(a["closed_unanswered"]) for a in answers),
                    "runs_started_by_a_miss": sum((r["detail"] or {}).get("trigger_kind") == "expectation_miss" for r in runs)},
@@ -139,6 +149,10 @@ def bad_signs(got: Mapping[str, Any]) -> list[str]:
         out.append("Guesses do worse than the usual rate. Look at how the guess is asked, then at the four numbers.")
     if got["word_against_its_reason"]["after_asking_again"]:
         out.append("Some words still say the opposite of their reason after asking again. Look at how the guess is asked, then at the model.")
+    for side, words in (("with_picture", "with the picture"), ("without", "without it")):
+        left = got["word_left_out"][side]
+        if left["of"] >= ENOUGH_ASKED and left["share"] > NO_WORD_MAX:
+            out.append(f"Over half of the answers {words} left their word out. Look at how the guess is asked: a pair with one such side is not scored.")
     n = sum(answers.values())
     if n >= ENOUGH_ANSWERS and (answers["bad_luck"] + answers["not_answered"]) / n >= SHRUGGED_MAX:
         out.append("Nearly all misses end as bad luck or not answered. Fix the miss text.")

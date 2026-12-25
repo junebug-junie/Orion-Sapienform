@@ -135,7 +135,8 @@ def test_a_new_picture_makes_guesses_under_a_seat_of_their_own():
         assert [(p["with_picture"], p["word"], p["item_key"], p["root_claim_ids"]) for p in placed] == [
             (False, "as usual", "juniper_3h", []), (True, "more", "juniper_3h", [stored["claim_id"]])]
         detail = await ended(rt)
-        assert detail["expecting"] == {"outcome": "placed", "menu": 2, "asked": 2, "as_usual": 1, "unread": 0, "word_from_reason": 0, "word_from_reason_ids": [],
+        assert detail["expecting"] == {"outcome": "placed", "menu": 2, "asked": 2, "as_usual": 1, "unread": 0, "word_from_reason": 0,
+                                       "plain_asked": 2, "plain_unread": 0, "plain_word_from_reason": 0, "word_from_reason_ids": [],
                                        "contradicted": 0, "contradicted_left": 0,
                                        "chosen": 1, "placed": 1, "compared": 1}
         assert detail["wake_line"] == WAKE_LINE and TEXT not in json.dumps(detail) and "She said so" not in json.dumps(detail)
@@ -287,8 +288,9 @@ def test_a_comparison_without_its_words_is_read_from_its_reasons_or_counted_as_u
         assert await run(rt, store, FIRST, first, t) == "completed"
         got = (await ended(rt))["expecting"]
         plain = await rows(pool, "SELECT expectation_id, word FROM mind_expectation WHERE NOT with_picture")
-        assert (got["placed"], got["compared"], got["unread"], got["as_usual"], len(plain)) == (1, compared, unread, 1, compared)
-        assert got["word_from_reason"] == 2 * compared and got["word_from_reason_ids"] == [p["expectation_id"] for p in plain]
+        assert (got["placed"], got["compared"], got["plain_unread"], got["as_usual"], len(plain)) == (1, compared, unread, 1, compared)
+        assert (got["asked"], got["plain_asked"], got["unread"], got["word_from_reason"], got["plain_word_from_reason"]) == (2, 2, 0, 0, 2 * compared)
+        assert got["word_from_reason_ids"] == [p["expectation_id"] for p in plain]
         await rt.close()
     go(scenario)
 

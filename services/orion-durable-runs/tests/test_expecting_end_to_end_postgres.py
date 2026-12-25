@@ -201,6 +201,7 @@ def test_a_picture_a_guess_a_miss_and_an_answer():
                 if len(results) == 2:  # they are written one by one
                     break
                 await asyncio.sleep(0.1)
+            assert len(results) == 2, "the settler did not write both results within 10 seconds"
             assert [r["result"] for r in results] == ["did_not_happen"] * 2 and results[0]["weight"] == 0 and results[1]["weight"] < -0.5
 
             # 3. The result reaches the timeline, and with it Prime's catch-up and hunger.

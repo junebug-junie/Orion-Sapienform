@@ -54,7 +54,7 @@ class Settings(BaseSettings):
     # NOT load-tested against 3 sequential Mind calls per turn plus whatever
     # metacog_background traffic is mid-wait. metacog is a real 4-slot shared
     # resource (memory-consolidation, vision-council, reverie, hub's concept
-    # classifier, and orion-cortex-exec's daily metacog/journal draft all use
+    # classifier, and orion-cortex-exec's daily journal draft all use
     # it too) and orion-llm-gateway/.env_example's own LLM_GATEWAY_UPSTREAM_
     # MAX_INFLIGHT comment documents a 2026-09-05 flood that starved metacog
     # calls for 19 min (a gateway thread-pool sizing issue since fixed by

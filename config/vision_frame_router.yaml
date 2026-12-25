@@ -295,6 +295,26 @@ streams:
       enabled: true
       tiers: [baseline, triggered]
       min_seconds_between: 20
+    # Look fast while somebody walks through (2026-12-24). At one look per ~2.5 s
+    # a passer-by leaves three or four pictures, most of them turned away. A
+    # person box where none has stayed starts `seconds` of looks at least
+    # `min_seconds_between_tasks` apart; every new such box starts them again. The
+    # patio skeleton does not: it is a person box on one place for hours
+    # (services/orion-vision-frame-router/app/moving_person.py). 0.9, not 1:
+    # frames come every 0.5 s, and a 1 s floor would lose a tick to jitter.
+    # leave_free_slots: while fast, one host slot always stays free for the
+    # other cameras. Tiles keep their own 20 s clock.
+    moving_person:
+      enabled: true
+      seconds: 8
+      # The longest one run of fast looks, then a rest at the ordinary pace: somebody who
+      # paces for an hour, or a box that jitters, must not keep the camera fast.
+      max_seconds: 60
+      rest_seconds: 30
+      min_seconds_between_tasks: 0.9
+      leave_free_slots: 1
+      min_score: 0.25
+      same_place_iou: 0.5
     # Walkway captions from the Qwen2-VL lane (2026-10-15, Juniper). After a
     # triggered-tier detect reply that found at least one of `labels` at
     # >= min_score, the router sends the same frame to

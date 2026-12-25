@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Report-only collision detector for `services/orion-actions`'s daily-cadence jobs.
 
-Context: `.env_example` declares three independent daily hour/minute pairs --
-ACTIONS_DAILY_PULSE_HOUR_LOCAL/MINUTE_LOCAL, ACTIONS_WORLD_PULSE_HOUR_LOCAL/MINUTE_LOCAL,
-and ACTIONS_DAILY_METACOG_HOUR_LOCAL/MINUTE_LOCAL -- but there is a fourth daily job,
+Context: `.env_example` declares two independent daily hour/minute pairs --
+ACTIONS_DAILY_PULSE_HOUR_LOCAL/MINUTE_LOCAL and
+ACTIONS_WORLD_PULSE_HOUR_LOCAL/MINUTE_LOCAL -- but there is a third daily job,
 Daily Journal, that has no env var pair of its own. `services/orion-actions/app/main.py`
 (~line 2125-2131) computes `journal_should_run` by calling `should_run_daily(...,
 hour_local=settings.actions_daily_pulse_hour_local, minute_local=settings.
@@ -13,7 +13,7 @@ Daily Pulse and Daily Journal always land in the same local minute, by config. T
 independently-LLM-generated daily artifacts landing in the same notification slot reads
 as duplication even though the pipelines are genuinely different. This script hardcodes
 that known reuse (there is no env var to read it from) and computes pairwise
-time-of-day distance across all four named cadences, flagging any pair within
+time-of-day distance across all the named cadences, flagging any pair within
 --threshold-minutes of each other.
 
 This is intentionally NOT a hard gate today. Same-slot might be an accepted trade-off
@@ -60,12 +60,11 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 
 from sync_local_env_from_example import KEY_LINE as _ENV_EXAMPLE_KEY_RE  # noqa: E402
 
-# Env var pairs for the three cadences that have their own config. Daily Journal is
+# Env var pairs for the two cadences that have their own config. Daily Journal is
 # deliberately absent here -- it has no env var pair, see module docstring.
 _CADENCE_ENV_KEYS: dict[str, tuple[str, str]] = {
     "Daily Pulse": ("ACTIONS_DAILY_PULSE_HOUR_LOCAL", "ACTIONS_DAILY_PULSE_MINUTE_LOCAL"),
     "World Pulse": ("ACTIONS_WORLD_PULSE_HOUR_LOCAL", "ACTIONS_WORLD_PULSE_MINUTE_LOCAL"),
-    "Daily Metacog": ("ACTIONS_DAILY_METACOG_HOUR_LOCAL", "ACTIONS_DAILY_METACOG_MINUTE_LOCAL"),
 }
 
 # Cadences counted only when their keys are present, so an older .env_example
@@ -97,7 +96,7 @@ def _read_env_example_values(path: Path) -> dict[str, str]:
 
 
 def _load_cadences(env_example_path: Path) -> dict[str, int]:
-    """Returns {cadence_name: minute_of_day} for all four named cadences (including the
+    """Returns {cadence_name: minute_of_day} for all named cadences (including the
     synthetic Daily Journal entry), read from .env_example. Raises KeyError (caught by
     main, exit 2) if a required key is missing."""
     values = _read_env_example_values(env_example_path)

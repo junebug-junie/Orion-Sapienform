@@ -403,7 +403,9 @@ Each call writes one `simEvents` row with `source: "juniper"`. A refused event w
 
 `scripts/rebuild_services_from_git_diff.sh` runs `scripts/pre_rebuild.sh` before every post-pull rebuild of this stack. It runs `scripts/post_rebuild.sh` only after every compose step passed. If either fails, the stack is marked failed. Before 2026-10-23 nothing did this. The frontend image builds from `upstream/`, and the Convex functions live outside compose, so a pull rebuilt only an unpatched frontend. The live town ran 2026-08-30 code for almost two months.
 
-`pre_rebuild.sh` does four things:
+`pre_rebuild.sh` first refuses the deploy unless athena saved and checked a copy of the town in the last 24 hours (issue #5891). Reverting a rule does not undo what it did to the saved world. The refusal prints the command that takes a fresh copy, which takes about 9 minutes. More: `scripts/backup/README.md`, "Nightly checked copy of the AI Town".
+
+Then it does four things:
 1. It saves `upstream/`'s changes to `~/.orion/aitown-upstream-backup-<time>/`: the diff against HEAD, and the contents of untracked files. It keeps the last 10.
 2. It resets tracked files to `AITOWN_UPSTREAM_REF` from `.env_example` and deletes the files the patches create. It also deletes the files `overlay/` copies, and any overlay directory the pin does not have (`convex/sim/`) as a whole, so a file dropped from `overlay/` does not stay behind and deploy.
 3. It applies the chain from scratch, then copies `overlay/` over `upstream/` and renders `convex/sim/seed.ts` from the cards in use.

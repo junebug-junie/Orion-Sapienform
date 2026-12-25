@@ -344,6 +344,7 @@ fi
 # is bind-mounted into the service's containers, so an unchanged image would
 # not recreate them (and a single-file mount keeps the old inode) -- those
 # get --force-recreate below.
+TESTS_ONLY=""
 if [ -n "$ONLY_SERVICES" ]; then
     PLAN=$(for _svc in $ONLY_SERVICES; do
         if printf '%s\n' $ONLY_RECREATE | grep -qx "$_svc"; then
@@ -354,10 +355,15 @@ if [ -n "$ONLY_SERVICES" ]; then
     done)
     PY_RC=0
 else
+    _tests_only=$(mktemp 2>/dev/null) || _tests_only=""
     set +e
-    PLAN=$(python3 "$PY" --plan "$@")
+    PLAN=$(ORION_PLAN_TESTS_ONLY_FILE="$_tests_only" python3 "$PY" --plan "$@")
     PY_RC=$?
     set -e
+    if [ -n "$_tests_only" ]; then
+        TESTS_ONLY=$(cat "$_tests_only" 2>/dev/null) || TESTS_ONLY=""
+        rm -f "$_tests_only"
+    fi
 fi
 if [ "$PY_RC" -ne 0 ]; then
     if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
@@ -861,6 +867,19 @@ sync_fcc_sandbox() {
     echo "rebuild_services_from_git_diff.sh: SANDBOX_SYNC $line"
     rebuild_log "SANDBOX_SYNC $line"
 }
+
+# Only their tests changed: not restarted, and their images keep the older tests until the next real change.
+_left=""
+for _svc in $TESTS_ONLY; do
+    printf '%s\n' $SERVICES | grep -qx "$_svc" || _left="$_left $_svc"
+done
+if [ -n "$_left" ] && [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
+    rebuild_log "TESTS_ONLY not_rebuilt=${_left# }"
+    # Orion can read this folder, not the log above (PR #5909).
+    if [ -d "$REPO_ROOT/logs" ]; then
+        tail -n 1 "$REBUILD_LOG" >> "$REPO_ROOT/logs/orion-deploy-tests-only.log" 2>/dev/null || true
+    fi
+fi
 
 if [ -z "${SERVICES//[$'\n\r\t ']}" ]; then
     # A failed second pass is reported on stderr but, like the first pass, never

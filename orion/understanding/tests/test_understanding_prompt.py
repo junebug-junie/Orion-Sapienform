@@ -180,8 +180,8 @@ def test_the_prompt_asks_for_orions_first_person():
     assert '"I" and "me" are always Orion' in SHOWN.prompt
 
 
-EXAMPLE = ('{"keep": ["P1"], "claims": [{"text": "...", "evidence": ["E1", "E4"], "concern": null, "replaces": null}], '
-           '"dropped": [{"claim": "P2", "reason": "resolved", "detail": "..."}]}')
+EXAMPLE = ('{"keep": ["P1"], "claims": [{"text": "...", "evidence": ["E1", "E4"], "concern": null, "replaces": null, "expects": "...", '
+           '"within_hours": 24, "ends_when": "..."}], "dropped": [{"claim": "P2", "reason": "resolved", "detail": "..."}]}')
 
 
 def test_the_prompts_example_is_never_an_answer():

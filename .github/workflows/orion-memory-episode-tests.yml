@@ -131,6 +131,12 @@ on:
       - "services/orion-sql-db/manual_migration_curiosity_focus_request_refused_v1.sql"
       - ".github/workflows/orion-memory-episode-tests.yml"
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   memory-episode:
     name: Memory episode -- unit + Postgres-backed

@@ -1,0 +1,145 @@
+"""Turn one ladder watch run into a row Orion can read, and publish it.
+
+Used only by ``scripts/check_substrate_ladder_liveness.py --record`` (the cron path,
+``make substrate-ladder-watch``). The watch's own Postgres session stays read-only: the row goes
+out on the bus and orion-sql-writer stores it (``orion_ladder_watch_run``).
+
+The channel is pub/sub. A run published while orion-sql-writer is down is lost; the next run is
+10 minutes later. A gap in the table means the watch or the writer was down, never that all was well.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import socket
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Callable, Optional
+
+from orion import substrate_ladder_liveness as ll
+from orion.schemas.ladder_watch import (
+    LADDER_WATCH_RUN_CHANNEL,
+    LADDER_WATCH_RUN_KIND,
+    MAX_ITEM_CHARS,
+    MAX_ITEMS,
+    MAX_LINE_CHARS,
+    LadderWatchRunV1,
+)
+
+PRODUCER_NAME = "check_substrate_ladder_liveness"
+PRODUCER_VERSION = "ladder-watch-record/1"
+PUBLISH_TIMEOUT_SEC = 10.0
+BUS_URL_KEY = "ORION_BUS_URL"
+
+
+def _clip(text: str, limit: int = MAX_ITEM_CHARS) -> str:
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def _items(values) -> list[str]:
+    out = [_clip(v) for v in values if str(v).strip()]
+    if len(out) > MAX_ITEMS:
+        dropped = len(out) - (MAX_ITEMS - 1)
+        out = out[: MAX_ITEMS - 1] + [f"and {dropped} more"]
+    return out
+
+
+def build_watch_run(report: ll.LadderReport, checked_at: datetime) -> LadderWatchRunV1:
+    """Pure. A check that did not run is cannot_check, and then the watch is never green."""
+    could_not = _items(report.cannot_check)
+    result = "red" if report.red else ("cannot_check" if report.cannot_check else "green")
+    acts = report.organ_acts
+    if acts is None:
+        why = next(
+            (c for c in report.cannot_check if c.startswith((f"{ll.ORGAN_ACTS_KEY}:", "postgres:"))),
+            f"{ll.ORGAN_ACTS_KEY}: the check did not run",
+        )
+        return LadderWatchRunV1(
+            checked_at=checked_at,
+            watch_result="cannot_check" if result == "green" else result,
+            organ_acts_verdict="cannot_check",
+            organ_acts_line=_clip(why, MAX_LINE_CHARS),
+            could_not_check=could_not or [_clip(why)],
+        )
+    return LadderWatchRunV1(
+        checked_at=checked_at,
+        watch_result=result,
+        organ_acts_verdict="problem" if acts.red else "ok",
+        organ_acts_line=_clip(acts.summary(), MAX_LINE_CHARS),
+        live_actors=acts.live,
+        problems=_items(p.text for p in acts.problems),
+        waiting=_items(f"{actor} (until {until})" for actor, until in acts.waiting),
+        first_seen=_items(acts.arrived),
+        owing=_items(acts.owing),
+        could_not_check=could_not,
+    )
+
+
+def read_bus_url(repo: str) -> Optional[str]:
+    """ORION_BUS_URL from the environment, else that one key from the checkout's root .env.
+
+    The watch does not source the whole .env: POSTGRES_URI there would change which database
+    login the watch uses.
+    """
+    value = (os.environ.get(BUS_URL_KEY) or "").strip()
+    if value:
+        return value
+    try:
+        lines = (Path(repo) / ".env").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return None
+    for line in lines:
+        key, sep, raw = line.strip().partition("=")
+        if sep and key.strip() == BUS_URL_KEY:
+            return raw.strip().strip("'\"") or None
+    return None
+
+
+def build_envelope(row: LadderWatchRunV1):
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+
+    return BaseEnvelope(
+        kind=LADDER_WATCH_RUN_KIND,
+        source=ServiceRef(name=PRODUCER_NAME, version=PRODUCER_VERSION, node=socket.gethostname()),
+        correlation_id=uuid.UUID(row.run_id),
+        payload=row.model_dump(mode="json"),
+    )
+
+
+def publish_watch_run(row: LadderWatchRunV1, bus_url: str, timeout: float = PUBLISH_TIMEOUT_SEC) -> None:
+    """One short-lived bus connection. Raises on any failure, including a slow bus."""
+    from orion.core.bus.async_service import OrionBusAsync
+
+    async def _run() -> None:
+        bus = OrionBusAsync(bus_url)
+        await bus.connect()
+        try:
+            await bus.publish(LADDER_WATCH_RUN_CHANNEL, build_envelope(row))
+        finally:
+            await bus.close()
+
+    async def _bounded() -> None:
+        await asyncio.wait_for(_run(), timeout=timeout)
+
+    asyncio.run(_bounded())
+
+
+def record(
+    report: ll.LadderReport,
+    checked_at: datetime,
+    repo: str,
+    *,
+    publish: Callable[[LadderWatchRunV1, str], None] = publish_watch_run,
+) -> tuple[bool, str]:
+    """Build and publish one row. Never raises: (published, what to print)."""
+    try:
+        row = build_watch_run(report, checked_at)
+        bus_url = read_bus_url(repo)
+        if not bus_url:
+            return False, f"{BUS_URL_KEY} is not set and {Path(repo) / '.env'} does not hold it"
+        publish(row, bus_url)
+    except Exception as exc:  # noqa: BLE001 - recording must never mask the watch's result
+        return False, f"{exc.__class__.__name__}: {str(exc).strip() or 'no detail'}"
+    return True, f"run_id={row.run_id} organ_acts={row.organ_acts_verdict} watch={row.watch_result}"

@@ -86,6 +86,10 @@ Live probes from athena, 2026-12-25 13:59 UTC:
   v2, no key       200 data.web = 3 hits
   v2, no-hit query 200 data = {"web": []}
   v2, false key    401 Unauthorized: Invalid token
+Orion's own search tool, firecrawl-mcp 3.47.0 run from athena, 2026-12-25 16:10 UTC:
+  no key           firecrawl_search returns success, data.web filled
+  false key        isError "Request failed with status code 401" (Orion sees the error)
+  deployed key     search UNVERIFIED since 2026-12-06. One firecrawl_search in any Orion turn proves it; no deploy needed.
 ```
 
 ## Review findings fixed
@@ -107,7 +111,7 @@ Both images hold their own copy of the code: `orion-world-pulse` and `orion-spar
 
 - Severity: low. The digest and journal text say "(looked, found nothing)" for a broken search too. Fixing that needs a new field on a strict schema that several services read, so readers must deploy first.
 - Severity: low. The concept-induction worker's own searches go to `public.action_outcomes`, which Orion cannot read. A grant of named columns to `orion_readonly` would open it.
-- Severity: low. `firecrawl-mcp`, the search tool in Orion's own turns, is installed without a fixed version (`orion/fcc/fcc_claude_mcp.template.json`). Its address is not in this repo and was not checked.
+- Severity: low. `firecrawl-mcp`, the search tool in Orion's own turns, has no fixed version (`orion/fcc/fcc_claude_mcp.template.json`). The newest version, 3.47.0, searches v2 correctly (checked 2026-12-25), so it is not dead the way this one was. A fixed version would not guard against a removed address; it would keep the old address longer. It would guard against a bad release, as `gitnexus` and `context-mode` already do in the governor image. Left out: it changes every Orion turn and needs a governor restart.
 
 ## PR link
 

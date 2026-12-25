@@ -102,6 +102,8 @@ from .lived_time import DEFAULT_TZ, WINDOW_PAD, TimeWindow, ends_before_today, l
 
 logger = logging.getLogger("orion-recall.lived_memory")
 
+MARKS_TIMEOUT_SEC = 1.0  # the marks and holds are read inside the snapshot lock: a locked table must not hold up recall
+
 SOURCE = "lived_memory"
 HEADER = "[Lived memories that fit this turn -- kind, record id, date]"
 # Issue #3573: when the reranker or embedder is down, recall still runs on exact words and says
@@ -771,7 +773,7 @@ class LivedMemoryRecall:
                     logger.warning("lived_memory_entities_unavailable error=%s kept_previous=%s",
                                    type(exc).__name__, self._entities is not None)
                 try:
-                    self._touched = await load_touched(self.pool)
+                    self._touched = await asyncio.wait_for(load_touched(self.pool), MARKS_TIMEOUT_SEC)
                 except Exception as exc:  # noqa: BLE001 -- recall works as before without them
                     logger.warning("lived_memory_marks_unavailable error=%s", type(exc).__name__)
                     self._touched = None
@@ -814,16 +816,25 @@ class LivedMemoryRecall:
         steer = self.cfg.marks_steer and touched is not None
         moves: Dict[bool, List[str]] = {False: [], True: []}
         today = order(None, moves[False])
-        marked = order(near_with(touched, now), moves[True]) if touched is not None else None
+        try:
+            marked = order(near_with(touched, now), moves[True]) if touched is not None else None
+            why = self._why(out, now=now, in_window=in_window, touched=touched, today=today, marked=marked)
+        except Exception:  # noqa: BLE001 -- the record of a reply's memories must never cost the reply its memories
+            logger.warning("lived_memory_marked_order_failed", exc_info=True)
+            moved.extend(moves[False])
+            return today
         moved.extend(moves[steer])
-        out.debug["why"] = why_ranked(
+        out.debug["why"] = {**why, "steered": steer}
+        return marked if steer and marked is not None else today
+
+    def _why(self, out: LivedRecall, *, now: datetime, in_window: Callable[[LivedRecord], bool] | None,
+             touched: Dict[str, Touched] | None, today: List[Scored], marked: List[Scored] | None) -> Dict[str, Any]:
+        return why_ranked(
             [(r, l) for r, l in out.reranked if math.isfinite(float(l))], min_fit=self.cfg.min_fit, now=now,
             touched=touched, fit_of=sigmoid, recency_of=recency, in_window=in_window,
             weights={"recency": W_RECENCY, "importance": W_IMPORTANCE, "correction": W_CORRECTION, "window": W_WINDOW},
             today=[s.rec.doc_id for s in today],
             with_marks=None if marked is None else [s.rec.doc_id for s in marked])
-        out.debug["why"]["steered"] = steer
-        return marked if steer and marked is not None else today
 
     async def _load_graph(self) -> None:
         try:

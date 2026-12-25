@@ -26,13 +26,13 @@ NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
 
 def reading(**kw):
     base = dict(reading_id="memuse_aaaaaaaaaaaa", correlation_id=WORLD.TURN_A, output_ref="chat_history_log:chat-a",
-                list_refs=["recall_telemetry:1"], output_at=NOW, read_at=NOW + timedelta(minutes=11), status="read",
+                list_refs=["recall_telemetry:2"], output_at=NOW, read_at=NOW + timedelta(minutes=11), status="read",
                 offered=[WORLD.KILN, WORLD.CANAL], decoys=[WORLD.BAKERY],
                 marks=[{"memory_ref": WORLD.KILN, "quote": WORLD.QUOTE}], model_id="m", prompt_version="memory_use.v1")
     return MemoryUseReadingV1(**{**base, **kw})
 
 
-LISTS = {"1": [WORLD.KILN, WORLD.CANAL]}
+LISTS = {"2": [WORLD.KILN, WORLD.CANAL]}
 
 
 def test_subscribed_even_with_a_stale_env_and_both_kinds_are_handled():
@@ -61,13 +61,18 @@ def test_a_reading_that_agrees_with_the_store_passes():
 @pytest.mark.parametrize("kw, lists, reply, why", [
     ({}, LISTS, None, "no stored reply"),
     ({"list_refs": ["recall_telemetry:9"]}, LISTS, WORLD.REPLY, "not this turn's"),
-    ({}, {"1": [WORLD.KILN]}, WORLD.REPLY, "did not show"),
-    ({}, {"1": [WORLD.KILN, WORLD.CANAL], "2": [WORLD.BAKERY]}, WORLD.REPLY, "decoy that was shown"),
+    ({}, {"2": [WORLD.KILN]}, WORLD.REPLY, "did not show"),
+    ({}, {"2": [WORLD.KILN, WORLD.CANAL], "3": [WORLD.BAKERY]}, WORLD.REPLY, "decoy that was shown"),
     ({}, LISTS, "A different reply altogether.", "not in the stored reply"),
 ])
 def test_a_reading_that_does_not_is_refused_whole(kw, lists, reply, why):
     with pytest.raises(P.RefusedReading, match=why):
         P.check_reading(reading(**kw), lists, reply)
+
+
+def test_a_decoy_that_dig_know_printed_as_a_weak_hit_was_shown():
+    with pytest.raises(P.RefusedReading, match="decoy that was shown"):
+        P.check_reading(reading(), LISTS, WORLD.REPLY, [None, [WORLD.BAKERY]])
 
 
 @pytest.mark.skipif(not DSN, reason="ORION_TEST_PG_URI (throwaway database) required")

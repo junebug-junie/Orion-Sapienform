@@ -77,7 +77,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     now = datetime.now(timezone.utc)
     with psycopg.connect(os.environ["PGURL"], row_factory=dict_row, options="-c default_transaction_read_only=on") as conn:
-        turns = conn.execute(TURNS_SQL, {"since": now - timedelta(days=args.days), "until": now}).fetchall()
+        turns = conn.execute(TURNS_SQL, {"since": now - timedelta(days=args.days), "until": now, "skip": [], "limit": 10000}).fetchall()
         turns = turns[-args.limit:] if args.limit else turns
         refs = sorted({r for t in turns for r in flat(t["injected"]) + flat(t["candidates"])})
         words = {r["ref"]: r for r in conn.execute(TEXTS_SQL, {"refs": refs}).fetchall()}
@@ -89,10 +89,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     jobs = []
     for t in turns:
-        sheet = make_sheet(t["correlation_id"], flat(t["injected"]), flat(t["candidates"]), texts)
+        sheet = make_sheet(t["correlation_id"], flat(t["injected"]), flat(t["candidates"]), texts, seen=flat(t["seen"]))
         if sheet.items:
             jobs.append((t, sheet, build_prompt(sheet, message=t["prompt"], reply=t["response"], earlier=t["earlier"])))
-    print(f"turns={len(turns)} sheets={len(jobs)} prompt_chars_max={max((len(j[2]) for j in jobs), default=0)}")
+    print(f"turns={len(turns)} sheets={len(jobs)} without_decoys={sum(not j[1].decoys for j in jobs)} prompt_chars_max={max((len(j[2]) for j in jobs), default=0)}")
     if args.dry:
         return 0
 

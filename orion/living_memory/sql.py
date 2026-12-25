@@ -3,32 +3,43 @@ from __future__ import annotations
 
 # One row per answered chat turn with Juniper that was offered at least one stored memory. A turn can hold more than one
 # recall (the pre-turn search, ``dig know``), so a memory shown by ANY of them is offered, and never a decoy.
+# ``skip``: output refs not to return. Oldest first.
 TURNS_SQL = """
 WITH turn AS (
   SELECT DISTINCT ON (c.correlation_id) c.correlation_id, c.id AS chat_id, c.session_id, c.prompt, c.response,
          c.created_at AT TIME ZONE 'UTC' AS replied_at
   FROM chat_history_log c
   WHERE c.source = 'hub_orion' AND length(coalesce(c.response, '')) > 0 AND length(coalesce(c.prompt, '')) > 0
+    AND NOT ('chat_history_log:' || c.id = ANY(%(skip)s))
     AND c.created_at > (%(since)s::timestamptz AT TIME ZONE 'UTC') AND c.created_at <= (%(until)s::timestamptz AT TIME ZONE 'UTC')
   ORDER BY c.correlation_id, c.created_at DESC
 ), offer AS (
   SELECT r.corr_id,
          jsonb_agg(r.lived_trace->'injected_ids' ORDER BY r.created_at) AS injected,
-         jsonb_agg(coalesce(r.lived_trace->'candidate_ids', '[]'::jsonb) ORDER BY r.created_at) AS candidates,
+         jsonb_agg(coalesce(  -- best fit first where recall stored the fit (since build 1), else the order it searched in
+           (SELECT jsonb_agg(w.row->'id' ORDER BY w.n) FROM jsonb_array_elements(r.lived_trace->'why'->'rows') WITH ORDINALITY w(row, n)),
+           r.lived_trace->'candidate_ids', '[]'::jsonb) ORDER BY r.created_at) AS candidates,
          jsonb_agg(r.id::text ORDER BY r.created_at) AS list_ids,
          bool_or(r.lived_status = 'degraded') AS degraded
   FROM recall_telemetry r JOIN turn t ON t.correlation_id = r.corr_id
   WHERE jsonb_array_length(coalesce(r.lived_trace->'injected_ids', '[]'::jsonb)) > 0
   GROUP BY r.corr_id
+), picked AS (
+  SELECT turn.*, offer.injected, offer.candidates, offer.list_ids, offer.degraded
+  FROM turn JOIN offer ON offer.corr_id = turn.correlation_id ORDER BY turn.replied_at LIMIT %(limit)s
 )
-SELECT t.*, o.injected, o.candidates, o.list_ids, o.degraded,
+SELECT t.*,
+       -- What this talk had already shown Orion, this turn's weak hits included: never a decoy.
+       (SELECT jsonb_agg(coalesce(s.lived_trace->'injected_ids', '[]'::jsonb) || coalesce(s.lived_trace->'weak_ids', '[]'::jsonb))
+          FROM chat_history_log e JOIN recall_telemetry s ON s.corr_id = e.correlation_id
+          WHERE (e.session_id = t.session_id OR e.correlation_id = t.correlation_id)
+            AND e.created_at <= (t.replied_at AT TIME ZONE 'UTC')) AS seen,
        (SELECT coalesce(jsonb_agg(jsonb_build_array(e.prompt, e.response) ORDER BY e.created_at), '[]'::jsonb) FROM (
           SELECT p.prompt, p.response, p.created_at FROM chat_history_log p
           WHERE p.session_id = t.session_id AND p.source = 'hub_orion' AND p.correlation_id <> t.correlation_id
             AND p.created_at < (t.replied_at AT TIME ZONE 'UTC')
           ORDER BY p.created_at DESC LIMIT 3) e) AS earlier
-FROM turn t JOIN offer o ON o.corr_id = t.correlation_id
-ORDER BY t.replied_at
+FROM picked t ORDER BY t.replied_at
 """
 
 # The words of a memory by its ref, whatever its status is now: a memory corrected since was still what the reply saw.

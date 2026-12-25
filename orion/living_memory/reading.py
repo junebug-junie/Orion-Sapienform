@@ -5,9 +5,13 @@ the prompt (``recall_telemetry.lived_trace.injected_ids``) and asks a local mode
 reply's own words. Code then keeps a use only when the label was on the sheet and the quote is in the reply.
 
 **Decoys.** The sheet also holds up to ``MAX_DECOYS`` memories recall considered for the same message and did NOT show
-(``candidate_ids`` minus ``injected_ids``). They are about the same things, and the reply cannot have come from them. The
-model is not told. A use claimed for a decoy is a false claim, counted on every reading for as long as this runs, so the
-false rate of the instrument is always known. A decoy never makes a mark.
+(``candidate_ids`` minus everything this talk showed so far: ``injected_ids`` and the weak hits ``dig know`` prints, of this turn
+and of the earlier turns of the same session). The best-fitting ones are taken. The model is not told. A use claimed for a
+decoy counts as a false claim, on every reading for as long as this runs. A decoy never makes a mark.
+
+How far to trust that rate: a memory recall showed fits the message better than one it did not, so a decoy is somewhat easier
+to turn down, and the false rate on offered memories may be higher than on decoys. The other way round, Orion can know what a
+decoy says from another talk or a page, and then naming it is not wrong. The rate is a check, not a correction to subtract.
 
 What a mark means: the reply says something this memory holds, and the conversation did not already say it. It does not
 show that the reply would have been different without it.
@@ -24,7 +28,8 @@ from orion.core.llm_json import parse_json_object
 from orion.harness.promise_gate import quote_in_text
 
 PROMPT_VERSION = "memory_use.v1"
-MAX_OFFERED = 12
+MAX_OFFERED = 64  # the record's own limit. The most in 28 days was 28; a sheet over it is refused, never cut in silence
+QUOTE_MIN_CHARS = 12
 MAX_DECOYS = 4
 MEMORY_CHARS = 320  # recall shows a memory cut at this length (LINE_MAX_CHARS); the sheet shows what the reply saw
 TURN_CHARS = 1500
@@ -73,15 +78,18 @@ def _cut(text: Any, n: int) -> str:
 
 
 def make_sheet(correlation_id: str, injected: Sequence[str], candidates: Sequence[str],
-               texts: Mapping[str, str]) -> Sheet:
-    """The offered memories and the decoys, in an order fixed by the turn's id (so a second reading is the same sheet)."""
+               texts: Mapping[str, str], *, seen: Sequence[str] = ()) -> Sheet:
+    """The offered memories and the decoys, in an order fixed by the turn's id (so a second reading is the same sheet).
+    ``candidates``: best fit first. ``seen``: whatever else this talk showed, which is neither offered nor a decoy."""
     rng = random.Random(hashlib.sha256(f"{PROMPT_VERSION}|{correlation_id}".encode()).digest())
     shown = list(dict.fromkeys(injected))
     said = {_cut(texts[r], MEMORY_CHARS) for r in shown if texts.get(r)}
-    asked = [r for r in shown if texts.get(r)][:MAX_OFFERED]
+    asked = [r for r in shown if texts.get(r)]
+    if len(asked) > MAX_OFFERED:
+        raise ValueError(f"{len(asked)} offered memories, the record holds {MAX_OFFERED}")
     spare = [r for r in dict.fromkeys(candidates)
-             if r not in shown and texts.get(r) and _cut(texts[r], MEMORY_CHARS) not in said]
-    decoys = rng.sample(spare, min(MAX_DECOYS, len(asked), len(spare)))
+             if r not in shown and r not in seen and texts.get(r) and _cut(texts[r], MEMORY_CHARS) not in said]
+    decoys = spare[:min(MAX_DECOYS, len(asked))]
     mixed = [(r, False) for r in asked] + [(r, True) for r in decoys]
     rng.shuffle(mixed)
     return Sheet(items=tuple(SheetItem(f"M{n}", r, _cut(texts[r], MEMORY_CHARS), d) for n, (r, d) in enumerate(mixed, 1)),
@@ -137,7 +145,7 @@ def read_answer(raw: str, sheet: Sheet, reply: str) -> Uses:
             out.unknown_label += 1
         elif item.ref in seen:
             continue
-        elif not quote_in_text(quote, str(reply or "")):
+        elif len(quote) < QUOTE_MIN_CHARS or not quote_in_text(quote, str(reply or "")):
             out.quote_not_in_reply += 1
         else:
             seen.add(item.ref)

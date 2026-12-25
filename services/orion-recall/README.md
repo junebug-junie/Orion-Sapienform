@@ -1025,6 +1025,9 @@ it), the clock starts at the last use, and a held memory stops fading. Every rer
 memory in `recall_telemetry.lived_trace.why`: `today`, `with_marks`, `rows` (fit, age, near, importance, correction, window),
 `marks_read` (false: the tables could not be read, so there is no second order) and `steered`.
 
+`today` is the order before the last two steps (the reserved own fact, and the check that a memory is still live), so the served
+list (`injected_ids`) can differ from it by those. A fault in this record is logged and never costs the reply its memories.
+
 The prompt gets today's order. `RECALL_LIVED_MEMORY_MARKS_STEER=true` serves the order with marks; that is Juniper's decision
 after 8 weeks of marks. With no marks and no holds the two orders are equal.
 

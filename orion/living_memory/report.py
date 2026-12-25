@@ -19,8 +19,9 @@ from typing import Any, Iterable, Optional, Sequence
 
 from orion.living_memory.evals.run_memory_use_trial import interval
 
-OLD_DAYS = 30.0
-MIN_OLD_MARKS = 100   # under this after 8 weeks, paths do not steer (design, "what build 1 can show")
+OLD_DAYS = 7.0        # what the design counted: 535 of 709 offers in 28 days were of memories older than this
+OLDER_DAYS = 30.0     # printed beside it
+MIN_OLD_MARKS = 100   # of OLD_DAYS. Under this after 8 weeks, paths do not steer (design, "what build 1 can show")
 TRAIN_SHARE = 5 / 8   # the first 5 of 8 weeks make the paths, the last 3 test them
 
 ROWS_SQL = """
@@ -38,18 +39,25 @@ UNION ALL SELECT 'person_fact:' || fact_id, created_at FROM person_fact
 
 
 def order_change(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
-    """For each used memory in a recall that has both orders: its place today and its place with marks (1 is first)."""
-    up = down = same = 0
+    """For each used memory in a recall that has both orders: its place today and its place with marks (1 is first).
+    ``lost_with_marks``: marks would have pushed it out of the lines Orion is given. That is the harm to look for, and it is
+    counted as lower too. Blind on one side: a memory only the marked order would have given was never offered, so whether it
+    would have been used is not in here."""
+    up = down = same = lost = no_order = 0
     today_sum = marks_sum = 0
     for r in rows:
-        for why in r["whys"] or []:
-            today, with_marks = why.get("today") or [], why.get("with_marks") or []
+        both = [w for w in r["whys"] or [] if w.get("today") and w.get("with_marks") is not None]
+        no_order += len(set(r["used"]) - {ref for w in both for ref in w["today"]})
+        for why in both:
+            today, with_marks = why["today"], why["with_marks"]
+            lost += len((set(r["used"]) & set(today)) - set(with_marks))
             for ref in set(r["used"]) & set(today) & set(with_marks):
                 a, b = today.index(ref) + 1, with_marks.index(ref) + 1
                 today_sum, marks_sum = today_sum + a, marks_sum + b
                 up, down, same = up + (b < a), down + (b > a), same + (b == a)
     n = up + down + same
-    return {"used_and_ranked": n, "higher_with_marks": up, "lower_with_marks": down, "same": same,
+    return {"used_and_ranked": n + lost, "higher_with_marks": up, "lower_with_marks": down + lost, "same": same, "lost_with_marks": lost,
+            "used_without_both_orders": no_order,
             "mean_place_today": round(today_sum / n, 2) if n else None, "mean_place_with_marks": round(marks_sum / n, 2) if n else None}
 
 
@@ -69,11 +77,12 @@ def path_test(rows: Sequence[dict[str, Any]], since: datetime, now: datetime) ->
 
 
 def report(rows: Sequence[dict[str, Any]], ages: dict[str, datetime], *, since: datetime, now: datetime) -> dict[str, Any]:
-    read = [r for r in rows if r["status"] == "read"]
+    read = [r for r in rows if r["status"] == "read" and r["offered"]]
+    unreadable = sum(r["status"] == "unreadable" for r in rows)
 
-    def old(r: dict[str, Any], ref: str) -> bool:
+    def old(r: dict[str, Any], ref: str, days: float = OLD_DAYS) -> bool:
         at: Optional[datetime] = ages.get(ref)
-        return at is not None and r["output_at"] - at > timedelta(days=OLD_DAYS)
+        return at is not None and r["output_at"] - at > timedelta(days=days)
 
     offered, used = [(r, x) for r in read for x in r["offered"]], [(r, x) for r in read for x in r["used"]]
     decoys, claimed = sum(len(r["decoys"]) for r in read), sum(len(r["decoys_claimed"]) for r in read)
@@ -81,10 +90,12 @@ def report(rows: Sequence[dict[str, Any]], ages: dict[str, datetime], *, since: 
              for k in ("episode_memory", "stance", "person_fact")}
     old_used = sum(old(r, x) for r, x in used)
     return {
-        "since": since.isoformat(), "replies_read": len(read), "unreadable": len(rows) - len(read),
+        "since": since.isoformat(), "replies_read": len(read), "unreadable": unreadable,
+        "not_asked_memories_gone": len(rows) - len(read) - unreadable,
         "replies_that_used_one": sum(bool(r["used"]) for r in read), "offered": len(offered), "used": len(used),
         "decoys": decoys, "decoys_claimed": claimed, "gap_95": interval(read), "by_kind": kinds,
         "old_offered": sum(old(r, x) for r, x in offered), "old_used": old_used, "enough_old_marks": old_used >= MIN_OLD_MARKS,
+        "older_than_30d_used": sum(old(r, x, OLDER_DAYS) for r, x in used),
         "order": order_change(read), "paths": path_test(read, since, now),
         "cannot_be_marked": "every part but chat: build 1 reads only chat replies, so nothing here says the others used nothing",
     }

@@ -17,7 +17,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Sequence
 
-from orion.living_memory.fold import Hold, Mark, nearness, touched_by
+from orion.living_memory.fold import Hold, Mark, kept, nearness, touched_by
 from orion.schemas.living_memory import MEMORY_HOLD_CHANNEL, MEMORY_HOLD_KIND, MEMORY_REF_RE, MemoryHoldV1
 
 ACTOR = "orion.memory_hold"
@@ -74,8 +74,8 @@ def _memories(runner: Any, now: datetime) -> list[dict[str, Any]]:
     out = []
     for r in _rows(runner, MEMORIES_SQL):
         t = touched.get(r["ref"])
-        out.append({**r, "near": nearness(_when(r["occurred_at"]), t, now), "held": bool(t and t.held_at),
-                    "because": why.get(r["ref"]) if t and t.held_at else None, "used": used.get(r["ref"], 0)})
+        out.append({**r, "near": nearness(_when(r["occurred_at"]), t, now), "held": bool(t and t.holds),
+                    "kept": kept(_when(r["occurred_at"]), t, now), "because": why.get(r["ref"]) if t and t.holds else None, "used": used.get(r["ref"], 0)})
     return out
 
 
@@ -155,8 +155,11 @@ def run_hold(action: str, args: Sequence[str], runner: Any, *, publish: Optional
         raise HoldError(f"no live memory {ref}")
     if not mine:
         raise HoldError("only memories of episodes can be held for now; facts about people are always asked for by name")
-    if mine[0]["held"] == (action == "hold"):
-        raise HoldError(f"{ref} is {'already held: ' + str(mine[0]['because']) if action == 'hold' else 'not held'}")
+    m = mine[0]
+    if action == "release" and not m["held"]:
+        raise HoldError(f"{ref} is not held")
+    if action == "hold" and m["held"] and m["near"] <= m["kept"] + 0.005:  # nearer since (a reply used it): holding again keeps that
+        raise HoldError(f"{ref} is already held at {round(100 * m['kept'])} of 100, because: {m['because']}")
     turn = lk.turn_id()
     event = MemoryHoldV1(event_id=f"memhold_{uuid.uuid4().hex[:12]}", memory_ref=ref, action=action, because=because, at=now,
                          turn_corr=(turn or "")[:128])

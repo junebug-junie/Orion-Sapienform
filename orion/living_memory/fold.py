@@ -42,8 +42,8 @@ class Touched:
     """What recall needs to know about one memory. No row means: nothing touched it, use today's value."""
 
     last_used_at: Optional[datetime] = None
-    held_at: Optional[datetime] = None
-    used_before_hold_at: Optional[datetime] = None  # the last use at the time of the hold: what the hold keeps
+    # Every hold since the last letting go: (when, the last use before it). The memory keeps the nearest value any of them caught.
+    holds: tuple[tuple[datetime, Optional[datetime]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -68,27 +68,25 @@ def nearness(occurred_at: Optional[datetime], touched: Optional[Touched], now: d
     if touched is None:
         return today
     used = touched.last_used_at if touched.last_used_at is not None and touched.last_used_at <= now else None
-    value = max(today, decay(used, now))
-    if touched.held_at is not None and touched.held_at <= now:
-        value = max(value, decay(occurred_at, touched.held_at), decay(touched.used_before_hold_at, touched.held_at))
-    return value
+    return max(today, decay(used, now), kept(occurred_at, touched, now))
+
+
+def kept(occurred_at: Optional[datetime], touched: Optional[Touched], now: datetime) -> float:
+    """The value the holds do not let it fade below. 0 when it is not held."""
+    return max((max(decay(occurred_at, at), decay(before, at)) for at, before in (touched.holds if touched else ()) if at <= now),
+               default=0.0)
 
 
 def touched_by(marks: Iterable[Mark], holds: Iterable[Hold]) -> dict[str, Touched]:
     used: dict[str, list[datetime]] = defaultdict(list)
     for m in marks:
         used[m.memory_ref].append(m.at)
-    held: dict[str, Optional[datetime]] = {}
+    held: dict[str, list[datetime]] = {}
     for h in sorted(holds, key=lambda h: h.at):
-        # Holding again what is already held keeps the first hold: the second would freeze it at a lower value.
-        held[h.memory_ref] = (held.get(h.memory_ref) or h.at) if h.action == "hold" else None
-    out = {}
-    for ref in set(used) | {r for r, at in held.items() if at is not None}:
-        at = held.get(ref)
-        before = [u for u in used.get(ref, ()) if at is not None and u <= at]
-        out[ref] = Touched(last_used_at=max(used[ref]) if used.get(ref) else None, held_at=at,
-                           used_before_hold_at=max(before, default=None))
-    return out
+        held[h.memory_ref] = [*held.get(h.memory_ref, ()), h.at] if h.action == "hold" else []
+    return {ref: Touched(last_used_at=max(used[ref], default=None) if ref in used else None,
+                         holds=tuple((at, max((u for u in used.get(ref, ()) if u <= at), default=None)) for at in held.get(ref, ())))
+            for ref in set(used) | {r for r, ats in held.items() if ats}}
 
 
 def paths(marks: Iterable[Mark], now: datetime) -> list[Path]:

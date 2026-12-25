@@ -27,7 +27,7 @@ def test_a_use_restarts_the_clock_and_never_lowers():
     rng = random.Random(3)
     for _ in range(300):
         born = ago(rng.uniform(0, 400))
-        t = Touched(last_used_at=ago(rng.uniform(-5, 400)), held_at=ago(rng.uniform(-5, 400)))
+        t = Touched(last_used_at=ago(rng.uniform(-5, 400)), holds=((ago(rng.uniform(-5, 400)), None),))
         assert nearness(born, t, NOW) >= decay(born, NOW)
 
 
@@ -48,12 +48,20 @@ def test_a_later_use_does_not_make_a_hold_forget_the_use_before_it():
     assert nearness(ago(400), t, NOW) == decay(ago(91), ago(90))
 
 
-def test_letting_go_returns_to_the_curve_and_holding_twice_keeps_the_first():
+def test_holding_again_after_a_use_keeps_the_nearer_value_and_never_the_lower_one():
+    m = "episode_memory:a"
+    t = touched_by([mark("a", 10)], [Hold(m, "hold", ago(60)), Hold(m, "hold", ago(9))])[m]
+    assert nearness(ago(160), t, NOW + timedelta(days=300)) == decay(ago(10), ago(9))
+    low = touched_by([], [Hold(m, "hold", ago(60)), Hold(m, "hold", ago(9))])[m]
+    assert nearness(ago(160), low, NOW) == decay(ago(160), ago(60))
+
+
+def test_letting_go_returns_to_the_curve_and_ends_every_hold():
     m = "episode_memory:a"
     assert touched_by([], [Hold(m, "hold", ago(9)), Hold(m, "release", ago(3))]) == {}
-    assert touched_by([], [Hold(m, "hold", ago(9)), Hold(m, "hold", ago(3))])[m].held_at == ago(9)
+    assert touched_by([], [Hold(m, "hold", ago(9)), Hold(m, "hold", ago(7)), Hold(m, "release", ago(3))]) == {}
     again = [Hold(m, "hold", ago(9)), Hold(m, "release", ago(5)), Hold(m, "hold", ago(3))]
-    assert touched_by([], again)[m].held_at == ago(3)
+    assert touched_by([], again)[m].holds == ((ago(3), None),)
 
 
 def test_paths_join_what_one_reply_used_and_repeats_add_less():

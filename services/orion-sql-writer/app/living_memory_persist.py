@@ -22,8 +22,8 @@ logger = logging.getLogger("sql-writer.living_memory")
 KINDS = frozenset({MEMORY_USE_KIND, MEMORY_HOLD_KIND})
 
 LISTS = text("""
-SELECT id::text AS id, lived_trace->'injected_ids' AS injected FROM recall_telemetry
-WHERE corr_id = :corr AND jsonb_array_length(coalesce(lived_trace->'injected_ids', '[]'::jsonb)) > 0
+SELECT id::text AS id, lived_trace->'injected_ids' AS injected, lived_trace->'weak_ids' AS weak FROM recall_telemetry
+WHERE corr_id = :corr
 """)
 REPLY = text("SELECT response FROM chat_history_log WHERE id = :id AND correlation_id = :corr AND source = 'hub_orion'")
 INSERT_READING = text("""
@@ -48,8 +48,9 @@ class RefusedReading(ValueError):
     pass
 
 
-def check_reading(r: MemoryUseReadingV1, lists: dict[str, Any], reply: str | None) -> None:
-    """``lists``: recall_telemetry id -> injected ids, for this turn. Raises ``RefusedReading``."""
+def check_reading(r: MemoryUseReadingV1, lists: dict[str, Any], reply: str | None, weak: list[Any] = ()) -> None:
+    """``lists``: recall_telemetry id -> injected ids, for this turn. ``weak``: what ``dig know`` printed as weak hits in it.
+    Raises ``RefusedReading``."""
     if reply is None:
         raise RefusedReading(f"no stored reply {r.output_ref} for turn {r.correlation_id}")
     named = {x.split(":", 1)[1] for x in r.list_refs}
@@ -58,7 +59,7 @@ def check_reading(r: MemoryUseReadingV1, lists: dict[str, Any], reply: str | Non
     shown = set(flat(list(lists.values())))
     if (set(r.offered) | set(r.without_text)) - shown:
         raise RefusedReading("a memory called offered that recall did not show in this turn")
-    if set(r.decoys) & shown:
+    if set(r.decoys) & (shown | set(flat(weak))):
         raise RefusedReading("a decoy that was shown")
     for m in r.marks:
         if not quote_in_text(m.quote, reply):
@@ -70,9 +71,10 @@ def write_reading(payload: dict) -> bool:
     r = MemoryUseReadingV1.model_validate(payload)
     sess = get_session()
     try:
-        lists = {row.id: row.injected for row in sess.execute(LISTS, {"corr": r.correlation_id})}
+        recalls = list(sess.execute(LISTS, {"corr": r.correlation_id}))
+        lists = {row.id: row.injected for row in recalls}
         found = sess.execute(REPLY, {"id": r.output_ref.split(":", 1)[1], "corr": r.correlation_id}).first()
-        check_reading(r, lists, found.response if found else None)
+        check_reading(r, lists, found.response if found else None, [row.weak for row in recalls])
         row = r.model_dump(exclude={"schema_version", "marks"})
         for key in ("list_refs", "offered", "without_text", "decoys", "decoys_claimed"):
             row[key] = json.dumps(row[key])

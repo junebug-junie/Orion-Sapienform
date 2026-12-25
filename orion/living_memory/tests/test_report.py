@@ -20,6 +20,12 @@ def test_order_counts_only_used_memories_that_both_orders_ranked():
     assert (got["used_and_ranked"], got["higher_with_marks"], got["mean_place_today"], got["mean_place_with_marks"]) == (1, 1, 3.0, 1.0)
 
 
+def test_a_used_memory_that_marks_push_out_is_counted_as_lost_and_lower():
+    got = order_change([row(1, [A, B, C, D], [A], why={"today": [B, C, D, A], "with_marks": [B, C, D, "episode_memory:e"]})])
+    assert (got["used_and_ranked"], got["lower_with_marks"], got["lost_with_marks"], got["used_without_both_orders"]) == (1, 1, 1, 0)
+    assert order_change([row(1, [A], [A])])["used_without_both_orders"] == 1
+
+
 def test_paths_are_made_early_and_tested_late_on_pairs_that_were_offered():
     got = path_test([row(50, [A, B], [A, B]), row(5, [A, B, C], [A, B]), row(4, [A, C], [A])], SINCE, NOW)
     assert got == {"paths_made": 1, "pairs_with_a_path": 1, "used_together_again": 1, "pairs_without": 3, "used_together_anyway": 0}
@@ -27,6 +33,6 @@ def test_paths_are_made_early_and_tested_late_on_pairs_that_were_offered():
 
 def test_report_keeps_unreadable_apart_and_counts_old_uses():
     ages = {A: NOW - timedelta(days=90), B: NOW - timedelta(days=6)}
-    got = report([row(5, [A, B], [A, B], claimed=[D]), row(4, [A], [], status="unreadable")], ages, since=SINCE, now=NOW)
+    got = report([row(5, [A, B], [A, B], claimed=[D]), row(4, [A], [], status="unreadable"), row(3, [], [])], ages, since=SINCE, now=NOW)
     assert (got["replies_read"], got["unreadable"], got["used"], got["old_used"], got["decoys_claimed"]) == (1, 1, 2, 1, 1)
-    assert got["enough_old_marks"] is False
+    assert got["enough_old_marks"] is False and got["not_asked_memories_gone"] == 1 and got["older_than_30d_used"] == 1

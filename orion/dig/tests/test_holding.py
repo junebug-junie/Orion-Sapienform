@@ -59,6 +59,18 @@ def test_hold_keeps_it_where_it_is_and_letgo_returns_it_to_the_curve(monkeypatch
     assert len(s.acts) == 2 and "It was a good day." in json.dumps(closed.model_dump(mode="json"))
 
 
+def test_a_held_memory_can_be_held_again_only_once_it_came_nearer():
+    s = Store()
+    s.do("hold", "old", "--because", "first")
+    with pytest.raises(H.HoldError, match="already held at 6 of 100, because: first"):
+        s.do("hold", "old", "--because", "again", at=NOW + timedelta(days=9))
+    later = NOW + timedelta(days=10)
+    s.marks.append({"memory_ref": OLD, "output_ref": "chat_history_log:2", "organ": "chat", "at": later.isoformat(), "quote": "the canal walk"})
+    s.do("hold", "old", "--because", "It came back.", at=later)
+    [m] = [m for m in H._memories(s, later + timedelta(days=90)) if m["ref"] == OLD]
+    assert m["near"] == pytest.approx(1.0) and m["because"] == "It came back."
+
+
 @pytest.mark.parametrize("action, args, why", [
     ("hold", ["old"], "say why"), ("hold", ["old", "--because"], "usage"), ("hold", ["nope", "--because", "x"], "no live memory"),
     ("release", ["old", "--because", "x"], "not held"), ("hold", ["old'; drop", "--because", "x"], "not a memory id"),

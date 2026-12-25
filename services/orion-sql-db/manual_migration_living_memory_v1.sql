@@ -45,6 +45,10 @@ CREATE TABLE IF NOT EXISTS memory_mark (
 CREATE INDEX IF NOT EXISTS idx_memory_mark_ref ON memory_mark (memory_ref, output_at);
 CREATE INDEX IF NOT EXISTS idx_memory_mark_at ON memory_mark (output_at);
 
+-- The reading, sql-writer's check and the report all find a turn's recalls by this. 127 MB on 2026-12-25: built in about a second,
+-- during which recall's own telemetry insert waits.
+CREATE INDEX IF NOT EXISTS idx_recall_telemetry_corr_id ON recall_telemetry (corr_id);
+
 CREATE TABLE IF NOT EXISTS memory_hold_event (
     event_id    text PRIMARY KEY,
     memory_ref  text NOT NULL,

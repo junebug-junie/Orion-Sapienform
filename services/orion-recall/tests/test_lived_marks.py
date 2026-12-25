@@ -71,6 +71,15 @@ def test_unreadable_marks_are_said_and_change_nothing():
     assert why["marks_read"] is False and why["with_marks"] is None and why["steered"] is False
 
 
+def test_a_fault_in_the_record_never_costs_the_reply_its_memories(monkeypatch):
+    def broken(*a, **k):
+        raise KeyError("x")
+    monkeypatch.setattr(lm, "why_ranked", broken)
+    out = lm.LivedRecall(reranked=[(rec("old", 200), -1.0), (rec("new", 1), -1.0)])
+    chosen = reader(USED, steer=True)._rank_both(out, now=NOW, in_window=None, refs_of=None, moved=[])
+    assert [s.rec.record_id for s in chosen] == ["new", "old"] and "why" not in out.debug
+
+
 def test_the_parts_of_the_score_are_stored_and_add_up():
     _, why = run(USED)
     trace = lm.trace_of({"why": why, "candidate_ids": ["episode_memory:new"]})["why"]

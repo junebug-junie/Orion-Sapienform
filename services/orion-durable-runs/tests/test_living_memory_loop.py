@@ -18,6 +18,8 @@ from app import living_memory_loop as L  # noqa: E402
 from orion.core.bus.async_service import RpcPublishedToNobody  # noqa: E402
 from orion.living_memory.tests import world as WORLD  # noqa: E402
 
+from orion.living_memory.reading import MAX_OFFERED as L_MAX  # noqa: E402
+
 NOW = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
 TEXTS = {WORLD.KILN: "The kiln was left to cool overnight.", WORLD.CANAL: "The canal walk was cold.", WORLD.BAKERY: "The bakery had closed."}
 
@@ -25,7 +27,7 @@ TEXTS = {WORLD.KILN: "The kiln was left to cool overnight.", WORLD.CANAL: "The c
 def turn(n=1, **kw):
     return {"correlation_id": str(uuid4()), "chat_id": f"chat-{n}", "session_id": "s", "prompt": "How should I fire this pot?",
             "response": WORLD.REPLY, "replied_at": NOW - timedelta(hours=n), "injected": [[WORLD.KILN, WORLD.CANAL]],
-            "candidates": [[WORLD.KILN, WORLD.CANAL, WORLD.BAKERY]], "list_ids": ["7"], "degraded": False, "earlier": [], **kw}
+            "candidates": [[WORLD.KILN, WORLD.CANAL, WORLD.BAKERY]], "list_ids": ["7"], "degraded": False, "seen": [], "earlier": [], **kw}
 
 
 def answers(*notes):
@@ -40,12 +42,13 @@ class Bench:
     def __init__(self, turns, reply=answers("kiln"), today=0, stored=(), payload=None, texts=TEXTS):
         self.asked, self.sent, self.payload = [], [], payload
         self.turns, self.reply, self.today, self.stored, self.texts = turns, reply, today, stored, texts
-        self.publishes, self.busy = True, False
-        self.reader = L.LivingMemoryReader(pool=None, ask=self.ask, publish=self.publish, lookback_days=28, now=lambda: NOW)
+        self.publishes, self.busy, self.at = True, False, NOW
+        self.reader = L.LivingMemoryReader(pool=None, ask=self.ask, publish=self.publish, lookback_days=28, now=lambda: self.at)
         self.reader._rows = self.rows
 
     async def rows(self, sql, args):
-        return {L.TODAY_SQL: [{"n": self.today}], L.READ_SQL: [{"output_ref": r} for r in self.stored], L.TURNS_SQL: self.turns,
+        return {L.TODAY_SQL: [{"n": self.today}], L.READ_SQL: [{"output_ref": r} for r in self.stored], 
+                L.TURNS_SQL: [t for t in self.turns if f"chat_history_log:{t['chat_id']}" not in args.get("skip", ())][:args.get("limit")],
                 L.TURN_ACTIVE_SQL: [{"yes": 1}] if self.busy else [],
                 L.TEXTS_SQL: [{"ref": r, "text": t} for r, t in self.texts.items()]}[sql]
 
@@ -59,8 +62,12 @@ class Bench:
         self.sent.append(reading)
         return self.publishes
 
-    def look(self):
+    def look(self, after=timedelta(0)):
+        self.at += after
         return asyncio.run(self.reader.look())
+
+    def store(self):
+        self.stored = [r.output_ref for r in self.sent]
 
 
 def test_a_reply_is_read_once_and_only_what_it_used_is_marked():
@@ -85,17 +92,47 @@ def test_stored_replies_are_skipped_and_the_day_has_a_limit():
     assert Bench([turn(n) for n in range(1, 9)], today=L.MAX_PER_DAY - 1).look() == 1
 
 
+def test_the_day_s_limit_counts_calls_not_stored_rows():
+    b = Bench([turn(n) for n in range(1, 200)], reply=lambda p: "no json")
+    for _ in range(100):
+        b.look(timedelta(minutes=5))
+    assert len(b.asked) == L.MAX_PER_DAY
+
+
+def test_a_reading_that_never_lands_is_sent_again_without_a_new_call_and_then_given_up():
+    b = Bench([turn()])
+    for _ in range(24 * 14):
+        b.look(timedelta(hours=1))
+    assert len(b.asked) == 1 and len(b.sent) == L.MAX_TRIES and len({r.reading_id for r in b.sent}) == 1
+    assert b.reader.health()["given_up"] == ["chat_history_log:chat-1"]
+
+
+def test_a_stored_reading_is_done():
+    b = Bench([turn()])
+    b.look()
+    b.store()
+    assert b.look(timedelta(hours=3)) == 0 and b.reader.health()["waiting"] == 0
+
+
+def test_a_reading_the_record_refuses_does_not_hold_up_the_replies_after_it():
+    bad = turn(1, injected=[[f"episode_memory:m{n}" for n in range(L_MAX + 1)]])
+    b = Bench([bad, turn(2)], texts={**TEXTS, **{f"episode_memory:m{n}": f"note {n}" for n in range(L_MAX + 1)}})
+    assert b.look() == 1 and "65 offered" in b.reader.last_error
+    assert b.look() == 0 and b.asked and len(b.sent) == 1
+
+
 @pytest.mark.parametrize("payload", [
-    RpcPublishedToNobody("nobody"), TimeoutError(),
+    RpcPublishedToNobody("nobody"), TimeoutError(), {"ok": False, "error": "gpu_pool_recalled"}, {"ok": True, "final_text": " "},
     {"ok": False, "steps": [{"result": {"LLMGatewayService": {"raw": {"error": "gpu_pool_unavailable"}}}}]},
 ])
-def test_no_seat_ends_the_look_and_never_counts_against_the_reply(payload):
+def test_a_failed_call_never_makes_a_reply_unreadable(payload):
     b = Bench([turn(1), turn(2)], payload=payload)
-    for _ in range(L.MAX_ASKS + 2):
-        assert b.look() == 0
-    assert b.sent == [] and len(b.asked) == L.MAX_ASKS + 2  # one ask a look: the second reply waits too
+    assert (b.look(), len(b.asked)) == (0, 1)  # it ends the look
+    for _ in range(8):
+        assert b.look(timedelta(hours=7)) == 0
+    assert b.sent == []
     b.payload = None
-    assert b.look() == 2 and {r.status for r in b.sent} == {"read"}
+    assert b.look(timedelta(hours=7)) == 2 and {r.status for r in b.sent} == {"read"}
 
 
 def test_nothing_is_asked_while_a_turn_runs():
@@ -108,7 +145,7 @@ def test_nothing_is_asked_while_a_turn_runs():
 
 def test_an_answer_that_is_not_the_asked_shape_is_stored_as_unreadable_after_three_tries():
     b = Bench([turn()], reply=lambda p: "I think it used the kiln.")
-    assert [b.look() for _ in range(L.MAX_ASKS)] == [0, 0, 1]
+    assert [b.look(timedelta(hours=1)) for _ in range(L.MAX_ASKS)] == [0, 0, 1]
     assert b.sent[0].status == "unreadable" and b.sent[0].marks == []
 
 
@@ -117,12 +154,12 @@ def test_a_reply_whose_memories_are_gone_is_stored_without_asking():
     assert b.look() == 1 and b.asked == [] and b.sent[0].without_text == [WORLD.KILN, WORLD.CANAL]
 
 
-def test_a_reading_the_bus_did_not_take_is_tried_again():
+def test_a_reading_the_bus_did_not_take_is_sent_again_without_a_new_call():
     b = Bench([turn()])
     b.publishes = False
     assert b.look() == 0 and "not published" in b.reader.last_error
     b.publishes = True
-    assert b.look() == 1
+    assert b.look(timedelta(minutes=11)) == 1 and len(b.asked) == 1
 
 
 def test_the_verb_is_registered_with_its_prompt_and_budget():

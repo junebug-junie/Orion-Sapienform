@@ -141,12 +141,14 @@ def test_a_name_a_turn_carried_is_one_moment_however_many_turns():
     in_world(scenario)
 
 
-@pytest.mark.parametrize("never", ["no turn", "cut", "not in the text", "no record of the turn", "no step", "only the tool's start", "only the tool's start-up hooks", "no word on the model", "a resumed attempt", "old brief", "silent since"])
+@pytest.mark.parametrize("never", ["no turn", "cut", "cut, but another line says the name", "not in the text", "no record of the turn", "no step", "only the tool's start", "only the tool's start-up hooks", "no word on the model", "a resumed attempt", "old brief", "silent since"])
 def test_a_name_that_never_reached_orion_is_no_moment(never):
     async def scenario(w):
         told, at = await w.belief(), T0 + 5 * MIN
         if never == "cut":
             await w.turn("t", at, [], text="a full brief")
+        elif never == "cut, but another line says the name":      # a street line, or a correction's
+            await w.turn("t", at, [], text="Street: Zelda (named by Juniper) walked by. People your cameras knew by their fa…")
         elif never == "not in the text":
             await w.turn("t", at, [told], text="a full brief")
         elif never == "no record of the turn":
@@ -173,6 +175,30 @@ def test_a_name_that_never_reached_orion_is_no_moment(never):
         assert await w.rows() == []
 
     in_world(scenario)
+
+
+def test_a_named_brief_without_its_proof_is_counted_once_in_the_log(caplog):
+    """No moment can mean "no camera named anybody" or "the proof never came". Only the second is a warning."""
+    async def scenario(w):
+        await w.turn("quiet", T0 + 4 * MIN)
+        await w.run(T0 + 7 * HOUR)
+        assert "temporal_self_named_briefs" not in caplog.text       # nobody was named
+        told, at = await w.belief(), w.at
+        await w.turn("good", at + 5 * MIN, [told])
+        await w.run(at + 7 * HOUR)
+        at = w.at
+        await w.turn("cut-off", at + 5 * MIN, [told], trace=False)
+        await w.turn("no-model", at + 6 * MIN, [told], served=None)
+        await w.turn("resumed", at + 7 * MIN, [told], resumed="resumed_after_running")
+        await w.run(at + 5 * HOUR)
+        assert not [r for r in caplog.records if "named_briefs" in r.message and r.levelname == "WARNING"]      # the record may still come
+        await w.run(at + 9 * HOUR)
+
+    with caplog.at_level("INFO"):
+        in_world(scenario)
+    lines = [(r.levelname, r.getMessage()) for r in caplog.records if "named_briefs" in r.getMessage()]
+    assert lines == [("INFO", "temporal_self_named_briefs named=1 proven=1 no_record=0 no_model=0 resumed=0"),
+                     ("WARNING", "temporal_self_named_briefs named=3 proven=0 no_record=1 no_model=1 resumed=1")]
 
 
 def test_a_correction_is_its_own_moment_and_the_first_stays_as_it_was():

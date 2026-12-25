@@ -739,7 +739,11 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
         return _q(pg, f"SELECT coalesce(has_any_column_privilege('orion_readonly', to_regclass('public.{rel}'), 'SELECT'), false)")[0][0]
 
     had_event = _q(pg, "SELECT to_regclass('public.temporal_self_event')")[0][0]
+    had_record = _q(pg, "SELECT to_regclass('public.orion_read_grant_applied')")[0][0]
     try:
+        _q(pg, (REPO_ROOT / MIG_DIR / "manual_migration_orion_read_grant_applied_v1.sql").read_text())
+        recorded = lambda: _q(pg, "SELECT grant_file, file_blob, approved_by FROM orion_read_grant_applied ORDER BY applied_at")
+        before = len(recorded())
         assert apply("GRANT SELECT ON public.pp_probe_keep TO orion_readonly;\n") == 1
         assert "grant named columns" in capfd.readouterr().err
         # Each reads a table with a blind column, and none leaves anything behind.
@@ -756,11 +760,13 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
         assert "holds blind data: public.temporal_self_event" in capfd.readouterr().err
         assert apply("CREATE VIEW public.pp_probe_v AS SELECT id FROM pp_other.t; GRANT SELECT ON public.pp_probe_v TO orion_readonly;\n") != 0
         assert "outside public and orion_scope: pp_other.t" in capfd.readouterr().err
-        assert not reads("pp_probe_keep") and not reads("pp_probe_a") and not log.exists()
+        assert not reads("pp_probe_keep") and not reads("pp_probe_a") and not log.exists() and len(recorded()) == before
 
         good = ("BEGIN;\nCREATE VIEW public.pp_probe_v AS SELECT id FROM public.pp_probe_keep;\n"
                 "GRANT SELECT ON public.pp_probe_v TO orion_readonly;\nGRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;\nCOMMIT;\n")
         assert apply(good) == 0 and reads("pp_probe_v") and reads("pp_probe_keep")
+        rel = "scripts/sql/9_grant_orion_readonly_pp.sql"
+        assert recorded()[before:] == [(rel, door._local_blob(hub.repo / rel), "standing_yes")]
         # A column read is not taken away by a file that does not give it back.
         assert apply("REVOKE ALL ON public.pp_probe_keep FROM orion_readonly; GRANT SELECT ON public.pp_probe_v TO orion_readonly;\n") == 1
         assert reads("pp_probe_keep")
@@ -774,16 +780,58 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
         assert apply(beyond + "-- nobody\n", "--ask-juniper") == 1 and not _can(pg, OTHER, "pp_probe_keep", "SELECT")
         monkeypatch.setattr(door, "her_yes", lambda rel: ("", "yes to the prompt: lets the reader role in too"))
         assert apply(beyond, "--ask-juniper") == 0 and _can(pg, OTHER, "pp_probe_keep", "SELECT")
+        assert [r[2] for r in recorded()[before:]] == ["standing_yes", "juniper_prompt"]
+        opens = ("CREATE FUNCTION public.pp_open() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                 "EXECUTE 'GRANT SELECT ON public.pp_probe_a TO orion_readonly'; RETURN NULL; END $$; ")
         for blind in ("GRANT SELECT ON public.pp_probe_a TO orion_readonly;", "GRANT SELECT (payload_json) ON public.temporal_self_event TO orion_readonly;",
                       "CREATE MATERIALIZED VIEW public.pp_probe_m AS SELECT id, arm FROM public.pp_probe_a; GRANT SELECT ON public.pp_probe_m TO orion_readonly;",
                       "CREATE SCHEMA pp_new; CREATE VIEW pp_new.v AS SELECT arm FROM public.pp_probe_a; GRANT SELECT ON pp_new.v TO orion_readonly;",
                       f"GRANT SELECT ON public.pp_probe_a TO orion_readonly; SET ROLE {OTHER};",
+                      # The grant hides in a trigger on the script's own record, and in one that waits for COMMIT.
+                      opens + "CREATE TRIGGER pp_t AFTER INSERT ON public.orion_read_grant_applied EXECUTE FUNCTION public.pp_open();",
+                      opens + "CREATE CONSTRAINT TRIGGER pp_t AFTER INSERT ON public.pp_probe_keep DEFERRABLE INITIALLY DEFERRED "
+                      "FOR EACH ROW EXECUTE FUNCTION public.pp_open(); INSERT INTO public.pp_probe_keep (id) VALUES (990099);",
+                      "CREATE ROLE pp_reader; GRANT SELECT ON public.pp_probe_a TO pp_reader; ALTER ROLE orion_readonly NOINHERIT; GRANT pp_reader TO orion_readonly;",
                       r"SELECT E'\''; GRANT SELECT ON public.pp_probe_a TO orion_readonly; COMMIT; SELECT 'x';",
                       "DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.pp_probe_a TO orion_readonly'; END $$; GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;"):
             capfd.readouterr()
-            assert apply(f"BEGIN;\n{blind}\nCOMMIT;\n", "--ask-juniper") != 0, blind
+            assert apply(f"BEGIN;\n{blind}\nCOMMIT;\n", "--ask-juniper") not in (0, door.OPEN_AFTER_COMMIT), blind
             assert "Her yes does not cover that" in capfd.readouterr().err, blind
         assert not reads("pp_probe_a") and not reads("temporal_self_event")
+        for late in ("DECLARE c CURSOR WITH HOLD FOR SELECT public.pp_open();", "DO $$ BEGIN SET CONSTRAINTS ALL DEFERRED; END $$;"):
+            assert apply(f"BEGIN;\nGRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; {late}\nCOMMIT;\n", "--ask-juniper") == 1 and "after the last check" in capfd.readouterr().err, late
+        lends = "CREATE FUNCTION public.pp_lend() RETURNS SETOF text LANGUAGE sql SECURITY DEFINER AS $$ SELECT arm FROM public.pp_probe_a $$; GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;"
+        assert apply(lends, "--ask-juniper") == 1 and "SECURITY DEFINER" in capfd.readouterr().err
+        # The two words built where no reader of the file sees them: the catalog still shows the function (fourth review).
+        made = "CREATE FUNCTION public.pp_lend() RETURNS SETOF text LANGUAGE sql AS $f$ SELECT arm FROM public.pp_probe_a $f$; "
+        for built in ("DO $$ BEGIN EXECUTE 'CREATE FUNCTION public.pp_lend() RETURNS SETOF text LANGUAGE sql SECURITY ' || 'DEFINER "
+                      "AS $f$ SELECT arm FROM public.pp_probe_a $f$'; END $$;",
+                      made + "DO $$ BEGIN EXECUTE format('ALTER FUNCTION public.pp_lend() %s %s', 'SECURITY', 'DEFINER'); END $$;",
+                      made + "UPDATE pg_proc SET prosecdef = true WHERE proname = $$pp_lend$$;"):
+            capfd.readouterr()
+            assert apply(built + " GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;", "--ask-juniper") not in (0, door.OPEN_AFTER_COMMIT), built
+            assert "pp_lend() returns (it reads with its owner's rights)" in capfd.readouterr().err, built
+        assert not _q(pg, "SELECT 1 FROM pg_proc WHERE proname = 'pp_lend'")
+        # Work that got past all of that is found right after the commit.
+        with monkeypatch.context() as m:
+            m.setattr(door, "_undo_when", lambda *a: "")
+            assert apply("GRANT SELECT (id, arm) ON public.pp_probe_a TO orion_readonly;", "--ask-juniper") == door.OPEN_AFTER_COMMIT == 4
+            assert "MAY NOW READ SOMETHING BLIND: public.pp_probe_a.arm" in capfd.readouterr().err
+            assert "OPEN_AFTER_COMMIT" in log.read_text().splitlines()[-1] and "GRANTED" in log.read_text().splitlines()[-2]
+            # The same look follows a file under the standing yes. A look that could not be done is not called a leak.
+            # What was readable before a file is not that file's doing: it is a note, not the alarm.
+            assert apply("GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;  -- after it") == 0
+            assert "readable before this file as well" in (said := capfd.readouterr().err) and "MAY NOW READ" not in said
+            _q(pg, "REVOKE SELECT (id, arm) ON pp_probe_a FROM orion_readonly")
+            assert apply("GRANT SELECT (id, arm) ON public.pp_probe_a TO orion_readonly;  -- plain") == door.OPEN_AFTER_COMMIT
+            assert "MAY NOW READ SOMETHING BLIND: public.pp_probe_a.arm" in capfd.readouterr().err
+            _q(pg, "REVOKE SELECT (id, arm) ON pp_probe_a FROM orion_readonly")
+            looks = iter([set(), None])
+            m.setattr(door, "_look", lambda sql: next(looks))
+            assert apply("GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;  -- unread") == door.NOT_CHECKED_AFTER_COMMIT == 5
+            assert "DID NOT RUN" in (said := capfd.readouterr().err) and "MAY NOW READ SOMETHING BLIND" not in said
+        _q(pg, "REVOKE SELECT (id, arm) ON pp_probe_a FROM orion_readonly; DELETE FROM orion_read_grant_applied WHERE approved_by = 'standing_yes' AND applied_at > (SELECT min(applied_at) FROM orion_read_grant_applied WHERE approved_by = 'juniper_prompt')")
+        log.write_text("".join(log.read_text().splitlines(keepends=True)[:-7]))
         # A whole table opens every later column too, so not even her yes does it. One that was whole already stays.
         for whole in ("GRANT SELECT ON public.pp_probe_keep TO orion_readonly;",
                       "GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.pp_probe_keep TO orion_readonly'; END $$;",
@@ -801,8 +849,11 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
         assert apply(f"GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; GRANT SELECT ON public.pp_probe_keep TO {OTHER};", "--ask-juniper") == 0
         _q(pg, "REVOKE SELECT ON pp_probe_keep FROM orion_readonly")
         lines = log.read_text().splitlines()
+        assert [r[2] for r in recorded()[before:]] == ["standing_yes", "juniper_prompt", "juniper_prompt"]
         assert len(lines) == 3 and " GRANTED orion_readonly " in lines[0] and lines[1].endswith("juniper_said='yes to the prompt: lets the reader role in too'")
     finally:
         _q(pg, "DROP VIEW IF EXISTS pp_probe_v, pp_probe_old; DROP SCHEMA IF EXISTS pp_other CASCADE")
+        if not had_record:
+            _q(pg, "DROP TABLE IF EXISTS orion_read_grant_applied")
         if not had_event:
             _q(pg, "DROP TABLE IF EXISTS temporal_self_event")

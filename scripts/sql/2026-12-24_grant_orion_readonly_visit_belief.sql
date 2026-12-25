@@ -5,6 +5,8 @@
 -- Apply AFTER services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql, once this file is the copy on origin/main:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql
 -- Then: python3 scripts/check_orion_readonly_blind_live.py --grants
+-- An older copy of this file was applied before? Then the views exist and this one stops with nothing changed. Drop both views (the Undo line at
+-- the end), apply this file again, and give orion_hub its two lines again: a dropped view takes its grants with it.
 -- Then the orion_hub lines for these two views in scripts/sql/2026-12-11_create_role_orion_hub.sql: Hub answers some of Orion's lookups
 -- with its own login (orion/sky_trail/relations.py). They need the views, so this file comes first, and Hub's rebuild after both.
 --
@@ -30,8 +32,8 @@
 -- vision_visit_belief.visit_id, which is a vision_motion_story.story_id ('story') or a vision_office_session.session_id ('room').
 -- A card from the body rule has individual_id instead (orion_scope.vision_individual).
 -- What kind of card it is stays closed while a sitting runs: it only measures anything while Juniper cannot learn that before she
--- answers. Not shown at all: was_told (vision_visit_belief has it). true_label can hold a name she typed, which
--- is not in the people list. The picture ids are not shown in either.
+-- answers. Not shown at all: was_told (vision_visit_belief has it), and the true_label of a check, which can be a name she typed that is
+-- not in the people list. (vision_name_correction.true_label is empty for such a name.) The picture ids are not shown in either.
 --
 -- Checked against BLIND_FORBIDDEN_COLUMNS (orion/dream/introspect_sql.py), orion/sky_trail/blind.py, ARM_COLUMNS_SQL and the two
 -- blind files in scripts/sql: none of them names these tables, and no column here is an experiment arm.

@@ -23,8 +23,5 @@ CREATE TABLE IF NOT EXISTS public.gpu_pool_orion_shed (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS gpu_pool_orion_shed_dispatch_idx ON public.gpu_pool_orion_shed (dispatch_id);
 CREATE INDEX IF NOT EXISTS gpu_pool_orion_shed_requested_idx ON public.gpu_pool_orion_shed (requested_at DESC);
-DO $$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'orion_readonly') THEN
-    GRANT SELECT ON public.gpu_pool_orion_shed TO orion_readonly;
-  END IF;
-END $$;
+-- No grant to orion_readonly: a row exists only for an act that ran, so it tells the cooling experiment's arm
+-- (orion/blind_registry.py, cooling_act).

@@ -843,6 +843,21 @@ WHERE n.was_told
 """, optional_table="vision_name_correction", also_requires=("vision_visit_belief",), waits_for_grant=True),
 )
 
+# Names that were in a brief and never got their proof (name_told, above). Without this, "no camera named anybody" and "the proof never came"
+# look the same: no moment. Read once per window, for the turns that began 6 hours before it: no later record of theirs is looked for.
+NAMED_BRIEFS_SQL = """
+SELECT count(*) AS named, count(*) FILTER (WHERE t.correlation_id IS NULL) AS no_record,
+  count(*) FILTER (WHERE t.correlation_id IS NOT NULL AND coalesce(t.run_artifact->>'fcc_served_model', '') = '') AS no_model,
+  count(*) FILTER (WHERE t.run_artifact->>'fcc_served_model' <> ''
+                   AND t.run_artifact->'session_continuation'->>'reason' LIKE 'resumed_after_%%') AS resumed
+FROM cockpit_turn_sighting c
+JOIN cockpit_turn_sighting s ON s.correlation_id = c.correlation_id AND s.stage = 'situation'
+LEFT JOIN harness_turn_trace t ON t.correlation_id = c.correlation_id
+WHERE c.stage = 'ingress' AND c.seq = 0
+  AND c.ts >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') - interval '6 hours' AND c.ts < (%(hi)s::timestamptz AT TIME ZONE 'UTC') - interval '6 hours'
+  AND jsonb_path_exists(s.raw, '$.diagnostics.face_names_told[*]')
+"""
+
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"
 MAY_READ_SQL = "SELECT has_table_privilege(%(t)s, 'SELECT') AS yes"
 # A live column of a table on the search path (dropped columns excluded).
@@ -976,6 +991,14 @@ class SourceReader:
                            table, q.kind)
         return without_surprise_kind(q.sql)
 
+    @staticmethod
+    def _log_named_briefs(n: dict) -> None:
+        unproven = n["no_record"] + n["no_model"] + n["resumed"]
+        if n["named"]:
+            logger.log(logging.WARNING if unproven else logging.INFO,
+                       "temporal_self_named_briefs named=%d proven=%d no_record=%d no_model=%d resumed=%d",
+                       n["named"], n["named"] - unproven, n["no_record"], n["no_model"], n["resumed"])
+
     async def _may_read(self, conn: Any, tables: Iterable[str]) -> bool:
         for t in tables:
             if not (await _fetch(conn, MAY_READ_SQL, {"t": t}))[0]["yes"]:
@@ -1048,6 +1071,8 @@ class SourceReader:
                         rows = census_band_verdicts(complete_census_rows(rows, rhythm_clock_count(), self._warned_census))
                     if q.kind == "replica_thought":
                         self._log_arm_guard_drops(rows)
+                    if q.kind == "name_told" and ticks:      # the main read only: its windows never overlap, so each brief counts once
+                        self._log_named_briefs((await _fetch(conn, NAMED_BRIEFS_SQL, {"lo": lo, "hi": hi}))[0])
                     if q.kind == "name_correction":
                         # A telling read in this same window is not stored yet: the query cannot link it.
                         told = {(e.payload["visit_id"], e.payload["said_label"]): e.event_id

@@ -132,6 +132,9 @@ def test_a_cut_line_told_only_the_names_that_arrived_whole():
     assert told("a full brief") == ([], "names=3 cut")
     for cut in range(len(line)):
         assert told(f"Situation:\n- {line[:cut]}…") == ([p for p, end in zip(labels, whole) if end <= cut], "names=3 cut"), line[:cut]
+    # another line of the same brief says the names: that is not this line telling them
+    assert told(f"- Street: Ash (named by Juniper) walked by.\n- {fn.WRONG}at 7:00 pm on the walkway your cameras took somebody for Ashley.\n"
+                f"- {line[:entries[0]]}…") == ([], "names=3 cut")
     # only the corrections after it were cut: every name did arrive
     assert told(f"- {line} Names your cam", f"{line} {fn.WRONG}at 7:00 pm.") == (labels, "names=3 cut")
 

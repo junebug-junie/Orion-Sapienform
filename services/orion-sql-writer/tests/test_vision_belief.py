@@ -262,7 +262,8 @@ def test_the_lines_land_whole_in_the_brief_and_a_full_brief_cuts_later_lines_fir
     names = "People your cameras knew by their face: p1 on the walkway, last seen 1:00 pm (from the face)."
     wrong = ("Names your cameras got wrong: at 1:00 pm on the walkway your cameras took somebody for p2. Juniper says it was p1. "
              "What you remember from those moments may carry the wrong name.")
-    assert named == ((names, wrong), "names=1 corrections=1")          # p3 is no person row, p2 was wrong
+    assert named[:2] == ((names, wrong), "names=1 corrections=1")          # p3 is no person row, p2 was wrong
+    assert [(t["person_label"], t["belief_id"]) for t in named.told] == [("p1", "s1#0")]      # what name_told may later say was told
 
     brief = SituationBriefV1(
         generated_at=now, time=TimeContextV1.model_construct(time_of_day_label="afternoon", weekday="Thursday", timezone="America/Denver"),

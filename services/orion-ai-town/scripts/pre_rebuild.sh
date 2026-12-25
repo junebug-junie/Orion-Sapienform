@@ -24,7 +24,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 UPSTREAM="${ROOT}/upstream"
 
 MARKER="${AITOWN_BACKUP_MARKER:-/mnt/telemetry/orion-circe/ai-town/backup-checked.txt}"
-FRESH_COPY="take one first, on athena, from the primary checkout: PYTHONPATH=. venv/bin/python scripts/backup/orion_backup_ai_town.py"
+FRESH_COPY="take one first, on athena, from the primary checkout: PYTHONPATH=. venv/bin/python scripts/backup/orion_backup_ai_town.py (it needs the town's backend up; if it is stopped, on circe: scripts/safe_docker_build.sh orion-ai-town up -d --wait backend)"
 TAKEN="" COPY=""
 if [[ -f "${MARKER}" ]]; then
   read -r TAKEN COPY < "${MARKER}" || true

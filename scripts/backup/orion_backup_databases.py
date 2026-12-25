@@ -583,10 +583,13 @@ def check_town_copy_age(
 ) -> TargetOutcome:
     """Fail when the newest checked AI Town copy is missing or over 24 hours old."""
     snapshots = _target_root(disk, node_name or socket.gethostname(), "ai-town") / "snapshots"
-    newest = _last_good_utc(snapshots)
-    error = None
+    newest = error = None
+    try:
+        newest = _last_good_utc(snapshots)
+    except OSError as exc:  # a broken town disk must not lose the record of the databases just saved
+        error = f"could not read {snapshots}: {exc}"
     if newest is None:
-        error = f"no checked copy of the town under {snapshots}"
+        error = error or f"no checked copy of the town under {snapshots}"
     else:
         age = (now or dt.datetime.now(dt.timezone.utc)) - dt.datetime.fromisoformat(newest.replace("Z", "+00:00"))
         if age > dt.timedelta(hours=TOWN_COPY_MAX_AGE_HOURS):

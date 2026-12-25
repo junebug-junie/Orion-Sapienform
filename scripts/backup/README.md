@@ -402,8 +402,9 @@ in `/mnt/storage-lukewarm/backups/ai-town/`, and nothing here deletes it.
 
 **An old copy stops a town deploy.** `services/orion-ai-town/scripts/pre_rebuild.sh` reads the
 time on circe and refuses when it is missing or over 24 hours old. Take a fresh copy with the
-manual command below, then deploy again. A deploy done by hand, around
-`scripts/rebuild_services_from_git_diff.sh`, misses this check.
+manual command below, then deploy again. The copy needs the town's backend running: if it is
+stopped, first run `scripts/safe_docker_build.sh orion-ai-town up -d --wait backend` on circe.
+A deploy that skips `pre_rebuild.sh` misses this check.
 
 **An old copy raises an alarm.** The database job above fails its run and sends the critical
 card when the newest town copy is missing or over 24 hours old. It runs from a systemd timer,

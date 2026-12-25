@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import subprocess
 import zipfile
 from pathlib import Path
 
@@ -67,6 +68,68 @@ def test_a_file_changed_in_transit_fails(tmp_path):
     (tmp_path / "export.zip").write_bytes(b"torn")
     with pytest.raises(RuntimeError, match="checksum of export.zip"):
         town.check_checksums(tmp_path, facts)
+
+
+def test_a_part_of_the_export_the_check_cannot_compare_is_refused(tmp_path):
+    path = _export(tmp_path / "a.zip")
+    with zipfile.ZipFile(path, "a") as z:
+        z.writestr("_components/x/documents.jsonl", "{}\n")
+    with pytest.raises(RuntimeError, match="cannot compare: _components"):
+        town.read_export(path)
+
+
+@pytest.fixture
+def docker(monkeypatch):
+    """Every docker command restore_check runs, with a server that answers at once."""
+    calls: list[list[str]] = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        out = "abc123\n" if cmd[:2] == ["docker", "ps"] else "key\n"
+        return subprocess.CompletedProcess(cmd, 0, out if kw.get("text") else b"", "" if kw.get("text") else b"")
+
+    monkeypatch.setattr(town.subprocess, "run", run)
+    return calls
+
+
+def _restore(tmp_path, log):
+    return town.restore_check(_export(tmp_path / "export.zip"), tag="t", cli_version="1.0.0", cli_dir=tmp_path / "cli" / "1.0.0",
+                              scratch=tmp_path / "scratch", log=log)
+
+
+@pytest.mark.parametrize("step", ["-d", "import"])
+def test_a_timeout_removes_the_containers_and_keeps_its_own_error(tmp_path, docker, monkeypatch, step):
+    answer = town.subprocess.run
+
+    def run(cmd, **kw):
+        if cmd[:2] == ["docker", "run"] and step in cmd:
+            docker.append(cmd)
+            raise subprocess.TimeoutExpired(cmd, 1)
+        return answer(cmd, **kw)
+
+    monkeypatch.setattr(town.subprocess, "run", run)
+    with pytest.raises(subprocess.TimeoutExpired):
+        _restore(tmp_path, [])
+    assert docker[-1] == ["docker", "rm", "-f", "abc123"]
+    assert not (tmp_path / "scratch").exists()
+    # The removal finds containers by label, so every one that is started must carry it.
+    started = [c for c in docker if c[:2] == ["docker", "run"]]
+    assert started and all(town.LABEL in c for c in started)
+
+
+def test_restore_check_keeps_secrets_out_of_the_log(tmp_path, docker, monkeypatch):
+    monkeypatch.setattr(town, "compare_exports", lambda a, b: {"worlds": 1})
+    log: list[str] = []
+    assert _restore(tmp_path, log) == {"worlds": 1}
+    assert "ADMIN_KEY" in "\n".join(log) and "ADMIN_KEY=" not in "\n".join(log) and "SECRET=" not in "\n".join(log)
+
+
+def test_a_half_finished_cli_install_is_not_reused(tmp_path, docker):
+    part = tmp_path / "cli" / ".1.0.0.part"
+    (part / "node_modules").mkdir(parents=True)
+    town._install_cli(tmp_path / "cli" / "1.0.0", "1.0.0", user="1:1", log=[])
+    assert [p.name for p in (tmp_path / "cli").iterdir()] == ["1.0.0"]
+    assert not (tmp_path / "cli" / "1.0.0" / "node_modules").exists()
 
 
 @pytest.fixture
@@ -144,6 +207,15 @@ def test_age_check(tmp_path, name, status):
     if name:
         (tmp_path / "backups" / "n" / "db" / "ai-town" / "snapshots" / name).mkdir(parents=True)
     assert check_town_copy_age(disk=tmp_path, node_name="n", now=NOW).status == status
+
+
+def test_an_unreadable_town_disk_is_reported_not_raised(monkeypatch, tmp_path):
+    def broken(_):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr("scripts.backup.orion_backup_databases._last_good_utc", broken)
+    outcome = check_town_copy_age(disk=tmp_path, node_name="n", now=NOW)
+    assert outcome.status == "failure" and "Input/output error" in outcome.error_summary
 
 
 def test_an_old_town_copy_fails_the_database_run_but_not_its_targets(tmp_path):

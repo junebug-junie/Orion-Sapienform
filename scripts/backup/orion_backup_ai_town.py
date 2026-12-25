@@ -21,6 +21,7 @@ import json
 import os
 import secrets
 import shlex
+import shutil
 import socket
 import subprocess
 import time
@@ -44,6 +45,7 @@ TOWN_DATA = "/mnt/telemetry/orion-circe/ai-town"
 # pre_rebuild.sh reads this file; tests/test_orion_backup_ai_town.py holds the two together.
 MARKER = f"{TOWN_DATA}/backup-checked.txt"
 NODE_IMAGE = "node:20-alpine"
+LABEL = "orion.aitown-restore-test"
 COPIED_FILES = ("export.zip", "server-settings.env")
 # An emptied town exports cleanly (circe served an empty world for 33 h on 2026-08-31).
 # Same floor as resume_compact_convex_data.sh.
@@ -74,6 +76,11 @@ def export_from_circe(dest: Path, *, run_name: str, log: list[str]) -> dict[str,
     try:
         # stdin is this script, so no command in it may read stdin.
         out = _ssh(
+            # A run that lost circe midway leaves private files there: clear them first. The
+            # pattern is this job's run ids only, and its lock means no other run is using one.
+            f"for old in {TOWN_DATA}/exports/????-??-??T??-??-??Z-*/; do\n"
+            f"  if [ -d \"$old\" ]; then (cd \"$old\" && rm -f -- {' '.join(COPIED_FILES)}) && rmdir -- \"$old\" || true; fi\n"
+            f"done\n"
             f"mkdir -p {remote}\n"
             f"timeout 1500 {cli} export --include-file-storage --path /out/export.zip </dev/null >&2\n"
             f"timeout 120 {cli} env list </dev/null > {remote}/server-settings.env\n"
@@ -114,14 +121,17 @@ def check_checksums(dest: Path, facts: dict[str, str]) -> None:
 
 def read_export(path: Path) -> tuple[dict[str, Counter], dict[str, list[dict]]]:
     """Every table as a count of document hashes, plus the world documents.
-    Stored files are compared by content; system tables (_tables) are rebuilt on import."""
+    Stored files are compared by name and content; _tables is rebuilt on import. Any other
+    system folder is refused: this check would not be comparing it."""
     tables: dict[str, Counter] = {}
     worlds: dict[str, list[dict]] = {"worlds": [], "simState": []}
     with zipfile.ZipFile(path) as archive:
         for name in archive.namelist():
             table, _, rest = name.partition("/")
             if table == "_storage" and rest and not rest.endswith(".jsonl"):
-                tables.setdefault("_storage", Counter())[hashlib.sha256(archive.read(name)).hexdigest()] += 1
+                tables.setdefault("_storage", Counter())[f"{rest} {hashlib.sha256(archive.read(name)).hexdigest()}"] += 1
+            if table.startswith("_") and table not in ("_storage", "_tables"):
+                raise RuntimeError(f"the export has a part this check cannot compare: {name}")
             if rest != "documents.jsonl" or table.startswith("_"):
                 continue
             counts = tables.setdefault(table, Counter())
@@ -181,32 +191,61 @@ def ensure_server_image(images_dir: Path, image_id: str, *, log: list[str]) -> s
     return tag
 
 
+def _remove_test_containers(log: list[str]) -> None:
+    """Everything a restore test started, this run's or a killed one's. The job's lock
+    means no other run is using them. Never raises: it must not hide the real result."""
+    try:
+        ids = subprocess.run(["docker", "ps", "-aq", "--filter", f"label={LABEL}"],
+                             capture_output=True, text=True, timeout=60).stdout.split()
+        if ids:
+            subprocess.run(["docker", "rm", "-f", *ids], capture_output=True, timeout=120)
+    except Exception as exc:  # noqa: BLE001
+        log.append(f"WARNING: could not remove the restore test's containers: {exc}")
+
+
+def _install_cli(cli_dir: Path, version: str, *, user: str, log: list[str]) -> None:
+    """Install beside, then rename, so a half-finished install is never reused."""
+    if cli_dir.exists():
+        return
+    part = cli_dir.with_name(f".{cli_dir.name}.part")
+    shutil.rmtree(part, ignore_errors=True)
+    part.mkdir(parents=True)
+    (part / "package.json").write_text('{"name":"restore-test","private":true}\n')
+    _run(["docker", "run", "--rm", "--init", "--label", LABEL, "-u", user, "-e", "HOME=/tmp", "-v", f"{part}:/app", "-w", "/app",
+          NODE_IMAGE, "npm", "install", "--no-audit", "--no-fund", f"convex@{version}"], log=log, timeout=600)
+    part.replace(cli_dir)
+
+
+def _answers(name: str) -> bool:
+    try:
+        return subprocess.run(["docker", "exec", name, "curl", "-fsS", "-m", "3", "http://127.0.0.1:3210/version"],
+                              capture_output=True, timeout=30).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
+
+
 def restore_check(export: Path, *, tag: str, cli_version: str, cli_dir: Path, scratch: Path, log: list[str]) -> dict[str, int]:
     """Load the export into a throwaway server, export it again, compare."""
     name = f"aitown-restore-test-{os.getpid()}"
     user = f"{os.getuid()}:{os.getgid()}"
-    if not (cli_dir / "node_modules" / "convex" / "package.json").exists():
-        cli_dir.mkdir(parents=True, exist_ok=True)
-        (cli_dir / "package.json").write_text('{"name":"restore-test","private":true}\n')
-        _run(["docker", "run", "--rm", "--init", "-u", user, "-e", "HOME=/tmp", "-v", f"{cli_dir}:/app", "-w", "/app",
-              NODE_IMAGE, "npm", "install", "--no-audit", "--no-fund", f"convex@{cli_version}"], log=log, timeout=600)
-    scratch.mkdir()
-    # No mounts and no host port: --rm takes the whole server and its data away.
-    _run(["docker", "run", "-d", "--rm", "--init", "--name", name, "--memory", "12g", "--cpus", "4",
-          "-e", "INSTANCE_NAME=aitown-restore-test", "-e", "INSTANCE_SECRET",
-          "-e", "CONVEX_CLOUD_ORIGIN=http://127.0.0.1:3210", "-e", "CONVEX_SITE_ORIGIN=http://127.0.0.1:3211",
-          "-e", "DISABLE_BEACON=true", tag], log=log, timeout=120, env={"INSTANCE_SECRET": secrets.token_hex(32)})
+    _remove_test_containers(log)
     try:
+        _install_cli(cli_dir, cli_version, user=user, log=log)
+        scratch.mkdir()
+        # No mounts and no host port: --rm takes the whole server and its data away.
+        _run(["docker", "run", "-d", "--rm", "--init", "--name", name, "--label", LABEL, "--memory", "12g", "--cpus", "4",
+              "-e", "INSTANCE_NAME=aitown-restore-test", "-e", "INSTANCE_SECRET",
+              "-e", "CONVEX_CLOUD_ORIGIN=http://127.0.0.1:3210", "-e", "CONVEX_SITE_ORIGIN=http://127.0.0.1:3211",
+              "-e", "DISABLE_BEACON=true", tag], log=log, timeout=120, env={"INSTANCE_SECRET": secrets.token_hex(32)})
         deadline = time.monotonic() + 180
-        while subprocess.run(["docker", "exec", name, "curl", "-fsS", "-m", "3", "http://127.0.0.1:3210/version"],
-                             capture_output=True, timeout=30).returncode != 0:
+        while not _answers(name):
             if time.monotonic() > deadline:
                 raise RuntimeError("the throwaway town server did not start within 180 s")
             time.sleep(2)
         key = _run(["docker", "exec", name, "./generate_admin_key.sh"], log=log, timeout=60).strip().splitlines()[-1].strip()
 
         def convex(*args: str) -> None:
-            _run(["docker", "run", "--rm", "--init", "--network", f"container:{name}", "-u", user, "-e", "HOME=/tmp",
+            _run(["docker", "run", "--rm", "--init", "--label", LABEL, "--network", f"container:{name}", "-u", user, "-e", "HOME=/tmp",
                   "-e", "CONVEX_SELF_HOSTED_URL=http://127.0.0.1:3210", "-e", "CONVEX_SELF_HOSTED_ADMIN_KEY",
                   "-v", f"{cli_dir}:/app", "-v", f"{export}:/in/export.zip:ro", "-v", f"{scratch}:/out", "-w", "/app",
                   NODE_IMAGE, "npx", "convex", *args], log=log, timeout=1500, env={"CONVEX_SELF_HOSTED_ADMIN_KEY": key})
@@ -215,9 +254,8 @@ def restore_check(export: Path, *, tag: str, cli_version: str, cli_dir: Path, sc
         convex("export", "--include-file-storage", "--path", "/out/roundtrip.zip")
         return compare_exports(export, scratch / "roundtrip.zip")
     finally:
-        subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=120)
-        (scratch / "roundtrip.zip").unlink(missing_ok=True)
-        scratch.rmdir()
+        _remove_test_containers(log)
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 def capture_town(dest: Path, *, log: list[str]) -> None:

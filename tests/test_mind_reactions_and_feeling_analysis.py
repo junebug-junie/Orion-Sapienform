@@ -107,10 +107,11 @@ def test_what_a_run_cited_besides_the_spell_is_counted_for_each_half():
 
 def test_the_reactions_verdict_removes_a_lane_that_never_wins_or_whose_wins_nobody_uses():
     day, now = timedelta(days=1), T0 + 60 * timedelta(days=1)
+    cited = {"at": T0, "reaction": False, "used_by": ["chat"]}  # another winner of those days was used, so there was a way to be used
     def win(d, by=None, reaction=True):
         return {"at": T0 + d * day, "reaction": reaction, "used_by": by}
     def say(winners, days=5, at=now):
-        return mod.reactions_verdict(winners, days=[(T0 + i * day).date() for i in range(days)], now=at)
+        return mod.reactions_verdict([cited, *winners], days=[(T0 + i * day).date() for i in range(days)], now=at)
     assert say([win(i) for i in range(9)])["verdict"].startswith("not enough: 9 wins") and say([])["verdict"].startswith("not enough: 0 wins")
     assert say([], days=28)["verdict"] == say([win(40, ["dream"])], days=41)["verdict"] == "remove it: no reaction won in 28 days on"
     assert say([win(i) for i in range(10)])["verdict"] == "remove it: nobody used any of the first 10 reactions that won"
@@ -119,7 +120,24 @@ def test_the_reactions_verdict_removes_a_lane_that_never_wins_or_whose_wins_nobo
     assert (got["verdict"], got["used"], got["used_by"]) == ("its wins are used", 1, {"dream": 1})
     # The sample is the first ten: an eleventh that is used changes nothing.
     assert say([*(win(i) for i in range(10)), win(11, ["dream"])])["verdict"].startswith("remove it: nobody used any of the first 10")
-    assert say([win(1, reaction=False), win(2, ["chat"], reaction=False)])["other_winners"] == {"judged": 2, "used": 1}
+    assert say([win(1, reaction=False), win(2, ["chat"], reaction=False)])["other_winners"] == {"judged": 3, "used": 2}
+
+
+def test_while_nothing_cites_any_winner_the_reactions_can_not_be_judged_and_are_not_told_to_go():
+    """0 of every other winner used is today's state (2026-12-25). Then a zero says nothing about this lane."""
+    day, now = timedelta(days=1), T0 + 60 * timedelta(days=1)
+    def say(*others, wins=10, used=None):
+        ours = [{"at": T0 + i * day, "reaction": True, "used_by": used if i == 3 else None} for i in range(wins)]
+        return mod.reactions_verdict([*ours, *others], days=[(T0 + i * day).date() for i in range(28)], now=now)
+    other = lambda d, by=None: {"at": T0 + d * day, "reaction": False, "used_by": by}
+    for got in (say(), say(other(1), other(2))):
+        assert got["other_winners"]["used"] == 0 and got["verdict"].startswith("can not be judged: nothing cites a winner of this contest yet")
+        assert "remove" not in got["verdict"]
+    assert say(other(1, ["chat"]))["verdict"].startswith("remove it: nobody used any of the first 10")
+    # A winner cited after the last win judged says nothing of the days before, and asking again gives the same answer.
+    assert say(other(12, ["chat"]))["verdict"] == say()["verdict"]
+    assert say(used=["dream"])["verdict"] == "its wins are used"  # a use of its own proves the way
+    assert say(wins=0)["verdict"] == "remove it: no reaction won in 28 days on"  # that needs nobody to cite anything
 
 
 def test_the_reactions_verdict_waits_for_every_win_of_its_sample_and_does_not_turn_round():

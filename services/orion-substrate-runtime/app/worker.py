@@ -3902,6 +3902,7 @@ class BiometricsSubstrateWorker:
         if store is None:
             return
 
+        acted_unlogged: str | None = None  # what the reactions and feeling switches did, while no contest row says it
         try:
             from orion.substrate.attention_broadcast import (
                 broadcast_projection_from_frame,
@@ -3952,6 +3953,7 @@ class BiometricsSubstrateWorker:
             if world_first and self._mind_joins_held:
                 frame.debug["world_first"]["mind_joins_held"] = self._mind_joins_held
             projection = broadcast_projection_from_frame(frame)
+            acted = self._mind_joins_trace(frame) if mind_joins else None  # None: held, or both switches off
             if tick_abandoned():
                 # The loop gave up on this tick and a newer one may have run. An
                 # old win must not reset hunger or count as a win either.
@@ -4000,6 +4002,7 @@ class BiometricsSubstrateWorker:
                     include_hold = False
             if tick_abandoned():
                 return
+            acted_unlogged = acted  # from here the winner may stand, and it has no contest row yet
             stored = self._store.save_attention_broadcast(
                 projection, include_world_body_hold=include_hold
             )
@@ -4023,6 +4026,7 @@ class BiometricsSubstrateWorker:
                         include_world_body_hold=include_hold,
                     )
                     self._contest_row_missing = False
+                    acted_unlogged = None
                 except Exception:
                     logger.exception("substrate_attention_broadcast_history_persist_failed")
             else:
@@ -4054,6 +4058,9 @@ class BiometricsSubstrateWorker:
                     logger.exception("substrate_system_one_appraisal_tick_failed")
         except Exception:
             logger.exception("substrate_attention_broadcast_failed")
+        finally:
+            if acted_unlogged:
+                logger.error("substrate_attention_switches_acted_without_row %s", acted_unlogged)
 
     def _apply_cached_world_body_hold(self, projection: Any, *, now: datetime) -> bool:
         """Copy a live car session onto the projection. Does not edit the contest.
@@ -4186,8 +4193,7 @@ class BiometricsSubstrateWorker:
         process does not know what the last one left, so its first tick is held too. Any other missing row is known only afterwards, so
         there one tick can act first. A row is still tried each tick, so this ends by itself. A held tick says why in its own row."""
         self._mind_joins_held = None
-        on = [name for name in ("attention_reactions_enabled", "arousal_spell_attention_enabled")
-              if bool(getattr(self._settings, name, False))]
+        on = self._mind_joins_on()
         if not on:
             return True
         missing = getattr(self, "_contest_row_missing", None)  # None: this process has not finished a tick yet
@@ -4197,6 +4203,25 @@ class BiometricsSubstrateWorker:
         if why:
             logger.error("substrate_attention_switches_held switches=%s reason=no_contest_row cause=%s", ",".join(on), why)
         return why is None
+
+    def _mind_joins_on(self) -> list[str]:
+        return [name for name in ("attention_reactions_enabled", "arousal_spell_attention_enabled")
+                if bool(getattr(self._settings, name, False))]
+
+    def _mind_joins_trace(self, frame: Any) -> str | None:
+        """What the two switches did in this contest, in one line. It is logged only when the tick leaves no contest row: with a row,
+        ``frame.debug`` says it. None: both are off."""
+        on = self._mind_joins_on()
+        if not on:
+            return None
+        contest = frame.debug["world_first"]
+        felt = contest.get("feeling") or {}
+        lane = next((c for c in contest.get("candidates") or () if c.get("source_id") == "thought:reaction"), None)
+        reaction = ("off" if "attention_reactions_enabled" not in on else "not_in_contest" if lane is None else "unread" if lane.get("absent")
+                    else getattr(self, "_last_reaction", None) or "none")
+        return (f"switches={','.join(on)} winner={contest.get('winner')} feeling_on={felt.get('on')} level={felt.get('level')} "
+                f"winner_without={felt.get('winner_without')} held={','.join(felt.get('held') or ()) or 'none'} reaction={reaction} "
+                f"why={felt.get('why')!r}")
 
     def _mind_join_rows(self, name: str, now: datetime, read: Any) -> Any:
         cache = self.__dict__.setdefault("_mind_join_cache", {})

@@ -10,9 +10,10 @@
             from the stored contests, with the same rule (orion.feeling.shift.held_back)
   understanding  how often a picture made in a run that was shown the feeling cites it, against the runs that were held back
 
-The removal rule for reactions: judged at the first WINS_JUDGED wins, or after DAYS_ON days on, whichever comes first. No win, or no use
-of any of them by anyone within USED_WITHIN: remove it. A use is a stored cite (experience_use) of the win's attention row or of its
-raised loop. ``other_winners`` gives the same share for everything else that won, so that a zero can be told from a door nobody uses.
+The removal rule for reactions: judged at the first WINS_JUDGED wins, or after DAYS_ON days on, whichever comes first. No win:
+remove it. No use of any of them by anyone within USED_WITHIN: remove it, but only when some other winner of the same days was used. While
+none was, nothing cites a winner of this contest, and the lane can not be judged by it. A use is a stored cite (experience_use) of the
+win's attention row or of its raised loop. ``other_winners`` gives the count for everything else that won up to the last win judged.
 
 The removal rule for the feeling: a feeling that is on for half of the time or more is no shift, and one that never changes the winner, or that
 the picture does not use, does nothing. Either way it goes. Each figure waits for enough separate spells or runs, because the
@@ -99,10 +100,11 @@ ORDER BY a.created_at"""
 # after its first win.
 USED_SQL = r"""
 WITH w AS (
-  SELECT attended_id, min(created_at) AS won_at, array_agg(entry_id) AS entries, bool_or(attended_label ~ '\[reaction [0-9a-f]{8}\]') AS reaction
+  SELECT max(attended_id) AS attended_id, min(created_at) AS won_at, array_agg(entry_id) AS entries, bool_or(attended_label ~ '\[reaction [0-9a-f]{8}\]') AS reaction
   FROM substrate_attention_schema
-  WHERE process = 'substrate_attention' AND attended_id IS NOT NULL AND created_at >= :since
-  GROUP BY attended_id)
+  WHERE process = 'substrate_attention' AND created_at >= :since
+    AND (attended_id IS NOT NULL OR attended_label ~ '\[reaction [0-9a-f]{8}\]')  -- a win without an id must not read as no win
+  GROUP BY coalesce(attended_id, attended_label))
 SELECT w.won_at AS at, w.reaction, (
     SELECT array_agg(DISTINCT u.citing_organ) FROM experience_use u JOIN orion_scope.temporal_self_event p ON p.event_id = u.event_id
     WHERE u.cited_at >= w.won_at AND u.cited_at < w.won_at + interval 'USED_WITHIN'
@@ -126,7 +128,10 @@ def reactions_verdict(winners: Iterable[Mapping[str, Any]], *, days: Sequence[da
     won = [w for w in winners if w["reaction"]]
     sample = [w for w in won if last is None or w["at"].astimezone(timezone.utc).date() <= last][:WINS_JUDGED]
     judged = [w for w in sample if w["at"] + USED_WITHIN <= now]
-    others = [w for w in winners if not w["reaction"] and w["at"] + USED_WITHIN <= now]
+    # Up to the last win judged, so that this does not move either.
+    until = sample[-1]["at"] if sample and len(judged) == len(sample) else now
+    others = [w for w in winners if not w["reaction"] and w["at"] <= until and w["at"] + USED_WITHIN <= now]
+    others_used = sum(bool(w["used_by"]) for w in others)
     used = [w for w in judged if w["used_by"]]
     if len(sample) < WINS_JUDGED and last is None:
         verdict = f"not enough: {len(sample)} wins and {len(days)} days on, {WINS_JUDGED} wins or {DAYS_ON} days needed"
@@ -134,12 +139,15 @@ def reactions_verdict(winners: Iterable[Mapping[str, Any]], *, days: Sequence[da
         verdict = f"remove it: no reaction won in {DAYS_ON} days on"
     elif len(judged) < len(sample):
         verdict = f"not enough: {len(sample) - len(judged)} of the {len(sample)} wins are not a week old yet"
+    elif not used and not others_used:
+        verdict = (f"can not be judged: nothing cites a winner of this contest yet, so nobody could have used the {len(judged)} reactions that won. "
+                   "Once something does, judge again with --since from that day")
     elif not used:
         verdict = f"remove it: nobody used any of the first {len(judged)} reactions that won"
     else:
         verdict = "its wins are used"
     return {"days_on": len(days), "wins": len(won), "judged": len(judged), "used": len(used), "used_by": dict(Counter(o for w in used for o in w["used_by"])),
-            "other_winners": {"judged": len(others), "used": sum(bool(w["used_by"]) for w in others)}, "verdict": verdict}
+            "other_winners": {"judged": len(others), "used": others_used}, "verdict": verdict}
 
 
 def funnel(cited: Sequence[Mapping[str, Any]], replica: Sequence[Mapping[str, Any]], *, since: datetime) -> dict[str, Any]:

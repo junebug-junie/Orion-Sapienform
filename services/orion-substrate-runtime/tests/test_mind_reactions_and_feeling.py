@@ -247,6 +247,67 @@ def test_a_win_is_readable_in_the_attention_row_without_the_broadcast_log(monkey
     w._store.fetch_reactions.side_effect = lambda now: found
     row = to_attention_schema(reduce_attention_self_model(_tick(w), None))
     assert _IN_LABEL.search(row.attended_label).group(1) == found.found[0].short and row.process == "substrate_attention"
+    # The removal check groups wins by attended_id. A win without one, or with a new one each time, would be miscounted.
+    assert row.attended_id and row.attended_id == next(x.id for x in w._store.save_attention_broadcast.call_args.args[0].frame.open_loops
+                                                       if (x.provenance.get("world_evidence") or {}).get("reaction_ref") == "reverie_question:1")
+    w._reactions_won.clear()  # it wins again: a restart before the first row was stored
+    again = to_attention_schema(reduce_attention_self_model(_tick(w), None))
+    assert again.attended_id == row.attended_id and again.attended_label == row.attended_label
+    w._reactions_won.clear()  # another reaction is another win
+    w._mind_join_cache.clear()
+    w._store.fetch_reactions.side_effect = lambda now: build_reactions(
+        [Cited("reverie", "reverie_question:2", now - MIN, "Does the fan rattle?", "attention_row:a", "attention_row", "fan")])
+    other = to_attention_schema(reduce_attention_self_model(_tick(w), None))
+    assert other.attended_id and other.attended_id != row.attended_id
+
+
+def test_a_tick_that_acted_and_left_no_row_says_in_one_line_what_it_did(monkeypatch, caplog):
+    """The one tick the guard can not stop. A tick with a row, a held tick and a tick with the switches off say nothing new."""
+    from orion.attention.reactions import Cited, build_reactions
+
+    now, line = datetime.now(timezone.utc), "substrate_attention_switches_acted_without_row"
+    rows, at = [], now - timedelta(days=5)
+    for i in range(25):
+        rows += [{"event_id": f"s{i}", "occurred_at": at, "level": "strained"}, {"event_id": f"i{i}", "occurred_at": at + 10 * MIN, "level": "idle"}]
+        at += 60 * MIN
+    rows.append({"event_id": "open", "occurred_at": now - 60 * MIN, "level": "strained"})
+
+    def said(reactions=True, spell=True, fails=True, settled=True, found=True):
+        w = _worker(monkeypatch, world_first=True)
+        if settled:
+            _settled(w)
+        w._settings = w._settings.model_copy(update={"attention_reactions_enabled": reactions, "arousal_spell_attention_enabled": spell})
+        w._store.fetch_chat_turn_times.return_value, w._store.fetch_arousal_spell_rows.return_value = [], rows
+        w._store.fetch_reactions.side_effect = lambda now: build_reactions(
+            [Cited("reverie", "reverie_question:1", now - MIN, "Does the fan rattle?", "attention_row:a", "attention_row", "fan")] if found else [])
+        w._read_regulation_reading = lambda now: (None, SimpleNamespace(level="strained", known=True))
+        if fails:
+            w._store.save_attention_broadcast_history.side_effect = OSError("disk full")
+        caplog.clear()
+        _tick(w)
+        return [r.getMessage() for r in caplog.records if line in r.getMessage()]
+
+    [both] = said()
+    assert "switches=attention_reactions_enabled,arousal_spell_attention_enabled winner=thought:reaction" in both
+    assert "feeling_on=True level=strained winner_without=thought:reaction held=" in both and "reaction=reverie_question:1" in both and "why='strained" in both
+    assert "rattle" not in both  # no word of what was said
+    [alone] = said(reactions=False)
+    assert "switches=arousal_spell_attention_enabled " in alone and "reaction=off" in alone
+    [empty] = said(spell=False, found=False)
+    assert "switches=attention_reactions_enabled " in empty and "reaction=none" in empty and "feeling_on=None" in empty
+    assert said(fails=False) == said(settled=False) == said(reactions=False, spell=False) == []
+
+    # Given up after its winner was stored: the same line, though nothing failed.
+    monkeypatch.setitem(_worker(monkeypatch, world_first=True)._attention_broadcast_tick.__func__.__globals__, "tick_abandoned", lambda: gone[0])
+    gone = [False]
+    w = _settled(_worker(monkeypatch, world_first=True))
+    w._settings = w._settings.model_copy(update={"arousal_spell_attention_enabled": True})
+    w._store.fetch_chat_turn_times.return_value, w._store.fetch_arousal_spell_rows.return_value = [], []
+    w._read_regulation_reading = lambda now: (None, SimpleNamespace(level="strained", known=True))
+    w._store.save_attention_broadcast.side_effect = lambda *a, **k: gone.__setitem__(0, True)
+    caplog.clear()
+    _tick(w)
+    assert not w._store.save_attention_broadcast_history.called and caplog.text.count(line) == 1
 
 
 DSN = os.environ.get("MIND_JOIN_TEST_DSN", "")
@@ -311,6 +372,13 @@ INSERT INTO experience_use VALUES ('u1', 'attention_row:a', 'reverie', 'reverie_
         with engine.connect() as conn:
             return [(r["reaction"], r["used_by"]) for r in conn.execute(text(USED_SQL), {"since": now - timedelta(minutes=5)}).mappings()]
     assert used() == [(True, None)]
+    # A win without an id would still be counted as a win, and never as "no reaction won".
+    with engine.begin() as conn:
+        conn.execute(text("INSERT INTO substrate_attention_schema VALUES ('n', NULL, :label, now(), 'substrate_attention'), "
+                          "('empty', NULL, '', now(), 'substrate_attention')"), {"label": "x [reaction 00000000]"})
+    assert used() == [(True, None), (True, None)]
+    with engine.begin() as conn:
+        conn.execute(text("DELETE FROM substrate_attention_schema WHERE entry_id IN ('n', 'empty')"))
     with engine.begin() as conn:
         conn.execute(text("""
 INSERT INTO temporal_self_event (event_id, source_kind, source_ref, subject_ref) VALUES ('attention_row:w', 'attention_row', 'w', NULL),

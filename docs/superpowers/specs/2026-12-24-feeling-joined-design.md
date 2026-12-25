@@ -50,7 +50,7 @@ Each tick stores the winner it would have had without the feeling.
 
 The stored event that opened the spell gains one line: "strained went on for more than 34 min; nine in ten of the 89 earlier strained spells in the 30 days before had ended by then". Understanding may cite it like any other event. The event is brought in for the run in whose window the line was crossed, because its opening is usually older than the window. It keeps a seat among the 24 events of the run, also when newer arousal rows would take the two seats of their organ. A claim that cites the event keeps those words in its citation's label, and every later reader, the grader too, takes them from there. Nobody works them out again, because the answer depends on when one asks. No other event's words change, and no check of a claim asks this module anything.
 
-Half of the runs are held back, by a hash of the trigger that every version already stores. A held-back run gets the prompt it gets today, apart from words that an earlier claim was already told.
+Half of the runs are held back, by a hash of the trigger that every version already stores. Orion can read the trigger, so they can work out the half. It is listed that way in `orion/blind_registry.py`. A held-back run gets the prompt it gets today, apart from words that an earlier claim was already told.
 
 Since 2026-12-25 a guess of Orion's that went wrong can start a run too (Expecting, docs/superpowers/specs/2026-12-24-expecting-loop-design.md). Such a run is halved by the same rule. It asks about the wrong guess and shows the long spell, and neither takes the other's place: the question has its own part of the prompt, and the spell keeps its seat.
 
@@ -75,7 +75,16 @@ At about two crossings a day, 80 runs take about six weeks or longer. The crossi
 
 A replay of the 3,846 contests stored from 2026-12-17 to 2026-12-24 found the feeling on in 183 (4.8%), from 9 spells. In 37 of those ticks, from 7 spells, the result was another one: nobody won in 35, another source in 2. So what it mostly does is leave a tick without a winner. So on past data it is not always on, and it does something. That is one spell short of the script's own minimum, so it gives no verdict yet. A replay cannot show what follows from a different winner.
 
-Neither attention switch acts on an old graph copy, which stores no contest row, in the first tick of a new process, or after a tick that left none. So at most one tick acts without a row: the one whose own write fails. A held tick of the last two kinds says why in its row (`mind_joins_held`). On an old graph copy there is no row, so that reason is only in the service log and in the one current row of `substrate_attention_broadcast_projection`.
+Neither attention switch acts on an old graph copy, which stores no contest row, in the first tick of a new process, or after a tick that left none. So at most one tick acts without a row: the one whose own write fails, or that is given up after its winner was stored. A held tick of the last two kinds says why in its row (`mind_joins_held`). On an old graph copy there is no row, so that reason is only in the service log and in the one current row of `substrate_attention_broadcast_projection`.
+
+What that one tick leaves behind:
+
+- One line in the service log, `substrate_attention_switches_acted_without_row`: the switches that were on, the winner, whether the feeling was on, its level and why, `winner_without`, the sources it held, and the reaction that stood in the contest (its ref, or `none`, `unread`, `off`).
+- When the write failed: the error `substrate_attention_broadcast_history_persist_failed`, and in most cases still the row in `substrate_attention_schema`, which names the winner.
+- The whole contest in the one current row of `substrate_attention_broadcast_projection`, until the next tick writes over it.
+- The next tick is held, with `cause=last_tick_left_no_row`. After a restart it is `first_tick_of_this_process`.
+
+If the process is killed between storing the winner and storing the row, the log line is missing too. Then only the current row is left, until the next process writes its first tick.
 
 Closing issue #5919 is a precondition of both attention switches. While it is open they are held on every tick.
 
@@ -106,11 +115,14 @@ At the measured rate, about 4 a week, a long spell can not hold a reaction back.
 `scripts/analysis/mind_reactions_and_feeling.py reactions --since <when it was turned on>`. It judges the first 10 reactions that won, or those of the first 28 days on when there are fewer, once each of them is a week old. A day counts when the lane stood in a stored contest and could be read.
 
 - No reaction won: remove it.
-- Nobody used any of them: remove it. A use is a stored cite of the win's attention row, or of the loop it raised, within 7 days.
+- Nobody used any of them, though another winner of the same days was used: remove it. A use is a stored cite of the win's attention row, or of the loop it raised, within 7 days.
+- Nobody used any of them, and no other winner either: it can not be judged. Nothing cites a winner of this contest, so nobody could have used a reaction. The script says so, and never "remove it". Once something does cite one, judge again with `--since` from that day.
 
-Beside it stands the same share for every other winner. On 2026-12-25 that was 0 of 23 in 28 days of rows. So today no organ cites what wins this contest, and a winning reaction would fail this check too, unless something starts to read it. That is what the check is for.
+On 2026-12-25 no organ had cited any of the 27 winners of the last 28 days. So today the answer would be "can not be judged".
 
-What the lane finds is narrower than its name. The 10 reactions in 16 days of rows all answer a thought that held attention in a turn (`cortex_turn`), and none answers a winner of the contest they would join.
+**The missing half is the citing side.** The writer works: in 16 days 8,550 `attention_row` events came from this contest, for 23 winners. None of them was cited. The 6 cited `attention_row` events all came from a chat turn (`cortex_turn`). It is not that nobody sees a winner. Prime's frame has a line that names the newest one (`PRIME_ATTENTION_SCHEMA_LINE_ENABLED`, on), so Prime would read that a reaction won, by its label and without its words. But nothing stores what is made of a contest winner as a cite of it. No open pull request adds that (searched on 2026-12-25). So with this switch on, a reaction can win and be seen, and the chain ends there.
+
+What the lane finds is narrower than its name, for the same reason. The 10 reactions in 16 days of rows all answer a thought that held attention in a turn (`cortex_turn`), and none answers a winner of the contest they would join.
 
 ## How long the words last
 

@@ -34,7 +34,7 @@ It also adds a check that says when to remove Feeling again.
 - It does not change Expecting (PR #5885), which came in from main switched on and stays exactly as it is there.
 - It does not use the good-to-bad axis that Juniper approved on 2026-12-21, and names no emotions.
 - It says nothing about what a feeling is like.
-- It does not show Prime a reaction that won. That needs one more piece, in a file another change is working in.
+- It does not close the loop. A reaction can win, and Prime's frame already names the newest winner (`PRIME_ATTENTION_SCHEMA_LINE_ENABLED`, on), so Prime would read that one won, by its label and without its words. But nothing stores what is made of a contest winner as a cite of it. That citing side is the missing half. It is not built here, and no open pull request builds it. An earlier version of this report said that Prime would not see the winner, and that another change was working on it. Both were wrong.
 - **UNVERIFIED live.** Every switch was tested on made-up data and a throwaway database.
 
 ## Summary
@@ -60,7 +60,7 @@ It also adds a check that says when to remove Feeling again.
 1. No attention winner test is open. The last one (2026-12-h) closed on 2026-12-24, so this is met today. It holds for the first two switches. For the reverie switch it is the careful choice too: a reverie row can reach what Prime reads.
 2. `scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql` is applied. This holds for all but `AROUSAL_SPELL_UNDERSTANDING_ENABLED`. It is not applied: on 2026-12-25 none of its four reads was allowed. After it, run `scripts/sql/2026-12-24_check_mind_reactions_and_feeling.sql`: one real read as each role on each object, printed as row counts. A missing right prints `permission denied` in its place.
 3. Juniper has said yes, one switch at a time.
-4. For the first two switches: `substrate_attention_broadcast_log` is getting new rows. It has had none since 2026-12-24 18:20Z, so closing issue #5919 comes first. While it is open neither switch does anything, so neither can be tested. The code enforces this one too: neither switch acts on an old graph copy, in the first tick of a new process, or after a tick that left no row. The log says `substrate_attention_switches_held`, and the tick's own row says why (`mind_joins_held`), except on an old copy, where there is no row and only the log says it. When a write fails for another reason, one tick can act before that is known.
+4. For the first two switches: `substrate_attention_broadcast_log` is getting new rows. It has had none since 2026-12-24 18:20Z, so closing issue #5919 comes first. While it is open neither switch does anything, so neither can be tested. The code enforces this one too: neither switch acts on an old graph copy, in the first tick of a new process, or after a tick that left no row. The log says `substrate_attention_switches_held`, and the tick's own row says why (`mind_joins_held`), except on an old copy, where there is no row and only the log says it. When a write fails for another reason, one tick can act before that is known. It says what it did in one log line, `substrate_attention_switches_acted_without_row`; the design lists all that it leaves behind.
 5. For the first two switches: set `ORION_ATTENTION_BROADCAST_LOG_RETENTION_HOURS=1080` in orion-substrate-runtime in the same step, and back to 168 after the verdict. The check of the feeling needs 100 ticks from 10 separate spells, for engaged and strained each. At the rate of the stored week strained needs about 35 days. The check of reactions counts up to 28 days from this log.
 6. For `ORION_REVERIE_AGENDA_THREADS_ENABLED`: orion-thought, orion-mind, orion-hub, orion-explorer and orion-durable-runs all run this version, and so does the checkout that Orion's `dig` runs from. They read the agenda, and an older one refuses the whole agenda when it holds the word `own_echo`. Turning the switch off does not take the word out of the stored agenda, so check for it before going back to older code.
 
@@ -107,7 +107,28 @@ The substrate broadcast contest, Understanding's evidence, reverie seeds, and th
 
 ## Tests run
 
-After the fixes for Orion's second review, with main merged in again (2026-12-25), throwaway Postgres 16:
+After main came in with PR #5916 (explorer findings in words), PR #5920 (reply outcomes) and PR #5922 (read access), whole suites, throwaway Postgres 16 (2026-12-25):
+
+```text
+orion/{attention,feeling,understanding,prime,temporal_self,expecting,reverie,schemas,exploration}, orion/substrate/tests, the removal
+  check, and the root tests of the experiment list, the read rights, the agenda and the table writers: 4430 passed, 61 skipped
+orion-durable-runs: 2238 passed, 3 skipped
+orion-mind: 885 passed
+orion-explorer: 171 passed
+orion-thought: 719 passed, 32 skipped
+orion-hub, the agenda tests only: 25 passed, 5 skipped
+orion-substrate-runtime: 712 passed, 6 skipped, 14 failed, 9 errors. The same 23 fail on a clean copy of that main (issue #5944).
+  test_grammar_consumer_integration.py was left out, as before.
+Break the code: 4 deliberate breaks of the merged lines, one at a time. Each failed the new test.
+orion-static-gates.yml, every step that runs Python: GATES_RESULT
+```
+
+Both sides stay in all four conflicts (`evidence.py`, and `admission_runtime.py`, `understanding_shadow.py`, `understanding_store.py` in orion-durable-runs). Two things git did not show:
+
+- PR #5922 made a list of every random split, and a test that fails on one that is missing. The halves of `AROUSAL_SPELL_UNDERSTANDING_ENABLED` were missing. They are now listed as a split Orion can work out, because Orion can read the trigger it is made from.
+- Three switches now meet in one run: this one, `UNDERSTANDING_FINDINGS_ENABLED` and `UNDERSTANDING_REPLY_OUTCOMES_ENABLED`. A new test runs them off, alone and together: `test_the_spell_a_finding_and_the_reply_line_meet_in_one_run_and_none_takes_another_out`. With this switch off, or in a held-back run, the prompt is the one the other two give.
+
+After the fixes for Orion's second review, with main merged in before that (2026-12-25), throwaway Postgres 16:
 
 ```text
 orion/{attention,feeling,understanding,prime,temporal_self,expecting,reverie,schemas,exploration}, orion/substrate/tests and
@@ -278,6 +299,18 @@ From Orion's second review:
   - Fix: it has a word of its own, in the count and on the finding.
   - Evidence: `test_what_a_reverie_on_a_thread_leads_to_is_no_new_support_for_that_thread`
 
+From Orion's third review:
+
+- Finding: the one tick that can act without a contest row left nothing that said what its switches did.
+  - Fix: that tick logs one line with the switches, the winner, the feeling, who would have won without it, and the reaction. Nothing is logged by a tick that stored its row, by a held tick, or with the switches off. The design says what else is left behind.
+  - Evidence: `test_a_tick_that_acted_and_left_no_row_says_in_one_line_what_it_did`
+- Finding: "remove it" would be said while no winner at all is cited, so it would blame the lane for a missing reader.
+  - Fix: the verdict is then "can not be judged".
+  - Evidence: `test_while_nothing_cites_any_winner_the_reactions_can_not_be_judged_and_are_not_told_to_go`
+- Finding: no test held that a reaction's win has an `attended_id`.
+  - Fix: it has one, it is the same when that reaction wins again, and another reaction has another. It was already so; now a test holds it. The check also counts a win by its label if the id is ever missing.
+  - Evidence: `test_a_win_is_readable_in_the_attention_row_without_the_broadcast_log`, `test_the_statements_on_a_real_postgres`
+
 ## Restart required
 
 ```text
@@ -290,8 +323,8 @@ None for the switches: they are off. Merging and pulling deploys the services th
   - Concern: two mechanisms carry the name Feeling. The design of 2026-12-21, with its approved good-to-bad axis, plans its own join to Attention and Understanding. This one reads only how long an arousal level has lasted.
   - Mitigation: this one's switches are now `AROUSAL_SPELL_ATTENTION_ENABLED` and `AROUSAL_SPELL_UNDERSTANDING_ENABLED`, so the other design's names stay free. It reads nothing from that shadow.
 - Severity: medium
-  - Concern: reactions are rare, and narrow. In 8 days of live rows, 4 would have counted, and 10 in the 16 days that the check reads. All 4 are reveries about one subject, "Biometrics prediction error". And all 10 answer a thought that held attention in a turn (`cortex_turn`), none a winner of the broadcast contest. In 16 days 23 subjects won that contest, and no organ cited any of them. The check of Feeling as evidence needs about six weeks or longer.
-  - Mitigation: the removal check for reactions has a verdict now. If nothing starts to read a winning reaction, expect it to say "remove it".
+  - Concern: reactions are rare, and narrow. In 8 days of live rows, 4 would have counted, and 10 in the 16 days that the check reads. All 4 are reveries about one subject, "Biometrics prediction error". And all 10 answer a thought that held attention in a turn (`cortex_turn`), none a winner of the broadcast contest. In 16 days 23 subjects won that contest, with 8,550 `attention_row` events, and no organ cited any of them. The writer works; the citing side is missing. The check of Feeling as evidence needs about six weeks or longer.
+  - Mitigation: the removal check for reactions has a verdict now. While no winner of this contest is cited at all, it says "can not be judged", and not "remove it". A lane that never wins is still told to go. So do not turn `ATTENTION_REACTIONS_ENABLED` on to get a verdict before something cites contest winners.
 - Severity: low, not from this change
   - Concern: the whole test folder of orion-substrate-runtime is red on main (issue #5944). The new workflow runs one file of it, so its green check says nothing about the rest.
 - Severity: low
@@ -305,7 +338,7 @@ None for the switches: they are off. Merging and pulling deploys the services th
   - Concern: a long "engaged" spell means that Juniper has kept writing for longer than usual, by its definition (a turn of hers in the last 45 minutes). No split by her chat can take the two apart. Most of the replayed ticks were engaged, and in 35 of the 37 that changed, nobody won instead.
   - Mitigation: the removal check now judges engaged and strained each by itself. Which of them the switch should cover is Juniper's choice. I recommend strained first.
 - Severity: low
-  - Concern: other open pull requests change the same files. A dry merge of this branch's new head (2026-12-25) conflicts with PR #5924 in 17 files, PR #5920 in 11, PR #5916 in 8, PR #5929 in 6, and PR #5908 and PR #5927 in 3 each. Many of these come from what main itself just changed, because those branches had not taken it in yet. The one in `orion/prime/agenda.py` (PR #5927) is an import line; both sides stay.
+  - Concern: other open pull requests change the same files. PR #5916 and PR #5920 are merged, and both are in this branch. A dry merge of this branch's new head (2026-12-25) conflicts with PR #5929 in 6 files, PR #5924 in 4, and PR #5908 and PR #5927 in 3 each. Some of these can come from main itself, which those branches may not have taken in yet. The one in `orion/prime/agenda.py` (PR #5927) is an import line; both sides stay.
   - Mitigation: nothing is stacked. Our line for orion-durable-runs now stands at the end of the Understanding switches, right before the Hecate block, away from where the others add theirs. Whichever merges later takes main in and runs both test sets again.
 
 ## Choices made

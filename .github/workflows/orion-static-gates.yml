@@ -106,6 +106,10 @@ jobs:
       - name: Organ names ledger read only by body atlas + dig
         run: python -m pytest tests/test_organ_names_partition.py -q -p no:cacheprovider
 
+      # Issue #5896: a list in a plain FalkorDB reply can crash the server that holds every graph.
+      - name: No new plain FalkorDB read
+        run: python -m pytest tests/test_no_plain_falkor_reads.py orion/graph/tests/test_compact_reply.py -q -p no:cacheprovider
+
       - name: Nothing live reads the silent AdaFace vector
         run: python -m pytest tests/test_adaface_is_silent.py -q -p no:cacheprovider
 

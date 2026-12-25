@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from datetime import datetime
+from functools import partial
 import httpx
 from orion.schemas.reading_resonance import ReadingResonanceResultV1
 from orion.schemas.reading_finding import ReadingFindingV1
@@ -15,12 +16,16 @@ from orion.world_pulse_read.resonance_retrieval import collection_rows, obj
 logger = logging.getLogger(__name__)
 
 
-async def resolve_citations(conn, result, *, graph_url=None, chroma_url=None):
-    """Return current record excerpts keyed by (kind,id); vanished records are absent."""
+async def resolve_citations(conn, result, *, graph_url=None, chroma_url=None, worldview=None):
+    """Return current record excerpts keyed by (kind,id); vanished records are absent.
+
+    ``worldview``: a dict one round shares, filled by the first finding that cites Orion's own graph.
+    The whole graph read is about 3 MB, and it used to run again for every finding."""
     graph_url = graph_url if graph_url is not None else os.getenv("FALKORDB_URI", "")
     chroma_url = chroma_url if chroma_url is not None else os.getenv("HUB_READING_SEARCH_CHROMA_URL", "")
     citations = result.judgment.citations if result.judgment else []
-    out, fk, worldview = {}, None, None
+    out, fk = {}, None
+    worldview = {} if worldview is None else worldview
     try:
         async with httpx.AsyncClient(timeout=15) as client:
             for c in citations:
@@ -33,9 +38,9 @@ async def resolve_citations(conn, result, *, graph_url=None, chroma_url=None):
                         found = await asyncio.to_thread(atlas_hydrate, fk, c.ref_id)
                         text = found[0].excerpt if found else None
                     else:
-                        if worldview is None:
+                        if not worldview:
                             docs, _, _ = await asyncio.to_thread(worldview_pool, fk)
-                            worldview = {(d.ref_kind, d.ref_id): d.excerpt for d in docs}
+                            worldview.update({(d.ref_kind, d.ref_id): d.excerpt for d in docs})
                         text = worldview.get((c.ref_kind, c.ref_id))
                 elif c.ref_kind == "crystallization":
                     row = await conn.fetchrow("SELECT kind,summary,subject,status FROM memory_crystallizations "
@@ -87,7 +92,8 @@ RESONANCE_FINDINGS_SQL = (
     "AND completed_at < $2 AND result_json IS NOT NULL ORDER BY completed_at"
 )
 
-async def resonance_findings(conn, seed_ids, *, until: datetime, resolver=resolve_citations):
+async def resonance_findings(conn, seed_ids, *, until: datetime, resolver=None):
+    resolver = resolver or partial(resolve_citations, worldview={})  # one graph read for the round
     rows = await conn.fetch(RESONANCE_FINDINGS_SQL, seed_ids, until)
     findings = []
     for row in rows:

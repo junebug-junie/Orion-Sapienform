@@ -177,3 +177,33 @@ def test_replica_reselection_keeps_strain_and_all_coverage_slots():
         assert len(result.live_priors) == 6
         assert sum(p.coverage for p in result.live_priors) == 2
         assert len({p.prior_id for p in result.live_priors}) == 6
+
+
+def test_a_round_reads_orions_graph_once_and_the_next_round_reads_it_again(monkeypatch):
+    """Each read of the whole graph is about 3 MB, and it ran once per finding (issue #5896)."""
+    from orion.world_pulse_read import resonance_findings as module
+    from orion.world_pulse_read.resonance import PoolDoc
+    reads = []
+
+    class Graph:
+        def __init__(self, url):
+            self.r = self
+        def close(self):
+            pass
+
+    def pool(fk):
+        reads.append(fk)
+        return [PoolDoc("self_prior", "p1", "graph", f"prior at read {len(reads)}")], {}, []
+
+    class Conn:
+        async def fetch(self, *args):
+            return [{"result_json": receipt().model_dump(mode="json"), "outreach_note_reason": None}] * 3
+
+    monkeypatch.setenv("FALKORDB_URI", "redis://unused")
+    monkeypatch.setattr(module, "Falkor", Graph)
+    monkeypatch.setattr(module, "worldview_pool", pool)
+    monkeypatch.setattr(module, "atlas_hydrate", lambda fk, ref: (PoolDoc("atlas_concept", ref, "graph", "cache"), set()))
+    first = asyncio.run(resonance_findings(Conn(), ["read-1"], until=NOW))
+    assert len(first) == 3 and len(reads) == 1
+    second = asyncio.run(resonance_findings(Conn(), ["read-1"], until=NOW))
+    assert len(reads) == 2 and "prior at read 2" in second[0].evidence_text

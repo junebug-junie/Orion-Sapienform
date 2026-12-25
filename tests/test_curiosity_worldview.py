@@ -30,7 +30,6 @@ from orion.curiosity.worldview import (
     read_run_footprint,
     read_snapshot,
     read_turn_outcome,
-    rows_from_reply,
     run_edge_footprint_cypher,
     run_footprint_cypher,
     collapse_duplicate_priors,
@@ -127,26 +126,21 @@ def _prior_row(pid="p1", claim="a claim", confidence="0.55", status="open", test
     }
 
 
-# --- the reply shape is the contract with FalkorDB -------------------------
+# --- the reply shape: orion/graph/tests/test_compact_reply.py --------------
 
 
-def test_rows_come_back_keyed_by_column_name() -> None:
-    reply = [["claim", "confidence"], [["a", "0.5"], ["b", "0.9"]], ["stats"]]
-    assert rows_from_reply(reply) == [
-        {"claim": "a", "confidence": "0.5"},
-        {"claim": "b", "confidence": "0.9"},
+def test_a_query_returns_rows_keyed_by_column_with_real_lists() -> None:
+    from orion.graph.compact_reply import compact_reply
+
+    class _Client:
+        def execute_command(self, *argv):
+            assert argv[-1] == "--compact", "a plain reply can crash FalkorDB (issue #5896)"
+            return compact_reply(["claim", "evidence"], [["a", ["x, y", "z"]]])
+
+    reader = WorldviewReader(host="x", port=1, graph_name="g", client=_Client())
+    assert reader.query("MATCH (p) RETURN p.claim AS claim, p.evidence AS evidence") == [
+        {"claim": "a", "evidence": ["x, y", "z"]}
     ]
-
-
-def test_a_header_of_type_name_pairs_still_resolves_to_the_name() -> None:
-    """FalkorDB has shipped both shapes. Taking `h[-1]` handles either."""
-    reply = [[[1, "claim"]], [["a"]], []]
-    assert rows_from_reply(reply) == [{"claim": "a"}]
-
-
-@pytest.mark.parametrize("reply", [None, [], ["only-a-header"], "not a list", 7])
-def test_an_unrecognised_reply_is_empty_not_an_exception(reply) -> None:
-    assert rows_from_reply(reply) == []
 
 
 def test_a_float_written_as_a_string_still_reads_as_a_number() -> None:

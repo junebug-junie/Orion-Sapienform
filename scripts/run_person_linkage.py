@@ -38,6 +38,7 @@ if str(ROOT) not in sys.path:
 
 import yaml  # noqa: E402
 
+from orion.graph.compact_reply import read_rows  # noqa: E402
 from orion.person_model import linkage as L  # noqa: E402
 from orion.person_model.extract import PERSON_LABEL  # noqa: E402
 from orion.person_model.merge_log import plan_entries  # noqa: E402
@@ -75,15 +76,7 @@ class Graph:
         if params:
             prefix = "CYPHER " + " ".join(f"{k}={json.dumps(v)}" for k, v in params.items()) + " "
             cypher = prefix + cypher
-        res = self.r.execute_command("GRAPH.RO_QUERY", GRAPH, cypher)
-        return res[1] if len(res) > 1 else []
-
-
-def parse_labels(raw) -> Tuple[str, ...]:
-    """GRAPH.RO_QUERY (non-compact) returns labels(n) as the string "[A, B]"."""
-    if isinstance(raw, (list, tuple)):
-        return tuple(str(x) for x in raw)
-    return tuple(x.strip() for x in str(raw).strip("[]").split(",") if x.strip())
+        return [list(row.values()) for row in read_rows(self.r, GRAPH, cypher)]
 
 
 def collapse_same_question(decisions: list) -> list:
@@ -350,7 +343,6 @@ def main() -> int:
                     "RETURN n.node_id, n.label, labels(n), n.provenance_producer, n.entity_type, n.evidence_refs_json ORDER BY n.node_id")
         nodes = {}
         for nid, label, labels, producer, etype, ev in rows:
-            labels = parse_labels(labels)
             try:
                 refs = tuple(sorted(json.loads(ev or "[]")))
             except Exception:

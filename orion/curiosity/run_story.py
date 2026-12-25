@@ -213,6 +213,8 @@ def _iso(ms: Optional[int]) -> Optional[str]:
 
 
 def _text(value: Any, limit: int = _TEXT_LIMIT) -> str:
+    if isinstance(value, (list, tuple)):  # an evidence list from the graph
+        value = "; ".join(str(item) for item in value if item)
     return str(value or "").strip()[:limit]
 
 

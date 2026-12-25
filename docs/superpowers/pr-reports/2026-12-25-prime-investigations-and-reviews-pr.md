@@ -117,9 +117,8 @@ orion-mind (moves, agenda), orion-cortex-exec (one verb that carries the request
 - `config/gpu_pool.yaml`, `orion/llm/routes.py`, `services/orion-llm-gateway/app/fast_thinking.py`: the class and route `commission`
 - `orion/orion_day/whole_self.py`: the day record reads whether the work ran
 - `orion/core/llm_json.py`: `not_said`, whether a sentence a model was asked for is an answer
-- `orion/sentience_striving_program/instruments.yaml`: a due review of one entry, the same edit as in other open pull requests
 
-Shared with other lanes, so a merge may need care: `orion/prime/{agenda,answers,processes,reads,thought}.py`, `orion/schemas/{agenda,durable_run,registry}.py`, `services/orion-mind/app/{prime_agenda,prime_loop,process_reads,settings}.py`, `services/orion-durable-runs/app/{admission_runtime,main,settings}.py`, `services/orion-cortex-exec/app/{executor,verb_adapters,actions_skill_registry,settings}.py`, `orion/exploration/call_budget.py`, `orion/orion_day/whole_self.py`, `orion/prime/state.py`, `orion/core/llm_json.py`, `orion/sentience_striving_program/instruments.yaml`, `orion/bus/channels.yaml`, `config/physiology/*.yaml`, `config/integration/organs.yaml`, `config/rhythm/clocks.yaml`, three CI workflows, and the `.env_example`, compose and README files of the four services.
+Shared with other lanes, so a merge may need care: `orion/prime/{agenda,answers,processes,reads,thought}.py`, `orion/schemas/{agenda,durable_run,registry}.py`, `services/orion-mind/app/{prime_agenda,prime_loop,process_reads,settings}.py`, `services/orion-durable-runs/app/{admission_runtime,main,settings}.py`, `services/orion-cortex-exec/app/{executor,verb_adapters,actions_skill_registry,settings}.py`, `orion/exploration/call_budget.py`, `orion/orion_day/whole_self.py`, `orion/prime/state.py`, `orion/core/llm_json.py`, `orion/bus/channels.yaml`, `config/physiology/*.yaml`, `config/integration/organs.yaml`, `config/rhythm/clocks.yaml`, four CI workflows, and the `.env_example`, compose and README files of the four services.
 
 ## Schema / bus / API changes
 
@@ -144,6 +143,18 @@ Shared with other lanes, so a merge may need care: `orion/prime/{agenda,answers,
 ## Tests run
 
 ```text
+After main came in with PR #5916, PR #5920, PR #5914, PR #5906 and PR #5922, with a throwaway Postgres 16:
+services/orion-durable-runs: 2280 passed, 1 skipped
+services/orion-explorer: 177 passed. services/orion-mind: 898 passed
+services/orion-cortex-exec, each file in its own process: 1498 passed, 30 failed. The same 30 fail on origin/main at 724288dd04
+orion/{prime,exploration,orion_day,schemas,curiosity,physiology,rhythm,gpu_pool,llm,understanding,temporal_self,expecting,integration,mindloop,dream,sky_trail,vision,dig}: 5905 passed, 50 skipped
+orion/{harness,cognition,attention,core} and orion/substrate/tests: 3292 passed, 57 skipped
+tests/test_prime_investigation_loop_postgres.py (end to end, with a restart) and the older closed loop: 2 passed
+thirteen files in tests/ on the agenda contract, blind lists, table writers, organs, slots and env keys: 202 passed, 1 skipped
+services/orion-gpu-pool: 288 passed, 17 skipped. services/orion-llm-gateway: 788 passed
+services/orion-hub/tests/test_prime_agenda_routes.py: 25 passed. services/orion-sql-writer/tests/test_durable_run_state_sql_shape.py: 10 passed
+every python step of .github/workflows/orion-static-gates.yml: 67 steps, 0 failed
+
 After the fixes for Orion's second review, with a throwaway Postgres 16. Counted before the independent review's fixes, unless a line says "again":
 services/orion-durable-runs: 2259 passed, 3 skipped; again, the files of these runs and of the explorers' pick: 80 passed
 orion/{prime,exploration,orion_day,schemas,curiosity,physiology,rhythm,gpu_pool,llm,harness,cognition}: 5301 passed, 39 skipped
@@ -177,7 +188,7 @@ orion/{prime,exploration,physiology,schemas,curiosity,mindloop,rhythm,orion_day,
 prime-agenda.test.js with jsdom: 6 passed
 ```
 
-The off path: `orion/prime/tests/test_prime_work.py` hashes every system prompt over all flag combinations, a frame, the saved agenda and the list of what Prime reads. The hash was made on the code before this branch and is the same here, also after main came in with PR #5885 and PR #5904.
+The off path: `orion/prime/tests/test_prime_work.py` hashes every system prompt over all flag combinations, a frame, the saved agenda and the list of what Prime reads. The hash was made on the code before this branch and is the same here, also after main came in with PR #5885 and PR #5904, and again with PR #5916 and PR #5920.
 
 ## Evals run
 
@@ -231,6 +242,10 @@ A review by a subagent of these changes found four more, all fixed: three guesse
 - Question 3: right. Placement goes by the pool class, not by the lanes a verb declares. Class `metacog` may borrow chat's card while Juniper lends it, and in the last 30 days that card took 2 background calls and 6 vision calls of the class. The calls now have a class and a route of their own, `commission`, with exactly the three declared cards. It owns the fast card as `metacog` does, because a borrower's call there would be cut off and billed when an owner waits. A test puts the real scheduler in that state: the old class lands on chat's card, the new one waits.
 
 An independent review of these changes found, and this branch fixes: a borrower's call on the fast card would have been cut off after 60 seconds, so the class owns that card as `metacog` does; orion-prediction's list of fast-lane classes lacked the new one; and the README's queries counted too much or too little.
+
+## Meeting PR #5916 and PR #5920
+
+Both are in main now and are merged into this branch. Their switches are `EXPLORER_WORDS_ENABLED`, `UNDERSTANDING_FINDINGS_ENABLED` and `UNDERSTANDING_REPLY_OUTCOMES_ENABLED`, all `false`. No function reads one of them together with a switch of this branch. An investigation still reads its records in the short labels Prime's own page uses, also when `EXPLORER_WORDS_ENABLED` is on. The fuller words of PR #5916 are not used for it.
 
 ## Review findings fixed
 
@@ -301,6 +316,6 @@ If orion-durable-runs restarts before orion-sql-writer, nothing breaks while the
 
 ## PR link
 
-A draft, opened with Juniper's yes of 2026-12-25 to one draft for each finished part. She merges, deploys and switches on.
+PR #5927. Opened as a draft with Juniper's yes of 2026-12-25 to one draft for each finished part. She merges, deploys and switches on.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

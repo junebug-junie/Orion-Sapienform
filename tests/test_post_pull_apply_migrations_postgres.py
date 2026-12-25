@@ -807,8 +807,14 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
             m.setattr(door, "_undo_when", lambda *a: "")
             assert apply("GRANT SELECT (id, arm) ON public.pp_probe_a TO orion_readonly;", "--ask-juniper") == door.OPEN_AFTER_COMMIT == 4
             assert "MAY NOW READ SOMETHING BLIND: public.pp_probe_a.arm" in capfd.readouterr().err
-        _q(pg, "REVOKE SELECT (id, arm) ON pp_probe_a FROM orion_readonly")
-        log.write_text("".join(log.read_text().splitlines(keepends=True)[:-1]))
+            assert "OPEN_AFTER_COMMIT" in log.read_text().splitlines()[-1] and "GRANTED" in log.read_text().splitlines()[-2]
+            # The same look follows a file under the standing yes. A look that could not be done is not called a leak.
+            assert apply("GRANT SELECT (id, arm) ON public.pp_probe_a TO orion_readonly;  -- plain") == door.OPEN_AFTER_COMMIT
+            m.setattr(door, "sealed_sql", lambda whole: "SELECT no_such_column")
+            assert apply("GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;  -- unread") == door.NOT_CHECKED_AFTER_COMMIT == 5
+            assert "DID NOT RUN" in (said := capfd.readouterr().err) and "MAY NOW READ SOMETHING BLIND" not in said.split("DID NOT RUN")[0][-80:]
+        _q(pg, "REVOKE SELECT (id, arm) ON pp_probe_a FROM orion_readonly; DELETE FROM orion_read_grant_applied WHERE approved_by = 'standing_yes' AND applied_at > (SELECT min(applied_at) FROM orion_read_grant_applied WHERE approved_by = 'juniper_prompt')")
+        log.write_text("".join(log.read_text().splitlines(keepends=True)[:-6]))
         # A whole table opens every later column too, so not even her yes does it. One that was whole already stays.
         for whole in ("GRANT SELECT ON public.pp_probe_keep TO orion_readonly;",
                       "GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.pp_probe_keep TO orion_readonly'; END $$;",

@@ -95,8 +95,9 @@ EXPERIMENTS: tuple[Experiment, ...] = (
             "predicted_delta", "prediction_error")),
          "temporal_self_event": RowRule("payload_json.dispatch_kind", "self_regulate", (
              "surprise_nats", "payload_json.surprise_nats", "payload_json.prediction_error"))},
-        "The arm is a hash of the episode id. The view hides that id, but want_ledger shows the want id it is made from. Orion "
-        "worked out all 36 rows of 2026-10-08 to 2026-12-23 while reviewing PR #5922. Do not treat Orion as blind to them.",
+        "The arm is a hash of the episode id. The view hides that id, but since 2026-11-07 it is made from a want id, and "
+        "want_ledger shows those (16 of the 36 rows up to 2026-12-23). Orion worked out all 36 from the ids themselves while "
+        "reviewing PR #5922. Do not treat Orion as blind to them.",
     ),
     Experiment(
         "attention_win_offer",

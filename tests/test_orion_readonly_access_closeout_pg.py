@@ -100,7 +100,7 @@ def _insert(adm, table, row):
 
 def _episode(i, arm):
     """An id that the real rule sends to this arm: the arm is a hash of the id."""
-    return next(e for e in (episode_id_for(f"want-{i}-{n}") for n in range(1000)) if (arm_for(e) == "treated") == (arm == "treated"))
+    return next(e for e in (episode_id_for(str(uuid.uuid5(uuid.NAMESPACE_OID, f"{i}-{n}"))) for n in range(1000)) if (arm_for(e) == "treated") == (arm == "treated"))
 
 
 def _acts(adm, arms):
@@ -117,6 +117,7 @@ def _acts(adm, arms):
         score = score_world_episode(episode=ep, points=points, incidents=[], prior=prior, control_prior=None, now=at + timedelta(hours=1))
         record = score.record.model_dump(mode="json")
         row = {"id": i, "created_at": at, **{k: v for k, v in record.items() if k in (*_names(OUTCOMES), "arm")}}
+        assert row["feedback_frame_id"] == f"world_settle:{row['dispatch_id']}" and not row.get("dispatch_frame_id")      # as the live rows look
         _insert(adm, "substrate_action_outcomes", row)
         event = action_outcome({**row, "observed_at": score.record.observed_at})
         _insert(adm, "temporal_self_event", {"event_id": event.event_id, "occurred_at": event.occurred_at, "source_kind": event.source_kind,
@@ -151,6 +152,9 @@ def test_nothing_the_views_show_depends_on_what_was_drawn(db):
     _insert(db, "substrate_action_outcomes", {"id": 99, "dispatch_kind": "act:make", "surprise_nats": 0.5, "posterior_n": 7, "predicted_delta": 0.1})
     _insert(db, "temporal_self_event", {"event_id": "other", "source_kind": "action_outcome", "surprise_nats": 0.5,
                                         "payload_json": {"dispatch_kind": "act:make", "surprise_nats": 0.5}})
+    # An act that a self-inquiry run started would match both rules. None exists on 2026-12-25.
+    _insert(db, "temporal_self_event", {"event_id": "both", "source_kind": "curiosity_run", "surprise_nats": 0.5, "payload_json": {
+        "arm": "self_inquiry", "dispatch_kind": "self_regulate", "surprise_nats": 0.5, "prediction_error": 0.1}})
     for name, features in (("other", {"kept": 5}), ("list", ["overlap"]), ("scalar", 7), ("empty", None)):
         _exec(db, "INSERT INTO attention_loop_outcome (outcome_id, features_at_close) VALUES (%s, %s::jsonb)", (name, json.dumps(features) if features is not None else None))
     others = {t: len(_shown(db, t)) for t in ("substrate_action_outcomes", "temporal_self_event")}
@@ -159,7 +163,7 @@ def test_nothing_the_views_show_depends_on_what_was_drawn(db):
         seen = []
         for arms in (("treated", "control", "treated", "control"), ("control", "control", "treated", "treated")):
             _exec(db, "DELETE FROM substrate_action_outcomes WHERE dispatch_kind = 'self_regulate'; "
-                      "DELETE FROM temporal_self_event WHERE event_id <> 'other'; DELETE FROM attention_loop_outcome WHERE outcome_id LIKE 'cooling%%'")
+                      "DELETE FROM temporal_self_event WHERE event_id NOT IN ('other', 'both'); DELETE FROM attention_loop_outcome WHERE outcome_id LIKE 'cooling%%'")
             keys = _acts(db, arms)
             seen.append({t: _shown(db, t) for t in others})
             assert keys | {"next_tick_salience"} == TELLS | {"arm"}         # a new key in the scorer needs a decision here
@@ -179,6 +183,8 @@ def test_nothing_the_views_show_depends_on_what_was_drawn(db):
     after = histories()
     assert after[0] == after[1] and all(len(after[0][t]) == n + 4 for t, n in others.items())
     assert _row_marks(db) == set()
+    both, = _exec(db, "SELECT surprise_nats, payload_json FROM orion_scope.temporal_self_event WHERE event_id = 'both'")
+    assert both[0] is None and set(both[1]) == {"dispatch_kind", "hidden"} and "are hidden" in both[1]["hidden"]
     # An empty value on these rows says that it was hidden, not that nothing was measured.
     said = _exec(db, "SET ROLE orion_readonly; SELECT obj_description(('orion_scope.' || t)::regclass, 'pg_class') FROM unnest(%s) t", (list(others),))
     assert len(said) == 2 and all("because they are hidden" in s for s, in said)
@@ -223,6 +229,7 @@ def test_the_four_tables_open_their_named_columns_and_nothing_added_later(db):
         assert done.returncode == 0, done.stderr
     for table, cols in named.items():
         assert _columns(db, f"public.{table}") == cols
+        assert _exec(db, f"SET ROLE orion_readonly; SELECT count(*) FROM public.{table}") == [(0,)]      # a count works on named columns
         assert _exec(db, "SELECT has_any_column_privilege('orion_readonly', %s, 'INSERT, UPDATE')", (table,)) == [(False,)]
 
 

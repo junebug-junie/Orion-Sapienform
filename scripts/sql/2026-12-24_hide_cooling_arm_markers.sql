@@ -5,7 +5,7 @@
 --    NULL. The arm is a hash of the episode id, and dispatch_id and feedback_frame_id carry that id. A held-back act has frame_dispatch_count 0 and surprise_nats 0 and keeps the old posterior, and the next act's
 --    forecast tells what the act before it was. Every other act keeps all nine.
 -- 2. orion_scope.temporal_self_event: the same surprise is copied into Orion's experiences. On those rows surprise_nats
---    becomes NULL, and payload_json loses surprise_nats and prediction_error.
+--    becomes NULL, and payload_json loses surprise_nats and prediction_error, and says so under the key hidden.
 -- 3. orion_scope.attention_loop_outcome drops six more keys from features_at_close. Only a cooling act that ran has them.
 --
 -- NOT HIDDEN: the hash. The episode id is 'cooling_act:' and the want's id, and want_ledger shows want ids, so the arm can
@@ -43,10 +43,11 @@ GRANT SELECT ON orion_scope.substrate_action_outcomes TO orion_readonly;
 CREATE OR REPLACE VIEW orion_scope.temporal_self_event AS
   SELECT e.event_id, e.day_id, e.occurred_at, e.source_kind, e.source_table, e.source_ref, e.correlation_id,
          e.subject_ref, e.related_refs, e.label, e.verdict,
-         CASE WHEN e.source_kind = 'curiosity_run' AND e.payload_json ->> 'arm' = 'self_inquiry'
+         CASE WHEN e.payload_json ->> 'dispatch_kind' = 'self_regulate'
+              THEN (e.payload_json - ARRAY['arm', 'surprise_nats', 'prediction_error'])
+                   || '{"hidden": "surprise_nats and prediction_error exist, and are hidden (cooling experiment)"}'::jsonb
+              WHEN e.source_kind = 'curiosity_run' AND e.payload_json ->> 'arm' = 'self_inquiry'
               THEN e.payload_json
-              WHEN e.payload_json ->> 'dispatch_kind' = 'self_regulate'
-              THEN e.payload_json - ARRAY['arm', 'surprise_nats', 'prediction_error']
               ELSE e.payload_json - 'arm'
          END AS payload_json,
          e.ingested_at, e.late_unfolded, e.salience,

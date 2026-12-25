@@ -64,10 +64,11 @@ GRANT USAGE ON SCHEMA orion_scope TO orion_readonly;
 CREATE OR REPLACE VIEW orion_scope.temporal_self_event AS
   SELECT e.event_id, e.day_id, e.occurred_at, e.source_kind, e.source_table, e.source_ref, e.correlation_id,
          e.subject_ref, e.related_refs, e.label, e.verdict,
-         CASE WHEN e.source_kind = 'curiosity_run' AND e.payload_json ->> 'arm' = 'self_inquiry'
+         CASE WHEN e.payload_json ->> 'dispatch_kind' = 'self_regulate'
+              THEN (e.payload_json - ARRAY['arm', 'surprise_nats', 'prediction_error'])
+                   || '{"hidden": "surprise_nats and prediction_error exist, and are hidden (cooling experiment)"}'::jsonb
+              WHEN e.source_kind = 'curiosity_run' AND e.payload_json ->> 'arm' = 'self_inquiry'
               THEN e.payload_json
-              WHEN e.payload_json ->> 'dispatch_kind' = 'self_regulate'
-              THEN e.payload_json - ARRAY['arm', 'surprise_nats', 'prediction_error']
               ELSE e.payload_json - 'arm'
          END AS payload_json,
          e.ingested_at, e.late_unfolded, e.salience,
@@ -111,9 +112,10 @@ COMMIT;
 --     CREATE OR REPLACE VIEW orion_scope.temporal_self_event AS
 --       SELECT e.event_id, e.day_id, e.occurred_at, e.source_kind, e.source_table, e.source_ref, e.correlation_id,
 --              e.subject_ref, e.related_refs, e.label, e.verdict,
---              CASE WHEN e.source_kind = 'curiosity_run' THEN e.payload_json
---                   WHEN e.payload_json ->> 'dispatch_kind' = 'self_regulate'
---                   THEN e.payload_json - ARRAY['arm', 'surprise_nats', 'prediction_error']
+--              CASE WHEN e.payload_json ->> 'dispatch_kind' = 'self_regulate'
+--                   THEN (e.payload_json - ARRAY['arm', 'surprise_nats', 'prediction_error'])
+--                        || '{"hidden": "surprise_nats and prediction_error exist, and are hidden (cooling experiment)"}'::jsonb
+--                   WHEN e.source_kind = 'curiosity_run' THEN e.payload_json
 --                   ELSE e.payload_json - 'arm' END AS payload_json,
 --              e.ingested_at, e.late_unfolded, e.salience,
 --              CASE WHEN e.payload_json ->> 'dispatch_kind' = 'self_regulate' THEN NULL ELSE e.surprise_nats END AS surprise_nats

@@ -75,7 +75,7 @@ The grant and check scripts, the SQL files, one new table, and two readers in `o
 
 ## Files changed
 
-41 files, about 1,870 lines added and 126 removed; Juniper asked for one pull request.
+41 files, about 1,940 lines added and 130 removed; Juniper asked for one pull request.
 
 - `orion/blind_registry.py`, `config/orion_readonly_open_columns.txt`: the two lists
 - `orion/sky_trail/blind.py`, `orion/dream/introspect_sql.py`: read the list instead of holding their own
@@ -103,7 +103,7 @@ The grant and check scripts, the SQL files, one new table, and two readers in `o
   tests/test_apply_orion_readonly_grant.py tests/test_blind_registry.py tests/test_blind_experiment_arms_sql.py \
   tests/test_session_start_readonly_grants.py tests/test_check_postgres_table_writers.py \
   tests/test_post_pull_apply_migrations_postgres.py tests/test_d1_role_sql_postgres.py orion/sky_trail/tests orion/dream
-all passed, none skipped (2026-12-25, three runs, each on its own Postgres 15: 205, 35 and 302; two more test files are in them)
+all passed, none skipped (2026-12-25, three runs, each on its own Postgres 15: 206, 35 and 328; two more test files are in them; the 35 ran before the last commit, which does not touch what they test)
 
 scripts/check_postgres_table_writers.py --require-base
 ok (424 tables with a writer)
@@ -170,6 +170,16 @@ A subagent reviewed the branch at c28f06777e and said it was not ready. All nine
   - Fix: such a file is refused. No grant file in the repo makes one.
   - Evidence: the Postgres test above.
 - Third review (low, not changed): if Orion's login ever belongs to another role, every file with Juniper's yes is refused until that ends. It belongs to none today. I left it, because refusing is the safe side.
+- Orion's second review: the look after the commit ran only for files with Juniper's yes, and a look that failed was reported as a leak.
+  - Fix: it follows every file. It tries twice, and "could not look" is exit code 5, not 4. What it finds is a second line in the log, after the receipt.
+  - Evidence: `tests/test_post_pull_apply_migrations_postgres.py`.
+- Orion's second review: "still known" was a sentence nobody checked, and it said too much.
+  - Fix: a test works the assignment out from a want id by hand. It fails on the day a stored draw replaces the hash. Live, 2026-12-25: the rule gives the stored assignment on 36 of 36 rows, and `want_ledger` holds the id for 16 of them. The registry now says 16.
+- Orion's second review: an act that a self-inquiry run started would have kept its surprise in the view. No such row exists.
+  - Fix: the cooling rule comes first in the view. The test has such a row.
+- Orion's second review: nothing Orion uses prints the comment on a view.
+  - Fix, in part: the experience rows now say so themselves, under the key `hidden`. In `substrate_action_outcomes` an empty value still looks unmeasured in plain SQL. A new column there would be put live by the deploy step without Juniper's yes, so I did not add one.
+- Orion's second review: the equality test used made-up ids. It now uses ids with the live shape.
 - Finding (low): nothing tested that a grant writes its record. Fixed in the same Postgres test.
 - Finding (low): three telling columns and two workflow paths were missing. Added.
 

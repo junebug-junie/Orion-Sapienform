@@ -280,13 +280,16 @@ def sealed_sql(whole_before: list[int]) -> str:
    WHERE w.oid <> ALL (ARRAY[{", ".join(map(str, whole_before))}]::oid[])) AS found(col)"""
 
 
-def _open_after(whole_before: list[int]) -> str:
-    """What the last check would have refused, read again after the COMMIT. "" is nothing."""
-    try:
-        out = subprocess.run(PSQL + ["-At", "-c", sealed_sql(whole_before)], capture_output=True, text=True, check=False, timeout=60)
-    except (subprocess.SubprocessError, OSError):
-        return "the check after the commit did not run"
-    return out.stdout.strip() if out.returncode == 0 else "the check after the commit did not run"
+def _open_after(whole_before: list[int]) -> str | None:
+    """What the last check would have refused, read again after the COMMIT. "" is nothing. None: it was not read, in two tries."""
+    for _ in range(2):
+        try:
+            out = subprocess.run(PSQL + ["-At", "-c", sealed_sql(whole_before)], capture_output=True, text=True, check=False, timeout=60)
+        except (subprocess.SubprocessError, OSError):
+            continue
+        if out.returncode == 0:
+            return out.stdout.strip()
+    return None
 
 
 _AS_OURSELVES = "RESET SESSION AUTHORIZATION;\nRESET ROLE;\nSET LOCAL search_path = pg_catalog, public;\n"
@@ -412,6 +415,8 @@ def her_yes(rel: str) -> tuple[str, str]:
 
 #: The file was applied, and Orion may now read something blind. psql exits 1, 2 or 3 when it fails, so not one of those.
 OPEN_AFTER_COMMIT = 4
+#: The file was applied, and the look after the commit could not be done. Nobody knows yet.
+NOT_CHECKED_AFTER_COMMIT = 5
 
 GATE_LINE = re.compile(r"^(?P<at>\S+) .*?\bBLIND_GATE (?P<rest>\S.*)$")
 GATE_MAX_AGE_S = 2.5 * 3600
@@ -460,9 +465,12 @@ def guarded_sql(statements: list[str], relations: set[str], blind_sql: str, reco
 
 
 def _log_applied(rel: str, blob: str, asked: str) -> None:
+    _log_line(f"GRANTED orion_readonly host={socket.gethostname()} file={rel} blob={blob[:12]}" + (f" juniper_said={asked!r}" if asked else ""))
+
+
+def _log_line(what: str) -> None:
     path = Path(os.environ.get("ORION_APPLIED_GRANTS_LOG") or Path.home() / ".orion" / "applied_grants.log")
-    line = (f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} GRANTED orion_readonly host={socket.gethostname()} "
-            f"file={rel} blob={blob[:12]}" + (f" juniper_said={asked!r}" if asked else ""))
+    line = f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {what}"
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as fh:
@@ -534,11 +542,11 @@ def main(argv: list[str] | None = None) -> int:
     if reason:
         print(f"refusing: {reason}", file=sys.stderr)
         return 1
+    whole = _open_whole()
+    if whole is None:
+        print("refusing: could not read which tables are open whole", file=sys.stderr)
+        return 1
     if ask:
-        whole = _open_whole()
-        if whole is None:
-            print("refusing: could not read which tables are open whole", file=sys.stderr)
-            return 1
         sql, reason = as_written_sql(text, whole, record_sql(rel, blob, how))
         if reason:
             print(f"refusing: {reason}. Rewrite the file.", file=sys.stderr)
@@ -559,9 +567,16 @@ def main(argv: list[str] | None = None) -> int:
     sys.stderr.write(text if text.endswith("\n") else text + "\n")
     proc = subprocess.run(PSQL, input=sql, text=True, check=False)
     if proc.returncode == 0:
+        # The receipt first: the grant is live, whatever the look after it finds. What that finds is a second line.
         _log_applied(rel, blob, how)
-        if ask and (shown := _open_after(whole)) != "":
+        shown = _open_after(whole)
+        if shown is None:
+            print("APPLIED, BUT THE CHECK AFTER THE COMMIT DID NOT RUN. Run scripts/check_orion_readonly_blind_live.py --columns.", file=sys.stderr)
+            _log_line(f"NOT_CHECKED_AFTER_COMMIT file={rel} blob={blob[:12]}")
+            return NOT_CHECKED_AFTER_COMMIT
+        if shown:
             print(f"APPLIED, AND ORION MAY NOW READ SOMETHING BLIND: {shown}. Tell Juniper now.", file=sys.stderr)
+            _log_line(f"OPEN_AFTER_COMMIT file={rel} blob={blob[:12]} what={shown!r}")
             return OPEN_AFTER_COMMIT
     return proc.returncode
 

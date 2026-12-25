@@ -236,6 +236,21 @@ def test_an_arm_orion_can_know_is_named():
     assert set(known) == {"cooling_act", "personality_holdback", "prime_holdback"} and all(len(how) > 40 for how in known.values())
 
 
+def test_the_cooling_arm_can_still_be_worked_out_from_a_want_id():
+    """still_known is a sentence. This is the fact behind it: a want id, which want_ledger shows, and one public hash give
+    the arm. When a stored draw replaces the hash, this fails: take still_known off the experiment then."""
+    import hashlib
+
+    from orion.autonomy.shed_act import HOLDBACK_FRACTION, arm_for, episode_id_for
+
+    wants = [f"00000000-0000-5000-8000-{n:012d}" for n in range(200)]
+    by_hand = ["control" if int(hashlib.sha256(f"cooling_act:{w}".encode()).hexdigest()[:13], 16) / 16**13 < HOLDBACK_FRACTION else "treated"
+               for w in wants]
+    assert by_hand == [arm_for(episode_id_for(w)) for w in wants] and len(set(by_hand)) == 2
+    assert "episode_id = shed_act.episode_id_for(want.want_id)" in (ROOT / "services/orion-durable-runs/app/cooling_act.py").read_text()
+    assert "want_ledger" in reg.known_arms()["cooling_act"]
+
+
 def test_a_draw_is_listed_once():
     sites = [s for e in (*reg.EXPERIMENTS, *reg.OPEN_EXPERIMENTS) for s in e.drawn_by]
     sites += [s for v in reg.NOT_EXPERIMENTS.values() for s in v]

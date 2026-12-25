@@ -391,6 +391,8 @@ class PhysicalBodyOutcomeV1(BaseModel):
     # Given by a person at drive time. Orion never infers a label.
     human_label: Optional[str] = None
     label_by: Optional[str] = None
+    # When the label was given. A later label wins over an earlier one, however late either arrives.
+    labelled_at: Optional[datetime] = None
     demo_kind: Optional[DemoKind] = None
     # RC demonstration: [t_ms, left, right] per telemetry line while mode=rc.
     applied_trace: Optional[list[list[int]]] = Field(default=None, max_length=APPLIED_TRACE_MAX_SAMPLES)

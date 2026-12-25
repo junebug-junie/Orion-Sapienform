@@ -8,6 +8,8 @@ Contract: docs/superpowers/plans/2026-12-16-prime-presence-stage-d-build.md. Eve
 * An agenda that could not be read stays None with the reason. Nothing is admitted, answered or saved then: an empty one is never put over it.
 * A look Prime asks for goes out through cortex and comes back as ``POST /agenda/looks`` while the loop still waits for cortex's reply. No lock is
   held over that wait, or the two would wait for each other.
+* An investigation or a review (issue #5159, step 7b) is saved on the agenda first and then sent through cortex to orion-durable-runs, which does the
+  work. How it stands is read there once a minute while one is open. After a restart, or when cortex gave no answer, that same read finds the run.
 """
 
 from __future__ import annotations
@@ -24,23 +26,27 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from orion.core.bus.async_service import RpcPublishedToNobody
 from orion.core.bus.bus_schemas import BaseEnvelope
+from orion.exploration import commission_work
 from orion.exploration.commission_look import LookAnswerV1, plan_request, result_of
 from orion.prime import hunger as hg
 from orion.prime.acts import thought_act
-from orion.prime.agenda import (ITEM_TTL, LOOK_BACK, admit, answer as answer_agenda, commission, hear_looks, new_agenda, pick_agenda_wake, refresh,
-                                ripe_threads, stop_agenda_clocks, take_up, wake_held_by)
-from orion.prime.agenda_acts import (COMMISSION_COMPONENT, STEER_COMPONENT, commission_act, look_outcome, steer_act, steer_outcome, steers)
-from orion.prime.answers import LeftOut, read_answers, read_look, read_steer
+from orion.prime.agenda import (ITEM_TTL, LOOK_BACK, WORK_OPEN, admit, answer as answer_agenda, ask_work, commission, end_work, hear_looks, hear_work,
+                                new_agenda, pick_agenda_wake, refresh, ripe_threads, stop_agenda_clocks, take_up, wake_held_by)
+from orion.prime.agenda_acts import (COMMISSION_COMPONENT, STEER_COMPONENT, WORK_COMPONENT, commission_act, look_outcome, steer_act, steer_outcome, steers,
+                                     work_act, work_outcome)
+from orion.prime.answers import LeftOut, read_answers, read_look, read_steer, read_work
 from orion.prime.processes import ProcessInputs, Shown, process_lines
 from orion.prime.state import touch_concern
-from orion.prime.thought import CommissionLookMoveV1, FrameInputs, SteerMoveV1
+from orion.prime.thought import FrameInputs, InvestigateMoveV1, RequestReviewMoveV1, SteerMoveV1, work_moves
 from orion.regulation.arousal_read import read_arousal_async
 from orion.schemas.agenda import (EXPLORATION_FINDING_CHANNEL, PRIME_AGENDA_CHANNEL, PRIME_AGENDA_KEY, PRIME_AGENDA_KIND, REASON_CAP, REQUEST_REF,
                                   TARGETS_MAX, THINGS_MAX, THREAD_REF, AgendaAnswerV1, AgendaFindingsPageV1, AgendaFindingV1, AgendaThreadV1,
                                   AnswerAction, CommissionedLookReportV1, CommissionedLookV1, ExplorationFindingStoredV1, Id,
                                   PrimeAgendaChangedV1, PrimeAgendaV1, Ref)
 from orion.schemas.exploration import Domain
+from orion.schemas.exploration_commission import REPORTS_MAX, CommissionReportsV1, CommissionRequestV1
 from orion.schemas.working_context import WorkingContextV1
 
 from .process_reads import read_processes, rows
@@ -53,6 +59,7 @@ MISSES_PATH = "/expecting/findings"    # orion-durable-runs
 PAGES_MAX = 20                  # 4,000 findings in 72 h
 RESAVE_SEC = 60.0               # ``as_of`` tells a reader that orion-mind is alive
 CONTEXT_LIMIT = 50
+WORK_READ_SEC = 60.0
 CORTEX_CHANNEL = "orion:cortex:exec:request:background"
 CORTEX_REPLY_PREFIX = "orion:exec:result:"
 CORTEX_TIMEOUT_SEC = 20.0       # the verb's own wait for orion-mind is 8 s
@@ -139,6 +146,8 @@ class AgendaSide:
         self._wake_thread: Optional[AgendaThreadV1] = None
         self._thought_thread: Optional[str] = None                    # the thread that started the thought under way
         self._looks_waited: dict[str, CommissionedLookV1] = {}
+        self._work_tried_at: Optional[datetime] = None
+        self._work_unconfirmed = False                                # the last work asked for was sent, and no answer said that it started
         self._agenda_acts_closed: set[str] = set()
         self._accepts_done: set[str] = set()
         self._accepts_tried_at: Optional[datetime] = None
@@ -155,6 +164,9 @@ class AgendaSide:
 
     def _agenda_budget(self) -> int:
         return int(getattr(self.s, "AGENDA_DAILY_BUDGET", 8))
+
+    def _work_moves(self) -> tuple[str, ...]:
+        return work_moves(self.s) if self._agenda_on() else ()
 
     def _agenda_wakes(self) -> bool:
         return bool(getattr(self.s, "AGENDA_WAKES", True))
@@ -342,6 +354,7 @@ class AgendaSide:
             if self.agenda.items_opened != before.items_opened:
                 logger.info("prime_agenda_admitted new=%d read=%d threads=%d ripe=%d", self.agenda.items_opened - before.items_opened, len(found),
                             len(self.agenda.threads), len(ripe_threads(self.agenda)))
+        await self._hear_work()
         self.agenda = refresh(self.agenda, regions=self._regions, held=self._held, now=self.clock(), ttl=self._agenda_ttl())
         await self._settle_agenda_acts()
         await self._tell_accepts()
@@ -379,7 +392,8 @@ class AgendaSide:
         """Fill the section WHAT YOUR PROCESSES ARE DOING. Returns what it showed, None when the agenda can not be answered."""
         try:
             context, err = await self._read_working_context()
-            p = ProcessInputs(warm=None if context is None else [t.ref for t in context.things], warm_error=err, agenda=self.agenda)
+            p = ProcessInputs(warm=None if context is None else [t.ref for t in context.things], warm_error=err, agenda=self.agenda,
+                              woke_thread=self._thought_thread)
             await read_processes(p, now=now, last_thought_at=self.state.last_thought_at, read=self._read,
                                  dsn=str(getattr(self.s, "PRIME_ATTENTION_SCHEMA_PG_DSN", "") or ""),
                                  prediction_url=str(getattr(self.s, "PRIME_PREDICTION_URL", "") or ""), query=self.query_processes)
@@ -410,7 +424,7 @@ class AgendaSide:
         now = self.clock()
         answers, problems = read_answers(raw, shown, thought_id=thought_id, at=now)
         before = {d.direction_id for d in self.agenda.directions}
-        agenda = take_up(self.agenda, shown.threads, shown_at=shown.at, now=now)
+        agenda = take_up(self.agenda, shown.threads, shown_at=shown.at, now=now, work_ids=shown.work)
         self.agenda, refused = answer_agenda(agenda, answers, shown_threads=shown.threads, shown_items=shown.items, now=now, ttl=self._agenda_ttl())
         gone = [r.answer for r in refused]
         # What was trimmed from an answer the agenda then refused is no news: the refusal is the news.
@@ -442,12 +456,15 @@ class AgendaSide:
         return None
 
     def _agenda_move_check(self, shown: Optional[Shown], thought_id: str) -> Optional[Callable[[Any], Optional[str]]]:
-        """Why a commission_look or a steer can not go, before anything is sent. Nothing is changed here."""
+        """Why a move on the agenda can not go, before anything is sent. Nothing is changed here."""
         if not self._agenda_on() or shown is None or self.agenda is None:
             return None
 
         def check(move: Any) -> Optional[str]:
             now = self.clock()
+            if isinstance(move, (InvestigateMoveV1, RequestReviewMoveV1)):
+                work, why = read_work(move, shown, self.agenda, thought_id=thought_id, at=now)
+                return why or ask_work(self.agenda, work, now)[1]
             if isinstance(move, SteerMoveV1):
                 steer, why, _ = read_steer(move, shown, thought_id=thought_id, at=now)
                 return why or self._steer(steer, shown, now)[1]
@@ -473,6 +490,8 @@ class AgendaSide:
     async def _agenda_move(self, move: Any, shown: Shown, *, thought_id: str, thought_act_id: str, added: list[str]) -> Optional[str]:
         """Carry out the move. Returns why it did not happen, or None."""
         now = self.clock()
+        if isinstance(move, (InvestigateMoveV1, RequestReviewMoveV1)):
+            return await self._commission_work(move, shown, thought_id=thought_id, thought_act_id=thought_act_id)
         if isinstance(move, SteerMoveV1):
             steer, why, trimmed = read_steer(move, shown, thought_id=thought_id, at=now)
             if steer is None:
@@ -521,8 +540,70 @@ class AgendaSide:
         await self._close(act, COMMISSION_COMPONENT, produced=False, note=f"{status}: {said}"[:500])
         return why
 
+    async def _commission_work(self, move: Any, shown: Shown, *, thought_id: str, thought_act_id: str) -> Optional[str]:
+        """An investigation or a review. It is on the saved agenda before it is sent, so a restart at any moment after that finds the run it started."""
+        now = self.clock()
+        work, why = read_work(move, shown, self.agenda, thought_id=thought_id, at=now)
+        agenda, why = (self.agenda, why) if work is None else ask_work(self.agenda, work, now)
+        if why:
+            return why
+        rid, what = work.request_id, "investigation" if work.ask == "investigate" else "review"
+        work = next(w for w in agenda.work if w.request_id == rid)
+        act = work_act(work, thought_act_id=thought_act_id)
+        self.agenda = agenda        # with no wait since the rule ran on it
+        await self._open(act, WORK_COMPONENT)
+        if await self._save_agenda():
+            request = CommissionRequestV1.model_validate(work.model_dump(include=set(CommissionRequestV1.model_fields)))
+            try:
+                status, why = commission_work.result_of(await self._run_verb(commission_work.plan_request(request, act_id=act.act_id)))
+            except RpcPublishedToNobody:
+                status, why = "refused", "no cortex worker is listening, so nothing was sent"
+            except Exception as exc:  # noqa: BLE001 -- no answer is not a no: the run may exist, and ``_hear_work`` asks for it
+                status, why = "outcome_unknown", f"{type(exc).__name__}: {' '.join(str(exc).split())[:160]}"
+        else:
+            status, why = "refused", "the agenda could not be saved, so nothing was sent"
+        logger.info("prime_commission_work request=%s ask=%s thread=%s cortex=%s why=%s", rid, work.ask, work.thread_id, status, why or "-")
+        self._work_tried_at = None      # the next tick asks how it stands
+        self._work_unconfirmed = status == "outcome_unknown"
+        if status != "refused":
+            return None
+        why = why or "no reason was given"
+        # The thought that asked is told right here ("my move was not sent"), so the next frame does not tell it a second time.
+        self.agenda = end_work(self.agenda, rid, "refused", why, self.clock(), seen=True)
+        await self._save_agenda()
+        return f"the {what} was refused: {why}"
+
+    async def _hear_work(self) -> None:
+        """How the open investigations and reviews stand. An answer that could not be read changes nothing."""
+        now, open_ = self.clock(), [w.request_id for w in self.agenda.work if w.state in WORK_OPEN]
+        if not open_ or (self._work_tried_at and (now - self._work_tried_at).total_seconds() < WORK_READ_SEC):
+            return
+        self._work_tried_at = now
+        for n in range(0, len(open_), REPORTS_MAX):
+            await self._hear_reports(open_[n:n + REPORTS_MAX])
+
+    async def _hear_reports(self, open_: list[str]) -> None:
+        raw, err = await self._read(f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{commission_work.WORK_PATH}?"
+                                    + urllib.parse.urlencode([("request_id", r) for r in open_]))
+        try:
+            page = CommissionReportsV1.model_validate(raw) if raw is not None else None
+        except ValueError as exc:
+            page, err = None, f"not a list of reports ({' '.join(str(exc).split())[:120]})"
+        if page is None:
+            logger.warning("prime_work_unread err=%s open=%d", err, len(open_))
+            return
+        before = {w.request_id: w.state for w in self.agenda.work}
+        self.agenda = hear_work(self.agenda, page.reports, page.unknown, self.clock())
+        for w in self.agenda.work:
+            if before.get(w.request_id) != w.state:
+                logger.info("prime_work_%s request=%s ask=%s thread=%s outcome=%s reason=%s", w.state, w.request_id, w.ask, w.thread_id, w.outcome or "-",
+                            w.reason or "-")
+
     async def _ask_cortex(self, look: CommissionedLookV1, act_id: str) -> Any:
-        req, corr = plan_request(look, act_id=act_id), str(uuid4())
+        return await self._run_verb(plan_request(look, act_id=act_id))
+
+    async def _run_verb(self, req: Any) -> Any:
+        corr = str(uuid4())
         reply = f"{CORTEX_REPLY_PREFIX}{corr}"
         msg = await self.bus.rpc_request(
             CORTEX_CHANNEL, BaseEnvelope(kind=req.kind, source=self.source, correlation_id=corr, reply_to=reply, payload=req.model_dump(mode="json")),
@@ -555,7 +636,7 @@ class AgendaSide:
 
     # --- how the moves turned out -------------------------------------------------------------------------------------------------------
     async def _settle_agenda_acts(self) -> None:
-        """Close the act of every look and steer whose end the agenda shows. After a restart the last 48 h are sent once more: the ledger keeps
+        """Close the act of every look, steer, investigation and review whose end the agenda shows. After a restart the last 48 h are sent once more: the ledger keeps
         the first close."""
         now, agenda = self.clock(), self.agenda
         for look in agenda.looks:
@@ -564,6 +645,11 @@ class AgendaSide:
                 if look.state == "done" and not end[0] and self.findings_error:
                     continue    # what it found may be on the page that was not read, and the ledger keeps the first close
                 if await self._close(act, COMMISSION_COMPONENT, produced=end[0], note=end[1][:500]):
+                    self._agenda_acts_closed.add(act.act_id)
+        for w in agenda.work:
+            act = work_act(w, thought_act_id=self._act_of(w.thought_id))
+            if act.act_id not in self._agenda_acts_closed and (end := work_outcome(w)):
+                if await self._close(act, WORK_COMPONENT, produced=end[0], note=end[1][:500]):
                     self._agenda_acts_closed.add(act.act_id)
         for d in steers(agenda, now, self._agenda_ttl()):
             target = d.thread_id or next((r[len(REQUEST_REF):] for r in d.applies_to if r.startswith(REQUEST_REF)), "")

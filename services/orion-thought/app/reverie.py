@@ -65,6 +65,7 @@ from orion.schemas.reverie import (
     MAX_REVERIE_QUESTION_CHARS,
     MAX_REVERIE_WHY_CHARS,
     FOCUS_SEED_KINDS,
+    REVERIE_SEED_KINDS,
     SELF_QUESTION_SEED_KINDS,
     ReverieQuestionV1,
     ReverieSeedV1,
@@ -74,6 +75,7 @@ from .bus_listener import exec_failure_reason, extract_stance_react_payload
 from .cortex_client import CortexExecClient
 from .reverie_seeds import (
     BODY_CHANGE_LOOKBACK_DAYS,
+    FAR_MEMORY_ANCHOR_REST_DAYS,
     MAX_LANE_REFUSALS,
     LivedDoc,
     QuietGateInputs,
@@ -104,6 +106,7 @@ from .reverie_threads import (
     thread_book,
     waiting_note,
 )
+from .reverie_dice import KIND_WORDS, deal_hand, dice_due, load_nudges, usable_moments
 from .rpc_health import fold_bus
 from .settings import settings
 
@@ -117,6 +120,9 @@ REVERIE_LLM_ROUTE = "agent"
 # completion tokens, the reasoning ate the budget, and 7 of 8 reveries were stored as `unparseable` (the one
 # that worked used 474). Thinking is turned off below, as stance does; this leaves headroom for the JSON.
 REVERIE_QUESTION_MAX_TOKENS = 1024
+# A dice hand thinks first (trial of 2026-12-25, same model): without thinking the questions were look-ups, or moods
+# the card did not show. One call a day, about 40 s. The budget holds the reasoning and the JSON.
+REVERIE_DICE_MAX_TOKENS = 8000
 FOCUS_RPC_TIMEOUT_SEC = 10.0
 FOCUS_INVOCATION_CONTEXT = "reverie"
 LIVED_MEMORY_COLLECTION = "orion_lived_memory"
@@ -158,6 +164,7 @@ def _count_skip(reason: str, **fields: Any) -> None:
 # material read). That is acceptable: restarts are rare and a stretch still writes at most one row.
 _STRETCH_REFUSALS: dict[str, int] = {}
 _STRETCH_NO_MATERIAL: dict[str, bool] = {}
+_STRETCH_NO_HAND: dict[str, bool] = {}  # the dice were due and no hand could be dealt: do not read the deck again
 _STRETCH_MEMORY = 8
 
 
@@ -303,10 +310,11 @@ def build_question_plan_request(
         "user_message": None,
         "mode": "reverie",
         # cortex-exec's executor forwards both to the gateway (see bus_listener.build_stance_react_context).
-        "chat_template_kwargs": {"enable_thinking": False},
-        "structured_output_method": "json_object_only",
-        "max_tokens": REVERIE_QUESTION_MAX_TOKENS,
+        "chat_template_kwargs": {"enable_thinking": seed.kind == "dice"},
+        "max_tokens": REVERIE_DICE_MAX_TOKENS if seed.kind == "dice" else REVERIE_QUESTION_MAX_TOKENS,
     }
+    if seed.kind != "dice":   # the dice canary (reverie_dice.py, 14 days) keeps the request it was tried with
+        context["structured_output_method"] = "json_object_only"
     if orion_now:
         context["orion_now"] = orion_now
     if thread is not None:
@@ -605,6 +613,8 @@ class ReverieDeps:
     write_threads: Callable[[list[Any]], Awaitable[int]] = lambda statuses: _const(0)
     last_was_continuation: Callable[[], Awaitable[bool]] = lambda: _const(False)
     threads_enabled: bool = False
+    # The dice canary's own history (app/reverie_dice.py). The default deals nothing.
+    dice_state: Callable[[], Awaitable[dict[str, Any]]] = lambda: _const({})
 
 
 async def _const(value: Any) -> Any:
@@ -612,12 +622,12 @@ async def _const(value: Any) -> Any:
 
 
 async def pick_seed_lazily(
-    last_used: Mapping[str, datetime | None], readers: Mapping[str, SeedReader], spent_refs: set[str],
+    order: Sequence[str], readers: Mapping[str, SeedReader], spent_refs: set[str],
 ) -> ReverieSeedV1 | None:
-    """The first seed of the least recently used kind with material. A kind's reader runs only when every
-    less-recent kind came back empty (far memory reads the whole Chroma index). A reader that fails is a
+    """The first seed of the first kind in ``order`` with material. A kind's reader runs only when every kind
+    before it came back empty (far memory reads the whole Chroma index). A reader that fails is a
     kind with no material this time, logged."""
-    for kind in kinds_by_least_recent(last_used):
+    for kind in order:
         reader = readers.get(kind)
         if reader is None:
             continue
@@ -793,7 +803,7 @@ async def _pick_new_seed(
     except Exception as exc:  # noqa: BLE001
         _count_skip("seed_state_unreadable", err=type(exc).__name__)
         return None
-    seed = await pick_seed_lazily(state.get("last_used") or {}, deps.seed_readers, set(state.get("spent_refs") or ()))
+    seed = await pick_seed_lazily(kinds_by_least_recent(state.get("last_used") or {}), deps.seed_readers, set(state.get("spent_refs") or ()))
     if seed is None:
         if remember_empty:
             _remember(_STRETCH_NO_MATERIAL, key, True)
@@ -801,6 +811,26 @@ async def _pick_new_seed(
         return None
     thread_id = (state.get("threads") or {}).get(seed.thread_key) or str(uuid4())
     return seed.model_copy(update={"thread_id": thread_id}), thread_id
+
+
+async def _room_for_focus(deps: ReverieDeps) -> bool:
+    """Can one more question be sent today? An unknown count is "no": the cap must hold."""
+    try:
+        return await deps.focus_routes_24h() < int(settings.reverie_focus_max_per_day)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("reverie_focus_count_unreadable err=%s", type(exc).__name__)
+        return False
+
+
+async def _dice_turn(deps: ReverieDeps, now: datetime) -> bool:
+    """Is a hand of cards due, and can its question still be sent today? An unreadable history deals nothing."""
+    if not settings.reverie_dice_enabled or not await _room_for_focus(deps):
+        return False
+    try:
+        return dice_due(await deps.dice_state(), enabled=True, now=now)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("reverie_dice_state_unreadable err=%s", type(exc).__name__)
+        return False
 
 
 async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
@@ -845,11 +875,21 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         pool_readers = {k: r for k, r in deps.seed_readers.items() if k in SELF_QUESTION_SEED_KINDS}
         pick_deps = replace(deps, seed_readers=pool_readers)
 
-    # Continuations carry seed_kind: only focus-kind threads yield to the backlog pause.
-    thread = book.continuation
-    if focus_paused and thread is not None and thread.seed_kind in FOCUS_SEED_KINDS:
-        thread = None
-    seed: ReverieSeedV1 | None = None
+    # The dice have one turn a day while a question can still be sent. Everything else takes turns. A dice thread
+    # never goes on by itself, because the canary needs new hands (each run may still continue its own line).
+    dice = not focus_paused and not _STRETCH_NO_HAND.get(key) and await _dice_turn(deps, gate_now)
+    may_continue = set(REVERIE_SEED_KINDS) - {"dice"}
+    if focus_paused:  # only focus-kind threads yield to the backlog pause
+        may_continue = set(SELF_QUESTION_SEED_KINDS)
+    # The hand is dealt before a thread is set aside: with no hand (too few moments, a failed read) this poll goes
+    # on as if there were no dice.
+    seed: ReverieSeedV1 | None = await pick_seed_lazily(["dice"], pick_deps.seed_readers, set()) if dice else None
+    if dice and seed is None:
+        _remember(_STRETCH_NO_HAND, key, True)
+    if seed is not None:
+        thread_id = str(uuid4())
+        seed = seed.model_copy(update={"thread_id": thread_id})
+    thread = book.next_of(may_continue) if seed is None else None
     if thread is not None:
         # At most every other stretch (review of #3997): when the last stretch went to a thread, this one
         # goes to the picker first; the thread waits unless the picker has no material.
@@ -964,8 +1004,9 @@ async def far_memory_reader(spent: set[str]) -> list[ReverieSeedV1]:
 
     from orion.introspect.semantic_index import SearchConfig, all_vectors
 
-    from .store import load_live_lived_memory
+    from .store import load_far_memory_anchors, load_live_lived_memory
 
+    rested = await asyncio.to_thread(load_far_memory_anchors, FAR_MEMORY_ANCHOR_REST_DAYS)
     records = await load_live_lived_memory()
     docs = {r.doc_id: LivedDoc(r.doc_id, r.text, r.occurred_at, r.created_at) for r in records}
     cfg = SearchConfig(chroma_url=settings.reverie_far_memory_chroma_url, embed_url="-",
@@ -973,8 +1014,22 @@ async def far_memory_reader(spent: set[str]) -> list[ReverieSeedV1]:
     async with httpx.AsyncClient(timeout=30.0) as client:
         vectors = dict(await all_vectors(client, cfg))
     seed = await asyncio.to_thread(far_memory_seed, docs, vectors, band=settings.reverie_far_memory_band_ranks,
-                                   spent_refs=spent)
+                                   spent_refs=spent, rested_anchors=rested)
     return [seed] if seed is not None else []
+
+
+async def dice_reader(spent: set[str]) -> list[ReverieSeedV1]:
+    """One hand of three real moments. ``spent`` is not used: a moment another reverie touched can still be dealt;
+    the dice's own 30-day rest is in store.load_dice_moments."""
+    from .store import load_dice_moments
+
+    moments, used = await asyncio.to_thread(load_dice_moments)
+    nudges, now = load_nudges(), datetime.now(timezone.utc)
+    hand = deal_hand(moments, used=used, nudges=nudges, now=now)
+    if hand is None:  # counts only, never the words; "unread" = the table could not be read
+        fit = {k: len(usable_moments(moments[k], used=used, now=now)) if k in moments else "unread" for k in KIND_WORDS}
+        logger.warning("reverie_dice_no_hand nudges=%d %s", len(nudges), " ".join(f"{k}={n}" for k, n in fit.items()))
+    return [hand] if hand is not None else []
 
 
 async def absence_reader(spent: set[str]) -> list[ReverieSeedV1]:
@@ -1057,6 +1112,7 @@ SEED_READERS: dict[str, SeedReader] = {
     "rehearse": rehearse_reader,
     "body_change": body_change_reader,
     "contradiction": contradiction_reader,
+    "dice": dice_reader,
 }
 
 
@@ -1096,6 +1152,7 @@ def live_deps(bus: OrionBusAsync) -> ReverieDeps:
         write_threads=lambda statuses: asyncio.to_thread(store.upsert_reverie_threads, statuses),
         last_was_continuation=lambda: asyncio.to_thread(store.last_reverie_was_continuation),
         threads_enabled=bool(settings.reverie_threads_enabled),
+        dice_state=lambda: asyncio.to_thread(store.load_dice_state),
     )
 
 

@@ -338,6 +338,22 @@ FROM embodied_body_event
 WHERE stored_at >= %(lo)s AND stored_at < %(hi)s
   AND kind IN ('link_lost', 'link_restored', 'fault', 'control_changed', 'session_opened')
 """, optional_table="embodied_body_event"),
+    # One row per ended roam: its last segment, with every stored segment and planner decision of the roam beside
+    # it as JSON. Read once, in the window the last segment was stored in. A segment of the roam stored later than
+    # its last one is not in the event.
+    SourceQuery("embodied_roam", """
+SELECT e.roam_id, e.stored_at,
+       (SELECT COALESCE(jsonb_agg(to_jsonb(s)), '[]'::jsonb) FROM (
+            SELECT segment_id, roam_id, lease_id, seq_no, started_by, intent, why, correlation_id, started_at,
+                   ended_at, trace, events, driven_share, shift_px_total, stuck_count, escapes, roam_ended_reason
+            FROM embodied_roam_segment WHERE roam_id = e.roam_id) s) AS segments,
+       (SELECT COALESCE(jsonb_agg(to_jsonb(d)), '[]'::jsonb) FROM (
+            SELECT decision_id, decided_at, chosen_by, chosen, outcome, place_id, place_is_new, options,
+                   timings_ms
+            FROM body_roam_decision WHERE roam_id = e.roam_id) d) AS decisions
+FROM embodied_roam_segment e
+WHERE e.stored_at >= %(lo)s AND e.stored_at < %(hi)s AND e.roam_ended_reason IS NOT NULL
+""", optional_table="embodied_roam_segment", also_requires=("body_roam_decision",)),
     SourceQuery("hub_browse", """
 SELECT event_id, occurred_at, payload_json FROM temporal_self_event
 WHERE source_kind = 'hub_browse' AND source_table = 'hub'
@@ -791,6 +807,16 @@ WHERE i.kind = 'finding' AND i.stored_at >= %(lo)s AND i.stored_at < %(hi)s
                   AND (o.stored_at, o.item_id) < (i.stored_at, i.item_id))
 """, slack=timedelta(minutes=10), optional_table="prime_agenda_item", also_requires=("exploration_finding", "scout_look"),
                 waits_for_grant=True),
+    # Understanding Step 1b: one experience per new version of the standing picture, as counts and never a claim. Kept out while
+    # its switch is off or the attention winner test is open (main._build_chronicle). A version from before
+    # manual_migration_understanding_reaches_prime_v1.sql has no stored_at and is not read: the picture did not reach Orion's now then.
+    SourceQuery("understanding_version", """
+SELECT v.version_id, v.parent_version_id, v.created_at, v.stored_at AS available_at, v.trigger_kind, v.claims_before,
+  (SELECT count(*) FROM understanding_claim c WHERE c.version_id = v.version_id) AS claims,
+  (SELECT count(*) FROM jsonb_array_elements(v.dropped_claims) d WHERE NOT coalesce((d->>'merged')::boolean, false)) AS dropped
+FROM understanding_version v WHERE v.stored_at >= %(lo)s AND v.stored_at < %(hi)s
+""", optional_table="understanding_version", also_requires=("understanding_claim",),
+                optional_columns=(("understanding_version", "stored_at"),)),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"

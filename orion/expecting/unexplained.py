@@ -19,7 +19,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 from orion.expecting.menu import OFFICE_CAMERA
 from orion.expecting.misses import expected
 from orion.expecting.score import counts_for_record
-from orion.schemas.agenda import LABEL_CAP, AgendaFindingV1
+from orion.schemas.agenda import LABEL_CAP, MISS_ID, AgendaFindingV1
 
 MISSES_FOR_A_THREAD = 3
 LEADS_SHOWN = 2
@@ -123,7 +123,7 @@ def _finding(r: Mapping[str, Any], family: str, why: str, *, seen: int, found_at
     label = f"{seen} guesses about {family_words(family)} went wrong. This one: {expected(text, r['word'])}, and {happened}. {why[0].upper()}{why[1:]}."
     event, guess = f"expectation_result:{r['expectation_id']}", f"mind_expectation:{r['expectation_id']}"
     return AgendaFindingV1(
-        finding_id=f"miss-{r['expectation_id']}", kind="contradiction", things=[family_ref(family), event],
+        finding_id=f"{MISS_ID}{r['expectation_id']}", kind="contradiction", things=[family_ref(family), event],
         evidence_refs=[event, *([f"act:{r['act_id']}"] if r.get("act_id") else [])], upstream=guess, source_keys=[guess],
         linked_refs=[], hub_things=[], chain_id="misses-" + hashlib.sha256(family.encode()).hexdigest()[:16], started_by_prime=False,
         names_prime_act=None, measure=float(r["weight"]), measure_json={"family": family, "misses": seen, "orion_can_cause": bool(r.get("orion_can_cause"))},

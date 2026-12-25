@@ -1614,6 +1614,53 @@ Needs `services/orion-sql-db/manual_migration_prime_agenda_v1.sql`, then
 `scripts/sql/2026-12-16_grant_orion_durable_runs_prime_agenda.sql`. Without them `last_error` says so, the chronicle skips the kind,
 and nothing else is affected.
 
+### Work Prime commissions: investigations and reviews (issue #5159, step 7b; ships OFF)
+
+`app/commissions.py` (who may start one), `app/commission_graph.py` (the run `exploration.commission`), `app/commission_calls.py` (its model calls).
+Prime asks about one thread of its agenda. orion-mind sends the request through cortex to `POST /exploration/commissions` and reads how it stands from
+`GET /exploration/commissions?request_id=…`. One request is one run: the same request again, or a restart, goes on with it.
+
+- **Investigation** (`EXPLORATION_INVESTIGATIONS_ENABLED`). orion-explorer keeps the record (`exploration_work.kind = 'investigator'`) and opens the records with the dig kit's
+  reads, at most 12. The model makes a claim, says what would make it false, and picks the records that could show that. The answer is a verdict
+  (`connected`, `not_connected`, `unclear`), the records for and against, and what is still open. Code refuses an answer that cites a record the run did not open, and
+  `connected` when no record outside the findings was opened to break the claim. It also refuses a claim or a reason that is no sentence ("...", "N/A") or repeats the prompt's
+  template. The model is asked once more with the reason. "unclear" and a replicant's "refuse" are answers and are never asked again. Two unusable answers at one step end the run as failed, with the reason. One at a time, at most 4 a day.
+- **Review** (`EXPLORATION_REVIEWS_ENABLED`). Curiosity's replica supports, challenges or refuses one finding, with its reason, from the finding's evidence and curiosity's own
+  newest runs. One open review for each thread. It is off until a replicant is shown to disagree (issue #5099). Before that switch goes on, run
+  `PYTHONPATH=. python orion/curiosity/replica/evals/run_review_eval.py --live` with `--lane metacog`, `--lane agent` and `--lane agent-gpu2`: it makes live model calls. A review asks the
+  fast card first and goes to one of the two agent cards when that one is busy, where other models answer. The nine cases are a smoke test.
+
+Both need `EXPLORER_INVESTIGATIONS_ENABLED=true` in orion-explorer. An investigation reserves its 4 planned calls at the start, takes the hour's place one call at a time, and
+gives back what it did not use. Its calls come out of `MODEL_CALL_EXPLORATION_SHARE`, so below 4 it is refused. A request that arrives more than 4 minutes after it was asked for is refused too. A review's calls count in the day and in their band, not
+in that share. Before every call the run asks, in this order: Prime's state, the lane rule, the counter, the body's market (family `explore.investigation`). A no makes it wait 5 minutes and say
+for what (`waits_for`). It ends itself after 24 hours. It changes nothing but its own record.
+
+**Where its calls run.** Route and pool class `commission` (`config/gpu_pool.yaml`): the fast card, then the two agent cards, as background work. Never chat's
+card, which class `metacog` may borrow while Juniper lends it. An orion-llm-gateway that does not know the route yet would send the call to `quick` at system priority, so orion-gpu-pool, orion-llm-gateway
+and orion-cortex-exec must run this code before a switch goes on.
+
+**Counting what was refused.** Orion can read all three:
+
+- A run that waits, for a gate or for a service that is away, writes one row each time: `durable_resource_events`, `event = 'run.retrying'`, reason in `payload->'detail'->>'waits_for'`. A `lane_full` reason names the lease that made the lane full.
+  `SELECT split_part(payload->'detail'->>'waits_for', ':', 1) AS waited_for, count(*) AS noes, count(DISTINCT run_id) AS runs FROM durable_resource_events WHERE event = 'run.retrying' AND run_id LIKE 'exploration-commission-%' AND generated_at > now() - interval '7 days' GROUP BY 1`
+- A request that was refused before any run: `prime_gate_event`, `kind IN ('investigate', 'request_review') AND state = 'refused'`, with `reason` and the question in `why`.
+- An investigation whose time ran out: `exploration_work`, `kind = 'investigator' AND state = 'stopped' AND reason LIKE 'its time ran out%'`. The reason says what it last waited for. One that never
+  got its planned calls from the counter has no row there. Its waits are in the first table.
+
+An investigation that the driver or an operator ended has not closed its row in orion-explorer. `GET /exploration/commissions` then closes it, and says `running` until that is done, for at most
+an hour after the run's 24. It waits 1 s for it, however many ids it was asked about, because orion-mind gives the whole answer 4 s. A try that takes longer goes on by itself.
+
+**A paused investigation.** `POST /runs/{run_id}/pause` means "wait until an operator says go on", for every kind of run: nothing drives it, and no result is stored. So a paused investigation
+does not end after 24 hours. It counts as under way, and Prime can start no other one until you act. `waits_for` says `an operator paused it`. `POST /runs/{run_id}/resume` lets it go on, and past its 24
+hours it then ends at once with that reason. `POST /runs/{run_id}/cancel` ends it now. The run id is `exploration-commission-<request_id>`.
+
+**The lane rule (R33, `orion/exploration/lane_rule.py`).** A lane is full when, on a card the route can use, a request has waited 10 minutes, or one gave up in the last 10 minutes after waiting 250 s
+or more (`config/rhythm/clocks.yaml`). The priority of that request does not matter. It reads the pool's own table, `gpu_pool_leases`. A read that fails counts as full. Investigations and reviews always ask it. On 2026-12-25 it would have
+said full for 28% of the last 30 days, 26% of the last 7 and 62% of the last 24 hours, never for longer than 6.5 hours at a time. An explorer's pick asks it when
+`EXPLORATION_PICK_LANE_RULE_ENABLED` is true.
+
+`/health` `exploration_commissions` shows both switches and how many were accepted and refused since boot.
+
 ## Body: the `physiology` node (2026-10-23, body economy Patch A3, no reader yet; prices Patch B2)
 
 Organ 1 of the body economy (`docs/superpowers/specs/2026-10-23-organism-body-economy-design.md`).
@@ -2544,7 +2591,7 @@ So a caller passes its durable run id as `plan_batch_id`. A run can plan again u
 
 `/health` `call_budget_sweeper` shows the last pass and the last error. A failed delete shows there too, and does not undo the slots given back. `MODEL_CALL_EXPLORATION_SHARE` (ships `0`, at most `120`) is how many of the 600 daily calls explorers and investigations may use; `/health` shows it as `model_call_exploration_share`.
 
-The first caller is an explorer's model pick (`app/exploration_pick.py`, `POST /exploration/pick`). When an explorer's next steps are equally good, orion-explorer sends up to 8 of them here, and one small model call (verb `explore_next_step`, route `quick_background`) names one or says stop. The order is: the pace (one pick per 24 hours divided by the share, counted from boot or from the last pick that ran), then the counter, then a bid in the body's market (family `explore.step`; only `funded` goes on, so a lane that is full by the market's hourly line is a no; the live queue is not read yet; the bid states the verb's 60 s limit as its cost, because a family that closes no act is never measured), then Prime's saved state, read again because a thought or a strain may have begun since the explorer asked (rest and `gathering` go on, and only with a body that is `engaged` or `idle`; OFF, a state not saved for 3 ticks, a thought, or any other body is a no that names it, for example `prime: body strained`; the wait of up to 30 s for a seat comes after this read; the saved state can lag: up to 45 s behind Prime, and the body in it comes from a reading that is renewed about every 2 minutes and reads `unknown` after 6 minutes without a new one, so a strain, a thought or the OFF switch that has just begun may miss one pick; the bid does not read that level; for this want it charges the lane, and the lane's hourly line is the only line that can make the bid a no (Juniper's daily message cap is a line too, but only for a want that counts a message to her, and this one counts none: `test_the_real_market_funds_a_pick_when_junipers_message_cap_is_spent`), because heat is never charged to a want (`orion/physiology/choice.py` lists it as unpriced) and energy is charged only for a family with measured watt-hours, which this one does not have; a hot or unread cabinet is stopped later instead, by the GPU pool, which grants no new background call then (`orion/gpu_pool/shed.py`); a thought that begins in the seat wait does not stop the pick, which runs in the pool's class `fast` while a thought runs in class `chat`; and a pick that already runs is not cut off, so on chat's card, which a pick reaches only when the fast, agent and hecate cards are all busy and Juniper has lent it, a thought or Juniper's turn would wait behind it for up to 60 s: both in issue #5789), then cortex. A no at any step is an answer with its reason, and the explorer keeps the step code chose. The place at the counter goes back when no model ran. It is counted when the model ran, and also when no reply came, because then nobody knows. `/health` `exploration_pick` shows the share, the pace, the count of each outcome since boot and the last answer. At a share of `0` nothing is reserved, bid for or sent.
+The first caller is an explorer's model pick (`app/exploration_pick.py`, `POST /exploration/pick`). When an explorer's next steps are equally good, orion-explorer sends up to 8 of them here, and one small model call (verb `explore_next_step`, route `quick_background`) names one or says stop. The order is: the pace (one pick per 24 hours divided by the share, counted from boot or from the last pick that ran), then the counter, then a bid in the body's market (family `explore.step`; only `funded` goes on, so a lane that is full by the market's hourly line is a no; the live queue is read only when `EXPLORATION_PICK_LANE_RULE_ENABLED` is true, see "Work Prime commissions"; the bid states the verb's 60 s limit as its cost, because a family that closes no act is never measured), then Prime's saved state, read again because a thought or a strain may have begun since the explorer asked (rest and `gathering` go on, and only with a body that is `engaged` or `idle`; OFF, a state not saved for 3 ticks, a thought, or any other body is a no that names it, for example `prime: body strained`; the wait of up to 30 s for a seat comes after this read; the saved state can lag: up to 45 s behind Prime, and the body in it comes from a reading that is renewed about every 2 minutes and reads `unknown` after 6 minutes without a new one, so a strain, a thought or the OFF switch that has just begun may miss one pick; the bid does not read that level; for this want it charges the lane, and the lane's hourly line is the only line that can make the bid a no (Juniper's daily message cap is a line too, but only for a want that counts a message to her, and this one counts none: `test_the_real_market_funds_a_pick_when_junipers_message_cap_is_spent`), because heat is never charged to a want (`orion/physiology/choice.py` lists it as unpriced) and energy is charged only for a family with measured watt-hours, which this one does not have; a hot or unread cabinet is stopped later instead, by the GPU pool, which grants no new background call then (`orion/gpu_pool/shed.py`); a thought that begins in the seat wait does not stop the pick, which runs in the pool's class `fast` while a thought runs in class `chat`; and a pick that already runs is not cut off, so on chat's card, which a pick reaches only when the fast, agent and hecate cards are all busy and Juniper has lent it, a thought or Juniper's turn would wait behind it for up to 60 s: both in issue #5789), then cortex. A no at any step is an answer with its reason, and the explorer keeps the step code chose. The place at the counter goes back when no model ran. It is counted when the model ran, and also when no reply came, because then nobody knows. `/health` `exploration_pick` shows the share, the pace, the count of each outcome since boot and the last answer. At a share of `0` nothing is reserved, bid for or sent.
 
 Needs `manual_migration_model_call_budget_v3.sql`, `manual_migration_model_call_budget_v4.sql` and `scripts/sql/2026-12-22_grant_model_call_budget_refusal_services.sql`.
 
@@ -2554,7 +2601,7 @@ Each rest and wake is copied into `temporal_self_event` as `rest_transition`. A 
 
 ## Understanding shadow (Step 1a)
 
-One run at a time writes what recent events mean for Orion, as claims that each cite stored events (`mind.understanding`, issue #5159). Design: `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`; its "Found while building" sections win. **Shadow: nothing of Orion's reads it.** No `temporal_self_event` or `experience_use` row is written, and Prime's prompt is untouched.
+One run at a time writes what recent events mean for Orion, as claims that each cite stored events (`mind.understanding`, issue #5159). Design: `docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md`; its "Found while building" sections win. **A shadow while `UNDERSTANDING_REACHES_PRIME_ENABLED` is off: nothing of Orion's reads it,** no `temporal_self_event` or `experience_use` row is written, and Prime's prompt is untouched. What changes when it is on: "The picture reaches Prime and Intent" below.
 
 | Loop | Every | What it does |
 |---|---|---|
@@ -2609,6 +2656,29 @@ The guesses and results are orion-prediction's tables (`mind_expectation`, `mind
 **Feeling as evidence, off:** with `AROUSAL_SPELL_UNDERSTANDING_ENABLED=true`, the `arousal_transition` event that opened an unusually long spell says so, and a claim may cite it (`orion/feeling/shift.py`, spec `docs/superpowers/specs/2026-12-24-feeling-joined-design.md`). Half of the runs are held back. `python scripts/analysis/mind_reactions_and_feeling.py understanding --since <time>` compares them. `false` and restart: no spell is read, no text changes.
 
 **What Orion can still notice of it:** its GPU waits are left out of the `gpu_wait` events and of the metacog cue (`not_a_shadow_run_sql`, `orion/gpu_pool/priority_ceiling.py`). The time it holds a card does count in the physiology report, because that measures the cards.
+
+### The picture reaches Prime and Intent (Steps 1b and 2)
+
+`app/understanding_picture.py`. Design: `docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md`. Built, and off.
+
+| Key | Default | What it does |
+|---|---|---|
+| `UNDERSTANDING_REACHES_PRIME_ENABLED` | `false` | On: Prime may get the picture, each new version is one `understanding_version` event in Temporal Self, and what its new claims cite counts as `experience_use` (organ `understanding`, at most 3 a run, only events that run was shown). The same key is in orion-mind, which asks for it. |
+| `UNDERSTANDING_PRIME_HOLDBACK_FRACTION` | `0.3` | The share of thoughts it is held back from, at random. |
+| `UNDERSTANDING_REFUSED_SHARE_MAX` | `0.5` | Over the last 20 runs, a larger share of refused claims than this holds the picture back from everyone. Provisional: too few claims have been refused yet to set it from data. |
+
+**What a claim line says:** the claim, what it is about, how many events it rests on and what the second model said of it. Behind it, while Expecting is on, what it expects and by when, what would end it and how its guesses went (`orion/expecting/view.py`). A record that cannot be read costs its words, never the picture (`understanding_picture_without_record`).
+
+**While an attention winner's test is open, none of this happens, whatever the switches say.** The last one closed on 2026-12-24. The picture would change Prime's frame, and the test compares that frame between its groups. The same holds when the test's file cannot be read (`attention_test_open`).
+
+**Routes:** `GET /understanding/picture` (Intent), `POST /understanding/prime-read` (Prime; draws and stores the group), `POST /understanding/intent-start` (one row per turn of Juniper's, from orion-thought). A picture that is not handed over comes with a reason: `switch_off`, `attention_test_open`, `no_version`, `emptied`, `refused_share_high`, `read_failed`, `group_not_stored`, `already_asked`.
+
+**Blind:** which group a thought was in is in `prime_picture_arm` only. Orion's read login has no right to it, no log line says it, and the route answers once per thought, so asking again about a known thought tells nothing. A held-back thought reads its last reading, as today, and logs nothing. **Known leak:** `llm_call_usage` is open to Orion and holds the size of each prompt. A shown picture makes Prime's
+prompt longer, so the sizes hint at the group. A guess from the size alone would be right about 2 times in 3, and `bus_tract` has the same number, so closing one column does not end it. Juniper decides before the comparison starts.
+
+**Tables:** `manual_migration_understanding_reaches_prime_v1.sql`. Read grant for the turns' rows, by hand after the pull: `scripts/sql/2026-12-24_grant_orion_readonly_intent_head_start.sql`.
+
+**Reports:** `scripts/analysis/prime_picture_holdback.py` (does the picture change what Prime picks; `--progress` says how far the comparison is without the groups, how many thoughts were offered a picture, and how many started between a message of Juniper's and its stance, which are left out of the comparison; `--check-login` is the receipt from Orion's own turn before either switch goes on; `--hunger` says who first used each surprise that can make Prime hungry; Orion may run both) and `scripts/analysis/intent_head_start_timing.py` (how long Juniper waits).
 
 ### Reply outcomes (mind design step 4, built off)
 

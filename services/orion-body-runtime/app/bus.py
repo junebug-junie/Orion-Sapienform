@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import uuid
 import threading
+import time
 from typing import Callable, Optional
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
@@ -24,6 +25,10 @@ OUTBOX_TRACE_KEY = "outbox_event_id"
 # Phase 6: one bounded move Orion asks for (PhysicalBodyActionRequestV1). Producer orion-cortex-exec;
 # this runtime is the single consumer.
 ACTION_REQUEST_CHANNEL = "orion:physical_body:action_request"
+# A subscription can die without an error (the peer is gone, the socket still looks open). The listener asks
+# Redis for a sign of life and gives the connection up when none comes: STOP arrives on one of these.
+LISTEN_PING_EVERY_S = 2.0
+LISTEN_SILENT_MAX_S = 6.0
 _NS = uuid.UUID("6f1b8c1e-1d2a-4c8e-9a51-0b0d1e5a7c42")
 
 
@@ -34,13 +39,18 @@ def envelope_json(model: BaseModel, *, event_id: str, node: str, correlation_id:
         corr = uuid.UUID(correlation_id) if correlation_id else uuid.uuid5(_NS, "corr:" + event_id)
     except ValueError:
         corr = uuid.uuid5(_NS, "corr:" + str(correlation_id))
+    payload = model.model_dump(mode="json")
+    if payload.get("labelled_at", "") is None:
+        # The outcome readers forbid unknown fields. A null here would make every outcome unreadable to a
+        # reader built before the field existed, so only a row that carries a label time names it.
+        del payload["labelled_at"]
     env = BaseEnvelope(
         id=uuid.uuid5(_NS, event_id),
         correlation_id=corr,
         kind=getattr(model, "kind"),
         source=ServiceRef(name="orion-body-runtime", node=node),
         trace={OUTBOX_TRACE_KEY: event_id},
-        payload=model.model_dump(mode="json"),
+        payload=payload,
     )
     return env.model_dump_json(by_alias=True)
 
@@ -134,6 +144,9 @@ class AckListener:
         self.channel = channel
         self.log = log
         self.received = 0
+        # True while this thread holds a live subscription. The roam driver reads it: a roam does not
+        # run while the listener that carries STOP is off the bus.
+        self.connected = False
 
     @property
     def enabled(self) -> bool:
@@ -161,9 +174,19 @@ class AckListener:
                 ps = r.pubsub(ignore_subscribe_messages=True)
                 ps.subscribe(self.channel)
                 self.log(f"{self.name} subscribed {self.channel}")
+                self.connected = True
                 backoff = 1.0
+                heard = pinged = time.monotonic()
                 while not stop.is_set():
                     msg = ps.get_message(timeout=1.0)
+                    now = time.monotonic()
+                    if msg:
+                        heard = now
+                    elif now - heard > LISTEN_SILENT_MAX_S:
+                        raise ConnectionError(f"no answer from the bus for {now - heard:.0f} s")
+                    if now - pinged >= LISTEN_PING_EVERY_S:
+                        ps.ping()
+                        pinged = now
                     if not msg or msg.get("type") != "message":
                         continue
                     item = self.decode(msg.get("data"))
@@ -175,10 +198,12 @@ class AckListener:
                     except Exception as exc:  # noqa: BLE001 - one bad message must not end the listener
                         self.log(f"{self.name} handler error (listener continues): {exc!r}")
             except Exception as exc:  # noqa: BLE001 - reconnect with backoff
+                self.connected = False
                 self.log(f"{self.name} down: {exc!r}; retry in {backoff:.0f}s")
                 stop.wait(backoff)
                 backoff = min(backoff * 2, 30.0)
             finally:
+                self.connected = False
                 if ps is not None:
                     try:
                         ps.close()

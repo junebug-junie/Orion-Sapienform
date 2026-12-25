@@ -32,7 +32,7 @@ Finding out whether Tinfield-1, on the Lapilli engine, should do Orion's slow, d
 - It does not swap anything. hecate still runs the 27B, and nothing is deployed.
 - It does not show that Tinfield answers Orion's steps well. The checks here use Lapilli's real rules and server code with scripted answers. A live replay on both models is still needed, and it means stopping the 27B again.
 - Not every caller was built as a test case. The core-page fold and the mind-understanding steps were not. The Claude Code runs did not cover answered Orion tool calls or resuming an older session.
-- The town scene writer still asks for JSON only in words. The curiosity register judge already refuses both of this lane's models.
+- The town scene writer and the reverie dice question still ask for JSON only in words. The dice question is in a 14-day trial, so its request stays as it was tried. The curiosity register judge already refuses both of this lane's models.
 - A letter longer than about 8,000 tokens could still be cut if Tinfield thinks to its limit.
 - **UNVERIFIED on the running system.**
 
@@ -91,10 +91,10 @@ GPU pool, LLM gateway, route view, the final thinking judge, the shared context-
 ## Tests run
 
 ```text
-orion/gpu_pool + orion-lapilli-host     1249 passed, 8 skipped (Lapilli alone after the review fixes: 236 passed, 8 skipped)
+orion/gpu_pool + orion-lapilli-host     1270 passed, 8 skipped (Lapilli alone after the review fixes: 236 passed, 8 skipped)
 orion-gpu-pool                          291 passed, 17 skipped
-orion-llm-gateway                       786 passed
-orion-thought                           690 passed, 32 skipped
+orion-llm-gateway                       791 passed
+orion-thought                           743 passed, 36 skipped
 harness, journaler, embodiment,
   cognition, crystallization            1534 passed
 orion/fcc                               548 passed (before the merge of main)

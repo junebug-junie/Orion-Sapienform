@@ -69,6 +69,18 @@ docker run --rm --cpus 4 -v "$PWD":/repo:ro -v <dojo out>:/dojo -w /repo --entry
 
 Weights stay in `--out` and are never committed. `--publish <dojo>/models/transition.npz` also writes the numpy export (atomic replace). orion-prediction scores that file in its world-model shadow (see its README, "World-model shadow"): it stores the chance on every Zelda action bet and grades it against the served counts. It never chooses a move. `--keep 0.15` samples rows deterministically, so a multi-million-row dojo run trains in minutes.
 
+**Body car.** `--body car` trains the same model on the roaming car's stored segments. The adapter is `car_features`, `car_targets` and `car_side_free` in `orion/embodiment/transition.py` (feature version `car-body-v1`). A row is one trace sample with the motors on, as `orion/embodiment/roam/trace.py` cuts it.
+- Inputs: left and right motor speed, mean speed, sample length, free floor ahead, and free floor to the left and right. The side values come from the last decision of the same roam, at most 10 s old. A side that is not known is 0 with a "not known" flag set. It is never guessed.
+- Predictions: `moved` (the camera shifted more than `CAR_MOVED_SHIFT_PER_S` pixels per second), `stuck_soon` (found stuck within 2 s) and the shift per second.
+- Gate: whole roams are held out. The baseline is the rate of each prediction per speed bin (32 motor units) on the training roams. The bootstrap is over held-out segments. Both predictions must pass, or the script writes no weights, says which one failed and exits 1.
+- Too little data (no rows, or under `CAR_MIN_ROAMS`, `CAR_MIN_SAMPLES` or `CAR_MIN_TEST_CLUSTERS`): it prints the counts and the minimums, writes nothing and exits 0.
+
+```bash
+python services/orion-world-model/scripts/train_transition.py --body car --dsn <read-only DSN> --out <dir>
+```
+
+The DSN can also come from `DATABASE_URL`. The session is read-only; use the `orion_readonly` role. It needs `psycopg2`, which the service image does not have, so run it on a host venv with torch, or pass `--segments-json <file>` with `{"segments": [...], "decisions": [...]}`. Weights go to `<out>/transition_car.npz`; `CarTransitionWeights` loads them. Nothing serves them yet. The thresholds and minimums are UNVERIFIED: no real segment existed when they were set (2026-12-25).
+
 ## Status: untrained inference-capable scaffolding
 
 **This service does a real forward pass through real, randomly-initialized

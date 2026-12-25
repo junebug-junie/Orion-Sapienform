@@ -229,6 +229,10 @@ class Settings(BaseSettings):
     # order carries Prime's words for the email, Prime may write to her with or without a move, and Hub hears of refused moves.
     # false = none of that, and take-ons go as before. Deploy orion-hub first: an older Hub refuses the order's new key. Shipped ON.
     PRIME_GATE_ENABLED: bool = Field(default=True, alias="PRIME_GATE_ENABLED")
+    # Understanding Step 1b (docs/superpowers/specs/2026-12-16-mind-as-prime-faculty-design.md): each thought asks orion-durable-runs for
+    # the standing picture and reads it in place of YOUR LAST READING. On a share of thoughts it is held back, which Orion cannot
+    # see. The same key in orion-durable-runs must be on too. false = no call, and the frame as before. Shipped OFF.
+    UNDERSTANDING_REACHES_PRIME_ENABLED: bool = Field(default=False, alias="UNDERSTANDING_REACHES_PRIME_ENABLED")
     # One fix from a written daily letter (orion/chores/letter_chore.py): Prime is offered each letter once, and may say
     # no. Needs the take-on switch above. false = no new offer; one already taken on still finishes. Shipped ON.
     PRIME_LETTER_CHORE_ENABLED: bool = Field(default=True, alias="PRIME_LETTER_CHORE_ENABLED")
@@ -278,6 +282,11 @@ class Settings(BaseSettings):
     AGENDA_DAILY_BUDGET: int = Field(default=8, ge=0, alias="AGENDA_DAILY_BUDGET")
     # How long a finding, a kept thread or a look Prime asked for waits before it expires. The clock stops while Prime is OFF.
     AGENDA_ITEM_TTL_HOURS: float = Field(default=72.0, gt=0.0, alias="AGENDA_ITEM_TTL_HOURS")
+    # May Prime ask for an investigation of a thread (move ``investigate``), or for a replicant's review of a finding (move ``request_review``)?
+    # issue #5159, step 7b. false = the move is in no prompt and nothing is asked. orion-durable-runs has its own switch for each, and must be on first.
+    # Turning one on changes what Prime can do. While an attention winner test is open (config/attention_win_test.json) that ends the test.
+    PRIME_INVESTIGATIONS_ENABLED: bool = Field(default=False, alias="PRIME_INVESTIGATIONS_ENABLED")
+    PRIME_REVIEW_REQUESTS_ENABLED: bool = Field(default=False, alias="PRIME_REVIEW_REQUESTS_ENABLED")
     # Do a sentinel's changes also feed the surprise need (orion/prime/hunger.py surprise_needs)? orion-durable-runs has the same
     # setting, and both must be true. Ships false: a decision for Juniper.
     SENTINEL_HUNGER_ROAD: bool = Field(default=False, alias="SENTINEL_HUNGER_ROAD")

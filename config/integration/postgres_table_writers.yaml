@@ -945,7 +945,7 @@ services:
     # - orion/grammar/query.py (via services/orion-hub/scripts/grammar_atlas_routes.py): grammar_atoms,
     #   grammar_compactions, grammar_edges, grammar_projections, grammar_temporal_hops, grammar_traces
     # - orion/sky_trail/relations.py SCOPED_VIEWS (inner_sky_routes.py and curiosity_investigation.py
-    #   SELF_INQUIRY_GRANTS_SQL): all 26 orion_scope.* views (also grants USAGE ON SCHEMA orion_scope)
+    #   SELF_INQUIRY_GRANTS_SQL): all 28 orion_scope.* views (also grants USAGE ON SCHEMA orion_scope)
     # - orion/curiosity/self_inquiry.py SELF_INQUIRY_PG_TABLES (_read_self_ledger): chat_stance_belief_log,
     #   self_knowledge_items, substrate_reverie_chain, substrate_reverie_thought
     # - orion/prediction/signal_history_sql.py (node_history_introspect_listener.py): substrate_node_signal_history
@@ -975,9 +975,11 @@ services:
     - orion_scope.substrate_action_outcomes
     - orion_scope.temporal_self_event
     - orion_scope.thought_decision
+    - orion_scope.vision_belief_check
     - orion_scope.vision_individual
     - orion_scope.vision_individual_pair_verdict
     - orion_scope.vision_naming_answer
+    - orion_scope.vision_visit_belief
     - public.aitown_chat_history_log
     - public.attention_salience_trace
     - public.attention_win_offered

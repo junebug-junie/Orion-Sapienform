@@ -5,6 +5,8 @@
 -- Apply AFTER services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql, once this file is the copy on origin/main:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql
 -- Then: python3 scripts/check_orion_readonly_blind_live.py --grants
+-- Then the orion_hub lines for these two views in scripts/sql/2026-12-11_create_role_orion_hub.sql: Hub answers some of Orion's lookups
+-- with its own login (orion/sky_trail/relations.py). They need the views, so this file comes first, and Hub's rebuild after both.
 --
 -- The contract says no name reaches Orion before that camera has passed Juniper's checks. So the names are hidden by the
 -- views, not by a note: a session that reads a table never sees the note.

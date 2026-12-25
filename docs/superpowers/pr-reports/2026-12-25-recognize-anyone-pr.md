@@ -97,6 +97,8 @@ orion-vision-host in its own image: 464 passed, 5 failed. The same 5 fail on mai
 Each review's new tests were also run against the code before its fix, and failed there, as they should.
 Static gates (61 steps): 59 passed. The jsdom step needs a folder in / that this user cannot make. The instrument list fails for
 a review date that passed 90 days on 2026-12-25; that file is not touched here.
+After that run a commit added the two read views to the sky trail's list without Hub's read access, and CI failed on it
+(test_d1_swing4_role_sql.py). Fixed: that step now passes (265 tests), and so do the later steps, except the review date.
 Not run by hand: the whole Hub suite and the whole orion-sql-writer suite. CI runs its own lists.
 ```
 
@@ -164,7 +166,7 @@ Not a question any more: names from saved copies stay out of a sitting, as the c
 
 Each step needs Juniper's yes. Order:
 
-1. Apply `services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql` and the new grants in `scripts/sql/2026-12-11_create_role_*.sql`.
+1. In this order: the tables (`services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql`), Orion's read grant after the blind check (`scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql`, it makes the two views), then the new grants in `scripts/sql/2026-12-11_create_role_*.sql`. Hub's own login reads the two views too, and Hub refuses to deploy until it can.
 2. Rebuild from the primary checkout on main:
 
 ```bash
@@ -176,8 +178,9 @@ scripts/safe_docker_build.sh orion-vision-host up -d --build
 scripts/safe_docker_build.sh orion-vision-frame-router up -d --build
 ```
 
-3. A trial of the labelled backfill (she said yes to it once a trial looks right). 
-4. Orion's read grant, after the blind check, on the same day and before Juniper starts the first sitting. No name can be told before a sitting is finished, so Orion can read every name they are ever told.
+3. A trial of the labelled backfill (she said yes to it once a trial looks right).
+
+No name can be told before a sitting is finished, and the sitting comes with Hub's rebuild, after the read grant. So Orion can read every name they are ever told.
 
 ## Risks / concerns
 
@@ -186,7 +189,7 @@ scripts/safe_docker_build.sh orion-vision-frame-router up -d --build
 - Mitigation: nothing is told before a camera passed her checks, a name she calls wrong is not told again, and Orion reads the correction.
 - Severity: medium
 - Concern: the walkway's fast looks take GPU time from the other cameras.
-- Mitigation: one slot always stays free, at most 60 fast seconds, then 30 seconds of rest. Every fast look with a person in it also runs the new face model, so a burst costs both. Issue #5785 reads the office pace: `cam0` under 60 rows per 10 minutes in any hour (68 to 72 now) means `moving_person` is switched off. A burst is shorter than an hour, so the longest gap between two `cam0` rows during bursts is read too; today 99 of 100 gaps are under 13.6 s, and more than 1 in 100 over 20 s also switches it off.
+- Mitigation: one slot always stays free, at most 60 fast seconds, then 30 seconds of rest. Every fast look with a person in it also runs the new face model, so a burst costs both. Issue #5785 reads the office pace: `cam0` under 60 rows per 10 minutes in any hour (66 to 72 now) means `moving_person` is switched off. A burst is shorter than an hour, so the longest gap between two `cam0` rows during bursts is read too; today 99 of 100 gaps are under 13.6 s, and more than 1 in 100 over 20 s also switches it off.
 - Severity: low
 - Concern: AdaFace takes 261 ms on average on the camera host, over the 250 ms proposed earlier. The enlarged head adds a second look for some people.
 - Mitigation: the camera host's status counts the enlarged looks, and the office pace on issue #5785 shows whether it costs too much. She has not answered on the 250 ms.

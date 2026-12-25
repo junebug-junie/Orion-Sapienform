@@ -9,7 +9,7 @@ No broader arc found. I searched `docs/superpowers/specs/` and the open issues f
 ## What came before
 
 - PR #5897 rebuilt a damaged part of the bus graph and added an alarm for that damage. This one stops a different cause of server stops.
-- PR #5915 (open) pins FalkorDB 4.24.1 and copies the graphs before a restart. It does not stop this crash, because 4.24.1 has the same bug. The two do not depend on each other.
+- PR #5915 (merged) pins FalkorDB 4.24.1 and copies the graphs before a restart. It does not stop this crash, because 4.24.1 has the same bug. The two do not depend on each other.
 
 ## Related tickets
 
@@ -123,4 +123,4 @@ Not done. It needs Juniper's yes. orion-hub and orion-durable-runs use the new r
 
 ## PR link
 
-Added after opening.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5932

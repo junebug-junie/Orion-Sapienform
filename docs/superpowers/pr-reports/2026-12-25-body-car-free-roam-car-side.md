@@ -4,7 +4,7 @@ The car cannot roam, and when Orion moves it nobody can tell that anything happe
 
 ## The broader arc
 
-The physical body arc: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-architecture-v2.md`. This build is its free roam step, specified in `docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md`. That spec splits the work into three pull requests that share one contract commit: this one (the car side: firmware, the Pi runtime, the camera reflex), the Hub panel (draft PR #5939), and the mind side (planner, tables, Orion's verb), which is still being built. The arc is trying to finish this: Orion drives continuously, steers by what the camera sees, and chooses to roam, inside a time window Juniper opens.
+The physical body arc: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-architecture-v2.md`. This build is its free roam step, specified in `docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md`. That spec splits the work into three pull requests that share one contract commit: this one (the car side: firmware, the Pi runtime, the camera reflex), the Hub panel (PR #5939, merged), and the mind side (planner, tables, Orion's verb; PR #5949, merged). The arc is trying to finish this: Orion drives continuously, steers by what the camera sees, and chooses to roam, inside a time window Juniper opens.
 
 ## What came before
 
@@ -37,8 +37,8 @@ Nothing changes on the car until this is merged, deployed and flashed. None of i
 ## What this does not do
 
 - It has not run on the Pi or the car. Every number about the real car (which speed moves it, the floor reading, the remote at 180) is UNVERIFIED.
-- It does not start a roam by itself, and there is no planner here. Without the mind-side pull request the car roams by reflex only, and segments are published but have no table.
-- It gives Juniper no screen. The panel is draft PR #5939. Until then the only controls are the CLI on the Pi.
+- It does not start a roam by itself, and there is no planner here. Those are in PR #5949, merged on 2026-12-25 and not deployed yet. Until it is deployed the car roams by reflex only, and segments are published but have no table.
+- It gives Juniper no screen. The panel is PR #5939, merged and not deployed yet. Until then the only controls are the CLI on the Pi.
 - It does not fit an emergency stop.
 - It cannot see a drop that looks like floor, glass, or anything in a dark room. Close the door or block the stairs.
 - It does not measure distance. The car has no wheel sensors.
@@ -86,7 +86,7 @@ One move per request: Orion's request names a motion word, an effort and 200 to 
 - Removed: none.
 - Renamed: none.
 - Behavior changed: move table `low` 40 to 110, `medium` 60 to 150 (on a v2.0 Uno `medium` is refused, not cut). In a roam window Orion's single moves need no stick freshness and wait 1 s between moves. New refusal words: `above_speed_ceiling`, `held_after_rc_takeover`, `held_after_stopped_by_juniper`, `stop_arrived_first`.
-- Compatibility notes: the hello line has no new token, so an older runtime still parses v2.1. The new runtime is safe on v2.0 firmware, only capped at 120. The first review commits did not change the schema files, `channels.yaml` or the spec. The later ones add `labelled_at` to `PhysicalBodyOutcomeV1` (optional, sent only on a label) and reword the STOP text in `channels.yaml` and the spec. A label sent to a sql-writer or Hub built before the field is refused as unknown, so sql-writer goes first (see Restart required). `orion/embodiment/body_traverse.py` has no sentence for the two `held_after_*` words yet: Orion would see the bare word. That belongs to the mind-side pull request.
+- Compatibility notes: the hello line has no new token, so an older runtime still parses v2.1. The new runtime is safe on v2.0 firmware, only capped at 120. The first review commits did not change the schema files, `channels.yaml` or the spec. The later ones add `labelled_at` to `PhysicalBodyOutcomeV1` (optional, sent only on a label) and reword the STOP text in `channels.yaml` and the spec. A label sent to a sql-writer or Hub built before the field is refused as unknown, so sql-writer goes first (see Restart required). `orion/embodiment/body_traverse.py` has sentences for the two `held_after_*` words since PR #5949.
 
 ## Env/config changes
 
@@ -221,7 +221,7 @@ Checked with no finding: an exception in the roam tick ends the roam and stops t
 
 Nothing was deployed or restarted. Every step below needs Juniper's yes, one step at a time, from the primary `main` checkout after the merge. Order:
 
-1. sql-writer and the migration on athena. They come with the mind-side pull request, not this one. Without them segments have no table and are never acked.
+1. sql-writer and the migration on athena. They came with the mind-side pull request (PR #5949, merged), not this one. Without them segments have no table and are never acked.
 2. First, on Hermes: `ls /dev/ttyUSB0` must show the motor board. Without it Docker refuses to start this container (`error gathering device information`, exit 128, seen on 2026-12-25), and its restart policy does not bring it back when the board returns. Then `orion-body-runtime` on Hermes. The daemon is down for the length of a rebuild, and an armed session ends `runtime_restart`. The exact rebuild line is not written in the service README; take it from `.agents/wiki/deployments.md`.
 3. `orion-body-retina` on Hermes. The car camera is closed while it rebuilds.
 4. The firmware flash, with the daemon stopped. Someone must be at the car.
@@ -254,6 +254,6 @@ Roll back: close the window (instant), or set `ORION_BODY_ROAM_ENABLED=0` and re
 
 ## PR link
 
-Draft PR #5943: https://github.com/junebug-junie/Orion-Sapienform/pull/5943. Branch: https://github.com/junebug-junie/Orion-Sapienform/tree/feat/body-free-roam
+PR #5943: https://github.com/junebug-junie/Orion-Sapienform/pull/5943. Branch: https://github.com/junebug-junie/Orion-Sapienform/tree/feat/body-free-roam
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

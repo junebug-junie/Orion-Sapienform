@@ -95,9 +95,9 @@ WHERE source_kind = 'office_session' AND occurred_at > %(since)s
 # Closed visits only, so an answer is final. heads: the fewest people in view that need somebody unknown among them.
 STEADY_SQL = """
 WITH s AS (
-  SELECT session_id, stream_id, started_at, ended_at,
-    greatest(1, coalesce(CASE WHEN who->>'peak_people' ~ '^[0-9]{1,6}$' THEN (who->>'peak_people')::int END, 1) - unknown_people + 1) AS heads
-  FROM vision_office_session WHERE session_id = ANY(%(ids)s::text[]) AND status = 'closed'),
+  SELECT session_id, stream_id, started_at, ended_at,  -- with no readable peak nobody can say how many heads are one too many: no touch
+    greatest(1, CASE WHEN who->>'peak_people' ~ '^[0-9]{1,6}$' THEN (who->>'peak_people')::int END - unknown_people + 1) AS heads
+  FROM vision_office_session WHERE session_id = ANY(%(ids)s::text[]) AND status = 'closed' AND who->>'peak_people' ~ '^[0-9]{1,6}$'),
 w AS (
   SELECT s.session_id, i.observed_at, i.window_id,
     CASE WHEN i.counts->>'person' ~ '^[0-9]{1,6}$' THEN (i.counts->>'person')::int ELSE 0 END >= s.heads AS there,

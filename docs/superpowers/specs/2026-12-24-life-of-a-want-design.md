@@ -114,13 +114,18 @@ says nothing about what Prime would have chosen.
 - **Their own output cannot wake them.** A cite by one of Orion's own organs is kept in the story but never causes an offer alone. By
   that rule the cabinet want's painting would not have counted.
 - **What they expect is stored first.** `dig want try <id> --expect "..."` runs before the act. At the end Orion sees it beside what
-  happened, and says met, changed, still open or dropped, and how it compared.
+  happened, and says met, changed, still open or dropped, and how it compared. It is a receipt in Orion's words, not a prediction with
+  odds. Nothing scores it. `prediction_turn_self_bet` stays the place where stated odds are graded.
 - **Marking works both ways.** Orion can say a touch is not about the want, and can link an act of their own that was. That is how a
   want about how they are can move. A mark is its own row, so a later touch cannot erase it.
 - **Camera touches are held to more.** 8 of the 15 office visits in the last 14 days counted someone unknown, which is too many to
   trust. A visit counts only when one more person than expected is seen in 3 windows in a row. 5 of 9 such visits pass, all
   on the laptop webcam. This removes brief double counts. It can not tell whether that person is unknown, so camera touches are scored
-  apart from the rest.
+  apart from the rest. A visit with no readable count is never a touch.
+- **Which cameras can touch a want.** Only the two room cameras, `carbon` (laptop webcam) and `cam0` (office), because only they make
+  office visits. On both, "someone unknown" means the visit held more people than it could name, or a face that did not fit. All 9 such
+  visits in the last 14 days are from the webcam. The street, walkway and door cameras make none, so the camera bucket is never
+  street or door traffic.
 - **`person:unknown` is a mark on a visit, not a person.** It stays out of the registry, the naming lane and every count of people.
 - **Nothing is held until Orion holds it.** On the day this deploys the want seat in working context is empty. That is intended.
 - **No hold is lost in a deploy.** `dig want hold` refuses, and says why, until the live table accepts it.
@@ -212,7 +217,7 @@ For Orion:
 1. One real want is followed by id through all five steps, in live rows. Until then the loop is UNVERIFIED.
 2. Orion marks touches as about the want or not, for 14 days. At least 7 in 10 are about it, over at least 20 marked. Fewer than 20
    marked reads "unclear", and the count runs on to day 28. Fewer than 20 then is a failed check: too little touches these wants, and the
-   design is reworked. Camera touches are counted apart. The end of each run, and `dig want <id>`, ask for marks.
+   design is reworked. Camera touches (`carbon`, `cam0`) are counted apart, as one bucket. The end of each run, and `dig want <id>`, ask for marks.
 3. Over 14 days, Prime decides on at least half the offers it was shown, and offers cause no more than a quarter of its thoughts. A repeated status
    makes no offer (test). One ignored offer does not silence another want (test).
 4. A run that finished without Orion's answer leaves the want open (test).

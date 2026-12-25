@@ -279,6 +279,16 @@ def test_a_flicker_of_one_more_head_is_no_visit():
     run(go)
 
 
+@pytest.mark.parametrize("peak", [None, "two"])
+def test_a_visit_with_no_readable_peak_is_never_a_touch(peak):
+    async def go(w):
+        await w.held(about=("person:unknown",))
+        await w.visit("no-peak", 100, [1, 1, 1, 2, 2, 2], peak=peak)
+        await w.tick(T + 20 * H)
+        assert await w.touches() == {} and w.market.bids == []
+    run(go)
+
+
 def test_a_link_orion_drew_becomes_a_touch_and_a_new_touch_never_undoes_a_mark():
     async def go(w):
         await w.held()

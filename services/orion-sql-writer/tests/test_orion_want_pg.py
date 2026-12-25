@@ -295,13 +295,21 @@ def test_the_life_of_a_want_on_the_real_ddl():
 
 
 def test_the_read_grant_names_every_column_of_the_three_tables():
-    """Named columns only. Compared with the real tables, so a column left out of the grant is seen here."""
+    """Named columns only. Compared with the real tables after every migration that names one of them, so a column that a later
+    migration adds and no grant file names is seen here, not lost to Orion without a word."""
     sqlalchemy = pytest.importorskip("sqlalchemy")
     pytest.importorskip("psycopg2")
     import re
 
-    granted = {t: {c.strip() for c in cols.split(",")} for cols, t in re.findall(
-        r"GRANT SELECT \(([^)]*)\)\s+ON public\.(\w+) TO orion_readonly;", GRANT.read_text(encoding="utf-8"))}
+    three = ("orion_want_touch", "orion_want_touch_mark", "orion_want_offer")
+    named = re.compile(r"\b(?:" + "|".join(three) + r")\b")
+    later = [p for p in sorted(LIFE.parent.glob("manual_migration_*.sql"))
+             if p != LIFE and not p.stem.endswith("_rollback") and named.search(p.read_text(encoding="utf-8"))]
+    granted: dict = {}
+    for path in sorted(GRANT.parent.glob("*_grant_orion_readonly_*.sql")):
+        for cols, t in re.findall(r"GRANT SELECT \(([^)]*)\)\s+ON public\.(\w+) TO orion_readonly;", path.read_text(encoding="utf-8")):
+            if t in three:
+                granted.setdefault(t, set()).update(c.strip() for c in cols.split(","))
     schema = "orion_want_grant_" + uuid4().hex[:10]
     admin = sqlalchemy.create_engine(DSN, isolation_level="AUTOCOMMIT")
     engine = sqlalchemy.create_engine(DSN, connect_args={"options": f"-csearch_path={schema}"})
@@ -311,13 +319,14 @@ def test_the_read_grant_names_every_column_of_the_three_tables():
         _run(engine, MIGRATION)
         with engine.begin() as c:
             c.exec_driver_sql("CREATE TABLE orion_project (project_id text)")
-        _run(engine, LIFE)
+        for path in (LIFE, *later):
+            _run(engine, path)
         with engine.connect() as c:
             real: dict = {}
             for table, column in c.exec_driver_sql("SELECT table_name, column_name FROM information_schema.columns "
                                                    f"WHERE table_schema = '{schema}'"):
                 real.setdefault(table, set()).add(column)
-        assert granted == {t: real[t] for t in ("orion_want_touch", "orion_want_touch_mark", "orion_want_offer")}
+        assert granted == {t: real[t] for t in three}
     finally:
         engine.dispose()
         with admin.connect() as c:

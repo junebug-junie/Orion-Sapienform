@@ -75,6 +75,12 @@ A want can be followed by id from being held to an answer. Today that path does 
 - Finding (Orion, round 2): a plan whose moment never comes could sit forever unseen.
   - Fix: after a week the want comes back to Prime and says so. `dig want` shows the plan's age.
   - Evidence: `test_a_plan_whose_moment_never_comes_is_brought_back_after_a_week_and_says_so`.
+- Finding (Orion, round 3): a camera visit with no readable people count passed the camera rule most easily.
+  - Fix: such a visit is never a touch.
+  - Evidence: `test_a_visit_with_no_readable_peak_is_never_a_touch`.
+- Finding (Orion, round 3): a column added later could be closed to Orion without a word.
+  - Fix: the grant test reads every migration that names one of the three tables.
+  - Evidence: a planted column made `test_the_read_grant_names_every_column_of_the_three_tables` fail.
 - Finding: a link Orion makes could show Prime a record held back from it.
   - Fix: only the record's id is stored.
   - Evidence: a test on such a link.

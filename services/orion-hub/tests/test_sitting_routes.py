@@ -503,30 +503,38 @@ def test_a_typed_name_makes_a_person_and_reaches_orion(caplog) -> None:
         assert "Zelda Quux" not in [p["name"] for p in (await client.post("/api/sitting/start")).json()["people"]] + await shown()
         assert await typed(one, "Zelda Quux") == ("Zelda Quux", ["Ana", "Bo", "Zelda Quux"])
         assert "Zelda" not in caplog.text
-        # Typing somebody who is in the list is the same as picking them, and an animal is no new person.
+        # Typing somebody who is in the list is the same as picking them.
         assert (await typed(one, "bo"))[0] == "Bo"
-        before = await pool.fetchval("SELECT count(*) FROM person")
-        assert (await typed(one, "Rex"))[0] == "Rex" and await pool.fetchval("SELECT count(*) FROM person") == before
+        # A row no list shows, with an accent: she reads the name back as that row has it.
+        await pool.execute("INSERT INTO person (person_id, display_name) VALUES ('person-x', 'Zoë')")
+        told, listed = await typed(one, "Zoe")
+        assert told == "Zoë" and "Zoë" in listed and "Zoë" in await shown()
 
     caplog.set_level("INFO")
     _run(body)
 
 
 @needs_pg
-@pytest.mark.parametrize("name", ["zelda quux", "Zelda quux", "mail carrier", "Orion"])
-def test_a_name_the_github_check_would_not_know_stays_on_her_answer(name) -> None:
+@pytest.mark.parametrize("name, hidden", [
+    ("zelda quux", "Zelda"), ("Zelda quux", "Zelda"), ("mail carrier", "Mail"), ("Orion", "Orion"),
+    ("Quillon (Zelda)", "Zelda"), ("Quillon's sister Zelda", "Zelda"), ("Vantreese, Zelda", "Zelda"), ("Quillon with Zelda", "Zelda"),
+    ("Rex", "Rex"), ("Xander Quux", "Xander"), ("Marlow", "Marlow")])       # a pet; marked not a person; a row in small letters
+def test_a_name_the_github_check_would_not_know_stays_on_her_answer(name, hidden) -> None:
+    from orion.memory.mesh_edge import PERSON_NAMES_SQL
     from orion.privacy.public_text import holds_name, name_hashes
-
-    assert not holds_name(f"I saw {name} today", set(), name_hashes([name]))      # the check itself, not a copy of its rule
 
     async def body(pool, client):
         await _people(pool)
+        await pool.execute("INSERT INTO person (person_id, display_name, status) VALUES ('x1', 'Xander Quux', 'not_a_person'), "
+                           "('person-x2', 'marlow', 'active')")
         await _belief(pool, "Ana", shadow=False)
         cid = (await _start(client))["cards"][0]["check_id"]
         before = await pool.fetchval("SELECT count(*) FROM person")
         r = await client.post(f"/api/sitting/checks/{cid}/answer", json={"verdict": "wrong", "who": {"kind": "other", "name": name}})
         assert r.status_code == 200 and [p["name"] for p in r.json()["people"]] == ["Ana", "Bo"]
-        assert await pool.fetchval("SELECT true_label FROM vision_belief_check") == name
+        assert (await pool.fetchval("SELECT true_label FROM vision_belief_check")).lower() == name.lower()
+        knows = name_hashes(r["text"] for r in await pool.fetch(PERSON_NAMES_SQL))
+        assert not holds_name(f"I saw {hidden} today", set(), knows)          # so Orion must not read it
         assert await pool.fetchval("SELECT true_label FROM vision_name_correction") is None
         assert await pool.fetchval("SELECT count(*) FROM person") == before
 

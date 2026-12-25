@@ -92,7 +92,7 @@ No env keys. `config/vision_frame_router.yaml` gains a `moving_person` block for
 
 ```text
 CI's "visual confirmation" list on a throwaway Postgres: 575 passed
-Sitting and People routes on Postgres: 39 passed
+Sitting and People routes on Postgres: 46 passed
 Sitting page in Firefox (keyboard) and WebKit (390 px, taps): 16 passed
 Walkway fast looks: 18 passed. Gate: 8 passed
 orion-vision-host in its own image: 464 passed, 5 failed. The same 5 fail on main there (test_run_identity_face.py).
@@ -120,6 +120,15 @@ UNVERIFIED: how long one full pass of deciding past visits takes on live data. I
 ```
 
 ## Review findings fixed
+
+A review of the typed-name change found these, each reproduced through the real routes:
+
+- Finding: the check was asked about what she typed, not about the row that protects the name. A pet's name, a card marked "not a person" and a row in small letters all let a name through that the check for GitHub does not know.
+  - Fix: it is asked about the text Orion would read, with the rows that check loads. Evidence: `test_a_name_the_github_check_would_not_know_stays_on_her_answer`.
+- Finding: "Quillon's sister Zelda" passed because one of its words was known.
+  - Fix: every word must be known (`wholly_known`). Same test.
+- Finding: "Zoe" typed for a row "Zoë" that no list shows left her out of the list.
+  - Fix: the name is stored as that row has it. Evidence: `test_a_typed_name_makes_a_person_and_reaches_orion`.
 
 Orion's second review (5 questions) changed these:
 
@@ -166,7 +175,7 @@ Three review rounds by subagents (17, 10 and 5 findings). Two of the first are l
 ## Decided by Juniper on 2026-12-25
 
 1. **A told name and a correction become moments in Orion's own record.** Yes, in its own pull request, because it changes what Orion remembers. Today both are only lines in a turn, so Orion cannot find later that they were told a name, or that it was wrong. Orion asked for this. Nothing is lost by the wait: no name can be told before a camera passed.
-2. **A name she types reaches Orion.** Yes, and built here: it also makes a person row, because the check that keeps private names off GitHub reads that table. That check only knows names whose every word starts with a capital, so any other text stays on her answer, and the page says so. A name she takes back leaves an unused person row that no list shows. Hub's login needs `INSERT` on `person`; it is in the role file of step 1 below. Evidence: `test_a_typed_name_makes_a_person_and_reaches_orion`, `test_a_name_the_github_check_would_not_know_stays_on_her_answer`.
+2. **A name she types reaches Orion.** Yes, and built here: it also makes a person row, because the check that keeps private names off GitHub reads that table. The code asks that check, with the rows it really loads, whether it knows every word of the name Orion would read. If not, the name stays on her answer: small letters, a remark ("Quillon (neighbor)"), a pet's name, or a card she marked "not a person". The page tells her to type only the name, with capitals. The same question is asked about a name she picks from the list: 3 of the 24 people there today have a label the check does not know in full, so Orion would hear "somebody else" for those until she renames them. A name she takes back leaves an unused person row that no list shows. Hub's login needs `INSERT` on `person`; it is in the role file of step 1 below. Evidence: `test_a_typed_name_makes_a_person_and_reaches_orion`, `test_a_name_the_github_check_would_not_know_stays_on_her_answer`.
 
 Not a question any more: names from saved copies stay out of a sitting, as the code has it. An earlier version of this page recommended letting them in at the laptop and the office. Counting them showed it would add almost nothing there: 2 office visits in 14 days, and the laptop has read faces live since its second day. Nearly all saved faces are from the front door (28 visits), where small faces were never compared.
 

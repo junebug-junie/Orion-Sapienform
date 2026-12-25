@@ -23,8 +23,8 @@ GitHub knows only that table.
 **Blind.** The page never learns which of the two a card is. Card order is the random check_id.
 
 **A name she types** that is not in the list makes a ``person`` row (Juniper, 2026-12-25), the same one a camera card would make, and
-Orion reads it in the correction. Only a name the check for GitHub would know from that row: every word with a capital. Anything else
-("mail carrier", a name in small letters) stays on her check row, and the correction says only that the name was wrong. Taken back, the
+Orion reads it in the correction. Only a name the check for GitHub knows in full from that table: every word with a capital and no
+remark. Anything else ("mail carrier", "Quillon (Zelda)", a pet's name) stays on her check row, and the correction says only that the name was wrong. Taken back, the
 row stays, but no list shows it any more. A typed name is never logged.
 """
 
@@ -42,8 +42,9 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 
+from orion.memory.mesh_edge import PERSON_NAMES_SQL
 from orion.person_model.record import minted_person_id, name_key
-from orion.privacy.public_text import name_hashes
+from orion.privacy.public_text import name_hashes, wholly_known
 from orion.vision.belief_gate import CAMERA_CHECKED, CHECKED, CHECKS_SQL, PEOPLE_SQL, gate, kept_names, person_key, under_kept_names
 
 from scripts import ask_routes
@@ -156,7 +157,7 @@ WHERE p.status = 'active' AND p.merged_into IS NULL AND p.role NOT IN ('self', '
     OR EXISTS (SELECT 1 FROM person m WHERE m.merged_into = p.person_id) OR {SAID_IN_A_SITTING})
 ORDER BY lower(p.display_name), p.person_id
 """
-_EVERYBODY_SQL = "SELECT person_id, display_name, role, merged_into FROM person"
+_EVERYBODY_SQL = "SELECT person_id, display_name, role, status, merged_into FROM person"
 # Whom the name on a card means, also through "same person as".
 _PERSON_OF_NAME_SQL = """
 SELECT coalesce(merged_into, person_id) FROM person
@@ -352,41 +353,45 @@ def camera_words(stream_id: str) -> str:
     return CAMERAS.get(stream_id, stream_id)
 
 
-async def _typed(conn: Any, name: str) -> tuple[set[str], bool]:
-    """(whom in her list the typed name means, may Orion read it). Makes the person row when nobody has that name yet: in
-    the caller's transaction, so an answer that is refused leaves no row."""
+async def _typed(conn: Any, name: str) -> tuple[str, str]:
+    """(person_id, name) of whom a typed name means; no id when that is nobody, or more than one. Makes the person row when nobody has
+    that name yet: in the caller's transaction, so an answer that is refused leaves no row."""
+    rows = {r["person_id"]: r for r in await conn.fetch(_EVERYBODY_SQL)}
     key = name_key(name)
-    same = [r for r in await conn.fetch(_EVERYBODY_SQL) if name_key(r["display_name"]) == key]
-    guarded = bool(key and name_hashes([name]))
-    if guarded and not same:
+    same = [r for r in rows.values() if name_key(r["display_name"]) == key]
+    if not same and key and wholly_known(name, name_hashes([name])):
         await conn.execute("INSERT INTO person (person_id, display_name) VALUES ($1, $2) ON CONFLICT (person_id) DO NOTHING",
                            minted_person_id(key), name)
         logger.info("sitting_person_added person_id=%s", minted_person_id(key))
-    return {r["merged_into"] or r["person_id"] for r in same if r["role"] not in ("self", "animal")}, guarded
+        return minted_person_id(key), name
+    kept = [rows.get(i) for i in {r["merged_into"] or r["person_id"] for r in same if r["role"] not in ("self", "animal")}]
+    if len(kept) == 1 and kept[0] and kept[0]["status"] == "active" and kept[0]["merged_into"] is None:
+        return kept[0]["person_id"], kept[0]["display_name"]
+    return "", name
 
 
 async def _who_it_was(conn: Any, said: str, who: Optional[Who]) -> tuple[Optional[str], Optional[str]]:
-    """(her answer, what Orion may read of it). They differ only for a typed name the check for GitHub would not know."""
+    """(her answer, what Orion may read of it). The second is empty for a name the check for GitHub would not know in full: that check
+    is asked about the text Orion would read and the rows it really loads, not about what she typed."""
     if who is None:
         raise HTTPException(status_code=422, detail="who_missing")
     if who.kind == "stranger":
         return None, None
-    known = {r["person_id"]: r["name"] for r in await conn.fetch(_KNOWN_PEOPLE_SQL)}
-    said_ids = {r[0] for r in await conn.fetch(_PERSON_OF_NAME_SQL, said)}
-    person_id = who.person_id
-    typed, guarded = "", True
     if who.kind == "other":
         typed = ask_routes.clean_name(who.name)
         if not typed:
             raise HTTPException(status_code=422, detail="name_empty")
-        ids, guarded = await _typed(conn, typed)
-        ids &= set(known)      # she typed somebody who is in the list after all
-        person_id = ids.pop() if len(ids) == 1 else ""
-    elif person_id not in known:
-        raise HTTPException(status_code=422, detail="person_not_known")
-    if person_id in said_ids or (known[person_id] if person_id else typed).casefold() == said.strip().casefold():
+        person_id, name = await _typed(conn, typed)
+    else:
+        known = {r["person_id"]: r["name"] for r in await conn.fetch(_KNOWN_PEOPLE_SQL)}
+        if who.person_id not in known:
+            raise HTTPException(status_code=422, detail="person_not_known")
+        person_id, name = who.person_id, known[who.person_id]
+    said_ids = {r[0] for r in await conn.fetch(_PERSON_OF_NAME_SQL, said)}
+    if person_id in said_ids or name.casefold() == said.strip().casefold():
         raise HTTPException(status_code=422, detail="that_is_who_orion_said")
-    return (known[person_id], known[person_id]) if person_id else (typed, typed if guarded else None)
+    people = name_hashes([r["text"] for r in await conn.fetch(PERSON_NAMES_SQL)])
+    return name, name if wholly_known(name, people) else None
 
 
 async def _save(request: Request, check_id: str, body: Optional[AnswerBody]) -> dict[str, Any]:

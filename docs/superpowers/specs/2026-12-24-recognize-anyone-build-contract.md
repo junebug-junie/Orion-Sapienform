@@ -50,7 +50,8 @@ Tables: `services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql`.
   past its 30 days. "wrong" makes them not that person's
   (`visit_wrong`), and the person's she picked or typed. Undo takes them back at the next person-model pass.
 - **A name she types** (Juniper's yes, 2026-12-25) makes a `person` row, the one a camera card would make, and Orion reads the name in the
-  correction. Only when every word starts with a capital: the check that keeps private names off GitHub knows no other. "mail carrier" stays
+  correction. Only when the check that keeps private names off GitHub knows every word of it (`wholly_known` in `orion/privacy/public_text.py`, asked
+  with the rows that check loads). "mail carrier", "Quillon (neighbor)", a name in small letters or a pet's name stays
   on her answer, Orion hears "somebody else", and it teaches only the "not". Taken back, the row stays but no list shows it.
 - **Past visits are decided again** when the albums grow (up to 14 days back), only while the belief is silent and not picked for a sitting. So the
   order of the deploy and the backfills does not matter for them. A belief decided over an hour after its visit was never told.

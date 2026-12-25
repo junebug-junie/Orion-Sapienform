@@ -283,7 +283,7 @@
         answer("wrong", { kind: "other", name: input.value });
       });
       box.appendChild(form);
-      box.appendChild(el(doc, "p", "quiet", "A name you type here is added to your people list, and Orion may be told it was them. Start every word of a name with a capital. Anything else, like “mail carrier”, stays with your answer: Orion is told only that it was not " + c.name + "."));
+      box.appendChild(el(doc, "p", "quiet", "A name you type here is added to your people list, and Orion may be told it was them. Type only the name, every word with a capital. Anything else, like “mail carrier”, stays with your answer: Orion is told only that it was not " + c.name + "."));
       box.appendChild(button("wide", "I don't know them", function () { answer("wrong", { kind: "stranger" }); }, "stranger"));
       box.appendChild(button("wide", "Back", function () { picking = false; card(); }, "back"));
       return box;

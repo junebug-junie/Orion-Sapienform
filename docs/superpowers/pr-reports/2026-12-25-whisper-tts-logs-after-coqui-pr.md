@@ -91,6 +91,9 @@ CPU-only containers from the service's image (numpy 1.22.0, scipy 1.11.4, TTS 0.
   check_log_after_coqui.py           ok=True, root_level=20
   the same with the fix taken out    ok=False, root_level=30, exit 1
   with --speak (real voice, one clip) ok=True, root_level=20, INFO lines show
+  app/main.py's own logging, warm_tts() and process_tts_request() with a stand-in bus, real voice on CPU:
+    with the fix     tts_warm_done and "Sent TTS reply" both show
+    before the fix   the reply is published, and not one [WHISPER-TTS] line shows
   a trace of the change: numpy/distutils/log.py line 89, through setuptools/_distutils/log.py
 ```
 

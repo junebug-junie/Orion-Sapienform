@@ -2,7 +2,7 @@
 
 ## Why this exists
 
-The database that holds Orion's graphs crashed twice on 2026-12-24. We run a June version and ask for "latest", which is now a different engine. A routine re-download could move Orion's graphs to it with no way back.
+The database that holds Orion's graphs crashed twice on 2026-12-24 and again on 2026-12-25. We run a June version and ask for "latest", which is now a different engine. A routine re-download could move Orion's graphs to it with no way back.
 
 ## The broader arc
 
@@ -29,7 +29,7 @@ No broader arc found. I searched the design specs and the open issues for Falkor
 
 ## What this does not do
 
-- It is not a proven fix for the 20:23 crash. Its cause is unknown and I could not reproduce it.
+- It is not a proven fix for the crash of 2026-12-24 20:23Z, which came back on 2026-12-25 at 07:49Z. What sets it off is now known: Hub reading all of Orion's lived answers. Why the server breaks on that read is not. I could not reproduce it.
 - It does not stop damaged entries from appearing. Their cause is unknown too.
 - It does not make deleting a damaged entry safe. On 4.24.1, deleting the edge does nothing, and deleting its node still crashes the server.
 - It does not record a restart that Docker does after a crash. Only restarts that go through a pull are recorded.
@@ -110,6 +110,26 @@ Damaged edge on 4.24.1: DELETE does nothing, SET gives an error, DETACH DELETE o
 Ordinary edge with no properties: read, SET and DELETE work on 4.18.11 and 4.24.1
 ```
 
+## The crash came back (2026-12-25 07:49:29Z)
+
+```text
+                    2026-12-24 20:23:46Z      2026-12-25 07:49:29Z
+assertion           networking.c:2612         networking.c:2612   ('c->reply_bytes == 0' is not true)
+client              new connection, redis-py 5.2.1, from the host network, GRAPH.RO_QUERY   (both)
+commands sent       10                        7
+bytes sent to it    3,145,395                 3,145,421
+omem, reply list    232, empty                232, empty          (232 bytes counted on an empty list)
+Hub at that moment  reading_resonance_findings_unavailable error=ConnectionError   (both)
+save running        no                        no
+```
+
+- **The read:** `worldview_pool` in `orion/world_pulse_read/resonance_records.py`, its fifth and last query, all `LivedAnswer` nodes. The command counts fit it both times. Hub logs the end of the fourth query 6 ms and 11 ms before the crash.
+- **What Redis checks there:** when the last piece of a reply is sent, its count of bytes still to send must be 0. It was 232.
+- **What it is not:** the damaged edge (that crash has a different trace), memory (536 MB used, no limit) or a save.
+- **Lost:** 6,643 graph changes since the save 132 s earlier. Some may have been written again since. Not checked.
+- **4.24.1:** it ships Redis 8.10.2 where 4.18.11 ships 8.6.3. The same check is still in 8.10.2, so a fix is not shown.
+- The full report is kept on athena in `~/.orion/falkordb-backups/crash-reports/`.
+
 ## Review findings fixed
 
 - Finding: a save already running could be taken for ours, so the copy could miss recent writes.
@@ -152,6 +172,10 @@ A pull on athena restarts `orion-falkordb`. It needs Juniper's yes. Every graph 
 - Severity: low
 - Concern: after a lost graph, FalkorDB is skipped by every pull until the `graphs-lost` file is removed.
 - Mitigation: the pull prints it each time, and the README says when to remove the file.
+
+- Severity: medium
+- Concern: the `reply_bytes` crash may also happen on 4.24.1. It hit twice in 12 hours on 4.18.11.
+- Mitigation: watch the restart count after the deploy. Making Hub's read smaller and less frequent is a separate change, not built.
 
 - Severity: medium
 - Concern: going back loses every graph write since the copy.

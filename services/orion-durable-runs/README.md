@@ -1624,8 +1624,8 @@ Prime asks about one thread of its agenda. orion-mind sends the request through 
   template. The model is asked once more with the reason. "unclear" and a replicant's "refuse" are answers and are never asked again. Two unusable answers at one step end the run as failed, with the reason. One at a time, at most 4 a day.
 - **Review** (`EXPLORATION_REVIEWS_ENABLED`). Curiosity's replica supports, challenges or refuses one finding, with its reason, from the finding's evidence and curiosity's own
   newest runs. One open review for each thread. It is off until a replicant is shown to disagree (issue #5099). Before that switch goes on, run
-  `PYTHONPATH=. python orion/curiosity/replica/evals/run_review_eval.py --live --lane metacog`, and again with `--lane agent`: it makes live model calls. A review asks the
-  fast card first and goes to an agent card when that one is busy, where another model answers. The nine cases are a smoke test.
+  `PYTHONPATH=. python orion/curiosity/replica/evals/run_review_eval.py --live` with `--lane metacog`, `--lane agent` and `--lane agent-gpu2`: it makes live model calls. A review asks the
+  fast card first and goes to one of the two agent cards when that one is busy, where other models answer. The nine cases are a smoke test.
 
 Both need `EXPLORER_INVESTIGATIONS_ENABLED=true` in orion-explorer. An investigation reserves its 4 planned calls at the start, takes the hour's place one call at a time, and
 gives back what it did not use. Its calls come out of `MODEL_CALL_EXPLORATION_SHARE`, so below 4 it is refused. A request that arrives more than 4 minutes after it was asked for is refused too. A review's calls count in the day and in their band, not

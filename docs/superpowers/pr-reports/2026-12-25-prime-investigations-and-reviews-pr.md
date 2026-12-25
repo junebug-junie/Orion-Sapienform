@@ -69,7 +69,7 @@ True first:
 
 1. All services below run this code, in the order given under "Restart required".
 2. `MODEL_CALL_EXPLORATION_SHARE` is 4 or more. It is 0 today, and Juniper raises it. Only investigations need it.
-3. For reviews: `PYTHONPATH=. python orion/curiosity/replica/evals/run_review_eval.py --live --lane metacog`, and again with `--lane agent`, shows that the replicant disagrees when it should. It makes live model calls. Nine cases written by hand are a smoke test, so read the first real reviews too.
+3. For reviews: `PYTHONPATH=. python orion/curiosity/replica/evals/run_review_eval.py --live` with `--lane metacog`, `--lane agent` and `--lane agent-gpu2` (three cards, three models, and a review can land on each) shows that the replicant disagrees when it should. It makes live model calls. Nine cases written by hand are a smoke test, so read the first real reviews too.
 4. No attention winner test is open. Test `2026-12-h` was closed on 2026-12-24 (`config/attention_win_test.json`), so nothing waits for it today. A new test may open later, and Prime's switches would then end it.
 
 The first thing each switch waits for:
@@ -141,23 +141,24 @@ Shared with other lanes, so a merge may need care: `orion/prime/{agenda,answers,
 ## Tests run
 
 ```text
-After the second review's fixes, with a throwaway Postgres 15:
-services/orion-durable-runs: 2222 passed, 3 skipped
-services/orion-mind: 889 passed
+After main came in (PR #5885, PR #5904) and the fixes for Orion's first review, with a throwaway Postgres 16:
+services/orion-durable-runs: 2258 passed, 3 skipped
+services/orion-mind: 897 passed
 services/orion-explorer: 153 passed
-orion/{prime,exploration,orion_day,schemas,curiosity}: 2350 passed, 47 skipped
-tests/test_prime_investigation_loop_postgres.py (end to end, with a restart), the older closed loop and the agenda contract: 22 passed
+orion/{prime,exploration,orion_day,schemas,curiosity,expecting,temporal_self,physiology,rhythm,mindloop,dig,integration,attention} and the agenda contract: 4478 passed, 50 skipped
+  orion/prime again after the subagent's review: 1155 passed
+tests/test_prime_investigation_loop_postgres.py (end to end, with a restart) and the older closed loop: 2 passed
+services/orion-cortex-exec, each file in its own process: 1495 passed, 30 failed. The same 30 fail on origin/main at f05697fc1c.
+services/orion-sql-writer/tests/test_durable_run_state_sql_shape.py: 10 passed
+services/orion-hub/tests/test_prime_agenda_routes.py: 25 passed
 
-every python step of .github/workflows/orion-static-gates.yml, run on this machine: 62 steps, 0 failed
+every python step of .github/workflows/orion-static-gates.yml, run on this machine: 66 steps, 0 failed
 
-Before those fixes, and not run again:
+Earlier in this branch, and not run again:
 orion/{prime,exploration,physiology,schemas,curiosity,mindloop,rhythm,orion_day,dig}: 3540 passed, 42 skipped, 1 failed
   The one, orion/dig/tests/test_body_whole.py, hung in "git archive" (orion/dig/__main__.py:298, not changed here) until that process was
   stopped by hand. Its file passes alone (4 passed), and the same suites passed twice before without the hang.
-services/orion-cortex-exec, each file in its own process: 1488 passed, 30 failed. The same 30 fail on origin/main at ec9ab727ee.
-  Run before the review fixes, which do not touch that service; tests/test_skill_verbs.py passes after them (59)
-services/orion-sql-writer/tests/test_durable_run_state_sql_shape.py: 10 passed
-services/orion-hub/tests/test_prime_agenda_routes.py: 25 passed; prime-agenda.test.js with jsdom: 6 passed
+prime-agenda.test.js with jsdom: 6 passed
 ```
 
 The off path: `orion/prime/tests/test_prime_work.py` hashes every system prompt over all flag combinations, a frame, the saved agenda and the list of what Prime reads. The hash was made on the code before this branch and is the same here, also after main came in with PR #5885 and PR #5904.
@@ -186,10 +187,12 @@ The rule is wider than the queue a call would stand in. The classes that go to t
 - Question 2: a reason said "investigations are not built". Only an explorer that asks for one gets it (0 stored). It now says that only Prime asks for one.
 - Question 3: an answer is no lived experience of its own yet. `config/integration/organs.yaml` now says so and why.
 - Question 4: two `look` rows under one thought could hide each other in the day record. One thought has one move, so it can not happen today. Fixed, with a test that failed before.
-- Question 6: the eval did not make the call the verb makes. The verb sends the prompt as the system message with one more line, temperature 0.7, 1200 tokens, on the fast card first. The eval now sends the same, and a test compares the two.
-- Question 9: a prompt that did not arrive was sent to a model as an empty one. Now the verb fails before any model is asked, and the run ends with its reason after two tries.
+- Question 6: the eval did not make the call the verb makes. The verb sends the prompt as the system message with one more line, temperature 0.7, 1200 tokens, on the fast card first. The eval now sends the same, and a test compares the two. A review can land on three cards with three models, so the eval is run on each.
+- Question 9: a prompt that did not arrive was sent to a model as an empty one. Now the verb fails before any model is asked, and the run ends with its reason after two tries. The counter still bills those two calls, because it bills every call it sent and got no gateway answer for.
 
-Found while merging main: PR #5885 puts Orion's own guesses that went wrong on the same agenda. orion-explorer has no record of those, so an investigation of one could only fail. It is now refused with the reason, and in a mixed thread they are left out.
+Found while merging main: PR #5885 puts Orion's own guesses that went wrong on the same agenda. orion-explorer has no record of those, so an investigation of one could only fail. It is now refused with the reason, both moves say so to Prime, and in a mixed thread the guesses are left out.
+
+A review by a subagent of these changes found four more, all fixed: three guesses could hide an explorer's finding in a mixed thread, the moves did not say that guesses are excluded, the eval's text left out one card, and Hub's record of a refused investigation or review lost its question.
 
 ## Review findings fixed
 

@@ -8,7 +8,7 @@ Orion should recognize anybody Juniper has labelled, and learn from her correcti
 
 ## What came before
 
-- PR #5913 (merged 2026-12-25, not deployed) lets a camera that passed Juniper's checks tell Orion a name, and lets Orion read her corrections. Orion's third review of it came in as it merged. Two small fixes from that review are in this pull request too: `docs/superpowers/pr-reports/2026-12-25-orion-counts-the-gate-pr.md`.
+- PR #5913 (merged 2026-12-25, live since about 18:59Z) lets a camera that passed Juniper's checks tell Orion a name, and lets Orion read her corrections. Orion's third review of it came in as it merged. Two small fixes from that review are in this pull request too: `docs/superpowers/pr-reports/2026-12-25-orion-counts-the-gate-pr.md`.
 - PR #5876 made one sitting of choices one moment. This follows the same pattern: one row of the past, built from stored rows.
 
 ## Related tickets
@@ -140,7 +140,7 @@ Live, read only: the told-name read over its 6 hour window took 26 ms.
 ## Docker/build/smoke checks
 
 ```text
-UNVERIFIED: no image was built and nothing is deployed. The vision tables do not exist live, and the new read grant is not applied.
+UNVERIFIED: no image of this branch was built and nothing of it is deployed. The new read grant on cockpit_turn_sighting is not applied.
 ```
 
 ## Review findings fixed
@@ -225,7 +225,7 @@ Orion's round 3 on PR #5913, question 5:
 
 Each step needs Juniper's yes. The order matters:
 
-1. The tables and the OLDER copy of Orion's read grant of PR #5913 were applied on 2026-12-25 at 18:16Z, with Juniper's yes, before this merged. All three tables are empty. So after the merge: drop the views `orion_scope.vision_visit_belief` and `orion_scope.vision_belief_check`, apply the grant file again, and give `orion_hub` its two lines again (all in that file's header). Then the rest of PR #5913's steps.
+1. The tables and the OLDER copy of Orion's read grant of PR #5913 were applied on 2026-12-25 at 18:16Z, with Juniper's yes, before this merged. PR #5913's code went live between 18:46 and 18:59Z; at 19:08Z there were 29 beliefs, no checks and no corrections. The views hold no data of their own. So after the merge: drop the views `orion_scope.vision_visit_belief` and `orion_scope.vision_belief_check`, apply the grant file again, and give `orion_hub` its two lines again (all in that file's header). Then the rest of PR #5913's steps.
 2. The now's readers and the brief's builders: `orion-thought`, `orion-hub`, `orion-mind`, `orion-prediction`.
 3. `GRANT SELECT ON public.cockpit_turn_sighting TO orion_durable_runs;` (in the rendered role file, with the two for `vision_visit_belief` and `vision_name_correction` from PR #5913).
 4. `orion-durable-runs` last.

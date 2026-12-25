@@ -652,12 +652,12 @@ function render(){
   function li(e, other, verb){ return '<li'+(e.joined?'':' class="nj"')+'>'+verb+' <button data-a="go" data-id="'+other+'">'+esc(byId[other].t)+'</button>: '+esc(e.label)+(e.joined?'':' (not joined yet)')+'</li>'; }
   if(ins.length){ h+='<p class="sub">Receives</p><ul class="links">'+ins.map(function(e){return li(e,e.from,"from");}).join("")+'</ul>'; }
   if(outs.length){ h+='<p class="sub">Sends</p><ul class="links">'+outs.map(function(e){return li(e,e.to,"to");}).join("")+'</ul>'; }
-  h+='<p class="note" style="border-color:var(--line)">In the built surface this panel would show the part\'s latest stored rows, and each dot would be one of them. Which rows is a design question for each part.</p>';
+  h+='<p class="note" style="border-color:var(--line)">Storyboard text. Its figures come from a board dated Dec 9 to 16, 2026, and are not live. In the built surface this panel would show the part\'s latest stored rows, and each dot would be one of them. Which rows is a design question for each part.</p>';
   body.innerHTML=h;
 }
 function renderLoop(){
   var c=cur(), L=LOOP[S.step-1], h='';
-  h+='<p class="note">Proposal. The replay over 147 past moments said no, so none of this is built. Steps 4 and 5 are marked later in the design.</p>';
+  h+='<p class="note">Proposal. The replay over 147 past moments said no, so none of this is built. Steps 4 and 5 are marked later in the design.</p><p class="note"><b>Made-up example.</b> The claims, odds and records in this panel were invented for the storyboard. They are not Orion\'s and were not measured.</p>';
   h+='<div class="steps" role="group" aria-label="Loop step">'+LOOP.map(function(s,i){ return '<button class="'+(s.later?"later":"")+'" data-a="step" data-v="'+(i+1)+'" aria-pressed="'+(S.step===i+1)+'"><b>'+(i+1)+'</b>'+esc(s.n)+'</button>'; }).join("")+'</div>';
   h+='<p class="ask">'+esc(L.line)+'</p>';
   var hap=S.outcome===true, w=(c.has&&S.outcome!==null&&S.outcome!=="unknown")?weight(c.stated,c.usual,hap):null;

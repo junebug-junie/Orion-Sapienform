@@ -25,7 +25,7 @@ Nothing runs differently. Juniper and Orion can read a design, with five picture
 
 ## What this does not do
 
-It builds no page, route, file or check. It does not stamp correlation ids on the kinds that lack one. It does not build Expecting. The storyboard's motion is an example, not live data.
+It builds no page, route or map file, and adds no check. It does not stamp correlation ids on the kinds that lack one. It does not build Expecting. The storyboard's motion is an example, not live data.
 
 ## Summary
 
@@ -44,13 +44,14 @@ Inner Sky card with five tabs (Inner Sky, Clouds, Mesh, Block, Cites). The organ
 
 ## Architecture touched
 
-None. Docs only.
+None. Docs, and one review date in a file CI reads.
 
 ## Files changed
 
 - `docs/superpowers/specs/2026-12-24-sky-mind-operator-surface-design.md`: the design.
 - `docs/superpowers/specs/assets/2026-12-24-sky-mind-operator-surface/`: five PNG pictures and `storyboard.html`.
 - `docs/superpowers/pr-reports/2026-12-24-sky-mind-operator-surface-design.md`: this report.
+- `orion/sentience_striving_program/instruments.yaml`: one review date.
 
 ## Schema / bus / API changes
 
@@ -67,21 +68,38 @@ None.
 ## Tests run
 
 - None. No code changed.
-- The live figures in the design were read with four SELECTs on 2026-12-24 at 23:35 UTC.
+- The live figures in the design were read with SELECTs on 2026-12-24 at 23:35 UTC, and again on 2026-12-25 at 03:03 UTC for coverage, page-load cost, feed gaps and cut paths.
+- One real chat turn was read through the live replay route: 115 steps, 0.1 s.
+- `python3 scripts/check_sentience_instruments.py --static-only`: all claims hold, after the date change below.
 - The storyboard was looked at in headless Chromium only. Firefox and Safari are not checked.
 
 ## Review findings fixed
 
-- No code review was run: the change is a design, pictures and one example page that no service loads.
+- No code review was run: the change is a design, pictures, one example page that no service loads, and one review date.
+- Finding (Orion, round 1): "in shadow" cannot be worked out from row counts.
+  - Fix: the reader is declared in the map as `read_by`, checked by CI, and shown apart from the status.
+- Finding (Orion, round 1): one window per part hides a silent feed behind a busy one.
+  - Fix: status is per feed, with "writer not seen", "not known" and "rare" beside "quiet".
+- Finding (Orion, round 1): one blended coverage percent misleads.
+  - Fix: coverage per kind, with its own time, and three separate reasons a light cannot be replayed.
+- Finding (Orion, round 1): new map exemptions would not be listed for the reviewer.
+  - Fix: patch 1 adds them to the seam check's list.
+- Finding (Orion, round 1): made-up numbers could be quoted as Orion's.
+  - Fix: every panel of the example loop says they are invented; `loop.png` and `part.png` were made again.
+- Finding (while checking Orion's point 8): stored paths name services, not organs, so replay would have lit almost no box.
+  - Fix: the map also places steps by channel and service, with a strip for shared services.
+- CI: the static gate failed because one entry in `orion/sentience_striving_program/instruments.yaml` passed its 90-day review limit at midnight UTC. The entry was read against the code and the live table, still holds, and its review date is now 2026-12-25.
 
 ## Risks
 
 - The pictures show example motion. A reader could take them for live data. The design and the storyboard both say so.
+- How many steps of a real turn the map can place is not known until patch 1 counts them. Many run on shared services.
+- "Seen on the bus" proves the service published, not that one loop inside it is alive.
 - `storyboard.html` loads three.js and fonts from public CDNs when opened.
 
 ## Deploy
 
-Docs only. No service reads these files.
+Nothing to deploy. The one non-doc change is a review date that only the CI gate checks.
 
 ## Status
 

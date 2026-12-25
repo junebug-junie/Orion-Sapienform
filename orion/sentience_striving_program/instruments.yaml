@@ -439,7 +439,7 @@ instruments:
       brand-new every other tick. Now pressure is diffed against the prior tick's
       pressure. Frames persisted before the fix carry the artifact; replays that
       span the fix must say so. Not an open work item.
-    last_reviewed: 2026-09-25
+    last_reviewed: 2026-12-25
     claims: []
 
   - id: goal_provenance

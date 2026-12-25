@@ -84,3 +84,8 @@ def test_a_long_thing_still_fits_and_an_old_offer_is_not_sent_again():
 @pytest.mark.parametrize("family,words", [("topic:thing:tea-pot", "the topic tea pot"), ("promise", "keeping a promise"), ("new_kind", "new kind")])
 def test_the_family_in_words(family, words):
     assert un.family_words(family) == words
+
+
+def test_what_moves_with_the_office_is_read_from_the_camera_that_looks_at_it():
+    edge = lambda camera: {"source_id": "bus:made:up", "target_id": f"world:vision:{camera}:person_presence", "strength": 0.4, "bh_q": 0.01, "link": "none"}  # noqa: E731
+    assert un.leads("office_session", [edge("carbon")]) == ["bus:made:up"] and un.leads("office_session", [edge("cam0")]) == []

@@ -70,7 +70,11 @@ def test_too_few_starts_fall_back_to_the_clock_and_say_so():
 
 def test_one_long_talk_is_one_start():
     long_talk = [AT - timedelta(days=2) + timedelta(minutes=10 * i) for i in range(60)]
-    assert usual.after_writing_rate([*long_talk, AT], at=AT, length=3 * H) is None  # 4 starts, under 7
+    assert usual.after_writing_rate([*long_talk, AT], at=AT, length=3 * H) is None  # one start, under 7
+    # Seven talks of nine hours, then nothing for the day: seven starts, and she wrote again after each of them.
+    talks = sorted(AT - timedelta(days=d) + timedelta(minutes=30 * i) for d in range(2, 16, 2) for i in range(19))
+    got = usual.after_writing_rate([*talks, AT - timedelta(minutes=5)], at=AT, length=3 * H)
+    assert (got.n, got.rate) == (7, 7.5 / 8)
 
 
 def test_nothing_after_the_moment_is_read():

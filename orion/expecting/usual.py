@@ -67,11 +67,11 @@ def after_writing_rate(messages: Sequence[datetime], *, at: datetime, length: ti
         return None
     since = at - messages[i - 1]
     n = hits = 0
-    last: Optional[datetime] = None
+    before: Optional[datetime] = None  # her message before this one, counted or not: a talk lasts as long as she keeps writing
     for t in messages[:i]:
-        if last is not None and t - last < START_GAP:
+        before, gap = t, t - before if before else START_GAP
+        if gap < START_GAP:
             continue
-        last = t
         lo, hi = t + since, t + since + length
         if t < at - timedelta(days=BASE_RATE_DAYS) or hi > at:
             continue

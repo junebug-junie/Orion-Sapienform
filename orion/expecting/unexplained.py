@@ -16,6 +16,7 @@ from collections import defaultdict
 from datetime import datetime
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
+from orion.expecting.menu import OFFICE_CAMERA
 from orion.expecting.misses import expected
 from orion.expecting.score import counts_for_record
 from orion.schemas.agenda import LABEL_CAP, AgendaFindingV1
@@ -29,7 +30,8 @@ ITEM_WORDS_MAX = 120
 # The ids the prediction service and the causal geometry use for the very thing a family is about. No entry: nothing measured can match.
 SAME_THING: dict[str, frozenset[str]] = {
     "juniper_message": frozenset({"world:juniper_messages"}),
-    "office_session": frozenset({"vision_events:person_presence@cam0", "vision_events:person_presence@cam0~visit300s", "world:vision:cam0:person_presence"}),
+    "office_session": frozenset({f"vision_events:person_presence@{OFFICE_CAMERA}", f"vision_events:person_presence@{OFFICE_CAMERA}~visit300s",
+                                 f"world:vision:{OFFICE_CAMERA}:person_presence"}),
 }
 FAMILY_WORDS = {
     "juniper_message": "when Juniper writes", "juniper_answered": "whether Juniper answers", "promise": "keeping a promise",

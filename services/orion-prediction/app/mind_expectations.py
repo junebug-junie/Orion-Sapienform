@@ -49,12 +49,12 @@ SUMMARY_EVERY = timedelta(minutes=10)
 SUMMARY_DAYS = 28
 REACHABLE_FRESH = timedelta(hours=2)
 STATED_TOLERANCE = 0.01
-# The camera behind each thing that a camera sees. cam0 no longer looks at the office: its last session there was before 2026-12-21.
-CAMERA_OF = {"office_24h": "carbon", "street_24h": "walkway"}
+# The camera behind each thing that a camera sees.
+CAMERA_OF = {"office_24h": menus.OFFICE_CAMERA, "street_24h": "walkway"}
 ALPHA, TEST_LAG_DAYS = 0.05, 2  # for the paired test over days in the summary
 
 _OPEN = "SELECT item_key, max(deadline) AS until FROM mind_expectation WHERE deadline > %(at)s GROUP BY 1"
-_OPEN_CLAIMS = "SELECT DISTINCT unnest(root_claim_ids) AS id FROM mind_expectation WHERE deadline > %s AND with_picture AND run_id <> %s"
+_OPEN_CLAIMS = "SELECT DISTINCT unnest(root_claim_ids) AS id FROM mind_expectation WHERE deadline > %s AND with_picture"
 _OPEN_KEYS = "SELECT DISTINCT item_key FROM mind_expectation WHERE deadline > %s AND run_id <> %s"
 _OF_RUN = "SELECT expectation_id, item_key FROM mind_expectation WHERE run_id = %s"
 _REACHABLE = "SELECT p FROM prediction_reachable_forecast WHERE origin <= %s AND origin > %s ORDER BY origin DESC LIMIT 1"
@@ -80,10 +80,10 @@ _FINDING = "SELECT status, void_reason, bet_id AS ref FROM prediction_turn_self_
 _STREET = "SELECT status, NULL AS void_reason, outcome_event_id AS ref FROM vision_percept_expectation WHERE expectation_id = %s"
 _CAMERA_MINUTES = """SELECT count(DISTINCT date_trunc('minute', observed_at)) AS n FROM vision_scene_inventory
 WHERE stream_id = %s AND observed_at > %s AND observed_at <= %s"""
-_HUB = """(SELECT transitioned_at AS at, to_status FROM equilibrium_service_transitions
-  WHERE service = 'hub' AND transitioned_at <= %s ORDER BY transitioned_at DESC LIMIT 1)
-UNION ALL (SELECT transitioned_at, to_status FROM equilibrium_service_transitions
-  WHERE service = 'hub' AND transitioned_at > %s AND transitioned_at <= %s)"""
+# Only an outage that is known to have ended. A lone "down" proves nothing: when equilibrium restarts during it, "up again" is never written,
+# and every quiet window after it would be unknown while the others still count.
+_HUB = """SELECT down_since_ts AS down, transitioned_at AS up FROM equilibrium_service_transitions
+WHERE service = 'hub' AND to_status <> 'down' AND down_since_ts < %s AND transitioned_at > %s"""
 _CHRONICLE_WROTE = "SELECT 1 FROM temporal_self_event WHERE ingested_at > %s AND ingested_at <= %s LIMIT 1"
 _MEMORY_WROTE = "SELECT 1 FROM episode_memory WHERE created_at > %s AND created_at <= %s LIMIT 1"
 _ROWS = """SELECT e.run_id, e.item_key, e.family, e.with_picture, e.word, e.usual, e.usual_kind, e.stated, e.orion_can_cause, e.opened_at,
@@ -155,7 +155,7 @@ class MindExpectations:
                 why = ("as_usual" if all(g.word == "as usual" for g in pair) else
                        "too_late" if pair[0].item.deadline <= now else
                        "thing_has_an_open_guess" if item_key in {r["item_key"] for r in self._all(conn, _OPEN_KEYS, now, run_id)} else
-                       "claim_has_an_open_guess" if claims & {r["id"] for r in self._all(conn, _OPEN_CLAIMS, now, run_id)} else
+                       "claim_has_an_open_guess" if claims & {r["id"] for r in self._all(conn, _OPEN_CLAIMS, now)} else
                        "over_the_limit" if len({r["item_key"] for r in placed}) >= MAX_PER_RUN else None)
                 if why:
                     refused[why] += 1
@@ -262,7 +262,7 @@ class MindExpectations:
     def _not_seen_because(self, conn: Any, key: str, lo: datetime, hi: datetime, stored_by: datetime) -> Optional[str]:
         """The proof that a quiet window says nothing, or None. It never looks at the quiet stream itself."""
         if key in menus.JUNIPER_HOURS:
-            changes = [(r["at"], r["to_status"] != "down") for r in self._all(conn, _HUB, lo, lo, hi)]
+            changes = [c for r in self._all(conn, _HUB, hi, lo) for c in ((r["down"], False), (r["up"], True))]
             up = menus.share_up(changes, lo, hi)
             return f"Hub was up for {up:.0%} of the window, so she could not write" if up < menus.COULD_NOT_SEE else None
         if key.startswith("topic:"):

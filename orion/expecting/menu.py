@@ -26,6 +26,7 @@ MEMORY_WAIT = timedelta(hours=14)  # 95% of memories are stored within this of t
 STREAM_WAIT = timedelta(hours=2)
 # A visit to the office is one event, stored after it is over and quiet. In the 30 days to 2026-12-25 every fifth visit on the office
 # camera was stored more than 2 hours after it began, and 99 in 100 within 4.5 hours.
+OFFICE_CAMERA = "carbon"  # cam0 no longer looks at the office: its last session there was before 2026-12-21
 OFFICE_WAIT = timedelta(hours=6)
 MESSAGE_WAIT = timedelta(minutes=300)  # orion-prediction's reachable.SETTLE_GRACE; a test there keeps them equal
 GIVE_UP = timedelta(days=7)  # after the deadline, how long something nobody could settle is waited for

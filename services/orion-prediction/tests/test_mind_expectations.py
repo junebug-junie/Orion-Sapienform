@@ -45,7 +45,7 @@ CREATE TABLE vision_percept_expectation (expectation_id text, stream_id text, su
   window_end timestamptz, confidence real, support_days int, status text, outcome_event_id text);
 CREATE TABLE prediction_reachable_forecast (origin timestamptz, p real);
 CREATE TABLE vision_scene_inventory (stream_id text, observed_at timestamptz);
-CREATE TABLE equilibrium_service_transitions (service text, transitioned_at timestamptz, to_status text);
+CREATE TABLE equilibrium_service_transitions (service text, transitioned_at timestamptz, to_status text, down_since_ts timestamptz);
 """
 
 
@@ -325,6 +325,8 @@ def test_an_open_guess_holds_its_thing_and_its_claim_until_its_deadline():
         assert got["stored"] == 2 and got["refused"] == {"thing_has_an_open_guess": 1, "claim_has_an_open_guess": 1}
         clock.at = NOW + 3 * H
         assert m.place(pair(item("topic:b", hours=6), "r3", claim="c1"))["stored"] == 2
+        both = m.place(pair(item("topic:d", hours=6), "r4", claim="c4") + pair(item("topic:e", hours=6), "r4", claim="c4"))
+        assert both["stored"] == 2 and both["refused"] == {"claim_has_an_open_guess": 1}, "also inside one run"
 
 
 @postgres
@@ -429,11 +431,22 @@ def test_juniper_writing_is_named_by_her_turn_and_silence_while_hub_was_down_is_
         assert (results(q)["juniper_3h"]["result"], results(q)["juniper_3h"]["seen_ref"]) == ("happened", "chat_turn:x")
     for down_for, says in ((10 * H, "unknown"), (2 * H, "did_not_happen")):  # Hub went down an hour before the guess
         with world() as (m, clock, q):
-            q("INSERT INTO equilibrium_service_transitions VALUES ('hub', %s, 'down'), ('hub', %s, 'ok')", NOW - H, NOW - H + down_for)
+            q("INSERT INTO equilibrium_service_transitions VALUES ('hub', %s, 'down', NULL), ('hub', %s, 'ok', %s)", NOW - H, NOW - H + down_for, NOW - H)
             m.place(pair(item()))
-            clock.at = NOW + 8 * H
+            clock.at = NOW + 10 * H
             m.settle_due()
             assert results(q)["juniper_3h"]["result"] == says
+
+
+@postgres
+def test_a_down_that_nobody_closed_does_not_make_every_later_quiet_window_unknown():
+    """Equilibrium restarted while Hub was down, so it never wrote that Hub came back."""
+    with world() as (m, clock, q):
+        q("INSERT INTO equilibrium_service_transitions VALUES ('hub', %s, 'down', NULL)", NOW - 9 * D)
+        m.place(pair(item()))
+        clock.at = NOW + 8 * H
+        m.settle_due()
+        assert results(q)["juniper_3h"]["result"] == "did_not_happen"
 
 
 @postgres

@@ -1,9 +1,34 @@
 name: schedule-browser-smoke
 
+# Three browsers for about ten minutes of runner time, so a pull request runs it only when it changes something
+# these pages are built from: Hub, or the event graph's story page and what that imports. Every push to main runs it.
 on:
   pull_request:
+    paths:
+      - "services/orion-hub/**"
+      - "orion/memory/__init__.py"
+      - "orion/memory/episode/**"
+      - "orion/memory/events/**"
+      - "orion/person_model/**"
+      - "orion/schemas/memory_episode.py"
+      - "orion/schemas/memory_event.py"
+      - "orion/schemas/person_model.py"
+      - "orion/__init__.py"
+      - "orion/schemas/__init__.py"
+      - "orion/cognition/prompts/memory_event_build.j2"
+      - "config/llm_profiles.yaml"
+      - "services/orion-llamacpp-host/docker-compose.atlas-workers.yml"
+      - "services/orion-llamacpp-host/strata/*.json"
+      - ".github/actions/**"
+      - ".github/workflows/schedule-browser-smoke.yml"
   push:
     branches: [main]
+
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   hub-schedule-browser-smoke:

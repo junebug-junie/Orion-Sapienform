@@ -43,6 +43,12 @@ on:
   push:
     branches: [main]
 
+# A newer push to the same PR makes the older run pointless: cancel it.
+# Pushes to main are never cancelled, so every main commit keeps its result.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   static-gates:
     name: Static repo gates
@@ -238,13 +244,18 @@ jobs:
 
       # Each gate is its own step so a failure names itself in the UI rather
       # than surfacing as one opaque red block.
+      # The slow ones have `background: true`: they run beside the steps after them, because the runner has
+      # four cores and the account's limit is on jobs, not cores. "Slow gates finish" at the end fails the
+      # job if one of them failed. A background step must only read the checkout.
       - name: Metric lineage gate (consumer existence, orphan ratchet)
+        background: true
         run: python scripts/check_metric_lineage.py --gate
 
       # These were red on main for weeks because no job ran them (issues #5697, #5687, #5169, #3990,
       # #3569). Each pins a list that any file in the repo can change (the metric glossary, the tables
       # a lane writes, the callers of a helper), so they belong here and not behind a path filter.
       - name: Repo-wide pins (metric lineage, finding-bet deny list, attention signals, claude callers)
+        background: true
         run: >-
           python -m pytest -q -p no:cacheprovider
           tests/test_metric_lineage.py
@@ -298,6 +309,7 @@ jobs:
           python -m pytest tests/test_check_verb_physiology.py orion/physiology/tests/test_family_lanes.py -q -p no:cacheprovider
 
       - name: GPU priority one scale (priority equals derived tier, one list)
+        background: true
         run: |
           python scripts/check_priority_one_scale.py
           python -m pytest tests/test_check_priority_one_scale.py -q -p no:cacheprovider
@@ -348,6 +360,7 @@ jobs:
       # config/integration/postgres_table_writers.yaml; refs must still name their table; a NEW unattributed entry
       # fails (merge base, fetch-depth 0 above); every superuser-DSN .env_example is classified writer or read-only.
       - name: Postgres table-writer gate (every table has a named writer service)
+        background: true
         run: |
           python scripts/check_postgres_table_writers.py --require-base
           python -m pytest tests/test_check_postgres_table_writers.py tests/test_check_postgres_live_drift.py tests/test_d1_exo_role_sql.py tests/test_d1_swing1_role_sql.py tests/test_d1_swing2_role_sql.py tests/test_d1_swing3_role_sql.py tests/test_d1_swing3_boot_ddl.py tests/test_d1_swing4_role_sql.py tests/test_d1_swing4_boot_ddl.py tests/test_d1_role_ready.py tests/test_sql_grant_scan.py tests/test_pg_scram_verifier.py tests/test_no_live_pg_in_tests.py tests/test_postgres_superuser_exec_login.py -q -p no:cacheprovider
@@ -356,6 +369,7 @@ jobs:
       # surprise size (#3307). Every file that reads node prediction_error skips them (is_alarm_node) or is
       # registered with a class and a reason in config/substrate/prediction_error_readers.yaml.
       - name: Prediction-error readers account for alarms
+        background: true
         run: |
           python scripts/check_pe_alarm_readers.py
           python -m pytest tests/test_check_pe_alarm_readers.py -q -p no:cacheprovider
@@ -406,6 +420,7 @@ jobs:
       # naming a module or entrypoint that no longer exists, and an unlock
       # narrative that has gone unreviewed past its window. Green on this branch.
       - name: Sentience program instrument manifest (static lane)
+        background: true
         run: python scripts/check_sentience_instruments.py --static-only
 
       # Stdlib-only, no live infra, green on main. Every SystemHealthV1(...) call
@@ -466,6 +481,7 @@ jobs:
         run: python scripts/check_leased_lane_callers.py
 
       - name: Port gate, leased caller gate, dead env key tool and circe firewall script tests
+        background: true
         run: python -m pytest tests/test_check_circe_worker_refs.py tests/test_check_leased_lane_callers.py tests/test_report_dead_env_keys.py tests/test_circe_llm_port_gate.py -q -p no:cacheprovider
 
       # Hub frontend unit tests. These are plain `node:test` files with no DOM,
@@ -502,3 +518,10 @@ jobs:
 
       - name: Cabinet sonification source provenance parity
         run: python -m pytest services/orion-hub/tests/test_cabinet_sonification_provenance.py -q -p no:cacheprovider
+
+      # A pull request without this rule keeps its old runs in the queue after every push (2026-12-25: 281 runs waiting).
+      - name: A new push cancels the old run, and never a run on main
+        run: python -m pytest tests/test_ci_concurrency.py -q -p no:cacheprovider
+
+      - name: Slow gates finish
+        wait-all:

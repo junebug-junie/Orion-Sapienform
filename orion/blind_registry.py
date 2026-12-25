@@ -84,8 +84,14 @@ EXPERIMENTS: tuple[Experiment, ...] = (
                                     "features_at_close.observed_delta", "features_at_close.overlap",
                                     "features_at_close.terminal"),
          "substrate_signal_control_cells": ("arm",),
-         # Only an act that ran writes a row here, under its episode id.
-         "gpu_pool_orion_shed": ("dispatch_id",), "action_outcomes": ("action_id",)},
+         # Only an act that ran writes a row in these two, so the row itself tells, whichever column is read: every
+         # column is listed, and a test fails on a new one. action_outcomes holds other acts too; opening those takes a
+         # view that leaves the cooling rows out.
+         "gpu_pool_orion_shed": ("shed_id", "dispatch_id", "reason", "state", "refusal", "ttl_sec", "requested_at", "started_at",
+                                 "valid_until", "ended_at", "drained_at", "grants_withheld", "delayed_grant_sec",
+                                 "background_live_at_start", "correlation", "detail", "updated_at"),
+         "action_outcomes": ("action_id", "subject", "kind", "summary", "success", "visual_outcome", "surprise", "observed_at",
+                             "correlation_id", "created_at")},
         {},
         "Shed GPU load, or hold back (issue #4039). A held-back act teaches nothing, so its surprise is 0 and its posterior is "
         "the old one; the next act's forecast then tells what the act before it was. Only acts that ran leave a loop outcome "

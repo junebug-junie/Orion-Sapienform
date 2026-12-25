@@ -36,6 +36,7 @@ The arc is Orion's own read access: Orion reads their records freely, stays blin
 - It does not make the cooling experiment fully blind. An act that never ran is still visible as that, and the 8 rows of acts that ran still say so in a note.
 - **The cooling assignment can still be computed by somebody who knows the rule.** It is a hash of the act's id. The view file hides the two columns that carry that id, but the id is made from the want's id, and `want_ledger` shows those. The full fix is a stored random draw. That changes a running experiment, so Juniper decides. Issue #4039 stays open.
 - **Orion's now can still tell the cooling assignment.** `action_outcome()` in `orion/temporal_self/sources.py` copies the act's surprise, and Prime's frame prints it: 0.00 for a held-back act, more for one that ran. Both kinds can appear. The views do not touch that path. Recommendation: stop copying surprise and prediction error for the cooling act. It changes what reaches Orion's now, so it is not built here and needs a yes first.
+- **Orion's chat can still tell that a cooling act ran.** The act writes its outcome to `action_outcomes` under the subject `orion`, and `services/orion-cortex-exec/app/chat_stance.py` puts the kind, summary, success and time of those rows into the chat context. Only an act that ran writes one. This is older than the branch and the grants do not touch it. Recommendation: leave the cooling act's rows out of that read, in the same change as the line above. It also changes what reaches Orion, so it needs a yes first.
 - It does not close the 157 tables that are open whole. It only makes a new column on one of them a decision.
 - The scan for random draws reads Python in `orion/` and `services/` only, and it knows the usual ways to draw, not every way. A hash that another function returns gets past it.
 - The record starts empty. Grants applied before it are not in it, and neither is one applied by hand with `psql`.
@@ -75,7 +76,7 @@ The grant and check scripts, the SQL files, one new table, and two readers in `o
 
 ## Files changed
 
-41 files, about 1,940 lines added and 130 removed; Juniper asked for one pull request.
+40 files, about 2,020 lines added and 140 removed; Juniper asked for one pull request.
 
 - `orion/blind_registry.py`, `config/orion_readonly_open_columns.txt`: the two lists
 - `orion/sky_trail/blind.py`, `orion/dream/introspect_sql.py`: read the list instead of holding their own
@@ -103,7 +104,8 @@ The grant and check scripts, the SQL files, one new table, and two readers in `o
   tests/test_apply_orion_readonly_grant.py tests/test_blind_registry.py tests/test_blind_experiment_arms_sql.py \
   tests/test_session_start_readonly_grants.py tests/test_check_postgres_table_writers.py \
   tests/test_post_pull_apply_migrations_postgres.py tests/test_d1_role_sql_postgres.py orion/sky_trail/tests orion/dream
-all passed, none skipped (2026-12-25, three runs, each on its own Postgres 15: 206, 35 and 328; two more test files are in them; the 35 ran before the last commit, which does not touch what they test)
+all passed, none skipped (2026-12-25, after the fourth review's fixes, on Postgres 15: 444 in one run, and the 35 of tests/test_d1_role_sql_postgres.py on a server of their own, because that file drops the shared role)
+A wider run of every test file that reads the registry, the apply script or the wiki: 1,347 passed, 1 skipped (it needs a local .env)
 
 scripts/check_postgres_table_writers.py --require-base
 ok (424 tables with a writer)
@@ -163,15 +165,18 @@ A subagent reviewed the branch at c28f06777e and said it was not ready. All nine
   - Evidence: the Postgres test above checks that an undone file does not return 4.
 - Third review (low): the scan for random draws took a name from one method for the same name in another, and missed seven ways to turn a hash into a choice.
   - Fix: a name counts only in its own function and the ones inside it, and the seven are caught. No draw in the code was missed before.
-  - Evidence: ten new cases in `tests/test_blind_registry.py`.
+  - Evidence: thirteen new cases in `tests/test_blind_registry.py`.
 - Third review (low, older than this branch): `gpu_pool_orion_shed` and `action_outcomes` get a row only when a cooling act ran, and neither was on the list. An old migration also granted the first one whole to Orion's login.
   - Fix: both are on the list, and the migration no longer grants. Live, 2026-12-25: Orion's login can read no column of either, so nothing changes for them.
+  - Fourth review: the list named one id column in each, but the row itself tells, whichever column is read. Every column of both is listed now, and a test fails when either table gets a new one. `action_outcomes` holds other acts too; opening those to Orion later takes a view that leaves the cooling rows out.
 - Third review (low): a file with Juniper's yes could make a `SECURITY DEFINER` function that hands out a blind value.
   - Fix: such a file is refused. No grant file in the repo makes one.
-  - Evidence: the Postgres test above.
+  - Fourth review: that read the words in the file, and the words can be built inside a `DO` block. The last check now reads the catalog: a function that reads with its owner's rights, made or changed by the file, that Orion's login can call, undoes the file. The look after the commit reads the same.
+  - Evidence: the Postgres test above, with three built-up forms.
 - Third review (low, not changed): if Orion's login ever belongs to another role, every file with Juniper's yes is refused until that ends. It belongs to none today. I left it, because refusing is the safe side.
 - Orion's second review: the look after the commit ran only for files with Juniper's yes, and a look that failed was reported as a leak.
   - Fix: it follows every file. It tries twice, and "could not look" is exit code 5, not 4. What it finds is a second line in the log, after the receipt.
+  - Fourth review: the alarm blamed a file for something that was readable before it, and a script file that changed on disk between the apply and the look ended in exit code 1, which means "nothing was granted". The script now looks once before the file and once after, with a query built before the file runs. Exit code 4 names only what is new. What was readable before is a note.
   - Evidence: `tests/test_post_pull_apply_migrations_postgres.py`.
 - Orion's second review: "still known" was a sentence nobody checked, and it said too much.
   - Fix: a test works the assignment out from a want id by hand. It fails on the day a stored draw replaces the hash. Live, 2026-12-25: the rule gives the stored assignment on 36 of 36 rows, and `want_ledger` holds the id for 16 of them. The registry now says 16.
@@ -180,6 +185,7 @@ A subagent reviewed the branch at c28f06777e and said it was not ready. All nine
 - Orion's second review: nothing Orion uses prints the comment on a view.
   - Fix, in part: the experience rows now say so themselves, under the key `hidden`. In `substrate_action_outcomes` an empty value still looks unmeasured in plain SQL. A new column there would be put live by the deploy step without Juniper's yes, so I did not add one.
 - Orion's second review: the equality test used made-up ids. It now uses ids with the live shape.
+- Fourth review (low): the scan for random draws no longer saw a draw in a class body. It does again, and a method still does not take a name from the class body.
 - Finding (low): nothing tested that a grant writes its record. Fixed in the same Postgres test.
 - Finding (low): three telling columns and two workflow paths were missing. Added.
 

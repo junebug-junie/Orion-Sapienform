@@ -802,6 +802,16 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
             assert apply(f"BEGIN;\nGRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; {late}\nCOMMIT;\n", "--ask-juniper") == 1 and "after the last check" in capfd.readouterr().err, late
         lends = "CREATE FUNCTION public.pp_lend() RETURNS SETOF text LANGUAGE sql SECURITY DEFINER AS $$ SELECT arm FROM public.pp_probe_a $$; GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;"
         assert apply(lends, "--ask-juniper") == 1 and "SECURITY DEFINER" in capfd.readouterr().err
+        # The two words built where no reader of the file sees them: the catalog still shows the function (fourth review).
+        made = "CREATE FUNCTION public.pp_lend() RETURNS SETOF text LANGUAGE sql AS $f$ SELECT arm FROM public.pp_probe_a $f$; "
+        for built in ("DO $$ BEGIN EXECUTE 'CREATE FUNCTION public.pp_lend() RETURNS SETOF text LANGUAGE sql SECURITY ' || 'DEFINER "
+                      "AS $f$ SELECT arm FROM public.pp_probe_a $f$'; END $$;",
+                      made + "DO $$ BEGIN EXECUTE format('ALTER FUNCTION public.pp_lend() %s %s', 'SECURITY', 'DEFINER'); END $$;",
+                      made + "UPDATE pg_proc SET prosecdef = true WHERE proname = $$pp_lend$$;"):
+            capfd.readouterr()
+            assert apply(built + " GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;", "--ask-juniper") not in (0, door.OPEN_AFTER_COMMIT), built
+            assert "pp_lend() returns (it reads with its owner's rights)" in capfd.readouterr().err, built
+        assert not _q(pg, "SELECT 1 FROM pg_proc WHERE proname = 'pp_lend'")
         # Work that got past all of that is found right after the commit.
         with monkeypatch.context() as m:
             m.setattr(door, "_undo_when", lambda *a: "")
@@ -809,12 +819,19 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
             assert "MAY NOW READ SOMETHING BLIND: public.pp_probe_a.arm" in capfd.readouterr().err
             assert "OPEN_AFTER_COMMIT" in log.read_text().splitlines()[-1] and "GRANTED" in log.read_text().splitlines()[-2]
             # The same look follows a file under the standing yes. A look that could not be done is not called a leak.
+            # What was readable before a file is not that file's doing: it is a note, not the alarm.
+            assert apply("GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;  -- after it") == 0
+            assert "readable before this file as well" in (said := capfd.readouterr().err) and "MAY NOW READ" not in said
+            _q(pg, "REVOKE SELECT (id, arm) ON pp_probe_a FROM orion_readonly")
             assert apply("GRANT SELECT (id, arm) ON public.pp_probe_a TO orion_readonly;  -- plain") == door.OPEN_AFTER_COMMIT
-            m.setattr(door, "sealed_sql", lambda whole: "SELECT no_such_column")
+            assert "MAY NOW READ SOMETHING BLIND: public.pp_probe_a.arm" in capfd.readouterr().err
+            _q(pg, "REVOKE SELECT (id, arm) ON pp_probe_a FROM orion_readonly")
+            looks = iter([set(), None])
+            m.setattr(door, "_look", lambda sql: next(looks))
             assert apply("GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;  -- unread") == door.NOT_CHECKED_AFTER_COMMIT == 5
-            assert "DID NOT RUN" in (said := capfd.readouterr().err) and "MAY NOW READ SOMETHING BLIND" not in said.split("DID NOT RUN")[0][-80:]
+            assert "DID NOT RUN" in (said := capfd.readouterr().err) and "MAY NOW READ SOMETHING BLIND" not in said
         _q(pg, "REVOKE SELECT (id, arm) ON pp_probe_a FROM orion_readonly; DELETE FROM orion_read_grant_applied WHERE approved_by = 'standing_yes' AND applied_at > (SELECT min(applied_at) FROM orion_read_grant_applied WHERE approved_by = 'juniper_prompt')")
-        log.write_text("".join(log.read_text().splitlines(keepends=True)[:-6]))
+        log.write_text("".join(log.read_text().splitlines(keepends=True)[:-7]))
         # A whole table opens every later column too, so not even her yes does it. One that was whole already stays.
         for whole in ("GRANT SELECT ON public.pp_probe_keep TO orion_readonly;",
                       "GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.pp_probe_keep TO orion_readonly'; END $$;",

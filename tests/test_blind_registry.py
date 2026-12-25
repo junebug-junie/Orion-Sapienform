@@ -128,9 +128,13 @@ def draws_in(source: str) -> set[str]:
 
     def look(node: ast.AST, where: str, names: dict[str, str]) -> None:
         site = where or "<module>"
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            own = names if isinstance(node, ast.ClassDef) else names_that_hold_a_hash(node, names)
-            visit(node, f"{where}.{node.name}" if where else node.name, own)
+        if isinstance(node, ast.ClassDef):      # the class body sees the names it sets; its methods do not
+            inner, body = f"{where}.{node.name}" if where else node.name, names_that_hold_a_hash(node, names)
+            for child in ast.iter_child_nodes(node):
+                look(child, inner, names if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else body)
+            return
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            visit(node, f"{where}.{node.name}" if where else node.name, names_that_hold_a_hash(node, names))
             return
         if isinstance(node, ast.Attribute) and node.attr in DRAWS.get(module_of(node.value), ()):
             found.add(site)
@@ -275,6 +279,7 @@ def test_the_scan_sees_each_way_the_repo_draws():
                    "def f(x): return (int(hashlib.sha256(x).hexdigest(), 16) if x else 0) % 2",
                    "def f(x): return np.frombuffer(hashlib.sha256(x).digest(), 'u1')[0] % 2",
                    "def f(x):\n n = int(hashlib.sha256(x).hexdigest(), 16)\n def g(): return n % 2\n return g",
+                   "class C:\n n = int(hashlib.sha256(b'x').hexdigest(), 16)\n ARM = n % 2",
                    "import numpy as np\ndef f(): return np.random.rand() < .5", "import torch\ndef f(): return torch.rand(1) < .5",
                    "from numpy import random as nr\ndef f(): return nr.binomial(1, .5)",
                    "import uuid\ndef f(): return uuid.uuid4().int % 2", "import random as r\ndef f(): return r.random() < .5",
@@ -291,6 +296,7 @@ def test_the_scan_sees_each_way_the_repo_draws():
                    "def f(b):\n rec = dict(sha=hashlib.sha256(b).hexdigest(), size=9)\n return rec['size'] / 1024",
                    "class C:\n def a(s, x):\n  n = int(hashlib.sha256(x).hexdigest(), 16)\n  return n\n def b(s, items):\n  n = len(items)\n  return n % 2",
                    "def f(x):\n n = int(hashlib.sha256(x).hexdigest(), 16)\n def g(n): return n % 2\n return g",
+                   "class C:\n n = int(hashlib.sha256(b'x').hexdigest(), 16)\n def b(s, items):\n  n = len(items)\n  return n % 2",
                    "def f(c):\n d = c.digest(0)\n return d['x'] == 'y'",
                    "def f(b):\n h = hashlib.sha256(b).hexdigest()\n return 'id %s' % h, h[:7] == 'abc', h in ('', 'x')", "def f(): return 'x %s' % digest(1)"):
         assert not draws_in(source), source
@@ -311,6 +317,26 @@ def test_the_checks_all_read_this_list():
             assert f"('{table}', '{column}', {str(on_views_too).lower()})" in gate.dossier_sql()
     for name in reg.BLIND_ANYWHERE:
         assert f"'{name}'" in gate.BLIND_COLUMNS_SQL
+
+
+def test_a_table_whose_every_row_tells_the_arm_lists_every_column():
+    """gpu_pool_orion_shed and action_outcomes get a row only when a cooling act ran. A new column there tells as well."""
+    def columns(table: str, *files: str) -> set[str]:
+        out: set[str] = set()
+        for rel in files:
+            text = (ROOT / rel).read_text(encoding="utf-8").replace("{TABLE}", f"public.{table}")
+            made = re.findall(rf"CREATE TABLE IF NOT EXISTS (?:public\.)?{table} \((.*?)\n\s*\)", text, re.S)
+            assert made, rel
+            for body in made:
+                out |= {line.split()[0] for line in body.splitlines() if line.strip() and not line.strip().startswith("--")}
+            out |= set(re.findall(rf"ALTER TABLE (?:public\.)?{table}\s+ADD COLUMN IF NOT EXISTS (\w+)", text))
+        return out
+
+    hidden = reg.hidden_names()
+    assert columns("gpu_pool_orion_shed", "services/orion-sql-db/manual_migration_gpu_pool_orion_shed_v1.sql",
+                   "services/orion-gpu-pool/app/orion_shed_store.py") == hidden["gpu_pool_orion_shed"]
+    assert columns("action_outcomes", "services/orion-sql-db/manual_migration_action_outcomes_v1.sql",
+                   "services/orion-sql-writer/app/main.py") == hidden["action_outcomes"]
 
 
 def test_the_windows_of_the_live_check_are_in_the_list():

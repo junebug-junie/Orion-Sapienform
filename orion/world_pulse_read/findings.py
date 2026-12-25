@@ -336,7 +336,7 @@ async def findings_for_reads(
         from orion.world_pulse_read.resonance_findings import resonance_findings
         findings += await resonance_findings(conn, [r.seed_id for r in reads], until=until)
     except Exception as exc:
-        result.resonance_unchecked = type(exc).__name__
+        result.resonance_unchecked = f"{type(exc).__name__}: {' '.join(str(exc).split())}"[:200].rstrip(": ")
         logger.warning("reading_resonance_findings_unavailable error=%s", result.resonance_unchecked)
     for f in sorted(findings, key=lambda f: (f.observed_at, f.finding_id)):
         result.by_seed.setdefault(f.seed_id, []).append(f)

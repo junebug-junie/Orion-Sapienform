@@ -94,8 +94,10 @@ docker logs orion-athena-spark-concept-induction 2>&1 | grep action_outcome_emit
 `reused N article(s) from world-pulse gap fetch` (no search was made here). The log goes
 when the container is replaced or the journal rolls over, so it is not a lasting record.
 
-This worker searches by itself only when world-pulse has no articles for the first gap section
-and recall found nothing. Most days it makes no search, so a missing line proves nothing.
+This worker searches by itself only when world-pulse has no articles for the first gap section,
+recall brought back nothing, and the active goal is about the world. A refused search writes no
+such line; `substrate_policy_act capability=web.fetch.readonly` says why. Most days there is no
+search, so a missing line proves nothing.
 
 ## ActionOutcomeEmitV1.surprise is retired (2026-11-10)
 

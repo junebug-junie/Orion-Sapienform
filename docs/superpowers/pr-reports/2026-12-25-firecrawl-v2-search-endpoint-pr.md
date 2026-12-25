@@ -73,6 +73,8 @@ None.
 ```text
 services/orion-world-pulse/tests: 162 passed
 orion/autonomy/tests: 230 passed
+orion/spark/concept_induction + services/orion-spark-concept-induction tests: 96 passed, 2 failed.
+  The 2 (test_falkor_materialization.py) fail the same without this change, on merged main.
 Broken on purpose, each turned a test red: v1 address, silent shape mismatch, warnings not passed on, broken search labelled empty.
 ```
 
@@ -106,11 +108,14 @@ Orion's own search tool, firecrawl-mcp 3.47.0 run from athena, 2026-12-25 16:10 
 - Finding: the description said failures land in `action_outcomes`. For world-pulse they do not.
   - Fix: corrected below.
 
+- Finding: the README left out that a search also needs a goal about the world.
+  - Fix: added, with the log line that shows a refusal.
+
 ## Restart required
 
 Both images hold their own copy of the code: `orion-world-pulse` and `orion-spark-concept-induction`. Each needs a rebuild after the merge, with Juniper's yes.
 
-Check each one right after its rebuild. A day without a gap proves nothing, and the concept-induction worker searches by itself only when world-pulse has no articles and recall found nothing:
+Check each one right after its rebuild. A day without a gap proves nothing, and the concept-induction worker searches by itself only when world-pulse has no articles, recall brought back nothing, and the active goal is about the world:
 
 ```bash
 docker exec orion-athena-spark-concept-induction python -c "import asyncio; from orion.autonomy.fetch_backend_resolve import resolve_fetch_backend as r; x=asyncio.run(r()('Utah local news', max_articles=2)); print(x.get('success'), x.get('error'), len(x.get('urls') or []))"

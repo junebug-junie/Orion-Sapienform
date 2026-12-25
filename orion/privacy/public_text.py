@@ -65,6 +65,13 @@ def name_hashes(display_names: Iterable[str]) -> frozenset[str]:
     return frozenset(out)
 
 
+def wholly_known(label: str, people: Collection[str]) -> bool:
+    """Would a public text that uses any word of this label be held? ``people``: name_hashes of the person table. False for
+    "Quillon (Zelda)" or "Quillon's sister Zelda", where the check knows only the first name, and for a name in small letters."""
+    words = [t for t in _TOKEN.findall(_ascii_fold(str(label or ""))) if len(t) > 1 and not _JOINERS.match(t) and t.lower() not in _NOT_NAMES]
+    return bool(words) and all(_is_person(t, people) for t in words)
+
+
 def unescaped(text: str) -> str:
     """``text`` with JSON escapes (line ends, tabs, accented letters) undone, so a name in a JSON body is a whole
     word. Used to look, never to post. An escaped line end becomes a space: line numbers stay those of the file."""
@@ -100,4 +107,4 @@ def lines_with_names(text: str, hashes: set[str], people: Collection[str] = ()) 
 
 
 __all__ = ["LEFT_OUT", "PUBLIC_NAMES", "holds_name", "leave_names_out", "lines_with_names", "load_hashes", "load_terms", "name_hashes",
-           "unescaped"]
+           "unescaped", "wholly_known"]

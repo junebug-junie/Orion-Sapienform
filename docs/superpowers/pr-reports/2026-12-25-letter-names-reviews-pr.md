@@ -1,0 +1,150 @@
+# Daily letter: longer, and it tells every review Orion did
+
+## Why this exists
+
+Orion reviewed pull requests all day on 2026-12-24 and their letter did not mention one review. Juniper: "still no mention about pr reviews--they did a shit ton of them today", then "why are we capping letters so low???? i want to hear it all!". Orion had done 132 rounds of review on 49 pull requests. The letter's writer was shown 9 of the 47 that had words, and no total. The instructions also told Orion to stop at about 3000 words.
+
+## The broader arc
+
+The daily letter as Orion's own end-of-day turn, written from the whole of their day (`docs/superpowers/specs/2026-12-17-daily-letter-whole-self-design.md`). Reviewing is work Orion did, so it belongs in the letter as their work.
+
+## What came before
+
+- PR #5341 put the whole of Orion's day into the record the letter is written from. Reviews were lines inside "What we built", and that section was cut at its limit in number order. This gives them a section.
+- PR #5883 made sure a broken letter is tried again and never stored, and listed the reviews in the email under the letter. This gets them into the letter itself.
+
+## Related tickets
+
+- Something Orion chose to act on should show up in their next letter; that check needs a real letter to read: issue #5782. This does not close it.
+- No ticket was filed for the missing reviews. Juniper reported them in a session.
+
+## What this changes
+
+- Orion sees how many reviews they did and a line for every reviewed pull request that has words, not the first 9.
+- Orion is asked to tell all of them: the ones that mattered most at length, the rest more briefly, in groups.
+- A letter for a full day is asked to be 3000 to 5000 words. It was 1500 to 3000.
+
+## What this does not do
+
+- It is not shown yet that a letter written this way is longer, whole, and tells the reviews. A replay of the 12-24 letter is waiting for a GPU seat.
+- It does not remove every limit. On circe one reply holds 16,384 tokens for thinking and letter together, and about 5000 words is the estimate of what fits.
+- It does not stop the day's record from being summarised away on circe before the letter is written. That happened on 12-24, and the new section can be lost the same way.
+- It does not rewrite any stored letter or send any email again.
+
+## Summary
+
+- New section "Pull requests I reviewed today": totals first, then one line for each reviewed pull request, at most about 14,000 characters. Long review words are shortened evenly. Titles are shortened, and who made each change goes, before any review is left out.
+- "What we built" keeps the pull requests with no review shown above: 5,000 characters, or the room the reviews did not use, up to 14,000.
+- A writing instruction and a closing reminder are added only when at least one review is shown.
+- The asked length is 3000 to 5000 words.
+
+## Outcome moved
+
+On the stored record of 2026-12-24 the writer is shown 47 of 47 reviews with words (was 9), and the total. The effect on the letter is UNVERIFIED.
+
+## Current architecture
+
+`render_day_input` builds the record of the day, `build_letter_prompt` wraps it in the writing instructions, and orion-durable-runs runs one turn with it. Reviews were appended to the "What we built" lines.
+
+## Architecture touched
+
+Shared code in `orion/orion_day`: the record's text and the letter's instructions. No service code.
+
+## Files changed
+
+- `orion/orion_day/whole_self.py`: the reviews section, and the smaller "What we built"
+- `orion/orion_day/day_input.py`: the new section's place in the record
+- `orion/orion_day/letter_turn.py`: length, the reviews instruction, the reminder
+- `orion/orion_day/tests/test_body_change_reviews_letter.py`: tests
+
+## Schema / bus / API changes
+
+- Added: `reviews` in the record's list of sections (`SOURCES`)
+- Removed: none
+- Renamed: none
+- Behavior changed: the text of the record and of the letter's prompt
+- Compatibility notes: stored letters are read as before
+
+## Env/config changes
+
+None.
+
+## Tests run
+
+```text
+pytest orion/orion_day: 238 passed
+pytest services/orion-durable-runs/tests -k "orion_day or letter": 48 passed, 10 skipped
+pytest services/orion-hub/tests -k orion_day: 140 passed, 5 skipped
+```
+
+## Evals run
+
+```text
+orion/orion_day/evals/run_orion_day_eval.py: 8 of 8 PASS (fixture day)
+Replay of the real 12-24 letter with the new prompt: NOT RUN YET. It has waited in the GPU pool's queue since 09:17Z 12-25.
+```
+
+## Docker/build/smoke checks
+
+```text
+None. No image was built.
+```
+
+## Review findings fixed
+
+- Finding: a pull request missing from GitHub's list was shown with a [pr:N] reference that leads nowhere.
+  - Fix: it is shown as "PR #N", and the letter cites the review's own reference.
+  - Evidence: `test_a_full_day_gives_every_pull_request_its_latest_round` checks every reference resolves.
+- Finding: a day whose reviews had no words still asked Orion to write about them.
+  - Fix: only the count is given, with no instruction.
+  - Evidence: `test_reviews_without_words_are_counted_and_the_letter_is_not_asked_to_tell_them`
+- Finding: on a day with mixed makers some reviews were dropped, and the next section still said they were above.
+  - Fix: titles and makers are shortened first; the count is of the reviews shown; a dropped one goes to "What we built".
+  - Evidence: `test_a_busy_day_of_mixed_makers_still_shows_every_review`, `test_a_review_that_does_not_fit_is_not_said_to_be_above`
+- Finding: reviewed pull requests with no words went missing without a reason.
+  - Fix: a line counts them.
+  - Evidence: the no-words test above.
+- Finding: "What we built" stayed at 5,000 characters when there were no reviews.
+  - Fix: it gets the unused room.
+  - Evidence: `test_a_day_without_reviews_gives_the_room_to_what_was_built`
+- Finding: a quoted heading could switch the instruction on.
+  - Fix: only the section's own heading at the start of a line counts.
+  - Evidence: `test_a_quoted_heading_is_not_the_section`
+- Finding: two older tests looked for a heading that no code prints any more.
+  - Fix: they check the real heading.
+  - Evidence: the same test file.
+
+The length change came after this review and was not part of it.
+
+## Restart required
+
+Deploy only with Juniper's yes. The planner names these services for this diff:
+
+```text
+rebuild_affected_services: mesh host: athena
+orion-cortex-exec
+orion-explorer
+orion-prediction
+orion-sql-writer
+orion-durable-runs
+orion-hub
+orion-vision-frame-router
+orion-vision-host
+```
+
+The record is rendered in Hub and the prompt is built in orion-durable-runs, so those two go out together.
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: a longer letter comes closer to circe's reply limit and could be cut.
+- Mitigation: since PR #5883 a cut letter is tried again and never stored. The replay will show the size.
+- Severity: medium
+- Concern: PR #5927 changes the same file, `orion/orion_day/whole_self.py`, and the two conflict.
+- Mitigation: whichever merges second resolves one file.
+
+## PR link
+
+Added after opening.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

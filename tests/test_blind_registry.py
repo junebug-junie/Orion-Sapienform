@@ -35,7 +35,6 @@ NUMPY_CALLS = {"rand", "randn", "randint", "random", "random_sample", "ranf", "s
 TORCH_CALLS = {"rand", "randn", "randint", "randperm", "rand_like", "randn_like", "bernoulli", "multinomial", "normal"}
 DRAWS = {"random": RANDOM_CALLS, "secrets": {"randbelow", "randbits", "choice", "SystemRandom"}, "numpy.random": NUMPY_CALLS,
          "torch": TORCH_CALLS}
-HASHED = re.compile(r"digest\(|from_bytes|crc32|\bhash\(|hash_text\(|\buuid4\(\)\.(?:int|bytes)")
 SQL_DRAW = re.compile(r"(?<!ORDER BY )(?<![\w.])random\(\)", re.I)
 SQL_HASH = re.compile(r"\bhashtext(?:extended)?\s*\((?:[^()]|\([^()]*\))*\)(?:\s*::\s*\w+)?[\s)]*(?:%|&|/)|\bmod\s*\(\s*(?:abs\s*\(\s*)?hashtext", re.I)
 
@@ -43,8 +42,9 @@ SQL_HASH = re.compile(r"\bhashtext(?:extended)?\s*\((?:[^()]|\([^()]*\))*\)(?:\s
 def draws_in(source: str) -> set[str]:
     """Functions that make a random draw: a call into random, secrets, numpy's random or torch; a hash, or a name that
     holds one, turned into a fraction, a remainder or a bit, or its first bytes compared with a number; random() in SQL
-    text that is not an ORDER BY, or a remainder of hashtext(). A type annotation is not a draw. Not seen: a hash that
-    another function returns, and a draw from a generator that came in as an argument (the place that made it is seen)."""
+    text that is not an ORDER BY, or a remainder of hashtext(). A type annotation is not a draw. Not seen, among
+    others: a hash that another function returns, a sort by a hash, the clock, and a draw from a generator that came in
+    as an argument (the place that made it is seen)."""
     tree = ast.parse(source)
     found: set[str] = set()
     modules = {"random": "random", "secrets": "secrets", "torch": "torch"}      # the name in this file -> the module
@@ -59,25 +59,47 @@ def draws_in(source: str) -> set[str]:
             return modules.get(node.id, "")
         return "numpy.random" if isinstance(node, ast.Attribute) and node.attr == "random" else ""
 
-    def hashed(node: ast.AST, names: set[str]) -> bool:
-        if isinstance(node, (ast.Constant, ast.JoinedStr)):
-            return False
-        return bool(HASHED.search(ast.unparse(node))) or any(isinstance(n, ast.Name) and n.id in names for n in ast.walk(node))
+    def hash_kind(node: ast.AST, held: dict[str, str]) -> str:
+        """"text" for a hash as it comes, "number" for one turned into a number or cut to one place, else "". A value that
+        only carries a hash somewhere inside, such as a request or a record, is neither."""
+        if isinstance(node, ast.Name):
+            return held.get(node.id, "")
+        if isinstance(node, ast.Subscript):
+            inner = hash_kind(node.value, held)
+            return inner if isinstance(node.slice, ast.Slice) else "number" if inner else ""
+        if isinstance(node, ast.BinOp):
+            return "number" if "number" in (hash_kind(node.left, held), hash_kind(node.right, held)) else ""
+        if isinstance(node, ast.Attribute) and node.attr in ("int", "hex", "bytes") and ast.unparse(node.value).endswith("uuid4()"):
+            return "number" if node.attr == "int" else "text"
+        if isinstance(node, ast.Call):
+            name = getattr(node.func, "attr", "") or getattr(node.func, "id", "")
+            if name in ("hash", "crc32", "from_bytes"):
+                return "number"
+            if name.endswith("digest") or name == "hash_text":
+                return "text"
+            if name in ("int", "float", "abs", "ord", "sum", "round") and node.args and hash_kind(node.args[0], held):
+                return "number"
+            if name in ("unpack", "unpack_from") and any(hash_kind(a, held) for a in node.args):
+                return "text"
+        return ""
 
-    def names_that_hold_a_hash(function: ast.AST) -> set[str]:
+    def names_that_hold_a_hash(function: ast.AST, held: dict[str, str]) -> dict[str, str]:
         """h = sha256(x).hexdigest(), and then n = int(h[:8], 16)."""
-        held: set[str] = set()
+        held = dict(held)
         puts = [(t.id, n.value) for n in ast.walk(function) if isinstance(n, (ast.Assign, ast.AnnAssign, ast.NamedExpr)) and n.value is not None
                 for t in (n.targets if isinstance(n, ast.Assign) else [n.target]) if isinstance(t, ast.Name)]
         for _ in range(3):
-            for name, value in puts:
-                text = ast.unparse(value)
-                if isinstance(value, (ast.Call, ast.Subscript, ast.Attribute, ast.BinOp)) and (
-                        HASHED.search(text) or (text.startswith(("int(", "int.from_bytes(")) and hashed(value, held))):
-                    held.add(name)
+            held |= {name: kind for name, value in puts if (kind := hash_kind(value, held))}
         return held
 
-    def visit(node: ast.AST, where: str, names: set[str]) -> None:
+    def compares_a_hash(node: ast.Compare, held: dict[str, str]) -> bool:
+        left, right = node.left, node.comparators[0]
+        if isinstance(node.ops[0], (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
+            return bool(hash_kind(left, held) or hash_kind(right, held))
+        one_place = isinstance(left, ast.Subscript) and not isinstance(left.slice, ast.Slice) and hash_kind(left, held)
+        return bool(one_place) and isinstance(node.ops[0], (ast.In, ast.NotIn, ast.Eq, ast.NotEq))
+
+    def visit(node: ast.AST, where: str, names: dict[str, str]) -> None:
         for name, value in ast.iter_fields(node):
             if name in ("annotation", "returns"):
                 continue
@@ -85,30 +107,31 @@ def draws_in(source: str) -> set[str]:
                 if isinstance(child, ast.AST):
                     look(child, where, names)
 
-    def look(node: ast.AST, where: str, names: set[str]) -> None:
+    def look(node: ast.AST, where: str, names: dict[str, str]) -> None:
         site = where or "<module>"
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            own = names_that_hold_a_hash(node)
+            own = names_that_hold_a_hash(node, names)
             visit(node, f"{where}.{node.name}" if where else node.name, own)
             return
         if isinstance(node, ast.Attribute) and node.attr in DRAWS.get(module_of(node.value), ()):
             found.add(site)
         elif isinstance(node, ast.ImportFrom) and DRAWS.get(node.module or "", set()) & {a.name for a in node.names}:
             found.add(site)
-        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Mod, ast.BitAnd, ast.RShift)) and hashed(node.left, names):
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Div, ast.Mod, ast.BitAnd, ast.RShift)) and hash_kind(node.left, names) == "number":
             wide = isinstance(node.op, ast.BitAnd) and isinstance(node.right, ast.Constant) and node.right.value in (0xFFFFFFFF, 2**64 - 1)
             if not wide:      # a checksum cut to its own width is not a choice
                 found.add(site)
-        elif isinstance(node, ast.Compare) and isinstance(node.ops[0], (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
-            if hashed(node.left, names) and not re.match(r"len\(", ast.unparse(node.left)):
-                found.add(site)
+        elif isinstance(node, ast.Compare) and compares_a_hash(node, names):
+            found.add(site)
+        elif isinstance(node, ast.Call) and getattr(node.func, "id", "") == "divmod" and node.args and hash_kind(node.args[0], names) == "number":
+            found.add(site)
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
             text = " ".join(node.value.split())
             if SQL_DRAW.search(text) or SQL_HASH.search(text):
                 found.add(site)
         visit(node, where, names)
 
-    visit(tree, "", set())
+    visit(tree, "", {})
     return found
 
 
@@ -205,6 +228,8 @@ def test_the_scan_sees_each_way_the_repo_draws():
                    "def f(x):\n h = int(hashlib.sha256(x).hexdigest(), 16)\n return h % 2",
                    "def f(x):\n h = hashlib.sha256(x).hexdigest()\n n = int(h[:8], 16)\n return n % 2",
                    "def f(x): return hashlib.sha256(x).digest()[0] & 1", "def f(x): return hashlib.sha256(x).digest()[0] < 128",
+                   "def f(x): return 128 > hashlib.sha256(x).digest()[0]", "def f(x): return hashlib.sha256(x).hexdigest()[0] in '01234567'",
+                   "def f(x): return divmod(int(hashlib.sha256(x).hexdigest(), 16), 2)[1]", "def f(): return int(uuid4().hex, 16) % 2",
                    "import numpy as np\ndef f(): return np.random.rand() < .5", "import torch\ndef f(): return torch.rand(1) < .5",
                    "from numpy import random as nr\ndef f(): return nr.binomial(1, .5)",
                    "import uuid\ndef f(): return uuid.uuid4().int % 2", "import random as r\ndef f(): return r.random() < .5",
@@ -214,7 +239,12 @@ def test_the_scan_sees_each_way_the_repo_draws():
     for source in ("def f(rng: random.Random) -> random.Random: return rng", "def f(): return 'SELECT a FROM t ORDER BY random()'",
                    "def f(): return 'SELECT gen_random_uuid()'",
                    "def f(): return 'SELECT pg_advisory_xact_lock(hashtext(:k)::bigint)'", "def f(b): return zlib.crc32(b) & 0xFFFFFFFF",
-                   "def f(x):\n h = hashlib.sha256(x).hexdigest()\n return h[:12]", "def f(x): return len(hashlib.sha256(x).digest()) > 3", "def f(): return 'x %s' % digest(1)"):
+                   "def f(x):\n h = hashlib.sha256(x).hexdigest()\n return h[:12]", "def f(x): return len(hashlib.sha256(x).digest()) > 3",
+                   "def f(root, b): return root / hashlib.sha256(b).hexdigest()[:2] / 'x'",
+                   "def f(root, b):\n h = hashlib.sha256(b).hexdigest()\n return root / h[:2] / h",
+                   "def f(c, b):\n r = c.put('/x', headers={'sha': hashlib.sha256(b).hexdigest()})\n return r.status_code >= 400",
+                   "def f(b):\n rec = dict(sha=hashlib.sha256(b).hexdigest(), size=9)\n return rec['size'] / 1024",
+                   "def f(b):\n h = hashlib.sha256(b).hexdigest()\n return 'id %s' % h, h[:7] == 'abc', h in ('', 'x')", "def f(): return 'x %s' % digest(1)"):
         assert not draws_in(source), source
 
 

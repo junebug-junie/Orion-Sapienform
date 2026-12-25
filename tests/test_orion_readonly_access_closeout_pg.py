@@ -19,6 +19,7 @@ pytest.importorskip("psycopg2")
 
 from orion import sql_migration_drift as drift  # noqa: E402
 from orion.autonomy.prediction import EffectPosterior  # noqa: E402
+from orion.autonomy.shed_act import arm_for, episode_id_for  # noqa: E402
 from orion.autonomy.world_settlement import score_world_episode  # noqa: E402
 from orion.hardware_watch.rules import TempPoint  # noqa: E402
 from orion.temporal_self.sources import action_outcome  # noqa: E402
@@ -97,6 +98,11 @@ def _insert(adm, table, row):
     _exec(adm, f"INSERT INTO {table} ({', '.join(row)}) VALUES ({', '.join(['%s'] * len(row))})", values)
 
 
+def _episode(i, arm):
+    """An id that the real rule sends to this arm: the arm is a hash of the id."""
+    return next(e for e in (episode_id_for(f"want-{i}-{n}") for n in range(1000)) if (arm_for(e) == "treated") == (arm == "treated"))
+
+
 def _acts(adm, arms):
     """The real scorer over one act after another, each forecast from what the acts before it taught. The weather is the
     same whatever was drawn. Returns the keys of every loop outcome."""
@@ -104,7 +110,7 @@ def _acts(adm, arms):
     for i, arm in enumerate(arms):
         at = T0 + timedelta(hours=i)
         points = [TempPoint(at + timedelta(seconds=30 * k), 30.0 - (0.4 + 0.1 * i) * k / 40) for k in range(41)]
-        ep = {"episode_id": f"act:{i}", "arm": arm, "decided_at": at, "dispatch_kind": "self_regulate", "target_id": "pool:background_gpu",
+        ep = {"episode_id": _episode(i, arm), "arm": arm, "decided_at": at, "dispatch_kind": "self_regulate", "target_id": "pool:background_gpu",
               "open_loop_id": f"loop:{i}", "expected_effect": {"direction": "decrease", "predicted_delta": prior.mean},
               "settlement_state": "expired" if arm == "treated" else None,
               "settlement": {"ttl_sec": 900, "manipulation_check": {"started_at": at.isoformat() if arm == "treated" else None}}}

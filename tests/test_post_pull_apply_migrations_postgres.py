@@ -791,12 +791,22 @@ def test_the_apply_script_refuses_more_than_a_read_and_undoes_a_blind_one(hub, m
                       opens + "CREATE TRIGGER pp_t AFTER INSERT ON public.orion_read_grant_applied EXECUTE FUNCTION public.pp_open();",
                       opens + "CREATE CONSTRAINT TRIGGER pp_t AFTER INSERT ON public.pp_probe_keep DEFERRABLE INITIALLY DEFERRED "
                       "FOR EACH ROW EXECUTE FUNCTION public.pp_open(); INSERT INTO public.pp_probe_keep (id) VALUES (990099);",
+                      "CREATE ROLE pp_reader; GRANT SELECT ON public.pp_probe_a TO pp_reader; GRANT pp_reader TO orion_readonly WITH INHERIT FALSE;",
                       r"SELECT E'\''; GRANT SELECT ON public.pp_probe_a TO orion_readonly; COMMIT; SELECT 'x';",
                       "DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.pp_probe_a TO orion_readonly'; END $$; GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly;"):
             capfd.readouterr()
             assert apply(f"BEGIN;\n{blind}\nCOMMIT;\n", "--ask-juniper") != 0, blind
             assert "Her yes does not cover that" in capfd.readouterr().err, blind
         assert not reads("pp_probe_a") and not reads("temporal_self_event")
+        for late in ("DECLARE c CURSOR WITH HOLD FOR SELECT public.pp_open();", "DO $$ BEGIN SET CONSTRAINTS ALL DEFERRED; END $$;"):
+            assert apply(f"BEGIN;\nGRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; {late}\nCOMMIT;\n", "--ask-juniper") == 1 and "after the last check" in capfd.readouterr().err, late
+        # Work that got past all of that is found right after the commit.
+        with monkeypatch.context() as m:
+            m.setattr(door, "_undo_when", lambda *a: "")
+            assert apply("GRANT SELECT (id, arm) ON public.pp_probe_a TO orion_readonly;", "--ask-juniper") == 3
+            assert "MAY NOW READ SOMETHING BLIND: public.pp_probe_a.arm" in capfd.readouterr().err
+        _q(pg, "REVOKE SELECT (id, arm) ON pp_probe_a FROM orion_readonly")
+        log.write_text("".join(log.read_text().splitlines(keepends=True)[:-1]))
         # A whole table opens every later column too, so not even her yes does it. One that was whole already stays.
         for whole in ("GRANT SELECT ON public.pp_probe_keep TO orion_readonly;",
                       "GRANT SELECT (id) ON public.pp_probe_keep TO orion_readonly; DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.pp_probe_keep TO orion_readonly'; END $$;",

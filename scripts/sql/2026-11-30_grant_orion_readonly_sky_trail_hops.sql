@@ -50,7 +50,9 @@ GRANT SELECT ON public.temporal_self_arc TO orion_readonly;
 REVOKE ALL ON public.substrate_action_outcomes FROM orion_readonly;
 
 CREATE OR REPLACE VIEW orion_scope.substrate_action_outcomes AS
-SELECT id, dispatch_id, dispatch_frame_id, feedback_frame_id, dispatch_kind, target_id, signal_id, direction, observed_at, created_at, baseline, observed_after, observed_delta,
+SELECT id,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE dispatch_id END AS dispatch_id, dispatch_frame_id,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE feedback_frame_id END AS feedback_frame_id, dispatch_kind, target_id, signal_id, direction, observed_at, created_at, baseline, observed_after, observed_delta,
        CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE predicted_delta END AS predicted_delta,
        CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE prediction_error END AS prediction_error,
        CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE surprise_nats END AS surprise_nats,

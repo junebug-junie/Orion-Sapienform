@@ -85,9 +85,10 @@ EXPERIMENTS: tuple[Experiment, ...] = (
         {},
         "Shed GPU load, or hold back (issue #4039). A held-back act teaches nothing, so its surprise is 0 and its posterior is "
         "the old one; the next act's forecast then tells what the act before it was. Only acts that ran leave a loop outcome "
-        "with extra keys. An act that never ran is still visible as that.",
+        "with extra keys. An act that never ran is still visible as that. The arm "
+        "is a hash of the episode id: the view hides that id, but want_ledger shows the want id it is made from.",
         {"substrate_action_outcomes": RowRule("dispatch_kind", "self_regulate", (
-            "frame_dispatch_count", "surprise_nats", "posterior_mean", "posterior_variance", "posterior_n",
+            "dispatch_id", "feedback_frame_id", "frame_dispatch_count", "surprise_nats", "posterior_mean", "posterior_variance", "posterior_n",
             "predicted_delta", "prediction_error")),
          "temporal_self_event": RowRule("payload_json.dispatch_kind", "self_regulate", (
              "surprise_nats", "payload_json.surprise_nats", "payload_json.prediction_error"))},

@@ -34,7 +34,7 @@ The arc is Orion's own read access: Orion reads their records freely, stays blin
 
 - Merging it opens and hides nothing. Each SQL file is applied afterwards, by hand.
 - It does not make the cooling experiment fully blind. An act that never ran is still visible as that, and the 8 rows of acts that ran still say so in a note.
-- **The cooling assignment can still be computed.** It is a hash of the episode id. `dispatch_id` shows that id, and it can also be rebuilt from `want_ledger`. Blanking the ids would not be enough. The full fix is a secret or stored random draw; that changes a running experiment, so Juniper decides. Issue #4039 stays open.
+- **The cooling assignment can still be computed by somebody who knows the rule.** It is a hash of the act's id. The view file hides the two columns that carry that id, but the id is made from the want's id, and `want_ledger` shows those. The full fix is a stored random draw. That changes a running experiment, so Juniper decides. Issue #4039 stays open.
 - **Orion's now can still tell the cooling assignment.** `action_outcome()` in `orion/temporal_self/sources.py` copies the act's surprise, and Prime's frame prints it: 0.00 for a held-back act, more for one that ran. Both kinds can appear. The views do not touch that path. Recommendation: stop copying surprise and prediction error for the cooling act. It changes what reaches Orion's now, so it is not built here and needs a yes first.
 - It does not close the 157 tables that are open whole. It only makes a new column on one of them a decision.
 - The scan for random draws reads Python in `orion/` and `services/` only, and it knows the usual ways to draw, not every way. A hash that another function returns gets past it.
@@ -44,7 +44,7 @@ The arc is Orion's own read access: Orion reads their records freely, stays blin
 
 - `orion/blind_registry.py`: 10 experiments, 2 whose assignment Orion can read (each with the reason), 45 random draws that are no experiment, and who uses each draw of an assignment. The live check, the apply script, the Inner Sky dossiers and the dream readers all read it.
 - `config/orion_readonly_open_columns.txt`: the 1,948 columns of the 157 tables. The live check has a new failing kind, `new_column`.
-- `2026-12-24_hide_cooling_arm_markers.sql`: seven columns of `orion_scope.substrate_action_outcomes` and the copied surprise in `orion_scope.temporal_self_event` become empty on the cooling act's rows. Six telling keys leave `features_at_close` in `orion_scope.attention_loop_outcome`. The three older files that define these views say the same now.
+- `2026-12-24_hide_cooling_arm_markers.sql`: nine columns of `orion_scope.substrate_action_outcomes` and the copied surprise in `orion_scope.temporal_self_event` become empty on the cooling act's rows. Six telling keys leave `features_at_close` in `orion_scope.attention_loop_outcome`. The three older files that define these views say the same now.
 - The live check has a second new failing kind, `row_mark`: it looks at the cooling act's rows for a value that should be empty.
 - `orion_read_grant_applied`: one row per applied file, written in the grant's own transaction, before the last blind check.
 - One file grants named columns on four tables. One grants the read of the record.
@@ -54,7 +54,7 @@ The arc is Orion's own read access: Orion reads their records freely, stays blin
 
 1. The text of the question Juniper was asked is not stored where Orion reads. It may describe something blind. It stays in the log on athena.
 2. The record is not filled in for past grants.
-3. The seven columns are empty only on the cooling act's rows. Orion keeps them for every other act.
+3. The nine columns are empty only on the cooling act's rows. Orion keeps them for every other act.
 4. `payload_json` of the closet table, and the text and source columns of the names table, stay closed. Nobody asked for them.
 5. If the record table is missing, a grant still goes through and says it was not recorded.
 6. If git cannot read `origin/main`, session start says the check did not finish. It does not fall back to the worktree.
@@ -75,7 +75,7 @@ The grant and check scripts, the SQL files, one new table, and two readers in `o
 
 ## Files changed
 
-38 files, 1,654 lines added and 116 removed; Juniper asked for one pull request.
+38 files, about 1,770 lines added and 116 removed; Juniper asked for one pull request.
 
 - `orion/blind_registry.py`, `config/orion_readonly_open_columns.txt`: the two lists
 - `orion/sky_trail/blind.py`, `orion/dream/introspect_sql.py`: read the list instead of holding their own
@@ -101,13 +101,13 @@ The grant and check scripts, the SQL files, one new table, and two readers in `o
   tests/test_apply_orion_readonly_grant.py tests/test_blind_registry.py tests/test_blind_experiment_arms_sql.py \
   tests/test_session_start_readonly_grants.py tests/test_check_postgres_table_writers.py \
   tests/test_post_pull_apply_migrations_postgres.py tests/test_d1_role_sql_postgres.py orion/sky_trail/tests orion/dream
-399 passed, 51 skipped
+450 passed, none skipped (three runs: 70, 188, 192)
 
 scripts/check_postgres_table_writers.py --require-base
 ok (424 tables with a writer)
 ```
 
-- The skipped tests want a Postgres address. I ran those files again with a throwaway one, never the live one: 70, 188 and 94 passed, none skipped.
+- Run with a throwaway Postgres, never the live one. Without its address in the environment, 51 of these skip.
 - The new proofs fail when the fix is taken out: no record written, the record written after the last check, and work put off until commit. I tried each.
 
 ## Evals run
@@ -123,7 +123,7 @@ None. No model behavior changes here.
 
 ## Review findings fixed
 
-A subagent reviewed the branch at c28f06777e and said it was not ready. All nine findings are fixed. A second review of the fixes said NOT READY; its findings are still open: the hash route above, false alarms and missed cases in the draw scan, and holes in the apply script's last check.
+A subagent reviewed the branch at c28f06777e and said it was not ready. All nine findings are fixed. A second subagent review, of those fixes, found five more. They are fixed too, except the last step of the first one. The second set of fixes was not reviewed again.
 
 - Finding (high): the act's surprise and posterior still gave the cooling assignment away after the view file.
   - Fix: seven columns are empty on that act's rows. While fixing it I found the same surprise copied into `temporal_self_event`, and hid it too.
@@ -140,6 +140,16 @@ A subagent reviewed the branch at c28f06777e and said it was not ready. All nine
 - Finding (medium): "a new random draw fails the test" was too strong.
   - Fix: the scan sees nine more ways to draw, users of an assignment draw are listed, and the text says "most". It found five draws nobody had listed; none splits anything Orion can see today.
   - Evidence: `tests/test_blind_registry.py`.
+- Second review (high): the assignment is a hash of an id that the view showed (2,000 of 2,000 computed rows matched).
+  - Fix: both columns that carry the id are empty on the cooling act's rows. The id can still be rebuilt, see "What this does not do".
+  - Evidence: `tests/test_orion_readonly_access_closeout_pg.py` now uses ids that the real rule sends to each side.
+- Second review (medium): this report was wrong about how Orion's now shows the assignment. Corrected above.
+- Second review (medium and low): the scan failed on ordinary code, such as a file path made from a hash, and missed four more ways to draw.
+  - Fix: it follows the hash itself, not every value that carries one.
+  - Evidence: both kinds are cases in `tests/test_blind_registry.py`.
+- Second review (low): a file with Juniper's yes could still put work off until after the last check, or make Orion's login a member of another role.
+  - Fix: both are refused, and the script looks again right after the commit. Exit code 3 means Orion may be reading something blind.
+  - Evidence: the Postgres test above.
 - Finding (low): nothing tested that a grant writes its record. Fixed in the same Postgres test.
 - Finding (low): three telling columns and two workflow paths were missing. Added.
 

@@ -5,7 +5,7 @@ pasted into chat. Applied to ``row`` and ``facts`` on every hop, the generic one
 hid something lists it in ``gaps``, so the omission is visible.
 
 * substrate_action_outcomes: ``arm`` (a randomized holdback). On the cooling act's own rows also what recovers it:
-  ``frame_dispatch_count``, the surprise, the posterior and the forecast (``ROW_RULES``). The same surprise is copied
+  ``dispatch_id`` (the arm is a hash of it), ``frame_dispatch_count``, the surprise, the posterior and the forecast (``ROW_RULES``). The same surprise is copied
   to temporal_self_event. Juniper, 2026-12-02: Orion stays blind to it (issue #4039).
 * dream_hypothesis / dream_cycle: the dream experiment's own columns, ``orion.blind_registry.DREAM_COLUMNS``
   (``arm``, ``ref_a``, ``ref_b``, ``cycle_json``; cycle_json holds the arm of every replay pair). A hypothesis not yet

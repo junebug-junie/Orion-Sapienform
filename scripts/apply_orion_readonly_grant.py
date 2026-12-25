@@ -274,16 +274,28 @@ def sealed_sql(whole_before: list[int]) -> str:
     known = ", ".join(f"'{c}'" for c in gate.KNOWN_OPEN)      # readable before this file, waiting on a decision; may be none
     return f"""SELECT string_agg(DISTINCT col, ', ') FROM (
   SELECT col FROM ({gate.ARM_COLUMNS_SQL}) AS arms(col) WHERE col <> ALL (ARRAY[{known}]::text[])
+  UNION SELECT 'everything the role ' || m.roleid::regrole::text || ' reads' FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member
+   WHERE r.rolname = 'orion_readonly'
   UNION SELECT w.rel || ' as a whole table (name the columns instead)' FROM ({_WHOLE_SQL}) w
    WHERE w.oid <> ALL (ARRAY[{", ".join(map(str, whole_before))}]::oid[])) AS found(col)"""
+
+
+def _open_after(whole_before: list[int]) -> str:
+    """What the last check would have refused, read again after the COMMIT. "" is nothing."""
+    try:
+        out = subprocess.run(PSQL + ["-At", "-c", sealed_sql(whole_before)], capture_output=True, text=True, check=False, timeout=60)
+    except (subprocess.SubprocessError, OSError):
+        return "the check after the commit did not run"
+    return out.stdout.strip() if out.returncode == 0 else "the check after the commit did not run"
 
 
 _AS_OURSELVES = "RESET SESSION AUTHORIZATION;\nRESET ROLE;\nSET LOCAL search_path = pg_catalog, public;\n"
 
 
 def _undo_when(problem_sql: str, text: str, record: str = "") -> str:
-    """The last check. Nothing may run after it but COMMIT, so the row for Orion goes in first (the file may have put a
-    trigger on that table), and what the file put off until COMMIT runs now."""
+    """The last check. Nothing should run after it but COMMIT, so the row for Orion goes in first (the file may have put a
+    trigger on that table), and what the file put off until COMMIT runs now. A file could still hide work that puts itself off again, so main() asks once
+    more after the COMMIT."""
     return (_AS_OURSELVES + record + "SET CONSTRAINTS ALL IMMEDIATE;\n" + _AS_OURSELVES + "DO $blind$ DECLARE problem text; BEGIN\n"
             f"problem := ({problem_sql});\n"
             f"IF problem IS NOT NULL THEN RAISE EXCEPTION 'nothing was granted: {text}', problem; END IF;\nEND $blind$;\n")
@@ -310,6 +322,8 @@ def as_written_sql(text: str, whole_before: list[int] | None = None, record: str
         return "", "it holds a comment inside a comment"
     body = _OWN_TRANSACTION.sub(lambda m: " " if m["own"] else m[0], _sql_body(text))
     bare = re.sub(f"({_QUOTED})", " ", body, flags=re.S | re.I)
+    if re.search(r"\bWITH\s+HOLD\b|\bSET\s+CONSTRAINTS\b", body, re.I):
+        return "", "it puts work off until after the last check (WITH HOLD, or SET CONSTRAINTS)"
     if re.search(r"['\"$\\]|standard_conforming_strings|\b(?:COMMIT|ROLLBACK|ABORT|PREPARE)\b|\bSTART\s+TRANSACTION\b|(?:\A|;)\s*(?:BEGIN|END)\b", bare, re.I):
         return "", "it ends its own transaction, or holds a psql command or a quote this script cannot follow"
     return f"BEGIN;\n{body}\n;\n" + _undo_when(sealed_sql(whole_before or []), "orion_readonly could then read %. Her yes does not cover that", record) + "COMMIT;\n", ""
@@ -541,6 +555,9 @@ def main(argv: list[str] | None = None) -> int:
     proc = subprocess.run(PSQL, input=sql, text=True, check=False)
     if proc.returncode == 0:
         _log_applied(rel, blob, how)
+        if ask and (shown := _open_after(whole)) != "":
+            print(f"APPLIED, AND ORION MAY NOW READ SOMETHING BLIND: {shown}. Tell Juniper now.", file=sys.stderr)
+            return 3
     return proc.returncode
 
 

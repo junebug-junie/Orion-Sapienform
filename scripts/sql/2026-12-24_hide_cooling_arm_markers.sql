@@ -1,14 +1,16 @@
 -- Hide what still gives away the arm of the cooling experiment (issue #4039). Juniper, 2026-12-02: "keep orion segregated
 -- to not pollute the dream or control".
 --
--- 1. orion_scope.substrate_action_outcomes: on the cooling act's rows (dispatch_kind = 'self_regulate') seven columns become
---    NULL. A held-back act has frame_dispatch_count 0 and surprise_nats 0 and keeps the old posterior, and the next act's
---    forecast tells what the act before it was. Every other act keeps all seven.
+-- 1. orion_scope.substrate_action_outcomes: on the cooling act's rows (dispatch_kind = 'self_regulate') nine columns become
+--    NULL. The arm is a hash of the episode id, and dispatch_id and feedback_frame_id carry that id. A held-back act has frame_dispatch_count 0 and surprise_nats 0 and keeps the old posterior, and the next act's
+--    forecast tells what the act before it was. Every other act keeps all nine.
 -- 2. orion_scope.temporal_self_event: the same surprise is copied into Orion's experiences. On those rows surprise_nats
 --    becomes NULL, and payload_json loses surprise_nats and prediction_error.
 -- 3. orion_scope.attention_loop_outcome drops six more keys from features_at_close. Only a cooling act that ran has them.
 --
--- NOT HIDDEN: an act that never ran is still visible as that. The GPU pool's leases are readable, and the loop outcome of an
+-- NOT HIDDEN: the hash. The episode id is 'cooling_act:' and the want's id, and want_ledger shows want ids, so the arm can
+-- still be computed by somebody who knows the rule. Only a draw from a secret, or a stored random one, ends that. It would
+-- change a running experiment, so Juniper decides. Also not hidden: an act that never ran is still visible as that. The GPU pool's leases are readable, and the loop outcome of an
 -- act that ran says in note that the shed expired.
 --
 -- No column goes away, so each view is replaced and every login keeps its read. The same definitions are in
@@ -23,7 +25,9 @@ BEGIN;
 SET LOCAL lock_timeout = '10s';
 
 CREATE OR REPLACE VIEW orion_scope.substrate_action_outcomes AS
-SELECT id, dispatch_id, dispatch_frame_id, feedback_frame_id, dispatch_kind, target_id, signal_id, direction, observed_at, created_at, baseline, observed_after, observed_delta,
+SELECT id,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE dispatch_id END AS dispatch_id, dispatch_frame_id,
+       CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE feedback_frame_id END AS feedback_frame_id, dispatch_kind, target_id, signal_id, direction, observed_at, created_at, baseline, observed_after, observed_delta,
        CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE predicted_delta END AS predicted_delta,
        CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE prediction_error END AS prediction_error,
        CASE WHEN dispatch_kind = 'self_regulate' THEN NULL ELSE surprise_nats END AS surprise_nats,

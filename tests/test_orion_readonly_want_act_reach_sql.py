@@ -27,7 +27,7 @@ HEADER = "\n".join(l.removeprefix("--") for l in SOURCE.splitlines() if l.starts
 COLUMNS = [
     "want_id", "want_source", "family", "producer", "want_at", "outcome",
     "reason", "binding_constraint", "net", "words", "decision_id",
-    "act_id", "actor", "verb", "object_ref", "correlation_id", "goal_ref", "opened_at", "closed_at",
+    "want_event_id", "want_action", "act_id", "actor", "verb", "object_ref", "correlation_id", "goal_ref", "opened_at", "closed_at",
     "outcome_value", "outcome_source", "reach_key",
 ]
 
@@ -118,7 +118,8 @@ def admin(server):
         CREATE TABLE public.want_ledger (want_id text, family text, producer text,
                                          decided_at timestamptz, outcome text, net double precision,
                                          reason text, binding_constraint text, decision_id text, decision jsonb);
-        CREATE TABLE public.orion_want_event (want_id text, at timestamptz, status text, words text);
+        CREATE TABLE public.orion_want_event (want_id text, at timestamptz, status text, words text,
+                                              event_id text, action text);
         CREATE TABLE orion_scope.grammar_acts (act_id text, actor text, verb text, object_ref text,
                                                correlation_id text, goal_ref text, opened_at timestamptz,
                                                closed_at timestamptz, outcome_value text, outcome_source text,
@@ -130,8 +131,8 @@ def admin(server):
             ('w-obj',  'B', 'hub',       now(), 'funded',   0.9,  'net_positive',      NULL,         'd3', '{}'),
             ('w-goal', 'B', 'hub',       now(), 'funded',   0.2,  'net_positive',      NULL,         'd4', '{}'),
             ('w-none', 'C', 'office',    now(), 'deferred', -0.3, 'price',             'energy',     'd5', '{}');
-        INSERT INTO public.orion_want_event (want_id, at, status, words) VALUES
-            ('want_7c1a9f0b2d34', now(), 'active', 'I want the street camera to keep watching');
+        INSERT INTO public.orion_want_event (want_id, at, status, words, event_id, action) VALUES
+            ('want_7c1a9f0b2d34', now(), 'active', 'I want the street camera to keep watching', 'wantev_1', 'spoke');
         INSERT INTO orion_scope.grammar_acts (act_id, actor, verb, object_ref, correlation_id, goal_ref,
                                               opened_at, outcome_value, outcome_source, test_before, replica_plan)
         VALUES ('act-cor',     'orion', 'carry', NULL,                'w-cor', NULL,
@@ -194,9 +195,10 @@ def test_every_key_joins_and_a_want_that_reached_nothing_keeps_its_row(admin):
 def test_each_arm_of_the_view_carries_its_own_kind_of_record(admin):
     _apply_twice(admin)
     conn, cur = _cursor(admin, "orion_readonly")
-    cur.execute("SELECT words, family, producer, net, reason, binding_constraint, decision_id, outcome FROM orion_scope.want_act_reach "
-                "WHERE want_source = 'orion_want_event'")
+    cur.execute("SELECT words, family, producer, net, reason, binding_constraint, decision_id, outcome, "
+                "want_event_id, want_action FROM orion_scope.want_act_reach WHERE want_source = 'orion_want_event'")
     [said] = cur.fetchall()
+    assert said[8:] == ("wantev_1", "spoke")
     assert said[0].startswith("I want the street camera") and said[1:7] == (None,) * 6 and said[7] == "active"
     cur.execute("SELECT words, family, outcome, act_id, verb, reason, binding_constraint, decision_id FROM orion_scope.want_act_reach "
                 "WHERE want_id = 'w-cor' ORDER BY outcome")
@@ -208,6 +210,18 @@ def test_each_arm_of_the_view_carries_its_own_kind_of_record(admin):
     cur.execute("SELECT want_at IS NOT NULL, reach_key, act_id, words FROM orion_scope.want_act_reach "
                 "WHERE want_id = 'w-none'")
     assert cur.fetchall() == [(True, None, None, None)]
+    conn.close()
+
+
+def test_a_dropped_want_keeps_its_old_row_and_says_which_event_each_row_is(admin):
+    # orion_want_event is insert-only: the status now is the newest event's (orion/schemas/orion_want.py).
+    _apply_twice(admin)
+    _exec(admin, "INSERT INTO public.orion_want_event (want_id, at, status, words, event_id, action) VALUES "
+                 "('want_7c1a9f0b2d34', now() + interval '1 hour', 'dropped', 'I want it', 'wantev_2', 'dropped')")
+    conn, cur = _cursor(admin, "orion_readonly")
+    cur.execute("SELECT want_event_id, want_action, outcome FROM orion_scope.want_act_reach "
+                "WHERE want_id = 'want_7c1a9f0b2d34' ORDER BY want_at DESC")
+    assert cur.fetchall() == [("wantev_2", "dropped", "dropped"), ("wantev_1", "spoke", "active")]
     conn.close()
 
 

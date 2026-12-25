@@ -4,27 +4,32 @@
 --
 -- Not a migration. Not applied by merging this file. Once it is on origin/main, run it from a checkout of origin/main:
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_orion_scope_want_act_reach.sql
--- Then: python3 scripts/check_orion_readonly_blind_live.py --grants
+-- Then run the reads under "Verify after applying" below. check_orion_readonly_blind_live.py --grants does not test this:
+-- it looks for the opposite, a live grant with no file.
 -- Apply it BEFORE the pull on the primary checkout. The Postgres registry lists this view as a Hub read, so until it
--- exists scripts/check_service_role_ready.py refuses every orion-hub deploy. That pull then gives orion_hub its SELECT
--- by itself (scripts/apply_service_grants.py). There is no orion_hub line here: with one, the script above refuses the file.
--- Merged and not applied is loud: this file is in GRANT_FILES of the live check (grant_missing until it is applied), the
+-- exists scripts/check_service_role_ready.py refuses every orion-hub deploy. The next pull that rebuilds orion-hub then
+-- gives orion_hub its SELECT by itself (scripts/apply_service_grants.py). There is no orion_hub line here: with one, the
+-- script above refuses the file.
+-- Merged and not applied is loud: this file is in GRANT_FILES of the full live check that cron runs (grant_missing), the
 -- pull lists it as waiting (READONLY_GRANTS), and Hub does not deploy.
 -- Idempotent: CREATE OR REPLACE and repeated GRANTs are no-ops.
 --
 -- What one row is. One want paired with one act that names it, or one want with no act at all (act columns NULL).
 --   want_source   want_ledger (a want the energy market bid on) or orion_want_event (a want Orion said in words)
---   want_at       the market decision's decided_at, or the moment the want was said (orion_want_event.at)
---   outcome       the market's answer to one bid (funded, deferred), or the spoken want's own status (active, met, ...)
+--   want_at       the market decision's decided_at, or the time of that want event (orion_want_event.at)
+--   outcome       the market's answer to one bid (funded, deferred), or the spoken want's own status (active, dropped)
 --   reason, binding_constraint   why the market answered that; see "What deferred means" below
 --   family, producer, net, decision_id   market columns only; NULL on the spoken arm. decision_id is one bid
 --   words                     the spoken want's own words; NULL on the market arm
---   reach_key     which key joined this pair, or NULL when the want reached nothing:
+--   want_event_id, want_action   the spoken want's event (spoke, changed, dropped); NULL on the market arm
+--   reach_key     which key joined this pair, or NULL when no act names the want by one of these:
 --                 correlation_id  grammar_acts.correlation_id = want_id
 --                 object_ref      grammar_acts.object_ref = 'durable_run:' || want_id
 --                 goal_ref        grammar_acts.goal_ref    = 'want:' || want_id
 --
--- Read it with DISTINCT. public.want_ledger is one row per decision, not per want, so a want bid on twice and
+-- Read it with DISTINCT. A spoken want has one row per event, and its status now is that of its newest event: after a drop
+-- the older 'active' row is still here, so take the newest want_at per want_id (today each of the 168 wants has one event).
+-- public.want_ledger is one row per decision, not per want, so a want bid on twice and
 -- reaching two acts returns four rows. To count wants: SELECT count(DISTINCT want_id) ... reach_key IS NOT NULL.
 -- reach_key is NULL on unmatched wants by design: that is the row that answers "did anything come of it".
 --
@@ -32,16 +37,21 @@
 --   want_at can not put the want before the act. On the market arm it is when the bid was decided, and many producers bid
 --   while they open the act. On 2026-12-25 14:09Z, of 4,759 correlation_id pairs 3,884 lie within one second and in 2,597
 --   the act is stamped first (never by over a minute). On object_ref no act is stamped before its bid.
---   reach_key NULL means no act names the want by these three keys. It does not mean nothing happened. Two families put
---   the id elsewhere: vision.ask acts match on the want's event_ref, thought.painting acts on its object_ref (issue #5621
---   and the 2026-12-20 watcher design, appendix B). Their wants read as unreached here.
+--   reach_key NULL means no act names the want by these three keys. It does not mean nothing happened. Known gaps, not a
+--   full list: vision.ask acts match on the want's event_ref and thought.painting acts on its object_ref (2026-12-20
+--   watcher design, appendix B); prime and curiosity.replica wants share no id at all with their acts (issue #5628), so
+--   3,850 prime wants read as unreached beside 1,091 prime infer acts; hub.world_pulse_read wants do not match their look
+--   acts; and orion-cortex-orch.dispatch bids once per model call, which is no act of its own.
 --
 -- What deferred means. Every row of want_ledger says shadow = true, because the schema allows no other value (issue #4248),
 -- so the column can not tell an obeyed answer from an ignored one and is left out. The producer tells: a name that ends in
--- .binding obeys the answer (BINDING_PRODUCERS in orion/physiology/binding.py), and so does orion-mind.prime. For the others
--- the market only gave an opinion and the act went by the producer's own gate. An obeyed deferral is mostly a wait, not a
--- no: capacity_reserved with a positive net goes on to the GPU pool's own queue. Of the 3,178 deferred wants that reached
--- an act (2026-12-25 14:09Z), 3,097 have a capacity_reserved bid. So read outcome with reason and producer.
+-- .binding obeys the answer (BINDING_PRODUCERS in orion/physiology/binding.py), and so do orion-mind.prime and
+-- orion-mind.curiosity_replica (orion/mindloop/runtime.py). For most others the market only gave an opinion, and the act
+-- went by the producer's own gate. For the ones that obey, a deferral can still be a wait and not a no: capacity_reserved
+-- with a positive net goes on to the GPU pool's own queue, except for producers that run only on funded (retro_watch,
+-- cooling_act, prediction.experiment, exploration_pick). On 2026-12-25 14:22Z, 3,179 deferred wants had an act. 495 were
+-- from producers that obey, 482 of them with a capacity_reserved bid. The other 2,684 were opinions nobody had to follow.
+-- So read outcome together with reason, net and producer.
 --
 -- Not joined: orion_want_event.turn_corr. It is the turn in which the want was said. 45 of 168 wants have an act with that
 -- correlation id (49 acts, 48 of them that turn's own say), so it shows where a want came from, not what came of it.
@@ -80,7 +90,8 @@
 -- A column that is not in the output list must fail:
 --   SELECT test_before FROM orion_scope.want_act_reach LIMIT 1;   -- ERROR: column "test_before" does not exist
 --
--- Undo (the grants go with the view; take it out of GRANT_FILES and the registry too, or Hub stops deploying):
+-- Undo (the grants go with the view). In one change also remove this file and its test, and its lines in GRANT_FILES, the
+-- Postgres registry, SCOPED_VIEWS and the orion_hub role file. With the registry line left in, Hub stops deploying:
 --   DROP VIEW IF EXISTS orion_scope.want_act_reach;
 
 BEGIN;
@@ -100,6 +111,8 @@ SELECT w.want_id,
        w.net,
        w.words,
        w.decision_id,
+       w.want_event_id,
+       w.want_action,
        a.act_id,
        a.actor,
        a.verb,
@@ -122,7 +135,9 @@ FROM (
                l.binding_constraint,
                l.net,
                NULL::text                      AS words,
-               l.decision_id
+               l.decision_id,
+               NULL::text                      AS want_event_id,
+               NULL::text                      AS want_action
         FROM public.want_ledger l
         UNION ALL
         SELECT e.want_id,
@@ -135,7 +150,9 @@ FROM (
                NULL::text,
                NULL::double precision          AS net,
                e.words,
-               NULL::text
+               NULL::text,
+               e.event_id,
+               e.action
         FROM public.orion_want_event e
      ) w
 LEFT JOIN (

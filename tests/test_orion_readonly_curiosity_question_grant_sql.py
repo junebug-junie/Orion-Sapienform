@@ -21,6 +21,17 @@ def test_only_their_own_questions_by_named_column():
     assert not set(re.findall(r"\w+", view.group(2))) & set(BLIND_FORBIDDEN_COLUMNS)
 
 
+def test_hub_is_not_deployed_before_orion_can_read_back():
+    """The refusal comes from the registry, not from a migration header: scripts/check_service_role_ready.py fails for
+    orion-hub while a read listed here is missing on the live role. If Juniper says no, the lines named in the PR
+    report's "If she says no" come out together."""
+    import yaml
+
+    hub = yaml.safe_load((ROOT / "config/integration/postgres_table_writers.yaml").read_text())["services"]["orion-hub"]
+    assert ASK_VIEW in hub["reads"]
+    assert "ORION-MIGRATION-REQUIRED-BY" not in SQL
+
+
 def test_the_table_stays_closed_and_the_yes_is_asked_for():
     assert "REVOKE ALL ON public.orion_ask FROM orion_readonly;" in BODY
     assert re.findall(r"GRANT SELECT ON (\S+) TO (\w+);", BODY) == [(ASK_VIEW, "orion_readonly"), (ASK_VIEW, "orion_hub")]

@@ -86,8 +86,11 @@ def test_one_a_day_one_open_and_never_the_same_twice(monkeypatch):
         await pool.execute("UPDATE orion_ask SET created_at = created_at - interval '25 hours'")
         assert await _open(pool, "a4") == "not_asked"  # she passed on it
         rows = await caj.take_answers(pool, run_id="b2")
-        assert [(r["status"], r["not_asked"]) for r in rows] == [
-            ("dismissed", None), ("withdrawn", caj.ONE_TODAY), ("withdrawn", caj.ASKED_BEFORE)]
+        assert [r["status"] for r in rows] == ["dismissed", "withdrawn", "withdrawn"]
+        assert rows[1]["not_asked"] == caj.ONE_TODAY
+        # Refused by name: the card that blocked it, and its words.
+        assert rows[2]["not_asked"] == (f'{caj.ASKED_BEFORE}: "What did the garden smell like that morning?" '
+                                        f"({caj.ask_id_for('a1')})")
         words = "\n".join(answers_section(rows[:1]))
         assert "She passed on this one. That is not a no" in words
         assert await _open(pool, "a5", "Why did the old song make you laugh?") == "asked"  # never asked before
@@ -129,16 +132,47 @@ def test_a_question_that_belongs_to_a_want_or_a_person_card_is_left_to_it(monkey
         await pool.execute("INSERT INTO orion_ask (ask_id, question, status, source_kind, source_ref) VALUES "
                            "('p1', 'Who is Sam to you?', 'dismissed', 'person_fact', 'sam|relation')")
         assert await _open(pool, "a2", "Who is Sam to you?") == "not_asked"
-        assert [r["not_asked"] for r in await caj.take_answers(pool, run_id="b1")] == [caj.HAS_A_WANT, caj.ASKED_BEFORE]
-        # An old "who is X" card no longer counts; Orion's own old question always does.
-        await pool.execute("UPDATE orion_ask SET created_at = now() - interval '31 days'")
-        assert await _open(pool, "a5", "Who is Sam to you?") == "asked"
-        await pool.execute("UPDATE orion_ask SET created_at = now() - interval '400 days', status = 'dismissed' WHERE status = 'open'")
-        assert await _open(pool, "a6", "Who is Sam to you?") == "not_asked"
+        assert [r["not_asked"] for r in await caj.take_answers(pool, run_id="b1")] == [
+            caj.HAS_A_WANT, f"{caj.ASKED_BEFORE}: a 'who is this' card (p1)"]  # no words: that kind is closed to Orion
         await pool.execute("DELETE FROM orion_ask")
         # Before PR #5908 the table has no ``about`` column: the question is simply asked.
         await pool.execute("ALTER TABLE orion_want_event DROP COLUMN about")
         assert await _open(pool, "a3") == "asked"
+    _run(body, monkeypatch)
+
+
+@pytest.mark.parametrize("kind, status, age_days, want", [
+    ("curiosity_question", "dismissed", 400, "not_asked"),  # she passed: never again
+    ("curiosity_question", "expired", 20, "not_asked"),
+    ("curiosity_question", "expired", 31, "asked"),         # nobody answered: that is not a pass
+    ("curiosity_question", "open", 31, "asked"),            # past its week, not yet marked expired
+    ("curiosity_question", "answered", 20, "not_asked"),
+    ("curiosity_question", "answered", 31, "asked"),
+    ("curiosity_question", "withdrawn", 1, "asked"),        # she was never shown it
+    ("person_fact", "dismissed", 31, "asked"),
+])
+def test_how_long_an_earlier_question_counts(monkeypatch, kind, status, age_days, want):
+    async def body(pool, client, published):
+        await _wants(pool)
+        await pool.execute(
+            "INSERT INTO orion_ask (ask_id, question, status, source_kind, source_ref, created_at, expires_at) VALUES "
+            "('old', 'What did the garden smell like that morning?', $1, $2, 'x', now() - make_interval(days => $3), "
+            "now() - make_interval(days => $3 - 7))", status, kind, age_days)
+        assert await _open(pool, "a1") == want
+    _run(body, monkeypatch)
+
+
+def test_a_run_with_no_outcome_note_leaves_a_line_and_no_card(monkeypatch):
+    async def body(pool, client, published):
+        await _wants(pool)
+        await caj.note_missing_outcome(pool, run_id="aa11")
+        await caj.note_missing_outcome(pool, run_id="aa11")
+        assert (await client.get("/api/asks")).json()["asks"] == []
+        (row,) = await caj.take_answers(pool, run_id="b1")
+        words = "\n".join(answers_section([row]))
+        assert "curiosity-question-aa11" in words and "whether you asked her something is not known" in words
+        assert "You asked" not in words and "You wanted to ask" not in words
+        assert await _open(pool, "a2") == "asked"  # it uses up nothing
     _run(body, monkeypatch)
 
 

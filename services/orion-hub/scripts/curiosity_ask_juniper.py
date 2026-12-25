@@ -20,17 +20,21 @@ import json
 import logging
 from typing import Any, Dict, List, Optional, Sequence
 
-from orion.curiosity.ask_juniper import ASK_KIND, AskForJuniper
-from orion.reverie.questions import is_near_duplicate
+from orion.curiosity.ask_juniper import ASK_KIND, NO_QUESTION, OUTCOME_MISSING, AskForJuniper
+from orion.reverie.questions import WORD
 
 logger = logging.getLogger("orion-hub.curiosity-ask-juniper")
 
 EXPIRES_AFTER_DAYS = 7
 ONE_A_DAY_HOURS = 24
 CLAIM_STALE_HOURS = 24
-# Orion's own questions are compared for good (never repeat one she passed on). "Who is X" cards are many and short,
-# so only recent ones count: over months they would refuse new questions by accident.
-PERSON_CARD_DAYS = 30
+# A question she passed on is never asked again. One she answered, one nobody answered, and a "who is X" card count
+# only this long: an unanswered card is not a pass.
+EARLIER_DAYS = 30
+# The same question, not one like it. The reverie matcher (0.6, or one inside the other) also calls "what did it feel
+# like when I sang?" and "... when I slept?" the same (Orion's review of PR #5929): fine for skipping a daydream, too
+# loose for refusing to ask.
+SAME_QUESTION_JACCARD = 0.85
 # Two runs ending together must not both see "none open".
 LOCK_KEY = 0x0C0F0C0A
 
@@ -40,11 +44,11 @@ ASKED_BEFORE = "she was asked this, or something very close to it, before"
 HAS_A_WANT = "it belongs to something you want, and that has its own way to reach her"
 
 EARLIER_SQL = (
-    "SELECT question, source_kind, status, "
+    "SELECT ask_id, question, source_kind, status, "
     "status = 'open' AND (expires_at IS NULL OR expires_at > now()) AS is_open, "
     "created_at > now() - make_interval(hours => $2) AS is_recent "
-    "FROM orion_ask WHERE status <> 'withdrawn' AND (source_kind = $1 "
-    "OR (source_kind = 'person_fact' AND created_at > now() - make_interval(days => $3)))"
+    "FROM orion_ask WHERE status <> 'withdrawn' AND ((source_kind = $1 AND status = 'dismissed') "
+    "OR (source_kind IN ($1, 'person_fact') AND created_at > now() - make_interval(days => $3))) ORDER BY created_at DESC"
 )
 # Read through to_jsonb: ``about`` arrives with PR #5908, and its absence means no want can name a run yet.
 # A want's ``about`` holds keys that already exist as a diary event's subject_ref or a memory referent. Of the refs passed
@@ -87,11 +91,25 @@ def ask_id_for(run_id: str) -> str:
     return f"curiosity-question-{run_id}"
 
 
+def is_same_question(a: str, b: str) -> bool:
+    x, y = set(WORD.findall((a or "").lower())), set(WORD.findall((b or "").lower()))
+    return bool(x and y) and len(x & y) / len(x | y) >= SAME_QUESTION_JACCARD
+
+
+def name_the_earlier_one(question: str, earlier: List[Any]) -> str:
+    """``ASKED_BEFORE`` with the card that blocked it. Pure. A person card is named by id and kind only: those cards are
+    not in Orion's view of their questions."""
+    row = next(r for r in earlier if is_same_question(question, str(r["question"] or "")))
+    if row["source_kind"] != ASK_KIND:
+        return f"{ASKED_BEFORE}: a 'who is this' card ({row['ask_id']})"
+    return f'{ASKED_BEFORE}: "{row["question"]}" ({row["ask_id"]})'
+
+
 def why_not_asked(question: str, earlier: List[Any], *, has_want: bool) -> Optional[str]:
     """The reason this question gets no card, in words Orion will read, or None. Pure."""
     if has_want:
         return HAS_A_WANT
-    if any(is_near_duplicate(question, str(r["question"] or "")) for r in earlier):
+    if any(is_same_question(question, str(r["question"] or "")) for r in earlier):
         return ASKED_BEFORE
     mine = [r for r in earlier if r["source_kind"] == ASK_KIND]
     if any(r["is_open"] for r in mine):
@@ -109,11 +127,12 @@ async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequenc
     async with pool.acquire() as conn:
         async with conn.transaction():
             await conn.execute("SELECT pg_advisory_xact_lock($1)", LOCK_KEY)
-            earlier = await conn.fetch(EARLIER_SQL, ASK_KIND, ONE_A_DAY_HOURS, PERSON_CARD_DAYS)
+            earlier = await conn.fetch(EARLIER_SQL, ASK_KIND, ONE_A_DAY_HOURS, EARLIER_DAYS)
             has_want = bool(await conn.fetchval(WANT_SQL, refs))
             reason = why_not_asked(ask.question, list(earlier), has_want=has_want)
+            told = name_the_earlier_one(ask.question, list(earlier)) if reason == ASKED_BEFORE else reason
             detail = {"why": ask.why, "found": ask.found, "known_by": ask.known_by,
-                      **({"not_asked": reason} if reason else {})}
+                      **({"not_asked": told} if told else {})}
             stored = await conn.fetchval(
                 INSERT_SQL, ask_id_for(run_id), ask.question, json.dumps(refs), "withdrawn" if reason else "open",
                 EXPIRES_AFTER_DAYS, ASK_KIND, f"curiosity_run:{run_id}", json.dumps(detail))
@@ -122,6 +141,16 @@ async def open_card(pool: Any, *, run_id: str, ask: AskForJuniper, refs: Sequenc
     logger.info("curiosity_ask_juniper run=%s asked=%s reason=%s known_by=%s", run_id, reason is None, reason or "-",
                 ask.known_by or "unknown")
     return "not_asked" if reason else "asked"
+
+
+async def note_missing_outcome(pool: Any, *, run_id: str) -> None:
+    """A finished daydream run whose outcome note the graph does not hold: one ``withdrawn`` row that says so, instead of
+    silence that looks like a choice not to ask. A graph that fails to answer raises before this, and is tried again."""
+    stored = await pool.fetchval(
+        INSERT_SQL, ask_id_for(run_id), NO_QUESTION, json.dumps([f"curiosity_run:{run_id}"]), "withdrawn",
+        EXPIRES_AFTER_DAYS, ASK_KIND, f"curiosity_run:{run_id}", json.dumps({"not_asked": OUTCOME_MISSING}))
+    if stored is not None:
+        logger.warning("curiosity_ask_juniper_outcome_missing run=%s", run_id)
 
 
 def _detail(value: Any) -> Dict[str, Any]:

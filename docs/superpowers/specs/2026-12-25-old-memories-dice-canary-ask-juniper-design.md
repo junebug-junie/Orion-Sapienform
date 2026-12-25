@@ -115,7 +115,7 @@ Hub turns `ask_juniper` into one `orion_ask` row: `source_kind="curiosity_questi
 - **It stands out.** It sits above the camera cards, with its own heading, "Orion wants to know". It shows the question, why it matters to Orion, and what Orion says they already found. Juniper gets about 14 to 20 other cards on most days, so this would be lost among them.
 - **She can type an answer, or pass.** Answers can be up to 2,000 characters here. Other cards stay at 500.
 - **It goes away after 7 days** with no nagging.
-- **It never repeats a question she passed on,** and never asks "who is X to you?". The `person_fact` cards already do. Only those from the last 30 days are compared, or they would block new questions by accident.
+- **It never repeats a question she passed on,** and never asks "who is X to you?". The `person_fact` cards already do. A question she answered, one nobody answered, and a `person_fact` card count for 30 days only. Only nearly the same words count as the same question. When one is refused, Orion is told which card blocked it. A run whose outcome note is missing from the graph leaves a line saying that nobody knows whether it asked.
 - **It skips** any question whose act carries a want. PR #5908 may bring those to her by another road.
 
 This applies only to runs that began from a daydream. Prime's own runs already have `NEEDS_JUNIPER` and, with PR #5904, `FOUND:`. Those stay as they are, so no run gets two sets of endings.

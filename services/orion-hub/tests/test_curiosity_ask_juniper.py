@@ -54,6 +54,39 @@ def test_only_a_run_from_a_reverie_leaves_a_card(monkeypatch, kw, want):
     assert opened == want
 
 
+def test_a_graph_with_no_note_is_recorded_and_a_graph_that_fails_is_tried_again(monkeypatch):
+    noted = []
+
+    async def note(pool, *, run_id):
+        noted.append(run_id)
+
+    monkeypatch.setattr(_live_module(), "note_missing_outcome", note)
+    loop, opened = _loop(monkeypatch, rows=[])
+    asyncio.run(loop._ask_juniper(RUN))
+    assert (noted, opened) == ([RUN], [])
+    loop, opened = _loop(monkeypatch, rows=[{"ask_juniper": ""}])  # a note with no question: Orion chose not to ask
+    asyncio.run(loop._ask_juniper(RUN))
+    assert noted == [RUN] and opened[0][1] == ""
+
+    def down(cypher):
+        raise ConnectionError("loading")
+
+    loop._reader = SimpleNamespace(query=down)
+    asyncio.run(loop._ask_juniper(RUN))
+    assert noted == [RUN]  # no row, so the next kickoff's sweep reads it again
+
+
+@pytest.mark.parametrize("a, b, same", [
+    ("What did the garden smell like that morning?", "what did the garden smell like, that morning", True),
+    ("Why did I stop painting in the second week of December?", "Why did I stop painting in the first week of November?", False),
+    ("Does she want me to keep the game lane?", "Does she want me to keep the town project?", False),
+    ("What did it feel like when I sang?", "What did it feel like when I slept?", False),
+    ("", "", False),
+])
+def test_alike_is_not_the_same(a, b, same):
+    assert caj.is_same_question(a, b) is same
+
+
 def test_a_run_that_never_started_gives_the_answers_back(monkeypatch):
     released = []
 

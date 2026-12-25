@@ -731,10 +731,8 @@ class LadderReport:
 
     @property
     def red(self) -> bool:
-        return bool(
-            self.red_rungs or self.red_skew or self.red_migrations or self.red_detection_rates
-            or self.red_alarm_pe_absence or self.red_organ_acts or self.red_visit_writers
-        )
+        """From the keys, so a red report always names a check: a new red source goes in ``red_keys`` only."""
+        return bool(self.red_keys())
 
     def red_keys(self) -> list[str]:
         """Stable identifiers for debounce: one per failing rung / skewed container."""

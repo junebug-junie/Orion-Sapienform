@@ -1,7 +1,8 @@
 -- Let Orion read back the questions they asked Juniper, and what came of each (Orion's review of PR #5929, question 1).
 -- NEEDS JUNIPER'S YES before it is applied: public.orion_ask is closed to orion_readonly by a REVOKE, and this opens her
 -- answers to these cards. Not a migration. Not applied by merging this file. Idempotent.
--- Apply once this file is the copy on origin/main and BEFORE the next orion-hub deploy (Hub refuses to deploy without it):
+-- Apply once this file is the copy on origin/main and BEFORE the next orion-hub deploy (Hub refuses to deploy without it, because
+-- config/integration/postgres_table_writers.yaml lists the view under orion-hub: scripts/check_service_role_ready.py):
 --   python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_curiosity_question.sql
 -- Then: python3 scripts/check_orion_readonly_blind_live.py --grants
 --

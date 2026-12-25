@@ -430,6 +430,7 @@ organs:
     owed_acts: "writes what recent events mean, and no act row is written for it yet. Nothing holds it back since the attention winner test closed on 2026-12-24: it needs its own run_act_family (services/orion-durable-runs/app/run_acts.py)"
     # Understanding Step 1a (docs/superpowers/specs/2026-12-21-understanding-step1a-shadow-design.md): one durable run
     # after Juniper's turns, or every 6 h when she is away, writes what recent events mean for Orion as cited claims.
+    # Step 4 (what came of a chat reply) is built switched off, reads the act ledger and writes only its own table, understanding_reply.
     # Expecting (docs/superpowers/specs/2026-12-24-expecting-loop-design.md): the claims are turned into guesses, orion-prediction
     # settles them, and each settled guess is one expectation_result. Its surprise is null when an act or a forecast already
     # carries it. Three misses on one thing with no known cause are offered to Prime as a thread (orion/expecting/unexplained.py).
@@ -471,6 +472,7 @@ exempt_channels:
   "orion:prime:agenda": "transport, not a new experience: a nudge that the saved work agenda changed (issue #5158). What Orion lived is the finding (organ exploration) and the thought that answered it (prime_thought); the items are the bookkeeping between them"
   "orion:prime:presence": "measurement, not experience: whether Prime is present and how active (issue #5156), one row per change in prime_presence_event. The thoughts themselves are Prime's experience and are already prime_thought rows. Writing presence too would tell each thought twice"
   "orion:introspect:daydream_pictures:request": "a question, not a new experience: Orion asks to find, open or show a picture they already made and recorded, or an image file from their own folder (issue #5432). It writes no organ row. What came of it is the chat turn, which is chat's own experience and keeps the picture's hash when she was shown it"
+  "orion:introspect:withdraw_self_answer:request": "an act inside a turn that is itself already recorded: Orion takes back their own answer to who they are. Hub stamps that answer's row in self_concept_history with the time and their reason, and page:origin tells it back to them as taken back. The request carries no experience of its own."
   "orion:temporal_self:surprise": "transport, not a new experience: the ids of Temporal Self rows that were just stored, so Prime reads them sooner (issue #5156)"
   "orion:vision:saved_pictures:delete": "Juniper's delete request for saved pictures (issue #5753), and the expiry's files. It removes rows and files and makes no experience; no organ reads it to decide."
   "orion:vision:saved_pictures:delete:reply:*": "reply to the delete request above: counts for the page she is looking at. Not an experience."

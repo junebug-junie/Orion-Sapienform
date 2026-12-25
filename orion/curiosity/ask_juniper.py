@@ -14,6 +14,11 @@ from typing import Any, Mapping, Optional, Sequence
 ASK_KIND = "curiosity_question"
 # Orion's own cards, readable by Orion (scripts/sql/2026-12-25_grant_orion_readonly_curiosity_question.sql).
 ASK_VIEW = "orion_scope.curiosity_question_ask"
+# A run whose :TurnOutcome is not in the graph (5 of 63 daydream runs, 2026-11-24 to 12-24): never written, or lost when
+# the graph server crashed. The two look the same from here, so the row says only that it is not known.
+NO_QUESTION = "(no question could be read)"
+OUTCOME_MISSING = ("the graph holds no outcome note for that run: it was never written, or it was lost, so whether you "
+                   "asked her something is not known")
 KNOWN_BY = ("record", "look", "person", "nobody")
 QUESTION_MAX_CHARS = 300
 DETAIL_MAX_CHARS = 600
@@ -84,6 +89,9 @@ def answers_section(rows: Sequence[Mapping[str, Any]]) -> list[str]:
              f"{ASK_VIEW})."]
     for row in rows:
         status = str(row.get("status") or "")
+        if row.get("question") == NO_QUESTION:
+            lines += ["", f"    ask_id: {row['ask_id']}", f"    She was not asked: {row.get('not_asked') or OUTCOME_MISSING}."]
+            continue
         asked = "You wanted to ask" if status == "withdrawn" else "You asked"
         lines += ["", f"    {asked}: {_text(row.get('question'), QUESTION_MAX_CHARS)}", f"    ask_id: {row['ask_id']}"]
         if status == "answered":
@@ -96,5 +104,5 @@ def answers_section(rows: Sequence[Mapping[str, Any]]) -> list[str]:
     return [*lines, "", "What you do with these is yours.", ""]
 
 
-__all__ = ["ASKING", "ASK_KIND", "ASK_VIEW", "AskForJuniper", "DETAIL_MAX_CHARS", "ENDINGS", "KNOWN_BY", "OUTCOME_LINES",
-           "QUESTION_MAX_CHARS", "answers_section", "ask_cypher", "parse_ask"]
+__all__ = ["ASKING", "ASK_KIND", "ASK_VIEW", "AskForJuniper", "DETAIL_MAX_CHARS", "ENDINGS", "KNOWN_BY", "NO_QUESTION",
+           "OUTCOME_LINES", "OUTCOME_MISSING", "QUESTION_MAX_CHARS", "answers_section", "ask_cypher", "parse_ask"]

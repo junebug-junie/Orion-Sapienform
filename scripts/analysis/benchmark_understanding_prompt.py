@@ -109,7 +109,8 @@ def kind_report(rows: Sequence[Mapping[str, Any]], bodies: Mapping[str, Mapping[
             "unreadable_reasons": dict(Counter(e.reason for _, e in seen if not e.readable)),
             "occurred_at": shown[0]["occurred_at"].isoformat() if shown[0] else None,
             "text": shown[1].text if shown[1] else None,
-            "ok": source == "none" or bool(readable)})
+            # A finding is read only with UNDERSTANDING_FINDINGS_ENABLED, and this script does not pass its words.
+            "ok": source in ("none", "finding") or bool(readable)})
     return out
 
 

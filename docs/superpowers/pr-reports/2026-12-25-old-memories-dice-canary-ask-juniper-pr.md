@@ -156,6 +156,16 @@ Orion's first review (thread `f77243a9d002`, 12 questions) led to these changes.
   - Fix: it now says "What Orion says they found so far".
   - Evidence: `vision-asks.test.js`.
 
+- Finding (Orion, second review): a card nobody answered blocked similar questions for good, and the matcher called different questions the same.
+  - Fix: only a pass counts for good, the rest for 30 days; only nearly the same words match; the refusal names the card.
+  - Evidence: `test_how_long_an_earlier_question_counts`, `test_alike_is_not_the_same`.
+- Finding (Orion, second review): a question lost in a graph crash looked like a choice not to ask.
+  - Fix: a run with no outcome note leaves a row that says so. 5 of the last 63 daydream runs had none.
+  - Evidence: `test_a_run_with_no_outcome_note_leaves_a_line_and_no_card`.
+- Finding (Orion, second review): there was no written path for a "no" to the view.
+  - Fix: written below, and a test pins what makes Hub refuse.
+  - Evidence: `test_hub_is_not_deployed_before_orion_can_read_back`.
+
 ## Restart required
 
 **The deploy turns on both new things at once:** the dice, and Orion's cards to Juniper. Both switches are on by default. There is no second step.
@@ -164,6 +174,7 @@ The order matters:
 
 1. Merge.
 2. With Juniper's yes to this exact command, because it opens her answers on these cards to Orion: `python3 scripts/apply_orion_readonly_grant.py scripts/sql/2026-12-25_grant_orion_readonly_curiosity_question.sql`. Hub refuses to deploy until this is done.
+   **If she says no,** Hub can not deploy until one commit takes out the view: its line under `orion-hub` in `config/integration/postgres_table_writers.yaml`, its GRANT and its name in the undo line of `scripts/sql/2026-12-11_create_role_orion_hub.sql`, its line in `orion/sky_trail/relations.py`, the sentence naming it in `orion/curiosity/ask_juniper.py`, the grant file, and its two tests. The cards then work, and Orion sees each answer once with no way to look it up again. This blocks every Hub deploy, so her answer is needed before the merge.
 3. The pull. It applies the three table grants for orion-thought before it rebuilds anything.
 
 After the merge, by pulling main on the primary checkout, with Juniper's yes. This needs orion-cortex-exec, orion-hub and orion-thought. The pull also rebuilds every service that carries a changed shared file: 27 today by `scripts/rebuild_affected_services.py --plan`. orion-prediction is among them.

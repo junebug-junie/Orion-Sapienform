@@ -389,8 +389,8 @@ def bet_cypher(run_id: str) -> str:
 
 
 def named_priors(raw: Any) -> tuple[str, ...]:
-    """The belief ids written in t.bet_prior_ids, in order, without repeats. FalkorDB hands a list back as the text
-    ``[a, b]``, and a run may write one bare id. This only splits; ``link_priors`` decides what is real."""
+    """The belief ids written in t.bet_prior_ids, in order, without repeats. A run may write a list,
+    the text ``[a, b]`` or one bare id. This only splits; ``link_priors`` decides what is real."""
     parts = raw if isinstance(raw, (list, tuple)) else str(raw or "").strip().removeprefix("[").removesuffix("]").split(",")
     ids = (str(p).strip().strip("\"'") for p in parts)
     return tuple(dict.fromkeys(i for i in ids if i))

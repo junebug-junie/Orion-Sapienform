@@ -1414,8 +1414,8 @@ class Settings(BaseSettings):
     )
     # Evolving self Patch 1 (docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md):
     # enables the self.now ("Who am I now, and how have I been showing up?") sitting, writing
-    # self:definition with change_note and structured cite checks; anatomy.made_of writes self:body.
-    # Off parks self.now (never picked) and leaves the last self:definition current.
+    # self:definition (Rev 11: told as a story, written with no tools, the first answer read again); anatomy.made_of
+    # writes self:body. Off parks self.now, leaves a waiting draft unread and the last self:definition current.
     HUB_CURIOSITY_SELF_NOW_ENABLED: bool = Field(
         default=True, alias="HUB_CURIOSITY_SELF_NOW_ENABLED"
     )

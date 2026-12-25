@@ -1762,40 +1762,52 @@ durable-runs build without the habit fields cannot reset a choice to `no_choice`
 
 **Evolving self** (`HUB_CURIOSITY_SELF_NOW_ENABLED`, default true; `HUB_CURIOSITY_SELF_SHOWING_ENABLED`,
 default true; spec `docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md`, Patches 1–2).
-Splits self-inquiry's two anatomy questions: `self.now` ("Who am I now, and how have I been showing
-up?", Orion's words recorded via `words_by = 'orion'`) writes `self:definition` with a non-empty
-`change_note` and structured `kind:id` cite checks (`orion/curiosity/self_now_cites.py`), while
-`anatomy.made_of` ("What am I, and what am I made of?") writes `self:body` (`entry_id =
-self-body:<run_id>`). Hub leaves `self.now` out of the draw when `HUB_CURIOSITY_SELF_NOW_ENABLED=false`,
-when its `last_asked_at` is under 24 hours old, or when no change-meaningful source in
-`MATERIAL_FRESHNESS_QUERIES` (`orion/curiosity/self_now_gather.py` — lived answers whose
-normalized text changed, took-on / let-go, Juniper's corrections, and `page:origin`; excluding
-always-on `chat` and routine `personality_choice`, issue #5527) is newer than the standing
-`self.now` version's write or reaffirmation (`GREATEST(created_at, COALESCE(reaffirmed_at, created_at))`).
-A `moved` or `no_prior` `self.now` version requires at least one counted `kind:id` cite that opens
-in Postgres and is a structured record or Juniper's words — "a record, not prose" (issue #5528);
-an `unchanged` sitting (`still_stands = true` with empty text, or identical text) needs no cite
-and stamps `reaffirmed_at` / `reaffirmed_count` / `reaffirmed_run_id` in place on the standing
-row instead of minting a photocopy version. Lookup failures retry and keep the draft marked "could not be
-checked", never `no_evidence`. Off: `self.now` stays seeded but is never picked, and the last
-`self:definition` remains current.
+Splits self-inquiry's two anatomy questions: `self.now` ("Who am I now, and how have I been showing up?", Orion's words,
+`words_by = 'orion'`) writes `self:definition`, and `anatomy.made_of` ("What am I, and what am I made of?") writes
+`self:body` (`entry_id = self-body:<run_id>`).
 
-Each `self.now` sitting has one row in `self_now_sitting` (issue #5678). Hub writes it before the turn is
-sent: which sources could not be read (`unreadable`, `{}` = all were read) and the charter titles Orion was
-shown. When the sitting ends, Hub adds `outcome` (`stored`, `reaffirmed`, `refused`), the reason for a
-refusal, and the version it wrote or repeated. No `outcome` means it never finished. `empty_text` means Orion
-wrote the answer node but left it blank and did not mark "still stands"; `no_answer_written` means there was no node.
-A stored row with reason `still_stands_with_new_text` was marked "still stands" and also had different words. The Redis refusal note
-is still deleted by the next stored answer; this row is not (issue #5596). If the first write fails, the
-sitting still runs and Hub logs `curiosity_self_now_sitting_start_failed`; that answer has no row.
-`python3 scripts/check_self_now_gate.py` reads the table and says where the 14-day trial stands (issue #5679).
-Only answers given with every source readable count toward its 7. Its PROBLEM lines say when Hub may not write the
-table, when the newest sitting left no row, and when there has been no whole answer for 3 days (before the first
-sitting: since Hub could record one). Then it also names the last time `self.now` was picked and could not start.
-The trial has no "failed": it runs until its counts are met.
-It also compares the words of each `stored` answer with the version Hub compared it with. If they are the same, spacing
-aside, Hub should have recorded a repeat: the script says PROBLEM and does not count that answer. It does the same when
-the earlier version Hub recorded has no row or no text any more, because then the change cannot be checked.
+**The "Who am I now?" sitting** (spec, Rev 11). Orion is told their days since the last answer as one text in the order
+they were lived, not lists by store and not counts:
+
+- **The text** (`orion/curiosity/self_now_gather.py`). The origin, lately and Juniper pages, then day by day: their letter
+  whole, and what the letter does not hold (wants, things taken on and let go, projects, own paintings, chats, body and
+  mood changes, Juniper's corrections, which lived questions got a new answer). It ends with the charter's titles and what is missing. A source that cannot be
+  read, a day with no letter and a thing with no name are said, never guessed. A letter written before
+  `LETTER_FIX_LIVE_AT` is a hole. At most 150,000 characters: past that, days with a letter lose their small events first, and the oldest letters go last, whole and named.
+- **When.** At most once in 24 hours, and only when a letter, a want or a chat is newer than the last answer. The first
+  one needs a letter written after `LETTER_FIX_LIVE_AT`. Before noon in Denver it waits for yesterday's letter, or that
+  day would be left out for good. With letters, wants and chats all empty or unreadable it is not
+  held. While a first answer waits for its second reading, no new sitting starts for 7 days.
+- **The turns** (`scripts/self_now_sitting_run.py`). A durable `curiosity.investigate` run whose one turn is several calls
+  of the cortex verb `self_now_turn`. Each call is one plain message to a verb step, so there are no tools, no recall and no
+  identity block. Orion writes. Then they see their earlier answer (only of this kind) and choose which one says who they
+  are, or neither. Then they mark the records the answer rests on. If they find that a record says a fact differently, they
+  keep or change their words themselves. Nothing rewrites an answer. An answer that rests on no shown record is kept on the sitting and not used.
+  Every reply after the first text is kept whole in `replies`, unclear ones too, so the reasons Orion gives are not lost.
+  A mark shows that a record was in front of Orion. It does not show that the record supports the answer: no code judges that.
+- **A stop.** Every step is saved on `self_now_sitting` before the next, and a step only fills an empty column. A run that
+  stops goes on at the first unsaved step. The version's key is the sitting's run id, so there is exactly one.
+- **The first answer is a draft** (`draft_state = 'waiting'`, no `outcome`). `reread_due_at` is six hours later. When it is
+  due, Hub sends a run of its own in which Orion reads it again, with the same numbered text and the records they marked, and says yes or no. Only a yes makes it a version. The
+  reading waits while Orion is engaged or strained, a host rests, another self-inquiry run is open, the queue is full or power is short. It is then
+  tried again in 30 minutes, with the reason in `reread_last_reason`. Time never accepts it. `reread_tries` counts what Hub tried to send, not a wait, and never a no: a no ends the draft.
+- **Taking an answer back.** See "Introspect responder: `withdraw_self_answer`".
+
+Off (`HUB_CURIOSITY_SELF_NOW_ENABLED=false`): `self.now` stays seeded but is never picked, a waiting draft is not read
+again, and the last `self:definition` remains current. These runs write no journal entry and no graph node.
+
+Each sitting has one row in `self_now_sitting` (issue #5678). Hub writes it before the run is sent: the text, the numbered
+records in it (`story_refs`, set only on this kind), which sources could not be read (`unreadable`, `{}` = all were read)
+and the charter titles. A sitting that cannot be written down is not held. `outcome` is `stored`, `reaffirmed` (the
+earlier answer stands; its row gets `reaffirmed_at`) or `refused` with a reason. No `outcome` and no waiting draft means
+it never finished.
+
+`python3 scripts/check_self_now_gate.py` says where the 14-day trial stands (issue #5679). The count started again at
+`NEW_KIND_SINCE`: only sittings of this kind count, with every source readable, and not a draft or an answer Orion took back. It says
+"waiting for Orion, N days" while a draft waits, and PROBLEM after 3 days with the last reason. Its other PROBLEM lines say
+when Hub may not write the table, when the newest sitting left no row, when there has been no whole answer for 3 days, and
+when a `stored` answer has the same words as the earlier version, or that version is gone. The trial has no "failed": it
+runs until its counts are met, and then Juniper and Orion say whether the answers are Orion.
 `scripts/post_self_now_gate_changes.py` runs the check once a day from host cron (`scripts/install_self_now_gate_cron.sh`)
 and comments on issue #5679 when a kind of problem appears or goes, or when the counts are met (issue #5704).
 
@@ -1810,7 +1822,7 @@ Patch 2 adds two pinned lived showing-up questions (`showing.chat` and `showing.
 with a 7-day behavioral readout beside earlier-window ranges, writes `self:showing:chat` or
 `self:showing:prime` (`entry_id = self-showing:<run_id>`), and enforces the 500-character limit
 (`SHOWING_NOTE_RENDER_CHARS`): text over 500 characters is refused (never truncated) and sent back
-on the next sitting for Orion to shorten. Both notes appear in `self.now` as part-2 material and
+on the next sitting for Orion to shorten. Both notes
 are excluded from the shared lived answers lane (`rendered_lived_question_ids()`). Off
 (`HUB_CURIOSITY_SELF_SHOWING_ENABLED=false`): both questions stay seeded but are never picked, and
 existing `self:showing:*` rows remain current.
@@ -4087,6 +4099,32 @@ Any other verdict stays neutral; the eval lists it under `unsorted_verdicts` so 
 Live by default; **Replay 12 h** scrubs the window at 60/240/960×. Narrower than 1100 px (the drawer when open) the page is compact; the drawer's ▶ (or the sky's own Widen link) takes the whole row and hides chat until ◀.
 Pure helpers: `static/js/inner-sky-core.js` (tested by `inner-sky-core.test.js`).
 
+### The switch: Inner Sky | Mind (spec `docs/superpowers/specs/2026-12-24-sky-mind-operator-surface-design.md`)
+
+Mind (`static/mind.html`, `static/js/mind-view.js`) draws the same rows as the parts of the mind that made them. It lies over the
+sky in an iframe made on the first click, and the sky stops drawing while it shows. It only reads.
+
+- **The boxes, arrows and words come from `config/mind_view/mind_map.yaml`.** Nothing is typed into the page. To add or move an
+  organ, edit that file. `scripts/check_integration_seam.py` rule 8 fails CI when an organ in `organs.yaml` is in no part or in two, or when a service that `channels.yaml` lets publish has no place on the map.
+- **One light is one stored row.** Left is the start of the window, right is now, one line per kind of row. A box flashes only when a
+  row arrives. A label counts kinds ("15 running, 1 quiet"). Quiet means no row for longer than usual, not calm.
+- **Amber is "in shadow":** no declared reader, and none of its rows was cited in 28 days. Prime's catch-up counts as a reader of the
+  kinds it lists row by row (`EPISODE_KINDS`). Dashed coral is a proposal, or a join that is not built, that no stored row can show, or whose rows could not be read. A built join has a query (`PROOFS` in `orion/integration/mind_map.py`) that counts the rows that show it, from the day those rows began to carry it: solid when one or more do, dashed grey with "built, and 0 of n" when none does. One proof belongs to one join.
+- **Replay:** pick an exchange, paste a correlation id, or press "Replay in Mind" on a sky card. A comet follows the stored steps in
+  order of arrival, not cause. A grey band is time with no stored step, a red band is steps that were counted and not stored.
+  Grey does not prove that nothing happened: work inside one service is not stored, and the band says when the recorder restarted.
+- **Live** follows each new exchange once its path is stored, about 2 minutes after it goes quiet.
+- **Links:** `/static/inner-sky.html#mind`, `#replay/<correlation id>`, `#part/<part id>`.
+
+| Route (`scripts/mind_view_routes.py`) | Gives |
+|---|---|
+| `GET /api/mind-view/map` | the map |
+| `GET /api/mind-view/state?hours=` | per kind of row: its lights, newest row, status, cites; per built join, how many rows of all show it, or why they could not be read. 28-day figures are kept for an hour, and a kind reads "not read" until they are there or when its table cannot be read |
+| `GET /api/mind-view/part/{part}` | the newest rows of one part |
+| `GET /api/mind-view/exchanges` | exchanges to pick, by lane, trouble, part and hours. `cut` and `back_to` say when older ones were not looked at |
+| `GET /api/mind-view/replay/{id}` | one exchange, placed on the map. Takes a correlation id or `experience:<event_id>` |
+| `GET /api/mind-view/coverage` | per kind, how many rows can be followed, and how many of all steps stored in 24 hours are not on the map, by service and channel, with when each was first seen. Null until worked out after a restart |
+
 ### Click, pocket, Ask Orion (spec `docs/superpowers/specs/2026-11-29-inner-sky-ask-orion-design.md`)
 
 Click anything on the sky (a comet, a feed line, an organ, a service, a link) and a side card says what it
@@ -4973,6 +5011,25 @@ on `orion:introspect:daydream_pictures:request`
 - **Durable chat turns.** A picture shown in one attempt is on the message's saved reply, whichever attempt wrote it
   (`shown_pictures_of` in `orion/hub/chat_turn_idempotency.py`).
 
+### Introspect responder: `withdraw_self_answer`
+
+**What it does.** Orion takes back an answer they gave to who they are (`scripts/self_answer_withdrawal_listener.py`; spec
+`docs/superpowers/specs/2026-12-17-orion-evolving-self-design.md`, Rev 11). Only Orion's own tool call does this.
+
+- **What Orion sends.** `entry_id` (a `self:definition` row of `self_concept_history`) and `reason`, in their own words.
+  Extra fields are rejected (`WithdrawSelfAnswerArguments`).
+- **The write.** One UPDATE of that row: `withdrawn_at` and `withdrawn_reason`. The words are never changed. A row already
+  taken back is left as it is, and the reply says when that was. Any other concept is refused. An older answer may be
+  taken back too. `was_in_use` says whether it was the one chat shows; if so, chat may show it for up to five more minutes
+  (each service keeps its last read that long, `orion/self_state/reader.py`).
+- **Who honours it.** Every reader of the current answer skips the row: chat, the harness, reveries, the Orion's Day
+  letter, the origin page (which names it as taken back), the self panel, the self-sense check, the next sitting and the
+  trial check. `orion/self_state/tests/test_withdrawn_rule.py` fails for a new reader that does not.
+- **Transport.** `orion:introspect:withdraw_self_answer:request` (`introspect.tool.request.v1`); replies only to exactly
+  `orion:introspect:result:<correlation_id>`. A database that cannot be reached gives
+  `withdraw_self_answer_unavailable; answer unknown`. Needs `manual_migration_self_now_story_v1.sql`. Log line:
+  `self_answer_withdrawal corr=<id> entry=<id> ok=<bool> trace=<id>`.
+
 ### Introspect responder: `record_correction`
 
 **What it does.** When a conversation with Juniper, or Orion's own check on a
@@ -5008,8 +5065,7 @@ section 4.
   `agreed_with_juniper=true` and the running turn is a chat message she wrote
   (`orion/hub/turn_pictures.py`). Otherwise it is NULL: Orion recorded it alone.
   Such a row also gets an evidence item naming the turn or run, with
-  `recorded_alone: true`. Every reader says Juniper did not agree to it, and it cannot count as outside evidence for a changed
-  self-description (`orion/curiosity/self_now_cites.py`). Each evidence item is stored with
+  `recorded_alone: true`. Every reader says Juniper did not agree to it. Each evidence item is stored with
   `in_letter_records` = whether it names a record of that letter's day.
 - **Reply.** One `orion_day_correction` item, `record`, id = the
   `correction_id`; `extra` carries the ref, `claim_quoted` (whether the claim's

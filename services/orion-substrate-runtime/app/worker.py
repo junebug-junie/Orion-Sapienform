@@ -1014,6 +1014,13 @@ class BiometricsSubstrateWorker:
             out["attention_contest"] = contest.status()
         if self._settings.enable_dynamics_tick:
             out["dynamics"] = dynamics.status()
+        # Both loops can run on time and still produce nothing: a failed graph read
+        # is not progress. Say so, or the card sends the reader to look for hung ticks.
+        receipt = getattr(self._substrate_graph_store, "last_scan_receipt", None)
+        if receipt is not None and not receipt.complete:
+            for loop in out.values():
+                loop["graph_read_error"] = str(getattr(receipt, "reason", None) or "no reason given")[:300]
+                loop["graph_last_good_read_at"] = getattr(receipt, "last_successful_refresh_at", None)
         return out
 
     async def _health_loop(self) -> None:

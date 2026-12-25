@@ -88,6 +88,37 @@ def test_health_degrades_when_a_graph_loop_stalls(monkeypatch):
     assert _health(main, monkeypatch, grammar_ok=True)["ok"] is True
 
 
+def test_the_stall_card_says_when_the_graph_cannot_be_loaded(monkeypatch):
+    """Issue #5919: the loops ran on time for hours, on a graph that never loaded, and
+    the card said to look for hung ticks."""
+    import sys
+    from types import SimpleNamespace
+
+    main = _import_main(monkeypatch)
+    worker = main.worker
+    hm = sys.modules[type(worker._health_monitor).__module__]
+    monkeypatch.setattr(worker, "_settings", worker._settings.model_copy(
+        update={"enable_attention_broadcast": True, "enable_dynamics_tick": True}))
+    receipt = SimpleNamespace(complete=False, reason="invalid durable node: object_id=4",
+                              last_successful_refresh_at="2026-12-24T18:20:20+00:00")
+    monkeypatch.setattr(worker, "_substrate_graph_store", SimpleNamespace(last_scan_receipt=receipt))
+    contest = worker._graph_loop_runners()[0]
+    monkeypatch.setattr(contest, "_last_progress", contest._last_progress - 1e6)
+
+    checks = {c.key: c for c in hm._graph_loop_checks(worker.graph_loop_status())}
+    card = checks["substrate_graph_loop_stalled:attention_contest"]
+    assert not card.healthy
+    assert "invalid durable node: object_id=4" in card.message
+    assert "Last good load: 2026-12-24 11:20 MST" in card.message
+    assert "tick_timed_out" not in card.message
+    # Not a new way to be unhealthy: a loop that still makes progress stays quiet.
+    assert checks["substrate_graph_loop_stalled:dynamics"].healthy
+
+    receipt.complete = True
+    card = hm._graph_loop_checks(worker.graph_loop_status())[0]
+    assert "Look for *_tick_timed_out" in card.message
+
+
 def test_the_running_worker_alerts_on_a_stalled_graph_loop(monkeypatch):
     """Through the worker's own monitor, so the wiring is covered too."""
     import sys

@@ -92,6 +92,12 @@ CAMERA_INPUT_STREAMS_EXPECTED_ONLINE: tuple[str, ...] = ("cam0", "walkway")
 # read the same day: 8.1 / 10.2 / 8.0. 30 min is ~1.8x the worst gap seen and 2 cron ticks.
 ALARM_SIGNAL_MAX_AGE = timedelta(minutes=30)
 
+# Orion's attention broadcast: one row per contest that ran on a good graph copy. On 2026-12-24 the
+# rows stopped at 18:20Z because the graph load failed every time, and every rung here stayed green
+# (issue #5919). Live over the 7 days before that: worst gap 14.5 min, next 13.0 and 12.3.
+# 30 min is about twice the worst gap and 3 cron ticks.
+ATTENTION_BROADCAST_MAX_AGE = timedelta(minutes=30)
+
 RUNGS: tuple[Rung, ...] = (
     # Raw input lanes (the three grammar lanes the substrate consumes with a
     # dedicated partial index; see idx_grammar_events_*_consume).
@@ -136,6 +142,8 @@ RUNGS: tuple[Rung, ...] = (
     Rung("signal:substrate.strain", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.strain"),
     Rung("signal:substrate.street", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.street"),
     Rung("signal:substrate.room_arrival", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.room_arrival"),
+    # What Orion attends to. Not the "attention" rung below: that is the field-attention frame.
+    Rung("attention_broadcast", "substrate_attention_broadcast_log", "generated_at", ATTENTION_BROADCAST_MAX_AGE),
     # The ladder proper, bottom to top.
     Rung("field_state", "substrate_field_state", "generated_at", _TICK),
     Rung("attention", "substrate_attention_frames", "generated_at", _TICK),

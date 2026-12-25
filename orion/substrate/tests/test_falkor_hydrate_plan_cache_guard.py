@@ -74,7 +74,9 @@ def test_partly_bad_page_is_not_retried():
     client = CappedClient(cap=1000)
     client._hydrate_node_rows[3]["decay_floor"] = "node3"
     store = build(client)
-    assert store.last_hydrate_ok is False
+    # One bad row is skipped and counted (issue #5919); it is not a poisoned plan.
+    assert store.last_hydrate_ok is True
+    assert store.hydrate_integrity_anomalies == {"refused_node": 1}
     assert store.hydrate_plan_cache_retries_total == 0
     assert all(not q.endswith(SUFFIX) for q, _ in client.calls)
 

@@ -83,6 +83,18 @@ def _check(
 GraphLoopStatus = Callable[[], dict[str, dict]]
 
 
+def _stall_hint(loop: dict) -> str:
+    """Where to look. On 2026-12-24 the card told Juniper to look for hung ticks
+    while the real cause was a graph load that failed every time (issue #5919)."""
+    if loop.get("graph_read_error"):
+        last_good = _format_local(loop.get("graph_last_good_read_at")) or "none since this process started"
+        return (
+            f"It cannot load the substrate graph: {loop['graph_read_error']}. Last good load: {last_good}. "
+            "Look for falkor_substrate_hydrate_failed in its log."
+        )
+    return "Look for *_tick_timed_out in its log."
+
+
 def _graph_loop_checks(status: dict[str, dict]) -> list[HealthCheck]:
     """The attention contest and the dynamics tick. Both once stopped for 41 hours
     with nothing but a quiet table to show it (issue #5004)."""
@@ -94,7 +106,7 @@ def _graph_loop_checks(status: dict[str, dict]) -> list[HealthCheck]:
             message_if_unhealthy=(
                 f"substrate-runtime loop '{name}' has produced nothing for "
                 f"{loop['last_progress_age_sec'] / 60:.0f} min "
-                f"({loop['stuck_threads']} hung threads). Look for *_tick_timed_out in its log."
+                f"({loop['stuck_threads']} hung threads). {_stall_hint(loop)}"
             ),
             details={"loop": name, **loop},
         )

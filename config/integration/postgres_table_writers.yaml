@@ -2506,6 +2506,9 @@ services:
     superuser_dsn: false
     reads:
     - public.chat_history_log
+    # experience_use, substrate_attention_schema, orion_scope.temporal_self_event: ATTENTION_REACTIONS_ENABLED and
+    # AROUSAL_SPELL_ATTENTION_ENABLED only (off). scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql.
+    - public.experience_use
     - public.grammar_events
     - public.orion_ask
     - public.orion_biometrics_summary
@@ -2516,8 +2519,10 @@ services:
     - public.retro_watch_look
     - public.retro_watch_preference
     - public.substrate_attention_frames
+    - public.substrate_attention_schema
     - public.substrate_field_applied_deltas
     - public.substrate_hub_presence
+    - orion_scope.temporal_self_event
     - public.vision_individual
     - public.vision_individual_pair_verdict
     - public.vision_rollup
@@ -2658,6 +2663,9 @@ services:
     - public.substrate_attention_broadcast_log
     - public.substrate_attention_schema
     - public.substrate_durable_run_state
+    # ORION_REVERIE_AGENDA_THREADS_ENABLED only (off). scripts/sql/2026-12-24_grant_mind_reactions_and_feeling.sql.
+    # The view, not the table: a blind experiment's arm must not reach a prompt.
+    - orion_scope.temporal_self_event
     - public.vision_individual
     - public.vision_percept_expectation
     - public.vision_scene_inventory

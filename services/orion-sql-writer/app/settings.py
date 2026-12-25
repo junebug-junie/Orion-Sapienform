@@ -90,6 +90,8 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "docker.door.call.v1": "OrionDockerCallSQL",
     "harness.run.step.v1": "OrionTurnStepSQL",
     "host.reach.census.v1": "OrionHostReachCensusSQL",
+    # One row per substrate ladder watch run (host cron), for Orion to read.
+    "ladder.watch.run.v1": "LadderWatchRunSQL",
     "orion.project.v1": "OrionProjectSQL",
     "orion.project_idea.v1": "OrionProjectIdeaSQL",
     "orion.project_choice.v1": "OrionProjectChoiceSQL",
@@ -1216,6 +1218,8 @@ class Settings(BaseSettings):
             channels.append("orion:harness:run:step")
         if "orion:record:host_reach_census" not in channels:
             channels.append("orion:record:host_reach_census")
+        if "orion:record:ladder_watch_run" not in channels:
+            channels.append("orion:record:ladder_watch_run")
         if "orion:dig:project" not in channels:
             channels.append("orion:dig:project")
         for project_channel in ("orion:dig:project_idea", "orion:dig:project_choice"):

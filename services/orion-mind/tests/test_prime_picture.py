@@ -33,7 +33,7 @@ def think(answer, *, on=True):
             raise answer
         return answer
 
-    rt._post_record = post
+    rt._post_record = rt._ask_picture = post
     asyncio.run(rt.tick())
     [call], [record] = rt.llm.calls, records
     return call["user_prompt"], record, asks
@@ -85,6 +85,29 @@ def test_off_asks_nothing_and_the_frame_is_the_one_before_the_switch_existed():
     assert asks == off_asks == [] and off == before and off_record["prime_reads"] == record["prime_reads"]
     assert "\n\nYOUR LAST READING:\nthe cabinet was quiet\n\nWHAT HAPPENED TO YOUR EARLIER MOVES:\n" in off
     assert PICTURE_HEADER not in off and PICTURE_HEADER not in off_record["prime_reads"]
+
+
+def test_the_picture_is_asked_for_with_its_own_timeout():
+    from app import prime_loop as pl
+
+    rt = pl.PrimeRuntime(settings=runtime(answer=MOVE).s, bus=None, llm=None)
+    assert rt._ask_picture.keywords == {"timeout": pl.PICTURE_TIMEOUT_SEC} and pl.PICTURE_TIMEOUT_SEC > pl.THOUGHT_ATTENTION_TIMEOUT_SEC
+
+
+def test_no_open_concern_leaves_the_frame_with_the_last_reading():
+    """The swap takes the free text only: every held and every waiting concern has a line of its own (Orion's second review, question 4)."""
+    from datetime import datetime, timezone
+
+    from orion.prime.slots import waiting_lines
+    from orion.prime.state import PrimeConcernV1, PrimeStateV1
+    from orion.prime.thought import FrameInputs, frame_sections
+
+    now = datetime(2026, 12, 25, 12, tzinfo=timezone.utc)
+    held, waits = ([PrimeConcernV1(concern_id=f"{k}{i}", text=f"{k} {i}", opened_at=now, last_evidence_at=now) for i in range(n)]
+                   for k, n in (("held", 5), ("waits", 7)))
+    state = PrimeStateV1(concerns=held, waiting=waits, last_reading="held0 and waits6 are what I follow")
+    frame = "\n".join(frame_sections(state, FrameInputs(now=now, waiting=waiting_lines(state, now), picture=PICTURE, picture_offered=True)))
+    assert "are what I follow" not in frame and all(c.concern_id in frame for c in [*held, *waits])
 
 
 def test_the_picture_takes_the_place_of_the_last_reading():

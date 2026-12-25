@@ -36,7 +36,7 @@ def none(reason):
 class Turn:
     """run_stance_react with every other part faked; what Mind and the stance were given, and every request made."""
 
-    def __init__(self, monkeypatch, *, on, answer=None, prime="ok", mind_on=True):
+    def __init__(self, monkeypatch, *, on, answer=None, prime="ok", mind_on=True, mark=200):
         self.mind, self.stance, self.http, self.redis_reads, self.marks = 0, [], [], 0, []
         monkeypatch.setattr(settings, "intent_head_start_enabled", on)
         monkeypatch.setattr(settings, "mind_enrichment_enabled", mind_on)
@@ -47,7 +47,9 @@ class Turn:
                 return httpx.Response(200, json={"stored": True})
             if req.url.path == hs.LIVE_TURN_ROUTE:
                 self.marks.append((req.url.host, json.loads(req.content)))
-                return httpx.Response(200, json={"live": True})
+                if isinstance(mark, BaseException):
+                    raise mark
+                return httpx.Response(mark, json={"live": True})
             if isinstance(answer, BaseException):
                 raise answer
             return answer if isinstance(answer, httpx.Response) else httpx.Response(200, json=answer)
@@ -124,13 +126,25 @@ async def test_a_fresh_picture_takes_the_place_of_the_mind_run(monkeypatch):
     assert rec["gather_ms"] >= 0
     # Prime learns of her turn from its Mind run, and there was none.
     host = httpx.URL(settings.mind_base_url).host
-    assert turn.marks == [(host, {"correlation_id": "corr-1", "seconds": pytest.approx(hs.LIVE_TURN_MARK_SEC)}),
-                          (host, {"correlation_id": "corr-1", "seconds": 0})]
+    marked = (host, {"correlation_id": "corr-1", "seconds": pytest.approx(hs.LIVE_TURN_MARK_SEC)})
+    assert turn.marks == [marked, marked, (host, {"correlation_id": "corr-1", "seconds": 0})]  # before it is used, then while the stance runs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mark", [503, 404, httpx.ConnectError("refused"), httpx.ReadTimeout("slow")])
+async def test_a_turn_that_orion_mind_did_not_mark_runs_mind(monkeypatch, caplog, mark):
+    """Else Prime could think in the middle of Juniper's turn (Orion's second review, question 3)."""
+    turn = Turn(monkeypatch, on=True, answer=picture(), mark=mark)
+    await turn.run()
+    [given] = turn.stance
+    assert turn.mind == 1 and given["mind_coloring"] == COLORING and given["head_start"] is None and len(turn.marks) == 1
+    assert (turn.record["outcome"], turn.record["reason"], turn.record["version_id"]) == ("fallback", "turn_not_marked", "uv_1")
+    assert "intent_head_start_turn_not_marked" in caplog.text
 
 
 @pytest.mark.asyncio
 async def test_a_long_stance_stays_marked_for_as_long_as_it_runs_and_a_lost_mark_is_sent_again(monkeypatch, caplog):
-    """The marks are heard by orion-mind's own JuniperTurns, on one clock. orion-mind refuses the first (it is starting), and restarts
+    """The marks are heard by orion-mind's own JuniperTurns, on one clock. orion-mind takes the first, misses the second, and restarts
     in the middle of the stance: what it holds is gone."""
     from orion.mindloop.turns import JuniperTurns
 
@@ -140,9 +154,9 @@ async def test_a_long_stance_stays_marked_for_as_long_as_it_runs_and_a_lost_mark
     monkeypatch.setattr(hs, "LIVE_TURN_RENEW_SEC", 0.1)
     mind, told, heard = {"turns": JuniperTurns()}, [], []
 
-    async def tell(correlation_id, seconds):
+    async def tell(correlation_id, seconds, timeout_sec=None):
         told.append(seconds)
-        if len(told) == 1:
+        if len(told) == 2:
             return "err=ConnectError"
         mind["turns"].mark(correlation_id, seconds)
         return ""
@@ -161,7 +175,7 @@ async def test_a_long_stance_stays_marked_for_as_long_as_it_runs_and_a_lost_mark
     await turn.run()
     assert all(heard) and len(heard) == 12, "longer than five marks, and through the restart"
     assert told[-1] == 0 and told.count(0) == 1 and not mind["turns"].active()
-    assert caplog.text.count("intent_head_start_turn_not_marked") == 1
+    assert caplog.text.count("intent_head_start_turn_mark_lost") == 1
 
 
 @pytest.mark.asyncio

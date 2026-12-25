@@ -160,6 +160,17 @@ def test_how_far_the_comparison_is_can_be_read_without_the_groups():
     assert m.progress([]).startswith("No thought")
 
 
+def test_a_starving_sample_and_a_used_up_surprise_are_said_per_day():
+    m = script("prime_picture_holdback")
+    day = {"day": "2026-12-25", "thoughts": 20, "offered": 3, "unknown": 0}
+    assert m.offered_text([day, {**day, "day": "2026-12-26", "unknown": 2}]).endswith("2026-12-25 3 of 20, 2026-12-26 3 of 20 (2 not known)")
+    assert "prime_picture_arm" not in m.OFFERED_SQL + m.hunger_sql(7) and "%(" not in m.hunger_sql(7)
+    used = {"day": "2026-12-25", "surprises": 6, "prime": 3, "understanding": 2, "prime_never": 1, "others": 0, "unused": 1}
+    said = m.hunger_text([used, {**used, "day": "2026-12-26"}])
+    assert "all: 12 surprises" in said and "by Understanding 4 (Prime never used 2 of these)" in said
+    assert m.hunger_text([]).startswith("No surprise") and m.offered_text([]).startswith("Prime had no")
+
+
 def test_the_progress_count_names_the_concerns_the_picture_showed():
     m = script("prime_picture_holdback")
     claims = {m.claim_id_for("uv_1", i): f"concern-{i}" for i in range(CLAIMS_SHOWN + 3)}

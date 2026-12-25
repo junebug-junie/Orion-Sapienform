@@ -368,6 +368,7 @@ NOW_USE_PATH = "/temporal-self/now/use"
 THOUGHT_ATTENTION_PATH = "/prime/thought-attention"  # what woke the thought and what its attention line named
 THOUGHT_ATTENTION_TIMEOUT_SEC = 3.0
 PICTURE_PATH = "/understanding/prime-read"  # the standing picture for one thought (Step 1b)
+PICTURE_TIMEOUT_SEC = 5.0  # its own: a thought that hears nothing in time is lost to the comparison, and the read is several queries
 NOW_ORGAN = "prime"
 NOW_SINCE_MARGIN_SEC = 120.0
 NOW_USE_TIMEOUT_SEC = 10.0
@@ -585,6 +586,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
         # The per-thought record: shorter still, because it runs before the thought's state is saved.
         self._post_record = (functools.partial(_post_json, timeout=THOUGHT_ATTENTION_TIMEOUT_SEC)
                              if post_json is _post_json else post_json)
+        self._ask_picture = functools.partial(_post_json, timeout=PICTURE_TIMEOUT_SEC) if post_json is _post_json else post_json
         # The day letter (Part 3): its own record, saved under dl.DAY_LETTER_KEY.
         self.day_letter = dl.PrimeDayLetterStateV1()
         self._day_letter_checked_at: Optional[datetime] = None
@@ -2589,7 +2591,7 @@ class PrimeRuntime(DecideSide, GateSide, RunNowSide, AgendaSide, MindLoopRuntime
             url = f"{self.s.PRIME_DURABLE_RUNS_URL.rstrip('/')}{PICTURE_PATH}"
             try:
                 got = PrimePictureReadV1.model_validate(
-                    await asyncio.to_thread(self._post_record, url, {"thought_id": self._thought_id}))
+                    await asyncio.to_thread(self._ask_picture, url, {"thought_id": self._thought_id}))
                 if got.offered:
                     return True, got.text
                 why = got.reason

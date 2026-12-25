@@ -101,7 +101,8 @@ def _choose(picture: Optional[UnderstandingPictureReadV1], unread: str, prime: P
 
 
 async def build_head_start(redis: Any, correlation_id: str) -> HeadStart:
-    """Never raises, and never takes much longer than INTENT_HEAD_START_TIMEOUT_SEC."""
+    """Never raises, and never takes much longer than two times INTENT_HEAD_START_TIMEOUT_SEC: the reads, then the first mark. A turn that
+    orion-mind did not mark runs Mind, which marks it by itself: else Prime could think in the middle of it."""
     began = time.perf_counter()
     timeout = settings.intent_head_start_timeout_sec
     picture: Optional[UnderstandingPictureReadV1] = None
@@ -109,6 +110,9 @@ async def build_head_start(redis: Any, correlation_id: str) -> HeadStart:
     try:
         (picture, unread), prime = await asyncio.gather(_picture(timeout), fetch_prime_block(redis, timeout_sec=timeout))
         reason = _choose(picture, unread, prime)
+        if reason is None and (why := await _tell_mind(correlation_id, LIVE_TURN_MARK_SEC, timeout)):
+            logger.warning("intent_head_start_turn_not_marked corr=%s %s: this message runs Mind", correlation_id, why)
+            reason = "turn_not_marked"
         if reason is None:
             text = f"{picture.text}\n\n{prime.text}"
     except Exception as exc:  # noqa: BLE001 -- the turn runs Mind instead
@@ -137,11 +141,14 @@ async def _post_record(rec: IntentHeadStartV1) -> bool:
     return False
 
 
-async def _tell_mind(correlation_id: str, seconds: float) -> str:
+async def _tell_mind(correlation_id: str, seconds: float, timeout_sec: float = LIVE_TURN_TIMEOUT_SEC) -> str:
     """"" when orion-mind took the mark, else why not."""
+    async def post() -> httpx.Response:
+        async with _client(timeout_sec, settings.mind_base_url) as client:
+            return await client.post(LIVE_TURN_ROUTE, json={"correlation_id": correlation_id, "seconds": seconds})
+
     try:
-        async with _client(LIVE_TURN_TIMEOUT_SEC, settings.mind_base_url) as client:
-            resp = await client.post(LIVE_TURN_ROUTE, json={"correlation_id": correlation_id, "seconds": seconds})
+        resp = await asyncio.wait_for(post(), timeout_sec)
         return "" if resp.status_code == 200 else f"status={resp.status_code}"
     except Exception as exc:  # noqa: BLE001 -- the turn goes on; Prime may take the card beside it
         return f"err={type(exc).__name__}"
@@ -154,7 +161,7 @@ async def _keep_marked(correlation_id: str, longest_sec: float, done: asyncio.Ev
     while not done.is_set() and (left := until - time.monotonic()) > 0:
         why = await _tell_mind(correlation_id, min(LIVE_TURN_MARK_SEC, left))
         if why and not said:
-            logger.warning("intent_head_start_turn_not_marked corr=%s %s: tried again every %s s", correlation_id, why, LIVE_TURN_RENEW_SEC)
+            logger.warning("intent_head_start_turn_mark_lost corr=%s %s: tried again every %s s", correlation_id, why, LIVE_TURN_RENEW_SEC)
         said = said or bool(why)
         try:
             await asyncio.wait_for(done.wait(), min(LIVE_TURN_RENEW_SEC, left))
@@ -165,8 +172,8 @@ async def _keep_marked(correlation_id: str, longest_sec: float, done: asyncio.Ev
 
 
 def hold_live_turn(correlation_id: str, longest_sec: float) -> Callable[[], None]:
-    """Juniper first: Prime learns of her turn from its Mind run, and a turn with a head start has none. So orion-mind is told
-    that her stance has the card, again and again until the returned function is called, or ``longest_sec`` (the stance's own
+    """Juniper first: Prime learns of her turn from its Mind run, and a turn with a head start has none. So orion-mind, which
+    took the first mark before the head start was used, is told that her stance has the card, again and again until the returned function is called, or ``longest_sec`` (the stance's own
     timeout) is over. Never waited for."""
     done = asyncio.Event()
     task = asyncio.create_task(_keep_marked(correlation_id, longest_sec, done), name=f"live-turn-{correlation_id}")

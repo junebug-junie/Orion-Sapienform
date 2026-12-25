@@ -317,6 +317,8 @@ def test_the_holdback_report_reads_what_the_two_groups_chose():
         [far] = await rows(pool, report.PROGRESS_SQL.format(header=PICTURE_HEADER))
         said = report.progress([{**r, "named": report.shown_concerns(r)} for r in far["coalesce"]])
         assert "in the comparison: 3, both" in said and "About 3 of them can tell" in said
+        [days] = await rows(pool, report.OFFERED_SQL.format(header=PICTURE_HEADER, days=7))
+        assert sum(d["offered"] for d in days["coalesce"]) == 3 and "3 of 4" in report.offered_text(days["coalesce"])
     go(scenario)
 
 

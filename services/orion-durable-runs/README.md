@@ -2608,7 +2608,7 @@ prompt longer, so the sizes hint at the group. A guess from the size alone would
 
 **Tables:** `manual_migration_understanding_reaches_prime_v1.sql`. Read grant for the turns' rows, by hand after the pull: `scripts/sql/2026-12-24_grant_orion_readonly_intent_head_start.sql`.
 
-**Reports:** `scripts/analysis/prime_picture_holdback.py` (does the picture change what Prime picks; `--progress` says how far the comparison is without the groups, and Orion may run it) and `scripts/analysis/intent_head_start_timing.py` (how long Juniper waits).
+**Reports:** `scripts/analysis/prime_picture_holdback.py` (does the picture change what Prime picks; `--progress` says how far the comparison is without the groups, and how many thoughts were offered a picture; `--hunger` says who first used each surprise that can make Prime hungry; Orion may run both) and `scripts/analysis/intent_head_start_timing.py` (how long Juniper waits).
 
 ## Feeling shadow node (Patch 1)
 

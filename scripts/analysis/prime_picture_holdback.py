@@ -3,6 +3,7 @@
 
     python3 scripts/analysis/prime_picture_holdback.py --dsn "$POSTGRES_URI" [--per-group 100]
     python3 scripts/analysis/prime_picture_holdback.py --progress      # for anyone, Orion too: how far it is, both groups together
+    python3 scripts/analysis/prime_picture_holdback.py --hunger        # the same: does Understanding use up what would make Prime hungry
 
 The picture is held back from a share of Prime's thoughts at random (prime_picture_arm). A thought counts when Prime made a
 choice, the picture named at least one of the concerns to choose from, and it left at least one out. The question is then: did
@@ -21,6 +22,10 @@ ages. The report shows both, so that can be checked. An old picture can still be
 BLIND. Orion must not see which thought was in which group, and the read login they use cannot. Run the report with
 orion-durable-runs' own login, and do not hand its output to a turn before the comparison is over. --progress reads only what Orion
 can read already and never prime_picture_arm. It has no number per group: such a number, read twice, gives the group of the thought between.
+It also says, per day, how many thoughts were offered a picture at all, so a sample that starves shows. Why one was not is in orion-mind's log.
+
+--hunger is about a side effect that no comparison of the groups can show: a surprise stops pulling at Prime when any organ has used it, for
+both groups alike. It counts, per day, who used each such surprise first. Run it before the switch goes on, for the days to compare with.
 """
 from __future__ import annotations
 
@@ -34,8 +39,10 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+from orion.integration.organs import load_organs  # noqa: E402
 from orion.physiology.weights import OPTION_FAMILY_SEP  # noqa: E402
 from orion.prime.evals.run_prime_report import ALPHA, fisher_exact_two_sided  # noqa: E402
+from orion.prime.hunger import HUNGER_COUNTS_SQL, HUNGER_USED_SQL, OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_FLOOR  # noqa: E402
 from orion.understanding.picture import CLAIMS_SHOWN, PICTURE_HEADER, STALE_AFTER  # noqa: E402
 from orion.understanding.verify import claim_id_for  # noqa: E402
 
@@ -68,6 +75,35 @@ SELECT coalesce(json_agg(r), '[]') FROM (
                      ORDER BY created_at DESC LIMIT 1) v ON true
   LEFT JOIN personality_choice c ON c.choice_id = 'prime:' || t.thought_id AND c.lane = 'prime'
   WHERE '{header}' = ANY(t.prime_reads)) r
+"""
+# prime_thought_attention has a row for every thought, and its list names the section for both groups. NULL: the list could not be worked out.
+OFFERED_SQL = """
+SELECT coalesce(json_agg(r ORDER BY r.day), '[]') FROM (
+  SELECT (thought_at AT TIME ZONE 'UTC')::date AS day, count(*) AS thoughts, count(*) FILTER (WHERE '{header}' = ANY(prime_reads)) AS offered,
+         count(*) FILTER (WHERE prime_reads IS NULL) AS unknown
+  FROM prime_thought_attention WHERE thought_at > now() - interval '{days} days' GROUP BY 1) r
+"""
+
+
+def _list(values: Iterable[str]) -> str:
+    return "ARRAY[" + ",".join("'" + v.replace("'", "''") + "'" for v in sorted(values)) + "]::text[]"
+
+
+def hunger_sql(days: int, *, sentinel_road: bool = False) -> str:
+    """Hunger's own rule (orion/prime/hunger.py), with who used each surprise first. ``sentinel_road``: SENTINEL_HUNGER_ROAD."""
+    counts = HUNGER_COUNTS_SQL % {"outcome_kinds": _list(OUTCOME_SURPRISAL_KINDS), "sentinel_road": str(bool(sentinel_road)).lower()}
+    return f"""
+SELECT coalesce(json_agg(r ORDER BY r.day), '[]') FROM (
+  SELECT (e.occurred_at AT TIME ZONE 'UTC')::date AS day, count(*) AS surprises, count(*) FILTER (WHERE f.organs[1] = 'prime') AS prime,
+         count(*) FILTER (WHERE f.organs[1] = 'understanding') AS understanding,
+         count(*) FILTER (WHERE f.organs[1] = 'understanding' AND NOT 'prime' = ANY(f.organs)) AS prime_never,
+         count(*) FILTER (WHERE f.organs[1] NOT IN ('prime', 'understanding')) AS others, count(*) FILTER (WHERE f.organs IS NULL) AS unused
+  FROM temporal_self_event e
+  CROSS JOIN LATERAL (SELECT array_agg(u.citing_organ ORDER BY u.cited_at, u.citing_organ) AS organs FROM experience_use u
+                      WHERE u.event_id = e.event_id AND {HUNGER_USED_SQL}) f
+  WHERE e.occurred_at > now() - interval '{int(days)} days' AND e.surprise_nats >= {SURPRISE_BAR_FLOOR!r}
+    AND e.source_kind <> ALL({_list(load_organs().kinds_of("prime"))}) AND {counts}
+  GROUP BY 1) r
 """
 
 
@@ -183,23 +219,50 @@ def progress(rows: Sequence[Mapping[str, Any]], per_group: int = PER_GROUP) -> s
             f"The report needs {per_group} that can tell in EACH group. Age of the picture: {age}.")
 
 
-def read_progress() -> list[dict[str, Any]]:
+def offered_text(days: Sequence[Mapping[str, Any]]) -> str:
+    """``days``: OFFERED_SQL."""
+    if not days:
+        return "Prime had no stored thought in these days."
+    return "thoughts that were offered a picture, of all: " + ", ".join(
+        f"{d['day']} {d['offered']} of {d['thoughts']}" + (f" ({d['unknown']} not known)" if d["unknown"] else "") for d in days)
+
+
+def hunger_text(days: Sequence[Mapping[str, Any]]) -> str:
+    """``days``: hunger_sql."""
+    if not days:
+        return "No surprise that can make Prime hungry in these days."
+    total = {k: sum(d[k] for d in days) for k in ("surprises", "prime", "understanding", "prime_never", "others", "unused")}
+    say = "{surprises} surprises that can make Prime hungry; used first by Prime {prime}, by Understanding {understanding} (Prime never used " \
+          "{prime_never} of these), by another organ {others}, by nobody yet {unused}"
+    return "\n".join([*(f"{d['day']}: " + say.format(**d) for d in days), "all: " + say.format(**total)])
+
+
+def _json(sql: str) -> list[dict[str, Any]]:
     """As orion_readonly: Orion can run the same."""
     try:
-        rows = json.loads(check_self_now_gate._read(" ".join(PROGRESS_SQL.format(header=PICTURE_HEADER.replace("'", "''")).split())))
+        return json.loads(check_self_now_gate._read(" ".join(sql.split())))
     except Exception as exc:  # noqa: BLE001
         raise SystemExit(f"UNKNOWN: could not be read: {(str(exc).strip() or type(exc).__name__).splitlines()[0]}") from exc
-    return [{**r, "named": shown_concerns(r)} for r in rows]
+
+
+def read_progress() -> list[dict[str, Any]]:
+    return [{**r, "named": shown_concerns(r)} for r in _json(PROGRESS_SQL.format(header=PICTURE_HEADER.replace("'", "''")))]
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dsn")
     ap.add_argument("--progress", action="store_true")
+    ap.add_argument("--hunger", action="store_true")
+    ap.add_argument("--days", type=int, default=7, help="for --progress and --hunger")
     ap.add_argument("--per-group", type=int, default=PER_GROUP)
     args = ap.parse_args(argv)
     if args.progress:
         print(progress(read_progress(), args.per_group))
+        print(offered_text(_json(OFFERED_SQL.format(header=PICTURE_HEADER.replace("'", "''"), days=args.days))))
+        return 0
+    if args.hunger:
+        print(hunger_text(_json(hunger_sql(args.days))))
         return 0
     if not args.dsn:
         ap.error("--dsn is needed for the report")

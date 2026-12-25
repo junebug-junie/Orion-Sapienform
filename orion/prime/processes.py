@@ -32,7 +32,7 @@ RIPE_WORDS = {"thread:support": "ready for you: two sources that do not depend o
 NO_SUPPORT_WORDS = {
     "started_by_prime": "from a look you asked for", "names_prime_act": "your own act explains it", "grading_unknown": "not graded yet",
     "not_independent": "its cause was found", "nothing_checked": "no act to check it against", "set_aside": "set aside",
-    "accepted": "accepted as normal", "expired": "too old"}
+    "accepted": "accepted as normal", "expired": "too old", "own_echo": "from this thread itself"}
 
 
 @dataclass
@@ -183,6 +183,7 @@ def _thread_line(t: AgendaThreadV1, items: Mapping[str, AgendaItemV1], now: date
     # What made it ripe is printed before newer findings: a thought takes up the whole thread, so this is the one time it is told.
     against = {s.finding_id for s in t.supports if s.kind == "contradiction" and not s.seen and s.no_support is None and s.bears_on}
     new = {s.finding_id for s in t.supports if not s.seen and s.no_support is None}
+    echo = {s.finding_id for s in t.supports if s.no_support == "own_echo"}
     shown.refs.update(core)
     mine = sorted((items[x] for x in t.item_ids if x in items and items[x].kind == "finding"
                    and (items[x].state == "open" or items[x].outcome == "kept")), key=lambda i: (i.finding_id in against, i.finding_id in new, i.n), reverse=True)
@@ -191,6 +192,7 @@ def _thread_line(t: AgendaThreadV1, items: Mapping[str, AgendaItemV1], now: date
     for i in mine[:ITEMS_SHOWN]:
         shown.items.add(i.item_id)
         marks = [w for w, on in (("a region that changed, it can be accepted", i.region_id is not None), ("kept", i.outcome == "kept"),
+                                 ("this thread's own echo, not a second source", i.finding_id in echo),
                                  (f"you said {i.direction.action}" if i.direction and i.direction.by == "prime" else
                                   f"Juniper said {i.direction.action}" if i.direction else "", i.direction is not None and i.outcome != "kept")) if on]
         lines.append(f"    item_id {i.item_id}: {_cut(say(i.label, i.refs, labels), finding_max)}" + (f" ({'; '.join(marks)})" if marks else ""))

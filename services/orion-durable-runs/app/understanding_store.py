@@ -18,6 +18,9 @@ from app.expecting_store import feeling_line, insert_answers, read_waiting
 from orion.expecting.misses import Miss
 from orion.expecting.score import WAKE_LINE
 from orion.exploration.words import read_finding_words
+from orion.feeling.shift import (
+    READ_BACK, SPELL_ROWS_SQL, crossed_between, said_in_labels, shift_words, shifts_by_event, understanding_arm, with_words,
+)
 from orion.schemas.expecting import UnderstandingMissAnswerV1
 from orion.schemas.understanding import (
     UnderstandingCitationV1, UnderstandingClaimV1, UnderstandingMissV1, UnderstandingRunBriefV1, UnderstandingVersionV1,
@@ -143,6 +146,13 @@ async def read_events(conn: Any, ids: Sequence[str]) -> tuple[dict[str, dict[str
     return {str(r["event_id"]): r for r in rows}, await read_bodies(conn, rows)
 
 
+async def read_cited(conn: Any, claims: Sequence[UnderstandingClaimV1], also: Iterable[str] = ()) -> tuple[
+        dict[str, dict[str, Any]], dict[str, Mapping[str, Any]]]:
+    """``read_events`` for what stored claims cite, with the words each was told. For everyone who judges or shows them later."""
+    events, bodies = await read_events(conn, sorted({*also, *(x.event_id for c in claims for x in c.citations)}))
+    return events, with_words(bodies, said_in_labels(claims))
+
+
 def claim_from_row(row: Mapping[str, Any]) -> UnderstandingClaimV1:
     return UnderstandingClaimV1(
         claim_id=row["claim_id"], claim_text=row["claim_text"],
@@ -231,9 +241,21 @@ async def read_self_again(pool: Any, shown: Mapping[str, Any], *, to_show: bool)
     return await asyncio.wait_for(read(), SELF_READ_SEC)
 
 
+async def feeling_part(conn: Any, trigger_ref: str, *, since: datetime, as_of: datetime) -> dict[str, Any]:
+    """The run's half of the comparison, and the spells that became a feeling since the last picture. The event that opened one
+    is usually older than the window, so it is read by id."""
+    spells = await _all(conn, SPELL_ROWS_SQL, {"since": since - 2 * READ_BACK, "until": as_of})
+    new = crossed_between(shifts_by_event(spells, now=as_of).values(), since, as_of)
+    words = {s.spell.event_id: shift_words(s) for s in new}
+    return {"arm": understanding_arm(trigger_ref), "words": words,
+            "rows": await _all(conn, EVENTS_BY_ID_SQL, {"ids": list(words)}) if words else []}
+
+
 async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brief: UnderstandingRunBriefV1, run_id: str, *,
-                     now: datetime, expecting: bool = True, situation: Optional[Situation] = None, reads_self: bool = False) -> dict[str, Any]:
+                     now: datetime, expecting: bool = True, feeling: bool = False, reads_self: bool = False,
+                     situation: Optional[Situation] = None) -> dict[str, Any]:
     """Everything the run needs, as plain data for its checkpoint. ``expecting`` False: no guess that went wrong is asked about.
+    ``feeling``: AROUSAL_SPELL_UNDERSTANDING_ENABLED.
     ``situation`` (UNDERSTANDING_REPLY_OUTCOMES_ENABLED): what came of the replies since the last picture, one line of context, apart
     from the guesses. None: nothing is read and the prompt has no such line.
     ``reads_self``: the model is also shown Orion's own words about themself (step 9b)."""
@@ -255,6 +277,18 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
         rows = await _all(conn, WINDOW_EVENTS_SQL, {"since": since, "as_of": as_of, "kinds": sorted(ALLOWED_KINDS)})
         bodies = await read_bodies(conn, rows)
         cited, cited_bodies = await read_events(conn, sorted({x.event_id for c in previous for x in c.citations}))
+        felt = await feeling_part(conn, brief.trigger_ref, since=since, as_of=as_of) if feeling else None
+    # What an earlier claim was told stays with it, in both halves and also after the switch went off. No claim: no words.
+    told = said_in_labels(previous)
+    pinned: list[str] = []
+    before_pin = rows
+    if felt is not None and felt["arm"] == "shown":
+        here = {str(r["event_id"]) for r in rows}
+        rows = [*rows, *(r for r in felt["rows"] if str(r["event_id"]) not in here)]
+        told = {**felt["words"], **told}
+        pinned = list(felt["words"])  # newer arousal rows would take the two seats of their organ, and the spell would not be shown
+    if told:
+        bodies, cited_bodies = with_words(bodies, told), with_words(cited_bodies, told)
     lines = await situation(since, as_of) if situation is not None else []
 
     if expecting:
@@ -268,7 +302,12 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
 
     def build() -> dict[str, Any]:
         got = gather(rows, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held,
-                     arc_subjects=subjects)
+                     arc_subjects=subjects, pinned=pinned)
+        displaced: list[dict[str, str]] = []
+        if pinned:  # the same run without the spell: what lost its seat to it
+            kept = {e.event_id for e in got.events}
+            plain = gather(before_pin, bodies, since=since, as_of=as_of, run_ref=run_id, registry=load_organs(), held=held, arc_subjects=subjects)
+            displaced = [{"event_id": e.event_id, "source_kind": e.source_kind} for e in plain.events if e.event_id not in kept]
         ask_with = dict(as_of=as_of, concerns=concerns, previous=previous, misses=misses, situation=lines,
                         standing=standing_text(previous, events=cited, bodies=cited_bodies, as_of=as_of))
         shown = build_prompt(got.events, **ask_with)
@@ -297,6 +336,10 @@ async def gather_run(pool: Any, redis_get: Callable[[str], Awaitable[Any]], brie
             "counts": {"claims_before": len(previous), "seen_by_kind": got.seen_by_kind, "read_by_kind": got.read_by_kind,
                        "unreadable_by_kind": got.unreadable_by_kind, "too_old_by_kind": got.too_old_by_kind,
                        "gathered_by_kind": got.gathered_by_kind},
+            # The words this run was shown, for its own check of the reply: a spell may cross its line while it waits.
+            **({"told": told} if told else {}),
+            **({"feeling": {"arm": felt["arm"], "event_ids": list(felt["words"]),
+                            "seated": [e.event_id for e in got.events if e.event_id in pinned], "displaced": displaced}} if felt is not None else {}),
         }
 
     return await asyncio.to_thread(build)  # up to 1,000 rows of each kind: never on the event loop

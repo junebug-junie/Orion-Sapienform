@@ -102,7 +102,7 @@ def borrowed(said: str, self_texts: Collection[str], evidence: Collection[str]) 
     return bool(copied - {r for t in evidence for r in _runs(t, size)})
 
 
-def with_words(prompt: str, me: SelfContext) -> str:
+def with_own_words(prompt: str, me: SelfContext) -> str:
     """The prompt as the model gets it."""
     return prompt.replace(SELF_PLACE, "\n".join(me.lines()), 1)
 
@@ -134,4 +134,4 @@ def unsaid_names(said: str, self_texts: Collection[str], evidence: Collection[st
     return ((mine & theirs) & (mine_inside | theirs_inside)) - heard - _BOTH
 
 
-__all__ = ["BORROWED_WORDS", "JUNIPER_PAGE_SQL", "SELF_DEFINITION_SQL", "PAGES_BY_ID_SQL", "SELF_PLACE", "SELF_TITLE", "STORY_SQL", "WANTS_SHOWN", "WANTS_BY_ID_SQL", "WANTS_SQL", "SelfContext", "borrowed", "unsaid_names", "with_words"]
+__all__ = ["BORROWED_WORDS", "JUNIPER_PAGE_SQL", "SELF_DEFINITION_SQL", "PAGES_BY_ID_SQL", "SELF_PLACE", "SELF_TITLE", "STORY_SQL", "WANTS_SHOWN", "WANTS_BY_ID_SQL", "WANTS_SQL", "SelfContext", "borrowed", "unsaid_names", "with_own_words"]

@@ -9,7 +9,7 @@ import pytest
 
 from orion.understanding.gather import GatheredEvent
 from orion.understanding.prompt import build_prompt, parse_reply
-from orion.understanding.self_context import SELF_PLACE, SELF_TITLE, SelfContext, borrowed, unsaid_names, with_words
+from orion.understanding.self_context import SELF_PLACE, SELF_TITLE, SelfContext, borrowed, unsaid_names, with_own_words
 from orion.understanding.verify import CandidateClaim, ModelDrop, as_candidate, verify
 
 NOW = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc)
@@ -84,7 +84,7 @@ def test_nothing_to_copy_is_nothing_borrowed(texts):
 
 def test_a_saved_prompt_holds_a_place_and_the_model_gets_the_words():
     saved = build_prompt([EVENT], as_of=NOW, self_lines=(SELF_PLACE,)).prompt
-    assert "workshop open" not in saved and with_words(saved, ME) == build_prompt([EVENT], as_of=NOW, self_lines=ME.lines()).prompt
+    assert "workshop open" not in saved and with_own_words(saved, ME) == build_prompt([EVENT], as_of=NOW, self_lines=ME.lines()).prompt
 
 
 @pytest.mark.parametrize("said,evidence,names", [

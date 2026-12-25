@@ -27,11 +27,12 @@ from app.admitted_graph import (
 )
 from app.expecting_step import ExpectingDeps, expecting_detail, expecting_nodes, expecting_now
 from orion.expecting.misses import Miss
+from orion.feeling.shift import with_words
 from orion.schemas.expecting import UnderstandingMissAnswerV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.understanding import UnderstandingClaimV1, UnderstandingRunBriefV1
 from orion.understanding.prompt import PromptInputs
-from orion.understanding.self_context import SelfContext, with_words
+from orion.understanding.self_context import SelfContext, with_own_words
 from orion.understanding.record import (
     UnderstandingRecord, UnderstandingReplyError, build_run_end, cited_ids, error_miss, read_reply,
 )
@@ -81,7 +82,7 @@ async def prompt_to_ask(deps: UnderstandingDeps, gathered: dict[str, Any]) -> tu
     if not own.get("shown") or deps.read_self is None:
         return plain, None
     try:
-        return with_words(own["prompt"], await deps.read_self(own["shown"], to_show=True)), None
+        return with_own_words(own["prompt"], await deps.read_self(own["shown"], to_show=True)), None
     except Exception as exc:  # noqa: BLE001 -- the picture is then made without them, as before
         logger.warning("understanding_self_not_shown err=%s: %s", type(exc).__name__, str(exc)[:200])
         return plain, "taken_back" if type(exc).__name__ == "AnswerTakenBack" else "unread"
@@ -188,6 +189,8 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
         else:
             unread = parsed.unread
             events, bodies = await deps.read_events(cited_ids(parsed, previous))
+            if got.get("told"):  # judged with the words it was shown, whatever the switch says by now
+                bodies = with_words(bodies, got["told"])
             seen = self_detail(got.get("self") or {}, reply)["self_shown"]
             me = await deps.read_self(seen, to_show=False) if seen and deps.read_self is not None else None
             lost = set(got.get("lost_texts") or ())
@@ -208,8 +211,13 @@ def build_understanding_graph(deps: UnderstandingDeps, admission: AdmissionDeps,
         stored = await deps.persist(state["run_id"], record, answers)
         logger.info("understanding_run_stored run=%s outcome=%s claims=%s", state["run_id"], stored.get("outcome"),
                     stored.get("claims"))
+        felt = got.get("feeling")  # only with AROUSAL_SPELL_UNDERSTANDING_ENABLED
+        if felt is not None:
+            logger.info("understanding_feeling run=%s arm=%s seated=%d displaced=%s", state["run_id"], felt["arm"], len(felt["seated"]),
+                        ",".join(d["source_kind"] for d in felt.get("displaced") or ()) or "none")
         return {**released, "status": "running", "result": {
-            **stored, "unread_names": unread, "miss_answers": dict(Counter(a.answer for a in answers))}}
+            **stored, "unread_names": unread, "miss_answers": dict(Counter(a.answer for a in answers)),
+            **({"feeling": felt} if felt is not None else {})}}
 
     async def schedule_grade(state: UnderstandingState) -> dict:
         """Wakes the grader's own loop. A lost wake only costs one of its rounds: it looks for ungraded versions itself."""

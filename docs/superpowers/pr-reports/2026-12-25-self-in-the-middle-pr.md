@@ -98,7 +98,7 @@ There is also a check, run by hand, of whether Orion's words about themself say 
 
 ## Tests run
 
-- After the last merge of main: the understanding, Expecting, analysis, grant and withdrawn-answer tests, 764 passed and 26 skipped (they need another database). Every `orion-durable-runs` test on understanding, settings, env, compose or expecting, on a throwaway Postgres 15: 202 passed.
+- After the last merge of main: the understanding, Expecting, feeling, self state, analysis and grant tests, 710 passed and 2 skipped. Every `orion-durable-runs` test on understanding, settings, env, compose, feeling or expecting, on a throwaway Postgres 15: 247 passed. `tests/test_blind_registry.py`: 15 passed.
 - Before that, `orion/understanding/tests`, the analysis tests for these scripts and the grant tests: 481 passed.
 - On a throwaway Postgres 15, through the real runtime: `test_understanding_self_postgres.py` 9 passed, `test_understanding_run_postgres.py` 12 passed. With and without the switch, no answer, only audits, an answer that was no story, an unreadable table, a locked table (and no query left waiting on the server).
 - Before the review fixes, every `orion-durable-runs` test on understanding, settings, env, compose or expecting: 176 passed.
@@ -147,7 +147,9 @@ Round 1, ten questions, answered on this pull request. It changed: the story gat
 
 Round 2, eight questions, answered on this pull request. It changed: a drop beside Self needs an event (question 1), a rule for turning the switch off again and who reads it (2), a "yes" in 9c must hold without menus that quote the words (6), the words are no longer saved with a run (7), and names (8). The name check refused none of the 65 claims of the second run, and none in the third.
 
-Main was merged in twice more. The first time had four conflicts, and both sides were kept in each. The second brought PR #5941, the story sitting, and the tests were run again with it.
+Main was merged in three more times. The first time had four conflicts, and both sides were kept in each. The second brought PR #5941, the story sitting. The third had five conflicts with PR #5923 (a long spell of arousal as evidence), and both sides were kept. The tests were run again after it.
+
+PR #5941 also left a check red on main, and so on every pull request: `test_a_new_column_on_a_table_orion_reads_whole_is_decided`. Orion's read login can read all of `self_concept_history`, and two columns were new there. `withdrawn_at` and `withdrawn_reason` say when and why Orion took an answer back. They tell no experiment arm, so they are added to `config/orion_readonly_open_columns.txt`.
 
 ## Restart required
 

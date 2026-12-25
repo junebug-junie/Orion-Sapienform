@@ -71,8 +71,8 @@ None.
 
 ```text
 planner, clean-checkout and pip-cache tests: 131 passed
-planner and clean-checkout tests again, after Orion's second review: 126 passed
-deploy script, catch-up and rebuild-log tests: 167 passed
+planner and clean-checkout tests again, after the last fixes: 127 passed
+deploy script, catch-up and rebuild-log tests: 168 passed
 ```
 
 ## Evals run
@@ -146,6 +146,16 @@ These targets are in suppressed_targets, not dominant_targets:
 - Finding (Orion, round 2): nothing recorded that a deploy skipped a service.
   - Fix: one line in the deploy log, `TESTS_ONLY not_rebuilt=<services>`.
   - Evidence: `test_the_log_names_services_whose_tests_alone_changed`, `test_the_plan_names_services_whose_tests_alone_changed`.
+
+- Finding (second code review, of the changes after Orion's round 2): a full `/tmp` made the note for the log line fail, and that stopped the whole deploy.
+  - Fix: a failed note is a warning, and the plan goes on.
+  - Evidence: `test_the_tests_only_note_leaves_out_other_hosts_and_never_stops_the_plan`.
+- Finding (second code review): the `TESTS_ONLY` line could name a service that the same run rebuilds, or one this host never deploys.
+  - Fix: the line is written once the list of rebuilds is final, and only for this host's services.
+  - Evidence: `test_the_tests_only_line_leaves_out_a_service_the_run_adds_itself`, and the test above.
+- Finding (second code review): the config scan missed a tests folder written without a slash after it.
+  - Fix: it sees `./tests:/app/x` and `DIR=tests`. The `tests:` keys in the dbt files do not count.
+  - Evidence: `test_the_tests_reader_check_sees_a_reader`.
 
 ## Restart required
 

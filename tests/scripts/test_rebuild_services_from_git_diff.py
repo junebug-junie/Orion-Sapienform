@@ -1498,6 +1498,14 @@ def test_the_log_names_services_whose_tests_alone_changed(tmp_path: Path, plan: 
     assert _undeployed_report(tmp_path / "post_pull_rebuild.log") == []
 
 
+def test_the_tests_only_line_leaves_out_a_service_the_run_adds_itself(tmp_path: Path) -> None:
+    completed, calls = _run(tmp_path, plan="orion-cortex-exec,build", init_git=True,
+                            env_extra={"FAKE_TESTS_ONLY": "orion-cortex-orch orion-c"})
+    assert completed.returncode == 0, completed.stderr
+    assert "orion-cortex-orch" in [c.split()[0] for c in calls]
+    assert [ln.split(" TESTS_ONLY ")[1] for ln in _log_lines(tmp_path) if "TESTS_ONLY" in ln] == ["not_rebuilt=orion-c"]
+
+
 def test_the_log_counts_files_not_folders(tmp_path: Path) -> None:
     """git shows a new folder as one line without -uall."""
     completed, _ = _run(tmp_path, plan="orion-a,build", init_git=True, stray_file="docs/superpowers/new/a.json",

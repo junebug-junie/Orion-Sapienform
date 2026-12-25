@@ -344,6 +344,7 @@ fi
 # is bind-mounted into the service's containers, so an unchanged image would
 # not recreate them (and a single-file mount keeps the old inode) -- those
 # get --force-recreate below.
+TESTS_ONLY=""
 if [ -n "$ONLY_SERVICES" ]; then
     PLAN=$(for _svc in $ONLY_SERVICES; do
         if printf '%s\n' $ONLY_RECREATE | grep -qx "$_svc"; then
@@ -359,11 +360,10 @@ else
     PLAN=$(ORION_PLAN_TESTS_ONLY_FILE="$_tests_only" python3 "$PY" --plan "$@")
     PY_RC=$?
     set -e
-    # Only their tests changed: not restarted, and their images keep the older tests until the next real change.
-    if [ -s "$_tests_only" ] && [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
-        rebuild_log "TESTS_ONLY not_rebuilt=$(cat "$_tests_only")"
+    if [ -n "$_tests_only" ]; then
+        TESTS_ONLY=$(cat "$_tests_only" 2>/dev/null) || TESTS_ONLY=""
+        rm -f "$_tests_only"
     fi
-    [ -z "$_tests_only" ] || rm -f "$_tests_only"
 fi
 if [ "$PY_RC" -ne 0 ]; then
     if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
@@ -867,6 +867,15 @@ sync_fcc_sandbox() {
     echo "rebuild_services_from_git_diff.sh: SANDBOX_SYNC $line"
     rebuild_log "SANDBOX_SYNC $line"
 }
+
+# Only their tests changed: not restarted, and their images keep the older tests until the next real change.
+_left=""
+for _svc in $TESTS_ONLY; do
+    printf '%s\n' $SERVICES | grep -qx "$_svc" || _left="$_left $_svc"
+done
+if [ -n "$_left" ] && [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
+    rebuild_log "TESTS_ONLY not_rebuilt=${_left# }"
+fi
 
 if [ -z "${SERVICES//[$'\n\r\t ']}" ]; then
     # A failed second pass is reported on stderr but, like the first pass, never

@@ -1455,10 +1455,11 @@ def _emit_host_summary(result: ResolveResult) -> None:
         )
 
 
-def tests_only_services(result: ResolveResult) -> list[str]:
-    """Services whose tests changed and that nothing else in the change rebuilds."""
-    owners = {_service_from_path(p) for p in result.skipped if result.reasons.get(p) == _SERVICE_TESTS}
-    return sorted(o for o in owners if o and o not in {*result.services, *result.host_filtered_out})
+def tests_only_services(result: ResolveResult, repo_root: Path) -> list[str]:
+    """Services this host deploys whose tests changed and that nothing else in the change rebuilds."""
+    owners = {_service_from_path(p) for p in result.skipped if result.reasons.get(p) == _SERVICE_TESTS} - {None}
+    here = owners & set(result.host_allowlist) if result.host_allowlist else owners - _load_excludes(repo_root)
+    return sorted(here - set(result.services))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1668,8 +1669,12 @@ def main(argv: list[str] | None = None) -> int:
         for svc in result.services:
             print(f"{svc}\t{MODE_RECREATE if svc in recreate else MODE_BUILD}")
         # For the deploy log: which services keep an image with older tests in it.
-        if os.environ.get("ORION_PLAN_TESTS_ONLY_FILE"):
-            Path(os.environ["ORION_PLAN_TESTS_ONLY_FILE"]).write_text(" ".join(tests_only_services(result)))
+        note_file = os.environ.get("ORION_PLAN_TESTS_ONLY_FILE")
+        if note_file:
+            try:
+                Path(note_file).write_text(" ".join(tests_only_services(result, repo_root)))
+            except OSError as exc:   # a full /tmp must not stop the deploy
+                print(f"rebuild_affected_services: WARNING: no tests-only note: {exc}", file=sys.stderr)
     elif args.list_only:
         for svc in result.services:
             print(svc)

@@ -121,6 +121,21 @@ def test_the_plan_names_services_whose_tests_alone_changed(tmp_path: Path, monke
     assert note.read_text() == "orion-recall"
 
 
+def test_the_tests_only_note_leaves_out_other_hosts_and_never_stops_the_plan(monkeypatch, tmp_path: Path, capsys) -> None:
+    mod, note = _module(), tmp_path / "note"
+    excluded = sorted(s for s in mod._load_excludes(ROOT) if (ROOT / "services" / s / "tests").is_dir())
+    assert excluded
+    plan = ["--plan", "--repo-root", str(ROOT), "--host", "athena", "--paths"]
+    monkeypatch.setenv("ORION_PLAN_TESTS_ONLY_FILE", str(note))
+    assert mod.main([*plan, *(f"services/{s}/tests/test_x.py" for s in excluded)]) == 0
+    assert note.read_text() == ""
+    capsys.readouterr()
+    monkeypatch.setenv("ORION_PLAN_TESTS_ONLY_FILE", str(tmp_path))   # a folder: the write fails
+    assert mod.main([*plan, "services/orion-recall/tests/test_x.py", "services/orion-mind/app/main.py"]) == 0
+    out = capsys.readouterr()
+    assert "orion-mind\t" in out.out and "no tests-only note" in out.err
+
+
 def test_another_services_folder_copy_does_not_count_its_tests(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     for name, copy in (("a", "services/a"), ("b", "services/a"), ("c", "services/c/tests")):
@@ -168,11 +183,13 @@ def _tests_paths(source: str) -> set[str]:
 
 def _config_names_tests(text: str) -> bool:
     """A settings, compose or shell line that names a tests folder. Comments do not count."""
-    return any(re.search(r"(?:^|[\s\"'=:/])tests/", re.sub(r"(?:^|\s)#.*", "", line)) for line in text.splitlines())
+    return any(re.search(r"(?:^|[\s\"'=:/])tests/|[=/]tests(?=[:\s\"']|$)", re.sub(r"(?:^|\s)#.*", "", line)) for line in text.splitlines())
 
 
 def test_the_tests_reader_check_sees_a_reader() -> None:
     assert _config_names_tests("FIXTURES=tests/fixtures/x.json") and _config_names_tests("  path: app/tests/x.json")
+    assert _config_names_tests("  - ./tests:/app/x") and _config_names_tests("DIR=tests")
+    assert not _config_names_tests('test-paths: ["tests"]\n  tests: [not_null]')
     assert not _config_names_tests("# tests/x\ngpu: 1  # see tests/test_x.py\nn: contests/x")
     assert _tests_paths('p = root / "tests" / "x.json"') == {"tests/x.json"}
     assert _tests_paths('p = Path(f).parents[2] / "tests" / name') == {"tests/?"}

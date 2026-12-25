@@ -21,3 +21,15 @@ def test_only_a_graph_that_answered_zero_says_nothing_was_written():
     for count, words in ((None, "is not known"), (4, "you have written 4")):
         text = _text(_previous_section(None, count=count))
         assert "could not be read" in text and words in text and "have not written" not in text
+
+
+def test_a_list_cut_by_the_reader_says_at_least():
+    cites = [f"cite {i}" for i in range(24)]  # the readers stop at 24
+    text = _text(_previous_section(SelfDefinition(run_id="aaaaaaaaaaaa", text="I am here.", evidence=cites), count=3))
+    assert "(and at least 16 more, not shown here)" in text
+
+
+def test_an_answer_nothing_could_read_is_not_told_as_never_written():
+    text = _text(_previous_lived_section(PreviousLivedAnswer(content="", evidence=[], unreadable=True)))
+    assert "could not be read" in text and "have not written" not in text
+    assert "have not written" in _text(_previous_lived_section(None))

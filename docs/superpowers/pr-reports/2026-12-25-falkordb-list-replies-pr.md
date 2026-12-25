@@ -26,7 +26,8 @@ No broader arc found. I searched `docs/superpowers/specs/` and the open issues f
 - The record of a FalkorDB restart carries the orion-notify token when one is set (Orion's question on PR #5915). Without it, those records would stop the day a token is set.
 
 - Orion's self-inquiry prompt says when citations are cut ("and 2 more, not shown here"). When their last definition could not be read, it says so. Until now it told them they had never written one.
-- When a reading connection cannot be checked, Orion sees the reason, not only the name of the error.
+  The same now holds for an answer to a question about their own life, and for their voice note.
+- When a reading connection cannot be checked, Orion sees the reason, not only the name of the error. The day letter gives it once, at the top.
 - A pull that ends with FalkorDB on another version than the pinned one now fails and is recorded.
 
 ## What this does not do
@@ -148,6 +149,12 @@ The read path from Hub and durable-runs to `orion_worldview` and `orion_substrat
   - Nothing compared the running version with the pin. Evidence: `test_running_another_version_than_the_pinned_one_fails`.
   - Cut citations and an unreadable definition were not marked. Evidence: `test_self_inquiry_prompt_previous.py`.
   - An operator command in `worldview_prior_unique_rule.py` printed a list. It no longer does.
+- Findings (code review of the round 2 commits), all fixed:
+  - A failed read of an earlier answer about their own life was still told as "you have not written an answer". Evidence: `test_previous_lived_says_never_written_only_when_the_graph_answered`.
+  - "And N more" was too small for a list the reader had cut at 24. It now says "at least". Evidence: `test_a_list_cut_by_the_reader_says_at_least`.
+  - A version pin that cannot be found was called a wrong version. Evidence: `test_a_pin_that_cannot_be_found_says_so`.
+  - The reason was repeated on every reading in the day letter. Evidence: `test_unavailable_resonance_store_is_visible_in_the_letter`.
+  - The real FalkorDB 4.24.1 image reports module version 42401, as the check expects. Read on a throwaway container on 2026-12-25.
 
 ## Restart required
 

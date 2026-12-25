@@ -40,6 +40,7 @@ from orion.curiosity.self_inquiry import (
     ANATOMY_QUESTION_ID,
     LABEL_LIVED_ANSWER,
     LABEL_SELF_DEFINITION,
+    SELF_DEFINITION_EVIDENCE_CAP,
     shows_previous_definition,
     LABEL_SELF_QUESTION_MINT,
     LedgerRow,
@@ -80,6 +81,8 @@ class PreviousLivedAnswer:
     habits: dict = field(default_factory=dict)
     # Checks left on the standing answer, with their readings (orion/curiosity/answer_check.StoredCheck).
     checks: tuple = ()
+    # True when no store could say whether an answer exists. Never told as "you wrote nothing".
+    unreadable: bool = False
 
 def _is_self_now(question: Optional[SelfQuestion]) -> bool:
     """"Who am I now" also writes a definition, so its family is anatomy. Where the prompt points is
@@ -227,7 +230,9 @@ def _order_of_work_section(
 
 
 def _cited_line(evidence: Sequence[str], shown: int = 8) -> str:
-    more = f" (and {len(evidence) - shown} more, not shown here)" if len(evidence) > shown else ""
+    # The readers stop at the cap, so a full list may have been longer.
+    least = "at least " if len(evidence) >= SELF_DEFINITION_EVIDENCE_CAP else ""
+    more = f" (and {least}{len(evidence) - shown} more, not shown here)" if len(evidence) > shown else ""
     return "  It cited: " + ", ".join(_clip(e, 60) for e in evidence[:shown]) + more
 
 
@@ -364,6 +369,8 @@ def build_gist_check_prompt(answer: str, gist: str) -> str:
 
 
 def _previous_lived_section(previous: Optional[PreviousLivedAnswer]) -> list[str]:
+    if previous is not None and previous.unreadable:
+        return ["Whether you have answered this question before could not be read this time.", ""]
     if previous is None or not previous.content.strip():
         return [
             "You have not written an answer to this question before.",
@@ -465,7 +472,8 @@ def _voice_readout_section(readout: Optional[VoiceReadout]) -> list[str]:
     habits = voice_choice_habits(readout)
     if habits:
         current = ", ".join(f"{name} = {readout.choices.get(name, 'no_choice')}" for name in habits)
-        source = "from your last voice note" if readout.has_note else "you have not written a voice note yet"
+        source = ("your last voice note could not be read, so these may be wrong" if readout.has_note is None
+                  else "from your last voice note" if readout.has_note else "you have not written a voice note yet")
         lines += [
             f"YOUR CURRENT CHOICES ({source}): {current}.",
             f"  Each one takes one of: {', '.join(CHOICE_VALUES)}. To record a choice, set "

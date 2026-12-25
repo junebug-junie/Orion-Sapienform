@@ -62,7 +62,11 @@ fi
 # v4.24.1 in docker-compose.yml is module version 42401.
 PIN="${FALKORDB_PIN:-$(sed -nE 's|^ *image: falkordb/falkordb:v([0-9.]+) *$|\1|p' docker-compose.yml)}"
 WANT="$(awk -F . '{ print $1 * 10000 + $2 * 100 + $3 }' <<<"$PIN")"
-[ -z "$UP" ] || [ "$VERSION" = "$WANT" ] || RESULT="WRONG VERSION: $VERSION runs, $WANT is pinned. $RESULT"
+if [ -n "$UP" ] && [ -z "$PIN" ]; then
+    RESULT="VERSION NOT CHECKED: no pinned version found in docker-compose.yml. $RESULT"
+elif [ -n "$UP" ] && [ "$VERSION" != "$WANT" ]; then
+    RESULT="WRONG VERSION: $VERSION runs, $WANT is pinned. $RESULT"
+fi
 case "$RESULT" in *LOST* | *"NOT CHECKED"* | "WRONG VERSION"*) SEVERITY=error ;; *) SEVERITY=info ;; esac
 echo "post_rebuild: $RESULT"
 

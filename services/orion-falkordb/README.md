@@ -139,7 +139,8 @@ A copy made while FalkorDB is stopped is named `dump-stopped-rdb<format>-<time>.
 4.24.1 writes format 15. That folder is on a different disk from the live data. The nightly backup copies FalkorDB too.
 
 After the restart, `scripts/post_rebuild.sh` prints nodes and edges for every graph, before and after. A graph that is
-gone, or that came back empty, fails the rebuild. So does having no counts for this restart. A missing test graph
+gone, or that came back empty, fails the rebuild. So does having no counts for this restart, and so does `WRONG VERSION`:
+the running version is not the pinned one, so read `docker inspect` for the image that runs. A missing test graph
 (`t_*`, `*_livetest`) is only printed. The restart is recorded in `notify_requests`, source `orion-falkordb`, with the
 version and the time of the data. If the pull did not restart FalkorDB but the check failed, the row says
 `falkordb.checked`. A restart that Docker does by itself after a crash writes no row: read it with

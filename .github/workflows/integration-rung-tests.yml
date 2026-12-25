@@ -27,6 +27,7 @@ on:
       - "orion/rhythm/tests/test_registry.py"
       - "orion/schemas/temporal_self.py"
       - "scripts/integration_rung_*.py"
+      - "scripts/integration_pairs_probe.py"
       - "scripts/demon_network_replay.py"
       - "scripts/orion_sql_read.py"
       - ".github/workflows/integration-rung-tests.yml"
@@ -54,6 +55,7 @@ on:
       - "orion/rhythm/tests/test_registry.py"
       - "orion/schemas/temporal_self.py"
       - "scripts/integration_rung_*.py"
+      - "scripts/integration_pairs_probe.py"
       - "scripts/demon_network_replay.py"
       - "scripts/orion_sql_read.py"
       - ".github/workflows/integration-rung-tests.yml"
@@ -83,7 +85,7 @@ jobs:
       - name: Integration test  # the demon files have their own job, field-demon-tests
         env:
           OPENBLAS_NUM_THREADS: "1"
-        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/substrate/tests/test_integration_rung.py orion/substrate/tests/test_integration_rung_load.py orion/substrate/tests/test_integration_measure.py
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/substrate/tests/test_integration_rung.py orion/substrate/tests/test_integration_rung_load.py orion/substrate/tests/test_integration_measure.py orion/substrate/tests/test_integration_pairs_probe.py
       - name: The weekly measure stays out of Orion's now, and nothing else reads it
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider tests/test_integration_measure_shadow.py tests/test_choice_sitting_hold.py
       - name: The census list of clocks keeps its own rules

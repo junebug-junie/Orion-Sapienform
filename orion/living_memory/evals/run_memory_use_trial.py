@@ -60,13 +60,23 @@ def summarize(rows: Sequence[dict[str, Any]], failed: int = 0) -> dict[str, Any]
     }
 
 
+def rows_so_far(out: Path) -> list[dict[str, Any]]:
+    """What an earlier run in ``out`` read before the pool took its seat back. Same prompt version only."""
+    kept, report = out / "rows.json", out / "report.json"
+    if not kept.exists():
+        return []
+    if report.exists() and json.loads(report.read_text()).get("prompt_version") != PROMPT_VERSION:
+        raise SystemExit(f"{out} holds readings of another prompt version; use a new --out")
+    return json.loads(kept.read_text())
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=float, default=28)
     ap.add_argument("--limit", type=int, default=0, help="newest N turns (0: all)")
     ap.add_argument("--lane", default="agent")
     ap.add_argument("--queue-wait-sec", type=float, default=1200)
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out", required=True, help="a folder; one that holds a stopped run is continued")
     ap.add_argument("--dry", action="store_true", help="build the sheets, call no model")
     args = ap.parse_args(argv)
     out = Path(args.out)
@@ -87,18 +97,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         when = words.get(ref, {}).get("occurred_at")
         return round((at - when).total_seconds() / 86400, 2) if when else None
 
+    rows = rows_so_far(out)
+    done = {r["correlation_id"] for r in rows}
     jobs = []
     for t in turns:
+        if t["correlation_id"] in done:
+            continue
         sheet = make_sheet(t["correlation_id"], flat(t["injected"]), flat(t["candidates"]), texts, seen=flat(t["seen"]))
         if sheet.items:
             jobs.append((t, sheet, build_prompt(sheet, message=t["prompt"], reply=t["response"], earlier=t["earlier"])))
-    print(f"turns={len(turns)} sheets={len(jobs)} without_decoys={sum(not j[1].decoys for j in jobs)} prompt_chars_max={max((len(j[2]) for j in jobs), default=0)}")
+    print(f"turns={len(turns)} read_before={len(rows)} sheets={len(jobs)} without_decoys={sum(not j[1].decoys for j in jobs)} prompt_chars_max={max((len(j[2]) for j in jobs), default=0)}")
     if args.dry:
         return 0
 
     from orion.evals.leased_llm import EXIT_RECALLED, LaneCallError, LaneRecalled, operator_lane_sync
 
-    rows: list[dict[str, Any]] = []
     failed, stopped = 0, None
     try:
         with operator_lane_sync(args.lane, holder="operator:memory-use-trial", queue_wait_sec=args.queue_wait_sec) as lane:

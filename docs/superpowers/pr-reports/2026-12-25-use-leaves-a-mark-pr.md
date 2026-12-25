@@ -45,7 +45,7 @@ The living memory design (`docs/superpowers/specs/2026-12-24-living-memory-desig
 
 ## Outcome moved
 
-Recorded uses of a stored memory by chat: 0 today. In a partial trial on past chats (41 of 172 replies, the oldest ones), the reader named 27 of 151 offered memories as used (18%) and 5 of 136 decoys (4%). The named uses have not been checked by hand yet.
+Recorded uses of a stored memory by chat: 0 today. In a partial trial on past chats (41 of 172 replies, the oldest ones), the reader named 27 of 151 offered memories as used (18%) and 5 of 136 decoys (4%). Read by hand by the building agent, 21 of the 27 named uses clearly hold up, 1 is doubtful and 5 are wrong.
 
 ## Current architecture
 
@@ -97,7 +97,9 @@ Model qwen3.8-flash-next-iq3_s, the live reader's lane. 0 failed readings.
 Offered memories named as used: 27 of 151 (17.9%). Decoys named: 5 of 136 (3.7%).
 Gap, 95% interval: 6.9 to 21.9 points. Pass line: lower bound at least 5 points. Met on this part.
 18 of 41 replies used a memory; 16 of the 27 uses were of memories older than 7 days.
-UNVERIFIED: the other 131 replies, and whether the 27 named uses hold up when read by hand.
+Read by hand (the building agent, quote beside memory): 21 of 27 clearly hold, 1 doubtful, 5 wrong.
+The wrong ones match a common phrase or topic, not the memory. Missed uses were not counted.
+UNVERIFIED: the other replies (the run continues where it stopped), and how many real uses it misses.
 ```
 
 ## Docker/build/smoke checks

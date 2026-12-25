@@ -233,8 +233,8 @@ def run_act_family(state: dict[str, Any]) -> RunActFamily | None:
         return FAMILIES["session_roundup"]
     if workflow == DREAM_DAY_WORKFLOW:
         return FAMILIES["dream_day"]
-    # Everything else opens no act. mind.understanding must stay here while it is a shadow: an act closes as an
-    # action_outcome row in temporal_self_event, and the shadow writes no event (orion/schemas/understanding.py).
+    # Everything else opens no act. mind.understanding stays here: an act closes as an action_outcome row in
+    # temporal_self_event, and with UNDERSTANDING_REACHES_PRIME_ENABLED off it may write no event. On, its event is the version.
     return None
 
 

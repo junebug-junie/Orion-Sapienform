@@ -60,7 +60,7 @@ HERMES_DECLARED_PARTS: tuple[DeclaredPhysicalPartFactV1, ...] = (
             # The build the car should run (firmware/orion-body-uno/orion_body_uno_v2/orion_body_proto.h FW_VERSION,
             # pinned by services/orion-body-runtime/tests/test_contract_pins.py). The runtime compares the Uno's
             # hello fw with it and names a mismatch on the uno leaf and on session_opened (Orion round 3, PR #4763).
-            "firmware_expected": "v2.0",
+            "firmware_expected": "v2.1",
             "serial_device": "/dev/ttyUSB0",
             "baud": "115200",
         },

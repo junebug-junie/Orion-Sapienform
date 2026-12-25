@@ -673,7 +673,7 @@ HOPS: dict[str, Hop] = {
 }
 
 # Names experiences give as their source that are no table: built from live state, so their words are in the payload.
-SNAPSHOT_SOURCES = frozenset({"feeling", "hub", "physiology", "regulation", "rest_mode", "self_monitor"})
+SNAPSHOT_SOURCES = frozenset({"feeling", "hub", "physiology", "prime_look", "regulation", "rest_mode", "self_monitor"})
 # Tables the Hub's login must not read whole: Orion reads integration_measure by named columns only.
 HUB_LEFT_OUT = frozenset({"integration_measure"})
 _SNAPSHOT = "built from a live state snapshot (no stored source row); same-correlation and arc hops cover it"
@@ -702,6 +702,7 @@ GENERIC_OK: dict[str, str] = {
     "room_arrival": _GENERIC,
     "embodied_action": "source row is embodied_action by action_id (requested/applied/timeline/witness); same-correlation and arc hops cover it",
     "embodied_body_event": "source row is embodied_body_event by event_id (kind, from/to, detail); same-correlation and arc hops cover it",
+    "embodied_roam": "source rows are embodied_roam_segment by roam_id and body_roam_decision by decision_id (the event carries both id lists); same-correlation and arc hops cover it",
     "rest_transition": "the row itself (temporal_self_event) holds the host, the change and who asked",
     "hub_browse": "Hub browse ping (temporal_self_event); same-correlation and arc hops cover it",
     "body_binding": _SNAPSHOT,
@@ -721,14 +722,18 @@ GENERIC_OK: dict[str, str] = {
     "rhythm_measure": _GENERIC,
     "finding_bet": _GENERIC,
     "expectation_result": _GENERIC,
+    "name_told": "the row itself (temporal_self_event) holds the name, camera, visit and belief id; the corr: hop opens the turn that carried it",
+    "name_correction": _GENERIC,
     "orion_want": _GENERIC,  # issue #4693: one act on one of Orion's wants
     "replica_thought": _GENERIC,
     "exploration_finding": "source row is exploration_finding by finding_id (things, evidence_refs, measure); its look is orion_scope.scout_look",
     "chore": "the row itself (temporal_self_event) holds the issue, the verdict and the act",
     "letter_chore": "the row itself (temporal_self_event) holds the letter date, the verdict, the act and the run",
     "camera_switch": "the row itself (temporal_self_event) holds the camera and whether it was turned off or on",
+    "camera_answer": "the row itself (temporal_self_event) holds the camera, the time of the picture, the question, the answer and the thought that asked",
     "feeling_transition": "the row itself (temporal_self_event) holds the FeelingTransitionV1 coordinates, causes, evidence_refs, and arousal freshness audit",
     "integration_measure": _GENERIC,
+    "understanding_version": "source row is understanding_version by version_id; its claims are in understanding_claim, each with the events it cites",
     "reverie_chain": "retired kind (history rows only); generic hop",
     "expectation_verdict": "retired kind (history rows only); generic hop",
 }

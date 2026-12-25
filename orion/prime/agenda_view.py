@@ -15,7 +15,7 @@ import uuid
 from typing import Any, Iterable, Mapping, Optional
 
 from orion.prime.agenda import SUPPORTS_TO_RIPEN, ripe_threads, support_groups
-from orion.schemas.agenda import AgendaDirectionV1, AgendaItemV1, AgendaThreadV1, CommissionedLookV1, PrimeAgendaV1
+from orion.schemas.agenda import AgendaDirectionV1, AgendaItemV1, AgendaThreadV1, AgendaWorkV1, CommissionedLookV1, PrimeAgendaV1
 
 WORDS_CAP = 110
 WORDS_REFS_MAX = 3000   # refs asked for in one read
@@ -43,7 +43,11 @@ OUTCOME = {"kept": "kept", "set_aside": "set aside", "accepted": "accepted as no
            "no_room": "dropped, there was no room", "done": "the look ended", "refused": "refused"}
 LOOK = {"asked": "no explorer has taken it yet", "admitted": "an explorer has taken it", "refused": "refused", "done": "ended",
         "expired": "ran out of time"}
+WORK = {"asked": "no run has answered for it yet", "running": "under way", "refused": "refused", "failed": "failed", "connected": "connected",
+        "not_connected": "not connected", "unclear": "still unclear", "support": "the replicant supports it", "challenge": "the replicant challenges it",
+        "refuse": "the replicant refuses it"}
 DROPPED = {"open_items": "open findings", "closed_items": "answered findings", "threads": "threads", "looks": "looks Prime asked for",
+           "work": "investigations and reviews Prime asked for",
            "directions": "older answers", "refused": "refused answers", "splits": "notes that two threads were split",
            "looked_at": "ids of findings already looked at"}
 
@@ -86,6 +90,7 @@ def refs_of(agenda: PrimeAgendaV1, thread_id: Optional[str] = None) -> list[str]
     of = lambda x: thread_id is None or x.thread_id == thread_id  # noqa: E731
     out = [r for t in agenda.threads if of(t) and (thread_id or t.state != "closed") for r in t.core_refs]
     out += [r for k in agenda.looks if of(k) for r in (k.start_ref, *k.prefer_refs, *k.avoid_refs)]
+    out += [r for w in agenda.work if of(w) for r in (*w.refs_for, *w.refs_against)]
     for i in sorted(filter(of, agenda.items), key=lambda i: (i.state == "open", i.opened_at), reverse=True):
         out += [*i.refs, *named_in(i.label), *(i.direction.prefer_refs + i.direction.avoid_refs if i.direction else [])]
     return list(dict.fromkeys(out))
@@ -206,6 +211,15 @@ def look_view(k: CommissionedLookV1, agenda: PrimeAgendaV1, words: Mapping[str, 
             "can": ["narrow", "widen", "stop"] if item and item.state == "open" else []}
 
 
+def work_view(w: AgendaWorkV1, words: Mapping[str, str]) -> dict[str, Any]:
+    return {"request_id": w.request_id, "kind": "investigation" if w.ask == "investigate" else "review", "question": w.question, "state": w.state,
+            "became": WORK.get(w.outcome, w.outcome) if w.state == "done" else WORK[w.state],
+            "waits_for": w.waits_for, "reason": w.reason, "says": w.words, "rests_on": [plain(r, words) for r in w.refs_for],
+            "against": [plain(r, words) for r in w.refs_against], "still_open": list(w.still_open), "false_if": w.would_be_false_if,
+            "curiosity_question": w.curiosity_question, "asked_at": w.asked_at, "ended_at": w.ended_at, "seen_by_prime_at": w.seen_at,
+            "thread_id": w.thread_id}
+
+
 def view(agenda: PrimeAgendaV1, words: Mapping[str, str] = {}) -> dict[str, Any]:
     """The whole agenda: what is ready first, then what Prime saw, then what is forming."""
     items = {i.item_id: i for i in agenda.items}
@@ -220,7 +234,9 @@ def view(agenda: PrimeAgendaV1, words: Mapping[str, str] = {}) -> dict[str, Any]
                   key=lambda i: i.closed_at, reverse=True)
     labels = {t["thread_id"]: t["findings"][0]["label"] for t in threads if t["findings"]}
     looks = sorted(agenda.looks, key=lambda k: (k.state in ("asked", "admitted"), k.asked_at), reverse=True)
+    work = [work_view(w, words) for w in sorted(agenda.work, key=lambda w: w.asked_at, reverse=True)]
     return {
+        **({"work": work} if work else {}),
         "as_of": agenda.as_of, "threads": threads, "looks": [look_view(k, agenda, words) for k in looks],
         "over": [{"finding_id": i.finding_id, "label": say(i.label, i.refs, words), "ended": _ended(i), "answer": _answer(i.direction, words),
                   "closed_unanswered": i.prime_answer == "none_before_close"} for i in over],
@@ -229,5 +245,5 @@ def view(agenda: PrimeAgendaV1, words: Mapping[str, str] = {}) -> dict[str, Any]
         "dropped": [{"what": DROPPED.get(k, k.replace("_", " ")), "n": n} for k, n in sorted(agenda.dropped.items()) if n]}
 
 
-__all__ = ["ANSWERED", "DROPPED", "LOOK", "NOT_COUNTED", "OUTCOME", "READY", "look_view", "named_in", "plain", "refs_of", "say", "thread_view", "view",
-           "waits_for", "words_of", "words_sql"]
+__all__ = ["ANSWERED", "DROPPED", "LOOK", "NOT_COUNTED", "OUTCOME", "READY", "WORK", "look_view", "named_in", "plain", "refs_of", "say", "thread_view", "view",
+           "waits_for", "words_of", "words_sql", "work_view"]

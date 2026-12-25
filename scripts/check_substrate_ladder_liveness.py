@@ -181,7 +181,13 @@ def read_visit_writers(conn) -> tuple[list[ll.VisitWriterResult], list[str]]:
         for name, sql in ll.VISIT_WRITER_SQL:
             try:
                 cur.execute(sql)
-                results.append(ll.VisitWriterResult(name, *cur.fetchone()))
+                result = ll.VisitWriterResult(name, *cur.fetchone())
+                if name == "beliefs" and result.red:
+                    cur.execute(ll.BELIEFS_OWED_SQL)
+                    if not cur.fetchone()[0]:
+                        errors.append(f"{result.key}: {result.seen} visits, and {ll.BELIEFS_NEVER}: is the new orion-sql-writer running? Red after 6 h")
+                        continue
+                results.append(result)
             except Exception as exc:  # noqa: BLE001 - one must not hide the other
                 errors.append(f"{ll.VISIT_WRITER_KEY}:{name}: {exc.__class__.__name__}: {str(exc).strip()}")
     return results, errors

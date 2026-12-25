@@ -87,7 +87,7 @@ cp .env_example .env
 
 `orion-body-retina` (profile `hermes-body`, **Hermes only**) runs `app/body_ring.py`, not `app/main.py`. Spec: `docs/superpowers/specs/2026-12-08-body-car-phase3-perception-spec.md` §3.1, §3.3. Ring mode was decided by Juniper on 2026-12-08 (issue #4746, option A).
 
-1. A capture thread keeps the C920 (`/dev/video0`, 640x480 MJPEG) open and keeps the last 3 s at 5 fps in RAM. Ring frames are never written to disk, uploaded or announced.
+1. A capture thread keeps the C920 (`/dev/video0`, 640x480 MJPEG) open and keeps the last 3 s at 10 fps in RAM (`ORION_BODY_RETINA_FPS`). Ring frames are never written to disk, uploaded or announced.
 2. `GET /health` returns `{enabled, ring_last_frame_age_s, ring_frames, fps, witness_threshold, pins, pin_slots}`. orion-body-runtime reads it for the body state camera leaf. `witness_threshold` is the value of `ORION_BODY_WITNESS_MIN_STRENGTH`, or null while the witness is uncalibrated; the runtime copies that to the camera leaf as `witness_calibrated` (Phase 6). `pins` is the number of pinned before frames held right now (see 5).
 3. `POST /witness {action_id, applied_at, ended_at}` picks the before frame (the action's pinned frame when it has one, see 5; else the newest ring frame older than `applied_at`, at most 1 s older) and the after frame (first ring frame at or after `ended_at` + 300 ms, waiting up to 1 s). It runs `app/motion_witness.py` and answers at once. Then it uploads both frames to orion-percept-store and announces them on `orion:vision:frames` with `selection=drive_window` and the `action_id`. A missing pair answers `late_pair`; an empty or stale ring answers `device_down`; the camera off answers `policy_off`. None of these carries a motion verdict.
 4. `POST /look` uploads and announces the newest ring frame with `selection=inspect_look` and returns its pointer. Not yet called by `body.inspect`: that verb runs on athena and cannot reach this network.
@@ -100,9 +100,20 @@ cp .env_example .env
    - A witnessed answer carries `before_source`: `pin` or `ring`.
    - The numbers (4 slots, 60 s, 5 s, 6 s) are constants in `app/body_ring.py`, not env keys: the spec fixes them and the runtime's timing depends on them.
 
-Guards: the profile keeps a plain `up` from starting it; the entry point refuses to start without `RETINA_BODY_RING=1` or on a host other than `ORION_BODY_RETINA_HOST`. Its HTTP has no published port; it is reachable only on the `orion-body-net` network that orion-body-runtime's compose creates (deploy that first).
+6. Free roam (spec `docs/superpowers/specs/2026-12-25-body-car-free-roam-and-operator-panel-spec.md`). The capture thread runs the camera reflex (`app/floor_nav.py`) once on every frame and keeps the answer.
+   - `GET /nav` returns `{ts, frame_age_ms, free, shift_px, floor_seen}` (plus `shift_strength`, `shift_dx`, `shift_dy`, `compute_ms`). A request only reads the kept answer. 503 until the first frame. The caller judges `frame_age_ms`: an old answer means blind, never clear.
+   - `free` is nine numbers, left to right, 0.0 to 1.0: how far the floor runs up from the bumper in that sector, as a share of the way to the horizon. It is appearance-based (Ulrich and Nourbakhsh, 2000): the strip of image just ahead of the bumper is taken as floor, its hue and intensity histograms are the floor model, and each sector is free up to the first rows that do not match. Pure numpy at 160x120.
+   - `floor_seen` is false when the frame or the strip is too dark to build a floor model. `free` is then all zeros.
+   - `shift_px` is how far the view moved since the frame before, by phase correlation (whole frame and lower half, the larger wins). Null means not measured (first frame, or a weak peak). Zero is a measured still view.
+   - `GET /frame.jpg` returns the newest ring frame as a JPEG, with its time in the `X-Frame-Ts` header. 503 when the ring is empty or stale. Encoded once per frame.
+   - What the reflex cannot see: a drop that looks like floor, glass, a wall the colour of the floor, a dark room, and a thing already against the bumper (it fills the strip and reads as floor). The body runtime's stuck rule covers the last one. The constants in `app/floor_nav.py` are first guesses, UNVERIFIED on the car's real camera mount.
+   - `/health` adds `nav`, `nav_compute_ms` (what one frame cost) and `nav_error`.
 
-`ORION_BODY_WITNESS_MIN_STRENGTH` is empty on purpose: until the labeled attended pairs set it (issue #4744), the witness answers `uncalibrated` with the peak numbers and no verdict. `scripts/body_witness_calibrate.py` (read-only) reads the stored scores of Juniper's labeled drives, proposes the value and grades it on pairs the fit never saw; Juniper sets the key. An answer given before the key is set keeps `threshold` null and `uncalibrated`: nothing re-scores it. CPU budget (< 15 % of one core at 5 fps) is UNVERIFIED until it runs on the Pi.
+Guards: the profile keeps a plain `up` from starting it; the entry point refuses to start without `RETINA_BODY_RING=1` or on a host other than `ORION_BODY_RETINA_HOST`. Its HTTP is reachable on the `orion-body-net` network that orion-body-runtime's compose creates (deploy that first), and, since free roam, on the Pi's Tailscale address at port 8733 (`ORION_BODY_RETINA_BIND`, default `100.124.50.72`). The roam planner and the Hub panel on athena use that. Never set it to `0.0.0.0`: that would put the camera on the house LAN. Docker cannot bind an address the host does not have yet, so if the container fails to start after a Pi reboot, check that Tailscale is up and start it again.
+
+The ring runs at 10 fps since free roam (`ORION_BODY_RETINA_FPS=10.0`, was 5). The reflex costs about 10 ms a frame on athena; with the MJPEG decode that should stay well under one Pi core at 10 fps, but that is UNVERIFIED until it runs on the Pi (read `nav_compute_ms` from `/health`). If the Pi cannot keep up, set 5.0.
+
+`ORION_BODY_WITNESS_MIN_STRENGTH` is empty on purpose: until the labeled attended pairs set it (issue #4744), the witness answers `uncalibrated` with the peak numbers and no verdict. `scripts/body_witness_calibrate.py` (read-only) reads the stored scores of Juniper's labeled drives, proposes the value and grades it on pairs the fit never saw; Juniper sets the key. An answer given before the key is set keeps `threshold` null and `uncalibrated`: nothing re-scores it. CPU cost on the Pi is UNVERIFIED (see the fps note above).
 
 ```bash
 # on Hermes, after orion-body-runtime is up:
@@ -595,7 +606,8 @@ PYTHONPATH=. ./venv/bin/python -m pytest tests/test_vision_retina_*.py -v
 | `app/envelopes.py` | `BaseEnvelope` builder |
 | `app/health.py` | `SystemHealthV1` helper |
 | `app/main.py` | `RetinaService`, FastAPI lifespan |
-| `app/body_ring.py` | Body car camera ring + `/witness`, `/look` (orion-body-retina only) |
+| `app/body_ring.py` | Body car camera ring + `/witness`, `/look`, `/nav`, `/frame.jpg` (orion-body-retina only) |
+| `app/floor_nav.py` | Camera reflex for free roam: free floor per sector and view shift, pure numpy |
 | `app/motion_witness.py` | Phase-correlation motion witness (pure numpy) |
 
 ## Docs

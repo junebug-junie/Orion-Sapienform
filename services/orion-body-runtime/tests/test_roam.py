@@ -615,6 +615,19 @@ def test_a_v20_uno_never_gets_a_speed_above_120(sim_exe):
         r.kill()
 
 
+def test_the_rc_sticks_keep_their_old_scale_on_v21(rig):
+    """v2.1 raises what the Pi may ask for. The sticks still top out at 120, as Juniper's hands know them."""
+    rig.boot()
+    rig.tr.set_rc(0, 120)
+    rig.run(0.2)
+    t = rig.rt.tracker.telemetry
+    assert (t.mode, t.left, t.right) == ("rc", 120, 120)
+    rig.tr.set_rc(120, 120)                      # full throttle and full steer: the mix is cut at 120
+    rig.run(0.2)
+    t = rig.rt.tracker.telemetry
+    assert (t.mode, t.left, t.right) == ("rc", 120, 0)
+
+
 # ------------------------------------------------------------------ segments
 def test_segments_are_at_most_30_s_valid_and_acked(sim_exe):
     r = Rig(sim_exe, require_durable_ack=True)

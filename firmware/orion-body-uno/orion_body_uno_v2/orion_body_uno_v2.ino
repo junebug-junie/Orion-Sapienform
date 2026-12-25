@@ -157,8 +157,8 @@ void loop() {
   if (!rcLost) {
     if (THROTTLE_REVERSE) throttle = -throttle;
     if (STEERING_REVERSE) steering = -steering;
-    throttle = map(throttle, -255, 255, -obp::MAX_SPEED, obp::MAX_SPEED);
-    steering = map(steering, -255, 255, -obp::MAX_SPEED, obp::MAX_SPEED);
+    throttle = map(throttle, -255, 255, -obp::RC_MAX_SPEED, obp::RC_MAX_SPEED);
+    steering = map(steering, -255, 255, -obp::RC_MAX_SPEED, obp::RC_MAX_SPEED);
   }
   wdt_reset();
   pollSerial();

@@ -51,6 +51,8 @@ The Pi learns the cap from the `fw=` word in the hello reply. No new token was a
 
 The numbers live in `services/orion-body-runtime/app/serial_protocol.py` (`speed_cap_for`).
 
+The RC sticks did not change: they still top out at 120 (`RC_MAX_SPEED`). v2.1 raises only what the Pi may ask for.
+
 ## Flash
 
 ```bash

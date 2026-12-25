@@ -49,6 +49,9 @@ static const int PROTO_VERSION = 2;
 static const char FW_VERSION[] = "v2.1";
 // Raw analogWrite value. v2.0 was 120. The Pi runtime keeps 120 for a v2.0 Uno.
 static const int MAX_SPEED = 255;
+// The RC sticks keep the v2.0 scale. v2.1 raises what the Pi may ask for,
+// not how the transmitter feels in Juniper's hands.
+static const int RC_MAX_SPEED = 120;
 static const long MIN_TTL_MS = 100;
 static const long MAX_TTL_MS = 1000;
 static const int CMD_ID_MAX = 16;
@@ -227,7 +230,7 @@ inline void handle_line(State &s, const char *line_in, uint32_t now_ms, char *ou
 
 static inline int clampi(int v, int lo, int hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
-// One control-loop step. steer/throttle are already scaled to +-MAX_SPEED
+// One control-loop step. steer/throttle are already scaled to +-RC_MAX_SPEED
 // with deadzone applied; rc_lost when either pulse is missing/out of range.
 inline void step(State &s, int steer, int throttle, bool rc_lost, uint32_t now_ms) {
   if (rc_lost) { steer = 0; throttle = 0; }
@@ -255,8 +258,8 @@ inline void step(State &s, int steer, int throttle, bool rc_lost, uint32_t now_m
   }
   if (rc_active) {
     clear_pi(s);
-    s.left = clampi(throttle + steer, -MAX_SPEED, MAX_SPEED);
-    s.right = clampi(throttle - steer, -MAX_SPEED, MAX_SPEED);
+    s.left = clampi(throttle + steer, -RC_MAX_SPEED, RC_MAX_SPEED);
+    s.right = clampi(throttle - steer, -RC_MAX_SPEED, RC_MAX_SPEED);
     s.mode = MODE_RC;
     return;
   }

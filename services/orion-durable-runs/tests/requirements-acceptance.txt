@@ -5,3 +5,7 @@ SQLAlchemy==2.0.43
 # Reading resonance persistence tests use the Hub SQL client against isolated Postgres.
 asyncpg>=0.29,<1
 fakeredis>=2.23,<3
+# orion-prediction's own app in a second process (tests/prediction_server.py). Its pins.
+pandas==2.3.3
+scipy==1.18.1
+orjson>=3.10,<4

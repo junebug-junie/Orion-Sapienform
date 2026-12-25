@@ -84,7 +84,17 @@ None. No image changes.
 
 ## Review findings fixed
 
-Pending: the code review is running.
+- Finding: the browser tests' path filter missed files the story page reads (the event prompt, the LLM profiles and the worker settings), so a pull request could break that page and go red only on main.
+  - Fix: six paths added to `schedule-browser-smoke.yml`.
+  - Evidence: the reviewer ran the page's server and logged every repo file it opened.
+- Finding: a run on main that was still waiting could be dropped if manual runs for the same commit joined its group.
+  - Fix: every run outside a pull request now has its own group (`github.run_id`), in all 111 workflows that use this rule.
+  - Evidence: `tests/test_ci_concurrency.py` requires that exact group.
+- Finding: a failed slow gate would have skipped the new guard, so its result came one push late.
+  - Fix: the guard runs before `Slow gates finish`.
+  - Evidence: the step order in `orion-static-gates.yml`.
+
+The review also ran the old and new scanners again: same results. No two workflows share a name, so none can cancel another. The browser test is not a required check (only `pull-request-brief` is), so skipping it blocks nothing.
 
 ## Restart required
 
@@ -97,4 +107,4 @@ None.
 
 ## PR link
 
-Added after opening.
+https://github.com/junebug-junie/Orion-Sapienform/pull/5930

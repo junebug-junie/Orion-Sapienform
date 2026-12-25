@@ -46,7 +46,7 @@ on:
 # A newer push to the same PR makes the older run pointless: cancel it.
 # Pushes to main are never cancelled, so every main commit keeps its result.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -519,9 +519,9 @@ jobs:
       - name: Cabinet sonification source provenance parity
         run: python -m pytest services/orion-hub/tests/test_cabinet_sonification_provenance.py -q -p no:cacheprovider
 
-      - name: Slow gates finish
-        wait-all:
-
       # A pull request without this rule keeps its old runs in the queue after every push (2026-12-25: 281 runs waiting).
       - name: A new push cancels the old run, and never a run on main
         run: python -m pytest tests/test_ci_concurrency.py -q -p no:cacheprovider
+
+      - name: Slow gates finish
+        wait-all:

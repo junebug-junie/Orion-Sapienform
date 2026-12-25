@@ -11,7 +11,7 @@ import pytest
 import yaml
 
 WORKFLOWS = sorted((Path(__file__).resolve().parents[1] / ".github" / "workflows").glob("*.y*ml"))
-GROUP = "${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}"
+GROUP = "${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}"
 CANCEL = "${{ github.event_name == 'pull_request' }}"
 
 
@@ -27,7 +27,8 @@ def _problem(doc: dict) -> str | None:
         return "does not group its runs by pull request"
     if events == {"pull_request"}:
         return None if rule.get("cancel-in-progress") in (True, CANCEL) else "does not cancel the older run"
-    # It also runs on main (or by hand): each commit needs its own group, or main runs would replace each other.
+    # It also runs on main (or by hand): each run needs its own group, because GitHub
+    # drops a waiting run when another joins its group, even with cancel-in-progress off.
     if rule.get("group") != GROUP or rule.get("cancel-in-progress") != CANCEL:
         return f"needs group {GROUP} and cancel-in-progress {CANCEL}, so a run on main is never cancelled"
     return None

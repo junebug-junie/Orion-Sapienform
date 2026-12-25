@@ -1966,7 +1966,10 @@ class AdmissionRuntime:
                         if node in ("resource_request", "resource_wait") and _economy_held(state):
                             continue  # still held by the economy: one hold cycle, no status rows
                         checkpoint = self._ckpt_id(snap)
-                        await self.store.record_event(run_id, "run."+status, {"node": node},
+                        detail = {"node": node}
+                        if status == "retrying" and state.get("waits_for"):     # a commission that a gate told "not now": one row for each no
+                            detail["waits_for"] = state["waits_for"]
+                        await self.store.record_event(run_id, "run."+status, detail,
                             event_id=f"{run_id}:{checkpoint}:{node}:{status}")
                     if state.get("status") in TERMINAL and not snap.next:
                         await self._terminal(run_id, state["status"], state, workflow=workflow)

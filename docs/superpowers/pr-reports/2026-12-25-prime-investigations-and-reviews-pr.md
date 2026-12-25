@@ -51,6 +51,7 @@ With them on:
 - Limits: one investigation at a time, at most 4 in 24 hours, inside `MODEL_CALL_EXPLORATION_SHARE`; one open review for each thread. Each model attempt is one reservation.
 - Code refuses an answer that is no sentence or repeats the prompt's template, and asks once more. "Unclear" and a replicant's "refuse" are answers.
 - Code refuses text or lists that cite a record the run did not open, and "connected" when no record outside the findings was opened to test the claim.
+- The calls run on the fast card or one of the two agent cards, never on chat's.
 - Lane rule R33: no call while a request has waited 10 minutes on a card the call could use, or for 10 minutes after one gave up there having waited 250 s. Its priority does not matter. An unread pool counts as full.
 - Run records carry `parent_request_id`, and a second investigation of a thread stands in the first one's work chain. Step 8 can build on that.
 
@@ -113,6 +114,7 @@ orion-mind (moves, agenda), orion-cortex-exec (one verb that carries the request
 - `services/orion-explorer/app/investigations.py`: the record and its reads
 - `services/orion-mind/app/prime_agenda.py`, `prime_loop.py`: asking and hearing
 - `services/orion-hub/static/js/prime-agenda.js`, `orion/dig/mind.py`: display
+- `config/gpu_pool.yaml`, `orion/llm/routes.py`, `services/orion-llm-gateway/app/fast_thinking.py`: the class and route `commission`
 - `orion/orion_day/whole_self.py`: the day record reads whether the work ran
 - `orion/core/llm_json.py`: `not_said`, whether a sentence a model was asked for is an answer
 - `orion/sentience_striving_program/instruments.yaml`: a due review of one entry, the same edit as in other open pull requests
@@ -122,6 +124,7 @@ Shared with other lanes, so a merge may need care: `orion/prime/{agenda,answers,
 ## Schema / bus / API changes
 
 - Added: `AgendaWorkV1` and `PrimeAgendaV1.work`; the shapes in `exploration_commission.py`; workflow `exploration.commission`; `POST` and `GET /exploration/commissions` (orion-durable-runs); `/exploration/investigations…` and `GET /exploration/evidence` (orion-explorer); verbs `investigate_thread`, `review_finding`, `skills.exploration.commission_work.v1`; family `explore.investigation`
+- Added: GPU pool class and route `commission`; `waits_for` in the detail of `run.retrying` rows of these runs
 - Removed: none
 - Renamed: none
 - Behavior changed: none while off
@@ -141,6 +144,8 @@ Shared with other lanes, so a merge may need care: `orion/prime/{agenda,answers,
 ## Tests run
 
 ```text
+TESTS_R2
+
 After main came in (PR #5885, PR #5904) and the fixes for Orion's first review, with a throwaway Postgres 16:
 services/orion-durable-runs: 2258 passed, 3 skipped
 services/orion-mind: 897 passed
@@ -178,9 +183,23 @@ No image was built. The end-to-end test runs the code of four services in one pr
 
 ## How often the lane rule would say no
 
-Measured on 2026-12-25 at 09:18 UTC from `gpu_pool_leases` and `gpu_pool_events`, with the rule's own classes and limits: full for 63% of the last 24 hours, 26% of the last 7 days, 24% of the last 30. The longest unbroken time was 5.0 hours, and a run waits up to 24. So this rule alone delays an investigation and does not stop it. Class `agent` causes most of it. In the last 24 hours tests started by coding sessions (`operator*`) were a large part too. The other gates (Prime's state, the hour, the body's market) were not measured, so how long a run takes in the end is UNVERIFIED.
+Measured on 2026-12-25 at 14:02 UTC from `gpu_pool_events` and `gpu_pool_leases`, as Orion reads them (`scripts/orion_sql_read.py`), with the rule's own limits. Each wait of 600 s or more counts from its 600th second to its grant or its end. Each request that gave up after 250 s or more counts for the 10 minutes after. Overlaps are merged. The waits come from `waited_ms` of `granted`, and for the others from the last `admitted`, `aborted` or `expired` before the end.
 
-The rule is wider than the queue a call would stand in. The classes that go to the fast card first (`fast`, `metacog` and their operator twins) would have been full for 0.3% of the 7 days. R33 counts every card the call may use, on purpose. Narrowing it is Juniper's decision, after the first real runs.
+| What counts as "a request that waits" | 24 h | 7 days | 30 days | longest |
+|---|---|---|---|---|
+| Any request on chat's or hecate's card too (route `metacog_background`, as this branch had it before) | 66% | 28% | 29% | 6.5 h |
+| **Any request on the three cards the call may use (now)** | 62% | 26% | 28% | 6.5 h |
+| The same without tests started by coding sessions (`operator*`) | 52% | 25% | 27% | 5.0 h |
+| The same, only requests above background priority | 14% | 6% | 5% | 1.3 h |
+| Only classes that go to the fast card first | 2% | 0.3% | 0.1% | 0.5 h |
+
+An earlier reading in this report said 63%, 26% and 24%. The window has moved, and how that one treated a request that queued again is not recorded, so do not compare the two.
+
+What fills the lane is mostly Orion's own background work. In the 7 days, all 365 grants of class `agent` that had waited 10 minutes or more went to durable runs (reading, resonance, notes on pull requests, round-ups). Coding sessions' tests add 1 or 2 points in a week, and 10 in the last day.
+
+A run waits up to 24 hours and the longest full time was 6.5, so this rule alone delays an investigation and does not stop it. The other gates (Prime's state, the hour, the body's market) were not measured, so how long a run takes in the end is UNVERIFIED.
+
+**For Juniper to decide, and not before the first real runs:** what should make a lane full? The rule in the December 2 design counts any request. My recommendation is to leave it for the first week. If investigations then end because their time ran out on `lane_full`, count only requests above background priority (6% of the week). Those are the ones a background call must not stand in front of. Other background work is not slowed much by one call on the fast card.
 
 ## Orion's first review
 
@@ -193,6 +212,12 @@ The rule is wider than the queue a call would stand in. The classes that go to t
 Found while merging main: PR #5885 puts Orion's own guesses that went wrong on the same agenda. orion-explorer has no record of those, so an investigation of one could only fail. It is now refused with the reason, both moves say so to Prime, and in a mixed thread the guesses are left out.
 
 A review by a subagent of these changes found four more, all fixed: three guesses could hide an explorer's finding in a mixed thread, the moves did not say that guesses are excluded, the eval's text left out one card, and Hub's record of a refused investigation or review lost its question.
+
+## Orion's second review
+
+- Question 1: a request refused at the start was countable already (`prime_gate_event`), but a run that a gate told "not now" left only a log line for each no. Now each no is a row in `durable_resource_events` with its reason, and a `lane_full` reason names the lease, as rule R33 asks. The queries are in orion-durable-runs' README. No table, migration or grant is new.
+- Question 2: measured again, above. The rule itself is not changed. `config/rhythm/clocks.yaml` has two readers: `lane_rule.py` reads the two new keys, and `orion/rhythm/registry.py` reads `clocks` and `exemptions` only. A test pins it.
+- Question 3: right. Placement goes by the pool class, not by the lanes a verb declares. Class `metacog` may borrow chat's card while Juniper lends it, and in the last 30 days that card took 2 background calls and 6 vision calls of the class. The calls now have a class and a route of their own, `commission`, with exactly the three declared cards. A test puts the real scheduler in that state: the old class lands on chat's card, the new one waits.
 
 ## Review findings fixed
 
@@ -241,7 +266,7 @@ Not changed: a text that says "record 9" in place of "R9" is not caught. A patte
 ## Restart required
 
 ```bash
-git pull   # in the primary checkout on athena, after Juniper's yes. Consumers of the new workflow name first: orion-sql-writer, orion-hub, orion-actions, orion-cortex-orch; then orion-durable-runs, orion-explorer, orion-cortex-exec; orion-mind last
+git pull   # in the primary checkout on athena, after Juniper's yes. Consumers of the new workflow name first: orion-sql-writer, orion-hub, orion-actions, orion-cortex-orch; then orion-gpu-pool, orion-llm-gateway, orion-explorer, orion-cortex-exec, orion-durable-runs; orion-mind last. orion-gpu-pool and orion-llm-gateway carry every model call, also Juniper's chat: they are new on this list and are needed only before a switch goes on
 ```
 
 If orion-durable-runs restarts before orion-sql-writer, nothing breaks while the switches are off: no run of the new kind can be made. With a switch on, the old sql-writer refuses the state events of such a run and puts them in `bus_fallback_log`. It does not try them again. The run itself goes on and Prime hears its end, because that comes from orion-durable-runs' own table. Only the row in `substrate_durable_run_state` is missing. No check stops a wrong order. The switches are the guard, so turn them on after all restarts.
@@ -252,8 +277,11 @@ If orion-durable-runs restarts before orion-sql-writer, nothing breaks while the
   - Concern: nobody has seen a local model do either job. It may defend every claim, or give no usable answer.
   - Mitigation: both kinds are off. An unusable answer ends the run with its reason. Run the live eval first.
 - Severity: low
-  - Concern: a call can land on chat's card for up to 120 seconds, and a thought that begins meanwhile does not stop it (issue #5789).
-  - Mitigation: the lane rule, Prime's state and the body's market are asked before every call.
+  - Concern: a thought that begins while a call runs does not stop that call (issue #5789).
+  - Mitigation: the call never runs on chat's card, where Orion's thoughts and Juniper's turns run. Prime's state is asked before every call.
+- Severity: low
+  - Concern: with a switch on and an old orion-llm-gateway, the calls would go to route `quick` at system priority. No check stops that.
+  - Mitigation: the switches are the guard. Turn them on after all restarts.
 - Severity: low
   - Concern: the hand-written review cases may be easier than real findings (issue #5594).
   - Mitigation: none here.

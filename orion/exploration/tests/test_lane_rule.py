@@ -5,22 +5,33 @@ import os
 from pathlib import Path
 
 import pytest
+import yaml
 
 from orion.exploration.lane_rule import LANE_FULL_SQL, lane_rule, sharing
 from orion.gpu_pool.config import load_pool_config
+from orion.rhythm.registry import load_clock_registry
 
 ROOT = Path(__file__).resolve().parents[3]
 CFG = load_pool_config(ROOT / "config/gpu_pool.yaml")
 
 
-def test_a_lane_is_a_pool_role_and_the_numbers_come_from_the_clocks_file():
-    rule = lane_rule("metacog_background")
+@pytest.mark.parametrize("route", ["metacog_background", "quick_background", "commission"])
+def test_a_lane_is_a_pool_role_and_the_numbers_come_from_the_clocks_file(route):
+    rule = lane_rule(route)
     assert (rule.full_wait_s, rule.gave_up_wait_s) == (600, 250)
-    assert set(rule.roles) == set(CFG.classes[CFG.routes["metacog_background"].work_class].roles)
-    assert CFG.routes["metacog_background"].work_class in rule.classes
+    assert set(rule.roles) == set(CFG.classes[CFG.routes[route].work_class].roles)
+    assert CFG.routes[route].work_class in rule.classes
     for name, spec in CFG.classes.items():
         assert (name in rule.classes) == bool(set(spec.roles) & set(rule.roles)), name
     assert sharing(CFG, ["no-such-role"]) == ()
+
+
+def test_the_clock_registry_does_not_take_the_two_numbers_for_clocks():
+    """config/rhythm/clocks.yaml has one other reader, orion/rhythm/registry.py. It reads ``clocks`` and ``exemptions`` and nothing else."""
+    raw = yaml.safe_load((ROOT / "config/rhythm/clocks.yaml").read_text(encoding="utf-8"))
+    assert set(raw) == {"lane_full_wait_s", "lane_gave_up_wait_s", "clocks", "exemptions"}
+    reg = load_clock_registry(ROOT)
+    assert set(reg.clocks) == set(raw["clocks"]) and set(reg.exemptions) == set(raw["exemptions"])
 
 
 def test_no_limits_or_no_route_is_an_error_and_never_a_free_lane(tmp_path):
@@ -33,11 +44,11 @@ def test_no_limits_or_no_route_is_an_error_and_never_a_free_lane(tmp_path):
             lane_rule("metacog_background", root=tmp_path, cfg=CFG)
 
 
-def test_the_refusal_names_the_class_and_the_wait():
-    rule = lane_rule("metacog_background")
+def test_the_refusal_names_the_class_the_wait_and_the_lease():
+    rule = lane_rule("commission")
     assert rule.why_full(None) is None
-    assert rule.why_full({"work_class": "agent", "status": "queued", "wait_s": 744.4}) == "lane_full: a agent request has waited 744 s"
-    assert rule.why_full({"work_class": "chat", "status": "released", "wait_s": 301.0}) == "lane_full: a chat request gave up after 301 s"
+    assert rule.why_full({"lease_id": "l1", "work_class": "agent", "status": "queued", "wait_s": 744.4}) == "lane_full: a agent request has waited 744 s (lease l1)"
+    assert rule.why_full({"lease_id": "l2", "work_class": "fast", "status": "released", "wait_s": 301.0}) == "lane_full: a fast request gave up after 301 s (lease l2)"
 
 
 DSN = os.environ.get("ORION_EXPLORER_TEST_DSN", "").strip()
@@ -54,7 +65,7 @@ def test_what_makes_a_lane_full(status, waited, ended_ago, granted, full):
     import psycopg
     from psycopg.rows import dict_row
 
-    rule = lane_rule("metacog_background")
+    rule = lane_rule("commission")
     other = next((n for n in CFG.classes if n not in rule.classes), None)
     with psycopg.connect(DSN, row_factory=dict_row) as conn:
         conn.execute("DROP TABLE IF EXISTS pg_temp.gpu_pool_leases")
@@ -69,4 +80,5 @@ def test_what_makes_a_lane_full(status, waited, ended_ago, granted, full):
         conn.execute(put, {"id": "a", "cls": rule.classes[0], "st": status, "w": waited, "g": granted, "ago": ended_ago or 0})
         why = rule.why_full(conn.execute(LANE_FULL_SQL, rule.params).fetchone())
         assert (why is not None) == full, why
+        assert not full or why.endswith("(lease a)")
         conn.rollback()

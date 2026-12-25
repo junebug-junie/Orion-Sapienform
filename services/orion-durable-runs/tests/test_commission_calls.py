@@ -16,10 +16,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_call_budget_sweeper import counter_db, needs_postgres  # noqa: E402
 from test_exploration_pick import ASK, FUNDED, T0, Rig as PickRig, reply  # noqa: E402
 
-from app.commission_calls import FAMILY, PRODUCER, ROUTE, CommissionCalls, Lost, Wait, lane_full  # noqa: E402
+from app.commission_calls import FAMILY, LANES, PRODUCER, ROUTE, CommissionCalls, Lost, Wait, lane_full  # noqa: E402
 from orion.core.bus.async_service import RpcNoListener, RpcPublishedToNobody  # noqa: E402
 from orion.exploration.call_budget import InMemoryCallBudget  # noqa: E402
 from orion.exploration.lane_rule import lane_rule  # noqa: E402
+from orion.gpu_pool.config import load_pool_config  # noqa: E402
 from orion.physiology.binding import BINDING_PRODUCERS  # noqa: E402
 
 RUN = "exploration-commission-r1"
@@ -158,6 +159,11 @@ def test_a_run_that_is_stopped_in_its_call_still_bills_it():
     with pytest.raises(asyncio.CancelledError):
         rig.ask()
     assert (rig.used(), rig.waiting()) == (4, 3)
+
+
+def test_the_pool_may_place_a_call_only_where_its_bid_says():
+    cfg = load_pool_config(Path(__file__).resolve().parents[3] / "config/gpu_pool.yaml")
+    assert cfg.classes[cfg.routes[ROUTE].work_class].roles == LANES and "chat" not in LANES
 
 
 def test_an_unread_pool_is_not_a_free_lane():

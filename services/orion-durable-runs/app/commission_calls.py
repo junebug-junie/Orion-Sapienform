@@ -29,7 +29,7 @@ from orion.schemas.physiology_want import WantV1, WantWindowV1
 logger = logging.getLogger("orion-durable-runs.commission")
 
 FAMILY, PRODUCER = "explore.investigation", "orion-durable-runs.exploration_commission.binding"
-ROUTE = "metacog_background"
+ROUTE = "commission"                        # its own pool class: the lanes below and no other, so never chat's card
 BAND, TIER = 3, 2
 LANES = ["fast", "agent", "agent-gpu2"]     # config/physiology/families.yaml explore.investigation
 SEAT_WAIT_SEC = 60.0

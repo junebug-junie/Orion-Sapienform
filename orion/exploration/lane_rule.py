@@ -25,8 +25,8 @@ GAVE_UP_WINDOW_S = 600.0
 
 # At most one row: the longest wait that makes the lane full. The database's own clock, because it wrote the times.
 LANE_FULL_SQL = """
-SELECT work_class, status, wait_s FROM (
-  SELECT work_class, status, extract(epoch FROM (CASE WHEN status = 'queued' THEN now() ELSE updated_at END)
+SELECT lease_id, work_class, status, wait_s FROM (
+  SELECT lease_id, work_class, status, extract(epoch FROM (CASE WHEN status = 'queued' THEN now() ELSE updated_at END)
                                                  - coalesce(queued_since, created_at))::float8 AS wait_s
     FROM gpu_pool_leases
    WHERE work_class = ANY(%(classes)s)
@@ -54,13 +54,13 @@ class LaneRule:
         return {"classes": list(self.classes), "window": GAVE_UP_WINDOW_S, "full": self.full_wait_s, "gave_up": self.gave_up_wait_s}
 
     def why_full(self, row: Optional[Mapping[str, Any]]) -> Optional[str]:
-        """The row of LANE_FULL_SQL in words, or None when the lane is not full."""
+        """The row of LANE_FULL_SQL in words, or None when the lane is not full. It names the lease, so a no can be checked afterwards (R33)."""
         if row is None:
             return None
         wait = float(row["wait_s"])
         if row["status"] == "queued":
-            return f"lane_full: a {row['work_class']} request has waited {wait:.0f} s"
-        return f"lane_full: a {row['work_class']} request gave up after {wait:.0f} s"
+            return f"lane_full: a {row['work_class']} request has waited {wait:.0f} s (lease {row['lease_id']})"
+        return f"lane_full: a {row['work_class']} request gave up after {wait:.0f} s (lease {row['lease_id']})"
 
 
 def sharing(cfg: PoolConfig, roles: Collection[str]) -> tuple[str, ...]:

@@ -194,6 +194,13 @@ classes:   # roles that may serve a class, in preference order; nothing big spil
   # grade waits or runs waits for that one grade. Never gpu2 or hecate. Wait, not backlog: its own
   # loop asks again. Rollback: UNDERSTANDING_SHADOW_ENABLED=false, then delete this class, its route and the owner entry.
   understanding_judge: {roles: [agent, chat], on_unavailable: wait}
+  # One call of an investigation or a review Prime asked for (2026-12-25, issue #5159 step 7b, PR #5927; ships off,
+  # services/orion-durable-runs/app/commission_calls.py). Class metacog may land on chat's lent card, and a call of up to
+  # 120 s there would hold up Juniper's turn or a thought of Orion's. So: the three roles its family and verbs declare
+  # (config/physiology/families.yaml explore.investigation), never chat or hecate. No role names it as owner, so it is a
+  # borrower everywhere and an owner that waits recalls it (rule 5). Wait, not backlog: the run asks again itself.
+  # Rollback: PRIME_INVESTIGATIONS_ENABLED and PRIME_REVIEW_REQUESTS_ENABLED=false, then delete this class and its route.
+  commission:     {roles: [fast, agent, agent-gpu2], on_unavailable: wait}
   # Operator work (evals, benches, probes Juniper or an agent starts by hand; 2026-11-12, design
   # docs/superpowers/specs/2026-11-12-leased-evals-and-server-refusal-design.md, Phase 1). Not Orion's
   # own acts: no role names these classes as owner, so they are borrowers everywhere -- an owner that
@@ -289,6 +296,8 @@ routes:    # what llm-gateway callers say -> class (+ priority). Every gateway r
   # and the 34 C reflex refuses it like any system work. Hub's Retro gateway takes a hold of class chat at grant time
   # and calls this route under it (services/orion-hub/scripts/retro_watch.py). System-only (orion/llm/routes.py).
   retro_watch: {class: chat, priority: system}
+  # Work Prime commissions (classes.commission above). background, like metacog_background, which it used before.
+  commission: {class: commission, priority: background}
   # Operator work (classes.operator* above): one route per class, always `background`. Named in the
   # `model` field of a gateway call that carries the eval's operator hold (X-Orion-Gpu-Lease).
   operator: {class: operator, priority: background}

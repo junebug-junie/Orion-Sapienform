@@ -838,7 +838,7 @@ Contract: `orion/schemas/orion_day.py`. Graph (`app/orion_day_graph.py`):
   durable-runs: nothing calls the retired verbs). An in-flight run checkpointed at the old
   `write_note` / `write_carry_forward` nodes cannot resume on this graph: check first that no letter is running. `GET /runs/unfinished`
   never lists a letter (it is an admitted run); this does, and `orion_readonly` may run it: `SELECT run_id FROM
-  durable_admission_runs WHERE terminal IS NULL AND run_id LIKE 'orion-day-%'`.
+  durable_admission_runs WHERE terminal IS NULL AND run_id LIKE 'orion-day-%'`. After a try that came back cut, the next one asks for 1500 to 3000 words instead of 3000 to 5000 (`was_cut`). The finish event's `note_reviews` has how many reviewed pull requests were in the record when the turn started (`shown`) and how many the letter names by `[pr:]` or `[rb:]` (`cited`: a passing mention counts, the threads list does not). `cited: 0` does not say why: the writer may have skipped them, or the CLI may have summarised the record away first. Only the governor's log tells those apart (`fcc_context_compacted corr=<turn_correlation_id>`; its `budget_chars` is the whole context at 4 characters a token, not the record's length).
 
 `DurableRunner` can drive more than one compiled graph, keyed by
 `DurableRunRequestV1.workflow`. Today only `"curiosity.investigate"` is registered --
@@ -1386,7 +1386,10 @@ Routes (all read Postgres): `GET /temporal-self/frame` (current-day `TemporalSel
 `/temporal-self/day/{day_id}` (closed day, or 404), `/temporal-self/arcs?day_id=&kind=`,
 `/temporal-self/arcs/{arc_id}` (one arc by id from any retained day, or 404; the resolver for
 reference kind `arc` in `orion/refs.py`), and outside the chronicle `GET /acts/{act_id}` (one
-`grammar_acts` row, or 404; reference kind `act`),
+`grammar_acts` row, or 404; reference kind `act`; on a curiosity-replica act `test_before` is null and
+`outcome_note` is one fixed sentence, because that test is blind; the view `orion_scope.grammar_acts` nulls
+`test_before` only when it starts with `holdback:`, and shows the note unless a known word from the test is
+left in it; which rule both should follow is an open decision, not a fault in either),
 `/temporal-self/threads` (concern loops raised in conversation with no verdict yet),
 `/temporal-self/cursors` (per-source last folded row, the read watermark and its lag, late rows in
 the last 24 h; a watermark more than `READ_LAG + 10 ticks` behind is named in `warnings`).
@@ -2602,6 +2605,8 @@ The guesses and results are orion-prediction's tables (`mind_expectation`, `mind
 **Status** in `/understanding/health`: `ok`, `unchanged` (it looked and the picture still held), `emptied` (it looked and ended every claim that was left; ending only some is not this; it lasts until a new version, as long as runs still look), `quiet` (nothing happened that would start a run), `presence_off`, `starting` (first 24 h), `waiting` (something happened under 6 h ago, or longer ago while Prime was off and the first run for it has not ended yet), `dark` (something did happen and no picture came).
 
 **Switch and rollback:** `UNDERSTANDING_SHADOW_ENABLED=false` and restart stops all its loops. A run that is already on its way still finishes. The rows stay.
+
+**Feeling as evidence, off:** with `AROUSAL_SPELL_UNDERSTANDING_ENABLED=true`, the `arousal_transition` event that opened an unusually long spell says so, and a claim may cite it (`orion/feeling/shift.py`, spec `docs/superpowers/specs/2026-12-24-feeling-joined-design.md`). Half of the runs are held back. `python scripts/analysis/mind_reactions_and_feeling.py understanding --since <time>` compares them. `false` and restart: no spell is read, no text changes.
 
 **What Orion can still notice of it:** its GPU waits are left out of the `gpu_wait` events and of the metacog cue (`not_a_shadow_run_sql`, `orion/gpu_pool/priority_ceiling.py`). The time it holds a card does count in the physiology report, because that measures the cards.
 

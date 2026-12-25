@@ -56,13 +56,13 @@ EPISODE_SQL = (
     + "\n  AND m.purpose IN ('happened', 'orion_view')\nORDER BY coalesce(m.occurred_at, m.created_at), m.memory_id"
 )
 SELF_DEFINITION_SQL = (
-    "SELECT entry_id, version, content, created_at, change_note, reaffirmed_at FROM self_concept_history "
+    "SELECT entry_id, version, content, created_at, change_note, reaffirmed_at, withdrawn_at FROM self_concept_history "
     f"WHERE concept_id = '{SELF_DEFINITION_CONCEPT}' AND produced_by = '{SELF_DEFINITION_PRODUCER}' "
     "AND length(trim(content)) > 0 ORDER BY version, created_at"
 )
 # When did anything the page reads last change? Any status, so a rejection or a supersede counts:
 # a stance row (salience 1), an in-scope episode row or any correction row (it may retire an
-# in-scope row), a new self-definition version, or a standing one asked about again and kept (its row is
+# in-scope row), a new self-definition version, or a standing one asked about again and kept or taken back (its row is
 # stamped in place, so its created_at never moves: issue #5595).
 NEWEST_SOURCE_SQL = (
     "SELECT greatest("
@@ -73,7 +73,7 @@ NEWEST_SOURCE_SQL = (
     # A row that expired since leaves the input with no timestamp of its own: count its expiry.
     "(SELECT max(expires_at) FROM episode_memory WHERE purpose IN ('happened', 'orion_view') "
     "AND expires_at <= now()), "
-    "(SELECT max(greatest(created_at, reaffirmed_at)) FROM self_concept_history "
+    "(SELECT max(greatest(created_at, reaffirmed_at, withdrawn_at)) FROM self_concept_history "
     f"WHERE concept_id = '{SELF_DEFINITION_CONCEPT}' AND produced_by = '{SELF_DEFINITION_PRODUCER}')"
     ") AS newest"
 )
@@ -136,8 +136,8 @@ def _day_words(at: Any) -> str:
 
 def _standing_entry_id(rows: Sequence[Mapping[str, Any]]) -> str | None:
     """The ``self.now`` row that is my answer today: the newest one, the same rule as the shared reader
-    (``orion/self_state/reader.py::SELF_DEFINITION_SQL``). None before the first ``self.now`` row."""
-    new = [r for r in rows if _is_self_now_definition(r)]
+    (``orion/self_state/reader.py::SELF_DEFINITION_SQL``). None when there is no such row, or I took every one back."""
+    new = [r for r in rows if _is_self_now_definition(r) and r.get("withdrawn_at") is None]
     dated = [r for r in new if r.get("created_at") is not None]
     if dated:
         return str(max(dated, key=lambda r: r["created_at"])["entry_id"])
@@ -152,6 +152,8 @@ def _definition_label(row: Mapping[str, Any], standing: str | None) -> str:
     now_row = _is_self_now_definition(row)
     label = (f'my own self-definition, version {row.get("version")}, answering '
              f'"{SELF_NOW_QUESTION_LABEL if now_row else ANATOMY_QUESTION_LABEL}" during self-inquiry')
+    if row.get("withdrawn_at") is not None:
+        return f"{label} (I took this back on {_day_words(row['withdrawn_at'])}; it is not my answer)"
     if standing is None:
         return label
     written = _day_words(row["created_at"]) if row.get("created_at") else ""

@@ -2355,8 +2355,8 @@ SELECT act_id, parent_act_id, level, actor, verb, object_ref, test_before, signa
        outcome_value, outcome_source, outcome_note, error, surprise_nats, surprise_kind
   FROM grammar_acts WHERE act_id = %(a)s
 """
-# Shown in place of the close note on every curiosity-replica act, whatever the stored note says, so the
-# lookup reads the same for each side of that blind test (issue #4858).
+# Shown in place of the close note on every curiosity-replica act, whatever the stored note says, so these
+# two fields read the same for each side of that blind test (issue #4858).
 REPLICA_NOTE_HIDDEN = "not shown here while the curiosity replica test is open"
 
 

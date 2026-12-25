@@ -69,7 +69,7 @@ def _read_act(monkeypatch, row):
 
 
 @pytest.mark.parametrize("actor", ["curiosity.replica", "curiosity.replica.answer"])
-def test_a_replica_act_reads_the_same_on_either_side_of_its_test(monkeypatch, actor):
+def test_the_two_covered_fields_read_the_same_on_every_replica_act(monkeypatch, actor):
     from orion.refs import KINDS
 
     stored = [("holdback:treated", "challenge: r | focus f1 | delivered"),

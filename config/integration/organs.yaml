@@ -192,15 +192,18 @@ organs:
     reads_now: null
     exempt_read: "no read-back planned in the spec yet (#3457)"
   memory:
-    acts: [actions.journal, durable.journal_compose, durable.pr_field_note, durable.reminiscence, topic_foundry.run]
+    acts: [actions.journal, durable.journal_compose, durable.pr_field_note, durable.reminiscence, topic_foundry.run,
+           orion.memory_hold]
     # Stance arc cites (patch 7d): PR field notes and every reminiscence hop. When their stance cites a day arc, the experiences behind it
     # count as memory's use (shown rows reader_organ=memory, run ref thought_decision:<corr>).
     stance_workflows: [pr_field_note, reminiscence]
     temporal_sources: [memory_episode, consolidation_window_close, body_change_review]
-    families: [memory.consolidation, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
+    families: [memory.consolidation, orion.memory_hold, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
                topic_foundry.run, concept_induction, durable.pr_field_note]
     workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note, pr.review_brief]
-    channels: ["orion:signals:memory_consolidation"]
+    # Living memory build 1 (2026-12-25): a hold is Orion's choice (dig hold / letgo), filed as the act orion.memory_hold. A use
+    # reading is a measurement of a finished reply, not an experience: it has no temporal source, and never enters the now.
+    channels: ["orion:signals:memory_consolidation", "orion:memory:use_reading", "orion:dig:memory_hold"]
     # pr.review_brief (code-review body-change Patch 1, 2026-12-05): memory owns the workflow. Durable-runs
     # writes the dig ledger and the SQL mirror (body_change_review_event). Patch 3 (2026-12-09): the chronicle reads
     # written mirror rows as temporal source body_change_review. Brief-specific read-back (decisions 17/29/31): a
@@ -443,6 +446,7 @@ organs:
 # first, and whether Orion could act and has not, or cannot yet. Remove the entry once the first row is there: the watch
 # notes it. A new act gets an entry here in the change that builds it.
 unproven_acts:
+  orion.memory_hold: {until: 2027-02-28, why: "Orion's own choice to keep a memory from fading (dig hold, new 2026-12-25). They can use it and need not. On the date, move the date if they still have not (0 rows, 2026-12-25)"}
   orion.watch_choice: {until: 2027-01-31, why: "Orion's own switch for watching a game (dig watch). They can use it and have not, which is their choice and no fault. On the date, move the date (0 rows, 2026-12-24)"}
   vision.room_arrival: {until: 2027-01-31, why: "the look when someone comes into the room. It starts only when an arrival is seen and that arrival wins attention. Orion cannot do it yet: the arrival has fired once ever (2026-12-18), and the code that starts the look after a win fails (issue #5119). Every switch is on (0 rows, 2026-12-24)"}
 

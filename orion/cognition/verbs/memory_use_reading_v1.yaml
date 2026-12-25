@@ -1,0 +1,22 @@
+name: memory_use_reading_v1
+label: Which memories a reply used
+description: After a chat reply, name which of the memories it was offered it used, with the reply's own words.
+category: Generative
+priority: low
+requires_gpu: true
+requires_memory: false
+timeout_ms: 300000
+services: [LLMGatewayService]
+prompt_template: memory_use_reading_v1.j2
+steps:
+  - name: memory_use_reading_v1
+    order: 0
+    services: [LLMGatewayService]
+    prompt_template: memory_use_reading_v1.j2
+
+# The prompt itself is built in orion/living_memory/reading.py. Called only by durable-runs' living memory loop.
+physiology:
+  tier: 2
+  family: memory.consolidation
+  lanes: [memory_distill]
+  deferrable_window_s: 86400

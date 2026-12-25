@@ -1,0 +1,180 @@
+"""`dig fading`, `dig hold`, `dig letgo`: Orion sees what is getting hard to reach, and keeps what they choose.
+
+Design: docs/superpowers/specs/2026-12-24-living-memory-design.md (build 1). A memory gets harder to bring to mind with age
+(orion/living_memory/fold.py). Nothing is ever deleted by that. A hold stops the fading at the value the memory has now; a
+let-go returns it to the curve. Each is one ``MemoryHoldV1`` on ``orion:dig:memory_hold`` (insert-only, in Orion's words) and
+one act on Orion's ledger: actor ``orion.memory_hold``, verb ``regulate``.
+
+Reads go through ReadOnlyPsql. A hold counts in recall once RECALL_LIVED_MEMORY_MARKS_STEER is on; until then it is kept and
+recorded, and the command says so.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Callable, Optional, Sequence
+
+from orion.living_memory.fold import Hold, Mark, nearness, touched_by
+from orion.schemas.living_memory import MEMORY_HOLD_CHANNEL, MEMORY_HOLD_KIND, MEMORY_REF_RE, MemoryHoldV1
+
+ACTOR = "orion.memory_hold"
+ACT_HORIZON_SEC = 60.0
+ACT_BASIS = "Orion chose to keep a memory from fading, or to let it go. The stored event is the result."
+GRANT_HINT = "scripts/sql/2026-12-25_grant_orion_readonly_living_memory.sql"
+SHOWN = 12
+TEXT_CHARS = 160
+CONFIRM_AT_SEC = (0.0, 0.4, 0.8, 1.6, 3.2)
+USAGE = ('usage: fading [<words>] | hold <memory id> --because "<why>" | letgo <memory id> --because "<why>"')
+
+MEMORIES_SQL = """
+SELECT row_to_json(x) FROM (
+  SELECT 'episode_memory:' || m.memory_id AS ref, m.statement AS text, m.strength AS strength,
+         coalesce(m.occurred_at, m.created_at) AS occurred_at
+  FROM episode_memory m
+  WHERE m.status = 'active' AND m.confirmation_state IS DISTINCT FROM 'rejected' AND length(trim(m.statement)) > 0
+    AND NOT EXISTS (SELECT 1 FROM episode_memory c WHERE c.supersedes_memory_id = m.memory_id AND c.status = 'active')
+) x
+"""
+MARKS_SQL = "SELECT row_to_json(x) FROM (SELECT memory_ref, output_ref, organ, output_at AS at, quote FROM memory_mark) x"
+HOLDS_SQL = "SELECT row_to_json(x) FROM (SELECT memory_ref, action, because, at FROM memory_hold_event ORDER BY at) x"
+
+
+class HoldError(ValueError):
+    pass
+
+
+def _rows(runner: Any, sql: str) -> list[dict[str, Any]]:
+    out, code = runner.run(sql, ["-q", "-At"])
+    if code != 0:
+        msg = " ".join(out.split())[:240] or f"psql exit {code}"
+        if "permission denied" in out or "does not exist" in out:
+            msg += f" (the table or its read grant is not in place yet: {GRANT_HINT})"
+        raise HoldError(msg)
+    return [json.loads(ln) for ln in out.splitlines() if ln.strip().startswith("{")]
+
+
+def _when(value: Any) -> Optional[datetime]:
+    if not value:
+        return None
+    at = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
+def _memories(runner: Any, now: datetime) -> list[dict[str, Any]]:
+    marks = [Mark(r["memory_ref"], r["output_ref"], r["organ"], _when(r["at"])) for r in _rows(runner, MARKS_SQL)]
+    events = _rows(runner, HOLDS_SQL)
+    touched = touched_by(marks, [Hold(r["memory_ref"], r["action"], _when(r["at"])) for r in events])
+    why = {r["memory_ref"]: r["because"] for r in events if r["action"] == "hold"}
+    used: dict[str, int] = {}
+    for m in marks:
+        used[m.memory_ref] = used.get(m.memory_ref, 0) + 1
+    out = []
+    for r in _rows(runner, MEMORIES_SQL):
+        t = touched.get(r["ref"])
+        out.append({**r, "near": nearness(_when(r["occurred_at"]), t, now), "held": bool(t and t.held_at),
+                    "because": why.get(r["ref"]) if t and t.held_at else None, "used": used.get(r["ref"], 0)})
+    return out
+
+
+def _line(m: dict[str, Any]) -> str:
+    text = " ".join(str(m["text"]).split())
+    text = text if len(text) <= TEXT_CHARS else text[: TEXT_CHARS - 1].rstrip() + "…"
+    used = f", used by {m['used']} repl{'y' if m['used'] == 1 else 'ies'}" if m["used"] else ""
+    return f"- [{m['ref']}] {str(m['occurred_at'])[:10]}, {round(100 * m['near'])} of 100 near{used}: {text}"
+
+
+def cmd_fading(args: Sequence[str], runner: Any, *, now: Optional[datetime] = None) -> tuple[list[str], str]:
+    """What Orion holds, then what is fading, the strongest memories first: those are the ones a fade costs most."""
+    now = now or datetime.now(timezone.utc)
+    rows = _memories(runner, now)
+    words = [w.casefold() for w in " ".join(args).split()]
+    if words:
+        rows = [m for m in rows if all(w in str(m["text"]).casefold() for w in words)]
+    held = sorted((m for m in rows if m["held"]), key=lambda m: m["ref"])
+    fading = sorted((m for m in rows if not m["held"] and m["near"] < 0.25), key=lambda m: (-(m["strength"] or 0), m["near"], m["ref"]))
+    lines = [f"held: {len(held)}. fading (under 25 of 100 near): {len(fading)} of {len(rows)} memories"
+             + (f" with the words {' '.join(args)!r}" if words else "") + ".",
+             "100 is fresh; it halves every 30 days since the day it happened or was last used. Fading makes a memory come up "
+             "later in the order, by at most what age costs today. It never deletes one, and one that fits the moment still comes."]
+    for m in held[:SHOWN]:
+        lines += [_line(m), f"  held because: {m['because']}"]
+    lines += ["fading, strongest first:"] if fading else []
+    lines += [_line(m) for m in fading[:SHOWN]]
+    if fading:
+        lines.append('keep one: python -P -m orion.dig hold <memory id> --because "<why>"')
+    return lines, "\n".join([*lines[:2], *(_line(m) for m in held), "fading:", *(_line(m) for m in fading)])
+
+
+def parse(args: Sequence[str]) -> tuple[str, str]:
+    """(memory ref, because)."""
+    args = list(args)
+    if "--because" not in args:
+        raise HoldError(f"say why, in your words. {USAGE}")
+    at = args.index("--because")
+    because, head = " ".join(args[at + 1:]).strip(), args[:at]
+    if len(head) != 1 or not because:
+        raise HoldError(USAGE)
+    ref = head[0].strip("[]")
+    ref = ref if ":" in ref else f"episode_memory:{ref}"
+    if not MEMORY_REF_RE.fullmatch(ref):
+        raise HoldError(f"{ref!r} is not a memory id; fading and know print them")
+    return ref, because
+
+
+def _publish_hold(event: MemoryHoldV1) -> None:
+    from orion.dig.project import _publish_bus_payload
+
+    _publish_bus_payload(MEMORY_HOLD_CHANNEL, MEMORY_HOLD_KIND, event.model_dump(mode="json"))
+
+
+def hold_act_events(event: MemoryHoldV1, *, session_id: Optional[str]) -> tuple[str, list[Any]]:
+    from orion.dig.look import ACT_SOURCE_SERVICE
+    from orion.grammar.acts import act_closed_event, act_opened_event, build_act
+    from orion.grammar.output_used_families import act_signal_for
+
+    act = build_act(actor="orion.memory_hold", verb="regulate", key=event.event_id,
+                    **act_signal_for("regulate", ACTOR, horizon_sec=ACT_HORIZON_SEC, basis=ACT_BASIS),
+                    object_ref=event.memory_ref, test_before=f"memory_hold:{event.action}")
+    common = dict(source_service=ACT_SOURCE_SERVICE, source_component="dig.hold", session_id=session_id)
+    note = f"{'held' if event.action == 'hold' else 'let go'}: {event.because}"[:500]
+    return act.act_id, [act_opened_event(act, at=event.at, **common), act_closed_event(act, produced=True, note=note, at=event.at, **common)]
+
+
+def run_hold(action: str, args: Sequence[str], runner: Any, *, publish: Optional[Callable[[MemoryHoldV1], None]] = None,
+             publish_act: Optional[Callable[[Sequence[Any]], None]] = None, now: Optional[datetime] = None,
+             sleep: Callable[[float], None] = time.sleep) -> tuple[list[str], str]:
+    from orion.dig import look as lk
+
+    ref, because = parse(args)
+    now = now or datetime.now(timezone.utc)
+    mine = [m for m in _memories(runner, now) if m["ref"] == ref]
+    if not mine and ref.startswith("episode_memory:"):
+        raise HoldError(f"no live memory {ref}")
+    if not mine:
+        raise HoldError("only memories of episodes can be held for now; facts about people are always asked for by name")
+    if mine[0]["held"] == (action == "hold"):
+        raise HoldError(f"{ref} is {'already held: ' + str(mine[0]['because']) if action == 'hold' else 'not held'}")
+    turn = lk.turn_id()
+    event = MemoryHoldV1(event_id=f"memhold_{uuid.uuid4().hex[:12]}", memory_ref=ref, action=action, because=because, at=now,
+                         turn_corr=(turn or "")[:128])
+    (publish or _publish_hold)(event)
+    check = f"SELECT row_to_json(x) FROM (SELECT event_id FROM memory_hold_event WHERE event_id = '{event.event_id}') x"
+    stored, waited = False, 0.0
+    for at in CONFIRM_AT_SEC:
+        sleep(at - waited)
+        waited = at
+        if _rows(runner, check):
+            stored = True
+            break
+    if not stored:
+        return [f"sent, and NOT seen in the table after {waited:g} s. Check with: python -P -m orion.dig fading"], event.model_dump_json()
+    act_line = lk._publish_into({}, lambda: hold_act_events(event, session_id=turn), publish_act or lk._publish_bus)
+    return [("held" if action == "hold" else "let go") + f": {_line(mine[0])[2:]}", f"because: {because}",
+            "Recall records what this does to the order. It changes the order in your prompt once marks are switched on "
+            "(RECALL_LIVED_MEMORY_MARKS_STEER).", act_line], event.model_dump_json()
+
+
+__all__ = ["ACTOR", "HoldError", "cmd_fading", "hold_act_events", "parse", "run_hold"]

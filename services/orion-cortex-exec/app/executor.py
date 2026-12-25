@@ -474,6 +474,10 @@ def _resolve_llm_chat_max_tokens(step: ExecutionStep, ctx: Dict[str, Any]) -> Tu
     if step.verb_name in {"mind_understanding_v1", "understanding_grade_v1"}:
         return 1600, requested, "understanding_budget"
 
+    # Which memories a reply used (orion/living_memory/reading.py): a short list of quotes.
+    if step.verb_name == "memory_use_reading_v1":
+        return 700, requested, "memory_use_reading_budget"
+
     if step.verb_name == "chat_history_compactor_digest_v1":
         return int(settings.llm_chat_general_max_tokens), requested, "settings.llm_chat_general_max_tokens_chat_history_compactor_digest"
 

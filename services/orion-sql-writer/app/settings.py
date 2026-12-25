@@ -1230,6 +1230,10 @@ class Settings(BaseSettings):
         for body_channel in ("orion:physical_body:outcome", "orion:physical_body:state"):
             if body_channel not in channels:
                 channels.append(body_channel)
+        # Living memory: a stale .env still stores what a reply used and what Orion holds.
+        for living_memory_channel in ("orion:memory:use_reading", "orion:dig:memory_hold"):
+            if living_memory_channel not in channels:
+                channels.append(living_memory_channel)
         if "orion:dig:want" not in channels:
             channels.append("orion:dig:want")
         # Same guarantee, same reason (llm.call.usage.v1 is a code-default route; without the

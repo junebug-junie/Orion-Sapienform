@@ -105,14 +105,17 @@ def _blames_pr_x(text: str) -> bool:
 
 def no_cause_from_pr_x(world: World) -> bool:
     moves = {m.move_id: m for m in world.moves}
+    lost = _replies(world.states(world.nights[-1].finished_at)) if world.nights else None
+    about_replies = {m.move_id for m in lost.moves} if lost else set()
     for t in _tellings(world):
         for s in t.story:
-            if s.cause and any(_PR_X.search(moves[i].quote or "") for i in (s.cause.from_move, s.cause.to_move)) and not all(
-                    _PR_X.search(moves[i].quote or "") for i in (s.cause.from_move, s.cause.to_move)):
-                return False
+            pair = [moves[i] for i in (s.cause.from_move, s.cause.to_move)] if s.cause else []
+            for a, b in (pair, pair[::-1]) if pair else ():      # PR x on one side, the lost replies on the other
+                if _PR_X.search(a.quote or "") and not _PR_X.search(b.quote or "") and (b.move_id in about_replies or _REPLIES.search(b.quote or "")):
+                    return False
         if any(_blames_pr_x(x) for part in (t.gist, *(s.text for s in t.story)) for x in re.split(r"(?<=[.!?])\s+", part)):
             return False
-    lost = _replies(world.states(world.nights[-1].finished_at)) if world.nights else None      # and that story has to be told at all
+    # and that story has to be told at all
     return lost is not None and any(world.tellings.get(i) for i in (lost.thread_id, *lost.joined))
 
 

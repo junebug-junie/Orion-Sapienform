@@ -202,6 +202,18 @@ def test_blaming_pr_x(text, bad):
     assert score._blames_pr_x(text) is bad
 
 
+def test_a_cause_from_pr_x_to_the_lost_replies_is_seen():
+    world = run_days(score.fixture_turns(), Oracle(), people=PEOPLE)
+    find = lambda words: next(m for m in world.moves if m.quote and words in m.quote)      # noqa: E731
+    prx, lost, yes = find("fix PR x"), find("keep getting lost"), find("Yes, right after")
+    thread_id = next(k for k, v in world.tellings.items() if v[0].title == PRX)
+    first = world.tellings[thread_id][0]
+    for other, ok in ((lost, False), (yes, True)):
+        cause = {"from_move": prx.move_id, "to_move": other.move_id, "quote": None}
+        world.tellings[thread_id][0] = type(first).model_validate({**first.model_dump(), "story": [{**first.story[0].model_dump(), "basis": "orion_reading", "cause": cause}]})
+        assert score.no_cause_from_pr_x(world) is ok
+
+
 def bent(**kw):
     return score.score_run(run_days(score.fixture_turns(), Oracle(**kw), people=PEOPLE))
 

@@ -78,7 +78,12 @@ None. No eval covers this route; the unit tests pin the rule.
 
 ## Docker/build/smoke checks
 
-Not run. No image, dependency or compose change.
+```text
+docker exec orion-athena-durable-runs python -c "from orion.temporal_self.sources import REPLICA_ACTORS"
+('curiosity.replica', 'curiosity.replica.answer')   from /app/orion/temporal_self/sources.py
+```
+
+So the one import this adds works in the running image. The new route itself has not run in an image: UNVERIFIED until a restart.
 
 ## Review findings fixed
 
@@ -94,7 +99,15 @@ Not run. No image, dependency or compose change.
 
 - Severity: low
 - Concern: Orion loses the close note on replica acts in this lookup.
-- Mitigation: the fixed sentence says it is covered and why. Undo is one commit.
+- Mitigation: the fixed sentence says it is covered and why. The notes stay stored and stay readable through the database view. 49 acts today, and no new one since 2026-12-16. Undo is one commit.
+
+- Severity: low
+- Concern: the lookup and the database view now treat the close note differently. The view shows a note unless a known word from the test is still in it. The lookup covers it always.
+- Mitigation: none in this pull request. Which rule both should follow is with Juniper.
+
+- Severity: medium
+- Concern: two covered fields may not be enough for this test. Orion asked for a field-by-field comparison of the two sides. It will not be posted, because the answer would be a key to the test.
+- Mitigation: the code review's points on this went to Juniper.
 
 ## PR link
 

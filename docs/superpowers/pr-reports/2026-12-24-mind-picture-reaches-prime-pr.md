@@ -127,7 +127,8 @@ orion/{understanding,expecting,mindloop,prime,temporal_self,sky_trail,integratio
 orion-hub 456 passed, 75 skipped; orion-cortex-exec 355 passed (the tests that name what this touches)
 root tests that name what this touches: 1713 passed, 69 skipped, 1 xfailed, 3 failed. The same 3 fail on a clean copy of main (test_cognitive_substrate_phase4_dynamics.py, _phase9_consolidation.py)
 orion-prediction, whole suite: 844 passed, 30 skipped, 27 failed. The same 27 fail on a clean copy of main: prophet and statsmodels are not installed here
-after the review of the merge: orion/understanding and orion/expecting 427 passed; test_understanding_picture_postgres.py 17 passed
+after the review of the merge: orion/understanding and orion/expecting 427 passed; orion-durable-runs, whole suite again: 2226 passed, 3 skipped
+All 66 steps of orion-static-gates.yml: passed, on a6e8eac774. After it only these two lines changed.
 ```
 
 After Orion's questions, on the tree merged with main at 371b0b7a0c:

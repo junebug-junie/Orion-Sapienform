@@ -268,6 +268,10 @@ def test_the_holdback_report_reads_what_the_two_groups_chose():
         assert got["could_tell"] == {"shown": 2, "held_back": 1}
         said = got["picked_a_concern_the_picture_names"]
         assert (said["shown"], said["held_back"], said["differs"]) == (0.5, 0.0, False)
+        # What Orion can count: the late one never read the section, and no group is in it.
+        [far] = await rows(pool, report.PROGRESS_SQL.format(shown=12, header=PICTURE_HEADER))
+        said = report.progress(far["coalesce"])
+        assert "in the comparison: 3, both" in said and "About 3 of them can tell" in said
     go(scenario)
 
 

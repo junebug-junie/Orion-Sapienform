@@ -98,7 +98,8 @@ def test_the_timing_report_splits_used_from_each_fallback_and_counts_a_lost_repl
 
 
 def thoughts(arm, n, hits, *, named=("a",)):
-    return [{"arm": arm, "declined_all": False, "picked": "a" if i < hits else "b", "others": ["b"] if i < hits else ["a"], "named": list(named)}
+    return [{"arm": arm, "declined_all": False, "picked": "a" if i < hits else "b", "others": ["b"] if i < hits else ["a"], "named": list(named),
+             "picture_age_sec": 3600.0 * (30 if i == 0 else 2)}
             for i in range(n)]
 
 
@@ -112,6 +113,7 @@ def test_the_holdback_report_says_nothing_early_then_whether_the_picks_differ():
     same = m.readout(thoughts("shown", 200, 100) + thoughts("held_back", 100, 50))
     said = m.text(same)
     assert not same["picked_a_concern_the_picture_names"]["differs"] and "the link goes" not in said and "Not decided" in said
+    assert "median 2.0 h with (1 of 200 over a day), median 2.0 h without (1 of 100 over a day)" in said
     assert "between -12 and +12 points" in said and "find a gap of 17 points 8 times in 10" in said
     many = m.readout(thoughts("shown", 2000, 1000) + thoughts("held_back", 1000, 500), 1000)
     assert "the link goes" in m.text(many)
@@ -131,3 +133,14 @@ def test_a_thought_that_cannot_tell_is_left_out():
     rows = thoughts("shown", 1, 1, named=("a", "b")) + thoughts("shown", 1, 1, named=()) + [
         {"arm": "shown", "declined_all": True, "picked": None, "others": ["a", "b"], "named": ["a"]}]
     assert m.readout(rows, 1)["could_tell"]["shown"] == 0
+
+
+def test_how_far_the_comparison_is_can_be_read_without_the_groups():
+    """Orion runs it, so it never names the blind table, and gives no number per group."""
+    m = script("prime_picture_holdback")
+    assert "prime_picture_arm" not in m.PROGRESS_SQL and "arm" not in m.PROGRESS_SQL
+    rows = [{k: v for k, v in r.items() if k != "arm"} for r in thoughts("shown", 5, 2) + thoughts("held_back", 3, 1, named=())]
+    rows.append({"picture_age_sec": None, "declined_all": None, "picked": None, "others": [], "named": []})  # Prime made no choice
+    assert m.progress(rows) == ("thoughts in the comparison: 9, both groups together. About 5 of them can tell. The report needs 100 that can "
+                                "tell in EACH group. Age of the picture: median 2.0 h, 2 of 8 over a day.")
+    assert m.progress([]).startswith("No thought")

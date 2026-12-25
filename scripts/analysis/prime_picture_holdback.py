@@ -2,6 +2,7 @@
 """Does the standing picture change what Prime chooses? (Understanding Step 1b.) Read-only.
 
     python3 scripts/analysis/prime_picture_holdback.py --dsn "$POSTGRES_URI" [--per-group 100]
+    python3 scripts/analysis/prime_picture_holdback.py --progress      # for anyone, Orion too: how far it is, both groups together
 
 The picture is held back from a share of Prime's thoughts at random (prime_picture_arm). A thought counts when Prime made a
 choice, the picture named at least one of the concerns to choose from, and it left at least one out. The question is then: did
@@ -14,34 +15,56 @@ answer. Looking until a good moment comes would make the test mean nothing; a la
 thoughts a group find only a gap of about 20 points. So the report also gives the interval the true gap lies in, and says that the
 link goes only when no difference was found and that whole interval is within SMALL_GAP.
 
-BLIND. Orion must not see which thought was in which group, and the read login they use cannot. Run this with
-orion-durable-runs' own login, and do not hand its output to a turn before the comparison is over.
+How old the picture was is not a fault in the comparison: the group is drawn after the picture is read, so both groups get the same mix of
+ages. The report shows both, so that can be checked. An old picture can still be worth less to Prime; that is part of what is measured.
+
+BLIND. Orion must not see which thought was in which group, and the read login they use cannot. Run the report with
+orion-durable-runs' own login, and do not hand its output to a turn before the comparison is over. --progress reads only what Orion
+can read already and never prime_picture_arm. It has no number per group: such a number, read twice, gives the group of the thought between.
 """
 from __future__ import annotations
 
 import argparse
+import json
 import math
+import subprocess
 import sys
 from pathlib import Path
+from statistics import median
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from orion.physiology.weights import OPTION_FAMILY_SEP  # noqa: E402
 from orion.prime.evals.run_prime_report import ALPHA, fisher_exact_two_sided  # noqa: E402
-from orion.understanding.picture import PICTURE_HEADER  # noqa: E402
+from orion.understanding.picture import CLAIMS_SHOWN, PICTURE_HEADER, STALE_AFTER  # noqa: E402
 
+READER = Path(__file__).resolve().parents[1] / "orion_sql_read.py"
 PER_GROUP = 100
 GROUPS = ("shown", "held_back")
 SMALL_GAP = 0.10  # no difference found, and none larger than this possible: counts as none. One that was found counts, however small
 Z_95, Z_80 = 1.959964, 0.841621
 SQL = """
-SELECT a.thought_id, a.arm, a.concern_ids AS named, c.declined_all, c.chosen->>'key' AS picked,
+SELECT a.thought_id, a.arm, a.picture_age_sec, a.concern_ids AS named, c.declined_all, c.chosen->>'key' AS picked,
        ARRAY(SELECT x->>'key' FROM jsonb_array_elements(c.alternatives) x) AS others
 FROM prime_picture_arm a
 JOIN personality_choice c ON c.choice_id = 'prime:' || a.thought_id AND c.lane = 'prime'
 JOIN prime_thought_attention t ON t.thought_id = a.thought_id AND %(header)s = ANY(t.prime_reads)
 ORDER BY a.drawn_at, a.thought_id
+"""
+# Every thought of both groups has the header in its prime_reads. The newest version from before the thought stands in for the one it was
+# offered, so the count is close and not exact: a version is stored some seconds to hours after its created_at.
+PROGRESS_SQL = """
+SELECT coalesce(json_agg(r), '[]') FROM (
+  SELECT t.thought_id, extract(epoch FROM t.thought_at - v.created_at) AS picture_age_sec, c.declined_all, c.chosen->>'key' AS picked,
+         ARRAY(SELECT x->>'key' FROM jsonb_array_elements(c.alternatives) x) AS others,
+         ARRAY(SELECT k.concern_id FROM (SELECT concern_id FROM understanding_claim WHERE version_id = v.version_id
+                                         ORDER BY claim_id LIMIT {shown}) k WHERE k.concern_id IS NOT NULL) AS named
+  FROM prime_thought_attention t
+  LEFT JOIN LATERAL (SELECT version_id, created_at FROM understanding_version WHERE created_at <= t.thought_at
+                     ORDER BY created_at DESC LIMIT 1) v ON true
+  LEFT JOIN personality_choice c ON c.choice_id = 'prime:' || t.thought_id AND c.lane = 'prime'
+  WHERE '{header}' = ANY(t.prime_reads)) r
 """
 
 
@@ -68,21 +91,34 @@ def smallest_gap_found(n_a: int, n_b: int) -> float:
     return (Z_95 + Z_80) * math.sqrt(0.25 * (1 / n_a + 1 / n_b))
 
 
+def _tells(r: Mapping[str, Any]) -> bool:
+    """Prime chose, and the picture named one of the options and left one out."""
+    named, options = set(r["named"] or []), {concern_of(k) for k in [*(r["others"] or []), r["picked"]] if k}
+    return bool(not r["declined_all"] and r["picked"] and options & named and options - named)
+
+
+def ages(secs: Sequence[float]) -> Optional[dict[str, float]]:
+    """None: no thought."""
+    if not secs:
+        return None
+    return {"median_h": median(secs) / 3600, "over_a_day": sum(s > STALE_AFTER.total_seconds() for s in secs), "n": len(secs)}
+
+
 def readout(rows: Iterable[Mapping[str, Any]], per_group: int = PER_GROUP) -> dict[str, Any]:
     """``rows``: oldest first."""
     count = {g: {"choices": 0, "could_tell": 0, "picked_named": 0, "declined": 0} for g in GROUPS}
+    old: dict[str, list[float]] = {g: [] for g in GROUPS}
     for r in rows:
         if all(count[g]["could_tell"] >= per_group for g in GROUPS):
             break
         c = count[r["arm"]]
         c["choices"] += 1
         c["declined"] += bool(r["declined_all"])
-        picked, named = concern_of(r["picked"]), set(r["named"] or [])
-        options = {concern_of(k) for k in [*(r["others"] or []), r["picked"]] if k}
-        if r["declined_all"] or not picked or not options & named or not options - named:
+        if not _tells(r):
             continue
         c["could_tell"] += 1
-        c["picked_named"] += picked in named
+        c["picked_named"] += concern_of(r["picked"]) in set(r["named"])
+        old[r["arm"]].append(float(r["picture_age_sec"]))
     ready = all(count[g]["could_tell"] >= per_group for g in GROUPS)
     if not ready:
         return {"ready": False, "per_group": per_group, "could_tell": {g: count[g]["could_tell"] for g in GROUPS}}
@@ -94,6 +130,7 @@ def readout(rows: Iterable[Mapping[str, Any]], per_group: int = PER_GROUP) -> di
                 "gap": gap_interval(a[key], a[whole], b[key], b[whole]), "finds": smallest_gap_found(a[whole], b[whole])}
 
     return {"ready": True, "per_group": per_group, "could_tell": {g: count[g]["could_tell"] for g in GROUPS},
+            "picture_age": {g: ages(old[g]) for g in GROUPS},
             "picked_a_concern_the_picture_names": compare("picked_named", "could_tell"), "declined_every_option": compare("declined", "choices")}
 
 
@@ -109,6 +146,10 @@ def text(got: Mapping[str, Any]) -> str:
         lines.append(f"{words}: {g['shown']:.0%} with, {g['held_back']:.0%} without, p={g['p']:.3f} "
                      f"({'differs' if g['differs'] else 'no difference found'}). The true gap is between {g['gap'][0] * 100:+.0f} and "
                      f"{g['gap'][1] * 100:+.0f} points; groups this size find a gap of {g['finds'] * 100:.0f} points 8 times in 10")
+    age = got["picture_age"]
+    lines.append("age of the picture at those thoughts: " + ", ".join(
+        f"median {age[g]['median_h']:.1f} h {words} ({age[g]['over_a_day']} of {age[g]['n']} over a day)"
+        for g, words in (("shown", "with"), ("held_back", "without"))))
     main = got["picked_a_concern_the_picture_names"]
     if main["differs"]:
         lines.append("The picture changes what Prime picks.")
@@ -121,11 +162,36 @@ def text(got: Mapping[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def progress(rows: Sequence[Mapping[str, Any]], per_group: int = PER_GROUP) -> str:
+    """How far the comparison is, both groups together. ``rows``: PROGRESS_SQL."""
+    if not rows:
+        return "No thought of Prime's has been in the comparison yet."
+    old = ages([float(r["picture_age_sec"]) for r in rows if r["picture_age_sec"] is not None])
+    age = f"median {old['median_h']:.1f} h, {old['over_a_day']} of {old['n']} over a day" if old else "not known"
+    return (f"thoughts in the comparison: {len(rows)}, both groups together. About {sum(map(_tells, rows))} of them can tell. "
+            f"The report needs {per_group} that can tell in EACH group. Age of the picture: {age}.")
+
+
+def read_progress() -> list[dict[str, Any]]:
+    """As orion_readonly: Orion can run the same."""
+    sql = " ".join(PROGRESS_SQL.format(shown=CLAIMS_SHOWN, header=PICTURE_HEADER.replace("'", "''")).split())
+    done = subprocess.run([sys.executable, str(READER), sql], capture_output=True, text=True, timeout=120)
+    if done.returncode:
+        raise SystemExit(f"UNKNOWN: could not be read: {(done.stderr.strip() or 'no reason given').splitlines()[0]}")
+    return json.loads(done.stdout)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--dsn", required=True)
+    ap.add_argument("--dsn")
+    ap.add_argument("--progress", action="store_true")
     ap.add_argument("--per-group", type=int, default=PER_GROUP)
     args = ap.parse_args(argv)
+    if args.progress:
+        print(progress(read_progress(), args.per_group))
+        return 0
+    if not args.dsn:
+        ap.error("--dsn is needed for the report")
     import psycopg
     from psycopg.rows import dict_row
 

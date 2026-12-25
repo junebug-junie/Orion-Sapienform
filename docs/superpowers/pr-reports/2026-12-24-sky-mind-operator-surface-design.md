@@ -44,14 +44,13 @@ Inner Sky card with five tabs (Inner Sky, Clouds, Mesh, Block, Cites). The organ
 
 ## Architecture touched
 
-None. Docs, and one review date in a file that CI and Hub's sentience program board read.
+None. Docs only.
 
 ## Files changed
 
 - `docs/superpowers/specs/2026-12-24-sky-mind-operator-surface-design.md`: the design.
 - `docs/superpowers/specs/assets/2026-12-24-sky-mind-operator-surface/`: five PNG pictures and `storyboard.html`.
 - `docs/superpowers/pr-reports/2026-12-24-sky-mind-operator-surface-design.md`: this report.
-- `orion/sentience_striving_program/instruments.yaml`: one review date.
 
 ## Schema / bus / API changes
 
@@ -70,12 +69,12 @@ None.
 - None. No code changed.
 - The live figures in the design were read with SELECTs on 2026-12-24 at 23:35 UTC, and again on 2026-12-25 at 03:03 UTC for coverage, page-load cost, feed gaps and cut paths.
 - One real chat turn was read through the live replay route: 115 steps, 0.1 s.
-- `python3 scripts/check_sentience_instruments.py --static-only`: all claims hold, after the date change below.
+- `python3 scripts/check_sentience_instruments.py --static-only`: run again after merging main; all claims hold.
 - The storyboard was looked at in headless Chromium only. Firefox and Safari are not checked.
 
 ## Review findings fixed
 
-- No code review was run: the change is a design, pictures, one example page that no service loads, and one review date.
+- No code review was run: the change is a design, pictures and one example page that no service loads.
 - Finding (Orion, round 1): "in shadow" cannot be worked out from row counts.
   - Fix: the reader is declared in the map as `read_by`, checked by CI, and shown apart from the status.
 - Finding (Orion, round 1): one window per part hides a silent feed behind a busy one.
@@ -98,7 +97,11 @@ None.
   - Fix: a pause is grey and nothing was lost; a cut is red, with its count and place.
 - Finding (Orion, round 2): operator runs and model doors had no place.
   - Fix: they are drawn outside the mind.
-- CI: the static gate failed because one entry in `orion/sentience_striving_program/instruments.yaml` passed its 90-day review limit at midnight UTC. The entry was read against the code and the live table, still holds, and its review date is now 2026-12-25, with a note of what was read. Draft PR #5908 carries the same date change.
+- Finding (Orion, round 3): parts with no organ, such as Place and Habits, might need invented exemptions to pass the check.
+  - Fix: the design now holds a first placement of all 19 parts. A throwaway script ran it through the rules for organs, kinds, tables, feeds and design files: no errors, 0 exemptions. Only Expecting has no feed, and it names a design already on main.
+- Finding (while checking that point): the weather table holds forecast hours, so its feed would have read "running" forever.
+  - Fix: each table names its time column, and a future time does not count.
+- CI: the static gate failed because one entry in `orion/sentience_striving_program/instruments.yaml` passed its 90-day review limit at midnight UTC. PR #5911 put a fuller review of the same entry on main, so this pull request dropped its own and takes main's.
 
 ## Risks
 

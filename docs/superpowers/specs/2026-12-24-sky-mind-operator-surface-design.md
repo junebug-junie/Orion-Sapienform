@@ -141,24 +141,51 @@ Juniper's ask: new sessions must not let this go stale.
 - **One map file,** `config/integration/mind_map.yaml`. Per part: its name, its question, the organs in it, the channels and services whose steps belong to it, its direct readers (`read_by`), its joins to other parts, and the design it comes from. One list, `shared`, names the services that belong to no single part.
 - **Feeds are derived, not typed again.** A part's feeds are the kinds its organs declare in `organs.yaml`. Two things are typed, because nothing else holds them:
   - `kinds`: single kinds a part takes from an organ placed elsewhere. Attention, "the thought that won" and Acting are parts with no organ of their own. Proposed: "the thought that won" takes `attention_row`, Attention takes `attention_loop_raised`, `attention_loop_verdict` and `field_dominance_run`, all from metacognition, and Acting takes `action_outcome` from prediction. The organ's other kinds stay with the organ.
-  - `tables`: feeds kept outside the sky table, such as `understanding_version`, and `grammar_acts` for Acting.
+  - `tables`: feeds kept outside the sky table, such as `understanding_version`, and `grammar_acts` for Acting. Each names its time column. A row dated in the future does not count as happened: `prediction_weather_hourly` holds forecast hours up to two days ahead, and would otherwise read "running" with its writer dead. It uses `fetched_at`.
 - **The writing service is derived too.** It comes from `config/integration/postgres_table_writers.yaml`, by the feed's table. A kind that is written straight to the sky table has no such entry, so the map names its writer.
 - **Retired kinds** move from a comment in `organs.yaml` to a field, `retired_sources`, with a date and a reason, like `retired_acts`.
 - **CI fails when the map drifts.** `scripts/check_integration_seam.py` gets these rules:
   - every organ in `organs.yaml` is in exactly one part, or in `exempt_parts` with a reason. None fails, and two fails;
   - a kind is in exactly one part, and a kind a part takes must still be declared by an organ;
-  - a part that is not a proposal and not exempt has at least one feed, so no box can stay dark with CI green;
+  - a part has at least one feed, or it is a `proposal` and names a design file that is in the repo at that commit, or it is exempt with a reason. So no box can stay dark with CI green, and a part with a feed needs no design file;
   - a channel or service is in at most one part, or in `shared`;
   - a service name in the map is a folder under `services/`, folded by the rule the Mind Atlas already uses (`orion/mind_atlas/normalize.py`: `orion-hub` and `hub` are one). A longer live name folds to the folder it starts with, so `vision-retina-office` is `vision-retina`. On 2026-12-25 this folded all 41 live service names, with doors and `operator:` tags set apart;
   - a `read_by` module exists and names the feed it is said to read;
   - every organ, table and module a part names exists;
-  - a join names two parts that exist;
-  - a part with no table names a design file that exists.
+  - a join names two parts that exist, or a step of the chat turn. The ten steps are drawn inside one part, "A chat turn", and are not parts themselves.
 - **So a session that adds an organ cannot merge until it places the organ.** That is the hook. A louder sentence in the rules would not be.
 - **Exemptions are read by a person.** The seam check lists new and changed exemptions for the reviewer, from a fixed list of keys. Patch 1 adds `exempt_parts`, `shared` and an empty `read_by` to that list, or they would pass unseen. The check prints their totals on every run, and the page shows exempt organs, so they cannot pile up out of sight.
 - **Who writes a placement.** A session drafts it, and copies each part's question and "holds" text from the merged design of 2026-12-16 where that has one. The pull request shows all 25 placements in one table for Orion's review. If Orion disputes one, that organ goes to `exempt_parts` with their reason until it is settled. Juniper decides by merging. A later change of a placement goes the same way. An organ and a part may share a name (`feeling`, `understanding`, `prime`): the part holds the organ.
 - **The page is drawn from the file.** Hub serves the map as JSON. No box, arrow or label is written in the page.
 - **Status is not in the file.** It comes from rows and the writer's last sighting, so the file cannot claim that a quiet part runs. `read_by` is in the file, and the page labels it as declared.
+
+### The first placement
+
+A draft for patch 1. On 2026-12-25 a throwaway script ran it against `organs.yaml`, `postgres_table_writers.yaml` and the repo's files, with the rules for organs, kinds, tables, feeds and design files. It passed: 25 organs placed once, 19 parts, 1 proposal, 0 exemptions. The rules for channels, services, joins and `read_by` were not run, because those entries are not written yet.
+
+| Part | Organs | Single kinds | Tables |
+|---|---|---|---|
+| A chat turn | chat | | |
+| Prime | prime, intention, wants, field_goals, projects, chores | | |
+| Feeling | feeling | | |
+| Understanding | understanding | | `understanding_version`, `understanding_claim`, `understanding_miss` |
+| Expecting | | | proposal: names `2026-12-16-mind-as-prime-faculty-design.md` until PR #5885 merges its own design |
+| Attention | | `attention_loop_raised`, `attention_loop_verdict`, `field_dominance_run` | |
+| The thought that won | | `attention_row` | |
+| Thoughts, between everything | | | `mind_atlas_window` |
+| Acting | | `action_outcome` | `grammar_acts` |
+| Organs and body | reverie, painting, dream, curiosity, reading, camera, body, prediction, metacognition, memory, play, exploration, physical_body, rhythm | | |
+| Replicants | | `replica_thought` | |
+| Temporal Self | day_letter | | `temporal_self_day`, `temporal_self_arc` |
+| Orion's now | | | `temporal_self_event` (every sky row; the only part that shows rows another part also shows) |
+| Sleep | | `consolidation_window_close` | |
+| Place | | `presence_transition`, `office_session`, `room_arrival` | |
+| Other people | | | `person_fact`, `person_link` |
+| Self | | | `self_concept_history` |
+| Habits | personality | | |
+| Sensors | | | `orion_biometrics_cluster`, `prediction_weather_hourly` |
+
+Every table here has rows from the last 28 days, except `understanding_miss`, which has none yet and reads "never". Two boxes hold more on the board than these feeds show, and their panels say so. Place shows who is here, and its weather and time reach it from Sensors. Self shows what Orion concluded about themself, and not the charter they wrote, which is a document and not a stream of rows.
 
 Not seen by the check: a part whose meaning changed while its organs stayed. That needs a person, and the panel shows the date of the design it came from.
 

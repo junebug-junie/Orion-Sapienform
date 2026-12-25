@@ -53,10 +53,17 @@ A want can be followed by id from the need it began as to an answer. Today no ne
 
 ## Tests run
 
-- orion-mind: 906 passed.
-- orion-durable-runs, on a throwaway Postgres: 2255 passed, 1 skipped.
-- `orion/wants` 70, `orion/prime` 1191, `orion/dig` 766 passed (3 skipped).
-- Hub want and intention files 106, orion-sql-writer want tests 26 passed, on a throwaway Postgres.
+After the last merge of PR #5908's branch:
+
+- orion-mind: 942 passed.
+- orion-durable-runs: 1864 passed, 514 skipped. The skipped ones need a Postgres, and GitHub runs them.
+- orion-sql-writer: 1670 passed, 561 skipped for the same reason.
+- `orion/wants`, `orion/prime`, `orion/temporal_self`, `orion/physiology`, the want files of `orion/dig`, the role and blind-registry tests: 2387 passed.
+- Hub want and intention files: 106 passed.
+- All 64 steps of the static gates passed.
+
+Before that merge, on a throwaway Postgres: orion-durable-runs 2255 passed and 1 skipped, orion-sql-writer want tests 26 passed.
+
 - `test_need_reach_postgres.py` follows one id from a need to a want to an act to an answer, through each part's own code. It does not cover the bus or a live turn.
 - With the switch off, Prime's prompt and saved state are the same byte for byte as on the PR #5908 branch, apart from a random thought id.
 - Each review fix was undone in a scratch copy, and its test failed each time.

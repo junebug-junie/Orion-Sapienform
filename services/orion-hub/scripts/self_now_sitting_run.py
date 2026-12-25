@@ -174,7 +174,8 @@ class SelfNowSittings:
 
     async def _decide(self, run_id: str, row: Mapping[str, Any]) -> None:
         changed = await _until_clear(
-            self._ask, "decide", decide_prompt(row["answer_text"], st.jsonb(row["disagreements"])), read_decision)
+            self._ask, "decide", decide_prompt(row["answer_text"], st.jsonb(row["disagreements"])),
+            lambda reply: read_decision(reply, row["answer_text"]))
         if changed is None:
             await self._run(st.SAVE_KEEP_SQL, run_id)
         else:

@@ -142,15 +142,40 @@ def test_the_first_story_starts_at_the_window_of_the_first_whole_letter() -> Non
 
 def test_too_long_a_text_leaves_out_the_oldest_letters_whole_and_says_so(charter) -> None:
     first = SINCE - timedelta(days=6)
-    letters = [{"letter_date": (first + timedelta(days=d)).date(), "created_at": at(3, 8), "note_md": f"letter{d} " + "word " * 4000}
+    letters = [{"letter_date": (first + timedelta(days=d)).date(), "created_at": at(3, 8), "note_md": f"letter{d} " + "word " * 7000}
                for d in range(8)]
     story, _ = _tell(charter, since=first, rows={g.LETTERS_SQL: letters})
     text = plain(story.text)
     assert len(text) <= STORY_MAX_CHARS
     left_out = [k for k, why in story.unreadable.items() if why == "left_out_for_length"]
     assert left_out == [f"letter:{r['letter_date']}" for r in letters[:len(left_out)]] and 0 < len(left_out) < 8
-    assert text.count("left out because the whole text grew too long") == len(left_out)
+    assert text.count("Your letter for this day is left out because the whole text grew too long") == len(left_out)
     assert letters[-1]["note_md"].strip() in text  # a letter that is shown is shown whole
+
+
+def test_a_full_week_keeps_its_letters_and_shortens_the_small_events(charter) -> None:
+    """Seven days as full as the live ones of 2026-12: a 17,000 character letter, 17 long chats and 17 wants a day."""
+    first = SINCE - timedelta(days=5)
+    days = [first + timedelta(days=d) for d in range(7)]
+    letters = [{"letter_date": d.date(), "created_at": at(3, 8), "note_md": f"letter{i} " + "word " * 3400} for i, d in enumerate(days)]
+    chats = [{"id": f"c{i}-{n}", "created_at": d + timedelta(minutes=n), "prompt": "One sentence here. " * 20,
+              "response": "Another one there. " * 40, "unsolicited": False} for i, d in enumerate(days) for n in range(17)]
+    wants = [{"event_id": f"w{i}-{n}", "action": "spoke", "words": "to see " * 40, "because": "it stays " * 10, "at": d + timedelta(minutes=n),
+              "project": None, "project_status": None, "close_note": None} for i, d in enumerate(days) for n in range(17)]
+    story, _ = _tell(charter, since=first, rows={g.LETTERS_SQL: letters, g.JUNIPER_CHAT_SQL: chats, g.WANTS_SQL: wants})
+    text = plain(story.text)
+    assert len(text) <= STORY_MAX_CHARS and story.unreadable == {}
+    assert all(r["note_md"].strip() in text for r in letters)
+
+
+def test_no_amount_of_small_events_takes_the_text_over_its_length(charter) -> None:
+    first = SINCE - timedelta(days=20)
+    wants = [{"event_id": f"w{i}-{n}", "action": "spoke", "words": "to see " * 80, "because": "it stays " * 60, "at": first + timedelta(days=i, minutes=n),
+              "project": None, "project_status": None, "close_note": None} for i in range(22) for n in range(30)]
+    story, _ = _tell(charter, since=first, rows={g.LETTERS_SQL: [], g.WANTS_SQL: wants})
+    assert len(plain(story.text)) <= STORY_MAX_CHARS
+    assert "left_out_for_length" in {why for k, why in story.unreadable.items() if k.startswith("day:")}  # so it counts as partly blind
+    assert "What else happened on this day is left out" in story.text
 
 
 def test_one_days_chats_share_their_room_and_short_ones_stay_whole(charter) -> None:
@@ -177,17 +202,19 @@ class _DbRow:
 
 
 def test_a_database_row_keeps_the_name_of_what_was_taken_on_and_let_go() -> None:
-    took = _DbRow(act_id="a1", at=at(3, 9), closed_at=None, outcome_value=None, outcome_note=None, text="Build a trellis", detail=None)
+    took = _DbRow(act_id="a1", from_before=False, at=at(3, 9), closed_at=None, outcome_value=None, outcome_note=None, text="Build a trellis", detail=None)
     gone = _DbRow(act_id="a2", at=at(3, 9), outcome_note="dropped unresolved: it went quiet", text="Sort the seeds", detail=None)
     assert g._took_on(took).text == 'You took on "Build a trellis". It is still open.'
     assert g._let_go(gone).text == 'You let go of "Sort the seeds". Your reason: "it went quiet"'
-    done = _DbRow(act_id="a4", at=at(3, 9), closed_at=at(3, 10), outcome_value=1.0, text="Find the frost date", detail=None,
+    done = _DbRow(act_id="a4", from_before=False, at=at(3, 9), closed_at=at(3, 10), outcome_value=1.0, text="Find the frost date", detail=None,
                   outcome_note="carried: the reply was sent | found: The last frost was in April.")
     assert g._took_on(done).text == (
         'You took on "Find the frost date". It was done, and the reply was sent. You wrote what you found: "The last frost was in April."')
-    begun = _DbRow(act_id="a5", at=at(3, 9), closed_at=at(3, 10), outcome_value=1.0, text="Find the frost date", detail=None,
+    begun = _DbRow(act_id="a5", from_before=False, at=at(3, 9), closed_at=at(3, 10), outcome_value=1.0, text="Find the frost date", detail=None,
                    outcome_note="carried: the reply was sent | found: (no FOUND line; the reply begins:) I looked at")
     assert g._took_on(begun).text.endswith('Your reply began: "I looked at"')
+    late = _DbRow(act_id="a6", from_before=True, at=at(1, 9), closed_at=at(3, 10), outcome_value=1.0, text="Mend the hose", detail=None, outcome_note="done")
+    assert g._took_on(late).text == 'Earlier you had taken on "Mend the hose". It was done.' and g._took_on(late).at == at(3, 10)
     held = _DbRow(act_id="a3", at=at(3, 9), outcome_note="dropped unresolved:", text=f"A promise: {g.HELD_BACK_SUFFIX}", detail="Call the plumber")
     assert g._let_go(held).text == 'You let go of "Call the plumber". You gave no reason.'
 

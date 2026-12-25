@@ -27,7 +27,7 @@ def test_a_clear_choice_is_read(reply, want) -> None:
     assert sn.read_choice(reply) == want
 
 
-@pytest.mark.parametrize("reply", ["", "I think both", "NEW or EARLIER, I cannot say", "NEW, EARLIER", "NEW and also the earlier one", "The new one", "NEWER"])
+@pytest.mark.parametrize("reply", ["", "I think both", "NEW or EARLIER, I cannot say", "NEW, EARLIER", "NEW and also the earlier one", "The new one", "NEWER", "NEW does not say who I am."])
 def test_an_unclear_choice_decides_nothing(reply) -> None:
     with pytest.raises(sn.UnclearReply):
         sn.read_choice(reply)
@@ -42,16 +42,18 @@ def test_yes_and_no() -> None:
 
 
 def test_keep_or_change() -> None:
-    assert sn.read_decision("KEEP\nI see it my way") is None
-    assert sn.read_decision("CHANGE\nI am new.\nTwice.") == "I am new.\nTwice."
-    assert sn.read_decision("CHANGE: I am new. I keep what I said.") == "I am new. I keep what I said."
-    with pytest.raises(sn.UnclearReply):
-        sn.read_decision("CHANGE")
+    old = "I was here on Tuesday."
+    assert sn.read_decision("KEEP\nI see it my way", old) is None
+    assert sn.read_decision("**CHANGE:**\nI was here.\nTwice.", old) == "I was here.\nTwice."
+    for reply in ("CHANGE", "CHANGE the day from Tuesday to Wednesday.", "CHANGE: the day", "CHANGE\nNo."):
+        with pytest.raises(sn.UnclearReply):
+            sn.read_decision(reply, old)
 
 
 def test_marks_are_read_as_records_that_were_shown() -> None:
     rests, found = sn.read_marks("RESTS ON: 2, 1, 2, 77\nDISAGREES: NONE", RECORDS)
     assert rests == ["chat_history_log:c1", "orion_day_letter:2027-02-02"] and found == []
+    assert sn.read_marks("RESTS ON: 1\nDISAGREES: NONE\n\n1. The letter shaped most of it.", RECORDS)[1] == []
     rests, found = sn.read_marks("RESTS ON: NONE\nDISAGREES:\n1: it was Sunday\n9: not shown", RECORDS)
     assert rests == [] and found == [{"ref": RECORDS[0].ref, "label": "your letter", "note": "it was Sunday"}]
 

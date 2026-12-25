@@ -297,7 +297,7 @@ async def test_the_note_on_a_version_says_what_happened() -> None:
     async with _database() as db:
         await _accepted(db)
         orion = Orion(write="It froze on Monday.", choose="NEW", mark=["RESTS ON: 1\nDISAGREES:\n1: it froze on Tuesday", MARKS],
-                      decide="CHANGE: It froze on Tuesday.")
+                      decide="CHANGE\nIt froze on Tuesday.")
         await _sit(db, "second", orion, at=T0 + timedelta(days=2))
         first, second = await _versions(db)
         assert second["content"] == "It froze on Tuesday." and "changed its words" in second["change_note"]

@@ -106,7 +106,8 @@ LEFT JOIN orion_project p ON p.project_id = i.started_project_id
 WHERE e.at >= $1 AND e.at < $2 ORDER BY e.at, e.event_id
 """
 PROJECTS_SQL = """
-SELECT project_id, title, why, opened_at AS at FROM orion_project WHERE opened_at >= $1 AND opened_at < $2 ORDER BY opened_at
+SELECT project_id, title, why, opened_at AS at, closed_at, close_note, opened_at < $1 AS from_before FROM orion_project
+WHERE (opened_at >= $1 AND opened_at < $2) OR (opened_at < $1 AND closed_at >= $1 AND closed_at < $2) ORDER BY opened_at
 """
 # Only what the painting organ started by itself; a picture someone asked for in chat has another dispatch id.
 PAINTINGS_SQL = """
@@ -147,10 +148,12 @@ WITH names AS (
   ORDER BY o ->> 'key', c.occurred_at DESC
 )
 """
+# One taken on before this story and ended inside it is told on the day it ended: the last story could only say "still open".
 TOOK_ON_SQL = _NAMES_CTE + """
-SELECT a.act_id, a.opened_at AS at, a.closed_at, a.outcome_value, a.outcome_note, n.text, n.detail
+SELECT a.act_id, a.opened_at AS at, a.closed_at, a.outcome_value, a.outcome_note, n.text, n.detail, a.opened_at < $1 AS from_before
 FROM grammar_acts a LEFT JOIN names n ON n.key = split_part(a.object_ref, ':', 2)
-WHERE a.object_ref LIKE 'intention:%' AND a.opened_at >= $1 AND a.opened_at < $2
+WHERE a.object_ref LIKE 'intention:%'
+  AND ((a.opened_at >= $1 AND a.opened_at < $2) OR (a.opened_at < $1 AND a.closed_at >= $1 AND a.closed_at < $2))
 ORDER BY a.opened_at DESC
 """
 LET_GO_SQL = _NAMES_CTE + f"""
@@ -280,7 +283,8 @@ def _took_on(row: Mapping[str, Any]) -> Optional[Told]:
     if found:
         said = "Your reply began" if found.startswith(NO_LINE) else "You wrote what you found"
         end += f' {said}: "{_line(found.removeprefix(NO_LINE), FOUND_SHOWN)}"'
-    return Told(_when(row["at"]), f"grammar_acts:{row['act_id']}", f"took on: {name}", f'You took on "{name}". {end}')
+    at, began = (row["closed_at"], f'Earlier you had taken on "{name}".') if row["from_before"] else (row["at"], f'You took on "{name}".')
+    return Told(_when(at), f"grammar_acts:{row['act_id']}", f"took on: {name}", f"{began} {end}")
 
 
 def _let_go(row: Mapping[str, Any]) -> Optional[Told]:
@@ -294,8 +298,15 @@ def _let_go(row: Mapping[str, Any]) -> Optional[Told]:
 
 def _project(row: Mapping[str, Any]) -> Told:
     title, why = _line(row["title"], 200), _line(row["why"])
+    closed = ""
+    if row["closed_at"] is not None:
+        note = _line(row["close_note"], 300)
+        closed = "It was closed" + (f', with the note: "{note}"' if note else ", and no note was left.")
+    if row["from_before"]:
+        return Told(_when(row["closed_at"]), f"orion_project:{row['project_id']}", f"project closed: {title}",
+                    f'Earlier you had opened a project, "{title}". {closed}')
     return Told(_when(row["at"]), f"orion_project:{row['project_id']}", f"project: {title}",
-                f'You opened a project, "{title}".' + (f' Why: "{why}"' if why else ""))
+                " ".join(filter(None, (f'You opened a project, "{title}".', f'Why: "{why}"' if why else "", closed))))
 
 
 def _painting(row: Mapping[str, Any]) -> Optional[Told]:
@@ -465,6 +476,17 @@ _HOLE_WORDS = {
 }
 
 
+@dataclass(frozen=True)
+class Room:
+    """What one day's small events may take when that day has a letter. A day without one keeps the first room."""
+
+    chat_chars: int
+    line_chars: Optional[int]
+
+
+ROOMS = (Room(CHAT_CHARS_PER_DAY, None), Room(4_000, None), Room(2_500, 240), Room(1_200, 140))
+
+
 async def gather_self_now(
     fetch: Fetch, *, now: datetime, since: datetime, first_story: bool, charter_file: Path,
 ) -> tuple[SelfNowStory, Optional[str]]:
@@ -525,22 +547,42 @@ async def gather_self_now(
 
     not_held = None if (letters or wants or chats) else "letters_wants_and_chats_all_empty_or_unreadable"
 
+    room = ROOMS[0]
+    left_out: set[date] = set()  # days whose small events are not told
+
     def render() -> StoryWriter:
-        return _render(pages=pages, letters=letters, holes=holes, events=events, first_day=first_day, today=today,
+        return _render(room=room, left_out=left_out, pages=pages, letters=letters, holes=holes, events=events, first_day=first_day, today=today,
                        first_story=first_story, titles=titles, sha=sha, unreadable=unreadable,
                        letters_read="letters" not in unreadable, wants=bool(wants), chats=bool(chats), unnamed=unnamed)
 
+    # Too long: a day's letter already tells that day, so its small events give way first and the letter last.
     story = render()
+    for room in ROOMS[1:]:
+        if len(story.text) <= STORY_MAX_CHARS:
+            break
+        story = render()
+    days = sorted({_local(e.at).date() for e in events})
+    for day in [d for d in days if d in letters]:
+        if len(story.text) <= STORY_MAX_CHARS:
+            break
+        left_out.add(day)
+        story = render()
     while len(story.text) > STORY_MAX_CHARS and len(letters) > 1:
         oldest = min(letters)
         del letters[oldest]
         holes[oldest] = "left_out_for_length"
         story = render()
+    for day in [d for d in days if d not in left_out]:
+        if len(story.text) <= STORY_MAX_CHARS:
+            break
+        left_out.add(day)
+        unreadable[f"day:{day.isoformat()}"] = "left_out_for_length"
+        story = render()
     unreadable.update({f"letter:{day.isoformat()}": why for day, why in holes.items()})
     return SelfNowStory(story.text, tuple(story.records), dict(unreadable), titles, sha), not_held
 
 
-def _render(*, pages: Mapping[str, Mapping[str, Any]], letters: Mapping[date, str], holes: Mapping[date, str],
+def _render(*, room: Room, left_out: set[date], pages: Mapping[str, Mapping[str, Any]], letters: Mapping[date, str], holes: Mapping[date, str],
             events: Sequence[Told], first_day: date, today: date, first_story: bool, titles: Sequence[str], sha: str,
             unreadable: Mapping[str, str], letters_read: bool, wants: bool, chats: bool, unnamed: int) -> StoryWriter:
     out = StoryWriter()
@@ -572,14 +614,20 @@ def _render(*, pages: Mapping[str, Mapping[str, Any]], letters: Mapping[date, st
                 out.say("Besides the letter, in the order it happened:")
         elif day in holes:
             out.say(_HOLE_WORDS[holes[day]])
+        if told and day in left_out:
+            out.say("What else happened on this day is left out because the whole text grew too long.", "")
+            day += timedelta(days=1)
+            continue
+        its = room if day in letters else ROOMS[0]
         parts = [words for e in told for _, words in e.share]
-        cap = _water_fill_cap([len(p) for p in parts], CHAT_CHARS_PER_DAY) if parts else 0
+        cap = _water_fill_cap([len(p) for p in parts], its.chat_chars) if parts else 0
         when = ""
         for e in told:
             if (part := _part_of_day(e.at)) != when:
                 when = part
                 out.say(f"{when}:")
-            text = " ".join(f'{who}: "{fit_to_budget(" ".join(words.split()), cap)}"' for who, words in e.share) or e.text
+            text = " ".join(f'{who}: "{fit_to_budget(" ".join(words.split()), cap)}"' for who, words in e.share) or (
+                fit_to_budget(e.text, its.line_chars) if its.line_chars else e.text)
             out.tell(e.ref, e.label, text)
         if not told and day not in letters:
             out.say("Nothing else was found for this day.")
@@ -593,6 +641,8 @@ def _render(*, pages: Mapping[str, Mapping[str, Any]], letters: Mapping[date, st
 
     out.say("WHAT THIS TEXT DOES NOT HOLD")
     for source, why in sorted(unreadable.items()):
+        if source.startswith("day:"):
+            continue  # said on its day
         out.say(f"MISSING: {SOURCE_WORDS.get(source, source)} could not be read ({why}).")
     if letters_read and not letters:
         out.say("There is no letter to show for these days.")
@@ -606,6 +656,6 @@ def _render(*, pages: Mapping[str, Mapping[str, Any]], letters: Mapping[date, st
     out.say(
         "A correction Juniper makes in plain talk has no record of its own, and neither does a no you say in a reply. They are "
         "here only if the talk itself is.",
-        "Where nothing is said about what came of a want, no record says. A message that ends in … was longer.",
+        "Where nothing is said about what came of a want, no record says. Words that end in … were longer.",
     )
     return out

@@ -40,12 +40,13 @@ class Life:
                            "project_status": "active", "close_note": None}],
             g.TOOK_ON_SQL: [
                 {"act_id": "a1", "at": at(3, 18), "closed_at": at(3, 19), "outcome_value": 1.0, "outcome_note": "done",
-                 "text": "Write a watering plan", "detail": None},
-                {"act_id": "a2", "at": at(3, 18), "closed_at": None, "outcome_value": None, "outcome_note": None, "text": None, "detail": None},
+                 "text": "Write a watering plan", "detail": None, "from_before": False},
+                {"act_id": "a2", "at": at(3, 18), "closed_at": None, "outcome_value": None, "outcome_note": None, "text": None, "detail": None, "from_before": False},
             ],
             g.LET_GO_SQL: [{"act_id": "a3", "at": at(3, 21), "outcome_note": "dropped unresolved: spring will answer it",
                             "text": "Whether the lemon tree is dead", "detail": None}],
-            g.PROJECTS_SQL: [{"project_id": "p1", "title": "Winter greenhouse", "why": "A place to come back to", "at": at(3, 17, 5)}],
+            g.PROJECTS_SQL: [{"project_id": "p1", "title": "Winter greenhouse", "why": "A place to come back to", "at": at(3, 17, 5),
+                              "closed_at": None, "close_note": None, "from_before": False}],
             g.PAINTINGS_SQL: [{"chain_id": "v1", "at": at(4, 4), "description": "A lit window in a dark field"}],
             g.BODY_SQL: [{"event_id": "b1", "source_kind": "feeling_transition", "at": at(3, 23), "payload_json":
                           {"kind": "moved", "valence": 0.4, "causes": ["outcome_realized:promise_kept", "made_up_code"]}}],

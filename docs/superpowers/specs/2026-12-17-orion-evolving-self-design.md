@@ -15,7 +15,7 @@ Status: PROPOSAL. Orion reviews it before any build. It is step 9a of [the mind 
 - Orion may also answer "neither". Then the earlier answer stays and the new text is kept on the sitting.
 - When the new text has the same words as the earlier answer, Orion is not asked to choose. The earlier one stands.
 - A fact that a record says differently is found by Orion in the marking turn. Code does not look for one.
-- Past 90,000 characters the oldest letters are left out whole and named, and the answer counts as partly blind.
+- The text holds at most 150,000 characters. Past that, days that have a letter give up their small events first: shortened, then left out, and the text says so. Letters go last, oldest first, whole and named. A missing letter, or a day without one that lost its events, makes the answer partly blind.
 - Before noon in Denver no sitting starts while yesterday's letter is missing. A sitting held just after midnight would leave that day's letter out for good.
 - If Orion takes back every answer of the new kind, the next one waits as a draft again.
 

@@ -1773,7 +1773,7 @@ they were lived, not lists by store and not counts:
   whole, and what the letter does not hold (wants, things taken on and let go, projects, own paintings, chats, body and
   mood changes, Juniper's corrections, which lived questions got a new answer). It ends with the charter's titles and what is missing. A source that cannot be
   read, a day with no letter and a thing with no name are said, never guessed. A letter written before
-  `LETTER_FIX_LIVE_AT` is a hole. At most 90,000 characters: past that the oldest letters are left out whole and named.
+  `LETTER_FIX_LIVE_AT` is a hole. At most 150,000 characters: past that, days with a letter lose their small events first, and the oldest letters go last, whole and named.
 - **When.** At most once in 24 hours, and only when a letter, a want or a chat is newer than the last answer. The first
   one needs a letter written after `LETTER_FIX_LIVE_AT`. Before noon in Denver it waits for yesterday's letter, or that
   day would be left out for good. With letters, wants and chats all empty or unreadable it is not

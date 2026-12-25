@@ -8475,8 +8475,9 @@ class CuriosityInvestigation:
         if state.workflow == "curiosity.investigate" and state.status in {"failed", "abandoned", "cancelled"}:
             await self._release_offers_after_failed_run(state.run_id)
             await self._settle_focus_after_run_end(state.run_id)
-            await self._self_now_run_ended(
-                state.run_id, f"run_{state.status}: {(state.detail or {}).get('error') or 'no reason given'}")
+            if not (state.status == "failed" and state.next_node):  # one with a next node is resumed, and so is its sitting
+                await self._self_now_run_ended(
+                    state.run_id, f"run_{state.status}: {(state.detail or {}).get('error') or 'no reason given'}")
             # A naming run that never finished still leaves its one row (no_answer), so the
             # re-ask clock and the refusal rate stay countable. Keyed on the stored packet.
             failed_packet = await self._naming_packet_for(state.run_id)

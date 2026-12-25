@@ -18,8 +18,9 @@ from orion.curiosity.self_inquiry import SELF_DEFINITION_TEXT_CAP
 
 SELF_NOW_TEXT = "Who am I now, and how have I been showing up?"
 
-#: The whole text. Past this, the oldest letters are left out whole and named, never cut.
-STORY_MAX_CHARS = 90_000
+#: The whole text: about 40,000 tokens. Room for a week of letters, which run to 17,000-21,000 characters each (read 2026-12-25).
+#: Past it the small events of days that have a letter are shortened, then left out. A letter goes last, whole and named.
+STORY_MAX_CHARS = 150_000
 #: What was said in one day's chats, shared between the messages. A longer message is cut at a sentence.
 CHAT_CHARS_PER_DAY = 9_000
 LINE_CHARS = 600
@@ -167,8 +168,8 @@ def decide_prompt(answer: str, disagreements: Sequence[Mapping[str, Any]]) -> st
         *(f"- {d['label']}: {d['note']}" for d in disagreements),
         "",
         "Nothing is changed for you. You decide.",
-        "On the first line write KEEP, and the answer stays word for word. Or write CHANGE, and after it the whole answer "
-        f"as you want it, at most {SELF_DEFINITION_TEXT_CAP} characters.",
+        "On the first line write one word. KEEP: the answer stays word for word. CHANGE: from the next line on, write the "
+        f"whole answer as you want it, at most {SELF_DEFINITION_TEXT_CAP} characters. What you write there replaces the answer.",
     ])
 
 
@@ -198,9 +199,9 @@ def _first_word(reply: str, allowed: Sequence[str]) -> str:
     word, rest = (m.group(1).upper(), m.group(2)) if m else ("", "")
     options = "|".join(allowed)
     # "NEW. The earlier one reads like a list." is a choice: the word ends there. "NEW or EARLIER", "NEW, EARLIER" and
-    # "NEW and maybe the EARLIER" are not.
-    ended = re.match(rf"[*_\"')\]]*\s*(?:[.:;!—–-]|,(?!\s*(?:{options})\b)|$)", rest, re.IGNORECASE)
-    if word not in allowed or not (ended or not re.search(rf"\b(?:{options})\b", rest, re.IGNORECASE)):
+    # "NEW does not say who I am" are not.
+    ended = re.match(rf"[*_\"')\]]*\s*(?:[.:;!(—–-]|,(?!\s*(?:{options})\b)|$)", rest, re.IGNORECASE)
+    if word not in allowed or not ended:
         raise UnclearReply(f"the first line did not say one of {', '.join(allowed)}")
     return word
 
@@ -232,15 +233,23 @@ def read_yes_no(reply: str) -> bool:
     return _first_word(reply, ("YES", "NO")) == "YES"
 
 
-def read_decision(reply: str) -> Optional[str]:
-    """None to keep the words, else Orion's own whole new answer."""
+#: A "whole answer" shorter than this share of the old one is most likely a note about what to change.
+MIN_CHANGED_SHARE = 1 / 3
+
+
+def read_decision(reply: str, answer: str) -> Optional[str]:
+    """None to keep ``answer``, else Orion's own whole new one. "CHANGE the day to Wednesday" is an instruction, and storing
+    it would make it who Orion is: it is unclear, and asked again."""
     if _first_word(reply, ("KEEP", "CHANGE")) == "KEEP":
         return None
-    lines = str(reply).strip().splitlines()
-    head = re.sub(r"^[\W_]*change[\W_]*", "", lines[0], flags=re.IGNORECASE)
-    text = "\n".join([head, *lines[1:]]).strip()
+    first, _, rest = str(reply).strip().partition("\n")
+    if not re.fullmatch(r"[\W_]*change[\W_]*", first, re.IGNORECASE):
+        raise UnclearReply("CHANGE did not stand alone on its line")
+    text = rest.strip()
     if not text:
         raise UnclearReply("CHANGE came with no text")
+    if len(text) < len(answer.strip()) * MIN_CHANGED_SHARE:
+        raise UnclearReply("the text after CHANGE is too short to be the whole answer")
     return text
 
 
@@ -258,10 +267,12 @@ def read_marks(reply: str, records: Sequence[StoryRecord]) -> tuple[list[str], l
     d = re.search(r"DISAGREES\W*(.*)\Z", text, re.IGNORECASE | re.DOTALL)
     if d is None:
         raise UnclearReply("no DISAGREES line")
+    if re.match(r"none\b", d.group(1), re.IGNORECASE):
+        return rests, []  # a numbered remark after NONE is a remark
     found = []
     for n, note in re.findall(r"(?m)^\W*(\d+)\]?\s*[:.)-]\s*(.+)$", text[d.start(1):]):
         if int(n) in by_n:
             found.append({"ref": by_n[int(n)].ref, "label": by_n[int(n)].label, "note": note.strip()[:LINE_CHARS]})
-    if not found and not re.match(r"none\b", d.group(1), re.IGNORECASE):
+    if not found:
         raise UnclearReply("DISAGREES named no record that was shown and did not say NONE")
     return rests, found

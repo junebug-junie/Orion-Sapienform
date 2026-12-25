@@ -300,7 +300,7 @@ SELF_DEFINITION_CONCEPT_ID = "self:definition"
 SELF_DEFINITION_PRODUCED_BY = "curiosity_self_inquiry"
 SELF_DEFINITION_VERSION_SQL = (
     "SELECT version FROM self_concept_history "
-    "WHERE concept_id = :concept_id AND produced_by = :produced_by "
+    "WHERE concept_id = :concept_id AND produced_by = :produced_by AND withdrawn_at IS NULL "
     "ORDER BY (change_note IS NOT NULL) DESC, created_at DESC LIMIT 1"
 )
 

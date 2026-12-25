@@ -262,6 +262,10 @@ readers:
     role: display
     reason: SHADOW event wants (one per office visit with a story, salience = activity novelty) posted to the market; nothing in Hub obeys the decision. The visit's chat message does not read it (Juniper 2026-11-05).
     note: office camera design step C; Prime reads the funded ones (orion-mind PRIME_CONCERNS_FROM_EVENT_WANTS)
+  - module: orion/curiosity/self_now_gather.py
+    role: display
+    reason: puts a recorded arousal change into words for the text Orion reads before answering "Who am I now?" (the transition's from and to). It reads history, not the current state, and gates nothing.
+    note: 2026-12-24, evolving self Rev 11
   - module: services/orion-hub/scripts/retro_sitting.py
     role: display
     reason: SHADOW event want (one per finished sitting of 2 min or more, salience = its minutes against the last 30 days of sittings) posted to the market; nothing in Hub obeys the decision.

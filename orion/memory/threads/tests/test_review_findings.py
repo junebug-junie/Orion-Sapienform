@@ -87,7 +87,7 @@ def test_a_question_asked_again_is_paid_once():
 
 def test_nobody_answers_what_the_other_one_owes():
     got = check_moves([{"half": "juniper", "quote": "The left?", "thread": "t1", "kind": "answers", "answers": "q1"}], NEW, {"t1": tid("dog")}, {"q1": LEG})
-    assert [d.reason for d in got.dropped] == ["not_theirs_to_answer"]
+    assert [d.reason for d in got.dropped] == ["link_dropped"] and [(m.kind, m.responds_to) for m in got.kept] == [("adds", None)]
 
 
 def test_only_a_real_true_closes():

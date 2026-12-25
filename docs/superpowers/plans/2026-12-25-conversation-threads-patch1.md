@@ -64,6 +64,7 @@
   - a quote not in the named half is dropped as `quote_not_found`, and the other moves stay
   - Orion's words given as Juniper's are dropped as `wrong_side`
   - an unknown thread id, or an answer to something never asked, is dropped
+    - **Changed after the official run, awaiting Juniper.** A part with good words, side and thread but a bad link is kept without the link, and the lost link is recorded as `link_dropped`. It pays nothing. An "answers" with no link is kept as "adds". The official result does not use this
   - every move dropped gives outcome `failed`. No moves offered gives `nothing`
   - a story sentence with no message is dropped. A cause with no quote becomes `orion_reading`
   - a telling that names a cut pair as a cause is refused whole

@@ -87,7 +87,8 @@ class ThreadMoveV1(_Model):
             raise ValueError("a result that code found never closes a thread")
         if k in TALK_KINDS and self.source_ref is None and not (self.quote and self.side):
             raise ValueError(f"{k} carries the exact words and whose they are")
-        if k in ("answers", "decides", "cut", "split") and self.responds_to is None and self.source_ref is None:
+        # A yes whose question could not be found is kept as "decides" with no link. It pays nothing.
+        if k in ("answers", "cut", "split") and self.responds_to is None and self.source_ref is None:
             raise ValueError(f"{k} names the move it is about")
         if k == "cut_cause" and not (self.responds_to and self.other_move):
             raise ValueError("cut_cause names both moves")

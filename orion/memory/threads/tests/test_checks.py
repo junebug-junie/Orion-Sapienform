@@ -39,10 +39,10 @@ def test_orions_words_given_as_junipers_are_dropped():
     assert reasons(check(offer(quote="Is it any worse today?"))) == ["wrong_side"]
 
 
-def test_an_unknown_thread_or_an_answer_to_nothing_is_dropped():
+def test_an_unknown_thread_is_dropped_and_an_answer_to_nothing_loses_its_link():
     got = check(offer(thread="t9"), offer("answers", quote="back left"), offer("answers", quote="back left", answers="q7"))
-    assert reasons(got) == ["unknown_thread", "nothing_like_that_was_asked", "nothing_like_that_was_asked"]
-    assert got.outcome == "failed"
+    assert reasons(got) == ["unknown_thread", "link_dropped", "same_move_twice"]
+    assert got.outcome == "kept" and check(offer(thread="t9")).outcome == "failed"
 
 
 def test_no_moves_offered_is_nothing():

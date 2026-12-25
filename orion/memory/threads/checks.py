@@ -122,12 +122,14 @@ def check_moves(raw: Sequence[Any], turn: Turn, shown: Mapping[str, UUID], open_
     here: dict[str, ThreadMoveV1] = {}
     new: dict[str, ChatThreadV1] = {}
     for n, item in enumerate(raw, start=start_at + 1):
-        move = _one_move(item, turn, shown, open_asks, here, new, made_by, by_model, created)
+        move, link_lost = _one_move(item, turn, shown, open_asks, here, new, made_by, by_model, created)
         if isinstance(move, str):
             out.drop(move, item)
         elif any(k.move_id == move.move_id for k in out.kept):
             out.drop("same_move_twice", item)
         else:
+            if link_lost:
+                out.drop("link_dropped", item)      # the words are kept, and what it was said to answer is not
             out.kept.append(move)
             here[f"m{n}"] = move
     used = {m.thread_id for m in out.kept}
@@ -136,17 +138,18 @@ def check_moves(raw: Sequence[Any], turn: Turn, shown: Mapping[str, UUID], open_
 
 
 def _one_move(item: Any, turn: Turn, shown: Mapping[str, UUID], open_asks: Mapping[str, OpenAsk], here: Mapping[str, ThreadMoveV1],
-              new: dict[str, ChatThreadV1], made_by: MadeBy, by_model: Optional[str], created: datetime) -> ThreadMoveV1 | str:
+              new: dict[str, ChatThreadV1], made_by: MadeBy, by_model: Optional[str], created: datetime) -> tuple[ThreadMoveV1 | str, bool]:
+    """The move or why not, and whether it is kept without the link it came with."""
     if not isinstance(item, dict):
-        return "bad_shape"
+        return "bad_shape", False
     kind, side, quote = item.get("kind"), item.get("half"), item.get("quote")
     if kind not in TALK_KINDS or side not in ("juniper", "orion"):
-        return "bad_shape"
+        return "bad_shape", False
     if not isinstance(quote, str) or not quote.strip():
-        return "quote_not_found"
+        return "quote_not_found", False
     if quote not in turn.half(side):
         other = "orion" if side == "juniper" else "juniper"
-        return "wrong_side" if quote in turn.half(other) else "quote_not_found"
+        return ("wrong_side" if quote in turn.half(other) else "quote_not_found"), False
 
     label = str(item.get("thread") or "").strip()
     target = str(item.get("answers") or "").strip()
@@ -160,11 +163,13 @@ def _one_move(item: Any, turn: Turn, shown: Mapping[str, UUID], open_asks: Mappi
         elif target in here and here[target].kind in ("asks", "proposes"):
             first = here[target]      # a question asked again is one debt, held by the first time it was asked
             responds_to, thread_id, owes = first.responds_to or first.move_id, first.thread_id, first.owed_by
+    link_lost = False
     if kind in ("answers", "decides"):
-        if responds_to is None:
-            return "nothing_like_that_was_asked"
-        if kind == "answers" and owes in ("juniper", "orion") and side != owes:
-            return "not_theirs_to_answer"
+        if responds_to is None or (kind == "answers" and owes in ("juniper", "orion") and side != owes):
+            link_lost, responds_to, thread_id = True, None, None      # nothing like that was asked, or it was not theirs to answer
+            kind = "adds" if kind == "answers" else kind              # without its question it is not an answer, and it pays nothing
+    elif kind == "asks" and target and responds_to is None:
+        link_lost = True
     elif responds_to is not None and kind != "asks":      # only a question asked again may point back
         responds_to = thread_id = None
 
@@ -179,7 +184,7 @@ def _one_move(item: Any, turn: Turn, shown: Mapping[str, UUID], open_asks: Mappi
                                           opened_turn=turn.turn_id, created_at=created)
             thread_id = new[label].thread_id
         else:
-            return "unknown_thread"
+            return "unknown_thread", False
 
     closes = item.get("closes") is True if kind == "happens" else None
     owed_by = item.get("owed_by") if kind in ("asks", "proposes") else None
@@ -187,9 +192,9 @@ def _one_move(item: Any, turn: Turn, shown: Mapping[str, UUID], open_asks: Mappi
         return ThreadMoveV1(
             move_id=move_id_for(turn.turn_id, side, kind, quote, thread_id, responds_to=responds_to), thread_id=thread_id, kind=kind,
             turn_id=turn.turn_id, side=side, quote=quote, owed_by=owed_by, closes=closes, responds_to=responds_to, made_by=made_by, by_model=by_model,
-            said_at=turn.said_at, created_at=created)
+            said_at=turn.said_at, created_at=created), link_lost
     except ValidationError:
-        return "bad_shape"
+        return "bad_shape", False
 
 
 # --- a telling ---------------------------------------------------------------------------------

@@ -76,7 +76,8 @@ orion-durable-runs only: Understanding's loops, its gather step and its routes. 
 ```text
 After the merge of main of 2026-12-25 (with PR #5885), on a throwaway Postgres 16:
 services/orion-durable-runs, the whole suite
-2220 passed, 3 skipped
+2220 passed, 3 skipped. Run again on the merge commit: 2219 passed, 1 failed, 3 skipped. The one is test_integration_measure.py
+("the whole process group dies", case time limit), which passed 8 times of 8 when run again. Its other case failed once in 4 on a clean copy of main
 orion/understanding and orion/expecting
 411 passed
 Static gates of CI (the python steps of orion-static-gates.yml)

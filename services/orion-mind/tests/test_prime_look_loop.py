@@ -17,7 +17,7 @@ from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.prime import look as lk
 from orion.prime import look_verb as lv
 from orion.prime.state import PrimeConcernV1, PrimeStateV1
-from orion.prime.thought import build_frame
+from orion.prime.thought import apply_answer, build_frame, parse_answer
 from orion.schemas.prime_look import ANSWER_PATH, CameraAnswerV1
 from test_prime_loop import SETTINGS, T0, Bus, runtime
 
@@ -223,7 +223,9 @@ def test_off_nothing_is_offered_sent_read_or_written_and_the_words_are_the_same(
         assert "look" not in call["system_prompt"].split("choose at most one move", 1)[1].split("\n", 1)[0] and '"kind": "look"' not in call["system_prompt"]
         assert lk.HEADER not in call["user_prompt"] and lk.STATE_KEY not in m.bus.redis.kv
         assert not m.bus.sent and not m.answers and not m.acts and not m.rt._look_tasks
-        assert "move refused" in m.thought_note
+        answer, _ = parse_answer(ASKS)
+        told = apply_answer(PrimeStateV1(), answer, now=T0, arc_ids=[], focus_pending=False).move_refusal
+        assert told and f"move refused: {told}" in m.thought_note       # word for word what a move Prime does not have has always got
     assert lk.STATE_KEY not in reads
     assert [c[k] for c in off.rt.llm.calls for k in ("system_prompt", "user_prompt")] == [
         c[k] for c in absent.rt.llm.calls for k in ("system_prompt", "user_prompt")]
@@ -326,7 +328,7 @@ def test_an_answer_that_comes_after_its_look_ended_is_dropped(mind):
     assert k.status == "unknown" and k.act_closed
     m.rt._look_results[k.look_id] = lk.PrimeLookResultV1(look_id=k.look_id, status="answered", answer="Late.", picture_at=T0)
     m.tick(20)
-    assert m.looks[0].status == "unknown" and not m.answers and "Late." not in m.think_again()
+    assert m.looks[0].status == "unknown" and not m.answers and "Late." not in m.think_again() and not m.rt._look_results
     assert [x for x, _ in m.acts] == ["act_opened", "act_closed"]
 
 

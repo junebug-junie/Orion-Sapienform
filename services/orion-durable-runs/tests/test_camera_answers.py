@@ -37,7 +37,8 @@ def test_a_bad_answer_is_refused_and_no_database_is_said(monkeypatch):
         asyncio.run(main.prime_look_answer(ANSWER.model_dump(mode="json")))
     assert no_db.value.status_code == 503
     monkeypatch.setattr(main, "_checkpointer_cm", object())
-    for bad in ({**ANSWER.model_dump(mode="json"), "answer": ""}, {**ANSWER.model_dump(mode="json"), "status": "failed"}, {}):
+    half = {k: v for k, v in ANSWER.model_dump(mode="json").items() if k != "camera"}
+    for bad in (half, {**ANSWER.model_dump(mode="json"), "answer": ""}, {**ANSWER.model_dump(mode="json"), "status": "failed"}, {}):
         with pytest.raises(HTTPException) as refused:
             asyncio.run(main.prime_look_answer(bad))
         assert refused.value.status_code == 422 and "red box" not in str(refused.value.detail)

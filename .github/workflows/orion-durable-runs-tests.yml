@@ -5,6 +5,8 @@ on:
     paths:
       - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
       - "orion/prime/hunger.py"   # hunger's surprise bar and filter (tests/test_prime_hunger_sql_postgres.py)
+      - "orion/prime/look.py"   # what a camera answered Prime (tests/test_camera_answers.py)
+      - "orion/schemas/prime_look.py"
       - "orion/prime/attention_line.py"   # PrimeThoughtAttentionV1 (tests/test_prime_thought_attention_postgres.py)
       - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
@@ -184,6 +186,8 @@ on:
     paths:
       - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
       - "orion/prime/hunger.py"   # hunger's surprise bar and filter (tests/test_prime_hunger_sql_postgres.py)
+      - "orion/prime/look.py"   # what a camera answered Prime (tests/test_camera_answers.py)
+      - "orion/schemas/prime_look.py"
       - "orion/prime/attention_line.py"   # PrimeThoughtAttentionV1 (tests/test_prime_thought_attention_postgres.py)
       - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"

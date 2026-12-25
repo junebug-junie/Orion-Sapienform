@@ -20,6 +20,10 @@ on:
       - "orion/cognition/skill_markers.py"
       - "orion/cognition/skills_manifest.py"
       - "orion/schemas/integration_measure.py"
+      - "services/orion-cortex-exec/tests/test_skill_verbs.py"   # skills.perception.prime_look.v1
+      - "orion/prime/look_verb.py"
+      - "orion/schemas/prime_look.py"
+      - "orion/cognition/verbs/skills.perception.prime_look.v1.yaml"
       - ".github/workflows/cortex-exec-concurrency-tests.yml"
   push:
     branches: [main]
@@ -36,6 +40,10 @@ on:
       - "orion/cognition/skill_markers.py"
       - "orion/cognition/skills_manifest.py"
       - "orion/schemas/integration_measure.py"
+      - "services/orion-cortex-exec/tests/test_skill_verbs.py"   # skills.perception.prime_look.v1
+      - "orion/prime/look_verb.py"
+      - "orion/schemas/prime_look.py"
+      - "orion/cognition/verbs/skills.perception.prime_look.v1.yaml"
       - ".github/workflows/cortex-exec-concurrency-tests.yml"
 
 permissions:
@@ -68,3 +76,6 @@ jobs:
       - name: The integration measure verb registers one run and never claims more
         working-directory: services/orion-cortex-exec
         run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_integration_measure_kickoff.py
+      - name: The verb that carries Prime's question to a camera answers Prime only
+        working-directory: services/orion-cortex-exec
+        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_skill_verbs.py -k prime_look

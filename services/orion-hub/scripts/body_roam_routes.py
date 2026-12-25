@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from pathlib import Path
 from typing import Any, Literal, Optional
 
 from fastapi import APIRouter, Request
@@ -42,6 +43,14 @@ ROAM_VERB = "skills.body.roam.v1"
 CHAT_ORIGIN = "juniper"
 OWN_RUN_ORIGIN = "orion"
 RPC_TIMEOUT_SEC = 30.0
+
+
+def _verb_in_this_build() -> bool:
+    """True when this Hub was built from code that has the verb. Without it Cortex has nothing to run, and
+    a send would come back as "outcome_unknown", which reads as if the car may have done it."""
+    import orion.cognition
+
+    return any((Path(root) / "verbs" / f"{ROAM_VERB}.yaml").is_file() for root in orion.cognition.__path__)
 
 
 class BodyRoamRequest(BaseModel):
@@ -119,6 +128,9 @@ async def body_roam(req: BodyRoamRequest, request: Request) -> dict[str, Any]:
         return _refuse(req, "origin_not_allowed",
                        "this turn is neither Juniper's Hub chat nor one of Orion's own runs (an API or game turn)",
                        "not_orions_turn")
+    if not _verb_in_this_build():
+        return _refuse(req, "verb_not_deployed", f"{ROAM_VERB} is not in this build; nothing was sent to the car",
+                       "verb_not_deployed")
     claimed = req.op != "stop"
     if claimed:
         busy = live_turns.claim_move(turn)
@@ -156,7 +168,7 @@ async def body_roam(req: BodyRoamRequest, request: Request) -> dict[str, Any]:
                            sent=True, roam_corr=corr)
         sent = skill.get("sent") is not False
         logger.info("body_roam_done turn=%s corr=%s op=%s status=%s reason=%s", req.turn_id, corr, req.op,
-                    skill.get("status"), skill.get("reason"))
+                    skill.get("status"), skill.get("reason") or skill.get("why_code"))
         return {**skill, "roam_corr": corr}
     finally:
         if claimed:

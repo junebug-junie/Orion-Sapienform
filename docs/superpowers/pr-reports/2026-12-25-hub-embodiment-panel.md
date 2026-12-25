@@ -124,6 +124,22 @@ Firefox, Safari, the real page in a browser, the live car: UNVERIFIED.
   - Fix: one reader at a time.
   - Evidence: new route test.
 
+- Finding (Orion, round 1): STOP was sent once, and no answer left the screen saying only that it may or may not have worked.
+  - Fix: STOP goes out every 0.5 s under one request id until the car answers or 10 s pass. A line says the car may still be moving until the car took it.
+  - Evidence: five route tests and one page test.
+- Finding (Orion, round 1): a camera shift above zero was shown as "the camera saw motion". Live rows have large shifts at almost no strength.
+  - Fix: no verdict for roam stretches. The number is shown as not calibrated. Acceptance check 2 now rests on Juniper's label.
+  - Evidence: the moves test.
+- Finding (Orion, round 1): while the roam table does not exist, a start did not ask whether Orion had stopped the last roam.
+  - Fix: a missing table counts as unreadable, so she must confirm.
+  - Evidence: two route tests.
+- Finding (Orion, round 1): the unattended waiver took effect on whichever pull request merged first.
+  - Fix: it takes effect only on her yes to the car-side deploy on Hermes.
+  - Evidence: `test_the_waiver_starts_with_the_car_side_deploy_and_not_with_a_merge`.
+- Finding (Orion, round 1): with no roam verb in the build, Orion's ask came back as "outcome unknown".
+  - Fix: `verb_not_deployed`, nothing sent.
+  - Evidence: one route test.
+
 ## Restart required
 
 ```bash
@@ -136,7 +152,7 @@ Needs Juniper's yes. It is safe before the other two pull requests deploy.
 
 - Severity: medium. Concern: `POST /api/body/roam` accepts Orion's own runs as well as chat turns. Mitigation: the spec asks for it; narrowing is one line in `turn_origin`.
 - Severity: low. Concern: the "end the session at the car" button sends `close_window`; whether the Pi ends a `session:` lease on it is checked in the car-side pull request. Mitigation: the Pi answers with a reason either way and the panel shows it.
-- Severity: low. Concern: `scripts/check_integration_seam.py` wants the new roam channels to belong to an organ. Mitigation: the mind-side pull request registers them; if CI is red here for that, this merges after it.
+- Severity: low. Concern: `scripts/check_integration_seam.py` wants the new roam channels to belong to an organ. Mitigation: the mind-side pull request registers them, adds `services/orion-body-roam`, subscribes orion-sql-writer and re-locks the metric definitions. CI is red here until it is on main, so the merge order is mind side, car side, Hub. This corrects the earlier "Hub is safe first".
 - Severity: low. Concern: browsers. Mitigation: Juniper opens it in Firefox and on her phone after the Hub rebuild.
 
 ## PR link

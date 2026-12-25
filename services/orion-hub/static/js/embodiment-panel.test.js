@@ -318,7 +318,7 @@ test('the pill shows an open window, then a running roam', {skip}, async (t) => 
   assert.equal(pill.textContent, 'roaming');
   const motors = page.q('motors');
   assert.deepEqual(Array.from(motors.querySelectorAll('.emb-fill')).map((f) => [f.style.width, f.dataset.dir]), [['50%', 'forward'], ['100%', 'forward']]);
-  assert.match(motors.textContent, /3\.3 px between frames: the view is moving/);
+  assert.match(motors.textContent, /3\.3 px between frames \(not calibrated/);
   assert.match(motors.textContent, /Times stuck2/);
   const camera = page.q('camera');
   assert.deepEqual(Array.from(camera.querySelectorAll('.emb-bar')).map((b) => b.style.height), ['10%', '20%', '30%', '40%', '50%', '60%', '70%', '80%', '90%']);
@@ -344,6 +344,34 @@ test('STOP is one tap with no confirm, and says what the car answered', {skip}, 
   await page.tick();
   assert.equal(page.q('notice').textContent, 'Stop: No answer from the car. It may or may not have done it.');
   assert.equal(page.q('notice').dataset.tone, 'warn');
+});
+
+test('after STOP a line stays up until the car says its motors are off', {skip}, async (t) => {
+  const page = harness(t);
+  const panel = P.mount();
+  await panel.open();
+  await page.tick();
+  const hold = page.q('stop-hold');
+  assert.equal(hold.hidden, true, 'no STOP yet: no line');
+  let answer;
+  page.replies['/api/embodiment/operator'] = () => ({sent: true, answered: false, message: 'No answer'});
+  const realFetch = page.env.fetch;
+  globalThis.fetch = (url, options) => (url.includes('/operator') ? new Promise((r) => { answer = () => r(realFetch(url, options)); }) : realFetch(url, options));
+  page.q('stop').click();
+  assert.equal(hold.hidden, false);
+  assert.match(hold.textContent, /The car may still be moving/);
+  answer();
+  await page.tick(); await page.tick();
+  assert.match(hold.textContent, /has not answered STOP\. It may still be moving/);
+  assert.match(P.stopHoldWords({state: 'taken', taken_age_s: 1, power_after: true}, null).text, /still reports motor power/);
+  assert.equal(P.stopHoldWords({state: 'taken', taken_age_s: 2}, null).tone, 'warn');
+  assert.equal(P.stopHoldWords({state: 'stopped'}, null), null);
+  assert.match(P.stopHoldWords({state: 'stopped'}, 'not_sent').text, /was not sent/);
+  page.replies['/api/embodiment/overview'] = () => overview({stop: {state: 'stopped'}});
+  globalThis.fetch = page.env.fetch;
+  await panel.open();
+  await page.tick(); await page.tick();
+  assert.equal(hold.hidden, true, 'the car said zero: the line goes');
 });
 
 test('open window sends the minutes and the top speed; start asks first and can be declined', {skip}, async (t) => {

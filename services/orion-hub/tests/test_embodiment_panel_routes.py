@@ -104,6 +104,8 @@ def panel(monkeypatch):
     monkeypatch.setattr(mod, "_engine", lambda: engine)
     monkeypatch.setattr(mod, "_retina_url", lambda: "http://car.test:8733")
     monkeypatch.setattr(mod, "REPLY_WAIT_S", 0.2)
+    monkeypatch.setattr(mod, "STOP_WAIT_S", 0.3)
+    monkeypatch.setattr(mod, "STOP_RESEND_S", 0.05)
 
     async def no_room():
         raise ConnectionError("room reader not wired in this test")
@@ -339,7 +341,8 @@ def test_moves_merge_single_moves_and_roam_segments_newest_first(panel):
     assert (demo["chooser"], demo["camera_saw_motion"], demo["label"]) == ("remote", True, "moved")
     assert (old["chooser"], old["why"], old["left"], old["asked_ms"], old["duration_ms"]) == ("orion", "to see the door", 110, 700, 700)
     assert old["camera_saw_motion"] is None and old["witness_reason"] == "uncalibrated", "no verdict is not 'did not move'"
-    assert (seg["kind"], seg["chooser"], seg["speed_peak"], seg["camera_saw_motion"], seg["duration_ms"]) == ("roam", "juniper", 150, True, 20000)
+    assert (seg["kind"], seg["chooser"], seg["speed_peak"], seg["camera_saw_motion"], seg["duration_ms"]) == ("roam", "juniper", 150, None, 20000)
+    assert seg["witness_reason"] == "uncalibrated" and seg["shift_px_total"] > 0, "the number shows; it is not a verdict"
     assert "trace" not in seg
 
 
@@ -424,8 +427,60 @@ def test_stop_with_no_answer_is_no_answer_not_failure(panel):
     assert got.status_code == 200
     out = got.json()
     assert out["sent"] is True and out["answered"] is False and "ok" not in out
-    assert out["message"] == "No answer from the car. It may or may not have done it."
-    assert len(panel.bus.sent) == 1, "the stop still left the Hub"
+    assert out["message"] == "No answer from the car. It may still be moving. Use the remote."
+    asks = [envelope.payload for _, envelope in panel.bus.sent]
+    assert len(asks) >= 3, "STOP goes out again until the car answers"
+    assert {a["request_id"] for a in asks} == {out["request_id"]} and {a["op"] for a in asks} == {"stop"}
+    held = panel.client.get("/api/embodiment/overview").json()["stop"]
+    assert held["state"] == "unanswered" and held["sends"] == len(asks)
+
+
+def test_stop_stops_sending_when_the_car_answers(panel):
+    def third_time(channel, payload):
+        return ("reply", {"request_id": payload["request_id"], "op": "stop", "ok": True}) if len(panel.bus.sent) == 3 else None
+
+    panel.bus.answer = third_time
+    out = panel.client.post("/api/embodiment/operator", json={"op": "stop"}, headers=PAGE).json()
+    assert out["answered"] is True and out["ok"] is True and len(panel.bus.sent) == 3
+
+
+def test_a_stop_whose_first_publish_fails_is_sent_again(panel):
+    real, tries = panel.bus.publish, []
+
+    async def flaky(channel, envelope):
+        tries.append(channel)
+        if len(tries) == 1:
+            raise ConnectionError("bus blinked")
+        await real(channel, envelope)
+
+    panel.bus.publish = flaky
+    panel.bus.answer = reply_ok()
+    assert panel.client.post("/api/embodiment/operator", json={"op": "stop"}, headers=PAGE).json()["answered"] is True
+
+
+def test_the_car_may_still_be_moving_until_it_reports_zero_after_the_stop(panel):
+    def held():
+        return panel.client.get("/api/embodiment/overview").json()["stop"]
+
+    assert held()["state"] == "none"
+    panel.client.post("/api/embodiment/operator", json={"op": "stop"}, headers=PAGE)
+    # A zero line before the car took the STOP proves nothing: a jog also reports zero.
+    panel.cache.ingest_status(status())
+    assert held()["state"] == "unanswered"
+    # The car's yes can arrive after the wait. It still counts.
+    panel.cache.ingest_reply({"request_id": held()["request_id"], "op": "stop", "ok": True})
+    assert held()["state"] == "taken"
+    panel.cache.ingest_status(status("cruising", roam_id="roam-1", left=120, right=120))
+    assert held()["state"] == "taken" and held()["power_after"] is True
+    panel.cache.ingest_status(status("ended", roam_id="roam-1", ended_reason="stopped_by_juniper"))
+    assert held()["state"] == "stopped"
+
+
+def test_a_car_that_refuses_the_stop_has_not_taken_it(panel):
+    panel.bus.answer = lambda channel, payload: ("reply", {"request_id": payload["request_id"], "op": "stop", "ok": False,
+                                                          "reason": "request_invalid"})
+    panel.client.post("/api/embodiment/operator", json={"op": "stop"}, headers=PAGE)
+    assert panel.client.get("/api/embodiment/overview").json()["stop"]["state"] == "unanswered"
 
 
 def test_an_answer_for_another_request_does_not_count(panel):
@@ -467,6 +522,19 @@ def test_jog_and_label_carry_their_fields_and_bad_ones_send_nothing(panel):
     assert len(panel.bus.sent) == 2
 
 
+def test_a_roam_ask_with_no_verb_in_the_build_is_refused_and_not_sent(monkeypatch):
+    from orion.cognition import __path__ as roots
+
+    has_it = any((Path(r) / "verbs" / f"{roam_mod.ROAM_VERB}.yaml").is_file() for r in roots)
+    assert roam_mod._verb_in_this_build() is has_it
+    turn = SimpleNamespace(browser_turn_outside_docker=True, origin=None)
+    monkeypatch.setattr(roam_mod, "_verb_in_this_build", lambda: False)
+    monkeypatch.setattr(roam_mod, "is_docker_network_caller", lambda host: True)
+    monkeypatch.setattr(roam_mod.live_turns, "lookup", lambda turn_id: turn)
+    got = asyncio.run(roam_mod.body_roam(roam_mod.BodyRoamRequest(turn_id="t1", op="start"), SimpleNamespace(client=None)))
+    assert (got["status"], got["reason"], got["sent"]) == ("refused", "verb_not_deployed", False)
+
+
 def test_no_bus_means_nothing_was_sent_and_says_so(panel, monkeypatch):
     monkeypatch.setattr(mod, "_bus", lambda: None)
     got = panel.client.post("/api/embodiment/operator", json={"op": "stop"}, headers=PAGE)
@@ -501,6 +569,7 @@ def accept(roam_id="roam-7"):
 
 
 def test_start_roam_as_juniper_in_the_open_window(panel):
+    make_tables(panel.engine)
     open_window(panel)
     panel.bus.answer = accept()
     out = panel.client.post("/api/embodiment/roam", json={"op": "start", "intent": "find the door"}, headers=PAGE).json()
@@ -514,6 +583,7 @@ def test_start_roam_as_juniper_in_the_open_window(panel):
 
 
 def test_start_defaults_the_intent_to_explore_and_a_refusal_keeps_its_reason(panel):
+    make_tables(panel.engine)
     open_window(panel)
     panel.bus.answer = lambda channel, payload: ("status", status("idle", request_id=payload["request_id"], accepted=False,
                                                                   refuse_reason="camera_blind"))
@@ -592,7 +662,16 @@ def test_when_the_last_end_cannot_be_read_a_start_needs_her_confirm(panel, monke
     assert ok.status_code == 200 and len(panel.bus.sent) == 1
 
 
-def test_no_stored_table_yet_is_not_an_unreadable_end(panel):
+def test_a_missing_table_does_not_read_as_no_roam_ever_ended(panel):
+    open_window(panel)
+    panel.bus.answer = accept()
+    assert panel.client.get("/api/embodiment/overview").json()["last_roam_end_unreadable"] is True
+    got = panel.client.post("/api/embodiment/roam", json={"op": "start"}, headers=PAGE)
+    assert got.status_code == 409 and got.json()["detail"]["code"] == "last_roam_end_unreadable" and panel.bus.sent == []
+
+
+def test_an_empty_table_means_no_roam_has_ended(panel):
+    make_tables(panel.engine)
     open_window(panel)
     panel.bus.answer = accept()
     assert panel.client.get("/api/embodiment/overview").json()["last_roam_end_unreadable"] is False
@@ -644,6 +723,7 @@ def orion(monkeypatch):
     live_turns._reset_for_tests()
     cortex = FakeCortex()
     monkeypatch.setattr(roam_mod, "_cortex_client", lambda: cortex)
+    monkeypatch.setattr(roam_mod, "_verb_in_this_build", lambda: True)  # it comes with the mind-side build
     app = FastAPI()
     app.include_router(roam_mod.router)
     yield SimpleNamespace(inside=caller(app, "172.18.0.9"), outside=caller(app, "192.168.1.20"), cortex=cortex)

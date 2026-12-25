@@ -5939,6 +5939,8 @@ Rules the panel keeps:
 
 - Every number shows its age or says it is missing. A part that is down is never drawn as zero.
 - No answer from the car within the wait reads "No answer from the car. It may or may not have done it." It is not shown as a failure.
+- STOP goes out again every 0.5 s, under one request id, until the car answers or 10 s pass. A line under the top bar says "the car may still be moving" until the car says it took the STOP. It changes to "took STOP, has not reported its motors since", and goes away when a later status line says both motors are at zero. The Hub keeps this in memory, so a Hub restart forgets it.
+- A roam stretch gets no "the camera saw motion" verdict. The shift is shown as a number, because it is not calibrated.
 - The start dialog says that no stop button is fitted on the car and that the stairs must be blocked.
 - A roam that Orion stopped is not started again silently. The panel says "Orion stopped the last roam" first, and the route refuses the start without `confirm_orion_stopped`.
 
@@ -5951,16 +5953,16 @@ Routes, all under `/api/embodiment`:
 | `GET /nav` | free floor and camera shift, proxied |
 | `GET /moves?limit&before` | `embodied_action` rows and roam segments merged, newest first |
 | `GET /decisions`, `GET /places` | Kev's choices (stored, plus what the Hub heard live); remembered places |
-| `POST /operator` | open or close the window, stop, jog, label, car-mic talk. Publishes `PhysicalBodyOperatorRequestV1` on `orion:physical_body:operator_request` and waits about 3 s for the reply with the same `request_id` |
+| `POST /operator` | open or close the window, stop, jog, label, car-mic talk. Publishes `PhysicalBodyOperatorRequestV1` on `orion:physical_body:operator_request` and waits about 3 s (STOP: up to 10 s, sending again) for the reply with the same `request_id` |
 | `POST /roam` | start, stop or re-aim a roam as Juniper (`PhysicalBodyRoamRequestV1`, chooser `juniper`) and waits for the status that carries the `request_id` |
 
 The two POST routes answer only the Hub page: a caller on a Docker network (Orion's turn sandbox) gets 403, and so does a request without `X-Requested-With: orion-hub` and a JSON body. Reading stays open to Orion.
 
 The Hub also listens to `orion:physical_body:roam:status`, `orion:physical_body:operator_reply` and `orion:body_roam:decision`. It keeps the newest status and a short ring of decisions in memory. The tables `embodied_roam_segment`, `body_roam_decision` and `body_place` come with the mind-side build; until they exist each reader answers `not_there_yet`.
 
-`POST /api/body/roam` (`scripts/body_roam_routes.py`) is for Orion, not for the panel. It is the roam twin of `POST /api/body/move`: it answers only Orion's turn sandbox, only for a turn that is running on this Hub now, and it asks cortex for `skills.body.roam.v1`. Two kinds of turn pass, as the spec says: a turn from Juniper's Hub chat (sent with `utterance_origin=juniper`) and one of Orion's own runs (`utterance_origin=orion`). The verb, the open window and the Pi still decide. A stop is never held back by the turn's request budget.
+`POST /api/body/roam` (`scripts/body_roam_routes.py`) is for Orion, not for the panel. It is the roam twin of `POST /api/body/move`: it answers only Orion's turn sandbox, only for a turn that is running on this Hub now, and it asks cortex for `skills.body.roam.v1`. Two kinds of turn pass, as the spec says: a turn from Juniper's Hub chat (sent with `utterance_origin=juniper`) and one of Orion's own runs (`utterance_origin=orion`). The verb, the open window and the Pi still decide. A stop is never held back by the turn's request budget. When the Hub was built without the verb the answer is `verb_not_deployed` and nothing is sent.
 
-Limits that keep the panel safe to leave open: the two proxied reads have one 4 s deadline each and a size cap (4 MB for a frame, 64 KB for `/nav`), and a frame is only ever served as a picture. The page keeps at most one overview read and one history read out at a time and gives each up after 8 s, so slow reads cannot use up the browser's connections and hold back STOP. A start is refused with `last_roam_end_unreadable` (409) when the Hub heard no roam end live and could not read the stored ones; the page then asks her first, as it does after Orion stopped a roam.
+Limits that keep the panel safe to leave open: the two proxied reads have one 4 s deadline each and a size cap (4 MB for a frame, 64 KB for `/nav`), and a frame is only ever served as a picture. The page keeps at most one overview read and one history read out at a time and gives each up after 8 s, so slow reads cannot use up the browser's connections and hold back STOP. A start is refused with `last_roam_end_unreadable` (409) when the Hub heard no roam end live and could not read the stored ones, also when the table does not exist yet; the page then asks her first, as it does after Orion stopped a roam.
 
 Env: `HUB_BODY_RETINA_URL` (default `http://100.124.50.72:8733`) is where the car camera answers on the Pi.
 

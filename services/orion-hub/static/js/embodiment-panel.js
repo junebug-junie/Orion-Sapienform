@@ -255,6 +255,20 @@
     return results;
   }
 
+  // The line that stays up after a STOP until the car has said its motors are off. null: nothing to say.
+  // local: what this page knows before the Hub's overview says it: 'sending', 'not_sent', 'unanswered' or null.
+  function stopHoldWords(stop, local) {
+    const s = stop || {state: 'none'};
+    if (local === 'not_sent') return {tone: 'bad', text: 'STOP was not sent. The car may still be moving. Use the remote.'};
+    if (local === 'sending') return {tone: 'bad', text: 'STOP is going out again and again until the car answers. The car may still be moving.'};
+    if (local === 'unanswered' || s.state === 'unanswered') return {tone: 'bad', text: 'The car has not answered STOP. It may still be moving. Use the remote.'};
+    if (s.state !== 'taken') return null;
+    if (s.power_after) return {tone: 'bad', text: 'The car took STOP but still reports motor power. Use the remote.'};
+    // With no window open the car sends no status lines, so no later line can say zero.
+    return num(s.taken_age_s) && s.taken_age_s > 60 ? null
+      : {tone: 'warn', text: 'The car took STOP ' + ageWords(s.taken_age_s) + '. It has not reported its motors since. An old command dies within a second.'};
+  }
+
   function labelBody(actionId, label) { return {op: 'label', action_id: actionId, label}; }
 
   function chooserWords(row) {
@@ -271,7 +285,9 @@
   function sawWords(row) {
     if (row.camera_saw_motion === true) return 'yes';
     if (row.camera_saw_motion === false) return 'no';
-    return 'no verdict' + (row.witness_reason ? ' (' + String(row.witness_reason).replace(/_/g, ' ') + ')' : '');
+    const why = row.witness_reason ? [String(row.witness_reason).replace(/_/g, ' ')] : [];
+    if (num(row.shift_px_total)) why.push(Math.round(row.shift_px_total) + ' px of shift in all');
+    return 'no verdict' + (why.length ? ' (' + why.join(', ') + ')' : '');
   }
 
   function speedWords(row) {
@@ -407,6 +423,7 @@
     '[data-tone=bad]>.emb-dot,.emb-dot[data-tone=bad]{background:#f87171}',
     '.emb-notice{padding:4px 12px;min-height:22px;font-size:12px;color:#fde68a;border-bottom:1px solid #1f2937}',
     '.emb-notice[data-tone=good]{color:#a7f3d0}.emb-notice[data-tone=bad]{color:#fecaca}',
+    '.emb-stop-hold{flex:0 0 auto;padding:8px 12px;font-size:14px;font-weight:700;background:#7f1d1d;color:#fff}.emb-stop-hold[data-tone=warn]{background:#78350f}.emb-stop-hold[hidden]{display:none}',
     '.emb-strip-wrap{padding:4px 12px 6px;border-bottom:1px solid #1f2937}',
     '.emb-strip-scroll{overflow-x:auto;-webkit-overflow-scrolling:touch}',
     '.emb-strip{position:relative;width:400%;height:30px;background:#111827;border-radius:6px}',
@@ -499,7 +516,7 @@
     const state = {
       open: false, overview: null, overviewError: null, nav: null, moves: [], movesParts: null, nextBefore: null,
       decisions: [], decisionParts: null, places: null, camOn: true, camSource: 'car', camFrameAt: null,
-      camDown: null, camBusy: false, camNextAt: 0, plan: [], results: [], running: false, stopRun: false,
+      camDown: null, camBusy: false, camNextAt: 0, plan: [], results: [], running: false, stopRun: false, stopLocal: null, stopPress: 0,
       filter: 'all', busy: false, listening: null,
     };
 
@@ -509,6 +526,8 @@
       frame: fact('Last camera frame'), move: fact('Last move'),
     };
     const notice = h('div', {class: 'emb-notice', role: 'status', 'aria-live': 'polite', data: {emb: 'notice'}});
+    const stopHold = h('div', {class: 'emb-stop-hold', role: 'alert', data: {emb: 'stop-hold'}});
+    stopHold.hidden = true;
     const stopButton = h('button', {type: 'button', class: 'emb-stop', text: 'STOP', title: 'Stop the motors now and end the roam. The window stays open.', data: {emb: 'stop'}, onclick: () => operator({op: 'stop'}, 'STOP')});
     const top = h('div', {class: 'emb-top'}, [stopButton, h('div', {class: 'emb-facts'}, Object.keys(facts).map((k) => facts[k].row))]);
     const strip = h('div', {class: 'emb-strip', data: {emb: 'strip'}});
@@ -641,7 +660,7 @@
     ]);
 
     host.append(
-      top, notice,
+      top, stopHold, notice,
       h('div', {class: 'emb-scroll'}, [h('div', {class: 'emb-sub'}, [h('div', {class: 'emb-strip-wrap'}, [stripScroll, stripNote]), kick]), h('div', {class: 'emb-grid'}, [
         h('div', {class: 'emb-col'}, [cameraCard, motorsCard, roamCard]),
         h('div', {class: 'emb-col'}, [sensorsCard, mindCard, plannerCard, movesCard]),
@@ -683,12 +702,19 @@
 
     // One button press for the car. STOP is never held back by another press that is still waiting.
     async function operator(body, name) {
+      const isStop = body.op === 'stop';
+      const mine = isStop ? (state.stopPress += 1) : 0;
+      if (isStop) { state.stopLocal = 'sending'; drawStop(); }
       say('warn', name + ': sent, waiting for the car.');
       let res;
       try {
         res = await post('/operator', body);
       } catch (err) {
         res = {error: name + ' was not sent: ' + err.message};
+      }
+      if (isStop && mine === state.stopPress) { // a newer press speaks for itself
+        state.stopLocal = res.error ? 'not_sent' : res.answered && res.ok !== false ? null : 'unanswered';
+        drawStop();
       }
       const words = resultWords(res);
       say(words.tone, name + ': ' + words.text + detailWords(res));
@@ -730,7 +756,18 @@
     }
 
     // ---- drawing
+    function drawStop() {
+      const held = state.overview && state.overview.stop;
+      // A late yes: the Hub heard the car take this STOP after the page stopped waiting.
+      if (state.stopLocal === 'unanswered' && held && (held.state === 'taken' || held.state === 'stopped')) state.stopLocal = null;
+      const words = stopHoldWords(held, state.stopLocal);
+      stopHold.hidden = !words;
+      stopHold.textContent = words ? words.text : '';
+      if (words) stopHold.dataset.tone = words.tone;
+    }
+
     function drawTop(now) {
+      drawStop();
       const o = state.overview;
       if (!o) {
         const why = state.overviewError ? 'The Hub did not answer (' + state.overviewError + ')' : 'not read yet';
@@ -826,7 +863,7 @@
       else row('Wheel commands', 'heard ' + ageWords(roamPart.age_s) + ', out of ' + max);
       const nav = state.nav && state.nav.state === 'ok' ? state.nav.nav : null;
       const shift = nav && num(nav.shift_px) ? nav.shift_px : live && num(s.shift_px) ? s.shift_px : null;
-      row('Is it moving? (camera shift)', shift === null ? 'not measured' : shift.toFixed(1) + ' px between frames' + (shift > 0.5 ? ': the view is moving' : ': the view is still'));
+      row('Is it moving? (camera shift)', shift === null ? 'not measured' : shift.toFixed(1) + ' px between frames (not calibrated: it does not prove the car moves)');
       row('Times stuck', live ? String(s.stuck_count) : 'not known');
       row('Times it backed out', live ? String(s.escapes) : 'not known');
       row('Roam stretches stored', live ? String(s.segments_stored) : 'not known');
@@ -1299,7 +1336,7 @@
   const api = {
     ageWords, spanWords, linkWords, ownerWords, leafWords, leaseWords, roamWords, roamRunning, pillText, freeBars,
     leanPct, leanWords, wheelBar, jogWheels, jogBody, jogWords, stallList, resultWords, runSequence, labelBody,
-    filterMoves, sawWords, speedWords, chooserWords, timelineMarks, timelineItems, mirrorRows, roomRows, roomState,
+    filterMoves, sawWords, stopHoldWords, speedWords, chooserWords, timelineMarks, timelineItems, mirrorRows, roomRows, roomState,
     decisionWords, optionWords, confirmStartText, mount, CHAT_EVENT, STALL_SPEEDS,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

@@ -18,6 +18,9 @@ Rules this file keeps:
 - The two POST routes answer only her own page. Orion's sandbox is on a Docker network and is refused,
   so nothing there can act as Juniper.
 - No answer from the car within the wait is "no answer", not "failed". The car may still have done it.
+- STOP is sent again and again until the car answers it, and the overview says "the car may still be
+  moving" until the car took it.
+- The camera shift is not calibrated, so no roam stretch gets a "the camera saw motion" verdict.
 - A roam that Orion stopped is not started again unless she confirms it.
 - A table the mind-side build has not created yet reads as "not_there_yet".
 """
@@ -84,8 +87,13 @@ PI_FRAME_MAX_BYTES = 4 * 1024 * 1024
 PI_NAV_MAX_BYTES = 64 * 1024
 DB_PART_TTL_S = 5.0
 ROOM_TIMEOUT_S = 3.0
+# STOP goes out again this often until the car answers, for this long. A STOP is safe to repeat. After 10 s
+# with no bus the car ends its own roam (BUS_LOST_S in orion-body-runtime), so more sends add nothing.
+STOP_RESEND_S = 0.5
+STOP_WAIT_S = 10.0
 ORION_STOPPED = "stopped_by_orion"
 NO_ANSWER = "No answer from the car. It may or may not have done it."
+STOP_NO_ANSWER = "No answer from the car. It may still be moving. Use the remote."
 
 
 def _utcnow() -> datetime:
@@ -126,6 +134,8 @@ class RoamPanelCache:
         self._paces_at: Optional[datetime] = None
         self._decisions: Deque[BodyRoamDecisionV1] = deque(maxlen=int(max_decisions))
         self._decision_received_at: Optional[datetime] = None
+        # Her newest STOP, until the car says its motors are at zero after it.
+        self._stop: Optional[Dict[str, Any]] = None
         self._waiters: Dict[str, "asyncio.Future[Any]"] = {}
         self.received_count = 0
         self.invalid_count = 0
@@ -142,6 +152,15 @@ class RoamPanelCache:
             self._status_received_at = received_at or self._clock()
             if self._status is None or _utc(status.observed_at) >= _utc(self._status.observed_at):
                 self._status = status
+            stop = self._stop
+            # Only a line that came after the car took the STOP counts. The car sends its answers and its
+            # status lines in one queue, so the order here is the order there. A zero before that proves
+            # nothing: during a jog the status says 0 too.
+            if stop is not None and stop["state"] == "taken":
+                if status.left == 0 and status.right == 0:
+                    stop.update(state="stopped", stopped_at=self._status_received_at)
+                else:
+                    stop["power_after"] = True
             if status.phase == "ended" and status.ended_reason is not None:
                 end = {"roam_id": status.roam_id, "reason": status.ended_reason,
                        "at": _utc(status.observed_at).isoformat(), "started_by": status.started_by,
@@ -160,6 +179,9 @@ class RoamPanelCache:
         with self._lock:
             self._last_reply = reply
             self._last_reply_at = self._clock()
+            stop = self._stop
+            if stop is not None and stop["request_id"] == reply.request_id and stop["state"] == "unanswered" and reply.ok:
+                stop.update(state="taken", taken_at=self._last_reply_at)
             if isinstance(paces, dict) and paces and all(isinstance(v, int) and not isinstance(v, bool) for v in paces.values()):
                 self._paces = {str(k): int(v) for k, v in paces.items()}
                 self._paces_at = self._last_reply_at
@@ -186,6 +208,29 @@ class RoamPanelCache:
                 self.invalid_count += 1
             logger.warning("embodiment_panel_%s_invalid dropped", what, exc_info=True)
             return None
+
+    # --- STOP ---
+
+    def stop_pressed(self, request_id: str) -> None:
+        with self._lock:
+            self._stop = {"request_id": request_id, "state": "unanswered", "pressed_at": self._clock(), "sends": 0,
+                          "taken_at": None, "stopped_at": None, "power_after": False}
+
+    def stop_sent(self, request_id: str) -> None:
+        with self._lock:
+            if self._stop is not None and self._stop["request_id"] == request_id:
+                self._stop["sends"] += 1
+
+    def _stop_view(self, now: datetime) -> Dict[str, Any]:
+        """unanswered: the car may still be moving. taken: it said yes, no motor line heard since.
+        stopped: it said yes and then reported both motors at zero. none: no STOP since the Hub started."""
+        with self._lock:
+            stop = dict(self._stop) if self._stop else None
+        if stop is None:
+            return {"state": "none"}
+        return {"state": stop["state"], "request_id": stop["request_id"], "sends": stop["sends"],
+                "pressed_age_s": _age_s(stop["pressed_at"], now), "taken_age_s": _age_s(stop["taken_at"], now),
+                "power_after": stop["power_after"]}
 
     # --- waiters ---
 
@@ -263,6 +308,7 @@ class RoamPanelCache:
         if paces is not None:
             in_use = {"state": "ok", "age_s": _age_s(paces_at, now), "paces": paces}
         return {"roam": roam, "decision": decision, "last_car_answer": answer, "paces_in_use": in_use,
+                "stop": self._stop_view(now),
                 "received_count": received, "invalid_count": invalid}
 
     # --- bus ---
@@ -532,8 +578,9 @@ def segment_view(row: Dict[str, Any]) -> Dict[str, Any]:
         "chooser": row.get("started_by"), "intent": row.get("intent"), "why": row.get("why"),
         "speed_ceiling": row.get("speed_ceiling"), "speed_peak": peak,
         "driven_share": row.get("driven_share"), "shift_px_total": shift,
-        # Motion is the camera shift (spec, non-goals), never a motor ack.
-        "camera_saw_motion": None if shift is None else float(shift) > 0.0,
+        # No verdict. The shift is a sum with no strength and no calibration: live rows show 33 px at a
+        # strength of 0.04 (2026-12-25). The number is shown; what it means is not known until labels exist.
+        "camera_saw_motion": None, "witness_reason": "uncalibrated" if shift is not None else "not_measured",
         "stuck_count": row.get("stuck_count"), "escapes": row.get("escapes"),
         "roam_ended_reason": row.get("roam_ended_reason"), "label": None,
     }
@@ -646,10 +693,11 @@ async def last_roam_end(*, now: Optional[datetime] = None) -> Dict[str, Any]:
     stored = (await asyncio.to_thread(read_db_parts, now=now or _utcnow()))["last_end"]
     candidates = [e for e in (live, stored.get("end")) if e and e.get("at")]
     if not candidates:
-        # could_not_read: the stored rows exist or may exist, and the Hub failed to read them. That is
-        # not the same as "no roam has ever ended", and a start must not treat it as such.
+        # could_not_read: the Hub cannot tell whether a roam ended, or how. That is not the same as "no roam
+        # has ever ended", and a start must not treat it as such. A missing table counts too: a roam can
+        # have run with nothing to store it, and a Hub restart forgets what was heard live.
         return {"state": "not_known", "reason": f"nothing heard live; stored history: {stored['state']}", "end": None,
-                "could_not_read": stored["state"] in ("unreadable", "no_database")}
+                "could_not_read": stored["state"] != "ok"}
     return {"state": "ok", "end": max(candidates, key=lambda e: e["at"]), "could_not_read": False}
 
 
@@ -783,6 +831,7 @@ async def build_overview(*, now: Optional[datetime] = None) -> Dict[str, Any]:
         "decision": live["decision"],
         "last_car_answer": live["last_car_answer"],
         "paces_in_use": live["paces_in_use"],
+        "stop": live["stop"],
         "last_move": {"parts": stored["last_move"]["parts"], "move": last_move,
                       "age_s": _age_s(_ts(last_move["at"]), now) if last_move else None},
         "counts": stored["counts"],
@@ -954,6 +1003,49 @@ async def _send_and_wait(channel: str, kind: str, message: BaseModel, *, request
         roam_panel_cache.forget(request_id)
 
 
+async def _send_stop_until_answered(message: PhysicalBodyOperatorRequestV1) -> Any:
+    """Publish her STOP again and again, under one request_id, until the car answers or STOP_WAIT_S passes.
+
+    A failed publish is tried again too. None: it went out at least once and nothing came back.
+    """
+    bus = _bus()
+    if bus is None:
+        raise HTTPException(503, "Nothing was sent: the Hub is not connected to the bus. "
+                                 "Use the remote to stop the car if it is moving.")
+    request_id = message.request_id
+    waiter = roam_panel_cache.expect(request_id)
+    roam_panel_cache.stop_pressed(request_id)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + STOP_WAIT_S
+    sent, last_error = 0, ""
+    try:
+        while True:
+            fresh = message.model_copy(update={"requested_at": _utcnow()})
+            try:
+                await asyncio.wait_for(
+                    bus.publish(OPERATOR_REQUEST_CHANNEL,
+                                BaseEnvelope(kind=PHYSICAL_BODY_OPERATOR_REQUEST_KIND, source=_source_ref(),
+                                             correlation_id=request_id, payload=fresh.model_dump(mode="json"))),
+                    timeout=max(STOP_RESEND_S, 0.05))
+                sent += 1
+                roam_panel_cache.stop_sent(request_id)
+            except Exception as exc:  # noqa: BLE001 - try again until the deadline
+                last_error = type(exc).__name__
+                logger.warning("embodiment_stop_publish_failed request_id=%s error=%s", request_id, last_error)
+            left = deadline - loop.time()
+            done, _ = await asyncio.wait({waiter}, timeout=max(0.0, min(STOP_RESEND_S, left)))
+            if done:
+                return waiter.result()
+            if loop.time() >= deadline:
+                break
+        if not sent:
+            raise HTTPException(503, f"STOP may not have been sent ({last_error}). "
+                                     "Use the remote to stop the car if it is moving.")
+        return None
+    finally:
+        roam_panel_cache.forget(request_id)
+
+
 def _operator_wait_s(body: OperatorBody) -> float:
     extra = 0.0
     if body.op == "jog" and body.duration_ms:
@@ -973,14 +1065,18 @@ async def embodiment_operator(body: OperatorBody, request: Request,
                                                 **body.model_dump(exclude_none=True))
     except ValidationError as exc:
         raise HTTPException(422, f"Nothing was sent: {_plain(exc)}") from exc
-    wait_s = _operator_wait_s(body)
-    reply = await _send_and_wait(OPERATOR_REQUEST_CHANNEL, PHYSICAL_BODY_OPERATOR_REQUEST_KIND, message,
-                                 request_id=request_id, corr=request_id, wait_s=wait_s)
+    if body.op == "stop":
+        wait_s = STOP_WAIT_S
+        reply = await _send_stop_until_answered(message)
+    else:
+        wait_s = _operator_wait_s(body)
+        reply = await _send_and_wait(OPERATOR_REQUEST_CHANNEL, PHYSICAL_BODY_OPERATOR_REQUEST_KIND, message,
+                                     request_id=request_id, corr=request_id, wait_s=wait_s)
     logger.info("embodiment_operator op=%s request_id=%s answered=%s ok=%s reason=%s", body.op, request_id,
                 reply is not None, getattr(reply, "ok", None), getattr(reply, "reason", None))
     if reply is None:
         return {"sent": True, "answered": False, "op": body.op, "request_id": request_id, "waited_s": wait_s,
-                "message": NO_ANSWER}
+                "message": STOP_NO_ANSWER if body.op == "stop" else NO_ANSWER}
     return {"sent": True, "answered": True, "op": body.op, "request_id": request_id, "ok": reply.ok,
             "reason": reply.reason, "lease_id": reply.lease_id, "action_id": reply.action_id, "detail": reply.detail,
             "replied_at": reply.replied_at.isoformat()}

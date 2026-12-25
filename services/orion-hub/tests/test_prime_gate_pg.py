@@ -1006,7 +1006,7 @@ async def test_the_days_two_counts_and_the_view_agree_and_the_day_is_denvers(w):
     async with w.pool.acquire() as conn, conn.transaction():
         await conn.execute("SET LOCAL ROLE orion_readonly")
         assert await conn.fetchval("SELECT count(*) FROM prime_gate_event") == 6 and await conn.fetchval("SELECT count(*) FROM prime_gate_email") == 3
-        [row] = await conn.fetch("SELECT * FROM prime_gate_daily")
+        [row] = await conn.fetch("SELECT * FROM prime_gate_daily")   # fails when the view runs as its reader (security_invoker)
     assert (row["thoughts"], row["acts_started"], row["moves_refused"], row["messages_alone"], row["messages_beside_a_move"]) == (2, 1, 1, 1, 2)
     assert (row["left_undecided"], row["left_choice_refused"]) == (1, 1) and (await w.row("undecided_2"))["state"] == "refused"
     assert row["emails_sent"] == 3 and json.loads(row["emails_by_status"]) == {"sent": 3} and row["chat_sends_on_the_cap"] == 1

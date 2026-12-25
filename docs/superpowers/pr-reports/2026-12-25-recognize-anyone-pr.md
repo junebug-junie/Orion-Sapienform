@@ -1,0 +1,186 @@
+## Why this exists
+
+Orion mostly knows one face. Other people Juniper has labelled come out as "someone", or worse, as the wrong person, because today's rule passes a name along when two bodies look alike. Clothes turned out to be a bad guide: in the strongest quarter of same-day body matches, 112 of 330 were the wrong person.
+
+## The broader arc
+
+Orion should recognize anybody Juniper has labelled, at every camera, and learn from her corrections. The design is `docs/superpowers/specs/2026-12-24-recognize-anyone-one-push-design.md`. This is its second and largest part, built to `docs/superpowers/specs/2026-12-24-recognize-anyone-build-contract.md`. Juniper asked for the whole path in one go on 2026-12-24.
+
+## What came before
+
+- PR #5835 stores what a newer face model (AdaFace) sees, and nothing read it. This is its first reader.
+- PR #5881 keeps passing people at full size and holds the design. This builds the parts it left for later.
+- PR #5906 (open) lets a uniform, or the lack of one, rule out a guess. It merges first; then this branch takes main in.
+
+## Related tickets
+
+- When Juniper corrects a camera's name, what Orion already said or remembered stays wrong: issue #5788. This gives Orion the correction in their next turns. The second half of that ticket, "how could you tell" facts that follow a corrected link, is not solved here, so the ticket stays open.
+- Somebody must check that more camera work does not slow the office camera: issue #5785. The walkway now looks faster while somebody walks through, so its readings matter after the deploy.
+
+## What this changes
+
+Nothing Orion hears changes on the day this is deployed. Then, step by step:
+
+- For every camera visit there is one written answer to "who was it?": a name, somebody seen before without a name, somebody new, or unclear. It comes from the face alone.
+- Juniper gets a page in the Hub, "the sitting". It shows past visits one at a time and asks "Is this X?". Her answers are kept as she gives them, on the laptop or the phone.
+- A camera may tell Orion names only after it passed her checks: 60 visits checked over 8 people with at most 1 wrong, 20 of them at that camera with at most 1 wrong.
+- Her answers also teach. "Yes" adds the visit's pictures to that person's album, "no" keeps them out, and past visits are then decided again.
+- When she says a name was wrong, Orion reads it: "your cameras took somebody for X. Juniper says it was Y". Nothing rewrites what they remember.
+- The walkway looks about once a second while somebody walks through, and a far-away head is enlarged when no face was found.
+
+## What this does not do
+
+- It does not stop today's body rule from passing names along. The sitting measures how often that rule is wrong; stopping it is a separate decision.
+- It does not make a name reliable by itself. No wrong-name rate is known yet for live visits. The sitting is how we find out.
+- A name Juniper types because the person is not in her list stays on her answer. Orion hears "somebody else".
+- Names taken from saved copies of old pictures do not enter a sitting. See "Decisions for Juniper".
+- It does not correct "how could you tell" facts after a relink (issue #5788).
+
+## Summary
+
+- `orion-sql-writer` writes one belief per person per visit (`app/vision_belief.py`), silent until the gate passes.
+- One gate for everybody (`orion/vision/belief_gate.py`), counted from Juniper's answers only.
+- The sitting: `/sitting` in the Hub, one page and five routes.
+- Orion's turn gets two short lines at most: who a camera knew by face, and which names were wrong (`orion/situational/face_names.py`).
+- Better eyes: enlarged heads in `orion-vision-host`, fast looks in `orion-vision-frame-router`.
+- A backfill script for saved face pictures, a read grant for Orion, and a liveness check for visits nobody wrote down.
+
+## Outcome moved
+
+On labelled visits, other days only: the face names 27 of 102 right with 1 wrong, and 1 of 124 when the person's own album is hidden. One live evening at the laptop gave 0.64 against 0.33 for the next person, where the old model had them nearly equal. This is few people and few days. It says the clue is strong, not how often it is wrong live.
+
+## Current architecture
+
+A visit got a name when a body picture was at least 0.90 like one in a named group. Nobody counted how often that was wrong, and a corrected name never reached Orion.
+
+## Architecture touched
+
+`orion-sql-writer` (individuals loop), `orion-hub` (new page), `orion-cortex-exec`, `orion-durable-runs` and `orion-hub` (the turn's situation text), `orion-vision-host`, `orion-vision-frame-router`. Three new tables. No new bus channel.
+
+## Files changed
+
+- `services/orion-sql-writer/app/vision_belief.py`: who was it, per visit
+- `services/orion-sql-writer/app/vision_person_model.py`, `vision_individuals.py`, `vision_saved_delete.py`: her answers teach the albums; the loop calls the beliefs; a yes does not keep a laptop picture past 30 days
+- `services/orion-sql-writer/scripts/backfill_adaface_labelled.py`: AdaFace vectors for saved face pictures, dry run by default
+- `orion/vision/belief_gate.py`: may this camera speak
+- `orion/situational/face_names.py`, `context.py`, `orion/schemas/situation.py`: the two lines in Orion's turn
+- `services/orion-hub/scripts/sitting_routes.py`, `templates/sitting.html`, `static/js/sitting.js`: the sitting
+- `services/orion-vision-host/app/adaface_shadow.py`, `crop_embeddings.py`: the enlarged head
+- `services/orion-vision-frame-router/app/moving_person.py`, `policy.py`, `config/vision_frame_router.yaml`: fast looks
+- `orion/substrate_ladder_liveness.py`: a room or pass that nobody wrote down turns red
+- `scripts/sql/2026-12-24_grant_orion_readonly_visit_belief.sql`: what Orion may read
+- `scripts/sql/2026-12-11_create_role_*.sql`, `config/integration/postgres_table_writers.yaml`: service grants
+- tests beside each, and `.github/workflows/orion-sql-writer-tests.yml` runs two new files
+
+## Schema / bus / API changes
+
+- Added: tables `vision_visit_belief`, `vision_belief_check`, `vision_name_correction`; Hub routes `/sitting` and `/api/sitting...`; `PerceptionContextV1.face_names`; album sources `visit_right` and `visit_wrong`; two `orion_scope` views.
+- Removed: none.
+- Renamed: none.
+- Behavior changed: walkway pace while somebody moves; a second face search in crops where the first found none.
+- Compatibility notes: additive. Without the tables the writer skips the step and says so, the page says so in words, and Orion's turn has no line.
+
+## Env/config changes
+
+No env keys. `config/vision_frame_router.yaml` gains a `moving_person` block for the walkway.
+
+## Tests run
+
+```text
+CI's "visual confirmation" list on a throwaway Postgres: 573 passed
+Sitting routes on Postgres: 25 passed
+Sitting page in Firefox (keyboard) and WebKit (390 px, taps): 16 passed
+Walkway fast looks: 18 passed. Gate: 8 passed
+orion-vision-host in its own image: 464 passed, 5 failed. The same 5 fail on main there (test_run_identity_face.py).
+Each review's new tests were also run against the code before its fix, and failed there, as they should.
+Static gates (61 steps): 59 passed. The jsdom step needs a folder in / that this user cannot make. The instrument list fails for
+a review date that passed 90 days on 2026-12-25; that file is not touched here.
+Not run by hand: the whole Hub suite and the whole orion-sql-writer suite. CI runs its own lists.
+```
+
+## Evals run
+
+```text
+services/orion-sql-writer/evals/face_model_trial: the numbers under "Outcome moved" and the clothes count (outfit.py)
+Replay of the walkway's stored person boxes, 2026-10-14 to 2026-12-24: 612 fast minutes in all, before the 60 s limit.
+```
+
+## Docker/build/smoke checks
+
+```text
+UNVERIFIED on the running system: nothing here is deployed, and the three tables do not exist live.
+Live, read only: the sitting's query for body cards took 143 ms over 14 days.
+UNVERIFIED: how long one full pass of deciding past visits takes on live data. It is limited to 100 passes and 100 rooms a time.
+```
+
+## Review findings fixed
+
+Three review rounds by subagents (17, 10 and 5 findings). Two of the first are left on purpose, see below. The rest are fixed. The ones that mattered:
+
+- Finding: Orion's read grant showed names that no camera had earned yet.
+  - Fix: two views. A name is empty until its camera passed, and once Juniper called it wrong.
+  - Evidence: `test_orion_reads_the_beliefs_and_no_name_before_a_camera_passed`.
+- Finding: a name she called wrong stayed in Orion's turn for the rest of the hour.
+  - Fix: a name with a standing correction is not told.
+  - Evidence: `test_a_name_she_called_wrong_is_not_told_again`.
+- Finding: two names Juniper had merged counted as two people, so a camera could pass on 7 people. And a "no" given before the merge turned a person's own pictures against them.
+  - Fix: one place maps merged names for the gate, the picker, the result page and the albums.
+  - Evidence: `test_two_names_she_merged_are_one_person`, `test_a_no_for_one_of_two_merged_names_does_not_turn_her_pictures_against_her`.
+- Finding: a name could start in the middle of a sitting, on a partial count.
+  - Fix: only finished sittings count.
+  - Evidence: `test_no_name_starts_in_the_middle_of_a_sitting`.
+- Finding: with the page open on two devices, "Go on" could start a new sitting of up to 100 cards, and undo could ask an answered card again.
+  - Fix: going on names its sitting and never picks; the page reloads its cards when the server's answers differ.
+  - Evidence: `test_going_on_with_a_finished_sitting_never_picks_a_new_one`, and six page tests in Firefox and WebKit.
+- Finding: the walkway could stay fast for hours when somebody moved every 9 seconds.
+  - Fix: at most 60 fast seconds before a rest, and quiet time earns them back, so separate walkers each get theirs.
+  - Evidence: `test_a_new_place_every_few_seconds_cannot_keep_it_fast_either`, `test_an_hour_of_separate_walkers_all_get_fast_looks`.
+
+## Left as they are
+
+- A name that was told and is decided again as somebody else within 30 minutes is not corrected to Orion.
+- Names told in the last hour stay when a camera fails the gate later.
+
+## Decisions for Juniper
+
+1. **May names from saved copies count in a sitting?** Of the last 14 days, only about 11 visits have a live reading, so the first sitting would be about 11 cards of the 60 needed. Saved copies of 60 pixels or more agreed with live readings in 303 of 303 cases, but nearly all of one person at one camera. Recommendation: let them count at the laptop and the office, where faces are large, and keep them out at the door and the walkway. This also decides whether reading the unlabelled saved pictures is worth its own yes.
+2. **May a name she types go to Orion?** Today Orion hears "somebody else". Recommendation: yes, once a typed name also makes a person row, because the check that keeps private names off GitHub reads that table.
+
+## Restart required
+
+Each step needs Juniper's yes. Order:
+
+1. Apply `services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql` and the new grants in `scripts/sql/2026-12-11_create_role_*.sql`.
+2. Rebuild from the primary checkout on main:
+
+```bash
+scripts/safe_docker_build.sh orion-sql-writer up -d --build
+scripts/safe_docker_build.sh orion-hub up -d --build
+scripts/safe_docker_build.sh orion-cortex-exec up -d --build
+scripts/safe_docker_build.sh orion-durable-runs up -d --build
+scripts/safe_docker_build.sh orion-vision-host up -d --build
+scripts/safe_docker_build.sh orion-vision-frame-router up -d --build
+```
+
+3. A trial of the labelled backfill (she said yes to it once a trial looks right). Then Orion's read grant, after the blind check.
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: a wrong name reaches Orion.
+- Mitigation: nothing is told before a camera passed her checks, a name she calls wrong is not told again, and Orion reads the correction.
+- Severity: medium
+- Concern: the walkway's fast looks take GPU time from the other cameras.
+- Mitigation: one slot always stays free, at most 60 fast seconds, then 30 seconds of rest. Issue #5785 reads the office pace.
+- Severity: low
+- Concern: AdaFace takes 261 ms on average on the camera host, over the 250 ms proposed earlier. The enlarged head adds a second look for some people.
+- Mitigation: the camera host's status counts the enlarged looks, and the office pace on issue #5785 shows whether it costs too much. She has not answered on the 250 ms.
+- Severity: low
+- Concern: a yes in the sitting does not keep a laptop picture past its 30 days, so that album loses it then.
+- Mitigation: chosen on purpose, because a visit's pictures can show other people too.
+
+## PR link
+
+@@LINK@@
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

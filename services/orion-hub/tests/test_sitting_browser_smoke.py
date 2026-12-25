@@ -67,7 +67,7 @@ class Api:
                 return send({"detail": "ask_store_unavailable"}, 503)
             self.posts.append((m.group(2), route.request.post_data_json))
             self.elsewhere([c["check_id"] for c in self.cards].index(m.group(1)), m.group(2) == "answer")
-            return send({"ok": True, **self.progress()})
+            return send({"ok": True, **self.progress(), "answered_ids": self.order})
         if path == "/api/sitting/s1/result":
             self.before_result()
             if self.progress()["answered"] < len(self.cards):
@@ -271,6 +271,35 @@ def test_going_on_with_a_card_answered_elsewhere_starts_no_new_sitting(opened):
     page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
     expect(page.locator("h1")).to_have_text("Done. Thank you.")
     assert api.new_sittings == 1
+
+
+def test_one_answered_and_one_taken_back_elsewhere_is_seen_though_the_count_is_the_same(opened):
+    from playwright.sync_api import expect
+
+    page, api, _ = opened
+    page.locator("[data-action=start]").click()
+    _answer(page, 2)
+    expect(page.locator("#sittingCount")).to_have_text("3 of 4")
+    api.elsewhere(0, False), api.elsewhere(3, True)
+    _answer(page, 1)
+    expect(page.locator("#sittingCount")).to_have_text("4 of 4")
+    expect(page.locator(".card")).to_have_attribute("data-check-id", api.cards[0]["check_id"])
+
+
+def test_an_undo_whose_cards_do_not_come_back_is_not_shown_as_done_for_good(opened):
+    from playwright.sync_api import expect
+
+    page, api, _ = opened
+    page.locator("[data-action=start]").click()
+    _answer(page, 4)
+    expect(page.locator("h1")).to_have_text("Done. Thank you.")
+    page.context.route("**/api/sitting/start", lambda r: r.fulfill(status=503, body='{"detail": "x"}', content_type="application/json"))
+    page.locator("[data-action=undo]").click()
+    expect(page.locator(".error")).to_contain_text("Please try again")
+    page.context.unroute("**/api/sitting/start")
+    page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+    expect(page.locator(".question")).to_be_visible()
+    expect(page.locator(".card")).to_have_attribute("data-check-id", api.cards[3]["check_id"])
 
 
 def test_a_key_answers_nothing_when_no_card_is_shown(opened):

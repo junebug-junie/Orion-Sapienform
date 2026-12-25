@@ -373,7 +373,8 @@ def test_the_page_cannot_tell_the_two_kinds_of_card_apart() -> None:
         assert got["people"] == [{"person_id": "p-ana", "name": "Ana"}, {"person_id": "p-bo", "name": "Bo"}]
         # An answer tells nothing either, and neither does the result before the end.
         r = (await client.post(f"/api/sitting/checks/{got['cards'][0]['check_id']}/answer", json={"verdict": "right"})).json()
-        assert set(r) == {"ok", "sitting_id", "total", "answered", "last_answered"}
+        assert set(r) == {"ok", "sitting_id", "total", "answered", "last_answered", "answered_ids"}
+        assert r["answered_ids"] == [got["cards"][0]["check_id"]]
         r = await client.get(f"/api/sitting/{got['sitting_id']}/result")
         assert (r.status_code, r.json()["detail"]) == (409, "sitting_not_finished")
 

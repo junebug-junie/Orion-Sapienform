@@ -390,12 +390,15 @@ async def _save(request: Request, check_id: str, body: Optional[AnswerBody]) -> 
                             "was_told, seen_at, corrected_at) SELECT $2, check_id, stream_id, said_label, $3, was_told, seen_at, now() "
                             "FROM vision_belief_check WHERE check_id = $1", check_id, uuid.uuid4().hex, told)
                 progress = await _progress(conn, k["sitting_id"])
+                # Which cards, not how many: the page sees that another device answered one and took one back.
+                ids = await conn.fetchval("SELECT array_agg(check_id) FILTER (WHERE verdict IS NOT NULL) FROM vision_belief_check "
+                                          "WHERE sitting_id = $1", k["sitting_id"])
     except HTTPException:
         raise
     except Exception as exc:
         _fail(exc)
     logger.info("sitting_answer check_id=%s verdict=%s answered=%d total=%d", check_id, verdict, progress["answered"], progress["total"])
-    return {"ok": True, **progress}
+    return {"ok": True, **progress, "answered_ids": ids or []}
 
 
 @router.post("/api/sitting/checks/{check_id}/answer")

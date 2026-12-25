@@ -44,6 +44,7 @@ Tables: `services/orion-sql-db/manual_migration_vision_visit_belief_v1.sql`.
   measured from when the visit was decided, so a visit decided half way in an outage waits until the writer has decided it again.
 - **Two names she merged are one person** to the gate and the picker (`kept_names` and `under_kept_names` in `orion/vision/belief_gate.py`),
   in the writer, the picker and the result page alike. A name that was merged into two different people is left as it is.
+  "No, it was B" on a card for A counts for nothing after she merged A and B: not in the gate, and not as a "not" in the album.
 - **Going on with a sitting** names that sitting. If it was finished on another device, the page shows its result and nothing new is picked.
 - **An answer teaches the albums.** "right" makes the visit's pictures that person's (`visit_right`); that does not make a laptop picture live
   past its 30 days. "wrong" makes them not that person's

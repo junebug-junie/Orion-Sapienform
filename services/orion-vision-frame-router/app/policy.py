@@ -372,10 +372,9 @@ class FrameDispatchPolicy:
         if began:
             if now < cam.burst_rest_until:
                 return False
-            if now - cam.burst_until < float(cfg.get("rest_seconds", 30)):
-                cam.burst_began += now - cam.burst_until   # the same run goes on: only its fast seconds count
-            else:
-                cam.burst_began = now
+            # Quiet time does not count, and earns fast seconds back at the pace of the rest: a whole rest earns them all.
+            earn = float(cfg.get("max_seconds", 60)) / max(float(cfg.get("rest_seconds", 30)), 0.001)
+            cam.burst_began = min(now, cam.burst_began + (now - cam.burst_until) * (1 + earn))
         end = cam.burst_began + float(cfg.get("max_seconds", 60))
         cam.burst_until = min(now + float(cfg.get("seconds", 8)), end)
         if cam.burst_until == end:

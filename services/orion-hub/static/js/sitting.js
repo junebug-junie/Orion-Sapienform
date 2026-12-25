@@ -308,8 +308,8 @@
         const got = await call("/api/sitting/checks/" + encodeURIComponent(c.check_id) + "/answer", { verdict: verdict, who: who });
         c.answered = true;
         Object.assign(sitting, { answered: got.answered, total: got.total, last_answered: c.check_id });
-        // Another count than ours: cards were answered or undone on another device.
-        if (got.answered !== cards.filter(function (x) { return x.answered; }).length) take(await load(sitting.sitting_id));
+        const stale = cards.some(function (x) { return x.answered !== got.answered_ids.includes(x.check_id); });
+        if (stale) take(await load(sitting.sitting_id));   // cards were answered or undone on another device
         await next();
       });
     }
@@ -320,6 +320,7 @@
       if (!id) return;
       return run(async function () {
         await call("/api/sitting/checks/" + encodeURIComponent(id) + "/undo", {});
+        done = false;       // a card is open again, also when the next line fails
         take(await load(sitting.sitting_id));   // ours can be old: this page may have ended on answers from another device
         sitting.last_answered = null;
         picking = false;

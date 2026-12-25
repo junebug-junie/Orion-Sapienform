@@ -16,7 +16,7 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
 
 CHECKED, PEOPLE, CAMERA_CHECKED, WRONG, PER_PERSON = 60, 8, 20, 1, 10
 
-CHECKS_SQL = ("SELECT k.clue, k.stream_id, k.said_label, k.verdict, k.model_version FROM vision_belief_check k "
+CHECKS_SQL = ("SELECT k.clue, k.stream_id, k.said_label, k.true_label, k.verdict, k.model_version FROM vision_belief_check k "
               "WHERE k.source = 'belief' AND k.verdict IN ('right', 'wrong') AND k.model_version = :model "
               "AND NOT EXISTS (SELECT 1 FROM vision_belief_check o WHERE o.sitting_id = k.sitting_id AND o.verdict IS NULL) "
               "ORDER BY k.answered_at, k.check_id")
@@ -54,8 +54,11 @@ def kept_names(people: Iterable[Tuple[str, str, Optional[str]]]) -> Dict[str, st
 
 
 def under_kept_names(rows: Iterable[Mapping[str, Any]], kept: Mapping[str, str], field: str = "said_label") -> List[Dict[str, Any]]:
-    """The same rows, each under the name that person is kept as: two names of one person are one person to the gate and the picker."""
-    return [{**r, field: kept.get(person_key(r[field]), r[field])} for r in rows]
+    """The same rows, each under the name that person is kept as: two names of one person are one person to the gate and the picker.
+    "No, it was B" on a card for A counts for nothing once she says A and B are one person."""
+    name = lambda label: kept.get(person_key(label), label)  # noqa: E731
+    return [{**r, field: name(r[field])} for r in rows
+            if not (r.get("verdict") == "wrong" and r.get("true_label") and person_key(name(r["true_label"])) == person_key(name(r[field])))]
 
 
 def _capped(rows: Iterable[Mapping[str, Any]]) -> List[Mapping[str, Any]]:

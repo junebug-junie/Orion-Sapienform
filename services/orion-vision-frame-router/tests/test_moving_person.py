@@ -87,7 +87,7 @@ def test_somebody_who_never_stops_moving_cannot_keep_it_fast() -> None:
     assert longest <= 60 and sum(fast) <= 280          # 60 s fast, 30 s rest
 
 
-@pytest.mark.parametrize("every", [7, 9, 12])
+@pytest.mark.parametrize("every", [7, 9, 10])
 def test_a_new_place_every_few_seconds_cannot_keep_it_fast_either(every) -> None:
     """Longer apart than one burst: each used to begin a run of its own, and none ever rested."""
     d, _ = _make()
@@ -96,11 +96,12 @@ def test_a_new_place_every_few_seconds_cannot_keep_it_fast_either(every) -> None
     assert sum(fast) <= 1800 * 60 / 90 + 60 and max(slow) >= 30
 
 
-def test_two_walkers_half_a_minute_apart_both_get_all_their_fast_looks() -> None:
+@pytest.mark.parametrize("every, seen", [(28, 8), (35, 8), (20, 5)])
+def test_an_hour_of_separate_walkers_all_get_fast_looks(every, seen) -> None:
     d, _ = _make()
-    for n in range(4):
-        _look(d, [_walker(100.0 + 200 * n)], 1000.0 + 28 * n)
-        assert d.state.camera("walkway").burst_until == 1008.0 + 28 * n
+    for n in range(3600 // every):
+        for s in range(seen):
+            assert _look(d, [_walker(100.0 * ((n * seen + s) % 90))], 1000.0 + every * n + s), (n, s)
 
 
 def _decide(d, now: float):

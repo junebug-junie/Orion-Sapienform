@@ -195,23 +195,26 @@ def load_album(conn, not_people: FrozenSet[str]) -> Album:
     rows = conn.execute(text(f"SELECT e.person_label, e.polarity, {_FACE_COLUMNS} FROM vision_person_exemplar e "
                              f"JOIN vision_crop_observation c USING (crop_id) WHERE e.revoked_at IS NULL AND {_HAS_FACE}")).fetchall()
     names, kept = canonical_names(r[0] for r in rows), kept_names(conn)
-    said: Dict[str, Dict[int, set]] = defaultdict(lambda: {1: set(), -1: set()})
+    said: Dict[str, Dict[int, Dict[str, str]]] = defaultdict(lambda: {1: {}, -1: {}})     # crop -> yes / no -> label as written -> person
     face: Dict[str, Face] = {}
     for label, polarity, *rest in rows:
-        label = kept.get(label.strip().casefold(), label.strip())
+        written = label.strip().casefold()
+        label = kept.get(written, label.strip())
         key = label.casefold()
         if key not in not_people:
-            said[rest[0]][int(polarity)].add(names.get(key, label))
+            said[rest[0]][int(polarity)][written] = names.get(key, label)
             face[rest[0]] = _face(rest)
     album = Album()
     for crop_id, by in said.items():
         f = face[crop_id]
         if not usable(f):
             continue
-        yes = by[1] - by[-1]          # "not Ana, it was Bo": the group it sat in still says Ana
+        # "Not Annie, it was Ana", and later she merged the two: the no is about a name, not about the person.
+        no = {p for w, p in by[-1].items() if w in by[1] or p not in by[1].values()}
+        yes = set(by[1].values()) - no          # "not Ana, it was Bo": the group it sat in still says Ana
         if len(yes) == 1:
             album.faces.setdefault(next(iter(yes)), []).append(f)
-        for person in by[-1]:
+        for person in no:
             album.refused.setdefault(person, []).append(f)
     return album
 

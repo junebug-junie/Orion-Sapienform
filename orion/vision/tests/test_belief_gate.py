@@ -48,6 +48,15 @@ def test_two_names_she_merged_are_one_person():
     assert not one.passed and (one.people, one.checked) == (7, 70)
 
 
+def test_a_no_that_named_the_same_person_counts_for_nothing_after_the_merge():
+    said_wrong = [{"clue": "face", "stream_id": "doorbell", "said_label": "Annie", "true_label": t, "verdict": "wrong"} for t in ("Ana", "ana ")]
+    rows = checks(60) + said_wrong
+    assert not gate(under_kept_names(rows, {}))[("face", "doorbell")].passed
+    assert gate(under_kept_names(rows, {"annie": "Ana"}))[("face", "doorbell")].passed
+    other = [{**r, "true_label": t} for r, t in zip(said_wrong, ("Bo", None))]
+    assert len(under_kept_names(other, {"annie": "Ana"})) == 2
+
+
 def test_a_merged_name_that_does_not_say_who_is_left_alone():
     two = [("a", "Ana", None), ("b", "Bo", None), ("c", "Sam", "a"), ("d", "sam", "b")]
     assert kept_names(two) == kept_names(two[::-1]) == {}

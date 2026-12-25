@@ -260,6 +260,27 @@ def test_a_name_she_called_wrong_is_not_told_again(conn):
 
 
 @needs_pg
+def test_a_no_for_one_of_two_merged_names_does_not_turn_her_pictures_against_her(conn):
+    from sqlalchemy import text
+
+    label(conn, 1)
+    undo = conn.begin_nested()             # the person table is other tests' too
+    conn.execute(text("CREATE TABLE IF NOT EXISTS person (person_id text PRIMARY KEY, display_name text, role text, status text, merged_into text)"))
+    conn.execute(text("TRUNCATE person CASCADE"))
+    conn.execute(text("INSERT INTO vision_person_exemplar (exemplar_id, person_label, crop_id, polarity, source, added_at) "
+                      "SELECT 'no-' || crop_id, 'p1x', crop_id, -1, 'visit_wrong', now() FROM vision_person_exemplar"))
+    before = vb.load_album(conn, frozenset())
+    assert set(before.faces) == {"p1"} and set(before.refused) == {"p1x"}
+    conn.execute(text("INSERT INTO person (person_id, display_name, role, status, merged_into) VALUES ('a', 'p1', 'other', 'active', NULL), "
+                      "('b', 'p1x', 'other', 'active', 'a')"))
+    after = vb.load_album(conn, frozenset())
+    assert len(after.faces["p1"]) == len(before.faces["p1"]) and after.refused == {}
+    conn.execute(text("UPDATE vision_person_exemplar SET person_label = 'p1' WHERE polarity = -1"))
+    assert set(vb.load_album(conn, frozenset()).refused) == {"p1"}, "yes and no under one name is still a no"
+    undo.rollback()
+
+
+@needs_pg
 def test_the_writer_counts_two_merged_names_as_one_person(conn):
     from sqlalchemy import text
 
